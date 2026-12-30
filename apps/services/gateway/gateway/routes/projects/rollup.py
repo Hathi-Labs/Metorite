@@ -9,6 +9,11 @@ that point at the Goal (``pm_tasks.goal_task_id``, migration 516). The web
 app, the chat and the MCP ``get_task`` all read it from that one place. There
 is no route of its own.
 
+A third read, ``milestone_states`` (EM-6, task 7179, §13.10.8), gives the state
+of a milestone and its line. A milestone is the epic of this module, in the word
+of a person. The state reads the hidden tasks too, so two readers see one state.
+It takes no name, no date and no id of a hidden task out of the database.
+
 * **Goal.** The epics of a Goal may sit in many projects. An epic that the
   reader cannot see is counted in ``hidden`` and never named. ``hidden``
   also counts the hidden slices of each listed epic. The health of
@@ -36,6 +41,7 @@ organization: they come from ``vis.params``.
 
 from __future__ import annotations
 
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from gateway.routes.projects.core import (
@@ -46,6 +52,7 @@ from gateway.routes.projects.core import (
     load_row,
     task_visibility_clause,
 )
+from gateway.routes.projects.due_day import day_start, local_date, noon_of
 from gateway.routes.projects.filters import (
     AGENT_RUN_STATE_SQL,
     CLOSED_CATEGORIES,
@@ -88,12 +95,17 @@ WITH RECURSIVE d AS (
 )
 """
 
+#: Has the task ``t`` a subtask that is not archived? A task with one is not a
+#: slice. The counts and the state of a milestone share the rule.
+_HAS_CHILD_SQL = """EXISTS (SELECT 1 FROM pm_tasks k
+                    WHERE k.parent_task_id = t.id AND k.archived_at IS NULL)"""
+
 #: The numbers of each root, in one statement. A root with no descendant has
 #: no row. A hidden task has ``seen`` false. A task
 #: with a hidden child is not a slice either, because it has a child.
 _PROGRESS_SQL = (
     _DESCENDANTS_CTE
-    + """
+    + f"""
 SELECT x.root,
        count(*) FILTER (WHERE NOT x.seen) AS hidden,
        count(*) FILTER (WHERE x.seen AND NOT x.has_child) AS slices_total,
@@ -104,10 +116,9 @@ SELECT x.root,
            WHERE x.seen AND NOT x.has_child AND x.closed), 0) AS est_done
   FROM (
     SELECT d.root, t.estimate_mins,
-           ({visible}) AS seen,
+           ({{visible}}) AS seen,
            coalesce(s.category = ANY(:closed), false) AS closed,
-           EXISTS (SELECT 1 FROM pm_tasks k
-                    WHERE k.parent_task_id = t.id AND k.archived_at IS NULL) AS has_child
+           {_HAS_CHILD_SQL} AS has_child
       FROM d
       JOIN pm_tasks t ON t.id = d.id
       LEFT JOIN pm_task_statuses s ON s.id = t.status_id
@@ -240,6 +251,171 @@ async def epic_rollup(db: Any, vis: Any, task: Any) -> dict[str, Any] | None:
     }
     for key in _NOT_YET:
         out[key] = None
+    return out
+
+
+# ── WS-39 EM-6 — the state of a milestone ───────────────────────────────────
+
+#: The machine code of each state, and the word that a person reads. A client
+#: tests the code and shows the word (§13.10.8).
+STATE_WORDS: dict[str, str] = {
+    "met": "Met",
+    "no_tasks": "No tasks yet",
+    "ready_to_check": "Ready to check",
+    "late": "Late",
+    "at_risk": "At risk",
+    "on_track": "On track",
+}
+
+HIDDEN_AFTER_LINE = "Work that you cannot see is due after the milestone date."
+
+#: Each milestone of ``:roots``: its date, its stage, the zone of its project
+#: and its checks. The zone sits on the ROOT project, and a sub-project takes
+#: it from there (``tree._refuse_lifecycle_on_child``).
+_MILESTONES_SQL = """
+SELECT t.id, t.due_at, s.category, r.timezone, c.acceptance
+  FROM pm_tasks t
+  JOIN pm_projects r ON r.id = t.root_project_id
+  LEFT JOIN pm_task_statuses s ON s.id = t.status_id
+  LEFT JOIN pm_epic_contracts c
+    ON c.task_id = t.id AND c.organization_id = t.organization_id
+ WHERE t.id = ANY(CAST(:roots AS uuid[]))
+   AND t.organization_id = CAST(:vis_org AS uuid)
+"""
+
+#: The tasks of each milestone, in one statement. It reads EVERY task, seen or
+#: hidden, and only counts leave for a hidden one. ``title`` and ``due_at`` are
+#: of the visible open task with the last date after the milestone. ``:afters``
+#: holds, for each root, the start of the day after its date, or NULL.
+_STATE_TASKS_SQL = (
+    _DESCENDANTS_CTE
+    + f"""
+, m AS (
+    SELECT * FROM unnest(CAST(:roots AS uuid[]), CAST(:afters AS timestamptz[]))
+        AS u (root, day_after)
+), x AS (
+    SELECT d.root, t.id, t.task_number, t.title, t.due_at,
+           ({{visible}}) AS seen,
+           coalesce(s.category = ANY(:closed), false) AS closed,
+           coalesce(s.category = 'cancelled', false) AS cancelled,
+           coalesce(t.due_at >= m.day_after, false) AS is_after
+      FROM d
+      JOIN m ON m.root = d.root
+      JOIN pm_tasks t ON t.id = d.id
+      LEFT JOIN pm_task_statuses s ON s.id = t.status_id
+     WHERE NOT {_HAS_CHILD_SQL}
+)
+SELECT root,
+       count(*) FILTER (WHERE NOT cancelled) AS live,
+       count(*) FILTER (WHERE NOT closed) AS open,
+       count(*) FILTER (WHERE NOT closed AND is_after) AS after,
+       (array_agg(title ORDER BY due_at DESC, task_number, id)
+           FILTER (WHERE seen AND NOT closed AND is_after))[1] AS title,
+       (array_agg(due_at ORDER BY due_at DESC, task_number, id)
+           FILTER (WHERE seen AND NOT closed AND is_after))[1] AS due_at
+  FROM x
+ GROUP BY root
+"""
+)
+
+
+def _today(zone: Any) -> date:
+    """Today in the zone of a project. One seam, so a test can set the clock."""
+    return local_date(zone, datetime.now(UTC))
+
+
+def _said(day: date) -> str:
+    return f"{day.day} {day.strftime('%b')}"
+
+
+def _many(count: int, noun: str) -> str:
+    return f"{count} {noun}" + ("" if count == 1 else "s")
+
+
+def _state(code: str, line: str | None = None) -> dict[str, Any]:
+    return {"code": code, "word": STATE_WORDS[code], "line": line}
+
+
+def _state_of(milestone: Any, checks_open: int, tasks: Any) -> dict[str, Any] | None:
+    """The table of §13.10.8, in its order: the first row that fits wins."""
+    live, still, after = (
+        (int(tasks.live), int(tasks.open), int(tasks.after)) if tasks is not None
+        else (0, 0, 0)
+    )
+    if milestone.category == "cancelled":
+        return None
+    if milestone.category in CLOSED_CATEGORIES:
+        return _state("met", f"Marked done with {_many(still, 'task')} open." if still else None)
+    if not live:
+        return _state("no_tasks")
+    if not still and checks_open:
+        verb = "is" if checks_open == 1 else "are"
+        return _state("ready_to_check", "All tasks are done."
+                      f" {_many(checks_open, 'check')} {verb} still open.")
+    if not still:
+        return _state("met")
+    if milestone.due_at is None:
+        return None
+    due = local_date(milestone.timezone, milestone.due_at)
+    if due < _today(milestone.timezone):
+        verb = "is" if still == 1 else "are"
+        return _state("late", f"The date was {_said(due)}, and"
+                      f" {_many(still, 'task')} {verb} still open.")
+    if not after:
+        return _state("on_track")
+    if tasks.title is None:
+        return _state("at_risk", HIDDEN_AFTER_LINE)
+    more = f" {after - 1} more like it." if after > 1 else ""
+    named = _said(local_date(milestone.timezone, tasks.due_at))
+    return _state("at_risk", f"{tasks.title} is due on {named},"
+                  f" after the milestone date.{more}")
+
+
+async def milestone_states(
+    db: Any, vis: Any, roots: list[str],
+) -> dict[str, dict[str, Any] | None]:
+    """The state of each milestone of *roots*: ``{code, word, line}``, or
+    ``None`` for one with no state (a cancelled one, and one with open tasks
+    and no date). Two statements for any number of milestones.
+
+    THE one place that decides a state (EM-6, §13.10.8). The plan read, the
+    task read, the chat, the MCP and the job of EM-9 call it, and no client
+    computes it again. The caller loaded each root through the visibility seam,
+    knows that each one is a milestone, and checked ``flags.plan_view_allowed``.
+
+    ⚠️ ``line`` can hold the title of a task, so it is text that a person
+    wrote. A model or an outside agent gets it as untrusted text.
+
+    The tasks are the slices of :func:`epic_progress`, plus the hidden ones. So
+    a live task below an ARCHIVED parent counts in neither. The checks count
+    only while ``EPIC_CONTRACT_ORGS`` holds the org, as in each other read.
+    """
+    from gateway.routes.projects.epic_contract import contract_out, epic_contracts_allowed
+
+    out: dict[str, dict[str, Any] | None] = {str(root): None for root in roots}
+    if not out:
+        return out
+    found = (await db.execute(
+        text(_MILESTONES_SQL), {"roots": list(out), **vis.params},
+    )).fetchall()
+    if not found:
+        return out
+    afters = [
+        None if m.due_at is None
+        else day_start(m.timezone, noon_of(
+            local_date(m.timezone, m.due_at) + timedelta(days=1), m.timezone))
+        for m in found
+    ]
+    tasks = {str(r.root): r for r in (await db.execute(
+        text(_STATE_TASKS_SQL.format(visible=task_visibility_clause(vis, "t"))),
+        {"roots": [str(m.id) for m in found], "afters": afters,
+         "closed": list(CLOSED_CATEGORIES), **vis.params},
+    )).fetchall()}
+    with_checks = epic_contracts_allowed(vis.organization_id)
+    for m in found:
+        checks = contract_out(m)["acceptance"] if with_checks else []
+        out[str(m.id)] = _state_of(
+            m, sum(1 for c in checks if not c["done"]), tasks.get(str(m.id)))
     return out
 
 

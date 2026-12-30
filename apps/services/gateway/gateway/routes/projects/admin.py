@@ -39,7 +39,6 @@ from gateway.routes.projects.core import (
     STATUS_CATEGORIES,
     TRIAGE_CATEGORY,
     StatusModel,
-    TypeModel,
     _tenant_session,
     actor,
     assert_can_manage_settings,
@@ -76,6 +75,7 @@ from gateway.routes.projects.core import (
     status_owner_id,
     status_scope_ids,
     status_users,
+    type_wire,
     update_row,
     validate_choice,
     vocabulary_scope,
@@ -1340,7 +1340,7 @@ async def list_types(
         rows = shadowed(rows, lambda r: r.name)
         # Task 6484: a hidden root is never named, also as the owner of a type.
         shown = await attach_owner_hidden(
-            db, vis, project_id, [row_to_dict(r, TypeModel) for r in rows],
+            db, vis, project_id, [type_wire(r, vis.organization_id) for r in rows],
         )
         return {"rows": shown, "total": len(shown)}
 
@@ -1425,7 +1425,7 @@ async def create_type(
         if row.is_default:
             await _clear_other_defaults(db, "pm_task_types", root, str(row.id))
         return (await attach_owner_hidden(
-            db, vis, project_id, [row_to_dict(row, TypeModel)],
+            db, vis, project_id, [type_wire(row, vis.organization_id)],
         ))[0]
 
 
@@ -1507,7 +1507,7 @@ async def patch_type(
                 db, getattr(existing, "organization_id", None), type_id,
             )
         if not values:
-            return row_to_dict(existing, TypeModel)
+            return type_wire(existing, vis.organization_id)
         try:
             row = await update_row(db, "pm_task_types", type_id, values)
         except IntegrityError as exc:
@@ -1519,7 +1519,7 @@ async def patch_type(
             await _clear_other_defaults(
                 db, "pm_task_types", str(row.project_id), type_id,
             )
-        return row_to_dict(row, TypeModel)
+        return type_wire(row, vis.organization_id)
 
 
 @router.delete("/types/{type_id}")

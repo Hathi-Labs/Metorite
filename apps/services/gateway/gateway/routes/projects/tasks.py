@@ -149,6 +149,7 @@ from gateway.routes.projects.core import (
     touch_task,
     transient_as_409,
     triage_exclusion_clause,
+    type_label,
     update_row,
     validate_choice,
     vocabulary_scope,
@@ -179,6 +180,7 @@ from gateway.routes.projects.filters import (
     task_closed_sql,
     unheld_clause,
 )
+from gateway.routes.projects.flags import plan_view_allowed
 from gateway.routes.projects.forge_checks import FIX_NEEDS_PINNED_CONNECTION
 from gateway.routes.projects.landing import (
     completion_correction,
@@ -1260,7 +1262,7 @@ async def attach_status_category(db: Any, vis: Any, rows: list[dict]) -> None:
 #: MCP-G19c. The name of each type on one page, in one read. The tenant is
 #: on the read beside RLS (R5).
 _TYPE_NAME_SQL = (
-    "SELECT ty.id, ty.name FROM pm_task_types ty"
+    "SELECT ty.id, ty.name, ty.is_system FROM pm_task_types ty"
     " WHERE ty.id = ANY(CAST(:ids AS uuid[]))"
     "   AND ty.organization_id = CAST(:vis_org AS uuid)"
 )
@@ -1268,22 +1270,25 @@ _TYPE_NAME_SQL = (
 
 async def attach_type_name(db: Any, vis: Any, rows: list[dict]) -> None:
     """Stamp ``type_name`` on each row: the name of its type, or ``None``.
+    ``type_label`` is the word that a person reads for it (EM-6,
+    ``core.type_label``).
 
     The member can see the task, so the member can see the name of its type.
     A row with no type, or a type the read cannot find, keeps ``None``.
     """
     ids = sorted({str(r["type_id"]) for r in rows if r.get("type_id")})
-    found: dict[str, str] = {}
+    found: dict[str, tuple[str, str]] = {}
     if ids:
         found = {
-            str(r.id): r.name
+            str(r.id): (r.name, type_label(r, vis.params.get("vis_org")))
             for r in (await db.execute(
                 text(_TYPE_NAME_SQL),
                 {"ids": ids, "vis_org": vis.params.get("vis_org")},
             )).fetchall()
         }
     for row in rows:
-        row["type_name"] = found.get(str(row.get("type_id") or ""))
+        name, label = found.get(str(row.get("type_id") or ""), (None, None))
+        row["type_name"], row["type_label"] = name, label
 
 
 async def status_categories_of(
@@ -1330,9 +1335,18 @@ async def get_task(
         # SP-9 — an epic rolls up EVERY descendant the reader can see. The key
         # is absent for any other task. `subtasks` (direct children) is not
         # touched. The one home of the rule is `rollup.py`.
-        from gateway.routes.projects.rollup import epic_rollup, goal_rollup
+        from gateway.routes.projects.rollup import (
+            epic_rollup,
+            goal_rollup,
+            milestone_states,
+        )
 
         rollup = await epic_rollup(db, vis, row)
+        if rollup is not None and plan_view_allowed(vis.organization_id):
+            # EM-6 — the state of the milestone and its line, in the shape of
+            # the plan read. No key while PROJECTS_PLAN_VIEW_ORGS is off.
+            root = str(row.id)
+            rollup["state"] = (await milestone_states(db, vis, [root]))[root]
         if rollup is None:
             # WM-5 — a Goal rolls up its linked epics, in any project. No key
             # while PROJECTS_GOALS_ORGS does not hold the org.
@@ -1416,7 +1430,8 @@ async def create_task(
     if raw_contract is not None:
         refuse_when_off(getattr(user, "organization_id", None))
     contract = (
-        clean_contract(EpicContractIn.model_validate(raw_contract))
+        clean_contract(EpicContractIn.model_validate(raw_contract),
+                       getattr(user, "organization_id", None))
         if raw_contract is not None else None
     )
 
@@ -1428,7 +1443,8 @@ async def create_task(
         if contract is not None:
             # A type that is not an epic is a 422, and the raise rolls the new
             # task back. After the create, so a hidden project stays a 404.
-            await assert_task_is_epic(db, getattr(row, "type_id", None))
+            await assert_task_is_epic(
+                db, getattr(row, "type_id", None), getattr(user, "organization_id", None))
             await save_contract(db, user, row, contract)
         result = await task_row(db, vis, row)
         if assigned is not None and assigned.members_added:

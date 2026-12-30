@@ -296,6 +296,30 @@ TEXT_EPIC_PARENT = ("An Epic cannot have a parent. Leave out type_id or"
 #: The ``detail`` of that 422. ``test_mcp_edge_write_clarity.py`` pins it equal
 #: to the gateway's own text, so a changed detail fails the test.
 EPIC_PARENT_DETAIL = "An Epic cannot have a parent task; it is the top level."
+_EPIC_WORD = re.compile(r"\b(?:(an) )?(epic)(s?)\b", re.IGNORECASE)
+
+
+def milestone_words(detail: str) -> str:
+    """The form of a gateway refusal where ``PROJECTS_PLAN_VIEW_ORGS`` is on
+    (EM-6): "a milestone" for "an epic". A copy of ``core.epic_words`` of the
+    gateway, and ``test_milestone_state_r8.py`` pins the two equal."""
+    def said(match: re.Match[str]) -> str:
+        article, noun, plural = match.groups()
+        lead = f"{article[0]} " if article else ""
+        return f"{lead}{'Milestone' if noun[0].isupper() else 'milestone'}{plural}"
+
+    return _EPIC_WORD.sub(said, detail)
+
+
+def both_words(details: Mapping[tuple[int, str], str]) -> dict[tuple[int, str], str]:
+    """*details* with each gateway refusal in both forms (EM-6). The edge
+    never reads the flag, so it maps the text of "epic" and the text of
+    "milestone" to the one fixed text of its own."""
+    return {**details, **{
+        (status, milestone_words(detail)): said
+        for (status, detail), said in details.items()}}
+
+
 #: SP-6. ``update_task`` sets an Epic type on a task that has a parent. The
 #: same gateway rule as :data:`TEXT_EPIC_PARENT`, with the next step.
 TEXT_EPIC_TYPE_HAS_PARENT = (
@@ -4434,18 +4458,20 @@ TEXT_CREATE_NOT_EPIC = (
 TEXT_CREATE_CONTRACTS_OFF = (
     "Epic contracts are not on for this organization. No task was made. Leave"
     " epic_contract out.")
-_EPIC_DETAILS: Mapping[tuple[int, str], str] = {
+_EPIC_DETAILS: Mapping[tuple[int, str], str] = both_words({
     (422, NOT_EPIC_DETAIL): TEXT_NOT_EPIC,
     (422, EPIC_CHECK_COUNT_DETAIL): TEXT_EPIC_CHECK_COUNT,
     (422, EPIC_ACCEPTANCE_REQUIRED_DETAIL): TEXT_EPIC_ACCEPTANCE_REQUIRED,
     (422, EPIC_DUPLICATE_CHECK_DETAIL): TEXT_EPIC_DUPLICATE_CHECK,
     (404, EPIC_CONTRACTS_OFF_DETAIL): TEXT_EPIC_CONTRACTS_OFF,
-}
+})
 #: The same refusals for ``create_task``, which made no task.
 _CREATE_EPIC_DETAILS: Mapping[tuple[int, str], str] = {
     **_EPIC_DETAILS,
-    (422, NOT_EPIC_DETAIL): TEXT_CREATE_NOT_EPIC,
-    (404, EPIC_CONTRACTS_OFF_DETAIL): TEXT_CREATE_CONTRACTS_OFF,
+    **both_words({
+        (422, NOT_EPIC_DETAIL): TEXT_CREATE_NOT_EPIC,
+        (404, EPIC_CONTRACTS_OFF_DETAIL): TEXT_CREATE_CONTRACTS_OFF,
+    }),
 }
 
 
@@ -8557,7 +8583,7 @@ async def _create(ctx: Context, args: dict[str, Any],
     # contract lands in that transaction too, so a refused one makes no task.
     _, row = await _write(ctx, "POST", CREATE_ROUTE, TEXT_PROJECT_NOT_FOUND,
                           json_body=payload,
-                          details={(422, EPIC_PARENT_DETAIL): TEXT_EPIC_PARENT,
+                          details={**both_words({(422, EPIC_PARENT_DETAIL): TEXT_EPIC_PARENT}),
                                    **_CREATE_EPIC_DETAILS,
                                    **_CHECK_WRITE_DETAILS},
                           coded=_assignee_codes(args.get("assignees") or ()))
@@ -8859,13 +8885,13 @@ MOVE_ROUTE = "/projects/tasks/{task_id}/move"
 #: detail to choose a text, and never sends it. The R8 tests of
 #: ``test_mcp_edge_assignees.py`` meet each one through the real gateway, so
 #: a changed detail fails them.
-_MOVE_DETAILS: Mapping[tuple[int, str], str] = {
+_MOVE_DETAILS: Mapping[tuple[int, str], str] = both_words({
     (422, "The parent task is in another project."): TEXT_MOVE_OTHER_PROJECT,
     (422, "A task cannot be its own parent."): TEXT_MOVE_OWN_PARENT,
     (422, "That move would put the task inside its own subtree."): TEXT_MOVE_CYCLE,
     (422, "Task hierarchy is deeper than the supported maximum."): TEXT_MOVE_TOO_DEEP,
     (422, EPIC_PARENT_DETAIL): TEXT_MOVE_EPIC,
-}
+})
 
 
 async def _updated(ctx: Context, after: Any) -> dict[str, Any]:
@@ -8977,7 +9003,7 @@ async def _update_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         ctx, "PATCH", TASK_ROUTE, TEXT_TASK_NOT_FOUND,
         path_params={"task_id": str(args["task_id"])}, json_body=payload,
         if_match=str(args["expected_version"]),
-        details={(422, EPIC_PARENT_DETAIL): TEXT_EPIC_TYPE_HAS_PARENT,
+        details={**both_words({(422, EPIC_PARENT_DETAIL): TEXT_EPIC_TYPE_HAS_PARENT}),
                  **_CHECK_WRITE_DETAILS})
     return await _updated(ctx, after)
 

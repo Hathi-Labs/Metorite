@@ -45,6 +45,7 @@ key on, as branch 0 does.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -196,7 +197,8 @@ class TestAnEpicWithAParent:
     def test_the_epic_detail_is_the_one_of_the_gateway(self):
         source = (ROOT / "apps/services/gateway/gateway/routes/projects/core.py").read_text(
             encoding="utf-8")
-        assert f'detail="{tools.EPIC_PARENT_DETAIL}"' in source
+        assert f'EPIC_PARENT_DETAIL = "{tools.EPIC_PARENT_DETAIL}"' in source
+        assert re.search(r"detail=epic_words\(\s*EPIC_PARENT_DETAIL,", source)
 
     async def test_the_descriptions_state_the_rule(self, edge):
         listed = {tool["name"]: tool["description"] for tool in tools.listed(
