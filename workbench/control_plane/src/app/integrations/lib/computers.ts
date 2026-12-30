@@ -136,8 +136,9 @@ export function computerList(items: readonly ListItem[], now: number): ComputerL
     held.lastUsed = newest([held.lastUsed, lastUsed]);
     held.sessions += sessions;
     for (const row of rowsOf(item)) {
+      // A box names no program, and its row has the Box badge.
       const program = programName(row);
-      if (!held.programs.includes(program)) held.programs.push(program);
+      if (!isBox(row) && !held.programs.includes(program)) held.programs.push(program);
     }
     rows.set(key, held);
   }

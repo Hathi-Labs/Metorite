@@ -56,8 +56,9 @@ function connection(id: string, member: string, origin: string, name: string) {
     pinned_projects: id.endsWith("1") ? ["p-7"] : [],
     include_personal: false,
     created_at: "2026-10-14T09:00:00+00:00",
-    last_used_at: "2026-10-14T10:00:00+00:00",
-    expires_at: "2027-01-12T10:00:00+00:00",
+    // Used an hour ago, so the member's list does not fold it (task 7328).
+    last_used_at: new Date(Date.now() - 3_600_000).toISOString(),
+    expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
   };
 }
 
@@ -151,32 +152,35 @@ test.describe("the AI agents view of Integrations (EA-4b)", () => {
     await expect(panel.getByText("Add custom connector", { exact: false })).toBeVisible();
   });
 
-  test("Revoke asks first, then removes the row", async ({ page }) => {
+  test("Disconnect asks first, then removes the row", async ({ page }) => {
     const asked = await setup(page, MEMBER, { sticky: true });
     await page.goto("/integrations?view=agents");
     const mine = page.getByTestId("agents-mine");
     await expect(mine.getByTestId("agent-row")).toHaveCount(2);
+    // Both sign-ins named no computer, so each has a row by its program.
+    await expect(mine.getByTestId("computer-row")).toHaveCount(2);
+    await mine.getByRole("button", { name: /^Claude Code/ }).click();
     const row = mine.locator(`[data-agent-id="${MINE[0].id}"]`);
     await expect(row.getByText("claude.ai", { exact: true })).toBeVisible();
     await expect(row.getByText("It calls itself “Claude Code”")).toBeVisible();
-    await expect(row.getByText("Last token refresh")).toBeVisible();
+    await expect(row.getByText("Last used")).toBeVisible();
     await expect(row.getByTestId("chip-projects")).toHaveText("1 project");
 
-    await row.getByRole("button", { name: /^Revoke/ }).click();
+    await row.getByRole("button", { name: /^Disconnect/ }).click();
     const dialog = page.getByRole("dialog");
-    await expect(dialog.getByText("Revoke this agent?")).toBeVisible();
+    await expect(dialog.getByText("Disconnect this sign-in?")).toBeVisible();
     // Cancel changes nothing.
     await dialog.locator("[data-cancel]").click();
     await expect(dialog).toHaveCount(0);
     expect(asked.filter((r) => r.method() === "DELETE")).toEqual([]);
 
-    await row.getByRole("button", { name: /^Revoke/ }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "Revoke", exact: true }).click();
+    await row.getByRole("button", { name: /^Disconnect/ }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Disconnect", exact: true }).click();
     await expect(mine.locator(`[data-agent-id="${MINE[0].id}"]`)).toHaveCount(0);
     await expect(mine.getByTestId("agent-row")).toHaveCount(1);
     const deletes = asked.filter((r) => r.method() === "DELETE").map((r) => new URL(r.url()).pathname);
     expect(deletes).toEqual([`/api/agent-access/connections/${MINE[0].id}`]);
-    await expect(page.getByText("Agent revoked")).toBeVisible();
+    await expect(page.getByText("Sign-in disconnected")).toBeVisible();
   });
 
   test("a member does not see the org table, and never asks for it", async ({ page }) => {

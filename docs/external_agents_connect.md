@@ -256,13 +256,17 @@ When the operator turns the hint on, `my_work` and `whoami` tell the agent: "The
 - It cannot see what you cannot see. If an admin removes your access to a project, the agent loses it on the next call.
 - It cannot act after you revoke it.
 
-## Revoke an agent
+## Disconnect an agent
 
 1. Open **Integrations**, then the **AI agents** view.
-2. Find the agent in **My connected agents**.
-3. Select **Revoke**, then confirm.
+2. Under **Connected computers**, open the computer.
+3. Select **Disconnect** on the sign-in, then confirm.
 
-The next call of the agent gets a sign-in error, and its next token refresh fails. An admin with `integrations:manage` sees each agent connection of the organization in the same view, and can revoke any of them.
+The dialog names each other computer that uses the same sign-in. Those computers lose access too.
+
+Sign-ins with no use for 14 days fold into one line at the end of the list. Open the line and select **Remove** on one of them, or select **Remove all**.
+
+The next call of the agent gets a sign-in error, and it cannot renew its sign-in. An admin with `integrations:manage` sees each agent connection of the organization in the same view, and can revoke any of them.
 
 Metorite also ends a connection that nobody uses for 90 days.
 
