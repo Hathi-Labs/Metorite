@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The plain answer of a direct message that WhatsApp took",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "sent_at"
+  ],
+  "properties": {
+    "sent_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    }
+  }
+}
