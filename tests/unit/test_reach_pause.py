@@ -95,6 +95,23 @@ class TestTheWhatsAppPass:
         assert await loop.member_pass(ORG, ME) == "paused"
         assert world.sent.calls == []
 
+    async def test_no_yes_comes_before_the_pause(self, world, monkeypatch):  # noqa: F811
+        """A member who sent STOP during a pause: the items are closed, not held. So a
+        later yes and the end of the pause bring no old item (§20.3)."""
+        on = {"paused": False}
+
+        async def paused(org, member, now):
+            return on["paused"]
+
+        monkeypatch.setattr(pause, "paused", paused)
+        await loop.member_pass(ORG, ME)
+        on["paused"], world.yes = True, False
+        world.cards = [card("email:a:t1")]
+        assert await loop.member_pass(ORG, ME) == "no_consent"
+        on["paused"], world.yes = False, True
+        assert await loop.member_pass(ORG, ME) == "nothing"
+        assert world.sent.calls == []
+
     async def test_the_alert_before_each_block_still_goes(self, world, monkeypatch):  # noqa: F811
         """The member turned that alert on, and after the pause it says nothing."""
         async def paused(org, member, now):
