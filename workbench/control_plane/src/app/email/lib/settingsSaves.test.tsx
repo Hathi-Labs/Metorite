@@ -4,7 +4,7 @@
  * server that behaves as the PUT with `changed`: it writes only the named
  * settings, and answers the whole stored state.
  */
-import { miniDocument, MiniElement } from "@/lib/testing/miniDom";
+import { miniDocument, MiniElement, MiniEvent } from "@/lib/testing/miniDom";
 
 import { readFileSync } from "node:fs";
 import { act, createElement } from "react";
@@ -381,6 +381,55 @@ describe("a form that stays open", () => {
     await press(button("Newsletter"));
     await press(button("Save"));
     expect(puts()[2].body.changed).toEqual([]);
+  });
+});
+
+describe("two saves where the older one still runs (task 7197)", () => {
+  const commit = (i: number) => puts()[i].commit();
+  const openDigest = async () => {
+    await press(card("Digest").querySelectorAll("button").find((b) => b.textContent.includes("Configure"))!);
+    await settle();
+  };
+  const frequency = (value: string) => act(async () => {
+    const select = all("select").find((s) =>
+      s.querySelectorAll("option").some((o) => o.textContent === "Weekly"))!;
+    select.value = value;
+    select.dispatchEvent(new MiniEvent("change"));
+  });
+
+  it("reads after the older save when the newer save of a setting is refused", async () => {
+    await press(toggle(THREE[0]));
+    await press(toggle(THREE[0]));
+    await fail(puts()[1], 403);
+    expect(text()).toContain("Refused by the server.");
+    commit(0);
+    await answer(puts()[0]);
+    expect(server.store[A].draft_replies).toBe(true);
+    expect(on(THREE[0])).toBe(true);
+    expect(text()).not.toContain("Saving…");
+  });
+
+  it("keeps the value of the digest dialog over an older answer of the tab", async () => {
+    await press(toggle("Digest"));
+    commit(0);
+    await openDigest();
+    await frequency("OFF");
+    await press(button("Save"));
+    await answer(puts()[1]);
+    await answer(puts()[0]);
+    expect(server.store[A].digest_frequency).toBe("OFF");
+    expect(on("Digest")).toBe(false);
+  });
+
+  it("reads after the older save when the save of the dialog is refused", async () => {
+    await press(toggle("Digest"));
+    await openDigest();
+    await frequency("WEEKLY");
+    await press(button("Save"));
+    await fail(puts()[1], 403);
+    await answer(puts()[0]);
+    expect(server.store[A].digest_frequency).toBe("DAILY");
+    expect(on("Digest")).toBe(true);
   });
 });
 

@@ -7,6 +7,7 @@ import asyncio
 import functools
 import json
 import re
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import UTC, datetime, timezone
@@ -105,9 +106,11 @@ from gateway.routes.email.signature import (
     strip_signature_text,
 )
 from gateway.routes.email.transport.send import (
+    SEND_MAX_S,
     ArtifactAttachment,
     SendAttachment,
     _as_uuid,
+    _sent_in_time,
     load_artifact_attachments,
     reply_row_match,
 )
@@ -3665,6 +3668,38 @@ def _file_not_attached() -> Iterator[None]:
         ) from exc
 
 
+#: The most seconds that a draft send may take to write the signed draft (task
+#: 7265). Gmail reads the files back and takes them again there. A send that
+#: starts after the Next proxy gave up would go twice when the member tries again.
+#: The sign-in, the read of the HTML and the send itself take the rest of the 120 s.
+SIGN_MAX_S = 60.0
+#: The most seconds that a draft save may take, with the read of its pasted
+#: files. The Next proxy gives up at 120 s, and the store of the row comes after.
+SAVE_MAX_S = 100.0
+#: "Refresh", because the provider can take the write and then answer late. The
+#: draft then has a new id, and the next sync finds it. A save must not say it:
+#: the picked files are in the page only, and a refresh drops them.
+SIGN_TOO_SLOW_DETAIL = (
+    "The mail provider was too slow, so the mail was not sent. "
+    "Refresh the page, then try again.")
+SAVE_TOO_SLOW_DETAIL = (
+    "The mail provider was too slow to save this draft. Nothing was sent. "
+    "Keep this window open, and try again in a minute.")
+
+
+@asynccontextmanager
+async def _in_time(seconds: float, detail: str) -> AsyncIterator[None]:
+    """Answer 504 with *detail* when the block takes longer than *seconds*."""
+    limit = asyncio.timeout(seconds)
+    try:
+        async with limit:
+            yield
+    except TimeoutError as exc:
+        if not limit.expired():
+            raise
+        raise HTTPException(status_code=504, detail=detail) from exc
+
+
 #: The answer when the provider cannot take a mail of its size (EM-G3c-1).
 MAIL_TOO_LARGE_DETAIL = "This mail is too large to send."
 
@@ -3677,9 +3712,10 @@ def _mail_too_large() -> Iterator[None]:
     sibling of :func:`_file_not_attached`. Gmail raises
     ``ProviderMailTooLarge`` before its write, or on a 413 of Google. The
     detail is a string, as in each error of this package. The raise comes
-    before ``_upsert_local_draft``, so a save writes no local row. Outlook and
-    IMAP never raise it. ``transport/send.py`` uses it too, through an import
-    in the route, because this module imports that one."""
+    before ``_upsert_local_draft``, so a save writes no local row. Outlook
+    and SMTP raise it for a size refusal too (task 7265). ``transport/send.py``
+    uses it through an import in the route, because this module imports that
+    one."""
     try:
         yield
     except ProviderMailTooLarge as exc:
@@ -4414,7 +4450,9 @@ async def _pasted_files(
             db, req.account_id, user.email or "anonymous", level="send")
         if req.draft_id and req.expect_digest:
             await _refuse_changed_draft(db, req)
-    return await owned_attachment_files(user, mail_ids)
+    return await owned_attachment_files(
+        user, mail_ids,
+        held=sum(len(a.content_b64) * 3 // 4 for a in req.attachments or []))
 
 
 #: The turn of each draft that a save writes now, for each event loop. The
@@ -4688,6 +4726,7 @@ async def upsert_draft(
     EM-T4a-4 slice 4b (task 599): one block reads, then NO session is open while
     the provider signs in and takes the draft, and a new block stores the row.
     :func:`_save_turn` puts two saves of one draft in turn."""
+    save_by = time.monotonic() + SAVE_MAX_S  # the read of pasted files counts
     _refuse_bad_draft_id(req.draft_id)
     if req.from_chat:
         req = _chat_draft_text(req)
@@ -4711,8 +4750,9 @@ async def upsert_draft(
         async with signed_in_provider(
             read.provider, read.store, req.account_id, refused=SIGN_IN_REFUSED,
         ):
-            provider_id, html_state = await _write_draft_save(
-                req, read, cc=cc, bcc=bcc, atts=atts)
+            async with _in_time(save_by - time.monotonic(), SAVE_TOO_SLOW_DETAIL):
+                provider_id, html_state = await _write_draft_save(
+                    req, read, cc=cc, bcc=bcc, atts=atts)
             # Inside this block: its end can wait for the token store.
             saved = await _store_draft_save(
                 req, read, provider_id, cc=cc, bcc=bcc, has_files=bool(atts))
@@ -5183,6 +5223,7 @@ async def send_draft_endpoint(
     """Send an existing draft natively (Drafts → Sent, no duplicate) and drop the
     local draft row. Falls back to send-new-then-trash for providers without a
     native send-draft primitive."""
+    send_by = time.monotonic() + SEND_MAX_S  # task 7265
     _refuse_bad_draft_id(req.draft_id)
     async with _tenant_session() as db:
         await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
@@ -5310,15 +5351,16 @@ async def send_draft_endpoint(
                     with _draft_changed_upstream(), _mail_too_large():
                         # No ``attachments``: Outlook keeps the files of its
                         # draft, and Gmail reads them back from its draft.
-                        with _gmail_refused(
-                                provider, route="draft_sign", updating=True):
-                            signed_id = await provider.update_draft(
-                                drow.provider_message_id, to=send_to,
-                                cc=send_cc, bcc=send_bcc,
-                                subject=drow.subject or None,
-                                body_text=send_text, body_html=send_html,
-                                thread_id=drow.thread_id or None,
-                            ) or drow.provider_message_id
+                        async with _in_time(SIGN_MAX_S, SIGN_TOO_SLOW_DETAIL):
+                            with _gmail_refused(
+                                    provider, route="draft_sign", updating=True):
+                                signed_id = await provider.update_draft(
+                                    drow.provider_message_id, to=send_to,
+                                    cc=send_cc, bcc=send_bcc,
+                                    subject=drow.subject or None,
+                                    body_text=send_text, body_html=send_html,
+                                    thread_id=drow.thread_id or None,
+                                ) or drow.provider_message_id
                         # Gmail gives the draft a new message id at each
                         # update, so the send takes the id that the update
                         # returns (EM-G3a E-A1). The row moves to it, and the
@@ -5328,7 +5370,8 @@ async def send_draft_endpoint(
                         if signed_id != drow.provider_message_id:
                             await _commit_draft_move(
                                 req.account_id, req.draft_id, signed_id)
-                        await provider.send_draft(signed_id)
+                        with _sent_in_time(provider, send_by):
+                            await provider.send_draft(signed_id)
                 except NotImplementedError:
                     await _send_new_and_trash()
             else:
@@ -5336,7 +5379,8 @@ async def send_draft_endpoint(
                     if req.expect is not None:
                         await _check_provider_recipients(
                             provider, drow.provider_message_id, req.expect)
-                    with _draft_changed_upstream():
+                    with (_draft_changed_upstream(), _mail_too_large(),
+                          _sent_in_time(provider, send_by)):
                         await provider.send_draft(drow.provider_message_id)
                 except NotImplementedError:
                     await _send_new_and_trash()

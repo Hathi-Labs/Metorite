@@ -13,6 +13,7 @@
  */
 import { NextResponse, type NextRequest } from "next/server";
 import { GATEWAY_URL, gatewayFetch, gatewayHeaders, requireIdentity } from "@/lib/gateway";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 /** A profile is at most 6,000 characters. The cap stops a body the gateway would refuse. */
 const MAX_BODY = 16_384;
@@ -56,7 +57,7 @@ export async function relay(
       const value = res.headers.get(name);
       if (value) headers[name] = value;
     }
-    return new Response(text, { status: res.status, headers });
+    return new Response(text, { status: res.status, headers: fileHeaders(headers) });
   } catch {
     return NextResponse.json({ detail: "assistant_profile_unavailable" }, { status: 502 });
   }

@@ -236,7 +236,8 @@ export function spaceTiles(summary: NodeSummary): SpaceTile[] {
     if (child.tasks === 0) {
       parts.push("No tasks yet");
     } else {
-      parts.push(`${child.overdue} overdue`);
+      // `overdue` keeps the work of a finished project, for the report.
+      parts.push(`${child.overdue_live ?? child.overdue} overdue`);
       const progress = { tasks: child.tasks, done: child.by_category.done ?? 0, cancelled: child.by_category.cancelled ?? 0 };
       parts.push(`${completionPercent(progress)}% done`);
     }

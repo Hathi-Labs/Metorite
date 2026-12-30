@@ -135,6 +135,7 @@ from gateway.routes.crm.fill_rank import (
 from gateway.routes.crm.flags import (
     bulk_edit_allowed,
     cohorts_allowed,
+    company_map_allowed,
     crm_mirror_allowed,
     explore_allowed,
     flow_allowed,
@@ -639,6 +640,12 @@ class CrmModeModel(BaseModel):
     task_links: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: MAP-10 (task 7112): ``true`` when ``COMPANY_MAP_ORGS`` shows the "Sales map".
+    #: A Mirror CRM leaves it OUT, because the route of the map refuses it (409).
+    #: That route checks the flag, the access rule and the mode again.
+    company_map: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 10b (task 6195): ``true`` when ``CRM_LEAD_ASSIGN_ORGS`` lets the admins
     #: of this Native CRM set the rules of a new lead's owner. Each other CRM
     #: leaves it OUT. Each route checks the flag and the admin again.
@@ -740,6 +747,7 @@ async def get_crm_mode(
         lead_points=True if mode == "native" and lead_points_allowed(org) else None,
         prices=(True if mode == "native" and prices_allowed(org) and products_allowed(org)
                 else None),
+        company_map=True if mode != "mirror" and company_map_allowed(org) else None,
         task_links=True if task_links_allowed(org) else None,
         lead_assign=True if mode == "native" and lead_assign_allowed(org) else None,
         form_studio=True if mode == "native" and form_studio_allowed(org) else None,

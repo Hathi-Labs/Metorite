@@ -14,6 +14,8 @@ Mutations (R7). Each one turns the named tests red:
   ``row_is_stored_before_the_token``.
 * Drop the second run of ``_store_draft_save``: ``runs_once_more``.
 * Give the move a session of its own: ``no_part_of_the_row``.
+* Take ``_in_time`` out of ``upsert_draft``: ``takes_too_long`` and ``limit_of_a_save``.
+* Count ``save_by`` from inside the turn: ``limit_of_a_save``.
 
 Run: ``uv run pytest tests/unit/test_email_draft_save_no_session_r8.py -q``
 """
@@ -436,6 +438,47 @@ async def test_r8_a_failed_save_gives_its_turn_back(w) -> None:
     w.sender.error = None
     async with asyncio.timeout(5):
         assert (await w.save(draft_id=w.draft))["id"] == w.draft
+
+
+@pytest.mark.parametrize("name", SAVES)
+async def test_r8_a_save_that_takes_too_long_stores_nothing(w, name) -> None:
+    """Task 7265: a slow provider ends the save with 504. No row changes, no
+    session stays open, the rotated token lands, and the turn is free."""
+    w.mail.dirty = True
+    fields = _fields(w, name)
+    before = [tuple(r) for r in _drafts(w)]
+
+    async def _hangs(_kw: Any) -> None:
+        await asyncio.sleep(30)
+
+    w.sender.during = _hangs
+    with w.patch.context() as limit:
+        limit.setattr(drafting, "SAVE_MAX_S", 1.0)
+        async with asyncio.timeout(15):
+            with pytest.raises(HTTPException) as caught:
+                await w.save(**fields)
+    assert (caught.value.status_code, caught.value.detail) == (
+        504, drafting.SAVE_TOO_SLOW_DETAIL)
+    assert w.sender.writes == [] and [tuple(r) for r in _drafts(w)] == before
+    assert w.mail.open_sessions == 0 and "rotated" in _token(w)
+    w.sender.during = None
+    async with asyncio.timeout(15):
+        assert (await w.save(**fields))["id"]
+
+
+async def test_r8_the_wait_for_a_turn_counts_in_the_limit_of_a_save(w) -> None:
+    """The Next proxy counts from the request, so the limit does too."""
+    w.patch.setattr(drafting, "SAVE_MAX_S", 1.0)
+
+    async def _slow(_kw: Any) -> None:
+        await asyncio.sleep(0.7)
+
+    w.sender.during = _slow
+    async with h.as_app(w.p, w.org):
+        got = await asyncio.gather(
+            *(w.raw(draft_id=w.draft) for _ in range(2)), return_exceptions=True)
+    late = [g for g in got if isinstance(g, HTTPException)]
+    assert [g.status_code for g in late] == [504] and len(w.sender.writes) == 1
 
 
 async def test_r8_an_old_digest_after_the_save_before_it_is_412(w) -> None:

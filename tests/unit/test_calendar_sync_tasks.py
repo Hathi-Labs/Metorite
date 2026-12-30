@@ -722,6 +722,31 @@ async def test_r8_a_task_in_an_archived_project_goes_out_no_more(world):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["done", "stopped"])
+async def test_r8_a_finished_project_deletes_the_event_and_a_reopen_makes_it_again(world, state):
+    """Task 7122 (`project_management_app.md` §9.8.5). The block row itself
+    does not move, so the reopen sends the same time."""
+    fake = FakeProvider()
+
+    def run_state(value: str) -> None:
+        with world.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_projects SET status = :s "
+                           "WHERE lower(personal_owner) = :m"), {"m": ALICE, "s": value})
+
+    async with _in(world, world.org_a):
+        tid = await _task(world.org_a, ALICE, "In a finished project", T0)
+        await _pass(world, world.org_a, world.conn["a"], fake)
+        assert len(_links(world, world.org_a)) == 1
+        run_state(state)
+        s = await _pass(world, world.org_a, world.conn["a"], fake, NOW + timedelta(minutes=1))
+        assert (s.deleted, s.created) == (1, 0) and _links(world, world.org_a) == []
+        assert (await _block(world.org_a, ALICE, tid)).scheduled_start == T0
+        run_state("active")
+        s = await _pass(world, world.org_a, world.conn["a"], fake, NOW + timedelta(minutes=2))
+        assert (s.deleted, s.created) == (0, 1) and len(_links(world, world.org_a)) == 1
+
+
+@pytest.mark.asyncio
 async def test_r8_a_young_link_is_not_unscheduled_by_a_full_list(world):
     fake = FakeProvider()
     async with _in(world, world.org_a):

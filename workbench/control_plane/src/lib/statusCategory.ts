@@ -143,6 +143,14 @@ export const CLOSING_CATEGORIES: ReadonlySet<string> = new Set([
   "cancelled",
 ]);
 
+/** Every stage that does not close a task. Triage stays out on the server. */
+export const OPEN_CATEGORIES: readonly string[] = STATUS_CATEGORIES.filter(
+  (category) => !CLOSING_CATEGORIES.has(category),
+);
+
+/** The value of the Stage filter that keeps each open task (`status_category`). */
+export const NOT_FINISHED = OPEN_CATEGORIES.join(",");
+
 /** True when a lane in this category finishes the task that reaches it. */
 export function closesTask(category: string): boolean {
   return CLOSING_CATEGORIES.has(category);

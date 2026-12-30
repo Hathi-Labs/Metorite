@@ -754,6 +754,41 @@ still wins. Fence: `tests/unit/test_adaptive_tier.py`.
 The cost: the email assistant now runs each turn on `tier-powerful`, short
 turns too. The owner chose that default on 2026-10-22.
 
+### 4.3b The books of a company (task 7226)
+
+Built dark on 2026-12-29 behind `AI_ACCOUNTING_TIER_ORGS`. Questions for a total
+failed on `tier-balanced`, and the same question passed on `tier-powerful`. Most
+of them have fewer than 12 words, so the turn question never saw them (§4.3).
+
+- **The rule.** A turn is a books turn when both facts hold. The run holds a tool
+  of an accounting connector (`business-central` or `tally`). The message asks
+  for the figures (`tier_policy.asks_for_books`).
+- **The words decide, with no model.** A word such as "invoice" or "profit" is
+  enough. A word such as "sales" or "balance" also needs a measure, a digit or a
+  period. A word such as "customer", or a document number, needs a measure word.
+  "Paid" and "bought" need a period.
+- **What does not count.** A clock time, a web address and a file path are not
+  digits. A word of another subject, such as "task" or "leave", wins over all but
+  "invoice" words and "sales" words. The lists hold English and some Hinglish, and they miss some
+  questions. Such a turn keeps its tier of before.
+- **A follow-up counts.** A short message, such as "and for 27 Dec?", goes on with
+  a message that asked for the books. So does a short reply to a question of the
+  assistant. The rule looks back over at most 6 messages of the member.
+- **The limit.** The rule reads the history that the request sends, as the web chat
+  does. A caller that sends no history gets no follow-up rule.
+- **The effect.** A `chat` turn reads as `analysis`. So it takes `tier-powerful`,
+  and `reasoning_off` does not turn its thinking off. Each other kind stays.
+- **One model for each turn** still holds. The words are known before the first
+  request, so the parallel start begins on that tier too.
+- **The cost.** A greeting, a thank-you and a question that names no figure of the
+  books keep their tier. So does each chat with no such connector. A wrong match
+  costs one turn on `tier-powerful`.
+- **It needs `AI_TIER_ROUTING`** for the agent. Without it, the flag does nothing.
+- **The log.** `ai_route.books_turn` holds the agent, the run and `source`
+  (`words` or `follow_up`). It holds no word of the message.
+
+Fence: `tests/unit/test_accounting_tier.py`.
+
 ### 4.4 Tool hints
 
 `tier_policy.TOOL_HINTS` maps a tool name to a kind. Examples:
@@ -1267,6 +1302,9 @@ needs restoring.
   (task 3592). It is a comma list of organization ids, or `*`. Empty means
   OFF. The one reader is `tier_policy.turn_kind_nowait_on`, and it fails
   closed. A reload applies a change (`docs/flag_reload.md`).
+- **`AI_ACCOUNTING_TIER_ORGS`**, setting `ai_accounting_tier_orgs: str = ""`
+  (task 7226). It is a comma list of organization ids, or `*`. Empty means OFF.
+  The one reader is `tier_policy.accounting_tier_on`, and it fails closed (§4.3b).
 - The UI flag must not turn on before the backend flag covers the agents the
   chat shows. A member with no picker and no policy gets Balanced for every
   step, which is today's real behaviour (§2.2). So the wrong order is safe,
@@ -1315,6 +1353,7 @@ needs restoring.
 | An existing `/chat` conversation keeps its own agent, and `?agent=` stays | `src/lib/tierRoutingControls.test.ts` | vitest |
 | The member's words give `thinking`, never `max`, in the SAME turn-kind request. A short message sends no request | `tests/unit/test_tier_policy_effort_from_text.py` | pytest |
 | The parallel start restarts only before the first output, cancels the first request cleanly, and changes nothing with the flag off | `tests/unit/test_turn_kind_parallel.py` | pytest |
+| A question about the books of an accounting connector takes `tier-powerful`, and each other turn keeps its tier | `tests/unit/test_accounting_tier.py` | pytest |
 | A delegated run of a listed org asks no turn kind, every other run asks as before, and `ai_route.turn_kind` logs `waited_ms` | `tests/unit/test_turn_kind_nowait.py` | pytest |
 
 ---

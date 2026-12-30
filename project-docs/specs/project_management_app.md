@@ -12,7 +12,11 @@
 > only task store, and `routes/projects/personal.py` is the lens Tasks renders.
 
 > **Product:** Metorite · **Feature:** Projects (the primary work-management
-> module, sliced into every other Center) · **Created:** 2026-08-05 · **Updated: 2026-12-01**
+> module, sliced into every other Center) · **Created:** 2026-08-05 · **Updated: 2026-12-29**
+> 📋 **LOG PLANNED 2026-12-29** (§3.8a, D288, task 7162). A change log that the database writes, and it survives a delete for one year.
+> LOG-1 to LOG-8 are open. LOG-1 shows the project history that is already saved, and it needs no migration.
+> 🟢 **Task 7122 BUILT 2026-12-29, not merged** (§9.8.5a, no flag, no migration). A Done or Stopped project takes its
+> open tasks off each member's lists. The paused half of §9.8.5 stays open.
 > 🟢 **Task 6850 BUILT 2026-12-25, not merged** (§12.4, no flag). Two first captures of a member at once make one personal project.
 > 🟢 **H-444 gap 1 BUILT 2026-12-01, not merged** (§6.4, task 4693). A cap limits the live dispatched runs of a member.
 > It holds across gateway workers, because it counts rows of the new table `pm_agent_dispatch_runs` (migration 575). No flag.
@@ -602,6 +606,238 @@ partition the stream so nothing can fall out of both. `total` is narrowed with t
 because the panel's "Show N older" is computed from it. Each list paginates separately —
 one `all` page of 50 on a busy task is 48 field changes and two comments, and splitting
 that in the browser shows two while claiming fifty.
+
+**This table is the feed of members, and it is not the permanent record.** Its rows go with
+the task or the project. §3.8a owns the change log, which stays for one year after a delete (D288).
+
+### 3.8a The change log: who changed a project or a task, kept for one year (LOG, task 7162, 2026-12-29)
+
+**Status: ACTIVE (D288).** The owner approved the plan in chat on 2026-12-29 with "approve the change log plan". Nothing is built yet. §3.8a.12 holds the slices, and §3.8a.14 the non-goals. Verified against code on 2026-12-29 (main c232db4142).
+
+**Intent page.** `project-docs/research/project_change_log_2026-12/README.md`.
+
+#### 3.8a.1 The owner's ask
+
+```text
+"we should log who created the project, made changes to the project, etc., as well as the individual tasks in the project"
+"This log has to be saved somewhere for us to later debug how projets/tasks was saved"
+```
+
+**The plan has four steps.** Step 1 shows the history that is already saved. Step 2 makes the database save every change to projects, tasks, assignees and sharing. Step 3 adds statuses, custom fields, tags, links and repeating tasks. Step 4 gives admins a lookup of deleted work, and it removes old entries.
+
+#### 3.8a.2 What exists, and what is missing (read from the code, 2026-12-29)
+
+| Part | Today | Missing |
+|---|---|---|
+| Project history | `create_node`, `patch_node`, `move_node`, convert, archive and the Share routes write project rows to `pm_activities` | No route lists them. The task timeline reads rows of one task only |
+| A delete | `pm_activities` goes with its task or project (`ON DELETE CASCADE`). `delete_node` (`tree.py`) and `delete_task_in` (`tasks.py`) write no row | Who deleted it, and what it held |
+| The tombstone | `pm_task_tombstones` keeps the task id, the number and the time | `deleted_by` is always empty. Migration 168 reads `app.actor`, and nothing sets it |
+| Tags | `bulk.py` and the rename, merge and delete of `tags.py` change `pm_tasks.tags` with no row | Each changed task |
+| Statuses and fields | `patch_status` changes a status with no row. `delete_status`, the status-set switch and `delete_field` change many tasks, with no row for each task | The change, and each changed task |
+| Automatic access | `grant_creator`, `grant_lead`, `grant_personal_owner` and the maker in `item_lens.py` write no row. `authority.py` does write one when an assign adds a person | Each grant |
+| Repeating tasks | `set_recurrence` and `clear_recurrence` write no row | The rule before and after |
+| Undo of an import | `import_discard.py` deletes tasks, projects and `pm_activities` rows | All of it |
+| The text of a task | A run of edits of `description` folds into one row, with no time limit, until another act comes between (`_folds_into`) | The versions between |
+
+#### 3.8a.3 The store: `pm_change_log`
+
+One new table, in a migration at the next free number. It takes the shape of the Change record block (`building_blocks.md` §2, D164.5), as `crm_change_log` does. It has no foreign key to a project or a task, so a delete cannot take its rows.
+
+| Column | What it holds |
+|---|---|
+| `seq` | The key: a growing number. It gives the order inside one transaction. No route sends it. `next` is an opaque cursor, because a gap in the numbers shows how much hidden work exists |
+| `organization_id` | The tenant, with `ON DELETE CASCADE` from `organization`. The trigger copies it from the changed row |
+| `at`, `tx_id` | The clock at the write, and the id of the transaction. One act that changes many rows has one `tx_id` |
+| `entity`, `entity_id`, `entity_key` | `project`, `grant`, `task` or `assignee`, and the kinds of LOG-5. `entity_key` holds the person or group of a grant or an assignee |
+| `project_id`, `task_id` | What the row is about. Plain ids with no reference |
+| `action` | `create`, `change`, `delete`, `became_shared` or `became_private` |
+| `actor`, `on_behalf_of` | An address, `agent:<name>` or `system:<name>`. Empty when nobody is known. `on_behalf_of` is the member of a dispatched run |
+| `channel`, `stamp` | `app`, `chat`, `agent`, `import`, `automation` or `direct`. `stamp` keeps the raw `X-Actor-Via` value |
+| `db_role` | `session_user`. It names the login of a direct fix |
+| `before`, `after` | JSON objects. A create has no `before`, and a delete has no `after`. A change holds only the changed columns |
+| `labels` | The names at that time: the title, the human id, the project, the status and the type. So a row reads well after a delete |
+| `cut` | The columns whose value was too long (§3.8a.6) |
+| `is_private`, `private_owner` | §3.8a.7 |
+
+**The indexes.** `(organization_id, task_id, seq)`, `(organization_id, project_id, seq)`, `(organization_id, at)`, and `(organization_id, at)` for the delete rows only.
+
+**The write right.** Only the trigger function `pm_change_log_write` (new) writes the table. No route, tool or script inserts a row. The function runs with the rights of the writer, as migration 168 does.
+
+**A row never changes.** The trigger `pm_change_log_guard` (new) refuses each UPDATE. It refuses a DELETE of a row younger than 365 days, unless the organization itself is gone.
+
+**Undo.** The log has none. It is a record and not a bin, and no route restores from it. A restore of deleted work needs a new plan from the owner.
+
+#### 3.8a.4 How the person and the channel reach the trigger
+
+**One place sets them.** `tenant_session()` in `packages/acb_common/acb_common/db.py` sets `app.tenant_id` with one `set_config` statement. LOG-2 adds `app.actor`, `app.on_behalf_of`, `app.channel` and `app.stamp` to that statement. So a session costs no more round trips.
+
+1. **The source.** `bind_actor()` (new) sits beside `bind_tenant()`. `_with_resolved_access` in `acb_auth/deps.py` calls it where it binds the tenant, with the signed-in address. That function does not know the agent, the sandbox or the connection yet. So the final actor, channel and stamp are bound at the end of `get_current_user`, for each of its branches. No header, body or query names the actor.
+2. **One stamp variable.** `ACTOR_VIA` moves from `routes/projects/core.py` to `acb_common/db.py`, and `core.py` imports it. Its writers do not change. The rules of `capture_actor_via` move into the auth dependency, so a write from Email, Tasks or Notes gets a channel too.
+3. **The channel.** The import job and the discard bind `import`. `chat:` reads as `chat`. `mcp:` and `dispatch:` read as `agent`, and a dispatched run has the actor `agent:<name>`. The stamps `github` and `whatsapp` read as `automation`. A member with any other stamp, or none, reads as `app`.
+4. **A pooled connection.** The settings are local to the transaction, so the next borrower never gets them. Each session sets all of them, empty ones too. A commit inside the block ends them, and it ends the tenant too, so a later write in that block is refused as today. `clear_tenant()` and `release_tenant()` also end the actor of a request.
+5. **A session that is already open.** A writer that changes the actor or the stamp inside a session, as `github_issues.py` does, calls `set_session_actor(db)` (new).
+6. **A background job.** A job binds its own name, such as `system:github`, or the member who started it. A job that binds no name gets an empty actor and the channel `automation`.
+7. **A direct SQL fix.** No session of ours ran, so `app.channel` is not set. Not set means NULL or an empty string, because a reused connection gives an empty string after a commit. Read each setting with `nullif(current_setting(..., true), '')`. The trigger then writes `direct`, and `db_role` names the login. The person may name themselves first, inside `BEGIN`, with `SELECT set_config('app.actor', 'fix:<name>', true)`.
+8. **An unknown actor** reads "Unknown person" on a screen, with the channel and the time. The log never guesses a name.
+
+After LOG-2, migration 168 fills `pm_task_tombstones.deleted_by` for new deletes with no other change.
+
+#### 3.8a.5 The triggers
+
+1. **Create and change.** Two `AFTER` triggers, one for INSERT and one for UPDATE, run once for each statement. Each reads its rows as a set, and it writes all log rows with one INSERT. Postgres refuses one trigger for both events here. So a tag delete over 500 tasks adds one INSERT, and not 500. The bulk door writes task by task, so it gets one small INSERT for each write, and no new round trip.
+2. **Delete.** One `BEFORE DELETE` trigger for each row writes the full row. The task row also carries its assignees, and the project row carries its grants. The database removes those children by itself after that. The trigger of a child looks for its parent row first. A missing parent means a cascade, so the trigger writes nothing. A parent that is still there means a direct unassign or a direct revoke, so it writes a row. Migration 168 measured the same fact for an organization. The project row also carries its statuses and types from LOG-4, because the database removes them before the tasks. The task trigger reads each label from its own table first, by `status_id` and `type_id`. If that row is gone, it finds the id in the statuses and types of any project `delete` row with the same `tx_id`. A subproject often uses the statuses of a parent, so the row of its own project is not enough. A shared row never takes a label from a private project row. LOG-5 adds the epic contract and the repeat rule to the task row, and the fields and tags to the project row. A link still writes its row when one of its two tasks stays.
+3. **Why before.** A project delete removes its tasks. At that moment the project row is gone, so a task trigger cannot read it. The project has its `delete` row already, with the same `tx_id`, and the task trigger reads the name and the privacy there. An older row of the project is never the source.
+4. **With the change, or not at all.** The log row is in the transaction of the change. A change that rolls back leaves no log row, and a change that commits always has one.
+5. **It must not stop a normal write.** The function shortens each long value. An actor over 320 characters is cut, and a channel that is not empty and not known becomes `app`. An empty channel is `direct`. The table has no size CHECK.
+6. **An organization delete** writes no row. The function stops when the `organization` row is gone, as in migration 168.
+7. **The off switch.** The write has no flag, because the database cannot read our flags and a direct fix must be saved too. If a trigger breaks writes, the operator runs `ALTER TABLE <table> DISABLE TRIGGER <name>`. The migration file names each statement.
+
+#### 3.8a.6 What the log saves, and what it leaves out
+
+- **Each column is saved unless the trigger names it as left out.** So a new column is saved by default, and the fence asks its author to decide.
+- **Left out of `pm_tasks`:** `updated_at`, `fields_at`, `recurrence_spawned_at`, `check_last_run_at`, `check_last_result`, `check_last_evidence` and the ClickUp sync columns.
+- **Left out of the other tables:** `updated_at`, `position` and the ClickUp sync columns.
+- An update that changes only left-out columns writes no row. A comment moves only `updated_at`, so it writes none.
+- **Secrets.** No logged table has a credential column, and no such column may be added to the log. The log cannot see a password that a person types in a task. That text is in the log for a year, as it was in the task.
+- **Size.** A text value keeps its first 100,000 characters. A JSON value over 100,000 characters keeps its keys only. `cut` names the column and its full length.
+- **The reduced copy of production.** `infra/staging/minimise.sql` empties `pm_change_log` before its first delete and again before its token check. Without that, one token in a task text stops the nightly export.
+
+**Not in the log.** Comments, files, watchers, personal plans (`pm_task_personal`), views, cycles, agent runs and GitHub mirrors have no log row. So a deleted task loses its comments and its files, as today. The exempt list of the fence holds each table with its reason.
+
+#### 3.8a.7 Private work stays private, also after it is gone
+
+**Private** means the work sits in a project with a `personal_owner` or a `sealed_at`. A sealed tree is the closed personal tree of a member who left, and no admin reads it (D63). That is the test of `_TENANT_PROJECTS_SQL` in `core.py` (D-OP-15). A project that only its members can open is a shared project here, because an admin reads it today.
+
+1. **The row decides alone.** The trigger reads `personal_owner` and `sealed_at` of the project at the time of the change, and it writes `is_private` and `private_owner`. No later read needs the project or the task.
+2. **When in doubt, private.** This rule applies only when the row names a project. If the trigger then finds neither the project nor the `delete` row of that project with the same `tx_id`, it writes `is_private = true` with no owner. A tag, a type or a field with no `project_id` belongs to the whole organization, and its row is shared.
+3. **A link** is private when one of its two tasks is private. A shared row holds no name of a private thing. It then keeps the id and no label.
+4. **Private to shared** (`move_task`). The trigger writes two rows. One private row holds both sides. One shared row, `became_shared`, holds only the task as it is now. Older rows stay private. A project whose private answer changes, by `personal_owner` or `sealed_at`, follows the same rule.
+5. **Shared to private.** `assert_move_keeps_privacy` refuses this for a move. Two ways stay: a direct fix, and the seal of a personal tree (`seal_personal_tree` in `seal.py`), which can seal a shared node inside it. The trigger writes a private row with both sides. It also writes a shared row, `became_private`, with only the old side. Rows from the shared time stay shared, because the team saw them.
+6. **The database holds the rule.** The table has FORCE row level security with the normal tenant policy. A second, restrictive policy is `FOR SELECT` only, and it hides each private row from each read of the app. It does not bind an INSERT, so the trigger can save a private row that its own session cannot read. The function uses no `RETURNING`, because that needs the read right. A DELETE that names a column needs the read right too. So the retention job sets `app.change_log_all`, and so does the script with `--private`. No other code sets it.
+7. **Nobody in the app reads a private row,** and that includes its owner. The owner still reads the timeline of a private task while it exists.
+8. **This is not a third visibility mechanism** (D12). It grants nothing and names no person or group. It only removes rows from every app reader. Who may open the lookup stays a permission check in the route.
+
+#### 3.8a.8 The log is not a second feed
+
+`pm_activities` stays the ONE feed that members read (§3.8). Its writers do not change. The project history of step 1 reads `pm_activities`, and it never reads the log. The log answers two questions only: "who deleted this?" for an admin, and "how was this saved?" for the person who runs the database. No analytics, search, chat context, My Day card or report reads it.
+
+#### 3.8a.9 Who reads what, and the request shapes
+
+| Read | Who | Private work |
+|---|---|---|
+| Project history (step 1) | Each member who can open the project (`load_visible_project`) | The owner sees their own. Nobody else sees it |
+| Lookup of deleted work (step 4) | A member with both `admin:access:manage` and `data:org:read`, which an admin holds. Any other member gets 403 in words | Never. A private item answers 404, as an unknown id does |
+| The script (step 2) | A person who has the database login today. Not the Operator Console (D64.5) | Only with `--private` |
+
+**`GET /projects/nodes/{project_id}/history?before=&limit=`** (LOG-1). `limit` is 50 by default and 100 at most. `before` is the `next` value of the last answer.
+
+- The answer holds `created_by`, `created_at`, `lead`, `rows` and `next`. A person is an address and a name.
+- A row holds `id`, `at`, `by`, `via`, `text` and `changes` (`label`, `old`, `new`). The server makes `text` in plain words.
+- It sends no other key of `meta`. A move says "Moved the project" and names no parent, because the reader may not see it.
+- An archived project still answers. With the flag off, the route answers 404.
+
+**`GET /projects/deleted?kind=&q=&by=&since=&until=&before=&limit=`** (LOG-6). `kind` is `project` or `task`. `q` searches the name and the human id. `by` is an address. With the flag off, both lookup routes answer 404.
+
+- A row holds `kind`, `id`, `name`, `ref`, `project_name`, `deleted_at`, `deleted_by`, `on_behalf_of` and `channel`.
+- A project row also holds the count of its tasks. A task that went with its project holds `deleted_with`, the name of that project.
+- Only a delete row that is shared is listed. So a task that was private at its delete is not found.
+
+**`GET /projects/deleted/{kind}/{id}?before=&limit=`** (LOG-6) gives the item as it was at its delete, and its shared changes, newest first.
+
+All three are reads, so no write contract exists. A call of an outside agent or of a dispatched run gets 404 on the two lookup routes. The one reader of the table is `routes/projects/change_log.py` (new).
+
+**The chat twin.** `project_history` (LOG-1) and `find_deleted_work` (LOG-6) are class A tools with a row in `acb_common/app_manifests/projects.py`. The routes decide who may read. Both are class X at the MCP door, because nobody asked for them there. Names and text go to the model as `untrusted_text`.
+
+**The flags.** `PROJECTS_HISTORY_ORGS` opens step 1. `PROJECTS_DELETED_LOOKUP_ORGS` opens the lookup. Both are empty by default, and both reload with no restart. The project flag of the router still applies.
+
+#### 3.8a.10 The screens
+
+**Project history.** The Overview of a project gets one line in its body. The header keeps its one plain line, and this section adds nothing to it (`one_projects_app.md` §9e, HDR-1). The line reads: "Created by Mahesh on 3 November · Lead: Priya · History". A click on History opens a `Modal`. The row menu of a project, a folder and a space has the same entry.
+
+- A row reads as a sentence: "Priya renamed the project", then "Launch → Launch 2027", then the time.
+- The channel shows only when it is not the app: "in chat", "by an agent", "by an import" or "automatically".
+- The empty state says "No changes yet." An error keeps the line and offers "Try again".
+
+**Deleted work.** Projects settings gets one more section in the Organization group (`projects_settings.md` §4.4). It has a search field, a choice of Projects or Tasks, a person and a date range. Each row says the name, who deleted it, when and how. A click opens the item as it was, and its changes.
+
+- A member who is not an admin sees the section and reads "Only an admin can look up deleted work."
+- The page says "Entries stay for one year. Private work is never shown here." It has no Restore button.
+- On a phone, both screens are full-width lists, and the filters open in a sheet.
+
+Every part comes from `DESIGN_SYSTEM.md`: `Modal`, `Input`, `SelectButton`, `SearchPicker`, `ShowMore`, `Badge` and `Skeleton`. `crm/components/ChangeHistory.tsx` is the model for a row.
+
+#### 3.8a.11 One year, and the rules of a delete
+
+- **Retention.** The daily job `jobs.prune` deletes each row older than 365 days. A hook in `worker.prune_hooks`, `gateway/change_log_prune.py` (new), does it, as `member_action_prune.py` does. It deletes 5,000 rows in one statement, and 20 such batches for each organization in a day. All prune hooks share one transaction, so this hook sets `app.change_log_all` back to an empty string before it returns.
+- ⚠️ `jobs.prune` runs only where `JOB_QUEUE` is on. LOG-8 is not done until its log line shows on production.
+- **Tombstones.** The same hook does not touch `pm_task_tombstones`. Their retention stays open (§11.27).
+- **An organization delete** removes its log rows with the cascade.
+- **A member purge** keeps the rows. "Purge the person, keep their work" is the rule (`colleague_onboarding.md`), and a purge deletes no `pm_` row (D63). LOG-3 adds the count to `_PURGE_KEEPS` and to its twin in `packages/acb_skills/acb_skills/org_admin_more_tools.py`. The count leaves out private rows, and the text says so.
+- **An erasure request.** No rule in the repo erases one person from `pm_` rows today. This section adds none. A row can hold a person's text for a year, and backups keep their own time (`backup_and_restore.md`).
+- **A data export.** No export of one organization exists yet (`saas_multitenancy.md`). When it is built, it must leave out private log rows, because an admin receives the file.
+- **The script.** `scripts/pm_change_log.py` (new, LOG-4) prints the story of one task or project by id, and the newest deletes of one organization. It only reads. It prints no private row unless the person gives `--private`. It asks for `--org` and `--reason`, and it refuses to run without them. Each run writes one line to the journal of the box: the login, the organization, the id, the reason and the `--private` choice. That line holds no task text.
+- **D64.5 stands.** No Metorite staff role and no console page reads the log. On an organization of a customer, a person runs the script only when the owner asks for it. Each demo uses a test project of our own organization.
+
+#### 3.8a.12 The slices
+
+| Slice | Task | Scope | Risk | Depends on | Fence |
+|---|---|---|---|---|---|
+| **LOG-1** | 7213 | Step 1. The history route, the line, the dialog and `project_history`. No migration. Dark behind `PROJECTS_HISTORY_ORGS` | STANDARD UI | None | `tests/unit/test_project_history_r8.py` (new), `projects/lib/projectHistory.test.ts` (new) |
+| **LOG-2** | 7214 | Step 2. §3.8a.4: the actor and the channel on each transaction, and the name of each job that writes a logged table. No migration | HIGH | None | `tests/unit/test_session_actor_r8.py` (new) |
+| **LOG-3** | 7215 | Step 2. The table, its two policies, the guard, the write function, and the triggers of `pm_projects` and `pm_project_grants`. Also `minimise.sql`, `_PURGE_KEEPS` and the coverage fence | HIGH, migration | LOG-2 live in an earlier release | `tests/unit/test_pm_change_log_r8.py` (new), `tests/unit/test_pm_change_log_coverage_r8.py` (new) |
+| **LOG-4** | 7216 | Step 2. The triggers of `pm_tasks` and `pm_task_assignees`, the statuses and types on the `delete` row of a project, the privacy rules on a move and on a cascade, and the script | HIGH, migration | LOG-3 | `tests/unit/test_pm_change_log_privacy_r8.py` (new) |
+| **LOG-5** | 7217 | Step 3. The triggers of `pm_task_statuses`, `pm_task_types`, `pm_custom_fields`, `pm_tags`, `pm_task_links`, `pm_recurrences` and `pm_epic_contracts` | HIGH, migration | LOG-4 | The fences of LOG-3 and LOG-4, extended |
+| **LOG-6** | 7218 | Step 4. The two lookup routes and `find_deleted_work`. Dark behind `PROJECTS_DELETED_LOOKUP_ORGS` | HIGH | LOG-4 | `tests/unit/test_deleted_work_r8.py` (new) |
+| **LOG-7** | 7219 | Step 4. The Deleted work section | STANDARD UI | LOG-6 | `projects/lib/deletedWork.test.ts` (new) |
+| **LOG-8** | 7220 | Step 4. The retention hook | HIGH | LOG-3 | `tests/unit/test_pm_change_log_prune_r8.py` (new) |
+
+**Done when.**
+
+- **LOG-1.** A project shows its maker, its lead and its changes. A member who cannot open the project gets 404. A move from a hidden parent names no parent.
+- **LOG-2.** Two requests on one pooled connection never share an actor. A job, a chat write, an agent write and a dispatched run each give the right pair. A task delete fills `deleted_by`. The count of statements for each session does not change.
+- **LOG-3.** A create, a rename, a new lead, a Share, an automatic grant, a move and a delete each write one row. A rollback writes none. A direct SQL change reads `direct`, also on a connection that ran a tenant session before. An UPDATE of the log fails. An organization can still be deleted. The export of `minimise.sql` passes with a token in a logged text.
+- **LOG-4.** Deleting a project with 3 levels keeps each task with its text, its people and its project name. Each task keeps its status name and its type name, also when a parent project owns them, and when only a subproject is deleted. An import discard does too. A comment writes no row. A tag delete over 500 tasks adds one INSERT. A bulk edit of 500 tasks and an import of 2,000 tasks each take at most 20% longer than before, for the whole request. If one takes longer, the builder stops and reports the numbers on the task before the merge.
+- **LOG-4, privacy.** Each case of §3.8a.7 holds after the project is gone: a private delete, a project cascade, both moves and a missing project. The app role creates, changes and deletes a private task with no error, and then it reads no row of that task. A sealed tree counts as private. A direct unassign writes a row, and a cascade writes no second row.
+- **LOG-5.** A change of an organization-wide tag is a shared row. A tag rename over 40 tasks writes one tag row and 40 task rows with one `tx_id`. A status delete shows where each task went.
+- **LOG-6.** An admin finds a deleted shared task and its deleter. A member gets 403. A private task, a task of another organization and an unknown id give the same 404. An agent gets 404.
+- **LOG-7.** `visual-review` passes at four widths, in light mode, at compact density and under a changed accent.
+- **LOG-8.** A row of 366 days goes, and a row of 364 days stays, private rows too. Another organization keeps its rows.
+
+**The commands and the gates.** Each backend slice runs `bash scripts/dev_db.sh` first, because an R8 test skips without a database. Each command starts with `uv run pytest -q -p no:cacheprovider`. The build of each slice is AGENT-SAFE.
+
+| Slice | The tests of the command | OWNER-GATE part |
+|---|---|---|
+| LOG-1 | `tests/unit/test_project_history_r8.py tests/unit/test_chat_parity.py tests/unit/test_projects_chat_coverage.py tests/unit/test_projects_ui_actions.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_flag_reload.py`. Then `npx tsc --noEmit && npx vitest run projectHistory` in `workbench/control_plane` | The flip of `PROJECTS_HISTORY_ORGS` |
+| LOG-2 | `tests/unit/test_session_actor_r8.py tests/unit/test_tenancy_boundary.py tests/unit/test_projects_actor_via.py tests/unit/test_tenant_request_binding.py` | None |
+| LOG-3 | `tests/unit/test_pm_change_log_r8.py tests/unit/test_pm_change_log_coverage_r8.py tests/unit/test_tenancy_boundary.py tests/unit/test_admin_member_purge.py tests/unit/test_org_admin_more_tools.py tests/unit/test_staging_minimise_r8.py` | None. The release applies the migration |
+| LOG-4, LOG-5 | The LOG-3 command and `tests/unit/test_pm_change_log_privacy_r8.py` | A run of the script on production |
+| LOG-6 | The LOG-1 command, with `tests/unit/test_deleted_work_r8.py` in place of the first file | The flip of `PROJECTS_DELETED_LOOKUP_ORGS` |
+| LOG-7 | `npx tsc --noEmit && npx vitest run deletedWork` in `workbench/control_plane` | None |
+| LOG-8 | `tests/unit/test_pm_change_log_prune_r8.py` | A flip of `JOB_QUEUE`, if it is off |
+
+**The coverage fence** (`test_pm_change_log_coverage_r8.py`) fails in each of these cases:
+
+1. A `pm_` table of the real database has no log trigger for insert, update and delete, and it is not on the exempt list with a reason. A table that waits for LOG-4 or LOG-5 names that slice.
+2. A logged table has a column that is on neither the saved list nor the left-out list of the test.
+3. A module writes a logged table and is not on the writer list. The list says for each one: a request, a job that binds a name, or exempt with a reason.
+4. Code outside the migrations turns a trigger off, empties a `pm_` table, sets `session_replication_role`, or names `pm_change_log` or `app.change_log_all` outside the known files.
+
+LOG-3 adds the table to `infra/postgres/generated/`. Each fence is advisory until its slice builds (R7).
+
+#### 3.8a.13 The ladder (D211)
+
+| Rung | The demo on production | Slices |
+|---|---|---|
+| **1. See who changed a project** (demo task 7221) | Open a project. Read who made it, who leads it and what changed | LOG-1 |
+| **2. Nothing gets lost** (demo task 7222) | Delete a test project with two tasks. The script then shows who deleted it, when, through what, and the text of both tasks | LOG-2, LOG-3, LOG-4 |
+| **3. Everything else** (demo task 7223) | Rename a tag and delete a status on a test project. The script shows each task that changed | LOG-5 |
+| **4. An admin finds deleted work** (demo task 7224) | Open Projects settings, then Deleted work. Find the test task by name and read who deleted it. Ask Mira the same question | LOG-6, LOG-7, LOG-8 |
+
+The first year of rows ends one year after LOG-3. So the demo of rung 4 shows the log line of the retention job, and the R8 test proves the delete.
+
+#### 3.8a.14 Out of scope
+
+A restore of deleted work. A log of who READ something. Comments and files of a deleted task. The change logs of CRM, Knowledge and email. A log before LOG-3 ships: the past cannot be made again. A lookup for project leads. An export of the log.
 
 ### 3.9 `pm_views` + `pm_view_task_positions` — saved views and manual order
 `pm_views`: `id` · `project_id NOT NULL REFERENCES pm_projects ON DELETE CASCADE` ·
@@ -4280,6 +4516,59 @@ otherwise author three times over.
 >   keeps its position, renders muted, and never draws an overdue edge.
 > * Due-date notifications are suppressed for non-running projects.
 
+#### 9.8.5a A Done or Stopped project takes its open tasks off each list 🟢
+
+**The ruling (owner, 2026-12-29, task 7122).** When a project is `done` or `stopped`, its open
+tasks and subtasks leave the lists of each member. A project below it counts too. The tasks
+stay in the project, and the message says so.
+
+**The rule is a filter on read (D-PM-26, D-PM-32).** Nothing writes a `pm_tasks` row. So a
+reopened project gives each task back, with its star, its lane and its plan.
+`core.on_lists_clause` is the one clause. Each reader of "my work" composes it.
+
+> **Done when:**
+> * An open task below a finished project is not in these places: My tasks, To sort, Waiting on
+>   someone, My Day, the calendar, the planner, the overdue counts, the due notices and the digests.
+> * The load of a person holds no such task: the person panel, People search, the assignee picker
+>   and the roster of the clarify prompt. The contexts of a member follow the same rule.
+> * The open count of each Area in the sidebar of My tasks follows the same rule. A project that
+>   the member leads counts 0 there, and its view says that its open tasks show only on its board.
+> * The Projects Home leaves this work out of "Overdue tasks", "Due in 7 days" and "Need attention".
+> * A finished task stays in the Done view. The archive view and the read of one task do not change.
+> * The act shows one message, and no dialog: "Website redesign is done. 3 open tasks left
+>   people's lists." It has the buttons "See them" and "Undo". With no open task, it says only
+>   "Website redesign is done." and it has "Undo".
+> * The count holds only the tasks that this member can see. It includes a task with no assignee.
+>   Undo restores the state before the act.
+> * A stopped project below an active one takes only its own tasks and the tasks below it. The
+>   tasks of the parent and of its other projects stay on the lists.
+> * The project shows a line that starts with "Not finished" while it has open tasks.
+> * An add or a move into a finished project works. The message then offers "Reopen project".
+>   A reopen sets the state `active`.
+> * When only a hidden parent is finished, the message says "This task shows only in Open child."
+>   It does not say why, and it offers no "Reopen project".
+> * The task events in a connected calendar go away, and they come back with a reopen.
+
+**These readers do not compose the clause, each for a reason.**
+
+* A project board and the read of one task. They show the project, and not a person's work.
+* The Load, Capacity and Pulse reports, the ranking of candidates and the digest of a team
+  channel. They use `reportable_with_ancestors_clause`, which leaves finished projects out.
+* The unassigned tasks of the People suggestions. They are no person's work.
+* The people who wait for access to a project (`member_switch.py`). The read covers all open
+  tasks of one tree.
+* The agent-run machinery, and the reminders that a member set by hand.
+
+**The notice "assigned you" does not change.** An old notice stays in the notification list and
+on My Day after the project is finished. An assignment in a finished project still sends a new
+notice.
+
+**Fence:** `tests/unit/test_finished_project_lists_r8.py` and `src/lib/finishedProject.test.ts`.
+
+⚠️ **Open: a paused or a queued project.** §9.8.5 also says that the tasks of a paused project
+leave My Work. The ruling covers only `done` and `stopped`. The code keeps the tasks of a
+paused or a queued project on each list. The owner must decide.
+
 #### 9.8.6 Deliberately out of scope, recorded so it does not read as forgotten
 
 Per-project state **history** (who paused it, when, why) — `pm_activities` is project-less today
@@ -7622,6 +7911,9 @@ the tombstone stream, weakening `has_more`, removing `record_activity`'s bump an
 only one end on an unlink each turn the hermetic suite red; removing the orphan-tombstone
 arm turns the LIVE script red and nothing else.
 
+**Amended 2026-12-29 (D288, §3.8a).** After LOG-2, `deleted_by` of a tombstone holds the person. The tombstone stays the
+delta feed's own record. The text of a deleted task is in `pm_change_log`, and never in the tombstone.
+
 **Owed, deliberately not built here.** (1) **Tombstone retention** — they are one small row
 per deleted task and never swept; a sweep is a scheduled job touching real data, which D6
 says belongs to `/workflows`, the shape WS-27z already had to hand over. (2) **No UI
@@ -9507,7 +9799,7 @@ The model has five records. Each lives in the one task store (D52) or beside it.
 | Field | What it holds | Who writes it |
 |---|---|---|
 | Outcome | One sentence: what is true when the epic is done | The lead, drafted by Mira |
-| Acceptance | 3 to 7 checks that a reviewer can tick | The lead, drafted by Mira |
+| Acceptance | 0 to 7 checks that a reviewer can tick | The lead, drafted by Mira |
 | Out of scope | What this epic does not do | The lead |
 | Risk tier | LOW, STANDARD or HIGH. It sets the review depth | The lead sets it. No code proposes a tier yet (SP-8a) |
 | Appetite | Credits and review hours that the epic may spend | The lead |
@@ -9517,7 +9809,11 @@ The model has five records. Each lives in the one task store (D52) or beside it.
 **How SP-8a stores the contract (2026-11-08, Metorite task 2291).** These rules bind the build. The column "Who writes it" names a role. It is not a permission check.
 
 1. **A table of its own, not the custom-field store.** `pm_epic_contracts` (migration 402) holds one row for each epic, keyed by `task_id`. The custom-field store has no list type for the checks and no scope for epics only. Each project would also have to define the seven fields by hand. The table is tenant-scoped with FORCE ROW LEVEL SECURITY (R5). A guard refuses a row whose task is in another organization. Each column is nullable (R6).
-2. **3 to 7 checks on each save.** The code refuses a save with fewer than 3 or more than 7 checks, so the store keeps no draft. The chat card holds a draft until the member approves it. Each check has a text of 1 to 300 characters, and two checks may not have one text. A check that comes with no id gets an id from its text. So a save of the same text keeps the id. Fence: `tests/unit/test_epic_contract_r8.py`.
+2. **0 to 7 checks on each save.** *Built by EM-1 (2026-12-29, task 7173, D285, not merged). SP-8a held 3 to 7.* An outcome with no check is a contract, and the code refuses an eighth check in words. Mira drafts 3 checks, and the member may keep fewer or none. The chat card holds a draft until the member approves it.
+
+   A save must name `acceptance`. An empty list means no checks, and it removes the saved ones. A save that leaves `acceptance` out, or sends null, answers 422 and changes nothing. So a short body never deletes the ticks and the evidence of other people. A first contract with every part empty stores no row.
+
+   Each check has a text of 1 to 300 characters, and two checks may not have one text. A check that comes with no id gets an id from its text. So a save of the same text keeps the id. Fence: `tests/unit/test_epic_contract_r8.py`.
 3. **The lead sets the risk tier.** The tier is LOW, STANDARD or HIGH, and a CHECK in the database holds it. No code proposes a tier from the paths in SP-8a. A later slice can add the proposal.
 4. **Only an epic takes a contract.** A write on a task that is not an epic answers 422 with `core.NOT_EPIC_DETAIL`. That text says what happened. It also says the next step: make the task an epic first. A read of such a task gives `epic_contract: null`. `core.assert_task_is_epic` uses the predicate of the Epic-root rule (`core.is_epic_type`).
 5. **A change of type keeps the row.** When the type of a task stops being an epic, the row stays and every read ignores it. A change back to an epic shows the contract again. Nothing deletes a contract except the delete of its task.
@@ -9581,7 +9877,7 @@ Each row has one Metorite task. The rows SP-1 to SP-5 keep the scope of the boar
 | **SP-5** | 964 | Cycles in the chat, on WhatsApp and over the MCP, through the one manifest (D136): list, status, create, plan, start, close and move. A bulk move and a close show the payload on one approve card (D124.2). External agents see the cycle of a task in `get_task` and `get_task_context` | The manifest fence passes with each route in its class. One chat run plans a cycle and starts it. **SP-5a BUILT 2026-11-09, dark, not merged:** the six chat tools and the MCP reads. **Deferred:** MCP writes (SP-5b, EA3-53), `update_cycle`, `delete_cycle`, the WhatsApp `ALLOWED_ACTS` line | STANDARD | SP-1 |
 | **SP-6** | 2289 | A type control on the task page and the row menu, and a command "Make it an epic". The Epic-root rule still holds: an Epic has no parent, or only a Goal parent after WM-5. Chat sets the type on one card. `update_task` takes `type_id`, with a parity row in `skill_projects/manifest.py` (**built 2026-11-08, items 3 and 4: the MCP `type_id` and the chat card. The type control in the app is open.**) | A member sets the type in the app and in chat. An agent sets it with `update_task`. A type change that breaks the Epic-root rule is refused with a reason | STANDARD | SP-0 |
 | **SP-7** | 2290 | A script moves each top-level task tagged "Epic" that has no epic type to the Epic type of its project. The tag stays. A task with a parent is skipped and listed. Each change goes in the task timeline. A dry run comes first, with a count for each organization | The dry-run counts are on the task. After the run, no top-level task tagged "Epic" lacks an epic type. Run it on HathiLabs first. A customer organization needs the owner's OK on the count | HIGH (a data write in live organizations) | SP-6 |
-| **SP-8** | 2291 | The seven fields of the epic contract (§13.3). The chat drafts the outcome and the checks. The MCP reads and writes them. A field on a task that is not an epic is refused. The builder chose a migration, so the row is HIGH (§13.3, "How SP-8a stores the contract"). **SP-8a is built (2026-11-08, migration 399, not merged): the table `pm_epic_contracts`, `GET` and `PUT /projects/tasks/{id}/epic-contract`, `epic_contract` in `get_task` and `get_task_context`, the `epic_contract` block of the MCP tools `update_task` and `create_task`, and the chat tool `set_epic_contract`. SP-8b is open: the form in the app, with the D145 owner preview** | A member fills the contract in the app and in chat. An agent reads it in `get_task_context`. SP-8a: R8 proves the 422 on a task that is not an epic, the count of 3 to 7 checks, the tier CHECK, the read over the real edge, the pin, and no read or write across tenants | HIGH (a migration) | SP-0, SP-6 |
+| **SP-8** | 2291 | The seven fields of the epic contract (§13.3). The chat drafts the outcome and the checks. The MCP reads and writes them. A field on a task that is not an epic is refused. The builder chose a migration, so the row is HIGH (§13.3, "How SP-8a stores the contract"). **SP-8a is built (2026-11-08, migration 399, not merged): the table `pm_epic_contracts`, `GET` and `PUT /projects/tasks/{id}/epic-contract`, `epic_contract` in `get_task` and `get_task_context`, the `epic_contract` block of the MCP tools `update_task` and `create_task`, and the chat tool `set_epic_contract`. SP-8b is open: the form in the app, with the D145 owner preview** | A member fills the contract in the app and in chat. An agent reads it in `get_task_context`. SP-8a: R8 proves the 422 on a task that is not an epic, the count of the checks (3 to 7 then, 0 to 7 since EM-1), the tier CHECK, the read over the real edge, the pin, and no read or write across tenants | HIGH (a migration) | SP-0, SP-6 |
 | **SP-9** | 2292 | One read that computes, for an epic, progress, spend and waits over every descendant that the reader can see. It leaves room for forecast, health and hill position. A hidden descendant is left out and counted in `hidden` (**built 2026-11-08: `rollup.py` adds `rollup` to `GET /projects/tasks/{id}` for an epic, the MCP `get_task` passes it, and the task panel shows one line. `spend`, `forecast`, `health` and `hill` are null until SP-8 and PJP-6. Fence: `tests/unit/test_epic_rollup_r8.py`.**) | R8: an epic with slices at depth 1, 2 and 3 counts all of them. A hidden descendant is counted in `hidden`. The direct-child count of today stays correct | STANDARD (read only) | SP-0. Spend needs SP-8 |
 | **SP-10** | 2293 | The epic page (§13.3). The graph shows the links and no path until the engine ships. **Amended 2026-11-27 (§13.9 rule 13):** the graph is `OrderMap`, with the epic as its root. On the phone the graph becomes an ordered list. The one look applies (`DESIGN_SYSTEM.md`, `statusAccent.ts`). D145 owner preview | The page renders for an epic with 3 levels of slices, in light and dark, at compact density and at phone width. The captures are on the task | STANDARD | SP-8, SP-9. The graph needs SW-16 (task 347) |
 | **SP-11** | 2294 | The spec merge of §13.4. This change closes it | Three rows name one owner. The two doc tests pass | LOW | SP-0 |

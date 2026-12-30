@@ -5,6 +5,7 @@ Hermetic. The SQL runs for real in ``test_email_settings_changed_r8.py``.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -61,6 +62,20 @@ def test_a_marker_counts_only_with_its_name() -> None:
         insights_enabled=False, insights_choice=True))
     assert (req.auto_run, req.auto_run_choice, req.insights_choice) == (None, False, False)
     assert (req.about, req.signature, req.writing_style) == ("x", "", "")
+
+
+async def test_a_retired_field_still_logs_in_a_body_with_changed(monkeypatch) -> None:
+    """The line is the signal that a client still sends the field."""
+    lines: list[str] = []
+    monkeypatch.setattr(assistant, "_log", SimpleNamespace(
+        info=lambda event, **kw: lines.append(kw["field"])))
+    monkeypatch.setattr(assistant, "_retired_fields_logged", set())
+    db = base._db(settings=base._settings_row())
+    with patch.object(assistant, "get_assistant_settings",
+                      AsyncMock(return_value={})):
+        await base._put(db, {"about": "x", "draft_model": "tier-fast",
+                             "changed": ["about"]})
+    assert lines == ["draft_model"]
 
 
 async def test_a_save_of_another_setting_never_touches_the_signature() -> None:

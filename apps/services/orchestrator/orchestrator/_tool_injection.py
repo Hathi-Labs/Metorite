@@ -26,7 +26,7 @@ import functools
 import os
 import threading
 import weakref
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 from acb_common import get_logger
@@ -1260,6 +1260,39 @@ def _object_is_platform_read(fn: Any) -> bool:
         return False
 
 
+#: The tool whose call the member approved at this gate, or "" (task 6820).
+#: :func:`_gate_injected_tool` sets it for each async call and resets it, so a
+#: call that this call starts never reads the yes of its parent.
+_CALL_APPROVED_AT_GATE: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "acb_call_approved_at_gate", default="",
+)
+
+
+#: The tools whose gate card only the run's own member may approve (task 6820).
+#: Each one takes the yes of the gate as the yes of its own card, and that card
+#: names its member. So another member of a shared chat approves neither card.
+MEMBER_BOUND_TOOLS = frozenset({"run_workflow"})
+
+
+def call_approved_at_gate(tool_name: str) -> bool:
+    """True when the member approved THIS call of *tool_name* at the gate, on
+    the untrusted-answer card or its WhatsApp Confirm (task 6820).
+
+    A tool that asks its own card in each chat reads it, so a marked chat shows
+    one card and not two. No argument and no request field sets it."""
+    return bool(tool_name) and _CALL_APPROVED_AT_GATE.get() == tool_name
+
+
+@contextlib.contextmanager
+def _gate_approval(tool_name: str) -> Iterator[None]:
+    """Hold the yes of the gate for one call. An empty name holds no yes."""
+    token = _CALL_APPROVED_AT_GATE.set(tool_name)
+    try:
+        yield
+    finally:
+        _CALL_APPROVED_AT_GATE.reset(token)
+
+
 def _gate_injected_tool(fn: Any) -> Any:
     """Wrap an injected platform tool with the risk-aware permission gate (B6).
 
@@ -1337,6 +1370,7 @@ def _gate_injected_tool(fn: Any) -> Any:
             allowed, reason = _gate(kwargs, marked)
             if not allowed:
                 return f"[blocked by permission policy: {reason}]"
+            approved = ""
             if _after_untrusted_answer(reason, marked) and not _handoff_child_held(fn):
                 # Task 5539: a tool that states its reach (``build_tool``:
                 # the install from PyPI) names it on the card.
@@ -1344,10 +1378,12 @@ def _gate_injected_tool(fn: Any) -> Any:
                     tool_name, kwargs, args, reach=await _egress_reach(fn, kwargs))
                 if held is not None:
                     return held
+                approved = tool_name  # task 6820: the member said yes here
             # WS-47 WAC-4: name the call for the WhatsApp card gate. A no-op
             # outside a WhatsApp run with writes on. Task 3130: the act key
             # of each card that this call draws.
-            with _whatsapp_tool_call(fn, args, kwargs), _card_call(fn, args, kwargs):
+            with (_gate_approval(approved), _whatsapp_tool_call(fn, args, kwargs),
+                  _card_call(fn, args, kwargs)):
                 # Task 6849: the approved WhatsApp act a second time, for example
                 # in the retry after a rate limit. The body never starts.
                 repeated = _whatsapp_repeat()
@@ -1870,10 +1906,18 @@ async def _untrusted_answer_card(tool_name: str, call_kwargs: dict[str, Any], *,
         if reach:
             # The reach comes first, and the warning of the mark stays whole.
             detail = f"{reach} {detail}"
+        responder = None
+        if tool_name in MEMBER_BOUND_TOOLS:
+            from orchestrator.executor import _verified_run_member
+
+            responder = _verified_run_member() or None
+            if responder is None:  # nobody can say yes, so nobody is asked
+                return False
         answer = await request_confirmation(
             f"Run {tool_name}? It reaches outside {product_name()}",
             detail,
             view,
+            responder=responder,
         )
         return answer is True
     except asyncio.CancelledError:
@@ -9507,12 +9551,18 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
     (``_maf_mcp.server_instructions``), never from the row. SEM-14b: *models*
     holds the approved model body of a server (:func:`_mcp_models`). CSY-12:
     *since* holds the first failed turn of each server whose breaker is open,
-    so its line says since when it has not answered. A fault never blocks the
+    so its line says since when it has not answered. Task 7226: with
+    ``CONNECTOR_ANSWER_RULES_ORGS`` on, the brief of an accounting connector ends
+    with its guide (``server_brief.kind_guide``). A fault never blocks the
     run."""
     try:
         from acb_skills import server_brief
 
-        from orchestrator._maf_mcp import server_instructions
+        from orchestrator._maf_mcp import (
+            answer_rules_org_allowed,
+            server_connector_kind,
+            server_instructions,
+        )
 
         names = {str(n) for n in (attached or [])}
         remote: dict[str, list[str]] = {}
@@ -9534,6 +9584,13 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
                 (models or {}).get(str(s.name))))
             for s in servers if s.name and str(s.name) in names
         ]
+        # Task 7226: which tool of the books fits which question. The kind comes
+        # from the tool that THIS run attached.
+        if briefs and answer_rules_org_allowed(_run_org_or_none()):
+            guides = {str(getattr(t, "name", "")): server_brief.kind_guide(
+                server_connector_kind(t), remote.get(str(getattr(t, "name", "")), []))
+                for t in tools or []}
+            briefs = [(n, f"{b}\n{guides[n]}" if guides.get(n) else b) for n, b in briefs]
         # LCJ-3+4: a live Tally row asks the model to end its answer with the source line.
         sources = _LINK_SOURCES.get() or {}
         briefs = [(n, f"{b}\n{server_brief.source_rule(sources[n])}" if n in sources else b)

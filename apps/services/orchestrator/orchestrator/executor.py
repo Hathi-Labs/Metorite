@@ -2770,7 +2770,13 @@ def _unknown_tool_view(agents: list[Any], *, step: bool) -> list[Any]:
 
         from orchestrator._native_run_context import agent_with_providers
 
-        agents[0] = agent_with_providers(agents[0], [UnknownToolProvider(step=step)])
+        provider = UnknownToolProvider(step=step)
+        view = agent_with_providers(agents[0], [provider])
+        if provider.autoload is not None:
+            # Task 6983: FIRST, so it reads the run's live tool list. The view is a
+            # copy with a new list, so the agent of another run never changes.
+            view.middleware = [provider.autoload, *list(getattr(view, "middleware", None) or [])]
+        agents[0] = view
     except Exception as exc:  # the better text never costs the turn
         _log.warning("executor.unknown_tool_view_off", error_type=type(exc).__name__)
     return agents
@@ -2907,11 +2913,13 @@ def _connected_systems_block() -> str:
     try:
         from acb_skills.server_brief import attached_block
 
-        from orchestrator._maf_mcp import connected_systems_org_allowed
+        from orchestrator._maf_mcp import answer_rules_org_allowed, connected_systems_org_allowed
 
-        if not connected_systems_org_allowed(_current_run_org()):
+        org = _current_run_org()
+        if not connected_systems_org_allowed(org):
             return ""
-        return attached_block()
+        # Task 7226: how to use an answer, for each kind of connected system.
+        return attached_block(answer_rules=answer_rules_org_allowed(org))
     except Exception:
         return ""
 
@@ -7399,6 +7407,10 @@ async def _run_agent_inner(
     # belong to the organization (write_artifact). A delegated run is not:
     # its parent's chat may hold a member's data.
     _batch_thread = _minted_thread and not _parent_ctx.get("session_id")
+    # Task 6820: no person started this run or the run above it. A batch run
+    # binds a session of its own, so `batch_thread` of its delegated child
+    # reads False. This key goes down the whole chain.
+    _batch_chain = _batch_thread or _parent_ctx.get("batch_chain") is True
     # HRD-1b: the mode of the answer to an unknown tool name. A delegated run
     # (the same test as `sub_run` below) answers another model, and a run
     # with no chat answers no member. So each is a step (`unknown_tool`).
@@ -7427,7 +7439,8 @@ async def _run_agent_inner(
     _marked = await _chat_marked(
         {**dict(_parent_ctx), "session_id": _parent_ctx.get("session_id") or thread_id,
          "batch_thread": _batch_thread}, organization_id)
-    derive_artifact_context(no_egress=_no_egress, covered_chain=_cover, chat_marked=_marked)
+    derive_artifact_context(no_egress=_no_egress, covered_chain=_cover, chat_marked=_marked,
+                            batch_chain=_batch_chain)
     # WS-17 EM-G11f3: the batch twin of the mark in _run_sub_agent_streaming.
     await _mark_untrusted_session(agent_name, _parent_ctx)
     # WS-45 S4: a covered batch run has its own tier policy (below). Its
@@ -7759,6 +7772,7 @@ async def _run_agent_inner(
                 # H-227: True only when this executor minted the thread of a
                 # run with no chat and no parent (see `_batch_thread`).
                 batch_thread=_batch_thread,
+                batch_chain=_batch_chain,  # task 6820
                 # The blob-store partition every write-through must carry —
                 # keeping disk and store on the SAME tenant key (migration
                 # 136). A shared agent's tenant dir carries o:<org>.
@@ -8861,6 +8875,10 @@ async def run_agent_stream(
     from acb_skills.write_artifact import artifact_context as _ctx_now
 
     _batch_thread = not thread_id and not _ctx_now().get("session_id")
+    # Task 6820: as in `_run_agent_inner`. A stream that shows cards has a
+    # member who watches it, so a missing thread id never makes it a batch.
+    _batch_chain = ((_batch_thread and not shows_cards)
+                    or _ctx_now().get("batch_chain") is True)
     thread_id = thread_id or f"{agent_name}:{run_id}"
 
     settings = get_settings()
@@ -9054,7 +9072,8 @@ async def run_agent_stream(
         {**dict(_ctx_now()), "session_id": thread_id or run_id, "batch_thread": _batch_thread},
         organization_id)
     _derive_ctx(
-        no_egress=_stream_no_egress, covered_chain=_stream_cover, chat_marked=_stream_marked)
+        no_egress=_stream_no_egress, covered_chain=_stream_cover, chat_marked=_stream_marked,
+        batch_chain=_batch_chain)
     if _stream_no_egress:
         _remember_no_egress_run(run_id)
     # WS-67 OA-7c (§4.2.2): layer (a) of the tool packs. The read of the
@@ -9443,6 +9462,7 @@ async def run_agent_stream(
                 member_turns=_member_turns,  # WS-67 OA-1
                 **_inherited_constraints,  # WS-67 OA-4
                 batch_thread=_batch_thread,  # H-227
+                batch_chain=_batch_chain,  # task 6820
                 # The blob-store partition every write-through must carry —
                 # keeping disk and store on the SAME tenant key (migration
                 # 136). A shared agent's tenant dir carries o:<org>.
@@ -12483,7 +12503,31 @@ def _batch_result(response: Any, run_id: str, agent_name: str) -> dict[str, Any]
     steps = [t for t in (strip_placeholder_lines(x).strip()
                          for x in _step_texts(response)) if t]
     return {"answer": text, "run_id": run_id, "agent": agent_name, "result": text,
-            "steps": steps, "tool_calls": _tool_calls_of(response)}
+            "steps": steps, "tool_calls": _tool_calls_of(response),
+            "last_text": strip_placeholder_lines(_last_text(response)).strip()}
+
+
+#: What the framework writes as the answer when a run ends at its tool limit with no
+#: words of the model. A copy of a private name of ``agent_framework._tools``. Fence:
+#: ``test_a_run_that_ends_at_its_tool_limit_gives_silence``.
+_TOOL_LIMIT_TEXT = "Function invocation limit reached before a final answer could be produced."
+
+
+def _last_text(response: Any) -> str:
+    """The text of the LAST message, or ``""`` when the run ended on a tool call or
+    on no words. ``steps`` leaves an empty step out, so it cannot tell a working
+    note ("Let me look.") from the answer. A linked group gets this text only."""
+    messages = list(getattr(response, "messages", None) or [])
+    if not messages:
+        return ""
+    role = getattr(messages[-1], "role", "")
+    if str(getattr(role, "value", role) or "") != "assistant":
+        return ""
+    if any(getattr(c, "type", None) == "function_call"
+           for c in getattr(messages[-1], "contents", None) or []):
+        return ""
+    text = str(getattr(messages[-1], "text", "") or "")
+    return "" if text.strip() == _TOOL_LIMIT_TEXT else text
 
 
 def _tool_calls_of(response: Any) -> list[dict[str, Any]]:
@@ -13395,6 +13439,10 @@ async def _tier_policy_for_run(
         waited_ms=(wait.ms() if wait is not None
                    else round((time.monotonic() - called) * 1000)),
     )
+    # Task 7226: a question for the books of an accounting connector.
+    books = _books_turn(agent, event_payload)
+    if books:
+        _log.info("ai_route.books_turn", agent=agent_name, run_id=run_id, source=books)
     effort = tier_policy.normalise_effort(think_mode)
     if effort_from_text and turn.effort and effort == "auto":
         effort = tier_policy.normalise_effort(turn.effort)
@@ -13412,12 +13460,41 @@ async def _tier_policy_for_run(
         agent=agent_name,
         run_id=run_id,
         default=default,
-        kind=turn.kind,
+        kind=tier_policy.books_kind(turn.kind, books),
         effort=effort,
         emit=None if (is_copilot or not emit) else _emit_to_run(thread_id),
         context_tokens=context_tokens,
         **({"packs": tuple(turn.packs)} if getattr(turn, "packs", ()) else {}),
     )
+
+
+def _books_turn(agent: Any, event_payload: Any) -> str:
+    """How this turn asks for the books of an accounting connector (task 7226,
+    ``ai_tier_routing.md`` §4.3b): ``words``, ``follow_up`` or "".
+
+    "" when `AI_ACCOUNTING_TIER_ORGS` does not name the run's org, or when the
+    agent holds no Business Central or Tally tool. The org comes from the run
+    boundary (R5). ONE copy, for :func:`_tier_policy_for_run` and
+    :func:`_provisional_tier_policy`. Never raises.
+    """
+    try:
+        from acb_skills import tier_policy
+        from acb_skills.handoff import task_of
+        from acb_skills.server_brief import KIND_GUIDES
+
+        from orchestrator._maf_mcp import server_connector_kind
+
+        if not tier_policy.accounting_tier_on(_current_run_org()):
+            return ""
+        if not any(server_connector_kind(t) in KIND_GUIDES
+                   for t in getattr(agent, "mcp_tools", None) or []):
+            return ""
+        payload = event_payload if isinstance(event_payload, dict) else {}
+        message = task_of(str(payload.get("message") or payload.get("user_query") or ""))
+        return tier_policy.asks_for_books(message, payload.get("messages") or [])
+    except Exception as exc:  # the rule never breaks a turn
+        _log.warning("ai_route.books_check_failed", error_type=type(exc).__name__)
+        return ""
 
 
 def _turn_size(event_payload: Any) -> tuple[str, int]:
@@ -13538,7 +13615,9 @@ def _provisional_tier_policy(
         agent=agent_name,
         run_id=run_id,
         default=_agent_default_tier(agent, config, agent_md_model, is_copilot=False),
-        kind="chat",
+        # Task 7226: the words are known now, so this start is on the tier of
+        # the answer, and the answer does not start the turn again.
+        kind=tier_policy.books_kind("chat", _books_turn(agent, event_payload)),
         effort=tier_policy.normalise_effort(think_mode),
         emit=_emit_to_run(thread_id),
         context_tokens=context_tokens,

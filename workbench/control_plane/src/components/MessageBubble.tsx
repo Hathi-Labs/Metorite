@@ -62,6 +62,7 @@ import { profileMarkShown, ranByViewer } from "@/lib/profileMark";
 import { offerPrompt } from "@/lib/studio/skillOffer";
 import { useSkillOfferOn } from "@/lib/shell/shellPrefs";
 import { tierRouteLabel, tierRoutingUiOn } from "@/lib/tierRouting";
+import { VOICE_LABEL, voiceTurnOf } from "@/lib/voiceTurn";
 import { isEdited } from "@/lib/chatEdit";
 import { cardAnswerOf, cardAnswerText } from "@/lib/cardAnswer";
 import CardAnswerContent from "@/components/CardAnswerContent";
@@ -150,8 +151,25 @@ function PersonAvatar({
 /**
  * A member's words. A message that ends in the upload note draws its words,
  * then chips (projects_ai_chat §30.4). A note that does not parse stays text.
+ * The words of a voice note have a small label above them (`lib/voiceTurn.ts`).
  */
-function UserWords({ content, sessionId }: { content: string; sessionId: string }) {
+function UserWords({ message, sessionId, onPrimary = false }: {
+  message: ChatMessage;
+  sessionId: string;
+  /** The bubble has the primary fill in the glass theme. */
+  onPrimary?: boolean;
+}) {
+  const { content } = message;
+  if (voiceTurnOf(message)) {
+    return (
+      <>
+        <p className={`text-xs text-muted-foreground ${onPrimary ? "glass:text-primary-foreground" : ""}`}>
+          {VOICE_LABEL}
+        </p>
+        <p className="whitespace-pre-wrap break-words">{content}</p>
+      </>
+    );
+  }
   const note = parseUploadNote(content);
   if (!note) return <p className="whitespace-pre-wrap break-words">{content}</p>;
   return (
@@ -668,7 +686,7 @@ function MessageBubble({
             {cardAnswer ? (
               <CardAnswerContent answer={cardAnswer} />
             ) : (
-              <UserWords content={message.content} sessionId={sessionId} />
+              <UserWords message={message} sessionId={sessionId} />
             )}
           </div>
           {message.content.trim() && (
@@ -759,7 +777,7 @@ function MessageBubble({
               {cardAnswer ? (
                 <CardAnswerContent answer={cardAnswer} />
               ) : (
-                <div className="min-w-0"><UserWords content={message.content} sessionId={sessionId} /></div>
+                <div className="min-w-0"><UserWords message={message} sessionId={sessionId} /></div>
               )}
             </div>
             <div className="mt-1 flex items-center justify-end gap-1.5 pr-0.5 text-[10px] text-muted-foreground">
@@ -791,7 +809,7 @@ function MessageBubble({
               {cardAnswer ? (
                 <CardAnswerContent answer={cardAnswer} />
               ) : (
-                <UserWords content={message.content} sessionId={sessionId} />
+                <UserWords message={message} sessionId={sessionId} onPrimary />
               )}
             </div>
             <div className="flex items-center justify-end gap-2 mt-1 pr-0.5 opacity-100 transition-opacity">
