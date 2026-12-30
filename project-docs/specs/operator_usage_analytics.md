@@ -219,7 +219,8 @@ because no code writes `artifact_shares`.
 - The floor is a day. An act of the first day counts, also from before the flag.
 - `app_shared` also counts a change of a role. It misses an install for everyone.
 - `app_published` counts a press of Publish, also when a review waits.
-- `person_invited` also counts a yes on a sign-in request. A second invitation
+- `person_invited` also counts a yes on a sign-in request. It counts the first
+  approval of a person who joined by the mail domain, on the day of that approval. A second invitation
   of a removed person does not count.
 - `tool_connected` misses a mailbox and a WhatsApp number. A reconnect can move
   the act to another person.

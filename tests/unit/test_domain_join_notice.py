@@ -6,7 +6,7 @@ are in ``test_domain_join_notice_r8.py``.
 
 Mutations (each was run, and each turned this file red): the flag check after the
 read, ``admin:members:read`` as the right, the name in the row, the kind in
-``YIELDING_KINDS``, and the kind out of ``OFF_WHATSAPP``.
+``YIELDING_KINDS``, the kind out of ``OFF_WHATSAPP``, and ``NEUTRAL_TITLES`` empty.
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import asyncio
 import inspect
 import re
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -24,10 +25,10 @@ from acb_auth import EffectiveAccess, UserContext, UserRole, domain_join
 from acb_common import get_settings
 from gateway.brief import gather
 from gateway.reach import classes, plan
-from gateway.routes.shell import feed, feed_rank, needs, state
+from gateway.routes.shell import feed, feed_decide, feed_rank, needs, state
 
 ORG = "11111111-1111-4111-8111-111111111111"
-#: A fixed instant. The provider reads the clock only for ``next_edge``.
+#: A fixed instant. The provider reads no clock.
 NOW = datetime(2026, 12, 30, 9, 0, tzinfo=UTC)
 WHO = "arjun+x@acme.example"
 SOURCE = "member_joins"
@@ -115,9 +116,9 @@ def test_the_card_of_my_day_opens_the_person_and_has_no_other_act(world) -> None
     assert line(first.facts) == "Nobody approved this join."
     assert line(second.facts) == "Not in yet. Nobody approved this join."
     assert feed_rank.group(first.kind, first.facts, NOW, date(2026, 12, 30)) == "needs_you"
-    # A removal bumps no version, so the feed keeps the answer for a minute at most.
-    edge = datetime.fromisoformat(found.next_edge)
-    assert 0 < (edge - datetime.now(UTC)).total_seconds() <= needs.JOINED_EDGE_S
+    # The clock changes the answer when the oldest row ends, and not before.
+    assert datetime.fromisoformat(found.next_edge) == (
+        NOW - timedelta(hours=2) + timedelta(days=domain_join.NOTICE_DAYS))
     world.rows = []
     assert asyncio.run(needs.REGISTRY[SOURCE].run(_user())).next_edge is None
 
@@ -145,6 +146,18 @@ def test_the_kind_stays_in_the_app() -> None:
     assert classes.REACH_CLASS["member_joined"] == "none"
     assert plan.on_whatsapp([{"kind": "member_joined", "folded": []}]) == []
     assert gather.source_app("member_joined:u-1") == "member_joined"
+
+
+def test_the_decide_model_reads_no_address(world) -> None:
+    """``feed_decide.card_state`` sends the title of a card to a model."""
+    (signal,) = asyncio.run(needs.REGISTRY[SOURCE].run(_user())).signals()
+    card = {"app": signal.app, "kind": signal.kind, "title": signal.title,
+            "facts": signal.facts, "entity": signal.entity, "href": signal.href}
+    sent = feed_decide.card_state("c1", card, SimpleNamespace(one_thing=None))
+    assert sent["facts"] == {"title": "A person joined by domain"}
+    assert "arjun" not in str(sent)
+    other = feed_decide.card_state("c1", {**card, "kind": "overdue"}, SimpleNamespace(one_thing=None))
+    assert other["facts"]["title"] == WHO
 
 
 def test_the_source_and_its_place() -> None:

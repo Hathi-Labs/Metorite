@@ -56,6 +56,11 @@ export function joinedByDomain(member: Pick<Member, "joined_by">): boolean {
   return member.joined_by === "domain";
 }
 
+/** They pressed Join and are not in yet, and no admin invited them since. */
+export function joinNotFinished(member: Pick<Member, "joined_by" | "invited_by" | "status">): boolean {
+  return joinedByDomain(member) && member.status === "invited" && !member.invited_by;
+}
+
 /** The line under an empty filter. A removed list that is empty is good news,
  *  so it must not read like a roster that failed to load. */
 export function emptyLine(filter: string): string {
@@ -128,6 +133,20 @@ export type RemoveCopy = {
  */
 export function removeCopy(member: Member): RemoveCopy {
   const name = member.display_name || member.email;
+  if (joinNotFinished(member)) {
+    // Nobody sent an invitation, so there is none to revoke (SGN-4e).
+    return {
+      title: `Remove ${name}?`,
+      effect: "cannot join with this address after this, and cannot sign in.",
+      after: [
+        { text: "To bring them in later, invite them. After this step, " },
+        { text: "Delete permanently", em: true },
+        { text: " shows here if you also want their record gone." },
+      ],
+      confirm: "Remove",
+      showSeal: false,
+    };
+  }
   if (member.status === "invited") {
     return {
       title: `Revoke the invite for ${name}?`,
@@ -168,6 +187,7 @@ export function removeCopy(member: Member): RemoveCopy {
 export const DANGER_LINES = {
   suspend: "Pauses their access. Their roles stay. You can undo this with Activate in the member list, but not their place in team chats.",
   remove: "Ends their access and drops every role they hold. To bring them back, you must invite them and give the roles again.",
+  stopJoin: "Ends their join. They cannot join by the company domain again. To bring them in later, you must invite them.",
   revoke: "Ends the invitation. To bring them in later, you must invite them again.",
   purge: "Deletes their record, their connected accounts and their private chats. You cannot undo this.",
 } as const;

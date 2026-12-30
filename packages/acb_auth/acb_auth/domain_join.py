@@ -141,10 +141,12 @@ _UNFINISHED_SQL = """
        AND created_at > now() - make_interval(days => :days)
 """
 
-#: The joins that the admins of this company read as a notice. A person whom an
-#: admin suspended or removed is out, and so is one whom an admin invited since:
-#: each is an answer of an admin. The purge deletes the row. The filter starts
-#: with the two columns of ``app_user_org_status_idx``.
+#: The joins that the admins of this company read as a notice. A suspended or a
+#: removed person is out. ``invited_by`` is NULL until an admin approves the person:
+#: an invite, an approval of a sign-in request and Activate each write it
+#: (``routes/admin/_common._PROVISION_MEMBER_SQL`` and ``members.update_member``).
+#: The purge deletes the row. The filter starts with the two columns of
+#: ``app_user_org_status_idx``.
 _LATELY_JOINED_SQL = """
     SELECT id::text AS id, email, status, created_at
       FROM app_user

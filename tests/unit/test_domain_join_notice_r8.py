@@ -19,6 +19,10 @@ Mutations (each was run, and each turned this file red):
 * M6. Drop the flag check: a company off ``DOMAIN_JOIN_ORGS`` gets rows.
 * M7. Drop ``joined_by`` from the roster read: the list marks nobody.
 * M8. A limit of 1000 more: the read is not bounded.
+* M9. Drop the ``invited_by`` arm of the upsert: an invite ends no row.
+* M10. Drop the ``joined_by`` test of that arm: an ordinary member gets an inviter.
+* M11. Drop the ``invited_by`` arm of ``update_member``: Activate ends no row.
+* M12. Drop the ``active`` test of that arm: a suspend approves.
 """
 from __future__ import annotations
 
@@ -202,10 +206,10 @@ async def test_only_a_join_by_domain_gives_a_row(box) -> None:  # noqa: F811
 
 
 @pytest.mark.parametrize("change", [
-    "status = 'suspended'", "status = 'removed'", "invited_by = 'an-admin@x.example'",
+    "status = 'suspended'", "status = 'removed'",
     f"created_at = now() - interval '{NOTICE_DAYS} days 1 minute'",
-], ids=["suspended", "removed", "invited-since", "old"])
-async def test_an_answer_of_an_admin_or_the_age_ends_the_row(box, change) -> None:  # noqa: F811
+], ids=["suspended", "removed", "old"])
+async def test_a_status_of_an_admin_or_the_age_ends_the_row(box, change) -> None:  # noqa: F811
     co = _company(box)
     gone, stays = co.person(), co.person()
     for who in (gone, stays):
@@ -216,6 +220,85 @@ async def test_an_answer_of_an_admin_or_the_age_ends_the_row(box, change) -> Non
     assert [r["title"] for r in rows] == [stays]
     # The mark is a fact of the row, so it does not end with the notice.
     assert (await _roster(box, co, co.owner))[gone].joined_by == "domain"
+
+
+def _invite(name: str = "") -> Any:
+    async def call(*, email: str, admin: UserContext) -> Any:
+        return await members.invite_member(
+            members.InviteRequest(email=email, display_name=name, roles=["member"]), admin=admin)
+    return call
+
+
+def _patch(**fields: Any) -> Any:
+    async def call(*, email: str, admin: UserContext) -> Any:
+        return await members.update_member(email, members.MemberPatch(**fields), admin=admin)
+    return call
+
+
+def _approval(box: Box, co: Company, email: str) -> tuple:  # noqa: F811
+    return box.sql(co.org, "SELECT invited_by, invited_at, status FROM app_user "
+                           "WHERE lower(email) = :e", e=email)[0]
+
+
+SUSPEND, ACTIVATE = _patch(status="suspended"), _patch(status="active")
+
+
+@pytest.mark.parametrize("seats,acts,ends", [
+    (0, [_invite()], "invited"),
+    (20, [_invite()], "active"),
+    (20, [members.remove_member, _invite()], "invited"),
+    (20, [SUSPEND, ACTIVATE], "active"),
+    (0, [ACTIVATE], "active"),
+], ids=["invite-who-waits", "invite-who-is-in", "remove-then-invite", "suspend-then-activate",
+        "activate-who-waits"])
+async def test_an_approval_by_the_real_route_ends_the_row_for_good(box, seats, acts, ends) -> None:  # noqa: F811
+    """The acts of the Members page. The admin's own invite writes ``invited_by``."""
+    co = _company(box, seats=seats)
+    _member_admin_key(box, co)
+    who, stays, plain = co.person(), co.person(), box.member(co, co.person())
+    box.sql(co.org, "UPDATE app_user SET invited_by = 'first@x.example', "
+                    "invited_at = now() - interval '9 days' WHERE lower(email) = :e", e=plain)
+    for email in (who, stays):
+        await box.press(email, co)
+    pressed, ordinary = _approval(box, co, who)[1], _approval(box, co, plain)
+    assert len((await _needs(box, co, co.owner))[0]) == 2
+
+    for call in acts:
+        await _act(box, co, call, who)
+        await _act(box, co, call, plain)
+
+    by, at, status = _approval(box, co, who)
+    assert (by, status) == (co.owner, ends) and at > pressed
+    assert [r["title"] for r in (await _needs(box, co, co.owner))[0]] == [stays]
+    # An ordinary member keeps who invited them, and when.
+    assert _approval(box, co, plain)[:2] == ordinary[:2]
+    # For good: a later pause and its end bring nothing back, and name nobody new.
+    for call in (SUSPEND, ACTIVATE):
+        await _act(box, co, call, who)
+    assert [r["title"] for r in (await _needs(box, co, co.owner))[0]] == [stays]
+    assert _approval(box, co, who)[:2] == (by, at)
+    assert (await _roster(box, co, co.owner))[who].joined_by == "domain"
+
+
+async def test_a_member_whom_nobody_invited_stays_so_after_the_same_acts(box) -> None:  # noqa: F811
+    """A founder or an old row has no ``invited_by`` and no ``joined_by``."""
+    co = _company(box)
+    _member_admin_key(box, co)
+    plain = box.member(co, co.person())
+    for call in (_invite(), SUSPEND, ACTIVATE):
+        await _act(box, co, call, plain)
+    assert _approval(box, co, plain) == (None, None, "active")
+
+
+async def test_a_new_name_and_a_suspend_approve_nobody(box) -> None:  # noqa: F811
+    co = _company(box)
+    who = co.person()
+    await box.press(who, co)
+    before = _approval(box, co, who)[:2]
+    await _act(box, co, _patch(display_name="New Name"), who)
+    assert len((await _needs(box, co, co.owner))[0]) == 1
+    await _act(box, co, SUSPEND, who)
+    assert _approval(box, co, who) == (None, before[1], "suspended")
 
 
 async def test_a_row_near_the_end_of_its_age_still_shows(box) -> None:  # noqa: F811

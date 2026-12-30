@@ -135,6 +135,9 @@ export type MemberAccess = {
   email: string;
   display_name: string;
   status: Member["status"];
+  /** SGN-4e. An older gateway sends neither. */
+  joined_by?: string;
+  invited_by?: string;
   roles: string[];
   granted: string[];
   denied: string[];

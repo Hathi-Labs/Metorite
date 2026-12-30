@@ -233,7 +233,7 @@ async def find_member(db: Any, org_id: str, email: str) -> dict[str, Any] | None
             await db.execute(
                 text(
                     "SELECT id::text AS id, email, display_name, avatar_url, status, "
-                    "       role AS legacy_role, invited_by, invited_at, joined_at, "
+                    "       role AS legacy_role, invited_by, invited_at, joined_at, joined_by, "
                     "       last_login_at, last_active_at, created_at "
                     "  FROM app_user WHERE lower(email) = :email "
                     "   AND organization_id = CAST(:org AS uuid)"
@@ -619,6 +619,11 @@ async def set_roles(
 #: keeps it, and a legacy row with a NULL one is adopted by the org that is
 #: legitimately provisioning it. The ``IS NULL`` arm of the fence is what lets
 #: that adoption happen at all.
+#:
+#: **A person who joined by the mail domain (SGN-4e).** Nobody approved that row, so
+#: its ``invited_by`` is NULL, and the admins read a notice. This call IS the
+#: approval. So it records the admin and the time, once, on such a row only. Each
+#: other member keeps both columns. ``update_member`` does the same for Activate.
 _PROVISION_MEMBER_SQL = """
     INSERT INTO app_user (email, display_name, organization_id,
                           status, invited_by, invited_at, joined_at)
@@ -653,6 +658,18 @@ _PROVISION_MEMBER_SQL = """
                                     AND :status = 'active'
                                     THEN COALESCE(app_user.joined_at, now())
                                ELSE app_user.joined_at
+                             END,
+           invited_by      = CASE
+                               WHEN app_user.joined_by IS NOT NULL
+                                    AND app_user.invited_by IS NULL
+                                    THEN EXCLUDED.invited_by
+                               ELSE app_user.invited_by
+                             END,
+           invited_at      = CASE
+                               WHEN app_user.joined_by IS NOT NULL
+                                    AND app_user.invited_by IS NULL
+                                    THEN EXCLUDED.invited_at
+                               ELSE app_user.invited_at
                              END,
            updated_at      = now()
      WHERE app_user.organization_id IS NULL

@@ -2128,10 +2128,15 @@ async def _own_calendars(user: UserContext) -> Found:
 # which the person chose. It opens the page of the person, where Remove is.
 #
 # **How a row ends.** The needs view has no dismiss of its own, so the row ends at
-# `domain_join.NOTICE_DAYS`, or on the next read after an admin suspends, removes,
-# purges or invites the person. Each row is also a feed signal, so My Day has a
+# `domain_join.NOTICE_DAYS`, or on the next read after an act of an admin. An
+# invite, an approval of a sign-in request and Activate record the admin in
+# `invited_by`, so the row ends for good. A suspend and a removal hide it. The way
+# back from each is one of those acts, so it does not return. Each row is also a feed signal, so My Day has a
 # card with Dismiss and Snooze (`my_day_card_state`), as OB-16a has. A dismiss
-# keeps the row in the bell (`state.py`), and it never comes back on My Day.
+# keeps the row in the bell (`state.py`), and it never comes back on My Day. The
+# stored answer of My Day lives for its usual 10 minutes at most, so the card can
+# stay that long after the act. The bell reads afresh. `next_edge` is the moment
+# at which the oldest row ends by its age.
 #
 # `DOMAIN_JOIN_ORGS` gates it inside (SourceAbsent), before any SQL. The mark on
 # the Members list is a fact of the row, so it stays with the flag off.
@@ -2145,9 +2150,6 @@ async def _own_calendars(user: UserContext) -> Found:
 MEMBER_JOINED_KINDS = frozenset({"member_joined"})
 #: The right of the Remove act (``routes/admin/members.remove_member``).
 REMOVE_RIGHT = "admin:members:manage"
-#: Seconds that the feed may keep an answer that holds a join. A removal bumps
-#: no version of the cache.
-JOINED_EDGE_S = 60
 #: What the row and the card say, by the status of the member row. ``invited`` is
 #: a person with no free seat, or one whose join the Customer Console did not hear.
 MEMBER_JOINED_WHY = {
@@ -2162,7 +2164,7 @@ def member_href(email: str) -> str:
 
 
 async def _member_joins(user: UserContext) -> Found:
-    from acb_auth.domain_join import lately_joined
+    from acb_auth.domain_join import NOTICE_DAYS, lately_joined
     from acb_common.domain_join_flag import domain_join_allowed
 
     org = str(getattr(user, "organization_id", None) or "")
@@ -2185,7 +2187,8 @@ async def _member_joins(user: UserContext) -> Found:
     shown = _sort(items)[:per_app()]
     return Found(shown, len(items), capped=len(items) > per_app(),
                  signals=lambda: [signals[i["id"]] for i in shown],
-                 next_edge=_iso(_now() + timedelta(seconds=JOINED_EDGE_S)) if items else None)
+                 next_edge=_iso(min(r["created_at"] for r in rows) + timedelta(days=NOTICE_DAYS))
+                 if rows else None)
 
 
 # ── CRM: a new record from a web form (CRM-FORMS S8) ────────────────────────

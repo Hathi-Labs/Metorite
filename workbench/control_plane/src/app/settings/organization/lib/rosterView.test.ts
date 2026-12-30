@@ -11,6 +11,7 @@ import {
   DANGER_LINES,
   suspendCopy,
 } from "./rosterView";
+import { rowActions } from "./selfGuard";
 import type { Member } from "@/app/settings/members/types";
 
 function member(email: string, status: Member["status"]): Member {
@@ -121,6 +122,18 @@ describe("removeCopy", () => {
     for (const text of [c.title, c.effect, plainText(c.after), c.confirm]) {
       expect(text.toLowerCase()).not.toContain("seat");
     }
+  });
+
+  it("a joiner by domain who is not in yet has no invite to revoke (SGN-4e)", () => {
+    const joiner = { ...member("joe@acme.test", "invited"), joined_by: "domain" };
+    const c = removeCopy(joiner);
+    expect([c.title, c.confirm, c.showSeal]).toEqual(["Remove joe@acme.test?", "Remove", false]);
+    expect([c.effect, plainText(c.after), DANGER_LINES.stopJoin].join(" ")).not.toMatch(/invitation|revoke|seat/i);
+    expect(rowActions("owner@acme.test", joiner).removeLabel).toBe("Remove");
+    // An admin invited them since, so now there is an invite.
+    const invited = { ...joiner, invited_by: "owner@acme.test" };
+    expect(removeCopy(invited).confirm).toBe("Revoke invite");
+    expect(rowActions("owner@acme.test", invited).removeLabel).toBe("Revoke invite");
   });
 
   it("each dialog emphasises the control it names (round 3)", () => {

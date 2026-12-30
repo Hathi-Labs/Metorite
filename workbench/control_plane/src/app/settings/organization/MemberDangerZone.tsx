@@ -28,7 +28,7 @@ import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import Input from "@/components/ui/Input";
 import type { Member, PurgeResult } from "@/app/settings/members/types";
 import { purgeConfirmed } from "./lib/confirmPurge";
-import { DANGER_LINES, purgeAlternative, removeCopy, suspendCopy, type CopyPart } from "./lib/rosterView";
+import { DANGER_LINES, joinNotFinished, purgeAlternative, removeCopy, suspendCopy, type CopyPart } from "./lib/rosterView";
 // D63 / H-49 slice 2. The WORDING is the policy, so it lives in a pure module
 // with its own tests rather than inline in the dialog's JSX.
 import { type SealPreview, describeHandover, describeSeal } from "./lib/sealPreview";
@@ -252,7 +252,11 @@ export default function MemberDangerZone({
           {actions.canRemove && (
             <DangerAct
               title={actions.removeLabel}
-              line={actions.removeLabel === "Revoke invite" ? DANGER_LINES.revoke : DANGER_LINES.remove}
+              line={
+                actions.removeLabel === "Revoke invite"
+                  ? DANGER_LINES.revoke
+                  : joinNotFinished(member) ? DANGER_LINES.stopJoin : DANGER_LINES.remove
+              }
               onClick={() => setAsking("remove")}
             />
           )}

@@ -459,14 +459,23 @@ async def update_member(
             else:
                 await _run_as.end_lost_run_as(
                     db, member=member["email"], actor_email=admin.email)
+            # SGN-4e: Activate approves a person who joined by the mail domain. So
+            # it records the admin, as an invite does (`_PROVISION_MEMBER_SQL`), and
+            # the notice of the join ends. Each other row keeps both columns.
             await db.execute(
                 text(
                     "UPDATE app_user SET status = :status, updated_at = now(), "
                     "  joined_at = CASE WHEN :status = 'active' "
-                    "                   THEN COALESCE(joined_at, now()) ELSE joined_at END "
+                    "                   THEN COALESCE(joined_at, now()) ELSE joined_at END, "
+                    "  invited_by = CASE WHEN :status = 'active' AND joined_by IS NOT NULL "
+                    "                         AND invited_by IS NULL "
+                    "                    THEN :by ELSE invited_by END, "
+                    "  invited_at = CASE WHEN :status = 'active' AND joined_by IS NOT NULL "
+                    "                         AND invited_by IS NULL "
+                    "                    THEN now() ELSE invited_at END "
                     " WHERE id = CAST(:uid AS uuid)"
                 ),
-                {"status": patch.status, "uid": member["id"]},
+                {"status": patch.status, "uid": member["id"], "by": admin.email},
             )
             # D271: a suspension, a removal and the way back each end the
             # naming for a team chat. An active member who stays active keeps it.
@@ -1897,6 +1906,9 @@ async def get_member_access(
         "email": member["email"],
         "display_name": member["display_name"] or "",
         "status": member["status"],
+        # SGN-4e: the danger zone names the act for a person who joined by domain.
+        "joined_by": member.get("joined_by") or "",
+        "invited_by": member.get("invited_by") or "",
         "roles": roles,
         # The member's own grants and overrides. A rule shows on its row below.
         "granted": sorted(base.granted),

@@ -282,6 +282,11 @@ def context_hash(ctx: MemberContext) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
 
+#: A kind whose title is personal data that the questions do not need, and the
+#: title that the model reads. ``member_joined`` holds an address (SGN-4e).
+NEUTRAL_TITLES: dict[str, str] = {"member_joined": "A person joined by domain"}
+
+
 def _fact(value: Any) -> str:
     if isinstance(value, list | tuple):
         value = ", ".join(str(v) for v in value)
@@ -293,7 +298,7 @@ def card_state(ref: str, card: Mapping[str, Any], ctx: MemberContext) -> dict[st
     clipped fact, and so is each fact of :data:`STATE_FACTS`. Nothing else
     of the card goes, so a mail body never reaches ``decide``."""
     facts = card.get("facts") or {}
-    out = {"title": _fact(card.get("title"))}
+    out = {"title": _fact(NEUTRAL_TITLES.get(str(card.get("kind"))) or card.get("title"))}
     for name in STATE_FACTS:
         if facts.get(name) not in (None, "", []):
             out[name] = _fact(facts[name])

@@ -12,6 +12,7 @@
 // **Suspend** on the owner's own row exactly as on anybody else's.
 
 import type { Member } from "@/app/settings/members/types";
+import { joinNotFinished } from "./rosterView";
 
 /**
  * Whether `memberEmail` is the viewer's own address.
@@ -40,6 +41,7 @@ export type RowActions = {
   /**
    * The words on the Remove button. An invited person never signed in, so
    * for them the act is to revoke the invite (owner request, 2026-10-15).
+   * A person who joined by the mail domain has no invite, so it says Remove.
    * The request is the same `DELETE /admin/members/{email}` for both.
    */
   removeLabel: "Remove" | "Revoke invite";
@@ -72,7 +74,7 @@ export function rowActions(viewerEmail: string, member: Member): RowActions {
     canActivate: dormant,
     canSuspend: !self && !dormant && member.status !== "removed",
     canRemove: !self && member.status !== "removed",
-    removeLabel: member.status === "invited" ? "Revoke invite" : "Remove",
+    removeLabel: member.status === "invited" && !joinNotFinished(member) ? "Revoke invite" : "Remove",
     canPurge: !self && member.status === "removed",
   };
 }
