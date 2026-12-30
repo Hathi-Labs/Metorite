@@ -101,3 +101,26 @@ describe("where the menus are", () => {
     expect(page.indexOf("if (isInPopup(event.target")).toBeLessThan(page.indexOf('if (event.key === "Escape") {'));
   });
 });
+
+describe("the repairs of the independent check", () => {
+  it("an edit keeps the delete right that the read gave", () => {
+    // The answer of a PATCH has no `can_delete`, and a missing flag reads as true.
+    expect(panel).toContain("onChanged: hostChanged");
+    expect(panel).toContain("{ ...fresh, can_delete: task.can_delete }");
+  });
+  it("a move to Done from a row asks about the open subtasks first", () => {
+    expect(menu).toContain("await subtaskComplete.changeStatus(row, statusId, statuses, onChanged, open)");
+    expect(menu).toContain("{subtaskComplete.dialog}");
+  });
+  it("on My Day, a delete goes one entry back, and leaves no way forward to it", () => {
+    const hook = read("lib/shell/useMyDayPeek.tsx");
+    const act = hook.slice(hook.indexOf("const removed = useCallback"), hook.indexOf("}, [close]);"));
+    expect(act.indexOf("replaceState(")).toBeGreaterThan(0);
+    expect(act.indexOf("history.go(-1)")).toBeGreaterThan(act.indexOf("replaceState("));
+    expect(read("lib/shell/MyDayPeekPanel.tsx")).toContain("onTaskDeleted={() => {");
+  });
+  it("a deleted row leaves the calendar and the timeline too", () => {
+    const added = page.slice(page.indexOf("onTaskAdded={() => {"), page.indexOf("onTaskDeleted={(id)"));
+    expect(added).toContain("refreshRef.current()");
+  });
+});

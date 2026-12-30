@@ -13,9 +13,10 @@
  * registry that the board reads, so the words and the order are the same.
  * **No second confirm.** `useTaskDelete` opens the board's `DeleteTaskDialog`.
  *
- * The menus own the delete, so each host of the card (Projects, My Tasks, the
- * My Day card) gets it with no wiring of its own. A host only learns that its
- * list is old.
+ * The menus own the delete. `TaskPanel` draws the header menu, in Projects and
+ * on My Day. `TaskBody` draws the rows, so My Tasks and Calendar get the row
+ * menu too. Their own header keeps its Delete button. A host only learns that
+ * its list is old.
  *
  * ⚠️ The menu draws in `document.body`. The card can sit in a box with a
  * transform, and a `fixed` menu inside one lands in the wrong place.
@@ -44,6 +45,7 @@ import {
   taskMenuKind,
 } from "../lib/taskMenu";
 import DeleteTaskDialog from "./DeleteTaskDialog";
+import { useSubtaskComplete } from "./useSubtaskComplete";
 import { useTaskUndo } from "./useTaskUndo";
 
 /** The registry's entries as the shared menu's items. Delete reads as danger. */
@@ -239,6 +241,7 @@ export function SubtaskRowMenu({
   const button = useRef<HTMLButtonElement | null>(null);
   const toast = useToast();
   const taskUndo = useTaskUndo();
+  const subtaskComplete = useSubtaskComplete();
   const copyLink = useCopyLink();
   const removal = useTaskDelete(() => onChanged());
 
@@ -251,6 +254,17 @@ export function SubtaskRowMenu({
   async function setStatus(statusId: string) {
     if (statusId === child.status_id) return;
     try {
+      // D-PM-38: the one door of a status move. A move to Done asks about the
+      // open subtasks first. This row carries no count, so the relations give it.
+      if (statuses.find((s) => s.id === statusId)?.category === "done") {
+        const [row, open] = await Promise.all([
+          projectsApi.task(child.id),
+          projectsApi
+            .relations(child.id)
+            .then((r) => Math.max(0, (r.progress?.total ?? 0) - (r.progress?.done ?? 0))),
+        ]);
+        if (await subtaskComplete.changeStatus(row, statusId, statuses, onChanged, open)) return;
+      }
       const fresh = await projectsApi.patchTask(child.id, { status_id: statusId });
       taskUndo.edited({ ...fresh, status_id: child.status_id }, { status_id: statusId }, fresh, {
         label: `moved ${child.title}`,
@@ -313,6 +327,7 @@ export function SubtaskRowMenu({
         }}
       />
       {removal.dialog}
+      {subtaskComplete.dialog}
     </li>
   );
 }

@@ -44,6 +44,7 @@ import {
   startingView,
   summaryOf,
   tookText,
+  waitsForMember,
   wordsToSend,
   writeLastPlace,
 } from "./agentBlock";
@@ -394,6 +395,15 @@ describe("the Starting state", () => {
     expect(machineNameOf({ connection_id: "c9" }, p)).toBe("My PC");
     expect(machineNameOf({ agent_host: "box-2" }, p)).toBe("box-2");
     expect(machineNameOf({}, p)).toBeNull();
+  });
+
+  it("each start surface says when a press starts nothing (task 7309)", () => {
+    expect(waitsForMember(place({ starts: "when_open" }))).toBe(true);
+    expect(waitsForMember(place({ starts: "now" }))).toBe(false);
+    expect(waitsForMember(place({ starts: "offline" }))).toBe(false);
+    expect(waitsForMember(null)).toBe(false);
+    // Only the picked sign-in can take the request, so the words may not promise any computer.
+    expect(BLOCK_COPY.waitsHow("Claude Code")).toContain("Another sign-in cannot take this request.");
   });
 
   it("a sign-in of a program is no machine (task 7309)", () => {

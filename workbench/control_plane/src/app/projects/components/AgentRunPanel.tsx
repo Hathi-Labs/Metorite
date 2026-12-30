@@ -1038,6 +1038,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           help={
             mine ? (
               <WaitsHelp
+                name={place?.name ?? who}
                 promptFor={(origin) =>
                   waitingPrompt(
                     { id: task.id, number: task.task_number, org: access.organization?.id },

@@ -179,7 +179,7 @@ export function TaskPanel({
   task,
   statuses,
   onClose,
-  onChanged,
+  onChanged: hostChanged,
   onTaskAdded,
   onTaskDeleted,
   fields = [],
@@ -200,6 +200,14 @@ export function TaskPanel({
   actions,
   back,
 }: Props) {
+  // The answer of a write carries no `can_delete`, and a missing flag reads as
+  // "may delete". So the card keeps the one that its read gave (task 7308).
+  const onChanged = (fresh: TaskRow) =>
+    hostChanged(
+      fresh.id === task.id && fresh.can_delete === undefined && task.can_delete !== undefined
+        ? { ...fresh, can_delete: task.can_delete }
+        : fresh,
+    );
   // A copied link names this organization, so it opens in the right account.
   const orgId = useAccess().access.organization?.id ?? null;
   /**

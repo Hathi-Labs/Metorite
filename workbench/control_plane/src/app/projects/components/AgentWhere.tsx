@@ -51,7 +51,7 @@ export function StartNote({ place, places }: { place: PickPlace; places: readonl
  * While a request waits for the member: the prompt that starts it, to copy.
  * The press makes the prompt, because the address of this app is in it.
  */
-export function WaitsHelp({ promptFor }: { promptFor: (origin: string) => string }) {
+export function WaitsHelp({ name, promptFor }: { name: string; promptFor: (origin: string) => string }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   const [prompt, setPrompt] = useState("");
 
@@ -68,7 +68,7 @@ export function WaitsHelp({ promptFor }: { promptFor: (origin: string) => string
 
   return (
     <div className="space-y-2 text-xs text-muted-foreground" data-agent-waits-help="">
-      <p>{BLOCK_COPY.waitsHow}</p>
+      <p>{BLOCK_COPY.waitsHow(openNameOf(name))}</p>
       <div className="flex flex-wrap items-center gap-2">
         <Button
           size="sm"

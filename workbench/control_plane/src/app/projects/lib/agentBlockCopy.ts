@@ -49,7 +49,9 @@ export const BLOCK_COPY = {
   didNotStart: (name: string) => `${name} did not start it`,
   tryAgain: "Try again",
   waitsForOpen: (name: string) => `Not started yet. Open ${name} to start it.`,
-  waitsHow: "Open it on the computer that you want to use, then paste this prompt there.",
+  // A waiting request can go to the picked sign-in only (`_gate_task`).
+  waitsHow: (name: string) =>
+    `Open ${name} on the computer where you signed it in, and paste this prompt there. Another sign-in cannot take this request.`,
   copyPrompt: "Copy the prompt",
   // The 24 hours are the limit of the server (`OFFLINE_LIMIT_MS`).
   waitsForMachine: (name: string) =>

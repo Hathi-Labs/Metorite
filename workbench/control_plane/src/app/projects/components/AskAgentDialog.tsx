@@ -42,7 +42,7 @@ import SelectButton from "@/components/ui/SelectButton";
 
 import { ProjectsApiError, agentRunsApi } from "../lib/api";
 import type { AgentStartResult } from "../lib/agentRuns";
-import { isCloudPlace, pickerPlaces } from "../lib/agentBlock";
+import { isCloudPlace, pickerPlaces, waitsForMember } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { type Handoff, cloudPrompt, handOff } from "../lib/cloudHandoff";
 import { placeLine, placeOf } from "../lib/agentPlaces";
@@ -74,6 +74,7 @@ import {
   startQuick,
 } from "../lib/quickAsk";
 import { CloudHandoff } from "./CloudHandoff";
+import { StartNote } from "./AgentWhere";
 import { QuickAskFields } from "./QuickAskFields";
 
 interface Props {
@@ -182,6 +183,8 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
   const quick = isQuickAsk(quickStart, targets.length);
   const places = quick ? pickerPlaces(rows, cloud) : [];
   const place = quick ? quickPlace(places, picked, () => lastPlaceOf(email, projectId)) : null;
+  /** Task 7309: a press here starts nothing by itself, so nothing says Start. */
+  const waits = waitsForMember(place);
   const ready = canSend({ quick, place, payload, overLimit });
 
   async function send() {
@@ -336,6 +339,8 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
           </>
         )}
 
+        {place && !outcomes && !handoff ? <StartNote place={place} places={places} /> : null}
+
         {overLimit ? (
           <p role="alert" data-ask-agent-limit="" className="text-destructive">
             {bulkLimitText(targets.length)}
@@ -401,14 +406,16 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
           {none || listFailed || outcomes || handoff ? null : (
             <Button
               size="sm"
-              icon={quick ? "Play" : "Send"}
+              icon={quick && !waits ? "Play" : "Send"}
               disabled={!ready || busy}
               onClick={() => void send()}
             >
               {quick
                 ? busy
                   ? BLOCK_COPY.starting
-                  : BLOCK_COPY.start
+                  : waits
+                    ? BLOCK_COPY.sendRequest
+                    : BLOCK_COPY.start
                 : busy
                   ? ASK_COPY.sending
                   : ASK_COPY.send}

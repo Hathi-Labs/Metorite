@@ -32,6 +32,7 @@ import {
   pickKey,
   readLastPlace,
   startKey,
+  waitsForMember,
   writeLastPlace,
 } from "../lib/agentBlock";
 import { BLOCK_COPY, STARTERS } from "../lib/agentBlockCopy";
@@ -110,7 +111,7 @@ export function AgentAskLine({
 
   const place = chooseStart(places, last, chosen) as PickPlace;
   /** A press here starts nothing by itself: it leaves a request. */
-  const waits = place.starts === "when_open" && !isCloudPlace(place);
+  const waits = waitsForMember(place);
 
   async function start() {
     if (busy) return;

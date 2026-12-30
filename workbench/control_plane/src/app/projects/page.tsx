@@ -6540,8 +6540,11 @@ function ProjectsWorkspace() {
       back={lastStep ? { label: backLabel(lastStep), onBack: () => void goBack(openTask.id) } : undefined}
       onClose={() => setOpenTask(null)}
       onTaskAdded={() => {
+        // `refreshRef`, not the board alone: the calendar, the timeline and the
+        // My work lists hold a subtask that was deleted from its row (task 7308).
         if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
-        else void reloadBoard();
+        else if (isMyWorkId(app)) void useTaskStore.getState().reloadItems();
+        else void refreshRef.current();
       }}
       // Task 7308: deleted from the card's own menu. A subtask that was
       // opened from its parent goes back to the parent. Else the card closes.

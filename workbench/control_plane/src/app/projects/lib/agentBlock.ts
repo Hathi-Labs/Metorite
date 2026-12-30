@@ -203,6 +203,11 @@ export function openNameOf(name: string): string {
   return name.replace(/, signed in [^,]*$/, "") || name;
 }
 
+/** A press on this place starts nothing by itself: it leaves a request. */
+export function waitsForMember(place: PickPlace | null): boolean {
+  return place !== null && place.starts === "when_open" && !isCloudPlace(place);
+}
+
 /* ── The last machine of a member, for each project ─────────────────────── */
 
 type Store = Pick<Storage, "getItem" | "setItem">;
