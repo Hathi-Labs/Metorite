@@ -1286,9 +1286,11 @@ HISTORY_VIA: dict[str, str] = {
 
 
 def _who(person: Any) -> str:
-    """A person of the history: the name, else the address."""
+    """A person of the history: the name, else the left half of the address,
+    as the screen says it (``lib/personName.ts``)."""
     found = person if isinstance(person, dict) else {}
-    return data(found.get("name") or found.get("address") or "nobody")
+    short = str(found.get("address") or "").removeprefix("agent:").split("@")[0]
+    return data(found.get("name") or short or "nobody")
 
 
 @_annotate(read_only=True, idempotent=True, open_world=False)

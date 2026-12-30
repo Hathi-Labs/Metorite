@@ -39,6 +39,7 @@ not a pass.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import uuid
@@ -216,7 +217,9 @@ async def test_the_chat_tool_says_off_and_reads_the_history(monkeypatch) -> None
         "next": "abc",
     }
     out = await skill_projects.project_history(pid, limit=1)
-    assert "Priya Rao" in out and "no lead" in out and GONE in out
+    assert "Priya Rao" in out and "no lead" in out
+    # No directory name: the left half of the address, as on the screen.
+    assert GONE not in out and inbox.data("gone") in out
     assert "in chat" in out and "→ empty" in out and "before=abc" in out
     assert writes(calls) == []
     assert inbox.HISTORY_PAGE_MAX == _h().MAX_PAGE
@@ -466,6 +469,16 @@ class TestTheRoute:
             r = await _as(live, LEAD, "GET",
                           f"/projects/nodes/{live.pages}/history?before={bad}")
             assert r.status_code == 422, (bad, r.text)
+        for at in ("0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"):
+            bad = base64.urlsafe_b64encode(json.dumps([at, 1]).encode()).decode().rstrip("=")
+            r = await _as(live, LEAD, "GET",
+                          f"/projects/nodes/{live.pages}/history?before={bad}")
+            assert (r.status_code, r.json()["detail"]) == (422, _h().BAD_CURSOR), at
+        # The edges that are a moment: nothing is older than year 1.
+        for at, n in (("0001-01-01T00:00:00+00:00", 0), ("9999-12-31T23:59:59+00:00", 1)):
+            ok = base64.urlsafe_b64encode(json.dumps([at, 1]).encode()).decode().rstrip("=")
+            page = await _read(live, LEAD, live.pages, f"?limit=1&before={ok}")
+            assert len(page["rows"]) == n, at
 
     async def test_an_archived_and_an_empty_project_answer(self, live):
         """Criterion 6."""
@@ -476,6 +489,15 @@ class TestTheRoute:
         assert got["rows"] == [] and got["next"] is None
         # A lead who left the directory: the address, and no name.
         assert got["lead"] == {"address": GONE, "name": None}
+
+    async def test_a_deleted_row_never_shows(self, live):
+        """The words of a row are ours, so its text cannot prove this. Its id
+        does. Mutation: drop ``deleted_at IS NULL`` from the read -> red."""
+        project = _project(live.seeder, "Pruned", parent=live.space)
+        kept = _row(live.seeder, project, "Project 'Pruned' created")
+        gone = _row(live.seeder, project, "Project 'Pruned' archived", deleted=True)
+        got = [x["id"] for x in (await _read(live, LEAD, project))["rows"]]
+        assert gone not in got and got == [kept]
 
     async def test_a_row_of_a_task_never_shows(self, live):
         """The task timeline owns the rows of a task, also one that names its
