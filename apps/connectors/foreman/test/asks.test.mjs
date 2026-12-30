@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { newToken, PERSON, world } from './forge-helpers.mjs';
-import { allowedFolders, bindings, commandFolders, commandsAllowed } from '../src/store.mjs';
+import { allowedFolders, bindings, commandFolders, commandsAllowed, saveCopy } from '../src/store.mjs';
 import { freeLabel } from '../src/bindings.mjs';
 import { connectCode } from '../src/connect.mjs';
 import { saveConnection, savedProject } from '../src/connection.mjs';
@@ -73,15 +73,20 @@ at('with no saved project, one project of the folders is enough, and two are not
 
 at('a folder that has a project keeps it, also when the setup code names another one', async (f) => {
   await withProject(f);
-  const [a, b, c] = ['a', 'b', 'c'].map((n) => folder(f, n));
+  const [a, c] = ['a', 'c'].map((n) => folder(f, n));
   f.run(['allow', a, '--project', P2, '--label', 'mine'], { env: PERSON });
   assert.deepEqual([plan(f, a).json.project.id, plan(f, a).json.label], [P2, 'mine']);
   yes(f, plan(f, a).json, '--files-only');
   assert.equal(bindings()[0].projectId, P2);
   assert.equal(plan(f, c).json.project.id, P1, 'a new folder takes the project of the setup code');
+});
+
+at('two projects are no problem for a folder that has one', async (f) => {
   await withProject(f, null);
+  const [a, b] = ['a', 'b'].map((n) => folder(f, n));
+  f.run(['allow', a, '--project', P2, '--label', 'a'], { env: PERSON });
   f.run(['allow', b, '--project', P1, '--label', 'b'], { env: PERSON });
-  assert.equal(plan(f, a).json.project.id, P2, 'two projects are no problem for a folder that has one');
+  assert.equal(plan(f, a).json.project.id, P2);
 });
 
 at('a folder that comes out of the list says which folder above still lets agents in', async (f) => {
@@ -89,15 +94,35 @@ at('a folder that comes out of the list says which folder above still lets agent
   const code = folder(f, 'code'); const shop = folder(f, path.join('code', 'shop'));
   const off = (...o) => f.run(['disallow', ...o, '--json', '--', shop], { env: PERSON }).json;
   f.run(['allow', code, '--commands'], { env: PERSON });
-  assert.deepEqual(off('--plan'), { folder: shop, listed: false, above: { folder: code, commands: true } });
+  assert.deepEqual(off('--plan'), { folder: shop, listed: false, above: { folder: code, commands: true }, inside: [] });
   f.run(['allow', shop], { env: PERSON });
   assert.equal(commandsAllowed(shop), false);
-  assert.deepEqual(off('--plan'), { folder: shop, listed: true, above: { folder: code, commands: true } });
+  assert.deepEqual(off('--plan'), { folder: shop, listed: true, above: { folder: code, commands: true }, inside: [] });
   assert.ok(allowedFolders().includes(shop), 'the plan changes nothing');
-  assert.deepEqual(off('--exact'), { removed: true, folder: shop, above: { folder: code, commands: true } });
+  assert.deepEqual(off('--exact'), { removed: true, folder: shop, above: { folder: code, commands: true }, inside: [] });
   assert.equal(plan(f, shop).json.commands, true, 'the plan says the right that counts now, also from a folder above');
   f.run(['disallow', code], { env: PERSON });
-  assert.deepEqual(off('--plan'), { folder: shop, listed: false, above: null });
+  assert.deepEqual(off('--plan'), { folder: shop, listed: false, above: null, inside: [] });
+});
+
+at('a folder that comes out of the list says which folders inside it stay', async (f) => {
+  await withProject(f);
+  const code = folder(f, 'code'); const [shop, site] = ['shop', 'site'].map((n) => folder(f, path.join('code', n)));
+  folder(f, 'code2');
+  f.run(['allow', code], { env: PERSON }); f.run(['allow', shop, '--commands'], { env: PERSON }); f.run(['allow', site], { env: PERSON }); f.run(['allow', path.join(f.root, 'code2')], { env: PERSON });
+  const off = (...o) => f.run(['disallow', ...o, '--json', '--', code], { env: PERSON }).json;
+  const inside = [{ folder: shop, commands: true }, { folder: site, commands: false }];
+  assert.deepEqual(off('--plan'), { folder: code, listed: true, above: null, inside });
+  assert.deepEqual(off('--exact').inside, inside);
+  assert.equal(commandsAllowed(shop), true);
+});
+
+at('a copy that Foreman made is open because of its project', async (f) => {
+  await withProject(f);
+  const project = folder(f, 'proj'); const copy = folder(f, 'copy');
+  f.run(['allow', project, '--commands'], { env: PERSON });
+  saveCopy(copy, { repo: project, ready: true });
+  assert.deepEqual(f.run(['disallow', '--plan', '--json', '--', copy], { env: PERSON }).json, { folder: copy, listed: false, above: { folder: project, commands: true }, inside: [] });
 });
 
 at('after the question, a link in place of the folder changes nothing', async (f) => {
@@ -114,7 +139,7 @@ at('after the question, a link in place of the folder changes nothing', async (f
 
 at('a folder with a hidden character gets no question', async (f) => {
   await withProject(f);
-  for (const n of ['x\u202egnp', 'a\u2028b', 'a\u200bb']) {
+  for (const n of ['x\u202egnp', 'a\u2028b', 'a\u200bb', 'a\u00a0\u00a0\u00a0b']) {
     const d = folder(f, n);
     assert.match(plan(f, d).json.error, /hidden character/);
     assert.match(f.run(['disallow', '--plan', '--json', '--', d], { env: PERSON }).json.error, /hidden character/);

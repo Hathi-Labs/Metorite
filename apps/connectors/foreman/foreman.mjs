@@ -19,7 +19,7 @@ import { agentsReport, listJobs, readJob, startJob, stopAll, stopJob, tellJob, w
 import { inAgent } from './src/safety.mjs';
 import { noteService, serviceCommand } from './src/service.mjs';
 import { uninstallCommand } from './src/setup.mjs';
-import { allowFolder, allowedAbove, allowedFolders, bindings, commandFolders, commandsAllowed, disallowFolder, settings, setSetting } from './src/store.mjs';
+import { allowFolder, allowedAround, allowedFolders, bindings, commandFolders, commandsAllowed, disallowFolder, settings, setSetting } from './src/store.mjs';
 import { log, watchCommand } from './src/watch.mjs';
 import { addAddon, addonList, removeAddon } from './src/screen/addons.mjs';
 import { appStatus, hasScreen, installApp, openScreen, runScreen, stopScreen, uninstallApp } from './src/screen/desktop.mjs';
@@ -170,14 +170,15 @@ export async function main(argv) {
           : `Agents may edit files there, and they may not run commands. To let them, run: foreman allow "${f}" --commands`}`);
       }
       else {
-        const still = (up) => (up ? `\nAgents can still work there, because "${up.folder}" is in the list${up.commands ? ', and they may run commands' : ''}.` : '');
+        const still = (r) => (r.above ? `\nAgents can still work there, because "${r.above.folder}" is in the list${r.above.commands ? ', and they may run commands' : ''}.` : '')
+          + r.inside.map((x) => `\nAgents can still work in "${x.folder}"${x.commands ? ', and they may run commands there' : ''}.`).join('');
         if (values.plan) {
-          const folder = folderToShow(rest[0]); const listed = allowedFolders().includes(folder); const above = allowedAbove(folder);
-          out({ folder, listed, above }, `${listed ? 'Foreman would remove' : 'That folder is not in the list'}: ${folder}. Nothing changed.${still(above)}`);
+          const folder = folderToShow(rest[0]); const listed = allowedFolders().includes(folder); const around = allowedAround(folder);
+          out({ folder, listed, ...around }, `${listed ? 'Foreman would remove' : 'That folder is not in the list'}: ${folder}. Nothing changed.${still(around)}`);
           return 0;
         }
         const r = disallowFolder(rest[0], { exact: values.exact === true });
-        out(r, `${r.removed ? 'Removed' : 'That folder was not in the list'}: ${r.folder}${still(r.above)}`);
+        out(r, `${r.removed ? 'Removed' : 'That folder was not in the list'}: ${r.folder}${still(r)}`);
       }
       return 0;
     }

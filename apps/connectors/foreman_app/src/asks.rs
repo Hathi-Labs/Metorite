@@ -36,8 +36,7 @@ impl Asks {
     }
 
     fn wait(&self) -> Duration {
-        let rest = self.rest.lock().unwrap().map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()));
-        rest.max(SETTLE)
+        self.rest.lock().unwrap().map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()))
     }
 
     fn end(&self, said_no: bool) {
@@ -101,7 +100,13 @@ fn in_front(w: &WebviewWindow) -> bool {
 }
 
 fn dialog(w: &WebviewWindow, level: MessageLevel, title: &str, text: &str, buttons: MessageButtons) -> MessageDialogResult {
+    std::thread::sleep(SETTLE);
     MessageDialog::new().set_parent(w).set_level(level).set_title(title).set_description(text).set_buttons(buttons).show()
+}
+
+fn pick(w: &WebviewWindow, title: &str) -> Option<std::path::PathBuf> {
+    std::thread::sleep(SETTLE);
+    FileDialog::new().set_parent(w).set_title(title).pick_folder()
 }
 
 /// True only for the exact text of the second button.
@@ -133,15 +138,29 @@ fn right(r: &MessageDialogResult) -> Option<&'static str> {
     }
 }
 
-/// What stays open after a folder is out of the list: a folder above it can still let agents in.
+/// What stays open when a folder is not in the list, because of a folder above it, or because of the project of a copy.
 fn above(plan: &serde_json::Value) -> Option<String> {
     let up = plan["above"]["folder"].as_str()?;
     let commands = if plan["above"]["commands"] == true { ", and they may run commands there" } else { "" };
-    Some(format!("Agents can still work there{commands}, because this folder above it is in the list:\n{up}"))
+    Some(format!("Agents can still work there{commands}, because this folder is in the list:\n{up}"))
+}
+
+/// The folders of the list inside this one. They stay in the list.
+fn inside(plan: &serde_json::Value) -> Option<String> {
+    let all = plan["inside"].as_array().filter(|a| !a.is_empty())?;
+    let mut lines: Vec<String> = all
+        .iter()
+        .take(5)
+        .map(|x| format!("{}{}", x["folder"].as_str().unwrap_or("?"), if x["commands"] == true { " (agents may run commands)" } else { "" }))
+        .collect();
+    if all.len() > 5 {
+        lines.push(format!("and {} more", all.len() - 5));
+    }
+    Some(format!("Agents can still work in these folders inside it. To stop that, take each one away:\n{}", lines.join("\n")))
 }
 
 fn folder(w: &WebviewWindow, place: &Place) -> End {
-    let Some(picked) = FileDialog::new().set_parent(w).set_title("Choose the folder of one project").pick_folder() else { return End::No };
+    let Some(picked) = pick(w, "Choose the folder of one project") else { return End::No };
     // The engine checks the folder and reads the name of the project. It changes nothing yet.
     let plan = match once(place, &["allow", "--project", "saved", "--plan"], Some(&picked), LIMIT) {
         Ok(v) => v,
@@ -165,7 +184,7 @@ fn folder(w: &WebviewWindow, place: &Place) -> End {
 }
 
 fn folder_remove(w: &WebviewWindow, place: &Place) -> End {
-    let Some(picked) = FileDialog::new().set_parent(w).set_title("Choose the folder to take away from agents").pick_folder() else { return End::No };
+    let Some(picked) = pick(w, "Choose the folder to take away from agents") else { return End::No };
     let plan = match once(place, &["disallow", "--plan"], Some(&picked), LIMIT) {
         Ok(v) => v,
         Err(e) => return End::Failed(e),
@@ -173,10 +192,11 @@ fn folder_remove(w: &WebviewWindow, place: &Place) -> End {
     let Some(real) = plan["folder"].as_str() else { return End::Failed(UNREAD.into()) };
     let up = above(&plan);
     if plan["listed"] != true {
-        let why = up.map_or("Agents cannot work there.".into(), |t| format!("{t}\n\nTo stop that, take the folder above away."));
+        let why = up.map_or("Agents cannot work there.".into(), |t| format!("{t}\n\nTo stop that, take that folder away."));
         return End::Failed(format!("This folder is not in the list, so nothing changed:\n{real}\n\n{why}"));
     }
-    let after = up.unwrap_or("No new agent works there. An agent that works there now goes on to its end.".into());
+    let first = up.unwrap_or("No new agent works in this folder. An agent that works there now goes on to its end.".into());
+    let after = [Some(first), inside(&plan)].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
     if !agree(w, "Take this folder away from agents?", &format!("Folder: {real}\n\n{after}\n\nYour files stay."), "Take it away") {
         return End::No;
     }
@@ -216,15 +236,15 @@ mod tests {
         assert!(a.begin());
         assert!(!a.begin(), "a second ask while a dialog is open");
         a.end(false);
-        assert_eq!(a.wait(), SETTLE, "a yes needs no rest, and a double click still ends first");
+        assert_eq!(a.wait(), Duration::ZERO, "a yes needs no rest");
         assert!(a.begin());
         a.end(true);
         assert!(a.wait() > REST - Duration::from_secs(1), "a no gives a rest");
         assert!(a.begin() && !a.begin(), "one ask waits for the end of the rest, and no second one");
         a.end(false);
-        assert!(a.wait() > SETTLE, "an ask that ends early keeps the rest");
+        assert!(a.wait() > Duration::ZERO, "an ask that ends early keeps the rest");
         *a.rest.lock().unwrap() = Some(Instant::now());
-        assert_eq!(a.wait(), SETTLE, "the rest ends");
+        assert_eq!(a.wait(), Duration::ZERO, "the rest ends");
     }
 
     #[test]
@@ -242,6 +262,17 @@ mod tests {
         assert!(above(&plan(false)).is_some_and(|t| t.contains("C:\\code") && !t.contains("commands")));
         assert!(above(&plan(true)).is_some_and(|t| t.contains("run commands")));
         assert_eq!(above(&serde_json::json!({ "above": null })), None);
+    }
+
+    #[test]
+    fn the_folders_inside_are_named() {
+        let plan = |n: usize| serde_json::json!({ "inside": (0..n).map(|i| serde_json::json!({ "folder": format!("C:\\code\\p{i}"), "commands": i == 0 })).collect::<Vec<_>>() });
+        assert_eq!(inside(&plan(0)), None);
+        assert_eq!(inside(&serde_json::json!({})), None);
+        let two = inside(&plan(2)).unwrap();
+        assert!(two.contains("C:\\code\\p0 (agents may run commands)\nC:\\code\\p1") && !two.contains("more"));
+        let many = inside(&plan(7)).unwrap();
+        assert!(many.ends_with("and 2 more") && !many.contains("p5"));
     }
 
     #[test]

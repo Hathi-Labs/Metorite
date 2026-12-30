@@ -2402,11 +2402,11 @@ The owner approved the design on 2026-12-30: "approved, build it with Tauri, Win
 - **B9.** `folder` opens the folder dialog. One dialog then names the real path, the project and the name in Metorite. It has three choices: Cancel, Edit files only, and Edit files and run commands. "Edit files only" takes away an old right to run commands first.
 - **B10.** `foreman connect --code` saves the project of the code. `--project saved` uses it, and the engine makes the label. A folder that has a project keeps it and its label. With no saved project, Foreman uses the project of the folders when all of them have the same one. Else the dialog says to use the command, and nothing changes.
 - **B11.** The engine reads the name of the project with `get_project` before the question. When that read fails, Foreman asks nothing and changes nothing.
-- **B12.** `folder-remove` opens the folder dialog, and the next dialog names the real folder to remove. When a folder above still lets agents in, the dialog names it before the yes, and it says if agents may run commands there.
+- **B12.** `folder-remove` opens the folder dialog, and the next dialog names the real folder to remove. When a folder above still lets agents in, the dialog names it before the yes, and it says if agents may run commands there. It also names the folders inside that stay in the list.
 - **B13.** The page gets no new route. `POST /api/launch` stays the only route of the package that is no GET.
 - **B14.** `foreman addon add` and `foreman config remoteControl on` refuse an agent.
 - **B15.** The page shows a button only in the app, which names itself in its user agent. In a browser, the page shows the command.
-- **B16.** The app shows the error of a command in one dialog. It also says so when the start at sign-in is there and Foreman does not run yet. A path with a hidden character gets no question. A command ends after 3 minutes at most.
+- **B16.** The app shows the error of a command in one dialog. It also says so when the start at sign-in is there and Foreman does not run yet. A path with a hidden character or a row of spaces gets no question. A command ends after 3 minutes at most.
 
 Not in APP-3a: a list of projects to choose from, the sign-in of Claude Code, the install of Foreman, Update now, macOS and Linux.
 
