@@ -1221,7 +1221,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 
 #### The number of a printed or sent version
 A printed or sent version never gives its number again. A new quote takes the highest version of the deal and adds 1. So a deleted newest draft gives its number again. That is safe, because nobody printed it.
-- **10g-3** adds the nullable column `crm_quotes.issued_at` (migration 910). The route that gives the PDF sets it, with the row of the quote locked, and before it gives the first byte. After that, a save and a delete are 409 `quote_issued`. The row stays, so its number stays taken.
+- **10g-3** adds the nullable column `crm_quotes.issued_at` (migration 910). The route that gives the PDF sets it after the layout, with the row of the quote locked, and before it gives the first byte. After that, a save and a delete are 409 `quote_issued`. The row stays, so its number stays taken.
 - **10g-5** makes the next version from an issued one. The old one stays as it was.
 - **10h** sets `issued_at` before the mail goes out.
 - **Fence:** each of these slices adds its case to `test_crm_quotes_r8.py`: print or send, delete, then a new quote.
@@ -1274,9 +1274,10 @@ A printed or sent version never gives its number again. A new quote takes the hi
 **The interaction.** A member opens a priced, saved quote on a deal and presses "Download". The member gets an A4 PDF marked DRAFT. The quote then shows as text, with the day of the download.
 - **Where.** `POST /crm/quotes/{id}/pdf` in `quotes.py`. `quote_document.py` makes the layout from the stored quote and the company details. The format `quote` of `gateway/pdf_render.py` draws it in the child process. The renderer computes no money: each amount is a text of `quote_money.py`. The format `record` draws as before.
 - **The page.** The logo, the company, the two addresses, the dates, the lines, the subtotal, the terms, the bank details and the page number. Each page has the DRAFT mark and the head of the table. The tax line says "Tax as applicable", with no sum. No code reads the tax rate of a product.
-- **One order.** The route takes the turn of the renderer, locks the quote, lays the page out, sets `issued_at`, commits, and then sends the first byte. A failure sets nothing. The first download sets the time, and a later one keeps it.
-- **The turn comes before the database session.** A download that waits for the renderer holds no connection. At most `MAX_CONCURRENT_RENDERS` downloads hold one.
-- **A downloaded quote does not change.** A save and a delete are 409 `quote_issued`, also when they waited for the lock of the download. The screen shows the quote as text. The list says "Downloaded" and offers no Delete.
+- **A member freezes only what they saw.** The request names the `updated_at` that the page shows. When the quote changed since then, the answer is 409 `quote_changed`. No file goes out and nothing is frozen. The screen offers "Load the new version".
+- **One order.** The route reads the quote and lays the page out, with no lock and no connection. Then it locks the deal and the quote, and compares `updated_at` again. It sets `issued_at`, commits, and then sends the first byte.
+- **A write during the layout.** A save gives 409 `quote_changed`, and a delete or the bin gives 404. The page is dropped. When another download issued the same content meanwhile, the page goes out. A failure sets nothing. A download of an issued quote writes nothing.
+- **A downloaded quote does not change.** A save and a delete are 409 `quote_issued`, also when they waited for the last step of the download. The screen shows the quote as text. The list says "Downloaded" and offers no Delete.
 - **The two caps.** A deal has at most 50 quotes that nobody downloaded, and at most 200 quotes.
 - **The refusals.** 409 `quote_needs_price`, `quote_empty`, `company_details_missing` (no legal name) and `company_details_off`. 503 `company_details_unread` for a fault of the read. 422 `logo_type` for a GIF or a WebP logo. A fault of the renderer has its own status and the code `pdf_failed`. No answer and no log line holds a bank detail.
 - **The letters.** The page draws Devanagari, Tamil and Arabic through the shaper of MuPDF, so the letters join. All text of a member is escaped. The page has no link, and its one image is the logo of the organization.
@@ -1284,8 +1285,6 @@ A printed or sent version never gives its number again. A new quote takes the hi
 - **The ZIP export** reads all its files in one snapshot, and `quotes.csv` has the column `issued_at`.
 - **⚠️ Limits.**
   - A second download prints the same lines. When the company details or the logo changed after the first one, the head and the terms change too.
-  - A save of the quote, and a change of the deal, wait while the page is laid out. The render limit bounds that wait at 13 seconds.
-  - A download prints the quote as the server holds it. When another member saved it after this page read it, the file has that newer version. The screen then shows it too.
   - Bold text in the three scripts is not bold. A copy of that text out of the PDF can give other characters, but the page looks right.
   - A quote of more than 300 pages is 413.
   - The SKU and the signatory are not on the page.

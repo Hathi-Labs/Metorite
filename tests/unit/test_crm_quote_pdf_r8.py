@@ -12,7 +12,7 @@ organizations and two customers each:
 2. Each PDF holds the text of its own customer, organization and logo, and no other.
 3. The money of the page is the hand count of the 20 quotes.
 4. The first download sets ``issued_at``, after the page and before the first byte. A
-   failure sets nothing. A save and a delete that wait for it get 409.
+   failure sets nothing. The layout holds no lock, and a quote that changed meanwhile is 409.
 5. Each refusal, and no word of the bank in an answer or a log line.
 
 ⚠️ Without ``TENANT_LADDER_DATABASE_URL`` every test here SKIPS, and the run reads green.
@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import re
 import subprocess
@@ -39,6 +40,7 @@ pytest.importorskip("sqlalchemy")
 import pymupdf
 from acb_common import get_settings
 from gateway import pdf_render
+from sqlalchemy import text as sa_text
 
 from tests.unit._crm_quote_sums import QUOTES
 from tests.unit.test_crm_product_r8 import _admin, _app_dsn, _call, _member
@@ -119,8 +121,13 @@ def pq(qs, monkeypatch):
         _set(qs, org, "branding", None)
 
 
-async def _pdf(p: Any, user: Any, quote: str) -> Any:
-    r = await _call(p, user, "POST", f"/crm/quotes/{quote}/pdf")
+def _seen(quote: Any) -> dict[str, Any]:
+    """The body of a download: the version that the page shows."""
+    return {"updated_at": quote["updated_at"]}
+
+
+async def _pdf(p: Any, user: Any, quote: Any) -> Any:
+    r = await _call(p, user, "POST", f"/crm/quotes/{quote['id']}/pdf", _seen(quote))
     assert r.status_code == 200, r.text
     assert r.headers["content-type"] == "application/pdf" and r.content.startswith(b"%PDF")
     return r
@@ -167,8 +174,8 @@ async def test_r8_each_pdf_holds_its_own_customer_and_its_own_company(pq, app_en
     deal."""
     made: dict[str, tuple[Any, str]] = {}
     words: dict[str, list[str]] = {}
-    buyers = (("Asha", "27AAPFU0939F1ZV", "1111.11"), ("Meena", "29AAGCB7383J1Z4", "2222.22"),
-              ("Ravi", "33AAACH7409R1Z8", "3333.33"), ("Leela", "24AAACC1206D1ZM", "4444.44"))
+    buyers = (("Asha", "27AAKFA1111A1ZC", "1111.11"), ("Meena", "27AAKFM2222B1ZS", "2222.22"),
+              ("Ravi", "27AAKFR3333C1ZF", "3333.33"), ("Leela", "27AAKFL4444D1ZD", "4444.44"))
     for n, (name, gstin, price) in enumerate(buyers):
         org = (pq.org_a, pq.org_b)[n // 2]
         buyer = {"name": f"{name} Traders", "address": f"9 {name} Lane", "state_code": "MH",
@@ -179,37 +186,38 @@ async def test_r8_each_pdf_holds_its_own_customer_and_its_own_company(pq, app_en
             bill_to=buyer, ship_to={**buyer, "address": f"7 {name} Yard"})
         made[name] = (quote, org)
         words[name] = [f"{name} Traders", f"{name} Lane", f"{name} Yard", f"For {name} only",
-                       f"41100{n}", f"{price[0]},{price[1:]}"]
+                       f"41100{n}", f"{price[0]},{price[1:]}", gstin]
     company = {pq.org_a: "Kite", pq.org_b: "Heron"}
+    taxes = {pq.org_a: "27AAPFU0939F1ZV", pq.org_b: "29AAGCB7383J1Z4"}
     for name, (quote, org) in made.items():
         for _ in range(2):
-            got = await _pdf(pq, _member(org), quote["id"])
+            got = await _pdf(pq, _member(org), quote)
             text = _text(got.content)
             for word in (*words[name], f"{company[org]} Private Limited", f"{company[org]} Road",
-                         f"{company[org]}ACCOUNT", f"{company[org]} terms", "DRAFT"):
+                         f"{company[org]}ACCOUNT", f"{company[org]} terms", taxes[org], "DRAFT"):
                 assert word in text, (name, word)
             others = [w for n, ws in words.items() if n != name for w in ws]
-            others += [w for o, w in company.items() if o != org]
+            others += [w for of in (company, taxes) for o, w in of.items() if o != org]
             assert [w for w in others if w in text] == []
-            assert text.count(dict((b[0], b[1]) for b in buyers)[name]) >= 2
+            assert text.count(words[name][-1]) == 2, "one for each address"
         assert _colour(got.content)[0 if org == pq.org_a else 2] > 150
         other = pq.org_b if org == pq.org_a else pq.org_a
-        await _no(pq, _admin(other), "POST", f"/crm/quotes/{quote['id']}/pdf", None, 404,
-                  "quote_not_found")
+        await _no(pq, _admin(other), "POST", f"/crm/quotes/{quote['id']}/pdf",
+                  _seen(quote), 404, "quote_not_found")
 
 
 async def test_r8_a_second_download_gives_the_same_page(pq, app_engine) -> None:
     """The lines stay. The head follows the company details, which is a stated limit."""
     deal, product = _make(pq, pq.org_a, "crm_deals"), await _product(pq, pq.org_a, "1250.50")
     quote = await _quote(pq, pq.org_a, deal, _item(product, "3", 750))
-    first = await _pdf(pq, _member(pq.org_a), quote["id"])
+    first = await _pdf(pq, _member(pq.org_a), quote)
     when = _when(pq, quote["id"])
     await _price(pq, pq.org_a, await _product(pq, pq.org_a, None), "9.00")
-    second = await _pdf(pq, _admin(pq.org_a), quote["id"])
+    second = await _pdf(pq, _admin(pq.org_a), quote)
     assert _text(first.content) == _text(second.content)
     assert _when(pq, quote["id"]) == when, "the first download keeps its time"
     _details(pq, pq.org_a, _company("Osprey", "27AAPFU0939F1ZV"))
-    text = _text((await _pdf(pq, _member(pq.org_a), quote["id"])).content)
+    text = _text((await _pdf(pq, _member(pq.org_a), quote)).content)
     assert "Osprey Private Limited" in text and "3,470.14" in text
 
 
@@ -228,7 +236,7 @@ async def test_r8_the_page_prints_the_hand_count(pq, app_engine) -> None:
                 products[key] = await _product(pq, pq.org_a, *key)
             lines.append(_item(products[key], x.qty, x.discount_bp))
         made = await _quote(pq, pq.org_a, deal, *lines, user=user, currency=sheet.currency)
-        text = _text((await _pdf(pq, user, made["id"])).content)
+        text = _text((await _pdf(pq, user, made)).content)
         said = [w.replace(",", "") for w in text.split()]
         for amount in [x.amount for x in sheet.lines] + [sheet.subtotal]:
             assert amount in said, (sheet.name, amount)
@@ -251,72 +259,154 @@ async def test_r8_a_failure_sets_nothing(pq, app_engine, monkeypatch) -> None:
     path = f"/crm/quotes/{quote['id']}"
     with monkeypatch.context() as broken:
         broken.setattr(pdf_render, "_worker_argv", lambda kind: ["false"])
-        await _no(pq, member, "POST", f"{path}/pdf", None, 422, "pdf_failed")
+        await _no(pq, member, "POST", f"{path}/pdf", _seen(quote), 422, "pdf_failed")
         broken.setattr(pdf_render, "RENDER_TIMEOUT_S", 0.3)
         broken.setattr(pdf_render, "_worker_argv", lambda kind: ["sleep", "9"])
-        await _no(pq, member, "POST", f"{path}/pdf", None, 503, "pdf_failed")
+        await _no(pq, member, "POST", f"{path}/pdf", _seen(quote), 503, "pdf_failed")
     assert _stored(pq, pq.org_a) == before
     assert not pdf_render._members_rendering and not pdf_render._orgs_rendering
     saved = await _ok(pq, member, "PUT", path, _save(quote))
     assert saved["issued_at"] is None
-    await _pdf(pq, member, quote["id"])
+    await _pdf(pq, member, saved)
     assert _when(pq, quote["id"]) is not None
 
 
-@pytest.mark.parametrize("method", ["PUT", "DELETE"])
-async def test_r8_a_write_that_waits_for_the_download_gets_409(
-        pq, app_engine, monkeypatch, method) -> None:
-    """The write comes while the page is laid out. Mutations: no lock in the download; the
-    check of ``issued_at`` before the lock of the write."""
-    member = _member(pq.org_a)
-    quote = await _quote(pq, pq.org_a, _make(pq, pq.org_a, "crm_deals"),
-                         _item(await _product(pq, pq.org_a)))
-    path, real = f"/crm/quotes/{quote['id']}", pdf_render._run_child
-    holds, seen = asyncio.Event(), []
+def _hold(p: Any, monkeypatch: Any, module: Any, nth: int) -> tuple[asyncio.Event, list[int]]:
+    """The *nth* session of *module* stays open after its last statement, until another
+    connection waits for one of its locks. The event says that it holds them."""
+    real, held, waits, calls = module._tenant_session, asyncio.Event(), [], iter(range(1, 99))
+
+    @contextlib.asynccontextmanager
+    async def session(*args: Any, **more: Any) -> Any:
+        mine = next(calls) == nth
+        async with real(*args, **more) as db:
+            yield db
+            if mine:
+                held.set()
+                for _ in range(100):
+                    n = _run(p, "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = "
+                                "'Lock' AND datname = current_database()")[0][0]
+                    if n:
+                        waits.append(n)
+                        break
+                    await asyncio.sleep(0.1)
+
+    monkeypatch.setattr(module, "_tenant_session", session)
+    return held, waits
+
+
+@pytest.mark.parametrize("act", ["save", "delete", "bin"])
+async def test_r8_a_write_during_the_layout_drops_the_page(
+        pq, app_engine, monkeypatch, act) -> None:
+    """The write starts while the page is laid out, and it does not wait for that. The
+    download then waits for the write, and freezes nothing. Mutations: no second check of
+    ``updated_at``; the second check before the lock; a lock during the layout."""
+    from gateway.routes.crm import quotes, records
+
+    admin, deal = _admin(pq.org_a), _make(pq, pq.org_a, "crm_deals")
+    quote = await _quote(pq, pq.org_a, deal, _item(await _product(pq, pq.org_a, "100.00")))
+    path, real, layout = f"/crm/quotes/{quote['id']}", pdf_render._run_child, asyncio.Event()
+    # The download opens the first session of ``quotes``, and the write opens the second one.
+    held, waits = _hold(pq, monkeypatch, *((records, 1) if act == "bin" else (quotes, 2)))
 
     async def slow(*args: Any) -> bytes:
-        holds.set()
-        for _ in range(100):
-            waits = _run(pq, "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = "
-                             "'Lock' AND datname = current_database() "
-                             "AND query LIKE 'SELECT 1 FROM crm_quotes%'")[0][0]
-            if waits:
-                seen.append(waits)
-                break
-            await asyncio.sleep(0.1)
+        layout.set()
+        await asyncio.wait_for(held.wait(), 20)
         return await real(*args)
 
     monkeypatch.setattr(pdf_render, "_run_child", slow)
-    pdf, late = await _together(pq, member, [
-        ("POST", f"{path}/pdf", None), (method, path, _save(quote) if method == "PUT" else None)],
-        after=holds)
-    assert seen, "the write never waited for the download"
+    line = {**_save(quote)["lines"][0], "qty": "7"}
+    write = {"save": ("PUT", path, _save(quote, line)), "delete": ("DELETE", path, None),
+             "bin": ("DELETE", f"/crm/deals/{deal}", None)}[act]
+    pdf, done = await _together(pq, admin, [("POST", f"{path}/pdf", _seen(quote)), write],
+                                after=layout)
+    assert waits, "the download never waited for the write"
+    assert done.status_code == (204 if act == "delete" else 200), done.text
+    assert (pdf.status_code, pdf.json()["detail"]["code"]) == (
+        (409, "quote_changed") if act == "save" else (404, "quote_not_found"))
+    monkeypatch.setattr(pdf_render, "_run_child", real)
+    if act == "delete":
+        assert _run(pq, "SELECT 1 FROM crm_quotes WHERE id = CAST(:q AS uuid)", q=quote["id"]) == []
+        return
+    assert _when(pq, quote["id"]) is None
+    if act == "save":
+        # The old version of the page stays refused, and the new one goes out.
+        await _no(pq, admin, "POST", f"{path}/pdf", _seen(quote), 409, "quote_changed")
+        assert "700.00" in _text((await _pdf(pq, admin, done.json())).content)
+
+
+@pytest.mark.parametrize("act", ["save", "delete", "bin"])
+async def test_r8_a_write_that_waits_for_the_download(pq, app_engine, monkeypatch, act) -> None:
+    """The download holds the quote for its last step. A save and a delete then get 409. The
+    bin takes the deal, with its issued quote. Mutations: no lock in the last step; the
+    check of ``issued_at`` before the lock of the write."""
+    from gateway.routes.crm import quotes
+
+    admin, deal = _admin(pq.org_a), _make(pq, pq.org_a, "crm_deals")
+    quote = await _quote(pq, pq.org_a, deal, _item(await _product(pq, pq.org_a)))
+    path = f"/crm/quotes/{quote['id']}"
+    held, waits = _hold(pq, monkeypatch, quotes, 2)
+    write = {"save": ("PUT", path, _save(quote)), "delete": ("DELETE", path, None),
+             "bin": ("DELETE", f"/crm/deals/{deal}", None)}[act]
+    pdf, late = await _together(pq, admin, [("POST", f"{path}/pdf", _seen(quote)), write],
+                                after=held)
+    assert waits, "the write never waited for the download"
     assert pdf.status_code == 200, pdf.text
-    assert (late.status_code, late.json()["detail"]["code"]) == (409, "quote_issued")
-    assert [x["id"] for x in (await _ok(pq, member, "GET", path))["lines"]] == [
-        x["id"] for x in quote["lines"]]
+    assert _when(pq, quote["id"]) is not None
+    if act == "bin":
+        assert late.status_code == 200, late.text
+        await _no(pq, admin, "POST", f"{path}/pdf", _seen(quote), 404, "quote_not_found")
+    else:
+        assert (late.status_code, late.json()["detail"]["code"]) == (409, "quote_issued")
+        assert (await _ok(pq, admin, "GET", path))["lines"] == quote["lines"]
 
 
-async def test_r8_a_download_waits_for_a_save_and_prints_it(pq, app_engine, monkeypatch) -> None:
-    """Mutation: the read of the lines before the lock."""
+async def test_r8_two_first_downloads_give_one_time(pq, app_engine, monkeypatch) -> None:
+    """The second one waits for the last step of the first, and sends the same lines. Then a
+    download of an issued quote writes nothing. Mutations: a refusal of a quote that is
+    issued meanwhile; a second ``issued_at``; a write for each download."""
     from gateway.routes.crm import quotes
 
     member = _member(pq.org_a)
     quote = await _quote(pq, pq.org_a, _make(pq, pq.org_a, "crm_deals"),
-                         _item(await _product(pq, pq.org_a, "100.00")))
-    path, real, holds = f"/crm/quotes/{quote['id']}", quotes._put_lines, asyncio.Event()
+                         _item(await _product(pq, pq.org_a)))
+    call = ("POST", f"/crm/quotes/{quote['id']}/pdf", _seen(quote))
+    names, real = iter(range(9)), quotes._issue
+    monkeypatch.setattr(quotes, "actor", lambda user: f"rep{next(names)}@opm1b-r8.test")
+    held, waits = _hold(pq, monkeypatch, quotes, 2)
+    times: list[Any] = []
 
-    async def slow(*args: Any) -> None:
-        holds.set()
-        await asyncio.sleep(1)
-        await real(*args)
+    async def last(db: Any, *args: Any) -> None:
+        await real(db, *args)
+        times.append((await db.execute(sa_text(
+            "SELECT issued_at FROM crm_quotes WHERE id = CAST(:q AS uuid)"),
+            {"q": quote["id"]})).scalar())
 
-    monkeypatch.setattr(quotes, "_put_lines", slow)
-    line = {**_save(quote)["lines"][0], "qty": "7"}
-    saved, pdf = await _together(pq, member, [
-        ("PUT", path, _save(quote, line)), ("POST", f"{path}/pdf", None)], after=holds)
-    assert (saved.status_code, pdf.status_code) == (200, 200), pdf.text
-    assert "700.00" in _text(pdf.content)
+    monkeypatch.setattr(quotes, "_issue", last)
+    one, two = await _together(pq, member, [call, call], after=held)
+    assert waits, "the second download never waited for the first"
+    assert (one.status_code, two.status_code) == (200, 200), two.text
+    assert _text(one.content) == _text(two.content)
+    assert len(times) == 2 and times[0] == times[1] == _when(pq, quote["id"])
+    await _pdf(pq, member, quote)
+    assert len(times) == 2, "a download of an issued quote needs no write"
+
+
+async def test_r8_a_download_names_the_version_that_the_page_shows(
+        pq, app_engine, monkeypatch) -> None:
+    """Mutation: the check of ``updated_at`` after the layout only."""
+    member = _member(pq.org_a)
+    quote = await _quote(pq, pq.org_a, _make(pq, pq.org_a, "crm_deals"),
+                         _item(await _product(pq, pq.org_a)))
+    path = f"/crm/quotes/{quote['id']}"
+    newer = await _ok(pq, member, "PUT", path, _save(quote))
+    with monkeypatch.context() as never:
+        never.setattr(pdf_render, "_worker_argv", lambda kind: ["false"])
+        await _no(pq, member, "POST", f"{path}/pdf", _seen(quote), 409, "quote_changed")
+    for body in (None, {}, {"updated_at": "2027-01-01T00:00:00"}, {**_seen(newer), "x": 1}):
+        assert (await _call(pq, member, "POST", f"{path}/pdf", body)).status_code == 422, body
+    assert _when(pq, quote["id"]) is None
+    await _pdf(pq, member, newer)
 
 
 async def test_r8_a_time_that_does_not_land_gives_no_page(pq, app_engine, monkeypatch) -> None:
@@ -328,13 +418,15 @@ async def test_r8_a_time_that_does_not_land_gives_no_page(pq, app_engine, monkey
     monkeypatch.setattr(quotes, "_ISSUE_SQL", quotes._ISSUE_SQL.replace(
         "clock_timestamp()", "CAST('no time' AS timestamptz)"))
     with pytest.raises(Exception, match="no time"):
-        await _call(pq, _member(pq.org_a), "POST", f"/crm/quotes/{quote['id']}/pdf")
+        await _call(pq, _member(pq.org_a), "POST", f"/crm/quotes/{quote['id']}/pdf",
+                    _seen(quote))
     assert _when(pq, quote["id"]) is None
 
 
 async def test_r8_a_download_that_waits_holds_no_connection(pq, app_engine, monkeypatch) -> None:
-    """One member gets 429 at once. Three members of one org take turns, and only the turn
-    that runs has a transaction. Mutation: the session before the turn of the renderer."""
+    """One member gets 429 at once. Three members of one org take turns. No transaction is open
+    while a page is laid out. Mutations: the session before the turn of the renderer; the
+    layout inside the session."""
     from gateway.routes.crm import quotes
 
     quote = await _quote(pq, pq.org_a, _make(pq, pq.org_a, "crm_deals"),
@@ -351,14 +443,14 @@ async def test_r8_a_download_that_waits_holds_no_connection(pq, app_engine, monk
         return await real(*args)
 
     monkeypatch.setattr(pdf_render, "_run_child", slow)
-    got = await _together(pq, _member(pq.org_a), [("POST", path, None)] * 4, after=holds)
+    got = await _together(pq, _member(pq.org_a), [("POST", path, _seen(quote))] * 4, after=holds)
     assert sorted(r.status_code for r in got) == [200, 429, 429, 429]
     names = iter(range(9))
     monkeypatch.setattr(quotes, "actor", lambda user: f"rep{next(names)}@opm1b-r8.test")
     holds.clear()
-    got = await _together(pq, _member(pq.org_a), [("POST", path, None)] * 3, after=holds)
+    got = await _together(pq, _member(pq.org_a), [("POST", path, _seen(quote))] * 3, after=holds)
     assert [r.status_code for r in got] == [200, 200, 200], [r.text[:200] for r in got]
-    assert opened == [1] * 4
+    assert opened == [0] * 4
 
 
 # ── 5. The refusals ─────────────────────────────────────────────────────────
@@ -376,37 +468,37 @@ async def test_r8_each_refusal_says_what_to_do_and_sets_nothing(
     empty = await _quote(pq, o, deal, {"kind": "note", "text": "x"})
     answers: list[str] = []
 
-    async def refused(quote: str, status: int, code: str) -> None:
-        r = await _call(pq, member, "POST", f"/crm/quotes/{quote}/pdf")
+    async def refused(quote: Any, status: int, code: str) -> None:
+        r = await _call(pq, member, "POST", f"/crm/quotes/{quote['id']}/pdf", _seen(quote))
         assert (r.status_code, r.json()["detail"]["code"]) == (status, code), r.text
         answers.append(r.text)
 
-    await refused(bare["id"], 409, "quote_needs_price")
-    await refused(empty["id"], 409, "quote_empty")
+    await refused(bare, 409, "quote_needs_price")
+    await refused(empty, 409, "quote_empty")
     for bad in ("no-id", str(uuid.uuid4())):
-        await refused(bad, 404, "quote_not_found")
+        await refused({**good, "id": bad}, 404, "quote_not_found")
     nameless = _company("Kite", "27AAPFU0939F1ZV")
     nameless["company"]["legal_name"] = ""
     for stored in (None, nameless):
         _details(pq, o, stored)
-        await refused(good["id"], 409, "company_details_missing")
+        await refused(good, 409, "company_details_missing")
     _details(pq, o, {"company": "KiteACCOUNT"})
-    await refused(good["id"], 503, "company_details_unread")
+    await refused(good, 503, "company_details_unread")
     _details(pq, o, _company("Kite", "27AAPFU0939F1ZV"))
     with monkeypatch.context() as broken:
         broken.setattr(document_details, "_READ_SQL",
                        "SELECT 'KiteACCOUNT' FROM no_such_table WHERE :key = ''")
-        await refused(good["id"], 503, "company_details_unread")
+        await refused(good, 503, "company_details_unread")
     with monkeypatch.context() as off:
         off.setattr(get_settings(), "org_document_details_orgs", pq.org_b, raising=False)
-        await refused(good["id"], 409, "company_details_off")
+        await refused(good, 409, "company_details_off")
     _set(pq, o, "branding", _uri(b"GIF89a" + b"\0" * 40, "image/gif"))
-    await refused(good["id"], 422, "logo_type")
+    await refused(good, 422, "logo_type")
     for quote in (good, bare, empty):
         assert _when(pq, quote["id"]) is None
     # With no logo, the page has none, and the name of the company stands alone.
     _set(pq, o, "branding", None)
-    with pymupdf.open(stream=(await _pdf(pq, member, good["id"])).content, filetype="pdf") as doc:
+    with pymupdf.open(stream=(await _pdf(pq, member, good)).content, filetype="pdf") as doc:
         assert doc[0].get_images() == []
     said = "".join(answers) + "".join(capfd.readouterr())
     assert "ACCOUNT" not in said and "Kite Bank" not in said
@@ -420,7 +512,7 @@ async def test_r8_the_name_of_the_file_is_the_buyer_and_the_version(pq, app_engi
             ('A"b\\c/d:e', "Quote A_b_c_d e version 2 DRAFT.pdf"),
             ("", "Quote Deal _A__B X-Bad 1 version 3 DRAFT.pdf")):
         quote = await _quote(pq, pq.org_a, deal, _item(product), bill_to={"name": buyer})
-        r = await _pdf(pq, _member(pq.org_a), quote["id"])
+        r = await _pdf(pq, _member(pq.org_a), quote)
         said = r.headers["content-disposition"]
         assert said.startswith("attachment; ") and "\r" not in said and "x-bad" not in r.headers
         assert unquote(said.split("filename*=UTF-8''")[1]) == name

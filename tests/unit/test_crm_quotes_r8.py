@@ -163,7 +163,7 @@ def _calls(deal: str, quote: str, body: Any = None) -> tuple[tuple[str, str, Any
             ("GET", f"/crm/quotes/{quote}", None),
             ("PUT", f"/crm/quotes/{quote}", _put_any() if body is None else body),
             ("DELETE", f"/crm/quotes/{quote}", None),
-            ("POST", f"/crm/quotes/{quote}/pdf", None))
+            ("POST", f"/crm/quotes/{quote}/pdf", {"updated_at": "2027-01-01T00:00:00Z"}))
 
 
 def _put_any() -> dict[str, Any]:
@@ -994,7 +994,8 @@ async def test_r8_a_mirror_org_reads_and_writes_no_quote(qs, app_engine) -> None
         await _no(qs, user, "PUT", f"/crm/quotes/{made['id']}", _save(made), 409,
                   "mirror_mode_quote")
         await _no(qs, user, "DELETE", f"/crm/quotes/{made['id']}", None, 409, "mirror_mode_quote")
-        await _no(qs, user, "POST", f"/crm/quotes/{made['id']}/pdf", None, 409,
+        await _no(qs, user, "POST", f"/crm/quotes/{made['id']}/pdf",
+                  {"updated_at": made["updated_at"]}, 409,
                   "mirror_mode_quote")
         assert await _ok(qs, user, "GET", f"/crm/quotes/{made['id']}") == made
     assert "quotes" not in await _ok(qs, _member(qs.org_a), "GET", "/crm/mode")

@@ -101,7 +101,7 @@ export default function QuoteEditor({ quotes }: { quotes: DealQuotes }) {
   // The button that opened the quote, or downloaded it, is gone. So the title takes the focus.
   useEffect(() => {
     moveFocus(box.current?.querySelector<HTMLElement>("[data-quote-title]"));
-  }, [loaded, issued]);
+  }, [loaded, issued, state.loads]);
 
   const back = (
     <Button variant="ghost" size="sm" icon="ArrowLeft" onClick={() => mayLeave(dirty) && store.close()}>
@@ -489,7 +489,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
             ) : null}
           </div>
         )}
-        {conflict ? null : <DownloadWords state={state} dirty={dirty} />}
+        {conflict ? null : <DownloadWords store={store} state={state} dirty={dirty} />}
       </div>
     </>
   );

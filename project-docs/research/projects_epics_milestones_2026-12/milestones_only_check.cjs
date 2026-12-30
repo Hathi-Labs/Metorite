@@ -1,0 +1,26 @@
+const {chromium}=require(require("path").resolve(__dirname,"../../../workbench/control_plane/node_modules/playwright"));
+const O=(process.argv[2]||require("os").tmpdir())+"/",PAGE="file:///"+__dirname.replace(/\\/g,"/")+"/milestones_only.html";
+const ok=(c,m)=>console.log(c?"PASS":"FAIL",m);
+(async()=>{let b;try{b=await chromium.launch()}catch{b=await chromium.launch({channel:"msedge"})}
+const mk=async(w,h)=>{const p=await b.newPage({viewport:{width:w,height:h}});p.on("pageerror",e=>console.log("PAGEERROR",e.message));p.setDefaultTimeout(5000);await p.goto(PAGE);return p};
+const p=await mk(1440,900),go=g=>p.click(`.mockbar [data-go="${g}"]`),shot=(n,q=p)=>q.screenshot({path:O+n+".png"}),main=()=>p.innerText("#main"),seen=[];
+const w=async(q=p)=>seen.push(await q.innerText("body"));
+await shot("1-plan");await w();ok((await main()).includes("At risk"),"at risk with its reason");
+const undated=await p.locator(".ms",{hasText:"Old pages"}).first().innerText();ok(undated.includes("No date")&&!/On track|risk|Late/.test(undated),"no date gives no time word");
+await p.click('[data-go="menu"]');await shot("2-new-menu");await w();await p.keyboard.press("Escape");ok(!(await p.locator(".menu").count()),"Escape closes the menu");
+await p.click('[data-tab="Board"]');await shot("8-board");await w();await p.click('[data-tab="Timeline"]');await shot("9-timeline");await w();
+await go("ms");await shot("3-new-milestone");await p.click('#dlg .btn-primary');ok((await p.textContent("#dlg .err")).includes("name"),"empty name refused");
+await p.fill("#mn","<b>Trade fair</b>");ok((await p.textContent("#dlg .err"))==="","error clears after a fix");await p.click("summary");await p.click('[data-idea="c"]');await p.locator(".pick2 input").first().check();await shot("4-new-more");await w();await p.click('#dlg .btn-primary');
+ok((await p.textContent("h1"))==="<b>Trade fair</b>","made with no date, text escaped");ok(await p.locator("[data-chk]").count()===3&&await p.locator("[data-tick]").count()===1,"3 checks and the task it already had");
+await p.fill("[data-date]","2027-02-01");await p.locator("[data-date]").dispatchEvent("change");ok((await main()).includes("At risk"),"a date added later gives the state");
+await p.click("[data-tick]");ok((await main()).includes("Ready to check"),"tasks done, checks open");for(let i=0;i<3;i++)await p.locator("[data-chk]").nth(i).click();ok((await main()).includes("Met"),"met after the checks");
+await go("reset");await go("open");await shot("5-milestone-page");await w();
+await go("plan");await p.locator("[data-put]").first().selectOption("m1");ok((await p.locator(".ms").first().innerText()).includes("Move the domain"),"loose task put in a milestone");
+await p.locator('[data-add="mt"] input').first().fill("Quick one");await p.keyboard.press("Enter");ok((await p.locator(".ms").first().innerText()).includes("Quick one"),"task added in the plan");
+await go("reset");await go("chat");await p.click('text="What is at risk?"');ok((await p.innerText("#chat")).includes("Contact form works"),"chat names what is at risk");await go("reset");await go("chat");await p.click('text="Milestone or subproject?"');await w();
+for(let i=0;i<3;i++)await p.locator(".qs .sugg").first().click();await shot("6-chat-card");await w();const before=await p.locator(".ms h2").count();await p.click('[data-f="plan"] .btn-primary');await shot("7-chat-done");await w();
+ok(await p.locator(".ms h2").count()===before+1&&(await main()).includes("Online booking works"),"chat made one milestone");
+await go("dark");await shot("10-dark");
+const m=await mk(390,844),fit=()=>m.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1);await shot("11-phone",m);ok(await fit(),"phone fits");await m.click('.mockbar [data-go="ms"]');await shot("12-phone-new",m);await m.click("[data-close]");await m.click('[data-tab="Timeline"]');ok(await fit(),"phone timeline fits");await m.click('.mockbar [data-go="open"]');ok(await fit(),"phone milestone page fits");await m.click('.mockbar [data-go="chat"]');for(let i=0;i<1;i++)await m.locator(".qs .sugg").first().click();await m.locator(".qs .sugg").first().click();await m.click('text="No date yet"');await shot("13-phone-chat",m);ok(await fit(),"phone chat fits");await m.click('[data-f="plan"] .btn-primary');ok((await m.innerText("#chat")).includes("no date yet"),"chat works with no date");
+ok(!/epic/i.test(seen.join(" ")),"the word is gone on every screen");
+await b.close()})().catch(e=>{console.log("CRASH",e.message);process.exit(1)});

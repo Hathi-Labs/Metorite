@@ -127,9 +127,11 @@ export function deleteQuote(id: string): Promise<void> {
   return call<void>(`/quotes/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
-/** The quote as a PDF, saved by the browser. ⚠️ The first one ends the changes of the quote. */
-export function downloadQuote(id: string, may: () => boolean): Promise<void> {
-  return downloadFile(`/quotes/${encodeURIComponent(id)}/pdf`, "application/pdf", "Quote DRAFT.pdf", may);
+/** The quote as a PDF, saved by the browser. It names the version on the screen, so nobody freezes lines that they did not
+ * see (409 `quote_changed`). ⚠️ The first one ends the changes of the quote. */
+export function downloadQuote(quote: Pick<Quote, "id" | "updated_at">, may: () => boolean): Promise<void> {
+  const body = JSON.stringify({ updated_at: quote.updated_at });
+  return downloadFile(`/quotes/${encodeURIComponent(quote.id)}/pdf`, body, "application/pdf", "Quote DRAFT.pdf", may);
 }
 
 /** The products that a search finds. The catalog searches the SKU only, and the box says so. */
@@ -224,6 +226,8 @@ export const DELETE_LEFT = "This browser moved to another account, so nothing wa
 export const DELETE_UNSURE = "The server did not answer. The list shows if the quote is still there.";
 export const DETAILS_LINK = "/settings/organization?tab=company-details";
 export const BEFORE_DOWNLOAD = "After the download, this version does not change.";
+export const LOAD_NEW = "Load the new version";
+export const LOAD_FAILED = "Could not load the new version. Try again.";
 export const SAVE_FIRST = "Save the quote first. Then download it.";
 export const DOWNLOAD_LEFT = "This browser moved to another account, so nothing was downloaded. Reload the page.";
 export const DOWNLOAD_FAILED = "The quote was not downloaded. Try again.";

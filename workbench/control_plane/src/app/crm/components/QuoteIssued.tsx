@@ -25,6 +25,7 @@ import {
   discountText,
   DOWNLOADED,
   issuedText,
+  LOAD_NEW,
   SAVE_FIRST,
   STATE_OPTIONS,
   sumText,
@@ -38,7 +39,8 @@ import type { QuoteFormState, QuoteStore } from "../lib/quoteStore";
 const HEAD = "text-[10px] uppercase tracking-wide text-muted-foreground";
 
 export function DownloadButton({ store, state }: { store: QuoteStore; state: QuoteFormState }) {
-  const { running } = state.download;
+  const { mend } = state.download;
+  const running = state.download.running && mend !== "load";
   // It stays on while the file is made, so it keeps the focus. The store takes one press.
   return (
     <Button variant="secondary" icon="Download" disabled={state.saving} aria-busy={running || undefined} onClick={() => void store.download()}>
@@ -48,15 +50,15 @@ export function DownloadButton({ store, state }: { store: QuoteStore; state: Quo
 }
 
 /** What a download does, or why there is no file. */
-export function DownloadWords({ state, dirty }: { state: QuoteFormState; dirty: boolean }) {
-  const { words, details } = state.download;
+export function DownloadWords({ store, state, dirty }: { store: QuoteStore; state: QuoteFormState; dirty: boolean }) {
+  const { running, words, mend } = state.download;
   const why = words === SAVE_FIRST && !dirty ? "" : words;
   return (
     <div className="mt-1 text-xs">
       {state.saved?.issued_at === null ? <p className="text-muted-foreground">{BEFORE_DOWNLOAD}</p> : null}
       <p role="alert" className={why ? "break-words text-destructive" : "sr-only"}>
         {why}
-        {why && details ? (
+        {why && mend === "details" ? (
           <>
             {" "}
             {/* A new tab, so the quote stays here. crm-link-external: it opens beside this page. */}
@@ -66,6 +68,12 @@ export function DownloadWords({ state, dirty }: { state: QuoteFormState; dirty: 
           </>
         ) : null}
       </p>
+      {/* A form with unsaved changes stays. Its save then asks which version to keep. */}
+      {why && mend === "load" && !dirty ? (
+        <Button variant="secondary" size="sm" className="mt-1" aria-busy={running || undefined} onClick={() => void store.loadNew()}>
+          {running ? "Loading…" : LOAD_NEW}
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -122,7 +130,7 @@ export default function QuoteIssued({ store, state, quote, back }: {
       </div>
       <div className="pb-askbar shrink-0 short:pb-3! border-t border-border bg-background px-4 py-3 glass:bg-card">
         <DownloadButton store={store} state={state} />
-        <DownloadWords state={state} dirty={false} />
+        <DownloadWords store={store} state={state} dirty={false} />
       </div>
     </>
   );

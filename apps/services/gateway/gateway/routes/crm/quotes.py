@@ -36,8 +36,9 @@ puts two saves in turn, and the second one is 409 ``quote_changed``.
 
 **A download ends the changes** (10g-3, task 7296). The first PDF sets ``issued_at``. From
 then on a save and a delete are 409 ``quote_issued``, so a printed page never differs from
-its quote, and a printed version never gives its number again. :func:`quote_pdf` holds the
-row, lays the page out, commits, and only then sends the first byte.
+its quote, and a printed version never gives its number again. :func:`quote_pdf` lays
+the page out with no lock. Then it locks the quote, checks that nobody changed it, commits,
+and only then sends the first byte.
 
 **A Mirror org** makes no quote: ``core.assert_writable`` gives 409
 ``mirror_mode_quote``. A read works in each mode.
@@ -136,6 +137,8 @@ _DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
 
 NO_QUOTE_TEXT = "This quote is not in your CRM."
 CHANGED_TEXT = "Somebody changed this quote a moment ago. Read it again."
+UNSEEN_TEXT = ("This quote changed after you opened it. Nothing was downloaded. Look at the new "
+               "version, then download it.")
 DAYS_TEXT = "A quote ends on its own date or later."
 QTY_TEXT = "A quantity is a number above 0 with at most three decimals, as 3 or 2.335."
 DISCOUNT_TEXT = "A discount above 10% needs an admin. Ask one to save this quote."
@@ -226,6 +229,14 @@ class QuoteSave(BaseModel):
     bill_to: PartyIn
     ship_to: PartyIn
     lines: list[LineIn]
+
+
+class QuoteDownload(BaseModel):
+    """The body of a download: the ``updated_at`` of the quote that the member sees."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    updated_at: AwareDatetime
 
 
 # ── The checks, with no session ─────────────────────────────────────────────
@@ -771,32 +782,48 @@ async def _company(db: Any) -> dict[str, Any]:
     return details
 
 
+async def _issue(db: Any, quote_id: str, seen: Any) -> None:
+    """Set ``issued_at`` on the quote that the page *seen* was laid out from. It locks the
+    deal and the quote as a save does. A quote that changed since then is 409, and its page
+    is dropped. A quote that another download issued meanwhile has the same content."""
+    await assert_writable(db, current_tenant(), CRM_QUOTES)
+    now = await _open(db, quote_id, write=True)
+    if now.updated_at != seen.updated_at:
+        raise _refused(409, "quote_changed", UNSEEN_TEXT)
+    if now.issued_at is None:
+        await db.execute(text(_ISSUE_SQL), {"org": _org(), "id": str(now.id)})
+
+
 @router.post("/quotes/{quote_id}/pdf", dependencies=_GATES)
 async def quote_pdf(
-    quote_id: str, user: UserContext = Depends(get_current_user),
+    quote_id: str, body: QuoteDownload, user: UserContext = Depends(get_current_user),
 ) -> Response:
     """The quote as an A4 PDF marked DRAFT. The first one ends the changes of the quote.
 
-    The row stays locked while the page is laid out, so a save waits and then gets 409.
-    ⚠️ The turn of the renderer comes BEFORE the session: its waits hold no connection, and
-    at most ``MAX_CONCURRENT_RENDERS`` downloads hold one. ⚠️ The bytes go out after the
-    commit, so a page is never in the hands of a member while its quote can change. A
-    failed layout rolls back, and the quote stays a draft."""
+    The body names the ``updated_at`` that the member sees, so nobody freezes lines that
+    they did not see: another value is 409 ``quote_changed``. ⚠️ No lock and no connection
+    is held while the page is laid out. So :func:`_issue` compares the quote again under
+    the locks. ⚠️ The bytes go out after that commit, so a page is never in the hands of a
+    member while its quote can change. A later download of the quote writes nothing."""
     try:
-        async with (pdf_render.render_turn(member=actor(user), org=_org()) as lay_out,
-                    _tenant_session() as db):
-            await assert_writable(db, current_tenant(), CRM_QUOTES)
-            row = await _open(db, quote_id, write=True)
-            out = quote_out(row)
-            if out["state"] == quote_money.EMPTY:
-                raise _refused(409, "quote_empty", EMPTY_TEXT)
-            if out["state"] != quote_money.PRICED:
-                raise _refused(409, "quote_needs_price", NEEDS_PRICE_TEXT)
-            details = await _company(db)
-            deal = await load_row(db, DEALS.table, out["deal_id"])
+        async with pdf_render.render_turn(member=actor(user), org=_org()) as lay_out:
+            async with _tenant_session() as db:
+                await assert_writable(db, current_tenant(), CRM_QUOTES)
+                row = await _open(db, quote_id)
+                if row.updated_at != body.updated_at:
+                    raise _refused(409, "quote_changed", UNSEEN_TEXT)
+                out = quote_out(row)
+                if out["state"] == quote_money.EMPTY:
+                    raise _refused(409, "quote_empty", EMPTY_TEXT)
+                if out["state"] != quote_money.PRICED:
+                    raise _refused(409, "quote_needs_price", NEEDS_PRICE_TEXT)
+                details = await _company(db)
+                deal = await load_row(db, DEALS.table, out["deal_id"])
             pdf = await lay_out("document", pdf_render.quote_source(
                 quote_document.quote_layout(out, details, await org_logo())))
-            await db.execute(text(_ISSUE_SQL), {"org": _org(), "id": out["id"]})
+        if row.issued_at is None:
+            async with _tenant_session() as db:
+                await _issue(db, quote_id, row)
     except LogoType as exc:
         raise _refused(exc.status, exc.code, str(exc)) from None
     except pdf_render.PdfRenderError as exc:

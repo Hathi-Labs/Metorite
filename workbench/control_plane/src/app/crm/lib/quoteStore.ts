@@ -106,8 +106,13 @@ export type QuoteFormState = {
   conflict: { current: Quote; gone: number; mine: boolean } | null;
   saving: boolean;
   unsure: boolean;
-  /** The download of the open quote. `words`: why there is no file. `details`: an admin mends it in Settings. */
-  download: { running: boolean; words: string; details: boolean };
+  /**
+   * The download of the open quote. `words`: why there is no file. `mend`: who mends it. `details` is an admin
+   * in Settings. `load` is a read of the version that somebody saved meanwhile.
+   */
+  download: { running: boolean; words: string; mend: "details" | "load" | null };
+  /** It goes up as the member loads that version, so the title takes the focus. */
+  loads: number;
   /** Words for the list about a quote that is not open. */
   told: string;
 };
@@ -155,7 +160,8 @@ export const FIRST: QuoteFormState = {
   conflict: null,
   saving: false,
   unsure: false,
-  download: { running: false, words: "", details: false },
+  download: { running: false, words: "", mend: null },
+  loads: 0,
   told: "",
 };
 
@@ -301,6 +307,8 @@ export type QuoteStore = {
   open: (id: string, gate?: Gate, version?: number | null) => Promise<void>;
   /** Make the PDF of the open quote and save the file. A form with unsaved changes gets words, and no request goes out. */
   download: () => Promise<void>;
+  /** After a download that found a newer version: show that version. A form that changed meanwhile stays. */
+  loadNew: () => Promise<void>;
   /** The quote is gone, so the list offers it no more. */
   forget: (id: string) => void;
   /** Back to the list. The caller asked about unsaved lines first. */
@@ -354,7 +362,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
     // A press with no clear answer stays, so the list still offers "Try again".
     const waits = press === null ? {} : { making: state.making, makingText: state.makingText };
     const ready = state.ready?.id === quote.id ? null : state.ready;
-    set({ ...FIRST, ...waits, ready, openId: quote.id, saved: quote, draft: draftOf(quote) });
+    set({ ...FIRST, ...waits, loads: state.loads, ready, openId: quote.id, saved: quote, draft: draftOf(quote) });
   };
 
   const send = async (gate: Gate = () => "open") => {
@@ -383,9 +391,9 @@ export function createQuoteStore(dealId: string): QuoteStore {
   };
 
   /**
-   * An edit clears the message of its own place only. The last day depends on both dates, and the
-   * message of a whole line on each value of that line. The
-   * reason of the last refusal goes with the last message. A message that goes away by another edit hides a value that the gateway refused.
+   * An edit clears the message of its own place only. A message that goes away by another edit hides
+   * a value that the gateway refused. The last day depends on both dates, and the message of a whole
+   * line on each value of that line. The reason of the last refusal goes with the last message.
    */
   const edit = (draft: QuoteDraft, clears: (place: string) => boolean) => {
     if (state.download.running) return;
@@ -523,15 +531,15 @@ export function createQuoteStore(dealId: string): QuoteStore {
   const download = async (): Promise<void> => {
     const { saved } = state;
     if (!saved || state.saving || state.download.running) return;
-    const say = (words: string, details = false) => set({ download: { running: false, words, details } });
+    const say = (words: string, mend: QuoteFormState["download"]["mend"] = null) => set({ download: { running: false, words, mend } });
     if (isDirty(state)) return say(api.SAVE_FIRST);
     if (accountHasLeft()) return say(api.DOWNLOAD_LEFT);
     const at = form;
-    set({ download: { running: true, words: "", details: false } });
+    set({ download: { running: true, words: "", mend: null } });
     let words = "";
     let error: unknown = null;
     try {
-      await api.downloadQuote(saved.id, () => !accountHasLeft());
+      await api.downloadQuote(saved, () => !accountHasLeft());
       if (accountHasLeft()) words = api.DOWNLOAD_LEFT;
     } catch (failure) {
       error = failure;
@@ -543,7 +551,25 @@ export function createQuoteStore(dealId: string): QuoteStore {
     if (form !== at) return words ? set({ told: `Version ${saved.version}: ${words}` }) : undefined;
     const issued = now?.issued_at ? now : error === null && saved.issued_at === null ? { ...saved, issued_at: new Date().toISOString() } : null;
     if (issued) show(issued);
-    say(words, error instanceof CrmError && error.code === "company_details_missing");
+    const code = error instanceof CrmError ? error.code : undefined;
+    say(words, code === "company_details_missing" ? "details" : code === "quote_changed" ? "load" : null);
+  };
+
+  const loadNew = async (): Promise<void> => {
+    const { saved } = state;
+    if (!saved || state.saving || state.download.running || isDirty(state)) return;
+    const at = form;
+    set({ download: { ...state.download, running: true } });
+    try {
+      const quote = await api.readQuote(saved.id);
+      if (form !== at) return;
+      show(quote);
+      set({ loads: state.loads + 1 });
+    } catch (error) {
+      if (form !== at) return;
+      const gone = error instanceof CrmError && error.status === 404;
+      set({ download: { running: false, words: gone ? api.DOWNLOAD_GONE : failureWords(error, api.LOAD_FAILED), mend: gone ? null : "load" } });
+    }
   };
 
   return {
@@ -565,6 +591,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
       if (state.ready?.id === id) set({ ready: null });
     },
     download,
+    loadNew,
     open: async (id, gate = () => "open", version = null) => {
       if (state.opening === id) return;
       const at = ++form;

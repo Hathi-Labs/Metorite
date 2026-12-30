@@ -2601,6 +2601,15 @@ The owner approves the flip (D218). The link `/?do=connect-work` of the view nee
 a web build with `NEXT_PUBLIC_MY_DAY` and `NEXT_PUBLIC_GET_STARTED_CARD`. Without
 them it opens a Home with no panel.
 
+`SETUP_HEALTH_ORGS` opens the setup list of the company to the admins of each
+listed org (`personalization.md` §18.15, SH-12, task 7114). `GET
+/shell/setup/company` gives the items, and `PUT /shell/setup/company/{item_id}`
+saves a snooze or "We do not use this" for the company. `*` lists every org, and
+the default is empty. Off, both routes answer 404. The caller needs
+`admin:members:read`. Its one reader is `gateway.setup_company.setup_health_on`,
+and a reload applies at the next call. No screen reads the routes before SH-13.
+The owner approves the flip (D218).
+
 `SIMILAR_TASKS_ORGS` opens `GET /projects/search/similar` for each listed
 org (`software_factory.md` §3.2, SF-2). The route answers the tasks most like
 a text or a task. With the flag off, it answers 404 with no SQL and no embed
@@ -2691,7 +2700,11 @@ SHARE-1c-2a (task 6697) makes the chat tools name what such a member may change.
 A write from the chat needs two more flags: `APP_REQUESTS_ORGS` with the org, and
 `AGENT_ACCESS_ENABLED`. With one of them off, the chat holds no record write tool,
 and the member makes the change in the app.
-Do not flip the flag before SHARE-1c-2b (task 7287) is on production.
+
+SHARE-1c-2b (task 7287) gives the pack of a shared app the write tools of the
+role. `STUDIO_APP_SKILL_VIEWER_ORGS` must hold the org too. In a turn that names
+an app of another member, Mira asks for a change only in the apps that the words
+name. Do not flip the flag before SHARE-1c-2b is on production.
 
 The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
 `acb_common.studio_flags.app_roles_on`, and each call asks it. When you close
@@ -2721,6 +2734,8 @@ with `tool_absent` and gives no pack. They are `expense_claims`, `hiring`,
 the chat of a member who does not own the app (`ai_studio_rows/F10.md`,
 F10b-3). The member must see an approved org install of the app. The pack then
 reads only: the chat holds `studio_record_list` and no write tool of the app.
+With `STUDIO_APP_ROLES_ORGS` on, the pack also holds the writes of the member's
+role (SHARE-1c-2b).
 `*` lists every org, and the default is empty, so no turn reads the skill of an
 install. Its one reader is
 `gateway.routes.studio.flags.app_skill_viewer_allowed`, and each turn of a

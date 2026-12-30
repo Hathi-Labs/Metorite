@@ -309,6 +309,49 @@ _MERGE = (
     "each row of one record to the other, so the chat has no tool for it in this slice, and "
     "no door reaches this route."
 )
+#: BRAIN-8b-2: the columns that a table view of a Studio app may show of each list.
+_LEAD_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("lead_name", "Lead", "text"),
+    ("status_name", "Status", "text"),
+    ("organization_name", "Organization", "text"),
+    ("email", "Email", "text"),
+    ("phone", "Phone", "text"),
+    ("lead_source", "Source", "text"),
+    ("owner_email", "Owner", "person"),
+    ("last_activity_at", "Last activity", "datetime"),
+    ("created_at", "Created", "datetime"),
+)
+_DEAL_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("name", "Deal", "text"),
+    ("status_name", "Stage", "text"),
+    ("organization_name", "Organization", "text"),
+    ("amount", "Amount", "money"),
+    ("probability", "Probability", "percent"),
+    ("expected_close_date", "Expected close", "date"),
+    ("next_step", "Next step", "text"),
+    ("owner_email", "Owner", "person"),
+    ("last_activity_at", "Last activity", "datetime"),
+    ("created_at", "Created", "datetime"),
+)
+_CONTACT_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("first_name", "First name", "text"),
+    ("last_name", "Last name", "text"),
+    ("title", "Job title", "text"),
+    ("email", "Email", "text"),
+    ("phone", "Phone", "text"),
+    ("owner_email", "Owner", "person"),
+    ("last_activity_at", "Last activity", "datetime"),
+    ("created_at", "Created", "datetime"),
+)
+_ORGANIZATION_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("name", "Organization", "text"),
+    ("industry", "Industry", "text"),
+    ("phone", "Phone", "text"),
+    ("email", "Email", "text"),
+    ("owner_email", "Owner", "person"),
+    ("last_activity_at", "Last activity", "datetime"),
+    ("created_at", "Created", "datetime"),
+)
 CRM = App(
     id="crm",
     name="CRM",
@@ -320,7 +363,8 @@ CRM = App(
         # ── records ──
         Route("GET", "/crm/leads", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True,
-              studio_op="list_leads", studio_title="List the CRM leads that you can read"),
+              studio_op="list_leads", studio_title="List the CRM leads that you can read",
+              studio_columns=_LEAD_COLUMNS),
         Route("GET", "/crm/leads/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True,
               studio_op="get_lead", studio_title="Read one CRM lead"),
@@ -347,7 +391,8 @@ CRM = App(
         Route("GET", "/crm/export/leads.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/deals", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True,
-              studio_op="list_deals", studio_title="List the CRM deals that you can read"),
+              studio_op="list_deals", studio_title="List the CRM deals that you can read",
+              studio_columns=_DEAL_COLUMNS),
         Route("GET", "/crm/deals/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True,
               studio_op="get_deal", studio_title="Read one CRM deal"),
@@ -381,7 +426,8 @@ CRM = App(
         Route("GET", "/crm/export/deals.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/contacts", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True,
-              studio_op="list_contacts", studio_title="List the CRM contacts that you can read"),
+              studio_op="list_contacts", studio_title="List the CRM contacts that you can read",
+              studio_columns=_CONTACT_COLUMNS),
         Route("GET", "/crm/contacts/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True,
               studio_op="get_contact", studio_title="Read one CRM contact"),
@@ -403,7 +449,8 @@ CRM = App(
         Route("GET", "/crm/export/contacts.xlsx", "", "X", reason=_EXCEL),
         Route("GET", "/crm/organizations", "search_crm", "A",
               also=("crm_list_records",), off_door=_DOOR_READ, sandbox=True,
-              studio_op="list_organizations", studio_title="List the CRM organizations that you can read"),
+              studio_op="list_organizations", studio_title="List the CRM organizations that you can read",
+              studio_columns=_ORGANIZATION_COLUMNS),
         Route("GET", "/crm/organizations/{record_id}", "get_record", "A",
               also=("crm_get_record",), off_door=_DOOR_READ, sandbox=True,
               studio_op="get_organization", studio_title="Read one CRM organization"),

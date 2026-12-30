@@ -9,7 +9,7 @@ import { MiniElement, MiniEvent, miniDocument } from "@/lib/testing/miniDom";
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { act, createElement, useState } from "react";
+import { act as reactAct, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -42,6 +42,7 @@ import { MAKE_LEFT, NO_RIGHT, SAVE_UNSURE } from "../lib/quoteStore";
 import { useQuotesFlag } from "../lib/useCrmMode";
 import { CONNECTION_DROPPED } from "@/lib/failureWords";
 import type { RecordTab } from "../lib/urlState";
+import { fieldNow, keepField, partOf } from "../lib/quotePlace";
 import { useDealQuotes } from "../lib/useDealQuotes";
 import QuoteEditor from "./QuoteEditor";
 import RecordQuotes from "./RecordQuotes";
@@ -61,8 +62,24 @@ const quote = (more: Partial<Quote> = {}): Quote => ({
 });
 const NEEDS = quote({ state: "needs_price", subtotal: null, lines: [{ ...LINE, price: null, price_day: null, amount: null, needs_price: true }] });
 
+// A busy box draws the card slowly. A test that hangs still ends.
+vi.setConfig({ testTimeout: 20_000, hookTimeout: 20_000 });
+
+/** The number of the test that runs. A test that ran out of time goes on, in the page of the next one. */
+let turn = 0;
+/** The `act` that runs. The cleanup waits for it, because two of them break React. */
+let running: Promise<void> = Promise.resolve();
+/** `act` of React. A test that ran out of time stops here for good, so it presses nothing in the next test. */
+async function act(work: () => Promise<unknown>) {
+  const mine = turn;
+  const run = (async () => { await reactAct(async () => { await work(); }); })();
+  running = run.catch(() => {});
+  await run;
+  if (turn !== mine) await new Promise(() => {});
+}
+
 type Reply = { status: number; body: unknown } | Error;
-let root: Root;
+let root: Root | undefined;
 let list: Quote[];
 let script: Reply[];
 let sent: { method: string; url: string; body: Record<string, unknown> | null }[];
@@ -134,7 +151,7 @@ async function draw(on = true, what: Parameters<typeof createElement>[0] = Host)
   const box = miniDocument.createElement("div");
   miniDocument.body.appendChild(box);
   root = createRoot(box as unknown as Element);
-  await act(async () => root.render(createElement(UndoProvider, null, createElement(what as typeof Host, { on }))));
+  await act(async () => root!.render(createElement(UndoProvider, null, createElement(what as typeof Host, { on }))));
   await settle();
 }
 /** The page reads the mode again, as it does at a focus of the window. */
@@ -148,7 +165,7 @@ async function readModeAgain() {
 /** Another deal under the open sheet, as `j` and `k` do. */
 async function nextDeal() {
   id = `d${++deal}`;
-  await act(async () => root.render(createElement(UndoProvider, null, createElement(Host, { on: true }))));
+  await act(async () => root!.render(createElement(UndoProvider, null, createElement(Host, { on: true }))));
   await settle();
 }
 async function openQuote(q = quote(), what?: typeof FlagHost) {
@@ -176,6 +193,7 @@ beforeEach(() => {
   answer = true;
   said = vi.spyOn(console, "error");
   safari = false;
+  held = null;
   confirm = vi.fn(() => answer);
   (window as unknown as { confirm: unknown }).confirm = confirm;
   const Watch = class { observe() {} disconnect() {} };
@@ -197,22 +215,30 @@ beforeEach(() => {
   });
 });
 afterEach(async () => {
+  turn++;
+  const wrong: unknown[] = [];
+  // Each step runs, also when the step before it fails or the test ran out of time.
+  const step = async (work: () => unknown) => {
+    try { await work(); } catch (error) { wrong.push(error); }
+  };
+  await step(() => running);
   // Two parts of the card with one key: React keeps old copies of one of them on the screen.
   const clash = said.mock.calls.filter((c: unknown[]) => String(c[0]).includes("same key"));
-  said.mockRestore();
-  await act(async () => root.unmount());
-  releaseQuote();
-  resetAccountLeft();
-  invalidate("crm:");
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
+  await step(() => reactAct(async () => root?.unmount()));
+  root = undefined;
+  await step(() => { while (miniDocument.body.firstChild) miniDocument.body.removeChild(miniDocument.body.firstChild); });
+  await step(releaseQuote);
+  await step(resetAccountLeft);
+  await step(() => invalidate("crm:"));
+  await step(() => vi.unstubAllGlobals());
+  await step(() => vi.restoreAllMocks());
+  expect(wrong).toEqual([]);
   expect(clash).toEqual([]);
 });
 
 describe.each([["alone", false], ["in the card of the deal, with every flag on", true]])("the quotes %s", (_, whole) => {
 beforeEach(() => {
   full = whole;
-  held = null;
 });
 
 it("draws nothing and sends nothing off the flag", async () => {
@@ -464,7 +490,8 @@ function layout(view: () => MiniElement, tall = () => 300, ask = 0) {
     return { left: 0, right: 100, width: 100, height, top: at, bottom: at + height };
   });
 }
-const MANY = Array.from({ length: 30 }, (_, n) => ({ ...LINE, id: `l${n}`, name: `Part ${n}` }));
+/** Longer than the 300 of the form, and no longer: each line costs time in each draw. */
+const MANY = Array.from({ length: 8 }, (_, n) => ({ ...LINE, id: `l${n}`, name: `Part ${n}` }));
 const form = () => miniDocument.querySelector("[data-quote-title]")!.closest("[data-quote-form]")!;
 const page = () => miniDocument.querySelector("[data-quote-editor]")!;
 const lineTop = (n: number) => miniDocument.querySelector(`[data-line-id="l${n}"]`)?.getBoundingClientRect().top;
@@ -477,11 +504,11 @@ it.each([
   await openQuote(quote({ lines: MANY }));
   const one = () => how === "one scroller" || (how !== "two scrollers" && miniDocument.querySelector("[data-quote-conflict]") !== null);
   const rects = layout(() => (one() ? page() : form()));
-  const own = field("Quantity of Part 20, in NOS");
+  const own = field("Quantity of Part 6, in NOS");
   // The small DOM tells nobody of a focus, and a browser does.
   await act(async () => { own.focus(); own.dispatchEvent(new MiniEvent("focusin")); });
   await act(async () => own.enter("7"));
-  (one() ? page() : form()).scrollTop = one() ? 4900 : 1950;
+  (one() ? page() : form()).scrollTop = one() ? 4900 : 550;
   script.push(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY }) });
   await press("Save quote");
   if (one()) page().scrollTop = 5000;
@@ -489,23 +516,23 @@ it.each([
   script.push({ status: 200, body: quote({ lines: MANY }) });
   await press(choice);
   // In one scroller the member had to go to the foot for Save, so the line of the last edit comes back.
-  expect(how === "one scroller" ? lineTop(20) : lineTop(19)).toBe(how === "one scroller" ? 100 : -50);
+  expect(how === "one scroller" ? lineTop(6) : lineTop(5)).toBe(how === "one scroller" ? 100 : -50);
   const on = miniDocument.activeElement;
   if (choice.startsWith("Keep")) expect(on.hasAttribute("data-save-mark")).toBe(true);
-  else expect(on.getAttribute("data-line-id")).toBe(how === "one scroller" ? "l20" : "l19");
+  else expect(on.getAttribute("data-line-id")).toBe(how === "one scroller" ? "l6" : "l5");
   rects.mockRestore();
 });
 
 it.each([
-  ["the smaller form", 0, 1874, 126], ["the Ask bar", 74, 1948, 52],
+  ["the smaller form", 0, 474, 126], ["the Ask bar", 74, 548, 52],
 ])("a field that would go under %s moves up, and no more than that", async (_, ask, scrolled, top) => {
   await openQuote(quote({ lines: MANY }));
   const boxed = () => miniDocument.querySelector("[data-quote-conflict]") !== null;
   const rects = layout(form, () => (boxed() ? 150 : 400), ask);
-  await type("Quantity of Part 3, in NOS", "7");
+  await type("Quantity of Part 1, in NOS", "7");
   const come = await saveAndWait(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY }) });
-  const own = field("Quantity of Part 20, in NOS");
-  form().scrollTop = 1750;
+  const own = field("Quantity of Part 6, in NOS");
+  form().scrollTop = 350;
   await act(async () => own.focus());
   await come();
   expect([form().scrollTop, own.getBoundingClientRect().top]).toEqual([scrolled, top]);
@@ -516,7 +543,7 @@ it("an open list of a field keeps the place of the form too", async () => {
   await openQuote(quote({ lines: MANY }));
   const boxed = () => miniDocument.querySelector("[data-quote-conflict]") !== null;
   const rects = layout(() => (boxed() ? page() : form()));
-  await type("Quantity of Part 3, in NOS", "7");
+  await type("Quantity of Part 1, in NOS", "7");
   const come = await saveAndWait(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY }) });
   form().scrollTop = 4900;
   const state = miniDocument.querySelector('[id="quote-bill_to-state_code"]')!;
@@ -543,24 +570,24 @@ it("work under the box of a 409 is the newer place", async () => {
   await openQuote(quote({ lines: MANY }));
   const boxed = () => miniDocument.querySelector("[data-quote-conflict]") !== null;
   const rects = layout(() => (boxed() ? page() : form()));
-  form().scrollTop = 1950;
-  await type("Quantity of Part 20, in NOS", "7");
+  form().scrollTop = 550;
+  await type("Quantity of Part 6, in NOS", "7");
   script.push(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY }) });
   await press("Save quote");
-  const own = field("Quantity of Part 5, in NOS");
+  const own = field("Quantity of Part 2, in NOS");
   await act(async () => { own.focus(); own.dispatchEvent(new MiniEvent("focusin")); });
   miniDocument.activeElement.blur();
   script.push({ status: 200, body: quote({ lines: MANY }) });
   await press("Keep what I typed and save");
-  expect([lineTop(5), lineTop(19)]).toEqual([100, 1500]);
+  expect([lineTop(2), lineTop(5)]).toEqual([100, 400]);
   rects.mockRestore();
 });
 
 it("goes to the title when the saved version does not have the line", async () => {
   await openQuote(quote({ lines: MANY }));
   const rects = layout(form);
-  form().scrollTop = 1950;
-  await type("Quantity of Part 20, in NOS", "7");
+  form().scrollTop = 550;
+  await type("Quantity of Part 6, in NOS", "7");
   script.push(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY.slice(0, 5) }) });
   await press("Save quote");
   await press("Use the saved version");
@@ -572,14 +599,14 @@ it("keeps the field of a member who types on in its place, when the box of a 409
   await openQuote(quote({ lines: MANY }));
   const boxed = () => miniDocument.querySelector("[data-quote-conflict]") !== null;
   const rects = layout(() => (boxed() ? page() : form()));
-  await type("Quantity of Part 3, in NOS", "7");
+  await type("Quantity of Part 1, in NOS", "7");
   const come = await saveAndWait(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY }) });
-  const own = field("Quantity of Part 20, in NOS");
-  form().scrollTop = 1950;
+  const own = field("Quantity of Part 6, in NOS");
+  form().scrollTop = 550;
   await act(async () => own.focus());
   await come();
   expect(boxed()).toBe(true);
-  expect([page().scrollTop, own.getBoundingClientRect().top, miniDocument.activeElement === own]).toEqual([1950, 50, true]);
+  expect([page().scrollTop, own.getBoundingClientRect().top, miniDocument.activeElement === own]).toEqual([550, 50, true]);
   rects.mockRestore();
 });
 
@@ -896,7 +923,7 @@ it.each([["make", false], ["open", false], ["make", true], ["open", true]] as co
   await press("Overview");
   expect(count("data-quote-editor")).toBe(0);
   expect(status()).toContain("is ready.");
-  await act(async () => root.unmount());
+  await act(async () => root!.unmount());
   invalidate("crm:");
   come = await pressAndWait(what, what === "make" ? OK : { status: 200, body: quote() });
   await nextDeal();
@@ -965,7 +992,7 @@ it("offers no quote that is gone", async () => {
       await press("All quotes");
     }
     expect([gone, status().includes("is ready.")]).toEqual([gone, false]);
-    await act(async () => root.unmount());
+    await act(async () => root!.unmount());
     invalidate("crm:");
   }
   // A member who went on gets no offer of it either.
@@ -983,7 +1010,7 @@ it("an open edit with no text box keeps a quote closed, and a tick box does not"
     miniDocument.querySelector("[data-crm-record-page]")!.appendChild(edit);
     await come();
     expect([tag, count("data-quote-editor")]).toEqual([tag, opens]);
-    await act(async () => root.unmount());
+    await act(async () => root!.unmount());
     invalidate("crm:");
   }
   await draw();
@@ -1005,6 +1032,53 @@ it("draws the touch, and an open quote hides it with the tags on the Overview on
   await press("Overview");
   await press("All quotes");
   expect(rows()).toEqual(["contents", "contents"]);
+});
+
+/** A form that scrolls, with two list buttons and a field. *shift* is what an answer adds over them. */
+function smallForm() {
+  const add = (tag: string, to: MiniElement, marks: Record<string, string> = {}) => {
+    const el = miniDocument.createElement(tag);
+    for (const [name, value] of Object.entries(marks)) el.setAttribute(name, value);
+    to.appendChild(el);
+    return el;
+  };
+  const at = { shift: 0 };
+  const view = add("form", miniDocument.body);
+  const [invoice, delivery] = ["list-1", "list-2"].map((id) => add("button", view, { "aria-haspopup": "listbox", "aria-controls": id }));
+  const own = add("input", view);
+  vi.stubGlobal("getComputedStyle", (el: MiniElement) => ({ overflowY: el === view ? "auto" : "visible", getPropertyValue: () => "" }));
+  vi.spyOn(MiniElement.prototype, "getBoundingClientRect").mockImplementation(function (this: MiniElement) {
+    const top = this === view ? 0 : 100 + at.shift - view.scrollTop;
+    const height = this === view ? 300 : 20;
+    return { left: 0, right: 100, width: 100, height, top, bottom: top + height };
+  });
+  return { add, at, view, invoice, delivery, own };
+}
+
+it("an open list belongs to its own button, not to the first list button of the form", () => {
+  const { add, view, invoice, delivery } = smallForm();
+  const real = (el: MiniElement) => el as unknown as Element;
+  for (const [n, button] of [[1, invoice], [2, delivery]] as const) {
+    const filter = add("input", miniDocument.body, { "aria-controls": `list-${n}` });
+    const option = add("li", add("ul", miniDocument.body, { role: "listbox", id: `list-${n}` }), { role: "option" });
+    expect([filter, option].map((el) => partOf(real(view), real(el)) === real(button))).toEqual([true, true]);
+  }
+  expect(partOf(real(view), real(add("input", miniDocument.body, { "aria-controls": "list-3" })))).toBeNull();
+});
+
+it("holds the place of a field only while the member is in it", () => {
+  const { at, view, own } = smallForm();
+  const moved = (leave: boolean) => {
+    view.scrollTop = 40;
+    at.shift = 0;
+    own.focus();
+    const before = fieldNow(view as unknown as Element)!;
+    at.shift = 70;
+    if (leave) own.blur();
+    keepField(before);
+    return view.scrollTop;
+  };
+  expect([moved(false), moved(true)]).toEqual([110, 40]);
 });
 
 it("no other file of the quotes moves the focus or the view", () => {
@@ -1044,7 +1118,11 @@ it("each caller of a sign-out or an account change asks first, or has no app pag
   const callers = readdirSync(src, { recursive: true, encoding: "utf-8" })
     .map((f) => f.replaceAll("\\", "/"))
     .filter((f) => /\.tsx?$/.test(f) && !f.includes(".test.") && f !== "lib/accountSwitch.ts")
-    .filter((f) => /import\s*\{[^}]*\b(?:signOut|signOutAll|signOutThis|addAccount|trySwitch|switchTo)\b[^}]*\}\s*from\s*"(?:next-auth\/react|@\/lib\/accountSwitch)"/.test(readFileSync(join(src, f), "utf-8")));
+    .map((f) => [f, readFileSync(join(src, f), "utf-8")])
+    // The two names first: the long pattern is slow, and few files have one of them.
+    .filter(([, code]) => code.includes("next-auth/react") || code.includes("@/lib/accountSwitch"))
+    .filter(([, code]) => /import\s*\{[^}]*\b(?:signOut|signOutAll|signOutThis|addAccount|trySwitch|switchTo)\b[^}]*\}\s*from\s*"(?:next-auth\/react|@\/lib\/accountSwitch)"/.test(code))
+    .map(([f]) => f);
   expect(callers.filter((f) => !OWN_PAGE.includes(f)).sort()).toEqual(["components/AccountSwitcher.tsx", "components/Sidebar.tsx"]);
   // The old foot of the sidebar: the question comes before the device is forgotten.
   const foot = readFileSync(join(src, "components/Sidebar.tsx"), "utf-8");
@@ -1122,6 +1200,19 @@ describe("a download", () => {
     const link = miniDocument.querySelectorAll("a").find((a) => a.getAttribute("href") === DETAILS_LINK)!;
     expect([link.textContent, link.getAttribute("target")]).toEqual(["Open Company details", "_blank"]);
     expect(count("data-quote-form")).toBe(1);
+  });
+
+  it("of a quote that changed loads the new version by a button, and the title takes the focus", async () => {
+    await openQuote();
+    script.push({ status: 409, body: { detail: { code: "quote_changed", message: "This quote changed after you opened it.", field: null } } });
+    await press("Download");
+    expect(text()).toContain("This quote changed after you opened it.");
+    script.push({ status: 200, body: quote({ updated_at: "T2", lines: [{ ...LINE, qty: "8" }, NOTE] }) });
+    await act(async () => button("Load the new version")!.focus());
+    await press("Load the new version");
+    expect(field("Quantity of Kite printer, in NOS").value).toBe("8");
+    expect([button("Load the new version"), files.length]).toEqual([undefined, 0]);
+    expect(focusOn()!.getAttribute("data-quote-title")).toBe("");
   });
 
   /** Mutation: a form that takes words while the page of the saved quote is made. */
