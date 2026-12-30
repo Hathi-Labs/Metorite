@@ -2422,6 +2422,13 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **The skill.** The chat finds surveys, problems and measurements. It sends the member to the app for a change.
 - **Fence.** `test_studio_templates_r8.py` holds a save of 49 lines, the finish rule, the slot and the files, on a click and on a card. The tests of the app and `_checks/surveys/` hold the days, the lists, the sizes, the writes and the lost answers. `merge.test.ts` meets 8 kinds of unsaved work with 18 changes of another member.
 
+**STU-LIB-1 (task 7366).** 🔨 **BUILT** (2026-12-30, branch `stu-lib-1`), dark behind `STUDIO_CODE_FIRST_ORGS`. A screen may import `@xyflow/react`, `@dagrejs/dagre` and `@dnd-kit/utilities` (owner request).
+
+- **The list.** `SCREEN_VENDOR_IMPORTS` holds them at exact pins. `@dnd-kit/core` and `@dnd-kit/sortable` now need `@dnd-kit/utilities`, because their files read it from the frame.
+- **The look.** `lib/studio/kit/xyflow-bridge.css` points the colours of React Flow at the app tokens. The package sheet and the bridge sit in the `components` layer, so a class of the screen wins.
+- **The limits.** The CSP does not change. A screen imports no stylesheet, because the frame holds it. React Flow draws its credit link, and the frame opens no window from it.
+- **Fences.** `screenVendors.test.ts` ("each vendor file") and `e2e/studio-flow-frame.spec.ts`.
+
 ### Group BRAIN — Studio apps join the company brain (task 6529)
 
 The owner (2026-12-23): Mira must know that the apps exist, read their data beside the other apps, and run and configure them from the chat. **The demo that ends the group:** a member asks "how many open claims over ₹10,000 do we have, and which customers are they for?". Mira answers from a Studio app joined with CRM, and the member does not name the app.
