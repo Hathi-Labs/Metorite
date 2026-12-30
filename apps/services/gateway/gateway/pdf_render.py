@@ -1301,10 +1301,10 @@ class _Grid:
     """The columns of one table on a canvas: widths, header and rows."""
 
     def __init__(self, cv: _RecordCanvas, c: dict[str, str], columns: list[str],
-                 rows: list[list[str]]) -> None:
+                 rows: list[list[str]], *, small: bool = False) -> None:
         from acb_skills.whatsapp_render import _is_numberish
 
-        if len(columns) > 8:
+        if small and len(columns) > 8:
             cv.SIZE, cv.LEAD = min(cv.SIZE, 7.5), min(cv.LEAD, 10.0)
         self.cv, self.c = cv, c
         self.numeric = [bool(rows) and all(not r[j] or _is_numberish(r[j]) for r in rows)
@@ -1402,7 +1402,9 @@ def _record_table(cv: _RecordCanvas, c: dict[str, str], columns: list[str],
     A long text wraps and its row grows. A row that fits one page stays whole,
     and the header repeats on each page. Returns the count of rows drawn:
     with *limit*, the table stops before the size limit of the document."""
-    grid = _Grid(cv, c, columns, rows)
+    # A report or a deck table of many columns takes a smaller type. A record
+    # PDF (no *limit*) keeps its own, and its page cap with it.
+    grid = _Grid(cv, c, columns, rows, small=limit)
     cv.y += 12
     if limit and (cv.spent() or (cv.full() and cv.y + grid.head_h + cv.LEAD > cv.bottom)):
         return 0
