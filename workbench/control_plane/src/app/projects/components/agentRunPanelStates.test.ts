@@ -107,6 +107,8 @@ const world = {
   lost: {} as Record<string, Row[] | number>,
   silent: [] as Row[] | number,
   press: {} as Row | number,
+  /** An agent holds the start, and it did nothing yet. */
+  held: false,
   /** The session that a press makes, and the activities of each session. A number is a status. */
   next: {} as Row,
   acts: {} as Record<string, Row[] | number>,
@@ -138,7 +140,7 @@ function writeOf(url: string, body: Row): Row | number {
   if (url.endsWith("/release")) {
     if (!["created", "in_progress", "awaiting", "stopping", "released"].includes(String(world[key].status))) return 409;
     // The status that the press expects, under the lock of the run.
-    if (body.expected_status && ![body.expected_status, "released"].includes(String(world[key].status))) return 409;
+    if (body.expected_status && (world.held || ![body.expected_status, "released"].includes(String(world[key].status)))) return 409;
     world[key] = { ...world[key], status: "released", state: "released" };
     return { run: world[key], released: true };
   }
@@ -177,7 +179,7 @@ beforeEach(() => {
   hooks.slots = [];
   calls.length = 0;
   sent.length = 0;
-  Object.assign(world, { run: theRun(), connections: MACHINE, forge: true, lost: {}, silent: [], press: { run_id: NEXT }, acts: {},
+  Object.assign(world, { run: theRun(), connections: MACHINE, forge: true, lost: {}, silent: [], held: false, press: { run_id: NEXT }, acts: {},
     next: theRun({ id: NEXT, status: "created", connection_id: OTHER, created_at: new Date().toISOString() }) });
   vi.stubGlobal("window", globalThis);
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
@@ -212,12 +214,12 @@ describe("an agent that stopped, on its task (FORGE-10d)", () => {
   );
 
   // Mutation caught: the head says "works on it" before the read of the silent machines answers.
-  it("claims nothing about the agent while it still reads the machines", async () => {
+  it.each(["silent-jobs", "agent-access/connections"])("claims nothing about the agent while it still reads %s", async (read) => {
     const ask = globalThis.fetch;
     let answer = () => undefined as void;
     const held = new Promise<void>((done) => { answer = done; });
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
-      if (String(url).includes("silent-jobs")) await held;
+      if (String(url).includes(read)) await held;
       return ask(url, init);
     });
     const html = await openCard();
@@ -537,6 +539,50 @@ describe("the new agent waits for the silent machine (FORGE-4c-2)", () => {
     const html = await openCard();
     expect(html).toContain('data-agent-block="starting"');
     expect(html).not.toMatch(/>Cancel<|>Try again<|>Change</);
+    // The server knows more: a lead of the project may end it.
+    world.run = { ...world.run, may_end: true };
+    hooks.slots = [];
+    expect(await openCard()).toMatch(/>Cancel</);
+  });
+
+  // Mutation caught: a refusal that says nothing, or a box that opens over an agent.
+  it.each(["onCancel", "onTryAgain"] as const)("%s says why when an agent holds the start and did nothing yet", async (press) => {
+    await pressSilentSeat();
+    await after(25 * HOUR);
+    world.held = true;
+    starting()[press]();
+    const html = await openCard();
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("did not start it");
+    expect(html).not.toContain("<textarea");
+  });
+
+  // Mutation caught: the words of the person are lost when the start ended in another way.
+  it("Try again keeps the words when the start ended in another way", async () => {
+    await pressSilentSeat();
+    await after(25 * HOUR);
+    world.next = { ...world.next, status: "abandoned", state: "abandoned" };
+    starting().onTryAgain();
+    expect(await openCard()).toContain("My answer: Rubber\nBuy two");
+  });
+
+  // Mutation caught: "did not start it" at the moment that the person did the step of the card.
+  it("counts the 90 seconds from the moment that the step is done", async () => {
+    const seat = (left?: string) => [
+      { ...connection(SEAT, "VJ PC", { projects: ["p-1"], ...(left ? { agent_left: left } : {}) }), scopes: ["box:runner"] }];
+    let reread = () => undefined as void;
+    vi.spyOn(globalThis, "setInterval").mockImplementation(((fn: () => void, ms?: number) => {
+      if (ms === 60_000) reread = fn;
+      return 0;
+    }) as never);
+    Object.assign(world, { silent: [], connections: seat("signed_out"),
+      run: theRun({ status: "created", state: "queued", connection_id: SEAT, created_at: new Date().toISOString(), last_agent_activity_at: null }) });
+    expect(await openCard()).toContain("One step is left: sign in to Claude Code on it.");
+    expect(await after(600_000)).toContain("Try again");
+    world.connections = seat();
+    reread();
+    expect(await openCard()).toContain("Starting on VJ PC");
+    expect(await after(600_000 + 91_000)).toContain("VJ PC did not start it");
   });
 
   it("stops nothing when the saved answer cannot be read", async () => {
@@ -607,6 +653,7 @@ describe("the machine that the card offers first (FORGE-4c-2)", () => {
       renderToStaticMarkup(createElement(SilentAgentView, { ...props, projectId: id, ...over }));
     expect(props.projectId).toBe(TASK.project_id);
     expect(draw({}).replace(/<\/?span[^>]*>/g, "")).toContain(`--project ${id.toLowerCase()} --label`);
+    expect(draw({})).toContain('<span class="whitespace-nowrap">--label</span>');
     // After `foreman watch --off` the machine reports no folder, and it has one.
     expect(draw({})).toContain("foreman watch --on");
     expect(draw({})).toContain('aria-label="Copy the folder command"');

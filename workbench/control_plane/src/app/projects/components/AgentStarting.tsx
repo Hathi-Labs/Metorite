@@ -12,7 +12,7 @@
  * missing or signed out gets the same 24 hours, and the block names that step.
  */
 
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
@@ -29,7 +29,7 @@ interface Props {
   onTryAgain: () => void;
   /** Cancel, then open the Ask state with the list of machines. */
   onChange: () => void;
-  /** This person may end the start (`canReleaseRun`). Without it, no button shows. */
+  /** This person may end the start (`may_end` of the server, else `canReleaseRun`). Without it, no button shows. */
   canEnd: boolean;
   /** The place has more than one machine to pick from. */
   canChange: boolean;
@@ -56,15 +56,17 @@ export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canE
       tone={stalled ? "warn" : "plain"}
       label={BLOCK_COPY.askLabel}
       foot={
-        stalled && canEnd ? (
+        canEnd && (stalled || (view.kind === "step" && view.late)) ? (
           <>
             <Button size="sm" icon="RotateCw" disabled={busy} data-agent-try-again="" onClick={onTryAgain}>
               {BLOCK_COPY.tryAgain}
             </Button>
             {change}
-            <Button className="ml-auto" variant="ghost" size="sm" disabled={busy} onClick={onCancel}>
-              {BLOCK_COPY.cancel}
-            </Button>
+            {stalled ? (
+              <Button className="ml-auto" variant="ghost" size="sm" disabled={busy} onClick={onCancel}>
+                {BLOCK_COPY.cancel}
+              </Button>
+            ) : null}
           </>
         ) : view.kind === "offline" || view.kind === "step" ? change : null
       }
@@ -84,8 +86,8 @@ export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canE
               : view.kind === "offline"
                 ? BLOCK_COPY.waitsForMachine(view.name)
                 : view.kind === "step"
-                  ? `${BLOCK_COPY.stepLeft(view.name, view.step)} ${BLOCK_COPY.afterStep}`
-                : BLOCK_COPY.startingOn(view.name)}
+                  ? `${BLOCK_COPY.stepLeft(view.name, view.step)} ${BLOCK_COPY.canStartAfter}`
+                  : BLOCK_COPY.startingOn(view.name)}
         </span>
         {stalled || !canEnd ? null : (
           <Button className="shrink-0" variant="ghost" size="sm" disabled={busy} data-agent-cancel="" onClick={onCancel}>
@@ -97,6 +99,39 @@ export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canE
       {details}
     </AgentBlockFrame>
   );
+}
+
+/** How often the card reads the machines again while a start waits for one. */
+const WAIT_REREAD_MS = 60_000;
+
+/**
+ * The moment from which the 90 seconds count: the making of the run, or the
+ * moment when its machine stopped to wait (it came back, or the step is done).
+ * While it waits, `reread` reads the machines each minute.
+ */
+export function useStartFrom(
+  runId: string | null,
+  made: string | null | undefined,
+  waiting: boolean,
+  reread: () => void,
+): string | null | undefined {
+  const [ready, setReady] = useState<{ runId: string; at: string } | null>(null);
+  const waited = useRef<string | null>(null);
+  useEffect(() => {
+    if (runId === null) return undefined;
+    if (waiting) {
+      waited.current = runId;
+      const timer = window.setInterval(reread, WAIT_REREAD_MS);
+      return () => window.clearInterval(timer);
+    }
+    if (waited.current === runId) {
+      waited.current = null;
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setReady({ runId, at: new Date().toISOString() });
+    }
+    return undefined;
+  }, [runId, waiting, reread]);
+  return !waiting && ready !== null && ready.runId === runId ? ready.at : made;
 }
 
 /** A clock that ticks at the two limits of the Starting state, only while `active`. */

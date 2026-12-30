@@ -309,12 +309,23 @@ export const STARTING_LIMIT_MS = 90_000;
 /** The same for a machine that is off: the server drops the start then (`ORDER_TTL_HOURS`). */
 export const OFFLINE_LIMIT_MS = 24 * 3_600_000;
 
+/** The step of the CLI that a start waits for on a machine that calls, or null. */
+function cliStep(place: (Pick<BlockPlace, "starts"> & PlaceFacts) | null, projectId: string): string | null {
+  const left = place?.starts === "now" ? placeStepLeft(place, projectId) : null;
+  return left && left !== "folder" ? STEP_WORDS[left].step : null;
+}
+
+/** True while the machine cannot start the agent yet: it is off, or a step of the CLI is left. */
+export function machineWaits(place: (Pick<BlockPlace, "starts"> & PlaceFacts) | null, projectId: string): boolean {
+  return place?.starts === "offline" || cliStep(place, projectId) !== null;
+}
+
 export type StartingView =
   | { kind: "starting"; name: string }
   | { kind: "waits"; name: string }
   | { kind: "offline"; name: string }
-  /** A step of the CLI is left on the machine, and the start waits for it. */
-  | { kind: "step"; name: string; step: string }
+  /** A step of the CLI is left on the machine. `late`: after 90 seconds, Try again shows too. */
+  | { kind: "step"; name: string; step: string; late: boolean }
   | { kind: "stalled"; name: string };
 
 /**
@@ -335,10 +346,9 @@ export function startingView(
   const made = Date.parse(run.created_at ?? "");
   const age = Number.isFinite(made) ? nowMs - made : 0;
   const offline = place?.starts === "offline";
-  const left = place?.starts === "now" ? placeStepLeft(place, projectId) : null;
-  const step = left && left !== "folder" ? STEP_WORDS[left].step : null;
+  const step = cliStep(place, projectId);
   if (age >= (offline || step ? OFFLINE_LIMIT_MS : STARTING_LIMIT_MS)) return { kind: "stalled", name };
-  if (step) return { kind: "step", name, step };
+  if (step) return { kind: "step", name, step, late: age >= STARTING_LIMIT_MS };
   return { kind: offline ? "offline" : "starting", name };
 }
 

@@ -244,6 +244,8 @@ export interface AgentRun {
    * `lease_expired`.
    */
   holder_free?: boolean;
+  /** FORGE-4c-3. May the reader end this start? Only a person's read of one `created` run has it. */
+  may_end?: boolean;
   status: AgentRunStatus;
   /** The derived state (`AGENT_RUN_STATE_SQL`). A closed run reads its status. */
   state?: AgentRunState | null;

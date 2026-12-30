@@ -48,6 +48,8 @@ export const BLOCK_COPY = {
     `The agent starts when ${name} comes back. If that takes more than 24 hours, the agent does not start.`,
   stepLeft: (name: string, step: string) => `${name} is not ready. One step is left: ${step}.`,
   afterStep: "The agent starts after that step. If that takes more than 24 hours, it does not start.",
+  /** The start is not known to wait still, so this promises less than `afterStep`. */
+  canStartAfter: "The agent can start after that step, for 24 hours at most.",
   wordsFailed: "Could not read your saved answer, so nothing changed. Try again.",
 
   // Works

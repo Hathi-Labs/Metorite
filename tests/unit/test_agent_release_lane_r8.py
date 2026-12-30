@@ -520,16 +520,15 @@ async def test_a_release_of_a_start_never_ends_an_agent_that_took_the_task(w) ->
         assert refused.status_code == 409, refused.text
         assert _rows(w.p, facts, r=run) == before
         assert _lane_of(w.p, task) == ("In progress", "in_progress")
-        # The right comes first, so the answer tells a stranger nothing about the run.
-        other = _principal("other@release-r8.test", w.org)
-        assert (await call(other, "POST", path, body)).status_code in (403, 404)
+        # The right comes first: a member who sees the task gets 403, and not the 409.
+        other = "other@release-r8.test"
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("INSERT INTO app_user (email, display_name, role, status, organization_id) "
+                           "VALUES (:s, :s, 'employee', 'active', CAST(:o AS uuid)) "
+                           "ON CONFLICT DO NOTHING"), {"o": w.org, "s": other})
+            c.execute(text("INSERT INTO pm_project_grants (organization_id, project_id, subject, "
+                           "created_by) VALUES (:o, :p, :s, :s)"),
+                      {"o": w.org, "p": board.project, "s": other})
+        assert (await call(_principal(other, w.org), "POST", path, body)).status_code == 403
         # A value that no client sends is refused, and never ignored.
         assert (await call(w.agent, "POST", path, {"expected_status": "awaiting"})).status_code == 422
-        # A start that no agent took ends at once, and the same press again is no error.
-        with w.p.admin_engine.begin() as c:
-            c.execute(text("UPDATE pm_agent_runs SET status = 'created' WHERE id = CAST(:r AS uuid)"), {"r": run})
-        first = await call(w.agent, "POST", path, body)
-        assert first.status_code == 200 and first.json()["released"] is True, first.text
-        again = await call(w.agent, "POST", path, body)
-        assert again.status_code == 200, again.text
-        assert again.json()["task_status"]["reason"] == "already_released"

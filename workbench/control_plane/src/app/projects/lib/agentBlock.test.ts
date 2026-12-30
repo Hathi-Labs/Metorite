@@ -316,7 +316,9 @@ describe("the Starting state", () => {
     const left = (over: object) => ({ ...place(), projects: ["p1"], ...over });
     const view = (over: object, s: number) => startingView({ created_at: made }, left(over), "x", at(s), "p1");
     const out = { agent_left: "signed_out" as const };
-    expect(view(out, 9)).toEqual({ kind: "step", name: "metorite-home", step: "sign in to Claude Code on it" });
+    expect(view(out, 9)).toEqual({ kind: "step", name: "metorite-home", step: "sign in to Claude Code on it", late: false });
+    // Try again shows after 90 seconds: the card does not know if the start still waits.
+    expect(view(out, 90)).toMatchObject({ kind: "step", late: true });
     expect(view(out, 24 * 3600 - 1).kind).toBe("step");
     expect(view(out, 24 * 3600).kind).toBe("stalled");
     expect(view({ agent_left: "agent_missing" }, 91)).toMatchObject({ step: "install Claude Code on it and sign in" });
@@ -349,9 +351,9 @@ describe("the Starting state", () => {
   });
 
   it("draws each of the five views", () => {
-    const draw = (kind: "starting" | "waits" | "offline" | "stalled" | "step", canEnd = true) =>
+    const draw = (kind: "starting" | "waits" | "offline" | "stalled" | "step", canEnd = true, late = false) =>
       renderToStaticMarkup(
-        createElement(AgentStarting, { view: { kind, name: "metorite-home", step: "sign in to Claude Code on it" }, busy: false, canEnd, canChange: true, onCancel: () => undefined, onTryAgain: () => undefined, onChange: () => undefined }),
+        createElement(AgentStarting, { view: { kind, name: "metorite-home", step: "sign in to Claude Code on it", late }, busy: false, canEnd, canChange: true, onCancel: () => undefined, onTryAgain: () => undefined, onChange: () => undefined }),
       );
     expect(draw("starting")).toContain("Starting on metorite-home");
     expect(draw("starting")).toContain("Cancel");
@@ -364,7 +366,11 @@ describe("the Starting state", () => {
     expect(draw("offline")).toContain("Change");
     expect(draw("offline")).toContain("Cancel");
     const step = draw("step");
-    expect(step).toContain("metorite-home is not ready. One step is left: sign in to Claude Code on it. The agent starts after that step.");
+    expect(step).toContain("metorite-home is not ready. One step is left: sign in to Claude Code on it. The agent can start after that step, for 24 hours at most.");
+    expect(step).not.toContain("Try again");
+    expect(draw("step", true, true)).toContain("Try again");
+    expect(draw("step", true, true).match(/>Cancel</g)).toHaveLength(1);
+    expect(draw("step", false, true)).not.toContain("<button");
     expect(step).toContain("Change");
     expect(step).toContain("Cancel");
     expect(step).not.toContain("animate-spin");
