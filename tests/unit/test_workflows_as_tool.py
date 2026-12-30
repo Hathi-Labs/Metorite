@@ -118,18 +118,38 @@ def test_gate_is_context_gated_not_structural() -> None:
 #: The org these hermetic tests bind as the run's tenant. The real binding
 #: and the real service under FORCE RLS: ``test_workflows_tool_rls_r8.py``.
 _ORG = "00000000-0000-0000-0000-00000000f13a"
+_MEMBER = "ana@acme.test"
 
 
 @pytest.fixture
 def bound_org():
     """Bind the run's tenant the way ``run_agent_stream`` binds it."""
+    from acb_common import bind_run_context, clear_run_context
     from acb_common.db import bind_tenant, release_tenant
 
     token = bind_tenant(_ORG)
+    bind_run_context(user=_MEMBER, member_verified=True)
     try:
         yield _ORG
     finally:
+        clear_run_context()
         release_tenant(token)
+
+
+@pytest.fixture
+def approved(monkeypatch) -> list[dict]:
+    """The member says yes to each card (task 6820). Each card is recorded.
+    The real card: ``test_run_workflow_card.py``."""
+    from acb_skills import ask_tools
+
+    cards: list[dict] = []
+
+    async def _yes(title, detail="", context="", **kw):
+        cards.append({"title": title, "context": context, **kw})
+        return True
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", _yes)
+    return cards
 
 
 def _patch_service(monkeypatch, **overrides) -> dict:
@@ -142,11 +162,17 @@ def _patch_service(monkeypatch, **overrides) -> dict:
         calls["orgs"].append(organization_id)
         return [{"id": "w1", "name": "Lead intake", "description": "…", "version": 3}]
 
-    async def run_published_workflow(ref, payload, *, started_by, organization_id):
+    async def check_published_workflow(ref, *, organization_id):
         calls["orgs"].append(organization_id)
-        calls["run"].append((ref, payload, started_by))
         if ref == "ghost":
             return {"error": "no published workflow named or with id 'ghost'"}
+        return {"workflow_id": "w1", "workflow_name": "Lead intake", "version": 3}
+
+    async def run_published_workflow(
+        ref, payload, *, started_by, organization_id, expected_version=None,
+    ):
+        calls["orgs"].append(organization_id)
+        calls["run"].append((ref, payload, started_by, expected_version))
         return {"run_id": "r1", "workflow_id": "w1", "workflow_name": "Lead intake", "version": 3}
 
     summaries = overrides.get(
@@ -168,6 +194,7 @@ def _patch_service(monkeypatch, **overrides) -> dict:
         return summaries[min(len(calls["summary"]) - 1, len(summaries) - 1)]
 
     monkeypatch.setattr(svc, "list_published_workflows", list_published_workflows)
+    monkeypatch.setattr(svc, "check_published_workflow", check_published_workflow)
     monkeypatch.setattr(svc, "run_published_workflow", run_published_workflow)
     monkeypatch.setattr(svc, "run_summary", run_summary)
     return calls
@@ -180,16 +207,17 @@ def test_list_workflows_tool(monkeypatch, bound_org) -> None:
     assert calls["orgs"] == [bound_org]
 
 
-def test_run_workflow_fire_and_forget(monkeypatch, bound_org) -> None:
+def test_run_workflow_fire_and_forget(monkeypatch, bound_org, approved) -> None:
     calls = _patch_service(monkeypatch)
     out = asyncio.run(workflow_tools.run_workflow("Lead intake", '{"body": "x"}'))
     assert "run_id=r1" in out
-    assert calls["run"] == [("Lead intake", {"body": "x"}, "agent-tool")]
+    assert calls["run"] == [("w1", {"body": "x"}, "agent-tool", 3)]
     assert calls["summary"] == []  # no wait → no polling
-    assert calls["orgs"] == [bound_org]
+    assert calls["orgs"] == [bound_org, bound_org]
+    assert [c["responder"] for c in approved] == [_MEMBER]
 
 
-def test_run_workflow_waits_and_reports_output(monkeypatch, bound_org) -> None:
+def test_run_workflow_waits_and_reports_output(monkeypatch, bound_org, approved) -> None:
     calls = _patch_service(monkeypatch)
     out = asyncio.run(workflow_tools.run_workflow("Lead intake", "{}", wait_seconds=5))
     assert "succeeded" in out and "done" in out
@@ -205,7 +233,7 @@ def test_the_trio_refuses_with_no_bound_org(monkeypatch) -> None:
     assert calls == {"run": [], "summary": [], "orgs": []}
 
 
-def test_run_workflow_reports_paused_as_waiting_for_inbox(monkeypatch, bound_org) -> None:
+def test_run_workflow_reports_paused_as_waiting_for_inbox(monkeypatch, bound_org, approved) -> None:
     """The first read comes before the pause row, so it has no reason. The tool
     reads again and names the inbox (task 6756)."""
     paused = {
@@ -240,10 +268,11 @@ def test_a_failed_safe_test_ends_the_wait_and_says_why_it_shows_no_error(
     assert "failed" in out and SAFE_TEST_NOTE in out and "Error:" not in out
 
 
-def test_run_workflow_bad_payload_and_unknown_ref(monkeypatch, bound_org) -> None:
-    _patch_service(monkeypatch)
+def test_run_workflow_bad_payload_and_unknown_ref(monkeypatch, bound_org, approved) -> None:
+    calls = _patch_service(monkeypatch)
     assert "not valid JSON" in asyncio.run(workflow_tools.run_workflow("Lead intake", "{nope"))
     assert "Could not start" in asyncio.run(workflow_tools.run_workflow("ghost", "{}"))
+    assert calls["run"] == [] and approved == []
 
 
 def test_load_workflow_tools_returns_trio_with_annotations() -> None:

@@ -153,6 +153,10 @@ async def test_a_long_payload_never_hides_which_workflow_runs(
 ) -> None:
     """``workflow`` sorts after ``payload_json``. The old view cut the JSON
     at 600 characters, so the card did not name the workflow."""
+    from orchestrator import executor
+
+    # Task 6820: only the verified member of the run approves this card.
+    monkeypatch.setattr(executor, "_verified_run_member", lambda: "ana@acme.test")
     web = _Web(monkeypatch)
     payload = json.dumps({"note": "p" * 900})
 
