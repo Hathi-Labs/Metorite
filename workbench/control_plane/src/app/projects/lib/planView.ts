@@ -6,6 +6,9 @@
  * orders what it gave. It never computes a state.
  */
 import type { PlanApplyBody, PlanApplyResult, PlanMilestone, PlanRead, PlanUndoResult, TaskRow } from "./api";
+import { dueDayOf } from "./quickAdd";
+import { planDay } from "./planCard";
+import { isResolved } from "./relations";
 
 /** §13.10.3: one meaning, one sentence, in each place a member can make one. */
 export const MILESTONE_LINE = "A result that needs several tasks, usually by a date.";
@@ -84,7 +87,7 @@ export async function probePlan(read: () => Promise<PlanRead>): Promise<PlanProb
 
 /** A milestone that a person closed (done or cancelled) folds under "Closed". */
 export function isClosedMilestone(m: Pick<PlanMilestone, "category">): boolean {
-  return m.category === "done" || m.category === "cancelled";
+  return isResolved(m.category);
 }
 
 export function splitMilestones(list: readonly PlanMilestone[]): {
@@ -103,6 +106,14 @@ export function progressText(m: Pick<PlanMilestone, "slices" | "hidden">): strin
   const parts = [total === 0 ? "No tasks" : `${done} of ${total} ${total === 1 ? "task" : "tasks"} done`];
   if (m.hidden > 0) parts.push(`and ${m.hidden} that you cannot see`);
   return parts.join(" ");
+}
+
+/**
+ * The day of a milestone, on the Plan tab and in its card: "15 Jan", with the
+ * year when it is not this one.
+ */
+export function milestoneDay(dueAt: string): string {
+  return planDay(dueDayOf(dueAt), new Date().getFullYear());
 }
 
 /** The share of the bar. No task is an empty bar. */
@@ -232,7 +243,7 @@ export async function openLooseTasks(
   projectId: string,
 ): Promise<{ tasks: PlanRead["tasks"]; cut: boolean }> {
   const isOpen = (t: PlanRead["tasks"][number]) =>
-    t.project_id === projectId && t.category !== "done" && t.category !== "cancelled";
+    t.project_id === projectId && !isResolved(t.category);
   const { rows, next } = await walkPlanPages(
     readPage, undefined, MAX_LOOSE_PAGES, (all) => all.filter(isOpen).length >= MAX_PLAN_TASKS,
   );

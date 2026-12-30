@@ -1710,6 +1710,10 @@ UI_ACTIONS: dict[str, str] = {
     "projectsApi.timeline": "task_detail",
     "projectsApi.relations": "task_detail",
     "projectsApi.taskSubtree": "delete_task",
+    # SP-8b (task 2291): the outcome and the checks on the page of a
+    # milestone. One chat tool reads the contract and saves it.
+    "projectsApi.milestoneContract": "set_epic_contract",
+    "projectsApi.saveMilestoneContract": "set_epic_contract",
     "projectsApi.createTask": "create_task",
     # WS-64 MW-2: the add row of My tasks.
     "projectsApi.addMyTask": "create_personal_task",

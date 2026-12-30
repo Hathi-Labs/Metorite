@@ -104,7 +104,8 @@ import { arriveAt, backLabel, EMPTY_TRAIL, pushStep, stepBack, type Trail } from
 import { isEpicTask } from "./lib/taskEpic";
 import { useMilestoneProbe } from "./lib/milestoneProbe";
 import { useProjectLink } from "./components/useProjectLink";
-import { onlyOpen } from "./components/useRereadOnPlan";
+import { intoRow, onlyOpen } from "./components/useRereadOnPlan";
+import { useTaskWrites } from "./components/useTaskWrites";
 import { CARD_PLACE, type ReturnTo, returnFocus, returnPlace } from "./lib/focusReturn";
 import { taskRef } from "./lib/card";
 import { NeedsAttentionList } from "./components/NeedsAttentionList";
@@ -1388,6 +1389,9 @@ function ProjectsWorkspace() {
   const composerRef = useRef<HTMLInputElement | null>(null);
   /** WS-39 EM-3 — a new number makes the open card read again. */
   const [planNonce, setPlanNonce] = useState(0);
+  // WS-39 SP-8b — a tick on the Plan tab or a move on the Board reaches the
+  // open card. Off with the plan flag.
+  useTaskWrites(planOn, () => setPlanNonce((n) => n + 1));
   /** WS-39 EM-3 — the New milestone dialog, and "Put in a milestone". */
   const [newMilestone, setNewMilestone] = useState<{
     projectId: string;
@@ -6718,9 +6722,7 @@ function ProjectsWorkspace() {
         // panel (status, fields) is read back into it. One source, no loop.
         else if (isMyWorkId(app)) void useTaskStore.getState().refreshItem(fresh.id);
         setOpenTask(onlyOpen(fresh));
-        setTasks((current) =>
-          current.map((t) => (t.id === fresh.id ? { ...t, ...fresh } : t))
-        );
+        setTasks((current) => current.map(intoRow(fresh)));
       }}
     />
     </LayoutBoundary>
