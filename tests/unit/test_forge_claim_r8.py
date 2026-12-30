@@ -467,6 +467,7 @@ class TestTheClaimWithAStartOrder:
 # ── FORGE-4c-3: the Cancel of a start ──────────────────────────────────────
 
 
+@_DB_GATE
 async def test_cancel_ends_a_free_start_and_never_one_that_an_agent_holds(f) -> None:
     """A claim adopts the run of a member, and the status stays ``created`` until
     the first act of the agent. Mutation: test the status only."""
