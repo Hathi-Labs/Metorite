@@ -51,6 +51,7 @@ from acb_common.db import tenant_session
 from sqlalchemy import text
 
 from gateway.connections.store import CONNECTED_BY_MEMBER_SQL, ORG_CRM_CONNECTION_SQL
+from gateway.retrieval.sources import crm_forms_href
 
 #: The tenant that the session binds. Each statement names it beside RLS.
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
@@ -292,7 +293,7 @@ REGISTRY: tuple[Step, ...] = (
         place=COMPANY, area="sales", weight=4,
         unlocks="Each enquiry from your website arrives as a lead",
         fix_permission="admin:access:manage",
-        app_rule=("feature:crm", CRM_ACCESS_RULE), href="/crm?tab=forms",
+        app_rule=("feature:crm", CRM_ACCESS_RULE), href=crm_forms_href(),
     ),
     Step(
         "co.books", "integrations", None, None, None, reader="books",
