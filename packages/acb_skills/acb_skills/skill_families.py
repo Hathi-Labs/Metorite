@@ -1032,8 +1032,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Projects cycles",
         "summary": (
             "The cycles (sprints) of a project: list them, read one, plan one, "
-            "add or remove tasks, then start or close it. Also the history of "
-            "a project."
+            "add or remove tasks, then start or close it, and read the "
+            "history of a project."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools for the cycles "
