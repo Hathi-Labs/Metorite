@@ -380,11 +380,11 @@ export const isArchived = (ctx: TaskMenuContext): boolean =>
  * ones). They sit after every shared act. Fence: `taskMenuVocabulary.test.ts`.
  */
 export const PROJECTS_ONLY_ACTS = [
+  "putInMilestone",
   "askAgent",
   "focus",
   "waitOnSomeone",
   "makeEpic",
-  "putInMilestone",
 ] as const;
 
 export const TASK_MENU_ACTIONS: readonly TaskMenuAction[] = [
@@ -479,16 +479,6 @@ export const TASK_MENU_ACTIONS: readonly TaskMenuAction[] = [
     run: (actions, ctx) => actions.moveToProject?.(ctx.task),
   },
   {
-    id: "task.putInMilestone",
-    // Local to Projects: My Tasks has no milestones. Beside Move, because
-    // both change where the task sits. A milestone cannot go in a milestone.
-    label: () => "Put in a milestone\u2026",
-    icon: "Diamond",
-    group: 2,
-    when: (ctx) => Boolean(ctx.canPutInMilestone) && !ctx.isEpic,
-    run: (actions, ctx) => actions.putInMilestone?.(ctx.task),
-  },
-  {
     id: "task.mergeInto",
     label: () => TASK_ACT_LABEL.mergeInto,
     icon: "Merge",
@@ -541,6 +531,16 @@ export const TASK_MENU_ACTIONS: readonly TaskMenuAction[] = [
     group: 5,
     when: (ctx) => Boolean(ctx.canDelete),
     run: (actions, ctx) => actions.deleteTask?.(ctx.task),
+  },
+  {
+    id: "task.putInMilestone",
+    // Local to Projects: My Tasks has no milestones. An app-only act comes
+    // after every shared act. A milestone cannot go in a milestone.
+    label: () => "Put in a milestone\u2026",
+    icon: "Diamond",
+    group: 1,
+    when: (ctx) => Boolean(ctx.canPutInMilestone) && !ctx.isEpic,
+    run: (actions, ctx) => actions.putInMilestone?.(ctx.task),
   },
   {
     id: "task.askAgent",
