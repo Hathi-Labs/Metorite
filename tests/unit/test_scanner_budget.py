@@ -104,16 +104,20 @@ OVER_BUDGET: dict[str, str] = {
     # Over the budget in the refresh of 2026-12-22 (CIV-4e-1).
     "tests/unit/test_box_connect_served.py": "task 4495, new in the refresh of 2026-12-22, 56 s",
     # Over the budget in the refresh of 2026-12-23 (CIV-4e-1).
-    "tests/unit/test_attachment_ocr_allow_list.py": "task 4495, new in the refresh of 2026-12-23, 58 s",
     # Over the budget in the refresh of 2026-12-24 (CIV-4e-1).
     "tests/unit/test_affected_tests_real_tree.py": "task 4495, new in the refresh of 2026-12-24, 104 s",
     "tests/unit/test_email_insights_store.py": "task 4495, new in the refresh of 2026-12-24, 57 s",
     # Over the budget in the refresh of 2026-12-25 (CIV-4e-1).
-    "tests/unit/test_email_html_hot_only.py": "task 4495, new in the refresh of 2026-12-25, 54 s",
     "tests/unit/test_heavy_sh.py": "task 4495, new in the refresh of 2026-12-25, 54 s",
     "tests/unit/test_studio_workflow_write_r8.py": "task 4495, new in the refresh of 2026-12-25, 58 s",
     # Over the budget in the refresh of 2026-12-26 (CIV-4e-1).
     "tests/unit/test_idle_work.py": "task 4495, new in the refresh of 2026-12-26, 51 s",
+    # Over the budget in the refresh of 2026-12-27 (CIV-4e-1).
+    "tests/unit/test_aroh_github_app.py": "task 4495, new in the refresh of 2026-12-27, 94 s",
+    "tests/unit/test_child_env_seam.py": "task 4495, new in the refresh of 2026-12-27, 71 s",
+    "tests/unit/test_email_signature_resolver.py": "task 4495, new in the refresh of 2026-12-27, 56 s",
+    "tests/unit/test_mcp_url_reader_fence.py": "task 4495, new in the refresh of 2026-12-27, 52 s",
+    "tests/unit/test_workflow_runs_record_link.py": "task 4495, new in the refresh of 2026-12-27, 60 s",
 }
 
 
