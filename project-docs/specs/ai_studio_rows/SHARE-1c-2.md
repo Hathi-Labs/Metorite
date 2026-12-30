@@ -8,6 +8,8 @@ Gate: AGENT-SAFE to build dark. The flip of `STUDIO_APP_ROLES_ORGS` is OWNER-GAT
 
 ## What
 
+🔨 **Part a is BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-30, task 6697). Part b is open (task 7287).**
+
 **Mira knows what the member may do (task 6697).** Audited on 2026-12-30 at `23e9342d03`. The slice has two parts, and each part is one PR. Part b needs part a.
 
 No new flag and no migration. With `STUDIO_APP_ROLES_ORGS` off, each answer, each persona and each tool list is as before.
@@ -20,6 +22,8 @@ No new flag and no migration. With `STUDIO_APP_ROLES_ORGS` off, each answer, eac
 - `_INSTALLED_NOTE` gets a twin for an org on the flag. It says to read the app for the rights, because the list holds no `can`.
 - A refusal to such a member never says to edit or publish the app in Studio. It names the owner of the app.
 - ⚠️ Change no docstring and no static rule of a pack. Each one reaches an org off the flag, and it moves a golden.
+- As built: `can` stands on each object of the answer. A member who writes nothing gets it only when `core` is true or a newer publish stops the member.
+- As built: ⚠️ a member whose role reads no record still hears "You can read its records", as before.
 
 **Part b (SHARE-1c-2b, task 7287): the pack and the scope.** The two ship together. The flip of `STUDIO_APP_ROLES_ORGS` waits until part b is on production.
 

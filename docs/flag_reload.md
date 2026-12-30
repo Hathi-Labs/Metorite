@@ -2595,6 +2595,9 @@ a delete, and a card opens. The approved card writes the record. The door tests
 the roles again before the write. When the org leaves the flag, each ask is
 refused again. An approved request then stays approved until it expires.
 
+SHARE-1c-2a (task 6697) makes the chat tools name what such a member may change.
+Do not flip the flag before SHARE-1c-2b (task 7287) is on production.
+
 The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
 `acb_common.studio_flags.app_roles_on`, and each call asks it. When you close
 the flag, the stored maps stay and give no role. A reload applies a change, and
