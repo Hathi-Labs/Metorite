@@ -143,8 +143,11 @@ export function TaskHeaderRow({
               <Button variant="text" size="none" className="gap-1" icon="FolderInput" onClick={where.none.onMove}>
                 {where.none.moveLabel}
               </Button>
-              <Chevron />
-              {ref}
+              {/* One item, so no line ends on the chevron. */}
+              <span className="flex min-w-0 items-center gap-0.5">
+                <Chevron />
+                {ref}
+              </span>
             </div>
           ) : (
             <div className="flex min-w-0 items-center gap-0.5">{ref}</div>
