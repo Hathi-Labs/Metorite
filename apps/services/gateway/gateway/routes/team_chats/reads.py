@@ -86,8 +86,8 @@ async def list_team_chats(user: UserContext = Depends(get_current_user)) -> dict
     async def work() -> dict[str, Any]:
         async with tenant_session() as db:
             found = {"chats": await chat_rows(db, user), "can_manage": can_manage(user)}
-        # Only an admin gets the key, and only on the flag (§7.15.9). The page and
-        # the chat tools then say that Metorite keeps the photos and the files.
+        # Only an admin gets the key, and only on the flag (§7.15.9). The page
+        # then says that Metorite keeps the photos and the files.
         if found["can_manage"] and team_chats_files_allowed(user.organization_id):
             found["files_on"] = True
         return found

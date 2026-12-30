@@ -12,7 +12,7 @@ Mutation table (R7).
 | M1 | ``kept_groups`` reads each org | ``test_a_link_again_names_the_readers_of_before`` |
 | M2 | ``kept_groups`` gives a group with an open link | ``test_a_link_again_names_the_readers_of_before`` |
 | M3 | the route drops ``kept_channel_id`` | ``test_a_link_again_names_the_readers_of_before`` |
-| M4 | the list never gives ``files_on`` | ``test_both_cards_name_the_files_on_the_flag`` |
+| M4 | the list of the groups never gives ``files_on`` | ``test_both_cards_name_the_files_on_the_flag`` |
 
 Run (real Postgres)::
 

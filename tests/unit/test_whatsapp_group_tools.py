@@ -22,10 +22,12 @@ Mutation table (R7).
 | M7 | the notice differs from the page | ``test_the_notice_is_the_one_of_the_page`` |
 | M8 | ``_pick`` looks in the groups of the wanted state first | ``test_a_name_that_fits_one_group_never_opens_the_card_of_another`` |
 | M9 | the list gives the WhatsApp id | ``test_no_answer_holds_a_whatsapp_id`` |
-| M10 | a new group does not read ``files_on`` | ``test_the_notice_of_the_card_names_the_files_on_the_flag`` |
+| M10 | the notice does not read ``files_on`` | ``test_the_notice_of_the_card_names_the_files_on_the_flag`` |
 | M11 | the card of an unlink leaves out the files | ``test_an_unlink_says_which_files_go`` |
 | M12 | no second read of ``files_on`` | ``test_a_turn_of_the_files_while_the_card_was_open_sends_nothing`` |
-| M13 | a write goes on with no answer of the page | ``test_a_write_with_no_answer_of_the_page_shows_no_card`` |
+| M13 | a write goes on with no answer | ``test_a_link_with_no_answer_of_the_page_shows_no_card``, ``test_a_write_with_no_second_answer_sends_nothing`` |
+| M14 | a write asks one more route | ``test_the_requests_of_a_write`` |
+| M15 | the words for the model promise that all stays | ``test_the_model_never_hears_that_the_files_stay`` |
 """
 
 from __future__ import annotations
@@ -104,7 +106,7 @@ class Gateway:
                       {"id": FILE_CHAT, "keep_days": None, "readers": [ravi]}]
         self.people = [(MEMBER, "Ana"), (ARUN, "Arun Rao"), (MEENA, "Meena"),
                        ("sam.one@par11b.test", "Sam Lee"), ("sam.two@par11b.test", "Sam Lee")]
-        #: ``files_on`` of the page. Off the flag, the key is absent.
+        #: ``files_on`` of the list of the groups. Off the flag, the key is absent.
         self.files: dict[str, bool] = {}
         self.calls: list[tuple[str, str, Any]] = []
         self.force: dict[str, tuple[int, Any]] = {}
@@ -126,8 +128,8 @@ class Gateway:
             return httpx.Response(200, json={"groups": [], "people": [
                 {"subject": e, "displayName": n, "kind": "person"}
                 for e, n in self.people if q in e or q in n.lower()]})
-        answers = {"/team-chats/whatsapp/groups": {"groups": self.groups},
-                   "/team-chats": {"chats": self.chats, "can_manage": True, **self.files},
+        answers = {"/team-chats/whatsapp/groups": {"groups": self.groups, **self.files},
+                   "/team-chats": {"chats": self.chats, "can_manage": True},
                    "/team-chats/whatsapp/link": {"chat": {"id": KEPT_CHAT}, "joined": False},
                    "/team-chats/whatsapp/unlink": {"status": "unlinked"}}
         return httpx.Response(200, json=answers[path])
@@ -544,16 +546,67 @@ async def test_a_turn_of_the_files_while_the_card_was_open_sends_nothing(
     assert len(card.cards) == 1 and not gw.writes()
 
 
-@pytest.mark.parametrize("name", WRITES)
-@pytest.mark.parametrize("answer", [
-    (0, None), (500, None), (200, None), (200, {"can_manage": True}), (200, {"chats": None}),
-])
-async def test_a_write_with_no_answer_of_the_page_shows_no_card(
-    gw: Gateway, card: Any, name: str, answer: tuple[int, Any],
+_BAD = [(503, None), (500, None), (200, None), (200, {"can_manage": True}),
+        (200, {"chats": None, "groups": None})]
+
+
+@pytest.mark.parametrize("group", ["Site visits", "Payroll"])
+@pytest.mark.parametrize("answer", _BAD)
+async def test_a_link_with_no_answer_of_the_page_shows_no_card(
+    gw: Gateway, card: Any, group: str, answer: tuple[int, Any],
 ) -> None:
-    gw.force[wg.CHATS_PATH] = (answer[0] or 503, answer[1])
-    _no(await _ask(name, **CALLS[name]), "did not answer. Nothing changed.")
+    gw.force[wg.CHATS_PATH] = answer
+    _no(await _ask("link_whatsapp_group", group=group, readers=[ARUN]),
+        "Team chats did not answer. Nothing changed.")
     assert not card.cards and not gw.writes()
+
+
+@pytest.mark.parametrize(("name", "path", "words"), [
+    ("link_whatsapp_group", wg.GROUPS_PATH, "The WhatsApp groups did not answer."),
+    ("link_whatsapp_group", wg.CHATS_PATH, "Team chats did not answer."),
+    ("unlink_whatsapp_group", wg.GROUPS_PATH, "The WhatsApp groups did not answer."),
+])
+@pytest.mark.parametrize("answer", _BAD)
+async def test_a_write_with_no_second_answer_sends_nothing(
+    gw: Gateway, card: Any, name: str, path: str, words: str, answer: tuple[int, Any],
+) -> None:
+    """The read fails AFTER Approve: one card, and no write."""
+    card.while_open = lambda: gw.force.update({path: answer})
+    asked = CALLS[name] if name.startswith("unlink") else {"group": "Site visits", "readers": [ARUN]}
+    _no(await _ask(name, **asked), f"{words} Nothing changed.")
+    assert len(card.cards) == 1 and not gw.writes()
+
+
+@pytest.mark.parametrize("files", [{}, {"files_on": True}])
+async def test_the_requests_of_a_write(
+    gw: Gateway, card: Any, files: dict[str, bool],
+) -> None:
+    """The files ask no route more. Off the flag, the requests are the ones of before the
+    slice, and on it they are the same."""
+    gw.files = files
+    people = [("GET", "/chat/directory")] * 2
+
+    async def asked(name: str, **kwargs: Any) -> list[tuple[str, str]]:
+        gw.calls.clear()
+        assert (await _ask(name, **kwargs))["ok"] is True
+        return [(m, p) for m, p, _ in gw.calls]
+
+    groups, page = ("GET", wg.GROUPS_PATH), ("GET", wg.CHATS_PATH)
+    assert await asked("link_whatsapp_group", group="Dispatch", readers=[ARUN]) == [
+        groups, *people, groups, ("POST", wg.LINK_PATH)]
+    assert await asked("link_whatsapp_group", group="Site visits", readers=[ARUN]) == [
+        groups, page, *people, groups, page, ("POST", wg.LINK_PATH)]
+    assert await asked("unlink_whatsapp_group", group="Sales") == [
+        groups, groups, ("POST", wg.UNLINK_PATH)]
+
+
+def test_the_model_never_hears_that_the_files_stay() -> None:
+    """The docstring of the tool and the rules of the pack are true on the flag and off it."""
+    for text in (inspect.getdoc(wg.unlink_whatsapp_group), tp.PACKS[PACK].rules):
+        plain = " ".join(str(text).split())
+        assert ("The messages stay. The card says if photos and files are deleted. "
+                "Do not promise that they stay.") in plain
+        assert "history stays" not in plain
 
 
 # ── The card of both ────────────────────────────────────────────────────────

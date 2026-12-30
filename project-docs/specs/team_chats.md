@@ -774,10 +774,10 @@ Each route needs `admin:access:manage` and the flag. A member who is not an admi
 | `GET /team-chats/whatsapp` | The state, the name of the number, the last message and the open holes. `qr` only for the admin who started the pairing. Another admin gets `pairing_by_other` true |
 | `POST /team-chats/whatsapp/connect` | Body `{"risk_read": true}`. Starts a pairing. 409 `pairing_by_other` when another admin pairs. 409 `exists` when a device is connected |
 | `POST /team-chats/whatsapp/cancel` | Ends the pairing of this admin |
-| `GET /team-chats/whatsapp/groups` | The groups of the number, each with `linked`, `file_channel_id` (a group from a file with the same title) and `kept_channel_id` (the group of an earlier link, which a new link uses again) |
+| `GET /team-chats/whatsapp/groups` | `files_on` true on the flag of the files (§7.15.9), and the groups of the number, each with `linked`, `file_channel_id` (a group from a file with the same title) and `kept_channel_id` (the group of an earlier link, which a new link uses again) |
 | `POST /team-chats/whatsapp/link` | `{"group_id","title","readers":[emails],"keep_days","notice_confirmed":true,"join_channel_id"?}`. 422 with no reader or no notice |
-| `POST /team-chats/whatsapp/unlink` | `{"group_id"}`. The history stays |
-| `POST /team-chats/whatsapp/disconnect` | Logs the device out. The history stays |
+| `POST /team-chats/whatsapp/unlink` | `{"group_id"}`. The messages stay. On the flag of the files, the photos and files that the number brought go (§7.15.9) |
+| `POST /team-chats/whatsapp/disconnect` | Logs the device out. The messages stay. On the flag of the files, the photos and files that the number brought go (§7.15.9) |
 
 `acb_skills/chat_parity.py` names the four pairing routes as page-only, with no chat tool. The list, the link and the unlink have chat tools (§7.12.7).
 
@@ -786,9 +786,9 @@ Each route needs `admin:access:manage` and the flag. A member who is not an admi
 3. A second admin of the same org sees "A connection is in progress", and no QR.
 4. After the connection the page lists the groups of the number. The admin picks a group, names its readers (D271), picks the keep period (D-TCH-6) and confirms the notice (TR7). With no reader, or no confirmed notice, there is no link. A group that goes on from an earlier link or a file keeps its readers, so the notice names them too (task 6470).
 5. A group whose title matches a group from a file offers "Join the history from the file". The two sources then fill one record. The read shows one row for a message of both (§5, `chat_messages._first`).
-6. An admin unlinks a group. The history stays until the group is removed.
+6. An admin unlinks a group. The messages stay until the group is removed. On the flag of the files, the photos and files that the number brought go (§7.15.9).
 7. The status shows Connected, Not connected, "WhatsApp logged this device out" and "WhatsApp blocked or banned this number". It shows the time of the last message and each open hole. A logged-out device says what to do: connect again.
-8. **Disconnect** logs the device out and keeps the history.
+8. **Disconnect** logs the device out and keeps the messages. On the flag of the files, the photos and files that the number brought go (§7.15.9).
 9. A member who is not named on a group's list reads no message of it, also an admin. Only an admin sees the titles in the pick (§4).
 10. The owner approves the captures on task 6218 before the merge.
 
@@ -800,7 +800,7 @@ Task 6231. Code: `acb_skills/whatsapp_group_tools.py`. The pack is `whatsapp-gro
 |---|---|
 | `whatsapp_groups` | The groups of the connected number, with the size and `linked`. It changes nothing |
 | `link_whatsapp_group` | Links one group for the people that the admin names, after one card |
-| `unlink_whatsapp_group` | Ends the link of one group, after one card. The history stays |
+| `unlink_whatsapp_group` | Ends the link of one group, after one card. The messages stay. On the flag of the files, the card says which photos and files go (§7.15.9) |
 
 1. **Dark.** The pack is hidden for an org off `TEAM_CHATS_CONNECT_ORGS` or `TEAM_CHATS_ORGS`. `TOOL_PACKS` must also name `whatsapp-groups`, because the pack follows no parent. A sub-agent and a read-only turn hold none of the tools.
 2. **The route decides.** Each tool calls its route of §7.12.6 as the member. A member without `admin:access:manage` gets a refusal, no title and no card.
@@ -810,7 +810,7 @@ Task 6231. Code: `acb_skills/whatsapp_group_tools.py`. The pack is `whatsapp-gro
 6. **A chat that read outside text changes no group.** A message of a team chat or a mail closes both writes for that chat. The tool says to start a new chat or to use the page.
 7. **The card is the consent.** It shows the group, each person who can read it after the link, the period and the whole notice (§8). Approve says that the admin posted the notice, and only then the tool sends `notice_confirmed`. No argument of a tool says it. A change that does not fit on one card shows no card.
 8. **The people of before.** A group with a history keeps its earlier readers and its period. The card and the notice name those readers too. The tool joins the history of a file with the same title.
-9. **The race rule.** The tool reads the group and its readers again after Approve. When one changed, it sends nothing. The size of the group does not count.
+9. **The race rule.** The tool reads the group and its readers again after Approve. When one changed, or `files_on` of the list changed (§7.15.9), it sends nothing. The size of the group does not count.
 10. No log line holds a title, a name, an address or a group id. The model gets a short made-up id in place of the WhatsApp id, because an old WhatsApp id starts with the phone number of a person.
 11. **The right group.** A name that fits one group exactly never opens the card of another group. A group with no name gets no card.
 12. The three rows leave the debt of `team_chats` in `chat_parity.py` (9 to 6).

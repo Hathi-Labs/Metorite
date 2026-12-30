@@ -3043,7 +3043,8 @@ connected WhatsApp number. Use the tools yourself. No agent exists to hand a tas
   the member did not name, also not the member. "Me" is the member.
 - The member must post a notice in the group BEFORE the link. The card shows its words.
   Say that first. You cannot post it.
-- unlink_whatsapp_group stops the new messages of ONE group. The history stays.
+- unlink_whatsapp_group stops the new messages of ONE group. The messages stay. The card
+  says if photos and files are deleted. Do not promise that they stay.
 - Each change shows one card. Say that it is done only after the tool says so.
 - You cannot connect a number, show a QR code, change the readers of a linked group or
   delete a group. The member does that on the page Team chats: /team-chats.

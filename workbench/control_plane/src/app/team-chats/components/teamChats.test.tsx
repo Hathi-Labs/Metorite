@@ -334,6 +334,29 @@ describe("the pick form of a WhatsApp group (TC-WA-3)", () => {
       />,
     );
 
+  it("on the flag, the notice names the photos and the files, and off it, it does not", () => {
+    const html = (on: boolean) =>
+      renderToStaticMarkup(
+        <PickForm
+          group={{ id: "g1@g.us", title: "Dispatch team", size: 4, linked: false, file_channel_id: null, kept_channel_id: "c1" }}
+          me={{ email: "asha@x.test", name: "Asha Rao" }}
+          filesOn={on}
+          chats={[
+            {
+              id: "c1", title: "Dispatch team", kind: "whatsapp_group", message_count: 3, first_at: null, last_at: null,
+              can_read: true, live: false, keep_days: 90, readers: [{ email: "ravi@x.test", name: "", active: true }],
+            },
+          ]}
+          onBack={() => {}}
+          onLinked={() => {}}
+        />,
+      );
+    const words = "We keep the messages, the photos and the files. These people can look them up: ravi.";
+    expect(html(true)).toContain(words);
+    expect(html(false)).not.toContain(words);
+    expect(html(false)).toContain("These people can look it up: ravi.");
+  });
+
   it("names the readers of an earlier link, and asks for no period", () => {
     const html = again([
       {
