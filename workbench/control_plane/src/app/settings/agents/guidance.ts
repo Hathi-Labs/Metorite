@@ -36,7 +36,7 @@ export const WHAT_A_RULE_IS =
  */
 export function whoReads(assistant: string, assistantReads: boolean): string {
   const agents = "The AI agents that you connect read the rules when they take a task.";
-  const chat = assistantReads ? ` ${assistant} in chat reads them too, when your chat is about one task.` : "";
+  const chat = assistantReads ? ` ${assistant} in chat reads them too, when your own chat is about one task.` : "";
   return `${agents}${chat} A rule does not give an agent more access.`;
 }
 

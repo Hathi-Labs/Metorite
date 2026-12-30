@@ -370,3 +370,16 @@ async def test_an_unknown_level_is_still_dropped(gboard) -> None:
     odd = {**_default_block(), "level": "metorite"}
     gboard.blocks = [odd, FAR]
     assert [b["level"] for b in (await _context())["guidance"]["blocks"]] == ["company"]
+
+
+def test_the_built_in_rules_carry_the_product_name_of_the_build(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 7329: the screen shows these words, so an Aroh build says Aroh.
+    Mutation: drop ``branded`` in ``default_block`` -> red."""
+    from acb_common import brand
+    from gateway.routes import agent_guidance
+
+    monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+    monkeypatch.setattr(brand, "current_brand", lambda: brand.brand_for("aroh"))
+    body = agent_guidance.default_block(str(uuid.uuid4()))["body"]
+    assert "Aroh" in body and "Metorite" not in body

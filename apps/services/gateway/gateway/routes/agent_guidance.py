@@ -70,6 +70,7 @@ from typing import Any
 
 from acb_auth import UserContext, agent_oauth, get_current_user, require_feature_router
 from acb_common import get_logger, get_settings
+from acb_common.brand import BRANDS, DEFAULT_BRAND, product_name
 from acb_common.db import current_tenant
 from acb_playbook import PlaybookError, load_topic
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -311,8 +312,11 @@ def default_block(organization_id: str | None) -> dict[str, Any] | None:
     topic = _default_topic()
     if topic is None or not topic.body.strip():
         return None
+    # The screen shows these words, so they carry the name of this build. The
+    # topic is a file of the code, never a value of a member or a tenant.
+    body = topic.body.replace(BRANDS[DEFAULT_BRAND].product_name, product_name())
     return {"id": DEFAULT_BLOCK_ID, "level": DEFAULT_LEVEL, "source": dict(DEFAULT_SOURCE),
-            "version": topic.version, "body": topic.body}
+            "version": topic.version, "body": body}
 
 
 def _has_text(row: Any) -> bool:

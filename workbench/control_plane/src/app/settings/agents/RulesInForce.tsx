@@ -33,7 +33,7 @@ export function RulesInForce({ rules, product }: { rules: EffectiveRules; produc
               <span className="text-xs font-medium text-foreground">{ruleFrom(b, product)}</span>
               {b.level === "default" && <Badge>Cannot be changed</Badge>}
             </div>
-            <div className="max-h-96 overflow-y-auto break-words text-xs text-foreground">
+            <div className="break-words text-xs text-foreground">
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 components={MARKDOWN_COMPONENTS}
