@@ -13519,11 +13519,12 @@ def machine_state(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def machine_states_of(body: Mapping[str, Any], key: str) -> dict[str, Any]:
-    """``{key: [...]}`` when the gateway sent the states, else ``{}``."""
+    """``{key: [...]}`` when the gateway sent the states, else ``{}``. Null is a
+    read that failed, and an empty list would say "no machines"."""
     found = body.get(key)
-    if key not in body:
+    if not isinstance(found, list):
         return {}
-    rows = [r for r in found if isinstance(r, dict)] if isinstance(found, list) else []
+    rows = [r for r in found if isinstance(r, dict)]
     return {key: [machine_state(r) for r in rows[:AGENT_MACHINE_STATES_MAX]]}
 
 

@@ -461,6 +461,31 @@ class TestTheReplay:
         w.at(OUT + 60 * MIN)
         assert (await _states(w))[f"mcap6-vj:{HOME}"]["state"] == state
 
+    @pytest.mark.parametrize(("answered", "state"), [(None, "resting"), (2, "down"), (-45, "resting")])
+    async def test_a_note_after_the_question_changes_nothing(self, w, answered, state) -> None:
+        """The agent asked, and then it posted "I wait for the answer". An
+        answer *answered* minutes before its last note ends the question. An
+        answer that comes with the close does not. Mutations: read only the
+        newest note in ``_ASKED_SQL``, or drop its margin of the answer."""
+        _run(w, "one", OUT)
+        run = _run(w, "asks", OUT)
+        with w.p.admin_engine.begin() as c:
+            asked = None
+            for kind, at in (("elicitation", OUT - 5 * MIN),
+                             ("prompt", None if answered is None else OUT - answered * MIN)):
+                if at is not None:
+                    asked = c.execute(text(
+                        "INSERT INTO pm_agent_run_activities (organization_id, run_id, task_id,"
+                        " type, content, actor, actor_via, in_reply_to, created_at)"
+                        " SELECT organization_id, id, task_id, :type, '{}'::jsonb, member_email,"
+                        " CASE WHEN :type = 'elicitation' THEN client_via END,"
+                        " CAST(:q AS uuid), :at FROM pm_agent_runs"
+                        " WHERE id = CAST(:r AS uuid) RETURNING id"),
+                        {"r": run, "type": kind, "q": asked, "at": at}).scalar_one()
+        _close(w, run, OUT + 45 * MIN, last=OUT)
+        w.at(OUT + 60 * MIN)
+        assert (await _states(w))[f"mcap6-vj:{HOME}"]["state"] == state
+
     async def test_the_release_of_the_newest_runs_keeps_the_outage(self, w) -> None:
         other = _connection(w.p, w.a, VJ, CLIENT_ID, "The PC")
         for label in ("a", "b"):

@@ -67,6 +67,7 @@ from typing import Any
 from acb_auth import agent_oauth
 from acb_common import get_logger
 from acb_common.db import current_tenant
+from gateway.routes.projects.agent_runs import _not_before_reopen_sql
 from gateway.routes.projects.filters import AGENT_RUN_OPEN_STATUSES
 from gateway.routes.projects.limit_pause import stopped_by_limit_sql
 from sqlalchemy import text
@@ -291,15 +292,21 @@ _WAIT_SQL = """
               AND a.created_at < r.ended_at - make_interval(secs => :margin_s)
             ORDER BY a.seq DESC LIMIT 1) END AS waiting_until"""
 
-#: True for a CLOSED run whose last word before the close was a question of its
-#: agent. The agent waited for a person, so its silence is no proof, as for an
-#: open run in ``awaiting``. An answer of the person ends that wait.
+#: True for a CLOSED run whose agent still waited for a person at the close: a
+#: question of its own with no answer, as ``agent_runs.open_question_sql`` finds
+#: it. A thought after the question changes nothing, because the run stays in
+#: ``awaiting``. An answer that comes with the close, inside the margin, gave
+#: the agent no time to go on, so it does not count as one.
 _ASKED_SQL = """
-       COALESCE(r.status NOT IN """ + _OPEN_SQL + """ AND (
-           SELECT a.type = 'elicitation' FROM pm_agent_run_activities a
-            WHERE a.run_id = r.id AND (a.type = 'prompt' OR a.actor_via IS NOT NULL)
+       (r.status NOT IN """ + _OPEN_SQL + """ AND EXISTS (
+           SELECT 1 FROM pm_agent_run_activities a
+            WHERE a.run_id = r.id AND a.type = 'elicitation' AND a.actor_via IS NOT NULL
               AND a.created_at < r.ended_at - make_interval(secs => :margin_s)
-            ORDER BY a.seq DESC LIMIT 1), false) AS asked"""
+              AND NOT EXISTS (
+                  SELECT 1 FROM pm_agent_run_activities p
+                   WHERE p.run_id = a.run_id AND p.in_reply_to = a.id
+                     AND p.created_at < r.ended_at - make_interval(secs => :margin_s))
+              """ + _not_before_reopen_sql("a") + """)) AS asked"""
 
 #: The runs of the bound organization near the newest event of their machine.
 #: ``slim`` gives each run its clock, ``machines`` the newest clock of each

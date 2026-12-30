@@ -321,6 +321,9 @@ def test_the_edge_sends_the_key_only_when_the_gateway_does() -> None:
     off_map, off_list = tools.agent_map({}), tools.agent_machines({"machines": []})
     assert "machines" not in off_map and "states" not in off_list
     states = [m.state_out(m.decide(facts(*THREE), T0 + 40 * MIN), everyone=True)]
+    # Null is a read that failed. An empty list would say "no machines".
+    assert tools.agent_machines({"machines": [], "states": None}) == off_list
+    assert tools.agent_machines({"machines": [], "states": []})["states"] == []
     on_map = tools.agent_map({"machines": states})
     on_list = tools.agent_machines({"machines": [], "states": states})
     for out, schema in ((off_map, tools._AGENT_MAP_OUTPUT), (on_map, tools._AGENT_MAP_OUTPUT),
