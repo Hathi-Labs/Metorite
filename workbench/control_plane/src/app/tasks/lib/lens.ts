@@ -63,6 +63,7 @@ import type { ParentFact } from "@/lib/taskCard";
 import type { CascadeChange } from "@/lib/subtaskCascade";
 
 import type { OrganizeBody, ProviderTaskDetail } from "./api";
+import { announceFinishedHome } from "@/lib/finishedProject";
 import { announceJoined } from "./joined";
 import { importanceFor, importantFromImportance } from "./priority";
 import type {
@@ -543,6 +544,8 @@ export interface LensLedProject {
   taskPrefix?: string;
   /** Everybody's open work on it — not archived, not in a closed lane. */
   openTasks: number;
+  /** The project or one above it is done or stopped (§9.8.5a). Then `openTasks` is 0. */
+  offLists: boolean;
   /** MY open tasks in it, in the inbox's shape (overlay included). */
   myTasks: MyTask[];
 }
@@ -559,6 +562,7 @@ export async function lensFetchLed(): Promise<LensLedProject[]> {
     name: String(r.name ?? ""),
     taskPrefix: text(r.task_prefix),
     openTasks: num(r.open_tasks) ?? 0,
+    offLists: r.off_lists === true,
     myTasks: (Array.isArray(r.my_tasks) ? (r.my_tasks as Raw[]) : []).map(
       mapLensItem,
     ),
@@ -1158,6 +1162,7 @@ export async function lensMoveTask(
     ...(req.includeSubtasks ? { include_subtasks: true } : {}),
   });
   announceJoined(moved);
+  announceFinishedHome(moved);
   return moved;
 }
 
@@ -1393,6 +1398,7 @@ export async function lensOrganize(
   void _account;
   const raw = await post(at(MY_ROUTES.organize, id), decision);
   announceJoined(raw);
+  announceFinishedHome(raw);
   if (status) {
     const projectId = text(raw.project_id);
     if (!projectId) {
@@ -1426,7 +1432,7 @@ export async function lensAddSubtasks(
   id: string,
   titles: string[],
 ): Promise<MyTask[]> {
-  await post(at(MY_ROUTES.steps, id), { titles });
+  announceFinishedHome(await post(at(MY_ROUTES.steps, id), { titles }));
   return lensListSubtasks(id);
 }
 

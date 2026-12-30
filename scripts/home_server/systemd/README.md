@@ -1,14 +1,10 @@
 # Box timers
 
-User units for the home box (user `dev`). Install one with:
+User units for the home box (user `dev`).
 
-    mkdir -p ~/.config/systemd/user
-    cp scripts/home_server/systemd/metorite-reaper.* ~/.config/systemd/user/
-    systemctl --user daemon-reload
-    systemctl --user enable --now metorite-reaper.timer
-
-Run `python3 scripts/reaper.py --dry-run` first. It lists what the reaper would
-stop or remove. Read the log with `journalctl --user -u metorite-reaper`.
+The `metorite-maint-*` timers run the reaper and the sweep. `maint.py`
+installs them, and `docs/home_box.md` §6.5 has the steps. Read the log with
+`journalctl --user -u metorite-maint@reaper`.
 
 ## Left loops and test runs (CIV-16)
 
@@ -35,8 +31,8 @@ When the reaper cannot tell, it keeps the process. A parent that is not a
 shell (tmux, sshd, systemd, a node host) is such a case. An empty transcript
 (a remote session) is one too. It never touches the reaper or its ancestors.
 
-The timer only LISTS these processes. To stop them, add `--apply` to
-`ExecStart`. A stop sends SIGTERM to that one pid and waits 10 seconds. Then
+Without `--apply`, the reaper only LISTS these processes. The timer passes
+`--apply`. A stop sends SIGTERM to that one pid and waits 10 seconds. Then
 the reaper sends SIGKILL, but only to the same process (same pid, same start
 time). Each stop goes to the journal as `reaper: stop pid ...`.
 

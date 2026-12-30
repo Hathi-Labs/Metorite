@@ -21,6 +21,7 @@
  * every row looks deliberately configured hides the two rows that actually are.
  */
 
+import { SectionCard } from "@/components/ui/SectionCard";
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -447,16 +448,9 @@ function Section({
   children: React.ReactNode;
 }) {
   return (
-    <section className="mb-8">
-      <div className="mb-3">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-          {icon}
-          {title}
-        </h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">{subtitle}</p>
-      </div>
+    <SectionCard className="mb-8" title={<>{icon}{title}</>} description={subtitle}>
       {children}
-    </section>
+    </SectionCard>
   );
 }
 

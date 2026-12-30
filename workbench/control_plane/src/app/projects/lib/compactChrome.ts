@@ -10,7 +10,8 @@
  * unchanged.
  */
 
-import { CATEGORY_LABEL } from "@/lib/statusCategory";
+import { FINISHED_WORDS } from "@/app/tasks/lib/viewTitles";
+import { CATEGORY_LABEL, NOT_FINISHED } from "@/lib/statusCategory";
 
 import { AGENT_STRIP, type AgentFocus, type AgentSummary, HOLD_FILTERS, type HoldFocus } from "./agentRuns";
 import { ISSUES_FILTER_LABEL } from "./githubRepo";
@@ -98,7 +99,10 @@ export function activeChips({
     const names = CATEGORY_LABEL as Record<string, string>;
     chips.push({
       key: "stage",
-      label: names[filters.statusCategory] ?? filters.statusCategory,
+      label:
+        filters.statusCategory === NOT_FINISHED
+          ? FINISHED_WORDS.notFinished
+          : (names[filters.statusCategory] ?? filters.statusCategory),
       clear: { kind: "filters", patch: { statusCategory: "" } },
     });
   }

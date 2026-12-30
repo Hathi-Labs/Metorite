@@ -177,6 +177,11 @@ PROJECT_STATUSES: tuple[str, ...] = (
 #: the DEFAULT on every existing row).
 RUN_STATES: tuple[str, ...] = ("queued", "active", "on_hold", "stopped", "done")
 
+#: The run states of a finished project (§9.8.5). Its open tasks leave each
+#: member's lists: :func:`on_lists_clause`.
+FINISHED_STATES: tuple[str, ...] = ("done", "stopped")
+_FINISHED_LITERAL = ", ".join(f"'{s}'" for s in FINISHED_STATES)
+
 #: The ONE run state in which a project's automation may act on its own.
 #:
 #: 🔴 This is deliberately a single shared constant rather than three guards.
@@ -2773,17 +2778,146 @@ WHERE parent_project_id IS NOT NULL
 
 #: The projects that are finished: the run state is done or stopped, on the
 #: project or on a parent (D-PM-25). They still take a task.
-_FINISHED_SQL = """
+_VIS_ORG = "CAST(:vis_org AS uuid)"
+
+#: The tenant of the session, for a reader that binds no ``:vis_org``. An
+#: unbound session reads NULL, and then the read of the tasks is empty too.
+SESSION_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
+
+
+def _finished_sql(org: str) -> str:
+    """*org* is one of the two constants above, never a value of a request."""
+    return f"""
 WITH RECURSIVE finished AS (
     SELECT id FROM pm_projects
-    WHERE organization_id = CAST(:vis_org AS uuid) AND status IN ('done', 'stopped')
+    WHERE organization_id = {org} AND status IN ({_FINISHED_LITERAL})
     UNION
     SELECT c.id FROM pm_projects c
     JOIN finished f ON c.parent_project_id = f.id
-    WHERE c.organization_id = CAST(:vis_org AS uuid)
+    WHERE c.organization_id = {org}
 )
 SELECT id FROM finished
 """
+
+
+_FINISHED_SQL = _finished_sql(_VIS_ORG)
+
+_CLOSING_LITERAL = ", ".join(f"'{c}'" for c in sorted(CLOSING_CATEGORIES))
+
+
+def on_lists_clause(alias: str = "t", *, org: str = _VIS_ORG) -> str:
+    """The task ``alias`` belongs on a member's list, as far as its project goes.
+
+    THE one clause of ``project_management_app.md`` §9.8.5 (owner ruling,
+    2026-12-29). When the project of a task, or a project above it, is done or
+    stopped, the OPEN task leaves each member's lists. A finished task stays,
+    so the Done view keeps its history. Nothing is written on the task
+    (D-PM-26, D-PM-32), so a reopened project gives each task back.
+
+    A reader of "my work" composes it. These readers do not:
+
+    * the board, the list and the reports of a project;
+    * the read of one task, which must answer for a link;
+    * the archive view.
+
+    The set form of :data:`_FINISHED_SQL`, and not a walk for each task: the
+    set is read one time for the query. ``pm_projects.id`` is never NULL, so
+    ``NOT IN`` is safe. The clause needs no join, and it binds ``:vis_org``.
+    A reader with no such bind passes ``org=SESSION_ORG``.
+    An unknown category reads as open.
+
+    Fence: ``tests/unit/test_finished_project_lists_r8.py``.
+    """
+    return (
+        f"({alias}.project_id NOT IN ({_finished_sql(org)})"
+        f" OR EXISTS (SELECT 1 FROM pm_task_statuses fs"
+        f" WHERE fs.id = {alias}.status_id AND fs.category IN ({_CLOSING_LITERAL})))"
+    )
+
+
+async def open_tasks_leaving(db: Any, vis: Visibility, project_id: str) -> int:
+    """How many open tasks leave the lists when *project_id* is finished.
+
+    Read BEFORE the write of the run state. It counts the subtree, and only
+    the tasks that this member can see. It says nothing of a hidden task. A
+    task that is off the lists already does not count: it is archived, or its
+    project is archived or finished, or it is parked in triage.
+    """
+    row = (await db.execute(
+        text(
+            "WITH RECURSIVE sub AS ("
+            " SELECT id, archived_at FROM pm_projects"
+            "  WHERE id = CAST(:finish_id AS uuid)"
+            "    AND organization_id = CAST(:vis_org AS uuid)"
+            " UNION"
+            " SELECT c.id, c.archived_at FROM pm_projects c"
+            "  JOIN sub ON c.parent_project_id = sub.id"
+            "  WHERE c.organization_id = CAST(:vis_org AS uuid))"
+            " SELECT count(*) AS n FROM pm_tasks t"
+            "  JOIN sub ON sub.id = t.project_id AND sub.archived_at IS NULL"
+            "  JOIN pm_task_statuses s ON s.id = t.status_id"
+            f" WHERE t.archived_at IS NULL AND s.category NOT IN ({_CLOSING_LITERAL})"
+            f"   AND t.project_id NOT IN ({_FINISHED_SQL})"
+            f"   AND {task_visibility_clause(vis)}"
+            f"   AND {triage_exclusion_clause()}"
+        ),
+        {**vis.params, "finish_id": str(project_id)},
+    )).fetchone()
+    return int(getattr(row, "n", 0) or 0) if row is not None else 0
+
+
+async def finished_home(
+    db: Any, vis: Visibility, task_ids: Iterable[str],
+) -> dict[str, Any] | None:
+    """The finished project that keeps a new or a moved task off the lists.
+
+    ``None`` when no project on the path is done or stopped, or when each of
+    *task_ids* is itself finished. All of them are in one project. Else
+    ``{name, state, reopen}``. ``name`` is the nearest finished project, and
+    ``reopen`` holds the id of each finished project on the path.
+
+    ⚠️ **A hidden project is never named.** A member can hold a grant on a
+    project and none on its parent. When one finished project of the path is
+    hidden, ``reopen`` is empty, because this member cannot bring the task
+    back. When the NEAREST one is hidden, ``state`` is None, and ``name`` is
+    the task's own project (None when that one is hidden too). That project is
+    not finished itself, so the answer must not say that it is. This tells one
+    bit, as ``company_task_homes`` does.
+    """
+    ids = [str(i) for i in task_ids]
+    if not ids:
+        return None
+    rows = (await db.execute(
+        text(
+            "WITH RECURSIVE up AS ("
+            " SELECT p.id, p.name, p.status, p.parent_project_id, 0 AS depth"
+            "   FROM pm_projects p"
+            "  WHERE p.organization_id = CAST(:vis_org AS uuid)"
+            "    AND p.id = (SELECT t.project_id FROM pm_tasks t"
+            "      JOIN pm_task_statuses s ON s.id = t.status_id"
+            "     WHERE t.id = ANY(CAST(:home_tasks AS uuid[]))"
+            "       AND t.organization_id = CAST(:vis_org AS uuid)"
+            f"       AND s.category NOT IN ({_CLOSING_LITERAL}) LIMIT 1)"
+            " UNION ALL"
+            " SELECT q.id, q.name, q.status, q.parent_project_id, up.depth + 1"
+            "   FROM pm_projects q JOIN up ON q.id = up.parent_project_id"
+            "  WHERE q.organization_id = CAST(:vis_org AS uuid)"
+            f"    AND up.depth < {MAX_DEPTH})"
+            " SELECT id::text AS id, name, depth, status,"
+            f"  status IN ({_FINISHED_LITERAL}) AS finished,"
+            f"  {vis.project_clause('up.id')} AS seen"
+            " FROM up ORDER BY depth"
+        ),
+        {**vis.params, "home_tasks": ids},
+    )).fetchall()
+    closed = [r for r in rows if getattr(r, "finished", False)]
+    if not closed:
+        return None
+    near, own = closed[0], rows[0]
+    if near.seen:
+        return {"name": near.name, "state": near.status,
+                "reopen": [r.id for r in closed] if all(r.seen for r in closed) else []}
+    return {"name": own.name if own.seen else None, "state": None, "reopen": []}
 
 
 def company_home_clause(vis: Visibility, column: str = "id") -> str:

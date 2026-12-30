@@ -134,6 +134,10 @@ and the scale plan for all of them.
   against what that member may open. The router gives the recipient. Request input never names
   one (R5). RE-11 builds it. A message to a customer or to any person outside
   the org stays an Action Broker act.
+- **One sender, and a second way out (D286, 2026-12-29).** The linked WhatsApp
+  number of a company can carry the nudges of its own team
+  (`team_chats.md` §7.12.8). It is a transport under this seam, and Reach stays
+  the one sender. It has no 24-hour window, no template and no Meta fee.
 - **No marketing template.** Every template is in the utility category.
 - **No SMS and no email channel in v1.** The member already has their own
   email digest (`email/digest.py`).
@@ -606,6 +610,42 @@ Off by default. When on, it lists what was handled today and what moved to
 tomorrow. It reads the Handled group of MD-2c. It sends only on a day with
 at least one item.
 
+### 9.4 The link of each item (WN-4)
+
+**Built, dark (task 7155, part A).** `REACH_LINK_ORGS` is empty, and a message
+then keeps the text of before. For a listed org, each line of a message carries
+the link of its item, below the line: `<app>/open?item=<key>&org=<organization id>`.
+
+- **The key is a digest of the signal id.** The link holds no token and no
+  private text. ⚠️ A signal id never goes in a link, because the thread id of an
+  IMAP mailbox can hold the address of the sender. `reach/item_link.py` makes
+  the key.
+- **The key opens nothing by itself.** `POST /shell/feed/open-item` looks for it
+  in the messages of the signed-in member, in the bound organization, for 30
+  days. It then reads the item again as that member. Each miss gives the same
+  404.
+- **Where the link goes.** With `ITEM_CHAT_ORGS` on, it opens the chat of the
+  item (§19.1). With the flag off, it opens the item in its app. A batch card
+  opens My Day, and a request opens the link that it recorded.
+- **A card ends before its task.** The block starts, or the member reads the
+  mention in the bell. The link then opens the task, when the member may see it.
+- **Two companies.** `OrgLinkGate` switches to the signed-in account of `org`,
+  or it asks the member to sign in. The page asks for the item only after that.
+  ⚠️ The gate compares accounts. It cannot choose between two companies that
+  share one address.
+- **Sign-in.** A signed-out member signs in and lands on the item. ⚠️ A sign-in
+  that fails, for example with a wrong account, loses the link. The member then
+  taps the message again.
+- **Length.** The words stay under 1,000 characters, and the message with its
+  links stays under 3,500. So the links take no card of normal length out of a
+  message. A line and its link leave together.
+
+`REACH_ORGS` and `REACH_MEMBERS` still decide who gets a message. A template
+message carries no link of an item. The reply words LATER and FEWER are part B.
+Fences: `test_reach_open_link.py`, `test_reach_open_link_r8.py` and
+`e2e/open-link.spec.ts`. A check inside WhatsApp on a real iPhone and a real
+Android phone stays open for a person.
+
 ---
 
 ## 10. The reply loop
@@ -934,6 +974,7 @@ summary. It is the number that tells us whether the balance of §1 holds.
 | `REACH_MEMBERS` | empty | The members that may get a WhatsApp message. Empty allows nobody, and `*` is not a wildcard. It stays until the owner removes it |
 | `REACH_CHANNELS` | empty | `whatsapp` and `web_push`. D276 removed the planned `chat` channel |
 | `NEW_CHAT_ITEMS_ORGS` | empty | The orgs whose new chat lists the open items (NDG-1, NDG-2, §19.2) |
+| `REACH_LINK_ORGS` | empty | The orgs whose messages link each item (WN-4, §9.4) |
 | `ITEM_CHAT_ORGS` | empty | The orgs whose items open their own chat (NDG-3, NDG-4, §19.1) |
 | `REACH_CARD_PUSH_ORGS` | empty | The orgs whose interrupt cards send a web push (NDG-5) |
 | `REACH_PAUSE_ORGS` | empty | The orgs whose members can pause Reach (NDG-6, §19.4) |

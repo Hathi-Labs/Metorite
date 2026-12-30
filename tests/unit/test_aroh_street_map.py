@@ -436,7 +436,7 @@ def test_the_render_writes_the_street_map_path(tmp_path):
         f". {LIB.as_posix()}\n"
         f"AROH_RUN={tmp_path.as_posix()}\n"
         "declare -A cache=()\nmissing=''\n"
-        "load() { cache[$1]=made-up; }\nnote() { :; }\nwa_door_gate() { :; }\nas_acb() { \"$@\"; }\n"
+        "load() { cache[$1]=made-up; }\nnote() { :; }\nwa_door_gate() { :; }\nagent_access_gate() { :; }\nas_acb() { \"$@\"; }\n"
         "declare -A var=(\n" + others + entry.group(0) + "\n)\n"
         + fn.group(0) + f"render {TEMPLATE.as_posix()} {out.as_posix()}\ncat {out.as_posix()}\n",
         encoding="utf-8")

@@ -328,6 +328,7 @@ _READERS = {
     "CRM_LEAD_POINTS_ORGS": ("gateway.routes.crm.flags", "lead_points_allowed"),
     "CRM_MAP_ORGS": ("gateway.routes.crm.flags", "map_allowed"),
     "CRM_MEETINGS_ORGS": ("gateway.routes.crm.flags", "meetings_allowed"),
+    "CRM_MERGE_APP_LINKS_ORGS": ("gateway.routes.crm.flags", "app_links_allowed"),
     "CRM_MERGE_ORGS": ("gateway.routes.crm.flags", "merge_allowed"),
     "CRM_MIRROR_JOURNEY_ORGS": ("gateway.routes.crm.flags", "mirror_journey_allowed"),
     "CRM_MODULES_ORGS": ("gateway.routes.crm.flags", "modules_allowed"),
@@ -387,12 +388,14 @@ _READERS = {
     "NEW_CHAT_ITEMS_ORGS": ("acb_common.chat_continue_flag", "new_chat_items_allowed"),
     "NOTES_AUTO_DISPATCH_ORGS": ("gateway.routes.notes.dispatch", "auto_dispatch_allowed"),
     "OPS_APPS_ORGS": ("gateway.routes.studio.flags", "ops_apps_allowed"),
+    "ORG_DOCUMENT_DETAILS_ORGS": ("gateway.document_details", "details_allowed"),
     "OWN_RECONNECT_ORGS": ("gateway.own_reconnect", "own_reconnect_on"),
     "PERM_READ_GRANT_ORGS": ("acb_skills.permission_policy", "read_grant_on"),
     "PLAIN_FLOW_ORGS": ("gateway.routes.projects.flags", "plain_flow_allowed"),
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
     "PROJECT_MEMBERS_ORGS": ("gateway.routes.projects.flags", "project_members_allowed"),
     "PUBLIC_DOOR_ORGS": ("gateway.public_door", "door_allowed"),
+    "REACH_LINK_ORGS": ("gateway.reach.flags", "links_allowed"),
     "SANDBOX_DOOR_API_ORGS": ("acb_common.api_connections_flag", "sandbox_door_api_allowed"),
     "SEAMLESS_TOOLS_ORGS": ("acb_common.seamless_tools_flag", "seamless_tools_on"),
     "SEAT_WAITING_ORGS": ("acb_auth.seat_waiting", "seat_waiting_allowed"),
@@ -479,6 +482,7 @@ _NEEDS = {
                                  "STUDIO_FOLDER_ORGS"),
     "CRM_COHORTS_ORGS": ("CRM_FUNNEL_ORGS",),
     "CRM_MAP_ORGS": ("CRM_PLACES_ORGS",),
+    "CRM_MERGE_APP_LINKS_ORGS": ("CRM_MERGE_ORGS", "CRM_RECYCLE_BIN_ORGS"),
     "CRM_MERGE_ORGS": ("CRM_RECYCLE_BIN_ORGS",),
     "CRM_RULE_FIELDS_ORGS": (
         "CRM_ANSWER_FIRST_ORGS", "CRM_CATALOGUE_ORGS", "CRM_QUESTIONS_ORGS",
@@ -1154,6 +1158,34 @@ def test_chat_topics_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> No
     assert topics_allowed("ACME ")
     assert not topics_allowed("globex")
     assert not topics_allowed(None)
+
+
+def test_ai_accounting_tier_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """Task 7226, ai_tier_routing.md §4.3b."""
+    from acb_skills.tier_policy import accounting_tier_on
+
+    assert fr.reloadable("AI_ACCOUNTING_TIER_ORGS")
+    monkeypatch.setenv("AI_ACCOUNTING_TIER_ORGS", "")
+    get_settings.cache_clear()
+    assert not accounting_tier_on("acme")
+    env(**{**_START, "AI_ACCOUNTING_TIER_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("AI_ACCOUNTING_TIER_ORGS",)
+    assert accounting_tier_on("ACME ")
+    assert not accounting_tier_on("globex")
+
+
+def test_connector_answer_rules_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """Task 7226, chat_connected_systems.md §3.9."""
+    from orchestrator._maf_mcp import answer_rules_org_allowed
+
+    assert fr.reloadable("CONNECTOR_ANSWER_RULES_ORGS")
+    monkeypatch.setenv("CONNECTOR_ANSWER_RULES_ORGS", "")
+    get_settings.cache_clear()
+    assert not answer_rules_org_allowed("acme")
+    env(**{**_START, "CONNECTOR_ANSWER_RULES_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("CONNECTOR_ANSWER_RULES_ORGS",)
+    assert answer_rules_org_allowed("ACME ")
+    assert not answer_rules_org_allowed("globex")
 
 
 def test_ai_turn_kind_nowait_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:

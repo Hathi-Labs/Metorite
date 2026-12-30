@@ -209,6 +209,16 @@ not a `*_ORGS` or `*_MODES` key, so a reload does NOT apply it. Restart
 `acb-gateway`. It tightens a live cap, so a flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`AI_ACCOUNTING_TIER_ORGS` sends a question about the books to `tier-powerful`
+(`ai_tier_routing.md` §4.3b, task 7226). For each listed org, a turn that holds a
+Business Central or Tally tool and asks for its figures starts on
+`tier-powerful`. Each other turn keeps its tier. `AI_TIER_ROUTING` must also cover
+the agent. Without it, this flag does nothing. `*` lists every org, and the default
+is empty. Its one reader is
+`acb_skills.tier_policy.accounting_tier_on`. Each run asks it at its start, so a
+reload applies to the next run. Only the owner flips it, because it raises the
+cost of such a turn.
+
 `AI_TURN_KIND_NOWAIT_ORGS` stops the turn-kind wait of a delegated run
 (`ai_tier_routing.md` §4.3, task 3592). For each listed org, a delegated run
 asks no turn-kind question. It starts at once on the `chat` kind, and it does
@@ -890,6 +900,15 @@ fences it.
 Each reader takes the org of the bound tenant, on each call. So a
 reload applies to the next call. A flip is the gate `enforcement-flip`.
 
+`CONNECTOR_ANSWER_RULES_ORGS` adds two texts to the "Connected systems" block
+(`chat_connected_systems.md` §3.9, task 7226). One says how to use an answer of a
+connected system: a cut answer is a part, never a total. The other says which
+tool of Business Central or Tally fits which question. `*` lists every org, and
+the default is empty. Empty keeps the bytes of the block. The org also needs
+`CONNECTED_SYSTEMS_ORGS`. Its one reader is
+`orchestrator._maf_mcp.answer_rules_org_allowed`, on each turn. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `CONNECT_GUIDE_ORGS` shows the guided connect dialogs of a local connector
 (`integrations_console.md` §3.8.4, LCJ-1, task 5677). For a listed org, the
 connections read sends `connect_guide: true`. The Add menu of Connections then
@@ -1176,6 +1195,16 @@ answer of a timeline byte for byte.
 Its one reader is `gateway.routes.crm.flags.meetings_allowed`. Each request asks
 it, so a reload applies a change. The read changes nothing, so the flip is
 `enforcement-flip`.
+
+`CRM_MERGE_APP_LINKS_ORGS` lets a merge of two CRM records also move the links of the
+Studio apps (`ai_studio_rows/BRAIN-12.md`, slice 12a). For each listed org, a relation
+of an app record that names the record that goes then names the one that stays. `*`
+lists every org, and the default is empty. Empty reads and writes no table of an app. An
+org needs a place on `CRM_MERGE_ORGS` too. A flip back changes no record, and an Undo
+still gives the links back.
+
+Its one reader is `gateway.routes.crm.flags.app_links_allowed`. Each request asks it, so
+a reload applies a change. The flip is `enforcement-flip`.
 
 `CRM_MERGE_ORGS` lets a CRM admin find and merge duplicate records
 (`crm_complete.md` §12, slice 6b). For each listed org, CRM settings shows
@@ -2323,6 +2352,18 @@ Its one reader is `gateway.routes.studio.flags.ops_apps_allowed`. Each route
 asks it on each call. A reload applies a change. A name in the list spends
 nothing, so the flip is `enforcement-flip`.
 
+`ORG_DOCUMENT_DETAILS_ORGS` turns on the company details form of each listed
+org (`organization_identity.md` §4a, OI-6a, task 7092). A holder of
+`admin:settings:manage` then sees the tab "Company details" of Organisation. The
+form holds the addresses, the GSTINs, the bank and the terms that a quote
+prints. `*` lists every org, and the default is empty. Empty:
+`/settings/document-details` answers 404, and the tab does not draw. The saved
+details stay when the flag goes off.
+
+Its one reader is `gateway.document_details.details_allowed`, on the org of the
+session. A reload applies a change. The flip is `enforcement-flip`, after the
+owner preview.
+
 `OWN_RECONNECT_ORGS` shows a row on My Day and in the bell for each own mailbox
 or calendar that needs a new sign-in (`onboarding.md` §12.5, OB-16a, task 1357).
 The row goes to the member who owns the account, and it opens the screen with
@@ -2417,6 +2458,12 @@ flip is owner-only, because it opens a surface with no sign-in to the internet.
 
 `GET /f/embed.js` (CRM-FORMS S6) reads no flag. It serves a static script and
 binds no org.
+
+`REACH_LINK_ORGS` puts the link of each item in a Reach message
+(`proactive_reach.md` §9.4, WN-4). Empty, the default, keeps the text of before.
+Its one reader is `gateway.reach.flags.links_allowed`. The loop asks it for each
+message, so a reload applies at once. The flip stays OWNER-GATE
+(`enforcement-flip`).
 
 `SALESFORCE_HEALTH_ORGS` turns on the hourly health check of the Salesforce
 store (`email_app_master_plan.md` §24.2c, DIG-6d, task 5257). For each listed
@@ -2612,6 +2659,18 @@ file to a `file` field that the role writes, while `STUDIO_FILE_UPLOAD_ORGS`
 holds the org too. The package read names what the member may do on each object
 (`package.can`). The screens of the app then draw New, Edit and Delete for that
 member. Each form leaves out the fields that the role does not set.
+
+SHARE-1c-1 (task 6696) opens the chat for such a member, while
+`APP_REQUESTS_ORGS` holds the org too. The member asks for a create, a change or
+a delete, and a card opens. The approved card writes the record. The door tests
+the roles again before the write. When the org leaves the flag, each ask is
+refused again. An approved request then stays approved until it expires.
+
+SHARE-1c-2a (task 6697) makes the chat tools name what such a member may change.
+A write from the chat needs two more flags: `APP_REQUESTS_ORGS` with the org, and
+`AGENT_ACCESS_ENABLED`. With one of them off, the chat holds no record write tool,
+and the member makes the change in the app.
+Do not flip the flag before SHARE-1c-2b (task 7287) is on production.
 
 The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
 `acb_common.studio_flags.app_roles_on`, and each call asks it. When you close
@@ -2833,6 +2892,10 @@ flag while the two files hold different values of that one. S3c adds the restore
 the flag also opens the restore route, the Restore button of the page and
 `studio_restore_data`. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
+
+With `STUDIO_DATA_MIGRATE_ORGS` on, a plain publish also takes a safe change of a
+published field (STU-MCP S3h): a new label, added options, and required to
+optional. A system package never takes one.
 
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
@@ -3126,6 +3189,10 @@ it. The org must also be in `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and
 OWNER-GATE (`enforcement-flip`). The section "Before the flip" of BRAIN-10 lists
 the conditions. A raise of the level of a field deletes its vectors with the
 flag on or off.
+
+Company search asks it for each search (`gateway/studio/search_meaning.py`, task
+6773). With the org off the list, a search reads no vector and makes no embed
+for Studio.
 
 The sweep of the vectors asks it too, each 120 seconds
 (`gateway/studio/record_vectors.py`, task 6772). For a listed org, it sends the
@@ -3461,14 +3528,15 @@ OWNER-GATE (`enforcement-flip`), after the owner preview.
 sends to the bot number, for each listed org (`whatsapp_assistant_channel.md`
 §20.2, FILES-5a). It needs the org on `WHATSAPP_ASSISTANT_ORGS`, and it needs
 `WHATSAPP_ASSISTANT_NATIVE_UI`. On, the gateway keeps the file in the folder of
-that chat, and the run can open it. Off, the member gets one plain line, and
-nothing is stored. The files of before stay in their chats. `*` lists every org,
-and the default is empty.
+that chat, and the run can open it. A voice note becomes text through the speech
+service of the org, and the org pays (§20.3, FILES-5b). No audio stays. Off, the
+member gets one plain line, and nothing is stored. The files of before stay in
+their chats. `*` lists every org, and the default is empty.
 
 Its one reader is `gateway.routes.whatsapp_channel.flags.files_enabled`. The run
 asks it again before the fetch, so a reload applies at once. Any value other
 than empty is OWNER-ONLY (`work_plan.md` §6 D4), because the store holds the
-files of real people. Turn on `IMAGE_ANALYSIS_ORGS` for the org too, or Mira
+files of real people, and a speech service gets their voice. Turn on `IMAGE_ANALYSIS_ORGS` for the org too, or Mira
 reads the text in a photo and cannot see the picture.
 
 `WHATSAPP_REAUTH_ORGS` stops the calls of a WhatsApp number whose token Meta
