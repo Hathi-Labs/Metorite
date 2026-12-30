@@ -46,6 +46,18 @@ export function isTypingTarget(
 }
 
 /**
+ * Did the key come from inside an open menu or dialog? Then the key is theirs.
+ * A page listener on `window` still sees it, and it must not act: one Escape
+ * closes one thing (task 7308). The page cannot know about a menu that a part
+ * of the task card opened, so it asks the event.
+ */
+export function isInPopup(
+  target: { closest?: (selector: string) => unknown } | null | undefined,
+): boolean {
+  return Boolean(target?.closest?.('[role="menu"], [role="dialog"], [role="alertdialog"]'));
+}
+
+/**
  * Is this browser on a Mac, an iPhone or an iPad? Only for the WORDS of a key, such as "⌘B" or
  * "Ctrl+B". A key check takes Ctrl or Cmd on every platform (`hasCommandModifier`).
  * `SidebarFold.tsx` and the Studio IDE share it (ONE-1a), so the rule has one copy.
