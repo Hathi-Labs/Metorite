@@ -32,6 +32,7 @@ import {
   settlePatch,
   showTimeout,
   timeoutFor,
+  toastActions,
   toastIdFor,
 } from "./toast";
 
@@ -322,5 +323,21 @@ describe("resolveMessage", () => {
   it("takes a string as-is and calls a function with the value", () => {
     expect(resolveMessage("Saved", 1)).toBe("Saved");
     expect(resolveMessage((n: number) => `Saved ${n}`, 3)).toBe("Saved 3");
+  });
+});
+
+describe("toastActions — the second button (task 7122)", () => {
+  const act = (label: string) => ({ label, onClick: () => undefined });
+
+  it("draws the two in order, and one or none as before", () => {
+    const [see, undo] = [act("See them"), act("Undo")];
+    expect(toastActions({ action: see, secondAction: undo })).toEqual([see, undo]);
+    expect(toastActions({ action: undo })).toEqual([undo]);
+    expect(toastActions({})).toEqual([]);
+  });
+
+  it("a promise toast never sets a second button", () => {
+    expect(loadingPatch("x").secondAction).toBeUndefined();
+    expect(settlePatch({ ok: true, value: 1 }, { loading: "", success: "" }).secondAction).toBeUndefined();
   });
 });

@@ -24,6 +24,7 @@ from acb_common.brand import product_name
 
 from gateway.reach import exceptions
 from gateway.reach.classes import OFF_BRIEF, OFF_WHATSAPP, REACHING, reach_class, reach_kind
+from gateway.reach.item_link import item_url
 from gateway.routes.shell import feed_rank
 from gateway.routes.shell.needs import _instant
 
@@ -34,8 +35,12 @@ REPLY_FRESH = timedelta(hours=12)
 BRIEF_WINDOW_HOURS = 3
 #: Lines of the brief, before the count of the rest.
 BRIEF_LINES = 7
-#: The most characters of one message.
+#: The most characters of the words of one message.
 MAX_CHARS = 1000
+#: The most characters of one message with its links (WN-4). A link is about
+#: 115 characters. So lines of normal length still stop at :data:`MAX_CHARS`,
+#: and the links take no card out of a message. WhatsApp takes 4,096.
+MAX_LINKED_CHARS = 3500
 #: The most characters of a title inside a line.
 TITLE_CHARS = 80
 #: The most characters of a request's title inside a batched line (RE-5).
@@ -270,21 +275,33 @@ def line(card: dict[str, Any], now: datetime, *, kind: str | None = None) -> str
     return title
 
 
-def _fit_count(head: str, lines: list[str], tail: str) -> tuple[str, int]:
-    """The message with as many lines as fit under :data:`MAX_CHARS`, and
-    how many lines it kept. The kept lines are the first ones."""
+def item_links(cards: list[dict[str, Any]], app_url: str, org: str) -> list[str | None]:
+    """The link of each card, or None for a card with no place to open (WN-4)."""
+    return [item_url(app_url, org, str(c["signal_id"])) if org and c.get("href") else None
+            for c in cards]
+
+
+def _fit_count(head: str, lines: list[str], tail: str,
+               links: list[str | None]) -> tuple[str, int]:
+    """The message with as many lines as fit, and how many lines it kept. The
+    kept lines are the first ones. The words stay under :data:`MAX_CHARS`, and
+    the words with the links stay under :data:`MAX_LINKED_CHARS`. A line and
+    its link go in together, or not at all."""
+
+    def text(rows: list[str]) -> str:
+        return "\n".join([head, *rows, "", tail])
+
+    words: list[str] = []
     kept: list[str] = []
-    for item in lines:
-        body = "\n".join([head, *kept, f"• {item}", "", tail])
-        if len(body) > MAX_CHARS:
+    for item, link in zip(lines, links, strict=True):
+        bare = f"• {item}"
+        whole = f"{bare}\n{link}" if link else bare
+        if (len(text([*words, bare])) > MAX_CHARS
+                or len(text([*kept, whole])) > MAX_LINKED_CHARS):
             break
-        kept.append(f"• {item}")
-    return "\n".join([head, *kept, "", tail]), len(kept)
-
-
-def _fit(head: str, lines: list[str], tail: str) -> str:
-    """The message, with as many lines as fit under :data:`MAX_CHARS`."""
-    return _fit_count(head, lines, tail)[0]
+        words.append(bare)
+        kept.append(whole)
+    return text(kept), len(kept)
 
 
 def is_request(card: dict[str, Any]) -> bool:
@@ -297,7 +314,7 @@ def is_self_request(card: dict[str, Any]) -> bool:
     return is_request(card) and (card.get("facts") or {}).get("self") is True
 
 
-def compose_one_request(card: dict[str, Any], app_url: str) -> str:
+def compose_one_request(card: dict[str, Any], app_url: str, org: str = "") -> str:
     """A message of one request: the title, the whole body and the link.
     The body is at most 1,000 characters, so it goes whole (RE-5)."""
     title = _clean(card.get("title"), 300)
@@ -306,33 +323,40 @@ def compose_one_request(card: dict[str, Any], app_url: str) -> str:
     if body:
         parts.append(body)
     href = str(card.get("href") or "")
-    if href.startswith("/"):
+    if org:
+        parts.extend(link for link in item_links([card], app_url, org) if link)
+    elif href.startswith("/"):
         parts.append(f"{app_url.rstrip('/')}{href}")
     text = "\n\n".join(parts)
     return text if len(text) <= ONE_REQUEST_CHARS else text[:ONE_REQUEST_CHARS - 1] + "…"
 
 
 def compose_message(cards: list[dict[str, Any]], app_url: str, *,
-                    now: datetime) -> tuple[str, list[dict[str, Any]]]:
+                    now: datetime, org: str = "") -> tuple[str, list[dict[str, Any]]]:
     """One batched message for *cards*, which must not be empty, and the
     cards it holds. A card whose line does not fit is not in the message,
     so the caller logs only the kept cards (review of RE-5, P1-5).
 
     A message of exactly one request is that request: its title, its whole
     body and its link. In a batch, each request line carries its body, cut
-    to :data:`REQUEST_BODY_CHARS`."""
+    to :data:`REQUEST_BODY_CHARS`.
+
+    *org* is the organization of the member. Each line then carries the link
+    of its item (WN-4). With no *org* the message is the text of before WN-4
+    (``flags.link_org``)."""
     if len(cards) == 1 and is_request(cards[0]):
-        return compose_one_request(cards[0], app_url), list(cards)
+        return compose_one_request(cards[0], app_url, org), list(cards)
     lines = [line(c, now, kind=reach_kind(c)) for c in cards]
     tail = f"Reply here to act on any of these, or open My Day: {app_url.rstrip('/')}/"
-    text, kept = _fit_count("*Needs you now*", lines, tail)
+    text, kept = _fit_count("*Needs you now*", lines, tail,
+                            item_links(cards, app_url, org))
     return text, list(cards[:kept])
 
 
 def compose_interrupt(cards: list[dict[str, Any]], app_url: str, *,
-                      now: datetime) -> str:
+                      now: datetime, org: str = "") -> str:
     """The text of :func:`compose_message`."""
-    return compose_message(cards, app_url, now=now)[0]
+    return compose_message(cards, app_url, now=now, org=org)[0]
 
 
 #: The words for the source of a request that the member did not ask for now.
@@ -417,17 +441,19 @@ def brief_lead(parts: BriefParts) -> str:
 
 
 def compose_brief(cards: list[dict[str, Any]], app_url: str, local_date: date, *,
-                  now: datetime) -> str | None:
+                  now: datetime, org: str = "") -> str | None:
     """The morning brief on WhatsApp, or None when no open card is in Now or
     Needs you. A card that may not go on WhatsApp is not in it
-    (:func:`on_whatsapp`)."""
-    parts = brief_parts(on_whatsapp(cards), local_date, now=now)
+    (:func:`on_whatsapp`). With *org*, each line carries the link of its item."""
+    cards = on_whatsapp(cards)
+    parts = brief_parts(cards, local_date, now=now)
     if parts is None:
         return None
     tail = f"My Day: {app_url.rstrip('/')}/"
     if parts.rest > 0:
         tail = f"+{parts.rest} more. {tail}"
-    return _fit(f"*{parts.title}*", parts.lines, tail)
+    links = item_links(brief_items(cards)[:len(parts.lines)], app_url, org)
+    return _fit_count(f"*{parts.title}*", parts.lines, tail, links)[0]
 
 
 # ── The template parameters (RE-2a) ─────────────────────────────────────────

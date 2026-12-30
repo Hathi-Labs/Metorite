@@ -329,8 +329,9 @@ class TestTheCards:
         # 38 since LCJ-5 added `connection_attention`, 39 since PW-1 added
         # `followup_offer`, 40 since CRM-M7 added `deals_waiting`, 41
         # since CSY-12 added `server_down`, 42 since ORG-USAGE-4a added `usage_week`,
-        # and 43 since BRAIN-11 added `record_late`.
-        assert prefs.MAX_KINDS == 44 == len(prefs.feed_kinds())
+        # 43 since BRAIN-11 added `record_late`, 44 since WN-5 added `email_notify`,
+        # and 45 since NDG-2 added `agent_ask_expired`.
+        assert prefs.MAX_KINDS == 45 == len(prefs.feed_kinds())
 
 
 # ── The bump after the commit (A6) ──────────────────────────────────────────

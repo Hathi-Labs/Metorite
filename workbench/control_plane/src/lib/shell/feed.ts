@@ -1267,6 +1267,8 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   absent_on_due: "Due while you are away",
   promise_due: "You promised",
   no_answer: "No answer yet",
+  // WN-5: a mail in my own mailbox that I must know about now, or today.
+  email_notify: "Important mail",
   // PW-1: the one offer "Draft follow-ups for me".
   followup_offer: "Follow-up drafts",
   crm_followup_due: "Follow-up due",
@@ -1498,4 +1500,14 @@ export function handledClaim(
     feedFailedLines(answer.sources, answer.source_apps).length === 0 &&
     answer.capped.length === 0
   );
+}
+
+/** Ask where the item of a WhatsApp link is (WN-4). The rules of the answer
+ * are in `app/open/lib/openItem.ts`. */
+export function askOpenItem(item: string, ask: typeof fetch = fetch): Promise<Response> {
+  return ask("/api/shell/feed/open-item", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ item }),
+  });
 }

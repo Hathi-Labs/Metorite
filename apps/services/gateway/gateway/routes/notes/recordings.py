@@ -15,6 +15,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
+from gateway.file_headers import type_guard
 from gateway.routes.notes.core import (
     OWNED_MEETING_PREDICATE,
     _log,
@@ -469,4 +470,5 @@ async def get_audio(
     # Serve INLINE (no filename → no Content-Disposition: attachment) so the
     # browser treats it as playable media, not a download. FileResponse honours
     # Range requests (206) for seeking; the Next proxy relays them.
-    return FileResponse(path, media_type=best.mime)
+    # The uploader sent the type, so an HTML type must run nothing (task 7262).
+    return FileResponse(path, media_type=best.mime, headers=type_guard(best.mime))

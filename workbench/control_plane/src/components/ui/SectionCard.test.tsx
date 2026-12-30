@@ -1,0 +1,45 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+
+import { SectionCard } from "./SectionCard";
+
+const SRC = join(__dirname, "..", "..");
+const read = (p: string) => readFileSync(join(SRC, p), "utf-8");
+
+describe("SectionCard, the one section of a settings page (task 7095)", () => {
+  it("takes its card from the shared class, and draws no line and no fill of its own", () => {
+    const html = renderToStaticMarkup(<SectionCard title="Density" description="Help">x</SectionCard>);
+    expect(html).toContain("page-card page-card-pad");
+    expect(html).not.toMatch(/\bborder\b|\bbg-/);
+    expect(html).toMatch(/<h2[^>]*>Density<\/h2>/);
+  });
+
+  it("holds each section of the Appearance page and of the Assistant pane", () => {
+    for (const f of ["app/settings/appearance/page.tsx", "app/settings/assistant/AssistantPane.tsx"]) {
+      expect(read(f), f).toContain("<SectionCard");
+      expect(read(f), f).not.toMatch(/<section[\s>]/);
+    }
+  });
+
+  it("puts the task list and the task table on the shared card", () => {
+    for (const f of ["TaskList", "TableView"]) {
+      expect(read(`app/projects/components/${f}.tsx`), f).toContain("page-card page-card-gap");
+    }
+    // The list has two layouts, the table and the phone rows. Each has the card.
+    expect(read("app/projects/components/TaskList.tsx").match(/page-card page-card-gap/g)).toHaveLength(2);
+  });
+
+  it("puts the timeline, the task inbox, a member page and the number format on it", () => {
+    for (const f of ["app/projects/components/TimelineView.tsx", "app/tasks/components/InboxTable.tsx"]) {
+      expect(read(f), f).toMatch(/page-card [^"`]*border border-border glass:border-\(color:--surface-edge\)/);
+    }
+    // The pinned column of the inbox has the fill of the card, on a phone too.
+    expect(read("app/tasks/components/InboxTable.tsx")).toContain("glass:bg-(--page-card-solid)");
+    for (const f of ["app/settings/members/[email]/page.tsx", "components/NumberFormatSettings.tsx"]) {
+      expect(read(f), f).toMatch(/<SectionCard|page-card/);
+    }
+  });
+});

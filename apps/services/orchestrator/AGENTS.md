@@ -59,6 +59,9 @@ A bare test file name is under `tests/unit/`, and a bare spec name is under
    - The trio binds the run's org from `executor._current_run_org()`. No tool takes an org argument. With no org, a tool returns `NO_ORG` and reads nothing.
    - `run_workflow` refuses a workflow with a wait that can pause. Fence: `test_workflows_tool_rls_r8.py`.
    - `run_workflow` refuses a workflow with a `pm_task` or `pm_lifecycle` node. A run writes those by primary key with no member check. Fence: `test_workflows_lifecycle_rls_r8.py`.
+   - `run_workflow` asks the member for one yes before each run of a chat (task 6820). It checks first, so a refusal shows no card. It starts the id and the version of the card.
+   - Only `workflow_tools._no_person_reason` skips the card. It reads the workflow run mark, the no-person mark and `batch_chain` of the artifact context. Never read `batch_thread` or a missing channel for it: a delegated child of a batch run says False there.
+   - The gate says "approved" for one call through `_tool_injection.call_approved_at_gate`, so a marked chat shows one card. Never set `destructive=True` on this tool: the gate then shows no card. Fence: `test_run_workflow_card.py`.
 9. Run correlation binds in **two** places in run_agent_stream, on purpose (spec `observability_e2.md` §7).
    - `bind_run_context(...)` runs at the run boundary, BEFORE `load_agent`, so a load failure is still correlated. `_bind_run_instance(instance, run_id)` tops up `instance` after the load.
    - Do not "simplify" this into one bind. The single `clear_run_context()` in the `finally` unbinds every key.
@@ -130,6 +133,7 @@ A bare test file name is under `tests/unit/`, and a bare spec name is under
    - The parallel start (2026-10-30, §4.3) is dark behind `AI_TURN_KIND_PARALLEL`. Only the native Tier 1 stream of `run_agent_stream` uses it. The batch path, a sub-agent, a delegated run and a Copilot SDK agent still await the answer.
    - The stream loop takes the answer only while a pull is in flight, so a cancel closes the request inside its stream. Each output of the loop calls `seal()` first. `_apply_parallel_tier` mirrors the tier site, so change both together. Fence: `test_turn_kind_parallel.py`.
    - Task 3592: a delegated run asks no turn kind while `AI_TURN_KIND_NOWAIT_ORGS` names its org (`_turn_kind_nowait`). The batch site passes `delegated` for a run under a parent run, and the Copilot sub-agent site always passes it. `_TierWait` gives `ai_route.turn_kind` its `waited_ms`. Fence: `test_turn_kind_nowait.py`.
+   - Task 7226: `_books_turn` makes a question for an accounting connector an `analysis` turn while `AI_ACCOUNTING_TIER_ORGS` names the org. Both policy builders call it. Fence: `test_accounting_tier.py`.
 19. **A Mirror run gets no CRM record write** (spec `crm_platform.md` §20.10 item 4).
    - `_drop_mirror_record_writes` runs right after `_apply_own_tool_scope`, at all three sites. In Mirror mode it drops `MIRROR_RECORD_WRITES`, and `log_activity` stays. Fence: `test_crm_mirror_run_tools.py`.
 20. **A self-anneal retry holds no tool that the first try did not hold.** Access is an intersection, never a union.
