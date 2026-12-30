@@ -1181,8 +1181,9 @@ it, so a reload applies a change. The read changes nothing, so the flip is
 Studio apps (`ai_studio_rows/BRAIN-12.md`, slice 12a). For each listed org, a relation
 of an app record that names the record that goes then names the one that stays. `*`
 lists every org, and the default is empty. Empty reads and writes no table of an app. An
-org needs a place on `CRM_MERGE_ORGS` too. A flip back changes no record, and an Undo
-still gives the links back.
+org needs a place on `CRM_MERGE_ORGS` too. A save of an app record that still names the
+merged record then saves the one that stayed (slice 12d). A flip back changes no record,
+and an Undo still gives the links back.
 
 Its one reader is `gateway.routes.crm.flags.app_links_allowed`. Each request asks it, so
 a reload applies a change. The flip is `enforcement-flip`.

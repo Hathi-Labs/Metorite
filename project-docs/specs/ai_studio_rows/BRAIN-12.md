@@ -1,6 +1,6 @@
 # BRAIN-12
 
-**12a is 🔨 BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-29, task 6846).** It has no migration. 12b (task 7256), 12c (task 7257) and 12d (task 7258) are 📋 SPEC'D.
+**12a is 🔨 BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-29, task 6846).** It has no migration. 12d (task 7258) is 🔨 BUILT, behind the same flag. 12b (task 7256) and 12c (task 7257) are 📋 SPEC'D.
 
 Tier: HIGH
 
@@ -51,8 +51,8 @@ There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out
 
 - Two records can hold one value of a unique rule after a merge. The app then refuses the next edit of one of them, and its message names the rule. The same holds for a sum rule with a floor, and for a lookup that matches on the customer.
 - A saved view keeps the old id in its filter.
-- A screen, or an approval card, that was open before the merge still holds the old id. A later save of it writes that id again, with no message (12d).
-- A member changes a link after a merge, and the new record then merges into the same kept record. The Undo of the first merge gives that link its first record (12d). The columns of the CRM have the same limit.
+- Before 12d, a screen or an approval card that was open before the merge writes the old id again, with no message.
+- Before 12d, a member changes a link after a merge, and the new record then merges into the same kept record. The Undo of the first merge gives that link its first record. The columns of the CRM keep this limit.
 - The count on the compare screen covers each app of the organization, also a private one and a sensitive field. It names no app and no field.
 - Past the time limit, two records cannot merge. The compare screen still shows them, and it says why. 100,000 records of 2 KB took 2.3 seconds on a busy box, so the limit is near 200,000 such records. Only the records of objects with a CRM link count.
 - When a member removed one of two equal items, the Undo changes the item that is left.
@@ -69,33 +69,50 @@ There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out
 
 **A save follows a merge.** A create or an update of an app record can name a CRM record that a merge took away. The store then saves the record that stayed.
 
-- **Which ids.** An id of a field that `move_core_links` moves, and that the record did not hold before the write. An id that the record holds already stays as it is, so an old link blocks no edit.
-- **How.** The batch holds the org lock. It reads `crm_deleted_records` for a fresh row with `merged`, one read for all the ids of a step, and at most 20 merges one after the other. It takes no lock on a CRM row, because a merge takes those before the org lock. The merge holds the org lock until its commit, so a save that waited sees it.
-- **When the kept record is gone too,** the id stays as the member sent it.
-- **Where in the write.** Before the checks of the fields, so each rule, formula and access rule sees the kept record. A stale screen then changes nothing, and it writes no history for that field.
-- **The Undo.** A link that a save sent to the kept record stays there, because the bin row does not name it. A link that the merge moved goes back, also after a stale save.
-- **The flag** is `CRM_MERGE_APP_LINKS_ORGS`. With it off, a save runs no new statement.
+- **Which paths.** Each write of `_apply_write`: the screens, lines, forms, imports, chat, workflows and logic modules. A restore of a backup and a data migration do not follow.
+- **Which ids.** An id of a field that `move_core_links` moves, and that the same field of the record did not hold before this write. The two ids compare by `relation_key`. An id that the field holds already stays as it is, so an old link blocks no edit. An id that is no UUID stays as sent.
+- **The seam.** The store imports no route, and it names no table of the CRM. It holds one hook, and `routes/crm/merge.py` registers the reader when Python imports it. The SQL is a new function of `recycle.py` that only reads. `flags.app_links_allowed` stays the one check of the flag.
+- **The org** comes from the bound database session, never from `current_tenant()`. When the flag list is empty, the store stops before any statement.
+- **How.** The batch holds the org lock and its record locks. It then runs one recursive statement for all the new ids of the batch, under `_time_limit`. The statement follows at most 20 merges, through fresh rows with `merged`. It stops at the first record that is live, so a sent id that is live stays.
+- **No lock.** The statement takes no row lock. `_merged_into` is not used, because it locks and writes bin rows. An Undo holds those rows while it waits for the org lock. A merge that moves links holds the org lock until its commit, so a save that waited sees it.
+- **When no kept record is live,** the id stays as the member sent it.
+- **Where in the write.** After `validate_record` and before `_check_write`. So the access rules, lookups, formulas and rules see the kept record. A key that is hidden from the member is refused before that.
+- **A list** keeps the number of its items, so it can hold the kept record twice, as after a merge.
+- **A stale screen** then changes nothing in that field, and it writes no history for it.
+- **The flag** is `CRM_MERGE_APP_LINKS_ORGS`. With an empty list, a save runs no new statement.
 
-**The Undo knows a later merge.** When a later merge into the same kept record moved the same link, a field with one value stays, and it counts as "stayed". The Undo of the later merge gives it back. A list keeps its rule, because it can hold both records.
+**The Undo counts the later merges.** For each record and field, the Undo moves at most the smaller of two numbers. The first is the number of items that its own merge moved. The second is the number of items that name the kept record now, less the items that later merges into the same kept record moved. One value counts as one item. The rest counts as "stayed". The later merges come from `_merges_into`, under the turn lock, before the restore deletes the bin row. The Undo reads no flag.
 
 **Done when (12d)**
 
 1. A real-database test shows the stale save and the Undo of two merges, and each one is red before the change.
-2. A stale save of another field leaves the kept record in the claim, and the history has no change of the link.
-3. A create that names the merged record saves the kept one. A chain of two merges ends at the last record.
+2. A stale save of another field leaves the kept record in the claim, and the history has no change of the link. This also holds for a member whose role may not set the link.
+3. A create that names the merged record saves the kept one. A chain of two merges ends at the last record. A line, an import row and an append-only create follow too.
 4. After a stale save, the Undo gives the claim its first record.
-5. B merges into K, a member sets A, and A merges into K. In each order of the two Undos, the claim names A at the end.
-6. An id of another organization, and an id with no merge, stay as sent.
-7. With the flag off, a save runs no statement on `crm_deleted_records`.
-8. A save and a merge at the same moment give no deadlock.
-9. A sensitive field and a record of an object with a `writer` move. A record whose object became append-only counts as "stayed".
+5. B merges into K, a member sets A, and A merges into K. In each order of the two Undos, the claim names A at the end. This holds for one value, for a list of one item, and for a field that changed from one value to many between the merges. The list test of 12a stays green.
+6. An id of another organization, an id with no merge, and an id that is live stay as sent. An id that is no UUID gives no fault.
+7. With the flag off, a save runs the same statements as before. With the flag on, a batch runs at most one statement on `crm_deleted_records`, also with 50 writes.
+8. A save and a merge at the same moment give no deadlock, in each order. The same holds for a save and an Undo. After a save and a merge, the claim names the kept record.
+9. In a session that `tenant_session(org)` opened, with no bound tenant in the context, the save follows.
+10. A sensitive field and a record of an object with a `writer` follow. In an Undo, a record whose object became append-only counts as "stayed".
+11. A test proves that an import of the CRM routes registers the hook. The store still names no route.
+12. The pull request states the time of a batch of 50 creates with 500 links each. The follow stays under 2 seconds.
 
-**Limit that stays.** A member sets a link to another record, and later back to the kept one on purpose. The Undo still gives it the first record.
+**Limits that stay (12d)**
+
+- A member sets a link to another record, and later back to the kept one on purpose. The Undo still gives it the first record.
+- A new link that a save sent to the kept record stays there after the Undo. The history does not name the record that the member chose.
+- A screen that opened after the merge holds the kept id. After the Undo, a save of it writes that id again.
+- An approval card can show the name of the record that went, and the store saves the kept one.
+- An admin erases a merged record for good. The Undo of an earlier merge then no longer counts it, so it can give a link its first record.
+- A member who knows the id of a merged record can learn the id of the kept one. The name still needs the CRM right of the member.
+- A CRM module that the company made tests its contact first. A stale contact gives 422 there, and nothing is saved.
+- A data migration writes the ids that the agent sent.
 
 ## Files
 
-`gateway/studio/objects_store.py`, `gateway/routes/crm/merge.py`, `gateway/routes/crm/flags.py`, the flag lists. Fence: `tests/unit/test_crm_merge_studio_links_r8.py`.
+`gateway/studio/objects_store.py`, `gateway/routes/crm/merge.py`, `gateway/routes/crm/recycle.py`, `gateway/routes/crm/flags.py`, the flag lists. Fence: `tests/unit/test_crm_merge_studio_links_r8.py`.
 
 ## Verify with
 
-`eval "$(bash scripts/dev_db.sh --export)"`, then `timeout 900 uv run pytest -q -rs tests/unit/test_crm_merge_studio_links_r8.py tests/unit/test_crm_merge_r8.py tests/unit/test_crm_recycle_r8.py tests/unit/test_studio_append_only_r8.py tests/unit/test_flag_reload.py tests/unit/test_crm_kill_switch_scan.py`.
+`eval "$(bash scripts/dev_db.sh --export)"`, then `timeout 1800 uv run pytest -q -rs tests/unit/test_crm_merge_studio_links_r8.py tests/unit/test_crm_merge_r8.py tests/unit/test_crm_recycle_r8.py tests/unit/test_crm_recycle_scan.py tests/unit/test_studio_objects_r8.py tests/unit/test_studio_hot_num_f8.py tests/unit/test_studio_lines_r8.py tests/unit/test_studio_append_only.py tests/unit/test_studio_csv_import_r8.py tests/unit/test_studio_append_only_r8.py tests/unit/test_flag_reload.py tests/unit/test_crm_kill_switch_scan.py`.

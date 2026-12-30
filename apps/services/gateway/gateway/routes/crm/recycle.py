@@ -396,6 +396,39 @@ async def _merged_into(db: Any, slug: str, record_id: str, table: str, column: s
     return None
 
 
+def _live_sql(entity: str, record: str) -> str:
+    return f"CASE {entity} " + " ".join(
+        f"WHEN '{slug}' THEN EXISTS (SELECT 1 FROM {ENTITIES[slug].table} x WHERE "
+        f"x.organization_id = CAST(:org AS uuid) AND x.id = {record})"
+        for slug in ("leads", "contacts", "organizations")) + " ELSE true END"
+
+
+_KEPT_SQL = (
+    "WITH RECURSIVE hop AS (SELECT a.entity, a.id AS sent, a.id AS now, 0 AS n, "
+    f"{_live_sql('a.entity', 'a.id')} AS live "
+    "FROM jsonb_to_recordset(CAST(:ask AS jsonb)) AS a(entity text, id uuid) "
+    f"UNION ALL SELECT h.entity, h.sent, d.kept, h.n + 1, {_live_sql('h.entity', 'd.kept')} "
+    "FROM hop h CROSS JOIN LATERAL (SELECT CAST(b.merged ->> 'kept' AS uuid) AS kept "
+    "FROM crm_deleted_records b WHERE b.organization_id = CAST(:org AS uuid) "
+    f"AND b.entity = h.entity AND b.record_id = h.now AND b.{_FRESH} AND b.merged IS NOT NULL "
+    f"ORDER BY b.deleted_at DESC NULLS LAST LIMIT 1) d WHERE NOT h.live AND h.n < {_MAX_HOPS}) "
+    "SELECT entity, sent::text, now::text FROM hop WHERE live AND n > 0"
+)
+
+
+async def kept_records(db: Any, org: str, asked: Iterable[tuple[str, str]]
+                       ) -> dict[tuple[str, str], str]:
+    """BRAIN-12d. The live record that stayed, for each ``(slug, id)`` of *asked* that a merge
+    took away. A record that is live, or that no merge took, is not in the answer.
+
+    One statement, so it sees one state of the bin. ⚠️ It takes no lock and writes nothing, as
+    :func:`_merged_into` does: the caller holds the org lock of the Studio store, and an Undo
+    holds the bin row while it waits for that lock."""
+    ask = [{"entity": slug, "id": ident} for slug, ident in asked]
+    rows = (await db.execute(text(_KEPT_SQL), {"org": org, "ask": json.dumps(ask)})).all()
+    return {(str(r[0]), str(r[1])): str(r[2]) for r in rows}
+
+
 async def pass_on(db: Any, entry_id: str, merged: dict[str, Any]) -> set[str]:
     """A merge leaves the bin, by its Undo or by an erase: tell the later merges into
     the same record. It gives the keys of the values that a later merge set too.
