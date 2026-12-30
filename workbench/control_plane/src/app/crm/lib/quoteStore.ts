@@ -361,9 +361,9 @@ export function createQuoteStore(dealId: string): QuoteStore {
   };
 
   /**
-   * An edit clears the message of its own place only. The last day depends on both dates, and the
-   * message of a whole line on each value of that line. The
-   * reason of the last refusal goes with the last message. A message that goes away by another edit hides a value that the gateway refused.
+   * An edit clears the message of its own place only. A message that goes away by another edit hides
+   * a value that the gateway refused. The last day depends on both dates, and the message of a whole
+   * line on each value of that line. The reason of the last refusal goes with the last message.
    */
   const edit = (draft: QuoteDraft, clears: (place: string) => boolean) => {
     const errors = Object.fromEntries(Object.entries(state.errors).filter(([place]) => !clears(place)));

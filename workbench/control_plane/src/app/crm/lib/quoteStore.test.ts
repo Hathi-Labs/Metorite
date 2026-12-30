@@ -636,3 +636,33 @@ it("an answer of an older open changes nothing", async () => {
   await slow;
   expect(store.get().openId).toBeNull();
 });
+
+describe("an open of a quote that is gone, while the member does something else", () => {
+  /** The list of the deal, with quote 1 ready to open. */
+  async function withReady() {
+    const store = createQuoteStore("d1");
+    let changes = 0;
+    store.bind("asha@example.com", () => { changes++; });
+    script.push(json(200, quote()));
+    await store.open("q1", () => "away");
+    expect(store.get().ready?.id).toBe("q1");
+    changes = 0;
+    return { store, changes: () => changes };
+  }
+
+  it("reads the list again", async () => {
+    const { store, changes } = await withReady();
+    script.push(refusal(404, "quote_not_found", "x"));
+    await store.open("q2", () => "away");
+    expect([changes(), store.get().opening, store.get().openFailed]).toEqual([1, null, null]);
+  });
+
+  it.each(["open", "away", "form"] as const)("takes only its own offer away (the place: %s)", async (place) => {
+    const { store } = await withReady();
+    script.push(refusal(404, "quote_not_found", "x"), refusal(404, "quote_not_found", "x"));
+    await store.open("q2", () => place);
+    expect(store.get().ready?.id).toBe("q1");
+    await store.open("q1", () => place);
+    expect(store.get().ready).toBeNull();
+  });
+});
