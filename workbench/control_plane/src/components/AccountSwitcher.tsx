@@ -142,11 +142,11 @@ export function useSwitchAccount(onChanged: () => void, onCover?: (cover: Cover 
     onCover?.({ email: o.email });
     const failed = await trySwitch(o);
     if (failed) {
-      stayInAccount();
       setSwitching(null);
       onCover?.(null);
       setError(failed.error);
       if (failed.gone) onChanged();
+      stayInAccount();
     }
   };
   return { switching, error, pick };

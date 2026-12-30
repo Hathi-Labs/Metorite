@@ -443,7 +443,7 @@ it("each act that ends the account asks first", () => {
 it("each account act that fails brings the question back", () => {
   const src = readFileSync(join(__dirname, "../../../components/AccountSwitcher.tsx"), "utf-8");
   expect(src).toContain("void addAccount().then((ok) => ok || stayInAccount(), stayInAccount)");
-  expect(src).toMatch(/if \(failed\) \{\s*stayInAccount\(\);/);
+  expect(src).toMatch(/if \(failed\.gone\) onChanged\(\);\s*stayInAccount\(\);/);
   expect(src).toMatch(/\} catch \{\s*stayInAccount\(\);\s*setLeaving\(false\);/);
 });
 
