@@ -6,7 +6,7 @@
  *   open    answer with an address that opens the screen one time
  *   pause   start no new agent here
  *   resume  take new agents again
- *   quit    the app ends: start no new agent until the app opens again, then end
+ *   quit    the app ends: start no new agent until the app opens again, say so, then end
  * The end of the input ends this program too, and that changes no setting: a crash of the app must not pause the PC.
  *
  * The app never gets the secret of the screen. Only a person at the tray sends a word: the page has no way to this input.
@@ -14,7 +14,7 @@
 import readline from 'node:readline';
 import { openScreen, stopScreen } from './desktop.mjs';
 import { url } from './guard.mjs';
-import { launchCode, readTray, savedScreen, visit } from './server.mjs';
+import { launchCode, readTray, savedScreen, screenRests, visit } from './server.mjs';
 import { isOff, quitPaused, turnOff, turnOn } from '../watch.mjs';
 
 /** The page asks more often while it is open. The tray needs less. */
@@ -29,31 +29,48 @@ export async function follow({ input = process.stdin, write = (l) => { process.s
   let cookie = /** @type {string|null} */ (null);
   let renewed = false;
   let ended = false;
+  let first = true;
   const say = (o) => write(JSON.stringify(o));
   const code = async () => { await openScreen({ show: false }); const f = savedScreen(); return f ? launchCode(f) : null; };
+  const enter = async () => { const c = await code(); cookie = c ? await visit(c) : null; return cookie ? readTray(cookie) : null; };
+
+  /** @returns {Promise<any>} The words of the tray, or the line that says why there are none. */
+  const ask = async () => {
+    let r = cookie ? await readTray(cookie) : null;
+    if (!r || r.status === 403) {
+      cookie = null;
+      // A command stopped the screen, and an update can write the files now. The app start and the word `open` still start it.
+      if (!first && !savedScreen() && screenRests()) return 'The Foreman screen was stopped. It starts again soon';
+      r = await enter();
+    }
+    // The screen of an older Foreman still runs after an update. It does not know this question, so a new one takes its place, one time.
+    if (r && r.status === 404 && !renewed) {
+      if (await stopScreen() !== true) return 'An older Foreman screen still runs';
+      renewed = true;
+      r = await enter();
+    }
+    return r && r.status === 200 && r.json ? r.json : 'The Foreman screen gives no answer';
+  };
 
   const look = async () => {
-    let t = null;
-    try {
-      if (!cookie) { const c = await code(); cookie = c ? await visit(c) : null; }
-      let r = cookie ? await readTray(cookie) : null;
-      if (r && r.status === 403) { cookie = null; const c = await code(); cookie = c ? await visit(c) : null; r = cookie ? await readTray(cookie) : null; }
-      // The screen of an older Foreman still runs after an update. It does not know this question, so a new one takes its place, one time.
-      if (r && r.status === 404 && !renewed) { renewed = true; cookie = null; await stopScreen(); return look(); }
-      if (r && r.status === 200) t = r.json; else cookie = null;
-    } catch { cookie = null; }
+    let t;
+    try { t = await ask(); } catch { cookie = null; t = 'The Foreman screen gives no answer'; }
+    first = false;
     if (ended) return;
-    const now = JSON.stringify(t ? { type: 'tray', ...t } : { type: 'tray', tray: 'problem', line: 'The Foreman screen gives no answer', paused: isOff(), running: 0 });
+    // `screen` changes when a new screen runs. The open window then needs a new address.
+    const f = savedScreen();
+    const now = JSON.stringify({ type: 'tray', ...(typeof t === 'string' ? { tray: 'problem', line: t, paused: isOff(), running: 0 } : t), screen: f ? f.pid : 0 });
     if (now !== last) { last = now; write(now); }
   };
 
   // The person opened the app again, so the pause of the last Quit ends. A pause that the person chose stays.
-  if (quitPaused()) turnOn();
+  if (quitPaused()) turnOn({ fresh: false });
 
   // One thing at a time: a look and a word never cross.
   let chain = look();
   const then = (fn) => { chain = chain.then(fn).catch(() => {}); return chain; };
-  const timer = setInterval(() => { then(look); }, everyMs);
+  let waits = false;
+  const timer = setInterval(() => { if (waits) return; waits = true; then(look).then(() => { waits = false; }); }, everyMs);
 
   const act = async (word) => {
     if (word === 'open') {
@@ -61,7 +78,7 @@ export async function follow({ input = process.stdin, write = (l) => { process.s
       catch (e) { say({ type: 'open', error: String(e && /** @type {any} */ (e).message) }); }
     } else if (word === 'pause') { turnOff(); await look(); }
     else if (word === 'resume') { turnOn(); await look(); }
-    else if (word === 'quit') { if (!isOff()) turnOff('quit'); }
+    else if (word === 'quit') { if (!isOff()) turnOff('quit'); say({ type: 'quit' }); } // The app ends only after this line.
   };
 
   const lines = readline.createInterface({ input });

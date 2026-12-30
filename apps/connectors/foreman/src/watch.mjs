@@ -192,8 +192,8 @@ export const isOff = () => fs.existsSync(offFile());
 export const quitPaused = () => { try { return fs.readFileSync(offFile(), 'utf8') === 'quit'; } catch { return false; } };
 /** Start no new agent here. Jobs that run go on. @param {''|'quit'} [by] */
 export function turnOff(by = '') { writeFileAtomic(offFile(), by); log(by ? 'Watching is off, because the app was closed with Quit.' : 'Watching is off.'); }
-/** Take new agents again. */
-export function turnOn() { try { fs.unlinkSync(offFile()); } catch { /* it was on */ } forgetSpent(); log('Watching is on.'); }
+/** Take new agents again. A person who does it also gives each spent run a new try. The app that opens again does not. @param {{fresh?:boolean}} [o] */
+export function turnOn({ fresh = true } = {}) { try { fs.unlinkSync(offFile()); } catch { /* it was on */ } if (fresh) forgetSpent(); log('Watching is on.'); }
 
 /** Add one line to the log. It holds no token and no text of a run. The log keeps at most two files. */
 export function log(text) {

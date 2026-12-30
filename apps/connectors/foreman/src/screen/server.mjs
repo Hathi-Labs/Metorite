@@ -19,6 +19,11 @@ import { homeDir, readJson, writeJson } from '../store.mjs';
 
 /** The file that only this person reads: the pid and the secret of the running screen. */
 export const screenFile = () => path.join(homeDir(), 'screen.json');
+/** A command stopped the screen. The app then starts no new one for a while, because an update can be at work. */
+const restFile = () => path.join(homeDir(), 'screen-stopped.json');
+const REST_MS = 5 * 60000;
+export const restScreen = () => { try { writeJson(restFile(), { at: Date.now() }); } catch { /* disk */ } };
+export const screenRests = (now = Date.now()) => { const f = readJson(restFile(), null); return Boolean(f && Number.isFinite(f.at) && f.at <= now && now - f.at < REST_MS); };
 const COOKIE = 'foreman_screen';
 const cookieOf = (req) => { const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([A-Za-z0-9_-]{20,64})`).exec(String(req.headers.cookie || '')); return m ? m[1] : null; };
 const same = (a, b) => { const x = Buffer.from(String(a)); const y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
@@ -129,7 +134,7 @@ export async function startScreen(o = {}) {
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(want, HOST, () => resolve(null)); });
   port = /** @type {any} */ (server.address()).port;
-  if (o.port === undefined) writeJson(screenFile(), { pid: process.pid, secret, port });
+  if (o.port === undefined) { writeJson(screenFile(), { pid: process.pid, secret, port }); try { fs.unlinkSync(restFile()); } catch { /* none */ } }
   const close = () => new Promise((r) => { try { if (o.port === undefined && readJson(screenFile(), {}).pid === process.pid) fs.unlinkSync(screenFile()); } catch { /* gone */ } server.close(() => r(undefined)); server.closeAllConnections?.(); });
   return { server, port, newCode, close };
 }

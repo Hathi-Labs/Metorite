@@ -17,9 +17,12 @@ pub enum Tray {
 /// One line of the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said {
-    Tray { tray: Tray, line: String, paused: bool },
+    /// `screen` names the running screen. A new number means that the open window needs a new address.
+    Tray { tray: Tray, line: String, paused: bool, screen: u64 },
     Open(String),
     OpenFailed(String),
+    /// No new agent starts now, so the app can end.
+    Quit,
 }
 
 /// Read one line. A line that this app does not know changes nothing.
@@ -36,11 +39,13 @@ pub fn parse(line: &str) -> Option<Said> {
             },
             line: text("line").unwrap_or_default().chars().take(100).collect(),
             paused: v.get("paused").and_then(|x| x.as_bool()).unwrap_or(false),
+            screen: v.get("screen").and_then(|x| x.as_u64()).unwrap_or(0),
         }),
         "open" => Some(match (text("url"), text("error")) {
             (Some(u), _) => Said::Open(u.to_string()),
             (None, e) => Said::OpenFailed(e.unwrap_or("The screen did not open.").to_string()),
         }),
+        "quit" => Some(Said::Quit),
         _ => None,
     }
 }
@@ -52,9 +57,9 @@ pub struct Place {
     pub foreman: PathBuf,
 }
 
-/// The installer writes `engine.json` beside this app. A developer sets two variables.
+/// The installer writes `engine.json` beside this app. In a debug build, a developer can set two variables instead.
 pub fn place(dir: &Path, env: impl Fn(&str) -> Option<String>) -> Result<Place, String> {
-    if let Some(f) = env("FOREMAN_PROGRAM") {
+    if let Some(f) = env("FOREMAN_PROGRAM").filter(|_| cfg!(debug_assertions)) {
         let node = env("FOREMAN_NODE").unwrap_or_else(|| "node".into());
         return Ok(Place { node: node.into(), foreman: f.into() });
     }
@@ -76,8 +81,8 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Start the child and give each line to `on_line`. Returns when the child ends.
-    pub fn run(&self, place: &Place, mut on_line: impl FnMut(Said)) -> std::io::Result<()> {
+    /// Start the child and give each line to `on_line`. Returns when the child ends, and says if it wrote a line.
+    pub fn run(&self, place: &Place, mut on_line: impl FnMut(Said)) -> std::io::Result<bool> {
         let mut cmd = Command::new(&place.node);
         cmd.arg(&place.foreman).arg("follow").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)]
@@ -86,11 +91,13 @@ impl Engine {
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
         let mut child = cmd.spawn()?;
-        let (Some(input), Some(out)) = (child.stdin.take(), child.stdout.take()) else { return Ok(()) };
+        let (Some(input), Some(out)) = (child.stdin.take(), child.stdout.take()) else { return Ok(false) };
         *self.child.lock().unwrap() = Some((child, input));
+        let mut spoke = false;
         for line in BufReader::new(out).lines() {
             let Ok(line) = line else { break };
             if let Some(said) = parse(&line) {
+                spoke = true;
                 on_line(said);
             }
         }
@@ -98,7 +105,7 @@ impl Engine {
             drop(input);
             let _ = child.wait();
         }
-        Ok(())
+        Ok(spoke)
     }
 
     /// Send one word. False when no child runs.
@@ -117,11 +124,12 @@ mod tests {
     #[test]
     fn a_line_of_the_engine() {
         assert_eq!(
-            parse(r#"{"type":"tray","tray":"ask","line":"1 agent waits","paused":false,"running":1}"#),
-            Some(Said::Tray { tray: Tray::Ask, line: "1 agent waits".into(), paused: false })
+            parse(r#"{"type":"tray","tray":"ask","line":"1 agent waits","paused":false,"running":1,"screen":7}"#),
+            Some(Said::Tray { tray: Tray::Ask, line: "1 agent waits".into(), paused: false, screen: 7 })
         );
         assert_eq!(parse(r#"{"type":"open","url":"http://127.0.0.1:1/?c=x"}"#), Some(Said::Open("http://127.0.0.1:1/?c=x".into())));
         assert_eq!(parse(r#"{"type":"open","error":"No."}"#), Some(Said::OpenFailed("No.".into())));
+        assert_eq!(parse(r#"{"type":"quit"}"#), Some(Said::Quit));
         for bad in ["", "text", "{}", r#"{"type":"run","cmd":"x"}"#] {
             assert_eq!(parse(bad), None);
         }

@@ -7,18 +7,18 @@
 mod engine;
 mod gate;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use engine::{Engine, Said, Tray};
 use gate::{gate, is_engine, Go};
+use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::NewWindowResponse;
 use tauri::{include_image, AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
 
 const NAME: &str = "Metorite Foreman";
@@ -29,8 +29,12 @@ struct App {
     engine: Engine,
     pause: MenuItem<Wry>,
     paused: AtomicBool,
-    /// The person chose Quit. Only then does the app end.
+    /// The person chose Quit, and the engine did not yet say that no new agent starts.
     quitting: AtomicBool,
+    /// The running screen, as the engine names it.
+    screen: AtomicU64,
+    /// Why no engine can run at all.
+    broken: Mutex<Option<String>>,
     /// A person asked for the window, and the engine did not answer yet.
     wanted: AtomicBool,
     told_close: AtomicBool,
@@ -55,6 +59,9 @@ fn open(app: &AppHandle) {
         return;
     }
     let s = app.state::<App>();
+    if let Some(why) = s.broken.lock().unwrap().as_deref() {
+        return trouble(why);
+    }
     s.wanted.store(true, Ordering::SeqCst);
     s.engine.say("open"); // With no child, the next start of the engine asks again.
 }
@@ -65,12 +72,17 @@ fn browser(u: &Url) {
 
 fn window(app: &AppHandle, address: &str) {
     let s = app.state::<App>();
-    if !s.wanted.swap(false, Ordering::SeqCst) || app.get_webview_window(WINDOW).is_some() {
+    if !s.wanted.swap(false, Ordering::SeqCst) {
         return;
     }
     let Some(home) = Url::parse(address).ok().filter(is_engine) else {
-        return trouble(app, "Foreman gave an address that is not on this PC.");
+        return trouble("Foreman gave an address that is not on this PC.");
     };
+    // A new screen runs, and it does not know this window. The new address signs the window in again.
+    if let Some(w) = app.get_webview_window(WINDOW) {
+        let _ = w.navigate(home);
+        return;
+    }
     let (a, b) = (home.clone(), home.clone());
     let mut w = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(home))
         .title("Foreman")
@@ -102,41 +114,75 @@ fn window(app: &AppHandle, address: &str) {
             }
             let _ = w.set_focus();
         }
-        Err(e) => trouble(app, &format!("Windows could not open the window. {e}")),
+        Err(e) => trouble(&format!("Windows could not open the window. {e}")),
     }
 }
 
-fn trouble(app: &AppHandle, text: &str) {
-    app.dialog().message(text).title(NAME).kind(MessageDialogKind::Error).show(|_| {});
+/// Show one system dialog on its own thread, so that the engine line and the tray go on.
+fn ask(level: MessageLevel, title: &str, text: &str, buttons: MessageButtons, then: impl FnOnce(MessageDialogResult) + Send + 'static) {
+    let d = MessageDialog::new().set_level(level).set_title(title).set_description(text).set_buttons(buttons);
+    std::thread::spawn(move || then(d.show()));
+}
+
+fn trouble(text: &str) {
+    ask(MessageLevel::Error, NAME, text, MessageButtons::Ok, |_| {});
+}
+
+/// Two named buttons. The first one is the act.
+fn yes_or_no(level: MessageLevel, title: &str, text: &str, yes: &'static str, no: &str, act: impl FnOnce() + Send + 'static) {
+    ask(level, title, text, MessageButtons::OkCancelCustom(yes.into(), no.into()), move |r| {
+        if r == MessageDialogResult::Ok || r == MessageDialogResult::Custom(yes.into()) {
+            act();
+        }
+    });
 }
 
 fn quit(app: &AppHandle) {
-    let handle = app.clone();
-    app.dialog()
-        .message("The agents that work now go on to their end. No new agent starts on this PC until you open Foreman again.")
-        .title("Quit Foreman?")
-        .buttons(MessageDialogButtons::OkCancelCustom("Quit Foreman".into(), "Cancel".into()))
-        .show(move |yes| {
-            if yes {
-                let s = handle.state::<App>();
-                s.quitting.store(true, Ordering::SeqCst);
-                if !s.engine.say("quit") {
-                    handle.exit(0);
-                }
-                // The engine ends after the word, and `follow` then ends the app. This is the limit.
-                let late = handle.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(30));
-                    late.exit(0);
-                });
+    let app = app.clone();
+    yes_or_no(
+        MessageLevel::Info,
+        "Quit Foreman?",
+        "The agents that work now go on to their end. No new agent starts on this PC until you open Foreman again.",
+        "Quit Foreman",
+        "Cancel",
+        move || {
+            let s = app.state::<App>();
+            s.quitting.store(true, Ordering::SeqCst);
+            if !s.engine.say("quit") {
+                return not_paused(&app);
             }
-        });
+            // `heard` ends the app when the engine answers. This is the limit.
+            std::thread::sleep(Duration::from_secs(30));
+            not_paused(&app);
+        },
+    );
+}
+
+/// The person chose Quit, and the engine did not turn new agents off. The app never ends on a promise that it did not keep.
+fn not_paused(app: &AppHandle) {
+    if !app.state::<App>().quitting.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    yes_or_no(
+        MessageLevel::Warning,
+        "Foreman could not pause",
+        "New agents can still start on this PC. To stop them, keep Foreman open and try again in a minute.",
+        "Quit anyway",
+        "Keep it open",
+        move || app.exit(0),
+    );
 }
 
 fn heard(app: &AppHandle, said: Said) {
     let s = app.state::<App>();
     match said {
-        Said::Tray { tray, line, paused } => {
+        Said::Tray { tray, line, paused, screen } => {
+            let old = s.screen.swap(screen, Ordering::SeqCst);
+            if screen != 0 && screen != old && app.get_webview_window(WINDOW).is_some() {
+                s.wanted.store(true, Ordering::SeqCst);
+                s.engine.say("open");
+            }
             s.paused.store(paused, Ordering::SeqCst);
             let _ = s.pause.set_text(if paused { "Take new agents" } else { "Pause new agents" });
             let _ = s.pause.set_enabled(true);
@@ -146,7 +192,12 @@ fn heard(app: &AppHandle, said: Said) {
         Said::Open(address) => window(app, &address),
         Said::OpenFailed(why) => {
             if s.wanted.swap(false, Ordering::SeqCst) {
-                trouble(app, &why);
+                trouble(&why);
+            }
+        }
+        Said::Quit => {
+            if s.quitting.swap(false, Ordering::SeqCst) {
+                app.exit(0);
             }
         }
     }
@@ -172,13 +223,12 @@ fn follow(app: AppHandle, place: engine::Place) {
             }
             heard(&app, said);
         });
-        if s.quitting.load(Ordering::SeqCst) {
-            return app.exit(0);
-        }
+        not_paused(&app);
         let _ = s.pause.set_enabled(false);
         show(&app, Tray::Problem, "Foreman does not answer. It tries again.");
-        if r.is_err() && s.wanted.swap(false, Ordering::SeqCst) {
-            trouble(&app, &format!("Foreman could not start {}. Install Node, or install Foreman again from Metorite.", place.node.display()));
+        // No line came: the program is not there, or it is broken. A person who waits for the window must hear it.
+        if !matches!(r, Ok(true)) && s.wanted.swap(false, Ordering::SeqCst) {
+            trouble(&format!("Foreman could not start with {}. Install Foreman again from Metorite.", place.node.display()));
         }
         wait = if began.elapsed() > Duration::from_secs(60) { 1 } else { (wait * 2).min(60) };
         std::thread::sleep(Duration::from_secs(wait));
@@ -194,7 +244,6 @@ fn main() {
                 open(app);
             }
         }))
-        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(move |app| {
             let first = MenuItem::with_id(app, "open", "Open Foreman", true, None::<&str>)?;
@@ -206,6 +255,8 @@ fn main() {
                 pause,
                 paused: AtomicBool::new(false),
                 quitting: AtomicBool::new(false),
+                screen: AtomicU64::new(0),
+                broken: Mutex::new(None),
                 wanted: AtomicBool::new(!hidden),
                 told_close: AtomicBool::new(false),
                 size: Mutex::new(None),
@@ -239,7 +290,10 @@ fn main() {
                 }
                 Err(why) => {
                     show(&handle, Tray::Problem, "Foreman is not complete");
-                    trouble(&handle, &why);
+                    if !hidden {
+                        trouble(&why);
+                    }
+                    *handle.state::<App>().broken.lock().unwrap() = Some(why);
                 }
             }
             Ok(())

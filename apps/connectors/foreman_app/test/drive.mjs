@@ -62,6 +62,15 @@ try {
   assert.equal(p.url(), `http://127.0.0.1:${screen}/`);
   assert.equal(b.contexts()[0].pages().length, 1);
   say('the window stays on the screen, and no second window opens');
+  const stop = () => execFileSync(process.execPath, [program, 'screen', '--stop'], { env, stdio: 'ignore' });
+  const cookie = async () => (await b.contexts()[0].cookies(`http://127.0.0.1:${screen}/`)).find((c) => c.name === 'foreman_screen')?.value;
+  const before = await cookie();
+  stop();
+  execFileSync(process.execPath, [program, 'open'], { env: { ...env, FOREMAN_NO_BROWSER: '1' }, stdio: 'ignore' });
+  await until('a new sign-in of the open window', async () => { const c = await cookie(); return c && c !== before; });
+  await until('the state in the same window', () => p.evaluate(async () => (await fetch('/api/state')).status === 200));
+  assert.equal(b.contexts()[0].pages().length, 1);
+  say('a new screen started, and the open window signed in again by itself');
   await b.close();
 
   const close = () => ps(`(Get-Process -Id ${app.pid}).CloseMainWindow()`);

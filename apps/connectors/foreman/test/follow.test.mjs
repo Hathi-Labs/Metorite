@@ -70,6 +70,7 @@ test('the app starts it: a tray line, an address that works one time, pause, res
     assert.equal(fs.existsSync(off), false);
     a.send('nonsense');
     a.send('quit'); assert.equal(await a.gone, 0, a.err());
+    assert.deepEqual(a.lines.at(-1), { type: 'quit' }, 'the app ends only after this line');
     assert.equal(fs.readFileSync(off, 'utf8'), 'quit', 'no new agent starts until the app opens again');
 
     const b = app(sb, port);
@@ -85,6 +86,27 @@ test('the app starts it: a tray line, an address that works one time, pause, res
     c.send('quit'); await c.gone;
     assert.equal(fs.readFileSync(off, 'utf8'), '');
   } finally { a.ch.kill(); sb.run(['screen', '--stop'], { env: { FOREMAN_SCREEN_PORT: String(port) } }); sb.cleanup(); }
+});
+
+test('a stopped screen stays stopped until the person opens it, and the app hears of the new one', { timeout: 60000 }, async () => {
+  const sb = sandbox();
+  const port = await freePort();
+  const ch = spawn(process.execPath, ['--input-type=module', '-e', `const { follow } = await import(${JSON.stringify(new URL('../src/screen/follow.mjs', import.meta.url).href)}); await follow({ everyMs: 300 }); process.exit(0);`], { env: { ...sb.env, FOREMAN_SCREEN_PORT: String(port) }, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+  const lines = []; let rest = '';
+  ch.stdout.on('data', (d) => { rest += d; const p = rest.split('\n'); rest = /** @type {string} */ (p.pop()); for (const l of p) lines.push(JSON.parse(l)); });
+  const tray = () => lines.filter((l) => l.type === 'tray').at(-1);
+  const stop = () => sb.run(['screen', '--stop'], { env: { FOREMAN_SCREEN_PORT: String(port) } });
+  try {
+    const one = await until(() => tray() && tray().screen, 20000);
+    assert.equal(stop().code, 0);
+    await until(() => tray().tray === 'problem', 20000);
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.match(tray().line, /was stopped/, 'an update can be at work, so nothing starts the old files');
+    ch.stdin.write('open\n');
+    await until(() => lines.some((l) => l.type === 'open' && l.url), 20000);
+    const two = await until(() => tray().tray !== 'problem' && tray().screen, 20000);
+    assert.notEqual(two, one, 'the open window must get a new address');
+  } finally { ch.stdin.end(); await new Promise((r) => { ch.on('exit', r); if (ch.exitCode !== null) r(0); }); stop(); sb.cleanup(); }
 });
 
 test('the tray question needs the cookie of a visit', { timeout: 60000 }, async () => {

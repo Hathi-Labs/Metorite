@@ -39,6 +39,13 @@ def test_the_app_starts_only_the_engine() -> None:
     assert len(re.findall(r"Command::new\(", code)) == 1
     assert "Command::new(&place.node)" in code
     assert "screen.json" not in code, "the app never reads the secret of the screen"
+    # A release build takes the engine from `engine.json` only, never from a variable.
+    assert 'env("FOREMAN_PROGRAM").filter(|_| cfg!(debug_assertions))' in code
+
+
+def test_no_plugin_puts_its_own_confirm_into_the_page() -> None:
+    # The dialog plugin replaces `window.confirm` with a function that always reads as yes.
+    assert "tauri-plugin-dialog" not in (APP / "Cargo.toml").read_text(encoding="utf-8")
 
 
 def test_each_address_goes_through_the_gate() -> None:

@@ -2394,7 +2394,7 @@ The owner approved the design on 2026-12-30: "approved, build it with Tauri, Win
 - The X closes the window and ends its browser, so a hidden app needs little memory. The tray icon stays. One time after each start, a notice says that Foreman still runs.
 - Minimize sends the window to the taskbar, as with each other program.
 - The tray icon has four states: ready, needs you, a problem, and paused. Its menu holds Open Foreman, Pause new agents and Quit Foreman.
-- Quit ends the app and the watcher starts no new agent. The agents that work go on to their end.
+- Quit ends the app and the watcher starts no new agent. The agents that work go on to their end. The app ends only after the engine confirms the pause. If it does not, a dialog says so.
 - A second start of the app shows the first window.
 
 ### 21.5 The automatic update
@@ -2404,10 +2404,21 @@ The owner approved the design on 2026-12-30: "approved, build it with Tauri, Win
 1. **A release.** A change of the version on `main` starts one workflow. It builds both parts, signs the update file, and makes the release `foreman-<version>`.
 2. **Metorite serves it.** The app of Metorite serves the update file, its signature and the files. A machine downloads only from the Metorite that it is connected to.
 3. **A machine learns of it.** The answer of each sync holds `latest`, a version and nothing more. A machine with no sync looks one time in 24 hours. The server can only say "look now".
-4. **A machine checks it.** The public key is in the program that already runs. A wrong signature, an older version, a replay or a wrong hash changes nothing.
+4. **A machine checks it.** The public keys are in the program that already runs, and they sign no other product. A wrong signature or a wrong hash changes nothing.
 5. **It waits for a quiet moment.** The swap happens only when no agent works. A person can press Update now.
-6. **It swaps and proves.** The old program stays in `app.old`. The new one must start and complete one sync in 2 minutes. If not, the old one comes back, and this version is not tried again.
+6. **It swaps and proves.** The old program stays in `app.old`. The new one must start and answer in 2 minutes. If not, the old one comes back, and this version is not tried again. A failed sync with no network is no fault of the version, so it does not count.
 7. **It tells the person.** One line in the window says the version and the time. No question comes up.
+
+The signed update file must hold these facts, and a machine refuses it without them:
+
+- **The product** `foreman`, so a signed Tally installer never passes.
+- **The platform of each file**, with a relative path inside the program folder, its size and its sha256.
+- **The version and the date.** A machine saves the highest version that it verified, and it refuses each lower one, also after a return to `app.old`.
+
+Two limits that we accept:
+
+- The server can hold an update back. The window says "This Foreman is old" when the last verified date is more than 60 days ago.
+- The first install trusts Metorite, because the install command comes from there. The signature starts with the first update.
 
 - `foreman config autoUpdate off` stops it. The row of the machine in Metorite then says "Update the Foreman".
 - **The pinned key ships empty, and an empty key turns updates off.** The private key is never in the repo and never on the server of Metorite.
