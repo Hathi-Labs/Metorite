@@ -1200,12 +1200,16 @@ then ran 10 to 50 times slower than on GitHub.
 |---|---|---|
 | `metorite-maint-reaper.timer` | Each 30 minutes | `reaper.py`: stops a left test stack, a left wait loop and a left `pytest`. It removes no worktree. |
 | `metorite-maint-sweep.timer` | 08:00 UTC each day | `sweep.py --mine`: removes merged worktrees and branches. Never in a merge freeze. |
+| `metorite-maint-stalled.timer` | 10:30 UTC each day | `stalled.py`: reports the work that stopped on this machine. It deletes nothing. |
 
 - Each run fetches `main` and runs the code of that commit. It never runs a
   file of `~/Metorite`, so an old checkout does no harm.
 - The output of the last run is `~/.local/state/metorite/maint/<job>.log`.
 - Each run adds one line to `runs.tsv` in the same folder. To read the last
   line of each job, run `python3 ~/.local/lib/metorite/maint.py status`.
+- `stalled.py` adds one comment a day at most to task 7194, and only when the
+  rows changed. It needs the box token (§5.2). A job that did not run is a
+  row of the report. The full list is `stalled.log`.
 - To keep a worktree at every run, lock it: `git worktree lock <path>`.
 
 Install the timers. The first run of a job on a machine is a dry run, and
@@ -1221,6 +1225,8 @@ python3 ~/.local/lib/metorite/maint.py run reaper --dry # read the list
 python3 ~/.local/lib/metorite/maint.py enable reaper
 python3 ~/.local/lib/metorite/maint.py run sweep --dry  # read the list. It can take 20 minutes
 python3 ~/.local/lib/metorite/maint.py enable sweep
+python3 ~/.local/lib/metorite/maint.py run stalled --dry
+python3 ~/.local/lib/metorite/maint.py enable stalled
 ```
 
 To stop a timer, run `python3 ~/.local/lib/metorite/maint.py disable <job>`.
