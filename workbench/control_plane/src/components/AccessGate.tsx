@@ -12,6 +12,8 @@
  * sentence.
  */
 
+import { useState } from "react";
+
 import Icon from "@/components/Icon";
 import { usePathname } from "next/navigation";
 import { useSession } from "next-auth/react";
@@ -43,6 +45,8 @@ function RouteGate({ children }: { children: React.ReactNode }) {
   // The display name of the session greets an org-less person (task 6341).
   // `AppShell` reads the same session, so a provider is always above.
   const { data: session } = useSession();
+  // SGN-4d-2: the person pressed Join, so an invited row can be of that press.
+  const [joining, setJoining] = useState(false);
 
   // Don't flash "no access" before the first resolution lands.
   if (loading) return <>{children}</>;
@@ -72,26 +76,40 @@ function RouteGate({ children }: { children: React.ReactNode }) {
   // "Create my company" and "I was invited" are false for them. They read the
   // screen of their own state. `AppShell` draws no app around it, because
   // `isOrgless` is true for each of these states.
+  //
+  // ⚠️ One case waits. A press on Join can end with an invited row, such as when
+  // no seat is free. "Sign in again to open it" is false then, so the join screen
+  // stays with its own words (`staysWhenInvited`). A reload shows the invited
+  // screen, because nothing of the press is left (§7 of the spec).
   const closed = closedState(access);
-  if (closed) {
+  const joinStays = joining && closed === "invited";
+  if (closed && !joinStays) {
     return <MembershipStateScreen state={closed} company={access.membership_company} email={access.email ?? ""} />;
   }
 
   if (isOrgless(access)) {
     const email = access.email ?? "";
-    const noCompany = (line?: React.ReactNode) => (
+    const noCompany = (extra?: Pick<Partial<React.ComponentProps<typeof NoMembership>>, "notice" | "onCheckAgain">) => (
       <NoMembership
         email={email}
         name={session?.user?.name}
         onCheckAgain={() => checkAccessAgain(refresh)}
-        notice={line}
+        {...extra}
       />
     );
     // SGN-4d-2: the gateway says `none` only with the landing on, for a person
     // with no member row. That person can join by the mail domain. With the
     // landing off the state is null: no request goes out, and nothing waits.
-    if (access.membership_state !== "none") return noCompany();
-    return <JoinCompany key={email} email={email} onOpen={() => checkAccessAgain(refresh)} noCompany={noCompany} />;
+    if (access.membership_state !== "none" && !joinStays) return noCompany();
+    return (
+      <JoinCompany
+        key={email}
+        email={email}
+        onOpen={() => checkAccessAgain(refresh)}
+        onStay={setJoining}
+        noCompany={noCompany}
+      />
+    );
   }
 
   if (canSeePath(access, pathname)) return <>{children}</>;

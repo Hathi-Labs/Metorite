@@ -92,9 +92,9 @@ test("a double press sends one request, and each other act is off", async ({ pag
   await join.evaluate((b: HTMLButtonElement) => { b.click(); b.click(); });
   await expect(page.getByRole("button", { name: "Join Beta Works" })).toBeDisabled();
   free();
-  await expect(h1(page)).toHaveText("Acme Labs has no free seat for you yet");
+  await expect(h1(page)).toHaveText("There is no free seat for you yet");
   // The heading takes the focus, because the act that had it is gone.
-  await expect(h1(page).locator("span")).toBeFocused();
+  await expect(h1(page)).toBeFocused();
   expect(calls.joins).toEqual([{ company: ACME.id }]);
   await page.getByRole("button", { name: "Check again" }).click();
   await expect.poll(() => calls.joins.length).toBe(2);
@@ -126,7 +126,90 @@ test("a fault never reads as no company, and the second one lets the person go o
   await page.getByRole("button", { name: "Try again" }).click();
   await page.getByRole("button", { name: "Continue without this check" }).click();
   await expect(page.getByText(NO_COMPANY)).toBeVisible();
+  await expect(page.getByText("We could not check for your company. It may be here already.")).toBeVisible();
+  await expect(h1(page)).toBeFocused();
   expect(calls.list).toBe(2);
+});
+
+test("Check again on the no-company screen reads the list too, and nothing else does", async ({ page }) => {
+  let here = false;
+  const calls = await open(page, { list: (route) => route.fulfill({ json: here ? LIST : { answer: "none" } }) });
+  const again = page.getByRole("button", { name: /Check again/ });
+  await expect(again).toBeVisible({ timeout: 60_000 });
+  await again.click();
+  await expect.poll(() => calls.list).toBe(2);
+  await expect(page.getByText(/Still no access/)).toBeVisible();
+  here = true;
+  await again.click();
+  await expect(h1(page)).toHaveText("You have an @acmelabs.com address");
+  await expect(h1(page)).toBeFocused();
+  expect(calls.list).toBe(3);
+});
+
+// The app reads the access each two minutes. After these words the person holds an
+// invited row, and "Sign in again to open it" would send them around in a circle.
+const row = (membership_state: string) => ({ ...NOBODY, membership_state, membership_company: "Acme Labs" });
+/** Let the clock of the page pass the next access read, and wait for its answer. */
+async function nextRead(page: Page) {
+  const read = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/auth/me");
+  await page.clock.fastForward(121_000);
+  await read;
+}
+
+for (const [word, title] of [
+  ["seat-waiting", "There is no free seat for you yet"],
+  ["try-again", "We could not finish this now"],
+  ["ask-admin", "Only an admin can let you in"],
+]) {
+  test(`the answer ${word} stays when the access read says invited`, async ({ page }) => {
+    let me: unknown = NOBODY;
+    await page.clock.install();
+    await open(page, {
+      me: () => me,
+      join: async (route) => {
+        me = row("invited");
+        await route.fulfill({ json: { join: word } });
+      },
+    });
+    await page.getByRole("button", { name: "Join Acme Labs" }).click({ timeout: 60_000 });
+    await expect(h1(page)).toHaveText(title);
+    await nextRead(page);
+    await nextRead(page);
+    await expect(h1(page)).toHaveText(title);
+    await expect(page.getByText(/You are invited/)).toHaveCount(0);
+    // A reload forgets the press. The spec names this limit in §7.
+    await page.reload();
+    await expect(page.getByText(/You are invited to Acme Labs/)).toBeVisible({ timeout: 60_000 });
+  });
+}
+
+for (const [state, after, seen] of [
+  ["active", MEMBER, null],
+  ["suspended", row("suspended"), /paused|suspended/i],
+  ["removed", row("removed"), /removed|no longer/i],
+] as const) {
+  test(`the join screen leaves when the person becomes ${state}`, async ({ page }) => {
+    let me: unknown = NOBODY;
+    await page.clock.install();
+    await open(page, { me: () => me });
+    await page.getByRole("button", { name: "Join Acme Labs" }).click({ timeout: 60_000 });
+    await expect(h1(page)).toHaveText("There is no free seat for you yet");
+    me = after;
+    await nextRead(page);
+    await expect(page.locator("[data-join]")).toHaveCount(0);
+    await expect(seen ? page.getByText(seen).first() : page.getByRole("navigation").first()).toBeVisible({ timeout: 60_000 });
+  });
+}
+
+test("a person who is invited and pressed nothing reads the invited screen", async ({ page }) => {
+  let me: unknown = NOBODY;
+  await page.clock.install();
+  await open(page, { me: () => me });
+  await expect(page.getByRole("button", { name: "Join Acme Labs" })).toBeVisible({ timeout: 60_000 });
+  me = row("invited");
+  await nextRead(page);
+  await expect(page.getByText(/You are invited to Acme Labs/)).toBeVisible();
+  await expect(page.locator("[data-join]")).toHaveCount(0);
 });
 
 for (const answer of ["none", "off", "sign-in-again"]) {

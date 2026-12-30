@@ -19,7 +19,7 @@ describe("the line of the sign-up form", () => {
 
   it("names one company, or counts more, and links to the join screen", () => {
     const one = line(co("a", "Acme <Labs>"));
-    expect(one).toContain("Acme &lt;Labs&gt; lets people with your address join.");
+    expect(one).toContain("<bdi>Acme &lt;Labs&gt;</bdi> lets people with your address join.");
     expect(one).toMatch(/<a [^>]*href="\/"[^>]*>/);
     expect(one).not.toContain("o@acme.example");
     expect(line(co("a", "A"), co("b", "B"))).toContain("2 companies here let people with your address join.");

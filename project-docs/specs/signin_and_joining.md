@@ -38,10 +38,15 @@ migration and no screen. ⚠️ The proof claim needs
 The tests are `tests/unit/test_domain_join_r8.py` (R8), `cp/lib/signinJoin.test.ts`
 and `cp/lib/signinClaims.test.ts`.
 
-SGN-4d-2, the join screen, is BUILT and dark behind the same two flags (task 6947,
+SGN-4d-2, the join screen, is BUILT behind the same two flags (task 6947,
 2026-12-30). It has no migration. §3.2 holds what it draws. The tests are
 `cp/lib/joinCompany.test.ts`, `cp/components/onboarding/joinCompany.test.tsx`,
 `cp/app/signup/joinInstead.test.tsx` and `cp/e2e/join-company.spec.ts`.
+
+⚠️ SGN-4d-2 is not fully dark with one flag. With the landing on
+and `DOMAIN_JOIN_ORGS` empty, as on Aroh, no person can join, but one thing changes.
+A person with no company waits for one more read before the no-company screen. A
+fault of that read shows the fault screen before "Start my company".
 
 Ishaan approved the build of SGN-8 (task 6621) on 2026-12-27. It is built dark
 behind `OPERATOR_PROVISION_BOTH_PLANES`, and no box has the flag on. The checks
@@ -194,11 +199,12 @@ A founder with `priya@gmail.com` gets the same flow with no domain line.
 so no request goes out and the screen of today draws at once.
 
 - **It reads the list once, when it opens.** It reads again only after a press. While the answer waits, it draws nothing for 300 ms, and then one line. It never draws the no-company screen first.
-- **`none` and `off` give the no-company screen**, unchanged. `sign-in-again` gives the same screen with one more line (§4.3).
-- **A fault has its own screen.** It says that we could not check, and it offers **Try again**. It offers no new company. After a second fault it also offers **Continue without this check**, which opens the no-company screen. A fault that stays must not lock a person out of the screen of today. `/signup` also opens by its address.
+- **`none` and `off` give the no-company screen**, unchanged. `sign-in-again` gives the same screen with one more line (§4.3). **Check again** on it reads the access, and then the list.
+- **A fault has its own screen.** It says that we could not check, and it offers **Try again**. It offers no new company. After a second fault it also offers **Continue without this check**, which opens the no-company screen. One more line there says that the company may be here already. A fault that stays must not lock a person out of the screen of today. `/signup` also opens by its address.
 - **Each word of a press has its own text and one main act.** A press after a lost answer ends well, because the gateway answers with the row that the first press wrote. After `open`, the screen reads `/auth/me` again, and the company opens in the same session.
 - **The sign-up form has one line, "Join instead"**, for a person whom a company lets in. It stands under the main act. A fault draws no line, and it stops no sign-up.
-- ⚠️ **The app reads the access again every two minutes.** After `seat-waiting` or `try-again` the person holds an invited row. So the invited screen of §3.5 can take the place of the word.
+- ⚠️ **The app reads the access again every two minutes, and the join screen stays after a press.** `seat-waiting`, `try-again` and `ask-admin` can leave an invited row. The invited screen of §3.5 would then say "Sign in again to open it", which is false. The join screen leaves when the person becomes active, suspended or removed. A person who pressed nothing gets the invited screen. A reload forgets the press (§7).
+- **A word can be about another company.** A person can hold a row in company A and press on company B. The gateway then answers for the row that the person holds. So the texts of `open`, `seat-waiting` and `try-again` name no company. The text of `ask-admin` names the owner of B, and that owner cannot help with a row in another company.
 
 **Why one press.** Notion asks the person in the same way. The press also
 stops one early claimer from taking each later colleague with no choice
@@ -629,7 +635,7 @@ names the effects of §4.8.
 
 | Flag | Kind | What it gates | Who decides the flip |
 |---|---|---|---|
-| `SIGNIN_LANDING_ENABLED` | Deployment, on the control plane and the gateway | The landing call on each sign-in, the proof of the address, and the `membership_state` screens | Ishaan for Aroh. The owner for Metorite |
+| `SIGNIN_LANDING_ENABLED` | Deployment, on the control plane and the gateway | The landing call on each sign-in, the proof of the address, and the `membership_state` screens. Also one read of the join list for a person with no company, with the join off too. A fault of that read shows the fault screen before the no-company screen | Ishaan for Aroh. The owner for Metorite |
 | `DOMAIN_JOIN_ORGS` | Per org, in `flag_registry.py` | The domain control in Settings, and case 6 | The same |
 | `SIGNUP_DOMAIN_CLAIM_ENABLED` | Deployment, on the gateway only | The domain line on the new company form, and the claim at creation. ⚠️ **It goes on last.** The line promises a join, so SGN-4 is live, `SIGNIN_LANDING_ENABLED` is on and `DOMAIN_JOIN_ORGS` is `*`. The gateway checks the two flags. With one of them off, it offers no line and writes no claim, because no list of ids can hold a company that does not exist yet. No code checks SGN-4. ⚠️ **The seats go first too.** SGN-6 gives a new company 5 seats, so production serves SGN-6 and `SEAT_WAITING_ORGS` is `*` before this flip. Without them, a colleague with no free seat gets a plain refusal. No code checks that. ⚠️ **This flag makes risk 10 of §10 the default.** A second company on one domain claims it with no deliberate act, and the request queue of the first company then stops. The founder is not told, because the words would name another customer. Read risk 10 before the flip | The same |
 | `SEAT_WAITING_ORGS` | Per org, in `flag_registry.py` | The `seat-waiting` code, the waiting card and the admin's count | The same |
@@ -642,11 +648,12 @@ SGN-4e are live first too, because the switch promises a join. No code checks th
 So the person who flips the flag checks it. A session that opened before the
 landing flip holds no such proof, so wait for the old sessions to end.
 
-Three more conditions hold for the flip of `DOMAIN_JOIN_ORGS`.
+Four more conditions hold for the flip of `DOMAIN_JOIN_ORGS`.
 
-- **The owner decided on the age of a proof** (§4.3). Today a proof is good for as long as the session.
-- **The Console runs the release of SGN-4d-1 first.** An older Console has no `POST /registry/resolve/check`, so each list of companies would be a 503. A person whom a company lets in would then read the fault screen, and never the list.
+- **The owner must decide on the age of a proof** (§4.3). Today a proof is good for as long as the session.
+- **The Console runs the release of SGN-4d-1 first.** An older Console has no `POST /registry/resolve/check`, so each list that holds a company would be a 503. A list with no company asks no Console. A person whom a company lets in would then read the fault screen, and never the list.
 - **The workbench runs the release of SGN-4d-2.** An older one draws no join screen, and the switch in Settings would promise a join that nobody can press.
+- **`SEAT_WAITING_ORGS` lists the company first.** A join can find no free seat, and it leaves an invited row. After a reload the person reads "You are invited to Acme Labs. Sign in again to open it." That is not true while no seat is free. With the flag on, the next sign-in gives the waiting card of SGN-7, which is true and has its own **Check again**. With it off, the join answers `ask-admin`, and the next sign-in tells the person to ask an admin for an invite. The 5 seats of SGN-6 make this rare, and they do not prevent it.
 
 The seat default of SGN-6 is a setting, not a flag. `GATEWAY_OPERATOR_ACTS`
 exists and holds the hand doors of SGN-9.

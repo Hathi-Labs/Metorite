@@ -8,13 +8,15 @@
  *
  * - No list and no join here: the no-company screen of before, unchanged.
  * - A session with no proof of its address: the same screen, with one more line.
+ *   "Check again" on it reads the list too, so a company that opens later shows.
  * - A fault: its own screen. It never says that no company is here, and it does
  *   not offer to make one. ⚠️ After a second fault the person can go on without
  *   the list. A fault that stays, such as an older Console, must not take away
  *   the screen of before. `/signup` also opens by its address, as before.
  *
  * The name of a company and the address of its owner come from another company.
- * React draws them as text, and no link and no `title` holds them.
+ * React draws them as text, each in its own `<bdi>`, and no link and no `title`
+ * holds them.
  *
  * One component for both brands, as `MembershipStateScreen.tsx`. The rules and
  * the words are in `lib/joinCompany.ts`.
@@ -30,7 +32,7 @@ import { OnboardingAct } from "@/components/onboarding/OnboardingAct";
 import { ClassicCard, OnboardingFrame } from "@/components/onboarding/OnboardingFrame";
 import Button from "@/components/ui/Button";
 import { onboardingFrameOn } from "@/lib/designRefresh";
-import { FIRST_STATE, joinActs, READING, wordCopy, type JoinState, type OpenCompany } from "@/lib/joinCompany";
+import { FIRST_STATE, joinActs, READING, staysWhenInvited, wordCopy, type JoinState, type OpenCompany } from "@/lib/joinCompany";
 import { offersSignup, useSignupOpen } from "@/lib/signupStatus";
 
 /** A fast answer shows no words before it (DESIGN_SYSTEM.md §11, M2). */
@@ -71,6 +73,30 @@ function ErrorLine({ children }: { children: string | null }) {
   return children && <p role="alert" className="pt-1 text-center text-xs text-destructive">{children}</p>;
 }
 
+/** The address of an owner. A long one breaks before the `@`, not in the domain. */
+function OwnerAddress({ owner }: { owner: string }) {
+  const at = Math.max(owner.lastIndexOf("@"), 0);
+  return <bdi>{owner.slice(0, at)}<wbr />{owner.slice(at)}</bdi>;
+}
+
+/** One text of `wordCopy`, with the company that the person pressed in it. */
+function CompanyWords({ text, company }: { text: string; company: OpenCompany }) {
+  return text.split(/(\{name\}|\{owner\})/).map((part, i) => {
+    if (part === "{name}") return <bdi key={i}>{company.name}</bdi>;
+    if (part === "{owner}") return <OwnerAddress key={i} owner={company.owner} />;
+    return part;
+  });
+}
+
+/** The line after "Continue without this check". The no-company screen may be wrong. */
+export function UncheckedLine() {
+  return (
+    <p data-unchecked="" className="mx-auto mb-4 mt-4 max-w-md text-balance text-center text-sm text-muted-foreground">
+      We could not check for your company. It may be here already.
+    </p>
+  );
+}
+
 /** The one line that a session with no proof adds to the no-company screen. */
 export function SignInAgainLine({ email }: { email: string }) {
   const { leaving, error, again } = useAccountActs(email);
@@ -105,9 +131,9 @@ function CompanyRow({ company, only, busy, disabled, onJoin }: { company: OpenCo
   const { name, owner, members } = company;
   return (
     <li className="rounded-lg border border-border p-4 text-left">
-      <h2 className="text-sm font-semibold text-foreground [overflow-wrap:anywhere]">{name}</h2>
+      <h2 className="text-sm font-semibold text-foreground [overflow-wrap:anywhere]"><bdi>{name}</bdi></h2>
       <p className="mb-3 mt-1 text-xs text-muted-foreground">
-        <span className="block [overflow-wrap:anywhere]">Owner: {owner}</span>
+        <span className="block [overflow-wrap:anywhere]">Owner: <OwnerAddress owner={owner} /></span>
         <span className="block">{members === 1 ? "1 member" : `${members} members`}</span>
       </p>
       <OnboardingAct
@@ -118,7 +144,8 @@ function CompanyRow({ company, only, busy, disabled, onJoin }: { company: OpenCo
         disabled={disabled}
         onClick={onJoin}
       >
-        {name.length > NAME_ON_ACT ? "Join" : `Join ${name}`}
+        {/* One span: the act is a flex row, and its gap would stand before the name. */}
+        <span>Join{name.length > NAME_ON_ACT ? null : <> <bdi>{name}</bdi></>}</span>
       </OnboardingAct>
     </li>
   );
@@ -136,27 +163,22 @@ export function JoinCompanyView({ state, email, signupOpen, on }: { state: JoinS
   const account = useAccountActs(email);
   const { view, companies, busy } = state;
   const off = busy !== null || account.leaving !== null;
-  // The control that had the focus is gone after a press, so the heading takes it.
-  const heading = useRef<HTMLSpanElement>(null);
-  const first = useRef(view);
-  useEffect(() => {
-    if (first.current !== view) heading.current?.focus();
-  }, [view]);
 
-  let title: string;
-  let next: string;
+  let title: ReactNode;
+  let next: ReactNode;
   let icon = "Building2";
   let acts: ReactNode;
   let create = false;
   if (view.at === "word") {
-    const copy = wordCopy(view.word, view.company);
+    const copy = wordCopy(view.word);
     const run = {
       press: () => on.press(view.company),
       back: on.back,
       read: on.read,
       "sign-in": account.again,
     }[copy.act];
-    ({ title, next } = copy);
+    title = <CompanyWords text={copy.title} company={view.company} />;
+    next = <CompanyWords text={copy.next} company={view.company} />;
     icon = view.word === "seat-waiting" || view.word === "requested" ? "Clock" : "Info";
     acts = (
       <>
@@ -202,7 +224,7 @@ export function JoinCompanyView({ state, email, signupOpen, on }: { state: JoinS
   }
 
   const head = (
-    <span ref={heading} tabIndex={-1} className="block text-balance [overflow-wrap:anywhere]">
+    <span className="block text-balance [overflow-wrap:anywhere]">
       {title}
     </span>
   );
@@ -256,13 +278,16 @@ export function JoinCompanyView({ state, email, signupOpen, on }: { state: JoinS
 export function JoinCompany({
   email,
   onOpen,
+  onStay,
   noCompany,
 }: {
   email: string;
   /** Read the access again. It throws when nobody could answer (`checkAccessAgain`). */
   onOpen: () => Promise<void>;
-  /** The no-company screen, with the line of a session with no proof, or without it. */
-  noCompany: (line: ReactNode) => ReactNode;
+  /** Says if this screen stays when the access read says `invited` (`staysWhenInvited`). */
+  onStay: (stay: boolean) => void;
+  /** The no-company screen, with what this screen adds to it. */
+  noCompany: (extra: { notice: ReactNode; onCheckAgain: () => Promise<void> }) => ReactNode;
 }) {
   const [state, setState] = useState<JoinState>(FIRST_STATE);
   const signupOpen = useSignupOpen();
@@ -273,7 +298,36 @@ export function JoinCompany({
     void on.read();
   }, [on]);
 
-  if (state.view.at === "wait") return <JoinWait />;
-  if (state.view.at === "none") return noCompany(state.view.signInAgain ? <SignInAgainLine email={email} /> : null);
+  const stay = staysWhenInvited(state);
+  useEffect(() => {
+    onStay(stay);
+    return () => onStay(false);
+  }, [stay, onStay]);
+
+  // The control that had the focus is gone when the view changes, so the heading
+  // takes it. Not after the wait, because no person pressed. Not from one
+  // no-company screen to the next, because the control is still there.
+  const { view } = state;
+  const before = useRef(view);
+  useEffect(() => {
+    const from = before.current;
+    before.current = view;
+    if (from === view || from.at === "wait" || (from.at === "none" && view.at === "none")) return;
+    const heading = document.querySelector("h1");
+    heading?.setAttribute("tabindex", "-1");
+    heading?.focus();
+  }, [view]);
+
+  if (view.at === "wait") return <JoinWait />;
+  if (view.at === "none") {
+    const lines = { "sign-in": <SignInAgainLine email={email} />, unchecked: <UncheckedLine /> };
+    return noCompany({
+      notice: view.note && lines[view.note],
+      onCheckAgain: async () => {
+        await onOpen();
+        await on.read();
+      },
+    });
+  }
   return <JoinCompanyView state={state} email={email} signupOpen={offersSignup(signupOpen)} on={{ ...on, press: (company) => void on.press(company, onOpen) }} />;
 }

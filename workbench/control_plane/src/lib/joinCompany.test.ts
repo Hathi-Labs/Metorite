@@ -3,7 +3,7 @@
 // browser is in `e2e/join-company.spec.ts`.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { FIRST_STATE, joinActs, pressJoin, readCompanies, wordCopy, type JoinState, type PressWord } from "./joinCompany";
+import { FIRST_STATE, joinActs, pressJoin, readCompanies, staysWhenInvited, wordCopy, type JoinState, type PressWord } from "./joinCompany";
 
 const ACME = { id: "org-1", name: "Acme Labs", owner: "priya@acme.example", members: 12 };
 const BETA = { id: "org-2", name: "Beta", owner: "b@acme.example", members: 1 };
@@ -96,7 +96,7 @@ describe("the acts", () => {
     const s = screen();
     // Strict Mode runs the effect two times.
     await Promise.all([s.on.read(), s.on.read()]);
-    expect(s.now()).toEqual({ view: { at: "list" }, companies: [ACME, BETA], busy: null });
+    expect(s.now()).toEqual({ view: { at: "list" }, companies: [ACME, BETA], busy: null, pressed: false });
     await vi.advanceTimersByTimeAsync(3_600_000);
     expect(net).toHaveBeenCalledTimes(1);
   });
@@ -130,7 +130,7 @@ describe("the acts", () => {
     const s = screen(open);
     await s.on.press(ACME);
     expect(s.now().view).toEqual({ at: "word", company: ACME, word: "could-not-check" });
-    expect(wordCopy("could-not-check", ACME).act).toBe("press");
+    expect(wordCopy("could-not-check").act).toBe("press");
     says({ join: "open" });
     await s.on.press(ACME);
     expect(open).toHaveBeenCalledTimes(1);
@@ -152,14 +152,14 @@ describe("the acts", () => {
     expect(s.now().view).toEqual({ at: "fault", again: true });
     expect(s.seen.some((x) => x.view.at === "none")).toBe(false);
     s.on.skip();
-    expect(s.now().view).toEqual({ at: "none", signInAgain: false });
+    expect(s.now().view).toEqual({ at: "none", note: "unchecked" });
   });
 
-  it.each([["none", false], ["off", false], ["sign-in-again", true]])("the answer %s is the no-company screen", async (answer, signInAgain) => {
+  it.each([["none", null], ["off", null], ["sign-in-again", "sign-in"]])("the answer %s is the no-company screen", async (answer, note) => {
     says({ answer });
     const s = screen();
     await s.on.read();
-    expect(s.now().view).toEqual({ at: "none", signInAgain });
+    expect(s.now().view).toEqual({ at: "none", note });
   });
 
   it("goes back to the list with no read", async () => {
@@ -174,8 +174,37 @@ describe("the acts", () => {
   });
 });
 
+// The access read of each two minutes says `invited` after a press that wrote an
+// invited row. `AccessGate` asks this, and `e2e/join-company.spec.ts` shows it.
+describe("the join screen stays for an invited row", () => {
+  it("only after a press, and from the start of the press", async () => {
+    says({ answer: "choose", companies: [ACME, BETA] });
+    const s = screen();
+    expect(staysWhenInvited(s.now())).toBe(false);
+    await s.on.read();
+    expect(staysWhenInvited(s.now())).toBe(false);
+    says({ join: "ask-admin" });
+    const press = s.on.press(ACME);
+    expect(staysWhenInvited(s.now())).toBe(true);
+    await press;
+    expect(staysWhenInvited(s.now())).toBe(true);
+    s.on.back();
+    expect(staysWhenInvited(s.now())).toBe(true);
+  });
+
+  it("but never on the no-company screen", async () => {
+    const s = screen();
+    says({ join: "off" });
+    await s.on.press(ACME);
+    says({ answer: "none" });
+    await s.on.read();
+    expect(s.now()).toMatchObject({ view: { at: "none" }, pressed: true });
+    expect(staysWhenInvited(s.now())).toBe(false);
+  });
+});
+
 describe("the words", () => {
-  const all = [...WORDS, "could-not-check" as const].map((w) => [w, wordCopy(w, ACME)] as const);
+  const all = [...WORDS, "could-not-check" as const].map((w) => [w, wordCopy(w)] as const);
 
   it("each word has a title, a next step and an act of its own meaning", () => {
     expect(Object.fromEntries(all.map(([w, c]) => [w, c.act]))).toEqual({
@@ -191,13 +220,23 @@ describe("the words", () => {
       // The list is of the gateway. No word promises a time or a yes of an admin.
       expect(`${title} ${next}`, word).not.toMatch(/soon|shortly|will (let|approve|add)|—|;/i);
     }
-    expect(wordCopy("could-not-check", ACME).next).toMatch(/may be a member/);
+    expect(wordCopy("could-not-check").next).toMatch(/may be a member/);
   });
 
   it("ask-admin gives no reason, and says who can help", () => {
-    const { title, next } = wordCopy("ask-admin", ACME);
-    expect(`${title} ${next}`).toContain(ACME.owner);
+    const { title, next } = wordCopy("ask-admin");
+    expect(`${title} ${next}`).toContain("{owner}");
     expect(`${title} ${next}`).not.toMatch(/removed|suspended|paused|denied|refused/i);
+  });
+
+  // `signin_join.word_of` gives these for the row that the person holds, and that
+  // can be a row in another company. So none of them says that {name} answered.
+  it("a word that can be about another company does not name the one of the press", () => {
+    for (const word of ["open", "seat-waiting", "try-again", "could-not-check"] as const) {
+      const { title, next } = wordCopy(word);
+      expect(`${title} ${next}`, word).not.toMatch(/\{(name|owner)\}/);
+    }
+    expect(wordCopy("ask-admin").title).not.toContain("{name}");
   });
 
   it("keeps to short sentences", () => {

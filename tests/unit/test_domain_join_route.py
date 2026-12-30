@@ -177,3 +177,17 @@ def test_the_workbench_knows_each_word_of_the_press() -> None:
     words = set(re.findall(r'"([a-z-]+)"', listed)) | {"sign-in-again"}
     assert 'SIGN_IN_AGAIN = "sign-in-again"' in ts and "SIGN_IN_AGAIN" in listed
     assert words == {w.value for w in JoinWord}
+
+
+def test_the_join_screen_says_the_daily_limit_of_the_gateway() -> None:
+    """The word `requested` names the number of `JOINS_A_DAY` to the person."""
+    ts = (Path(__file__).resolve().parents[2]
+          / "workbench/control_plane/src/lib/joinCompany.ts").read_text(encoding="utf-8")
+    said = re.search(r"(\w+) people joined it by mail address in one day", ts)
+    assert said, "joinCompany.ts no longer names the daily limit: change this test with the text"
+    spelled = {5: "Five", 10: "Ten", 15: "Fifteen", 20: "Twenty", 50: "Fifty"}
+    limit = domain_join.JOINS_A_DAY
+    assert said[1] in (str(limit), spelled.get(limit)), (
+        f"JOINS_A_DAY is {limit}, and the join screen says '{said[1]} people'. "
+        "Change the text of `requested` in workbench/control_plane/src/lib/joinCompany.ts."
+    )

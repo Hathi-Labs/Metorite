@@ -20,7 +20,7 @@ export function JoinInsteadLine({ companies }: { companies: OpenCompany[] }) {
   return (
     <div data-join-instead="" className="mt-4 text-center text-xs text-muted-foreground">
       <p className="text-balance [overflow-wrap:anywhere]">
-        {companies.length === 1 ? companies[0].name : `${companies.length} companies here`}{" "}
+        {companies.length === 1 ? <bdi>{companies[0].name}</bdi> : `${companies.length} companies here`}{" "}
         {companies.length === 1 ? "lets" : "let"} people with your address join.
       </p>
       <Button variant="text" href="/" className="mt-1 font-medium text-primary">
