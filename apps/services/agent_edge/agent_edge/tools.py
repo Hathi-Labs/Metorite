@@ -5074,7 +5074,7 @@ GET_TASK = Tool(
         " the estimate done and total over every level below it, lists the"
         " questions that wait on a person, and gives hidden, the number of"
         " tasks left out because this member cannot see them."
-        f"{EPIC_IS_MILESTONE}"
+        ) + EPIC_IS_MILESTONE + branded(
         " cycle is the open"
         " cycle (sprint) of the task, with its id, name, state and dates. It is"
         " null when the task is in no open cycle, or when cycles are not on for"
@@ -9311,7 +9311,7 @@ UPDATE_TASKS = Tool(
         " estimate_mins. An item with any other field fails alone. Send tags,"
         " custom fields, a status, assignees, a type, a parent, a Check or an"
         " epic contract with update_task."
-        f"{EPIC_IS_MILESTONE}"
+        ) + EPIC_IS_MILESTONE + branded(
         " Metorite checks each item in one"
         " transaction, and each item has its own version. A failed item never"
         " stops the others. The result lists each item: ok true with the task and"
@@ -12010,7 +12010,7 @@ CLAIM_TASK = Tool(
         " runs are off. A task with open subtasks still claims, and the result"
         " also has warning and open_subtasks, up to 5 ids: claim the slice,"
         " not the epic."
-        f"{EPIC_IS_MILESTONE}"
+        ) + EPIC_IS_MILESTONE + branded(
         " When the organization turned on app scope, a claim of a"
         " task with no assignee outside the apps that this member leads"
         " returns warning, which names the app lead, and the task timeline"

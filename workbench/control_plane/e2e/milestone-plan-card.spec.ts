@@ -6,8 +6,6 @@ import { expect, test, type Page } from "@playwright/test";
  * `task-edit-card.spec.ts`: no model and no server run. The stub sends ONE
  * `propose_plan` card with the form that `plan_edit_card.py` builds. It records
  * each answer, and after an answer it closes the card and offers Undo.
- *
- * `PLAN_CARD_SHOTS=<folder>` also saves a picture of each state.
  */
 
 const REQ = "b".repeat(32);
@@ -128,10 +126,6 @@ const press = async (page: Page) => {
   await expect.poll(async () => (await answers(page)).length).toBe(1);
   return (await answers(page))[0];
 };
-const shot = async (page: Page, name: string) => {
-  const folder = process.env.PLAN_CARD_SHOTS;
-  if (folder) await page.screenshot({ path: `${folder}/${name}.png` });
-};
 
 test.describe("the plan card of Mira", () => {
   test.describe.configure({ timeout: 120_000 });
@@ -143,7 +137,6 @@ test.describe("the plan card of Mira", () => {
     await expect(page.getByText("Fix the old form")).toBeVisible();
     await expect(page.locator('input[value="Fix the old form"]')).toHaveCount(0);
     await expect(page.getByText("Dan")).toBeVisible();
-    await shot(page, "1-card");
 
     const first = page.getByRole("group", { name: "Milestone 1" });
     await first.getByLabel("Milestone", { exact: true }).fill("Booking is live");
@@ -154,7 +147,6 @@ test.describe("the plan card of Mira", () => {
     await page.keyboard.press("Enter");
     expect(await answers(page)).toHaveLength(0);
     await page.getByRole("button", { name: "Remove milestone 2 and its tasks from the plan" }).click();
-    await shot(page, "2-edited");
 
     const said = await press(page);
     expect(JSON.parse(said.slice("APPROVE ".length))).toEqual({ edit: {
@@ -172,13 +164,11 @@ test.describe("the plan card of Mira", () => {
     await open(page);
     expect(await press(page)).toBe("APPROVE");
     await expect(page.getByRole("link", { name: "Open the plan" })).toBeVisible();
-    await shot(page, "3-done");
     await page.getByRole("button", { name: "Undo" }).click();
     await expect.poll(() => page.evaluate(() => window.__planCalls.length)).toBe(1);
     const [call] = await page.evaluate(() => window.__planCalls);
     expect(JSON.parse(call.body)).toEqual({ plan_id: PLAN });
     await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
-    await shot(page, "4-undone");
   });
 
   test("an empty name holds Create all, with the reason beside it", async ({ page }) => {
@@ -186,15 +176,11 @@ test.describe("the plan card of Mira", () => {
     await page.getByRole("group", { name: "Milestone 1" }).getByLabel("Milestone", { exact: true }).fill("");
     await expect(page.locator("[data-confirmation-hint]")).toContainText("Give the milestone a name.");
     await expect(page.getByRole("button", { name: "Create all" })).toBeDisabled();
-    await shot(page, "5-problem");
   });
 
   test("the card fits a phone, in light mode", async ({ page }) => {
     await open(page, 390, true);
     await expect(page.locator("html")).toHaveClass(/light/);
-    await shot(page, "6-phone-light");
-    await page.getByRole("group", { name: "Milestone 1" }).getByLabel("Milestone", { exact: true }).scrollIntoViewIfNeeded();
-    await shot(page, "7-phone-light-top");
     const card = await page.locator("[data-confirmation-card]").boundingBox();
     expect(card!.x).toBeGreaterThanOrEqual(0);
     expect(card!.x + card!.width).toBeLessThanOrEqual(390);

@@ -89,7 +89,7 @@ def _instructions() -> str:
     out = INSTRUCTIONS
     for old, new in _MILESTONE_SWAPS:
         out = out.replace(old, new)
-    return f"{out.rstrip()}\n\n## Milestones\n\n{branded(MILESTONE_RULES)}"
+    return f"{out.rstrip()}\n\n## Milestones\n\n{MILESTONE_RULES}"
 
 
 def _pack_variant(slug: str) -> str:
