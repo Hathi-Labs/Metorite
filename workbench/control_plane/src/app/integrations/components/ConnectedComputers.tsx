@@ -20,6 +20,7 @@ import Icon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import { SkeletonRows } from "@/components/ui/Skeleton";
+import { productName } from "@/lib/brand";
 
 import { BoxBadges } from "./BoxConnect";
 import type { AgentConnection } from "../lib/agents";
@@ -280,7 +281,7 @@ export default function ConnectedComputers({
         <>
           {error ? (
             <p role="status" className="text-xs text-warning">
-              This list did not refresh, so it can be out of date. Metorite tries again each minute.
+              This list did not refresh, so it can be out of date. {productName()} tries again each minute.
             </p>
           ) : null}
           {live.length > 0 ? (

@@ -16,6 +16,7 @@
 // ⚠️ A computer name is the claim of an agent. It groups and it prints. It is
 // never a key for an act: each act names a connection id.
 
+import { productName } from "@/lib/brand";
 import { relativeTime } from "@/lib/taskCard";
 
 import { AgentsError, agentHost, listMyAgents, revoke, type AgentConnection } from "./agents";
@@ -323,7 +324,7 @@ export interface RemoveResult {
   unread: boolean;
 }
 
-export const LIST_NOT_READ_ALL = "Metorite could not read your list, so it removed nothing. Try again.";
+export const LIST_NOT_READ_ALL = `${productName()} could not read your list, so it removed nothing. Try again.`;
 
 /** Read the list, then revoke each unused sign-in one after the other. */
 export async function removeUnused(asked: readonly AgentConnection[], now: number = Date.now()): Promise<RemoveResult> {
