@@ -855,7 +855,7 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
         toast.show({
           key: "agents:remove-unused",
           variant: "success",
-          title: `${signIns(result.off.length)} removed`,
+          title: result.off.length === 0 ? "Nothing was removed" : `${signIns(result.off.length)} removed`,
           description: trouble ?? undefined,
         });
       }

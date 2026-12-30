@@ -12,7 +12,7 @@
  * can still act is in the markup, and a card keeps what the member opened.
  */
 
-import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useId, useState, type ReactNode } from "react";
 
 import { EmptyState } from "@/components/EmptyState";
 import Icon from "@/components/Icon";
@@ -86,14 +86,15 @@ function Computer({
   renderItem: (item: ListItem, view: ItemView) => ReactNode;
 }) {
   const rows = computer.items.flatMap(rowsOf);
-  const box = rows.find(isBox);
+  // The box that expires first, so a closed row shows the nearest expiry.
+  const box = rows.filter(isBox).sort((a, b) => Date.parse(a.expires_at) - Date.parse(b.expires_at))[0];
   // A box that called from a new address must be seen, so its row starts open.
   const moved = rows.some((row) => newAddress(row, now));
   const [open, setOpen] = useState(moved);
-  const panel = `computer-${computer.key.replace(/[^a-z0-9]+/g, "-")}`;
+  const panel = useId();
   const from = computer.byProgram ? null : computer.name;
   // A row with the name of a program says it once.
-  const programs = computer.byProgram ? "" : computer.programs.join(", ");
+  const programs = computer.byProgram ? "No computer named" : computer.programs.join(", ");
   return (
     <li data-testid="computer-row" data-computer={computer.name} className="flex flex-col rounded-lg border border-border bg-card">
       <div className="flex">
@@ -119,7 +120,10 @@ function Computer({
         </Fold>
       </div>
       <div id={panel} hidden={!open}>
-        <ul className="flex flex-col gap-2 border-t border-border p-2">
+        <p className="border-t border-border px-3 pt-2 text-xs text-muted-foreground">
+          {computer.byProgram ? "The sign-ins of this program." : "The sign-ins that this computer uses."}
+        </p>
+        <ul className="flex flex-col gap-2 p-2">
           {computer.items.map((item) => (
             <Fragment key={itemKey(item)}>{renderItem(item, { from, removeWord: "Disconnect" })}</Fragment>
           ))}
@@ -147,8 +151,9 @@ export default function ConnectedComputers({
   /** The sign-ins of the fold, as the page shows them now. */
   onRemoveAll: (rows: AgentConnection[]) => void;
 }) {
-  // One clock for each list that arrives, so a render does not move a row.
-  const now = useMemo(() => Date.now(), [items]); // eslint-disable-line react-hooks/exhaustive-deps
+  // One clock for the life of the page, so a new read does not move a row by
+  // time alone. A use after it reads "just now".
+  const [now] = useState(() => Date.now());
   const { computers, unused } = computerList(items, now);
   const [openFold, setOpenFold] = useState(false);
   const headingId = `${testId}-title`;

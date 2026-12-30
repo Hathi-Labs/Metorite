@@ -122,6 +122,14 @@ describe("the grouping", () => {
     expect(list(rows).computers.map((c) => c.name)).toEqual(["Claude Code"]);
   });
 
+  it("keeps the live sessions that named no computer, beside the named ones", () => {
+    const one = row("a", { last_used_at: ago(MIN) }, [on("Ingenuity", 10 * DAY), on(null, MIN, 3)]);
+    expect(shape([one])).toEqual([
+      ["Claude Code", 1, 3],
+      ["Ingenuity", 1, 0],
+    ]);
+  });
+
   it("keeps a sign-in that was made this week and never used out of the fold", () => {
     const fresh = row("new", { created_at: ago(DAY) });
     expect(isUnused(fresh, NOW)).toBe(false);

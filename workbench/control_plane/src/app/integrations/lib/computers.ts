@@ -19,7 +19,7 @@ import { relativeTime } from "@/lib/taskCard";
 
 import { AgentsError, agentHost, listMyAgents, revoke, type AgentConnection } from "./agents";
 import { isBox } from "./box";
-import { machineName, machinePairs, type ListItem, type MachineRows } from "./machinePair";
+import { isRunnerToken, machineName, machinePairs, type ListItem, type MachineRows } from "./machinePair";
 
 /** A sign-in with no use for this long folds. The server's `EDITOR_IDLE`. */
 export const UNUSED_DAYS = 14;
@@ -152,7 +152,8 @@ export function computerList(items: readonly ListItem[], now: number): ComputerL
     for (const c of named) {
       add(`c:${c.name.toLowerCase()}`, c.name, false, item, c.lastUsed, sessionsOf(item, c.name));
     }
-    if (named.length > 0) continue;
+    // Sessions that work now and named no computer must not drop out of sight.
+    if (named.length > 0 && sessionsOf(item, null) === 0) continue;
     const used = newest(rowsOf(item).map(lastUse));
     const box = boxName(item);
     if (box !== null) {
@@ -280,7 +281,10 @@ export async function removeUnused(asked: readonly AgentConnection[], now: numbe
   if (!fresh) return { off: [], kept: [], failed: [], unread: true };
   const plan = removePlan(asked, fresh.connections, fresh.quickStart, now);
   const result: RemoveResult = { off: plan.gone.map((r) => r.id), kept: plan.kept, failed: [], unread: false };
-  for (const row of plan.send) {
+  // The runner token of a machine goes first, as in the pair act (P7): with it
+  // off, nothing starts on the machine if the second call fails.
+  const runnerFirst = [...plan.send].sort((a, b) => Number(isRunnerToken(b)) - Number(isRunnerToken(a)));
+  for (const row of runnerFirst) {
     try {
       await revoke(row.id, false);
       result.off.push(row.id);
