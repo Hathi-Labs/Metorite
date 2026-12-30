@@ -4155,6 +4155,18 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_agent_map_wait_share_r8.py.
     wait_share_orgs: str = ""
 
+    # ── What waits on you, in the chat (WS-AP AP-10b, task 2227) ────────────
+    #
+    # `waiting_chat_orgs` lists the organization ids where `home_read` serves the
+    # view `waiting`, or `*` for each one. The view reads `GET /shell/waiting` as
+    # the member and writes nothing. It also needs `home_tools_orgs`, and the
+    # route needs `waiting_orgs`. Empty means off. The one reader is
+    # `acb_skills.home_tools.waiting_view_on`, and it fails closed. A SIGHUP
+    # applies a change at the next call.
+    #
+    # The owner approves the flip (D218). Fence: tests/unit/test_home_tools.py.
+    waiting_chat_orgs: str = ""
+
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -4275,6 +4287,16 @@ class FlagRegistry(BaseSettings):
     # (`work_plan.md` §6 D4). Fences: tests/unit/test_wa_reauth.py and
     # tests/unit/test_wa_reauth_r8.py.
     whatsapp_reauth_orgs: str = ""
+
+    # FO-62 (workflows_app.md section 16.6, task 4476): the orgs whose workflow
+    # step `http.request` calls only a host on the list of the org. An empty
+    # list refuses each host, so an admin fills the list before the flip. `*`
+    # is every org. While the flag lists any org, a call with no org is refused.
+    # Empty, the default, lets a step call any public host. The one reader is
+    # `gateway.routes.workflows.core.http_allowlist_on`. A flip is gate
+    # `enforcement-flip`, and a SIGHUP reload applies it. Fence:
+    # tests/unit/test_workflows_http_allow_list_r8.py.
+    workflow_http_allowlist_orgs: str = ""
 
     # STU-J3c-1 (ai_studio_rows/J3c.md): the orgs where a disable stops a
     # workflow run that is running. The engine starts no new node, and a
@@ -4441,6 +4463,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     triage_verdict_orgs
     usage_presence_orgs
     user_tool_share_orgs
+    waiting_chat_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs
     whatsapp_bot_files_orgs
