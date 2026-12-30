@@ -2068,7 +2068,7 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-1a** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-23, task 6550) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1a.md) |
 | **SHARE-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1b.md) |
 | **SHARE-1c** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
-| **SHARE-1c-1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-1.md) |
+| **SHARE-1c-1** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-29, task 6696) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-1.md) |
 | **SHARE-1c-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-2.md) |
 | **SHARE-1c-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3.md) |
 | **SHARE-1d** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |
@@ -2406,8 +2406,9 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-9e** | 🔨 BUILT (2026-12-26, task 6872) | STD | AGENT-SAFE. After BRAIN-9f, before the flip | [row](ai_studio_rows/BRAIN-9e.md) |
 | **BRAIN-9f** | 🔨 BUILT (2026-12-26, task 6885) | STD | AGENT-SAFE. After BRAIN-9c, before the flip | [row](ai_studio_rows/BRAIN-9f.md) |
 | **BRAIN-9g** | 🔨 BUILT (2026-12-28, task 6942) | HIGH | AGENT-SAFE. After BRAIN-9e, before the flip | [row](ai_studio_rows/BRAIN-9g.md) |
-| **BRAIN-10** | open, 10a and 10b BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS` (2026-12-27, task 6772) | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
+| **BRAIN-10** | BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS` (2026-12-28, task 6773) | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
 | **BRAIN-11** | 🔨 BUILT, dark (2026-12-26, task 6597) | HIGH | AGENT-SAFE, flip OWNER-GATE. After E9c-1 | [row](ai_studio_rows/BRAIN-11.md) |
+| **BRAIN-12** | open, 12a BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-29, task 6846) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-12.md) |
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
 
@@ -2869,7 +2870,7 @@ Today each viewer of a shared app would see every record, and the store holds no
 - **One place.** The store applies the rule in its one reader and its one writer, and `viewer` becomes a required input. So the door, chat, search and workflows inherit it, and none can skip it.
 - **A residual risk.** RLS stays org-only, so a row rule is an app-level check. The one-reader fence and an R8 suite hold it.
 - **`person` has query ops (C8a).** A person field may be hot, and it takes eq, ne, in and is_empty. It takes no sort and no group.
-- **The state (2026-11-11).** C8a built the grammar and the one reader and writer, dark. SHARE-1a built the role map of an install and the direct writes of a member (2026-12-23), dark behind `STUDIO_APP_ROLES_ORGS`. SHARE-1b and SHARE-1c build the rest of C8b. C8c, C8d and C8e bind search, workflows and the MCP door (§14).
+- **The state (2026-11-11).** C8a built the grammar and the one reader and writer, dark. SHARE-1a built the role map of an install and the direct writes of a member (2026-12-23), dark behind `STUDIO_APP_ROLES_ORGS`. SHARE-1c-1 built the ask and the spend of a member (2026-12-29), dark behind the same flag. SHARE-1b and SHARE-1c build the rest of C8b. C8c, C8d and C8e bind search, workflows and the MCP door (§14).
 
 **Field sensitivity (C9).** A field takes a `sensitivity`.
 

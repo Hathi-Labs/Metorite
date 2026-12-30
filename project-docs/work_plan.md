@@ -7406,7 +7406,7 @@ D272 (2026-12-12, owner, in chat, recorded on task 6218). Owning spec: **`specs/
 2. **One device for each org.** The service holds one linked device for each org that connects. Each device belongs to one org, and its messages reach that org only (R5, R8).
 3. **A new per-org flag.** `TEAM_CHATS_CONNECT_ORGS` gates the button and the routes. It ships empty and goes to `*` after the release, on the words above. The flip is an owner act (§6 D4), and the owner asked for `*` with no pilot: "turn it on for all customers". The lawyer review of the notice (task 6166) does not hold the flip.
 4. **The risk stays plain.** This is not the official WhatsApp connection, and WhatsApp can block a number that uses it. The page says so before the first scan, and it asks for a company number in normal use for one to two weeks.
-5. **What stays.** D271: only the people named on a group's list read it. The service listens only, and it sends nothing. The tag and the answer in a group (FO-71b) stay for Hathi Labs only, under TR4 and TR8, until the owner decides again. The lawyer review of the notice (task 6166) stays open.
+5. **What stays.** D271: only the people named on a group's list read it. The service listens only, and it sends nothing. **D286 (2026-12-29) replaces this sentence for a message to a linked member of the same company.** The tag and the answer in a group (FO-71b) stay for Hathi Labs only, under TR4 and TR8, until the owner decides again. The lawyer review of the notice (task 6166) stays open.
 
 Fence: `tests/unit/test_wa_connect_r8.py` (R8, two orgs). **Re-check this number at merge.**
 
@@ -7582,6 +7582,24 @@ D279 (2026-12-28, Ishaan, in chat, recorded on task 7032). Owning spec: **`specs
 **What does not change.** D192.5 stands: no score and no rank of a person. D64.5 stands: no tenant content opens to staff.
 
 Fence: spec §11 names the test of each rule, and each rule is advisory until its slice builds. **Re-check this number at merge.** On 2026-12-28 the branch of task 7027 held D278.
+
+### D286 — The linked WhatsApp number of a company also sends to its own team. It replaces D272.5 for members only (DECIDED, owner, 2026-12-29)
+
+D286 (2026-12-29, owner, in chat, recorded on task 7171). Owning spec: **`specs/team_chats.md`** §7.12.8. Reach stays the one sender (`specs/proactive_reach.md`).
+
+```text
+"we are using WhatsApp meow, right, for the internal WhatsApp messages, so let's just stick to that. That will be the primary mechanism for messaging others."
+```
+
+1. **What it replaces.** D272.5 says "The service listens only, and it sends nothing". That sentence ends for one case: a message to an active member of the same company. The member linked the phone to this number, and a nudge also needs the member's yes.
+2. **What stays.** The rest of D272 and all of D271 stay. A customer, an unknown number and a group get nothing on this path. The risk of D272.4 stays: WhatsApp can block the number.
+3. **The member writes first.** The number never opens a chat with a stranger.
+4. **A narrow exception to D241.14 ("No private chat").** Two kinds of direct message enter Metorite: a valid link message, and a text of a linked member to the assistant. The service drops each other direct message, with no store and no log of its text.
+5. **What a message shows.** It shows the sender and a one-line reason. The member can hide both (task 7153).
+6. **No Meta fee on this path.** So the question who pays Meta for the number of a company is not open for this path.
+7. **It ships dark.** This decision allows no flag flip and no live send. Each one is an owner act (§6 D4).
+
+Fence: `apps/services/wa_group_trial/direct_test.go`, and `tests/unit/test_wa_direct_r8.py` (planned, R8, two orgs). **Re-check this number at merge.** On 2026-12-29 other open branches held D281 to D285.
 
 ### D280 — Quotes come before the document editor, and an upload fills the knowledge base after one permission. It amends the order of 2026-12-10 and D-KB-4 (DECIDED, owner, 2026-12-29)
 

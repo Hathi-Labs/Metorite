@@ -1177,6 +1177,16 @@ Its one reader is `gateway.routes.crm.flags.meetings_allowed`. Each request asks
 it, so a reload applies a change. The read changes nothing, so the flip is
 `enforcement-flip`.
 
+`CRM_MERGE_APP_LINKS_ORGS` lets a merge of two CRM records also move the links of the
+Studio apps (`ai_studio_rows/BRAIN-12.md`, slice 12a). For each listed org, a relation
+of an app record that names the record that goes then names the one that stays. `*`
+lists every org, and the default is empty. Empty reads and writes no table of an app. An
+org needs a place on `CRM_MERGE_ORGS` too. A flip back changes no record, and an Undo
+still gives the links back.
+
+Its one reader is `gateway.routes.crm.flags.app_links_allowed`. Each request asks it, so
+a reload applies a change. The flip is `enforcement-flip`.
+
 `CRM_MERGE_ORGS` lets a CRM admin find and merge duplicate records
 (`crm_complete.md` §12, slice 6b). For each listed org, CRM settings shows
 Duplicates. `*` lists every org, and the default is empty. Empty answers 404 on the
@@ -2299,6 +2309,18 @@ Its one reader is `gateway.routes.studio.flags.ops_apps_allowed`. Each route
 asks it on each call. A reload applies a change. A name in the list spends
 nothing, so the flip is `enforcement-flip`.
 
+`ORG_DOCUMENT_DETAILS_ORGS` turns on the company details form of each listed
+org (`organization_identity.md` §4a, OI-6a, task 7092). A holder of
+`admin:settings:manage` then sees the tab "Company details" of Organisation. The
+form holds the addresses, the GSTINs, the bank and the terms that a quote
+prints. `*` lists every org, and the default is empty. Empty:
+`/settings/document-details` answers 404, and the tab does not draw. The saved
+details stay when the flag goes off.
+
+Its one reader is `gateway.document_details.details_allowed`, on the org of the
+session. A reload applies a change. The flip is `enforcement-flip`, after the
+owner preview.
+
 `OWN_RECONNECT_ORGS` shows a row on My Day and in the bell for each own mailbox
 or calendar that needs a new sign-in (`onboarding.md` §12.5, OB-16a, task 1357).
 The row goes to the member who owns the account, and it opens the screen with
@@ -2597,6 +2619,12 @@ file to a `file` field that the role writes, while `STUDIO_FILE_UPLOAD_ORGS`
 holds the org too. The package read names what the member may do on each object
 (`package.can`). The screens of the app then draw New, Edit and Delete for that
 member. Each form leaves out the fields that the role does not set.
+
+SHARE-1c-1 (task 6696) opens the chat for such a member, while
+`APP_REQUESTS_ORGS` holds the org too. The member asks for a create, a change or
+a delete, and a card opens. The approved card writes the record. The door tests
+the roles again before the write. When the org leaves the flag, each ask is
+refused again. An approved request then stays approved until it expires.
 
 The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
 `acb_common.studio_flags.app_roles_on`, and each call asks it. When you close
@@ -3111,6 +3139,10 @@ it. The org must also be in `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and
 OWNER-GATE (`enforcement-flip`). The section "Before the flip" of BRAIN-10 lists
 the conditions. A raise of the level of a field deletes its vectors with the
 flag on or off.
+
+Company search asks it for each search (`gateway/studio/search_meaning.py`, task
+6773). With the org off the list, a search reads no vector and makes no embed
+for Studio.
 
 The sweep of the vectors asks it too, each 120 seconds
 (`gateway/studio/record_vectors.py`, task 6772). For a listed org, it sends the
