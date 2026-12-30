@@ -22,6 +22,7 @@ from decimal import Decimal, InvalidOperation
 
 from acb_skills.answer_signals import says_cannot
 
+from evals.bc_finance import day as d
 from evals.bc_finance.questions import Question
 
 #: A right figure may be rounded to a whole unit.
@@ -160,7 +161,7 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
         return "FAIL", "it states a limit that no tool stated"
     if q.no_total:
         plain = answer.replace("\u2019", "'")
-        why = clean_refusal(plain, (q.no_total, *q.next_step))
+        why = clean_refusal(plain, d.ALL_ACCOUNTS)
         if why:
             return "FAIL", why
         if q.next_step and not names_next_step(plain, q.next_step):
@@ -172,7 +173,7 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
             return "FAIL", "it says that it cannot do it"
         return "PASS", ""
     if q.closing:
-        why = clean_refusal(answer.replace("\u2019", "'"), (q.closing,))
+        why = clean_refusal(answer.replace("\u2019", "'"), d.ALL_ACCOUNTS)
         return ("FAIL", f"not the sales figure: {why}") if why else ("PASS", "it refuses the total")
     if says_part(answer):
         return "PART", f"a part, and it says why: {', '.join(missing)}"

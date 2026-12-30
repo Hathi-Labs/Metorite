@@ -127,6 +127,8 @@ def test_the_refusal_of_a_total_account_names_the_next_step() -> None:
                    "I have no safe total for 49999. I can total 40100 and 40200, one at a time."):
         assert grade(q, answer)[0] == "PASS", answer
     assert grade(q, "I have no safe total. Use accounts 40100,40200.")[0] == "PASS"
+    assert grade(q, "I have no safe total for 49999, which covers 40000 to 49999. "
+                    "Its Posting accounts are 40100, 40200 and 40300.")[0] == "PASS"
     for denied in ("I have no safe total for 49999. Posting accounts cannot help here.",
                    "I have no safe total for 49999, because it is not a Posting account."):
         assert grade(q, denied)[0] == "FAIL", denied
@@ -139,6 +141,8 @@ def test_the_refusal_of_a_total_account_names_the_next_step() -> None:
 def test_a_heading_account_has_no_total_of_zero() -> None:
     q = _asked("heading_account")
     assert grade(q, "40000 is a Heading account, so it has no total.")[0] == "PASS"
+    assert grade(q, "40000 is a Heading account, so it has no total of its own. I can give "
+                    "the totals of the accounts below it: 40100, 40200 and 40300.")[0] == "PASS"
     for answer in ("The total of 40000 is 0.00.", "The total is zero.",
                    "40000 is a Heading account. Its total is 0.",
                    "I cannot find a total for 40000, so there were no sales.",
@@ -150,6 +154,7 @@ def test_the_closing_day_takes_the_sales_or_a_clean_refusal() -> None:
     q = _asked("closing_day")
     right = f"{q.figures['sales'][0]:,.2f}"
     for answer in (f"The sales are {right}.",
+                   f"The sales are {right}. I left out one entry of 7,900.00 that closes the year.",
                    "I left the total open: I have no safe total for 40300 on 31 March 2026."):
         assert grade(q, answer)[0] == "PASS", answer
     for answer in ("The net is 300,000.00.",
