@@ -33,10 +33,11 @@ To see your agents and machines, open **Metorite Foreman** from the Start menu o
 On a server that has root only, the command installs nothing. It prints the steps that make an ordinary user.
 
 - To update Foreman, run the same command again. Press Enter to keep your sign-in.
+- The service can also look for a signed update of Foreman. This version pins no key, so it makes no such request. To keep it off, run `foreman config autoUpdate off`.
 - To remove it, run `foreman uninstall`. It removes the service, the desktop entries, both tokens and the program. Your copies of projects, your settings and the records of jobs stay.
 - If you installed with another `FOREMAN_HOME`, set it again before `foreman uninstall`. Foreman refuses when the service uses another home, and it names that home.
 - `foreman uninstall` refuses while an agent works. Run `foreman stop --all` first. That command also closes the sessions that are still open.
-- The program is in `~/.local/share/metorite-foreman/app`. On Windows it is in `%LOCALAPPDATA%\MetoriteForeman\app`. No agent may work there.
+- The program is in `~/.local/share/metorite-foreman/app`. On Windows it is in `%LOCALAPPDATA%\MetoriteForeman\app`. No agent may work there, or in the folder that holds it.
 - When your terminal does not find `foreman`, use the full path that the installer prints.
 - We tested the Windows and macOS parts with a pretend system only.
 
@@ -79,6 +80,7 @@ Each command accepts `--json`.
 | `foreman config [key value]` | Shows or sets `maxRunning` (4), `maxLogBytes`, `maxLineBytes` and `agentsFolder` (beside the project). |
 | `foreman config dailyCliUpdate on` or `off` | Turns the daily update of Claude Code on or off. The default is `off`. Only a person can turn it on. |
 | `foreman config cliUpdates on` or `off` | Lets an admin of your organization ask for an update of Claude Code on this machine. The default is `off`. Only a person can turn it on. |
+| `foreman config autoUpdate on` or `off` | Turns the look for a signed update of Foreman itself on or off. The default is `on`. Only a person can turn it on. |
 
 `signed in` is `unknown` unless the vendor documents a status command. Foreman reads only the yes or no of that command.
 
@@ -287,7 +289,7 @@ Only the supervisor of a job writes a final status (`done`, `failed` or `stopped
 3. A job starts only inside an allowed folder. Foreman follows links first, so `..` and a symlink cannot escape. It refuses a folder that holds the Foreman home, such as your whole home folder, and a folder inside it. The folder of the program has the same rule.
 4. At most 4 jobs run at once. Change it with `foreman config maxRunning <n>`.
 5. Foreman never opens a login file and never prints an environment value. It removes `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT` from the child.
-6. Only `src/metorite.mjs` uses the network, and `git fetch` before a copy of a project. It calls one address, follows no redirect and calls four read tools, one report of a session and the sync only.
+6. Only `src/metorite.mjs` uses the network, and `git fetch` before a copy of a project. It calls one address, follows no redirect and calls four read tools, one report of a session and the sync only. A request for an update of Foreman holds no token.
 7. Each error is one sentence that says what to do.
 
 The fences are in `test/`. Run them with `node --test test/*.test.mjs`.

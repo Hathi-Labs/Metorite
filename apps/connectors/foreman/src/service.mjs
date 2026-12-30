@@ -20,7 +20,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { connectionInfo, hasRunner, loadRunner, loadToken, NO_RUNNER, NOT_CONNECTED } from './connection.mjs';
 import { findProgram, programNames } from './resolve.mjs';
@@ -197,7 +197,9 @@ function envOf(c) {
  * One system. `texts` gives the files of the unit. `look` says what is there now. `known`: the service manager has the
  * unit, also with no file of it. `on`: nothing is left to do. `start` makes the files count, and it (re)starts the
  * watcher. `stop` ends the watcher and removes its unit. `mine` is false for a unit that a person wrote.
- * @typedef {{texts:()=>{file:string,text:string|Buffer}[],files:()=>string[],mine:()=>boolean,look:()=>{installed:boolean,known:boolean,running:boolean,on:boolean},start:()=>void,stop:()=>void}} System
+ * @typedef {{texts:()=>{file:string,text:string|Buffer}[],files:()=>string[],mine:()=>boolean,look:()=>{installed:boolean,known:boolean,running:boolean,on:boolean},start:()=>void,stop:()=>void,pid:(ask:Ask)=>Promise<string>}} System
+ * `pid` is the process id of the watcher that the service manager names now, or an empty text.
+ * @typedef {(cmd:string,args:string[])=>Promise<string>} Ask
  */
 
 const read = (file) => { try { return fs.readFileSync(file); } catch { return null; } };
@@ -253,6 +255,7 @@ WantedBy=default.target
       drop(file);
       ctl('daemon-reload');
     },
+    pid: async (ask) => /^MainPID=([1-9]\d*)$/m.exec(await ask('systemctl', ['--user', 'show', UNIT, '--property=MainPID']))?.[1] ?? '',
   };
 }
 
@@ -298,6 +301,7 @@ function mac(c) {
       if (!unload()) throw new Error('macOS did not stop the service, so Foreman removed nothing. Run the command again in the Terminal app.');
       drop(file);
     },
+    pid: async (ask) => /^\s*pid = ([1-9]\d*)$/m.exec(await ask('/bin/launchctl', ['print', `${domain}/${LABEL}`]))?.[1] ?? '',
   };
 }
 
@@ -397,6 +401,8 @@ Loop
       list(/^service-[0-9a-f]{8}\.pid$/).forEach(drop);
       try { fs.rmdirSync(dir); } catch { /* it holds something else, or it is gone */ }
     },
+    // The launcher is in the folder of this person, and never the one that a variable names.
+    pid: async () => launchers().map((l) => String(read(pidOf(l)) ?? '').split('\n')[0]).find((p) => p === String(process.pid)) ?? '',
   };
 }
 
@@ -487,6 +493,25 @@ export function serviceStatus(o = {}) {
   const { installed, known, running } = s.look();
   const files = s.files();
   return { platform: c.platform, installed, running, files, part: !installed && s.mine() && (known || running || files.length > 0), other: !running && loopRuns() };
+}
+
+/** One question to the service manager that blocks nothing: the sync goes on. @type {(cmd:string,args:string[],o:any)=>Promise<any>} */
+const askBeside = (cmd, args, o) => new Promise((done) => { execFile(cmd, args, o, (e, stdout) => done({ status: e ? 1 : 0, stdout })); });
+
+/**
+ * Is this process the watcher of the service (§21.5 U12)? Only the service manager can say it. No answer is a no, and a
+ * variable alone is nothing.
+ * @param {Parameters<typeof context>[0]} [o]
+ */
+export async function isServiceWatcher(o = {}) {
+  const c = context(o);
+  const run = o.run || askBeside;
+  try {
+    return await systemOf(c).pid(async (cmd, args) => {
+      const r = await run(cmd, args, { env: withoutTokens(c.env), encoding: 'utf8', shell: false, windowsHide: true, timeout: 20000 });
+      return r && !r.error && r.status === 0 ? String(r.stdout || '') : '';
+    }) === String(process.pid);
+  } catch { return false; }
 }
 
 /** How often the watcher of Windows looks for its launcher, and how long it waits before it asks for its start time again. */

@@ -1,6 +1,6 @@
 # Metorite Forge: one session runs many coding agents, on one PC or on every machine of a company
 
-**Status: ACTIVE (D268, 2026-12-10). §21 is verified against the code on 2026-12-30, and the rest on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
+**Status: ACTIVE (D268, 2026-12-10). §21 is verified against the code on 2026-12-30, and its APP-4c-1 is built on 2026-12-31 with no key. The rest is verified on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
 
 **Pull request 4287 merged FORGE-W3 (task 5992), and its draft pull request 4278 closed.** It holds `agent_places.py`, `place` on the connections list, the dialog, the session name on the read and the two watcher prompts.
 
@@ -2459,7 +2459,7 @@ Two limits that we accept:
 - **U3.** The signature is the 64 raw bytes of Ed25519 over the exact bytes of the update file. Nothing of the file is read before the signature holds.
 - **U4.** The program pins at most two public keys, and each one can sign. The list ships empty, and an empty list turns updates off with no call on the network. A bad key in the list refuses the whole list. A key of a small order is bad too, because anyone can sign for it.
 - **U5.** The check refuses another product, a lower version, and a version below the highest verified one. It also refuses a path outside the program folder, one name for a file and a folder, and a missing, extra or changed file. The new `package.json` must say the version of the offer. A verified file always gives its version and date, also when this machine must not take it. That is so for the version that runs now and for a version that came back to the old one. It is also so for a program that needs a newer Node. Such an answer holds no file. A machine with another processor than x64 or arm64 gets no update.
-- **U6.** The check is pure. It reads no network, disk, clock or setting, and it changes nothing. No part of the program calls it before APP-4c (advisory).
+- **U6.** The check is pure. It reads no network, disk, clock or setting, and it changes nothing. Only `src/selfupdate/get.mjs` of APP-4c-1 calls it.
 
 **APP-4b, the server. It is done when:**
 
@@ -2577,6 +2577,7 @@ One limit that we accept: when the power fails between the two renames, or the n
 
 ## Changelog
 
+- 2026-12-31. APP-4c-1 (task 7340): the look, the state, the download to `app.new` and the setting `autoUpdate` are built (U12 to U18). The key list is empty, so a real run makes no request. The swap is APP-4c-2.
 - 2026-12-30. APP-4a (task 7340): §21.5 holds U1 to U6, and APP-4 is four slices. The check is built, and no program calls it.
 - 2026-12-30. APP-3 (task 7339): the audit of the spec found no "done when", so §21.3 now holds B1 to B20. The slice is split in two, and APP-Q3 is new.
 - 2026-12-30. FORGE-APP (task 7335): §21, the app, the automatic update and the one-repository answer. The owner approved the design.

@@ -40,9 +40,10 @@ foreman read <id> [--tail N]            Show the last lines and the result of a 
 foreman wait <id...> [--timeout s]      Wait until each job ends.
 foreman tell <id> <text>                Send a follow-up turn into the same conversation.
 foreman stop <id> [--force] | --all     End a job and all its processes. --force frees the slot of a job that does not answer.
-foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes, agentsFolder, remoteControl (on or off), dailyCliUpdate (on or off), cliUpdates (on or off).
+foreman config [key value]              Show or set maxRunning, maxLogBytes, maxLineBytes, agentsFolder, remoteControl (on or off), dailyCliUpdate (on or off), cliUpdates (on or off), autoUpdate (on or off).
                                         With dailyCliUpdate on, foreman watch updates a native Claude Code once a day.
                                         With cliUpdates on, an admin can ask for that update in Metorite.
+                                        With autoUpdate on, the service looks for a signed update of Foreman itself.
 foreman connect | disconnect            Sign this machine in to Metorite at a hidden prompt, or sign it out.
 foreman connect --code                  Save both tokens of the setup code from Metorite, at one hidden prompt.
 foreman connect --runner                Save the runner token of this machine at a hidden prompt. foreman watch then uses the sync.
@@ -219,6 +220,7 @@ export async function main(argv) {
     case 'config': {
       if (rest[0] === 'dailyCliUpdate' && rest[1] === 'on' && inAgent()) throw new Error('A person must turn on the daily check. Run this command yourself, in your own terminal.');
       if (rest[0] === 'cliUpdates' && rest[1] === 'on' && inAgent()) throw new Error('A person must let Metorite update a CLI here. Run this command yourself, in your own terminal.');
+      if (rest[0] === 'autoUpdate' && rest[1] === 'on' && inAgent()) throw new Error('A person must turn on the updates of Foreman. Run this command yourself, in your own terminal.');
       if (rest[0] === 'remoteControl' && rest[1] === 'on' && inAgent()) throw new Error('A person must let sessions open from other devices. Run this command yourself, in your own terminal.');
       if (rest.length >= 2) setSetting(rest[0], rest[1]);
       const s = settings();

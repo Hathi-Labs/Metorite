@@ -3,12 +3,14 @@
  * The one file of the Foreman that uses the network. It reads Metorite over
  * MCP, and a tool that is not in READS or WRITES is refused here. It also sends the one
  * call of the Foreman, `POST /foreman/sync` (FORGE-7, metorite_forge.md §4.2).
- * Both go through `send`, which holds the one network call of the program.
+ * The files of an update of Foreman come here too, with no token (`readUpdate`).
+ * All go through `send`, which holds the one network call of the program.
  *
  * Every error is a MetoriteError with a fixed sentence. No text of a server,
  * of a run or of the token reaches a message.
  */
-import { TOKEN_RE, metoriteUrl } from './connection.mjs';
+import { ROUTES, TOKEN_RE, metoriteUrl } from './connection.mjs';
+import { MAX_FILE_BYTES, MAX_MANIFEST_BYTES } from './selfupdate/check.mjs';
 
 /** The only tools that this program may call. Each one is a read. */
 export const READS = new Set(['whoami', 'list_agent_runs', 'get_agent_run', 'get_task', 'get_project']);
@@ -21,6 +23,15 @@ export const WRITES = new Set(['report_session_reach']);
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const TIMEOUT_MS = 20000;
+const LARGE_MS = 10 * 60 * 1000;
+/**
+ * The files of an update (§21.5, U14): the most time, and the most bytes after the encoding of the server is removed.
+ * A request for one of them never holds a token.
+ */
+export const UPDATE_LIMITS = Object.freeze({
+  updatefile: { ms: TIMEOUT_MS, bytes: MAX_MANIFEST_BYTES }, updatesig: { ms: TIMEOUT_MS, bytes: 64 },
+  updateengine: { ms: LARGE_MS, bytes: MAX_FILE_BYTES }, updateapp: { ms: LARGE_MS, bytes: MAX_FILE_BYTES },
+});
 /** The most bytes of a 401 body that Foreman reads, to find the code `revoked`. */
 const MAX_REFUSAL_BYTES = 4096;
 /** The wait after a report that Metorite cannot read. */
@@ -76,17 +87,19 @@ function seconds(v) {
   return Number.isFinite(n) && n > 0 ? Math.min(900, Math.ceil(n)) : undefined;
 }
 
-/** Read a body up to a limit. @param {Response} res */
-async function bodyText(res) {
+/** Read a body up to a limit. @param {Response} res @param {number} max */
+async function bodyBytes(res, max) {
   const parts = [];
   let size = 0;
   for await (const chunk of res.body ?? []) {
     size += chunk.length;
-    if (size > MAX_BYTES) throw new MetoriteError('down');
+    if (size > max) throw new MetoriteError('down');
     parts.push(chunk);
   }
-  return Buffer.concat(parts).toString('utf8');
+  return Buffer.concat(parts);
 }
+/** @param {Response} res */
+const bodyText = async (res) => (await bodyBytes(res, MAX_BYTES)).toString('utf8');
 
 /** The message of an answer: plain JSON, or the last data line of an event stream. @param {string} text */
 function message(text) {
@@ -98,15 +111,15 @@ function message(text) {
 
 /**
  * The one network call of the program: a POST to a fixed route of Metorite
- * (a GET for the one read, `map`), with no redirect and with a time limit.
- * The token goes only into the header.
- * @param {'mcp'|'sync'|'map'} route @param {string} token @param {Record<string,string>} headers @param {string} [body]
+ * (a GET for the map and for a file of an update), with no redirect and with a time limit.
+ * The token goes only into the header, and never into a request for an update.
+ * @param {keyof typeof ROUTES} route @param {string|null} token @param {Record<string,string>} headers @param {string} [body] @param {AbortSignal} [signal]
  * @returns {Promise<Response>}
  */
-async function send(route, token, headers, body) {
+async function send(route, token, headers, body, signal = AbortSignal.timeout(TIMEOUT_MS)) {
   try {
-    headers = { ...headers, Authorization: `Bearer ${token}` };
-    return await fetch(metoriteUrl(route), { method: route === 'map' ? 'GET' : 'POST', redirect: 'manual', headers, body, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!Object.hasOwn(UPDATE_LIMITS, route)) headers = { ...headers, Authorization: `Bearer ${token}` };
+    return await fetch(metoriteUrl(route), { method: route === 'mcp' || route === 'sync' ? 'POST' : 'GET', redirect: 'manual', headers, body, signal });
   } catch {
     throw new MetoriteError('down');
   }
@@ -117,7 +130,7 @@ async function send(route, token, headers, body) {
  * is `revoked` only when its whole body is `{"error":"revoked"}`, the body of
  * `REVOKED` in apps/services/agent_edge/agent_edge/connector_link.py:85. Any
  * other 401 is `signin`. No body text reaches a message.
- * @param {Response} res @param {'mcp'|'sync'|'map'} route
+ * @param {Response} res @param {keyof typeof ROUTES} route
  */
 async function refuseStatus(res, route) {
   const s = res.status;
@@ -190,6 +203,27 @@ export function createMapReader(token) {
       return { map: obj(answer.map), machines: obj(answer.machines) };
     },
   };
+}
+
+/**
+ * One file of an update of Foreman, as bytes. It takes no token. `end` is the end of the watcher: a large file
+ * must not hold a process that ends. Node 20.0 has no `AbortSignal.any`, so one controller serves both ends.
+ * @param {keyof typeof UPDATE_LIMITS} route @param {AbortSignal} [end] @returns {Promise<Buffer>}
+ */
+export async function readUpdate(route, end) {
+  const { ms, bytes } = UPDATE_LIMITS[route];
+  const c = new AbortController();
+  const stop = () => c.abort();
+  if (end?.aborted) stop();
+  end?.addEventListener('abort', stop, { once: true });
+  const timer = setTimeout(stop, ms);
+  try {
+    const res = await send(route, null, {}, undefined, c.signal);
+    await refuseStatus(res, route);
+    return await bodyBytes(res, bytes);
+  } catch (e) {
+    throw e instanceof MetoriteError ? e : new MetoriteError('down');
+  } finally { clearTimeout(timer); end?.removeEventListener('abort', stop); }
 }
 
 /**

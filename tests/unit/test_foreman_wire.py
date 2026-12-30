@@ -13,11 +13,16 @@ ids, numbers and closed words only". The R8 half is
 * W3. ``F`` :func:`_label` drops the backslash. ``test_each_cap_is_held``.
 * W4. ``routes/box_health.py`` ``CLI_UPDATE_WORDS`` gains a word that the
   migration does not hold. ``test_the_update_words_are_those_of_the_migration``.
+* W5. ``foremanInstallBuild.mjs`` names the files with another key than ``files``.
+  ``test_the_engine_of_an_update_is_the_bundle_of_the_installer``.
 """
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -225,6 +230,42 @@ def test_an_unknown_count_stays_out_and_is_never_zero() -> None:
     job = foreman_sync.ForemanJobIn.model_validate(_job(subagents={"done": 1, "failed": None}))
     out = foreman_sync._job(job)
     assert out["subagents"] == '{"done": 1}' and out["commit_sha"] is None
+
+
+_ENGINE_JS = r'''
+const [build, get, check, root] = process.argv.slice(1);
+const { buildForemanInstall, readForemanSources } = await import(build);
+const { engineFiles } = await import(get);
+const { checkFiles } = await import(check);
+const { createHash } = await import("node:crypto");
+const source = readForemanSources(root);
+// A checkout on Windows can have other line ends, and the installers must be plain.
+for (const k of ["sh", "ps1", "boot"]) source[k] = source[k].replaceAll("\r\n", "\n");
+const files = Object.entries(source.files).map(([path, text]) => ({ platform: "any", path,
+  size: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex") }));
+const offer = { why: null, version: JSON.parse(source.files["package.json"]).version, date: "", files };
+const bundle = buildForemanInstall({ ...source, appHost: "app.example.com" })["bundle.json"];
+const got = engineFiles(offer, Buffer.from(bundle));
+checkFiles(offer, got);
+console.log(JSON.stringify([...got.keys()]));
+'''
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_the_engine_of_an_update_is_the_bundle_of_the_installer() -> None:
+    """APP-4c-1 (§21.5 U16). ``/foreman/update/engine`` serves the file that the
+    install command gets, and the program that already runs must read it."""
+    foreman = _REPO / "apps/connectors/foreman"
+    update = foreman / "src/selfupdate"
+    build = _REPO / "workbench/control_plane/src/lib/foremanInstallBuild.mjs"
+    run = subprocess.run(
+        [shutil.which("node") or "node", "--input-type=module", "-e", _ENGINE_JS, build.as_uri(),
+         (update / "get.mjs").as_uri(), (update / "check.mjs").as_uri(), str(foreman)],
+        capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert run.returncode == 0, run.stderr
+    names = json.loads(run.stdout)
+    assert {"foreman.mjs", "package.json", "src/selfupdate/get.mjs",
+            "src/selfupdate/state.mjs"} <= set(names)
 
 
 class _Db:

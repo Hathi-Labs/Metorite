@@ -616,7 +616,9 @@ export async function watchCommand(values, rest, out) {
   const save = (state, waitS = 0, loop = true, trouble = [], /** @type {'revoked'|'later'|null} */ refused = null) => { try { writeJson(statusFile(), { at: Date.now(), state, waitS, loop, trouble, refused }); } catch { /* disk */ } };
   if (!hasRunner()) reading();
   if (!connectionInfo()) throw new Error(NOT_CONNECTED);
-  const sync = async (once) => (await import('./sync.mjs')).prepareSync({ limit, once, quiet: Boolean(values.json || values.once), save: (state, waitS, refused) => save(state, waitS, !once, [], refused) });
+  /** @type {{heard:(latest:unknown)=>void,end:()=>void}|null} */
+  let update = null; // `--once` never looks for a new Foreman
+  const sync = async (once) => (await import('./sync.mjs')).prepareSync({ limit, once, quiet: Boolean(values.json || values.once), save: (state, waitS, refused) => save(state, waitS, !once, [], refused), heard: (latest) => update?.heard(latest) });
   if (values.once && hasRunner()) {
     // Also while watching is off: a stop must arrive, and nothing starts.
     const s = await sync(true);
@@ -637,6 +639,7 @@ export async function watchCommand(values, rest, out) {
   }
   if (!hasRunner()) tell();
   watchDaily(say); // beside both loops, also while watching is off (§20.7)
+  update = (await import('./selfupdate/get.mjs')).watchUpdate(say);
   let fails = 0;
   let failing = null;
   let saidOff = false;
@@ -660,7 +663,7 @@ export async function watchCommand(values, rest, out) {
         failing = null;
         saidOff = false;
         // It ends when the sign-in changes. An error here is the lock: another Foreman runs the sync, so this one ends.
-        if (await s.run() === 'lock_lost') return 1;
+        if (await s.run() === 'lock_lost') { update.end(); return 1; }
         continue;
       }
     } else if (off) {

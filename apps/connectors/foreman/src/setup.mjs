@@ -24,7 +24,7 @@ import { inAgent, withoutTokens } from './safety.mjs';
 import { NAME, appStatus, hasScreen, installApp, staysText, stopScreen, uninstallApp } from './screen/desktop.mjs';
 import { memory } from './screen/offer.mjs';
 import { LINGER, lastingNode, serviceHome, serviceStatus, uninstallService } from './service.mjs';
-import { allowedFolders, bindings, commandFolders, copies, homeDir, readJson, testOn, writeJson } from './store.mjs';
+import { allowedFolders, bindings, commandFolders, copies, homeDir, installBase, installedBase, readJson, testOn, writeJson } from './store.mjs';
 import { adminCheck } from './tree.mjs';
 import { isOff } from './watch.mjs';
 
@@ -45,7 +45,7 @@ function context(o) {
   const win = platform === 'win32';
   if (!win && platform !== 'linux' && platform !== 'darwin') throw new Error('Foreman installs on Linux, macOS and Windows only.');
   const local = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
-  const base = win ? path.join(local, 'MetoriteForeman') : path.join(home, '.local', 'share', 'metorite-foreman');
+  const base = installBase({ platform, env, home });
   const name = win ? 'foreman.cmd' : 'foreman';
   return {
     platform, env, home, win, base, uid: o.uid ?? process.getuid?.(),
@@ -327,7 +327,7 @@ export async function uninstall(o = {}) {
   for (const f of c.commands) if (ours(f)) drop(f);
   const program = fs.existsSync(c.app);
   const elsewhere = path.resolve(c.program) !== realOr(c.app);
-  for (const d of [`${c.app}.new`, `${c.app}.old`, c.app]) drop(d);
+  for (const d of [path.join(c.base, 'update'), `${c.app}.new`, `${c.app}.old`, c.app]) drop(d);
   for (const d of [path.join(c.base, 'bin'), c.base]) { try { fs.rmdirSync(d); } catch { /* it holds something else, or it is gone */ } }
   return { removed: { service, entries, tokens: had, program }, copies: kept, state, screenStays, tokensLeftIn: others.filter((d) => inHome(d, tokens, 0) > 0), program: elsewhere ? c.program : null };
 }
@@ -351,5 +351,5 @@ export async function uninstallCommand(out, o = {}) {
 /** True for a Foreman that the install command put here. `foreman update` cannot renew it. */
 export function fromInstaller() {
   // The Node of this process can be gone after an upgrade, and the page asks this at each read. So it takes no real path of it.
-  try { const c = context({ run: spawnSync, node: process.execPath }); return fs.realpathSync.native(c.app) === c.program; } catch { return false; }
+  return installedBase() !== null;
 }
