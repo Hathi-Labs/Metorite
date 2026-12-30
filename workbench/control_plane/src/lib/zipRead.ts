@@ -283,6 +283,12 @@ const LISTED_BYTES = 46;
 const HEADER_BYTES = 30;
 /** The end record, the longest comment behind it, and the zip64 locator before it. */
 export const ZIP_TAIL_BYTES = END_BYTES + 0xffff + LOCATOR_BYTES;
+/**
+ * The most bytes that an honest packer needs for *size* bytes. Data that does not
+ * pack grows by 4 % at worst (zlib with its smallest memory), and by 0.1 % as a
+ * rule. An entry over this holds bytes that its size does not name.
+ */
+const mostPacked = (size: number) => size + Math.ceil(size / 16) + 1024;
 /** How much of a packed entry one read takes from the disk. */
 const READ_BYTES = 256 * 1024;
 
@@ -391,7 +397,9 @@ export async function openBlobZip(blob: BlobLike, limits: BlobZipLimits): Promis
     if (entry.flags & 0x41) return { refused: "encrypted" };
     if (entry.method !== 0 && entry.method !== 8) return { refused: "method" };
     if (entry.size > maxBytes) return { refused: "too_large" };
-    if (entry.method === 0 && entry.packed !== entry.size) return { refused: "lied" };
+    if (entry.method === 0 ? entry.packed !== entry.size : entry.packed > mostPacked(entry.size)) {
+      return { refused: "lied" };
+    }
     if (entry.at + HEADER_BYTES > list.at) return { refused: "damaged" };
     signal?.throwIfAborted();
     const header = viewOf(await bytesOf(blob, entry.at, entry.at + HEADER_BYTES));

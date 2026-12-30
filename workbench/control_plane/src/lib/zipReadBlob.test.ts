@@ -3,9 +3,12 @@
  * holds the list and one entry, so a phone can open an export of 256 MB. Each
  * case here is a zip from a stranger.
  */
-import { beforeAll, describe, expect, it } from "vitest";
+import { deflateRawSync } from "node:zlib";
+
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
+  ZIP_PUSH_BYTES,
   ZIP_TAIL_BYTES,
   ZipGone,
   ZipIsZip64,
@@ -19,6 +22,19 @@ import {
 const MB = 1024 * 1024;
 const LIMITS = { maxBytes: 256 * MB, maxEntries: 20_000, maxListBytes: 8 * MB };
 const enc = new TextEncoder();
+
+/** The size of each push into the inflater. One push gives all of its output at one time. */
+const pushes = vi.hoisted(() => [] as number[]);
+vi.mock("fflate", async (original) => {
+  const real = await original<typeof import("fflate")>();
+  class Inflate extends real.Inflate {
+    push(chunk: Uint8Array, final?: boolean) {
+      pushes.push(chunk.length);
+      super.push(chunk, final);
+    }
+  }
+  return { ...real, Inflate };
+});
 
 let fflate: typeof import("fflate");
 beforeAll(async () => {
@@ -38,6 +54,8 @@ interface Made {
   name: string | Uint8Array;
   data: Uint8Array;
   method?: number;
+  /** The packed bytes of another packer. */
+  raw?: Uint8Array;
   flags?: number;
   /** What the list says, when it is not true. */
   says?: { size?: number; packed?: number; crc?: number; at?: number };
@@ -62,7 +80,7 @@ function zipParts(files: Made[], end: End = {}, start = 0): Uint8Array {
   for (const f of files) {
     const method = f.method ?? 8;
     const name = typeof f.name === "string" ? enc.encode(f.name) : f.name;
-    const packed = method === 8 ? fflate.deflateSync(f.data) : f.data;
+    const packed = f.raw ?? (method === 8 ? fflate.deflateSync(f.data) : f.data);
     const crc = f.says?.crc ?? crc32(f.data);
     const size = f.says?.size ?? f.data.length;
     const [c, p, s] = f.descriptor ? [0, 0, 0] : [crc, packed.length, size];
@@ -212,7 +230,7 @@ describe("openBlobZip refuses a zip that is not honest", () => {
     ["a stored size that is not true", { name: "a", data: new Uint8Array(9), method: 0, says: { size: 8 } }, "lied"],
     ["a wrong CRC", { name: "a", data: new Uint8Array(9), says: { crc: 1 } }, "damaged"],
     ["a place past the entries", { name: "a", data: new Uint8Array(9), says: { at: 0x7fffffff } }, "damaged"],
-    ["a packed size past the entries", { name: "a", data: new Uint8Array(9), says: { packed: 5000 } }, "damaged"],
+    ["a packed size past the entries", { name: "a", data: new Uint8Array(9), says: { packed: 900 } }, "damaged"],
     ["a place in the middle of nothing", { name: "a", data: new Uint8Array(99), method: 0, says: { at: 3 } }, "damaged"],
   ])("%s", async (_, made, why) => {
     expect(await readOnly(made)).toEqual(refused(why));
@@ -234,6 +252,37 @@ describe("openBlobZip refuses a zip that is not honest", () => {
     const before = seen.total;
     expect(await zip.read(zip.entries[0], 16 * MB)).toEqual(refused("lied"));
     expect(seen.total - before).toBeLessThanOrEqual(1.5 * MB);
+  });
+
+  it("gives the inflater 16 KB at a time, so one push never holds a whole bomb", async () => {
+    const bytes = zipParts([{ name: "b.jpg", data: new Uint8Array(64 * MB), says: { size: 16 * MB, crc: 0 } }]);
+    const zip = await openBlobZip(blobOf(bytes), LIMITS);
+    pushes.length = 0;
+    await zip.read(zip.entries[0], 16 * MB);
+    expect(pushes.length).toBeGreaterThan(0);
+    expect(Math.max(...pushes)).toBe(ZIP_PUSH_BYTES);
+    expect(pushes.length * ZIP_PUSH_BYTES).toBeLessThan(bytes.length);
+  }, 30_000);
+
+  it("refuses a packed size that no packer needs, before it reads the entry", async () => {
+    const raw = new Uint8Array(3 * MB);
+    raw.set(fflate.deflateSync(new Uint8Array(1000)));
+    const bytes = zipParts([{ name: "b.jpg", data: new Uint8Array(1000), raw }]);
+    const { blob, seen } = counted([{ at: 0, bytes }], bytes.length);
+    const zip = await openBlobZip(blob, LIMITS);
+    const before = seen.slices;
+    expect(await zip.read(zip.entries[0], 16 * MB)).toEqual(refused("lied"));
+    expect(seen.slices).toBe(before);
+  });
+
+  it("takes data that does not pack, of each packer at its worst, and a stored entry", async () => {
+    let n = 7;
+    for (const size of [1, 1000, 50_000, 3 * MB]) {
+      const data = new Uint8Array(size).map(() => (n = (n * 48271) % 2147483647) >> 7);
+      const packed = [undefined, ...[1, 8, 9].map((memLevel) => new Uint8Array(deflateRawSync(data, { level: 1, memLevel })))];
+      const zip = await open([...packed.map((raw, i) => ({ name: `${i}`, data, raw })), { name: "s", data, method: 0 }]);
+      for (const e of zip.entries) expect((await zip.read(e, 16 * MB) as Uint8Array).length, `${size} ${e.name} ${e.packed}`).toBe(size);
+    }
   });
 
   it("an entry that lies over the list is damaged, also when it ends inside the zip", async () => {
