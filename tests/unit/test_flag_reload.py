@@ -480,6 +480,8 @@ _NEEDS = {
     "CRM_COHORTS_ORGS": ("CRM_FUNNEL_ORGS",),
     "CRM_MAP_ORGS": ("CRM_PLACES_ORGS",),
     "CRM_MERGE_ORGS": ("CRM_RECYCLE_BIN_ORGS",),
+    # A line of a quote takes its price from the Products of the CRM.
+    "CRM_QUOTES_ORGS": ("CRM_PRICES_ORGS", "CRM_PRODUCTS_ORGS"),
     "CRM_RULE_FIELDS_ORGS": (
         "CRM_ANSWER_FIRST_ORGS", "CRM_CATALOGUE_ORGS", "CRM_QUESTIONS_ORGS",
     ),
