@@ -845,8 +845,9 @@ both cases.
 
 When one year has no safe total, the chat gives no sum over the years.
 
-**The first day of the year.** No tool gives it. The chat names the day that it took
-beside the total. A balance that goes much nearer to zero is a sign of a new year,
+**The first day of the year.** No tool gives it. For a period longer than three
+months, the chat asks for it first. For a shorter period, it names the day that it
+took beside the total. A balance that goes much nearer to zero is a sign of a new year,
 and the chat then asks the member.
 
 **Limits of the guide (task 7311).**

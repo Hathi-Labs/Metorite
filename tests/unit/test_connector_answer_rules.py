@@ -311,8 +311,11 @@ async def test_a_closing_entry_makes_the_subtraction_wrong(fake) -> None:  # noq
     "(5) Give the total of each year, and then their sum",
     "When more is true for one day",
     "it is not a sale or a cost, and say that you left it out",
-    "say beside the total which day you took, and that the total is wrong when the year starts on "
+    "For such an account, when you do not know the first day of the financial year, say beside "
+    "the total which day you took, and that the total is wrong when the year starts on "
     "another day",
+    "When you do not know it and the period is longer than three months, ask for it first, and "
+    "give no total of an income or expense account before the answer",
     "goes much nearer to zero from the first date to the last, a new year can have started "
     "between them: ask for the first day of the financial year",
 ])

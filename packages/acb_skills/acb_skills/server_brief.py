@@ -163,9 +163,11 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
          "balance is 0. Say so, give no number for it, and offer the accounts below it."),
         (("bc_balance_at_date",),
          "For an income, expense or equity account, two balances alone give no safe total when the "
-         "period holds the first or the last day of a financial year. When you do not know the "
-         "first day of the financial year, say beside the total which day you took, and that the "
-         "total is wrong when the year starts on another day. When the balance of an income or "
+         "period holds the first or the last day of a financial year. For such an account, when you "
+         "do not know the first day of the financial year, say beside the total which day you took, and that the "
+         "total is wrong when the year starts on another day. When you do not know it and the period "
+         "is longer than three months, ask for it first, and give no total of an income or expense "
+         "account before the answer. When the balance of an income or "
          "expense account goes much nearer to zero from the first date to the last, a new year can "
          "have started between them: ask for the first day of the financial year."),
         (("bc_gl_entries", "bc_balance_at_date"),
