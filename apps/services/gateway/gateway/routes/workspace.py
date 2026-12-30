@@ -2691,19 +2691,22 @@ PROMOTE_NOT_CHECKED = "This chat could not be checked. Try again in a minute."
 
 
 async def _refuse_team_chat_promote(session_id: str, organization_id: str | None) -> None:
-    """409 when the chat read a team chat, and 503 when nobody could say.
+    """409 when the chat read a team chat, 503 when nobody could say, and 404
+    when a delete took the chat.
 
     ``agent-data/`` is refused to such a chat in every dir
     (``team_chats.md`` §6.1 and §7.15.7 item 13). It asks no flag, because a
-    saved file stays when the org leaves ``TEAM_CHATS_ORGS``. A chat with no row
-    read none. Fence: ``tests/unit/test_team_chats_guards_r8.py``.
+    saved file stays when the org leaves ``TEAM_CHATS_ORGS``. A chat that is gone
+    can have read a team chat before its delete, so it moves nothing. Fence: ``tests/unit/test_team_chats_guards_r8.py``.
     """
     from gateway import team_chat_mark
 
     state = await team_chat_mark.chat_state(organization_id, session_id)
     if state == team_chat_mark.USED:
         raise HTTPException(status_code=409, detail=PROMOTE_TEAM_CHAT)
-    if state not in (team_chat_mark.CLEAR, team_chat_mark.GONE):
+    if state == team_chat_mark.GONE:
+        raise HTTPException(status_code=404, detail="source file not found")
+    if state != team_chat_mark.CLEAR:
         raise HTTPException(status_code=503, detail=PROMOTE_NOT_CHECKED)
 
 

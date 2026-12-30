@@ -914,7 +914,7 @@ def test_a_held_chat_keeps_the_save_of_a_group_file(monkeypatch) -> None:
     from acb_skills.team_chat_tools import save_team_chat_files
 
     _switch(monkeypatch, "*")
-    assert eg.HELD_OWNER_CHAT_FILES == {"crm_report", "save_team_chat_files"}
+    assert {"crm_report", "save_team_chat_files"} == eg.HELD_OWNER_CHAT_FILES
     assert "save_team_chat_files" not in eg.HELD_CARD_WRITE_TOOLS
     for item in (save_team_chat_files, "save_team_chat_files"):
         assert eg.is_held_chat_off(item, owner="org-admin") is False

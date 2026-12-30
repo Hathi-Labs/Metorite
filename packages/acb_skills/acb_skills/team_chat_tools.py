@@ -73,6 +73,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import PurePosixPath
+from time import monotonic
 from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -112,6 +113,9 @@ FILE_PAGE = 16_000
 #: cap of one zip (``package_artifacts.MAX_TOTAL_BYTES``).
 MAX_SAVED = 20
 MAX_SAVED_BYTES = 50 * 1024 * 1024
+#: After this time one save starts no other fetch. A store that hangs holds each
+#: fetch for 30 seconds, and 20 of them would pass the limit of one tool call.
+SAVE_SECONDS = 120.0
 
 #: The longest answer, as in ``notes_read_tools``: it reaches the model whole.
 MAX_CHARS = 56_000
@@ -181,6 +185,7 @@ REFUSALS: dict[str, str] = {
                   "nothing was saved. Save them in parts."),
     "bad_name": ("A chat keeps no file with a name like that: a hidden name, a name that says "
                  "secret, or a path. The member can download it on the page Team chats."),
+    "out_of_time": "The save took too long, so this file was not tried. Save it with a new call.",
     "not_written": "The file could not be written to this chat.",
     # The arguments.
     "no_words": "Give the words to look for, or the name of a person, or both.",
@@ -1220,6 +1225,10 @@ def _wanted(messages: Any) -> list[tuple[str, str]]:
     return wanted
 
 
+def _clock() -> float:
+    return monotonic()
+
+
 async def _save_one(row: dict[str, Any], name: str, path: str, member: str) -> dict[str, Any]:
     """Fetch and save one file. ``{"path", "name", "size"}``, or ``{"error"}``."""
     from acb_skills.chat_inputs import save_chat_input
@@ -1260,8 +1269,11 @@ async def _save(messages: str) -> str:
     if total > MAX_SAVED_BYTES:
         raise _Stop("too_large")
     blocks: list[str] = []
+    end = _clock() + SAVE_SECONDS
     for link, row, name, path in found:
         try:
+            if _clock() >= end:
+                raise _Stop("out_of_time")
             saved = await _save_one(row, name, path, member)
         except _Stop as stop:
             refuse(link, stop)

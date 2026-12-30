@@ -869,19 +869,25 @@ async def test_8_a_chat_that_nobody_could_check_moves_nothing(
     assert promote.where() == (True, False)
 
 
-@pytest.mark.parametrize("gone", [False, True])
-async def test_8_another_chat_moves_its_file_as_before(
-        db, promote, monkeypatch, gone) -> None:  # noqa: F811
-    from gateway import team_chat_mark
-
-    if gone:
-        async def _gone(_org: Any, _sid: Any) -> str:
-            return team_chat_mark.GONE
-
-        monkeypatch.setattr(team_chat_mark, "chat_state", _gone)
+async def test_8_another_chat_moves_its_file_as_before(db, promote) -> None:  # noqa: F811
     async with tenant_engine_scope(_app_dsn(db)):
         assert await promote.ask() == (200, promote.moved)
     assert promote.where() == (False, True)
+
+
+async def test_8_a_chat_that_a_delete_took_moves_nothing(
+        db, promote, monkeypatch) -> None:  # noqa: F811
+    """The delete lands after the read of the bytes. The chat can have read a
+    team chat, and nobody can say it now. Mutation: let GONE pass -> red."""
+    from gateway import team_chat_mark
+
+    async def _gone(_org: Any, _sid: Any) -> str:
+        return team_chat_mark.GONE
+
+    monkeypatch.setattr(team_chat_mark, "chat_state", _gone)
+    async with tenant_engine_scope(_app_dsn(db)):
+        assert (await promote.ask())[0] == 404
+    assert promote.where()[1] is False
 
 
 def test_8_the_panel_and_the_chat_show_the_sentence() -> None:

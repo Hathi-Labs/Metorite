@@ -238,6 +238,27 @@ async def test_three_files_with_one_gone_save_two(shelf, monkeypatch, answer, co
     assert _link(2) not in _blocks(text)
 
 
+async def test_a_store_that_hangs_does_not_hold_the_whole_chat(shelf, monkeypatch) -> None:
+    """After the time of one save no other fetch starts, and each file that was
+    not tried is named. Mutation: drop the clock test -> red."""
+    now = [0.0]
+    monkeypatch.setattr(tc, "_clock", lambda: now[0])
+
+    def hangs(_request: httpx.Request) -> httpx.Response:
+        now[0] += tc.SAVE_SECONDS
+        return httpx.Response(503, json={"detail": {"code": "store_failed", "message": "m"}})
+
+    for n in (1, 2, 3, 4):
+        shelf.put(n, PDF, "application/pdf", name=f"{n}.pdf")
+    shelf.answers[2] = hangs
+    text = await _save(shelf, *map(_link, (1, 2, 3, 4)))
+    assert list(_files(shelf.root)) == [f"{FOLDER}/1.pdf"] and _fetches(shelf) == 2
+    assert text.startswith("Saved 1 of 4 files to this chat.")
+    assert f"Not saved: {_link(2)}\n  {tc.REFUSALS['store_failed']}" in text
+    for n in (3, 4):
+        assert f"Not saved: {_link(n)}\n  {tc.REFUSALS['out_of_time']}" in text
+
+
 async def test_a_row_that_gives_no_file_does_not_end_the_save(shelf) -> None:
     """The refusals of the rows: no message, no file, no bytes, another group."""
     shelf.put(1, PDF, "application/pdf", name="a.pdf")
