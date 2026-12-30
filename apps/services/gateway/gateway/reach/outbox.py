@@ -68,6 +68,19 @@ _SIGNAL_OF_KEY_SQL = (
     "AND left(encode(sha256(convert_to(s.id, 'UTF8')), 'hex'), 32) = :key LIMIT 1"
 )
 
+#: The first open of a link marks the newest message that holds the link (WN-9).
+#: A brief names more items than it shows, and a template message has no link.
+_MARK_OPENED_SQL = (
+    f"UPDATE reach_outbox SET opened_at = now() WHERE organization_id = {_BOUND_ORG} "
+    "AND opened_at IS NULL AND id = ("
+    f"SELECT o.id FROM reach_outbox o WHERE o.organization_id = {_BOUND_ORG} "
+    "AND o.member_email = :m AND o.channel = 'whatsapp' AND o.state = 'sent' "
+    "AND o.created_at >= now() - interval '30 days' "
+    "AND o.regime IS DISTINCT FROM 'template' "
+    "AND position('item=' || :key IN o.body) > 0 "
+    "ORDER BY o.created_at DESC LIMIT 1)"
+)
+
 _LOG_SQL = (
     "INSERT INTO reach_signal_log (organization_id, member_email, signal_id, "
     f"fingerprint, outcome, outbox_id, rule_id) VALUES ({_BOUND_ORG}, :m, :s, :f, :o, "
@@ -266,6 +279,20 @@ async def signal_of_key(org: str, member: str, key: str) -> str | None:
         row = (await db.execute(text(_SIGNAL_OF_KEY_SQL),
                                 {"m": member.strip().lower(), "key": key})).first()
     return None if row is None else str(row[0])
+
+
+async def mark_opened(org: str, member: str, key: str) -> None:
+    """Note that *member* opened a link of a message (WN-9). It never raises:
+    a count must not stop the open."""
+    from acb_common import get_logger
+
+    try:
+        async with tenant_session(org) as db:
+            await db.execute(text(_MARK_OPENED_SQL),
+                             {"m": member.strip().lower(), "key": key})
+    except Exception as exc:
+        get_logger("gateway.reach.outbox").warning(
+            "reach.mark_opened_failed", error=type(exc).__name__)
 
 
 async def muted_rules(org: str, member: str) -> frozenset[str]:

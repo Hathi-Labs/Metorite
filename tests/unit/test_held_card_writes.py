@@ -906,6 +906,23 @@ def test_each_write_of_the_crm_agent_is_in_the_table() -> None:
     assert not (KEPT_CRM & OFF_CRM)
 
 
+def test_a_held_chat_keeps_the_save_of_a_group_file(monkeypatch) -> None:
+    """FILES-3c: ``org-admin`` is a listed owner, so each write of its packs is
+    off in a held chat. This one writes only a file of the chat, and the search
+    that finds the file marks the chat. Mutation: drop it from
+    ``HELD_OWNER_CHAT_FILES`` -> red."""
+    from acb_skills.team_chat_tools import save_team_chat_files
+
+    _switch(monkeypatch, "*")
+    assert {"crm_report", "save_team_chat_files"} == eg.HELD_OWNER_CHAT_FILES
+    assert "save_team_chat_files" not in eg.HELD_CARD_WRITE_TOOLS
+    for item in (save_team_chat_files, "save_team_chat_files"):
+        assert eg.is_held_chat_off(item, owner="org-admin") is False
+        assert eg.is_held_run_off(item, owner="org-admin") is False
+    # Non-vacuity: another write of the same owner is off.
+    assert eg.is_held_chat_off("promote_chat_file", owner="org-admin") is True
+
+
 @pytest.mark.parametrize("name", sorted(OFF_CRM))
 def test_a_class_c_crm_write_stays_off_in_a_held_chat(name: str, crm_tools) -> None:
     """Tasks 3953, 3955, 3994 and 4001: the approve of a plan, the batch of best

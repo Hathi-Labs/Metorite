@@ -44,7 +44,8 @@ row (30 days).
 ``CRM_MERGE_APP_LINKS_ORGS``, a relation of an app record that names the other record
 moves too (``objects_store.move_core_links``). It is the last move, because it takes the
 lock of the store. A record that can never change (append-only) stays. The Undo reads no
-flag. A busy store gives 409, and nothing changes.
+flag. A busy store gives 409, and nothing changes. A save of an app record that still names
+the record that went follows the merge (12d): the store asks :func:`_kept_records`.
 
 Fence: ``tests/unit/test_crm_merge_r8.py``, ``tests/unit/test_crm_merge_studio_links_r8.py``.
 """
@@ -423,6 +424,20 @@ async def _store() -> AsyncIterator[None]:
         raise _refuse(409, "merge_conflict", f"{exc} Nothing changed.") from None
 
 
+async def _kept_records(db: Any, org: str, asked: Iterable[tuple[str, str]]
+                        ) -> dict[tuple[str, str], str]:
+    """BRAIN-12d. The read that the store asks in a save (``objects_store.CoreFollow``)."""
+    if not flags.app_links_allowed(org):
+        return {}
+    slugs = {kind: slug for slug, kind in _HOST_KIND.items()}
+    found = await recycle.kept_records(db, org, [(slugs[t], i) for t, i in asked])
+    return {(_HOST_KIND[slug], i): kept for (slug, i), kept in found.items()}
+
+
+objects_store.set_core_follow(objects_store.CoreFollow(
+    targets=frozenset(_HOST_KIND.values()), on=flags.some_app_links, read=_kept_records))
+
+
 async def _app_links(db: Any, entity: Entity, record_id: str) -> tuple[int, int]:
     """``(moves, stays)``: the app records that link to this one. ``(0, 0)`` off the flag."""
     if not flags.app_links_allowed(_org()):
@@ -721,7 +736,8 @@ async def merge_records(
 
 
 async def _move_back(db: Any, entity: Entity, kept: str, other: str,
-                     moved: Iterable[dict[str, Any]], who: str) -> tuple[int, int, int]:
+                     moved: Iterable[dict[str, Any]], who: str,
+                     later: Iterable[dict[str, Any]]) -> tuple[int, int, int]:
     """``(back, stayed, tags off)``. A row goes back only while it still names *kept*."""
     back = stayed = off = 0
     links: list[dict[str, Any]] = []
@@ -759,7 +775,8 @@ async def _move_back(db: Any, entity: Entity, kept: str, other: str,
     if links:
         async with _store():
             done = await objects_store.move_core_links(
-                db, who, _HOST_KIND[entity.slug], kept, other, only=links)
+                db, who, _HOST_KIND[entity.slug], kept, other, only=links,
+                later=[m for m in later if m["t"] == _APPS])
         n = sum(len(m["ids"]) for m in done)
         back += n
         stayed += sum(len(m["ids"]) for m in links) - n
@@ -824,8 +841,11 @@ async def _undo_merge(db: Any, user: Any, logged: Logged) -> None:
     tags_stay = await recycle.pass_tags_on(db, entity.slug, entry_id, held)
     moved = [m if m["t"] != "crm_record_tags" else
              {**m, "ids": [i for i in m["ids"] if i not in tags_stay]} for m in held["moved"]]
+    after = [m for _, _, one in await recycle._merges_into(
+        db, entity.slug, entry_id, held, later=True) for m in one.get("moved") or []]
     back = await recycle.restore_in(db, entry_id, user, merge=True)
-    count, stayed, off = await _move_back(db, entity, kept_id, other_id, moved, actor(user))
+    count, stayed, off = await _move_back(
+        db, entity, kept_id, other_id, moved, actor(user), after)
     later = await recycle.pass_on(db, entry_id, held)
     changed = await _values_back(db, entity, kept, held["before"], held["after"], later)
     said = [f"{count:,} {'row' if count == 1 else 'rows'} went back"] if count or not off else []
