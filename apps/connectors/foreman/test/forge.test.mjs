@@ -165,6 +165,8 @@ test('a job that hits a limit blocks its CLI until the reset time, and an order 
   assert.deepEqual(agents, [{ ...AGENTS[0], takes_tasks: true, blocked: 'account' }]);
   await w.m.cycle(w.make()); // a Foreman that restarted reads the same
   assert.equal(w.syncs().at(-1).body.agents[0].blocked, 'account');
+  await w.m.cycle(w.make({ now: () => (reset - 60) * 1000 })); // long after the 15 minutes of a limit with no reset time
+  assert.equal(w.syncs().at(-1).body.agents[0].blocked, 'account');
   assert.equal(w.forgeJobs().length, 1, 'nothing started');
   assert.ok(!fs.existsSync(w.m.journalFile(next.start_id)), 'and nothing refused it');
   // After the reset, the same order starts.
