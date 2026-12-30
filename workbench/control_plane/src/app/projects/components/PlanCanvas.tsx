@@ -206,16 +206,28 @@ export function useMorePlanPages(projectId: string, plan: PlanRead | null) {
   const [loading, setLoading] = useState(false);
   const toast = useToast();
   const readPage = (cursor: string | null) => projectsApi.projectPlan(projectId, cursor);
+  // "Load more" and the walk run one after the other, so neither overwrites.
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const asking = useRef(false);
+  const shown = useRef<{ rows: PlanTaskRef[]; next: string | null } | null>(null);
+  const keep = (value: { rows: PlanTaskRef[]; next: string | null }) => {
+    shown.current = value;
+    setExtra(value);
+  };
+  const inTurn = (job: () => Promise<void>) => {
+    queue.current = queue.current.then(job, job);
+    return queue.current;
+  };
 
   useEffect(() => {
-    if (!plan || !pages.current) return;
+    if (!plan || (!pages.current && !asking.current)) return;
     let live = true;
-    void walkPlanPages(readPage, plan.next_cursor, pages.current)
-      .then((read) => {
-        if (live) setExtra(read);
-      })
+    void inTurn(async () => {
+      if (!live || !pages.current) return;
+      const read = await walkPlanPages(readPage, plan.next_cursor, pages.current);
+      if (live) keep(read);
       // The rows on screen stay. The next read of the plan tries again.
-      .catch(() => undefined);
+    }).catch(() => undefined);
     return () => {
       live = false;
     };
@@ -228,17 +240,22 @@ export function useMorePlanPages(projectId: string, plan: PlanRead | null) {
   const rows = [...(plan?.tasks ?? []), ...(extra?.rows ?? []).filter((t) => !first.has(t.id))];
 
   const loadMore = async () => {
-    if (!next) return;
+    if (!next || asking.current) return;
+    asking.current = true;
     setLoading(true);
-    try {
-      const page = await readPage(next);
-      pages.current += 1;
-      setExtra((held) => ({ rows: [...(held?.rows ?? []), ...page.tasks], next: page.next_cursor }));
-    } catch (err) {
-      toast.show({ variant: "error", title: String((err as Error).message) });
-    } finally {
-      setLoading(false);
-    }
+    await inTurn(async () => {
+      try {
+        const from = shown.current ? shown.current.next : next;
+        if (!from) return;
+        const page = await readPage(from);
+        pages.current += 1;
+        keep({ rows: [...(shown.current?.rows ?? []), ...page.tasks], next: page.next_cursor });
+      } catch (err) {
+        toast.show({ variant: "error", title: String((err as Error).message) });
+      }
+    });
+    asking.current = false;
+    setLoading(false);
   };
 
   return { rows, next, loading, loadMore };
@@ -256,7 +273,7 @@ function Milestone({
   milestone: PlanMilestone;
   projectId: string;
   readOnly: boolean;
-  /** An archived project: its tasks are archived too, so the read asks for them. */
+  /** An archived project: the read hides its tasks unless it asks for them. */
   archived: boolean;
   tick: Tick;
   onOpen: (id: string) => void;
@@ -271,8 +288,11 @@ function Milestone({
     projectsKey(`plan-lanes/${m.project_id}`),
     () => projectsApi.statuses(m.project_id),
   );
-  const rows = tasks.data?.rows ?? [];
-  const total = tasks.data?.total ?? 0;
+  // That read also brings the tasks that a person archived one by one. The
+  // count of the header leaves them out, so the rows do too.
+  const found = tasks.data?.rows ?? [];
+  const rows = found.filter((task) => !task.archived_at);
+  const total = (tasks.data?.total ?? 0) - (found.length - rows.length);
   // With no lanes the app does not know which task is done, so no tick works.
   const lanesKnown = Boolean(lanes.data);
   const lane = new Map((lanes.data?.rows ?? []).map((s) => [s.id, s.category]));

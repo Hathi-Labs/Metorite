@@ -103,7 +103,8 @@ import { projectSummary } from "./lib/projectSummary";
 import { arriveAt, backLabel, EMPTY_TRAIL, pushStep, stepBack, type Trail } from "./lib/taskTrail";
 import { isEpicTask } from "./lib/taskEpic";
 import { useMilestoneProbe } from "./lib/milestoneProbe";
-import { type ReturnTo, returnFocus, returnPlace } from "./lib/focusReturn";
+import { onlyOpen } from "./components/useRereadOnPlan";
+import { CARD_PLACE, type ReturnTo, returnFocus, returnPlace } from "./lib/focusReturn";
 import { taskRef } from "./lib/card";
 import { NeedsAttentionList } from "./components/NeedsAttentionList";
 import { type AttentionPage, LENS_LABEL, badgeText } from "./lib/needsAttention";
@@ -1391,10 +1392,10 @@ function ProjectsWorkspace() {
   const [puttingTasks, setPuttingTasks] = useState<PutTask[] | null>(null);
   /** The row or card that the focus goes back to after that dialog. */
   const putFrom = useRef<ReturnTo | null>(null);
-  const openPutting = useCallback((found: PutTask[]) => {
-    putFrom.current = found.length === 1
+  const openPutting = useCallback((found: PutTask[], from?: ReturnTo) => {
+    putFrom.current = from ?? (found.length === 1
       ? returnPlace(found[0].id, document as unknown as Parameters<typeof returnPlace>[1])
-      : null;
+      : null);
     setPuttingTasks(found);
   }, []);
   const offeredModes: ViewMode[] = useMemo(
@@ -5696,11 +5697,11 @@ function ProjectsWorkspace() {
   const askMira = (node: ProjectRow) =>
     openAssistant({ draft: miraDraft(displayNodeName(node)), fresh: true });
   /** The picked tasks, from the rows on screen, for "Put in a milestone". */
-  const putInMilestone = (ids: readonly string[]) => {
+  const putInMilestone = (ids: readonly string[], from?: ReturnTo) => {
     const wanted = new Set(ids);
     const rows = [...tasks, ...(openTask ? [openTask] : [])];
     const found = rows.filter((t, i) => wanted.has(t.id) && rows.findIndex((r) => r.id === t.id) === i);
-    if (found.length) openPutting(found);
+    if (found.length) openPutting(found, from);
   };
   const headerTools = () => (
     <>
@@ -6649,7 +6650,7 @@ function ProjectsWorkspace() {
       }}
       onPutInMilestone={
         planActs && !isEpicTask(openTask, taskTypes)
-          ? () => putInMilestone([openTask.id])
+          ? () => putInMilestone([openTask.id], CARD_PLACE)
           : undefined
       }
       reread={planNonce}
@@ -6705,7 +6706,7 @@ function ProjectsWorkspace() {
         // OP-2b — the My work list reads the task store, so a change in the
         // panel (status, fields) is read back into it. One source, no loop.
         else if (isMyWorkId(app)) void useTaskStore.getState().refreshItem(fresh.id);
-        setOpenTask(fresh);
+        setOpenTask(onlyOpen(fresh));
         setTasks((current) =>
           current.map((t) => (t.id === fresh.id ? { ...t, ...fresh } : t))
         );
@@ -6728,6 +6729,7 @@ function ProjectsWorkspace() {
             setPicked(new Set());
             planChanged();
           }}
+          onUndone={planChanged}
         />
       ) : null}
       {puttingTasks ? (
@@ -6742,6 +6744,7 @@ function ProjectsWorkspace() {
             setPicked(new Set());
             planChanged();
           }}
+          onUndone={planChanged}
           onNew={(projectId, initial) => {
             setPuttingTasks(null);
             setNewMilestone({ projectId, initial });

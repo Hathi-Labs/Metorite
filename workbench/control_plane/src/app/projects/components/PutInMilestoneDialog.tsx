@@ -18,7 +18,7 @@ import { SkeletonRows } from "@/components/ui/Skeleton";
 import { type PlanMilestone, type TaskRow, projectsApi } from "../lib/api";
 import { eligibleTasks, movedText, pickable, progressText } from "../lib/planView";
 import type { ExistingTask } from "./MilestoneDialog";
-import { answeredKey, heldKey, usePlanUndo } from "./planActions";
+import { answeredPlan, heldKey, replayText, usePlanUndo } from "./planActions";
 import { usePlanRead } from "./usePlanRead";
 
 export type PutTask = Pick<TaskRow, "id" | "title" | "parent_task_id" | "parent" | "project_id">;
@@ -28,12 +28,15 @@ export function PutInMilestoneDialog({
   phone,
   onClose,
   onDone,
+  onUndone,
   onNew,
 }: {
   tasks: readonly PutTask[];
   phone: boolean;
   onClose: () => void;
   onDone: () => void;
+  /** Read the screens again after an undo. It keeps the member's selection. */
+  onUndone: () => void;
   onNew: (projectId: string, tasks: ExistingTask[]) => void;
 }) {
   const projects = [...new Set(tasks.map((t) => t.project_id))];
@@ -42,7 +45,7 @@ export function PutInMilestoneDialog({
   const read = plan.data?.on ? plan.data.plan : null;
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const announce = usePlanUndo(onDone);
+  const announce = usePlanUndo(onUndone);
   /** A move is in flight: nothing closes the dialog. */
   const close = () => {
     if (!busy) onClose();
@@ -65,8 +68,11 @@ export function PutInMilestoneDialog({
     setError(null);
     try {
       const result = await projectsApi.applyPlan({ ...body, idempotency_key: heldKey(shape) });
-      answeredKey(shape);
-      announce(result.plan_id, movedText(result, milestone.title));
+      answeredPlan();
+      announce(
+        result.plan_id,
+        result.replayed ? replayText(milestone.title) : movedText(result, milestone.title),
+      );
       onDone();
       onClose();
     } catch (err) {

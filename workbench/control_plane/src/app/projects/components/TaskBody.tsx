@@ -116,6 +116,7 @@ import { isMilestoneRollup, knownMilestoneType, rememberMilestoneType } from "..
 import { flagFromTypes } from "../lib/planView";
 import { RemindMeModal } from "@/components/RemindMeModal";
 import { useTaskUndo } from "./useTaskUndo";
+import { useRereadOnPlan } from "./useRereadOnPlan";
 import { useTaskTab } from "./useTaskTab";
 import { TASK_TABS, TASK_TAB_LABEL, type TaskTab, tabCount } from "../lib/taskTabs";
 import { useSubtaskComplete } from "./useSubtaskComplete";
@@ -816,21 +817,19 @@ export function TaskBody({
   // WS-39 EM-3 — a plan write or its undo changed tasks around this one. Read
   // the task, its roll-up and its related tasks again. The body stays mounted,
   // so a half-typed comment stays.
-  const readAt = useRef(reread);
-  useEffect(() => {
-    if (readAt.current === reread) return;
-    readAt.current = reread;
-    setRelationsKey((k) => k + 1);
-    void projectsApi
-      .task(task.id)
-      .then((fresh) => {
-        setRollup(fresh.rollup ?? null);
-        onChanged(fresh);
-      })
-      .catch((err: Error) => setError(String(err.message)));
-    // Only a new `reread` asks. `task` and `onChanged` are the current ones.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reread]);
+  useRereadOnPlan(
+    reread,
+    task.id,
+    (id) => {
+      setRelationsKey((k) => k + 1);
+      return projectsApi.task(id);
+    },
+    (fresh) => {
+      setRollup(fresh.rollup ?? null);
+      onChanged(fresh);
+    },
+    setError,
+  );
 
   /** The two streams again, and not the task: an agent write (EA-12c). */
   async function reloadStreams() {

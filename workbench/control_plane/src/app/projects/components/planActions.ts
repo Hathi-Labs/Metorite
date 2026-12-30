@@ -29,6 +29,7 @@ export function usePlanUndo(after: () => void) {
           void projectsApi
             .undoPlan(planId)
             .then((result) => {
+              answeredPlan();
               toast.show(undoToast(result));
               after();
             })
@@ -46,20 +47,32 @@ export function planKey(): string {
   return `k-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
+/** How long a key waits for its answer. After that, a save is a new one. */
+export const KEY_LIFE_MS = 5 * 60 * 1000;
+
 /**
  * The key of a save that has no answer yet, by the words of its body. It
  * outlives the dialog: a member who closes it after a lost answer and saves
- * the same body again must get the same plan, never a second one.
+ * the same body again must get the same plan, never a second one. A key that
+ * stays too long replays an old plan and writes nothing, so it lives a few
+ * minutes, and any plan that the server answers drops every key.
  */
-const unanswered = new Map<string, string>();
+const unanswered = new Map<string, { key: string; at: number }>();
 onClear(() => unanswered.clear());
 
-export function heldKey(shape: string): string {
-  const key = unanswered.get(shape) ?? planKey();
-  unanswered.set(shape, key);
+export function heldKey(shape: string, now = Date.now()): string {
+  const held = unanswered.get(shape);
+  if (held && now - held.at < KEY_LIFE_MS) return held.key;
+  const key = planKey();
+  unanswered.set(shape, { key, at: now });
   return key;
 }
 
-export function answeredKey(shape: string): void {
-  unanswered.delete(shape);
+export function answeredPlan(): void {
+  unanswered.clear();
+}
+
+/** The words of an answer that replays a plan saved before this press. */
+export function replayText(name: string): string {
+  return `“${name}” was saved before. This press changed nothing new.`;
 }
