@@ -101,6 +101,7 @@ import { AgentsCanvas } from "./components/AgentsCanvas";
 import { LENS_LABEL as AGENTS_LENS_LABEL } from "./lib/agentsAtWork";
 import { projectSummary } from "./lib/projectSummary";
 import { arriveAt, backLabel, EMPTY_TRAIL, pushStep, stepBack, type Trail } from "./lib/taskTrail";
+import { isEpicTask } from "./lib/taskEpic";
 import { taskRef } from "./lib/card";
 import { NeedsAttentionList } from "./components/NeedsAttentionList";
 import { type AttentionPage, LENS_LABEL, badgeText } from "./lib/needsAttention";
@@ -135,6 +136,13 @@ import {
   GITHUB_REPO_LABEL, firstRepoNode, hasRepoLink, takesIssuesFilter, takesRepo,
 } from "./lib/githubRepo";
 import { probeSprints } from "./lib/backlogCanvas";
+import { miraDraft } from "./lib/planView";
+import { MilestoneDialog, type ExistingTask } from "./components/MilestoneDialog";
+import { NewMenu } from "./components/NewMenu";
+import { PlanCanvas } from "./components/PlanCanvas";
+import { PutInMilestoneDialog, type PutTask } from "./components/PutInMilestoneDialog";
+import { usePlanRead } from "./components/usePlanRead";
+import { openAssistant } from "@/lib/shell/assistant";
 import { WORK_STYLE_LABEL } from "./lib/projectMenu";
 import { backlogOffered, canvasOnScreen, canvasesFor, stylePickerOffered } from "./lib/viewTabs";
 import { savedStyleTitle, workStyleOf } from "./lib/workStyle";
@@ -1363,12 +1371,30 @@ function ProjectsWorkspace() {
   }, [probed]);
   const sprintsOn = sprintsFlag ?? probed;
   const pickerOn = stylePickerOffered(sprintsOn);
+  /**
+   * WS-39 EM-3 and EM-4 — `PROJECTS_PLAN_VIEW_ORGS`. The plan read answers
+   * 404 while the org does not hold it, so the page asks with the selected
+   * node until one read answers, as the Sprints probe does. Until then, and
+   * while off, no Plan tab, no New menu and no new word show.
+   */
+  const [planFlag, setPlanFlag] = useState<boolean | null>(null);
+  const planProbe = usePlanRead(selected && planFlag === null ? selected.id : null);
+  const planProbed = planFlag === null && planProbe.data ? planProbe.data.on : null;
+  useEffect(() => {
+    if (planProbed !== null) setPlanFlag(planProbed);
+  }, [planProbed]);
+  const planOn = (planFlag ?? planProbed) === true;
+  /** The task composer that the New menu's "Task" opens. */
+  const [composing, setComposing] = useState(false);
+  /** WS-39 EM-3 — the New milestone dialog, and "Put in a milestone". */
+  const [newMilestone, setNewMilestone] = useState<{ projectId: string; initial: ExistingTask[] } | null>(null);
+  const [puttingTasks, setPuttingTasks] = useState<PutTask[] | null>(null);
   const offeredModes: ViewMode[] = useMemo(
     () =>
-      canvasesFor(VIEW_MODES, backlogOffered(workStyleOf(selected), sprintsOn)).map(
+      canvasesFor(VIEW_MODES, backlogOffered(workStyleOf(selected), sprintsOn), planOn).map(
         (entry) => entry.id as ViewMode,
       ),
-    [selected, sprintsOn],
+    [selected, sprintsOn, planOn],
   );
   const offeredKey = offeredModes.join("|");
   // SW-112 — the Agents canvas. The map read of the selected project says if it
@@ -1429,7 +1455,8 @@ function ProjectsWorkspace() {
    * Overview: none of them acts on it.
    */
   const backlogCanvas = mode === "backlog";
-  const ownChrome = overview || backlogCanvas;
+  const planCanvas = mode === "plan";
+  const ownChrome = overview || backlogCanvas || planCanvas;
   /**
    * ⚠️ `loading` means NOTHING TO SHOW — it is not "a request is running".
    *
@@ -3197,6 +3224,8 @@ function ProjectsWorkspace() {
       await loadMonth();
       return;
     }
+    // WS-39 EM-4: the Plan tab reads through the cache, so drop it.
+    if (mode === "plan") invalidate(PROJECTS_CACHE);
     if (selected) await loadProject(selected);
   }, [mode, loadMonth, selected, loadProject]);
 
@@ -5362,6 +5391,18 @@ function ProjectsWorkspace() {
       <UndoControls hideWhenIdle />
     ) : selected ? (
       <>
+      {planOn && !archiveBarNow && nodeKind(selected) !== "folder" && !dashboardOnly && !noProjectChrome ? (
+        <NewMenu
+          compact={compact}
+          onTask={() => {
+            setAttentionFor(null);
+            setAgentsOpen(false);
+            setComposing(true);
+          }}
+          onMilestone={() => setNewMilestone({ projectId: selected.id, initial: [] })}
+          onMira={ONE_ASSISTANT ? () => askMira(selected) : undefined}
+        />
+      ) : null}
       {/* Undo/redo sits with the VIEW ACTIONS, not in the filter bar: it acts
           on the project, not on what is on screen, and the filter bar is
           where you narrow rather than where you change things. Beside the
@@ -5609,6 +5650,17 @@ function ProjectsWorkspace() {
         onOpen={() => setSharing(shareTarget)}
       />
     ) : null;
+  /** WS-39 EM-3: the New menu's "Set it up with Mira". The draft waits in the
+   *  box. Nothing sends until the member does. */
+  const askMira = (node: ProjectRow) =>
+    openAssistant({ draft: miraDraft(displayNodeName(node)), fresh: true });
+  /** The picked tasks, from the rows on screen, for "Put in a milestone". */
+  const putInMilestone = (ids: readonly string[]) => {
+    const wanted = new Set(ids);
+    const rows = [...tasks, ...(openTask ? [openTask] : [])];
+    const found = rows.filter((t, i) => wanted.has(t.id) && rows.findIndex((r) => r.id === t.id) === i);
+    if (found.length) setPuttingTasks(found);
+  };
   const headerTools = () => (
     <>
         {shareTool}
@@ -6075,14 +6127,13 @@ function ProjectsWorkspace() {
             setMergingTasks([...picked]);
           }}
           onAskAgent={agentRunsOn ? () => setAskingTasks([...picked]) : undefined}
+          onPutInMilestone={planOn ? () => putInMilestone([...picked]) : undefined}
         />
       ) : null}
 
       {selected &&
-      !overview &&
-      !agentsCanvas &&
       nodeKind(selected) !== "folder" &&
-      (mode === "timeline" || prefillAssignee) ? (
+      (composing || (!overview && !planCanvas && !agentsCanvas && (mode === "timeline" || prefillAssignee))) ? (
         // Capture-first, but WHERE work lands (owner ask 2026-08-31,
         // Plane's discipline — no global composer above a board that
         // captures per column). Board, list, table and calendar each carry
@@ -6114,6 +6165,15 @@ function ProjectsWorkspace() {
             </p>
           ) : null}
           <input
+            // The New menu's "Task" opens the box with the caret in it.
+            key={composing ? "composing" : "always"}
+            autoFocus={composing}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape" || !composing) return;
+              e.stopPropagation();
+              setComposing(false);
+              setNewTask("");
+            }}
             value={newTask}
             onChange={(e) => setNewTask(e.target.value)}
             placeholder={
@@ -6176,6 +6236,16 @@ function ProjectsWorkspace() {
               "empty",
               "Nothing here yet. Projects appear once a space is granted to you."
             )
+          ) : mode === "plan" ? (
+            <PlanCanvas
+              projectId={selected.id}
+              projectName={projectName}
+              archived={Boolean(archiveBarNow)}
+              onOpenTask={(id) => void openTaskById(id)}
+              onNewMilestone={() => setNewMilestone({ projectId: selected.id, initial: [] })}
+              onMira={ONE_ASSISTANT ? () => askMira(selected) : undefined}
+              onPut={setPuttingTasks}
+            />
           ) : mode === "backlog" ? (
             <BacklogCanvas
               node={selected}
@@ -6348,6 +6418,7 @@ function ProjectsWorkspace() {
                 setMergingTasks([taskId]);
               }}
               onAskAgent={agentRunsOn ? (taskId) => setAskingTasks([taskId]) : undefined}
+              onPutInMilestone={planOn ? (taskId) => putInMilestone([taskId]) : undefined}
               onWaitOnSomeone={
                 waitOn
                   ? (taskId) => {
@@ -6521,6 +6592,11 @@ function ProjectsWorkspace() {
         setMoveTasksError(null);
         setMovingTasks([openTask.id]);
       }}
+      onPutInMilestone={
+        planOn && !isEpicTask(openTask, taskTypes)
+          ? () => putInMilestone([openTask.id])
+          : undefined
+      }
       waitRequest={waitFor && waitFor.taskId === openTask.id ? waitFor.n : 0}
       onWaitTaken={takeWait}
       statuses={panelStatuses}
@@ -6586,6 +6662,34 @@ function ProjectsWorkspace() {
    *  branches cannot end up offering different dialogs. */
   const overlays = (
     <>
+      {newMilestone ? (
+        <MilestoneDialog
+          projectId={newMilestone.projectId}
+          initial={newMilestone.initial}
+          phone={isMobile}
+          onClose={() => setNewMilestone(null)}
+          onCreated={() => {
+            setPicked(new Set());
+            void refreshRef.current();
+          }}
+        />
+      ) : null}
+      {puttingTasks ? (
+        <PutInMilestoneDialog
+          tasks={puttingTasks}
+          phone={isMobile}
+          onClose={() => setPuttingTasks(null)}
+          onDone={() => {
+            setPicked(new Set());
+            void refreshRef.current();
+          }}
+          onNew={(projectId, initial) => {
+            setPuttingTasks(null);
+            setNewMilestone({ projectId, initial });
+          }}
+        />
+      ) : null}
+
       {/* NS-2: the command bar's "New space" opens the draft row at the root
           of the tree, as the + on the Spaces heading does. `POST
           /projects/nodes` asks only `feature:projects` for a root, and the

@@ -45,6 +45,8 @@ const NONE: readonly SubtaskMode[] = [];
  */
 const OFFERED: Record<ViewMode, readonly SubtaskMode[]> = {
   overview: NONE,
+  // EM-4 — the Plan tab draws its own rows, under each milestone.
+  plan: NONE,
   board: FLAT,
   list: ALL,
   table: ALL,
@@ -57,6 +59,7 @@ const OFFERED: Record<ViewMode, readonly SubtaskMode[]> = {
 
 const DEFAULTS: Record<ViewMode, SubtaskMode> = {
   overview: "nested",
+  plan: "nested",
   board: "separate",
   list: "nested",
   table: "nested",
