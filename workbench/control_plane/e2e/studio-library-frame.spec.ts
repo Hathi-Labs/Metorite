@@ -1,0 +1,279 @@
+/**
+ * The libraries of STU-LIB-2 (task 7367) in the sealed frame of a screen, in a real browser.
+ *
+ * One small screen for each group, in light and in dark, with the built files of the build step. Each one draws, takes
+ * one act of a member where the library has one, and ends with no CSP refusal, no console error and no request that
+ * left the origin. A screen reads a default import as a member writes it (`import Fuse from "fuse.js"`).
+ *
+ * Set `STUDIO_LIBRARY_SHOTS=<dir>` to write the captures.
+ */
+import fs from "node:fs";
+import path from "node:path";
+
+import { expect, test, type Frame, type Page } from "@playwright/test";
+
+import { buildAll, centre, clean, drag, open, style } from "./studioLibraryFrame";
+
+const SHOTS = process.env.STUDIO_LIBRARY_SHOTS;
+const lines = (...l: string[]) => ({ "index.tsx": `${l.join("\n")}\n` });
+
+const TEXT = lines(
+  'import { useRef, useState } from "react";',
+  'import ReactMarkdown from "react-markdown";',
+  'import remarkGfm from "remark-gfm";',
+  'import Fuse from "fuse.js";',
+  'import { create } from "zustand";',
+  'import { motion, AnimatePresence } from "motion/react";',
+  'import { Command } from "cmdk";',
+  'import useEmblaCarousel from "embla-carousel-react";',
+  'import { useVirtualizer } from "@tanstack/react-virtual";',
+  "",
+  "const useCount = create((set) => ({ n: 0, add: () => set((s) => ({ n: s.n + 1 })) }));",
+  'const found = new Fuse(["Bengaluru", "Chennai", "Hyderabad"]).search("chenai")[0]?.item;',
+  "",
+  "export default function Text() {",
+  "  const { n, add } = useCount();",
+  "  const [at, setAt] = useState(0);",
+  "  const [ref, api] = useEmblaCarousel();",
+  "  const list = useRef(null);",
+  "  const rows = useVirtualizer({ count: 1000, getScrollElement: () => list.current, estimateSize: () => 20 });",
+  "  return (",
+  '    <div className="flex flex-col gap-3 p-3 text-xs text-foreground">',
+  '      <div data-md=""><ReactMarkdown remarkPlugins={[remarkGfm]}>{"**Plan**\\n\\n| a | b |\\n|---|---|\\n| 1 | 2 |"}</ReactMarkdown></div>',
+  "      <p data-found={found}>{found}</p>",
+  '      <button data-add="" onClick={add} className="self-start rounded bg-primary px-2 py-1 text-primary-foreground">Added {n}</button>',
+  "      <AnimatePresence>",
+  '        {n > 0 && <motion.div data-moved="" initial={{ opacity: 0, x: -40 }} animate={{ opacity: 1, x: 0 }} className="rounded bg-success p-2 text-success-foreground">Moved in</motion.div>}',
+  "      </AnimatePresence>",
+  '      <Command label="Actions" className="rounded border border-border bg-card p-2">',
+  '        <Command.Input placeholder="Find an action" className="w-full bg-transparent" />',
+  '        <Command.List><Command.Item data-item="">Send invoice</Command.Item><Command.Item data-item="">Close job</Command.Item></Command.List>',
+  "      </Command>",
+  '      <div className="overflow-hidden" ref={ref}><div className="flex">',
+  '        {[1, 2, 3].map((i) => <div key={i} data-slide={i} className="min-w-0 shrink-0 grow-0 basis-full rounded bg-secondary p-4">Slide {i}</div>)}',
+  "      </div></div>",
+  '      <button data-next="" className="self-start underline" onClick={() => { api.scrollNext(); setTimeout(() => setAt(api.selectedScrollSnap()), 50); }}>Next slide {at}</button>',
+  '      <div ref={list} className="h-24 overflow-auto rounded border border-border">',
+  '        <div className="relative w-full" style={{ height: rows.getTotalSize() }}>',
+  '          {rows.getVirtualItems().map((r) => <div key={r.key} data-row="" className="absolute left-0 w-full px-2" style={{ transform: `translateY(${r.start}px)` }}>Row {r.index}</div>)}',
+  "        </div>",
+  "      </div>",
+  "    </div>",
+  "  );",
+  "}",
+);
+
+const CALENDAR = lines(
+  'import { useState } from "react";',
+  'import FullCalendar from "@fullcalendar/react";',
+  'import dayGridPlugin from "@fullcalendar/daygrid";',
+  'import timeGridPlugin from "@fullcalendar/timegrid";',
+  'import listPlugin from "@fullcalendar/list";',
+  'import interactionPlugin from "@fullcalendar/interaction";',
+  'import { DayPicker } from "react-day-picker";',
+  "",
+  "export default function Calendars() {",
+  '  const [clicked, setClicked] = useState("");',
+  "  const [day, setDay] = useState();",
+  "  return (",
+  '    <div className="flex flex-col gap-3 p-3 text-xs text-foreground">',
+  "      <FullCalendar plugins={[dayGridPlugin, timeGridPlugin, listPlugin, interactionPlugin]}",
+  '        initialView="dayGridMonth" initialDate="2026-12-14" height={360}',
+  '        headerToolbar={{ left: "prev,next", center: "title", right: "dayGridMonth,timeGridWeek,listWeek" }}',
+  '        events={[{ title: "Install visit", start: "2026-12-15T10:00:00", end: "2026-12-15T12:00:00" }]}',
+  "        dateClick={(i) => setClicked(i.dateStr)} />",
+  "      <p data-clicked={clicked}>Clicked {clicked}</p>",
+  '      <DayPicker mode="single" selected={day} onSelect={setDay} defaultMonth={new Date(2026, 11, 1)} />',
+  '      <p data-picked={day ? day.getDate() : ""}>Picked</p>',
+  "    </div>",
+  "  );",
+  "}",
+);
+
+const LAYOUT = lines(
+  'import { ReactGridLayout, useContainerWidth } from "react-grid-layout";',
+  'import { Group, Panel, Separator } from "react-resizable-panels";',
+  "",
+  'const tile = "rounded border border-border bg-card p-2";',
+  "export default function Layout() {",
+  "  const { width, containerRef, mounted } = useContainerWidth();",
+  "  return (",
+  '    <div className="flex flex-col gap-3 p-3 text-xs text-foreground">',
+  "      <div ref={containerRef}>",
+  "        {mounted && (",
+  "          <ReactGridLayout width={width} gridConfig={{ cols: 6, rowHeight: 60 }}",
+  '            layout={[{ i: "a", x: 0, y: 0, w: 2, h: 1 }, { i: "b", x: 2, y: 0, w: 2, h: 1 }]}>',
+  '            <div key="a" data-tile="a" className={tile}>Sales</div>',
+  '            <div key="b" data-tile="b" className={tile}>Jobs</div>',
+  "          </ReactGridLayout>",
+  "        )}",
+  "      </div>",
+  '      <div className="h-32 rounded border border-border">',
+  '        <Group orientation="horizontal">',
+  '          <Panel defaultSize="50%"><div data-left="" className="h-full bg-secondary p-2">Left</div></Panel>',
+  '          <Separator data-bar="" className="w-2 bg-primary" />',
+  '          <Panel><div className="h-full p-2">Right</div></Panel>',
+  "        </Group>",
+  "      </div>",
+  "    </div>",
+  "  );",
+  "}",
+);
+
+const DRAW = lines(
+  'import { useEffect, useRef, useState } from "react";',
+  'import * as echarts from "echarts";',
+  'import Konva from "konva";',
+  'import { Stage, Layer, Rect } from "react-konva";',
+  'import QRCode from "qrcode";',
+  'import JsBarcode from "jsbarcode";',
+  'import SignaturePad from "signature_pad";',
+  "",
+  "const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();",
+  "",
+  "export default function Draw() {",
+  "  const chart = useRef(null); const shape = useRef(null); const bars = useRef(null); const pad = useRef(null);",
+  '  const [qr, setQr] = useState(""); const [signed, setSigned] = useState("no");',
+  "  useEffect(() => {",
+  '    const primary = token("--primary"); const ink = token("--foreground");',
+  '    const c = echarts.init(chart.current, null, { renderer: "svg" });',
+  '    c.setOption({ animation: false, color: [primary], xAxis: { type: "category", data: ["Jan", "Feb"], axisLabel: { color: ink } },',
+  '      yAxis: { axisLabel: { color: ink } }, series: [{ type: "bar", data: [3, 5] }] });',
+  "    const stage = new Konva.Stage({ container: shape.current, width: 120, height: 60 });",
+  "    const layer = new Konva.Layer(); stage.add(layer);",
+  '    layer.add(new Konva.Circle({ x: 30, y: 30, radius: 24, fill: token("--success") }));',
+  '    QRCode.toDataURL("https://example.invalid/job/42").then(setQr);',
+  '    JsBarcode(bars.current, "JOB-0042", { height: 40, lineColor: ink, background: "transparent" });',
+  '    pad.current.width = pad.current.offsetWidth;',
+'    const s = new SignaturePad(pad.current, { penColor: ink });',
+  '    s.addEventListener("endStroke", () => setSigned("yes"));',
+  "    return () => { c.dispose(); stage.destroy(); s.off(); };",
+  "  }, []);",
+  "  return (",
+  '    <div className="flex flex-col gap-3 p-3 text-xs text-foreground">',
+  '      <div ref={chart} data-chart="" className="h-40 w-full" />',
+  '      <div className="flex gap-3">',
+  "        <div ref={shape} data-konva=\"\" />",
+  '        <Stage width={120} height={60}><Layer><Rect x={10} y={10} width={80} height={40} fill={token("--primary")} /></Layer></Stage>',
+  "      </div>",
+  '      <div className="flex items-center gap-3">{qr && <img data-qr="" alt="QR code" src={qr} className="h-24 w-24" />}<svg ref={bars} data-bars="" /></div>',
+  '      <canvas ref={pad} data-pad="" width={300} height={80} className="rounded border border-border" />',
+  "      <p data-signed={signed}>Signed: {signed}</p>",
+  "    </div>",
+  "  );",
+  "}",
+);
+
+const THREE = lines(
+  'import { useState } from "react";',
+  'import { Canvas } from "@react-three/fiber";',
+  'import { Box, OrbitControls } from "@react-three/drei";',
+  "export default function Scene() {",
+  "  const [made, setMade] = useState(false);",
+  "  return (",
+  '    <div className="h-64 p-3" data-made={String(made)}>',
+  "      <Canvas onCreated={() => setMade(true)}><ambientLight /><Box><meshStandardMaterial /></Box><OrbitControls /></Canvas>",
+  "    </div>",
+  "  );",
+  "}",
+);
+
+test.use({ launchOptions: { args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] } });
+test.describe.configure({ mode: "serial" });
+
+test.beforeAll(async () => {
+  test.setTimeout(400_000);
+  await buildAll();
+});
+
+async function shot(page: Page, name: string): Promise<void> {
+  if (!SHOTS) return;
+  fs.mkdirSync(SHOTS, { recursive: true });
+  await page.locator("#c-flow").screenshot({ path: path.join(SHOTS, `${name}.png`) });
+}
+
+type Act = (page: Page, frame: Frame) => Promise<void>;
+
+const CASES: [string, Record<string, string>, Act][] = [
+  [
+    "text",
+    TEXT,
+    async (_page, frame) => {
+      await expect(frame.locator("[data-md] table td").first()).toHaveText("1");
+      await expect(frame.locator("[data-found]")).toHaveAttribute("data-found", "Chennai");
+      await frame.locator("[data-add]").click();
+      await expect(frame.locator("[data-add]")).toHaveText("Added 1");
+      await expect(frame.locator("[data-moved]")).toHaveCSS("opacity", "1");
+      await frame.getByPlaceholder("Find an action").fill("close");
+      await expect(frame.locator("[data-item]")).toHaveCount(1);
+      await frame.locator("[data-next]").click();
+      await expect(frame.locator("[data-next]")).toHaveText("Next slide 1");
+      const rows = await frame.locator("[data-row]").count();
+      expect(rows).toBeGreaterThan(3);
+      expect(rows).toBeLessThan(40);
+    },
+  ],
+  [
+    "calendar",
+    CALENDAR,
+    async (_page, frame) => {
+      await expect(frame.locator(".fc-event-title")).toHaveText("Install visit");
+      // The bridge: the calendar reads the app tokens.
+      expect(await style(frame, ".fc-button-primary", "color")).toBe(await style(frame, ".fc", "color"));
+      await frame.locator('.fc-daygrid-day[data-date="2026-12-09"]').click();
+      await expect(frame.locator("[data-clicked]")).toHaveAttribute("data-clicked", "2026-12-09");
+      await frame.locator(".fc-timeGridWeek-button").click();
+      await expect(frame.locator(".fc-timegrid")).toBeVisible();
+      await frame.locator(".fc-listWeek-button").click();
+      await expect(frame.locator(".fc-list-event-title")).toHaveText("Install visit");
+      await frame.locator(".rdp-day_button", { hasText: /^18$/ }).click();
+      await expect(frame.locator("[data-picked]")).toHaveAttribute("data-picked", "18");
+    },
+  ],
+  [
+    "layout",
+    LAYOUT,
+    async (page, frame) => {
+      await expect(frame.locator('[data-tile="a"]')).toHaveCSS("position", "absolute");
+      const x = async (s: string) => (await frame.locator(s).boundingBox())?.x ?? 0;
+      const t0 = await x('[data-tile="b"]');
+      const from = await centre(frame, '[data-tile="b"]');
+      await drag(page, from, { x: from.x + 250, y: from.y });
+      await expect.poll(() => x('[data-tile="b"]')).toBeGreaterThan(t0 + 80);
+      const width = async () => (await frame.locator("[data-left]").boundingBox())?.width ?? 0;
+      const w0 = await width();
+      const bar = await centre(frame, "[data-bar]");
+      await drag(page, bar, { x: bar.x + 120, y: bar.y });
+      await expect.poll(width).toBeGreaterThan(w0 + 60);
+    },
+  ],
+  [
+    "draw",
+    DRAW,
+    async (page, frame) => {
+      await expect(frame.locator("[data-chart] svg path").first()).toBeAttached();
+      await expect(frame.locator("[data-konva] canvas")).toHaveCount(1);
+      await expect(frame.locator("canvas")).toHaveCount(3);
+      await expect(frame.locator("[data-qr]")).toHaveAttribute("src", /^data:image\/png/);
+      await expect(frame.locator("[data-bars] rect").first()).toBeAttached();
+      const at = await centre(frame, "[data-pad]");
+      await drag(page, { x: at.x - 60, y: at.y }, { x: at.x + 60, y: at.y + 10 });
+      await expect(frame.locator("[data-signed]")).toHaveAttribute("data-signed", "yes");
+    },
+  ],
+  ["three", THREE, async (_page, frame) => expect(frame.locator("[data-made]")).toHaveAttribute("data-made", "true")],
+];
+
+for (const [name, screen, act] of CASES) {
+  for (const mode of ["light", "dark"] as const) {
+    test(`${name} works in the sealed frame (${mode})`, async ({ page }) => {
+      test.setTimeout(180_000);
+      const { run, frame } = await open(page, screen, mode);
+      await expect(frame.locator("#c-none, body > *").first()).toBeAttached({ timeout: 60_000 });
+      await page.locator("#c-flow iframe").scrollIntoViewIfNeeded();
+      await act(page, frame);
+      await shot(page, `${name}-${mode}`);
+      await clean(page, frame, run);
+    });
+  }
+}

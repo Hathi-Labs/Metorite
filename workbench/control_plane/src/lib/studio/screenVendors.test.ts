@@ -23,7 +23,8 @@ import { describe, expect, it } from "vitest";
 
 import MAIN_SDK from "@/app/build/apps/lib/__fixtures__/mainScreenSdk.json";
 import { buildScreenSdk } from "@/app/build/apps/lib/ccBridge";
-import { buildScreenVendors, kitSourceVersion, screenTailwindInput } from "./frameBuild";
+import { buildScreenVendors, kitSourceVersion, packageOfSpec, screenTailwindInput } from "./frameBuild";
+import { LIBRARY_HINT } from "./libraryHints";
 import { STUDIO_KIT_ICON_NAMES, frameMarkup, screenIconNames } from "./frameRuntime";
 import {
   SCREEN_VENDOR_IMPORTS,
@@ -46,7 +47,11 @@ const PKG = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")) as
 const OPEN = [
   "recharts", "date-fns", "zod", "react-hook-form", "@tanstack/react-table", "papaparse", "three",
   "@react-three/fiber", "@react-three/drei", "mathjs", "@dnd-kit/core", "@dnd-kit/sortable", "@dnd-kit/utilities",
-  "@xyflow/react", "@dagrejs/dagre",
+  "@xyflow/react", "@dagrejs/dagre", "motion/react", "@fullcalendar/core", "@fullcalendar/react",
+  "@fullcalendar/daygrid", "@fullcalendar/timegrid", "@fullcalendar/list", "@fullcalendar/interaction",
+  "react-day-picker", "react-grid-layout", "react-resizable-panels", "echarts", "konva", "react-konva",
+  "@tanstack/react-virtual", "cmdk", "embla-carousel-react", "react-markdown", "remark-gfm", "fuse.js", "qrcode",
+  "jsbarcode", "signature_pad", "zustand",
 ];
 const node = esbuild as unknown as Parameters<typeof compileWithEsbuild>[0];
 const screen = (index: string): ScreenFiles => ({ "index.tsx": index });
@@ -62,7 +67,8 @@ describe("the curated libraries", () => {
     // its pin is in `dependencies`. A kit source has no package: its version is the sha256 of its files (below).
     for (const v of SCREEN_VENDOR_IMPORTS) {
       if (v.source === "kit") continue;
-      const pin = PKG.devDependencies[v.pkg ?? v.spec] ?? PKG.dependencies[v.pkg ?? v.spec];
+      const name = packageOfSpec(v.pkg ?? v.spec);
+      const pin = PKG.devDependencies[name] ?? PKG.dependencies[name];
       expect(pin, v.spec).toBe(v.pkg ? `npm:${v.spec}@${v.version}` : v.version);
     }
     expect(SCREEN_VENDOR_IMPORTS.filter((v) => v.dark).map((v) => v.spec)).toEqual(["maplibre-gl", "@cc/ui/maps"]);
@@ -83,7 +89,7 @@ describe("the curated libraries", () => {
       if (off.kind === "refused") {
         expect(off.why).toBe(
           `A screen may not import "${spec}". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, ` +
-            `or one of these libraries: ${OPEN.join(", ")}.`,
+            `or a library of the list. Mira reads the list with studio_describe(part="libraries"), and the outside kit has it in AGENTS.md.`,
         );
       }
       // The fact needs the code-first fact: off it, main's words.
@@ -94,7 +100,7 @@ describe("the curated libraries", () => {
       expect(resolveScreenImport(spec, "index.tsx", {}, true, true)).toEqual({ kind: "vendor", spec });
     }
     const on = resolveScreenImport("lodash", "index.tsx", {}, true, true);
-    expect(on.kind === "refused" && on.why).toContain(", maplibre-gl, @cc/ui/maps.");
+    expect(on.kind === "refused" && on.why).toContain("The map imports are maplibre-gl and @cc/ui/maps.");
   });
 
   it("the compile refuses a map import off the fact, and lists the engine before the part with it", async () => {
@@ -115,8 +121,10 @@ describe("the curated libraries", () => {
     expect(why.kind).toBe("refused");
     if (why.kind === "refused") {
       expect(why.why).toMatch(/may not import "lodash"/);
-      for (const spec of OPEN) expect(why.why).toContain(spec);
+      // STU-LIB-2: the list is long, so the words name the way to read it, not each library.
+      expect(why.why).toContain('studio_describe(part="libraries")');
       expect(why.why).not.toContain("maplibre-gl");
+      expect(why.why.length).toBeLessThan(400);
     }
     // A subpath is not on the list.
     expect(resolveScreenImport("three/examples/jsm/controls/OrbitControls.js", "index.tsx", {}).kind).toBe("refused");
@@ -141,7 +149,7 @@ describe("the curated libraries", () => {
   });
 
   it("the vendor list holds each library after the ones it needs", () => {
-    expect(vendorLoadOrder(["@react-three/drei"])).toEqual(["three", "@react-three/fiber", "@react-three/drei"]);
+    expect(vendorLoadOrder(["@react-three/drei"])).toEqual(["three", "@react-three/fiber", "zustand", "@react-three/drei"]);
     expect(vendorLoadOrder(["@dnd-kit/sortable", "@dnd-kit/core"])).toEqual(["@dnd-kit/utilities", "@dnd-kit/core", "@dnd-kit/sortable"]);
     expect(vendorLoadOrder(["@xyflow/react", "@dagrejs/dagre"])).toEqual(["@xyflow/react", "@dagrejs/dagre"]);
     expect(vendorLoadOrder(["nope"])).toEqual([]);
@@ -217,8 +225,11 @@ describe("each vendor file", () => {
     const listed = new Set(SCREEN_VENDOR_SPECS);
     for (const b of built) {
       const needed = new Set(vendorLoadOrder([b.spec]));
+      // A subpath that another file provides counts as that file.
+      const owner = new Map(SCREEN_VENDOR_IMPORTS.flatMap((v) => (v.provides ?? []).map((p) => [p, v.spec] as const)));
       const read = [...b.js.matchAll(/__ccScreen\.modules\[("(?:[^"\\]|\\.)*")\]/g)].map((m) => JSON.parse(m[1]) as string);
-      expect(read.filter((s) => listed.has(s) && !needed.has(s)), b.spec).toEqual([]);
+      const reads = read.map((s) => owner.get(s) ?? s);
+      expect(reads.filter((s) => s !== b.spec && listed.has(s) && !needed.has(s)), b.spec).toEqual([]);
       expect(b.inputs.filter((p) => /^node_modules\/(.*\/node_modules\/)?(react|react-dom)\//.test(p)), b.spec).toEqual([]);
     }
   }, 300_000);
@@ -235,6 +246,14 @@ describe("each vendor file", () => {
     const bridge = readFileSync(path.join(ROOT, "src/lib/studio/kit/xyflow-bridge.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
     expect(bridge).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsl\(|oklch\(/i);
   }, 120_000);
+});
+
+// STU-LIB-2 (task 7367). `studio_describe(part="libraries")` and the outside kit show one line for each library.
+describe("the lines of use", () => {
+  it("each open library has one line, and no other name has one", () => {
+    expect(Object.keys(LIBRARY_HINT).sort()).toEqual([...OPEN].sort());
+    for (const [spec, line] of Object.entries(LIBRARY_HINT)) expect(line.length, spec).toBeLessThan(160);
+  });
 });
 
 describe("the CSS of a screen's own classes", () => {

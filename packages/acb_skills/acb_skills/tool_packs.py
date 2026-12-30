@@ -2060,12 +2060,11 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
   field that names who may act. Nobody approves or pays their own record. When
   either email is empty, or the viewer may not act, hide the button or say why.
 - IMPORTS. A file imports only react, react/jsx-runtime, react-dom/client,
-  @cc/ui/blocks, a relative path to a file of the draft, and these libraries:
-  recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse,
-  three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core,
-  @dnd-kit/sortable, @dnd-kit/utilities, @xyflow/react and @dagrejs/dagre. Style
-  with Tailwind.
-- DIAGRAMS. The parent of ReactFlow needs a height. Never import CSS.
+  @cc/ui/blocks, a relative path to a file of the draft, and these libraries.
+  Before you use one for motion, charts, calendars, dates, dashboards, panes,
+  diagrams, drag, drawing, 3D, lists, search, Markdown, codes, signatures,
+  forms, tables, data or state, read them: studio_describe(part="libraries").
+  Style with Tailwind. Never import CSS.
 - THE KIT, from @cc/ui/blocks. Blocks: StudioStat, StudioBlockState,
   StudioDetail, StudioForm, StudioTable, StudioBoard, Tabs, Button, Input,
   Textarea, Checkbox, Icon. Parts: Card, CardHeader, CardTitle,

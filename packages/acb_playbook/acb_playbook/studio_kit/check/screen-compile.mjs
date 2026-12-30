@@ -207,7 +207,7 @@ var SCREEN_VENDOR_IMPORTS = Object.freeze([
   { spec: "papaparse", version: "5.7.1", needs: [] },
   { spec: "three", version: "0.187.0", needs: [] },
   { spec: "@react-three/fiber", version: "9.8.2", needs: ["three"] },
-  { spec: "@react-three/drei", version: "10.7.9", needs: ["three", "@react-three/fiber"] },
+  { spec: "@react-three/drei", version: "10.7.9", needs: ["three", "@react-three/fiber", "zustand"] },
   { spec: "mathjs", version: "15.3.0", needs: [] },
   // STU-LIB-1 (task 7366). `core` and `sortable` read `utilities` from the frame, so each one `needs` it.
   { spec: "@dnd-kit/core", version: "6.3.1", needs: ["@dnd-kit/utilities"] },
@@ -216,6 +216,52 @@ var SCREEN_VENDOR_IMPORTS = Object.freeze([
   // STU-LIB-1. Node and line diagrams. The bridge points the colours of the React Flow sheet at the app tokens.
   { spec: "@xyflow/react", version: "12.11.2", needs: [], css: "dist/style.css", bridge: "src/lib/studio/kit/xyflow-bridge.css" },
   { spec: "@dagrejs/dagre", version: "3.1.5", needs: [] },
+  // STU-LIB-2 (task 7367). `libraryHints.ts` holds the one line of use for each library. No tiptap: the version of
+  // the app has two known advisories (GHSA-j95f-988m-3j2f, GHSA-cp6q-959q-f8rh).
+  { spec: "motion/react", version: "14.14.0", needs: [] },
+  // One FullCalendar engine for the page. The plugins and the React part read `core` and its subpaths from the frame.
+  {
+    spec: "@fullcalendar/core",
+    version: "6.1.21",
+    needs: [],
+    bridge: "src/lib/studio/kit/fullcalendar-bridge.css",
+    provides: ["@fullcalendar/core/index.js", "@fullcalendar/core/internal", "@fullcalendar/core/internal.js", "@fullcalendar/core/preact.js"]
+  },
+  { spec: "@fullcalendar/react", version: "6.1.21", needs: ["@fullcalendar/core"] },
+  { spec: "@fullcalendar/daygrid", version: "6.1.21", needs: ["@fullcalendar/core"] },
+  { spec: "@fullcalendar/timegrid", version: "6.1.21", needs: ["@fullcalendar/core"] },
+  { spec: "@fullcalendar/list", version: "6.1.21", needs: ["@fullcalendar/core"] },
+  { spec: "@fullcalendar/interaction", version: "6.1.21", needs: ["@fullcalendar/core"] },
+  {
+    spec: "react-day-picker",
+    version: "9.14.0",
+    needs: ["date-fns"],
+    css: "src/style.css",
+    bridge: "src/lib/studio/kit/day-picker-bridge.css"
+  },
+  {
+    spec: "react-grid-layout",
+    version: "2.4.0",
+    needs: [],
+    css: ["css/styles.css", "../react-resizable/css/styles.css"],
+    bridge: "src/lib/studio/kit/grid-layout-bridge.css"
+  },
+  { spec: "react-resizable-panels", version: "4.28.2", needs: [] },
+  // The alias `echarts6`: the `echarts` 5 of the app has GHSA-fgmj-fm8m-jvvx.
+  { spec: "echarts", pkg: "echarts6", version: "6.1.0", needs: [] },
+  // `react-konva` reads the one Konva of the frame, so `konva` provides the two subpaths that it imports.
+  { spec: "konva", version: "10.8.0", needs: [], provides: ["konva/lib/Core.js", "konva/lib/Global.js"] },
+  { spec: "react-konva", version: "19.2.7", needs: ["konva"] },
+  { spec: "@tanstack/react-virtual", version: "3.15.6", needs: [] },
+  { spec: "cmdk", version: "1.1.1", needs: [] },
+  { spec: "embla-carousel-react", version: "8.6.0", needs: [] },
+  { spec: "react-markdown", version: "9.1.0", needs: [] },
+  { spec: "remark-gfm", version: "4.0.1", needs: [] },
+  { spec: "fuse.js", version: "7.5.0", needs: [] },
+  { spec: "qrcode", version: "1.5.4", needs: [] },
+  { spec: "jsbarcode", version: "3.12.3", needs: [] },
+  { spec: "signature_pad", version: "5.1.12", needs: [] },
+  { spec: "zustand", version: "5.1.0", needs: [] },
   // STU-MAPS MAPS-1a D3 (task 6291), dark behind the `studio_maps` fact. The engine, with its worker and its CSS, and
   // the one map part for a screen (`kit/maps.tsx`, a build of `components/ui/MapView.tsx`).
   { spec: "maplibre-gl", version: "6.22.0", needs: [], dark: "maps", css: "dist/maplibre-gl.css", worker: "dist/maplibre-gl-worker.mjs" },
@@ -308,7 +354,7 @@ function resolveScreenImport(spec, importer, files, vendors = true, maps = false
   if (!vendors) return { kind: "refused", why: `A screen may not import "${spec}". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client or @cc/ui/blocks.${hint}` };
   return {
     kind: "refused",
-    why: `A screen may not import "${spec}". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: ${allowed.join(", ")}.${hint}`
+    why: `A screen may not import "${spec}". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or a library of the list.${maps ? " The map imports are maplibre-gl and @cc/ui/maps." : ""} Mira reads the list with studio_describe(part="libraries"), and the outside kit has it in AGENTS.md.${hint}`
   };
 }
 var ENTRY_NS = "cc-screen-entry";
