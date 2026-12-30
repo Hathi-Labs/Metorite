@@ -6,7 +6,8 @@
   sends nothing and writes nothing.
 * ``POST /reach/brief`` — send the signed-in member's brief now. It skips the
   once-a-day guard, and keeps every other check: the switch, the org list,
-  the member allowlist, the link and the 24-hour window.
+  the member allowlist, the link and the 24-hour window. It needs no yes to
+  nudges, because the member asks for it now (WN-1, §20.3).
 * ``POST /reach/tell-me`` — "Tell me on WhatsApp" for the signed-in member
   (RE-5, §11.4 item 2). It records one request with ``source=chat`` and
   answers what Reach will do with it. The assistant's tool calls it.
@@ -32,7 +33,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from gateway.brief import flags as brief_flags
-from gateway.reach import exceptions, flags, loop, outbox, plan, requests
+from gateway.reach import consent, exceptions, flags, loop, outbox, plan, requests
 from gateway.reach import whatsapp as channel
 
 router = APIRouter(
@@ -69,6 +70,8 @@ async def reach_preview(user: UserContext = Depends(get_current_user)) -> dict[s
                                            muted=await loop.muted_rules(org, email),
                                            lowered=snap.lowered)
     wa_id, is_open = await channel.reach_state(org, email)
+    if wa_id is not None and not await consent.consented(org, email, wa_id):
+        candidates = []  # no yes to nudges, so no interrupt would go (WN-1)
     held = (wa_id is not None and not is_open and bool(candidates)
             and flags.needs_you_template() is None)
     return {
@@ -104,7 +107,8 @@ async def reach_brief_now(user: UserContext = Depends(get_current_user)) -> dict
     minute = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M")
     key = plan.dedupe_key("brief-now", email, [minute])
     return result_body(await loop.send_brief(org, email, snap, key=key,
-                                             template=flags.brief_template()))
+                                             template=flags.brief_template(),
+                                             own_act=True))
 
 
 def result_body(outcome: str) -> dict[str, Any]:

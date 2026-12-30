@@ -16,7 +16,7 @@ here and goes to the ``href`` of the answer.
 A wrong key, the key of another member, the key of another company, a lost
 grant and a closed item that is not a task give the same 404, so the answer
 tells nobody that an item exists. A closed task still opens as a task. A source that does not answer gives 503. The route sends no
-message. With the item chat on, it can make the chat and mark the card as seen,
+message. It notes the time of the first tap for the operator report (WN-9). With the item chat on, it can make the chat and mark the card as seen,
 as a tap on the card does.
 
 **Dark.** ``REACH_LINK_ORGS`` is empty, so no message holds such a link. The
@@ -86,6 +86,7 @@ async def open_item(body: OpenItemIn,
         signal_id = await outbox.signal_of_key(org, member, body.item)
         if signal_id is None:
             raise _gone()
+        await outbox.mark_opened(org, member, body.item)
         return await _open(user, org, member, signal_id)
     except HTTPException:
         raise
