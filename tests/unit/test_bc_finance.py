@@ -291,8 +291,9 @@ async def test_a_list_tool_past_its_limit_says_limit_and_a_hint(fake):
 
 async def test_a_party_number_with_spaces_finds_its_entries(fake):
     server = _server(fake.url)
-    plain = _ok(await _call(server, "bc_customer_ledger", {**SPRING, "customer": "C00010"}))
-    spaced = _ok(await _call(server, "bc_customer_ledger", {**SPRING, "customer": " C00010 "}))
+    args = {**SPRING, "company": KAYS}
+    plain = _ok(await _call(server, "bc_customer_ledger", {**args, "customer": "C00010"}))
+    spaced = _ok(await _call(server, "bc_customer_ledger", {**args, "customer": " C00010 "}))
     assert plain["rows"] and spaced["rows"] == plain["rows"]
 
 
