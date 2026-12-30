@@ -3034,7 +3034,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 - **The push.** `studio_push` says the same. The edge builds the text from the numbers of the gateway, so no text of the gateway leaves.
 - **What counts.** Each code file counts at its stored path, and the tests of a page count too. The parts of the manifest have a limit of their own, 1 MiB.
 - **The kit counts as the server does.** `npm run check` prints the size, and it fails over the limit. `outsideKit/codeSize.ts` picks the files, and `filesSize.ts` counts them. `tests/fixtures/studio_code_size_cases.json` holds both sides equal.
-- **A hidden character.** A folder with a character that no person sees, such as U+FEFF, gets the code `hidden_character`, with the file, the line and the column. The escape `\uFEFF` passes.
+- **A hidden character.** A code file with a character that no person sees, such as U+FEFF, gets the code `hidden_character`, with the file, the line and the column. The escape `\uFEFF` passes. The rule does not read the parts of the manifest. A byte order mark at the start of one of them gives a problem at its line 1.
 - **One call.** One MCP call holds at most 1 MiB, and the door refuses a larger body with 413 before any tool runs. Task 7360 owns that limit.
 
     timeout 900 uv run pytest tests/unit/test_studio_code_size.py tests/unit/test_mcp_edge_studio_folder.py tests/unit/test_mcp_edge_studio_folder_r8.py -q
