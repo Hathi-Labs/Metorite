@@ -23,6 +23,14 @@ describe("publishDraft", () => {
     expect(publishedWords(r as never)).toBe("Published version 3. Studio added 1 new table and 2 new fields to your organization.");
   });
 
+  // Mutation: count the rows of `fields_edited`, not the fields. This turns red.
+  it("counts each field that changed in place one time (S3h)", async () => {
+    const sync = { fields_edited: [["a", "x", "label"], ["a", "x", "options"], ["a", "y", "required"], ["bad"]] };
+    const r = await publishDraft("p", "", HASH, null, reply(201, { version: { version: 2 }, sync }));
+    expect(r).toMatchObject({ fieldsEdited: 2 });
+    expect(publishedWords(r as never)).toBe("Published version 2. Studio added no tables or fields. 2 published fields changed in place.");
+  });
+
   it("names what the publish opened, and nothing else has the key (SHARE-2c-2)", async () => {
     const sync = { revealed: [["pay", "hr", "iban"], ["pay", "*", "phone"], ["bad"]], lowered: [["pay", "iban", "restricted", "personal"]] };
     const r = await publishDraft("p", "", HASH, null, reply(201, { version: { version: 2 }, sync }));

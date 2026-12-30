@@ -1125,6 +1125,17 @@ MEMBER_TYPED: contextvars.ContextVar[str] = contextvars.ContextVar(
 MEMBER_SENT: contextvars.ContextVar[str] = contextvars.ContextVar(
     "assistant_profile_member_sent", default="")
 
+#: FILES-5b (task 6804): the words of the voice note that the member spoke in
+#: this turn. A machine wrote them, so they ground NOTHING: :func:`typed_words`
+#: never holds them. The one reader is ``acb_skills.handoff.member_turns``. The
+#: head of a delegated task then holds the newest turn of the member, and an
+#: older typed turn does not outrank a spoken correction. They do not go through
+#: :func:`typed_text`: a long note is no paste. Only :func:`member_typed` binds
+#: it, and never from a request. Fences: ``tests/unit/test_handoff_words.py`` and
+#: ``tests/unit/test_wac_voice_r8.py``.
+MEMBER_SPOKEN: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "assistant_profile_member_spoken", default="")
+
 
 class _Steers:
     """The run member, and the typed steers of that member that the run read.
@@ -1186,7 +1197,8 @@ def typed_text(text: Any) -> str:
 
 
 @contextlib.contextmanager
-def member_typed(text: Any, *, sent: Any = None, click: bool = False) -> Iterator[None]:
+def member_typed(text: Any, *, sent: Any = None, click: bool = False,
+                 spoken: Any = "") -> Iterator[None]:
     """Bind the member's typed text of one turn. Closing restores the value
     it found, and never raises.
 
@@ -1200,8 +1212,13 @@ def member_typed(text: Any, *, sent: Any = None, click: bool = False) -> Iterato
     go through :func:`typed_text`.
 
     *click* (task 6012) is True when the member wrote no message for this
-    run: an answer of a Yes or No card started it (:func:`only_a_click`)."""
+    run: an answer of a Yes or No card started it (:func:`only_a_click`).
+
+    *spoken* is :data:`MEMBER_SPOKEN` (FILES-5b): the words of the member's own
+    voice note. Without it the binding is "", so a binder inside a run never
+    reads the note of the run around it."""
     typed = typed_text(text)
+    spoken_token = MEMBER_SPOKEN.set(str(spoken or ""))
     token = MEMBER_TYPED.set(typed)
     sent_token = MEMBER_SENT.set(typed if sent is None else typed_text(sent))
     steers = _STEERS.set(_Steers(click))
@@ -1213,6 +1230,10 @@ def member_typed(text: Any, *, sent: Any = None, click: bool = False) -> Iterato
         except (ValueError, RuntimeError):
             _STEERS.set(None)
         try:
+            MEMBER_SPOKEN.reset(spoken_token)
+        except (ValueError, RuntimeError):
+            MEMBER_SPOKEN.set("")
+        try:
             MEMBER_SENT.reset(sent_token)
         except (ValueError, RuntimeError):
             MEMBER_SENT.set("")
@@ -1220,6 +1241,12 @@ def member_typed(text: Any, *, sent: Any = None, click: bool = False) -> Iterato
             MEMBER_TYPED.reset(token)
         except (ValueError, RuntimeError):
             MEMBER_TYPED.set("")
+
+
+def spoken_words() -> str:
+    """The words of the member's voice note of this turn (:data:`MEMBER_SPOKEN`),
+    or "". ⚠️ Never ground a write in them."""
+    return MEMBER_SPOKEN.get()
 
 
 def member_sent() -> bool:

@@ -1071,6 +1071,8 @@ ACT_RAN_SITES: dict[str, set[str]] = {
     # P-1b (task 3922): the task from a mail. `_made` reads the answer of the
     # write, and calls it only when the route made a new task.
     "apps/skills/skill-my-tasks/skill_my_tasks/core.py": {"_made"},
+    # Task 6820: `run_workflow`, only after the service started the run.
+    "apps/services/orchestrator/orchestrator/workflow_tools.py": {"_start"},
 }
 _SKIP_DIRS = {"node_modules", ".venv", "__pycache__", ".next", ".git", "site-packages"}
 

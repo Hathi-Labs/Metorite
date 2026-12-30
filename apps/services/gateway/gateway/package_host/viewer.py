@@ -207,12 +207,27 @@ class InstalledApp:
 
         A publish only adds a field, so the rows can hold a field of a newer
         version. A viewer sees only the fields of the installed version, and
-        its rules. A published field never changes its spec (``objects_store``
-        refuses it), so a kept field is the field that the version declares.
-        Only its ``hot`` flag can differ."""
+        its rules. A publish may give a field a new label, more options or no
+        ``required`` in place (``objects_store.safe_edit``, STU-MCP S3h). The label is
+        the one of the installed version (:meth:`relabel`). The options and
+        ``required`` are those of the store, because a record of now can hold a new
+        option or no value."""
         keys = self.field_keys(obj.name)
-        return replace(obj, fields=tuple(f for f in obj.fields if f.key in keys),
+        shown = self.relabel(obj)
+        return replace(shown, fields=tuple(f for f in shown.fields if f.key in keys),
                        constraints=self._rules(obj.name))
+
+    def relabel(self, obj: StudioObject) -> StudioObject:
+        """The object row *obj* with the field labels of the installed version, which
+        its members agreed to (STU-MCP S3h). A field that the version does not
+        declare keeps the stored label."""
+        entry = self._objects().get(obj.name)
+        fields = entry.get("fields") if entry is not None else None
+        labels = {f["key"]: f.get("label") for f in (fields if isinstance(fields, list) else [])
+                  if isinstance(f, Mapping) and isinstance(f.get("key"), str)}
+        return replace(obj, fields=tuple(
+            replace(f, label=labels[f.key]) if f.key in labels and f.label != labels[f.key] else f
+            for f in obj.fields))
 
     def project_record(self, object_name: str, record: Record) -> Record:
         """The record *record* as a viewer reads it: only the values of the

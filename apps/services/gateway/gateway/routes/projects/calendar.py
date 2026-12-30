@@ -68,7 +68,7 @@ from gateway.routes.projects.filters import (
     build_task_filters,
     window_links,
 )
-from gateway.routes.projects.mine import attach_my_overlay, check_scope, mine_scope
+from gateway.routes.projects.mine import attach_my_overlay, check_scope, keeps_finished, mine_scope
 from sqlalchemy import text
 
 #: The widest window that may be asked for, in days.
@@ -261,7 +261,10 @@ async def get_calendar(
         if mine:
             # The list's clause and binds (`mine.mine_scope`), so the two
             # views agree on the SET of my tasks.
-            mine_sql, mine_params = await mine_scope(db, vis)
+            mine_sql, mine_params = await mine_scope(db, vis, finished=keeps_finished(
+                project_id=project_id, include_archived=include_archived,
+                archived_only=archived_only,
+            ))
             clauses.append(mine_sql)
             params.update(mine_params)
 

@@ -67,6 +67,7 @@ from gateway.routes.projects.core import (
     assert_task_project_open,
     drop_lost_goal,
     emit,
+    finished_home,
     from_jsonb,
     load_visible_project,
     load_visible_task,
@@ -1017,6 +1018,7 @@ async def move_tasks(
             carried.append(str(child.id))
         # WS-39 SP-1. A task that left the node of its open cycle leaves it.
         await detach_moved_tasks(db, [*moved, *carried], by=actor(user))
+        home = await finished_home(db, vis, [*moved, *carried])
 
     for task_id in [*moved, *carried]:
         await emit("pm.task.moved", {"task_id": task_id})
@@ -1031,4 +1033,7 @@ async def move_tasks(
     if payload.include_subtasks:
         answer["subtasks_moved"] = len(carried)
         answer["subtask_ids"] = carried
+    if home is not None:
+        # §9.8.5. The client offers to reopen the project. Additive (R6).
+        answer["finished_project"] = home
     return answer

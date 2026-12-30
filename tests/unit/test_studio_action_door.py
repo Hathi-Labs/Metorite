@@ -3089,19 +3089,53 @@ def _refusal(uses: str, cls: str, **over: Any) -> str | None:
     return invoke.refusal_for(ref, cls, **{**base, **over})
 
 
-def test_only_a_direct_write_of_a_role_opens_for_a_viewer():
-    """Mutation: drop ``direct``, ``not preview`` or the executor test of
-    ``refusal_for``, and a case below goes red."""
+def test_only_an_object_write_of_a_role_opens_for_a_viewer():
+    """SHARE-1a opened the direct write. SHARE-1c-1 changed this test on purpose: an ask
+    and a spend (``delegated``) of such a write open too, and a call that is neither says
+    ``approval_required``, because the role does write. Mutation: drop ``writes``,
+    ``preview`` or the executor test of ``refusal_for``, and a case below goes red."""
     for verb in ("create", "update", "delete"):
         uses = f"object:visit.{verb}"
-        assert _refusal(uses, "B") is None
-        for closed in ({"writes": False}, {"direct": False}, {"preview": True},
-                       {"direct": False, "delegated": True}, {"direct": False, "preview": True}):
-            assert _refusal(uses, "B", **closed) == "read_only", (verb, closed)
+        for proof in ({"direct": True}, {"direct": False, "delegated": True}):
+            assert _refusal(uses, "B", **proof) is None, (verb, proof)
+            for closed in ({"writes": False}, {"preview": True}):
+                assert _refusal(uses, "B", **proof, **closed) == "read_only", (verb, proof, closed)
+        assert _refusal(uses, "B", direct=False) == "approval_required"
+        assert _refusal(uses, "B", direct=False, writes=False) == "read_only"
         assert _refusal(uses, "X") == "class_x"
     # No other class B or C action opens, whatever the role writes.
     for uses in ("object:visit.render", "logic:post_entry", "knowledge.propose"):
-        assert _refusal(uses, "B") == "read_only", uses
+        for proof in ({"direct": True}, {"direct": False, "delegated": True}, {"direct": False}):
+            assert _refusal(uses, "B", **proof) == "read_only", (uses, proof)
+
+
+def test_the_text_of_no_access_names_nothing_and_fits_the_chat():
+    """SHARE-1c-1. The chat tools cut a message of the door at 160 characters. An
+    append-only object and an object of a logic module left the one text on purpose
+    (review): no role opens them, so the text blames no access. Each still names no
+    module, no object and no parent."""
+    for text in (invoke.NO_ACCESS_TEXT, invoke.APPEND_ONLY_TEXT, invoke.WRITER_ONLY_TEXT):
+        assert len(text) <= 160 and "`" not in text and "role" not in text.lower()
+    line = invoke._Line("t" * 48, "task", 200, None, {})
+    for exc, want in (
+            (objects_store.AppendOnly("Records of `job` are append-only."), invoke.APPEND_ONLY_TEXT),
+            (objects_store.WriterOnly("Only the logic module `x` writes records of `slip`."),
+             invoke.WRITER_ONLY_TEXT)):
+        assert "access" not in want.lower()
+        for at in (None, line):
+            out = invoke._Outcome(action="add")
+            assert invoke._chat_write_error(out, exc, at) and out.fail is not None
+            said = out.fail.error.detail
+            assert (out.fail.reason, said["message"]) == ("access_denied", invoke._at(at, want))
+            assert len(said["message"]) <= 160 and "`x`" not in str(said) and "job" not in str(said)
+    seen = set()
+    for exc in (objects_store.AccessDenied("Your roles cannot set `salary` of `slip`."),
+                objects_store.ParentDenied("job", "Field `job` names no `job` record.")):
+        for line in (None, invoke._Line("tasks", "task", 2, None, {})):
+            out = invoke._Outcome(action="add")
+            assert invoke._chat_write_error(out, exc, line) and out.fail is not None
+            seen.add((out.fail.reason, json.dumps(out.fail.error.detail, sort_keys=True)))
+    assert len(seen) == 1 and "slip" not in str(seen) and "job" not in str(seen)
 
 
 def test_the_flag_reaches_the_first_check_and_the_role_picks_the_verb(monkeypatch):

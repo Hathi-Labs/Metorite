@@ -12,9 +12,11 @@
 > only task store, and `routes/projects/personal.py` is the lens Tasks renders.
 
 > **Product:** Metorite · **Feature:** Projects (the primary work-management
-> module, sliced into every other Center) · **Created:** 2026-08-05 · **Updated: 2026-12-01**
+> module, sliced into every other Center) · **Created:** 2026-08-05 · **Updated: 2026-12-29**
 > 📋 **LOG PLANNED 2026-12-29** (§3.8a, D288, task 7162). A change log that the database writes, and it survives a delete for one year.
 > LOG-1 to LOG-8 are open. LOG-1 shows the project history that is already saved, and it needs no migration.
+> 🟢 **Task 7122 BUILT 2026-12-29, not merged** (§9.8.5a, no flag, no migration). A Done or Stopped project takes its
+> open tasks off each member's lists. The paused half of §9.8.5 stays open.
 > 🟢 **Task 6850 BUILT 2026-12-25, not merged** (§12.4, no flag). Two first captures of a member at once make one personal project.
 > 🟢 **H-444 gap 1 BUILT 2026-12-01, not merged** (§6.4, task 4693). A cap limits the live dispatched runs of a member.
 > It holds across gateway workers, because it counts rows of the new table `pm_agent_dispatch_runs` (migration 575). No flag.
@@ -4513,6 +4515,59 @@ otherwise author three times over.
 >   **honest-overflow** pattern WS-27ac already shipped (§11.24), not a new one. A timeline bar
 >   keeps its position, renders muted, and never draws an overdue edge.
 > * Due-date notifications are suppressed for non-running projects.
+
+#### 9.8.5a A Done or Stopped project takes its open tasks off each list 🟢
+
+**The ruling (owner, 2026-12-29, task 7122).** When a project is `done` or `stopped`, its open
+tasks and subtasks leave the lists of each member. A project below it counts too. The tasks
+stay in the project, and the message says so.
+
+**The rule is a filter on read (D-PM-26, D-PM-32).** Nothing writes a `pm_tasks` row. So a
+reopened project gives each task back, with its star, its lane and its plan.
+`core.on_lists_clause` is the one clause. Each reader of "my work" composes it.
+
+> **Done when:**
+> * An open task below a finished project is not in these places: My tasks, To sort, Waiting on
+>   someone, My Day, the calendar, the planner, the overdue counts, the due notices and the digests.
+> * The load of a person holds no such task: the person panel, People search, the assignee picker
+>   and the roster of the clarify prompt. The contexts of a member follow the same rule.
+> * The open count of each Area in the sidebar of My tasks follows the same rule. A project that
+>   the member leads counts 0 there, and its view says that its open tasks show only on its board.
+> * The Projects Home leaves this work out of "Overdue tasks", "Due in 7 days" and "Need attention".
+> * A finished task stays in the Done view. The archive view and the read of one task do not change.
+> * The act shows one message, and no dialog: "Website redesign is done. 3 open tasks left
+>   people's lists." It has the buttons "See them" and "Undo". With no open task, it says only
+>   "Website redesign is done." and it has "Undo".
+> * The count holds only the tasks that this member can see. It includes a task with no assignee.
+>   Undo restores the state before the act.
+> * A stopped project below an active one takes only its own tasks and the tasks below it. The
+>   tasks of the parent and of its other projects stay on the lists.
+> * The project shows a line that starts with "Not finished" while it has open tasks.
+> * An add or a move into a finished project works. The message then offers "Reopen project".
+>   A reopen sets the state `active`.
+> * When only a hidden parent is finished, the message says "This task shows only in Open child."
+>   It does not say why, and it offers no "Reopen project".
+> * The task events in a connected calendar go away, and they come back with a reopen.
+
+**These readers do not compose the clause, each for a reason.**
+
+* A project board and the read of one task. They show the project, and not a person's work.
+* The Load, Capacity and Pulse reports, the ranking of candidates and the digest of a team
+  channel. They use `reportable_with_ancestors_clause`, which leaves finished projects out.
+* The unassigned tasks of the People suggestions. They are no person's work.
+* The people who wait for access to a project (`member_switch.py`). The read covers all open
+  tasks of one tree.
+* The agent-run machinery, and the reminders that a member set by hand.
+
+**The notice "assigned you" does not change.** An old notice stays in the notification list and
+on My Day after the project is finished. An assignment in a finished project still sends a new
+notice.
+
+**Fence:** `tests/unit/test_finished_project_lists_r8.py` and `src/lib/finishedProject.test.ts`.
+
+⚠️ **Open: a paused or a queued project.** §9.8.5 also says that the tasks of a paused project
+leave My Work. The ruling covers only `done` and `stopped`. The code keeps the tasks of a
+paused or a queued project on each list. The owner must decide.
 
 #### 9.8.6 Deliberately out of scope, recorded so it does not read as forgotten
 
@@ -9744,7 +9799,7 @@ The model has five records. Each lives in the one task store (D52) or beside it.
 | Field | What it holds | Who writes it |
 |---|---|---|
 | Outcome | One sentence: what is true when the epic is done | The lead, drafted by Mira |
-| Acceptance | 3 to 7 checks that a reviewer can tick | The lead, drafted by Mira |
+| Acceptance | 0 to 7 checks that a reviewer can tick | The lead, drafted by Mira |
 | Out of scope | What this epic does not do | The lead |
 | Risk tier | LOW, STANDARD or HIGH. It sets the review depth | The lead sets it. No code proposes a tier yet (SP-8a) |
 | Appetite | Credits and review hours that the epic may spend | The lead |
@@ -9754,7 +9809,11 @@ The model has five records. Each lives in the one task store (D52) or beside it.
 **How SP-8a stores the contract (2026-11-08, Metorite task 2291).** These rules bind the build. The column "Who writes it" names a role. It is not a permission check.
 
 1. **A table of its own, not the custom-field store.** `pm_epic_contracts` (migration 402) holds one row for each epic, keyed by `task_id`. The custom-field store has no list type for the checks and no scope for epics only. Each project would also have to define the seven fields by hand. The table is tenant-scoped with FORCE ROW LEVEL SECURITY (R5). A guard refuses a row whose task is in another organization. Each column is nullable (R6).
-2. **3 to 7 checks on each save.** The code refuses a save with fewer than 3 or more than 7 checks, so the store keeps no draft. The chat card holds a draft until the member approves it. Each check has a text of 1 to 300 characters, and two checks may not have one text. A check that comes with no id gets an id from its text. So a save of the same text keeps the id. Fence: `tests/unit/test_epic_contract_r8.py`.
+2. **0 to 7 checks on each save.** *Built by EM-1 (2026-12-29, task 7173, D285, not merged). SP-8a held 3 to 7.* An outcome with no check is a contract, and the code refuses an eighth check in words. Mira drafts 3 checks, and the member may keep fewer or none. The chat card holds a draft until the member approves it.
+
+   A save must name `acceptance`. An empty list means no checks, and it removes the saved ones. A save that leaves `acceptance` out, or sends null, answers 422 and changes nothing. So a short body never deletes the ticks and the evidence of other people. A first contract with every part empty stores no row.
+
+   Each check has a text of 1 to 300 characters, and two checks may not have one text. A check that comes with no id gets an id from its text. So a save of the same text keeps the id. Fence: `tests/unit/test_epic_contract_r8.py`.
 3. **The lead sets the risk tier.** The tier is LOW, STANDARD or HIGH, and a CHECK in the database holds it. No code proposes a tier from the paths in SP-8a. A later slice can add the proposal.
 4. **Only an epic takes a contract.** A write on a task that is not an epic answers 422 with `core.NOT_EPIC_DETAIL`. That text says what happened. It also says the next step: make the task an epic first. A read of such a task gives `epic_contract: null`. `core.assert_task_is_epic` uses the predicate of the Epic-root rule (`core.is_epic_type`).
 5. **A change of type keeps the row.** When the type of a task stops being an epic, the row stays and every read ignores it. A change back to an epic shows the contract again. Nothing deletes a contract except the delete of its task.
@@ -9818,7 +9877,7 @@ Each row has one Metorite task. The rows SP-1 to SP-5 keep the scope of the boar
 | **SP-5** | 964 | Cycles in the chat, on WhatsApp and over the MCP, through the one manifest (D136): list, status, create, plan, start, close and move. A bulk move and a close show the payload on one approve card (D124.2). External agents see the cycle of a task in `get_task` and `get_task_context` | The manifest fence passes with each route in its class. One chat run plans a cycle and starts it. **SP-5a BUILT 2026-11-09, dark, not merged:** the six chat tools and the MCP reads. **Deferred:** MCP writes (SP-5b, EA3-53), `update_cycle`, `delete_cycle`, the WhatsApp `ALLOWED_ACTS` line | STANDARD | SP-1 |
 | **SP-6** | 2289 | A type control on the task page and the row menu, and a command "Make it an epic". The Epic-root rule still holds: an Epic has no parent, or only a Goal parent after WM-5. Chat sets the type on one card. `update_task` takes `type_id`, with a parity row in `skill_projects/manifest.py` (**built 2026-11-08, items 3 and 4: the MCP `type_id` and the chat card. The type control in the app is open.**) | A member sets the type in the app and in chat. An agent sets it with `update_task`. A type change that breaks the Epic-root rule is refused with a reason | STANDARD | SP-0 |
 | **SP-7** | 2290 | A script moves each top-level task tagged "Epic" that has no epic type to the Epic type of its project. The tag stays. A task with a parent is skipped and listed. Each change goes in the task timeline. A dry run comes first, with a count for each organization | The dry-run counts are on the task. After the run, no top-level task tagged "Epic" lacks an epic type. Run it on HathiLabs first. A customer organization needs the owner's OK on the count | HIGH (a data write in live organizations) | SP-6 |
-| **SP-8** | 2291 | The seven fields of the epic contract (§13.3). The chat drafts the outcome and the checks. The MCP reads and writes them. A field on a task that is not an epic is refused. The builder chose a migration, so the row is HIGH (§13.3, "How SP-8a stores the contract"). **SP-8a is built (2026-11-08, migration 399, not merged): the table `pm_epic_contracts`, `GET` and `PUT /projects/tasks/{id}/epic-contract`, `epic_contract` in `get_task` and `get_task_context`, the `epic_contract` block of the MCP tools `update_task` and `create_task`, and the chat tool `set_epic_contract`. SP-8b is open: the form in the app, with the D145 owner preview** | A member fills the contract in the app and in chat. An agent reads it in `get_task_context`. SP-8a: R8 proves the 422 on a task that is not an epic, the count of 3 to 7 checks, the tier CHECK, the read over the real edge, the pin, and no read or write across tenants | HIGH (a migration) | SP-0, SP-6 |
+| **SP-8** | 2291 | The seven fields of the epic contract (§13.3). The chat drafts the outcome and the checks. The MCP reads and writes them. A field on a task that is not an epic is refused. The builder chose a migration, so the row is HIGH (§13.3, "How SP-8a stores the contract"). **SP-8a is built (2026-11-08, migration 399, not merged): the table `pm_epic_contracts`, `GET` and `PUT /projects/tasks/{id}/epic-contract`, `epic_contract` in `get_task` and `get_task_context`, the `epic_contract` block of the MCP tools `update_task` and `create_task`, and the chat tool `set_epic_contract`. SP-8b is open: the form in the app, with the D145 owner preview** | A member fills the contract in the app and in chat. An agent reads it in `get_task_context`. SP-8a: R8 proves the 422 on a task that is not an epic, the count of the checks (3 to 7 then, 0 to 7 since EM-1), the tier CHECK, the read over the real edge, the pin, and no read or write across tenants | HIGH (a migration) | SP-0, SP-6 |
 | **SP-9** | 2292 | One read that computes, for an epic, progress, spend and waits over every descendant that the reader can see. It leaves room for forecast, health and hill position. A hidden descendant is left out and counted in `hidden` (**built 2026-11-08: `rollup.py` adds `rollup` to `GET /projects/tasks/{id}` for an epic, the MCP `get_task` passes it, and the task panel shows one line. `spend`, `forecast`, `health` and `hill` are null until SP-8 and PJP-6. Fence: `tests/unit/test_epic_rollup_r8.py`.**) | R8: an epic with slices at depth 1, 2 and 3 counts all of them. A hidden descendant is counted in `hidden`. The direct-child count of today stays correct | STANDARD (read only) | SP-0. Spend needs SP-8 |
 | **SP-10** | 2293 | The epic page (§13.3). The graph shows the links and no path until the engine ships. **Amended 2026-11-27 (§13.9 rule 13):** the graph is `OrderMap`, with the epic as its root. On the phone the graph becomes an ordered list. The one look applies (`DESIGN_SYSTEM.md`, `statusAccent.ts`). D145 owner preview | The page renders for an epic with 3 levels of slices, in light and dark, at compact density and at phone width. The captures are on the task | STANDARD | SP-8, SP-9. The graph needs SW-16 (task 347) |
 | **SP-11** | 2294 | The spec merge of §13.4. This change closes it | Three rows name one owner. The two doc tests pass | LOW | SP-0 |

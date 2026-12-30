@@ -2742,6 +2742,16 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # OI-6a — the company details that a quote prints, for an admin. Each route
+    # answers 404 while ORG_DOCUMENT_DETAILS_ORGS does not hold the org. A failed
+    # import gives the same 404, so test_org_document_details.py reads the mount.
+    from gateway.routes.document_details import router as _document_details_router
+
+    app.include_router(_document_details_router)
+except Exception as exc:  # pragma: no cover
+    _log.warning("gateway.document_details.mount_failed", error=type(exc).__name__)
+
+try:
     # CP-2g — the operator door: tenant-plane organization purge, called only
     # by the operator console's BFF. Ship-dark (503) until the owner sets
     # GATEWAY_OPERATOR_TOKEN on the box.
