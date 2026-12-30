@@ -14,9 +14,12 @@ import type { CompanyMapReport, MapRecords, Split } from "./companyMap";
 /** The map, or the reason that it shows nothing. */
 export type MapRead = { on: true; report: CompanyMapReport } | { on: false; status: number };
 
+/** Each map in the read cache. A Refresh of the CRM drops them all. */
+export const MAP_KEYS = "/api/crm/reports/company-map";
+
 /** The key of one map in the read cache: its split and its scope. */
 export function mapKey(split: Split, mine: boolean): string {
-  return `/api/crm/reports/company-map?split=${split}${mine ? "&owner=me" : ""}`;
+  return `${MAP_KEYS}?split=${split}${mine ? "&owner=me" : ""}`;
 }
 
 /** A refusal that the page explains: the flag, the access rule, a Mirror CRM. */

@@ -27,6 +27,10 @@ because it lives in the orchestrator's tool manifests (§11.4).
 with one chat of its own, and My Day is its home. A member can pause Reach. §19
 holds it, with the slices NDG-1 to NDG-6.
 
+**NDG-1 is BUILT, dark, 2026-12-29** (Metorite 7003, branch
+`mt-dbf8eefb-ndg-1`). The empty state of a new chat lists the open items of
+"Needs you" (§19.2). `NEW_CHAT_ITEMS_ORGS` is empty, so no member sees it.
+
 **WhatsApp nudges, 2026-12-29 (owner ask, epic 7150).** §20 holds the consent
 rule, the settings, the email question and the slices WN-1 to WN-9. ⚠️ Reach
 sends nothing on WhatsApp in production now. Production sets `REACH_ORGS=*`, and
@@ -155,7 +159,7 @@ and the scale plan for all of them.
 | The change bus | In-process only | `ingestion/event_hooks.py` |
 | WhatsApp sends | Replies only. No template send, no window check, no proactive path | `routes/whatsapp_channel/bot_run.py:1652` |
 | Template primitive | `send_template` exists in the provider, and nothing in the bot calls it | `whatsapp_ingestion/providers/cloud_api.py:114` |
-| Opt-in | `whatsapp_member_links.opted_in_at` exists. No code reads or writes it | `infra/postgres/235_whatsapp_member_links.sql` |
+| Opt-in | ✅ WN-1 reads and writes `whatsapp_member_links.opted_in_at` and `stopped_at` (§20.3) | `reach/consent.py`, `infra/postgres/888_whatsapp_member_links_stopped_at.sql` |
 | Notify seam | None. The bell, the feed, the activity stream and the email digest are separate | — |
 | Quiet hours | None. `day_start_hour`, `day_end_hour` and `work_schedule` can serve | `gateway/work_schedule.py` |
 | Web push | Built (PN-1, 2026-10-25, dark): migration 306, `gateway/push/`, `public/sw.js`. Its first sender is RE-9b | `chat_run_continuity.md` §S7, `calendar_events_reminders.md` §5.6 |
@@ -459,8 +463,8 @@ row's organization. Otherwise it skips.
 records the time in `stopped_at`. "START" records a new yes. §20.3 holds the
 rule, the two ways to say yes and Meta's own text. WN-1 builds it.
 
-**The 24-hour window.** The adapter reads `last_inbound_at` of the link. The
-inbound path must start to write it (RE-2). Then:
+**The 24-hour window.** The adapter reads the time of the newest message of the
+member in `whatsapp_bot_messages` (`reach/whatsapp.py`). Then:
 
 | Window | Regime | Cost |
 |---|---|---|
@@ -975,9 +979,9 @@ Fence: `test_reach_report_r8.py`.
   channel, the cap, the brief on or off, the day-end note on or off. A null
   reads as the defaults of §6.1. Expand only (R6). D177 adds two keys:
   `paused_until` (the pause, §19.4) and `pop` (on or off, §19.3).
-- **`whatsapp_member_links`**: the inbound path starts to write
-  `last_inbound_at`. WN-1 starts to write `opted_in_at`, and adds a nullable
-  column `stopped_at` (§20.3). Expand only.
+- **`whatsapp_member_links`**: WN-1 writes `opted_in_at`, and migration 888
+  adds the nullable column `stopped_at` (§20.3). Expand only. The window needs
+  no `last_inbound_at`, because `whatsapp_bot_messages` holds the time.
 - **The mutes and corrections** stay in `user_settings.my_day_prefs`. Reach
   adds no second preference store for them.
 - **Settings → Notifications**, one pane in the Personal Center. Three
@@ -1167,6 +1171,22 @@ start held. Its title can come from an email too, and the marks fence it.
   (`STALE_CHAT_MS`). The open items do not live in a chat, so none is lost.
 - The empty state of a new chat shows the count and at most 3 items of "Needs
   you". It reads `GET /shell/feed`. A tap opens the chat of the item.
+- **As built (NDG-1).** Only the one assistant draws the list, in the full view
+  and in the dock. A room draws none. The first chat of a day on a phone holds
+  the day's brief, so it draws none. The rows are the cards of the group
+  `needs_you`, so a card of "Now" is not in the list. A chat question carries
+  the link of its chat. Fence: `lib/shell/newChatItems.test.tsx`.
+- **The order (2026-12-29).** In this list, a chat question comes before each
+  other card. Inside each part, the order of the feed stays. My Day and
+  `feed_rank` do not change.
+- **One thing at a time (2026-12-29).** While the "Want me to get to know you?"
+  offer draws, the list does not draw. While the list draws, the "Try asking"
+  pills do not draw, because they repeat its items. The pills also wait until
+  the reads of the offer and of the feed end.
+- **Fresh (2026-12-29).** The dock stays mounted while it is closed. So the list
+  reads the feed again when the dock opens, and when the window gets the focus.
+- **No cut (2026-12-29).** With the flag on, the empty state never cuts its
+  top. When it is taller than its box, it starts at the top and scrolls.
 - The list goes away at the first message. **Nothing shows near the text box in
   a chat that has a message.** An element that appears there can cause a send
   that the member did not see.
@@ -1241,7 +1261,7 @@ The order is D276.2: step 1, then step 2, then `account_at_risk` (LOOP-29).
 
 | Slice | What | Depends on | Tier | Task |
 |---|---|---|---|---|
-| **NDG-1** | The empty state of a new chat lists at most 3 open items | — | STANDARD | Metorite 7003 |
+| **NDG-1** | The empty state of a new chat lists at most 3 open items. **BUILT, dark** (2026-12-29) | — | STANDARD | Metorite 7003 |
 | **NDG-2** | "Ask again" on a question that passed 7 days | WAIT-1 (1550) | STANDARD | Metorite 7004 |
 | **NDG step 1 demo** | A question from an old chat shows in a new chat, and one tap opens it | WAIT-1 (1550), AP-10b (2227), NDG-1, NDG-2 | — | Metorite 7009 |
 | **NDG-3** | The link from an item to its chat, the open route, and the first message by code | — | HIGH | Metorite 7005. Built, dark |
@@ -1348,6 +1368,10 @@ earlier. A null is a no.
 - **A link is not a yes.** The member links the phone to chat with the bot. A
   yes to nudges is a second act.
 - **A new link starts with no yes.**
+- **A later yes brings no backlog.** With no yes, the loop closes each interrupt
+  and each rule request in the log. My Day still shows them.
+- **A STOP closes the older requests.** A request that the member made before the
+  STOP does not go, because the STOP itself opens the 24-hour window.
 
 **The ways to say it.**
 
@@ -1447,7 +1471,7 @@ Each slice ships dark. The full acceptance list of a slice is on its task.
 | Slice | What | Files | Tier | Accepted when | Fence | Task |
 |---|---|---|---|---|---|---|
 | **WN-0** | This section | This spec | LOW | The docs fences pass | The docs fences | 7151 |
-| **WN-1** | Consent, STOP and START, the app route, and then `REACH_ORGS=*` | `reach/`, `routes/whatsapp_channel/`, one migration that only expands | HIGH | A member with no yes, or with a later stop, gets no nudge. The member's own act still works. With the values of production, the merge sends nothing | `test_reach_consent_r8.py` (new) | 7152 |
+| **WN-1** | Consent, STOP and START, the app route, and then `REACH_ORGS=*` | `reach/`, `routes/whatsapp_channel/`, one migration that only expands | HIGH | A member with no yes, or with a later stop, gets no nudge. The member's own act still works. With the values of production, the merge sends nothing | `test_reach_consent_r8.py`, `test_reach_consent.py` | 7152 |
 | **WN-2** | The settings of §20.4, server half, and the route that removes the member's own phone link | `reach/`, the member routes, `routes/whatsapp_channel/link.py` | HIGH | Reach reads each setting at the plan and at the send. A member removes their own link only, and a removed link gets no nudge. An item that the member already saw sends nothing | R8 with two orgs (new) | 7153 |
 | **WN-3** | Settings → Notifications, and the chat tools | `workbench/control_plane`, `acb_skills`, `chat_parity.py` | STANDARD | Each setting works in the pane. Each one but the phone link works in the chat too (§20.4). The owner approves the preview | `test_chat_parity.py` | 7154 |
 | **WN-4** | The link opens the exact item in the right company. "Remind me later" and "Fewer like this" work | `reach/`, `routes/whatsapp_channel/` | HIGH | An email, a task and an approval open at the item, also for a member of two companies. The link holds no token | New, with the slice | 7155 |
