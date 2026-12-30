@@ -1848,6 +1848,19 @@ reader is `acb_auth.agent_oauth.forge_playbook_allowed`, and only the edge
 calls it. `scripts/flag_flip.py` writes the edge env and restarts the edge. A
 reload applies a change.
 
+`FORGE_READY_ORGS` shows a machine as ready only when an agent can start there
+now (`metorite_forge.md` §21, FORGE-READY). For a listed org, each place of
+`GET /agent-access/connections` gets `ready`, and `left` says what to do when it
+is false. A start on a place that is not ready gets 409, and it writes no run. A
+waiting start is taken only when the machine passes the same rule.
+
+The default of `FORGE_READY_ORGS` is empty, and `*` lists every org. It needs
+`FORGE_ORGS` too. Its one reader is
+`gateway.routes.projects.forge_checks.forge_ready_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`). Before the flip, each Foreman in use must send
+`takes_tasks`. Else it gets no order.
+
 `FORGE_STEER_ORGS` turns on the reach of a live session for each org
 (`metorite_forge.md` §11.9, FORGE-STEER). For a listed org, the program that
 started a session reports how to reach it with `report_session_reach`. A member

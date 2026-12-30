@@ -8086,6 +8086,19 @@ and one thing that cannot be written until a second person exists.
 > `specs/metorite_forge.md` §19. The fences are `tests/unit/test_agent_place.py`
 > and `tests/unit/test_cloud_places_r8.py`.
 >
+> **Forge — `FORGE_READY_ORGS`, ready places only.**
+> *(Registered 2026-12-30 with READY-1a, task 7330. Gate id `enforcement-flip`.)*
+> With the flag on, Metorite says for each place if an agent can start there
+> now. It refuses a start on any other place, and a machine takes a start only
+> when it passes the same rule. The flag counts only while `FORGE_ORGS` holds
+> the org too. Off, the default, each answer is as before.
+>
+> ⚠️ The flip needs READY-1a to READY-1d on production, and a Foreman that sends
+> `takes_tasks` on each machine in use. Else the picker is empty, and an old
+> Foreman gets no order. The flip is an owner act under
+> `specs/metorite_forge.md` §21.9. The fences are
+> `tests/unit/test_agent_place_ready.py` and `tests/unit/test_forge_ready_r8.py`.
+>
 > **Forge — `AGENT_READY_ORGS`, Ready on a board card.**
 > *(Registered 2026-12-12 with FORGE-W8, task 6065. Gate id `enforcement-flip`.)*
 > With the flag on, a list row says Ready when the newest run of its task

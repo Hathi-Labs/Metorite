@@ -817,6 +817,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # and lets a member store a cloud place. A tenant must not open it for
     # another org, so only the owner writes it.
     "FORGE_PLACES_ORGS",
+    # FORGE-READY: FORGE_READY_ORGS refuses a start on a machine that is not
+    # ready, for each member of an org. A tenant must not change it for another
+    # org, so only the owner writes it.
+    "FORGE_READY_ORGS",
     # FORGE-W12a: FOREMAN_MAP_ORGS lets the token of a machine read the Agents
     # map of its member. A tenant must not open it for another org, so only
     # the owner writes it.

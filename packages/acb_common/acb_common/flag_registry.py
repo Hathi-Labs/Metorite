@@ -2398,6 +2398,20 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_mcp_edge_prompts.py, tests/unit/test_flag_reload.py.
     forge_playbook_orgs: str = ""
 
+    # ── Metorite Forge: ready places (FORGE-READY, task 7330,
+    #    metorite_forge.md §21) ──────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*`. Empty, the default, is off. On,
+    # `GET /agent-access/connections` says for each place if an agent can start
+    # there now, and what to do when it cannot. A start on any other place is
+    # 409, and a waiting start is taken only when the machine passes the same
+    # rule. It needs `forge_orgs` too. The one reader is
+    # `gateway.routes.projects.forge_checks.forge_ready_allowed`. A SIGHUP
+    # reload applies a change. The flip is owner-only (`enforcement-flip`), and
+    # it needs one machine whose Foreman sends `takes_tasks` (§21.9).
+    # Fences: tests/unit/test_agent_place_ready.py, tests/unit/test_forge_ready_r8.py.
+    forge_ready_orgs: str = ""
+
     # FORGE-STEER (task 6524, `metorite_forge.md` section 11.9): a member opens
     # the live session of their own run from the task card, and messages it in
     # one box. Ids with a comma between them, or `*`. Empty, the default, is
@@ -4508,6 +4522,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     forge_fix_orgs
     forge_orgs
     forge_playbook_orgs
+    forge_ready_orgs
     forge_steer_orgs
     github_app_orgs
     github_writeback_orgs

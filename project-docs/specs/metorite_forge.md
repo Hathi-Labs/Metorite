@@ -2366,7 +2366,7 @@ Verify:
 
 ## 21. Ready places (FORGE-READY, task 7330)
 
-**Status: the design of 2026-12-30. No code.** The owner asked for it in chat on 2026-12-30. The words are the owner's:
+**Status (2026-12-30): READY-1a is built, dark behind `FORGE_READY_ORGS`.** The server holds the rule, and Metorite holds the state of each slice. The Foreman does not send the two keys yet (READY-1b). The owner asked for it in chat on 2026-12-30. The words are the owner's:
 
 ```text
 "We should only show the agent sessions that are actually live and running, or
@@ -2527,6 +2527,12 @@ With the flag on, each `place` gets two keys. §21.5 names the values of the oth
 - **A full machine gets no new order.** §8.4, §11.3 and §12 say that a job waits in a line. That line is FORGE-26, and it is not built. With the flag on, a press on a full machine is refused with `room`. An order that a machine cannot take after the press waits, with `room` as its reason. FORGE-26 must change this rule when it builds the line.
 - **Work that is already on a machine stays there.** An answer order (§4.9), the recover step (FORGE-10) and a restart on the same silent machine wait for that machine, as today. A restart on another machine (FORGE-4c) must pass the rule.
 
+**How READY-1a built three points that this section left open.**
+
+- **The press asks the function of the list** (`agent_places.make_places`) for the own connections, in its own transaction. So an agent token that stands for a gone Foreman reads `offline` in both places.
+- **An archived project keeps its 409 of today**, a plain text with no code. The list gives the code `archived` with the same text. The chat reads that text (`tool_refusals.py`).
+- **"Start again" with a CLI that is not ready** makes an order that names no CLI. The rule proved that another CLI is ready, and the take picks it.
+
 ### 21.8 The chat and the MCP
 
 - Two readers must pass the keys on. They are the relay `api/agent-access/connections/relay.ts` (READY-1c) and `my_agent_connections` of `integrations_admin_tools.py` (READY-1d).
@@ -2593,6 +2599,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 ## Changelog
 
+- 2026-12-30. READY-1a (task 7330) is built and dark: the server half of §21. §21.7 holds three points that the build settled.
 - 2026-12-30. FORGE-READY (task 7330): §21, one readiness rule for the list, the press and the take. It ends the state `waits` of §19.1 behind the flag `FORGE_READY_ORGS`. No code.
 - 2026-12-28. FORGE-4c-2 (task 6139): §14.2 holds the card and the chat tool of K12. FORGE-10d (task 6939): the agent block finds a claimed run. FORGE-4c-1, FORGE-10c and CLI-4a read merged. The review of FORGE-4c-2 added the 24 hours, the ready machine and the way of the saved answer. It also set the text of the machine row and the pill.
 - 2026-12-27. FORGE-4c (task 6139): the owner moved one press of FORGE-20 to rung 2. §14.2 holds K1 to K12. §10 says 3 minutes, as §4.10 does.
