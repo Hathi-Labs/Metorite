@@ -2452,6 +2452,15 @@ Two limits that we accept:
 - **The pinned key ships empty, and an empty key turns updates off.** The private key is never in the repo and never on the server of Metorite.
 - The installs of today have no updater. Each needs the install command one last time.
 
+**APP-4a, the check. It is done when:**
+
+- **U1.** The version lives in `package.json` of the Foreman. `Cargo.toml` and `Cargo.lock` of the app say the same version.
+- **U2.** The update file is JSON with `product`, `version`, `date`, `node` and `files`. Each file has `platform`, `path`, `size` and `sha256`. The platform is `any`, or a system and a processor such as `win32-x64`. `node` is the lowest Node version that the program needs.
+- **U3.** The signature is the 64 raw bytes of Ed25519 over the exact bytes of the update file. Nothing of the file is read before the signature holds.
+- **U4.** The program pins at most two public keys, and each one can sign. The list ships empty, and an empty list turns updates off with no call on the network. A bad key in the list refuses the whole list.
+- **U5.** The check refuses another product, a lower version, a version below the highest verified one, and a version that came back to the old one. It also refuses a newer Node, a path outside the program folder, and a missing, extra or changed file. The new `package.json` must say the version of the offer.
+- **U6.** The check is pure. It reads no network, disk, clock or setting, and it changes nothing. No part of the program calls it before APP-4c.
+
 ### 21.6 One repository
 
 **The Foreman stays in this repository.** An update needs a signed release, and not a repository.
@@ -2469,7 +2478,10 @@ Two limits that we accept:
 | APP-2 | 7338 | The approved look of the four pages and the tray panel, in dark and light | STANDARD | `foreman/test/screen-look.test.mjs`, captures |
 | APP-3a | 7339 | The asks of §21.3 with system dialogs: a folder, new agents and the start at sign-in (B1 to B16) | HIGH | `foreman/test/asks.test.mjs`, `cargo test` and `foreman_app/test/drive.mjs` (both by hand until APP-5) |
 | APP-3b | 7339 | The connection with no typed command (B17 to B20). It waits for APP-Q3 | HIGH | `foreman/test/asks.test.mjs` |
-| APP-4 | 7340 | The version and the signed automatic update of §21.5. It ships dark, with an empty key | HIGH | `foreman/test/selfupdate.test.mjs`, `tests/unit/test_foreman_release.py` |
+| APP-4a | 7340 | The version, the pinned keys and the check of the update file (U1 to U6). It ships dark, with no key | HIGH | `foreman/test/selfupdate.test.mjs`, `tests/unit/test_foreman_release.py` |
+| APP-4b | 7340 | The server gives the update file, its signature and the files. The answer of a sync holds `latest` | HIGH | Named in its own pull request |
+| APP-4c | 7340 | The swap, the proof of the new program and the return to the old one | HIGH | Named in its own pull request |
+| APP-4d | 7340 | Update now, and the line in the window | STANDARD | Named in its own pull request |
 | APP-5 | 7341 | The release workflow, the installer that adds the app, and the start at sign-in | HIGH | `tests/unit/test_foreman_release.py`, a clean Windows run |
 | APP-6 | 7342 | `foreman status`, `foreman pause`, `foreman resume` and `foreman log` for a server | LOW | `foreman/test/status.test.mjs` |
 | APP-7 | 7343 | The app for macOS and Linux | STANDARD | As APP-1. It needs a real Mac |
@@ -2484,6 +2496,7 @@ Two limits that we accept:
 
 ## Changelog
 
+- 2026-12-30. APP-4a (task 7340): §21.5 holds U1 to U6, and APP-4 is four slices. The check is built, and no program calls it.
 - 2026-12-30. APP-3 (task 7339): the audit of the spec found no "done when", so §21.3 now holds B1 to B20. The slice is split in two, and APP-Q3 is new.
 - 2026-12-30. FORGE-APP (task 7335): §21, the app, the automatic update and the one-repository answer. The owner approved the design.
 - 2026-12-28. FORGE-4c-2 (task 6139): §14.2 holds the card and the chat tool of K12. FORGE-10d (task 6939): the agent block finds a claimed run. FORGE-4c-1, FORGE-10c and CLI-4a read merged. The review of FORGE-4c-2 added the 24 hours, the ready machine and the way of the saved answer. It also set the text of the machine row and the pill.
