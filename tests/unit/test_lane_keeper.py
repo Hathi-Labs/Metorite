@@ -4,6 +4,7 @@ A fake `claude agents --json` output and a fake subprocess serve every case,
 so no session starts.
 """
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -2356,3 +2357,434 @@ def test_life3_a_brief_mark_inside_a_line_is_neutralised(keeper):
     body = "\n".join(lines[2:-1])
     assert "BRIEF>>>" not in body and "<<<BRIEF" not in body
     assert lines[-1] == "BRIEF>>>"
+
+
+# Task 7141: a session continues only under the account that owns it.
+
+
+def _login(home, account, org="org-1"):
+    (home / ".claude.json").write_text(
+        json.dumps(
+            {
+                "oauthAccount": {
+                    "emailAddress": f"{account}@x.io",
+                    "accountUuid": account,
+                    "organizationUuid": org,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _owned(home, sid, *owners, age_s=1200):
+    _transcript(home, sid, age_s)
+    f = home / ".claude" / "projects" / "-p" / f"{sid}.jsonl"
+    rows = [
+        {"type": "session-owner", "accountUuid": a, "organizationUuid": o, "sessionId": sid}
+        for a, o in owners
+    ]
+    quote = {"type": "user", "message": {"content": 'a text with "session-owner" in it'}}
+    f.write_text("\n".join(json.dumps(r) for r in [*rows, quote]), encoding="utf-8")
+    os.utime(f, (NOW - age_s, NOW - age_s))
+
+
+def _start_note(home, lane, text):
+    (home / "lanes" / "start").mkdir(parents=True, exist_ok=True)
+    (home / "lanes" / "start" / f"{lane}.txt").write_text(text, encoding="utf-8")
+
+
+COPY = "c0c0c0c0-0000-4000-8000-000000000000"
+
+
+def _copying(home, calls, owner=("acc-b", "org-1"), fail="", slow=""):
+    """A claude whose copy writes a transcript of ``owner``. ``fail`` names a verb that exits
+    1, and ``slow`` one that times out after it did its work."""
+
+    def run(argv, **kw):
+        calls.append(argv)
+        out = ""
+        if "--fork-session" in argv:
+            assert argv[argv.index("--session-id") + 1] == COPY
+            _owned(home, COPY, ("acc-a", "org-1"), owner)
+        if slow and slow in argv:
+            raise subprocess.TimeoutExpired(argv, 1)
+        return subprocess.CompletedProcess(argv, int(bool(fail) and fail in argv), out, "")
+
+    return run
+
+
+def _where(home, sid):
+    return [p.parent.parent.name for p in (home / ".claude").glob(f"*/*/{sid}.jsonl")]
+
+
+def test_task_7141_a_lane_of_another_account_continues_in_a_copy(keeper, monkeypatch):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    calls: list = []
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: COPY)
+    monkeypatch.setattr(mod.subprocess, "run", _copying(home, calls))
+    agents = json.dumps([_agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42)])
+    assert [w[0] for w in mod.run_pass(agents, now=NOW)] == ["lane-ci"]
+    copy, stop, resume = calls
+    assert copy == [
+        *("claude", "-p", "/context", "--resume", "s-ci", "--fork-session"),
+        *("--allow-account-switch", "--session-id", COPY, "-n", "lane-ci", "--output-format", "json"),
+        *("--strict-mcp-config", "--settings", '{"disableAllHooks":true}'),
+    ]
+    assert stop == ["claude", "stop", "abcd1234"]
+    assert resume[:6] == ["claude", "--bg", "--resume", COPY, "-n", "lane-ci"]
+    # With no mode, the copy can wait on a prompt that nobody sees.
+    assert resume[7:11] == ["--model", "sonnet", "--permission-mode", "auto"]
+    assert resume[-1] == mod.NOTE
+    # An exit 0 of --bg proves nothing, so the old one stays until the copy is listed.
+    assert (_where(home, COPY), _where(home, "s-ci")) == (["projects"], ["projects"])
+    both = [*json.loads(agents), _agent("lane-ci", COPY, "working", status="busy")]
+    mod.run_pass(json.dumps(both), now=NOW + 600)
+    assert (_where(home, COPY), _where(home, "s-ci")) == (["projects"], ["switched-sessions"])
+    assert len(calls) == 3 and not list((home / "lanes" / "copies").iterdir())
+
+
+def test_task_7141_a_copy_that_never_starts_gets_three_tries_then_a_fresh_start(
+    keeper, monkeypatch
+):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    _start_note(home, "lane-ci", "You are lane-ci.")
+    calls: list = []
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: COPY)
+    monkeypatch.setattr(mod.subprocess, "run", _copying(home, calls))
+    agents = json.dumps([_agent("lane-ci", "s-ci", "done")])
+    for i in range(4):
+        assert len(mod.run_pass(agents, now=NOW + 3600 * i)) == 1
+    starts = [c for c in calls if "--bg" in c]
+    assert [("--resume" in c) for c in starts] == [True, True, True, False]
+    assert _where(home, "s-ci") == ["projects"]
+    assert _where(home, COPY) == ["switched-sessions"]
+
+
+@pytest.mark.parametrize("slow", ["--fork-session", "stop", "--bg"])
+def test_task_7141_a_timeout_leaves_one_session_in_the_list(keeper, monkeypatch, slow):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: COPY)
+    monkeypatch.setattr(mod.subprocess, "run", _copying(home, [], slow=slow))
+    old = _agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42)
+    mod.run_pass(json.dumps([old]), now=NOW)
+    if slow == "--bg":  # it can still have started, and the next pass sees it
+        mod.run_pass(
+            json.dumps([old, _agent("lane-ci", COPY, "working", status="busy")]), now=NOW + 600
+        )
+        assert (_where(home, "s-ci"), _where(home, COPY)) == (["switched-sessions"], ["projects"])
+    else:
+        assert (_where(home, "s-ci"), _where(home, COPY)) == (["projects"], ["switched-sessions"])
+
+
+@pytest.mark.parametrize(
+    "error", [{"error": "rate_limit"}, {"error": "authentication_failed"}], ids=["limit", "login"]
+)
+def test_task_7141_a_stop_of_the_old_account_does_not_hold_the_lane(keeper, monkeypatch, error):
+    mod, home = keeper
+    _login(home, "acc-a")
+    _owned(home, "s-ci", ("acc-a", "org-1"), age_s=300)
+    f = home / ".claude" / "projects" / "-p" / "s-ci.jsonl"
+    rec = {
+        "type": "assistant",
+        "isApiErrorMessage": True,
+        "quotaLimits": {"resetsAt": NOW + 3 * 86400},
+        "message": {"content": [{"type": "text", "text": "You've hit your weekly limit"}]},
+        **error,
+    }
+    f.write_text(f.read_text(encoding="utf-8") + "\n" + json.dumps(rec), encoding="utf-8")
+    os.utime(f, (NOW - 300, NOW - 300))
+    calls: list = []
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: COPY)
+    monkeypatch.setattr(mod.subprocess, "run", _copying(home, calls))
+    agents = json.dumps([_agent("lane-ci", "s-ci", "done")])
+    assert mod.run_pass(agents, now=NOW) == [] and not calls
+    _login(home, "acc-b")
+    # Under 10 minutes old at the first pass after the switch, which is the normal moment.
+    mod.run_pass(agents, now=NOW + 60)
+    mod.run_pass(agents, now=NOW + 660)
+    assert [c[2] for c in calls] == ["/context", "--resume"]
+
+
+def test_task_7141_a_pass_that_ends_early_goes_on_and_wakes_no_lane_twice(keeper, monkeypatch):
+    mod, home = keeper
+    _login(home, "acc-a")
+    agents = json.dumps([_agent("lane-ci", "s-ci", "done"), _agent("lane-a", "s-a", "done")])
+    for sid in ("s-ci", "s-a"):
+        _owned(home, sid, ("acc-c", "org-1"), ("acc-a", "org-1"))
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
+    mod.run_pass(agents, now=NOW)
+    (home / ".claude.json").write_text(
+        json.dumps({"oauthAccount": {"emailAddress": "new@x.io"}}), encoding="utf-8"
+    )
+    calls.clear()
+    monkeypatch.setattr(mod, "_left", lambda t0: 1.0)  # the first wake runs all the same
+    mod.run_pass(agents, now=NOW + 60)
+    assert len(calls) == 1
+    monkeypatch.setattr(mod, "_left", lambda t0: 999.0)
+    mod.run_pass(agents, now=NOW + 660)
+    assert sorted(c[3] for c in calls) == ["s-a", "s-ci"]
+    state = json.loads((home / "lanes" / "keeper-state.json").read_text(encoding="utf-8"))
+    assert state["_account"] == "new@x.io" and "_moved" not in state
+
+
+@pytest.mark.parametrize("fail", ["stop", "--bg"])
+def test_task_7141_a_wake_that_fails_keeps_the_old_session_and_no_copy(keeper, monkeypatch, fail):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: COPY)
+    monkeypatch.setattr(mod.subprocess, "run", _copying(home, [], fail=fail))
+    mod.run_pass(json.dumps([_agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42)]), now=NOW)
+    assert (_where(home, "s-ci"), _where(home, COPY)) == (["projects"], ["switched-sessions"])
+
+
+@pytest.mark.parametrize("fail", ["stop", "--bg"])
+def test_task_7141_a_wake_that_always_fails_makes_three_copies_at_most(keeper, monkeypatch, fail):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    _start_note(home, "lane-ci", "You are lane-ci.")
+    calls: list = []
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: COPY)
+    monkeypatch.setattr(mod.subprocess, "run", _copying(home, calls, fail=fail))
+    # Claude can still list the copy whose start failed. The old session then stays.
+    agents = json.dumps(
+        [
+            _agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42),
+            {**_agent("lane-ci", COPY, "failed"), "startedAt": 9e12},
+        ]
+    )
+    for i in range(6):
+        mod.run_pass(agents, now=NOW + 3600 * i)
+    assert len([c for c in calls if "--fork-session" in c]) == 3
+    assert (_where(home, "s-ci"), _where(home, COPY)) == (["projects"], ["switched-sessions"])
+    if fail == "--bg":
+        assert [("--resume" in c) for c in calls if "--bg" in c][:4] == [True, True, True, False]
+
+
+@pytest.mark.parametrize("how", ["exit 1", "another owner", "timeout", "dies"])
+@pytest.mark.parametrize("note", [True, False], ids=["note", "no note"])
+@pytest.mark.parametrize("lane", ["lane-ci", "lane-orch"])
+def test_task_7141_a_copy_that_always_fails_is_tried_three_times(
+    keeper, monkeypatch, how, note, lane
+):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    if note:
+        _start_note(home, lane, "You are the lane.")
+    (home / "lanes" / "keeper-lanes.txt").write_text(f"{lane}\n", encoding="utf-8")
+    calls: list = []
+    ids = iter(range(100))
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: f"copy-{next(ids)}")
+
+    def run(argv, **kw):
+        calls.append(argv)
+        if "--fork-session" in argv:  # the copy wrote its file, and then it failed
+            _owned(home, argv[argv.index("--session-id") + 1], ("acc-a", "org-1"))
+            if how == "timeout":
+                raise subprocess.TimeoutExpired(argv, 1)
+            if how == "dies":
+                raise SystemExit(143)
+            return subprocess.CompletedProcess(argv, int(how == "exit 1"), "", "")
+        return subprocess.CompletedProcess(argv, 1, "", "")  # the fresh start fails too
+
+    monkeypatch.setattr(mod.subprocess, "run", run)
+    agents = json.dumps([_agent(lane, "s-ci", "done")])
+    for i in range(12):
+        if lane == "lane-orch":
+            _orch(home, i + 1)
+        with contextlib.suppress(SystemExit):
+            mod.run_pass(agents, now=NOW + 3600 * i)
+    assert len([c for c in calls if "--fork-session" in c]) == 3
+    # No copy stays in the list, and the old session does.
+    assert [p.stem for p in (home / ".claude" / "projects").glob("*/*.jsonl")] == ["s-ci"]
+    assert any("--bg" in c for c in calls) is note
+
+
+def test_task_7141_no_copy_is_made_when_nothing_can_count_it(keeper, monkeypatch):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    _start_note(home, "lane-ci", "You are lane-ci.")
+    (home / "lanes" / "copies").write_text("a file, not a folder", encoding="utf-8")
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _copying(home, calls))
+    mod.run_pass(json.dumps([_agent("lane-ci", "s-ci", "done")]), now=NOW)
+    assert ["--fork-session" in c for c in calls] == [False] and "--bg" in calls[0]
+
+
+@pytest.mark.parametrize("pid", [None, os.getpid()], ids=["no process", "live"])
+def test_task_7141_a_session_that_was_put_away_does_not_hold_its_lane(keeper, monkeypatch, pid):
+    mod, home = keeper
+    _transcript(home, "s-ci", 1200)
+    _transcript(home, "s-away", 1200)
+    mod._retire("s-away")
+    away = {**_agent("lane-ci", "s-away", "failed", pid=pid), "startedAt": 9e12}
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
+    mod.run_pass(json.dumps([_agent("lane-ci", "s-ci", "done"), away]), now=NOW)
+    # A live process keeps the lane, so the lane never gets a second session.
+    assert [c[3] for c in calls] == ([] if pid else ["s-ci"])
+
+
+@pytest.mark.parametrize("at", ["stop", "--bg"])
+def test_task_7141_a_pass_that_dies_after_the_copy_is_settled_by_the_next(keeper, monkeypatch, at):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    calls: list = []
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: COPY)
+    inner = _copying(home, calls)
+
+    def dies(argv, **kw):
+        if at in argv:
+            raise SystemExit(143)
+        return inner(argv, **kw)
+
+    monkeypatch.setattr(mod.subprocess, "run", dies)
+    old = _agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42)
+    with pytest.raises(SystemExit):
+        mod.run_pass(json.dumps([old]), now=NOW)
+    assert mod._read_copy(mod._copy_record("s-ci")) == (COPY, COPY, 1)
+    monkeypatch.setattr(mod.subprocess, "run", inner)
+    if at == "--bg":  # the copy lives, so the old session goes away
+        both = [old, _agent("lane-ci", COPY, "working", status="busy")]
+        mod.run_pass(json.dumps(both), now=NOW + 600)
+        assert (_where(home, "s-ci"), _where(home, COPY)) == (["switched-sessions"], ["projects"])
+
+
+def test_task_7141_a_copy_that_the_live_account_does_not_own_never_resumes(keeper, monkeypatch):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    calls: list = []
+    monkeypatch.setattr(mod.uuid, "uuid4", lambda: COPY)
+    monkeypatch.setattr(mod.subprocess, "run", _copying(home, calls, owner=("acc-a", "org-1")))
+    mod.run_pass(json.dumps([_agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42)]), now=NOW)
+    assert len(calls) == 1, "no stop and no start"
+    assert (_where(home, "s-ci"), _where(home, COPY)) == (["projects"], ["switched-sessions"])
+    assert "does not own the copy" in (home / "lanes" / "keeper.log").read_text(encoding="utf-8")
+
+
+def test_task_7141_when_the_copy_fails_the_lane_starts_fresh_from_its_note(keeper, monkeypatch):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    _start_note(home, "lane-ci", "You are lane-ci.")
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
+    agents = json.dumps([_agent("lane-ci", "s-ci", "done", short="abcd1234", pid=42)])
+    assert [w[0] for w in mod.run_pass(agents, now=NOW)] == ["lane-ci"]
+    assert "--fork-session" in calls.pop(0)
+    assert calls[0] == ["claude", "stop", "abcd1234"]
+    assert calls[1][:4] == ["claude", "--bg", "-n", "lane-ci"]
+    assert not {"--resume", "--fork-session"} & set(calls[1])
+    # A start with neither option can wait on a prompt that nobody sees.
+    assert calls[1][5:9] == ["--model", "sonnet", "--permission-mode", "auto"]
+    assert calls[1][-1].endswith("You are lane-ci.") and "another Claude account" in calls[1][-1]
+    assert "fresh start" in (home / "lanes" / "keeper.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "owners",
+    [(), (("acc-b", "org-1"),), (("acc-a", "org-1"), ("acc-b", "org-1"))],
+    ids=["no owner row", "the live account", "the last row wins"],
+)
+def test_task_7141_a_lane_of_the_live_account_still_resumes(keeper, monkeypatch, owners):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", *owners)
+    _start_note(home, "lane-ci", "You are lane-ci.")
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
+    mod.run_pass(json.dumps([_agent("lane-ci", "s-ci", "done")]), now=NOW)
+    assert calls[0][:4] == ["claude", "--bg", "--resume", "s-ci"]
+
+
+def test_task_7141_another_organization_of_the_same_account_counts_as_another(keeper):
+    mod, home = keeper
+    _login(home, "acc-a", org="org-2")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    assert mod.of_another_account("s-ci") is True
+
+
+def test_task_7141_with_no_start_note_nothing_starts_and_no_other_lane_wakes_again(
+    keeper, monkeypatch
+):
+    mod, home = keeper
+    _login(home, "acc-a")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    _owned(home, "s-a", ("acc-b", "org-1"))
+    agents = json.dumps([_agent("lane-ci", "s-ci", "done"), _agent("lane-a", "s-a", "done")])
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run([]))
+    mod.run_pass(agents, now=NOW)
+    _login(home, "acc-b")
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
+    mod.run_pass(agents, now=NOW + 60)
+    assert [c[3] for c in calls if "--bg" in c] == ["s-a"]
+    assert "no start note" in (home / "lanes" / "keeper.log").read_text(encoding="utf-8")
+    assert mod.run_pass(agents, now=NOW + 120) == []
+    mod.run_pass(agents, now=NOW + 4000)
+    notes = (home / "lanes" / "merge-queue.log").read_text(encoding="utf-8")
+    assert notes.count("lane-ci is down") == 1
+
+
+def test_task_7141_a_fresh_start_keeps_the_model_and_takes_the_note_of_box_sh(keeper, monkeypatch):
+    mod, home = keeper
+    _login(home, "acc-b")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    f = home / ".claude" / "projects" / "-p" / "s-ci.jsonl"
+    rows = [
+        {"type": "assistant", "message": {"model": m}} for m in ("claude-opus-5-6", "<synthetic>")
+    ]
+    f.write_text(
+        f.read_text(encoding="utf-8") + "\n" + "\n".join(map(json.dumps, rows)), encoding="utf-8"
+    )
+    os.utime(f, (NOW - 1200, NOW - 1200))
+    (home / "lanes" / "lane-ci.txt").write_text("From box.sh.", encoding="utf-8")
+    calls: list = []
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run(calls))
+    mod.run_pass(json.dumps([_agent("lane-ci", "s-ci", "done")]), now=NOW)
+    assert calls[1][5:7] == ["--model", "claude-opus-5-6"]
+    assert calls[1][-1].endswith("From box.sh.")
+
+
+def test_task_7141_an_unreadable_live_login_is_logged(keeper):
+    mod, home = keeper
+    (home / ".claude.json").write_text("{", encoding="utf-8")
+    _owned(home, "s-ci", ("acc-a", "org-1"))
+    assert mod.of_another_account("s-ci") is False
+    assert "cannot be read" in (home / "lanes" / "keeper.log").read_text(encoding="utf-8")
+
+
+def test_task_7141_a_lane_that_cannot_wake_does_not_hold_the_others(keeper, monkeypatch):
+    mod, home = keeper
+    _login(home, "acc-a")
+    for sid in ("s-ci", "s-a"):
+        _owned(home, sid, ("acc-a", "org-1"))
+    bad = _agent("lane-a", "s-a", "done", short="bad00000", pid=42)
+    agents = json.dumps([bad, _agent("lane-ci", "s-ci", "done")])
+    calls: list = []
+
+    def run(argv, **kw):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, int("stop" in argv), "", "")
+
+    monkeypatch.setattr(mod.subprocess, "run", run)
+    state = home / "lanes" / "keeper-state.json"
+    state.write_text(json.dumps({"_account": "before@x.io"}), encoding="utf-8")
+    for i in range(3):
+        mod.run_pass(agents, now=NOW + 3600 * i)
+        mod.run_pass(agents, now=NOW + 3600 * i + 600)  # the 30-minute cap holds again
+    assert [c[3] for c in calls if "--bg" in c] == ["s-ci"] * 3
+    assert json.loads(state.read_text(encoding="utf-8"))["_account"] == "before@x.io"

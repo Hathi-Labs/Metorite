@@ -671,10 +671,10 @@ account whose owner is not an active member of its organization gets no work
 (`my_day_loop.departed`), because the Console bills the organization of the owner.
 A person with an active membership in two organizations gets no work in either one.
 A group whose call gave no summary, also after an outage, waits 6 hours.
-**Slice 1b of task 6836 comes before the flip.** The voice-note button asks the Console
-first (slice 1a, live). This loop does not, so a voice note of a suspended, cancelled or
-deleted organization still costs money here. Fence: the `transcribe_pending` row of
-`NOT_YET` in `test_stt_lifecycle_gate.py`. The pure
+**A closed organization pays for no voice note (task 6836 slice 1b).** The loop asks the
+Console before each note, as the voice-note button does (`customer_console.md` §6A.10d).
+With no clear yes, the note stays `pending` for a later cycle. Slice 1b must be on
+production before the flip. Fence: `test_wa_enrichment_bound_r8.py`. The pure
 gate (`enrichment_enabled`) + interval clamp (`resolve_interval`) + the
 single-cycle sweep (`run_enrichment_cycle`, with per-account error resilience)
 are unit-tested; the on-demand routes keep working regardless of the flag.
@@ -853,8 +853,8 @@ LLM-vision precedent yet; semantic search over history (pgvector embeddings on
 ~~group intelligence~~, ~~waiting-on nudge drafts~~, ~~voice-note transcription~~,
 the ~~`wa_*` AI companion toolset~~, ~~chat snooze~~, ~~Pulse analytics~~,
 ~~saved replies~~, the ~~batch-trigger scheduler wiring~~, and ~~semantic search~~
-are now BUILT (W4.1–W10). To activate in production, first build slice 1b of task 6836
-(see W9). Then the owner flips: `WHATSAPP_ENRICHMENT=1`
+are now BUILT (W4.1–W10). To activate in production, first check that production
+serves slice 1b of task 6836 (see W9). Then the owner flips: `WHATSAPP_ENRICHMENT=1`
 turns on the autonomous group/voice/embedding sweep, and
 `whatsapp_semantic_search_enabled=true` turns on hybrid semantic ranking — both
 cost-gated off by default. A frontend WhatsApp search UI (the hybrid route is
