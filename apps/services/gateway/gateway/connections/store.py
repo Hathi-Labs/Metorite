@@ -112,6 +112,17 @@ CONNECTED_BY_MEMBER_SQL = (
     "AND provider IN ('google_calendar', 'outlook_calendar', 'google_drive')) "
     "OR (scope_kind = 'org' AND provider = 'zoho' AND lower(connected_by) = lower(:m)))")
 
+#: SH-12 (``personalization.md`` §18.15 b): the CRM that an admin connected for
+#: the org, in one row: how many connections are not disconnected, the time of
+#: the first one, and how many of them need a fix. The company row ``co.crm`` of
+#: the setup registry runs it, so it names the bound org.
+ORG_CRM_CONNECTION_SQL = (
+    "SELECT count(*) AS n, min(created_at) AS done_at, "
+    "count(*) FILTER (WHERE status <> 'connected') AS broken "
+    "FROM integration_connections "
+    "WHERE organization_id = CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid) "
+    "AND scope_kind = 'org' AND provider = 'zoho' AND status <> 'disconnected'")
+
 
 class Undecryptable(Exception):
     """The stored blob does not open.

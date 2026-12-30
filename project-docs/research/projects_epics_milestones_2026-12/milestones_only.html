@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en" class="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mock · Projects: milestones, in the app and from the chat</title>
+<style>
+/* Tokens copied from workbench/control_plane/src/app/globals.css, html[data-look="glass"] (light and dark). */
+:root {
+  --frame: #f2f2f7; --card: #ffffff; --fg: #1d1d1f; --muted: #6e6e73;
+  --border: rgb(60 60 67 / .13); --hair: rgb(60 60 67 / .08);
+  --fill: rgb(120 120 128 / .10); --fill-2: rgb(120 120 128 / .18);
+  --primary: #0068d6; --primary-fill: #0068d6; --primary-text: #0056b2; --primary-tint: rgb(0 104 214 / .10); --on-primary: #ffffff;
+  --success: #146c2b; --success-tint: rgb(20 108 43 / .10); --warn: #b02e00; --warn-tint: rgb(176 46 0 / .08);
+  --ring: #007aff;
+  --shadow: 0 0 0 .5px rgb(0 0 0 / .07), 0 1px 2px rgb(0 0 0 / .04), 0 4px 14px rgb(0 0 0 / .035);
+  --pop-shadow: 0 10px 34px rgb(0 0 0 / .14), 0 1px 3px rgb(0 0 0 / .08);
+  --radius: 12px;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+}
+html.dark {
+  --frame: #000000; --card: #1c1c1e; --fg: #f5f5f7; --muted: #98989d;
+  --border: rgb(84 84 88 / .5); --hair: rgb(84 84 88 / .32);
+  --fill: rgb(118 118 128 / .22); --fill-2: rgb(118 118 128 / .34);
+  --primary: #0a84ff; --primary-fill: #0975e3; --primary-text: #4fa6ff; --primary-tint: rgb(10 132 255 / .18);
+  --success: #30d158; --success-tint: rgb(48 209 88 / .16); --warn: #ffb340; --warn-tint: rgb(255 179 64 / .14);
+  --shadow: 0 0 0 .5px rgb(255 255 255 / .06);
+  --pop-shadow: 0 10px 34px rgb(0 0 0 / .55), 0 0 0 .5px rgb(255 255 255 / .10);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { font-family: var(--font); font-size: 14px; line-height: 1.45; color: var(--fg); background: var(--frame); -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 6px; }
+kbd { font-family: var(--mono); font-size: 11px; padding: 1px 5px; border-radius: 5px; background: var(--fill); border: .5px solid var(--border); color: var(--muted); white-space: nowrap; }
+.ic { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+.dot.none { background: transparent; border: 1.5px dashed var(--muted); width: 9px; height: 9px; }
+
+/* ── The mock bar: outside the product ─────────────────────────── */
+.mockbar { display: flex; align-items: center; gap: 14px; padding: 8px 16px; background: repeating-linear-gradient(135deg, #2b2b30 0 10px, #303036 10px 20px); color: #f5f5f7; font-size: 12.5px; flex-wrap: wrap; }
+.mockbar .tag { font-weight: 700; letter-spacing: .06em; font-size: 11px; background: #ffb340; color: #000; padding: 2px 7px; border-radius: 5px; }
+.mockbar .ttl { font-weight: 600; }
+.mockbar .sp { flex: 1; }
+.seg { display: inline-flex; background: rgb(255 255 255 / .12); border-radius: 8px; padding: 2px; gap: 2px; align-items: center; }
+.seg span { padding: 0 6px 0 4px; opacity: .75; }
+.seg button { border: 0; background: transparent; color: #f5f5f7; padding: 3px 9px; border-radius: 6px; cursor: pointer; font-size: 12.5px; }
+.seg button[aria-pressed="true"] { background: #f5f5f7; color: #1d1d1f; font-weight: 600; }
+.mockbar .reset { border: 1px solid rgb(255 255 255 / .3); background: transparent; color: #f5f5f7; padding: 3px 10px; border-radius: 7px; cursor: pointer; font-size: 12.5px; }
+
+/* ── Layout ─────────────────────────────────────────────────────── */
+.stage { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 14px; padding: 14px; min-height: calc(100vh - 40px); }
+@media (max-width: 1100px) { .stage { grid-template-columns: 1fr; } }
+.app { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 10px; min-height: 640px; grid-template-rows: auto 1fr; }
+.topbar { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; padding: 2px 4px 4px; color: var(--muted); font-size: 13px; }
+.topbar .app-name { color: var(--fg); font-weight: 600; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+.topbar .logo { width: 22px; height: 22px; border-radius: 7px; background: linear-gradient(135deg, var(--primary), #5e5ce6); }
+.topbar .search { margin-left: 16px; flex: 0 1 320px; background: var(--fill); border-radius: 8px; padding: 5px 10px; color: var(--muted); }
+.topbar .sp { flex: 1; }
+.topbar .avatar { width: 26px; height: 26px; border-radius: 50%; background: var(--fill-2); display: grid; place-items: center; font-size: 11px; font-weight: 600; color: var(--fg); }
+
+/* Sidebar */
+.sb { padding: 6px 4px; display: flex; flex-direction: column; gap: 1px; }
+.sb-new { display: flex; align-items: center; gap: 8px; border: 0; background: var(--card); box-shadow: var(--shadow); padding: 8px 10px; border-radius: 10px; cursor: pointer; font-weight: 600; margin-bottom: 10px; }
+.sb-new kbd { margin-left: auto; }
+.sb-sec { white-space: nowrap; font-size: 11.5px; font-weight: 600; color: var(--muted); padding: 12px 10px 4px; display: flex; align-items: center; gap: 6px; }
+.sb-sec .tip { font-weight: 400; font-size: 11px; opacity: .85; }
+.sb a { display: flex; align-items: center; gap: 9px; padding: 6px 10px; border-radius: 8px; cursor: pointer; color: var(--fg); text-decoration: none; }
+.sb a:hover { background: var(--fill); }
+.sb a[aria-current="page"] { background: var(--primary-tint); color: var(--primary-text); font-weight: 600; }
+.sb a .n { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sb a .badge { margin-left: auto; font-size: 11.5px; font-weight: 700; background: var(--primary-fill); color: var(--on-primary); border-radius: 999px; padding: 0 7px; min-width: 20px; text-align: center; }
+
+/* Main card */
+.main { background: var(--card); border-radius: 16px; box-shadow: var(--shadow); padding: 22px 26px 40px; min-width: 0; }
+.head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.head h1 { font-size: 22px; margin: 0; letter-spacing: -.01em; display: flex; align-items: center; gap: 9px; }
+.head .sub { color: var(--muted); }
+.head .sp { flex: 1; }
+.crumb { color: var(--muted); font-size: 12.5px; margin-bottom: 2px; }
+
+/* Buttons */
+.btn { border: .5px solid var(--border); background: var(--card); padding: 7px 12px; border-radius: 9px; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; box-shadow: 0 1px 1px rgb(0 0 0 / .03); }
+.btn:hover { background: var(--fill); }
+.btn kbd { font-size: 10.5px; }
+.btn-primary { background: var(--primary-fill); color: var(--on-primary); border-color: transparent; font-weight: 600; }
+.btn-primary:hover { background: var(--primary-fill); filter: brightness(1.08); }
+.btn-primary kbd { background: rgb(255 255 255 / .2); color: var(--on-primary); border-color: transparent; }
+.btn-quiet { background: transparent; box-shadow: none; }
+.btn-sm { padding: 4px 9px; font-size: 12.5px; border-radius: 7px; }
+.linkbtn { border: 0; background: none; color: var(--primary-text); cursor: pointer; padding: 2px 4px; border-radius: 6px; font-size: 13px; }
+.linkbtn:hover { background: var(--primary-tint); }
+
+/* Capture */
+.capture { margin: 14px 0 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); box-shadow: var(--shadow); transition: border-color .15s, box-shadow .15s; }
+.capture:focus-within { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-tint); }
+.cap-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 10px 10px 14px; }
+.cap-icon { color: var(--primary-text); padding-top: 3px; }
+.cap-input { flex: 1; border: 0; outline: 0; resize: none; background: transparent; color: var(--fg); font: inherit; font-size: 15px; line-height: 1.5; padding: 1px 0; min-height: 24px; }
+.cap-input::placeholder { color: var(--muted); }
+.cap-guess { border-top: .5px solid var(--hair); padding: 8px 14px 9px; min-height: 38px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.g-arrow { color: var(--primary-text); font-weight: 700; }
+.g-lbl { color: var(--fg); }
+.g-keys { margin-left: auto; display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.g-hint { color: var(--muted); }
+.chip { display: inline-flex; align-items: center; gap: 6px; border: .5px solid var(--border); background: var(--fill); padding: 2px 9px; border-radius: 999px; font-size: 12.5px; color: var(--fg); cursor: pointer; line-height: 1.6; }
+.chip:hover { background: var(--fill-2); }
+.chip.strong { background: var(--primary-tint); border-color: transparent; color: var(--primary-text); font-weight: 600; }
+.chip.weak { border-style: dashed; background: transparent; }
+.chip .ic { width: 13px; height: 13px; }
+.chip.static { cursor: default; }
+.sugg { border: 1px dashed var(--primary); background: transparent; color: var(--primary-text); border-radius: 999px; padding: 1px 9px; font-size: 12.5px; cursor: pointer; }
+.sugg:hover, .sugg.active { background: var(--primary-tint); border-style: solid; }
+.many { width: 100%; display: flex; flex-direction: column; gap: 4px; }
+.many .mrow { display: flex; align-items: center; gap: 8px; color: var(--fg); }
+.many .mrow .t { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }
+.many .mhead { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+
+/* Rows */
+.group { margin-top: 18px; }
+.group h3 { font-size: 13px; font-weight: 600; margin: 0 0 4px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+.group h3 .n { font-weight: 500; }
+.row { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 9px; border-bottom: .5px solid var(--hair); }
+.row:hover { background: var(--fill); }
+.row .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row.done .t { color: var(--muted); text-decoration: line-through; }
+.row .meta { display: flex; gap: 6px; align-items: center; flex: none; }
+.check { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--muted); background: transparent; cursor: pointer; display: grid; place-items: center; flex: none; padding: 0; color: transparent; }
+.check:hover { border-color: var(--success); color: var(--success); }
+.check .ic { width: 12px; height: 12px; stroke-width: 2.2; }
+.check.on { background: var(--success); border-color: var(--success); color: #fff; }
+.tag { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.tag.due-today { color: var(--warn); font-weight: 600; }
+.flash { animation: flash 2.2s ease-out; }
+@keyframes flash { 0%, 30% { background: var(--primary-tint); box-shadow: 0 0 0 2px var(--primary); } 100% { background: transparent; box-shadow: none; } }
+.fold { border: 0; background: none; cursor: pointer; color: var(--muted); font-size: 13px; padding: 4px 6px; border-radius: 6px; }
+.fold:hover { background: var(--fill); }
+
+/* The sort strip on My tasks */
+.strip { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; background: var(--primary-tint); color: var(--fg); }
+.strip .ic { color: var(--primary-text); width: 20px; height: 20px; }
+.strip .txt { flex: 1; }
+.strip .txt b { display: block; }
+.strip .txt span { color: var(--muted); font-size: 13px; }
+
+/* The sort card */
+.modes { display: inline-flex; background: var(--fill); border-radius: 8px; padding: 2px; gap: 2px; }
+.modes button { border: 0; background: transparent; padding: 4px 10px; border-radius: 6px; cursor: pointer; font-size: 12.5px; color: var(--muted); }
+.modes button[aria-pressed="true"] { background: var(--card); color: var(--fg); box-shadow: var(--shadow); font-weight: 600; }
+.sortwrap { max-width: 780px; margin: 8px auto 0; }
+.progress { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12.5px; margin-bottom: 10px; }
+.progress .pips { display: flex; gap: 4px; }
+.progress .pip { width: 22px; height: 4px; border-radius: 2px; background: var(--fill-2); }
+.progress .pip.on { background: var(--primary); }
+.card { border: .5px solid var(--border); border-radius: 16px; box-shadow: var(--pop-shadow); padding: 22px 24px 18px; background: var(--card); }
+.card .origin { font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+.card h2 { font-size: 21px; margin: 6px 0 14px; letter-spacing: -.01em; line-height: 1.3; cursor: text; border-radius: 6px; }
+.card h2:hover { background: var(--fill); }
+.card .rename { width: 100%; font: inherit; font-size: 21px; font-weight: 700; border: 1px solid var(--primary); border-radius: 8px; padding: 2px 6px; margin: 4px 0 12px; background: var(--card); color: var(--fg); outline: 0; box-shadow: 0 0 0 3px var(--primary-tint); }
+.sentence { font-size: 16px; line-height: 2.1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 12px 14px; border-radius: 12px; background: var(--fill); }
+.sentence .chip { font-size: 14px; padding: 3px 11px; background: var(--card); }
+.sentence .chip.strong { background: var(--card); box-shadow: inset 0 0 0 1.5px var(--primary); }
+.sentence .ai { display: inline-flex; align-items: center; gap: 5px; color: var(--primary-text); font-size: 12px; font-weight: 600; margin-right: 4px; }
+.sentence .why { width: 100%; font-size: 12px; color: var(--muted); line-height: 1.4; margin-top: -2px; }
+.badge-s { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--success-tint); color: var(--success); }
+.badge-s.weak { background: var(--warn-tint); color: var(--warn); }
+.picks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.picks .pick { border: 1px solid var(--border); background: var(--card); padding: 6px 12px; border-radius: 10px; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; }
+.picks .pick:hover { border-color: var(--primary); background: var(--primary-tint); }
+.extras { display: flex; gap: 6px; margin: 10px 0 2px; flex-wrap: wrap; }
+.steps { margin-top: 8px; padding: 10px 12px; border-radius: 10px; border: .5px dashed var(--border); }
+.steps .srow { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.steps input { flex: 1; border: 0; border-bottom: .5px solid var(--hair); background: transparent; color: var(--fg); font: inherit; padding: 4px 2px; outline: 0; }
+.steps input:focus { border-bottom-color: var(--primary); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; align-items: center; }
+.actions .sp { flex: 1; }
+.actions .btn { padding: 7px 10px; }
+.cardnav { display: flex; justify-content: space-between; margin-top: 10px; }
+.empty { text-align: center; padding: 60px 20px; }
+.empty .big { width: 56px; height: 56px; border-radius: 50%; background: var(--success-tint); color: var(--success); display: grid; place-items: center; margin: 0 auto 14px; animation: pop .5s cubic-bezier(.22, 1, .36, 1); }
+.empty .big .ic { width: 28px; height: 28px; stroke-width: 2.2; }
+.empty h2 { margin: 0 0 4px; font-size: 20px; }
+.empty p { color: var(--muted); margin: 0 0 16px; }
+@keyframes pop { from { transform: scale(.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+
+/* List mode rows of To sort */
+.srows .row .g { display: flex; align-items: center; gap: 6px; flex: none; }
+
+/* Board */
+.board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 6px; }
+.col { background: var(--fill); border-radius: 12px; padding: 10px; min-height: 200px; }
+.col h3 { margin: 2px 4px 8px; font-size: 12.5px; color: var(--muted); display: flex; gap: 6px; }
+.bcard { background: var(--card); border-radius: 10px; box-shadow: var(--shadow); padding: 9px 10px; margin-bottom: 8px; display: flex; gap: 9px; align-items: flex-start; }
+.bcard .t { flex: 1; min-width: 0; }
+.bcard .m { display: flex; gap: 8px; margin-top: 4px; flex-wrap: wrap; }
+.bcard.done .t > div:first-child { text-decoration: line-through; color: var(--muted); }
+.av { width: 20px; height: 20px; border-radius: 50%; background: var(--fill-2); display: inline-grid; place-items: center; font-size: 10px; font-weight: 700; color: var(--fg); flex: none; }
+
+/* Picker */
+.picker { position: absolute; z-index: 50; width: 280px; background: var(--card); border-radius: 12px; box-shadow: var(--pop-shadow); border: .5px solid var(--border); padding: 6px; }
+.pk-search { width: 100%; border: 0; border-bottom: .5px solid var(--hair); background: transparent; color: var(--fg); font: inherit; padding: 6px 8px 8px; outline: 0; }
+.pk-list { max-height: 300px; overflow: auto; padding-top: 4px; }
+.pk-h { font-size: 11px; font-weight: 600; color: var(--muted); padding: 8px 8px 3px; }
+.pk-i { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; cursor: pointer; }
+.pk-i .s { margin-left: auto; font-size: 11.5px; color: var(--muted); }
+.pk-i.active { background: var(--primary-tint); color: var(--primary-text); }
+
+/* Toast */
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); opacity: 0; pointer-events: none; background: #1d1d1f; color: #f5f5f7; border-radius: 12px; padding: 10px 10px 10px 16px; display: flex; align-items: center; gap: 12px; box-shadow: 0 10px 30px rgb(0 0 0 / .3); transition: all .2s; z-index: 60; max-width: 92vw; font-size: 13.5px; }
+html.dark .toast { background: #f5f5f7; color: #1d1d1f; }
+.toast.on { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+.toast button { border: 0; background: rgb(255 255 255 / .14); color: inherit; border-radius: 8px; padding: 5px 10px; cursor: pointer; font-weight: 600; font-size: 13px; }
+html.dark .toast button { background: rgb(0 0 0 / .08); }
+.toast kbd { background: transparent; border-color: rgb(255 255 255 / .3); color: inherit; opacity: .8; }
+html.dark .toast kbd { border-color: rgb(0 0 0 / .2); }
+.toast .learn { display: block; font-size: 12px; opacity: .75; }
+
+/* Overlay */
+.overlay { position: fixed; inset: 0; background: rgb(0 0 0 / .28); display: none; z-index: 40; }
+.overlay.on { display: block; }
+.overlay .box { width: min(640px, 92vw); margin: 14vh auto 0; background: var(--card); border-radius: 16px; box-shadow: var(--pop-shadow); padding: 14px 16px 6px; }
+.overlay .box h2 { font-size: 15px; margin: 2px 2px 0; display: flex; align-items: center; gap: 8px; }
+.overlay .box h2 .sp { flex: 1; }
+.overlay .capture { margin: 10px 0; }
+
+/* What to try */
+.try { background: var(--card); border-radius: 16px; box-shadow: var(--shadow); padding: 16px 16px 12px; align-self: start; position: sticky; top: 14px; font-size: 13px; }
+.try h2 { font-size: 14px; margin: 0 0 2px; }
+.try .lead { color: var(--muted); margin: 0 0 10px; font-size: 12.5px; }
+.try ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.try li { display: flex; gap: 9px; align-items: flex-start; }
+.try li .tk { width: 17px; height: 17px; border-radius: 50%; border: 1.5px solid var(--border); flex: none; margin-top: 1px; display: grid; place-items: center; color: transparent; }
+.try li .tk .ic { width: 11px; height: 11px; stroke-width: 2.4; }
+.try li.ok .tk { background: var(--success); border-color: var(--success); color: #fff; }
+.try li.ok .x { color: var(--muted); }
+.try code { font-family: var(--mono); font-size: 11.5px; background: var(--fill); padding: 1px 5px; border-radius: 5px; cursor: pointer; }
+.try code:hover { background: var(--primary-tint); color: var(--primary-text); }
+.try .foot { border-top: .5px solid var(--hair); margin-top: 12px; padding-top: 10px; color: var(--muted); font-size: 12px; }
+.try .score { font-weight: 600; color: var(--fg); }
+
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+/* ── Milestones ───────────────────────────────────────── */
+.stage { grid-template-columns: minmax(0,1fr); }
+.app { grid-template-columns: 210px minmax(0,1fr); }
+.app.chat { grid-template-columns: 210px minmax(0,1fr) 400px; }
+.app .topbar { grid-column: 1 / -1; }
+[hidden] { display:none !important; }
+input[type=checkbox] { accent-color:var(--primary-fill); }
+.tabs { display:flex; gap:4px; margin:12px 0 16px; border-bottom:.5px solid var(--border); }
+.tabs button { border:0; background:none; padding:7px 12px; cursor:pointer; color:var(--muted); border-bottom:2px solid transparent; }
+.tabs button[aria-current="true"] { color:var(--fg); font-weight:600; border-bottom-color:var(--primary); }
+.newwrap { position:relative; }
+.menu { position:absolute; right:0; top:40px; width:330px; max-width:86vw; background:var(--card); border-radius:14px; box-shadow:var(--pop-shadow); border:.5px solid var(--border); padding:6px; z-index:30; }
+.menu button { display:flex; gap:11px; width:100%; text-align:left; border:0; background:none; border-radius:10px; padding:9px 10px; cursor:pointer; align-items:flex-start; }
+.menu button:hover, .menu button:focus-visible { background:var(--primary-tint); }
+.menu b { display:block; } .menu small { color:var(--muted); font-size:12.5px; }
+.menu .ic { margin-top:2px; color:var(--primary-text); }
+.ms { margin-bottom:22px; }
+.mshead { display:flex; align-items:center; gap:10px; padding:4px 0 8px; flex-wrap:wrap; }
+.mshead h2 { font-size:16px; margin:0; }
+.mshead .when { color:var(--muted); font-size:13px; }
+.diamond { width:11px; height:11px; transform:rotate(45deg); border-radius:2.5px; background:var(--primary); flex:none; }
+.diamond.met { background:var(--success); } .diamond.risk { background:var(--warn); } .diamond.none { background:transparent; border:1.5px dashed var(--muted); }
+.state { font-size:12px; font-weight:600; padding:1px 9px; border-radius:999px; background:var(--fill); }
+.state.risk { background:var(--warn-tint); color:var(--warn); } .state.met { background:var(--success-tint); color:var(--success); }
+.why { font-size:12.5px; color:var(--warn); padding:0 0 8px 21px; }
+.ep { display:block; width:100%; text-align:left; border:.5px solid var(--border); background:var(--card); border-radius:12px; box-shadow:var(--shadow); padding:12px 14px; margin-bottom:8px; cursor:pointer; }
+.ep:hover { border-color:var(--primary); }
+.ep .l1 { display:flex; gap:9px; align-items:center; } .ep .l1 b { flex:1; min-width:0; }
+.ep .out { color:var(--muted); font-size:13px; margin:2px 0 8px 25px; }
+.barl { display:flex; align-items:center; gap:10px; margin-left:25px; font-size:12.5px; color:var(--muted); }
+.bar { flex:1; max-width:240px; height:5px; border-radius:3px; background:var(--fill-2); overflow:hidden; } .bar i { display:block; height:100%; background:var(--primary); } .bar i.full { background:var(--success); }
+.loose { border:.5px solid var(--border); border-radius:12px; padding:2px 8px; }
+.ghost { border:1px dashed var(--border); background:none; color:var(--muted); border-radius:12px; padding:9px 14px; cursor:pointer; width:100%; text-align:left; }
+.ghost:hover { border-color:var(--primary); color:var(--primary-text); }
+.facts { display:flex; gap:8px; flex-wrap:wrap; margin:10px 0 18px; }
+.box2 { border:.5px solid var(--border); border-radius:14px; padding:14px 16px; margin-bottom:14px; }
+.box2 h3 { margin:0 0 6px; font-size:14px; display:flex; gap:8px; align-items:baseline; } .box2 h3 span { font-weight:400; font-size:12.5px; color:var(--muted); }
+.box2 p { margin:0; font-size:15px; }
+.addl { display:flex; gap:8px; padding:7px 8px 2px; } 
+.in { width:100%; border:1px solid var(--border); border-radius:9px; background:var(--card); color:var(--fg); font:inherit; padding:8px 10px; }
+.in:focus { outline:0; border-color:var(--primary); box-shadow:0 0 0 3px var(--primary-tint); }
+dialog { border:0; border-radius:18px; box-shadow:var(--pop-shadow); background:var(--card); color:var(--fg); width:min(600px,94vw); padding:20px 22px; max-height:90vh; }
+dialog::backdrop { background:rgb(0 0 0 / .3); }
+dialog h2 { margin:0 0 2px; font-size:19px; } dialog .lead { margin:0 0 14px; color:var(--muted); }
+.f { margin-bottom:14px; } .f > label, .f > .lab { display:block; font-weight:600; margin-bottom:4px; } .f .hint { font-weight:400; color:var(--muted); font-size:12.5px; }
+.two { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+.ln { display:flex; gap:6px; margin-bottom:6px; align-items:center; } .ln .x { border:0; background:none; cursor:pointer; color:var(--muted); width:28px; height:28px; border-radius:7px; } .ln .x:hover { background:var(--fill); }
+.err { color:var(--warn); font-size:13px; min-height:18px; }
+.foot2 { display:flex; gap:8px; justify-content:flex-end; align-items:center; border-top:.5px solid var(--hair); padding-top:14px; }
+.pick2 { max-height:190px; overflow:auto; border:1px solid var(--border); border-radius:10px; padding:4px 8px; } .pick2 label { display:flex; gap:8px; padding:5px 2px; font-weight:400; cursor:pointer; }
+.chatp { background:var(--card); border-radius:16px; box-shadow:var(--shadow); display:flex; flex-direction:column; height:calc(100vh - 108px); min-height:560px; position:sticky; top:10px; }
+.chatp header { padding:12px 14px; border-bottom:.5px solid var(--hair); display:flex; align-items:center; font-weight:600; } .chatp header span { flex:1; }
+.msgs { flex:1; overflow:auto; padding:14px; display:flex; flex-direction:column; gap:10px; }
+.me { align-self:flex-end; background:var(--primary-fill); color:var(--on-primary); border-radius:14px 14px 4px 14px; padding:7px 12px; max-width:88%; }
+.ai2 { max-width:100%; }
+.qs { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+.pcard { border:.5px solid var(--border); border-radius:14px; box-shadow:var(--shadow); padding:12px; }
+.pcard h4 { margin:0 0 8px; font-size:14px; } .pcard .lab { font-size:12px; color:var(--muted); font-weight:600; margin:10px 0 4px; } .pcard .in { padding:5px 8px; font-size:13px; }
+.pcard .ln { margin-bottom:4px; } .pcard .foot2 { margin-top:12px; padding-top:10px; }
+.cin { display:flex; gap:8px; padding:10px 12px; border-top:.5px solid var(--hair); }
+@media (max-width:1180px) { .app.chat { grid-template-columns:minmax(0,1fr) 380px; } .app.chat .sb { display:none; } }
+@media (max-width:820px) { .app, .app.chat { grid-template-columns:minmax(0,1fr); } .sb, .topbar .search { display:none; } .app.chat .main { display:none; } .main { padding:16px 14px 40px; } .two { grid-template-columns:1fr; } .ep .out, .barl { margin-left:0; } .chatp { height:calc(100vh - 225px); min-height:420px; position:static; } .stage { padding:10px; } }
+/* ── One word: milestone ─────────────────────────────────────────── */
+.tabs { overflow-x:auto; scrollbar-width:none; } .tabs button { flex:none; }
+.mshead h2 { font-size:16px; } .mshead h2 button { border:0; background:none; padding:2px 4px; margin:-2px -4px; border-radius:6px; font-weight:600; cursor:pointer; text-align:left; } .mshead h2 button:hover { color:var(--primary-text); background:var(--primary-tint); }
+.mshead .barl { margin:0 0 0 auto; } .mshead .bar { width:90px; flex:none; }
+.ms .out { color:var(--muted); font-size:13px; margin:-4px 0 8px 21px; } .ms .loose { padding:2px 8px 6px; }
+.ms .loose .row:last-of-type { border-bottom:0; } .ms .addl { padding:4px 0 0; } .ms .addl .in { border-color:transparent; background:none; padding:5px 8px; } .ms .addl .in:hover { background:var(--fill); } .ms .addl .in:focus { background:var(--card); border-color:var(--primary); }
+.state.late { background:var(--warn-tint); color:var(--warn); } .state.ready { background:var(--primary-tint); color:var(--primary-text); }
+.diamond.late { background:var(--warn); } .diamond.plain { background:transparent; border:1.5px solid var(--muted); } .diamond.ready { background:var(--primary); }
+.put { border:.5px solid var(--border); background:var(--card); color:var(--muted); font:inherit; font-size:12.5px; border-radius:7px; padding:3px 6px; max-width:165px; }
+details.more { border-top:.5px solid var(--hair); padding-top:12px; margin-bottom:14px; } details.more summary { cursor:pointer; color:var(--primary-text); font-weight:600; margin-bottom:12px; }
+.tl { position:relative; border:.5px solid var(--border); border-radius:12px; overflow:hidden; padding:34px 0 10px; } .tl .r { position:relative; height:32px; border-top:.5px solid var(--hair); }
+.tl .b { position:absolute; top:5px; height:22px; border-radius:6px; background:var(--primary-tint); color:var(--primary-text); font-size:12px; padding:2px 8px; white-space:nowrap; } .tl .b.done { background:var(--fill); color:var(--muted); }
+.tl .m { position:absolute; top:0; bottom:0; border-left:1.5px dashed var(--primary); } .tl .m.risk, .tl .m.late { border-color:var(--warn); } .tl .m span { position:absolute; top:7px; left:6px; font-size:12px; font-weight:600; white-space:nowrap; } .tl .m .diamond { position:absolute; left:-6.500px; top:11px; } .tl .m .diamond + span { left:12px; }
+.pcard .err { min-height:0; } .pcard .foot2 { margin-top:6px; padding-top:8px; } .pcard .lab { margin:7px 0 3px; } .pcard .in { padding:4px 8px; } .pcard .ln { margin-bottom:3px; }
+.datein { border:0; background:none; color:inherit; font:inherit; } 
+@media (max-width:820px) { .mshead .barl { margin:0 0 0 21px; width:100%; } .board { grid-template-columns:1fr; } .put { max-width:120px; } .ms .out { margin-left:21px; } }
+</style>
+</head>
+<body>
+<div class="mockbar"><span class="tag">MOCK</span><span class="ttl">Try it:</span>
+ <span class="seg"><button data-go="plan">1 · See the plan</button><button data-go="ms">2 · New milestone</button><button data-go="open">3 · Open a milestone</button><button data-go="chat">4 · Set up from the chat</button></span>
+ <span class="sp"></span><button class="reset" data-go="dark">Light / dark</button><button class="reset" data-go="reset">Reset</button></div>
+<div class="stage"><div class="app" id="app">
+ <div class="topbar"><span class="app-name"><span class="logo"></span>Projects</span><span class="search">Search or ask…</span><span class="sp"></span><button class="btn btn-sm" data-go="togglechat">Ask Mira</button><span class="avatar">VV</span></div>
+ <nav class="sb" aria-label="Projects"><div class="sb-sec">My work</div><a>To sort</a><a>My tasks</a><div class="sb-sec">Org spaces</div><a>Operations</a><a aria-current="page">Website</a><a>Hiring</a></nav>
+ <main class="main" id="main"></main><section class="chatp" id="chat" hidden aria-label="Chat with Mira"></section>
+</div></div>
+<dialog id="dlg"></dialog><div class="toast" id="toast" role="status"></div>
+<script>
+"use strict";
+const $=s=>document.querySelector(s), E=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const IC={ms:'<path d="M8 1.800 14.200 8 8 14.200 1.800 8z"/>',task:'<circle cx="8" cy="8" r="6"/><path d="m5.500 8 1.800 1.800L10.700 6.300"/>',ai:'<path d="M8 2l1.500 4.500L14 8l-4.500 1.500L8 14l-1.500-4.500L2 8l4.500-1.500z"/>',ok:'<path d="m3.500 8.500 3 3 6-7"/>'};
+const ic=n=>`<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">${IC[n]}</svg>`;
+const TODAY="2027-01-06", WHAT="A result that needs several tasks, usually by a date.";
+let S,n,view,menu,plan,step;
+function seed(){n=100;view={p:"Plan"};menu=false;plan=null;step=0;S={
+ ms:[{id:"m1",name:"New design approved",date:"2027-01-15",out:"Everyone agrees how the new site looks.",checks:[{t:"The home page design is approved",d:1},{t:"The phone layout is approved",d:0},{t:"The colours pass the contrast check",d:1}]},
+     {id:"m2",name:"Contact form works",date:"2027-02-12",out:"A visitor sends a message and the team gets it.",checks:[{t:"A test message reaches the team",d:0},{t:"The form works on a phone",d:0},{t:"Spam is blocked",d:0}]},
+     {id:"m3",name:"Old pages cleaned up",date:null,out:"",checks:[]}],
+ t:[["Draw the home page","m1",1,"2027-01-05"],["Draw the phone layout","m1",0,"2027-01-12"],["Pick the colours","m1",1,"2027-01-04"],["Build the form","m2",0,"2027-02-03"],["Connect the form to the team mailbox","m2",0,"2027-02-18"],["List the pages that nobody visits","m3",0,null],["Move the domain name",null,0,"2027-02-10"],["Ask Priya for new photos",null,0,"2027-01-20"]].map((x,i)=>({id:"t"+i,t:x[0],ms:x[1],d:x[2],due:x[3]}))}}
+const day=d=>d?new Date(d+"T12:00").toLocaleDateString("en-GB",{day:"numeric",month:"short"}):"No date";
+const M=id=>S.ms.find(m=>m.id===id), work=m=>S.t.filter(t=>t.ms===m.id), cnt=m=>[work(m).filter(t=>t.d).length,work(m).length];
+const sorted=()=>[...S.ms].sort((a,b)=>(a.date||"9")<(b.date||"9")?-1:1);
+/* One state per milestone. A milestone with no date is never late or at risk. */
+function mstate(m){const w=work(m),o=w.filter(t=>!t.d),c=m.checks.filter(x=>!x.d).length;
+ if(!w.length)return["plain","No tasks yet",""];
+ if(!o.length)return c?["ready","Ready to check",`All tasks are done. ${c} check${c>1?"s are":" is"} still open.`]:["met","Met",""];
+ if(!m.date)return["plain","",""];
+ if(m.date<TODAY)return["late","Late",`The date was ${day(m.date)}, and ${o.length} task${o.length>1?"s are":" is"} still open.`];
+ const l=o.filter(t=>t.due&&t.due>m.date);if(l.length)return["risk","At risk",`“${l[0].t}” is due on ${day(l[0].due)}, after the milestone date.${l.length>1?` ${l.length-1} more like it.`:""}`];
+ return["","On track",""]}
+const bar=(a,b)=>b?`<span class="bar"><i class="${a===b?"full":""}" style="width:${a/b*100}%"></i></span><span>${a} of ${b} task${b===1?"":"s"} done</span>`:"";
+const pill=(k,w)=>w?`<span class="state ${k}">${w}</span>`:"";
+const trow=(t,put)=>`<div class="row ${t.d?"done":""}"><button class="check ${t.d?"on":""}" data-tick="${t.id}" aria-label="${t.d?"Reopen":"Complete"} ${E(t.t)}">${ic("ok")}</button><span class="t">${E(t.t)}</span>${put&&S.ms.length?`<select class="put" data-put="${t.id}" aria-label="Put ${E(t.t)} in a milestone"><option value="">Put in a milestone</option>${sorted().map(m=>`<option value="${m.id}">${E(m.name)}</option>`).join("")}</select>`:""}<span class="tag">${day(t.due)}</span></div>`;
+const addf=(k,ph,ms)=>`<form class="addl" data-add="${k}" ${ms!==undefined?`data-ms="${ms}"`:""}><input class="in" aria-label="${ph}" placeholder="${ph}">${ms===undefined?'<button class="btn">Add</button>':""}</form>`;
+const TABS=["Overview","Plan","Board","List","Table","Calendar","Timeline"];
+const newMenu=()=>`<div class="newwrap"><button class="btn btn-primary" data-go="menu" aria-expanded="${menu}">New</button>${menu?`<div class="menu"><button data-go="task">${ic("task")}<span><b>Task</b><small>One piece of work for one person.</small></span></button><button data-go="ms">${ic("ms")}<span><b>Milestone</b><small>${WHAT}</small></span></button><button data-go="chat">${ic("ai")}<span><b>Set it up with Mira</b><small>Say what you want. Mira drafts it and you approve.</small></span></button></div>`:""}</div>`;
+function draw(){$("#app").classList.toggle("chat",!$("#chat").hidden);$("#main").innerHTML=view.p==="one"?onePage():`<div class="crumb">Org spaces</div><div class="head"><h1>Website</h1><span class="sp"></span>${newMenu()}</div><div class="tabs">${TABS.map(t=>`<button data-tab="${t}" ${t===view.p?'aria-current="true"':""}>${t}</button>`).join("")}</div>`+({Plan:planTab,Board:boardTab,Timeline:timeTab}[view.p])()}
+function planTab(){const free=S.t.filter(t=>!t.ms);
+ return sorted().map(m=>{const[k,w,y]=mstate(m),[a,b]=cnt(m);return`<section class="ms"><div class="mshead"><span class="diamond ${k}"></span><h2><button data-open="${m.id}">${E(m.name)}</button></h2><span class="when">${day(m.date)}</span>${pill(k,w)}<span class="barl">${bar(a,b)}</span></div>${y?`<div class="why">${E(y)}</div>`:""}<div class="loose">${work(m).map(t=>trow(t)).join("")}${addf("mt","Add a task",m.id)}</div></section>`}).join("")+
+ `<button class="ghost" data-go="ms" style="margin-bottom:22px">Add a milestone</button><section class="ms"><div class="mshead"><h2>Other tasks</h2><span class="when">Not in a milestone. That is fine.</span></div><div class="loose">${free.map(t=>trow(t,1)).join("")}${addf("mt","Add a task","")}</div></section>`}
+function boardTab(){const cols=[["To do",S.t.filter(t=>!t.d)],["Done",S.t.filter(t=>t.d)]];
+ return`<div class="board" style="grid-template-columns:repeat(auto-fit,minmax(240px,1fr))">${cols.map(c=>`<div class="col"><h3>${c[0]} <span>${c[1].length}</span></h3>${c[1].map(t=>`<div class="bcard ${t.d?"done":""}"><button class="check ${t.d?"on":""}" data-tick="${t.id}" aria-label="${E(t.t)}">${ic("ok")}</button><div class="t"><div>${E(t.t)}</div><div class="m"><span class="tag">${day(t.due)}</span>${t.ms?`<button class="linkbtn" style="font-size:12px;padding:0 2px;text-align:left" data-open="${t.ms}">◆ ${E(M(t.ms).name)}</button>`:""}</div></div></div>`).join("")}</div>`).join("")}</div>`}
+function timeTab(){const A=Date.parse("2027-01-01"),Z=Date.parse("2027-03-10"),x=d=>Math.max(0,Math.min(96,(Date.parse(d)-A)/(Z-A)*100));
+ return`<div style="overflow-x:auto"><div class="tl" style="min-width:760px">${S.t.filter(t=>t.due).sort((a,b)=>a.due<b.due?-1:1).map(t=>{const r=x(t.due),l=Math.max(0,r-9);return`<div class="r"><span class="b ${t.d?"done":""}" style="left:${l}%;min-width:${Math.max(3,r-l)}%">${E(t.t)}</span></div>`}).join("")}${sorted().filter(m=>m.date).map(m=>{const[k]=mstate(m);return`<div class="m ${k}" style="left:${x(m.date)}%"><i class="diamond ${k}"></i><span>${E(m.name)} · ${day(m.date)}</span></div>`}).join("")}</div></div>`}
+function onePage(){const m=M(view.id),[a,b]=cnt(m),[k,w,y]=mstate(m);
+ return`<div class="crumb"><button class="linkbtn" data-go="plan">Website</button> / Milestone</div><div class="head"><span class="diamond ${k}" style="align-self:center"></span><h1>${E(m.name)}</h1>${pill(k,w)}</div>${y?`<div class="why" style="padding:4px 0 0">${E(y)}</div>`:""}
+ <div class="facts"><label class="chip static">${m.date?"Date":"Add a date"} <input class="datein" type="date" data-date aria-label="Milestone date" value="${m.date||""}"></label>${b?`<span class="chip static">${a} of ${b} task${b===1?"":"s"} done</span>`:""}${m.checks.length?`<span class="chip static">${m.checks.filter(c=>c.d).length} of ${m.checks.length} checks passed</span>`:""}</div>
+ <div class="box2"><h3>Tasks <span>The work that gets you there</span></h3>${work(m).map(t=>trow(t)).join("")}${addf("task","Add a task")}</div>
+ <div class="box2"><h3>Outcome <span>What is true when you reach it?</span></h3><input class="in" data-out aria-label="Outcome" value="${E(m.out)}" placeholder="For example: a visitor sends a message and the team gets it"></div>
+ <div class="box2"><h3>Done when <span>Tick each one when somebody has checked it</span></h3>${m.checks.map((c,i)=>`<div class="row"><button class="check ${c.d?"on":""}" data-chk="${i}" aria-label="${E(c.t)}">${ic("ok")}</button><span class="t">${E(c.t)}</span></div>`).join("")}${addf("chk","Add a check")}</div>`}
+const line=(k,v,p)=>`<div class="ln"><input class="in" data-l="${k}" value="${E(v)}" aria-label="${p}" placeholder="${p}"><button type="button" class="x" data-x aria-label="Remove">✕</button></div>`;
+const vals=(r,k)=>[...r.querySelectorAll(`[data-l="${k}"]`)].map(i=>i.value.trim()).filter(Boolean);
+const IDEAS={c:["The team lead has seen it and agrees","It works on a phone","Somebody outside the team has tried it"],t:["Write down what we need","Build the first version","Test it with one person"]};
+function dlgMs(){const free=S.t.filter(t=>!t.ms&&!t.d);
+ $("#dlg").innerHTML=`<form data-f="ms"><h2>New milestone</h2><p class="lead">${WHAT}</p>
+ <div class="two"><div class="f"><label for="mn">Name</label><input class="in" id="mn" placeholder="For example: Online booking works"></div><div class="f"><label for="md">Date <span class="hint">Optional. You can add it later.</span></label><input class="in" type="date" id="md"></div></div>
+ <div class="f"><div class="lab">Tasks <span class="hint">Optional. You can add more later.</span></div><div data-ls="t">${line("t","","A new task")}</div><button type="button" class="linkbtn" data-more="t">Add a task</button><button type="button" class="linkbtn" data-idea="t">Suggest tasks</button></div>
+ <details class="more"><summary>More: tasks you already have, outcome, checks</summary>
+ ${free.length?`<div class="f"><div class="lab">Tasks you already have</div><div class="pick2">${free.map(t=>`<label><input type="checkbox" value="${t.id}"><span style="flex:1">${E(t.t)}</span><span class="tag">${day(t.due)}</span></label>`).join("")}</div></div>`:""}
+ <div class="f"><label for="mo">Outcome <span class="hint">What is true when you reach it?</span></label><input class="in" id="mo" placeholder="For example: a customer books a visit without a phone call"></div>
+ <div class="f"><div class="lab">Done when <span class="hint">How will you check it?</span></div><div data-ls="c">${line("c","","A check")}</div><button type="button" class="linkbtn" data-more="c">Add a check</button><button type="button" class="linkbtn" data-idea="c">Suggest checks</button></div></details>
+ <div class="err" role="alert"></div><div class="foot2"><button type="button" class="btn" data-close>Cancel</button><button class="btn btn-primary">Create milestone</button></div></form>`;$("#dlg").showModal();$("#mn").focus()}
+const add=(name,date,out,checks,tasks)=>{const m={id:"m"+n++,name,date:date||null,out,checks:checks.map(t=>({t,d:0}))};S.ms.push(m);tasks.forEach(t=>S.t.push({id:"t"+n++,t,ms:m.id,d:0,due:null}));return m};
+let tt;function toast(m){const t=$("#toast");t.textContent=m;t.style.paddingRight="16px";t.classList.add("on");clearTimeout(tt);tt=setTimeout(()=>t.classList.remove("on"),3200)}
+/* Chat: scripted. Two short questions, then ONE card that the member can edit. */
+let log=[];const msgs=()=>$("#chat .msgs"), START="We want online booking on the website";
+function chat(){$("#chat").hidden=false;if(!log.length)log.push(["a","Tell me what you want to get done. I will turn it into a milestone with tasks. Nothing is saved until you approve it.",[START,"What is at risk?","Milestone or subproject?"]]);drawChat();draw()}
+function drawChat(){$("#chat").innerHTML=`<header><span>Mira</span><button class="btn btn-sm btn-quiet" data-go="togglechat" aria-label="Close chat">✕</button></header><div class="msgs">${log.map((m,i)=>m[0]==="u"?`<div class="me">${E(m[1])}</div>`:m[0]==="card"?card(i===log.length-1):`<div class="ai2">${E(m[1])}${m[2]&&i===log.length-1?`<div class="qs">${m[2].map(q=>`<button class="sugg" data-say="${E(q)}">${E(q)}</button>`).join("")}</div>`:""}</div>`).join("")}</div><form class="cin" data-f="chat"><input class="in" aria-label="Message" placeholder="Message Mira"><button class="btn btn-primary">Send</button></form>`;const c=msgs().querySelector('form.pcard');msgs().scrollTop=c?c.offsetTop-msgs().offsetTop-10:1e6}
+const card=live=>!live?`<div class="pcard"><h4>Plan: ${E(plan.name)}</h4><span class="tag">${plan.done?"Created":"Not created"}</span></div>`:`<form class="pcard" data-f="plan"><h4>Here is the plan. Change anything.</h4><div class="lab">Milestone</div><input class="in" data-k="name" aria-label="Milestone name" value="${E(plan.name)}"><div class="lab">Date (optional)</div><input class="in" type="date" data-k="date" aria-label="Milestone date" value="${plan.date}"><div class="lab">Outcome</div><input class="in" data-k="out" aria-label="Outcome" value="${E(plan.out)}"><div class="lab">Tasks</div><div data-ls="t">${plan.t.map(x=>line("t",x,"A task")).join("")}</div><button type="button" class="linkbtn" data-more="t">Add a task</button><div class="lab">Done when</div><div data-ls="c">${plan.c.map(x=>line("c",x,"A check")).join("")}</div><button type="button" class="linkbtn" data-more="c">Add a check</button><div class="err" role="alert"></div><div class="foot2"><button type="button" class="btn btn-sm" data-go="noplan">Not now</button><button class="btn btn-sm btn-primary">Create all</button></div></form>`;
+function say(q){if(!q)return;log.push(["u",q]);
+ if(/subproject|difference/i.test(q))log.push(["a","Use a milestone for a result that gets finished, such as “Online booking works”. Use a subproject for a separate area with its own people or its own steps, such as “Website content”. If you are not sure, start with a milestone.",[START]]);
+ else if(/risk|late/i.test(q)){const r=S.ms.map(m=>[m,mstate(m)]).filter(x=>x[1][0]==="risk"||x[1][0]==="late");log.push(["a",r.length?r.map(x=>`“${x[0].name}” is ${x[1][1].toLowerCase()}. ${x[1][2]}`).join(" "):"Nothing is late or at risk.",[START]])}
+ else if(step===0){step=1;plan={name:/book/i.test(q)?"Online booking works":q.slice(0,60)};log.push(["a","Good. When it is finished, what can people do that they cannot do today?",["A customer books a visit without a phone call","I am not sure, suggest one"]])}
+ else if(step===1){step=2;plan.out=/not sure/i.test(q)?"A customer books a visit without a phone call":q;log.push(["a","Is there a date it must be ready for?",["1 March, for the spring season","No date yet"]])}
+ else if(step===2){step=3;Object.assign(plan,{date:/no/i.test(q)?"":"2027-03-01",c:["A test customer books a visit on a phone","The booking shows in the team calendar","The customer gets a confirmation"],t:["List the visit types and opening hours","Build the booking page","Connect it to the team calendar","Write the confirmation message","Test it with two customers"]});log.push(["card"])}
+ else log.push(["a","In this mock the chat stops here. Press Reset to try it again."]);
+ drawChat()}
+document.addEventListener("click",ev=>{const b=ev.target.closest("[data-go],[data-tab],[data-open],[data-tick],[data-chk],[data-close],[data-x],[data-more],[data-idea],[data-say]");
+ if(!b){if(menu){menu=false;draw()}return}const d=b.dataset;
+ if(d.close!==undefined)return $("#dlg").close();if(d.x!==undefined)return b.parentNode.remove();
+ if(d.more){const l=b.parentNode.querySelector(`[data-ls="${d.more}"]`);l.insertAdjacentHTML("beforeend",line(d.more,"",d.more==="c"?"A check":"A task"));return l.lastElementChild.firstChild.focus()}
+ if(d.idea){const l=b.parentNode.querySelector("[data-ls]"),have=vals(l,d.idea);l.innerHTML=[...have,...IDEAS[d.idea].filter(x=>!have.includes(x))].map(x=>line(d.idea,x,d.idea==="c"?"A check":"A task")).join("");return}
+ if(d.say)return say(d.say);
+ if(d.tab){menu=false;if(!["Plan","Board","Timeline"].includes(d.tab)){draw();return toast(`${d.tab} stays as it is today.`)}view={p:d.tab};return draw()}
+ if(d.open){view={p:"one",id:d.open};menu=false;return draw()}
+ if(d.tick){const t=S.t.find(x=>x.id===d.tick);t.d=t.d?0:1;return draw()}
+ if(d.chk){const c=M(view.id).checks[+d.chk];c.d=c.d?0:1;return draw()}
+ const g=d.go;if(g!=="menu")menu=false;$("#toast").classList.remove("on");
+ if(g==="menu")menu=!menu;if(g==="plan")view={p:"Plan"};if(g==="open")view={p:"one",id:"m2"};
+ if(g==="ms"){view={p:"Plan"};draw();return dlgMs()}
+ if(g==="task")toast("The New task box opens here, as today.");
+ if(g==="dark")document.documentElement.classList.toggle("dark");
+ if(g==="reset"){seed();log=[];$("#chat").hidden=true}
+ if(g==="togglechat"){if($("#chat").hidden)return chat();$("#chat").hidden=true}
+ if(g==="chat"){view={p:"Plan"};return chat()}
+ if(g==="noplan"){step=0;log.push(["a","Nothing was saved. Tell me when you want to go on.",[START]]);drawChat()}
+ draw()});
+document.addEventListener("change",ev=>{const x=ev.target,m=M(view.id);if(x.dataset.put){S.t.find(t=>t.id===x.dataset.put).ms=x.value;toast(`Moved to “${M(x.value).name}”`);draw()}if(x.matches("[data-date]")){m.date=x.value||null;draw()}if(x.matches("[data-out]"))m.out=x.value.trim()});
+document.addEventListener("submit",ev=>{ev.preventDefault();const f=ev.target,er=m=>{f.querySelector(".err").textContent=m},k=f.dataset.add;
+ if(k){const v=f.querySelector("input").value.trim();if(!v)return;if(k==="chk")M(view.id).checks.push({t:v,d:0});else S.t.push({id:"t"+n++,t:v,ms:k==="mt"?f.dataset.ms||null:view.id,d:0,due:null});const s=`[data-add="${k}"]${k==="mt"?`[data-ms="${f.dataset.ms}"]`:""} input`;draw();return $(s).focus()}
+ if(f.dataset.f==="chat")return say(f.querySelector("input").value.trim());
+ if(f.dataset.f==="ms"){const v=$("#mn").value.trim();if(!v){er("Give the milestone a name.");return $("#mn").focus()}const m=add(v,$("#md").value,$("#mo").value.trim(),vals(f,"c"),vals(f,"t"));f.querySelectorAll("input:checked").forEach(c=>S.t.find(t=>t.id===c.value).ms=m.id);$("#dlg").close();view={p:"one",id:m.id};draw();return toast("Milestone created")}
+ if(f.dataset.f==="plan"){f.querySelectorAll("[data-k]").forEach(i=>plan[i.dataset.k]=i.value.trim());plan.c=vals(f,"c");plan.t=vals(f,"t");if(!plan.name)return er("Give the milestone a name.");
+  add(plan.name,plan.date,plan.out,plan.c,plan.t);plan.done=1;view={p:"Plan"};log.push(["a",`Done. I made the milestone “${plan.name}” with ${plan.t.length} task${plan.t.length===1?"":"s"}${plan.date?` for ${day(plan.date)}`:". It has no date yet"}. You can see it in the plan.`]);drawChat();draw()}});
+document.addEventListener("input",e=>{const x=e.target.closest("form")?.querySelector(".err");if(x)x.textContent=""});
+document.addEventListener("keydown",e=>{if(e.key==="Escape"&&menu){menu=false;draw();$('[data-go="menu"]').focus()}});
+seed();draw();
+</script></body></html>

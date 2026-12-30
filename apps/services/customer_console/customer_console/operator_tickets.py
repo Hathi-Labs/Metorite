@@ -35,7 +35,7 @@ class Act:
 
 
 #: The writes of the door: ``OPERATOR_ACTS`` of ``gateway/routes/operator.py``
-#: without its two reads. ``test_operator_ticket.py`` compares the two lists.
+#: without its three reads. ``test_operator_ticket.py`` compares the two lists.
 #: Each role is the role of the Console route that belongs to the same act.
 ACTS: Mapping[str, Act] = {
     "purge": Act(ADMIN, elevated=True),

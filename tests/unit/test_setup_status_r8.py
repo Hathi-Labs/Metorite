@@ -174,8 +174,9 @@ async def _status(org: str, email: str) -> dict[str, dict]:
 
 
 def test_the_writers_cover_every_registry_step() -> None:
-    from gateway.setup_status import REGISTRY
+    from gateway.setup_status import START, rows_of
 
+    REGISTRY = rows_of(START)  # the steps of the member, not the company rows
     # `connect_surfaces` is dark by a flag. `test_connect_surfaces_r8.py` has it.
     assert [s.id for s in REGISTRY if s.id != "connect_surfaces"] == STEP_IDS
     assert set(WRITERS) == set(STEP_IDS)

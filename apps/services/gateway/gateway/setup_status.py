@@ -32,6 +32,12 @@ the member from its own session, and never from request input.
 permission and its feature. With no checks given, every step shows. The route
 passes the session's own checks. ``connect_calendar`` waits on CE-10
 (``calendar_events_reminders.md``) and is not in the registry yet.
+
+**Two places (SH-12, ``personalization.md`` §18.15).** A row with ``place``
+``start`` is a step of the Get started card. A row with ``place`` ``company`` is
+an item of the company list. :func:`visible_steps`, and so
+:func:`setup_status`, reads ``start`` rows only, so a company row never reaches
+the card or the chat view. ``gateway.setup_company`` reads the company rows.
 """
 
 from __future__ import annotations
@@ -44,7 +50,8 @@ from typing import Any
 from acb_common.db import tenant_session
 from sqlalchemy import text
 
-from gateway.connections.store import CONNECTED_BY_MEMBER_SQL
+from gateway.connections.store import CONNECTED_BY_MEMBER_SQL, ORG_CRM_CONNECTION_SQL
+from gateway.retrieval.sources import crm_forms_href
 
 #: The tenant that the session binds. Each statement names it beside RLS.
 _BOUND_ORG = "CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid)"
@@ -54,6 +61,17 @@ DONE, OPEN, SKIPPED = "done", "open", "skipped"
 
 #: The key of ``my_day_prefs`` that holds the card's state (spec §7.2).
 SETUP_PREFS_KEY = "setup"
+
+#: The two values of ``Step.place``.
+START, COMPANY = "start", "company"
+
+#: The areas of the company list: "Company", "Communication", and the areas of
+#: the Manufacturer pack (``company_model.md`` §3.6). ONT-1c adds the fence that
+#: compares them with the pack.
+AREAS: tuple[str, ...] = (
+    "company", "communication", "sales", "finance", "product_design", "operations",
+    "inventory", "procurement", "bill_of_materials", "after_sales",
+)
 
 
 @dataclass(frozen=True)
@@ -68,11 +86,35 @@ class Step:
     #: The feature the member needs to see the step, or None.
     feature: str | None
     #: "Done when": a statement that gives one row ``(n, done_at)``. It takes
-    #: ``:m``, the member's address, and names the bound tenant itself.
-    done_sql: str
+    #: ``:m``, the member's address, and names the bound tenant itself. A company
+    #: row may also give ``have``, ``total``, ``attention`` and ``live``. ``None``
+    #: on a row that names a ``reader`` or a ``same_as``.
+    done_sql: str | None
     #: One more test of the audience, for a step that is dark for some orgs:
     #: ``(org, member, feature check)``. ``None`` lets the step through.
     offered: Callable[[str, str, Callable[[str], bool]], bool] | None = None
+    #: ``start`` or ``company``. Each field below is of a company row (SH-12).
+    place: str = START
+    #: One id of :data:`AREAS`.
+    area: str | None = None
+    #: What the item gives the company, in one line.
+    unlocks: str = ""
+    #: The ids of the items that come first. Empty for each row of v1.
+    needs: tuple[str, ...] = ()
+    weight: int = 0
+    #: The permission of the act. ``None``: each member does their own part.
+    fix_permission: str | None = None
+    #: The access rules of the app, all of them: ``feature:<slug>``, or
+    #: :data:`CRM_ACCESS_RULE`. A viewer outside a rule never sees the row.
+    app_rule: tuple[str, ...] = ()
+    #: The page of the act. ``None``: the row has no page.
+    href: str | None = None
+    #: The feature that opens the page, where the row itself has no app rule.
+    href_feature: str | None = None
+    #: The built step whose query answers the same fact, so it has one query.
+    same_as: str | None = None
+    #: A reader of ``gateway.setup_company``, for a fact that is no SQL.
+    reader: str | None = None
 
 
 #: The member's own settings rows, in any spelling of the address (a row keys
@@ -136,6 +178,73 @@ def _connect_surfaces_offered(org: str, member: str, feature: Callable[[str], bo
     return step_offered(org, member, feature)
 
 
+#: The access rule of the CRM, by the name of its gate (``routes/crm/access.py``).
+CRM_ACCESS_RULE = "require_crm_access"
+
+#: The people that ``co.reporting_lines`` counts. ``employment_type`` may be NULL.
+#: ``IN`` reads the set once. A correlated ``EXISTS`` in a ``FILTER`` reads it
+#: again for each person, which takes seconds with some thousands of people.
+_REPORTING_LINES_SQL = (
+    "WITH live AS (SELECT id, manager_id FROM people "
+    f"WHERE organization_id = {_BOUND_ORG} AND status = 'active' "
+    "AND employment_type IS DISTINCT FROM 'agent'), "
+    "tally AS (SELECT count(*) AS total, count(*) FILTER ("
+    "WHERE manager_id IN (SELECT id FROM live) AND manager_id <> id) AS have FROM live) "
+    "SELECT CASE WHEN total >= 2 AND total - have <= 1 THEN 1 ELSE 0 END AS n, "
+    "NULL AS done_at FROM tally"
+)
+
+#: Each active member against their own mailbox rows. A shared mailbox stands in
+#: the same table, with ``shared_since`` and the member who connected it
+#: (migration 296). It is not a mailbox of that member, so it does not count.
+_MAILBOXES_SQL = (
+    "WITH tally AS (SELECT count(*) AS total, count(*) FILTER ("
+    "WHERE lower(member.email) IN (SELECT lower(box.user_id) FROM email_accounts box "
+    f"WHERE box.organization_id = {_BOUND_ORG} AND box.shared_since IS NULL)) AS have "
+    f"FROM app_user member WHERE member.organization_id = {_BOUND_ORG} "
+    "AND member.status = 'active') "
+    "SELECT CASE WHEN total > 0 AND have = total THEN 1 ELSE 0 END AS n, "
+    "NULL AS done_at, have, total FROM tally"
+)
+
+#: One deal, or one CRM connection of the org that is not disconnected. A broken
+#: connection stays done and asks for attention. An org that works in the CRM of
+#: Metorite needs no connection, so there it asks for nothing.
+_CRM_SQL = (
+    f"WITH link AS ({ORG_CRM_CONNECTION_SQL}), "
+    "deal AS (SELECT min(created_at) AS first_at FROM crm_deals "
+    f"WHERE organization_id = {_BOUND_ORG}) "
+    "SELECT link.n + CASE WHEN deal.first_at IS NULL THEN 0 ELSE 1 END AS n, "
+    "LEAST(link.done_at, deal.first_at) AS done_at, "
+    "link.broken > 0 AND NOT EXISTS (SELECT 1 FROM crm_settings "
+    f"WHERE organization_id = {_BOUND_ORG} AND mode = 'native') AS attention "
+    "FROM link, deal"
+)
+
+#: A live form, and one real enquiry. The outcomes are of migrations 612 and 651:
+#: ``failed`` and ``retrying`` made no lead. A deleted form does not count.
+_FORM_SQL = (
+    "WITH form AS (SELECT id, status FROM crm_forms "
+    f"WHERE organization_id = {_BOUND_ORG} AND deleted_at IS NULL), "
+    "enquiry AS (SELECT min(sent.created_at) AS first_at FROM crm_form_submissions sent "
+    f"JOIN form ON form.id = sent.form_id WHERE sent.organization_id = {_BOUND_ORG} "
+    "AND sent.outcome IN ('created', 'linked', 'needs_fix', 'duplicate')), "
+    "door AS (SELECT count(*) AS live FROM form WHERE status = 'live') "
+    "SELECT CASE WHEN door.live > 0 AND enquiry.first_at IS NOT NULL THEN 1 ELSE 0 END AS n, "
+    "enquiry.first_at AS done_at, door.live > 0 AS live FROM door, enquiry"
+)
+
+#: A source that one discovery finished, and that nobody disconnected. ``state``
+#: alone is not the fact: each new discovery moves a ready source back to
+#: ``discovering`` (``kb_sync/discovery.py``).
+_DOCUMENTS_SQL = (
+    "SELECT count(*) AS n, min(discovered_at) AS done_at, "
+    "count(*) FILTER (WHERE state IN ('ready', 'discovering')) = 0 AS attention "
+    f"FROM kb_sources WHERE organization_id = {_BOUND_ORG} "
+    "AND discovered_at IS NOT NULL AND state <> 'disconnected'"
+)
+
+
 #: The steps, in the order of the card (spec §4, with D153's order in §12.3).
 REGISTRY: tuple[Step, ...] = (
     Step(
@@ -191,7 +300,67 @@ REGISTRY: tuple[Step, ...] = (
         CONNECTED_BY_MEMBER_SQL,
         offered=_connect_surfaces_offered,
     ),
+    # ── The company list (SH-12, `personalization.md` §18.15 b) ────────────────
+    Step(
+        "co.profile", "settings", None, None, None, same_as="org_profile",
+        place=COMPANY, area="company", weight=2,
+        unlocks="Your name and logo on what you send",
+        fix_permission="admin:settings:manage",
+        href="/settings/organization?tab=branding",
+    ),
+    Step(
+        "co.members", "admin", None, None, None, same_as="invite_team",
+        place=COMPANY, area="company", weight=5,
+        unlocks="Work can go to the right person",
+        fix_permission="admin:members:invite",
+        href="/settings/organization?tab=members",
+    ),
+    Step(
+        "co.reporting_lines", "people", None, None, _REPORTING_LINES_SQL,
+        place=COMPANY, area="company", weight=3,
+        unlocks="Mira knows who leads whom, so a question goes to the right person",
+        fix_permission="admin:members:manage",
+        href="/people/chart", href_feature="people",
+    ),
+    Step(
+        "co.member_mailboxes", "email", None, None, _MAILBOXES_SQL,
+        place=COMPANY, area="communication", weight=3,
+        unlocks="The whole team gets help with mail, not only you",
+    ),
+    Step(
+        "co.crm", "crm", None, None, _CRM_SQL,
+        place=COMPANY, area="sales", weight=5,
+        unlocks="Your pipeline, and the deals that went quiet",
+        fix_permission="admin:access:manage",
+        app_rule=("feature:crm", CRM_ACCESS_RULE), href="/crm",
+    ),
+    Step(
+        "co.website_form", "crm", None, None, _FORM_SQL,
+        place=COMPANY, area="sales", weight=4,
+        unlocks="Each enquiry from your website arrives as a lead",
+        fix_permission="admin:access:manage",
+        app_rule=("feature:crm", CRM_ACCESS_RULE), href=crm_forms_href(),
+    ),
+    Step(
+        "co.books", "integrations", None, None, None, reader="books",
+        place=COMPANY, area="finance", weight=5,
+        unlocks="Who owes you money, and for how long",
+        fix_permission="integrations:manage",
+        app_rule=("feature:integrations",), href="/integrations",
+    ),
+    Step(
+        "co.documents", "knowledge", None, None, _DOCUMENTS_SQL,
+        place=COMPANY, area="product_design", weight=3,
+        unlocks="Answers from your drawings and documents",
+        app_rule=("feature:knowledge",), href="/knowledge/sources",
+    ),
 )
+
+
+def rows_of(place: str) -> tuple[Step, ...]:
+    """The rows of the registry with that ``place``, in their order."""
+    return tuple(s for s in REGISTRY if s.place == place)
+
 
 #: The skip marks and the snoozes of the member (spec §7.2). ``->`` gives NULL on a value
 #: that is not an object, so a stray scalar reads as no mark.
@@ -251,12 +420,12 @@ def visible_steps(
     permission: Callable[[str], bool] | None = None,
     feature: Callable[[str], bool] | None = None,
 ) -> list[Step]:
-    """The steps whose audience holds. A missing check lets the step through.
+    """The ``start`` steps whose audience holds. A missing check lets the step through.
 
     A step with an ``offered`` test shows only when *org* is given and the test
     says yes, so a dark step never shows by accident."""
     return [
-        s for s in REGISTRY
+        s for s in rows_of(START)
         if (s.permission is None or permission is None or permission(s.permission))
         and (s.feature is None or feature is None or feature(s.feature))
         and (s.offered is None
@@ -285,7 +454,7 @@ async def setup_status(
         marks = _skipped_ids([r[0] for r in rows])
         snoozes = _snoozes([r[1] for r in rows], datetime.now(UTC))
         for step in steps:
-            row = (await db.execute(text(step.done_sql), {"m": member})).first()
+            row = (await db.execute(text(step.done_sql or ""), {"m": member})).first()
             n, done_at = (row[0], row[1]) if row else (0, None)
             if n and int(n) > 0:
                 status = DONE

@@ -205,7 +205,8 @@ gateway reads them.
   ``ai_studio_rows/BRAIN-12.md``). The grammar is the one of ``CRM_ORGS``. An org needs
   a place on ``CRM_MERGE_ORGS`` too. An empty list allows no organization: the merge
   reads and writes no table of an app. An Undo of an earlier merge still gives the links
-  back. :func:`app_links_allowed` is the one check. Its flip is gate
+  back. A save of an app record that names a merged record then saves the one that stayed
+  too (12d). :func:`app_links_allowed` is the one check. Its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_merge_studio_links_r8.py``.
 * ``CRM_LEAD_ASSIGN_ORGS`` — the organization ids whose CRM admins set the rules
   that give a new lead its owner (CRX rung 10b, task 6195, ``crm_complete.md``
@@ -1198,6 +1199,11 @@ def merge_allowed(organization_id: str | None) -> bool:
 def crm_merge_app_links_orgs() -> frozenset[str]:
     """The organization ids whose merge moves the Studio links (BRAIN-12a). Empty means none."""
     return _parse_orgs(str(get_settings().crm_merge_app_links_orgs or ""))
+
+
+def some_app_links() -> bool:
+    """True when some org is on the list, so a save of an app record must ask (BRAIN-12d)."""
+    return bool(crm_merge_app_links_orgs())
 
 
 def app_links_allowed(organization_id: str | None) -> bool:
