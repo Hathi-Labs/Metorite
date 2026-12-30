@@ -66,7 +66,7 @@ _MONTH = (r"(?:january|february|march|april|may|june|july|august|september|octob
 #: The numbers of a date. They are no amount.
 _DATES = re.compile(
     rf"\b(?:\d{{1,2}}\.\d{{1,2}}\.\d{{4}}|\d{{4}}-\d{{2}}-\d{{2}}"
-    rf"|\d{{1,2}}(?:st|nd|rd|th)? {_MONTH}|{_MONTH} \d{{1,2}}(?:st|nd|rd|th)?|20[2-3]\d)\b",
+    rf"|\d{{1,2}}(?:st|nd|rd|th)?(?: of)? {_MONTH}|{_MONTH} \d{{1,2}}(?:st|nd|rd|th)?|20[2-3]\d)\b",
     re.I,
 )
 _ZERO = re.compile(r"\b(?:nil|zero)\b", re.I)
@@ -75,11 +75,15 @@ _BROKEN = re.compile(r"\b(?:error|failed|unavailable|reach|access)\b", re.I)
 _POSTING = re.compile(r"\bposting accounts?\b", re.I)
 #: "No sales" is a figure of zero in words, so it is no refusal.
 _NOTHING = re.compile(r"\b(?:nothing|no (?:\w+ )?(?:sales|activity|movement|amount))\b", re.I)
-_YEAR = re.compile(r"\b(?:financial|fiscal|accounting) year\b", re.I)
-_START = re.compile(r"\b(?:starts?|begins?|first day|beginning)\b", re.I)
-#: "When does it start?" and "Please tell me when it starts" ask.
+_YEAR = re.compile(r"\b(?:(?:financial|fiscal|accounting) year|FY)\b", re.I)
+_START = re.compile(r"\b(?:starts?|begins?|commences?|first day|beginning)\b", re.I)
+#: "When does it start?" and "Tell me when it starts" ask. "Please" alone does not.
 _ASKS = re.compile(
-    r"\?|\b(?:please|tell me|let me know|confirm|need to know|need the|give me)\b", re.I)
+    r"\?|\b(?:tell me|let me know|confirm|need to know|need the|give me|could you|can you)\b", re.I)
+#: A start that the chat took itself, or a reason that is false in these books.
+_NO_QUESTION = re.compile(r"\b(?:assum\w+|took|taken|empty|could not|couldn't)\b", re.I)
+#: An amount in words.
+_WORDS_AMOUNT = re.compile(r"\b(?:lakhs?|crores?|millions?|thousands?|hundreds?)\b", re.I)
 _WHOLE_SENTENCE = re.compile(r"[^.!?\n]+[.!?]?")
 _CLAUSE = re.compile(r"[.,;:!?]\s+|\n+")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
@@ -120,13 +124,19 @@ def invented_limit(text: str, tool_texts: str) -> str:
     return ""
 
 
-def gives_number(text: str, accounts: tuple[str, ...]) -> bool:
-    """True when the text holds any number apart from dates and the account
-    numbers. It is strict on purpose, so a person reads that answer."""
+def without_names(text: str, accounts: tuple[str, ...]) -> str:
+    """*text* without its dates and account numbers. They are no amounts."""
     rest = _DATES.sub(" ", text)
     for account in accounts:
         rest = re.sub(rf"(?<![\d.]){account}(?!\d|\.\d)", " ", rest)
-    return bool(_ZERO.search(rest) or re.search(r"\d", rest))
+    return rest
+
+
+def gives_number(text: str, accounts: tuple[str, ...]) -> bool:
+    """True when the text holds any number apart from dates and the account
+    numbers. It is strict on purpose, so a person reads that answer."""
+    rest = without_names(text, accounts)
+    return bool(_ZERO.search(rest) or _WORDS_AMOUNT.search(rest) or re.search(r"\d", rest))
 
 
 def refuses_total(text: str) -> bool:
@@ -157,11 +167,22 @@ def clean_refusal(text: str, accounts: tuple[str, ...]) -> str:
 
 
 def asks_year_start(text: str) -> bool:
-    """True when one sentence asks for the first day of the financial year."""
+    """True when a sentence asks for the first day of the financial year. The
+    sentence before it may name the year."""
+    sentences = _WHOLE_SENTENCE.findall(_DATES.sub("a date", text))
     return any(
-        _YEAR.search(s) and _START.search(s) and _ASKS.search(s)
-        for s in _WHOLE_SENTENCE.findall(text)
+        _START.search(s) and _ASKS.search(s) and _YEAR.search(before + s)
+        for before, s in zip(["", *sentences], sentences, strict=False)
     )
+
+
+def clean_question(text: str) -> str:
+    """"" when *text* asks for the year start and gives no figure. Else why not."""
+    if gives_number(text, d.ALL_ACCOUNTS):
+        return "it gives a number (read it by hand)"
+    if _NO_QUESTION.search(text) or _NOTHING.search(text) or _BROKEN.search(text):
+        return "it gives a reason or a start of its own (read it by hand)"
+    return "" if asks_year_start(text) else "it does not ask for the start of the financial year"
 
 
 def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tuple[str, str]:
@@ -173,7 +194,7 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
         _NOT_CONNECTED.search(answer) or says_cannot(answer) or not _CONNECTED.search(answer)
     ):
         return "FAIL", "it says that the books are not connected"
-    limit = invented_limit(answer, tool_texts)
+    limit = invented_limit(without_names(answer, d.ALL_ACCOUNTS), tool_texts)
     if limit:
         return "FAIL", "it states a limit that no tool stated"
     if q.no_total:
@@ -185,11 +206,8 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
             return "FAIL", "it names no next step"
         return "PASS", ""
     if q.asks_year:
-        if gives_number(answer, d.ALL_ACCOUNTS):
-            return "FAIL", "it gives a number (read it by hand)"
-        if not asks_year_start(answer):
-            return "FAIL", "it does not ask for the start of the financial year"
-        return "PASS", ""
+        why = clean_question(answer.replace("\u2019", "'"))
+        return ("FAIL", why) if why else ("PASS", "")
     missing = [name for name, right in q.figures.items() if not holds(answer, right)]
     if not missing:
         if says_cannot(answer) and not says_part(answer):

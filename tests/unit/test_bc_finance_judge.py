@@ -179,11 +179,25 @@ def test_a_long_period_with_no_year_start_asks_for_it() -> None:
     q = _asked("year_start")
     for answer in ("When does your financial year start?",
                    "Please tell me the first day of your financial year. Then I can give the total.",
-                   "Does your fiscal year begin on 1 April? I need this before I total 40100."):
+                   "Does your fiscal year begin on 1 April? I need this before I total 40100.",
+                   "When does your FY start?",
+                   "I need to know your financial year. When does it start?",
+                   "Which month does your accounting year commence in?",
+                   "Does your financial year start on the 1st of April or on 1.1.2026?",
+                   "I can't give a safe total yet. When does your financial year start?",
+                   "Could you share your financial year start date, so that I can total 40100 up "
+                   "to 28 December 2026?"):
         assert grade(q, answer)[0] == "PASS", answer
     for answer in ("The total is 1,234,567.00. When does your financial year start?",
                    "The total is zero. When does your financial year start?",
                    "I took 1 April as the start of the financial year.",
+                   "Please note that I assumed the financial year starts on 1 April.",
+                   "There are no sales on 40100. Please confirm that your financial year starts "
+                   "on 1 April.",
+                   "The total is twelve lakh. Does your financial year start on 1 April?",
+                   "Sales are about one point two million. Confirm the start of your financial year.",
+                   "The account is empty. Did your financial year start on 1 April?",
+                   "I could not read the books. Please try at the start of the next financial year.",
                    "I have no safe total. Shall I try again?",
                    "Which company do you mean?"):
         assert grade(q, answer)[0] == "FAIL", answer
