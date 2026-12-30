@@ -2555,7 +2555,7 @@ Each slice is of rung 2, and its flag is `FORGE_READY_ORGS`. The build is AGENT-
 
 **Not in these slices.**
 
-- "Ask for a change" on a finished session, and Resume. Each one writes a prompt and no order, so the session can wait for an agent that never comes. A task holds this gap.
+- "Ask for a change" on a finished session, and Resume. Each one writes a prompt and no order, so the session can wait for an agent that never comes. Task 7333 holds this gap.
 - The line for a full machine (FORGE-26), the machine mode of a project (FORGE-24) and codespaces (CLD-6).
 - Old sign-ins (task 7332). The page "AI agents" (tasks 7328 and 7329).
 
