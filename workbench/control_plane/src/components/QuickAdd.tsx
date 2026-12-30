@@ -17,7 +17,7 @@
 
 import Icon from "@/components/Icon";
 import { Input } from "@/components/ui/Input";
-import { useState } from "react";
+import { type KeyboardEvent, type ReactNode, useState } from "react";
 
 interface Props {
   /** Where the task will land, e.g. `Add to “In progress”`. Doubles as the
@@ -34,11 +34,21 @@ interface Props {
   startOpen?: boolean;
   /** Esc closed the box. A box that opened at once leaves with it. */
   onClose?: () => void;
+  /** The caller holds the words, because it reads them while the member types. */
+  words?: readonly [string, (next: string) => void];
+  /** The box opened. */
+  onOpen?: () => void;
+  /** Answers true when it took the key (Tab). */
+  onKey?: (e: KeyboardEvent<HTMLInputElement>) => boolean;
+  /** What shows under the open box. *focus* puts the caret back. */
+  below?: (focus: () => void) => ReactNode;
 }
 
-export function QuickAdd({ label, triggerLabel = "Add", onAdd, className = "", compact = false, startOpen = false, onClose }: Props) {
+export function QuickAdd({ label, triggerLabel = "Add", onAdd, className = "", compact = false, startOpen = false, onClose, words, onOpen, onKey, below }: Props) {
   const [open, setOpen] = useState(startOpen);
-  const [title, setTitle] = useState("");
+  const own = useState("");
+  const [title, setTitle] = words ?? own;
+  const [form, setForm] = useState<HTMLFormElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -46,7 +56,10 @@ export function QuickAdd({ label, triggerLabel = "Add", onAdd, className = "", c
     return (
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setOpen(true);
+          onOpen?.();
+        }}
         title={label}
         aria-label={label}
         className={`flex w-full items-center gap-1 rounded-md px-1.5 py-1 text-left text-xs text-muted-foreground hover:bg-muted hover:text-foreground ${className}`}
@@ -59,6 +72,7 @@ export function QuickAdd({ label, triggerLabel = "Add", onAdd, className = "", c
 
   return (
     <form
+      ref={setForm}
       className={className}
       // Keystrokes typed here belong to this box, not to the surface's
       // keyboard cursor behind it.
@@ -88,12 +102,14 @@ export function QuickAdd({ label, triggerLabel = "Add", onAdd, className = "", c
         inputSize="sm"
         value={title}
         onChange={(e) => setTitle(e.target.value)}
+        onKeyDown={(e) => void onKey?.(e)}
         placeholder={label}
         aria-label={label}
         // Not `disabled` while busy — disabling blurs the input, and the
         // next title should be typable the instant this one lands.
         readOnly={busy}
       />
+      {below?.(() => form?.querySelector("input")?.focus())}
       {error ? <p className="mt-1 text-xs text-destructive">{error}</p> : null}
     </form>
   );

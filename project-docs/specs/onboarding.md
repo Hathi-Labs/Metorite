@@ -188,6 +188,12 @@ whitelisted key at a time (`routes/shell/prefs.py:65`, `PREF_KEYS`).
 No new table and no migration. Tenancy is the row of `user_settings`, which is
 already per member and per org (`239_user_settings_per_org.sql`).
 
+**One item at a time (SH-12a, task 7133, built).** The card sends
+`{key: "setup", change: {field, item, value}}`. The server merges it in one
+statement. The state also holds `snoozed_until`, a map of step id to the end of
+a snooze. `setup_status` keeps a snoozed step `open` and adds `snoozed_until`.
+No page shows the snooze yet.
+
 ## 8. The slices
 
 | Slice | What | Done when | Gate · tier |

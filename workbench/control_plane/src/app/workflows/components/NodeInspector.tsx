@@ -29,6 +29,7 @@ import type {
 import { readOnlyNote } from "../lib/humanStep";
 import { writeApprovalNote, type ShapeEdge, type ShapeNode, type WriterRole } from "../lib/studioWrite";
 import HumanStepForm from "./HumanStepForm";
+import SampleDataField from "./SampleDataField";
 import StepTimeoutField, { STEP_TIMEOUT_KEY } from "./StepTimeoutField";
 import StudioWriteForm from "./StudioWriteForm";
 
@@ -383,6 +384,8 @@ export default function NodeInspector({
   onLabel,
   onDelete,
   studioWrite,
+  sampleText = "",
+  onSampleText,
   fill = false,
 }: {
   node: WorkflowGraphNode | null;
@@ -395,6 +398,9 @@ export default function NodeInspector({
   onDelete: () => void;
   /** Absent: nobody is the owner, so a Studio write step is read-only. */
   studioWrite?: StudioWriteContext;
+  /** The text in the sample data box of the step (FO-61b). */
+  sampleText?: string;
+  onSampleText?: (text: string) => void;
   /** E7a: a phone draws the inspector alone, at the full width and with no rule. A desktop keeps its fixed width. */
   fill?: boolean;
 }) {
@@ -734,6 +740,13 @@ export default function NodeInspector({
             {noteOnly}
           </p>
         )}
+
+        <SampleDataField
+          type={type}
+          text={sampleText}
+          offered={!!onSampleText && !!catalog?.sample_data_types?.includes(type)}
+          onChange={(text) => onSampleText?.(text)}
+        />
 
         {type !== "trigger" &&
           type !== "human_step" &&
