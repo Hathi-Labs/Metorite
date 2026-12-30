@@ -691,9 +691,9 @@ def test_string_list_and_document_caps():
     e = validate_manifest(d)
     assert [x.path for x in e] == ["$.shell.search"] and "500" in e[0].message
     d = copy.deepcopy(EXAMPLE)
-    d["skill"]["knowledge"] = ["k" * 19_000] * 15
+    d["skill"]["knowledge"] = ["k" * 19_000] * 60
     e = validate_manifest(d)
-    assert [x.path for x in e] == ["$"] and "256 KiB" in e[0].message
+    assert [x.path for x in e] == ["$"] and "1 MiB" in e[0].message
 
 
 #: A catastrophic regex runs for minutes, so only a hang fails this. A tight
@@ -707,7 +707,7 @@ _HANG_GUARD_S = 30.0
 )
 def test_adversarial_documents_validate_fast(text):
     d = copy.deepcopy(EXAMPLE)
-    d["skill"]["knowledge"] = [text] * 13  # about 256 KiB in all
+    d["skill"]["knowledge"] = [text] * 52  # about 1 MiB in all
     start = time.perf_counter()
     errs = validate_manifest(d)
     elapsed = time.perf_counter() - start

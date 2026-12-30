@@ -829,7 +829,7 @@ def test_manifest_too_large() -> None:
     files["app.json"] = json.dumps(app).encode()
     for i in range(60):
         obj = {"name": f"o{i}", "label": "L" * 100,
-               "fields": [{"key": f"f{j}", "type": "text", "label": "Label " * 15}
+               "fields": [{"key": f"f{j}", "type": "text", "label": "Label " * 75}
                           for j in range(40)]}
         files[f"data/o{i}.json"] = json.dumps(obj).encode()
     _refused("manifest_too_large", ar.check_folder, _release(), files, _TODAY)

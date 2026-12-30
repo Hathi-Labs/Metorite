@@ -1255,7 +1255,7 @@ def _manifest_text(doc: dict[str, Any]) -> str:
         raise _refuse("$", "The manifest holds a lone surrogate. Remove it.") from exc
     if size > MAX_MANIFEST_BYTES:
         raise _refuse(
-            "$", f"The manifest is larger than {MAX_MANIFEST_BYTES // 1024} KiB. Shorten it.")
+            "$", f"The manifest is larger than {MAX_MANIFEST_BYTES // 1048576} MiB. Shorten it.")
     return encoded
 
 

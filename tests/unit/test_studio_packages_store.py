@@ -227,7 +227,7 @@ def test_a_manifest_of_exactly_the_limit_passes_and_one_byte_more_is_refused() -
     with pytest.raises(store.PackageStoreError) as exc:
         _run(store.create_package(db, "ana@x.test", over, author=store.NO_HISTORY))
     assert exc.value.paths == ["$"]
-    assert "256 KiB" in exc.value.errors[0].message
+    assert "1 MiB" in exc.value.errors[0].message
     assert db.calls == []
 
 

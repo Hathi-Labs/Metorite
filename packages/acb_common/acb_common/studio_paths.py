@@ -142,7 +142,7 @@ def check_files_text(files: object) -> str:
         raise StudioPathError("A path or a file holds a lone surrogate. Remove it.") from exc
     if size > MAX_FILES_BYTES:
         raise StudioPathError(
-            f"The files are larger than {MAX_FILES_BYTES // 1024} KiB. Shorten them.")
+            f"The files are larger than {MAX_FILES_BYTES // 1048576} MiB. Shorten them.")
     return encoded
 
 

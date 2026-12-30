@@ -210,7 +210,7 @@ describe("the raw manifest", () => {
     expect(JSON.parse(t.text)).toEqual(manifest);
   });
   it("a long manifest drops its indents, and says so", () => {
-    const manifest = { objects: Array.from({ length: 80_000 }, (_, i) => ({ k: i })) };
+    const manifest = { objects: Array.from({ length: 320_000 }, (_, i) => ({ k: i })) };
     const t = manifestText(manifest);
     expect(t.cut).toBe(false);
     expect(t.note).toBe(COMPACT_NOTE);

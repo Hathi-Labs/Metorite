@@ -1214,7 +1214,7 @@ def _limit_error(doc: Any) -> ManifestError | None:
             return _err(_path(loc), "This value is not JSON. Use text, numbers, lists and objects.")
         if total > MAX_DOC_BYTES:
             return _err(
-                "$", f"The manifest is larger than {MAX_DOC_BYTES // 1024} KiB. Shorten it."
+                "$", f"The manifest is larger than {MAX_DOC_BYTES // 1048576} MiB. Shorten it."
             )
     return None
 
