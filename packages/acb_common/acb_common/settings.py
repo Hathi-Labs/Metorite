@@ -2306,6 +2306,17 @@ class Settings(FlagRegistry):
     # key, so restart `acb-gateway` to apply it. 🔴 It tightens a live cap: a
     # flip on a box is gate `enforcement-flip`.
     agent_write_move_rows: bool = False
+    # WS-55 EA-7a (external_agent_access.md §15, task 7198): the request counts
+    # of `/oauth/token` and `/oauth/revoke` on the edge, by source address. Past
+    # a limit the edge answers 429 with `Retry-After`. It also turns on the turn
+    # of their database part (`agent_edge.oauth_turn`), which answers 503 when it
+    # is busy. An empty or unknown value is no boolean, so the edge does not start.
+    # `AGENT_OAUTH_LIMIT_ENABLED` turns it on. `acb_auth.agent_oauth.
+    # oauth_limit_enabled` is the one reader, and the numbers are constants
+    # beside it. It is not a `*_ORGS` or `*_MODES` key, so restart
+    # `acb-agent-edge` to apply it (`docs/flag_reload.md`). 🔴 A flip on a box
+    # is gate `enforcement-flip`.
+    agent_oauth_limit_enabled: bool = False
     agent_access_token_ttl_s: int = 3600
     agent_refresh_token_ttl_s: int = 30 * 24 * 3600
     # MCP-G17f (external_agent_access.md §5.5, task 4032, owner directive
