@@ -1093,14 +1093,14 @@ async def test_r8_a_wrong_statement_and_a_cancel_are_not_swallowed(named, monkey
     async def bad(*_: Any) -> Any:
         if fault == "statement":
             raise ProgrammingError("x", {}, Exception())
+        # The driver takes the cancel and gives a database error in its place.
         asyncio.current_task().cancel()
-        raise OperationalError("x", {}, Exception())
+        try:
+            await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            raise OperationalError("x", {}, Exception()) from None
 
-    @contextlib.asynccontextmanager
-    async def quiet(org: str) -> Any:
-        yield None  # No wait in here, or the close of a real session gives the cancel by itself.
-
-    monkeypatch.setattr(invoke, "_tenant_session", quiet)
+    monkeypatch.setattr(invoke, "_tenant_session", lambda org: contextlib.nullcontext())
     monkeypatch.setattr(objects_store, "kept_core_records", bad)
     want = ProgrammingError if fault == "statement" else asyncio.CancelledError
 
