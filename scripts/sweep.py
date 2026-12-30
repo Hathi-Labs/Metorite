@@ -103,6 +103,7 @@ WORKTREE_SH_TIMEOUT = 600
 # maint.py stops the job at this Unix time. A removal that is stopped in the
 # middle leaves a folder that no later pass can judge, so none starts near it.
 REMOVAL_ROOM_S = 1800
+BRANCH_ROOM_S = 1000  # one batch: an ls-remote of 300 s and a push of 600 s
 STAMP_NAME = "metorite-sweep.json"
 LANE_FILE = "metorite-lane"  # written by `worktree.sh new` (LANE-LIFE-2)
 ORIGIN_MAIN = "refs/remotes/origin/main"
@@ -600,7 +601,7 @@ def _mtime(p: Path) -> float:
 
 
 def reflog_time(p: Path) -> float:
-    """The time of the last entry of the reflog of a branch. `git gc` writes each reflog again, so the
+    """The time of the last entry of a reflog. `git gc` writes each reflog again, so the
     time of the file says nothing. No file, or an empty one: 0. An entry that it cannot read: now."""
     try:
         lines = p.read_bytes().splitlines()
@@ -620,8 +621,8 @@ def last_activity(path: str, gitdir: Path, cutoff: float) -> float | None:
     first. The time of each tracked file is read only when they are older
     than `cutoff`.
     """
-    marks = [Path(path), Path(path) / ".dev_up" / "state", gitdir / "index", gitdir / "HEAD", gitdir / "logs" / "HEAD"]
-    newest = max(_mtime(m) for m in marks)
+    marks = [Path(path), Path(path) / ".dev_up" / "state", gitdir / "index", gitdir / "HEAD"]
+    newest = max(reflog_time(gitdir / "logs" / "HEAD"), *(_mtime(m) for m in marks))
     if newest >= cutoff:
         return newest
     r = git("--no-optional-locks", "ls-files", "-z", cwd=path)
@@ -855,6 +856,14 @@ def removal_time() -> float:
     return left - 60 if left >= REMOVAL_ROOM_S else 0
 
 
+def branch_time_over(log) -> bool:
+    deadline = os.environ.get("METORITE_DEADLINE")
+    over = bool(deadline) and float(deadline) - clock() < BRANCH_ROOM_S
+    if over:
+        log("no time left for more branches: the next run goes on")
+    return over
+
+
 def remove_worktree(v: Verdict, facts: Facts, bash: str, limit: float = WORKTREE_SH_TIMEOUT) -> tuple[bool, str]:
     """Run `worktree.sh remove <slug>`. Clear a long-path leftover only when git let it go."""
     root, slug = worktree_sh_args(v.name) or ("", "")
@@ -927,6 +936,8 @@ def apply_local(verdicts: list[Verdict], cwd: str, log, open_refs: set[str]) -> 
         if v.name in open_refs:
             log(f"skip branch {v.name}: it became the head or base of an open PR")
             continue
+        if branch_time_over(log):
+            break
         cur = git("rev-parse", "--verify", "-q", f"refs/heads/{v.name}", cwd=cwd)
         if cur.code != 0 or cur.out.strip() != v.sha:
             log(f"skip branch {v.name}: it moved or is gone")
@@ -969,6 +980,8 @@ def apply_remote(verdicts: list[Verdict], cwd: str, log, open_refs: set[str],
                 todo.append(v)
     done: list[Verdict] = []
     for i in range(0, len(todo), batch):
+        if branch_time_over(log):
+            break
         chunk = todo[i:i + batch]
         tips = _remote_tips([v.name for v in chunk], cwd)
         if tips is None:

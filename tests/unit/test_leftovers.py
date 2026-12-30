@@ -119,6 +119,12 @@ def test_the_record_of_an_open_foreman_job_stays(lo, monkeypatch):
     (job / "closed").unlink()
     (job / "job.json").write_text("{cut", encoding="utf-8")
     assert lo.session_items(NOW) is None  # a job that cannot be read keeps each record
+    (job / "job.json").write_text(json.dumps({"bgId": "0000000a"}), encoding="utf-8")
+    moved = Path.home() / "other"
+    job.parent.parent.rename(moved)
+    assert sessions(lo, monkeypatch, row)["0000000a"]
+    monkeypatch.setenv("FOREMAN_HOME", str(moved))
+    assert not sessions(lo, monkeypatch, row)["0000000a"]
 
 
 def test_a_job_folder_that_cannot_be_read_stays(lo, monkeypatch):
@@ -134,8 +140,11 @@ def test_the_origin_of_a_live_copy_stays(lo, monkeypatch):
     copy = record(lo, "0000000b", name="b", state="working", sessionId="0000000b-1", extra={"copiedFromSessionId": "0000000c-1"})
     found = sessions(lo, monkeypatch, row, middle, copy)
     assert not found["0000000a"] and not found["0000000c"]
-    copy["state"] = "done"
-    assert sessions(lo, monkeypatch, row, middle, copy)["0000000a"]
+    copy["state"] = "done"  # a stopped lane starts again from its newest record
+    found = sessions(lo, monkeypatch, row, middle, copy)
+    assert not found["0000000a"] and not found["0000000c"]
+    newer = record(lo, "0000000d", name="b", sessionId="0000000d-1", startedAt=NOW * 1000)
+    assert sessions(lo, monkeypatch, row, middle, copy, newer)["0000000a"]
     copy["state"] = "working"
     (lo.jobs_dir() / "0000000b" / "state.json").write_text("{cut", encoding="utf-8")
     monkeypatch.setattr(lo.sweep, "load_sessions", lambda mine: [row, copy])

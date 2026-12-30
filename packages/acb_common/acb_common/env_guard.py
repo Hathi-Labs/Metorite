@@ -964,9 +964,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # never save it.
     "METORITE_WT_ROOT",
     # MAINT (task 7194): the end time that scripts/home_server/maint.py gives to
-    # its jobs, the task that gets the comment of stalled.py, and the switch of
-    # leftovers.py for a machine where one person uses Docker. A tenant must never save these.
-    "METORITE_DEADLINE", "MAINT_TASK_ID", "MAINT_DOCKER_ALONE",
+    # its jobs, the task that gets the comment of stalled.py, the switch of leftovers.py
+    # for a machine where one person uses Docker, and the folder of Foreman that it reads.
+    # A tenant must never save these.
+    "METORITE_DEADLINE", "MAINT_TASK_ID", "MAINT_DOCKER_ALONE", "FOREMAN_HOME",
     # LANE-LIFE-2: the session id of the caller, which exempts only that one
     # session in a self-release of its lane. A tenant must never save it.
     "CLAUDE_CODE_SESSION_ID",

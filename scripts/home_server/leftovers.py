@@ -103,9 +103,9 @@ def jobs_dir() -> Path:
 
 def foreman_ids() -> set[str] | None:
     """The records of the Foreman jobs with no `closed` file. None when a job cannot be read."""
-    out = set()
+    out, home = set(), Path(os.environ.get("FOREMAN_HOME") or Path.home() / ".metorite" / "foreman")
     try:
-        for f in (Path.home() / ".metorite" / "foreman").rglob("job.json"):
+        for f in home.rglob("job.json"):
             if not (f.parent / "closed").exists():
                 out.add(str(json.loads(f.read_text(encoding="utf-8")).get("bgId") or ""))
     except (OSError, ValueError, AttributeError):
@@ -153,7 +153,7 @@ def session_item(s: dict, newest: set[str], live: set[str], foreman: set[str], p
     if sid in foreman:
         return stay("a Foreman job that is not closed names it")
     if str(s.get("sessionId") or "") in live:
-        return stay("its conversation is live in another record, or in a copy")
+        return stay("another record that stays has its conversation, or a copy of it")
     path = jobs_dir() / sid / "state.json"
     try:
         state, changed = json.loads(path.read_text(encoding="utf-8")), path.stat().st_mtime
@@ -173,12 +173,13 @@ def session_items(now: float) -> list[Item] | None:
     foreman = foreman_ids()
     if sessions is None or not trees or foreman is None:
         return None
-    try:  # the sweep follows a copy to its origin through these records
-        live = {o for s in sessions if s.get("pid") or str(s.get("state") or "").lower() not in sweep.ENDED_STATES
+    newest, primary = newest_ids(sessions), sweep.norm(trees[0].path)
+    try:  # the sweep follows a copy to its origin through these records. A stopped lane starts again from its newest one
+        live = {o for s in sessions
+                if s.get("pid") or str(s.get("state") or "").lower() not in sweep.ENDED_STATES or str(s.get("id") or "") in newest
                 for o in sweep.origins(str(s.get("sessionId") or "?"))}
     except OSError:
         return None
-    newest, primary = newest_ids(sessions), sweep.norm(trees[0].path)
     return [session_item(s, newest, live, foreman, primary, now) for s in sessions]
 
 
