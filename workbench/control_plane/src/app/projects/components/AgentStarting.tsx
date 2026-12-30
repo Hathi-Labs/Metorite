@@ -126,7 +126,6 @@ export function useStartFrom(
     }
     if (waited.current === runId) {
       waited.current = null;
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setReady({ runId, at: new Date().toISOString() });
     }
     return undefined;
