@@ -130,6 +130,10 @@ and the scale plan for all of them.
   against what that member may open. The router gives the recipient. Request input never names
   one (R5). RE-11 builds it. A message to a customer or to any person outside
   the org stays an Action Broker act.
+- **One sender, and a second way out (D286, 2026-12-29).** The linked WhatsApp
+  number of a company can carry the nudges of its own team
+  (`team_chats.md` §7.12.8). It is a transport under this seam, and Reach stays
+  the one sender. It has no 24-hour window, no template and no Meta fee.
 - **No marketing template.** Every template is in the utility category.
 - **No SMS and no email channel in v1.** The member already has their own
   email digest (`email/digest.py`).
@@ -1156,7 +1160,7 @@ shows it.
   chat itself through a chat tool (chat parity).
 - The chat header shows "Paused until 15:30 · Resume" while the pause runs.
 
-**As built (NDG-6, task 7008, dark).** Migration 880 adds
+**As built (NDG-6, task 7008, dark).** Migration 895 adds
 `user_settings.reach_prefs`. `reach/prefs.py` is its one reader and writer, and
 `reach/pause.py` holds the rules.
 

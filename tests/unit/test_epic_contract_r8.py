@@ -13,8 +13,8 @@ evidence of a saved check.
 
 **R8 (a real database, as a NON-privileged role).** The edge calls the REAL
 gateway app. It proves: a contract on a task that is not an epic gets 422,
-over the route, ``update_task`` and ``create_task``; 2 and 8 checks are
-refused and 3 to 7 are saved; the risk tier CHECK holds in the database;
+over the route, ``update_task`` and ``create_task``; 8 checks are refused and
+0 to 7 are saved (EM-1); a body with no ``acceptance`` is refused; the risk tier CHECK holds in the database;
 ``get_task`` and ``get_task_context`` over the real edge return the contract
 as untrusted text; a save writes one ``field_change`` row with ``meta.via``;
 a pinned agent cannot read or write a contract outside its pin; a cross-tenant
@@ -30,8 +30,8 @@ Run::
 
 * M1. ``G/epic_contract.py``: ``put_epic_contract`` drops ``assert_task_is_epic``.
   ``test_a_contract_on_a_task_that_is_not_an_epic_is_refused_with_422``.
-* M2. ``G/epic_contract.py``: ``MIN_CHECKS = 2``.
-  ``test_two_and_eight_checks_are_refused_and_three_to_seven_are_saved``.
+* M2. ``G/epic_contract.py``: ``MIN_CHECKS = 1``, or ``MAX_CHECKS = 8``.
+  ``test_eight_checks_are_refused_and_zero_to_seven_are_saved``.
 * M3. ``G/epic_contract.py``: ``put_epic_contract`` loads the task by id with
   no visibility (``lock_task`` alone). ``test_a_pinned_agent_cannot_read_or_write_a_contract_outside_its_pin``
   and ``test_a_cross_tenant_read_and_write_are_refused``.
@@ -61,6 +61,26 @@ that commit (R7), and passes now:
 * P2-b. The card listed every check, so a tick of one check of a full
   contract did not fit: ``test_a_tick_of_one_long_check_fits_on_the_card``.
 * P3. ``test_the_route_takes_a_number_only_for_the_appetite``.
+
+EM-1 (task 7173): 0 to 7 checks. ``S`` is ``apps/skills/skill-projects/skill_projects``.
+
+* E1. ``G/epic_contract.py``: ``clean_contract`` reads ``payload.acceptance or
+  []`` with no refusal.
+  ``test_a_body_with_no_acceptance_is_refused_and_deletes_no_check``.
+* E2. ``G/epic_contract.py``: ``_comparable`` keeps ``None`` for no checks.
+  ``test_an_outcome_with_no_check_is_saved_at_each_door``.
+* E3. ``G/epic_contract.py``: ``save_contract`` skips the write only when a
+  contract is stored. ``test_a_first_contract_with_every_part_empty_stores_no_row``.
+* E4. ``G/epic_contract.py``: ``_checks_out`` returns the stored value as it
+  is. ``test_a_null_list_in_the_store_reads_as_no_checks``.
+* E5. ``S/writes.py``: ``EPIC_MIN_CHECKS = 1``.
+  ``test_the_chat_saves_an_outcome_with_no_check``.
+* E6. ``S/writes.py``: ``_epic_items`` drops the ``_CHECK_RAW`` refusal, or
+  returns blank items as no checks. ``test_a_bad_list_is_not_a_removal``.
+* E7. ``S/reads.py``: the "checks: (none)" line goes.
+  ``test_task_detail_says_that_there_are_no_checks``.
+* E8. ``S/writes.py`` or ``tool_packs.py`` no longer says "3 checks".
+  ``test_each_text_for_a_model_says_zero_to_seven_and_the_draft_says_three``.
 """
 from __future__ import annotations
 
@@ -165,6 +185,7 @@ class TestTheRecords:
             (tools.NOT_EPIC_DETAIL, core.NOT_EPIC_DETAIL),
             (tools.EPIC_CHECK_COUNT_DETAIL, ec.CHECK_COUNT_DETAIL),
             (tools.EPIC_DUPLICATE_CHECK_DETAIL, ec.DUPLICATE_CHECK_DETAIL),
+            (tools.EPIC_ACCEPTANCE_REQUIRED_DETAIL, ec.ACCEPTANCE_REQUIRED_DETAIL),
             (tools.EPIC_CONTRACTS_OFF_DETAIL, ec.CONTRACTS_OFF_DETAIL),
         }
         for edge, gateway in pairs:
@@ -201,7 +222,7 @@ class TestTheRecords:
         for schema in (update["epic_contract"], create["epic_contract"]):
             assert schema["required"] == ["acceptance"]
             checks = schema["properties"]["acceptance"]
-            assert (checks["minItems"], checks["maxItems"]) == (3, 7)
+            assert (checks["minItems"], checks["maxItems"]) == (0, 7)
             assert schema["properties"]["risk_tier"]["enum"] == ["LOW", "STANDARD", "HIGH"]
 
     def test_the_edge_maps_each_free_text_as_untrusted(self) -> None:
@@ -230,7 +251,72 @@ class TestTheRecords:
         assert out[0] == {"text": "the page renders", "done": True, "id": "c1",
                           "evidence": "PR 9"}
         assert out[1] == {"text": "Two", "done": False}
-        assert writes._epic_checks("One\nTwo", saved).startswith("An epic contract needs 3")
+        # EM-1: 0 to 7 checks. An eighth is refused in words.
+        assert [c["text"] for c in writes._epic_checks("One\nTwo", saved)] == ["One", "Two"]
+        assert len(writes._epic_checks("\n".join(f"C{i}" for i in range(7)), saved)) == 7
+        assert writes._epic_checks("\n".join(f"C{i}" for i in range(8)), saved) == (
+            "An epic contract takes at most 7 acceptance checks, and this one has 8. "
+            "Nothing was changed. Send 7 checks or fewer, one on each line.")
+
+    def test_the_spellings_of_no_checks_in_the_chat(self) -> None:
+        """EM-1. ``(none)`` is the word of ``task_detail``, so a model that
+        sends it back never makes a check with that text."""
+        from skill_projects import writes
+
+        for empty in ("", "  \n ", "[]", "none", "(none)", "checks: (none)",
+                      "None.", "- none", "N/A", "No checks."):
+            assert writes._epic_checks(empty, []) == [], empty
+
+    def test_a_bad_list_is_not_a_removal(self) -> None:
+        """EM-1. With no minimum count, a list of blank items would remove the
+        saved checks, and a broken JSON list would save its own raw text."""
+        from skill_projects import writes
+
+        for bad in ('[{"text": ""}]', '["", " "]', '[{"text": "One"', '["One", "Two"', "[x]",
+                    "[ ]", "['One', 'Two']", '{"text": "One"}', '{"acceptance": []}',
+                    "[One, Two]", "null", '""', "''", "."):
+            said = writes._epic_checks(bad, [])
+            assert isinstance(said, str) and "Nothing was changed" in said, (bad, said)
+        # A line of plain text that starts with a bracket is still a check.
+        assert writes._epic_checks("[x] One\n[API] Two", []) == [
+            {"text": "One", "done": True}, {"text": "[API] Two", "done": False}]
+
+    def test_task_detail_says_that_there_are_no_checks(self) -> None:
+        from skill_projects import reads
+
+        for none in ([], None):
+            block = reads._epic_contract_block({"outcome": "It ships.", "acceptance": none})
+            assert block[-1] == "  checks: (none)", block
+        one = reads._epic_contract_block({"outcome": "x", "acceptance": [{"text": "One"}]})
+        assert "checks: (none)" not in "\n".join(one) and "check [ ]" in one[-1]
+
+    def test_the_edge_reads_an_empty_and_a_null_list_as_no_checks(self) -> None:
+        for none in ([], None):
+            assert tools.epic_contract({"outcome": "x", "acceptance": none})["acceptance"] == []
+
+    def test_each_text_for_a_model_says_zero_to_seven_and_the_draft_says_three(self) -> None:
+        """EM-1. No text that a model reads keeps the old minimum, and the two
+        texts of the chat still ask for a draft of 3."""
+        from acb_skills import tool_packs
+        from skill_projects import writes
+
+        def flat(text_: str) -> str:
+            return " ".join(text_.split())
+
+        chat = flat(writes.set_epic_contract.__doc__ or "")
+        pack = flat(tool_packs._PROJECTS_AUTHORITY_RULES)
+        texts = {"chat": chat, "pack": pack}
+        for name in ("get_task", "create_task", "update_task"):
+            texts[name] = flat(json.dumps(tools.TOOLS[name].describe()))
+        for name, said in texts.items():
+            assert "0 to 7" in said, name
+            assert not re.search(r"3 to 7|three to seven|needs 0", said), name
+        for draft in (chat, pack):
+            assert re.search(r"Draft the outcome and 3 checks", draft)
+            assert "keep fewer or none" in draft
+        playbook = flat((REPO / "packages/acb_playbook/acb_playbook/content/kit"
+                         / "plan-the-work.md").read_text(encoding="utf-8"))
+        assert "Draft three. The person may keep fewer or none" in playbook
 
 
 # ── The card of the chat tool, as the card client reads it (repair round 1) ──
@@ -327,6 +413,49 @@ class TestTheCard:
         shown = dict(rows)
         assert shown["appetite credits"] == "40" and shown["appetite review hours"] == "3.5"
         assert "40.0" not in cards[0]["context"]
+
+    async def test_the_chat_saves_an_outcome_with_no_check(self, monkeypatch) -> None:
+        """EM-1. The first contract is an outcome and no check. The wire names
+        ``acceptance`` as an empty list, because the route needs the key."""
+        from skill_projects import writes
+
+        cards = approve(monkeypatch)
+        calls = fake_gateway(monkeypatch, _contract_gateway(None))
+        said = await writes.set_epic_contract(tw.UUID, "", outcome="It ships.")
+        assert said.startswith("Saved the epic contract"), said
+        assert sent_writes(calls)[-1]["json"]["epic_contract"]["acceptance"] == []
+        rows = parse_card_body(cards[0]["context"])
+        assert rows is not None and [key for key, _ in rows] == ["impact", "outcome"]
+
+    async def test_the_card_names_each_check_that_an_empty_list_removes(
+            self, monkeypatch) -> None:
+        """EM-1. The card is the guard of the chat: a member sees all 7 checks
+        that go before one press removes them."""
+        from skill_projects import writes
+
+        before = _long_contract()
+        for check in before["acceptance"]:
+            check.update(text=check["text"][:30], evidence=None)
+        cards = approve(monkeypatch)
+        calls = fake_gateway(monkeypatch, _contract_gateway(before))
+        said = await writes.set_epic_contract(
+            tw.UUID, "", outcome=before["outcome"], risk_tier="HIGH",
+            appetite_credits="40", appetite_review_hours="3.5", workstream="L4")
+        assert said.startswith("Saved the epic contract"), said
+        rows = parse_card_body(cards[0]["context"])
+        assert rows is not None and not _labelled(rows), cards[0]["context"]
+        assert [key for key, _ in rows] == [
+            "impact", *(f"removed check {i}" for i in range(1, 8))]
+        assert sent_writes(calls)[-1]["json"]["epic_contract"]["acceptance"] == []
+
+    async def test_an_empty_first_contract_makes_no_card(self, monkeypatch) -> None:
+        from skill_projects import writes
+
+        cards = approve(monkeypatch)
+        calls = fake_gateway(monkeypatch, _contract_gateway(None))
+        said = await writes.set_epic_contract(tw.UUID, "")
+        assert "Send at least the outcome" in said, said
+        assert cards == [] and sent_writes(calls) == []
 
     async def test_a_tick_of_one_long_check_fits_on_the_card(self, monkeypatch) -> None:
         """P2-b. 7 checks of 200 characters with 300 characters of evidence
@@ -566,25 +695,141 @@ class TestOnlyAnEpic:
 class TestTheChecksAndTheTier:
     pytestmark = _DB_GATE
 
-    async def test_two_and_eight_checks_are_refused_and_three_to_seven_are_saved(self, live):
+    async def test_eight_checks_are_refused_and_zero_to_seven_are_saved(self, live):
         epic = _epic(live, "sp8 counts")
-        for n in (2, 8, 0):
-            sent = await _send(live, "PUT", ROUTE.format(epic), body=_body(n), signed=None)
-            assert sent.status_code == 422, (n, sent.text)
-            assert sent.json()["detail"] == ec.CHECK_COUNT_DETAIL
+        sent = await _send(live, "PUT", ROUTE.format(epic), body=_body(8), signed=None)
+        assert sent.status_code == 422, sent.text
+        assert sent.json()["detail"] == ec.CHECK_COUNT_DETAIL
+        assert "at most 7" in ec.CHECK_COUNT_DETAIL
         assert _stored(live, epic) is None
-        for n in (3, 4, 5, 6, 7):
-            sent = await _send(live, "PUT", ROUTE.format(epic), body=_body(n), signed=None)
+        for n in range(8):
+            sent = await _send(live, "PUT", ROUTE.format(epic),
+                               body=_body(n, outcome="Counted."), signed=None)
             assert sent.status_code == 200, (n, sent.text)
             assert len(_stored(live, epic).acceptance) == n
-        # The edge refuses first, and sends no request.
-        version = await _version(live, epic)
-        for n, words in ((2, "needs at least 3 items"), (8, "takes at most 7 items")):
-            refused = await _mcp(live, "write", "update_task", {
-                "task_id": epic, "expected_version": version,
-                "epic_contract": _body(n)["epic_contract"]})
-            assert refused["isError"] is True and words in _text(refused), refused
+        # The edge takes the same counts, and it refuses the eighth itself.
+        for n in range(8):
+            saved = await _mcp(live, "write", "update_task", {
+                "task_id": epic, "expected_version": await _version(live, epic),
+                "epic_contract": _body(n, outcome="Counted.")["epic_contract"]})
+            assert saved["isError"] is False, (n, saved)
+            assert len(_stored(live, epic).acceptance) == n
+        refused = await _mcp(live, "write", "update_task", {
+            "task_id": epic, "expected_version": await _version(live, epic),
+            "epic_contract": _body(8)["epic_contract"]})
+        assert refused["isError"] is True and "takes at most 7 items" in _text(refused), refused
         assert len(_stored(live, epic).acceptance) == 7
+        made = await _mcp(live, "write", "create_task", {
+            "project_id": live.team, "title": "em1 eight checks", "type_id": live.types.epic,
+            "epic_contract": _body(8)["epic_contract"]})
+        assert made["isError"] is True and "takes at most 7 items" in _text(made), made
+        assert t._count(live, "em1 eight checks") == 0
+
+    async def test_an_outcome_with_no_check_is_saved_at_each_door(self, live):
+        """EM-1. The route, ``update_task`` and ``create_task``. The record
+        names the outcome alone, because no check changed."""
+        by_route = _epic(live, "em1 route")
+        sent = await _send(live, "PUT", ROUTE.format(by_route),
+                           body=_body(0, outcome="It ships."), signed=None)
+        assert sent.status_code == 200, sent.text
+        assert sent.json()["changed"] == ["epic_outcome"]
+        assert sent.json()["epic_contract"]["acceptance"] == []
+        by_edge = _epic(live, "em1 edge")
+        saved = await _mcp(live, "write", "update_task", {
+            "task_id": by_edge, "expected_version": await _version(live, by_edge),
+            "epic_contract": {"acceptance": [], "outcome": "It ships."}})
+        assert saved["isError"] is False, saved
+        made = await _mcp(live, "write", "create_task", {
+            "project_id": live.team, "title": "em1 create", "type_id": live.types.epic,
+            "epic_contract": {"acceptance": [], "outcome": "It ships."}})
+        assert made["isError"] is False, made
+        for task in (by_route, by_edge, made["structuredContent"]["task"]["id"]):
+            row = _stored(live, task)
+            assert (row.outcome, row.acceptance) == ("It ships.", []), task
+            changes = _changes(live, task)
+            assert [[c["field"] for c in r.meta["changes"]] for r in changes] == [
+                ["epic_outcome"]], task
+            read = await _mcp(live, "write", "get_task", {"task_id": task})
+            assert read["structuredContent"]["epic_contract"]["acceptance"] == []
+
+    async def test_an_empty_list_removes_the_saved_checks_and_moves_the_version(self, live):
+        epic = _epic(live, "em1 clear")
+        full = {"epic_contract": {"outcome": "Kept.", "acceptance": [
+            {"id": "c1", "text": "One", "done": True, "evidence": "PR 9"}]}}
+        first = await _send(live, "PUT", ROUTE.format(epic), body=full, signed=None)
+        assert first.status_code == 200, first.text
+        old = await _version(live, epic)
+        cleared = await _mcp(live, "write", "update_task", {
+            "task_id": epic, "expected_version": old,
+            "epic_contract": {"outcome": "Kept.", "acceptance": []}})
+        assert cleared["isError"] is False, cleared
+        row = _stored(live, epic)
+        assert (row.outcome, row.acceptance) == ("Kept.", [])
+        assert [c["field"] for c in _changes(live, epic)[-1].meta["changes"]] == [
+            "epic_acceptance"]
+        # The version moved, so a writer with the old read is refused.
+        stale = await _mcp(live, "write", "update_task", {
+            "task_id": epic, "expected_version": old,
+            "epic_contract": {"outcome": "Late.", "acceptance": []}})
+        assert _text(stale) == tools.TEXT_STALE
+        assert _stored(live, epic).outcome == "Kept."
+
+    async def test_a_body_with_no_acceptance_is_refused_and_deletes_no_check(self, live):
+        """EM-1. Left out and ``null`` are one refusal, on the PUT and on the
+        create. The tick and the evidence stay."""
+        epic = _epic(live, "em1 omitted")
+        checks = [{"id": "c1", "text": "One", "done": True, "evidence": "PR 9"}]
+        first = await _send(live, "PUT", ROUTE.format(epic), body={
+            "epic_contract": {"outcome": "First.", "acceptance": checks}}, signed=None)
+        assert first.status_code == 200, first.text
+        for contract in ({"outcome": "Second."}, {"outcome": "Second.", "acceptance": None}):
+            sent = await _send(live, "PUT", ROUTE.format(epic),
+                               body={"epic_contract": contract}, signed=None)
+            assert sent.status_code == 422, sent.text
+            assert sent.json()["detail"] == ec.ACCEPTANCE_REQUIRED_DETAIL
+            refused = await _mcp(live, "write", "update_task", {
+                "task_id": epic, "expected_version": await _version(live, epic),
+                "epic_contract": contract})
+            assert refused["isError"] is True and "acceptance" in _text(refused), refused
+            made = await _send(live, "POST", "/projects/tasks", body={
+                "project_id": live.team, "title": "em1 omitted create",
+                "type_id": live.types.epic, "epic_contract": contract}, signed=None)
+            assert made.status_code == 422, made.text
+            assert made.json()["detail"] == ec.ACCEPTANCE_REQUIRED_DETAIL
+        row = _stored(live, epic)
+        assert (row.outcome, row.acceptance) == ("First.", checks)
+        assert len(_changes(live, epic)) == 1
+        assert t._count(live, "em1 omitted create") == 0
+
+    async def test_a_first_contract_with_every_part_empty_stores_no_row(self, live):
+        """EM-1. No row without a ``field_change``: ``import_discard`` reads the
+        record to know that a member worked on the task."""
+        epic = _epic(live, "em1 empty")
+        sent = await _send(live, "PUT", ROUTE.format(epic), body=_body(0), signed=None)
+        assert sent.status_code == 200, sent.text
+        assert (sent.json()["epic_contract"], sent.json()["changed"]) == (None, [])
+        assert _stored(live, epic) is None and _changes(live, epic) == []
+
+    async def test_a_null_list_in_the_store_reads_as_no_checks(self, live):
+        """EM-1. The column takes NULL. Each reader gives an empty list, and a
+        save over it works."""
+        epic = _epic(live, "em1 null")
+        live.seeder.one("INSERT INTO pm_epic_contracts (task_id, outcome, acceptance)"
+                        " VALUES (CAST(:t AS uuid), 'Old.', NULL) RETURNING task_id", t=epic)
+        assert _stored(live, epic).acceptance is None
+        got = await _send(live, "GET", ROUTE.format(epic), signed=None)
+        assert got.json()["epic_contract"]["acceptance"] == []
+        task = await _send(live, "GET", f"/projects/tasks/{epic}", signed=None)
+        assert task.status_code == 200, task.text
+        assert task.json()["epic_contract"]["acceptance"] == [] and "rollup" in task.json()
+        for tool in ("get_task", "get_task_context"):
+            read = await _mcp(live, "write", tool, {"task_id": epic})
+            assert read["isError"] is False, read
+            assert read["structuredContent"]["epic_contract"]["acceptance"] == []
+        saved = await _send(live, "PUT", ROUTE.format(epic),
+                            body=_body(0, outcome="New."), signed=None)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["changed"] == ["epic_outcome"]
 
     async def test_a_check_needs_its_own_text(self, live):
         epic = _epic(live, "sp8 check text")

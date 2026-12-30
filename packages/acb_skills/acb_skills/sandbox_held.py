@@ -46,6 +46,7 @@ from typing import Any
 
 import httpx
 from acb_common import get_logger
+from acb_common.gateway_path import gateway_path
 from acb_common.settings import internal_auth_headers
 
 from acb_skills.memory_tools import run_member_address
@@ -154,7 +155,7 @@ async def _call(path: str, body: dict[str, Any], member: str) -> httpx.Response:
     headers = {**internal_auth_headers(), "Content-Type": "application/json",
                "X-User-Email": member}
     async with _client() as client:
-        return await client.post(path, json=body, headers=headers)
+        return await client.post(gateway_path(path), json=body, headers=headers)
 
 
 async def _next_card(run_id: str, member: str) -> dict[str, Any] | None:

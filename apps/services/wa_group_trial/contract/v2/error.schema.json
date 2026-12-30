@@ -19,7 +19,12 @@
         "busy",
         "store",
         "answered",
-        "unsure"
+        "unsure",
+        "off",
+        "not_linked",
+        "sent",
+        "too_soon",
+        "day_limit"
       ]
     }
   }

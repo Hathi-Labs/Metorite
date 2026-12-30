@@ -358,6 +358,7 @@ import math
 import re
 import time
 import uuid
+from collections import Counter
 from collections.abc import (
     AsyncIterator,
     Awaitable,
@@ -1208,6 +1209,13 @@ class WriterOnly(AccessDenied):
     object and the module, and never a record."""
 
     code = "writer_only"
+
+
+class ParentDenied(FieldError):
+    """SHARE-1a. A child write whose parent record the viewer cannot change
+    (:func:`_no_change_right`). It stays a :class:`FieldError`, and its text names
+    the parent object. SHARE-1c-1: the door gives a chat no such name, so it needs
+    to know this refusal from the refusal of a value."""
 
 
 class RecordChanged(ObjectStoreError):
@@ -4404,6 +4412,179 @@ async def record_places(db: Any, ids: Sequence[str]) -> list[RecordPlace]:
     return [RecordPlace(str(r[0]), str(r[1]), str(r[2]), str(r[3])) for r in rows]
 
 
+# --- the links of a CRM merge (BRAIN-12a) ----------------------------------------
+#
+# A merge of two CRM records moves each relation value that names the record that
+# goes. ``routes/crm/merge.py`` is the one caller, in the transaction of the merge. The
+# spec is ``project-docs/specs/ai_studio_rows/BRAIN-12.md``. No rule, no formula and no
+# access rule runs, and no event starts, as for each other row that a merge moves.
+
+#: The time of the count, and of the move, over all apps of the org. The Undo has twice
+#: this time, so a merge that fits can go back on a slower box too.
+CORE_LINK_BUDGET_S = 5.0
+_NO_ROW_BY_ROW_SQL = (
+    "SELECT set_config('enable_nestloop', 'off', true), set_config('jit', 'off', true)")
+_CORE_LINK_TIMEOUT = "The apps hold too many records to move their links in time."
+
+
+def _core_link_fields(target: str) -> str:
+    """Each relation field of the bound org that names *target*, by any spelling.
+    A lines relation holds no value."""
+    names = ", ".join(f"'{s}'" for s in (
+        target, *(a for a, t in CORE_TARGET_ALIASES.items() if t == target)))
+    return (
+        "f AS MATERIALIZED (SELECT f.object_id, f.key, f.hot, o.append_only "
+        "FROM studio_object_fields f JOIN studio_objects o "
+        "ON o.organization_id = f.organization_id AND o.id = f.object_id "
+        f"WHERE f.organization_id = {_BOUND_ORG} AND f.type = 'relation' "
+        f"AND f.spec ->> 'lines' IS NULL AND f.spec ->> 'to' IN ({names}))"
+    )
+
+
+#: The objects of the fields ``f``. Each step names them, so its time follows these objects
+#: and not all the apps of the org. ⚠️ Keep such an array short. Where Postgres uses no
+#: index, it tests each row against each item. So no array of the records is here.
+_CORE_LINK_OBJECTS = "ANY(ARRAY(SELECT f.object_id FROM f WHERE NOT f.append_only))"
+#: The records of the fields ``f`` whose value holds the id ``:hex`` somewhere. It is a
+#: quick first test on the text. The next step reads each item.
+_CORE_LINK_ROWS = (
+    "FROM f JOIN studio_records r "
+    f"ON r.organization_id = {_BOUND_ORG} AND r.object_id = f.object_id "
+    "AND r.object_id = ANY(ARRAY(SELECT f.object_id FROM f)) "
+    "AND replace(lower((r.data -> f.key)::text), '-', '') LIKE '%' || :hex || '%' "
+)
+#: The items of one value, and whether each one names ``:hex``. The fold of the id is
+#: the one of :func:`relation_links_sql`, so capitals and an id with no dashes match.
+_CORE_LINK_ITEMS = (
+    "(SELECT v.one, v.i, "
+    "COALESCE(replace(lower(v.one ->> 'id'), '-', '') = :hex, false) AS hit "
+    "FROM jsonb_array_elements(CASE jsonb_typeof(r.data -> f.key) WHEN 'array' "
+    "THEN r.data -> f.key ELSE jsonb_build_array(r.data -> f.key) END) "
+    "WITH ORDINALITY AS v(one, i))"
+)
+
+
+def _count_core_links_sql(target: str) -> str:
+    return (
+        f"WITH {_core_link_fields(target)} "
+        "SELECT count(DISTINCT r.id) FILTER (WHERE NOT f.append_only), "
+        f"count(DISTINCT r.id) FILTER (WHERE f.append_only) {_CORE_LINK_ROWS}"
+        f"WHERE EXISTS (SELECT 1 FROM {_CORE_LINK_ITEMS} x WHERE x.hit)"
+    )
+
+
+def _move_core_links_sql(target: str) -> str:
+    """The move, in one statement: the records, their hot rows and their history. With
+    ``:only`` it changes at most ``n`` items of each named value, the last ones first.
+    A value past the size of a record stays as it is.
+
+    ⚠️ No step joins ``hit`` or ``rec`` to another one of these sets. Postgres has no
+    statistics on them, so it took a nested loop, and the time grew with the square of
+    the links. Each step reads what it needs from the ``RETURNING`` of ``rec``."""
+    return (
+        f"WITH {_core_link_fields(target)}, "
+        "w AS (SELECT * FROM jsonb_to_recordset(CAST(:only AS jsonb)) "
+        "AS w(o uuid, c text, r uuid, n int)), "
+        "hit AS (SELECT r.object_id, r.id, f.key, f.hot, r.data -> f.key AS was, x.now, x.n "
+        f"{_CORE_LINK_ROWS}"
+        "LEFT JOIN w ON w.o = r.object_id AND w.c = f.key AND w.r = r.id "
+        "CROSS JOIN LATERAL (SELECT CASE jsonb_typeof(r.data -> f.key) WHEN 'array' "
+        "THEN jsonb_agg(z.now ORDER BY z.i) ELSE jsonb_agg(z.now) -> 0 END AS now, "
+        "count(*) FILTER (WHERE z.moves) AS n FROM (SELECT y.i, y.moves, CASE WHEN y.moves "
+        "THEN jsonb_build_object('id', CAST(:new AS text)) ELSE y.one END AS now FROM ("
+        "SELECT x.one, x.i, x.hit AND (:every OR "
+        "count(*) FILTER (WHERE x.hit) OVER (ORDER BY x.i DESC) <= w.n) AS moves "
+        f"FROM {_CORE_LINK_ITEMS} x) y) z) x "
+        "WHERE NOT f.append_only AND x.n > 0 "
+        "AND (:every OR w.r IS NOT NULL)), "
+        "one AS (SELECT object_id, id, jsonb_object_agg(key, now) AS now, "
+        "jsonb_object_agg(key, n) AS moved, array_agg(key) FILTER (WHERE hot) AS hot, "
+        "jsonb_object_agg(key, jsonb_build_object('old', was, 'new', now)) AS changes "
+        "FROM hit GROUP BY object_id, id), "
+        "rec AS (UPDATE studio_records r SET data = r.data || one.now, updated_by = :actor, "
+        f"updated_at = now() FROM one WHERE r.organization_id = {_BOUND_ORG} "
+        f"AND r.object_id = {_CORE_LINK_OBJECTS} "
+        "AND r.object_id = one.object_id AND r.id = one.id "
+        f"AND octet_length((r.data || one.now)::text) <= {MAX_RECORD_BYTES} "
+        "RETURNING r.object_id, r.id, one.moved, one.hot, one.changes), "
+        "warm AS (UPDATE studio_record_hot t SET v_text = :new "
+        "FROM rec CROSS JOIN LATERAL unnest(rec.hot) AS k(key) "
+        f"WHERE t.organization_id = {_BOUND_ORG} AND t.object_id = {_CORE_LINK_OBJECTS} "
+        "AND t.field_key = ANY(ARRAY(SELECT f.key FROM f WHERE f.hot)) "
+        "AND t.object_id = rec.object_id AND t.record_id = rec.id "
+        "AND t.field_key = k.key RETURNING 1), "
+        "told AS (INSERT INTO studio_record_changes (object_id, record_id, op, actor, changes) "
+        "SELECT object_id, id, 'update', :actor, changes FROM rec RETURNING 1) "
+        "SELECT rec.object_id::text, m.key, rec.id::text, CAST(m.value AS int) "
+        "FROM rec CROSS JOIN LATERAL jsonb_each_text(rec.moved) AS m(key, value) "
+        "ORDER BY 1, 2, 3"
+    )
+
+
+@asynccontextmanager
+async def _core_link_time(db: Any, budget: float) -> AsyncIterator[_Timed]:
+    """The time limit, with nested loops and the compiler off for the statements inside.
+
+    ⚠️ After a large import, the statistics of ``studio_records`` are old. Postgres then
+    expects one record and takes a nested loop over thousands of them, so 2,500 links ran
+    past 15 seconds. A hash join or a merge join reads each table once, with any
+    statistics. A step that only a nested loop can do then has a fine of 1e10 in its price,
+    and Postgres would compile the statement for that, so ``jit`` is off too. A failure
+    rolls the SAVEPOINT back, and the settings with it. ⚠️ See :data:`_LATE_PLAN_SQL` for
+    the binds."""
+    async with _time_limit(db, _clock() + budget, _CORE_LINK_TIMEOUT) as timed:
+        await timed.execute(text(_NO_ROW_BY_ROW_SQL), {})
+        yield timed
+        await timed.execute(text("SET LOCAL enable_nestloop TO DEFAULT"), {})
+        await timed.execute(text(_LATE_PLAN_END_SQL), {})
+
+
+def _crm_target(target: str) -> str:
+    if target not in CORE_CRM_TARGETS:
+        raise ObjectStoreError("target must be a CRM record kind")
+    return target
+
+
+async def count_core_links(db: Any, target: str, ident: str) -> tuple[int, int]:
+    """BRAIN-12a. ``(moves, stays)``: the records of the bound org that link to the CRM
+    record *ident*, and the ones of them that can never change (append-only). Counts
+    only, over all apps, so it is for a CRM admin. Raises ``QueryError`` at
+    :data:`CORE_LINK_BUDGET_S`."""
+    sql, args = _count_core_links_sql(_crm_target(target)), {"hex": uuid.UUID(ident).hex}
+    async with _core_link_time(db, CORE_LINK_BUDGET_S) as timed:
+        row = (await timed.execute(text(sql), args)).one()
+    return int(row[0]), int(row[1])
+
+
+async def move_core_links(db: Any, actor: str, target: str, old: str, new: str, *,
+                          only: Sequence[Mapping[str, Any]] | None = None,
+                          ) -> list[dict[str, Any]]:
+    """BRAIN-12a. Point each link to the CRM record *old* at *new*, in the bound org.
+
+    It answers ``{"o": <object>, "c": <field key>, "ids": [<record>, ...]}`` for each
+    field. A record is in ``ids`` once for each item that moved. *only* is such a list:
+    the Undo gives it, and then no other link moves, and no more items than it names.
+
+    A record of an append-only object stays. The history of each other record gets one
+    row, with *actor*. It takes the org lock, as each write does, and the caller holds
+    its CRM rows already. Raises :class:`StoreBusy`, and ``QueryError`` at
+    :data:`CORE_LINK_BUDGET_S`, or at twice that time for an Undo."""
+    who, sql = _actor(actor), _move_core_links_sql(_crm_target(target))
+    wanted = None if only is None else json.dumps([
+        {"o": m["o"], "c": m["c"], "r": rid, "n": n}
+        for m in only for rid, n in Counter(m["ids"]).items()])
+    budget = CORE_LINK_BUDGET_S * (1 if only is None else 2)
+    await _lock_org(db)
+    async with _core_link_time(db, budget) as timed:
+        rows = (await timed.execute(text(sql), {
+            "hex": uuid.UUID(old).hex, "new": str(uuid.UUID(new)), "actor": who,
+            "only": wanted, "every": only is None})).all()
+    out: dict[tuple[str, str], list[str]] = {}
+    for oid, key, rid, n in rows:
+        out.setdefault((oid, key), []).extend([rid] * int(n))
+    return [{"o": oid, "c": key, "ids": ids} for (oid, key), ids in out.items()]
+
+
 async def read_records_by_id(db: Any, object_id: str, ids: Sequence[str], *, package_id: str,
                              viewer: Viewer, budget_s: float) -> list[Record]:
     """BRAIN-7. The records *ids* of one object as *viewer* reads them, at
@@ -4425,6 +4606,88 @@ async def read_records_by_id(db: Any, object_id: str, ids: Sequence[str], *, pac
         sql = _scoped(_GET_RECORDS_SQL, _GET_RECORDS_SCOPED_SQL, view.scope, binds)
         rows = (await timed.execute(text(sql), binds)).all()
     return [view.shown(_record(r)) for r in rows]
+
+
+#: BRAIN-10c. The rows of one object that get their exact distance. In a mailbox of 57,366 vectors,
+#: the 80 nearest by the bits held 119 of the 120 exact hits (``find_engine.md`` §3.2).
+NEAREST_ROWS = 100
+#: ``near`` ranks each vector of ONE object by its bits (migration 885), and it opens no vector and no
+#: text. The row rule and the stored level are inside it, so 200 closed records hide no open one.
+#: Then only the rows of ``near`` get their exact distance and the md5 of their text of now.
+_NEAREST_SQL = (
+    "WITH near AS MATERIALIZED (SELECT v.record_id, v.field_key FROM studio_record_vectors v "
+    f"JOIN studio_object_fields f ON f.organization_id = {_BOUND_ORG} "
+    f"AND f.object_id = v.object_id AND f.key = v.field_key AND {_VECTOR_FIELD} "
+    f"WHERE v.organization_id = {_BOUND_ORG} AND v.object_id = CAST(:oid AS uuid) "
+    f"AND v.field_key = ANY(CAST(:keys AS text[])) AND v.bits IS NOT NULL AND {_IN_PACKAGE}"
+    "{rule} ORDER BY v.bits <~> CAST(binary_quantize(CAST(:vec AS vector)) AS bit(1536)), "
+    f"v.record_id, v.field_key LIMIT {NEAREST_ROWS}), "
+    "far AS MATERIALIZED (SELECT n.record_id, n.field_key, e.content_md5, "
+    "e.embedding <=> CAST(:vec AS vector) AS far FROM near n CROSS JOIN LATERAL ("
+    "SELECT v.content_md5, v.embedding FROM studio_record_vectors v "
+    f"WHERE v.organization_id = {_BOUND_ORG} AND v.object_id = CAST(:oid AS uuid) "
+    "AND v.record_id = n.record_id AND v.field_key = n.field_key LIMIT 1) AS e) "
+    "SELECT n.record_id::text, n.field_key, n.far FROM far n "
+    f"CROSS JOIN {_text_of('CAST(:oid AS uuid)', 'n.record_id', 'n.field_key')} "
+    "WHERE n.far <= :max_far AND n.content_md5 = md5(t.words) "
+    "ORDER BY n.far, n.record_id, n.field_key LIMIT :n"
+)
+_NEAREST_ALL_SQL = _NEAREST_SQL.replace("{rule}", "")
+_NEAREST_SCOPED_SQL = _NEAREST_SQL.replace(
+    "{rule}", " AND " + _ACCESS_ROW_SQL.replace("studio_records.id", "v.record_id"))
+_HAS_VECTOR_SQL = (
+    f"SELECT EXISTS (SELECT 1 FROM studio_record_vectors WHERE organization_id = {_BOUND_ORG} "
+    "AND object_id = ANY(CAST(:oids AS uuid[])) AND embedding IS NOT NULL)"
+)
+
+
+@dataclass(frozen=True)
+class NearRecord:
+    """BRAIN-10c. One record near a vector: the field that matched, and its cosine distance."""
+
+    record_id: str
+    key: str
+    distance: float
+
+
+async def has_vectors(db: Any, object_ids: Sequence[str]) -> bool:
+    """BRAIN-10c. True when one of the objects holds a vector. It reads no record."""
+    return bool(object_ids) and bool((await db.execute(
+        text(_HAS_VECTOR_SQL), {"oids": [_uuid(i, "object_id") for i in object_ids]})).scalar_one())
+
+
+async def nearest_records(db: Any, object_id: str, vector: Sequence[float], keys: Collection[str], *,
+                          package_id: str, viewer: Viewer, limit: int, max_distance: float,
+                          budget_s: float) -> list[NearRecord]:
+    """BRAIN-10c. At most *limit* records of one object that *viewer* reads, the nearest to
+    *vector* first, by the fields *keys* and no farther than *max_distance*. It gives ids only, and
+    :func:`read_records_by_id` gives the values.
+
+    A key that some record hides from the viewer is not asked (``_View.maybe_hidden``), because a
+    hit would tell its value. The row rule, the stored level and the md5 of the text of now are in
+    the one statement. It runs in a SAVEPOINT under *budget_s* seconds, as :func:`query_records`."""
+    who = _check_viewer(viewer)
+    oid, pid = _uuid(object_id, "object_id"), _uuid(package_id, "package_id")
+    vec = [float(x) for x in vector]
+    if len(vec) != VECTOR_DIMS or not all(map(math.isfinite, vec)) or not any(vec) or limit < 1:
+        return []
+    span = min(studio_query.TIMEOUT_MS / 1000, max(0.0, float(budget_s)))
+    async with _time_limit(db, _clock() + span) as timed:
+        view = await _view(timed, oid, pid, who)
+        if view is None or not view.scope.reads:
+            return []
+        asked = sorted(set(keys) - view.maybe_hidden() - view.restricted)
+        if not asked:
+            return []
+        # A record has at most one row for each key, so this holds *limit* records.
+        binds: dict[str, Any] = {"oid": oid, "pid": pid, "keys": asked, "vec": json.dumps(vec),
+                                 "max_far": float(max_distance), "n": limit * len(asked)}
+        sql = _scoped(_NEAREST_ALL_SQL, _NEAREST_SCOPED_SQL, view.scope, binds)
+        rows = (await timed.execute(text(sql), binds)).all()
+    best: dict[str, NearRecord] = {}
+    for rid, key, far in rows:
+        best.setdefault(str(rid), NearRecord(str(rid), str(key), float(far)))
+    return list(best.values())[:limit]
 
 
 async def update_record(db: Any, actor: str, object_id: str, record_id: str,
@@ -6384,7 +6647,7 @@ def _no_change_right(batch: _Batch, via: str, parent: str) -> Exception:
     newer version declares gives :class:`AccessChanged`, so no text names it."""
     if batch.viewer.installed is not None and parent not in batch.viewer.installed:
         return AccessChanged(parent)
-    return FieldError(via, f"Field `{via}` names no `{parent}` record that you can change.")
+    return ParentDenied(via, f"Field `{via}` names no `{parent}` record that you can change.")
 
 
 def _line_parents_of(batch: _Batch) -> dict[tuple[str, str], dict[str, tuple[int, str]]]:
@@ -7708,6 +7971,166 @@ async def apply_writes(db: Any, actor: str, *, package_id: str,
     how = _via(via)
     module = _logic_name(logic_module, "logic_module")
     return await _apply_batch(db, who, pid, _clean_writes(writes), seen, how, module)
+
+
+# --- the access of a write, before the write (SHARE-1c-1) -----------------------
+#
+# A chat asks first and writes later. The ask must refuse a write that the roles do
+# not give, and it must tell the chat nothing more. So `check_write_access` asks the rules
+# of the roles that `_run_steps` asks, on the same helpers, and nothing else.
+
+
+def _held_for_access(batch: _Batch, row: StudioObject, sources: Mapping[str, Scope]) -> _Held:
+    """The object *row* as :func:`_lock_objects` holds it, with no lock, for the
+    rules of the roles. ``no_right`` gives the hidden keys, and the object takes no
+    ``withheld`` key, so a value that only the surface withholds blocks no write. A
+    changed access raises ``AccessChanged``."""
+    scope, rules = object_scope(batch.viewer, row), tuple(row.constraints)
+    held = _Held(row.name, list(row.fields), rules, scope=scope,
+                 tainted=rollup_hidden(rules, sources))
+    hidden = held.view().no_right()
+    readers = [r for _, _, r in batch.rollups if r.source == row.name]
+    return replace(held, blocked=blocked_keys(scope, rules, hidden, readers),
+                   taint=tainted_rules(scope, rules, hidden))
+
+
+async def _records_for_access(timed: _Timed, batch: _Batch) -> None:
+    """The RAW record of each update and each delete, as a mark of *batch*. A row
+    rule can read a key that the chat does not show, so no mark is a shown record.
+    One statement for each object. A record that the viewer cannot read is not
+    found. For a line it is a denied save, because the text of a line names a key."""
+    wanted: dict[str, dict[str, int]] = {}
+    for i, step in enumerate(batch.steps):
+        if step.record_id is not None:
+            wanted.setdefault(step.object_id, {}).setdefault(step.record_id, i)
+    for oid, ids in sorted(wanted.items()):
+        scope = batch.objects[oid].scope
+        assert scope is not None
+        binds: dict[str, Any] = {"oid": oid, "pid": batch.pid, "rids": sorted(ids)}
+        sql = _scoped(_GET_RECORDS_SQL, _GET_RECORDS_SCOPED_SQL, scope, binds)
+        found = {r.id: r.data for r in map(_record, (await timed.execute(text(sql), binds)).all())}
+        for rid, index in ids.items():
+            if rid in found:
+                batch.marks[(oid, rid)] = _Mark(oid, index, found[rid], found[rid])
+            elif batch.steps[index].parent is None:
+                raise RecordNotFound("This package holds no such record.")
+            else:
+                raise AccessDenied(_BLOCKED.format(name=batch.objects[oid].name))
+
+
+def _check_step_access(batch: _Batch, index: int, step: Write) -> None:
+    """The rules of the roles for one write of :func:`check_write_access`: the row rule on
+    the raw record, the closed keys, the blocked keys and the parent of a line.
+    ⚠️ It compares no sent value with a stored value."""
+    held = batch.objects[step.object_id]
+    scope = held.scope
+    assert scope is not None
+    denied = AccessDenied(_BLOCKED.format(name=held.name))
+    mark = None if step.record_id is None else batch.marks[(step.object_id, step.record_id)]
+    before = None if mark is None else mark.before
+    _check_row(held, before)
+    if step.op == "delete":
+        assert before is not None
+        _check_delete(batch, held, before)
+        return
+    data = dict(step.data or {})
+    # A closed key refuses the write whatever it holds, so the answer follows no value.
+    if (set(data) | set(step.lines)) & scope.closed_keys():
+        raise denied
+    link = _link(batch, step)
+    if mark is not None:
+        if link is not None:
+            _check_line_of(held, link[0], link[1], before)
+        prior = mark.after or {}
+        mark.after = {**prior, **data}
+        named = set(data) | set(step.lines)
+        # As `_check_write`: the keys that each role of this record hides, before and after.
+        hides = scope.unwritable(prior) | scope.unwritable(mark.after)
+    else:
+        named = _sent(held, drop_blank_texts(held.fields, data)) | set(step.lines)
+        if link is not None:
+            # The store fills the link of a new line, after its check of a hidden key.
+            named.add(link[0].via)
+            if link[0].via in scope.write_hides():
+                raise denied
+        elif step.object_id in batch.lines:
+            batch.marks[(step.object_id, f"new:{index}")] = _Mark(
+                step.object_id, index, None, data)
+        if scope.write_problem(None, data) is not None:
+            raise denied
+        hides = scope.unwritable(data)
+        batch.made[index] = f"new:{index}"
+    if named & (hides | held.blocked):
+        raise denied
+
+
+async def check_write_access(db: Any, *, package_id: str, writes: Sequence[Write],
+                             viewer: Viewer) -> None:
+    """SHARE-1c-1. Say if the roles of *viewer*, who does not own the package, give
+    the batch *writes* of :func:`apply_writes`. It answers None, or it raises. It
+    writes nothing and it takes no lock.
+
+    The door asks it for a chat, before a card opens and again at the spend. It
+    tests, on the helpers of :func:`_run_steps`:
+
+    * the write right on each object of the batch, so on the object of each line
+    * the row rule, on the RAW record of an update or a delete, and on the sent
+      record of a create
+    * each named key that no write of the viewer sets (``Scope.closed_keys``), and
+      each one that a rule over unread data blocks (``blocked_keys``)
+    * each named key that each role which writes THIS record hides (``Scope.unwritable``)
+    * the parent record of each line, the old one and the new one
+    * the two options of an object: a change of an append-only one, and each write of
+      one that a logic module writes (:func:`option_refusal`)
+
+    Each refusal is :class:`AccessDenied`, or its subclass for an option. A record that the viewer cannot read is
+    :class:`RecordNotFound`, and a changed access is ``AccessChanged``.
+
+    ⚠️ It is no dry run. It runs no formula, no ``unique``, no ``range`` and no
+    roll-up, and it compares no sent value with a stored value. So an ask tells a
+    chat nothing about a value that it cannot read. The write finds each other
+    refusal: a type, a rule, a write that moves the record out of the rights of the
+    viewer, and a parent that only a roll-up names."""
+    seen = _check_viewer(viewer)
+    pid = _uuid(package_id, "package_id")
+    steps = _clean_writes(writes)
+    if seen.installed is None:
+        raise AccessDenied(_BLOCKED.format(name="this app"))
+    rows = await list_objects(db, pid)
+    by_id = {o.id: o for o in rows}
+    batch = _Batch(seen.email, pid, steps, seen)
+    for i, step in enumerate(steps):
+        batch.index = i
+        if step.object_id not in by_id:
+            raise RecordNotFound("This package holds no such object.")
+        batch.names[by_id[step.object_id].name] = step.object_id
+    batch.rollups = [(o.id, o.name, r) for o in rows for r in o.constraints
+                     if r.kind == ROLLUP and r.source in batch.names]
+    sources = source_scopes(seen, rows)
+    stepped = {s.object_id for s in steps}
+    for oid in sorted(stepped | {parent for parent, _, _ in batch.rollups}):
+        held = batch.objects[oid] = _held_for_access(batch, by_id[oid], sources)
+        if oid in stepped and (held.scope is None or not held.scope.writes):
+            raise AccessDenied(_BLOCKED.format(name=held.name))
+    for step in steps:
+        # OPM-1a: after the scope of each object, as `_lock_objects` does. A module
+        # writes each record of its object, and an append-only object takes a create.
+        row = by_id[step.object_id]
+        refused = option_refusal(row)
+        if refused is not None and (row.writer is not None or step.op != "create"):
+            raise refused
+    _block_children(batch)
+    await _find_lines(db, batch)
+    deadline = _clock() + studio_query.TIMEOUT_MS / 1000
+    async with _time_limit(db, deadline) as timed:
+        await _records_for_access(timed, batch)
+    for i, step in enumerate(steps):
+        batch.index = i
+        _check_step_access(batch, i, step)
+    try:
+        await _check_line_rights(db, batch, deadline)
+    except ParentDenied:
+        raise AccessDenied(_BLOCKED.format(name="this app")) from None
 
 
 async def _one_write(db: Any, who: str, package_id: str, write: Write,

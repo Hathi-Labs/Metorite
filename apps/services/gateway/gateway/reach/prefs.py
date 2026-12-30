@@ -1,7 +1,7 @@
 """``user_settings.reach_prefs``: how Reach may reach one member.
 
 Spec: ``project-docs/specs/proactive_reach.md`` §14. Migration
-``880_user_settings_reach_prefs.sql``. This module is the ONE reader and the
+``895_user_settings_reach_prefs.sql``. This module is the ONE reader and the
 ONE writer of the column. NDG-6 stores the key ``paused_until`` (§19.4,
 ``reach/pause.py``).
 

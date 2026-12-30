@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The plain answer of the direct door: is the sender a linked member of this org",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "person"
+  ],
+  "properties": {
+    "person": {
+      "enum": [
+        "linked",
+        "none"
+      ]
+    }
+  }
+}

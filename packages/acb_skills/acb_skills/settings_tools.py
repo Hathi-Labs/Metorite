@@ -67,6 +67,7 @@ from typing import Any, Literal
 import httpx
 from acb_common import get_logger
 from acb_common.brand import branded
+from acb_common.gateway_path import gateway_path
 from acb_common.paging import PAGE_MAX, paged
 from acb_common.settings import internal_auth_headers
 
@@ -180,7 +181,7 @@ async def _call(method: str, path: str, member: str, body: Any = None) -> tuple[
     try:
         async with httpx.AsyncClient(base_url=_gateway_url(), transport=_transport(),
                                      timeout=TIMEOUT_S) as client:
-            resp = await client.request(method, path, headers=headers, json=body)
+            resp = await client.request(method, gateway_path(path), headers=headers, json=body)
     except Exception as exc:
         _log.warning("settings_tools.request_failed", error=type(exc).__name__)
         return 0, None
