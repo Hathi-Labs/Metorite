@@ -121,6 +121,7 @@ from gateway.routes.projects.cycles import detach_moved_tasks
 from gateway.routes.projects.due_day import not_overdue_sql, overdue_sql
 from gateway.routes.projects.filters import BOUND_ORG_SQL
 from gateway.routes.projects.notifications import project_audience
+from gateway.routes.projects.project_history import history_allowed
 from gateway.routes.projects.scope import tree_facts
 from gateway.routes.projects.tasks import _narrow_agent_body
 from gateway.routes.projects.team_scope import TeamScope, TeamsReach, resolve_team_scope
@@ -766,6 +767,10 @@ async def get_tree(
     _attach_progress(roots, counts)
     personal_roots = _nest(personal)
     _attach_progress(personal_roots, counts)
+    # LOG-1 (§3.8a.10): the key opens the history line and its menu entry. A
+    # dark org gets no key, and so the answer that it got before.
+    if history_allowed(getattr(user, "organization_id", None)):
+        facts = {**facts, "history": True}
     # WS-64 PJM-2 and PJM-3: `members_on`, and `scope` for a person who can see
     # each project. Empty with the flag off.
     return {"rows": roots, "total": len(nodes), "personal": personal_roots, **facts}

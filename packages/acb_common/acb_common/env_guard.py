@@ -590,6 +590,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # An update reaches each member who sees the project, so a tenant must not
     # open it for another org.
     "PROJECTS_UPDATES_ORGS",
+    # WS-39 LOG-1: PROJECTS_HISTORY_ORGS opens the history of a project for an
+    # org. A tenant must not open it for another org, so only the operator
+    # writes it.
+    "PROJECTS_HISTORY_ORGS",
     # SP-8a: EPIC_CONTRACT_ORGS opens the contract of an epic for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "EPIC_CONTRACT_ORGS",
