@@ -298,7 +298,7 @@ def test_r8_a_hit_carries_the_rules_of_the_version_that_the_member_runs(
         world, monkeypatch) -> None:
     """Task 6984. The owner gets the rules of the live version, and a viewer those of the
     installed one. An org off ``STUDIO_APP_INDEX_ORGS`` gets none.
-    Mutations: drop ``rules=`` in ``search_records``, or in ``sources._studio`` -> red."""
+    Mutations: drop ``rules=`` in ``search._found``, or in ``sources._studio_hit`` -> red."""
     def ruled(mid: str, words: str) -> dict[str, Any]:
         return {**_manifest(mid), "skill": {
             "description": "Notes.", "instructions": words, "actions": ["find"]}}
