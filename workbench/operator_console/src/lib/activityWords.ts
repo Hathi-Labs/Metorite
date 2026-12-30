@@ -44,6 +44,7 @@ export const ACTION_WORDS: Record<string, string> = {
   "app.connect": "Connected Aroh",
   "app.disconnect": "Disconnected Aroh",
   "member.add": "Added a member",
+  "member.domain_join": "Joined by domain",
   "member.make_owner": "Made a member the owner",
   "member.remove": "Removed a member",
   "key.issue": "Issued an API key",

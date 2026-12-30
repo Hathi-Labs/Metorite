@@ -379,6 +379,12 @@ DELEGATED_ROUTERS: dict[str, dict[str, str]] = {
             "gets 422 (`test_my_day_state.py::TestTheBodyContract`, "
             "`test_my_day_state_r8.py::TestTheTenancyBoundary`)."
         ),
+        "/shell/feed/open-chat": (
+            "NDG-3. `item_chat._require_on` answers 404 with ITEM_CHAT_ORGS off, for "
+            "a signed agent, and without `feature:chat`. The item is read again with "
+            "the providers of `/shell/feed`, each behind its own app's gate. Fence: "
+            "tests/unit/test_item_chat_r8.py."
+        ),
         "/shell/feed/decide-measure": (
             "WS-58 MD-6a-3. It needs `ADMIN_PERMISSION` through "
             "`require_permission`, and a member without it gets 403 "
