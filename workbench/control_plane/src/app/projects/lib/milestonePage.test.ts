@@ -304,3 +304,10 @@ describe("what the page holds back and asks", () => {
   });
 });
 
+describe("the card with the flag off", () => {
+  it("keeps a new roll-up only when it is, or was, a milestone's", () => {
+    const card = readFileSync(join(__dirname, "..", "components", "TaskBody.tsx"), "utf-8");
+    expect(card).toContain("isMilestoneRollup(next) || isMilestoneRollup(held) ? next : held");
+  });
+});
+
