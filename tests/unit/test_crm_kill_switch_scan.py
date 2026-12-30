@@ -38,6 +38,8 @@ _SWITCHES = frozenset({
     "crm_targets_orgs",
     # CRX rung 6b: the list of the merge of two records.
     "crm_merge_orgs",
+    # BRAIN-12a: the list of the merges that move the links of the Studio apps.
+    "crm_merge_app_links_orgs",
     # CRX rung 10c: the list of the points of a lead.
     "crm_lead_points_orgs",
     # CRX rung 10f-1: the list of the prices of the products.

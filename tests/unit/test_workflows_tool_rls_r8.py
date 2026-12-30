@@ -19,7 +19,9 @@ patches ``_get_db`` or ``tenant_session``. The tools run the REAL service.
 * the run's own org lists and runs its own workflows;
 * another org's workflow is never listed, run, or reported;
 * no bound org refuses, and reads nothing;
-* the tools take no org argument, so tool input cannot choose the tenant.
+* the tools take no org argument, so tool input cannot choose the tenant;
+* a chat's run starts by the id and in the version of the card, and a publish
+  or a rename while the card waits never changes what runs (task 6820).
 
 Mutations this suite catches (R7):
 
@@ -44,6 +46,7 @@ import json
 import os
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -89,6 +92,7 @@ _APP_PW = "wfrls_scratch_pw"
 #: The same name in both orgs. Under the old unbound read with BYPASSRLS this
 #: was "ambiguous". Under the bound read each org sees exactly its own.
 _SHARED = "Lead intake"
+_MEMBER = "ana@acme.test"
 
 
 def _node(nid: str, ntype: str, config: dict | None = None) -> dict:
@@ -242,6 +246,28 @@ def proposals(monkeypatch):
     return filed
 
 
+@pytest.fixture(autouse=True)
+def cards(monkeypatch):
+    """Task 6820: each call is a call of a verified member, who says yes to
+    each card. ``on_card`` runs while the card waits. The real card:
+    ``test_run_workflow_card.py``."""
+    from acb_common import bind_run_context, clear_run_context
+    from acb_skills import ask_tools
+
+    out = SimpleNamespace(shown=[], on_card=None)
+
+    async def _yes(title, detail="", context="", **kw):
+        out.shown.append({"title": title, "detail": detail, "context": context, **kw})
+        if out.on_card is not None:
+            out.on_card()
+        return True
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", _yes)
+    bind_run_context(user=_MEMBER, member_verified=True)
+    yield out
+    clear_run_context()
+
+
 async def _drain_runs() -> None:
     """Let every run task of this loop finish before the engine goes."""
     tasks = [t for t in asyncio.all_tasks()
@@ -350,7 +376,89 @@ def test_run_workflow_runs_the_run_orgs_workflow_to_the_end(promoted):
     assert _runs(promoted, promoted.wf[("B", _SHARED)]) == []
 
 
-def test_run_workflow_cannot_reach_another_orgs_workflow_by_id(promoted):
+def _version(promoted, workflow_id: str, version: int) -> None:
+    """A publish of another live version, as the admin role."""
+    with promoted.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO workflow_versions (workflow_id, version, serialized, "
+            "published_by, organization_id) SELECT workflow_id, :v, serialized, "
+            "published_by, organization_id FROM workflow_versions "
+            "WHERE workflow_id = CAST(:w AS uuid) AND version = 1 "
+            "ON CONFLICT DO NOTHING"), {"w": workflow_id, "v": version})
+        c.execute(text(
+            "UPDATE workflows SET latest_version = :v WHERE id = CAST(:w AS uuid)"),
+            {"w": workflow_id, "v": version})
+
+
+def test_the_card_waits_before_any_run_row_exists(promoted, cards):
+    """Task 6820. The row count comes from the real table, while the card waits."""
+    from orchestrator import workflow_tools
+
+    target = promoted.wf[("A", _SHARED)]
+    before = len(_runs(promoted, target))
+    at_card: list[int] = []
+    cards.on_card = lambda: at_card.append(len(_runs(promoted, target)))
+
+    async def body():
+        return await workflow_tools.run_workflow(_SHARED, '{"body": "x"}', wait_seconds=20)
+
+    out = _as_run(promoted, promoted.org_a, body)
+    assert "succeeded" in out, out
+    assert at_card == [before] and len(_runs(promoted, target)) == before + 1
+    (card,) = cards.shown
+    assert card["responder"] == _MEMBER
+    assert card["context"] == (
+        "Workflow: Lead intake\nVersion: 1\nInput:\n- body: x\nEnd of the input.")
+
+
+def test_a_publish_while_the_card_waits_starts_no_run(promoted, cards):
+    """Task 6820. The member said yes to version 1, and version 2 is live."""
+    from orchestrator import workflow_tools
+
+    target = promoted.wf[("A", _SHARED)]
+    before = len(_runs(promoted, target))
+    cards.on_card = lambda: _version(promoted, target, 2)
+
+    async def body():
+        return await workflow_tools.run_workflow(_SHARED, "{}", wait_seconds=20)
+
+    try:
+        out = _as_run(promoted, promoted.org_a, body)
+    finally:
+        _version(promoted, target, 1)
+    assert "did not run" in out and "changed" in out.lower(), out
+    assert len(cards.shown) == 1 and len(_runs(promoted, target)) == before
+
+
+def test_a_run_starts_by_id_when_the_names_move_while_the_card_waits(promoted, cards):
+    """Task 6820. Another workflow takes the name while the card waits. The
+    run is the workflow of the card. Mutation: start by name -> red."""
+    from orchestrator import workflow_tools
+
+    card_wf, other = promoted.wf[("A", _SHARED)], promoted.wf[("A", "Only in A")]
+
+    def _rename(a: str, b: str) -> None:
+        with promoted.admin_engine.begin() as c:
+            for wid, name in ((card_wf, a), (other, b)):
+                c.execute(text("UPDATE workflows SET name = :n WHERE id = CAST(:w AS uuid)"),
+                          {"n": name, "w": wid})
+
+    counts = len(_runs(promoted, card_wf)), len(_runs(promoted, other))
+    cards.on_card = lambda: _rename("Old intake", _SHARED)
+
+    async def body():
+        return await workflow_tools.run_workflow(_SHARED, "{}", wait_seconds=20)
+
+    try:
+        out = _as_run(promoted, promoted.org_a, body)
+    finally:
+        _rename(_SHARED, "Only in A")
+    assert "succeeded" in out, out
+    assert (len(_runs(promoted, card_wf)), len(_runs(promoted, other))) == (
+        counts[0] + 1, counts[1])
+
+
+def test_run_workflow_cannot_reach_another_orgs_workflow_by_id(promoted, cards):
     from orchestrator import workflow_tools
 
     target = promoted.wf[("B", "Only in B")]
@@ -360,6 +468,7 @@ def test_run_workflow_cannot_reach_another_orgs_workflow_by_id(promoted):
 
     out = _as_run(promoted, promoted.org_a, body)
     assert out.startswith("Could not start workflow"), out
+    assert cards.shown == [], "a refused workflow asked the member"
     assert _runs(promoted, target) == []
 
 
@@ -435,8 +544,6 @@ def _approve(promoted, org: str | None, run_id: str) -> dict:
     """What ``broker.approve`` does in the approver's request: it runs the
     registered handler with the approver's org bound. The payload names org B
     on purpose: a payload field must never choose the tenant."""
-    from types import SimpleNamespace
-
     from gateway.routes.workflows.broker_handlers import _resume_run_handler
 
     proposal = SimpleNamespace(
@@ -484,7 +591,7 @@ def test_an_approval_with_no_bound_org_resumes_nothing(promoted):
 
 
 @pytest.mark.parametrize("name", ["Long wait in A", "Trigger-timed wait in A"])
-def test_run_workflow_refuses_a_wait_that_can_pause(promoted, name):
+def test_run_workflow_refuses_a_wait_that_can_pause(promoted, cards, name):
     """Only the wait scan resumes a long wait, and it is not tenant-bound
     (H4 slice 6c). So the agent cannot start a run that would stay paused."""
     from orchestrator import workflow_tools
@@ -494,6 +601,7 @@ def test_run_workflow_refuses_a_wait_that_can_pause(promoted, name):
 
     out = _as_run(promoted, promoted.org_a, body)
     assert out.startswith("Could not start workflow") and "wait node" in out, out
+    assert cards.shown == []
     assert _runs(promoted, promoted.wf[("A", name)]) == []
 
 

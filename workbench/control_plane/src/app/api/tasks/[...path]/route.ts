@@ -9,6 +9,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/lib/gateway";
 import { refuseUnsafePath } from "@/lib/gatewayPath";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 export const dynamic = "force-dynamic";
 
@@ -64,12 +65,12 @@ async function forward(
       const buf = Buffer.from(await res.arrayBuffer());
       return new NextResponse(buf, {
         status: res.status,
-        headers: {
+        headers: fileHeaders({
           "Content-Type": resType || "application/octet-stream",
           ...(res.headers.get("content-disposition")
             ? { "Content-Disposition": res.headers.get("content-disposition")! }
             : {}),
-        },
+        }),
       });
     }
     const resBody = await res.json().catch(() => ({}));
