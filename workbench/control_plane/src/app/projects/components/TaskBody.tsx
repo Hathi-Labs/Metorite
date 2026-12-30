@@ -1507,6 +1507,11 @@ export function TaskBody({
                     task={task}
                     refreshKey={relationsKey}
                     onOpenTask={onOpenTask}
+                    statuses={statuses}
+                    onSubtaskChanged={() => {
+                      void reload();
+                      onTaskAdded?.();
+                    }}
                     onCount={setRelationCount}
                   />
                 ) : null}
