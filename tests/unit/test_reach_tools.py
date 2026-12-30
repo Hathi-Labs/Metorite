@@ -9,6 +9,7 @@ skip the card of a held chat, or build the tool with no flag test.
 from __future__ import annotations
 
 import inspect
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,6 +25,9 @@ from gateway.reach import pause
 
 ORG = "aaaaaaaa-7008-4008-8008-aaaaaaaaaaaa"
 MEMBER = "ana@ndg6.test"
+#: 13:30 in Kolkata. The clock of the machine is no input: from 05:00 to 09:00, the
+#: cap of 24 hours ends "tomorrow" before 09:00.
+NOW = datetime(2026, 12, 29, 8, 0, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -44,7 +48,7 @@ def gw(monkeypatch) -> Any:
 
     async def store_pause(org, member, length, now):
         ns.kept[(org, member)] = (
-            pause.end_of(length, now, ZoneInfo("Asia/Kolkata")) if length else None)
+            pause.end_of(length, NOW, ZoneInfo("Asia/Kolkata")) if length else None)
 
     async def read_pause(org, member, now):
         return ns.kept.get((org, member)), ZoneInfo("Asia/Kolkata")
