@@ -1,6 +1,6 @@
 """The switches of Reach (WS-59 RE-1a, ``proactive_reach.md``).
 
-This module is the ONE reader of the eight ``REACH_*`` settings, and of
+This module is the ONE reader of the ``REACH_*`` settings, and of
 ``DUE_PUSH_ORGS``.
 
 * ``REACH_ENABLED`` — the switch of the loop and the routes, default OFF.
