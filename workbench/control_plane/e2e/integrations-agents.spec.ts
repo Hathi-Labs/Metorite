@@ -56,8 +56,8 @@ function connection(id: string, member: string, origin: string, name: string) {
     pinned_projects: id.endsWith("1") ? ["p-7"] : [],
     include_personal: false,
     created_at: "2026-10-14T09:00:00+00:00",
-    // Used an hour ago, so the member's list does not fold it (task 7328).
-    last_used_at: new Date(Date.now() - 3_600_000).toISOString(),
+    // Used a minute ago, so the member's list shows it as live (task 7328).
+    last_used_at: new Date(Date.now() - 60_000).toISOString(),
     expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
   };
 }
@@ -181,6 +181,19 @@ test.describe("the AI agents view of Integrations (EA-4b)", () => {
     const deletes = asked.filter((r) => r.method() === "DELETE").map((r) => new URL(r.url()).pathname);
     expect(deletes).toEqual([`/api/agent-access/connections/${MINE[0].id}`]);
     await expect(page.getByText("Sign-in disconnected")).toBeVisible();
+  });
+
+  test("a computer with no agent at work is in the fold, and opens there", async ({ page }) => {
+    await setup(page, MEMBER);
+    const quiet = { ...MINE[1], last_used_at: new Date(Date.now() - 3_600_000).toISOString() };
+    await page.route("**/api/agent-access/connections**", (r) => r.fulfill({ json: { connections: [MINE[0], quiet] } }));
+    await page.goto("/integrations?view=agents");
+    const mine = page.getByTestId("agents-mine");
+    await expect(mine.getByTestId("computer-row").filter({ visible: true })).toHaveCount(1);
+    await mine.getByRole("button", { name: /^Not active now/ }).click();
+    await expect(mine.getByTestId("computer-row").filter({ visible: true })).toHaveCount(2);
+    await mine.getByRole("button", { name: /^vscode\.dev/ }).click();
+    await expect(mine.locator(`[data-agent-id="${quiet.id}"]`).getByRole("button", { name: /^Disconnect/ })).toBeVisible();
   });
 
   test("a member does not see the org table, and never asks for it", async ({ page }) => {

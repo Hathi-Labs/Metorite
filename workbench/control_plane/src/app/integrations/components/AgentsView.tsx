@@ -9,8 +9,9 @@
  * 1. **Connect an AI agent.** The MCP address with a copy button, one tab per
  *    client of §17.1, and what an agent can and cannot do.
  * 2. **Connected computers** (task 7328). The member's own live connections,
- *    one row for each computer that used them, with Disconnect. The sign-ins
- *    that nobody used for 14 days fold into one line with Remove all
+ *    one row for each computer where an agent works now, with Disconnect. All
+ *    else folds into one line, "Not active now", with Remove all for the
+ *    sign-ins that nobody used for 14 days
  *    (`ConnectedComputers.tsx`, rules in `../lib/computers.ts`).
  *    Above the list, the member's own switch "Let my AI agents delete tasks"
  *    (EA-6h, EA3-51). It is on by default since EA-6i: the gateway answers
@@ -661,6 +662,9 @@ export function AgentList({
 
 // ── The view ───────────────────────────────────────────────────────────────
 
+/** Stable, because `ConnectedComputers` holds it in an effect. */
+const readAgain = () => invalidate(AGENTS_KEY_PREFIX);
+
 export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) {
   const toast = useToast();
   const mine = useCachedResource(MY_AGENTS_KEY, listMyAgents);
@@ -962,6 +966,7 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
         off={off}
         renderItem={ownLine}
         onRemoveAll={(rows) => setRemoving({ rows, trouble: null })}
+        onStale={readAgain}
       />
 
       {cloudPlaces ? <ClaudeCloudPlace places={cloudPlaces} onCopy={copyText} /> : null}

@@ -3,16 +3,17 @@
 /**
  * "Connected computers", the member's own list of the AI agents view (task 7328).
  *
- * One row for each computer that used a sign-in in the last 14 days. A press
- * opens its sign-ins, each the same card as before, so no act is lost. The
- * sign-ins that nobody used fold into one line at the end. The rules are in
+ * One row for each computer where an agent works now, or did in the last 30
+ * minutes. A press opens its sign-ins, each the same card as before, so no act
+ * is lost. All else is in one folded line, "Not active now": the computers of
+ * the last 14 days, then the sign-ins that nobody used. The rules are in
  * `../lib/computers.ts`, fenced by `computers.test.ts`.
  *
  * A folded part stays in the page and is only hidden, so each sign-in that
  * can still act is in the markup, and a card keeps what the member opened.
  */
 
-import { Fragment, useId, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useState, type ReactNode } from "react";
 
 import { EmptyState } from "@/components/EmptyState";
 import Icon from "@/components/Icon";
@@ -22,12 +23,13 @@ import { SkeletonRows } from "@/components/ui/Skeleton";
 
 import { BoxBadges } from "./BoxConnect";
 import type { AgentConnection } from "../lib/agents";
-import { isBox, newAddress } from "../lib/box";
+import { expiryView, isBox, newAddress } from "../lib/box";
 import {
-  UNUSED_DAYS,
+  LIVE_MINUTES,
   computerList,
   foldWords,
   itemKey,
+  quietWords,
   rowsOf,
   signInCount,
   statusWords,
@@ -133,6 +135,79 @@ function Computer({
   );
 }
 
+/**
+ * "Not active now". A warning inside shows on the closed line, so an expiry or
+ * a new address does not hide.
+ */
+function NotActive({
+  testId,
+  quiet,
+  unused,
+  now,
+  renderItem,
+  onRemoveAll,
+}: {
+  testId: string;
+  quiet: ComputerRow[];
+  unused: ListItem[];
+  now: number;
+  renderItem: (item: ListItem, view: ItemView) => ReactNode;
+  onRemoveAll: (rows: AgentConnection[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const count = signInCount(unused);
+  const boxes = quiet.flatMap((c) => c.items.flatMap(rowsOf)).filter(isBox);
+  const panel = `${testId}-quiet`;
+  return (
+    <div data-testid="computers-quiet" className="flex flex-col rounded-lg border border-dashed border-border">
+      <div className="flex">
+        <Fold open={open} onToggle={() => setOpen((v) => !v)} controls={panel}>
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="text-sm text-muted-foreground">Not active now</span>
+              {boxes.some((row) => newAddress(row, now)) ? <Badge tone="warning">New address</Badge> : null}
+              {boxes.some((row) => expiryView(row.expires_at, now).color) ? (
+                <Badge tone="warning">Expires soon</Badge>
+              ) : null}
+            </span>
+            <span className="text-xs font-normal text-muted-foreground">{quietWords(quiet.length, count)}</span>
+          </span>
+        </Fold>
+      </div>
+      <div id={panel} hidden={!open} className="border-t border-border">
+        <p className="px-3 pt-2 text-xs text-muted-foreground">
+          Each one still has access until it expires or you remove it.
+        </p>
+        {quiet.length > 0 ? (
+          <ul className="flex flex-col gap-2 p-2">
+            {quiet.map((computer) => (
+              <Computer key={computer.key} computer={computer} now={now} renderItem={renderItem} />
+            ))}
+          </ul>
+        ) : null}
+        {unused.length > 0 ? (
+          <div data-testid="computers-unused">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-2">
+              <span className="text-xs font-medium text-foreground">{foldWords(count)}</span>
+              <Button variant="secondary" size="sm" icon="Trash2" onClick={() => onRemoveAll(unused.flatMap(rowsOf))}>
+                Remove all
+              </Button>
+            </div>
+            <ul className="flex flex-col gap-2 p-2">
+              {unused.map((item) => (
+                <Fragment key={itemKey(item)}>{renderItem(item, { from: null, removeWord: "Remove" })}</Fragment>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** A page left in the background longer than this reads the list again. */
+const STALE_MS = 5 * 60_000;
+
 export default function ConnectedComputers({
   testId,
   items,
@@ -141,6 +216,7 @@ export default function ConnectedComputers({
   off,
   renderItem,
   onRemoveAll,
+  onStale,
 }: {
   testId: string;
   items: ListItem[];
@@ -150,14 +226,23 @@ export default function ConnectedComputers({
   renderItem: (item: ListItem, view: ItemView) => ReactNode;
   /** The sign-ins of the fold, as the page shows them now. */
   onRemoveAll: (rows: AgentConnection[]) => void;
+  /** Read the list again: the member came back to an old page. */
+  onStale: () => void;
 }) {
-  // One clock for the life of the page, so a new read does not move a row by
-  // time alone. A use after it reads "just now".
-  const [now] = useState(() => Date.now());
-  const { computers, unused } = computerList(items, now);
-  const [openFold, setOpenFold] = useState(false);
+  // One clock while the member looks, so no row moves under the pointer. It
+  // moves on, with a new read, when the member comes back to an old page.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    function back() {
+      if (document.visibilityState !== "visible" || Date.now() - now < STALE_MS) return;
+      setNow(Date.now());
+      onStale();
+    }
+    document.addEventListener("visibilitychange", back);
+    return () => document.removeEventListener("visibilitychange", back);
+  }, [now, onStale]);
+  const { live, quiet, unused } = computerList(items, now);
   const headingId = `${testId}-title`;
-  const count = signInCount(unused);
   return (
     <section aria-labelledby={headingId} data-testid={testId} className="flex flex-col gap-2">
       <div>
@@ -165,7 +250,7 @@ export default function ConnectedComputers({
           {COMPUTERS_TITLE}
         </h2>
         <p className="mt-0.5 text-xs text-muted-foreground">
-          The computers where your agents worked in the last {UNUSED_DAYS} days.
+          The computers where an agent works now, or worked in the last {LIVE_MINUTES} minutes.
         </p>
       </div>
       {loading ? (
@@ -178,36 +263,24 @@ export default function ConnectedComputers({
         <EmptyState icon="Bot" message="You have not connected an agent yet." hint="Use the steps above to connect one." />
       ) : (
         <>
-          {computers.length > 0 ? (
+          {live.length > 0 ? (
             <ul className="flex flex-col gap-2">
-              {computers.map((computer) => (
+              {live.map((computer) => (
                 <Computer key={computer.key} computer={computer} now={now} renderItem={renderItem} />
               ))}
             </ul>
           ) : (
-            <p className="text-xs text-muted-foreground">No agent worked in the last {UNUSED_DAYS} days.</p>
+            <p className="text-xs text-muted-foreground">No agent works on a computer now.</p>
           )}
-          {unused.length > 0 ? (
-            <div data-testid="computers-unused" className="flex flex-col rounded-lg border border-dashed border-border">
-              <div className="flex flex-wrap items-center gap-2 pr-3">
-                <Fold open={openFold} onToggle={() => setOpenFold((v) => !v)} controls={`${testId}-unused`}>
-                  <span className="min-w-0 text-sm text-muted-foreground">{foldWords(count)}</span>
-                </Fold>
-                <Button variant="secondary" size="sm" icon="Trash2" onClick={() => onRemoveAll(unused.flatMap(rowsOf))}>
-                  Remove all
-                </Button>
-              </div>
-              <div id={`${testId}-unused`} hidden={!openFold}>
-                <p className="border-t border-border px-3 pt-2 text-xs text-muted-foreground">
-                  Each one still works until it expires or you remove it.
-                </p>
-                <ul className="flex flex-col gap-2 p-2">
-                  {unused.map((item) => (
-                    <Fragment key={itemKey(item)}>{renderItem(item, { from: null, removeWord: "Remove" })}</Fragment>
-                  ))}
-                </ul>
-              </div>
-            </div>
+          {quiet.length + unused.length > 0 ? (
+            <NotActive
+              testId={testId}
+              quiet={quiet}
+              unused={unused}
+              now={now}
+              renderItem={renderItem}
+              onRemoveAll={onRemoveAll}
+            />
           ) : null}
         </>
       )}

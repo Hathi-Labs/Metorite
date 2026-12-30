@@ -5,7 +5,9 @@
 // Mutations, each one red here:
 // - group by the name of a sign-in, not by its runs;
 // - leave an unused sign-in out of both lists;
-// - fold a sign-in that was made this week;
+// - call a sign-in unused that was made this week;
+// - keep a computer in the main list when no agent works there now;
+// - hide a quiet computer, or leave it out of the fold;
 // - revoke a sign-in that was used since the page loaded;
 // - stop at the first failed revoke, or say nothing about it.
 import { createElement } from "react";
@@ -21,7 +23,9 @@ import {
   computerList,
   disconnectNote,
   foldWords,
+  isLive,
   isUnused,
+  quietWords,
   removeAllCopy,
   removePlan,
   removeTrouble,
@@ -72,8 +76,11 @@ function row(id: string, over: Partial<AgentConnection> = {}, computers: AgentCo
 
 const list = (rows: AgentConnection[], quickStart = false) =>
   computerList(listItems(rows, machinePairs(rows, quickStart), new Set()), NOW);
+/** Every computer row, the live ones first. */
+const all = (rows: AgentConnection[]) => [...list(rows).live, ...list(rows).quiet];
+const names = (rows: { name: string }[]) => rows.map((c) => c.name);
 const shape = (rows: AgentConnection[]) =>
-  list(rows).computers.map((c) => [c.name, c.items.length, c.sessions] as const);
+  all(rows).map((c) => [c.name, c.items.length, c.sessions] as const);
 
 describe("the grouping", () => {
   it("draws one sign-in on several computers once for each computer", () => {
@@ -94,8 +101,8 @@ describe("the grouping", () => {
       row("a", { last_used_at: ago(HOUR) }, [on("Ingenuity", HOUR, 2)]),
       row("b", { last_used_at: ago(DAY) }, [on("ingenuity", 2 * HOUR, 1)]),
     ];
-    const [computer] = list(rows).computers;
-    expect(list(rows).computers).toHaveLength(1);
+    const [computer] = all(rows);
+    expect(all(rows)).toHaveLength(1);
     expect([computer.items.length, computer.sessions, computer.lastUsed]).toEqual([2, 3, ago(HOUR)]);
   });
 
@@ -105,7 +112,7 @@ describe("the grouping", () => {
       row("b", { last_used_at: ago(2 * DAY) }, [on(null, 2 * DAY)]),
       row("c", { client_name: "Codex", last_used_at: ago(DAY) }),
     ];
-    const got = list(rows).computers;
+    const got = all(rows);
     expect(got.map((c) => [c.name, c.byProgram, c.items.length])).toEqual([
       ["Claude Code", true, 2],
       ["Codex", true, 1],
@@ -114,12 +121,12 @@ describe("the grouping", () => {
 
   it("names a box or a machine that reported no run by its own name", () => {
     const box = row("box", { credential: "box", client_name: "Old VPS", last_used_at: ago(HOUR) });
-    expect(list([box]).computers.map((c) => [c.name, c.byProgram])).toEqual([["Old VPS", false]]);
+    expect(all([box]).map((c) => [c.name, c.byProgram])).toEqual([["Old VPS", false]]);
   });
 
   it("does not name a computer that was last used more than 14 days ago", () => {
     const rows = [row("a", { last_used_at: ago(HOUR) }, [on("Old PC", 20 * DAY)])];
-    expect(list(rows).computers.map((c) => c.name)).toEqual(["Claude Code"]);
+    expect(names(all(rows))).toEqual(["Claude Code"]);
   });
 
   it("keeps the live sessions that named no computer, beside the named ones", () => {
@@ -130,10 +137,10 @@ describe("the grouping", () => {
     ]);
   });
 
-  it("keeps a sign-in that was made this week and never used out of the fold", () => {
+  it("does not call a sign-in unused that was made this week", () => {
     const fresh = row("new", { created_at: ago(DAY) });
     expect(isUnused(fresh, NOW)).toBe(false);
-    const [computer] = list([fresh]).computers;
+    const [computer] = list([fresh]).quiet;
     expect(statusWords(computer, NOW)).toBe("No use recorded");
   });
 
@@ -143,6 +150,34 @@ describe("the grouping", () => {
     expect(statusWords({ sessions: 0, lastUsed: ago(2 * HOUR) }, NOW)).toBe("Last used 2h ago");
     expect(statusWords({ sessions: 0, lastUsed: ago(-2 * MIN) }, NOW)).toBe("Last used just now");
     expect(statusWords({ sessions: 0, lastUsed: null }, NOW)).toBe("No use recorded");
+  });
+});
+
+describe("live or not active", () => {
+  const live = (over: Partial<Parameters<typeof isLive>[0]>) =>
+    isLive({ sessions: 0, lastUsed: null, made: null, ...over }, NOW);
+
+  it("is live while a session works, or for 30 minutes after the last use", () => {
+    expect(live({ sessions: 1, lastUsed: ago(2 * HOUR) })).toBe(true);
+    expect(live({ lastUsed: ago(30 * MIN) })).toBe(true);
+    expect(live({ lastUsed: ago(31 * MIN) })).toBe(false);
+    expect(live({})).toBe(false);
+  });
+
+  it("puts one sign-in in both lists when only one of its computers is live", () => {
+    const one = row("home", { last_used_at: ago(MIN) }, [on("A", MIN, 2), on("B", 3 * HOUR)]);
+    expect([names(list([one]).live), names(list([one]).quiet)]).toEqual([["A"], ["B"]]);
+  });
+
+  it("shows a sign-in that was made a moment ago, and drops it when no agent comes", () => {
+    expect(names(list([row("new", { created_at: ago(MIN) })]).live)).toEqual(["Claude Code"]);
+    expect(names(list([row("new", { created_at: ago(HOUR) })]).quiet)).toEqual(["Claude Code"]);
+  });
+
+  it("says what the fold holds", () => {
+    expect(quietWords(2, 15)).toBe("2 used in the last 14 days, 15 sign-ins not used for 14 days");
+    expect(quietWords(2, 0)).toBe("2 used in the last 14 days");
+    expect(quietWords(0, 1)).toBe("1 sign-in not used for 14 days");
   });
 });
 
@@ -159,16 +194,18 @@ const OWNER = [
 ];
 
 describe("the owner's list", () => {
-  it("is four computer rows and one fold of 15 sign-ins", () => {
+  it("is two live computers, two quiet ones and 15 unused sign-ins", () => {
     const got = list(OWNER);
-    expect(got.computers.map((c) => c.name)).toEqual(["metorite-home", "aroh-dev-1", "Ingenuity", "Claude"]);
+    expect(names(got.live)).toEqual(["metorite-home", "aroh-dev-1"]);
+    expect(names(got.quiet)).toEqual(["Ingenuity", "Claude"]);
     expect(signInCount(got.unused)).toBe(15);
     expect(foldWords(signInCount(got.unused))).toBe("15 sign-ins not used for 14 days");
   });
 
-  it("leaves no sign-in out of the two lists", () => {
+  it("leaves no sign-in out of the three lists", () => {
     const got = list(OWNER);
-    const seen = new Set([...got.computers.flatMap((c) => c.items), ...got.unused].map((i) => ("row" in i ? i.row.id : "")));
+    const rows = [...got.live, ...got.quiet].flatMap((c) => c.items);
+    const seen = new Set([...rows, ...got.unused].map((i) => ("row" in i ? i.row.id : "")));
     expect([...seen].sort()).toEqual(OWNER.map((r) => r.id).sort());
   });
 
@@ -289,6 +326,31 @@ describe("the page", () => {
     put(MY_AGENTS_KEY, { connections, changeAccess: true, quickStart: false });
     return renderToStaticMarkup(createElement(AgentsView, { canManageOrg: false }));
   };
+
+  it("draws only the live computers above the fold", () => {
+    const [main, fold] = page(OWNER).split('data-testid="computers-quiet"');
+    expect(main.match(/data-computer="[^"]*"/g)).toEqual(['data-computer="metorite-home"', 'data-computer="aroh-dev-1"']);
+    expect(main).not.toContain("Last used 2h ago");
+    expect(fold.match(/data-computer="[^"]*"/g)).toEqual(['data-computer="Ingenuity"', 'data-computer="Claude"']);
+    expect(fold).toContain("2 used in the last 14 days, 15 sign-ins not used for 14 days");
+  });
+
+  it("says so when nothing is live, and shows no row", () => {
+    const [main, fold] = page([row("pc", { last_used_at: ago(2 * HOUR) }, [on("Ingenuity", 2 * HOUR)])]).split(
+      'data-testid="computers-quiet"',
+    );
+    expect(main).toContain("No agent works on a computer now.");
+    expect(main).not.toContain("computer-row");
+    expect(fold).toContain('data-computer="Ingenuity"');
+  });
+
+  it("shows a warning of a quiet box on the closed line", () => {
+    const box = (over: Partial<AgentConnection>) =>
+      page([row("b", { credential: "box", client_name: "Lab", last_used_at: ago(2 * HOUR), ...over })]);
+    const line = (html: string) => html.split('data-testid="computers-quiet"')[1].split("hidden")[0];
+    expect(line(box({ expires_at: ago(-2 * DAY) }))).toContain("Expires soon");
+    expect(line(box({}))).not.toContain("Expires soon");
+  });
 
   it("draws the computers and one fold, and keeps each sign-in in the page", () => {
     const html = page(OWNER);

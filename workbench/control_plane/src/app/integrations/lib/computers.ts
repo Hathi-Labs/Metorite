@@ -1,7 +1,8 @@
 // ── "Connected computers", as pure decisions (task 7328) ───────────────────
 //
-// The member's own list groups sign-ins by the computer that used them, and
-// folds the sign-ins that nobody used for two weeks into one line.
+// The member's own list groups sign-ins by the computer that used them. It
+// shows a computer only while an agent works there. All else folds into one
+// line (owner, 2026-12-30: "only show what is actually live and running").
 // `components/ConnectedComputers.tsx` and `AgentsView.tsx` only draw what this
 // module decides, so `computers.test.ts` runs every rule in the node-env vitest.
 //
@@ -9,8 +10,8 @@
 //
 // - One sign-in is not one computer. The computers come from the runs of a
 //   sign-in (`place.computers`), never from the name of the sign-in.
-// - An unused sign-in still works until it expires or is revoked. So each
-//   sign-in of the list is in a computer row or in the fold. None is left out.
+// - A sign-in that is not active still works until it expires or is revoked.
+//   So each one is in a live row or in the fold. None is left out.
 //
 // ⚠️ A computer name is the claim of an agent. It groups and it prints. It is
 // never a key for an act: each act names a connection id.
@@ -24,6 +25,10 @@ import { isRunnerToken, machineName, machinePairs, type ListItem, type MachineRo
 /** A sign-in with no use for this long folds. The server's `EDITOR_IDLE`. */
 export const UNUSED_DAYS = 14;
 const UNUSED_MS = UNUSED_DAYS * 24 * 60 * 60_000;
+
+/** A computer is live when an agent worked there in this time. */
+export const LIVE_MINUTES = 30;
+const LIVE_MS = LIVE_MINUTES * 60_000;
 
 export const NO_USE = "No use recorded";
 
@@ -94,15 +99,26 @@ export interface ComputerRow {
   byProgram: boolean;
   items: ListItem[];
   lastUsed: string | null;
+  /** The newest sign-in was made then. A new one shows before its first use. */
+  made: string | null;
   /** The sessions that work there now. */
   sessions: number;
   programs: string[];
 }
 
 export interface ComputerList {
-  computers: ComputerRow[];
+  /** An agent works there now, or did in the last {@link LIVE_MINUTES} minutes. */
+  live: ComputerRow[];
+  /** Used in the last {@link UNUSED_DAYS} days, and not live. */
+  quiet: ComputerRow[];
   /** The lines that nobody used for {@link UNUSED_DAYS} days. */
   unused: ListItem[];
+}
+
+/** An agent works there, or did a moment ago, or the sign-in is brand new. */
+export function isLive(row: Pick<ComputerRow, "sessions" | "lastUsed" | "made">, now: number): boolean {
+  const at = newest([row.lastUsed, row.made]);
+  return row.sessions > 0 || (at !== null && now - Date.parse(at) <= LIVE_MS);
 }
 
 function sessionsOf(item: ListItem, name: string | null): number {
@@ -116,8 +132,8 @@ function sessionsOf(item: ListItem, name: string | null): number {
 }
 
 /**
- * The computers of the member, then the unused lines. A line that used two
- * computers is in two rows. Each line is in at least one place.
+ * The live computers of the member, the quiet ones, then the unused lines. A
+ * line that used two computers is in two rows. Each line is in at least one place.
  */
 export function computerList(items: readonly ListItem[], now: number): ComputerList {
   const rows = new Map<string, ComputerRow>();
@@ -131,9 +147,13 @@ export function computerList(items: readonly ListItem[], now: number): ComputerL
     lastUsed: string | null,
     sessions: number,
   ): void {
-    const held = rows.get(key) ?? { key, name, byProgram, items: [], lastUsed: null, sessions: 0, programs: [] };
+    const held = rows.get(key) ?? { key, name, byProgram, items: [], lastUsed: null, made: null, sessions: 0, programs: [] };
     held.items.push(item);
     held.lastUsed = newest([held.lastUsed, lastUsed]);
+    // Only a sign-in with no use yet is new. An old PC of a new sign-in is not.
+    if (rowsOf(item).every((row) => lastUse(row) === null)) {
+      held.made = newest([held.made, ...rowsOf(item).map((row) => row.created_at)]);
+    }
     held.sessions += sessions;
     for (const row of rowsOf(item)) {
       // A box names no program, and its row has the Box badge.
@@ -168,7 +188,11 @@ export function computerList(items: readonly ListItem[], now: number): ComputerL
   const computers = [...rows.values()].sort(
     (a, b) => Number(b.sessions > 0) - Number(a.sessions > 0) || rank(b) - rank(a),
   );
-  return { computers, unused };
+  return {
+    live: computers.filter((row) => isLive(row, now)),
+    quiet: computers.filter((row) => !isLive(row, now)),
+    unused,
+  };
 }
 
 /** "Working now, 6 sessions", "Last used 2h ago" or "No use recorded". */
@@ -191,6 +215,14 @@ export function signIns(n: number): string {
 
 export function foldWords(n: number): string {
   return `${signIns(n)} not used for ${UNUSED_DAYS} days`;
+}
+
+/** The second line of the fold: how many rows it holds, of each kind. */
+export function quietWords(quiet: number, unused: number): string {
+  const said: string[] = [];
+  if (quiet > 0) said.push(`${quiet} used in the last ${UNUSED_DAYS} days`);
+  if (unused > 0) said.push(foldWords(unused));
+  return said.join(", ");
 }
 
 /** A list in words: "A", "A and B", "A, B and C". */

@@ -259,12 +259,12 @@ When the operator turns the hint on, `my_work` and `whoami` tell the agent: "The
 ## Disconnect an agent
 
 1. Open **Integrations**, then the **AI agents** view.
-2. Under **Connected computers**, open the computer.
+2. Under **Connected computers**, open the computer. If no agent works there now, open the line **Not active now** first.
 3. Select **Disconnect** on the sign-in, then confirm.
 
 The dialog names each other computer that uses the same sign-in. Those computers lose access too.
 
-Sign-ins with no use for 14 days fold into one line at the end of the list. Open the line and select **Remove** on one of them, or select **Remove all**.
+The list shows a computer while an agent works there, and for 30 minutes after. All else is under **Not active now**. For the sign-ins with no use for 14 days, select **Remove** on one of them, or select **Remove all**.
 
 The next call of the agent gets a sign-in error, and it cannot renew its sign-in. An admin with `integrations:manage` sees each agent connection of the organization in the same view, and can revoke any of them.
 
