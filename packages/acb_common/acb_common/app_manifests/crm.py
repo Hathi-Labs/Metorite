@@ -192,6 +192,13 @@ _PRICE_IMPORT = (
     "member adds one price in the chat with crm_add_price."
 )
 
+#: CRX 10g-1 (task 7089): the dark quotes of a deal, behind CRM_QUOTES_ORGS.
+_QUOTES = (
+    "CRX 10g-1: the dark quotes of a deal (crm_complete.md 10g). No screen and no chat "
+    "tool reaches them yet. 10g-2 (task 7295) adds the screen. 10g-4 (task 7297) adds the "
+    "chat tools crm_make_quote and crm_deal_quotes, and moves these rows."
+)
+
 #: CRX-1a (task 2734): the dark modules that a company makes, behind
 #: CRM_MODULES_ORGS. A row with this reason has no chat tool yet.
 _OWN_MODULES = (
@@ -434,6 +441,12 @@ CRM = App(
         Route("POST", "/crm/prices", "crm_add_price", "B", off_door=_DOOR_WRITE),
         Route("PATCH", "/crm/prices/{price_id}", "crm_change_price", "B", off_door=_DOOR_WRITE),
         Route("POST", "/crm/prices/import", "", "X", reason=_PRICE_IMPORT),
+        # ── quotes.py (CRX 10g-1, dark behind CRM_QUOTES_ORGS) ──
+        Route("GET", "/crm/deals/{deal_id}/quotes", "", "X", reason=_QUOTES),
+        Route("POST", "/crm/deals/{deal_id}/quotes", "", "X", reason=_QUOTES),
+        Route("GET", "/crm/quotes/{quote_id}", "", "X", reason=_QUOTES),
+        Route("PUT", "/crm/quotes/{quote_id}", "", "X", reason=_QUOTES),
+        Route("DELETE", "/crm/quotes/{quote_id}", "", "X", reason=_QUOTES),
         # ── owners ──
         Route("GET", "/crm/owners", "crm_list_owners", "A", off_door=_DOOR_READ, sandbox=True),
         # ── activities ──

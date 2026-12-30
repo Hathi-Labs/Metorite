@@ -279,6 +279,17 @@ def _code_problem(spec: FieldSpec, value: str) -> str | None:
     return None
 
 
+def clean_field(spec: FieldSpec, raw: str) -> tuple[str, str | None]:
+    """The text as a store keeps it, and the words for a person when it is not
+    valid, or None. The addresses of a quote use it too (``routes/crm/quotes.py``),
+    so the product has one GSTIN rule and one text rule."""
+    value = _clean(spec, raw)
+    words = _code_problem(spec, value) if value else None
+    if words is None and len(value) > spec.max_chars:
+        words = f"This is too long. Use at most {spec.max_chars} characters."
+    return value, words
+
+
 def _group(raw: Any, specs: tuple[FieldSpec, ...], path: str, problems: list[FieldProblem],
            *, row: int | None = None, extra: frozenset[str] = frozenset()) -> dict[str, Any]:
     """One group, cleaned. Each bad field adds to *problems*. A key that is
@@ -290,10 +301,7 @@ def _group(raw: Any, specs: tuple[FieldSpec, ...], path: str, problems: list[Fie
     for spec in specs:
         if not isinstance(raw[spec.name], str):
             raise DetailsShape(f"{path}.{spec.name} is not text")
-        value = _clean(spec, raw[spec.name])
-        words = _code_problem(spec, value) if value else None
-        if words is None and len(value) > spec.max_chars:
-            words = f"This is too long. Use at most {spec.max_chars} characters."
+        value, words = clean_field(spec, raw[spec.name])
         if words is not None:
             problems.append(FieldProblem(f"{path}.{spec.name}", spec.label, words, row))
         out[spec.name] = value
