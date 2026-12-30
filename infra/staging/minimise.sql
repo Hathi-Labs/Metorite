@@ -26,8 +26,11 @@
 --      deletes every web push subscription (WS-66 RE-9b). It blanks the
 --      plugin auth (in both columns that hold it) and the hashes of the
 --      WhatsApp link and reply codes. It closes each open WhatsApp act (LD-8c).
+--      It blanks the file name and the media id of each message to the bot (FILES-5a).
 --      It deletes the messages, the imports and the readers of each team
 --      chat (TC-2a).
+--      It deletes the company details of each organization, which hold a bank
+--      account (OI-6a).
 --   6. Refuses when any credential-shaped column still holds a value. A new
 --      credential column fails the export until it is blanked here.
 --   7. Refuses when any JSON value looks like a live token (a bearer header,
@@ -165,6 +168,9 @@ BEGIN
   UPDATE public.whatsapp_pending_acts   SET confirm_code_hash = NULL,
                                             state = CASE WHEN state IN ('pending', 'running')
                                                          THEN 'expired' ELSE state END;
+  -- The name of a file that a member sent to the bot number, and the media id
+  -- of Meta (FILES-5a, whatsapp_assistant_channel.md §20.2).
+  UPDATE public.whatsapp_bot_messages   SET media = NULL WHERE media IS NOT NULL;
   -- The summary of a chat is the member's own words, shortened (WS-63 PZ-35,
   -- personalization.md §15.5). No copy of it leaves production.
   UPDATE public.chat_session            SET member_summary = NULL;
@@ -194,6 +200,11 @@ BEGIN
   DELETE FROM public.team_channel_gaps;
   DELETE FROM public.team_chat_wa_links;
   DELETE FROM public.team_chat_wa_devices;
+
+  -- The company details for documents hold a bank account and a UPI ID (OI-6a,
+  -- organization_identity.md §4a). The copy goes to a developer's PC. Step 6 reads
+  -- the names of columns, so it does not see a key of this table.
+  DELETE FROM public.org_settings WHERE key = 'document_details';
 
   -- 6. Nothing credential-shaped is left. Counters (`*_tokens`, `token_cost`)
   --    are numbers, so the text and binary types alone are checked, by type

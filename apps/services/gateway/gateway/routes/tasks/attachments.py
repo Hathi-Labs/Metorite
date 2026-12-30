@@ -23,6 +23,7 @@ from uuid import uuid4
 from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from gateway.file_headers import type_guard
 from gateway.routes.tasks.core import _tenant_session, _uid, router
 from sqlalchemy import text
 
@@ -99,5 +100,6 @@ async def serve_attachment(
             {"id": attachment_id, "uid": _uid(user)})).fetchone()
     if row is None or not Path(row.path).is_file():
         raise HTTPException(status_code=404, detail="Attachment not found")
-    return FileResponse(row.path, media_type=row.mime or "application/octet-stream",
-                        filename=row.name)
+    mime = row.mime or "application/octet-stream"
+    return FileResponse(row.path, media_type=mime, filename=row.name,
+                        headers=type_guard(mime))

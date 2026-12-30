@@ -328,7 +328,9 @@ def test_the_package_read_names_the_lines_relation() -> None:
 
 
 def test_the_door_saves_a_record_and_its_lines_in_one_batch() -> None:
-    """One `apply_writes` call in the door, and the lines follow the record."""
+    """One `apply_writes` call in the door, and the lines follow the record.
+    SHARE-1c-1: the ask splits the lines through `_installed_save`, so a viewer names no
+    key of a newer version. For the owner that call is `_split_lines` alone."""
     funcs = _functions(_DOOR)
     callers = sorted(name for name, f in funcs.items() if any(
         isinstance(n, ast.Attribute) and n.attr == "apply_writes" for n in ast.walk(f)))
@@ -336,7 +338,8 @@ def test_the_door_saves_a_record_and_its_lines_in_one_batch() -> None:
     src = ast.unparse(funcs["_do_object_write"])
     assert "writes=[write, *line_writes]" in src
     assert "parent=0" in ast.unparse(funcs["_line_writes"])
-    assert "_split_lines" in _calls(funcs["_run_ask"])
+    assert "_installed_save" in _calls(funcs["_run_ask"])
+    assert "_split_lines" in _calls(funcs["_installed_save"])
 
 
 _RID = "0f1e2d3c-4b5a-4968-8778-a6b5c4d3e2f1"

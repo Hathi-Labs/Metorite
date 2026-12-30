@@ -1,6 +1,6 @@
 # wa_group_trial: the WhatsApp link service
 
-This service holds one linked WhatsApp device for each org that connects its company number. It gives each group message to the gateway. It posts one thing only: the answer of Mira to a message that tagged her (FO-71b). An admin connects the number from the page Team chats (D272). No person pairs a number in a server terminal.
+This service holds one linked WhatsApp device for each org that connects its company number. It gives each group message to the gateway. It sends two things only: the answer of Mira to a message that tagged her (FO-71b), and a direct message to a linked member of the same org (WN-10, D286, off by default). An admin connects the number from the page Team chats (D272). No person pairs a number in a server terminal.
 
 `project-docs/specs/team_chats.md` §7.12 is the spec. The slice of this service is TC-WA-2 (task 6218). The rules TR3, TR5, TR6 and TR8 of `project-docs/specs/front_office_apps.md` §2.7 still bind it.
 
@@ -23,6 +23,7 @@ It uses whatsmeow, an unofficial WhatsApp client. WhatsApp can block a number th
 | Path | Body |
 |---|---|
 | `/internal/team-chats/ingest` | A batch of messages, or a gap. Each one names the `device` |
+| `/internal/team-chats/direct` | One direct message: a link message, or a text of a linked member. `direct.schema.json`. The answer is `{"person":"linked"}` or `{"person":"none"}` |
 | `/internal/team-chats/wa-event` | `{"device","event","name"}`. The events are `paired`, `connected`, `disconnected`, `logged_out` and `banned` |
 
 | Answer of the door | What the service does |
@@ -41,7 +42,7 @@ The service sends `logged_out`, `banned` and `disconnected` when a device stops.
 
 ### The gateway calls the service
 
-The control address is `WA_GROUP_TRIAL_CONTROL`, default `127.0.0.1:8096`. The service refuses to start on an address that is not loopback. It answers a peer that is not loopback with a 403. Each call is a POST, sealed and signed. Its body is `{}`, but for `/v2/people` and `/v2/answer`.
+The control address is `WA_GROUP_TRIAL_CONTROL`, default `127.0.0.1:8096`. The service refuses to start on an address that is not loopback. It answers a peer that is not loopback with a 403. Each call is a POST, sealed and signed. Its body is `{}`, but for `/v2/people`, `/v2/answer`, `/v2/direct` and `/v2/direct-mode`.
 
 | Path | Answer |
 |---|---|
@@ -51,8 +52,17 @@ The control address is `WA_GROUP_TRIAL_CONTROL`, default `127.0.0.1:8096`. The s
 | `/v2/cancel` | 200 with the status body. `none` when the pairing ended. The current state when a device is paired, because a cancel never logs a paired device out |
 | `/v2/people` | 200 `{"people":[{"phone","lid"}],"whole"}` for the group that the body names: `{"group":"<JID>"}`. It leaves out this device. `whole` is false when a person can be missing. 409 `{"error":"not_connected"}` or `{"error":"not_in_group"}` |
 | `/v2/answer` | Posts plain text that quotes one message. The body is `{"group","to","id","text"}`: the group, the message that it answers, the id of the answer and the text. 200 `{"sent_at","sender_id"}`. 409 when nothing was posted: `not_connected`, `not_in_group`, `no_message`, `too_old`, `stopped`, `busy`, `store` or `answered`. 502 `{"error":"unsure"}` when WhatsApp may have it. `send.go` holds the rules. Never ask twice for one answer |
+| `/v2/direct` | Sends one plain text to one linked member. The body is `{"to","id","kind","text"}`: the phone, the id, `nudge` or `answer`, and the text. 200 `{"sent_at"}`. 409 when nothing was sent: `not_connected`, `off`, `busy`, `sent`, `not_linked`, `no_message`, `too_soon`, `day_limit` or `store`. 502 `{"error":"unsure"}` when WhatsApp may have it. Never ask twice for one id |
+| `/v2/direct-mode` | The body is `{"on":true}` or `{"on":false}`, and the answer is the same. 409 `{"error":"not_connected"}` when the org has no running device |
 | `/v2/logout` | 200 `{"state":"none"}`. The service logs the device out at WhatsApp, stops it and deletes its folder. With no answer of WhatsApp, the folder goes all the same |
 | Each path | 401 for a bad time, signature or envelope, with no answer header |
+
+**The direct messages (`direct.go`, `team_chats.md` §7.12.8).** They are off for each device until the gateway sets the mark with `/v2/direct-mode`. With no mark, the service drops each direct message as before.
+
+- A direct message goes to the gateway only when it is a link message, or when the address of its sender is on the list `direct_people`. The gateway puts a person on that list, and takes one off, with its answer.
+- `/v2/direct` sends to a person of the list only, at the address that the person wrote from.
+- `direct_store.go` holds the limits. They count the marks in `direct_sent`, so they hold after a restart.
+- A door that fails never stops the groups. The message waits in memory for one hour, and WhatsApp keeps it too.
 
 **The QR.** The service keeps the newest code of whatsmeow in memory only. It forgets the code on a success, a cancel or a time-out. No log and no file gets it.
 
@@ -126,7 +136,7 @@ docker run --rm -e GOMEMLIMIT=400MiB -v "$PWD:/src" -w /src golang:1.26 go test 
 
 It drops the rest, and keeps a count of each:
 
-- A 1:1 chat, a status, a channel and the old messages.
+- A 1:1 chat, but for the direct messages above. A status, a channel and the old messages.
 - A reaction, a vote, a view-once message and a message with a timer.
 - Its own messages, and a message that did not decrypt.
 - A sticker, a place, a contact and each other kind.
@@ -215,6 +225,8 @@ The code marks these points LIVE. No test can prove them without a SIM.
 - If the list of the groups gives the LID of each admin, so that `by_admin` finds an admin who shows as a LID.
 - If a delete that an admin makes on the phone of the SIM comes to the service as our own message.
 - The memory of a connected device, and of 20 of them.
+- How often a direct message carries both the LID and the phone of its sender. A link message with only one of them links nobody.
+- That a direct message reaches the phone, and that WhatsApp does not block the number at this volume.
 - When whatsmeow fills in the name of the number after a new pairing. The service sends `connected` again when the name comes.
 
 ## The tests
@@ -232,7 +244,8 @@ pr-check runs them when a file of this folder changes. `tests/unit/test_wa_trial
 | `devices_test.go` | Two devices: each message goes with the header of its own org. A logout, a ban or a panic of one device leaves the other. A store in the wrong folder does not open. `adopt` on a copy of a state folder |
 | `log_test.go` | A log line shows its numbers, and no text, name, phone, JID or QR |
 | `ack_test.go` | The real whatsmeow client holds back the acknowledgement until the gateway has the message |
-| `listen_test.go` | The source calls no method of the client that sends. The pairing and the logout are the only acts |
+| `direct_test.go` | With no mark, nothing goes in or out. A stranger gets nothing. Each limit, also after a restart. A door that fails leaves the groups alone. Two orgs. No text stays |
+| `listen_test.go` | Two functions send, each with one caller. The source calls no other method of the client that sends |
 
 ## Third-party modules
 

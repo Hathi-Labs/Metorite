@@ -197,6 +197,10 @@ async def generate_draft(
         try:
             draft = await draft_reply(db, account_id, chat_id)
         except DraftUnavailable as exc:
+            from acb_llm.run_errors import OUT_OF_CREDITS, credits_refused
+
+            if credits_refused(exc):
+                raise HTTPException(status_code=402, detail=OUT_OF_CREDITS) from exc
             raise HTTPException(status_code=502, detail=NO_MODEL_ANSWER) from exc
         if draft is None:
             raise HTTPException(

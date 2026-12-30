@@ -54,6 +54,7 @@ second group).
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
@@ -490,6 +491,8 @@ class ReadbackRun:
     read: int = 0
     exhausted: bool = False
     dropped: int = field(default=0)
+    #: The flag of this transport. A linked group of the team chats has its own.
+    gate: Callable[[str], bool] = flags.group_readback_on
 
     @property
     def left(self) -> int:
@@ -527,7 +530,7 @@ async def _with_text(run: ReadbackRun, messages: list[GroupMessage]) -> list[Gro
     out: list[GroupMessage] = []
     for m in messages:
         if m.voice_pending and m.kind in VOICE_KINDS and not m.text.strip():
-            if not flags.group_readback_on(run.scope.organization_id):
+            if not run.gate(run.scope.organization_id):
                 out.append(m)
                 continue
             said = await run.transcriber.transcribe(run.scope, m)
@@ -562,6 +565,7 @@ async def open_tag_window(
     policy_source: ReadbackPolicySource | None = None,
     transcriber: VoiceTranscriber | None = None,
     now: datetime | None = None,
+    gate: Callable[[str], bool] | None = None,
 ) -> TagWindow | None:
     """The first window of a tag run in the group of *scope*, or None.
 
@@ -570,7 +574,8 @@ async def open_tag_window(
     of the message that it replies to. Neither can move the read to another
     group: each read takes *scope*.
     """
-    if not flags.group_readback_on(scope.organization_id):
+    gate = gate or flags.group_readback_on
+    if not gate(scope.organization_id):
         return None
     from acb_skills.untrusted import UntrustedFrame
 
@@ -581,7 +586,8 @@ async def open_tag_window(
     floor = now - timedelta(days=limits.cap_days)
     kept_from = now - timedelta(days=limits.retention_days)
     run = ReadbackRun(scope=scope, limits=limits, floor=floor,
-                      frame=UntrustedFrame.new(), reader=reader, transcriber=transcriber)
+                      frame=UntrustedFrame.new(), reader=reader, transcriber=transcriber,
+                      gate=gate)
     if limits.reads_nothing:
         # A cap or a retention period of 0: no read, no quoted message, no STT.
         run.exhausted = True
@@ -636,7 +642,7 @@ async def read_earlier_group_messages(run: ReadbackRun) -> str:
     search. The read stops at the cap of the run.
     """
     scope = run.scope
-    if not flags.group_readback_on(scope.organization_id):
+    if not run.gate(scope.organization_id):
         return OFF_TEXT
     stop = (f"No earlier message: the read stops at {run.limits.cap_messages} "
             f"messages or {run.limits.cap_days} days.")

@@ -698,3 +698,23 @@ The flip of `SALESFORCE_MIRROR_ORGS` stays an owner act, and the owner preview g
   not widen this, and a board finding tracks it.
 - **The Salesforce edition.** The API needs Enterprise, Unlimited, Performance or
   Developer Edition, or Professional with the API add-on (research, claimed).
+
+## 9. Odoo (D287). PLANNED
+
+**Goal.** Fracktal leaves Odoo one step at a time. The plan is `project-docs/research/odoo_sales_2026-12.md` §4 and §5. Each slice needs its own audit.
+
+| Slice | Task | Tier | Gate | Builds |
+|---|---|---|---|---|
+| **ODO-1** | 7205 | HIGH | AGENT-SAFE. The import into a live org is OWNER-GATE | The history from Odoo export files: customers, products, price lists, quotes, orders, invoices and payments, on the one import path (6a) |
+| **ODO-2** | 7206 | HIGH | AGENT-SAFE | One file of new invoices that the accountant loads into Odoo. A bridge until the accounts move |
+| **ODO-3** | 7207 | HIGH | OWNER-GATE | The switch for one company. Quotes first, then orders and invoices. Fracktal switches invoices on 1 April 2027 |
+
+**Rules.**
+1. The Odoo Standard plan has no external API, so ODO-1 reads files. It is not a mirror.
+2. A second import updates by the External ID of Odoo, and never makes a second record.
+3. Each import has a preview, a dry run and Undo.
+4. The MCP server of Odoo is for live questions in the chat. It is not a way to copy the data.
+5. The safety rules of MIR-12 bind the records: company isolation, read grants, and text as untrusted data.
+6. A company on the Odoo Custom plan can get an adapter in `crm_sources/` later, on the JSON-2 API.
+
+**Out of scope.** The accounts, GST returns, e-invoice numbers and stock.

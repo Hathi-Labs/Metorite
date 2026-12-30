@@ -260,7 +260,8 @@ until the owner approves the walk of S6 (D218).
 the connection with no pick sheet, and the save keeps the grant of the
 connection. The chat says what a connection needs, and it gives an admin the
 link that opens the connect dialog (FLOW-5, `integrations_console.md`
-§3.11.5). The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
+§3.11.5). The bell of an admin holds one item for each such connection
+(FLOW-6). The routes also need `API_CONNECTIONS_ORGS`. `*` lists every org,
 and the default is empty. Empty keeps each consent as before. Its one reader
 is `acb_common.api_connections_flag.api_reconnect_allowed`.
 
@@ -1176,6 +1177,16 @@ Its one reader is `gateway.routes.crm.flags.meetings_allowed`. Each request asks
 it, so a reload applies a change. The read changes nothing, so the flip is
 `enforcement-flip`.
 
+`CRM_MERGE_APP_LINKS_ORGS` lets a merge of two CRM records also move the links of the
+Studio apps (`ai_studio_rows/BRAIN-12.md`, slice 12a). For each listed org, a relation
+of an app record that names the record that goes then names the one that stays. `*`
+lists every org, and the default is empty. Empty reads and writes no table of an app. An
+org needs a place on `CRM_MERGE_ORGS` too. A flip back changes no record, and an Undo
+still gives the links back.
+
+Its one reader is `gateway.routes.crm.flags.app_links_allowed`. Each request asks it, so
+a reload applies a change. The flip is `enforcement-flip`.
+
 `CRM_MERGE_ORGS` lets a CRM admin find and merge duplicate records
 (`crm_complete.md` §12, slice 6b). For each listed org, CRM settings shows
 Duplicates. `*` lists every org, and the default is empty. Empty answers 404 on the
@@ -1918,6 +1929,12 @@ Its one reader is `gateway.routes.admin._common.integration_access_allowed`.
 Each request asks it, so a reload applies at once. The flip waits for the
 owner preview, and it stays OWNER-GATE (`enforcement-flip`).
 
+`ITEM_CHAT_ORGS` opens the one chat of a My Day item
+(`proactive_reach.md` §19.1, NDG-3). Empty, the default, is off, and
+`POST /shell/feed/open-chat` answers 404. Its one reader is
+`gateway.routes.shell.item_chat.item_chat_allowed`. A reload applies a change.
+The flip stays OWNER-GATE (`enforcement-flip`).
+
 `LINK_CONNECTOR_ORGS` opens the pairing of a local connector
 (`integrations_console.md` §3.8.4, LNK-2). Off for an org, the approve form of
 the console answers 404 for its admins. With the list empty, the two public
@@ -2294,6 +2311,18 @@ Its one reader is `gateway.routes.studio.flags.ops_apps_allowed`. Each route
 asks it on each call. A reload applies a change. A name in the list spends
 nothing, so the flip is `enforcement-flip`.
 
+`ORG_DOCUMENT_DETAILS_ORGS` turns on the company details form of each listed
+org (`organization_identity.md` §4a, OI-6a, task 7092). A holder of
+`admin:settings:manage` then sees the tab "Company details" of Organisation. The
+form holds the addresses, the GSTINs, the bank and the terms that a quote
+prints. `*` lists every org, and the default is empty. Empty:
+`/settings/document-details` answers 404, and the tab does not draw. The saved
+details stay when the flag goes off.
+
+Its one reader is `gateway.document_details.details_allowed`, on the org of the
+session. A reload applies a change. The flip is `enforcement-flip`, after the
+owner preview.
+
 `OWN_RECONNECT_ORGS` shows a row on My Day and in the bell for each own mailbox
 or calendar that needs a new sign-in (`onboarding.md` §12.5, OB-16a, task 1357).
 The row goes to the member who owns the account, and it opens the screen with
@@ -2537,8 +2566,8 @@ value other than empty is OWNER-ONLY (`work_plan.md` §6 D4).
 `STT_LIFECYCLE_ORGS` makes the meetings of each listed org ask the Console before
 they spend on speech-to-text (task 6836, `customer_console.md` §6A.10d). `*` lists
 every org, and the default lists none. A recording needs a clear yes, and its file
-stays when the answer is no. The browser captions stop only for a closed org. The
-OWNER approves the flip. Before it, slice 2b must be live, and the owner needs the
+stays when the answer is no. The live captions of the browser and of the meeting
+bot stop only for a closed org. The OWNER approves the flip. Before it, slice 2b must be live, and the owner needs the
 count of the meeting owners that the Console does not resolve.
 
 `STUDIO_APP_EXPORTS_ORGS` lets a Studio app read the records that another
@@ -2583,6 +2612,12 @@ file to a `file` field that the role writes, while `STUDIO_FILE_UPLOAD_ORGS`
 holds the org too. The package read names what the member may do on each object
 (`package.can`). The screens of the app then draw New, Edit and Delete for that
 member. Each form leaves out the fields that the role does not set.
+
+SHARE-1c-1 (task 6696) opens the chat for such a member, while
+`APP_REQUESTS_ORGS` holds the org too. The member asks for a create, a change or
+a delete, and a card opens. The approved card writes the record. The door tests
+the roles again before the write. When the org leaves the flag, each ask is
+refused again. An approved request then stays approved until it expires.
 
 The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
 `acb_common.studio_flags.app_roles_on`, and each call asks it. When you close
@@ -3098,6 +3133,10 @@ OWNER-GATE (`enforcement-flip`). The section "Before the flip" of BRAIN-10 lists
 the conditions. A raise of the level of a field deletes its vectors with the
 flag on or off.
 
+Company search asks it for each search (`gateway/studio/search_meaning.py`, task
+6773). With the org off the list, a search reads no vector and makes no embed
+for Studio.
+
 The sweep of the vectors asks it too, each 120 seconds
 (`gateway/studio/record_vectors.py`, task 6772). For a listed org, it sends the
 text of each named field to the vendor of the embeddings. An org that leaves the
@@ -3402,6 +3441,16 @@ an explicit org entry opens an org. The one reader is
 `gateway.studio.packages_store.tool_share_open`. A reload applies a change.
 The flip is OWNER-ONLY (gate SBX-G7).
 
+`WAITING_CHAT_ORGS` lets `home_read` serve the view `waiting` in the chat of each
+listed org (`waiting_on_me.md` §8, AP-10b, task 2227). The view reads what waits
+on the member, and it writes nothing. `*` lists every org, and the default is
+empty. It also needs `HOME_TOOLS_ORGS`. The route needs `WAITING_ORGS`, and
+without it the view says that waits are not on.
+
+Its one reader is
+`acb_skills.home_tools.waiting_view_on`, and a reload applies at the next call.
+The owner approves the flip (D218).
+
 `WAITING_ORGS` opens `GET /shell/waiting` and `GET /shell/waiting/count`
 (`waiting_on_me.md` §7.3). Its one reader is
 `gateway.routes.shell.waiting.waiting_allowed`. A reload applies a change. The
@@ -3418,6 +3467,21 @@ The one reader of `WAIT_SHARE_ORGS` is `gateway.wait_share_flag.wait_share_allow
 and only the gateway reads it. A reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`), after the owner preview.
 
+`WHATSAPP_BOT_FILES_ORGS` lets Mira read a photo or a document that a member
+sends to the bot number, for each listed org (`whatsapp_assistant_channel.md`
+§20.2, FILES-5a). It needs the org on `WHATSAPP_ASSISTANT_ORGS`, and it needs
+`WHATSAPP_ASSISTANT_NATIVE_UI`. On, the gateway keeps the file in the folder of
+that chat, and the run can open it. A voice note becomes text through the speech
+service of the org, and the org pays (§20.3, FILES-5b). No audio stays. Off, the
+member gets one plain line, and nothing is stored. The files of before stay in
+their chats. `*` lists every org, and the default is empty.
+
+Its one reader is `gateway.routes.whatsapp_channel.flags.files_enabled`. The run
+asks it again before the fetch, so a reload applies at once. Any value other
+than empty is OWNER-ONLY (`work_plan.md` §6 D4), because the store holds the
+files of real people, and a speech service gets their voice. Turn on `IMAGE_ANALYSIS_ORGS` for the org too, or Mira
+reads the text in a photo and cannot see the picture.
+
 `WHATSAPP_REAUTH_ORGS` stops the calls of a WhatsApp number whose token Meta
 refuses (`whatsapp_message_manager.md` §12.4.2, WA-C4a). For each listed org,
 error 190 marks the number `reauth_needed`. Its sends and its media fetch then
@@ -3431,6 +3495,15 @@ Its one reader is `gateway.routes.whatsapp.reauth.reauth_enabled`, and only the
 gateway reads it, so the env file of the edge does not need it. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`), after the owner
 preview of WA-C4b.
+
+`WORKFLOW_HTTP_ALLOWLIST_ORGS` restricts the workflow step `http.request` to the
+allowed hosts of the org (`workflows_app.md` §16.6, FO-62, task 4476). For each
+listed org, a call to a host off the list fails with a reason. An empty list
+refuses each host, so an admin fills the list before the flip. `*` lists every
+org, and the default is empty. Empty lets a step call any public host. While the
+flag lists any org, a call with no org is refused. Its one reader is
+`gateway.routes.workflows.core.http_allowlist_on`, and each call asks it. A
+reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `WORKFLOW_STOP_ORGS` lets a disable stop a workflow run that is running
 (`ai_studio_rows/J3c.md`, slice J3c-1). For each listed org, the engine starts

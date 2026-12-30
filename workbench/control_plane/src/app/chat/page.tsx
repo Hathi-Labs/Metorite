@@ -36,7 +36,7 @@ import ArtifactViewerModal from "@/components/ArtifactViewerModal";
 import SidePanelEditor from "@/components/SidePanelEditor";
 import { openDoc } from "@/lib/sidePanelStore";
 import { autoOpenArtifact, syncPanelToSession } from "@/lib/autoOpenArtifact";
-import { mergeFileEntry } from "@/lib/shell/chatHistory";
+import { isQuietItemChat, mergeFileEntry } from "@/lib/shell/chatHistory";
 import FileUploadButton from "@/components/FileUploadButton";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { useMobileDrawer } from "@/components/AppShell";
@@ -361,12 +361,14 @@ function SessionList({
   const [query, setQuery] = useState("");
   const visibleSessions = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return sessions;
-    return sessions.filter((s) =>
+    // NDG-3: an item chat that nobody wrote in stays out of the list.
+    const listed = sessions.filter((s) => s.id === activeId || !isQuietItemChat(s));
+    if (!q) return listed;
+    return listed.filter((s) =>
       [s.title ?? s.name, s.lastPreview ?? "", s.agentName]
         .join(" ").toLowerCase().includes(q),
     );
-  }, [sessions, query]);
+  }, [sessions, query, activeId]);
   // Group sessions by agentName
   const groups = useMemo(() => {
     const map = new Map<string, ChatSession[]>();
@@ -844,7 +846,8 @@ function ChatPageInner() {
     // `?agent=` stays: the /agents page links here for one agent. The latest
     // conversation opens with ITS agent, so no history moves (2026-10-07).
     const open = initialChatOpen({
-      sessions: existing,
+      // NDG-3: an item chat that nobody wrote in never opens by itself.
+      sessions: existing.filter((s) => !isQuietItemChat(s)),
       agentParam: searchParams?.get("agent"),
     });
     if (open.kind === "open") {
@@ -1026,14 +1029,16 @@ function ChatPageInner() {
         setSessions(remaining);
         if (id === activeSessionId) {
           setRestoredId(null);
-          if (remaining.length > 0) {
+          // NDG-3: an item chat that nobody wrote in never opens by itself.
+          const next = remaining.filter((s) => !isQuietItemChat(s));
+          if (next.length > 0) {
             // Prefer a sibling of the SAME agent so deleting a session doesn't
             // bounce the user into an unrelated agent's conversation (sessions are
             // sorted across all agents by recency).
             const sameAgent = deleted
-              ? remaining.find((s) => s.agentName === deleted.agentName)
+              ? next.find((s) => s.agentName === deleted.agentName)
               : undefined;
-            setActiveSessionId((sameAgent ?? remaining[0]).id);
+            setActiveSessionId((sameAgent ?? next[0]).id);
           } else {
             // All sessions gone — show the agent picker instead of
             // silently defaulting to the orchestrator.

@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 import httpx
 from acb_common import get_logger, get_settings
 from acb_common.brand import branded, product_name
+from acb_common.gateway_path import gateway_path, path_id
 from acb_common.paging import bounds, first_names, page_line, paged, prefix_limit, prefix_page
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
@@ -636,7 +637,7 @@ async def _request(
     """
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.request(
-            method, f"{_gateway_url()}{path}", headers=_headers(), **kwargs
+            method, f"{_gateway_url()}{gateway_path(path)}", headers=_headers(), **kwargs
         )
         _raise_if_error(resp, method, path)
         return resp
@@ -895,7 +896,7 @@ async def _named_mailbox(value: str) -> tuple[str, list[dict[str, Any]]]:
     if len(hit) == 1:
         return str(hit[0]["id"]), []
     if not hit and _ID_SHAPE.search(value):
-        return value, []
+        return path_id(value), []
     return "", hit
 
 
@@ -1220,7 +1221,7 @@ async def _import_older_mail(account_id: str, where: str, months: Any) -> str:
     )
     if refusal:
         return refusal
-    await _patch(f"/email/accounts/{account_id}", {"import_months": months})
+    await _patch(f"/email/accounts/{path_id(account_id)}", {"import_months": months})
     return f"The import of {where} started. It goes back {span}."
 
 
@@ -1264,7 +1265,7 @@ async def _history_gate(box: str) -> bool | None:
     else 422. Only the 422 is a yes. A 404 is a no, and any other answer is
     None (unknown), so the caller changes nothing."""
     try:
-        await _post(f"/email/accounts/{box}/import/extend", {})
+        await _post(f"/email/accounts/{path_id(box)}/import/extend", {})
     except GatewayError as exc:
         if exc.status == 404:
             return False
@@ -1344,7 +1345,7 @@ async def _history_act(account_id: str, months: Any, since: Any, stop: bool) -> 
     if refusal:
         return refusal
     try:
-        done = await _post(f"/email/accounts/{box}/import/extend", body)
+        done = await _post(f"/email/accounts/{path_id(box)}/import/extend", body)
     except GatewayError as exc:
         return _history_refusal(exc)
     if not isinstance(done, dict) or done.get("import_phase") != "history":
@@ -1367,7 +1368,7 @@ async def _history_stop(box: str, label: str) -> str:
     if refusal:
         return refusal
     try:
-        done = await _post(f"/email/accounts/{box}/import/stop", {})
+        done = await _post(f"/email/accounts/{path_id(box)}/import/stop", {})
     except GatewayError as exc:
         return _history_refusal(exc)
     if not isinstance(done, dict) or done.get("import_phase") == "history":
@@ -1392,7 +1393,7 @@ async def _history_estimate(account_id: str, since: Any) -> str:
     if question:
         return question
     try:
-        data = await _get(f"/email/accounts/{box}/import/estimate",
+        data = await _get(f"/email/accounts/{path_id(box)}/import/estimate",
                           {"since": day} if day else None)
     except GatewayError as exc:
         if exc.status == 404:
@@ -1488,7 +1489,7 @@ async def update_account(
         )
         if refusal:
             return refusal
-        await _delete(f"/email/accounts/{account_id}")
+        await _delete(f"/email/accounts/{path_id(account_id)}")
         return f"Disconnected {where}."
     if import_months is not None:
         if name is not None or color_slot is not None or in_all_inboxes is not None \
@@ -1524,9 +1525,9 @@ async def update_account(
     if refusal:
         return refusal
     if body:
-        await _patch(f"/email/accounts/{account_id}", body)
+        await _patch(f"/email/accounts/{path_id(account_id)}", body)
     if make_default:
-        await _post(f"/email/accounts/{account_id}/default", {})
+        await _post(f"/email/accounts/{path_id(account_id)}/default", {})
     return f"Changed the mailbox {await _named(account_id)}:\n" + "\n".join(lines)
 
 
@@ -1732,7 +1733,7 @@ async def _older_preview(box: str, remove_before: str) -> tuple[dict[str, Any] |
     or an answer with no cutoff in the past or no whole count, removes
     nothing. A 400 gives the words of the server."""
     try:
-        preview = await _get(f"/email/accounts/{box}/storage/older",
+        preview = await _get(f"/email/accounts/{path_id(box)}/storage/older",
                              {"before": str(remove_before).strip()})
     except GatewayError as exc:
         if exc.status == 400 and exc.detail:
@@ -1756,7 +1757,7 @@ async def _send_removal(box: str, cutoff: str, day: str) -> tuple[int | None, st
     the route gave no count."""
     try:
         resp = await _request(
-            "POST", f"/email/accounts/{box}/storage/remove-older",
+            "POST", f"/email/accounts/{path_id(box)}/storage/remove-older",
             timeout=_REMOVAL_TIMEOUT_S, json={"before": cutoff})
     except GatewayError as exc:
         if exc.status == 409:
@@ -1882,7 +1883,7 @@ async def _load_older_mail(account_id: str, folder: str | None, pages: Any) -> s
     box, label = str(row["id"]), _mailbox_text(row)
     want = str(folder or "inbox").strip().lower()
     try:
-        listed = await _get(f"/email/accounts/{box}/folders")
+        listed = await _get(f"/email/accounts/{path_id(box)}/folders")
     except (GatewayError, httpx.HTTPError):
         return (branded("Nothing loaded. Metorite could not read the folders of this "
                 "mailbox, so it loaded nothing. Try again."))
@@ -1912,7 +1913,7 @@ async def _load_older_mail(account_id: str, folder: str | None, pages: Any) -> s
     )
     if refusal:
         return refusal
-    res = await _post(f"/email/accounts/{box}/backfill",
+    res = await _post(f"/email/accounts/{path_id(box)}/backfill",
                       {"folder": name, "max_pages": pages})
     res = res if isinstance(res, dict) else {}
     synced = _count(res.get("synced")) or 0
@@ -2037,7 +2038,7 @@ async def read_email(
     if timeline:
         return await _email_timeline(email_id)
     if full:
-        e = await _get(f"/email/messages/{email_id}/full-body")
+        e = await _get(f"/email/messages/{path_id(email_id)}/full-body")
         body = (e.get("body_text") or "").strip()
         if not body:
             html = (e.get("body_html") or "").strip()
@@ -2055,7 +2056,7 @@ async def read_email(
         )
     # `trim` cuts the quoted thread, the signature and a legal footer on the
     # gateway (`quoting.strip_for_reading`, the one seam). WS-17, 2026-10-09.
-    e = await _get(f"/email/messages/{email_id}", params={"trim": "true"})
+    e = await _get(f"/email/messages/{path_id(email_id)}", params={"trim": "true"})
     frm = e.get("from_address", {}) or {}
     you_sent = _row_mark(e)
     lines = [f"From: {frm.get('name')} <{frm.get('email')}>{you_sent}"]
@@ -2101,7 +2102,7 @@ async def _email_timeline(email_id: str) -> str:
     """``read_email(timeline=true)``: each automation event of one email,
     oldest first. The subject and the sender name are text of the sender, so
     the lines are framed as email text."""
-    data = await _get(f"/email/messages/{email_id}/timeline") or {}
+    data = await _get(f"/email/messages/{path_id(email_id)}/timeline") or {}
     events = [e for e in data.get("events") or [] if isinstance(e, dict)]
     lines = [f"Subject: {_one_line(data.get('subject') or '(no subject)', 200)}"]
     for e in events:
@@ -2420,7 +2421,7 @@ async def read_email_attachment(email_id: str, attachment: str, offset: int = 0)
     mid = _canonical_id(_email_ref(email_id))
     if mid is None:
         return "Give the id of an email, as read_email or query_inbox shows it."
-    e = await _get(f"/email/messages/{mid}")
+    e = await _get(f"/email/messages/{path_id(mid)}")
     atts = [a for a in (e.get("attachments") or []) if isinstance(a, dict) and a.get("id")]
     picked = _pick_attachment(atts, attachment)
     if isinstance(picked, str):
@@ -2436,7 +2437,7 @@ async def read_email_attachment(email_id: str, attachment: str, offset: int = 0)
     extra: dict[str, Any] = {"params": {"offset": str(start)}} if start else {}
     try:
         data = (await _request(
-            "GET", f"/email/attachments/{aid}/text", timeout=60.0, **extra)).json()
+            "GET", f"/email/attachments/{path_id(aid)}/text", timeout=60.0, **extra)).json()
     except GatewayRefusal as exc:
         if getattr(exc, "status", None) == 413:
             return _too_large_to_read(picked)
@@ -2483,7 +2484,7 @@ async def _save_email_attachment(email_id: str, attachment: str) -> str:
     mid = _canonical_id(_email_ref(email_id))
     if mid is None:
         return "Give the id of an email, as read_email or query_inbox shows it."
-    e = await _get(f"/email/messages/{mid}")
+    e = await _get(f"/email/messages/{path_id(mid)}")
     atts = [a for a in (e.get("attachments") or []) if isinstance(a, dict) and a.get("id")]
     picked = _pick_attachment(atts, attachment)
     if isinstance(picked, str):
@@ -2497,7 +2498,8 @@ async def _save_email_attachment(email_id: str, attachment: str) -> str:
     if isinstance(size, int) and size > MAX_INPUT_BYTES:
         return too_large
     # The download route: its ownership check, its cache and the provider.
-    data = (await _request("GET", f"/email/attachments/{aid}/download", timeout=90.0)).content
+    data = (await _request(
+        "GET", f"/email/attachments/{path_id(aid)}/download", timeout=90.0)).content
     if not data:
         return f"The mail provider gave no bytes for {_attachment_line(picked)}."
     if len(data) > MAX_INPUT_BYTES:
@@ -2565,7 +2567,7 @@ async def read_thread(email_id: str = "", thread_id: str = "",
     email_id = _email_ref(email_id) if email_id else email_id
     if email_id:
         # The email decides the thread and the mailbox (EM-T8e-2).
-        head = await _get(f"/email/messages/{email_id}")
+        head = await _get(f"/email/messages/{path_id(email_id)}")
         acct = str(head.get("account_id") or "")
         tid = (head.get("thread_id") or "").strip()
         if not tid:
@@ -2876,7 +2878,7 @@ async def _older_mail(account_id: str, before: str) -> str:
     if question:
         return question
     try:
-        data = await _get(f"/email/accounts/{box}/storage/older", {"before": when})
+        data = await _get(f"/email/accounts/{path_id(box)}/storage/older", {"before": when})
     except GatewayError as exc:
         if exc.status == 400 and exc.detail:
             return f"Nothing read. {exc.detail}"
@@ -4501,8 +4503,8 @@ async def _trash_one(mid: str, rule: Any, *, live: bool = False) -> str:
     ``DELETE /email/chat-drafts/{id}``. The gateway reads the live draft at
     the provider first, and a 409 there is :data:`_LIVE_REFUSED`. An older
     gateway has no such route, so nothing goes."""
-    path, params = ((f"/email/chat-drafts/{mid}", {}) if live
-                    else (f"/email/messages/{mid}", {"report": "true"}))
+    path, params = ((f"/email/chat-drafts/{path_id(mid)}", {}) if live
+                    else (f"/email/messages/{path_id(mid)}", {"report": "true"}))
     try:
         resp = await _request("DELETE", path, params=params)
     except GatewayError as exc:
@@ -4595,6 +4597,8 @@ async def manage_inbox(
         return "Nothing changed. Provide add_labels and/or remove_labels for action='label'."
     if not message_ids:
         return "Nothing changed. Name one or more messages in `message_ids`."
+    # A model can write an id in braces, so the braces go first.
+    message_ids = [path_id(mid.strip("{}")) for mid in message_ids]
     # Task 3977: a trash of a draft reads Drafts first, so a second draft of
     # the same mail shows on the card (``_draft_trash``). Off, or with no
     # draft in the call, the answer is None and the card of before runs.
@@ -4608,7 +4612,7 @@ async def manage_inbox(
         return refusal
     if action in ("move", "spam"):
         results = await asyncio.gather(
-            *(_patch(f"/email/messages/{mid}", {"folder": folder})
+            *(_patch(f"/email/messages/{path_id(mid)}", {"folder": folder})
               for mid in message_ids),
             return_exceptions=True,
         )
@@ -4622,7 +4626,7 @@ async def manage_inbox(
         # Chat parity wave 1: the bulk route has no flag, so each message
         # takes its own PATCH, as a move does.
         results = await asyncio.gather(
-            *(_patch(f"/email/messages/{mid}", {"is_flagged": action == "flag"})
+            *(_patch(f"/email/messages/{path_id(mid)}", {"is_flagged": action == "flag"})
               for mid in message_ids),
             return_exceptions=True,
         )
@@ -4637,7 +4641,7 @@ async def manage_inbox(
         if remove_labels:
             patch["remove_labels"] = remove_labels
         results = await asyncio.gather(
-            *(_patch(f"/email/messages/{mid}", dict(patch))
+            *(_patch(f"/email/messages/{path_id(mid)}", dict(patch))
               for mid in message_ids),
             return_exceptions=True,
         )
@@ -4681,7 +4685,7 @@ async def draft_reply(
     email_id = _clean_email_id(email_id)
     try:
         # A read for the mailbox: it must not mark the email read (fix round 1).
-        orig = await _get(f"/email/messages/{email_id}", {"mark_read": "false"})
+        orig = await _get(f"/email/messages/{path_id(email_id)}", {"mark_read": "false"})
     except Exception:
         orig = None
     own = str((orig or {}).get("account_id") or "")
@@ -6301,7 +6305,7 @@ async def _notify_not_ready(account_id: str, actions: Any, unchanged: str) -> st
         return None
     if not isinstance(got, dict):
         return None
-    if "push" in wanted and got.get("own_mailbox") is False:
+    if got.get("own_mailbox") is False:
         return (f"{unchanged} This is a shared mailbox. A notification works only in a "
                 "mailbox of the user's own.")
     if got.get("auto_run") is False:
@@ -6735,7 +6739,7 @@ async def delete_rule(account_id: str, rule_id: str) -> str:
     )
     if refusal:
         return refusal
-    await _delete(f"/email/rules/{rule_id}")
+    await _delete(f"/email/rules/{path_id(rule_id)}")
     return f"Deleted rule {rule_id}."
 
 
@@ -7223,7 +7227,7 @@ async def update_rule(
                 "waited. Read it again with get_rules_and_settings, and ask the "
                 "user again."
             )
-    await _patch(f"/email/rules/{rule_id}", rule)
+    await _patch(f"/email/rules/{path_id(rule_id)}", rule)
     others = (name, instructions, from_pattern, to_pattern, subject_pattern,
               body_pattern, conditional_operator, automated, run_on_threads,
               remove_action_types, actions, add_action_type, one_time, expires_on)
@@ -7995,7 +7999,7 @@ async def save_knowledge(
         body["account_id"] = account_id
         body["title"] = title
         body["content"] = content
-        await _patch(f"/email/knowledge/{knowledge_id}", body)
+        await _patch(f"/email/knowledge/{path_id(knowledge_id)}", body)
         return f"Updated knowledge entry '{title}' in {await _named(account_id)}."
     await _post("/email/knowledge", {
         "account_id": account_id, "title": title, "content": content,
@@ -8027,7 +8031,7 @@ async def generate_writing_style(account_id: str | None = None) -> str:
     if refusal:
         return refusal
     res = await _post(
-        f"/email/assistant/writing-style/generate?account_id={account_id}", {}
+        f"/email/assistant/writing-style/generate?account_id={path_id(account_id)}", {}
     )
     style = res.get("writing_style", "")
     where = await _named(account_id)
@@ -8217,7 +8221,7 @@ async def voice_profile(
         )
         if refusal:
             return refusal
-        await _post(f"/email/knowledge/{knowledge_id}/approve", {})
+        await _post(f"/email/knowledge/{path_id(knowledge_id)}/approve", {})
         return f"Approved the knowledge entry '{entry.get('title')}' in {box}."
     return ("Nothing changed. action must be one of: view | preview | status | build | "
             "save | delete | sample | approve_knowledge.")
@@ -8341,7 +8345,7 @@ async def install_default_rules(
         )
         if refusal:
             return refusal
-        res = await _post(f"/email/rules/reset?account_id={account_id}", {})
+        res = await _post(f"/email/rules/reset?account_id={path_id(account_id)}", {})
         installed = res.get("installed", [])
         return (
             f"Reset rules in {where}: reinstalled {len(installed)} default "
@@ -8368,7 +8372,7 @@ async def install_default_rules(
     if refusal:
         return refusal
     res = await _post(
-        f"/email/rules/install-presets?account_id={account_id}", {}
+        f"/email/rules/install-presets?account_id={path_id(account_id)}", {}
     )
     installed = res.get("installed", [])
     if not installed:
@@ -8548,7 +8552,7 @@ async def rule_guidance(
     )
     if refusal:
         return refusal
-    await _request("DELETE", f"/email/rules/guidance/{guidance_id}",
+    await _request("DELETE", f"/email/rules/guidance/{path_id(guidance_id)}",
                    params={"account_id": account_id})
     return f"Deleted the guidance in {box}."
 
@@ -8715,7 +8719,7 @@ async def _list_folders(account_id: str) -> str:
     box, question = await _read_mailbox(account_id, "list_labels")
     if question:
         return question
-    rows = await _get(f"/email/accounts/{box}/folders")
+    rows = await _get(f"/email/accounts/{path_id(box)}/folders")
     folders = [f for f in (rows or []) if isinstance(f, dict)]
     head = await _mailbox_line(box)
     if not folders:
@@ -8740,7 +8744,7 @@ async def list_labels(account_id: str, folders: bool = False) -> str:
     place of the labels, with the count of emails and unread emails in each."""
     if folders:
         return await _list_folders(account_id)
-    labels = await _get(f"/email/accounts/{account_id}/labels")
+    labels = await _get(f"/email/accounts/{path_id(account_id)}/labels")
     if not labels:
         return "No user labels on this account yet."
     # Labels are {name, color} dicts; surface just the names.
@@ -8771,11 +8775,11 @@ async def create_label(account_id: str, name: str, color: str | None = None) -> 
     )
     if refusal:
         return refusal
-    res = await _post(f"/email/accounts/{account_id}/folders", {"name": name})
+    res = await _post(f"/email/accounts/{path_id(account_id)}/folders", {"name": name})
     ready = res.get("name", name)
     if color is None:
         return f"Label/folder ready: {ready}."
-    await _patch(f"/email/accounts/{account_id}/labels", {"name": ready, "color": color})
+    await _patch(f"/email/accounts/{path_id(account_id)}/labels", {"name": ready, "color": color})
     return f"Label/folder ready: {ready}, with the colour {color}."
 
 
@@ -9296,7 +9300,7 @@ async def send_email(
     # missing recipient and subject from the original message.
     if reply_to_email_id:
         orig = await _get(
-            f"/email/messages/{reply_to_email_id}", {"mark_read": "false"}) or {}
+            f"/email/messages/{path_id(reply_to_email_id)}", {"mark_read": "false"}) or {}
         own = str(orig.get("account_id") or "")
         if own and account_id and own != str(account_id):
             return await _refuse_reply_mailbox(reply_to_email_id, own, str(account_id))
@@ -9569,7 +9573,7 @@ async def _spend_plain_card(plain: tuple[str, str] | None, *, approved: bool) ->
     card_id, thread = plain
     try:
         await asyncio.wait_for(_request(
-            "DELETE", f"/email/new-card/plain/{card_id}", timeout=_PLAIN_CARD_TIMEOUT_S,
+            "DELETE", f"/email/new-card/plain/{path_id(card_id)}", timeout=_PLAIN_CARD_TIMEOUT_S,
             params={"card_thread_id": thread, "approved": str(approved).lower()}),
             _PLAIN_CARD_TIMEOUT_S)
     except Exception as exc:  # the class only
@@ -9649,7 +9653,7 @@ async def _record_send_card(kind: str, body: dict[str, Any], *, exact: bool,
         return None
     try:
         out = await asyncio.wait_for(
-            _post(f"/email/send-card/{kind}", {**body, "card_thread_id": thread}),
+            _post(f"/email/send-card/{path_id(kind)}", {**body, "card_thread_id": thread}),
             _PLAIN_CARD_TIMEOUT_S)
     except Exception as exc:  # the class only: the mail stays out of the log
         _log.info("email.send_card_unrecorded", kind=kind, error=type(exc).__name__)
@@ -9668,7 +9672,7 @@ async def _spend_send_card(card: tuple[str, str] | None, *, approved: bool) -> N
     card_id, thread = card
     try:
         await asyncio.wait_for(_request(
-            "DELETE", f"/email/send-card/{card_id}", timeout=_PLAIN_CARD_TIMEOUT_S,
+            "DELETE", f"/email/send-card/{path_id(card_id)}", timeout=_PLAIN_CARD_TIMEOUT_S,
             params={"card_thread_id": thread, "approved": str(approved).lower()}),
             _PLAIN_CARD_TIMEOUT_S)
     except Exception as exc:  # the class only
@@ -10521,7 +10525,7 @@ async def forward_email(
         return await _held_forward(mid, to=to, cc=cc, bcc=bcc, note=note, files=files,
                                    include_attachments=include_attachments,
                                    account_id=account_id)
-    orig = await _get(f"/email/messages/{mid}", {"mark_read": "false"}) or {}
+    orig = await _get(f"/email/messages/{path_id(mid)}", {"mark_read": "false"}) or {}
     own = str(orig.get("account_id") or "")
     if own and account_id and own != str(account_id):
         labels = await _account_labels()
@@ -11154,7 +11158,7 @@ async def send_draft(account_id: str, draft_id: str) -> str:
             "list_accounts and use the mailbox that holds the draft."
         )
     try:
-        draft = await _get(f"/email/messages/{draft_id}") or {}
+        draft = await _get(f"/email/messages/{path_id(draft_id)}") or {}
     except GatewayError as exc:
         if exc.status != 404:
             raise
@@ -11249,7 +11253,7 @@ async def _draft_row(account_id: str, draft_id: str) -> tuple[dict[str, Any] | N
         return None, (f"No connected mailbox has the id {account_id}. Call "
                       "list_accounts and use the mailbox that holds the draft.")
     try:
-        draft = await _get(f"/email/messages/{draft_id}") or {}
+        draft = await _get(f"/email/messages/{path_id(draft_id)}") or {}
     except GatewayError as exc:
         if exc.status != 404:
             raise
@@ -11630,7 +11634,7 @@ async def _draft_now(draft_id: str) -> dict[str, Any]:
     """The draft as it is now, in the shape of ``detail.current`` of a 412,
     with its files. ``{}`` when the read fails or finds no draft."""
     try:
-        row = await _get(f"/email/messages/{draft_id}") or {}
+        row = await _get(f"/email/messages/{path_id(draft_id)}") or {}
     except GatewayError:
         return {}
     if not isinstance(row, dict) or not row:
@@ -11753,7 +11757,7 @@ async def edit_draft(
         # ``body`` for a reply would drop its quoted thread. The gateway's
         # keep_body keeps the stored text and takes no new one, so refuse.
         try:
-            row = await _get(f"/email/messages/{draft_id}",
+            row = await _get(f"/email/messages/{path_id(draft_id)}",
                              params={"trim": "true", "mark_read": "false"}) or {}
         except GatewayError:
             row = {}
@@ -11764,7 +11768,7 @@ async def edit_draft(
             # The new text only, as read_email gives it: the drafter must not
             # rewrite the quoted thread.
             try:
-                row = await _get(f"/email/messages/{draft_id}",
+                row = await _get(f"/email/messages/{path_id(draft_id)}",
                                  params={"trim": "true", "mark_read": "false"}) or {}
             except GatewayError:
                 row = {}
@@ -11805,7 +11809,7 @@ async def edit_draft(
         # whole text from the provider, never the stored copy, which can be
         # cut, and ``keep_html`` keeps its HTML.
         try:
-            full = await _get(f"/email/messages/{draft_id}/full-body") or {}
+            full = await _get(f"/email/messages/{path_id(draft_id)}/full-body") or {}
         except GatewayError:
             full = {}
         text = str(full.get("body_text") or "")
@@ -12206,7 +12210,7 @@ def _send_tail(plan: _ChatPlan) -> str:
 async def _read_chat_draft(draft_id: str) -> dict[str, Any] | None:
     """The stored draft of *draft_id*, or None when it is gone."""
     try:
-        row = await _get(f"/email/messages/{draft_id}", {"mark_read": "false"})
+        row = await _get(f"/email/messages/{path_id(draft_id)}", {"mark_read": "false"})
     except GatewayError as exc:
         if exc.status == 404:
             return None
@@ -12227,7 +12231,7 @@ async def _save_chat_draft(
         return await _put("/email/drafts", body)
 
     async def delete(did: str) -> Any:
-        return await _delete(f"/email/messages/{did}")
+        return await _delete(f"/email/messages/{path_id(did)}")
 
     try:
         from acb_skills.card_revise import save_one_draft
@@ -12286,7 +12290,7 @@ async def _cancel_schedules(pending: list[dict[str, Any]]) -> str:
     failed = 0
     for r in pending:
         try:
-            await _post(f"/email/drafts/scheduled/{r.get('id')}/cancel", {})
+            await _post(f"/email/drafts/scheduled/{path_id(r.get('id'))}/cancel", {})
         except GatewayError:
             failed += 1
     if failed:
@@ -12325,7 +12329,7 @@ async def snooze_email(email_id: str, until: str = "") -> str:
     mid = _canonical_id(email_id)
     if mid is None:
         return f"Nothing changed. {email_id!r} is not the id of an email."
-    orig = await _get(f"/email/messages/{mid}", {"mark_read": "false"}) or {}
+    orig = await _get(f"/email/messages/{path_id(mid)}", {"mark_read": "false"}) or {}
     what = _card_text(orig.get("subject") or "(no subject)", 120)
     if (until or "").strip():
         when, why = _snooze_time(until)
@@ -12345,7 +12349,7 @@ async def snooze_email(email_id: str, until: str = "") -> str:
     refusal = await _card_refusal(title, detail, "")
     if refusal:
         return refusal
-    await _post(f"/email/messages/{mid}/snooze", body)
+    await _post(f"/email/messages/{path_id(mid)}/snooze", body)
     return done
 
 
@@ -12725,7 +12729,7 @@ async def cancel_scheduled_send(schedule_id: str) -> str:
     if refusal:
         return refusal
     try:
-        await _post(f"/email/drafts/scheduled/{schedule_id}/cancel", {})
+        await _post(f"/email/drafts/scheduled/{path_id(schedule_id)}/cancel", {})
     except GatewayError as exc:
         if exc.status in (404, 409):
             return f"Nothing changed. {exc}"
@@ -12754,7 +12758,7 @@ async def delete_knowledge(account_id: str, knowledge_id: str) -> str:
     )
     if refusal:
         return refusal
-    await _delete(f"/email/knowledge/{knowledge_id}")
+    await _delete(f"/email/knowledge/{path_id(knowledge_id)}")
     return f"Deleted knowledge entry {knowledge_id}."
 
 
@@ -13238,7 +13242,7 @@ async def _thread_of_email(email_id: str) -> tuple[str, str]:
     (EM-T8e-2). The gateway answers only an email that the member may read.
     """
     try:
-        head = await _get(f"/email/messages/{email_id}") or {}
+        head = await _get(f"/email/messages/{path_id(email_id)}") or {}
     except Exception:
         return "", ""
     return (str(head.get("thread_id") or "").strip(),
@@ -13444,12 +13448,12 @@ async def resolve_execution(execution_id: str, decision: str) -> str:
     if refusal:
         return refusal
     if d == "approve":
-        res = await _post(f"/email/rules/history/{execution_id}/approve", {})
+        res = await _post(f"/email/rules/history/{path_id(execution_id)}/approve", {})
         return f"Approved — applied: {', '.join(res.get('actions', []))}."
     if d == "reject":
-        await _post(f"/email/rules/history/{execution_id}/reject", {})
+        await _post(f"/email/rules/history/{path_id(execution_id)}/reject", {})
         return "Rejected — no actions taken."
-    res = await _post(f"/email/rules/history/{execution_id}/undo", {})
+    res = await _post(f"/email/rules/history/{path_id(execution_id)}/undo", {})
     return f"Undone: reversed {', '.join(res.get('reversed', []))}."
 
 
@@ -13550,7 +13554,7 @@ async def sync_account(
                 "first.")
     if full:
         res = await _post(
-            f"/email/accounts/{account_id}/resync?purge=false", {})
+            f"/email/accounts/{path_id(account_id)}/resync?purge=false", {})
         return f"Re-synced: {res.get('messages_synced')} message(s)."
     await _post("/email/sync", {"account_id": account_id})
     return "Sync started — new mail will appear shortly."
@@ -13709,9 +13713,9 @@ async def forget_pattern(
     if refusal:
         return refusal
     if is_rule:
-        await _delete(f"/email/rules/patterns/{pattern_id}")
+        await _delete(f"/email/rules/patterns/{path_id(pattern_id)}")
         return f"Forgot rule pattern {pattern_id}."
-    await _delete(f"/email/learned-patterns/{pattern_id}")
+    await _delete(f"/email/learned-patterns/{path_id(pattern_id)}")
     return f"Forgot learned pattern {pattern_id}."
 
 

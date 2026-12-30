@@ -68,6 +68,24 @@ describe("arrowFor", () => {
   });
 });
 
+describe("the accessible name (OI-6a, task 7092)", () => {
+  const options = [{ value: "", label: "Choose a state" }, { value: "MH", label: "Maharashtra" }];
+  const nameOf = (value: string, more: object = {}) =>
+    /aria-label="([^"]*)"/.exec(
+      renderToStaticMarkup(createElement(SelectButton, { label: "State", value, options, onChange: () => {}, ...more })),
+    )?.[1];
+
+  it("says the chosen value when the caller asks for it", () => {
+    expect(nameOf("MH", { nameHasValue: true })).toBe("State: Maharashtra");
+    expect(nameOf("", { nameHasValue: true })).toBe("State: Choose a state");
+  });
+
+  it("stays the label for each other caller", () => {
+    expect(nameOf("MH")).toBe("State");
+    expect(nameOf("zz", { nameHasValue: true })).toBe("State");
+  });
+});
+
 describe("the task body's Status list paints above the focused task", () => {
   it("passes layer=top, over My Tasks' TaskFocusModal at z-[80]", async () => {
     const { readFileSync } = await import("node:fs");

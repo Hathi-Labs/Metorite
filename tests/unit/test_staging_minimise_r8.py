@@ -22,6 +22,7 @@ What it fences:
    (LD-8c). Step 6 also matches ``p256dh``, ``auth`` (the whole name only),
    ``code_hash``, ``encryption_key`` and ``token`` (a part of a name).
 8. It leaves no message, no import and no reader of a team chat (TC-2a).
+9. It leaves no company details, which hold a bank account (OI-6a).
 """
 
 from __future__ import annotations
@@ -204,6 +205,27 @@ def test_the_assistant_profile_is_blanked(clone) -> None:
             "SELECT assistant_profile, number_system FROM user_settings "
             "WHERE user_id = 'pz9@h3rls.test'")).one()
     assert row == (None, "international")
+
+
+def test_the_company_details_are_deleted(clone) -> None:
+    """OI-6a (task 7092): the details hold a bank account, and no copy holds it.
+    Each other setting of the organization stays. Mutation: drop the DELETE in
+    ``minimise.sql``."""
+    account = "99887766554433"
+    with clone.begin() as c:
+        for key, value in (("document_details", {"payment": {"account_number": account}}),
+                           ("oi6a-other", {"a": 1})):
+            c.execute(text(
+                "INSERT INTO org_settings (organization_id, key, value, updated_by) "
+                "VALUES (:o, :k, CAST(:v AS jsonb), 'a@h3rls.test')"),
+                {"o": clone.org_a, "k": key, "v": json.dumps(value)})
+    res = _run(clone, "h3rls-a")
+    assert res.returncode == 0, res.stdout + res.stderr
+    with clone.connect() as c:
+        left = dict(c.execute(text("SELECT key, value::text FROM org_settings")).all())
+    assert "oi6a-other" in left, "the organization lost another setting"
+    assert "document_details" not in left
+    assert not any(account in value for value in left.values())
 
 
 def test_a_chat_summary_is_blanked(clone) -> None:
@@ -481,6 +503,20 @@ def test_each_open_whatsapp_act_closes(clone) -> None:
     assert rows == {"act pending": "expired", "act running": "expired",
                     "act done": "done", "act cancelled": "cancelled"}, rows
     assert hashes == 0
+
+
+def test_the_file_of_a_message_to_the_bot_is_blanked(clone) -> None:
+    """FILES-5a. The name of a file and the media id never leave. The row stays."""
+    with clone.begin() as c:
+        c.execute(text(
+            "INSERT INTO whatsapp_bot_messages (organization_id, member_email, wa_id, wamid, "
+            "media) VALUES (:o, 'f@h3rls.test', '919900000003', 'wamid.files5a', "
+            "CAST('{\"id\": \"1\", \"name\": \"pay.pdf\"}' AS jsonb))"), {"o": clone.org_a})
+    res = _run(clone, "h3rls-a")
+    assert res.returncode == 0, res.stdout + res.stderr
+    with clone.connect() as c:
+        assert c.execute(text("SELECT media FROM whatsapp_bot_messages "
+                              "WHERE wamid = 'wamid.files5a'")).all() == [(None,)]
 
 
 @pytest.mark.parametrize("column", ["p256dh", "auth", "reset_code_hash"])
