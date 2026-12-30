@@ -48,6 +48,7 @@ test('a job that hangs never hides a question', () => {
   assert.deepEqual(mergeJobs([asks, listed('s')], [hangs]).map((x) => x.state), ['Asks you', 'Does not answer'], 'the hang goes to the session with no question');
   const runs = job('b', { task: T1 });
   for (const jobs of [[runs, hangs], [hangs, runs]]) assert.deepEqual(mergeJobs([asks, listed('s')], jobs).map((x) => x.state), ['Asks you', 'Does not answer'], 'in each order of the jobs');
+  for (const jobs of [[runs, hangs], [hangs, runs]]) assert.deepEqual(mergeJobs([asks], jobs).map((x) => x.state), ['Asks you', 'Does not answer'], 'the job that works takes the only session, which asks');
 });
 
 test('the tray says the count of the page', () => {

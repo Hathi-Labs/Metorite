@@ -105,3 +105,50 @@ test("a source that did not answer offers a retry", async ({ page }) => {
   await page.goto(`/open?item=${DIGEST}&org=${ACTIVE_ORG}`);
   await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
 });
+
+const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko)";
+
+test.describe("from a link to the home screen (WN-9, an iPhone)", () => {
+  test.describe("in Safari", () => {
+    test.use({ userAgent: `${IPHONE} Version/18.5 Mobile/15E148 Safari/604.1` });
+
+    test("the third visit shows the install offer, and it shows once", async ({ page, context }) => {
+      test.setTimeout(90_000); // four visits, and each one waits out the 4 s
+      const offer = "Tap the Share button, then Add to Home Screen.";
+      for (const visit of [1, 2, 3, 4]) {
+        // WhatsApp opens each link in a new tab.
+        const tab = visit === 1 ? page : await context.newPage();
+        await stub(tab, []);
+        await tab.goto(`/open?item=${DIGEST}`);
+        await tab.waitForURL(atItem);
+        if (visit === 3) {
+          await expect(tab.getByText(offer)).toBeVisible({ timeout: 10_000 });
+          if (process.env.UX_OUT) await tab.screenshot({ path: `${process.env.UX_OUT}/offer-390.png` });
+          // Nobody closes the toast. The tab just closes.
+        } else {
+          await tab.waitForTimeout(6_000); // the offer waits 4 s
+          await expect(tab.getByText(offer)).toHaveCount(0);
+        }
+        await tab.close();
+      }
+    });
+  });
+
+  test.describe("inside WhatsApp", () => {
+    test.use({ userAgent: `${IPHONE} Mobile/15E148` });
+
+    test("the sign-in says it too, because a member can stop there", async ({ page }) => {
+      await stub(page, []);
+      await page.goto(`/signin?callbackUrl=${encodeURIComponent(`/open?item=${DIGEST}&org=${ACTIVE_ORG}`)}`);
+      await expect(page.getByText("Tap the menu of this window, then Open in Safari.")).toBeVisible({ timeout: 10_000 });
+    });
+
+    test("the first visit says how to open Safari", async ({ page }) => {
+      await stub(page, []);
+      await page.goto(`/open?item=${DIGEST}`);
+      await page.waitForURL(atItem);
+      await expect(page.getByText("Tap the menu of this window, then Open in Safari.")).toBeVisible({ timeout: 10_000 });
+      if (process.env.UX_OUT) await page.screenshot({ path: `${process.env.UX_OUT}/browser-390.png` });
+    });
+  });
+});

@@ -730,6 +730,12 @@ def crm_module_href(module: str, record_id: Any) -> str:
             + "&mrec=" + quote(str(module) + ":" + str(record_id)))
 
 
+def crm_forms_href() -> str:
+    """The link that opens the list of web forms in the CRM (SH-12, task 7114).
+    The setup list of the company calls it. The ONE builder of this link."""
+    return "/crm?tab=forms"
+
+
 def crm_form_href(form_id: Any, *, failed: bool = False) -> str:
     """The link that opens one web form in the CRM (CRM-M10-UX-1c, task
     5558): the ``forms`` tab with ``form=<id>``, the view state of

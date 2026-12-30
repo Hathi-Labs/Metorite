@@ -1,4 +1,4 @@
-"""The five chat tools of the ``team-chats`` pack (TC-3b, task 6037, and TC-9b, task 6321).
+"""The six chat tools of the ``team-chats`` pack (TC-3b, task 6037, and TC-9b, task 6321).
 
 Spec: ``project-docs/specs/team_chats.md`` §4, §6, §6.1 and §7.4. They let a
 member ask about the group chats of the company, such as a WhatsApp group:
@@ -14,6 +14,8 @@ member ask about the group chats of the company, such as a WhatsApp group:
   (``GET /team-chats/day``, §7.13.2). It calls no model.
 * :func:`open_team_chat_file`: the text of one file of a group, or the answer
   to a question about a picture (FILES-3b, §7.15.7). It keeps no copy.
+* :func:`save_team_chat_files`: a copy of 1 to 20 files of the groups, in the
+  files of this chat (FILES-3c, §7.15.7). ``package_artifacts`` then zips them.
 
 Rules that must stay true:
 
@@ -36,8 +38,16 @@ Rules that must stay true:
   ``UntrustedFrame``. A line of a message starts with ``|``, so the text of a
   message cannot look like the row of another person. (A ``>`` would not do:
   the frame breaks a run of angle brackets, also over the line ends.)
-* **Reads only.** The five say ``read_only``, so none shows a card. They say
-  ``open_world=False``, so a chat that read a group keeps them.
+* **Five read, and one writes a file of this chat.** The five say
+  ``read_only``. The save does not, so an edited turn does not run it again
+  unseen. It shows no card: the copy goes to the member's own chat, which
+  nobody can share after the mark. All six say ``open_world=False``, and
+  ``egress.HELD_OWNER_CHAT_FILES`` names the save, so a chat that read a group
+  keeps them.
+* **A saved copy stays** when the message or the group goes (D275 point 3),
+  and the answer of the save says so. The end of its name comes from the
+  stored type (:data:`_SAVED_ENDS`), because the files of a chat get their
+  type from their name.
 * An answer holds :data:`MAX_CHARS` characters at most, and it says what it
   left out.
 * A log line holds a code, a status or a count. It holds no word, no name, no
@@ -48,8 +58,9 @@ token of its own, on a line that starts with a title in guillemets. The chat
 turns a link of the answer into a source pill only for a path that a tool
 printed in that shape (``src/lib/linkChips.ts``).
 
-Fences: ``tests/unit/test_team_chats_pack.py`` and
-``tests/unit/test_team_chats_pack_r8.py``.
+Fences: ``tests/unit/test_team_chats_pack.py``,
+``tests/unit/test_team_chats_pack_r8.py`` and
+``tests/unit/test_team_chats_save_tool.py``.
 """
 
 from __future__ import annotations
@@ -61,6 +72,8 @@ import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from pathlib import PurePosixPath
+from time import monotonic
 from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -80,6 +93,7 @@ __all__ = [
     "plain_words",
     "read_team_chat",
     "refusal",
+    "save_team_chat_files",
     "search_team_chats",
     "team_chats_day",
 ]
@@ -95,6 +109,13 @@ DAY_PATH = "/team-chats/day"
 MAX_FILE_BYTES = 16 * 1024 * 1024
 #: The text of one page of a file.
 FILE_PAGE = 16_000
+#: One save: the links, and the bytes of the files together. The bytes are the
+#: cap of one zip (``package_artifacts.MAX_TOTAL_BYTES``).
+MAX_SAVED = 20
+MAX_SAVED_BYTES = 50 * 1024 * 1024
+#: After this time one save starts no other fetch. A store that hangs holds each
+#: fetch for 30 seconds, and 20 of them would pass the limit of one tool call.
+SAVE_SECONDS = 120.0
 
 #: The longest answer, as in ``notes_read_tools``: it reaches the model whole.
 MAX_CHARS = 56_000
@@ -157,6 +178,15 @@ REFUSALS: dict[str, str] = {
                      "now. Say that it did not work, and that a later try can work."),
     "no_reader": ("No tool reads this kind of file. A video, a sound file and a file of an "
                   "unknown type cannot be read. Say so, and give the link of the message."),
+    # The save of files (FILES-3c).
+    "too_many_files": (f"One save takes {MAX_SAVED} files at most, and nothing was saved. Save "
+                       "them in parts."),
+    "too_large": (f"These files hold more than {MAX_SAVED_BYTES // 1_048_576} MB together, and "
+                  "nothing was saved. Save them in parts."),
+    "bad_name": ("A chat keeps no file with a name like that: a hidden name, a name that says "
+                 "secret, or a path. The member can download it on the page Team chats."),
+    "out_of_time": "The save took too long, so this file was not tried. Save it with a new call.",
+    "not_written": "The file could not be written to this chat.",
     # The arguments.
     "no_words": "Give the words to look for, or the name of a person, or both.",
     "bad_files": "files is any, image, video, audio or document. Nothing was read.",
@@ -1040,8 +1070,9 @@ _LOOK_NOTE = ("The block below is what an image model saw in a picture that a pe
 _FILE_HOW = "In the answer, link the message with the path of its row, and never make a path."
 
 
-async def _file_row(ask: _Ask, group: _Group, mid: str) -> tuple[dict[str, Any], str, str]:
-    """The message *mid*, the path of its bytes and its reader, or the refusal."""
+async def _file_row(ask: _Ask, group: _Group, mid: str) -> tuple[dict[str, Any], str]:
+    """The message *mid* with a stored file and the path of its bytes, or the
+    refusal. It takes each type: only an open needs a reader."""
     page = await _page(ask, group, around=mid, limit=1)
     row = next((r for r in page["messages"] if str(r.get("id")).lower() == mid), None)
     if row is None:
@@ -1051,10 +1082,17 @@ async def _file_row(ask: _Ask, group: _Group, mid: str) -> tuple[dict[str, Any],
         raise _Stop("no_file")
     if f.get("state") != "stored":
         raise _Stop("no_bytes")
-    reader = _READERS.get(str(f.get("mime")))
-    if reader is None:
-        raise _Stop("no_reader")
-    return row, f"/team-chats/{group.id}/files/{f['id']}/content", reader
+    return row, f"/team-chats/{group.id}/files/{f['id']}/content"
+
+
+async def _file_bytes(path: str, member: str) -> bytes:
+    """The whole file, or the refusal. A part of a file never passes."""
+    status, data = await _pin._send_bytes(path, member, MAX_FILE_BYTES)
+    if status != 200:
+        _checked(status, data)
+    if not isinstance(data, bytes):
+        raise _Stop("no_answer")
+    return data
 
 
 async def _open(message: str, question: str, offset: int) -> str:
@@ -1066,7 +1104,10 @@ async def _open(message: str, question: str, offset: int) -> str:
         raise _Stop("bad_link")
     ask = await _begin(member)
     group = _group(ask.groups, link.group(1))
-    row, path, reader = await _file_row(ask, group, link.group(2).lower())
+    row, path = await _file_row(ask, group, link.group(2).lower())
+    reader = _READERS.get(str(row["file"].get("mime")))
+    if reader is None:
+        raise _Stop("no_reader")
     asked = str(question or "").strip()
     picture = row["file"].get("kind") == "image"
     head = _block(row, group.id, group.title, ask.zone, SEARCH_BODY)
@@ -1078,11 +1119,7 @@ async def _open(message: str, question: str, offset: int) -> str:
         if isinstance(gate, str):
             return _answer("The picture was not looked at.", [head],
                            [gate, "With no question, this tool can still read the words in it."])
-    status, data = await _pin._send_bytes(path, member, MAX_FILE_BYTES)
-    if status != 200:
-        _checked(status, data)
-    if not isinstance(data, bytes):
-        raise _Stop("no_answer")
+    data = await _file_bytes(path, member)
     if asked and picture:
         seen = await readers.look_at_image(
             "This picture", data, asked, _LOOK_NOTE,
@@ -1131,6 +1168,130 @@ def _file_answer(head: str, got: Any, offset: int, note: str) -> str:
     if got.ocr:
         tail.append("A machine read these words from a picture, so a word can be wrong.")
     return _answer("The file of one message.", [head, body], [*tail, note, _FILE_HOW])
+
+
+# ── save_team_chat_files (FILES-3c, §7.15.7 items 11 to 14) ────────────────
+
+#: The stored type -> the ends that a saved name may have, the usual one first.
+#: ``GET /workspace/{sid}/file`` gives a file the type of its NAME. So a sender
+#: who names a page ``x.html`` must not choose the type: the store calls it
+#: ``application/octet-stream``, and it is saved as ``x.html.bin``. No end here
+#: is one that a browser runs. A type that is not here ends in ``.bin``.
+_SAVED_ENDS: dict[str, tuple[str, ...]] = {
+    "image/png": (".png",), "image/jpeg": (".jpg", ".jpeg"), "image/gif": (".gif",),
+    "image/webp": (".webp",), "image/heic": (".heic", ".heif"), "image/avif": (".avif",),
+    "application/pdf": (".pdf",),
+    # The store knows no OpenDocument type. Such a file is a zip.
+    "application/zip": (".zip", ".odt", ".ods", ".odp"),
+    f"{_OFFICE}wordprocessingml.document": (".docx", ".docm"),
+    f"{_OFFICE}spreadsheetml.sheet": (".xlsx", ".xlsm", ".xlsb"),
+    f"{_OFFICE}presentationml.presentation": (".pptx", ".pptm"),
+    "application/msword": (".doc",), "application/vnd.ms-excel": (".xls",),
+    "application/vnd.ms-powerpoint": (".ppt",),
+    "text/plain": (".txt", ".md", ".log"), "text/csv": (".csv",),
+    "video/mp4": (".mp4", ".m4v", ".mov"), "video/3gpp": (".3gp", ".3gpp"),
+    "video/webm": (".webm", ".mkv"),
+    "audio/mp4": (".m4a", ".m4b"), "audio/ogg": (".ogg", ".oga", ".opus"),
+    "audio/wav": (".wav",), "audio/flac": (".flac",), "audio/amr": (".amr",),
+    "audio/aac": (".aac",), "audio/mpeg": (".mp3",),
+}
+_STAYS = ("These copies are files of this chat. They stay when the message or the group goes. "
+          "Tell the member this.")
+_ZIP = "For one zip, call package_artifacts with the saved paths."
+
+
+def _saved_name(row: dict[str, Any]) -> str:
+    """The name to save the file of *row* under, or the refusal. The end is one
+    of its stored type. The name of the sender is cleaned and tested first, so
+    an end that is added cannot hide a refused one."""
+    from acb_skills.agent_paths import is_blocked_rel
+    from acb_skills.chat_inputs import input_name
+
+    clean = input_name(_whole_name(row.get("media_name")) or "file")
+    if clean is None or is_blocked_rel(clean):
+        raise _Stop("bad_name")
+    ends = _SAVED_ENDS.get(str(row["file"].get("mime")), (".bin",))
+    return clean if PurePosixPath(clean).suffix.lower() in ends else f"{clean}{ends[0]}"
+
+
+def _wanted(messages: Any) -> list[tuple[str, str]]:
+    """Each group and message that *messages* links, one time each."""
+    links = [(g.lower(), m.lower()) for g, m in _LINK.findall(str(messages or ""))]
+    if not links or not all(m for _g, m in links):
+        raise _Stop("bad_link")
+    wanted = list(dict.fromkeys(links))
+    if len(wanted) > MAX_SAVED:
+        raise _Stop("too_many_files")
+    return wanted
+
+
+def _clock() -> float:
+    return monotonic()
+
+
+async def _save_one(row: dict[str, Any], name: str, path: str, member: str) -> dict[str, Any]:
+    """Fetch and save one file. ``{"path", "name", "size"}``, or ``{"error"}``."""
+    from acb_skills.chat_inputs import save_chat_input
+
+    data = await _file_bytes(path, member)
+    try:
+        return await save_chat_input(name, data)
+    except Exception as exc:  # the class only: the text can hold the name
+        _log.warning("team_chat_tool.save_failed", error=type(exc).__name__)
+        raise _Stop("not_written") from None
+
+
+async def _save(messages: str) -> str:
+    """The rows of all files first, then one file at a time. A file that cannot
+    be saved gets its reason, and the next one goes on."""
+    member = _own_chat()
+    wanted = _wanted(messages)
+    ask = await _begin(member)
+    found: list[tuple[str, dict[str, Any], str, str]] = []
+    failed: dict[str, str] = {}
+    codes: list[str] = []
+    total = 0
+
+    def refuse(link: str, stop: _Stop) -> None:
+        codes.append(stop.code)
+        failed[link] = REFUSALS[stop.code]
+
+    for gid, mid in wanted:
+        link = f"/team-chats/{gid}?message={mid}"
+        try:
+            row, path = await _file_row(ask, _group(ask.groups, gid), mid)
+            found.append((link, row, _saved_name(row), path))
+        except _Stop as stop:
+            refuse(link, stop)
+            continue
+        size = row["file"].get("size")
+        total += size if isinstance(size, int) else MAX_FILE_BYTES
+    if total > MAX_SAVED_BYTES:
+        raise _Stop("too_large")
+    blocks: list[str] = []
+    end = _clock() + SAVE_SECONDS
+    for link, row, name, path in found:
+        try:
+            if _clock() >= end:
+                raise _Stop("out_of_time")
+            saved = await _save_one(row, name, path, member)
+        except _Stop as stop:
+            refuse(link, stop)
+            continue
+        if "error" in saved:
+            failed[link] = str(saved["error"])
+            continue
+        blocks.append(f"- «{saved['name']}» {link}\n  path: {saved['path']}\n  "
+                      f"{_size(saved['size'])}")
+    _log.info("team_chat_tool.saved", saved=len(blocks), asked=len(wanted))
+    if len(wanted) == 1 and codes:
+        raise _Stop(codes[0])
+    lost = [f"Not saved: {link}\n  {failed[link]}" for g, m in wanted
+            if (link := f"/team-chats/{g}?message={m}") in failed]
+    if not blocks:
+        return "\n".join(["No file was saved.", *lost])
+    head = f"Saved {len(blocks)} of {len(wanted)} files to this chat. The chat shows their cards."
+    return _answer(head, blocks, [*lost, _STAYS, _ZIP if len(blocks) > 1 else ""])
 
 
 async def _run(name: str, work: Awaitable[str]) -> str:
@@ -1238,6 +1399,20 @@ async def open_team_chat_file(message: str, question: str = "", offset: int = 0)
     return await _run("open_team_chat_file", _open(message, question, offset))
 
 
+@annotate(read_only=False, destructive=False, open_world=False)
+async def save_team_chat_files(messages: str) -> str:
+    """Save files that people shared in team chats (WhatsApp groups) to this chat, as they are: photos, PDFs, videos, any type.
+
+    Use it when the member wants the file itself: to keep it, download it or
+    zip it. Find the files first, with search_team_chats and files. For a zip,
+    save them all with ONE call, then call package_artifacts with the paths.
+
+    Args:
+        messages: the links of the messages that hold the files, /team-chats/<group>?message=<id>, one on each line. 20 files and 50 MB at most.
+    """
+    return await _run("save_team_chat_files", _save(messages))
+
+
 #: The tools of the pack, in the order of its skill family.
 TEAM_CHAT_TOOLS = (list_team_chats, search_team_chats, read_team_chat, team_chats_day,
-                   open_team_chat_file)
+                   open_team_chat_file, save_team_chat_files)

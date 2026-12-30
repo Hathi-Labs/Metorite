@@ -9,9 +9,11 @@ that read outside text. ``write_artifact`` wrote the same file with no card.
 The rule is ``write_artifact.team_chat_write_refusal``. This file proves it
 through each writer of a working dir: ``write_artifact``, the delivery of a
 delegated run, ``documents.save_outputs`` (``make_document``, the reports and
-the sheets) and ``TenantFileStore`` (the file tools of a sandboxed run).
+the sheets), ``TenantFileStore`` (the file tools of a sandboxed run) and
+``chat_inputs.save_chat_input`` (the save of a mail file and of a file of a
+group, FILES-3c).
 
-Mutations, each red here (R7): drop the call from one of the four writers; test
+Mutations, each red here (R7): drop the call from one of the five writers; test
 the path that the model sent and not the resolved one; leave ``agent-data/`` of
 a personal dir open; read a fault as clear; refuse a file in the chat's own
 folder; refuse in a chat that read no team chat.
@@ -296,6 +298,46 @@ async def test_a_file_tool_of_another_chat_writes_as_before(chat) -> None:
     chat.state = CLEAR
     await _store(chat.root).write("agent-data/notes.md", "x")
     assert chat.files() == ["agent-data/notes.md"]
+
+
+# ── The save of a file that a tool fetched (FILES-3c) ───────────────────────
+
+
+@pytest.mark.parametrize(("instance", "state", "words"), [
+    ("t:sales", READ, "TEAM_CHAT_SAVE_REFUSED"), ("", READ, "TEAM_CHAT_SAVE_REFUSED"),
+    (None, READ, "TEAM_CHAT_SAVE_REFUSED"), ("t:sales", UNKNOWN, "CHAT_SAVE_NOT_CHECKED"),
+    ("", UNKNOWN, "CHAT_SAVE_NOT_CHECKED"),
+])
+async def test_a_save_goes_to_no_folder_that_others_read(chat, instance, state, words) -> None:
+    from acb_skills import chat_inputs as ci
+
+    chat.bind(instance=instance)
+    chat.state = state
+    assert await ci.save_chat_input("Offer.pdf", b"%PDF-") == {"error": getattr(ci, words)}
+    assert chat.files() == []
+    # The folder that the words of a writer name is not one that a save can take.
+    assert "outputs/" not in getattr(ci, words)
+
+
+@pytest.mark.parametrize(("instance", "folder"), [
+    (SHARED, f"inputs/{OWN}"), ("u:alice@tc3a.test", "inputs")])
+@pytest.mark.parametrize("state", [READ, UNKNOWN])
+async def test_a_save_goes_to_the_folder_of_the_chat(chat, instance, folder, state) -> None:
+    from acb_skills import chat_inputs as ci
+
+    chat.bind(instance=instance)
+    chat.state = state
+    assert (await ci.save_chat_input("Offer.pdf", b"%PDF-"))["path"] == f"{folder}/Offer.pdf"
+    assert chat.files() == [f"{folder}/Offer.pdf"] and chat.asked == 0
+
+
+@pytest.mark.parametrize("instance", ["t:sales", ""])
+async def test_a_save_of_another_chat_is_as_before(chat, instance) -> None:
+    from acb_skills import chat_inputs as ci
+
+    chat.bind(instance=instance)
+    chat.state = CLEAR
+    assert (await ci.save_chat_input("Offer.pdf", b"%PDF-"))["path"] == "inputs/Offer.pdf"
 
 
 # ── save_note needs no call of the rule ─────────────────────────────────────

@@ -55,6 +55,11 @@ MANIFEST: dict[str, Any] = {
     "actions": [{"id": "deal", "uses": "crm.get_deal"}, {"id": "deals", "uses": "crm.list_deals"},
                 {"id": "task", "uses": "projects.get_task"},
                 {"id": "tasks", "uses": "projects.list_tasks"}],
+    # BRAIN-8b-2: two table views of core lists. ``go_live`` publishes them.
+    "views": [{"id": "deals", "block": "table", "source": {"action": "deals"},
+               "columns": ["name", "status_name", "amount", "owner_email"]},
+              {"id": "tasks", "block": "table", "source": {"action": "tasks"},
+               "columns": ["task_number", "title", "status_category", "due_at"]}],
 }
 
 
@@ -252,3 +257,58 @@ async def test_each_call_writes_one_audit_row_with_no_record_data(live):
     [(org, email, detail)] = _audits(live, live.pkg)[before:]
     assert (org, email, detail["uses"], detail["status"]) == (live.a, VIEWER, "crm.get_deal", 200)
     assert "Oven" not in json.dumps(detail)
+
+
+# ── BRAIN-8b-2: the read of a table view, as ``StudioCoreTable.tsx`` sends it ──
+
+
+def _view(name: str) -> dict[str, Any]:
+    return next(v for v in MANIFEST["views"] if v["id"] == name)
+
+
+async def _table(live, email: str, pkg: str, name: str, page: int = 1):
+    return await _door(live, email, pkg, _view(name)["source"]["action"], {"page": page, "page_size": 25})
+
+
+async def test_a_table_view_gives_each_column_that_it_names(live):
+    """Each named column is a key of the row, so no cell is blank by mistake."""
+    for name in ("deals", "tasks"):
+        r = await _table(live, OWNER, live.pkg, name)
+        assert r.status_code == 200, r.text
+        rows = r.json()["result"]["rows"]
+        assert rows and all(set(_view(name)["columns"]) <= set(row) for row in rows)
+    assert all(row["status_category"] for row in rows)
+
+
+async def test_the_pages_of_a_table_view_hold_each_deal_once(live):
+    seen: list[str] = []
+    for page, count in ((1, 25), (2, 25), (3, 11)):
+        got = (await _table(live, OWNER, live.pkg, "deals", page)).json()["result"]
+        assert (len(got["rows"]), got["total"]) == (count, 61)
+        seen += [d["id"] for d in got["rows"]]
+    assert len(set(seen)) == 61
+
+
+async def test_a_table_view_reads_as_the_member_who_looks(live):
+    async def titles(email: str, pkg: str) -> set[str]:
+        r = await _table(live, email, pkg, "tasks")
+        assert r.status_code == 200, r.text
+        return {t["title"] for t in r.json()["result"]["rows"]}
+
+    assert await titles(OWNER, live.pkg) == {"Owner private job"}
+    assert await titles(VIEWER, live.pkg) == {"Viewer private job"}
+    assert await titles(STRANGER, live.pkg_b) == set()
+    assert (await _table(live, STRANGER, live.pkg_b, "deals")).json()["result"]["rows"] == []
+
+
+async def test_a_member_with_no_crm_gets_one_refusal_and_the_other_table_reads(live):
+    refused = await _table(live, NOCRM, live.pkg_nocrm, "deals")
+    assert refused.status_code == 403 and "Bulk" not in refused.text
+    assert (await _table(live, NOCRM, live.pkg_nocrm, "tasks")).status_code == 200
+
+
+async def test_with_the_flag_off_a_table_view_reads_no_row(live, monkeypatch):
+    monkeypatch.setattr(get_settings(), "studio_core_reads_orgs", "")
+    for name in ("deals", "tasks"):
+        r = await _table(live, OWNER, live.pkg, name)
+        assert (r.status_code, r.json()["detail"]["code"]) == (403, "not_in_catalog")

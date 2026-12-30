@@ -1077,6 +1077,7 @@ Each slice is one rung of the ladder (D211), and its demo is a call of a real ou
 | S4 | 6510 | The owner preview with a real Claude Code on the local stack | None | S3c | Advisory. The owner approves it on task 6502 |
 | S3h | 6531 | BUILT, dark. A published field takes a new label, an added option, and required to optional, with no migration. Dark behind `STUDIO_DATA_MIGRATE_ORGS` | HIGH, it changes a live table definition | S2b | `tests/unit/test_studio_field_edits_r8.py` (new, R8): each safe change lands with each record as it was, and each other change is refused as today |
 | S5 | 6734 | BUILT 2026-12-26, dark until the owner adds the `TOOL_PACKS` line of `studio-history`. Mira's own tool for the Backups sheet: `studio_backups` in the dark pack `studio-history` | HIGH for the restore, it changes records | S3f | `tests/unit/test_studio_backup_tool.py` and its R8 twin `tests/unit/test_studio_backup_tool_r8.py`: nothing changes before the member approves the card |
+| S5b | 6981 | BUILT, dark with the pack `studio-history`. Mira makes a data backup: the act `make` of `studio_backups` | STANDARD | S5, S2b | `tests/unit/test_studio_backup_tool.py` and its R8 twin: a make copies the data, and it asks before it ends an older backup |
 
 #### The flags
 
@@ -1300,7 +1301,14 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
 5. **No tool presses.** The press of S3d stays an act of a person, so `studio_backups` never sends `POST .../publish`. The route reads a chat call as a person (`_acting_agent` is False), so only the tool holds this rule. `test_studio_backup_tool.py` fails when an act sends that route. The owner confirmed the rule on 2026-12-27 (answer 62e27de6, task 6734): "Only my press in Studio". So the row is a `member-only` exemption of `chat_parity.py`. `studio_request_approval` pays the row of the approval request.
 6. Each text of a person comes in one `UntrustedFrame` block. The words of a refusal of the server come with no frame, as in each other Studio tool. They can hold the label of a table of the member's own app. Each 404 gives one sentence. A status of 500 or more after a write says that the act may have worked, and to list the backups first.
 7. `DEBT_CEILING["studio"]` goes from 15 to 9: five rows have a tool, and the press is exempt. `dataBackups.ts` writes the full path of the restore and the delete, so the parity reader names each route.
-8. Check: `uv run pytest tests/unit/test_studio_backup_tool.py tests/unit/test_studio_backup_tool_r8.py tests/unit/test_chat_parity.py` on a database of `dev_db.sh`.
+8. **`make`** (S5b, task 6981) starts a backup with the POST of the page, and reads the copy until it is ready or failed. It changes no app and no record.
+   - It starts at once in a clear chat. A chat that read outside mail shows one card first, as each other write.
+   - An app keeps five unused backups (`KEEP_UNUSED`), so a new one ends the oldest. The list route marks each such backup with `ends_next`, from the query of the copy itself. The act then shows one card, which names each one. A delete always asks, so this end asks too.
+   - After the yes, the tool reads the list again. When another backup would go, it starts nothing and says so. A publish or a copy between that read and the start can still change it, and the answer then names what went.
+   - The storage limit of the organization can also end an older backup, and no read knows that before the copy. So a ready answer names each backup that went (`replaced`). An answer that does not know how the copy ended says that an older backup can go. A copy that failed ends no backup.
+   - A copy that runs already is the answer. The tool then says that a change made after its start may not be in it.
+   - After 90 seconds the tool says that the copy still runs. A read that fails never says that no backup was made.
+9. Check: `uv run pytest tests/unit/test_studio_backup_tool.py tests/unit/test_studio_backup_tool_r8.py tests/unit/test_chat_parity.py` on a database of `dev_db.sh`.
 
 **What S3a-1 proves.** Each line is a test in `test_studio_data_backup_r8.py`, or in `test_mcp_edge_studio_export.py` for the tool.
 
@@ -2105,7 +2113,7 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1b.md) |
 | **SHARE-1c** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
 | **SHARE-1c-1** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-29, task 6696) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-1.md) |
-| **SHARE-1c-2** | 🔨 Part a BUILT, dark (2026-12-30, task 6697). Part b open (task 7287) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-2.md) |
+| **SHARE-1c-2** | 🔨 BUILT, dark (2026-12-30, tasks 6697 and 7287) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-2.md) |
 | **SHARE-1c-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3.md) |
 | **SHARE-1d** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |
 | **SHARE-1e** | 🔨 BUILT, no flag (2026-12-27, PR 4850) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1e.md) |
@@ -2433,7 +2441,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/BRAIN-8.md) |
 | **BRAIN-8a** | 🔨 BUILT, dark behind `STUDIO_CORE_READS_ORGS` (2026-12-23, task 6541) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-8a.md) |
 | **BRAIN-8b** | 🔨 BUILT, dark behind `STUDIO_CORE_READS_ORGS` (2026-12-23, task 6611) | HIGH | AGENT-SAFE. After BRAIN-8a | [row](ai_studio_rows/BRAIN-8b.md) |
-| **BRAIN-8b-2** | open | HIGH | AGENT-SAFE. After BRAIN-8b | [row](ai_studio_rows/BRAIN-8b-2.md) |
+| **BRAIN-8b-2** | 🔨 BUILT, dark behind `STUDIO_CORE_READS_ORGS` (2026-12-30, task 6649) | HIGH | AGENT-SAFE. After BRAIN-8b | [row](ai_studio_rows/BRAIN-8b-2.md) |
 | **BRAIN-8c** | 🔨 BUILT, dark behind `STUDIO_CORE_WRITES_ORGS` (2026-12-23, task 6612) | HIGH | AGENT-SAFE. After BRAIN-8b. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-8c.md) |
 | **BRAIN-9** | 🔨 9a BUILT, dark (2026-12-23, task 6542). 9b BUILT, dark (2026-12-24, task 6660) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-9.md) |
 | **BRAIN-9b** | 🔨 BUILT, dark behind `STUDIO_APP_EXPORTS_ORGS` (2026-12-24, task 6660) | HIGH | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9b.md) |
@@ -2444,7 +2452,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-9g** | 🔨 BUILT (2026-12-28, task 6942) | HIGH | AGENT-SAFE. After BRAIN-9e, before the flip | [row](ai_studio_rows/BRAIN-9g.md) |
 | **BRAIN-10** | BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS` (2026-12-28, task 6773) | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
 | **BRAIN-11** | 🔨 BUILT, dark (2026-12-26, task 6597) | HIGH | AGENT-SAFE, flip OWNER-GATE. After E9c-1 | [row](ai_studio_rows/BRAIN-11.md) |
-| **BRAIN-12** | open, 12a BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-29, task 6846) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-12.md) |
+| **BRAIN-12** | open, 12a and 12d BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-30, tasks 6846 and 7258) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-12.md) |
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
 
