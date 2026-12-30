@@ -9,7 +9,7 @@ Rung 5 is ACTIVE by the owner's words of 2026-12-10: "make CRM fully featured".
 Rung 11 (places and the map, §18) is ACTIVE by the owner's words of 2026-12-12
 (task 6236). Slice 11f-1 is built, dark, on 2026-12-21.
 
-Slice 10g-1, the store and the routes of a quote, is built, dark, on 2026-12-30 (task 7089).
+Slice 10g-1, the store and the routes of a quote, is built, dark, on 2026-12-30 (task 7089). Slice 10g-2, the quotes on the deal, is built, dark, on 2026-12-30 (task 7295).
 
 This spec is the **single owner** of the rungs of the full CRM. Metorite holds
 the state of each slice (D118). This spec holds the scope, the order and the
@@ -1213,7 +1213,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | Slice | Task | What it gives | Tier | State |
 |---|---|---|---|---|
 | 10g-1 | 7089 | The store, the routes and the money rule. No screen | HIGH, migration, R8 | ◐ built 2026-12-30 on branch `crm-quotes-631522fc`, dark |
-| 10g-2 | 7295 | Quotes on the deal screen. The screen makes a new `idem_key` for each press of "Make a quote", because the same key with another body gives the old quote (200) | HIGH, R8 | 🔴 |
+| 10g-2 | 7295 | Quotes on the deal screen. The screen makes a new `idem_key` for each press of "Make a quote", because the same key with another body gives the old quote (200) | HIGH, R8 | ◐ built 2026-12-30 on branch `crm-quote-screen-fff5af5d`, dark |
 | 10g-3 | 7296 | The PDF marked DRAFT. It needs OI-6a. It adds `issued_at`, so a printed version never gives its number again (see below) | HIGH, R8 | 🔴 |
 | 10g-4 | 7297 | The chat makes and reads a quote | HIGH, R8 | 🔴 |
 | 10g-5 | 7298 | The next version, a duplicate, and a changed price that asks. A change of an issued version makes the next version | HIGH, R8 | 🔴 |
@@ -1244,7 +1244,20 @@ A printed or sent version never gives its number again. Today, a new quote takes
 - **The day of a quote.** With no `quote_date` in the body, the server takes the day in UTC, as for a price. From 00:00 to 05:30 in India that is the day before. So 10g-2 always sends the local day of the member.
 - **A copy before the start over.** The start over deletes the quotes. "Download a copy" then holds `quotes.csv` and `quote_lines.csv`, and the counts of the start over show the quotes. Both leave out a quote of a deal in the Recycle bin. An org with no quote gets the ZIP and the counts of before.
 - **A very wide body.** More than 100 lines, or more than 30 keys in one object, is 422 before the model reads it. One answer names at most 100 errors.
-- **For 10g-2:** the validity days of OI-6a fill `valid_until` on the screen, and the member can change it.
+- **For 10g-2:** the validity days of OI-6a fill `valid_until`, and the member can change it. "10g-2, as built" says how.
+
+#### 10g-2, as built
+- **Where.** The Overview of a deal has a "Quotes" section over the tasks. "Make a quote" makes a quote and opens it. The open quote takes the place of the Overview, with its save bar at the foot. It shows only while `GET /crm/mode` says `quotes`. Without that, no request goes out.
+- **No sum in the browser.** `lib/quoteStore.ts` sends the product, the quantity and the discount. While a change is not saved, each old sum reads "Was ₹…". The totals then say that a save shows the new sums. A line with no price says "Needs a price", names Products, and the subtotal waits.
+- **One press, one quote.** A press has one new `idem_key`. After an answer that is not clear, only "Try again" shows, and it sends the same press. A plain refusal ends the press.
+- **The day it ends.** The screen sends no `valid_until` for a new quote. The server fills it with the date plus the validity days (`document_details.usual_validity_days`). A member sees that day and no other detail. A fault of the details gives no day, and the quote still comes. An explicit null stays null.
+- **A lost save.** The form then counts as not saved, and no word says that it worked. The next save gets the 409, reads the quote and finds its own lines in it. A version of another person asks the member: keep what I typed, or use the saved version. The second choice has an Undo.
+- **A removed line has an Undo. A delete of a quote asks first,** because no route brings the quote back.
+- **The way out.** `lib/quoteGuard.ts` asks once before a move away from the deal. `useLeaveGuard` asks for a link and a reload, and `onAccountAsk` asks before a change of account.
+- **⚠️ The limit of the guard.** The Back button of the browser asks nothing, as on each form with `useLeaveGuard`. A command of the command bar that opens another app asks nothing too. Both drop the unsaved lines.
+- **The product search reads the SKU only,** as the catalog does, and the box says so.
+- **The chat.** The list and the new quote are planned rows for 10g-4 (task 7297). A change and a delete of a quote have no chat tool.
+- **Fences:** `lib/quotes.test.ts` (no arithmetic on a sum), `lib/quoteStore.test.ts`, `lib/quoteGuard.test.ts`, `components/recordQuotes.live.test.tsx` and `test_crm_quotes_r8.py`.
 
 **Verify with** the scratch databases up (`scripts/dev_db.sh`). A skip is not a pass.
 `uv run pytest tests/unit/test_crm_quotes_r8.py tests/unit/test_crm_quote_money.py tests/unit/test_crm_recycle_r8.py tests/unit/test_crm_reset_r8.py tests/unit/test_org_purge_tenant.py tests/unit/test_tenant_coverage.py`

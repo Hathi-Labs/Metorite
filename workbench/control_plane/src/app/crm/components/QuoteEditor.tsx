@@ -267,7 +267,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
             </ol>
           )}
           {errors.lines ? (
-            <p role="alert" tabIndex={-1} data-quote-refused="" className="text-xs text-destructive outline-none">
+            <p role="alert" tabIndex={-1} data-quote-refused="" className="rounded text-xs text-destructive outline-none focus-visible:ring-2 focus-visible:ring-ring">
               {errors.lines}
             </p>
           ) : null}
@@ -312,7 +312,8 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
         <PartyFields side="ship_to" title="Delivery address" draft={draft} errors={errors} store={store} />
       </div>
 
-      <div className="shrink-0 border-t border-border bg-background px-4 py-3 glass:bg-card">
+      {/* `pb-askbar` keeps Save above the floating Ask bar, as the footer of the form editor does. */}
+      <div className="pb-askbar shrink-0 border-t border-border bg-background px-4 py-3 glass:bg-card">
         {conflict ? (
           <div
             ref={conflictBox}
@@ -324,15 +325,15 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
             <div className="flex items-start gap-2 text-xs text-foreground">
               <Icon name="AlertTriangle" size={14} className="mt-0.5 shrink-0 text-warning" />
               <div className="min-w-0 flex-1 space-y-1 break-words">
-                <p className="font-semibold">Somebody else changed this quote</p>
+                <p className="font-semibold">{conflict.mine ? "You changed this quote in another place" : "Somebody else changed this quote"}</p>
                 <p>
-                  {conflict.current.updated_by ?? "Another member"} saved it on {dateTime(conflict.current.updated_at)}. What you
-                  typed is still here, and it is not saved.
+                  {conflict.mine ? "You" : conflict.current.updated_by ?? "Another member"} saved it on{" "}
+                  {dateTime(conflict.current.updated_at)}. What you typed here is still here, and it is not saved.
                 </p>
-                <p>If you keep what you typed, it replaces all that they saved.</p>
+                <p>If you keep what you typed, it replaces all of that version.</p>
                 {conflict.gone > 0 ? (
                   <p>
-                    They removed {conflict.gone === 1 ? "1 line" : `${conflict.gone} lines`} that you still have. A product among
+                    That version does not have {conflict.gone === 1 ? "1 line" : `${conflict.gone} lines`} that you still have here. A product among
                     them comes back with the price of today.
                   </p>
                 ) : null}
@@ -346,11 +347,11 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
                 size="sm"
                 variant="secondary"
                 onClick={() => {
-                  offerUndo("theirs", "The quote shows their version now", "used their version", store.takeTheirs());
+                  offerUndo("theirs", "The quote shows the saved version now", "used the saved version", store.takeTheirs());
                   box.current?.querySelector<HTMLElement>("[data-quote-title]")?.focus();
                 }}
               >
-                Use their version
+                Use the saved version
               </Button>
             </div>
           </div>
@@ -374,11 +375,21 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
 
 type FieldProps = { id: string; className: string; "aria-invalid"?: true; "aria-describedby"?: string };
 
+function Note({ id, words }: { id: string; words?: string }) {
+  return words ? (
+    <p id={`${id}-note`} className="break-words text-xs text-destructive">
+      {words}
+    </p>
+  ) : null;
+}
+
 /** A label, its control and the message of the gateway under it. */
-function Field({ id, label, error, className = "", children }: {
+function Field({ id, label, error, noteBelow = false, className = "", children }: {
   id: string;
   label: string;
   error?: string;
+  /** The caller draws the `Note` itself, under the whole row, because this field is narrow. */
+  noteBelow?: boolean;
   className?: string;
   children: (props: FieldProps) => ReactNode;
 }) {
@@ -388,11 +399,7 @@ function Field({ id, label, error, className = "", children }: {
         {label}
       </label>
       {children({ id, className: REFUSED, "aria-invalid": error ? true : undefined, "aria-describedby": error ? `${id}-note` : undefined })}
-      {error ? (
-        <p id={`${id}-note`} className="break-words text-xs text-destructive">
-          {error}
-        </p>
-      ) : null}
+      {noteBelow ? null : <Note id={id} words={error} />}
     </div>
   );
 }
@@ -427,7 +434,7 @@ function Line({ line, at, count, stored, currency, dirty, errors, store, onMove,
     </span>
   );
   const refused = error ? (
-    <p role="alert" tabIndex={-1} data-quote-refused="" className="break-words text-xs text-destructive outline-none">
+    <p role="alert" tabIndex={-1} data-quote-refused="" className="break-words rounded text-xs text-destructive outline-none focus-visible:ring-2 focus-visible:ring-ring">
       {error}
     </p>
   ) : null;
@@ -470,7 +477,7 @@ function Line({ line, at, count, stored, currency, dirty, errors, store, onMove,
         {acts}
       </div>
       <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
-        <Field id={id("qty")} label={line.unit ? `Quantity (${line.unit})` : "Quantity"} error={errors[`${line.key}.qty`]} className="min-w-24 flex-1 basis-24">
+        <Field id={id("qty")} label={line.unit ? `Quantity (${line.unit})` : "Quantity"} error={errors[`${line.key}.qty`]} noteBelow className="min-w-24 flex-1 basis-24">
           {(p) => (
             <Input
               {...p}
@@ -482,7 +489,7 @@ function Line({ line, at, count, stored, currency, dirty, errors, store, onMove,
             />
           )}
         </Field>
-        <Field id={id("discount")} label="Discount %" error={errors[`${line.key}.discount`]} className="min-w-24 flex-1 basis-24">
+        <Field id={id("discount")} label="Discount %" error={errors[`${line.key}.discount`]} noteBelow className="min-w-24 flex-1 basis-24">
           {(p) => (
             <Input
               {...p}
@@ -500,6 +507,8 @@ function Line({ line, at, count, stored, currency, dirty, errors, store, onMove,
           <LineSum item={item} currency={currency} dirty={dirty} />
         </div>
       </div>
+      <Note id={id("qty")} words={errors[`${line.key}.qty`]} />
+      <Note id={id("discount")} words={errors[`${line.key}.discount`]} />
       <PriceLine line={line} item={item} currency={currency} onToday={(today) => store.setLine(line.key, { today })} name={name} />
       {refused}
     </li>
@@ -507,7 +516,7 @@ function Line({ line, at, count, stored, currency, dirty, errors, store, onMove,
 }
 
 function LineSum({ item, currency, dirty }: { item: ItemLine | null; currency: string; dirty: boolean }) {
-  const box = "break-words pt-1.5 text-xs tabular-nums";
+  const box = "break-words pt-2 text-xs tabular-nums";
   if (!item) return <p className={`${box} text-muted-foreground`}>After you save</p>;
   if (item.amount === null) return <p className={`${box} text-muted-foreground`}>Waits for a price</p>;
   const amount = sumText(item.amount, currency);
@@ -561,6 +570,8 @@ function PriceLine({ line, item, currency, name, onToday }: {
 
 function Totals({ saved, dirty }: { saved: Quote; dirty: boolean }) {
   const sum = sumText(saved.subtotal, saved.currency);
+  // The state is of the saved quote, so an unsaved line never reads as "No products yet".
+  const words = dirty ? "After you save" : saved.state === "needs_price" ? "Waits for a price" : "No products yet";
   return (
     <section aria-label="Totals" data-quote-totals="" className="space-y-1 border-t border-border pt-3">
       <div className="flex items-baseline justify-between gap-3">
@@ -568,7 +579,7 @@ function Totals({ saved, dirty }: { saved: Quote; dirty: boolean }) {
         <span
           className={`break-words text-right tabular-nums ${dirty || saved.subtotal === null ? "text-xs text-muted-foreground" : "text-sm font-semibold text-foreground"}`}
         >
-          {saved.subtotal !== null ? (dirty ? `Was ${sum}` : sum) : saved.state === "needs_price" ? "Waits for a price" : "No products yet"}
+          {saved.subtotal !== null ? (dirty ? `Was ${sum}` : sum) : words}
         </span>
       </div>
       <p className="text-right text-[11px] text-muted-foreground">{TAX_LINE}</p>
@@ -595,7 +606,7 @@ function PartyFields({ side, title, draft, errors, store }: {
       <div className="grid grid-cols-2 gap-3">
         {PARTY_KEYS.map((name) => {
           const id = `quote-${side}-${name}`;
-          const wide = name === "name" || name === "address";
+          const wide = name === "name" || name === "address" || name === "gstin";
           return (
             <Field key={name} id={id} label={PARTY_LABELS[name]} error={errors[`${side}.${name}`]} className={wide ? "col-span-2" : ""}>
               {(p) =>

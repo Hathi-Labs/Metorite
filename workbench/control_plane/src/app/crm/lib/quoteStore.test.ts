@@ -230,7 +230,7 @@ describe("a save that somebody else overtook", () => {
 
   it("keeps the form, and says how many lines they removed", async () => {
     const store = await overtaken();
-    expect(store.get().conflict).toMatchObject({ gone: 1, current: { updated_by: "ravi@example.com" } });
+    expect(store.get().conflict).toMatchObject({ gone: 1, mine: false, current: { updated_by: "ravi@example.com" } });
     expect(store.get().draft!.lines[0].qty).toBe("7");
     expect(isDirty(store.get())).toBe(true);
   });
@@ -255,11 +255,19 @@ describe("a save that somebody else overtook", () => {
     expect(store.get().conflict).not.toBeNull();
   });
 
+  it("knows a save of this member in another window", async () => {
+    const store = await opened();
+    store.setLine(keys(store)[0], { qty: "7" });
+    script.push(refusal(409, "quote_changed", "x"), json(200, { ...theirs(), updated_by: "asha@example.com" }));
+    await failed(store.save());
+    expect(store.get().conflict?.mine).toBe(true);
+  });
+
   it("says so when it cannot read their version, or when the quote is gone", async () => {
     const store = await opened();
     store.setLine(keys(store)[0], { qty: "7" });
     script.push(refusal(409, "quote_changed", "x"), LOST());
-    expect(await failed(store.save())).toContain("cannot read their version");
+    expect(await failed(store.save())).toContain("cannot read the new version");
     script.push(refusal(409, "quote_changed", "x"), refusal(404, "quote_not_found", "x"));
     expect(await failed(store.save())).toBe(GONE);
     expect(store.get().draft!.lines[0].qty).toBe("7");

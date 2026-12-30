@@ -247,6 +247,8 @@ logo contains that logo and not the fallback caption.
 
 **Fences:** `test_org_document_details.py`, `test_org_document_details_r8.py`, `test_staging_minimise_r8.py` and `documentDetails.test.ts`.
 
+**For a new quote (CRX 10g-2).** `usual_validity_days` gives the number of days alone, so the server can fill the day that a quote ends. It never raises.
+
 **For the quote.** `printable_details` gives the details to a PDF route in the same process. No route gives them to a member who is not an admin. A quote that prints the right address and GSTIN of each premises is the work of `crm_complete.md` 10g.
 
 ### OI-6b: the format (not built)

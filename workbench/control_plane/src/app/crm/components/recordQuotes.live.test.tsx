@@ -9,7 +9,7 @@ import { MiniEvent, miniDocument } from "@/lib/testing/miniDom";
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -63,10 +63,13 @@ let id: string;
 
 function Host({ on = true }: { on?: boolean }) {
   const quotes = useDealQuotes(on ? id : null);
+  const opened = quotes?.state.openId ?? null;
+  const [last, setLast] = useState<string | null>(null);
+  if (opened !== null && opened !== last) setLast(opened);
   if (!quotes) return null;
   return quotes.state.openId !== null
     ? createElement(QuoteEditor, { quotes })
-    : createElement(RecordQuotes, { quotes, currency: "INR", focusId: null });
+    : createElement(RecordQuotes, { quotes, currency: "INR", focusId: last });
 }
 const settle = (ms = 0) => act(async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, ms)); });
 const text = () => miniDocument.body.textContent;
@@ -186,6 +189,7 @@ it("says Needs a price, waits with the subtotal, and never shows 0", async () =>
   expect([link.getAttribute("href"), link.getAttribute("target")]).toEqual(["/crm?tab=products", "_blank"]);
   await press("Use today's price for Kite printer");
   expect(text()).toContain("Today's price comes in when you save.");
+  expect(text()).toContain("SubtotalAfter you save");
   script.push({ status: 422, body: { detail: { code: "no_price_today", message: "This product has no price in INR today.", field: "lines.0" } } });
   await press("Save quote");
   expect((sent[0].body!.lines as { use_today_price: boolean }[])[0].use_today_price).toBe(true);
@@ -223,7 +227,7 @@ it("lets the member choose after a 409, and takes the choice back", async () => 
   await press("Save quote");
   expect(text()).toContain("ravi@example.com saved it on");
   expect(miniDocument.activeElement.getAttribute("data-quote-conflict")).toBe("");
-  await press("Use their version");
+  await press("Use the saved version");
   expect(field("Quantity of Kite printer, in NOS").value).toBe("9");
   await act(async () => [...toasts.values()].at(-1)!.action!.onClick());
   await settle();
@@ -296,8 +300,11 @@ it("asks before the record closes, a reload and a change of account, and not wit
 
 it("goes back to the list, and lists each quote with its version, date, state and subtotal", async () => {
   await openQuote();
-  await press("All quotes");
   list = [quote({ id: "q2", version: 2, state: "needs_price", subtotal: null }), quote()];
+  await press("All quotes");
+  await settle();
+  expect(miniDocument.activeElement.getAttribute("data-quote-row")).toBe("q1");
+  expect(text()).toMatch(/Version 2Needs a price10 Mar 2027/);
   expect(text()).toContain("Version 1");
   expect(text()).toContain("10 Mar 2027 · Valid until 9 Apr 2027");
   expect(text()).toMatch(/Priced₹\s?3,470\.14/);

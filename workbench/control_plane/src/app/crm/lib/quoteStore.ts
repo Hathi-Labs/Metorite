@@ -86,7 +86,8 @@ export type QuoteFormState = {
   refusalText: string;
   /** It goes up at each refused field, so the form moves the focus to it. */
   invalidCount: number;
-  conflict: { current: Quote; gone: number } | null;
+  /** After a 409: the stored quote, the lines of the form that it does not have, and if this member saved it. */
+  conflict: { current: Quote; gone: number; mine: boolean } | null;
   saving: boolean;
   unsure: boolean;
 };
@@ -95,9 +96,9 @@ export const SAVE_UNSURE =
   "The server did not answer, so the save may have landed. What you typed is still here. Try again to make sure.";
 export const SAVE_FAILED = "Not saved. What you typed is still here. Try again.";
 export const FIX_PLACE = "Not saved. Correct the marked place, then save again.";
-export const CHANGED = "Not saved. Somebody else changed this quote.";
+export const CHANGED = "Not saved. This quote changed after you opened it.";
 export const CHANGED_UNREAD =
-  "Not saved. Somebody else changed this quote, and we cannot read their version now. What you typed is still here. Try again.";
+  "Not saved. This quote changed after you opened it, and we cannot read the new version now. What you typed is still here. Try again.";
 export const SIGNED_OUT = "Not saved. You are signed out. Sign in again in a new tab, then save here. What you typed is still here.";
 export const NO_RIGHT = "Not saved. Your account cannot change quotes now. Ask an admin of the CRM. What you typed is still here.";
 export const GONE =
@@ -375,8 +376,8 @@ export function createQuoteStore(dealId: string): QuoteStore {
       if (error instanceof CrmError && error.status === 404) throw refuse("blocked", GONE);
       throw refuse("fault", CHANGED_UNREAD);
     }
-    const mine = me?.toLowerCase();
-    const ours = !mine || current.updated_by?.toLowerCase() === mine ? unanswered.find((sent) => holds(current, sent)) : undefined;
+    const mine = me !== null && current.updated_by?.toLowerCase() === me.toLowerCase();
+    const ours = me === null || mine ? unanswered.find((sent) => holds(current, sent)) : undefined;
     if (ours) {
       landed(current, ours);
       return true;
@@ -384,7 +385,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
     const kept = new Set(current.lines.map((l) => l.id));
     const gone = (state.draft?.lines ?? []).filter((l) => l.id !== null && !kept.has(l.id)).length;
     unanswered = [];
-    throw refuse("conflict", CHANGED, { conflict: { current, gone }, unsure: false });
+    throw refuse("conflict", CHANGED, { conflict: { current, gone, mine }, unsure: false });
   };
 
   const save = async (): Promise<void> => {

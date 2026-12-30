@@ -133,7 +133,9 @@ export function RecordQuotesView({
   const box = useRef<HTMLElement>(null);
   // Only on the way back from the editor, so an open of the deal leaves the focus alone.
   useEffect(() => {
-    if (focusId) box.current?.querySelector<HTMLElement>(`[data-quote-row="${focusId}"], [data-quotes-make]`)?.focus();
+    if (!focusId) return;
+    const find = (what: string) => box.current?.querySelector<HTMLElement>(what);
+    (find(`[data-quote-row="${focusId}"]`) ?? find("[data-quotes-make]"))?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as the list comes back
   }, []);
   return (
