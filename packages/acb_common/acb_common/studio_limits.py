@@ -6,8 +6,8 @@ The numbers are PROPOSED. They stay proposals until L6 measures them.
 This module holds data only. Only the source size has an enforcement point
 today: ``MAX_FILES_BYTES`` in ``studio_paths.py``, which equals ``source_bytes``
 (STU-CAP-1). The manifest has its own cap, ``MAX_MANIFEST_BYTES`` of the same
-module and ``MAX_DOC_BYTES`` in ``studio_manifest.py``. ``check_source_size`` has no live
-caller yet. The other limits wait on L1, L7, SBX-9 and B5.
+module and ``MAX_DOC_BYTES`` in ``studio_manifest.py``. The draft check
+of the gateway calls ``check_source_size``. The other limits wait on L1, L7, SBX-9 and B5.
 
 Two kinds hold limits. ``browser`` is a screen. ``server`` is server code.
 A key that a kind does not list has no limit of its own for that kind.
@@ -117,7 +117,7 @@ ERROR_CODES = MappingProxyType(
 def check_source_size(total_bytes: int, file_count: int, kind: str = "server") -> str | None:
     """Return ``limit_exceeded`` when the source passes a proposed limit, else None.
 
-    Pure. No live caller yet: the manifest caps enforce the byte limit today.
+    Pure. ``packages_store.check_draft_files`` calls it.
     Raises ``KeyError`` for a kind that ``LIMITS`` does not hold.
     """
     limits = LIMITS[kind]
