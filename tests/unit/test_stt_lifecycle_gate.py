@@ -40,7 +40,7 @@ ASKERS = {
 
 #: Functions that reach a spender through a caller that asked already.
 ASKED_BY_THE_CALLER = {
-    (_VOICE, "transcribe_message"): "the button asks first. transcribe_pending does not: see NOT_YET",
+    (_VOICE, "transcribe_message"): "the button and transcribe_pending ask first",
     (_VOICE, "_transcribe_in_session"): "transcribe_voice_note asks first",
 }
 #: The live captions. The bot route takes no meeting, so it cannot ask by itself. The
@@ -51,7 +51,6 @@ ASKED_BY_THE_CALLER[(f"{_GW}/notes/live.py", "bot_live_token")] = (
     "the worker asks read_live_wanted first. Fence: test_notes_stt_gate_r8.py")
 #: Functions that spend and do not ask yet. Remove a row when its slice lands.
 NOT_YET = {
-    (_VOICE, "transcribe_pending"): "slice 1b: the loop. WHATSAPP_ENRICHMENT stays off until then",
     (f"{_GW}/whatsapp_channel/readback.py", "transcribe"):
         "no app code calls it yet. It asks when it gets a caller and a payer",
 }
@@ -178,5 +177,10 @@ def test_the_fence_sees_a_second_function_and_a_new_name():
     ask = "    await _refuse_a_closed_org(message_id, user)\n"
     assert voice.count(ask) == 1 and "transcribe_voice_note" not in _bare_functions(voice)
     assert "transcribe_voice_note" in _bare_functions(voice.replace(ask, ""))
+    # The loop passes only because it asks before each note (slice 1b).
+    ask = "            access = await stt_access()\n        if access is not"
+    assert voice.count(ask) == 1 and "transcribe_pending" not in _bare_functions(voice)
+    assert "transcribe_pending" in _bare_functions(
+        voice.replace(ask, "            access = None\n        if access is not"))
     with pytest.raises(AssertionError, match="another name"):
         _bare_functions("from acb_stt import resolve_stt_provider as r\n")
