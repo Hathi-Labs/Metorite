@@ -18,7 +18,8 @@ stub reads the settings of that session (:func:`_settings`).
 2. The exact four values of each channel. M2: ``_channel_of`` gives ``app``
    for each stamp, or ``_bind_request_actor`` drops the run agent.
 3. A nested bind and its release keep the member. M3: ``release_tenant`` ends
-   the actor.
+   the actor. ``clear_tenant`` ends all four values. M3b: it keeps the actor
+   or the stamp.
 4. Each delete fills ``deleted_by``. M4: the setup statement sends no actor.
 5. One session sends one setup statement. M5: the actor goes in a second one.
 6. A forged header changes no actor. M6: ``actor_stamp`` keeps ``dispatch:``,
@@ -307,6 +308,28 @@ async def test_3_a_nested_bind_and_release_keep_the_member(live) -> None:
         shared.release_tenant(request)
         shared.release_tenant(None)
         assert await now() == NOBODY and shared.current_tenant() is None
+
+    await t._in_scope(live, go)
+
+
+async def test_3_a_clear_ends_the_actor_and_the_stamp(live) -> None:
+    """A refused request calls ``clear_tenant``. What it writes later has no name."""
+    async def go() -> None:
+        async def now() -> tuple[str, ...]:
+            async with shared.tenant_session(live.org) as db:
+                return await _settings(db)
+
+        for values, back in (
+            ({"on_behalf_of": MEMBER, "channel": "chat", "via": "dispatch:x"},
+             ("agent:x", MEMBER, "chat", "dispatch:x")),
+            ({"via": "chat:studio"}, ("agent:x", "", "agent", "chat:studio")),
+        ):
+            shared.bind_actor("agent:x", **values)
+            assert await now() == back
+            token = shared.clear_tenant()
+            assert await now() == NOBODY, "the clear kept a value of the refused request"
+            shared.release_tenant(token)
+            assert await now() == back, "the release lost a value of the outer scope"
 
     await t._in_scope(live, go)
 
@@ -703,8 +726,43 @@ async def _job_whatsapp_bot(live, mp, seen) -> None:
     assert await m._quick_view(m.RunRequest("1", live.org, ANN, "w", "x", "c"), "tasks")
 
 
+def _operator_stubs(live, mp) -> Any:
+    from acb_auth import offboard
+    from gateway.routes import operator as m
+
+    mp.setattr(m, "_require_operator_token", lambda *_a: None)
+    mp.setattr(m, "_take_ticket", _always(None))
+    mp.setattr(m, "_member_door_org_id", _always(live.org))
+    mp.setattr(offboard, "organization_id_for_slug", _always(live.org))
+    mp.setattr(m, "find_member", _always({"email": ANN}))
+    return m
+
+
+async def _job_operator_remove(live, mp, seen) -> None:
+    m = _operator_stubs(live, mp)
+    mp.setattr(m, "remove_member_rows", _peek(seen, stop=True))
+    with pytest.raises(_Stop):
+        await m.remove_organization_member("acme", ANN, confirm=ANN, mode="remove")
+
+
+async def _job_operator_purge(live, mp, seen) -> None:
+    m = _operator_stubs(live, mp)
+    mp.setattr(m, "purge_member_rows", _peek(seen, stop=True))
+    with pytest.raises(_Stop):
+        await m.remove_organization_member("acme", ANN, confirm=ANN, mode="purge")
+
+
+async def _job_operator_org_purge(live, mp, seen) -> None:
+    """The real purge opens the session. The callback stops it before a delete."""
+    m = _operator_stubs(live, mp)
+    mp.setattr(m, "plan_org_teardown", _peek(seen, stop=True))
+    with pytest.raises(m.HTTPException, match="rolled back"):
+        await m.purge_organization("acme", confirm="acme")
+
+
 GITHUB = ("system:github", "", "automation", "github")
 WHATSAPP = ("system:whatsapp", "", "automation", "whatsapp")
+OPERATOR = ("system:operator", "", "automation", "")
 FLOW = (WF_ACTOR, "", "automation", "")
 EMAIL = ("system:email", "", "automation", "")
 JOBS: list[tuple[Any, tuple[str, ...]]] = [
@@ -733,6 +791,9 @@ JOBS: list[tuple[Any, tuple[str, ...]]] = [
     (_job_member_switch, (ANN, "", "automation", "")),
     (_job_notes, ("system:notes", "", "automation", "")),
     (_job_whatsapp_bot, (ANN, "", "chat", "")),
+    (_job_operator_remove, OPERATOR),
+    (_job_operator_purge, OPERATOR),
+    (_job_operator_org_purge, OPERATOR),
 ]
 
 
