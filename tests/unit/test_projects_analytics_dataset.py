@@ -140,7 +140,10 @@ def test_the_filters_are_build_task_filters_plus_three() -> None:
     # EM-6. `organization_id` is the bound tenant, never the query's. Only
     # `type_name` reads it, and the dataset does not take `type_name`.
     server = {"include_archived", "archived_only", "viewer", "day_start", "organization_id"}
-    assert own == builder - server - audit
+    # WS-39 EM-7. `milestone_children` changes only what `top_level` drops, for
+    # the board. The dataset counts the top level as before and does not take it.
+    board = {"milestone_children"}
+    assert own == builder - server - audit - board
     assert set(route.DATE_FILTERS) == {"created_after", "completed_after", "completed_before"}
 
 

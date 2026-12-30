@@ -1081,6 +1081,12 @@ _REVIEW_READ_REASON = (
     "review-round tool, and software_factory.md gives the MCP tool to SF-14."
 )
 
+#: WS-39 EM-7. The field only changes what ``top_level`` drops.
+_MILESTONE_CHILDREN_REASON = (
+    "It goes with top_level, the board's Subtasks: hidden toggle, and keeps the tasks "
+    "of a milestone. The chat sends no top_level, so its read drops no such task."
+)
+
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
     # WS-64 MW-2 (one_projects_app.md §9d.3 item 2): the list on the screen.
     ("POST", "/projects/my/tasks"): {
@@ -1209,6 +1215,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "tags_all": "Every tag rather than any tag. task_dataset takes tags_all.",
         "view_id": "The hand-arranged order of a saved view, which only the board reads.",
         "top_level": "The board's subtask toggle. Each row the chat reads names its parent.",
+        "milestone_children": _MILESTONE_CHILDREN_REASON,
         "unheld": (
             "WS-55 EA-14a: an outside agent skips a task that another agent holds. "
             "The chat does not claim tasks, and no screen sends it."
@@ -1249,6 +1256,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "tags_all": "Every tag rather than any tag. task_dataset takes tags_all.",
         "include_triage": "The Triage lane is intake, and the chat reads it through intake_queue.",
         "top_level": "The board's subtask toggle. A subtask row in the file names its number.",
+        "milestone_children": _MILESTONE_CHILDREN_REASON,
     },
     ("POST", "/projects/tasks/{task_id}/claim"): {
         "If-Match": (
@@ -1510,6 +1518,7 @@ FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
         "include_triage": _TRIAGE_READ_REASON,
         "watching": _READ_FILTER_REASON,
         "top_level": _READ_FILTER_REASON,
+        "milestone_children": _MILESTONE_CHILDREN_REASON,
         "scope": _MINE_SCOPE_REASON,
         "with_overlay": _MINE_OVERLAY_REASON,
     },
@@ -1723,6 +1732,9 @@ UI_ACTIONS: dict[str, str] = {
     "projectsApi.deleteTask": "delete_task",
     "projectsApi.previewMove": "move_task",
     "projectsApi.moveTasks": "move_task",
+    # WS-39 EM-7: the drag to "No milestone". move_task does it with
+    # parent_task_id="none".
+    "projectsApi.takeOutOfMilestone": "move_task",
     "projectsApi.mergeTasks": "merge_tasks",
     "projectsApi.bulkEdit": "bulk_update",
     "projectsApi.setAssignees": "assign",

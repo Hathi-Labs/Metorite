@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("skill_projects", reason="skill-projects not installed")
 
 from acb_common.plan_view_flag import plan_view_on
-from skill_projects import inbox, nav
+from skill_projects import inbox, nav, writes
 
 _PID = "11111111-1111-1111-1111-111111111111"
 
@@ -45,3 +45,13 @@ async def test_show_view_refuses_the_axis_with_the_flag_off(flag, monkeypatch, n
 
 def test_the_reader_is_off_with_no_org() -> None:
     assert plan_view_on() is False
+
+
+async def test_move_task_takes_a_task_out_of_its_milestone(monkeypatch) -> None:
+    async def task(_id):
+        return "t1", {"title": "Buy paint", "task_number": 4}
+
+    monkeypatch.setattr(writes, "_task", task)
+    move = await writes._plan_reparent(["t1"], "none")
+    assert move.path == "/projects/tasks/t1/move"
+    assert move.body == {"parent_task_id": None}

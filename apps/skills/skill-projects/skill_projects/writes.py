@@ -3322,7 +3322,8 @@ async def move_task(
     server previews what carries over and what drops, the card shows that,
     and the move applies only the drops the member saw. With
     parent_task_id alone, re-parents one task under another in the same
-    project. Moving back is the undo.
+    project. parent_task_id="none" takes the task out of its parent or
+    milestone, to the top level. Moving back is the undo.
     fields answers the destination's REQUIRED fields, for ONE task: a JSON
     object keyed by field NAME, for example {"Cost centre": 4200}. When the
     destination requires a field the task lacks, the tool names each one.
@@ -3411,6 +3412,15 @@ async def _plan_reparent(ids: list[str], parent_task_id: str) -> _Move | str:
     if len(ids) != 1:
         return "Re-parenting takes exactly one task id."
     tid, task = await _task(ids[0])
+    if parent_task_id.strip().lower() == "none":
+        return _Move(
+            title="Move this to the top level?",
+            detail=f"{_ref(task)} leaves its parent or milestone",
+            context=_fields_block({"task": _ref(task), "parent": "none"}),
+            path=f"/projects/tasks/{tid}/move",
+            body={"parent_task_id": None},
+            receipt=lambda row: "\n".join(["Now at the top level:", *_task_line(row)]),
+        )
     parent_id, parent = await _task(parent_task_id)
     return _Move(
         title="Make this a subtask?",
