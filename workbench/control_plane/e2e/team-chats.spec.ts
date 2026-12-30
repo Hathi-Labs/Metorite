@@ -474,7 +474,7 @@ test.describe("the words on the photos and files", () => {
   test.setTimeout(90_000);
 
   for (const on of [false, true]) {
-    test(`the notice, Unlink and Disconnect ${on ? "name the files" : "say what they say today"}`, async ({ page }, info) => {
+    test(`the notice, Unlink and Disconnect ${on ? "name the files" : "say what they say today"}`, async ({ page }) => {
       const world = await openTeamChats(page);
       if (on) world.list = { status: 200, body: { chats: [CHAT], can_manage: true, files_on: true } };
       await page.route("**/api/team-chats/whatsapp", (route) =>
@@ -497,7 +497,6 @@ test.describe("the words on the photos and files", () => {
       const add = page.getByRole("dialog");
       await add.getByRole("button", { name: "Add group" }).click();
       await expect(add.getByText(on ? "We keep the messages, the photos and the files. These people can look them up:" : "These people can look it up:")).toBeVisible();
-      await page.screenshot({ path: info.outputPath("notice.png") });
       await add.getByRole("button", { name: "Done" }).click();
 
       await page.getByRole("button", { name: /WhatsApp/ }).first().click();
@@ -508,7 +507,6 @@ test.describe("the words on the photos and files", () => {
               "Copies of files that a person saved stay with that person."
             : ""),
       );
-      await page.screenshot({ path: info.outputPath("unlink.png") });
       await page.getByRole("button", { name: "Disconnect" }).click();
       await expect(page.getByText(/^The number stops bringing in new messages\./)).toHaveText(
         "The number stops bringing in new messages. The messages that are here stay. " +
@@ -518,7 +516,6 @@ test.describe("the words on the photos and files", () => {
             : "") +
           "You can connect again later.",
       );
-      await page.screenshot({ path: info.outputPath("disconnect.png") });
       expect(world.sent.map((s) => `${s.method} ${s.path}`)).toEqual(["POST "]);
     });
   }
