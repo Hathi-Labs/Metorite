@@ -15,6 +15,7 @@ import {
   AI_SLOW_TIMEOUT_MS,
   DEFAULT_POST_TIMEOUT_MS,
   FILE_SEND_POST_PATHS,
+  IMAGE_HOST_POST_PATHS,
   isStorageRemoval,
   postTimeoutMs,
 } from "./postTimeout";
@@ -58,6 +59,12 @@ describe("email-storage-proxy-budget (A12)", () => {
     expect(postTimeoutMs(["forward"])).toBe(120_000);
     expect(postTimeoutMs(["send"])).toBe(30_000);
     expect(postTimeoutMs(["forward", "x"])).toBe(30_000);
+  });
+
+  it("gives the repair of a signature 120,000 ms, and one upload keeps its budget", () => {
+    expect([...IMAGE_HOST_POST_PATHS]).toEqual(["signature/fix-images"]);
+    expect(postTimeoutMs(["signature", "fix-images"])).toBe(120_000);
+    expect(postTimeoutMs(["signature", "images"])).toBe(30_000);
   });
 
   it("keeps the AI and agent paths at 120,000 ms", () => {

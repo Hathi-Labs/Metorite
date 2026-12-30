@@ -4,26 +4,29 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Metorite Foreman</title>
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
 <link rel="stylesheet" href="/screen.css">
 </head>
 <body>
 <header class="bar">
   <h1>Metorite Foreman</h1>
   <nav id="tabs" role="tablist" aria-label="Foreman"></nav>
-  <a id="maplink" class="link" href="#" target="_blank" rel="noopener noreferrer" hidden>Open the map in Metorite</a>
+  <a id="maplink" class="link" href="#" target="_blank" rel="noopener noreferrer" hidden>See all agents in Metorite</a>
 </header>
-<div id="stale" class="notice" hidden>Foreman does not answer. What you see is old.</div>
-<main id="machines" class="machines" aria-label="Machines">
-  <div id="topline" class="top" hidden><span id="lead"></span><span class="sep" aria-hidden="true">&middot;</span><span id="asks"></span><a id="answer" class="btn" href="#" target="_blank" rel="noopener noreferrer" hidden>Answer</a></div>
+<div id="stale" class="notice" role="status" hidden>Foreman does not answer. What you see is old. To start it again, run: foreman open</div>
+<section id="setup" class="card setup" aria-labelledby="h-setup" hidden><h2 id="h-setup">Set up this machine</h2><p id="setupleft" class="muted"></p><ol id="steps"></ol></section>
+<main id="machines" class="machines" role="tabpanel" aria-label="Machines">
+  <div id="topline" class="top" hidden><span id="lead"></span><span id="leadsep" class="sep" aria-hidden="true">&middot;</span><span id="asks"></span><a id="answer" class="btn" href="#" target="_blank" rel="noopener noreferrer" hidden>Answer</a></div>
   <p id="mnote" class="notice" role="status" hidden></p>
   <div id="groups"></div>
   <p id="mfoot" class="muted" hidden></p>
 </main>
-<main id="home" class="grid" hidden>
+<main id="home" class="grid" role="tabpanel" aria-label="This PC" hidden>
   <section class="card" aria-labelledby="h-link"><h2 id="h-link">Metorite</h2><div id="link" class="rows"></div></section>
   <section class="card" aria-labelledby="h-acct"><h2 id="h-acct">Claude account</h2><div id="account" class="rows"></div></section>
-  <section class="card wide" aria-labelledby="h-jobs"><h2 id="h-jobs">Jobs on this machine</h2><div id="jobs"></div></section>
-  <section class="card wide" aria-labelledby="h-fold"><h2 id="h-fold">Allowed folders</h2><div id="folders"></div></section>
+  <section class="card" aria-labelledby="h-prog"><h2 id="h-prog">This program</h2><div id="program" class="rows"></div></section>
+  <section class="card wide" aria-labelledby="h-jobs"><h2 id="h-jobs">Agents that Foreman started here</h2><div id="jobs"></div></section>
+  <section class="card wide" aria-labelledby="h-fold"><h2 id="h-fold">Folders where agents may work</h2><div id="folders"></div></section>
 </main>
 <iframe id="addon" title="Add-on" hidden></iframe>
 <script src="/screen.js"></script>

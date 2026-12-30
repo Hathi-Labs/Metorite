@@ -48,6 +48,7 @@ import AppInstallBar from "@/components/studio/AppInstallBar";
 import InstallConsent from "@/components/studio/InstallConsent";
 import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
 import { INSTALL_WORDS_ON } from "@/lib/studio/installWordsFlag";
+import { SHARE_ON } from "@/lib/studio/shareFlag";
 import { useStudioCodeFirstOn } from "@/lib/shell/shellPrefs";
 import { objectLabels } from "@/lib/studio/installWords";
 import RecordsStatus from "@/components/studio/RecordsStatus";
@@ -830,10 +831,12 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
     const m = v ? mapView(v, ctx) : null;
     return m?.kind === "problem" && m.reason === words;
   });
+  // What the app states of itself, for the terms of a share with a team (SHARE-3a-2b).
+  const about = { purpose: detail.purpose, labels: objectLabels(detail.objects) };
   const ownerBar = !parts.ownerBar ? null : controls.owner ? (
     <>
       {INSTALL_WORDS_ON && <AppInstallBar pkg={pkg} purpose={detail.purpose} labels={objectLabels(detail.objects)} />}
-      <AppAccessButton pkg={pkg} name={detail.name} />
+      <AppAccessButton pkg={pkg} name={detail.name} app={about} />
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>
@@ -850,7 +853,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
         <SelectButton label="Page" value={built.page.id} widthClass="w-48" options={floorPick} onChange={setPage} />
       ) : null}
       {lifetimeBar ? <PackageLifetimeBar pkg={pkg} /> : null}
-      {lifetimeBar && controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
+      {lifetimeBar && controls.owner && !SHARE_ON ? <InstallConsent pkg={pkg} scope="org" /> : null}
       {adds.map((b) => {
         const o = detail.objects.find((x) => x.name === b.object);
         return o ? <StudioNewButton key={b.object} button={b} object={o} door={door} targets={targets}

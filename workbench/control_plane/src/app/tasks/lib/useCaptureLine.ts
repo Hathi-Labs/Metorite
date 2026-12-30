@@ -18,6 +18,7 @@ import { type ClipboardEvent, useEffect, useMemo, useRef, useState, useSyncExter
 
 import { ProjectsApiError, projectsApi } from "@/app/projects/lib/api";
 import type { PickerRow } from "@/app/projects/lib/assignees";
+import type { MyTaskAdd } from "@/app/projects/lib/myTasks";
 import type { ProjectNode } from "@/app/projects/lib/tree";
 import { useAccess } from "@/components/AccessProvider";
 
@@ -119,6 +120,9 @@ async function flagOn(words: string): Promise<boolean> {
   return supported === true;
 }
 
+/** PF-3c — is the plain flow on? It asks the route once for each page load. */
+export const plainFlowOn = async (): Promise<boolean> => supported ?? flagOn("task");
+
 /** The parts of the line that open a picker. */
 export type LinePart = "project" | "person" | "day";
 
@@ -158,7 +162,7 @@ export interface CaptureLineControl {
   /** Tab opens the project picker. Answers true when it took the key. */
   onTab: (e: { key: string; shiftKey: boolean; preventDefault(): void }) => boolean;
   /** Save the line and file it, and clear the picks. `day` counts only when the line has none. */
-  file: (opts?: { attachments?: TaskAttachment[]; note?: Promise<string | undefined>; day?: string }) => Promise<FileResult>;
+  file: (opts?: { attachments?: TaskAttachment[]; note?: Promise<string | undefined>; day?: string; /** Runs when the project took the task. */ filed?: () => void }) => Promise<FileResult>;
   /** Each place that takes a capture: my Areas and the company projects. */
   targets: CaptureDestination[];
   areas: LensArea[];
@@ -166,7 +170,7 @@ export interface CaptureLineControl {
   projects: MyTasksProject[];
 }
 
-export function useCaptureLine({ text, setText, ready, saved, writtenAt }: {
+export function useCaptureLine({ text, setText, ready, saved, writtenAt, list }: {
   text: string;
   setText: (next: string) => void;
   /** Loads the task store, on a page that loads it late. A paste waits for it. */
@@ -179,6 +183,8 @@ export function useCaptureLine({ text, setText, ready, saved, writtenAt }: {
   saved?: LinePick;
   /** PF-4 — when the member wrote the title, so an old "tomorrow" is not tomorrow. */
   writtenAt?: string;
+  /** PF-3c — the box of My tasks: the list that takes the task. */
+  list?: MyTaskAdd;
 }): CaptureLineControl {
   const { access } = useAccess();
   const live = useTaskStore((s) => s.backend) === "live";
@@ -256,10 +262,11 @@ export function useCaptureLine({ text, setText, ready, saved, writtenAt }: {
   }, [peopleKey]);
   const named = people?.key === peopleKey ? personNamed(said, people.rows) : null;
 
-  const line = lineOf({ title, asked, hash, guess, pick, named, me: access.email || null,
+  const stands = lineOf({ title, asked, hash, guess, pick, named, me: access.email || null,
     now: writtenAt ? new Date(writtenAt) : new Date(),
     ...(writtenAt ? { today: dayOf(new Date(), 0) } : {}),
   });
+  const line = list ? { ...stands, list } : stands;
 
   const hashAt = text.lastIndexOf("#");
   const fragment = on && !isSaved ? openHashQuery(text) : null;
@@ -333,7 +340,12 @@ export function useCaptureLine({ text, setText, ready, saved, writtenAt }: {
       setPickState({});
       setPart(null);
       setClosedHash(-1);
-      return useTaskStore.getState().fileCapture({ ...line, day: line.day ?? (pick.day === undefined ? opts?.day : null) ?? null }, opts);
+      const sent = useTaskStore.getState().fileCapture({ ...line, day: line.day ?? (pick.day === undefined ? opts?.day : null) ?? null }, opts);
+      // A save that failed keeps the words in the box of My tasks, so the picks come back with them.
+      void sent.then((result) => {
+        if (result === "failed" && latest.current === text) setPickState((now) => (Object.keys(now).length ? now : pick));
+      });
+      return sent;
     },
     targets,
     areas,

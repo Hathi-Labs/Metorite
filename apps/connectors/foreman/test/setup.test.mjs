@@ -11,9 +11,10 @@ import { fileURLToPath } from 'node:url';
 import { FOREMAN, WIN } from './helpers.mjs';
 import { Stopped } from '../src/connect.mjs';
 import { connectionInfo, hasRunner, saveConnection, saveRunner } from '../src/connection.mjs';
+import { memory } from '../src/screen/offer.mjs';
 import { plan } from '../src/screen/desktop.mjs';
-import { installService, serviceHome, UNIT, LABEL } from '../src/service.mjs';
-import { install, uninstall, uninstallCommand } from '../src/setup.mjs';
+import { installService, lastingNode, serviceHome, UNIT, LABEL } from '../src/service.mjs';
+import { fromInstaller, install, uninstall, uninstallCommand } from '../src/setup.mjs';
 import { LINGER } from '../src/service.mjs';
 import { allowFolder, allowedFolders, bindings, commandFolders, saveBindings, saveCopy } from '../src/store.mjs';
 
@@ -45,7 +46,7 @@ async function world(platform, body) {
   process.env.FOREMAN_HOME = state;
   const m = { kids: [], sys: [], said: [], asked: [], known: false, admin: false, fail: '', answer: '', missing: '', found: null, project: PROJECT, lines: [], shown: [], linger: 'yes', lingerOk: true, folderFails: 0 };
   const o = {
-    platform, home, uid: 501, node: '/opt/n ode/node', env: { PATH: bin, GH_TOKEN: STRAY, SystemRoot: 'C:\\Windows', USERNAME: 'me' },
+    platform, home, uid: 501, node: '/opt/n ode/node', env: { PATH: bin, GH_TOKEN: STRAY, SystemRoot: 'C:\\Windows', USERNAME: 'me', FOREMAN_SCREEN: '0' }, // no display, so no question of G1
     find: (n) => (n === m.missing ? null : n === 'foreman' ? m.found : path.join(bin, n)),
     ask: async (q) => { m.asked.push(q); return m.answer; },
     line: async (q) => { m.shown.push(q); const t = m.lines.length ? m.lines.shift() : ''; if (t instanceof Error) throw t; return t; },
@@ -107,7 +108,7 @@ const lines = (m) => m.kids.map((k) => k.line);
 each('A3 A5 install places the program, signs in with one code, sets up the service and says the one step that is left', async (p, { root, home, base, m, o }) => {
   const from = program(root);
   const r = await install({ ...o, from });
-  assert.deepEqual(files(r.app), files(from));
+  assert.deepEqual(files(r.app), ['command.txt', ...files(from)]);
   assert.equal(r.app, path.join(base, 'app'));
   assert.deepEqual(lines(m), ['connect --code', 'service install']);
   assert.deepEqual(m.asked, [], 'a new machine gets no question of the installer');
@@ -220,7 +221,7 @@ test('a second install renews the program, keeps the sign-in when the person say
   fs.rmSync(path.join(from, 'src', 'reach.mjs'));
   const go = async (answer) => { m.kids.length = 0; m.answer = answer; await install({ ...o, from }); return lines(m); };
   assert.deepEqual(await go(''), ['service uninstall', 'service install']);
-  assert.deepEqual(files(path.join(base, 'app')), files(from), 'no file of the old program stays');
+  assert.deepEqual(files(path.join(base, 'app')), ['command.txt', ...files(from)], 'no file of the old program stays');
   assert.deepEqual(['allowed.json', 'connection.json', 'connection-runner.json'].map((f) => fs.readFileSync(path.join(state, f), 'utf8')), kept);
   assert.deepEqual(await go('Y'), ['service uninstall', 'service install']);
   assert.deepEqual(await go('n'), ['connect --code', 'service uninstall', 'service install']);
@@ -394,6 +395,86 @@ test('F3 on Linux the installer offers to keep agents after a logout, for this p
   await go('', { linger: 'yes' });
   assert.deepEqual(m.shown, [], 'it is on already');
 }));
+
+for (const p of SYSTEMS) test(`G1 ${p}: on a PC with a display the installer offers the entry, says how to open the screen, and uninstall removes it`, { skip, timeout: 60000 }, () => world(p, async ({ root, home, base, m, o }) => {
+  const env = { ...o.env, DISPLAY: ':0', FOREMAN_SCREEN: undefined };
+  const from = program(root);
+  const desktop = { platform: p, home, env, node: o.node, foreman: 'f', run: () => ({ status: 0 }) };
+  const files = plan(desktop);
+  // Windows makes each link with PowerShell, so a pretend one stands for it.
+  const links = [];
+  const run = (cmd, args, opt) => { if (opt && opt.env && opt.env.FM_LNK) { links.push(opt.env); fs.writeFileSync(opt.env.FM_LNK, 'x'); return { status: 0 }; } return o.run(cmd, args, opt); };
+  const go = (/** @type {any} */ answer, x = {}) => { m.project = null; m.said.length = 0; m.shown.length = 0; m.lines = [answer]; return install({ ...o, env: { ...env, ...x }, run, from }); };
+
+  for (const no of [null, new Stopped(), 'n']) {
+    await go(no);
+    assert.equal(m.shown.length, 1);
+    assert.match(m.shown[0], /^Add Metorite Foreman to .*\? Press Enter for yes, or type n for no: $/);
+    assert.ok(files.remove.every((f) => !fs.existsSync(f)), 'a no writes nothing');
+    assert.match(m.said.at(-1), /\nTo see your agents and machines, run: .*foreman.* open\n/);
+  }
+  await go('');
+  assert.deepEqual(m.shown, [], 'a no is kept, also for `foreman open`');
+  fs.rmSync(memory());
+  await go('', { SSH_CONNECTION: 'x' });
+  assert.deepEqual(m.shown, [], 'a server gets no question');
+  assert.doesNotMatch(m.said.at(-1), /To see your agents/);
+
+  await go('');
+  assert.ok(files.entry.check.some((f) => fs.existsSync(f)));
+  assert.ok(files.login.check.every((f) => !fs.existsSync(f)), 'the entry alone: no second start at sign-in');
+  assert.match(m.said.at(-1), /open "Metorite Foreman" from (the Start menu|the Applications folder of your home folder|your applications menu), or run: /);
+  const text = files.entry.files.map((f) => fs.readFileSync(f.file, f.file.endsWith('.vbs') ? 'utf16le' : 'utf8')).join('\n') + JSON.stringify(links);
+  assert.ok(text.includes(path.join(base, 'app', 'foreman.mjs')), 'the entry opens the installed program');
+  assert.ok(!text.includes(STRAY));
+  if (p === 'win32') { assert.equal(links.length, 2); for (const l of links) assert.ok(fs.readFileSync(l.FM_ICON).subarray(0, 4).equals(Buffer.from([0, 0, 1, 0])), 'a real icon file'); }
+
+  const [kept, gone] = files.entry.check;
+  if (gone) fs.rmSync(gone, { force: true });
+  await go('n');
+  assert.ok(fs.existsSync(kept) && !(gone && fs.existsSync(gone)), 'a link that a person deleted stays away');
+  assert.deepEqual(m.shown, [], 'the second run renews the entry with no question');
+  await uninstall({ ...o, env, run });
+  assert.ok(files.remove.every((f) => !fs.existsSync(f)));
+}));
+
+for (const p of SYSTEMS) test(`G1 ${p}: the entry names the Node of the PATH, so an upgrade of Homebrew does not break it`, { skip, timeout: 60000 }, () => world(p, async ({ root, home, m, o }) => {
+  const real = path.join(root, 'Cellar', '22.1.0', 'node'); // the upgrade deletes this one
+  fs.mkdirSync(path.dirname(real), { recursive: true });
+  fs.writeFileSync(real, '', { mode: 0o755 });
+  const name = path.join(o.env.PATH, p === 'win32' ? 'node.exe' : 'node');
+  fs.symlinkSync(real, name);
+  const run = (cmd, args, opt) => (opt && opt.env && opt.env.FM_LNK ? { status: 0 } : o.run(cmd === real ? '/opt/n ode/node' : cmd, args, opt));
+  const go = () => { m.lines = ['']; return install({ ...o, env: { ...o.env, DISPLAY: ':0', FOREMAN_SCREEN: undefined }, node: real, run, from: program(root) }); };
+  const text = () => plan({ platform: p, home, env: o.env, node: 'n', foreman: 'f', run }).entry.files.map((f) => fs.readFileSync(f.file, f.file.endsWith('.vbs') ? 'utf16le' : 'utf8')).join('\n');
+  await go();
+  assert.ok(text().includes(name) && !text().includes(real), text());
+  // A name in a folder where an agent works can change. Then the entry takes the real path.
+  allowFolder(o.env.PATH);
+  fs.rmSync(memory(), { force: true });
+  assert.equal(lastingNode({ platform: p, env: o.env, node: real }), real);
+}));
+
+test('the screen still answers after an upgrade deleted the Node that started it', () => {
+  const was = process.execPath;
+  try { process.execPath = '/nowhere/22.1.0/node'; assert.equal(fromInstaller(), false); } finally { process.execPath = was; }
+});
+
+each('G1 an install stops a screen that runs, and starts the new one after the program and its command are there', async (p, { root, base, m, o }) => {
+  const order = [];
+  const at = path.join(base, 'app');
+  const stopScreen = async () => { order.push(['stop', fs.existsSync(at)]); return true; };
+  const startScreen = (/** @type {string} */ main) => { order.push(['start', main === path.join(at, 'foreman.mjs') && fs.existsSync(main), fs.readFileSync(path.join(at, 'command.txt'), 'utf8').trim()]); };
+  const r = await install({ ...o, stopScreen, startScreen, from: program(root) });
+  assert.deepEqual(order, [['stop', false], ['start', true, r.command]]);
+  assert.match(r.command, /foreman/);
+  order.length = 0;
+  await assert.rejects(install({ ...o, stopScreen, startScreen, from: path.join(root, 'nothing') }));
+  assert.deepEqual(order.map((x) => x[0]), ['stop', 'start'], 'a failure brings the old screen back');
+  order.length = 0;
+  await install({ ...o, stopScreen: async () => false, startScreen, from: program(root) });
+  assert.deepEqual(order, [], 'with no screen before, none starts');
+});
 
 each('A6 uninstall removes the service, the entries, the tokens and the program, and keeps the copies of projects', async (p, { root, home, state, base, m, o }) => {
   await install({ ...o, from: program(root) });

@@ -530,7 +530,8 @@ def test_the_delete_of_a_package_is_covered_by_its_chat_tool() -> None:
     # STU-MCP S3d (task 6516) added the three rows of a prepared version (12 to 15), paid by task 6734.
     # Task 6734 paid five of these six rows (15 to 10). The owner then exempted the sixth (10 to 9).
     # SHARE-1g-2 (task 6601) added the read and the save of the roles of an install (9 to 11), paid by task 6698.
-    assert cp.DEBT_CEILING["studio"] == 12  # STU-MCP S2b (6521) added the start of a data backup (11 to 12), paid by 6981. BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (task 5294) added two rows. LOOK-4c-2 (task 5183) added the layout report PUT
+    # SHARE-3a-2b (task 6862) added the removal of an install (12 to 13), paid by task 6863.
+    assert cp.DEBT_CEILING["studio"] == 13  # STU-MCP S2b (6521) added the start of a data backup (11 to 12), paid by 6981. BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (task 5294) added two rows. LOOK-4c-2 (task 5183) added the layout report PUT
 
 
 def test_g16c2_the_files_rows_are_covered_and_the_check_put_is_debt() -> None:
@@ -592,7 +593,8 @@ def test_par9b_the_install_post_is_covered_by_its_chat_tool() -> None:
     # STU-MCP S3d (task 6516) added the three rows of a prepared version (12 to 15), paid by task 6734.
     # Task 6734 paid five of these six rows (15 to 10). The owner then exempted the sixth (10 to 9).
     # SHARE-1g-2 (task 6601) added the read and the save of the roles of an install (9 to 11), paid by task 6698.
-    assert cp.DEBT_CEILING["studio"] == 12 and cp.P0_CEILING["studio"] == 0  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid two rows. G16c-2 (5162) paid the two G8c rows and added the check PUT, SBX-6d (4802) added one, as did LOOK-4c-2 (5183). STU-ONE-1c (5294) added two
+    # SHARE-3a-2b (task 6862) added the removal of an install (12 to 13), paid by task 6863.
+    assert cp.DEBT_CEILING["studio"] == 13 and cp.P0_CEILING["studio"] == 0  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid two rows. G16c-2 (5162) paid the two G8c rows and added the check PUT, SBX-6d (4802) added one, as did LOOK-4c-2 (5183). STU-ONE-1c (5294) added two
     assert 4816 in cp.WAVES["P-9"][2]
 
 
@@ -628,7 +630,8 @@ def test_i8b2_the_ask_and_the_withdraw_are_covered_by_their_chat_tool() -> None:
     # STU-MCP S3d (task 6516) added the three rows of a prepared version (12 to 15), paid by task 6734.
     # Task 6734 paid five of these six rows (15 to 10). The owner then exempted the sixth (10 to 9).
     # SHARE-1g-2 (task 6601) added the read and the save of the roles of an install (9 to 11), paid by task 6698.
-    assert cp.DEBT_CEILING["studio"] == 12  # STU-MCP S2b (6521) added the start of a data backup (11 to 12), paid by 6981. BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (5294) adds two. B1b-4 (3374), G16c-2 (5162) and SBX-6d (4802) and LOOK-4c-2 (5183) hold rows. I8b-2 adds no debt.
+    # SHARE-3a-2b (task 6862) added the removal of an install (12 to 13), paid by task 6863.
+    assert cp.DEBT_CEILING["studio"] == 13  # STU-MCP S2b (6521) added the start of a data backup (11 to 12), paid by 6981. BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid the two rows of STU-ONE-1c. STU-ONE-1c (5294) adds two. B1b-4 (3374), G16c-2 (5162) and SBX-6d (4802) and LOOK-4c-2 (5183) hold rows. I8b-2 adds no debt.
 
 
 def test_brain4c_the_consent_tool_sends_the_delete_too() -> None:
@@ -649,6 +652,7 @@ def test_brain4c_the_consent_tool_sends_the_delete_too() -> None:
 _HOOK_SHAPED = {
     ("GET", "/api/workflows/{}/runs"): "/workflows/{}/runs",
     ("POST", "/api/workflows/{}/run"): "/workflows/{}/run",
+    ("POST", "/api/workflows/{}/safe-test"): "/workflows/{}/safe-test",
     ("POST", "/api/workflows/{}/copilot"): "/workflows/{}/copilot",
     ("POST", "/api/workflows/{}/validate"): "/workflows/{}/validate",
     ("POST", "/api/workflows/{}/duplicate"): "/workflows/{}/duplicate",
@@ -783,9 +787,10 @@ def test_par13c_the_upload_rows_are_exempt_as_file_upload(monkeypatch: pytest.Mo
     # HIST-3 (task 5264) added three Email rows of the mail history (1 to 4).
     # HIST-3b (task 5383) paid them with tool modes (4 to 1).
     # SG-3b (task 2496) added the three rows of the signature form (1 to 4).
+    # SG-3c (task 2497) added "Fix it" for an embedded image (4 to 5).
     # SG-6 (task 2182) pays them.
     ceilings = (cp.DEBT_CEILING["people"], cp.DEBT_CEILING["email"], cp.DEBT_CEILING["chat"])
-    assert ceilings == (1, 4, 1)
+    assert ceilings == (1, 5, 1)
     kinds = {k: v for k, v in cp.EXEMPT_KINDS.items() if k != "file-upload"}
     monkeypatch.setattr(cp, "EXEMPT_KINDS", kinds)
     assert bad_exemptions(_tables()) == [
