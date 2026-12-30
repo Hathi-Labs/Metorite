@@ -12,6 +12,7 @@ import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/li
 // reasons live in that module, with a test beside it.
 import { postTimeoutMs } from "./postTimeout";
 import { refuseUnsafePath, unsafeGatewayPath } from "@/lib/gatewayPath";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 export const dynamic = "force-dynamic";
 
@@ -73,7 +74,7 @@ export async function GET(
         const v = res.headers.get(h);
         if (v) headers.set(h, v);
       }
-      return new NextResponse(res.body, { status: res.status, headers });
+      return new NextResponse(res.body, { status: res.status, headers: fileHeaders(headers) });
     }
     const body = await res.json().catch(() => ({}));
     // A 503 of the HTML prefetch carries `Retry-After`, and the pane waits
