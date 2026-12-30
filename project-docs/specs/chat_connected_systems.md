@@ -918,7 +918,7 @@ measures that.
 | `MCP_CONNECT_RETRY_ORGS` | The connect at the same time and the one retry of §3.6 (CSY-11) | empty | `enforcement-flip` |
 | `MCP_SERVER_HEALTH_ORGS` | The health, the breaker and the bell row of §3.6, and the health line of §3.7 (CSY-12) | empty | `enforcement-flip`, after the owner sees the captures |
 
-All five are `*_ORGS` flags, so they reload with no restart
+All six are `*_ORGS` flags, so they reload with no restart
 (`docs/flag_reload.md`). Each one has its paragraph at its sorted place in
 that file. `tests/fences.json` lists test files, not flags. The fence file of
 a slice goes there, at its sorted place. The call line
