@@ -9,10 +9,10 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { FOREMAN, WIN, sandbox } from './helpers.mjs';
+import { FOREMAN, WIN, filesBelow, sandbox } from './helpers.mjs';
 import { ROUTES } from '../src/connection.mjs';
 import { readUpdate, UPDATE_LIMITS } from '../src/metorite.mjs';
-import { isServiceWatcher, LABEL, UNIT } from '../src/service.mjs';
+import { isServiceWatcher, LABEL, noteService, UNIT } from '../src/service.mjs';
 import { setSetting, settings } from '../src/store.mjs';
 import { UPDATE_KEYS } from '../src/selfupdate/keys.mjs';
 import { due, places, readState, saveState, waitMs } from '../src/selfupdate/state.mjs';
@@ -49,7 +49,7 @@ const world = (name, body) => test(name, { timeout: 60000 }, async () => {
     put(name, text) { const f = path.join(w.base, name); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); },
     /** The private folders of a download that are left. */
     left: () => fs.readdirSync(places(w.base).dir).filter((n) => /^next-[0-9a-f]+$/.test(n)),
-    next: () => { try { return fs.readdirSync(places(w.base).next, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.relative(places(w.base).next, path.join(e.parentPath ?? e.path, e.name)).replaceAll('\\', '/')).sort(); } catch { return null; } },
+    next: () => { try { return filesBelow(places(w.base).next); } catch { return null; } },
   };
   const server = http.createServer((req, res) => {
     w.seen.push({ url: req.url, method: req.method, headers: req.headers });
@@ -166,12 +166,18 @@ world('U17 the download is built in a private folder, and a rename puts it in pl
   assert.deepEqual(moves, [[at.dir, null, ['command.txt', 'engine.json', 'foreman.mjs', 'package.json', 'src'], V3['package.json'], 'none', 1]]);
   assert.deepEqual([w.left(), w.state().phase], [[], 'ready']);
   assert.ok(fs.existsSync(path.join(at.dir, 'next-notes.txt')));
+  // A good build whose rename fails leaves nothing.
+  w.offer({ version: '0.4.0', engine: V4, files: Object.entries(V4).map(([n, t]) => entry(n, t)) });
+  let built = 0;
+  fs.renameSync = (from, to) => { if (to === at.next) { built = w.left().length; throw Object.assign(new Error('x'), { code: 'ENOTEMPTY' }); } return real(from, to); };
+  try { w.at += 11 * MIN; assert.deepEqual(await w.look({ hint: '0.4.0' }), { result: 'failed', why: 'ENOTEMPTY' }); } finally { fs.renameSync = real; }
+  assert.deepEqual([built, w.left(), w.next(), w.state().phase, w.state().failures], [1, [], null, 'none', 1]);
   // The program is checked again on the disk, before the rename.
   w.offer({ version: '0.4.0', engine: V4, files: Object.entries(V4).map(([n, t]) => entry(n, t)) });
   const write = fs.writeFileSync;
   fs.writeFileSync = /** @type {any} */ ((f, b, o) => write(f, path.basename(String(f)) === 'foreman.mjs' ? 'torn' : b, o));
   try { w.at += 11 * MIN; assert.deepEqual(await w.look({ hint: '0.4.0' }), { result: 'failed', why: 'bad_files' }); } finally { fs.writeFileSync = write; }
-  assert.deepEqual([w.left(), fs.readFileSync(path.join(at.next, 'package.json'), 'utf8')], [[], V3['package.json']]);
+  assert.deepEqual([w.left(), w.next(), w.state().failures], [[], null, 2]);
 });
 
 world('U17 a ready app.new counts only when each of its files is right', async (w) => {
@@ -183,6 +189,8 @@ world('U17 a ready app.new counts only when each of its files is right', async (
   const breaks = {
     'a text of the same size': () => fs.writeFileSync(at('foreman.mjs'), '// bad é'), 'another size': () => fs.appendFileSync(at('src/a.mjs'), 'x'), 'the app': () => fs.writeFileSync(at('foreman-app.exe'), 'MZ12'),
     'a file is gone': () => fs.rmSync(at('src/a.mjs')), 'a folder is in its place': () => { fs.rmSync(at('src/a.mjs')); fs.mkdirSync(at('src/a.mjs')); }, 'an extra file': () => fs.writeFileSync(at('src/more.mjs'), 'x'),
+    'a link to a folder': () => fs.symlinkSync(w.home, at('src/more'), 'junction'), 'the folder is a link': () => { fs.renameSync(places(w.base).next, path.join(w.base, 'away')); fs.symlinkSync(path.join(w.base, 'away'), places(w.base).next, 'junction'); },
+    ...(WIN ? {} : { 'a link to the same bytes': () => { fs.renameSync(at('foreman.mjs'), path.join(w.root, 'same')); fs.symlinkSync(path.join(w.root, 'same'), at('foreman.mjs')); }, 'a local file is a link': () => { fs.renameSync(at('command.txt'), path.join(w.root, 'local')); fs.symlinkSync(path.join(w.root, 'local'), at('command.txt')); } }),
     'an extra file at the top': () => fs.writeFileSync(at('more.txt'), 'x'), 'a local file is gone': () => fs.rmSync(at('command.txt')), 'the whole folder': () => fs.rmSync(places(w.base).next, { recursive: true }),
   };
   for (const [note, hurt] of Object.entries(breaks)) { hurt(); await again('ready', note); await again('nothing', `${note}, repaired`); }
@@ -417,6 +425,27 @@ world('U18 each failed look grows the same wait to 24 hours, at any step, and a 
   }
 });
 
+world('U18 a verified file that is too old is an answer: it clears the wait and has the 24 hours of U12', async (w) => {
+  for (const [why, version, floor] of [['downgrade', '0.0.9', null], ['replay', '0.2.0', '0.3.0']]) {
+    fs.rmSync(places(w.base).dir, { recursive: true, force: true });
+    saveState(w.base, readState(w.base), { floor });
+    w.answers = {};
+    assert.equal((await w.look()).result, 'failed');
+    assert.equal(w.state().failures, 1);
+    w.offer({ version }); w.at += 10 * MIN;
+    assert.deepEqual(await w.look(), { result: 'nothing', why });
+    assert.deepEqual([w.state().failures, w.state().nextTry, w.state().floor], [0, null, floor]);
+    w.paths(); w.at += DAY - 1;
+    assert.equal((await w.look()).result, 'wait');
+    w.at += 1;
+    assert.deepEqual(await w.look(), { result: 'nothing', why });
+    assert.equal(w.paths().length, 2);
+  }
+  // The same file with a bad signature is no answer.
+  w.offer({ version: '0.0.9', by: stranger }); w.at += DAY;
+  assert.deepEqual([(await w.look()).result, w.state().failures], ['failed', 1]);
+});
+
 world('U18 the wait counts from the end of a long look, and it is on disk before the first request', async (w) => {
   w.answers[PATHS.file] = (res) => { w.during = w.state(); w.at += MIN; res.writeHead(500); res.end(); };
   assert.equal((await w.look()).result, 'failed');
@@ -643,6 +672,24 @@ world('U12 Windows: the watcher is the one of the service only when its launcher
   const away = path.join(w.root, 'service-0a1b2c3d.vbs');
   fs.writeFileSync(away, ''); fs.writeFileSync(away.replace('.vbs', '.pid'), `${process.pid}\nwin32:1`);
   assert.equal(await ask({ FOREMAN_SERVICE: away }), false, 'a launcher in another folder');
+});
+
+// It comes after the case above, because `noteService` keeps a start time in this process.
+world('U12 Windows: a start time that could not be saved is saved at a later look', async (w) => {
+  const vbs = path.join(w.root, 'service-0a1b2c3d.vbs'); const pid = vbs.replace('.vbs', '.pid');
+  fs.writeFileSync(vbs, '');
+  const real = fs.renameSync; let tries = 0;
+  fs.renameSync = (from, to) => { if (to === pid && String(fs.readFileSync(String(from), 'utf8')).endsWith('win32:7')) { tries += 1; if (tries < 3) throw Object.assign(new Error('x'), { code: 'ENOSPC' }); } return real(from, to); };
+  process.env.FOREMAN_SERVICE = vbs;
+  try {
+    let asked = 0;
+    noteService({ exit: () => {}, start: () => { asked += 1; return 'win32:7'; } });
+    assert.deepEqual([fs.readFileSync(pid, 'utf8'), tries], [`${process.pid}\n`, 1]);
+    for (const end = Date.now() + 20000; tries < 3 && Date.now() < end;) await new Promise((r) => { setTimeout(r, 100); });
+    assert.equal(fs.readFileSync(pid, 'utf8'), `${process.pid}\nwin32:7`);
+    await new Promise((r) => { setTimeout(r, 2500); });
+    assert.deepEqual([tries, asked], [3, 1], 'one good save is enough');
+  } finally { fs.renameSync = real; delete process.env.FOREMAN_SERVICE; }
 });
 
 world('U14 U12 FOREMAN_TEST turns the look of foreman watch off, and each function needs its base folder', async (w) => {

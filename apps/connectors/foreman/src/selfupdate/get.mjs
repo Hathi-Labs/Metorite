@@ -95,17 +95,33 @@ const engineLimit = (mine) => mine.files.filter((f) => f.platform === 'any').red
 const bytesOf = (/** @type {string} */ file) => { try { return fs.readFileSync(file); } catch { return null; } };
 
 /**
+ * The files below a folder, with "/" in each name, or null when an entry is a link or no plain file. It follows no link.
+ * Node 20.0 ignores `recursive` in a read of a folder, so this walks by itself.
+ * @param {string} dir @param {string} [before] @returns {string[]|null}
+ */
+function filesBelow(dir, before = '') {
+  if (!fs.lstatSync(dir).isDirectory()) return null;
+  const out = [];
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const more = e.isDirectory() ? filesBelow(path.join(dir, e.name), `${before}${e.name}/`) : e.isFile() ? [before + e.name] : null;
+    if (!more) return null;
+    out.push(...more);
+  }
+  return out;
+}
+
+/**
  * True when a folder holds each file of the offer with its size and sha256, the local files as `app` has them now, and
  * no other file. @param {string} dir @param {string} app @param {Offer} mine
  */
 function whole(dir, app, mine) {
   const left = new Map(mine.files.map((f) => [f.path, f]));
-  for (const entry of fs.readdirSync(dir, { recursive: true })) {
-    const name = String(entry).split(path.sep).join('/');
-    const s = fs.lstatSync(path.join(dir, String(entry)));
-    if (s.isDirectory() || LOCAL.includes(name)) continue;
+  const names = filesBelow(dir);
+  if (!names) return false;
+  for (const name of names) {
+    if (LOCAL.includes(name)) continue;
     const f = left.get(name);
-    if (!f || !s.isFile() || s.size !== f.size || crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, name))).digest('hex') !== f.sha256) return false;
+    if (!f || fs.lstatSync(path.join(dir, name)).size !== f.size || crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, name))).digest('hex') !== f.sha256) return false;
     left.delete(name);
   }
   return left.size === 0 && LOCAL.every((n) => { const [a, b] = [bytesOf(path.join(app, n)), bytesOf(path.join(dir, n))]; return a && b ? a.equals(b) : a === b; });
@@ -136,6 +152,9 @@ function build(at, got, mine) {
   } catch (e) { drop(dir); throw e; }
 }
 
+/** A verified update file that is too old. The server gave a good answer, so the look did not fail. @param {unknown} e */
+const tooOld = (e) => e instanceof UpdateRefused && ['downgrade', 'replay'].includes(e.reason);
+
 /** Updates went off in the middle of a look: the end of the watcher, `autoUpdate`, a trial, or a state that does not read. */
 const STOPPED = new Error('stopped');
 
@@ -156,7 +175,7 @@ export async function getUpdate(o) {
   /** The state as it is on disk now. A request takes minutes, so nobody may use an older copy after one. */
   const fresh = () => { const s = end?.aborted ? null : updatesOn(o)?.state; if (!s) throw STOPPED; return s; };
   const save = (/** @type {Partial<State>} */ change) => saveState(base, fresh(), change);
-  const nothing = (/** @type {string} */ why, /** @type {string} */ version) => { save({ failures: 0, nextTry: null }); return { result: /** @type {const} */ ('nothing'), why, version }; };
+  const nothing = (/** @type {string} */ why, /** @type {string} */ version = '') => { save({ failures: 0, nextTry: null }); return { result: /** @type {const} */ ('nothing'), why, ...(version ? { version } : {}) }; };
   /** @type {string|null} */ let dir = null;
   try {
     save({ lastLook: now(), lastHint: hint ?? may.state.lastHint, failures, nextTry: now() + waitMs(failures) });
@@ -187,7 +206,7 @@ export async function getUpdate(o) {
     return { result: 'ready', version: offer.version };
   } catch (e) {
     // The wait counts from the end of the look, and not from its start.
-    try { if (e === STOPPED) throw e; save({ nextTry: now() + waitMs(failures) }); } catch (x) { if (x === STOPPED) return { result: 'off' }; }
+    try { if (e === STOPPED) throw e; if (tooOld(e)) return nothing(/** @type {UpdateRefused} */ (e).reason); save({ nextTry: now() + waitMs(failures) }); } catch (x) { if (x === STOPPED) return { result: 'off' }; }
     const x = /** @type {any} */ (e);
     return { result: 'failed', why: String(x.reason ?? x.kind ?? x.code ?? 'local') };
   } finally { if (dir) drop(dir); }

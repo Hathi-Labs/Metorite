@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { findUnsafeArg, scrubEnv, requireAllowed, requirePlainValue } from '../src/safety.mjs';
 import { ADAPTERS, sampleArgv, loadCustom, expand } from '../src/adapters.mjs';
 import { ROUTES } from '../src/connection.mjs';
-import { sandbox } from './helpers.mjs';
+import { filesBelow, sandbox } from './helpers.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = path.join(here, '..');
@@ -178,12 +178,20 @@ test('rule 6: the one call goes to a fixed address, with no redirect and with a 
 });
 
 test('rule 6: the keys of an update come only from keys.mjs, and one file alone starts a look', () => {
-  const all = fs.readdirSync(path.join(src, 'src'), { recursive: true }).map(String).filter((f) => f.endsWith('.mjs')).map((f) => [f.replaceAll('\\', '/'), fs.readFileSync(path.join(src, 'src', f), 'utf8')]);
+  const all = filesBelow(path.join(src, 'src')).filter((f) => f.endsWith('.mjs')).map((f) => [f, fs.readFileSync(path.join(src, 'src', f), 'utf8')]);
   const who = (/** @type {RegExp} */ re) => all.filter(([, t]) => re.test(t)).map(([f]) => f).sort();
   assert.deepEqual(who(/UPDATE_KEYS\b/), ['selfupdate/get.mjs', 'selfupdate/keys.mjs']);
   assert.deepEqual(who(/readUpdate\(/), ['metorite.mjs', 'selfupdate/get.mjs']);
   assert.deepEqual(who(/getUpdate\(|newLook\(/), ['selfupdate/get.mjs']);
   assert.deepEqual(who(/watchUpdate\(/), ['selfupdate/get.mjs', 'watch.mjs']);
+});
+
+test('Node 20.0: no read of a folder uses `recursive`, because that version ignores it', () => {
+  const deep = /(readdir|opendir)\w*\([^;]*?\brecursive\b/;
+  for (const t of ['fs.readdirSync(dir, { recursive: true })', "await readdir(d, {\n  withFileTypes: true, recursive: true })", 'fs.opendirSync(d, { recursive: true })']) assert.match(t, deep);
+  const all = ['foreman.mjs', ...filesBelow(path.join(src, 'src')).filter((f) => f.endsWith('.mjs')).map((f) => `src/${f}`)];
+  assert.ok(all.includes('src/selfupdate/get.mjs'));
+  for (const f of all) assert.doesNotMatch(fs.readFileSync(path.join(src, f), 'utf8'), deep, f);
 });
 
 test('rule 6: the sync loop and the process facts (FORGE-7) import no network module', () => {

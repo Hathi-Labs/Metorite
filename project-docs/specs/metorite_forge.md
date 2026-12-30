@@ -2496,12 +2496,13 @@ Two limits that we accept:
   - A machine with no `foreman-app.exe` removes that entry from the verified offer before the download and before `checkFiles`. A machine that has one, and an offer with no app, takes nothing.
 - **U17, the new folder.** The engine file is input that nobody trusts. A name that is not in the offer, a value that is no text, or a wrong hash drops the whole download. The program goes to `app.new` only after `checkFiles` holds.
   - Foreman builds the program in a private folder `update/next-<random>` and checks it again there. A rename to `app.new` is the last act. The next download removes the private folders of a dead run.
-  - An `app.new` counts as ready only when each file has its signed size and sha256, and no other file is there.
+  - An `app.new` counts as ready only when each file has its signed size and sha256, and no other file is there. A link in it makes it not ready.
   - `command.txt` and `engine.json` are local files. Foreman copies both from `app` to `app.new` after the check.
   - Foreman keeps the update file and its signature in `update/`, beside the state. A newer verified offer replaces `app.new`, and never while a trial runs.
   - No agent may work in the base folder of an installed Foreman, or in a folder inside it. `foreman uninstall` also removes `update/`.
-- **U18, the next try.** A failed download never refuses the version. Each failed look starts the same wait, or makes it longer. It does not matter at which step it failed. The next try waits 10 minutes, then two times as long at each failure, to 24 hours at most.
-  - A good look clears the wait. It found nothing to take, or `app.new` is ready. A new start of the watcher does not reset the wait.
+- **U18, the next try.** A failed download never refuses the version. Each failed look starts the same wait, or makes it longer. The next try waits 10 minutes, then two times as long at each failure, to 24 hours at most.
+  - The step of the failure does not matter. A good look clears the wait. It found nothing to take, or `app.new` is ready. A new start of the watcher does not reset the wait.
+  - A verified update file that is older than this program, or than the highest verified version, is a good answer. The look did not fail. It clears the wait and follows the 24 hours of U12.
 
 **APP-4c-2, the swap and the proof. It is done when:**
 

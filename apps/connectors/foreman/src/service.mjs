@@ -547,15 +547,20 @@ export function noteService({ exit = () => process.exit(0), start = procStart, a
   const file = pidOf(launcher);
   born = '';
   let next = 0;
-  const save = () => { try { writeFileAtomic(file, `${process.pid}\n${born}`); } catch { /* disk: the watcher goes on */ } };
+  let saved = '';
+  const save = () => {
+    const text = `${process.pid}\n${born}`;
+    if (text === saved) return;
+    try { writeFileAtomic(file, text); saved = text; } catch { /* disk: the watcher goes on, and the next look tries again */ }
+  };
   const look = () => {
     if (!fs.existsSync(launcher)) { drop(file); exit(); return; }
+    save();
     if (born || performance.now() < next) return;
     born = start(process.pid) || ''; // a busy PC can give no answer, so ask again later
     next = performance.now() + askMs;
-    if (born) save();
+    save();
   };
-  if (fs.existsSync(launcher)) save();
   look();
   setInterval(look, LOOK_MS).unref();
 }
