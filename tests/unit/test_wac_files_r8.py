@@ -701,6 +701,27 @@ async def test_6_a_store_that_ends_late_gives_one_file_and_one_answer(fb, ends) 
     assert _rows(fb)[0].state == "replied"
 
 
+async def test_6_three_late_stores_let_no_fourth_file_in(fb) -> None:
+    """A late store keeps its bytes after its run let go of the lock."""
+    end = asyncio.Event()
+    late = {f"late-{n}": asyncio.create_task(end.wait()) for n in range(3)}
+    files._KEEPS.update(late)
+    try:
+        await _send(fb, _file(fb.phone, fb.meta.add(_JPEG), caption="What is this?"))
+        (row,) = _rows(fb)
+        assert (row.state, row.tries) == ("received", 1) and row.media["id"]
+        assert fb.meta.resolved == [] and fb.meta.sent == []
+        assert not files._ONE_FILE.locked()
+        # One store ends, and the file comes in.
+        files._KEEPS.pop("late-0")
+        _age(fb.bot, str(row.id), updated="10 minutes")
+        await _in_scope(fb.bot, fb.bot.bot_run.sweep_once)
+        assert fb.meta.sent == [_ANSWER] and len(_on_disk(fb)) == 1
+    finally:
+        for task in late.values():
+            task.cancel()
+
+
 async def test_6_a_store_that_ends_after_the_row_shows_the_file_in_the_next_turn(fb) -> None:
     end = asyncio.Event()
     _late_store(fb, end=end)
@@ -895,9 +916,9 @@ async def test_7_with_the_flag_off_again_the_history_names_no_reader(fb) -> None
 
 
 @pytest.mark.parametrize("kind", ["audio", "video"])
-async def test_7_a_recording_and_a_video_keep_the_plain_line(fb, kind) -> None:
+async def test_7_an_audio_file_and_a_video_get_a_plain_line(fb, kind) -> None:
     await _send(fb, _file(fb.phone, "123456", kind=kind, mime=f"{kind}/mp4"))
-    assert fb.meta.sent == [inbound.REPLY_UNREAD] and _rows(fb) == []
+    assert fb.meta.sent == [inbound.REPLY_NO_PLAYER] and _rows(fb) == []
 
 
 # ── 8: the walls ────────────────────────────────────────────────────────────
