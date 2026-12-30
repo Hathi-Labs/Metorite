@@ -304,8 +304,9 @@ describe("no code after a wait uses the state of the click", () => {
   it("shows the error of an upload whose row is not on screen (round 3)", () => {
     const failed = { of: (k: string) => ({ busy: false, error: k === "logo" ? "Too large." : null }) };
     expect(hiddenUploads(failed, "classic").errors).toEqual([]);
-    expect(hiddenUploads(failed, "minimal").errors).toEqual(["Too large."]);
-    expect(hiddenUploads(failed, null).errors).toEqual(["Too large."]);
+    const logo = [{ kind: "logo", words: "Your logo did not upload. Too large." }];
+    expect(hiddenUploads(failed, "minimal").errors).toEqual(logo);
+    expect(hiddenUploads(failed, null).errors).toEqual(logo);
     expect(body).toContain("hidden.errors.map(");
   });
 });

@@ -28,6 +28,7 @@
  */
 import { NextResponse, type NextRequest } from "next/server";
 import { GATEWAY_URL, gatewayFetch, gatewayHeaders, requireIdentity } from "@/lib/gateway";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 export const dynamic = "force-dynamic";
 
@@ -64,7 +65,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     if (exportRows) headers["X-Export-Rows"] = exportRows;
     const noSniff = res.headers.get("x-content-type-options");
     if (noSniff) headers["X-Content-Type-Options"] = noSniff;
-    return new NextResponse(buf, { status: res.status, headers });
+    return new NextResponse(buf, { status: res.status, headers: fileHeaders(headers) });
   } catch {
     return NextResponse.json(
       { detail: "Gateway unreachable." },

@@ -4,11 +4,11 @@ import { describe, expect, it } from "vitest";
 
 import { parseBackup, type DataBackup } from "./dataBackups";
 import {
-  REPLACE_WORDS, backsUpFirst, backupLines, backupZip, checkReplace, makeBackup, newName, newPartLines, readDataRight,
+  REPLACE_WORDS, backsUpFirst, backupLines, backupZip, checkReplace, editedLines, makeBackup, newName, newPartLines, readDataRight,
   readReplaceApps, replaceDraft, sameFolder, zipFileName, zipName, type ReplaceChanges,
 } from "./folderReplace";
 
-const NONE: ReplaceChanges = { added: [], changed: [], removed: [], kept: [], newParts: [], shape: [], refused: [] };
+const NONE: ReplaceChanges = { added: [], changed: [], removed: [], kept: [], newParts: [], edited: [], shape: [], refused: [] };
 const SHAPE: ReplaceChanges = { ...NONE, changed: ["data/a.json"], shape: [{ object: "a_x", field: "city", message: "gone" }] };
 const RAW = { backup_id: "b1", app_version: 3, state: "ready", expires_at: "2027-01-27T00:00:00Z", created_at: "2026-12-28T00:00:00Z" };
 const BACKUP = parseBackup(RAW) as DataBackup;
@@ -101,6 +101,18 @@ describe("the backup before the replace", () => {
 });
 
 describe("the change list", () => {
+  // Mutation: read `data.edit` in `changesOf`. This turns red.
+  it("names each live field that changes in place", async () => {
+    const data = { added: [], shape: [], refused: [], labels: { t: "Tickets" },
+      edited: [{ object: "t", field: "a", part: "label" }, { object: "t", field: "a", part: "options" }, { object: "t", field: "b", part: "required" }] };
+    const answer = await checkReplace("p1", {}, server(() => ({ body: { ok: true, problems: [], other_paths: [], record_actions: { added: [], skipped: [] },
+      base: "sha", changes: { files: { added: [], changed: [], removed: [], kept: [] }, data } } })).impl);
+    const found = (answer as unknown as { found: { changes: ReplaceChanges } }).found;
+    expect(editedLines(found.changes)).toEqual([
+      "The field a in Tickets gets a new label.", "The field a in Tickets gets a new option list.",
+      "The field b in Tickets is optional after the publish."]);
+    expect(editedLines(NONE)).toEqual([]);
+  });
   it("names the new tables and fields once for each table", () => {
     expect(newPartLines({ ...NONE, newParts: [{ object: "t", field: "a" }, { object: "t", field: "b" }, { object: "u", field: null }] }))
       .toEqual(["New fields in t: a, b.", "New table u."]);

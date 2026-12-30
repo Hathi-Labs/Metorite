@@ -391,7 +391,7 @@ async def test_pm_reads_compose_the_shared_membership_clause(monkeypatch) -> Non
     assert "p.disposition <> 'TRASH'" in sql
     assert params == {"who": "alice@fracktal.in", "vis_org": "org-1",
                       "vis_email": "alice@fracktal.in", "vis_groups": [],
-                      "archived": False, "val": "m-9"}
+                      "archived": False, "finished": False, "val": "m-9"}
 
 
 async def test_pm_find_by_origin_rules_in_python_then_limits(monkeypatch) -> None:

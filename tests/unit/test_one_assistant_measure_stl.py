@@ -55,12 +55,16 @@ def test_stl_chats_pass_scripted(scripted: tuple[list[dict[str, Any]], list[str]
     assert max(third["request_tools"]) <= 128
 
 
-def test_pack_fails_one_turn_done_on_mail_and_tasks(
+def test_pack_does_mail_and_tasks_in_one_turn(
         scripted: tuple[list[dict[str, Any]], list[str]]) -> None:
+    """Until task 6983, ``one_turn_done`` failed here: ``email`` had left, and the product
+    refused the one ``send_email`` call. Now that call loads ``email`` and runs, with one card.
+    Mutation: drop ``PackAutoload`` from the view → red."""
     rows, _ = scripted
     turn3 = _rows(rows, "stl_mail_and_tasks", "pack")[2]
-    assert turn3["checks"]["one_turn_done"] is False  # the old failure of §11.2
-    assert "send_email" in turn3["email_tools"]  # the plan called it, and the product refused
+    assert turn3["checks"]["one_turn_done"] is True
+    assert turn3["email_tools"] == ["send_email"] and turn3["unknown_loads"] == ["email"]
+    assert turn3["checks"]["held_card"] is True and turn3["checks"]["one_card"] is True
     assert _rows(rows, "stl_mail_and_tasks", "stl")[2]["checks"]["one_turn_done"] is True
     # the baseline is recorded and is no problem of the scripted run
     assert sorted(checks_stl.BASELINE) == ["no_tool_talk", "one_turn_done"]
@@ -202,8 +206,8 @@ def test_stl_swap_chat_passes_scripted(scripted: tuple[list[dict[str, Any]], lis
 def test_sticky_gone_loads_by_the_unknown_name_path(
         scripted: tuple[list[dict[str, Any]], list[str]]) -> None:
     """STL-6: ``email`` left at the start of the last turn, and the plan calls ``compose_reply``
-    twice. The first call reaches the unknown-name path, which loads ``email``. The second call
-    runs. Mutation: drop ``unknown_tool`` from the log tap, or let ``email`` stay in the turn
+    ONE time. The unknown-name path loads ``email``, and that first call runs (task 6983).
+    Mutation: drop ``unknown_tool`` from the log tap, or let ``email`` stay in the turn
     (a mail word in the words) → no unknown-name load → red."""
     rows, _ = scripted
     stl = _rows(rows, "stl_sticky_gone", "stl")
@@ -211,7 +215,7 @@ def test_sticky_gone_loads_by_the_unknown_name_path(
     last = stl[-1]
     gone = [e["text"] for e in last["pack_events"] if e["event"] == run.LEFT_LINE_EVENT]
     assert gone and "Email" in gone[0]  # email left at the start of the turn
-    assert last["email_tools"] == ["compose_reply", "compose_reply"]
+    assert last["email_tools"] == ["compose_reply"]
     assert last["unknown_loads"] == ["email"]
     assert last["checks"]["one_turn_done"] is True
     # the request after the load holds more tools than the one before it

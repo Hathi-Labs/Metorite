@@ -65,6 +65,7 @@ from customer_console.audit import Actor, changes, write_audit
 from customer_console.auth import (
     BILLING_PURCHASE_CAPABILITY,
     BILLING_READ_CAPABILITY,
+    DOMAIN_JOIN_CAPABILITY,
     DOOR_REDEEM_CAPABILITY,
     MEMBER_ADMIN_CAPABILITY,
     PROVISION_CAPABILITY,
@@ -101,6 +102,8 @@ KNOWN_CAPABILITIES: frozenset[str] = frozenset({
     BILLING_PURCHASE_CAPABILITY,
     # SBX-7a. The gateway's own sandbox meter key carries this one only (O-b).
     SANDBOX_METER_CAPABILITY,
+    # SGN-4b. Known, so the owner can grant it by hand. No set below holds it.
+    DOMAIN_JOIN_CAPABILITY,
     DOOR_REDEEM_CAPABILITY,
 })
 

@@ -1013,9 +1013,10 @@ def test_email_sign_in_switch_is_off_in_the_metadata_by_default(tmp_path: Path, 
     assert f"aroh-email-otp={want}" in out and f"aroh-email-otp={other}" not in out
 
 
-# ── AROH-7b (task 4927): the MCP edge, dark, behind mcp.<base> ───────────────
-# external_agent_access.md §15.3 pins the env file of the edge. The edge here
-# runs DARK: no file of deploy/gcp sets AGENT_ACCESS_ENABLED.
+# ── AROH-7b (task 4927): the MCP edge behind mcp.<base> ──────────────────────
+# external_agent_access.md §15.3 pins the env file of the edge. The edge is on
+# (CONN-11d). The key aroh-agent-access decides the gateway half (D270, task 7195). No other file of
+# deploy/gcp sets AGENT_ACCESS_ENABLED.
 
 EDGE_ENV = ENV / "agent_edge.env.template"
 EDGE_ALLOWED = {
@@ -1024,6 +1025,8 @@ EDGE_ALLOWED = {
     # CONN-11d and CONN-11e (tasks 6375, 6376): the edge is on.
     "AGENT_ACCESS_ENABLED", "AGENT_EDGE_SIGNING_KEY", "REDIS_URL", "LINK_CONNECTOR_ORGS",
     "CONNECTOR_DIST_DIR", "LINK_DOWNLOAD_ON",
+    # Task 7195: the same list as the gateway, so the two services agree.
+    "STUDIO_ORGS",
 }
 EDGE_FORBIDDEN = {
     "AGENT_EDGE_SIGNING_KEY_PREVIOUS",
@@ -1098,18 +1101,23 @@ def test_the_dark_fence_catches_each_form():
     assert not _agent_access_hits("# sets no AGENT_ACCESS_ENABLED\n", ".sh")
 
 
-def test_no_deploy_gcp_file_turns_agent_access_on():
-    # CONN-11d: the edge is on, and ONLY its own env template says so. Any other
-    # file that turns agent access on is a second switch, and a defect.
+def test_only_the_two_env_templates_turn_agent_access_on():
+    # Ishaan, 2026-12-29 (D270, task 7195): agent access is built for Aroh. The
+    # gateway template takes the value of the key aroh-agent-access, and the edge
+    # template says true for the local connector. Exactly these two. Any
+    # other file that turns agent access on is a third switch, and a defect.
+    allowed = (EDGE_ENV, ENV / "app.env.template")
     files = [p for p in _gcp_files() if p.is_file()]
     files.append(HOSTINGER / "acb-agent-edge.service")
     files += sorted(p for p in (HOSTINGER / "acb-agent-edge.service.d").rglob("*") if p.is_file())
     # A line that only READS the flag, as deploy.sh does to choose its probe, is no switch.
     hits = {str(p.relative_to(ROOT)): h for p in files
-            if p != EDGE_ENV and (h := [ln for ln in _agent_access_hits(_read(p), p.suffix)
+            if p not in allowed and (h := [ln for ln in _agent_access_hits(_read(p), p.suffix)
                                         if "(val AGENT_ACCESS_ENABLED" not in ln])}
-    assert not hits, f"a file other than the edge env turns agent access on: {hits}"
-    assert _agent_access_hits(_read(EDGE_ENV), EDGE_ENV.suffix), "the edge env must turn it on"
+    assert not hits, f"a file other than the two env templates turns agent access on: {hits}"
+    assert _agent_access_hits(_read(EDGE_ENV), ".template") == ["AGENT_ACCESS_ENABLED=true"]
+    assert _agent_access_hits(_read(ENV / "app.env.template"), ".template") == [
+        "AGENT_ACCESS_ENABLED={{var:AGENT_ACCESS_ON}}"]
 
 
 def test_caddy_serves_the_mcp_host_to_the_edge():

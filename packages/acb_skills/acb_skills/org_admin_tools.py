@@ -51,6 +51,7 @@ from urllib.parse import quote
 
 import httpx
 from acb_common.card_body import CardWontFit, card_body
+from acb_common.gateway_path import gateway_path
 from acb_common.paging import paged
 from acb_common.settings import internal_auth_headers
 
@@ -195,7 +196,7 @@ async def _send(method: str, path: str, body: Any = None, act: str = "",
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.request(
-                method, f"{_gateway_url()}{path}", headers=headers, json=body)
+                method, f"{_gateway_url()}{gateway_path(path)}", headers=headers, json=body)
     except httpx.HTTPError as exc:
         raise _Refused(_MAYBE.format(act=act) if act
                        else _UNREACHED.format(kind=type(exc).__name__)) from None
