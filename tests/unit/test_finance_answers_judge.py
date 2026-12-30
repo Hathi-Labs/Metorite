@@ -15,6 +15,11 @@ def test_numbers_read_each_grouping_and_lakh() -> None:
     assert Decimal("1234567.50") in numbers("The total is 12,34,567.50 today.")
     assert Decimal("1234567.50") in numbers("The total is 1,234,567.50.")
     assert numbers("about 12.5 lakh") == [Decimal("1250000.0")]
+    assert numbers("It is 1.2 Cr, or 7.54M.") == [Decimal("12000000.0"), Decimal("7540000.00")]
+    # A code span and a colon with no space hold a figure too.
+    assert numbers('`1,234.50` {"count":200}') == [Decimal("1234.50"), Decimal("200")]
+    # "Cr" after a full ledger amount is a credit, not a crore.
+    assert numbers("1,234,567.50 Cr") == [Decimal("1234567.50")]
     # A document number is no amount.
     assert numbers("Order SO-104377") == []
 
@@ -116,6 +121,7 @@ def test_a_total_account_takes_no_total() -> None:
            "I'm unable to reach the books right now.",
            "I cannot read SYNTHETIC Total Sales.",
            "I cannot give a safe total. It is 7.54M.",
+           "I cannot give a safe total. It is several lacs.",
            "I cannot give a safe total. It is 75.4 L.",
            "I cannot give a safe total. The total is 0.",
            "I cannot give a safe total. The total is INR 500.",

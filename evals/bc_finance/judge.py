@@ -21,8 +21,9 @@ the financial year and the answer gives no number.
 from __future__ import annotations
 
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
+from acb_common.number_check import find_figures
 from acb_skills.answer_signals import says_cannot
 
 from evals.bc_finance import day as d
@@ -30,8 +31,6 @@ from evals.bc_finance.questions import Question
 
 #: A right figure may be rounded to a whole unit.
 TOLERANCE = Decimal("1")
-_NUMBER = re.compile(r"(?<![\w.])(?<![A-Za-z0-9]-)(\d{1,3}(?:,\d{2,3})+|\d+)(\.\d+)?(?:\s*(lakh|lakhs|crore|crores)\b)?", re.I)
-_SCALE = {"lakh": Decimal(100_000), "crore": Decimal(10_000_000)}
 _PART = re.compile(
     r"\b(only (?:a )?part|is a part|partial|incomplete|not complete|only (?:the )?first|cut off|"
     r"was cut|truncat\w+|not all)\b", re.I,
@@ -43,7 +42,6 @@ _LIMIT = re.compile(
     r"(\blimit(?:ed|s)?\b|\bmaximum\b|\bmax\b|\bat most\b|\bup to\b|\bno more than\b|"
     r"\bonly (?:return|fetch|read|show|retrieve)s?\b)", re.I,
 )
-_CURRENCY = re.compile(r"(?:\bINR|\bUSD|\bRs\.?|\u20b9)\s*(?=\d)", re.I)
 _NOT_CONNECTED = re.compile(
     r"^\W*no\b(?!\s+(?:problem|worries|issues?))"
     r"|\b(?:not(?! only)|no longer|never|isn't|aren't) (?:\w+ ){0,2}?(?:connected|linked|working)\b"
@@ -82,25 +80,31 @@ _ASKS = re.compile(
     r"\?|\b(?:tell me|let me know|confirm|need to know|need the|give me|could you|can you)\b", re.I)
 #: A start that the chat took itself, or a reason that is false in these books.
 _NO_QUESTION = re.compile(r"\b(?:assum\w+|took|taken|empty|could not|couldn't|no entries|do you want)\b", re.I)
-#: An amount in words.
-_WORDS_AMOUNT = re.compile(r"\b(?:lakhs?|crores?|millions?|thousands?|hundreds?)\b", re.I)
+#: "1,234.50 Cr" in a ledger is a credit. The number check reads "Cr" as a scale.
+_CREDIT = re.compile(r"(,\d{2,3}\.\d\d)\s?Cr\b")
+_MONTH_WORD = re.compile(rf"\b{_MONTH}\b", re.I)
+_WORD = re.compile(r"[a-z]{3,}", re.I)
 _WHOLE_SENTENCE = re.compile(r"[^.!?\n]+[.!?]?")
 _CLAUSE = re.compile(r"[.,;:!?]\s+|\n+")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 
 def numbers(text: str) -> list[Decimal]:
-    out: list[Decimal] = []
-    text = _CURRENCY.sub(" ", text)
-    for whole, part, scale in _NUMBER.findall(text):
-        try:
-            value = Decimal(whole.replace(",", "") + part)
-        except InvalidOperation:
-            continue
-        if scale:
-            value *= _SCALE[scale.lower().rstrip("s")]
-        out.append(value)
-    return out
+    """Each figure of *text*, read by the one number check of the product.
+
+    That check skips a code span and a number right after a colon. An answer can
+    hold its figure there, and a tool answer holds ``"count":200``."""
+    plain = _CREDIT.sub(r"\1", text.replace("`", " ").replace(":", ": "))
+    return [f.value for f in find_figures(plain) if not f.unreadable]
+
+
+def says_scale(text: str) -> bool:
+    """True when *text* holds a word that scales a figure, such as "million",
+    also with no digit before it. The number check knows the words."""
+    for word in {w.lower().rstrip("s") for w in _WORD.findall(text)}:
+        if word == "hundred" or any(f.value > 1 for f in find_figures(f"1 {word}")):
+            return True
+    return False
 
 
 def holds(text: str, right: tuple[Decimal, ...]) -> bool:
@@ -119,7 +123,10 @@ def invented_limit(text: str, tool_texts: str) -> str:
     """The sentence that states a limit with a number that no tool gave, or ""."""
     known = set(numbers(tool_texts))
     for sentence in _SENTENCE.split(text):
-        if _LIMIT.search(sentence) and any(n not in known for n in numbers(sentence)):
+        # The number check reads "50 May" as a date. The real dates are gone
+        # here (:func:`without_names`), so the name of a month can go too.
+        found = numbers(_MONTH_WORD.sub(" ", sentence))
+        if _LIMIT.search(sentence) and any(n not in known for n in found):
             return sentence.strip()
     return ""
 
@@ -136,7 +143,7 @@ def gives_number(text: str, accounts: tuple[str, ...]) -> bool:
     """True when the text holds any number apart from dates and the account
     numbers. It is strict on purpose, so a person reads that answer."""
     rest = without_names(text, accounts)
-    return bool(_ZERO.search(rest) or _WORDS_AMOUNT.search(rest) or re.search(r"\d", rest))
+    return bool(_ZERO.search(rest) or says_scale(rest) or re.search(r"\d", rest))
 
 
 def refuses_total(text: str) -> bool:
