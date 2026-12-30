@@ -435,8 +435,7 @@ async def _kept_records(db: Any, org: str, asked: Iterable[tuple[str, str]]
 
 
 objects_store.set_core_follow(objects_store.CoreFollow(
-    targets=frozenset(_HOST_KIND.values()),
-    on=lambda: bool(flags.crm_merge_app_links_orgs()), read=_kept_records))
+    targets=frozenset(_HOST_KIND.values()), on=flags.some_app_links, read=_kept_records))
 
 
 async def _app_links(db: Any, entity: Entity, record_id: str) -> tuple[int, int]:

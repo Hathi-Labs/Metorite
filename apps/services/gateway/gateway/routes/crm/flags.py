@@ -1201,6 +1201,11 @@ def crm_merge_app_links_orgs() -> frozenset[str]:
     return _parse_orgs(str(get_settings().crm_merge_app_links_orgs or ""))
 
 
+def some_app_links() -> bool:
+    """True when some org is on the list, so a save of an app record must ask (BRAIN-12d)."""
+    return bool(crm_merge_app_links_orgs())
+
+
 def app_links_allowed(organization_id: str | None) -> bool:
     """True when a merge of this org takes the links of the Studio apps with it
     (BRAIN-12a, task 6846).

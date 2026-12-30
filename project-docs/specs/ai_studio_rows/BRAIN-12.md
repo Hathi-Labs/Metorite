@@ -56,7 +56,7 @@ There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out
 - The count on the compare screen covers each app of the organization, also a private one and a sensitive field. It names no app and no field.
 - Past the time limit, two records cannot merge. The compare screen still shows them, and it says why. 100,000 records of 2 KB took 2.3 seconds on a busy box, so the limit is near 200,000 such records. Only the records of objects with a CRM link count.
 - When a member removed one of two equal items, the Undo changes the item that is left.
-- An Undo that makes a record larger than 64 KiB leaves that link, and counts it as "stayed".
+- A merge or an Undo that makes a record larger than 64 KiB leaves that link. The Undo counts it as "stayed".
 - A backup of an app holds the ids of its day. A restore brings an old link back.
 
 ## Later slices
@@ -81,15 +81,17 @@ There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out
 - **A stale screen** then changes nothing in that field, and it writes no history for it.
 - **The flag** is `CRM_MERGE_APP_LINKS_ORGS`. With an empty list, a save runs no new statement.
 
-**The Undo counts the later merges.** For each record and field, the Undo moves at most the smaller of two numbers. The first is the number of items that its own merge moved. The second is the number of items that name the kept record now, less the items that later merges into the same kept record moved. One value counts as one item. The rest counts as "stayed". The later merges come from `_merges_into`, under the turn lock, before the restore deletes the bin row. The Undo reads no flag.
+**The Undo counts the later merges.** For each record and field, the Undo moves at most the smaller of two numbers. The first is the number of items that its own merge moved. The second is the number of items that name the kept record now, less the items that later merges into the same kept record moved. One value counts as one item. The rest counts as "stayed".
+
+The later merges come from `_merges_into`, under the turn lock, before the restore deletes the bin row. The Undo reads no flag.
 
 **Done when (12d)**
 
-1. A real-database test shows the stale save and the Undo of two merges, and each one is red before the change.
-2. A stale save of another field leaves the kept record in the claim, and the history has no change of the link. This also holds for a member whose role may not set the link.
+1. A real-database test shows the stale save and the Undo of two merges. Each one is red before the change.
+2. A stale save of another field leaves the kept record in the claim. The history has no change of the link. This also holds for a member whose role may not set the link.
 3. A create that names the merged record saves the kept one. A chain of two merges ends at the last record. A line, an import row and an append-only create follow too.
 4. After a stale save, the Undo gives the claim its first record.
-5. B merges into K, a member sets A, and A merges into K. In each order of the two Undos, the claim names A at the end. This holds for one value, for a list of one item, and for a field that changed from one value to many between the merges. The list test of 12a stays green.
+5. B merges into K, a member sets A, and A merges into K. In each order of the two Undos, the claim names A at the end. This holds for one value and for a list of one item. It also holds for a field that changed to many values between the merges. The list test of 12a stays green.
 6. An id of another organization, an id with no merge, and an id that is live stay as sent. An id that is no UUID gives no fault.
 7. With the flag off, a save runs the same statements as before. With the flag on, a batch runs at most one statement on `crm_deleted_records`, also with 50 writes.
 8. A save and a merge at the same moment give no deadlock, in each order. The same holds for a save and an Undo. After a save and a merge, the claim names the kept record.

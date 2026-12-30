@@ -725,6 +725,33 @@ async def test_r8_a_sensitive_field_a_writer_and_a_new_append_only(apps) -> None
     assert {_data(apps, r)["customer"]["id"] for r in new} == {kept}
 
 
+async def test_r8_a_statement_that_postgres_stops_gives_the_refusal(apps, monkeypatch) -> None:
+    """A real cancel (57014), not a limit of zero. Mutation: no time limit in Postgres."""
+    o = apps.org_a
+    kept, gone = _co(apps, o), _co(apps, o)
+    monkeypatch.setattr(objects_store, "CORE_LINK_BUDGET_S", 0.3)
+    monkeypatch.setattr(objects_store, "_count_core_links_sql",
+                        lambda target: "SELECT 0, 0 FROM pg_sleep(20) WHERE :hex <> ''")
+    start = time.perf_counter()
+    shown = await _compare(apps, o, "organizations", kept, gone)
+    assert "Try again in a few minutes" in shown["refusal"] and time.perf_counter() - start < 10
+
+
+async def test_r8_a_record_with_no_room_keeps_its_link(apps) -> None:
+    """The id of the other record has no dashes here, so the kept one needs 4 bytes more.
+    Mutation: no test of the size in the move."""
+    o, app = apps.org_a, await _app(apps, apps.org_a, _name())
+    kept, gone = _co(apps, o), _co(apps, o)
+    full, free = [await _put(app, customer=_one(gone.replace("-", ""))) for _ in range(2)]
+    _run(apps, "UPDATE studio_records SET data = data || jsonb_build_object('title', "
+               "repeat('x', 65536 + 1 - octet_length(data::text))) "
+               "WHERE id = CAST(:r AS uuid)", r=full)
+    was = _data(apps, full)
+    done = await _merge(apps, o, "organizations", kept, gone)
+    assert done["moved"] == 1 and _data(apps, full) == was
+    assert _data(apps, free)["customer"] == _one(kept)
+
+
 def test_the_crm_routes_register_the_read() -> None:
     """In a new process, so no other test registered it. Mutation: no `set_core_follow`."""
     import subprocess

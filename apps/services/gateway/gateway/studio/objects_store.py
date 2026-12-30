@@ -4424,7 +4424,8 @@ async def record_places(db: Any, ids: Sequence[str]) -> list[RecordPlace]:
 CORE_LINK_BUDGET_S = 5.0
 _NO_ROW_BY_ROW_SQL = (
     "SELECT set_config('enable_nestloop', 'off', true), set_config('jit', 'off', true)")
-_CORE_LINK_TIMEOUT = "The apps hold too many records to move their links in time."
+_CORE_LINK_TIMEOUT = ("The apps hold too many records to move their links in time. Try again in "
+                      "a few minutes.")
 
 
 def _core_link_fields(target: str) -> str:
