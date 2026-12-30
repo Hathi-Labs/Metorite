@@ -15,7 +15,9 @@ limit that no tool stated is always a fail.
 
 It needs no model and no network. It asks each question with the best use of
 the tools and prints a table. So it shows what the TOOLS can answer.
-`tests/unit/test_bc_finance_eval.py` runs it in CI for each change.
+`tests/unit/test_finance_answers_eval.py` runs it in CI for each change.
+Its name does not start with `test_bc_`: the Windows job takes those files, and it
+installs only the connector.
 
 ## With a real model
 
