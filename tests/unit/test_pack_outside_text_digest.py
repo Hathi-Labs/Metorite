@@ -143,6 +143,9 @@ OWNER_FILES: dict[str, str] = {
 #: ``delete_rule`` and ``install_default_rules`` reach. So each stays ``False``.
 #: Task 7046 (2026-12-29): the shared mailbox sentence now also answers for
 #: WhatsApp. The words are the same fixed words, so ``create_rule`` stays ``False``.
+#: Task 7152 (2026-12-30): with no yes, it answers one more fixed sentence, "send
+#: START", chosen by a boolean. The brand name comes from the deployment. No
+#: outside text reaches the answer, so ``create_rule`` stays ``False``.
 DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
     (3, 12): {
         (EA, "apply_settings_to_mailboxes"):
@@ -154,7 +157,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "create_label"):
             "1ecacb1887eb3b897bb756ac404a0c12f3545cb8365a1d2bbbc7d26dcae332e5",
         (EA, "create_rule"):
-            "91ff077e920369490f6f71b3cff70483bc2a7f70fa2e586e0d170f07437572ec",
+            "0f2b2bca7a00cf21d022cda115819b9437d6c55ba7bd524c9d7e2ba8cd4027b1",
         (EA, "delete_knowledge"):
             "195809c3142e1d46c2153880fec785fe6bc7c49b5c653395c1a1b02033f75db5",
         (EA, "delete_rule"):
@@ -188,7 +191,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "create_label"):
             "8ebc8a8ea9bfaf1edc1d17a00c62ee524cb79f6faffcbd3f4d90144f1458a0f1",
         (EA, "create_rule"):
-            "eca5ad714a29902dcb11e2adcc9d83753574c16c6f80a986c272d4fb47c92562",
+            "a1ad996a1d9139b230f703b729369b6b07ec182d312fbcda405cfd5532479848",
         (EA, "delete_knowledge"):
             "1ccfcb4b61f9790b16bc46a45bc0541c0a7f542ef4b03ae5c635649c70d7c701",
         (EA, "delete_rule"):
