@@ -10,6 +10,9 @@ The embedded text is the message BODY + its voice-note TRANSCRIPT, so a spoken
 message is findable by meaning. Gated by ``whatsapp_semantic_search_enabled``:
 when off this is a no-op and search stays pure lexical. ``content_hash`` skips
 re-embedding a message whose text hasn't changed since last time.
+
+⚠️ Nothing calls ``embed_pending_messages`` since task 6787 deleted the background
+job (2026-12-30). So a search finds words only, until a job of its own fills the table.
 """
 
 from __future__ import annotations
@@ -125,8 +128,7 @@ async def embed_pending_messages(
     texts = [_embed_text(r.body_text, r.transcript_text) for r in rows]
     # H-152: a background job binds the member who owns the account, or the
     # Router refuses the call. ``app="whatsapp"`` makes the usage rows
-    # separable. The read rides the session of the sweep, as the group
-    # summaries do (``routes/whatsapp/automation/groups.py``).
+    # separable. The read rides the session of the caller.
     from acb_common import job_member_scope
     from gateway.kb_index.embed import EMBED_MODEL
 

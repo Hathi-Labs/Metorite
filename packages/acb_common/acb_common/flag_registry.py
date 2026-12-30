@@ -356,6 +356,17 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_agents_overview_r8.py.
     agents_view_orgs: str = ""
 
+    # `AI_ACCOUNTING_TIER_ORGS` (task 7226, ai_tier_routing.md §4.3b): the orgs
+    # whose chat takes `tier-powerful` for a question about the books of an
+    # accounting connector (Business Central, Tally). A comma list of
+    # organization ids, or `*`. Empty means OFF, the default. A turn with no
+    # such tool, or with no such question, keeps its tier. The one reader is
+    # `acb_skills.tier_policy.accounting_tier_on`, and it fails closed. A
+    # SIGHUP reload applies a change. Only the owner flips it, because it
+    # raises what the org pays for such a turn.
+    # Fence: tests/unit/test_accounting_tier.py.
+    ai_accounting_tier_orgs: str = ""
+
     # Chat speed (task 3592): the orgs whose DELEGATED runs ask no turn-kind
     # question. A comma list of organization ids, or `*`. Empty means OFF,
     # and a delegated run waits for the answer as before (up to 3 s). With
@@ -1229,6 +1240,16 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_connection_semantic_model_r8.py,
     # tests/unit/test_flag_reload.py.
     connection_model_orgs: str = ""
+
+    # `CONNECTOR_ANSWER_RULES_ORGS` (task 7226, chat_connected_systems.md §3.9)
+    # lists the organization ids whose "Connected systems" block also says how
+    # to use an answer (a cut answer is a part), and which tool of an accounting
+    # connector fits which question. Comma list, `*` for all, empty (default)
+    # for none. It needs `CONNECTED_SYSTEMS_ORGS`. Off, the block keeps its
+    # bytes. The one reader is `orchestrator._maf_mcp.answer_rules_org_allowed`.
+    # A SIGHUP reload applies a change. Flip: `enforcement-flip`.
+    # Fence: tests/unit/test_connector_answer_rules.py.
+    connector_answer_rules_orgs: str = ""
 
     # STU-E12a: CORE_EVENTS_ORGS lists the org ids where a core app emits its
     # events on the one event bus (`people.person.updated` first). `*` opens
@@ -3191,6 +3212,14 @@ class FlagRegistry(BaseSettings):
     # calendar_events_reminders.md section 10.4.
     push_prompt_orgs: str = ""
 
+    # `reach_link_orgs` (WS-59 WN-4, task 7155, 2026-12-29) lists the
+    # organization ids whose Reach messages link each item, or `*`
+    # (`proactive_reach.md` §9.4). Empty, the default, keeps the text of before.
+    # Reader: `gateway.reach.flags.links_allowed`. A SIGHUP reload applies a
+    # change. It changes what a real person gets, so a flip is OWNER-GATE.
+    # Fence: tests/unit/test_reach_open_link.py.
+    reach_link_orgs: str = ""
+
     reach_orgs: str = ""
 
     # `salesforce_health_orgs` (DIG-6d, task 5257, email_app_master_plan.md
@@ -4250,6 +4279,9 @@ class FlagRegistry(BaseSettings):
     # only the owner flips it: it stores the files of real people and sends
     # them to a model (`work_plan.md` §6 D4). Fences:
     # tests/unit/test_wac_files.py and tests/unit/test_wac_files_r8.py.
+    # FILES-5b (task 6804, §20.3): the same flag turns a voice note into text.
+    # A speech service gets the audio, and the org pays. No audio stays. Fences:
+    # tests/unit/test_wac_voice.py and tests/unit/test_wac_voice_r8.py.
     whatsapp_bot_files_orgs: str = ""
 
     # ── WhatsApp bots: the org numbers (WS-WB WB-1a, whatsapp_bots.md §8) ──
@@ -4412,6 +4444,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     agent_change_access_orgs
     agent_ready_orgs
     forge_places_orgs
+    ai_accounting_tier_orgs
     ai_turn_kind_nowait_orgs
     api_discovery_orgs
     api_reconnect_orgs
@@ -4481,6 +4514,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     provider_alert_orgs
     public_door_orgs
     push_interrupts_orgs
+    reach_link_orgs
     salesforce_mirror_orgs
     seamless_tools_orgs
     seat_waiting_orgs

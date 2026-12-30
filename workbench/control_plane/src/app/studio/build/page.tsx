@@ -460,7 +460,7 @@ function Ide({ pkg }: { pkg: string }) {
     <PendingTextContext.Provider value={reportPending}>
     <div className="min-h-0 flex-1 overflow-y-auto">
       {tab === "preview" && !one ? <PreviewTab manifest={manifest} hash={hash} pkg={pkg} object={object} onObject={setObject} live={!!draft && !editor.dirty} /> : null}
-      {tab === "data" ? <DataTab manifest={manifest} object={object} onObject={setObject} onChange={editor.edit} live={liveRows} locked={locked} /> : null}
+      {tab === "data" ? <DataTab manifest={manifest} object={object} onObject={setObject} onChange={editor.edit} live={liveRows} liveEdits={draft?.liveEdits} locked={locked} /> : null}
       {tab === "views" ? <ViewsTab manifest={manifest} onChange={editor.edit} locked={locked} /> : null}
       {APP_FRAME && tab === "pages" ? <PagesTab manifest={manifest} onChange={editor.edit} locked={locked} focusPage={focusPage} /> : null}
       {tab === "form" && ideForm ? (
@@ -469,7 +469,7 @@ function Ide({ pkg }: { pkg: string }) {
           onHold={(text, fault) => editor.hold(partKey(ideForm), text, fault)}
           held={heldKey === partKey(ideForm) && editor.state.fault && editor.state.code !== null ? { text: editor.state.code, fault: editor.state.fault } : null}
           otherHeld={editor.state.fault !== null && heldKey !== partKey(ideForm)}
-          saving={editor.state.saving || change.undoing} live={liveRows}
+          saving={editor.state.saving || change.undoing} live={liveRows} liveEdits={draft?.liveEdits}
           onObject={(name) => setIdeTabs((s) => openForm(s, { kind: "object", name }))} />
       ) : null}
       {tab === "files" && files.branch ? <FilesTab draft={files} languageOf={ONE_IDE ? monacoLanguage : undefined} compact={one} /> : null}

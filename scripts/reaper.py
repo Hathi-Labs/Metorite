@@ -16,6 +16,7 @@ Three jobs, one pass:
     python scripts/reaper.py --dry-run     # list what it would do
     python scripts/reaper.py               # do jobs 1 and 2. List job 3 only
     python scripts/reaper.py --apply       # do jobs 1 and 2, and stop job 3
+    python scripts/reaper.py --no-worktrees  # no job 2. The timer uses it: sweep.py owns the worktrees
     python scripts/reaper.py --count       # count bash, sleep, node, claude, pytest
 
 Job 3 stops a process only with --apply. It never stops a process of a session
@@ -952,12 +953,38 @@ def collect_procs(env: Env, claude_dir: Path) -> None:
             env.sessions[p.pid] = session_info(p.pid, p.start, claude_dir, env.now)
 
 
-def collect(home: Path, repo: Path, claude_dir: Path | None = None) -> Env:
+def _git_state(path: Path) -> tuple[str, str, bool]:
+    """(branch, HEAD, dirty). A git call that fails counts as dirty, so the tree stays (task 7210)."""
+    branch = _run("git", "-C", str(path), "rev-parse", "--abbrev-ref", "HEAD").strip()
+    head = _run("git", "-C", str(path), "rev-parse", "HEAD").strip()
+    try:
+        r = subprocess.run(["git", "-C", str(path), "status", "--porcelain"], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return branch, head, True
+    return branch, head, r.returncode != 0 or bool(r.stdout.strip())
+
+
+def _worktree_paths(repo: Path) -> dict[str, bool]:
+    """Each worktree of the repo, and whether it is locked."""
+    out: dict[str, bool] = {}
+    cur = ""
+    for ln in _run("git", "-C", str(repo), "worktree", "list", "--porcelain").splitlines():
+        if ln.startswith("worktree "):
+            cur = ln.split(" ", 1)[1].strip()
+            out[cur] = False
+        elif cur and ln.split(" ", 1)[0] == "locked":
+            out[cur] = True
+    return out
+
+
+def collect(home: Path, repo: Path, claude_dir: Path | None = None, worktrees: bool = True) -> Env:
+    """Read the machine. ``worktrees`` False reads no git state, so job 2 finds nothing to remove."""
     env = Env(busy_paths=_busy_paths())
     collect_procs(env, claude_dir or home / ".claude")
     for line in _run("docker", "ps", "--format", '{{.Names}}|{{.Label "metorite.dev_up"}}').splitlines():
         name, _, label = line.partition("|")
-        if name.startswith(STACK_PREFIX) and label.strip():
+        # A stack of a path outside the home of this user can be of another person (task 7210).
+        if name.startswith(STACK_PREFIX) and label.strip().startswith(f"{home}/"):
             # os.stat and not is_dir(): from Python 3.14, is_dir() reads "no
             # permission" as "not there", and that would stop the stack.
             try:
@@ -970,14 +997,12 @@ def collect(home: Path, repo: Path, claude_dir: Path | None = None) -> Env:
             env.containers.append((name, label.strip()))
             if exists:
                 env.existing.add(label.strip())
-    known = _run("git", "-C", str(repo), "worktree", "list", "--porcelain")
-    ours = {ln.split(" ", 1)[1].strip() for ln in known.splitlines() if ln.startswith("worktree ")}
+    ours = _worktree_paths(repo)
     for p in sorted(home.glob(WT_GLOB)):
         if str(p) not in ours:
             continue  # not a worktree of this repo
-        branch = _run("git", "-C", str(p), "rev-parse", "--abbrev-ref", "HEAD").strip()
-        head = _run("git", "-C", str(p), "rev-parse", "HEAD").strip()
-        dirty = bool(_run("git", "-C", str(p), "status", "--porcelain").strip())
+        # Dirty and locked both mean "keep".
+        branch, head, dirty = _git_state(p) if worktrees and not ours[str(p)] else ("HEAD", "", True)
         env.worktrees.append(Worktree(p, branch, head, dirty, _state_name(p), _last_activity(p)))
     for wt in env.worktrees:
         if wt.branch in ("HEAD", "main") or wt.branch in env.merged_heads:
@@ -1054,6 +1079,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dry-run", action="store_true", help="list every act, do none")
     ap.add_argument("--apply", action="store_true", help="also stop the left processes (job 3)")
+    ap.add_argument("--no-worktrees", action="store_true", help="no job 2: remove no worktree")
     ap.add_argument("--count", action="store_true", help="print the process counts of this user, do nothing")
     ap.add_argument("--stack-hours", type=float, default=DEFAULT_STACK_HOURS)
     ap.add_argument("--home", default=str(Path.home()))
@@ -1067,7 +1093,7 @@ def main(argv: list[str] | None = None) -> int:
         print(" ".join(f"{k}={v}" for k, v in c.items()))
         return 0
     repo = Path(args.repo)
-    acts = plan(collect(Path(args.home), repo), args.stack_hours)
+    acts = plan(collect(Path(args.home), repo, worktrees=not args.no_worktrees), args.stack_hours)
     if args.dry_run:
         for a in acts:
             print(f"would {a['act']}: {_describe(a)}")

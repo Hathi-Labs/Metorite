@@ -385,6 +385,13 @@ DELEGATED_ROUTERS: dict[str, dict[str, str]] = {
             "the providers of `/shell/feed`, each behind its own app's gate. Fence: "
             "tests/unit/test_item_chat_r8.py."
         ),
+        "/shell/feed/open-item": (
+            "WN-4. `open_item._require_on` answers 404 with Reach and ITEM_CHAT_ORGS off "
+            "for the org, and for a signed agent. The key counts only in a message to "
+            "the session's member, and the item is read again with the providers of "
+            "`/shell/feed`, each behind its own app's gate. Fence: "
+            "tests/unit/test_reach_open_link_r8.py."
+        ),
         "/shell/feed/decide-measure": (
             "WS-58 MD-6a-3. It needs `ADMIN_PERMISSION` through "
             "`require_permission`, and a member without it gets 403 "

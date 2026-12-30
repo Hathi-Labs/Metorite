@@ -1130,6 +1130,11 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "The shell reads the installed packages to draw the sidebar and the command bar, and reads them "
         "again every few seconds (PKG-6). No member click sends it. The chat acts on the same records.",
     ),
+    "POST /api/shell/feed/open-item": (
+        "stream",
+        "The page /open sends it when it loads, to turn the code in the link of a WhatsApp nudge into the "
+        "address of the item (WN-4). No member click sends it. In chat, home_read lists the same items.",
+    ),
     "GET /api/shell/layout": (
         "stream",
         "The shell reads the org default of the star set and the preset, to draw the sidebar for a member "

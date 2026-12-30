@@ -3300,3 +3300,144 @@ def test_r8_an_app_that_reads_the_core_opens_no_ask(aworld, monkeypatch) -> None
     got, state = _run(w, go)
     assert _codes(got) == [(403, "read_only")] * 2 and state == "refused"
     assert _record_data(w, w.note)["text"] == "n"
+
+
+# ── SHARE-1c-2a: what Mira reads of the rights ─────────────────────────────
+
+
+def _tools(w: Any, monkeypatch: Any, email: str = ANA, org: str = "") -> Any:
+    """The chat tools of *email*, wired to the real Studio router with *org* bound. The one
+    fake is the network."""
+    import httpx
+    from acb_auth import get_current_user
+    from acb_skills import studio_tools as st
+    from fastapi import FastAPI
+    from gateway.routes import agent_requests
+    from gateway.routes.studio import router
+
+    org = org or w.a
+    app = FastAPI()
+    app.include_router(router)
+    app.include_router(agent_requests.router)
+    app.dependency_overrides[get_current_user] = lambda: _user(org, email)
+    # A second call must not wrap the client of the first one, which holds the other member.
+    w.real_client = getattr(w, "real_client", httpx.AsyncClient)
+    monkeypatch.setattr(st.httpx, "AsyncClient",
+                        lambda **kw: w.real_client(transport=httpx.ASGITransport(app=app), **kw))
+    monkeypatch.setattr(st, "_current_user_email", lambda: email)
+    monkeypatch.setattr(st, "_run_org", lambda: org)
+    return st
+
+
+async def _bound(org: str, fn: Callable[[], Awaitable[Any]]) -> Any:
+    token = bind_tenant(org)
+    try:
+        return await fn()
+    finally:
+        release_tenant(token)
+
+
+def test_r8_the_chat_read_says_what_the_member_may_do(aworld, monkeypatch) -> None:
+    """SHARE-1c-2a, two orgs. A clerk reads the verbs, the closed key and the write actions, and
+    each named write opens a card. A member with no role, the owner and an org off the flag
+    read the answer of before, byte for byte. Zed of org B reads nothing of the app."""
+    w = aworld
+    monkeypatch.setattr(get_settings(), "agent_access_enabled", True)
+
+    async def read(email: str = ANA, org: str = "") -> Any:
+        st = _tools(w, monkeypatch, email, org)
+        return await _bound(org or w.a, lambda: st.studio_package_get(w.app))
+
+    async def go() -> dict[str, Any]:
+        got: dict[str, Any] = {}
+        await _map(w, w.app, {"reader": [OPS]})
+        got["looks"] = await read()
+        await _map(w, w.app, {})
+        got["none"], got["owner"] = await read(), await read(OWEN)
+        await _map(w, w.app, {"clerk": [OPS]})
+        got["clerk"], got["owner_on"] = await read(), await read(OWEN)
+        got["zed"] = await read(ZED, w.b)
+        st = _tools(w, monkeypatch)
+        got["asked"] = await _bound(w.a, lambda: st.studio_record_create(
+            w.app, "slip", data={"who": BEN, "text": "new"}))
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", w.b)
+        got["off"], got["owner_off"] = await read(), await read(OWEN)
+        return got
+
+    got = _run(w, go)
+    clerk, off = got["clerk"], got["off"]
+    assert {o["name"]: o["can"] for o in clerk["objects"]} == {
+        "note": {"verbs": ["list", "get"], "closed": [], "no_new": [], "changed": None},
+        "slip": {"verbs": ["list", "get", "create", "update", "delete"], "closed": ["salary"],
+                 "no_new": [], "changed": None},
+        "job": {"verbs": ["list", "get", "create", "update", "delete"], "closed": [],
+                "no_new": [], "changed": None},
+        "task": {"verbs": ["list", "get", "create", "update", "delete"], "closed": [],
+                 "no_new": [], "changed": None}}
+    writes = {a["id"] for a in clerk["actions"]} - {a["id"] for a in off["actions"]}
+    assert writes == {f"{o}_{v}" for o in ("slip", "job", "task")
+                      for v in ("create", "update", "delete")}
+    assert "slip (create, update, delete)" in clerk["note"] and "note (" not in clerk["note"]
+    assert got["asked"]["state"] == "awaiting", got["asked"]
+    # No role, no person and no group is in the answer.
+    whole = json.dumps(clerk)
+    assert not any(x in whole for x in ("@", "group:", '"clerk"', "unread")), whole
+    # The answers of before.
+    before = json.dumps(off)
+    assert "can" not in off["objects"][0] and off["note"].endswith("only its owner can change them.")
+    assert json.dumps(got["none"]) == json.dumps(got["looks"]) == before
+    assert json.dumps(got["owner"]) == json.dumps(got["owner_on"]) == json.dumps(got["owner_off"])
+    assert got["zed"]["ok"] is False and got["zed"]["status"] == 404
+    assert "slip" not in json.dumps(got["zed"])
+
+
+def test_r8_an_app_that_reads_the_core_saves_nothing_in_the_words_too(cworld, monkeypatch) -> None:
+    """SHARE-1c-2a. The real ``core`` of the route. A clerk of a core app reads no write action
+    and the sentence, and the door then refuses the ask that a caller sends anyway."""
+    w = cworld
+
+    async def go() -> tuple[Any, Any]:
+        pid = await w.new_app(core=True)
+        await _map(w, pid, {"clerk": [ANA], "+editor": [ANA]})
+        st = _tools(w, monkeypatch)
+        read = await _bound(w.a, lambda: st.studio_package_get(pid))
+        return read, await _bound(w.a, lambda: st.studio_record_create(
+            pid, "note", data={"text": "x"}))
+
+    read, asked = _run(w, go)
+    assert "This app saves nothing for the member" in read["note"]
+    assert {a["uses"].rsplit(".", 1)[1] for a in read["actions"]} <= {"list", "get"}
+    assert asked["saved"] is False and asked["code"] == "read_only"
+    assert "in Studio" not in json.dumps(asked)
+
+
+def test_r8_a_member_runs_a_named_action_with_a_set_from_the_chat(aworld, monkeypatch) -> None:
+    """SHARE-1c-2a, review. The only update of ``slip`` has a ``set``. The note names it, the plain
+    call asks nothing, and the real door opens and runs the named one for a clerk."""
+    w = aworld
+    monkeypatch.setattr(get_settings(), "agent_access_enabled", True)
+
+    def change(doc: dict[str, Any]) -> None:
+        doc["actions"] = [a for a in doc["actions"] if a["id"] != "slip_update"] + [
+            {"id": "slip_sign", "uses": "object:slip.update", "set": {"text": "signed"}}]
+
+    async def go() -> list[Any]:
+        await _upgrade(w, change)
+        await _map(w, w.app, {"clerk": [OPS]})
+        st = _tools(w, monkeypatch)
+        read = await _bound(w.a, lambda: st.studio_package_get(w.app))
+        plain = await _bound(w.a, lambda: st.studio_record_update(
+            w.app, "slip", w.slip, data={"text": "x"}))
+        asked = await _bound(w.a, lambda: st.studio_record_update(
+            w.app, "slip", w.slip, action="slip_sign"))
+        assert asked.get("state") == "awaiting", asked
+        await _approve(w, asked["request_id"])
+        ran = await _bound(w.a, lambda: st.studio_record_update(request_id=asked["request_id"]))
+        return [read["note"], plain, ran]
+
+    note, plain, ran = _run(w, go)
+    assert "with a named action only: slip (update: slip_sign)." in note, note
+    assert "slip (create, delete)" in note
+    assert plain["saved"] is False and "no plain action" in plain["errors"][0]["message"]
+    assert ran["saved"] is True, ran
+    assert _record_data(w, w.slip)["text"] == "signed"

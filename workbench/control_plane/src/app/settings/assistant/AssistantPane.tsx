@@ -21,6 +21,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { SectionCard } from "@/components/ui/SectionCard";
 import Icon from "@/components/Icon";
 import Badge, { type BadgeTone } from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
@@ -298,13 +299,9 @@ function Section({
   children: React.ReactNode;
 }) {
   return (
-    <section id={id} className="scroll-mt-4 space-y-3">
-      <div>
-        <h3 className="text-sm font-semibold text-foreground">{title}</h3>
-        {description ? <p className="mt-0.5 text-xs text-muted-foreground">{description}</p> : null}
-      </div>
-      {children}
-    </section>
+    <SectionCard id={id} level={3} title={title} description={description}>
+      <div className="space-y-3">{children}</div>
+    </SectionCard>
   );
 }
 

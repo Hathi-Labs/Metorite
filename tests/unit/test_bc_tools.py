@@ -95,12 +95,24 @@ CALLS = {
         {"company": TRADING, "date": "2026-06-30"},
         {"account", "name", "account_type", "balance_debit", "balance_credit"},
     ),
+    "bc_document_lines": (
+        {"company": TRADING, "type": "sales_order", "number": "SO-0001"},
+        {"line", "line_type", "number", "description", "quantity", "unit", "unit_price",
+         "discount", "invoice_discount", "amount_excl_tax", "tax_code", "tax_percent",
+         "tax_amount", "amount_incl_tax", "net_excl_tax", "net_incl_tax"},
+    ),
+    "bc_totals": (
+        {"company": TRADING, "type": "gl", "from_date": "2026-04-01", "to_date": "2026-06-30",
+         "accounts": ["13100", "40100"]},
+        {"account", "entries", "debit", "credit", "net"},
+    ),
 }
 #: The amount fields of each tool, which must be decimal text or null.
 AMOUNTS = {
     "balance_due", "credit_limit", "balance", "unit_price", "unit_cost", "debit", "credit",
     "amount", "remaining", "amount_excl_tax", "amount_incl_tax", "balance_debit",
-    "balance_credit", "inventory",
+    "balance_credit", "inventory", "net", "discount", "invoice_discount", "tax_percent",
+    "tax_amount", "quantity", "net_excl_tax", "net_incl_tax",
 }
 
 
@@ -164,21 +176,112 @@ def _free_port() -> int:
 # -- the list of tools ----------------------------------------------------------
 
 
-async def test_the_server_has_the_ten_bc_tools_each_read_only(fake):
+async def test_the_server_has_the_twelve_bc_tools_each_read_only(fake):
     tools = await _server(fake.url).list_tools()
     assert sorted(t.name for t in tools) == sorted(["bc_companies", *CALLS])
     for t in tools:
         assert t.annotations == READ_ONLY, t.name
 
 
-async def test_the_tools_list_is_5000_bytes_or_less(fake):
-    tools = await _server(fake.url).list_tools()
-    size = len(
-        json.dumps(
-            [t.model_dump(exclude_none=True, by_alias=True) for t in tools], separators=(",", ":")
-        )
+async def test_metorite_shows_the_tools_directly(fake):
+    """§3.8.15.5, "The budget of tools/list". Metorite hides the tools of a
+    server behind loaders above ``SERVER_SCHEMA_TOKENS`` or 12 tools, and the
+    model then reads 80 characters of each description. The count is the one
+    of the orchestrator. It puts the connector name before each tool name, so
+    the test uses the longest name that Metorite accepts."""
+    pytest.importorskip("agent_framework", reason=NO_MAF)
+    from agent_framework import FunctionTool
+    from orchestrator._maf_mcp import (
+        DIRECT_TOOLS_MAX,
+        INDEX_LINE_CHARS,
+        SERVER_SCHEMA_TOKENS,
+        schema_tokens,
     )
-    assert size <= 5000, size
+
+    tools = await _server(fake.url).list_tools()
+    longest = "bc-" + "desktop-" * 5 + "office7"
+    assert len(longest) == 50
+    cost = schema_tokens([
+        FunctionTool(
+            name=f"{longest}_{t.name}", description=t.description, input_model=t.inputSchema
+        )
+        for t in tools
+    ])
+    assert 700 < cost <= SERVER_SCHEMA_TOKENS, cost
+    assert len(tools) <= DIRECT_TOOLS_MAX
+    # Many servers in one run can still bring the loaders. Then only the first
+    # characters show, so each short description is whole there.
+    for t in tools:
+        assert len(t.description) <= INDEX_LINE_CHARS or t.name == "bc_totals", t.name
+
+
+#: The Windows job installs the connector alone. The Metorite half of a check
+#: then skips there, and the connector half still runs.
+NO_MAF = "agent_framework is part of Metorite, not of the connector"
+
+WRONG_NAMES = [
+    ("bc_totals", {"customer": "C00010"}), ("bc_gl_entries", {"account_no": "20100"}),
+    ("bc_sales_documents", {"party": "C00010"}),
+]
+
+
+def _wrong_call(tool: str, wrong: dict) -> dict:
+    args = {"company": TRADING, "from_date": "2026-04-01", "to_date": "2026-06-30", **wrong}
+    if tool != "bc_gl_entries":
+        args["type"] = "sales_order" if tool == "bc_totals" else "order"
+    return args
+
+
+async def _metorite_refuses(server, tool: str, args: dict) -> None:
+    """The check that the agent framework of Metorite makes before a call."""
+    pytest.importorskip("agent_framework", reason=NO_MAF)
+    from agent_framework._tools import _validate_arguments_against_schema
+
+    schema = {t.name: t.inputSchema for t in await server.list_tools()}[tool]
+    with pytest.raises(TypeError, match="Unexpected argument"):
+        _validate_arguments_against_schema(arguments=args, schema=schema, tool_name=tool)
+
+
+@pytest.mark.parametrize("tool,wrong", WRONG_NAMES)
+async def test_a_wrong_input_name_is_refused_and_never_widens_a_read(fake, tool, wrong):
+    """The bridge dropped an unknown input before. A total of one customer
+    would be the total of all."""
+    text = _err(await _call(_server(fake.url), tool, _wrong_call(tool, wrong)))
+    assert text.startswith("An input name is wrong. The inputs are: ") and "from_date" in text
+    assert fake.seen == []
+
+
+@pytest.mark.parametrize("tool,wrong", [*WRONG_NAMES, ("bc_gl_entries", {"account": "13100"})])
+async def test_metorite_refuses_a_name_that_the_schema_does_not_have(fake, tool, wrong):
+    """Metorite drops an unknown input in silence when the schema allows it."""
+    await _metorite_refuses(_server(fake.url), tool, _wrong_call(tool, wrong))
+
+
+async def test_the_old_account_input_still_filters(fake):
+    """A call saved against version 0.1 sends ``account``. A run that holds
+    the old schema forwards it. It must filter, and never widen the read."""
+    server = _server(fake.url)
+    args = {"company": TRADING, "from_date": "2026-04-01", "to_date": "2026-06-30"}
+    old = _ok(await _call(server, "bc_gl_entries", {**args, "account": "13100"}))
+    assert "(accountNumber eq '13100')" in fake.seen[-1].query["$filter"]
+    assert old == _ok(await _call(server, "bc_gl_entries", {**args, "accounts": ["13100"]}))
+    both = {**args, "account": "13100", "accounts": ["20100"]}
+    _ok(await _call(server, "bc_gl_entries", both))
+    asked = fake.seen[-1].query["$filter"]
+    assert "'13100'" in asked and "'20100'" in asked
+    seen = len(fake.seen)
+    assert _err(await _call(server, "bc_gl_entries", {**args, "account": ""})) == bc_server.BLANK
+    assert "is wrong" in _err(await _call(server, "bc_totals", {**args, "type": "gl", "account": "1"}))
+    assert len(fake.seen) == seen
+    # A new run sees the new schema, which does not name it.
+    schema = {t.name: t.inputSchema for t in await server.list_tools()}["bc_gl_entries"]
+    assert "account" not in schema["properties"]
+
+
+async def test_each_schema_names_all_its_inputs(fake):
+    for t in await _server(fake.url).list_tools():
+        if t.name != "bc_companies":  # it has no input that could narrow a read
+            assert t.inputSchema["additionalProperties"] is False, t.name
 
 
 async def test_no_tool_takes_a_url_a_path_or_a_filter(fake):
@@ -246,7 +349,7 @@ async def test_a_customer_query_with_a_quote_reaches_bc_quoted_and_encoded(fake)
     assert seen.query["$filter"] == (
         "(contains(displayName,'O''Brien & Co')) or (startswith(number,'O''Brien & Co'))"
     )
-    assert set(seen.query) == {"$filter", "$select", "$top"}
+    assert set(seen.query) == {"$filter", "$select", "$top"}  # a list tool has no cursor
 
 
 async def test_a_list_tool_says_more_past_its_limit(fake):
@@ -284,7 +387,7 @@ async def test_items_keep_the_cost_decimals_and_the_stock_as_text(fake):
 
 async def test_gl_entries_filter_the_range_and_the_account(fake):
     args = {"company": TRADING, "from_date": "2026-04-01", "to_date": "2026-06-30",
-            "account": "13100"}
+            "accounts": ["13100"]}
     body = _ok(await _call(_server(fake.url), "bc_gl_entries", args))
     assert [r["entry"] for r in body["rows"]] == [2, 3]
     assert body["rows"][1]["credit"] == "750.25" and body["rows"][1]["debit"] == "0.00"

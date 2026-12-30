@@ -26,6 +26,7 @@ from gateway.routes.projects.core import (
     _tenant_session,
     actor,
     mine_clause,
+    on_lists_clause,
     resolve_visibility,
     router,
     task_rows,
@@ -77,6 +78,8 @@ async def assigned_to_me(
         # WS-64: a task of an archived project is history, not my work.
         "NOT EXISTS (SELECT 1 FROM pm_projects pr "
         "            WHERE pr.id = t.project_id AND pr.archived_at IS NOT NULL)",
+        # §9.8.5: an open task of a finished project is not my work now.
+        on_lists_clause("t"),
     ]
     if not include_done:
         clauses.append(

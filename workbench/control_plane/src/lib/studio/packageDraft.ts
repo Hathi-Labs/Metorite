@@ -29,6 +29,8 @@ export interface PackageDraft {
   /** The server hash of the draft: the `based_on` of a save. Null from a server that gives none. */
   manifestHash: string | null;
   objects: ObjectRow[];
+  /** STU-MCP S3h. A publish may change the label, the options and `required` of a live field in place. */
+  liveEdits?: boolean;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -64,6 +66,7 @@ export async function getPackageDraft(id: string, fetchImpl: typeof fetch = fetc
     liveVersion: typeof pkg.live_version === "number" ? pkg.live_version : null,
     manifestHash: typeof pkg.manifest_hash === "string" ? pkg.manifest_hash : null,
     objects,
+    ...(isObject(body) && body.can_edit_live_fields === true ? { liveEdits: true } : {}),
   };
 }
 
