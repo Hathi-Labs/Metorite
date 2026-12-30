@@ -57,7 +57,7 @@ export default function FilterPills({
 }: FilterPillsProps) {
   return (
     <div
-      className={`flex items-center px-3 sm:px-4 py-2 border-b border-border shrink-0 ${className}`}
+      className={`flex items-center px-3 sm:px-4 py-2 border-b border-border glass:border-(color:--frame-line) shrink-0 ${className}`}
     >
       <ScrollStrip label={label} revealKey={activeId} className="gap-1">
         {items.map((item) => (

@@ -28,6 +28,8 @@ holds the rows of the first company (`company_id`):
 - `salesOrders`, `salesInvoices` and `salesCreditMemos`. An invoice has
   `dueDate` and `remainingAmount`.
 - `purchaseOrders`, `purchaseInvoices` and `purchaseCreditMemos`.
+- `salesOrderLines` and the five other line files: the lines of the first
+  document of each type. They are out of order on purpose.
 - `companyInformation`: the local currency code of the company (`INR`).
 - `trialBalances`: one list of rows for each date in `by_date`. The amounts
   are text, such as `72,893.84`, as in the example of Microsoft. The fake

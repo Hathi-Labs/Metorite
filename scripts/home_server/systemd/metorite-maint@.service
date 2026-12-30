@@ -1,0 +1,16 @@
+# One maintenance job of this machine (task 7194). metorite-maint-<job>.timer starts it.
+# maint.py fetches origin/main and runs the job from that commit, never from the checkout.
+# NOT installed by the repo. Install: docs/home_box.md section 6.5.
+# Log: ~/.local/state/metorite/maint/<job>.log. Last runs: runs.tsv in the same folder.
+[Unit]
+Description=Metorite maintenance job: %i (task 7194)
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-%h/.config/metorite/maint.env
+WorkingDirectory=%h
+ExecStart=/usr/bin/python3 %h/.local/lib/metorite/maint.py run %i
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=3h
