@@ -86,8 +86,8 @@ _SIDE = re.compile(r"(\d[\d,]{3,}(?:\.\d+)?)\s?[CD]r\b", re.I)
 #: "In Dec 12,34,567.50 was posted": no day of a month has a comma group.
 _MONTH_BEFORE = re.compile(
     rf"\b(?:{_MONTH}|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\s+(?=\d{{1,3}}(?:,\d{{2,3}})+\b)", re.I)
-#: Each run of digits in a sentence about a limit. It compares the digits only
-#: and reads no amount, so a year, "90d" and "(2000 rows)" count too.
+#: Each run of digits in a sentence about a limit. It reads no amount. The number
+#: check cannot do this: "(2000 rows)" is a year there, and "90d" a part of a word.
 _DIGITS = re.compile(
     r"(?:(?<![\w.])(?<![A-Za-z0-9]-)|(?<=INR)|(?<=USD)|(?<=Rs)|(?<=Rs\.))"
     r"(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d+)?", re.I)
