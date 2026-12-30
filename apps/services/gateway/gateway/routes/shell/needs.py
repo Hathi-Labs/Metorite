@@ -163,7 +163,9 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -181,6 +183,28 @@ logger = logging.getLogger(__name__)
 
 #: Rows per source, so one app cannot fill the feed.
 PER_APP = 15
+#: Rows per source while one item is looked up (NDG-3).
+PER_APP_LOOKUP = 500
+_LOOKUP: ContextVar[bool] = ContextVar("shell_needs_lookup", default=False)
+
+
+def per_app() -> int:
+    """The row cap of a source: :data:`PER_APP`, or the wide cap inside
+    :func:`item_lookup`. Each provider reads it here, so the lookup of one
+    item reads past the first 15 rows with the same code."""
+    return PER_APP_LOOKUP if _LOOKUP.get() else PER_APP
+
+
+@contextmanager
+def item_lookup() -> Iterator[None]:
+    """Widen :func:`per_app` for this task and the tasks that it starts."""
+    token = _LOOKUP.set(True)
+    try:
+        yield
+    finally:
+        _LOOKUP.reset(token)
+
+
 #: The feed's default length, and its ceiling.
 DEFAULT_LIMIT = 30
 MAX_LIMIT = 50
@@ -424,7 +448,7 @@ async def _tasks(user: UserContext) -> Found:
 
     # One bounded read: due before the member's tomorrow, in the member's
     # zone, the oldest deadline first, at most PER_APP rows.
-    answer = await my_due_tasks(user, limit=PER_APP)
+    answer = await my_due_tasks(user, limit=per_app())
     found = answer.get("rows") or []
     today = local_today(answer)
 
@@ -444,7 +468,7 @@ async def _tasks(user: UserContext) -> Found:
             href=f"/projects?task={quote(task_id)}", at=_instant(task.get("due_at")),
             act="done", act_ref=task_id,
         ))
-    rows = (_sort(overdue) + _sort(due_today))[:PER_APP]
+    rows = (_sort(overdue) + _sort(due_today))[:per_app()]
     zone = answer.get("timezone")
 
     # "Block time" opens the Calendar pane, which needs `feature:tasks`.
@@ -456,7 +480,7 @@ async def _tasks(user: UserContext) -> Found:
 
     # The lens read stops at PER_APP and runs no count, so a full read is a
     # floor: the member has this many due tasks or more.
-    return Found(rows, len(rows), capped=len(found) >= PER_APP,
+    return Found(rows, len(rows), capped=len(found) >= per_app(),
                  signals=signals, zone=zone)
 
 
@@ -507,7 +531,7 @@ def _task_signals(kept: list[tuple[str, dict[str, Any]]], zone: Any,
     except ValueError:
         local_today = _now().astimezone(tz).date()
     out: list[Signal] = []
-    for kind, task in kept[:PER_APP]:
+    for kind, task in kept[:per_app()]:
         task_id = str(task["id"])
         due = _instant(task.get("due_at"))
         facts: dict[str, Any] = {
@@ -542,7 +566,7 @@ async def _tasks_handled(user: UserContext, since: datetime) -> list[Closed]:
     with who closed it (``personal.my_completed_since``)."""
     from gateway.routes.projects.personal import my_completed_since
 
-    answer = await my_completed_since(user, since, limit=PER_APP)
+    answer = await my_completed_since(user, since, limit=per_app())
     out: list[Closed] = []
     for row in answer.get("rows") or []:
         task_id = str(row["id"])
@@ -677,10 +701,10 @@ async def _projects(user: UserContext) -> Found:
     from gateway.routes.projects.notifications import list_notifications
 
     answer = await list_notifications(
-        unread_only=True, page=Page(page=1, page_size=PER_APP), user=user,
+        unread_only=True, page=Page(page=1, page_size=per_app()), user=user,
     )
     out = []
-    for row in (answer.get("rows") or [])[:PER_APP]:
+    for row in (answer.get("rows") or [])[:per_app()]:
         note_id, task_id = str(row["id"]), str(row["task_id"])
         out.append(_item(
             id=f"projects:{note_id}", app="projects", kind="notification",
@@ -688,8 +712,8 @@ async def _projects(user: UserContext) -> Found:
             href=f"/projects?task={quote(task_id)}", at=row.get("created_at"),
             act="read", act_ref=note_id,
         ))
-    rows = _sort(out)[:PER_APP]
-    notes = list((answer.get("rows") or [])[:PER_APP])
+    rows = _sort(out)[:per_app()]
+    notes = list((answer.get("rows") or [])[:per_app()])
 
     def signals() -> list[Signal]:
         return _note_signals(notes)
@@ -699,7 +723,7 @@ async def _projects(user: UserContext) -> Found:
     unread = (answer.get("unread") or {}).get("total")
     if isinstance(unread, int) and not isinstance(unread, bool):
         return Found(rows, max(unread, len(rows)), capped=False, signals=signals)
-    return Found(rows, len(rows), capped=len(answer.get("rows") or []) >= PER_APP,
+    return Found(rows, len(rows), capped=len(answer.get("rows") or []) >= per_app(),
                  signals=signals)
 
 
@@ -802,7 +826,7 @@ async def _email(user: UserContext) -> Found:
         asked += 1
         try:
             threads = await asyncio.wait_for(
-                needs_reply_threads(user, account_id, PER_APP), MAILBOX_TIMEOUT_S,
+                needs_reply_threads(user, account_id, per_app()), MAILBOX_TIMEOUT_S,
             )
         except Exception as exc:
             # This mailbox only. The type only, for the reason in shell_needs.
@@ -813,7 +837,7 @@ async def _email(user: UserContext) -> Found:
             )
             continue
         shown = [t for t in threads if t.get("message_id")]
-        if len(threads) >= PER_APP:
+        if len(threads) >= per_app():
             # The list reached the cap. The digest's own count says the real
             # number, through one indexed COUNT on this mailbox.
             try:
@@ -854,9 +878,9 @@ async def _email(user: UserContext) -> Found:
         ranked = _sort(out)
         kept = [r for r in ranked if r["id"] in marked] + [
             r for r in ranked if r["id"] not in marked]
-        rows = _sort(kept[:PER_APP])
+        rows = _sort(kept[:per_app()])
     else:
-        rows = _sort(out)[:PER_APP]
+        rows = _sort(out)[:per_app()]
 
     def signals() -> list[Signal]:
         return [_thread_signal(row, last_message.get(row["id"]), approval.get(row["id"]))
@@ -912,7 +936,7 @@ async def _email_handled(user: UserContext, since: datetime) -> list[Closed]:
     if not accounts:
         return []
     out: list[Closed] = []
-    for row in await applied_rules_since(user, accounts, since, limit=PER_APP):
+    for row in await applied_rules_since(user, accounts, since, limit=per_app()):
         message = row.get("message_id")
         title = (str(row.get("subject") or "").strip()
                  or str(row.get("rule_name") or "").strip() or "(no subject)")
@@ -1002,7 +1026,7 @@ async def _approvals(user: UserContext) -> Found:
     # failure (the module note). The broker binds the tenant this request
     # bound (H-201). The read is sync, so it runs in a thread, which takes
     # this context and its tenant with it.
-    rows = await asyncio.to_thread(action_broker.read_pending, PER_APP)
+    rows = await asyncio.to_thread(action_broker.read_pending, per_app())
     out = []
     for row in rows:
         action_id = str(row["id"])
@@ -1011,7 +1035,7 @@ async def _approvals(user: UserContext) -> Found:
             title=_action_title(row), detail=f"Proposed by {_proposer(row.get('actor'))}",
             href="/approvals", at=row.get("created_at"),
         ))
-    shown = _sort(out)[:PER_APP]
+    shown = _sort(out)[:per_app()]
     actions = {str(r["id"]): str(r.get("action") or "") for r in rows}
 
     def signals() -> list[Signal]:
@@ -1033,7 +1057,7 @@ async def _approvals(user: UserContext) -> Found:
         ) for item in shown]
 
     # The queue read stops at PER_APP and runs no count.
-    return Found(shown, len(out[:PER_APP]), capped=len(rows) >= PER_APP,
+    return Found(shown, len(out[:per_app()]), capped=len(rows) >= per_app(),
                  signals=signals)
 
 
@@ -1043,7 +1067,7 @@ async def _approvals_handled(user: UserContext, since: datetime) -> list[Closed]
     thread, as ``read_pending`` does, and the thread takes the tenant."""
     import action_broker
 
-    rows = await asyncio.to_thread(action_broker.read_decided, since, PER_APP)
+    rows = await asyncio.to_thread(action_broker.read_decided, since, per_app())
     return [Closed(
         key=f"approvals:{row['id']}", app="approvals", title=_action_title(row),
         href="/approvals", by=closed_by(row.get("reviewed_by"), user.email or ""),
@@ -1118,7 +1142,7 @@ async def _reminders(user: UserContext) -> Found:
 
     if not reminders_enabled():
         raise SourceAbsent("CALENDAR_REMINDERS is off")
-    rows, edge = await my_open_cards(user, now=_now(), limit=PER_APP + 1)
+    rows, edge = await my_open_cards(user, now=_now(), limit=per_app() + 1)
     items = _sort([
         _item(id=f"reminders:{r['id']}", app="calendar", kind=_reminder_kind(r),
               title=r.get("title"), detail=None, href=reminder_href(str(r["id"])),
@@ -1128,8 +1152,8 @@ async def _reminders(user: UserContext) -> Found:
     signals = [_reminder_signal(r) for r in rows]
     # The next fire or step of the loop is when the card set changes next,
     # so the read cache keeps the answer until then (§8.4 item 2).
-    return Found(items[:PER_APP], min(len(items), PER_APP), capped=len(items) > PER_APP,
-                 signals=lambda: signals[:PER_APP], next_edge=_iso(edge))
+    return Found(items[:per_app()], min(len(items), per_app()), capped=len(items) > per_app(),
+                 signals=lambda: signals[:per_app()], next_edge=_iso(edge))
 
 
 # ── AI vendor alerts (AO-2, ``customer_console.md`` §6A.17b) ────────────────
@@ -1159,8 +1183,8 @@ async def _provider_alerts(user: UserContext) -> Found:
         items.append(_item(id=f"providers:{alert.provider}", app="providers",
                            kind="provider_alert", title=title, detail=detail,
                            href=provider_alerts.PROVIDER_PAGE, at=alert.at))
-    shown = _sort(items)[:PER_APP]
-    return Found(shown, len(shown), capped=len(items) > PER_APP)
+    shown = _sort(items)[:per_app()]
+    return Found(shown, len(shown), capped=len(items) > per_app())
 
 
 # ── The one registry (``my_day_feed.md`` §4.4) ─────────────────────────────
@@ -1298,7 +1322,7 @@ async def _decisions(user: UserContext) -> Found:
                 at=_iso(first.get("created_at")),
                 expires_at=_iso(first.get("expires_at")),
             ))
-        return out[:PER_APP]
+        return out[:per_app()]
 
     edges = sorted(str(r["expires_at"]) for r in rows if r.get("expires_at"))
     return Found([], len(by_task), capped=len(rows) >= decisions.LIST_LIMIT,
@@ -1472,9 +1496,9 @@ async def _studio_approvals(user: UserContext) -> Found:
     if run_as:
         rows, run_as_cut = await _studio_run_as_rows(user)
         out += rows
-    shown = _sort(out)[:PER_APP]
+    shown = _sort(out)[:per_app()]
     return Found(shown, len(shown),
-                 capped=cut or skills_cut or run_as_cut or len(out) > PER_APP)
+                 capped=cut or skills_cut or run_as_cut or len(out) > per_app())
 
 
 # ── Studio: a record whose timer ends soon (STU-E9c-1) ──────────────────────
@@ -1510,6 +1534,8 @@ async def _studio_timers(user: UserContext) -> Found:
     org = getattr(user, "organization_id", None)
     if not studio_flags.timer_bell_allowed(org):
         raise SourceAbsent("STUDIO_TIMER_BELL_ORGS or STUDIO_ORGS does not hold the org")
+    # Never the wide cap: the read refuses more than 100 rows, and this source
+    # gives no card, so the lookup of an item needs no more of it.
     found = await timer_bell.bell_rows(user, limit=PER_APP)
     items = [
         _item(id=f"studio-timer:{row.package_id}:{row.object_name}:{row.rule}:{row.record_id}",
@@ -1517,8 +1543,8 @@ async def _studio_timers(user: UserContext) -> Found:
               href=timer_href(row.package_id, row.object_name, row.record_id), at=row.due_at)
         for row in found.rows
     ]
-    shown = _sort(items)[:PER_APP]
-    return Found(shown, len(items), capped=found.capped or len(items) > PER_APP,
+    shown = _sort(items)[:per_app()]
+    return Found(shown, len(items), capped=found.capped or len(items) > per_app(),
                  next_edge=found.next_edge)
 
 
@@ -1596,11 +1622,11 @@ async def _connection_asks(user: UserContext) -> Found:
               href=setup_href_for(provider), at=oldest.get(provider))
         for provider, members in askers.items()
     ]
-    shown = _sort(items)[:PER_APP]
+    shown = _sort(items)[:per_app()]
     # The read stops at OPEN_ASKS_LIMIT, the newest first. A full read can
     # leave out an older ask, so the counts are a floor.
     return Found(shown, len(shown),
-                 capped=len(items) > PER_APP or len(asks) >= attention.OPEN_ASKS_LIMIT)
+                 capped=len(items) > per_app() or len(asks) >= attention.OPEN_ASKS_LIMIT)
 
 
 # ── Integrations: a local connector that needs an admin (LCJ-5) ────────────
@@ -1767,8 +1793,8 @@ async def _integrations(user: UserContext) -> Found:
         raise broke
     if not parts:
         raise SourceAbsent("no part of the integrations source is on for the org")
-    return Found(_sort(items)[:PER_APP], sum(part.total for part in parts),
-                 capped=broke is not None or len(items) > PER_APP
+    return Found(_sort(items)[:per_app()], sum(part.total for part in parts),
+                 capped=broke is not None or len(items) > per_app()
                  or any(part.capped for part in parts))
 
 
@@ -1826,9 +1852,9 @@ async def _connection_breaks(user: UserContext) -> Found:
               detail=BROKEN_DETAIL, href=setup_href_for(b.provider), at=b.asked_at)
         for b in breaks if b.provider in mine
     ]
-    shown = _sort(items)[:PER_APP]
+    shown = _sort(items)[:per_app()]
     return Found(shown, len(items),
-                 capped=len(items) > PER_APP or len(breaks) >= attention.OPEN_BREAKS_LIMIT)
+                 capped=len(items) > per_app() or len(breaks) >= attention.OPEN_BREAKS_LIMIT)
 
 
 # ── CSY-12: an MCP server that stopped answering the chat ──────────────────
@@ -1932,8 +1958,8 @@ async def _servers_down(user: UserContext) -> Found:
                    "Open it and run Test.",
             href=server_href(note.server),
             at=datetime.fromtimestamp(note.at, UTC)))
-    shown = _sort(items)[:PER_APP]
-    return Found(shown, len(items), capped=len(items) > PER_APP)
+    shown = _sort(items)[:per_app()]
+    return Found(shown, len(items), capped=len(items) > per_app())
 
 
 # ── WhatsApp: a number whose token Meta refused (WS-20 WA-C4b) ─────────────
@@ -1978,7 +2004,7 @@ async def _whatsapp_numbers(user: UserContext) -> Found:
     if "@" not in me:
         return Found([], 0, capped=False)
     rows = await reauth.marked_numbers(
-        org, email=me, company=user.has_permission(CONNECT_RIGHT), limit=PER_APP + 1)
+        org, email=me, company=user.has_permission(CONNECT_RIGHT), limit=per_app() + 1)
     items = [
         _item(id=f"whatsapp:reauth:{r.id}", app="integrations", kind="connection_attention",
               title=WHATSAPP_REAUTH_TITLE[r.owner_kind],
@@ -1988,8 +2014,8 @@ async def _whatsapp_numbers(user: UserContext) -> Found:
               href=WHATSAPP_REAUTH_HREF[r.owner_kind], at=r.updated_at)
         for r in rows
     ]
-    shown = _sort(items)[:PER_APP]
-    return Found(shown, len(shown), capped=len(items) > PER_APP)
+    shown = _sort(items)[:per_app()]
+    return Found(shown, len(shown), capped=len(items) > per_app())
 
 
 # ── The member's own mail and calendar that need a new sign-in (OB-16a) ─────
@@ -2048,8 +2074,8 @@ def _own_reconnect_found(app: str, rows: list[dict[str, Any]]) -> Found:
         items.append(_item(
             id=signal.signal_id, app=app, kind=signal.kind, title=title,
             detail=f"{address}: {why}" if address else why, href=href, at=at))
-    shown = _sort(items)[:PER_APP]
-    return Found(shown, len(items), capped=len(items) > PER_APP,
+    shown = _sort(items)[:per_app()]
+    return Found(shown, len(items), capped=len(items) > per_app(),
                  signals=lambda: [signals[i["id"]] for i in shown],
                  next_edge=_iso(_now() + timedelta(seconds=OWN_RECONNECT_EDGE_S))
                  if items else None)
@@ -2196,7 +2222,7 @@ async def _taken_down(user: UserContext) -> list[Item]:
         return []
     try:
         rows = await asyncio.wait_for(
-            forms.my_taken_down(user, limit=PER_APP), FORM_NOTICE_TIMEOUT_S)
+            forms.my_taken_down(user, limit=per_app()), FORM_NOTICE_TIMEOUT_S)
     except Exception as exc:
         logger.warning("shell.needs form takedowns failed",
                        extra={"provider": "crm_forms", "error": type(exc).__name__})
@@ -2226,11 +2252,11 @@ async def _crm_forms(user: UserContext) -> Found:
     # them out.
     notices = taken + others
     items = notices[:FORM_NOTICE_MAX] + _sort(records)
-    shown = _form_groups(_sort(items[:PER_APP]), getattr(user, "organization_id", None))
+    shown = _form_groups(_sort(items[:per_app()]), getattr(user, "organization_id", None))
     # Each read asks for one row more than the cap, so more rows than the cap
     # make the count a floor.
     return Found(shown, len(shown),
-                 capped=len(items) > PER_APP or len(notices) > FORM_NOTICE_MAX)
+                 capped=len(items) > per_app() or len(notices) > FORM_NOTICE_MAX)
 
 
 async def _crm_form_rows(user: UserContext) -> tuple[list[Item], list[Item]]:
@@ -2248,7 +2274,7 @@ async def _crm_form_rows(user: UserContext) -> tuple[list[Item], list[Item]]:
         if exc.status_code == 403:
             raise SourceAbsent("the CRM access rule refuses the member") from None
         raise
-    found = await activities.my_form_records(user, limit=PER_APP + 1)
+    found = await activities.my_form_records(user, limit=per_app() + 1)
     records = [
         _item(id=f"crm_forms:{row['record_kind']}:{row['record_id']}", app="crm",
               kind="form_record", title=row.get("subject"), detail=row.get("label"),
@@ -2264,7 +2290,7 @@ async def _crm_form_rows(user: UserContext) -> tuple[list[Item], list[Item]]:
             return []
         try:
             return _sort(_form_notice_items(await asyncio.wait_for(
-                forms.my_form_notices(user, limit=PER_APP + 1), FORM_NOTICE_TIMEOUT_S),
+                forms.my_form_notices(user, limit=per_app() + 1), FORM_NOTICE_TIMEOUT_S),
                 at_failed=flags.form_retry_allowed(org)))
         except Exception as exc:
             logger.warning("shell.needs form notices failed",
@@ -2277,7 +2303,7 @@ async def _crm_form_rows(user: UserContext) -> tuple[list[Item], list[Item]]:
             return []
         try:
             return _sort(_mail_wait_items(await asyncio.wait_for(
-                form_mail.my_waiting_mails(user, limit=PER_APP + 1), FORM_NOTICE_TIMEOUT_S)))
+                form_mail.my_waiting_mails(user, limit=per_app() + 1), FORM_NOTICE_TIMEOUT_S)))
         except Exception as exc:
             logger.warning("shell.needs form mail waits failed",
                            extra={"provider": "crm_forms", "error": type(exc).__name__})
@@ -2536,8 +2562,8 @@ def _record(run: Run, key: str, outcome: Found | str) -> None:
     found = outcome
     run.sources[key] = "ok"
     run.found[key] = found
-    run.items.extend(found.rows[:PER_APP])
-    run.totals[key] = max(found.total, len(found.rows[:PER_APP]))
+    run.items.extend(found.rows[:per_app()])
+    run.totals[key] = max(found.total, len(found.rows[:per_app()]))
     if found.capped:
         run.capped.append(key)
 

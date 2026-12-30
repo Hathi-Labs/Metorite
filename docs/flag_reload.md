@@ -1919,6 +1919,12 @@ Its one reader is `gateway.routes.admin._common.integration_access_allowed`.
 Each request asks it, so a reload applies at once. The flip waits for the
 owner preview, and it stays OWNER-GATE (`enforcement-flip`).
 
+`ITEM_CHAT_ORGS` opens the one chat of a My Day item
+(`proactive_reach.md` §19.1, NDG-3). Empty, the default, is off, and
+`POST /shell/feed/open-chat` answers 404. Its one reader is
+`gateway.routes.shell.item_chat.item_chat_allowed`. A reload applies a change.
+The flip stays OWNER-GATE (`enforcement-flip`).
+
 `LINK_CONNECTOR_ORGS` opens the pairing of a local connector
 (`integrations_console.md` §3.8.4, LNK-2). Off for an org, the approve form of
 the console answers 404 for its admins. With the list empty, the two public
@@ -3096,6 +3102,10 @@ it. The org must also be in `STUDIO_ORGS`, `STUDIO_SEARCH_ORGS` and
 OWNER-GATE (`enforcement-flip`). The section "Before the flip" of BRAIN-10 lists
 the conditions. A raise of the level of a field deletes its vectors with the
 flag on or off.
+
+Company search asks it for each search (`gateway/studio/search_meaning.py`, task
+6773). With the org off the list, a search reads no vector and makes no embed
+for Studio.
 
 The sweep of the vectors asks it too, each 120 seconds
 (`gateway/studio/record_vectors.py`, task 6772). For a listed org, it sends the
