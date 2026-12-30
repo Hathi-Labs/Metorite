@@ -50,6 +50,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayFetch, gatewayHeaders, requireIdentity } from "@/lib/gateway";
 import { refuseUnsafePath } from "@/lib/gatewayPath";
 import { fileWords } from "@/app/team-chats/lib/files";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 export const dynamic = "force-dynamic";
 
@@ -106,7 +107,7 @@ function fileAnswer(res: Response): NextResponse {
     const value = res.headers.get(name);
     if (value) headers.set(name, value);
   }
-  return new NextResponse(res.body, { status: 200, headers });
+  return new NextResponse(res.body, { status: 200, headers: fileHeaders(headers) });
 }
 
 /**
@@ -118,7 +119,7 @@ function fileWordsAnswer(code: unknown, status: number): NextResponse {
   const known = code === "no_chat" ? "no_file" : typeof code === "string" ? code : "";
   return new NextResponse(fileWords(known), {
     status,
-    headers: { ...NO_STORE, "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+    headers: fileHeaders({ ...NO_STORE, "Content-Type": "text/plain; charset=utf-8" }),
   });
 }
 

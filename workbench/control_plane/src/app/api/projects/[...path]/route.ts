@@ -21,6 +21,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/lib/gateway";
 import { refuseUnsafePath } from "@/lib/gatewayPath";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 export const dynamic = "force-dynamic";
 
@@ -124,7 +125,7 @@ async function forward(
     // reads the header off the PROXY response and not off the gateway's.
     const noSniff = res.headers.get("x-content-type-options");
     if (noSniff) headers["X-Content-Type-Options"] = noSniff;
-    return new NextResponse(buf, { status: res.status, headers });
+    return new NextResponse(buf, { status: res.status, headers: fileHeaders(headers) });
   } catch (err) {
     return NextResponse.json(
       { detail: `Projects gateway unreachable: ${String(err)}` },

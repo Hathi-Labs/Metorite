@@ -13,6 +13,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/lib/gateway";
 import { refuseUnsafePath } from "@/lib/gatewayPath";
 import { artifactViewUrl, rendersAsPage } from "@/lib/artifactKind";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 export const dynamic = "force-dynamic";
 
@@ -78,7 +79,7 @@ export async function GET(
     if (contentDisposition) headers["Content-Disposition"] = contentDisposition;
     if (contentLength) headers["Content-Length"] = contentLength;
 
-    return new NextResponse(res.body, { status: 200, headers });
+    return new NextResponse(res.body, { status: 200, headers: fileHeaders(headers) });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 503 });
   }

@@ -175,6 +175,18 @@ def test_the_minimise_step_deletes_every_push_subscription() -> None:
     assert "DELETE FROM public.push_subscriptions;" in code
 
 
+def test_the_minimise_step_deletes_the_company_details() -> None:
+    """OI-6a (task 7092): the details hold a bank account, and the copy goes to
+    a developer's PC. The SQL names the key of the store, so a new name of the
+    key fails here. The behaviour is proven in ``test_staging_minimise_r8.py``."""
+    from gateway.document_details import SETTING_KEY
+
+    sql = (_ROOT / "infra/staging/minimise.sql").read_text(encoding="utf-8")
+    body = sql.split("-- 6. Nothing credential-shaped is left.", 1)[0]
+    code = [ln.strip() for ln in body.splitlines() if not ln.lstrip().startswith("--")]
+    assert f"DELETE FROM public.org_settings WHERE key = '{SETTING_KEY}';" in code
+
+
 def test_a_tenant_cannot_set_the_slugs() -> None:
     """The name decides whose data leaves the production box."""
     from acb_common.env_guard import is_platform_env
