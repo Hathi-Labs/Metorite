@@ -543,6 +543,7 @@ export async function buildScreenVendors(root: string = ROOT, only?: readonly st
       const worker = !kit && v.worker ? classicWorker(readFileSync(path.join(pkgDir, v.worker), "utf8")) : null;
       const provides = v.provides ?? [];
       const entry =
+        (v.patch ? `import ${JSON.stringify(path.join(root, v.patch))};\n` : "") +
         provides.map((p, i) => `import * as p${i} from ${JSON.stringify(p)};\n`).join("") +
         `import * as m from ${JSON.stringify(from)};\n` +
         (worker === null

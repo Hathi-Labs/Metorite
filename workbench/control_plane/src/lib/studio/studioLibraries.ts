@@ -63,6 +63,8 @@ export const LIBRARY_USE: Readonly<Record<string, string>> = Object.freeze({
   jsbarcode: "barcodes",
   signature_pad: "signatures",
   zustand: "shared state",
+  "@tiptap/react": "a text editor",
+  "@tiptap/starter-kit": "text formats",
   // STU-MAPS MAPS-1a D3: dark behind the `studio_maps` fact.
   "maplibre-gl": "the map engine",
   "@cc/ui/maps": "maps",

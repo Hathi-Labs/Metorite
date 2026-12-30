@@ -512,7 +512,7 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     # ART-5: a record shows a picture through a select option. No field holds a graphic name.
     assert "add NO field for it" in tp._STUDIO_ART_RULES
     libs = _vendor_specs()
-    assert len(libs) == 40 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
+    assert len(libs) == 42 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
     # STU-LIB-2 (task 7367): the rules name no library. They send Mira to the list, which holds each one.
     assert 'studio_describe(part="libraries")' in rules
     from acb_playbook.kit_zip import screen_imports

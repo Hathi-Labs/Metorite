@@ -6,7 +6,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 
-import { Editor, getSchema, type AnyExtension } from "@tiptap/core";
+import { Editor, Node, getSchema, type AnyExtension } from "@tiptap/core";
 import { Fragment, Slice, type Schema } from "@tiptap/pm/model";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { describe, expect, it, vi } from "vitest";
@@ -170,5 +170,25 @@ describe("each editor of the app", () => {
     for (const list of [knowledgeExtensions(), signatureExtensions(), mailExtensions()]) {
       expect(list.map((e) => e.name)).toContain("pasteGuard");
     }
+  });
+});
+
+describe("the plain rule, for an editor that a screen of Studio builds", () => {
+  const Own = Node.create({
+    name: "own",
+    group: "block",
+    addAttributes: () => ({
+      state: { default: null },
+      data: { default: null, validate: () => undefined },
+    }),
+  });
+  const schema = getSchema([...mailExtensions().filter((e) => e.name !== "pasteGuard"), Own]);
+  guardSchema(schema, true);
+
+  it("gives an unknown attribute a plain value rule, and keeps a declared one", () => {
+    const own = checked(schema.nodes.own);
+    expect(() => own.checkAttrs({ state: { onerror: "x" } })).toThrow(RangeError);
+    expect(() => own.checkAttrs({ state: "open" })).not.toThrow();
+    expect(() => own.checkAttrs({ data: { a: 1 } })).not.toThrow();
   });
 });

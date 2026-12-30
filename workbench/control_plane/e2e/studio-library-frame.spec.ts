@@ -201,6 +201,39 @@ const OLDER = lines(
   "}",
 );
 
+// Task 7378. A rich text field of an app: type, format, paste, save through the door, and show the saved text.
+const EDITOR = lines(
+  'import { useState } from "react";',
+  'import { useEditor, EditorContent } from "@tiptap/react";',
+  'import StarterKit from "@tiptap/starter-kit";',
+  'import { Button } from "@cc/ui/blocks";',
+  "",
+  "function Saved({ doc }) {",
+  "  const view = useEditor({ extensions: [StarterKit], content: doc, editable: false });",
+  '  return <div data-saved="" className="rounded border border-border p-2"><EditorContent editor={view} /></div>;',
+  "}",
+  "",
+  "export default function Note({ door }) {",
+  '  const editor = useEditor({ extensions: [StarterKit.configure({ link: { openOnClick: false } })], content: "<p>Start</p>" });',
+  "  const [doc, setDoc] = useState(null);",
+  "  const save = async () => {",
+  '    await door.run("object:note.create", { data: { body: JSON.stringify(editor.getJSON()) } });',
+  '    const rows = await door.read({ action: "object:note.list" });',
+  "    setDoc(JSON.parse(rows[rows.length - 1].body));",
+  "  };",
+  "  return (",
+  '    <div className="flex flex-col gap-2 p-3 text-xs text-foreground">',
+  '      <div className="flex gap-2">',
+  '        <Button data-bold="" onClick={() => editor.chain().focus().toggleBold().run()}>Bold</Button>',
+  '        <Button data-save="" onClick={save}>Save</Button>',
+  "      </div>",
+  '      <div data-edit="" className="rounded border border-border bg-card p-2"><EditorContent editor={editor} /></div>',
+  "      {doc && <Saved doc={doc} />}",
+  "    </div>",
+  "  );",
+  "}",
+);
+
 // WebGL for drei. `test.use` replaces the launch options of the project, so the browser path comes too.
 test.use({
   launchOptions: {
@@ -224,6 +257,45 @@ async function shot(page: Page, name: string): Promise<void> {
 type Act = (page: Page, frame: Frame) => Promise<void>;
 
 const CASES: [string, Record<string, string>, Act][] = [
+  [
+    "editor",
+    EDITOR,
+    async (_page, frame) => {
+      const body = frame.locator("[data-edit] .ProseMirror");
+      await body.click();
+      await _page.keyboard.press("Control+a");
+      await _page.keyboard.type("## Visit notes");
+      await _page.keyboard.press("Enter");
+      await _page.keyboard.type("Pump is ");
+      await frame.locator("[data-bold]").click();
+      await _page.keyboard.type("fixed");
+      await _page.keyboard.press("Enter");
+      const paste = (html: string) => body.evaluate((el, h) => {
+        const data = new DataTransfer();
+        data.setData("text/html", h);
+        data.setData("text/plain", "plain");
+        el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      }, html);
+      await paste('<p><em>Pasted</em> line<img src="x" onerror="window.__x=1"><script>window.__x=1</script></p>');
+      await _page.keyboard.press("Enter");
+      // A forged slice: the list start is not a number, so the guard refuses the wrapper.
+      await paste(`<li data-pm-slice='0 0 ["orderedList",{"start":"javascript:1"},"listItem",null]'><p>forged</p></li>`);
+      await expect(body).toContainText("forged");
+      await expect(body.locator("ol[start='javascript:1']")).toHaveCount(0);
+      await expect(body.locator("h2")).toHaveText("Visit notes");
+      await expect(body.locator("strong")).toHaveText("fixed");
+      await expect(body.locator("em")).toHaveText("Pasted");
+      await expect(body.locator("img:not(.ProseMirror-separator)")).toHaveCount(0);
+      // The bridge sheet gives a heading its size, and a list its marks.
+      expect(await style(frame, "[data-edit] h2", "font-weight")).toBe("600");
+      await frame.locator("[data-save]").click();
+      const saved = frame.locator("[data-saved] .ProseMirror");
+      await expect(saved.locator("h2")).toHaveText("Visit notes");
+      await expect(saved.locator("strong")).toHaveText("fixed");
+      await expect(saved).toHaveAttribute("contenteditable", "false");
+      expect(await frame.evaluate(() => (window as unknown as { __x?: number }).__x ?? 0)).toBe(0);
+    },
+  ],
   [
     "text",
     TEXT,
@@ -306,7 +378,9 @@ for (const [name, screen, act] of CASES) {
   for (const mode of ["light", "dark"] as const) {
     test(`${name} works in the sealed frame (${mode})`, async ({ page }) => {
       test.setTimeout(180_000);
-      const { run, frame } = await open(page, screen, mode);
+      // Task 7378: the editor screen saves, so it gets the test door with one object.
+      const objects = name === "editor" ? { note: [{ key: "body", type: "longText", label: "Body" }] } : undefined;
+      const { run, frame } = await open(page, screen, mode, objects);
       await expect(frame.locator("#c-none, body > *").first()).toBeAttached({ timeout: 60_000 });
       await page.locator("#c-flow iframe").scrollIntoViewIfNeeded();
       await act(page, frame);

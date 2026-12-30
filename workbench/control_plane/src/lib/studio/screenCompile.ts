@@ -105,6 +105,8 @@ export interface ScreenVendor {
    * may not import one. A library that reads one `needs` this entry.
    */
   provides?: readonly string[];
+  /** A repo file that the vendor file runs before the package, relative to `workbench/control_plane` (task 7378). */
+  patch?: string;
   /**
    * STU-LIB-1 (task 7366). A repo stylesheet that follows {@link ScreenVendor.css}, relative to `workbench/control_plane`.
    * It points the colours of the package at the app tokens. With a bridge, both sheets go into the `components`
@@ -142,8 +144,7 @@ export const SCREEN_VENDOR_IMPORTS: readonly ScreenVendor[] = Object.freeze([
   // STU-LIB-1. Node and line diagrams. The bridge points the colours of the React Flow sheet at the app tokens.
   { spec: "@xyflow/react", version: "12.11.2", needs: [], css: "dist/style.css", bridge: "src/lib/studio/kit/xyflow-bridge.css" },
   { spec: "@dagrejs/dagre", version: "3.1.5", needs: [] },
-  // STU-LIB-2 (task 7367). `libraryHints.ts` holds the one line of use for each library. No tiptap: the version of
-  // the app has two known advisories (GHSA-j95f-988m-3j2f, GHSA-cp6q-959q-f8rh).
+  // STU-LIB-2 (task 7367). `libraryHints.ts` holds the one line of use for each library.
   { spec: "motion/react", version: "14.14.0", needs: [] },
   // One FullCalendar engine for the page. The plugins and the React part read `core` and its subpaths from the frame.
   {
@@ -179,6 +180,17 @@ export const SCREEN_VENDOR_IMPORTS: readonly ScreenVendor[] = Object.freeze([
   { spec: "jsbarcode", version: "3.12.3", needs: [] },
   { spec: "signature_pad", version: "5.1.12", needs: [] },
   { spec: "zustand", version: "5.1.0", needs: [] },
+  // Task 7378. The rich text editor. `react` holds the one Tiptap core and ProseMirror of the frame, and the
+  // starter kit reads them. `kit/tiptap-guard.ts` puts the paste guard on each editor of the frame.
+  {
+    spec: "@tiptap/react", version: "3.30.6", needs: [], patch: "src/lib/studio/kit/tiptap-guard.ts",
+    bridge: "src/lib/studio/kit/tiptap-bridge.css",
+    provides: [
+      "@tiptap/core", "@tiptap/core/jsx-runtime", "@tiptap/pm/dropcursor", "@tiptap/pm/gapcursor",
+      "@tiptap/pm/history", "@tiptap/pm/model", "@tiptap/pm/state", "@tiptap/pm/view",
+    ],
+  },
+  { spec: "@tiptap/starter-kit", version: "3.30.6", needs: ["@tiptap/react"] },
   // STU-MAPS MAPS-1a D3 (task 6291), dark behind the `studio_maps` fact. The engine, with its worker and its CSS, and
   // the one map part for a screen (`kit/maps.tsx`, a build of `components/ui/MapView.tsx`).
   { spec: "maplibre-gl", version: "6.22.0", needs: [], dark: "maps" as const, css: "dist/maplibre-gl.css", worker: "dist/maplibre-gl-worker.mjs" },

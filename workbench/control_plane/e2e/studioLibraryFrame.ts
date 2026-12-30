@@ -31,17 +31,22 @@ import { createElement as h } from "react";
 import { createRoot } from "react-dom/client";
 import { ThemeProvider } from "next-themes";
 import CustomScreen, { ScreenCellBoundary } from "@/components/studio/CustomScreen";
+import { useScreenAsk } from "@/components/studio/ScreenAskCard";
 import { makeSampleDoor } from "@/lib/studio/sampleDoor";
+import { makeTestDoor } from "@/lib/studio/sampleRows";
 import { __setStudioCodeFirstForTests } from "@/lib/shell/shellPrefs";
 
 const H = window.__harness;
 __setStudioCodeFirstForTests(true);
-const door = makeSampleDoor(undefined, undefined, 5);
+// With H.objects, the test door of the IDE: a write runs on memory at once, so a screen can save (task 7378).
+const door = H.objects ? makeTestDoor("p:t", H.objects) : makeSampleDoor(undefined, undefined, 5);
 const navigate = () => undefined;
 function Page() {
+  // The write path of the test view of the IDE, as Stage.tsx wires it.
+  const ask = useScreenAsk(door);
   return h("div", { className: "p-3", style: { maxWidth: 1000 } },
     h("section", { id: "c-flow", className: "rounded-xl border border-border bg-card p-3" },
-      h(ScreenCellBoundary, null, h(CustomScreen, { screenId: "flow", files: H.files, door, onNavigate: navigate, author: true }))));
+      h(ScreenCellBoundary, null, h(CustomScreen, { screenId: "flow", files: H.files, door, onNavigate: navigate, author: true, onAsk: H.objects ? ask.onAsk : undefined }))));
 }
 createRoot(document.getElementById("root")).render(
   h(ThemeProvider, { attribute: "class", defaultTheme: H.mode, forcedTheme: H.mode, enableSystem: false }, h(Page)),
@@ -104,7 +109,9 @@ export interface Run {
   outside: string[];
 }
 
-export async function open(page: Page, screen: Record<string, string>, mode: "light" | "dark"): Promise<{ run: Run; frame: Frame }> {
+export async function open(
+  page: Page, screen: Record<string, string>, mode: "light" | "dark", objects?: Record<string, unknown[]>,
+): Promise<{ run: Run; frame: Frame }> {
   const run: Run = { errors: [], warnings: [], vendors: [], outside: [] };
   page.on("pageerror", (e) => run.errors.push(e.message));
   page.on("console", (m) => {
@@ -121,7 +128,7 @@ export async function open(page: Page, screen: Record<string, string>, mode: "li
   await page.route(`${ORIGIN}/**`, async (route) => {
     const u = new URL(route.request().url());
     if (u.pathname === "/") {
-      const data = JSON.stringify({ files: screen, mode }).replace(/</g, "\\u003c");
+      const data = JSON.stringify({ files: screen, mode, objects }).replace(/</g, "\\u003c");
       const html =
         `<!doctype html><html class="${mode}"><head><meta charset="utf-8">` +
         `<link rel="icon" href="data:,">` +

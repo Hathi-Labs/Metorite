@@ -2433,9 +2433,17 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 
 - **The list on demand.** Mira reads it with `studio_describe(part="libraries")`. The pack rules and the refusal of an import name that call, and no library. `lib/studio/libraryHints.ts` holds the one line for each library.
 - **One seam.** A vendor file says that it is an ES module, so a default import works. It shares a package only at the same version. `provides` registers the subpaths of FullCalendar and Konva for the other files.
-- **Not taken.** tiptap, because the version of the app has two known advisories. It can join after the app moves to tiptap 3.31 or later.
+- **Not taken then.** tiptap, because the version of the app had known advisories. STU-LIB-3 adds it.
 - **echarts is version 6.** The app keeps version 5, which has a known advisory.
 - **Fences.** `screenVendors.test.ts` and `e2e/studio-library-frame.spec.ts`.
+
+**STU-LIB-3 (task 7378).** 🔨 **BUILT** (2026-12-31, branch `stu-lib-3b`), dark behind `STUDIO_CODE_FIRST_ORGS`. A screen can build a rich text field.
+
+- **Libraries.** `@tiptap/react` and `@tiptap/starter-kit`, both 3.30.6 and MIT. No paid part and no part that needs a server.
+- **One core.** The vendor file of `@tiptap/react` holds Tiptap and ProseMirror for the frame. The starter kit reads them.
+- **Paste guard.** `kit/tiptap-guard.ts` adds `PasteGuard` to each editor of the frame (GHSA-c8x8-7fp4-3x9w).
+- **Saved text.** A screen saves `editor.getJSON()` and shows it with a read-only editor. It never sets HTML into the page.
+- **Fences.** `screenVendors.test.ts`, `pasteGuard.test.ts` and `e2e/studio-library-frame.spec.ts`.
 
 ### Group BRAIN — Studio apps join the company brain (task 6529)
 

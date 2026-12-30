@@ -51,7 +51,7 @@ const OPEN = [
   "@fullcalendar/daygrid", "@fullcalendar/timegrid", "@fullcalendar/list", "@fullcalendar/interaction",
   "react-day-picker", "react-grid-layout", "react-resizable-panels", "echarts", "konva", "react-konva",
   "@tanstack/react-virtual", "cmdk", "embla-carousel-react", "react-markdown", "remark-gfm", "fuse.js", "qrcode",
-  "jsbarcode", "signature_pad", "zustand",
+  "jsbarcode", "signature_pad", "zustand", "@tiptap/react", "@tiptap/starter-kit",
 ];
 const node = esbuild as unknown as Parameters<typeof compileWithEsbuild>[0];
 const screen = (index: string): ScreenFiles => ({ "index.tsx": index });
@@ -408,4 +408,18 @@ describe("the vendor files of the map", () => {
     expect(kitSourceVersion(ROOT, own.filter((f) => f !== "src/components/ui/MapView.tsx"))).not.toBe(kit.version);
     expect(kit.sha256).toBe(createHash("sha256").update(kit.js).digest("hex"));
   }, 120_000);
+});
+
+// Task 7378. The rich text editor of a screen: one core for the frame, and the paste guard in the same file.
+describe("the text editor of a screen", () => {
+  it("puts the paste guard and the one Tiptap core in the file of @tiptap/react", async () => {
+    const built = await buildScreenVendors(ROOT, ["@tiptap/react", "@tiptap/starter-kit"]);
+    const [react, kit] = built.map((v) => v.inputs);
+    expect(react).toContain("src/lib/studio/kit/tiptap-guard.ts");
+    expect(react).toContain("src/lib/editor/pasteGuard.ts");
+    const core = /node_modules\/(@tiptap\/core|prosemirror-(state|model|view))\//;
+    expect(react.some((f) => core.test(f))).toBe(true);
+    // A second copy makes two plugin keys and two schemas, and the guard would miss the editor.
+    expect(kit.filter((f) => core.test(f))).toEqual([]);
+  }, 60_000);
 });

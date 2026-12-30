@@ -45,4 +45,6 @@ export const LIBRARY_HINT: Readonly<Record<string, string>> = Object.freeze({
   jsbarcode: 'Barcode. import JsBarcode from "jsbarcode", then draw into an <svg> ref.',
   signature_pad: 'Signature. import SignaturePad from "signature_pad". First set canvas.width to canvas.offsetWidth.',
   zustand: 'Shared state. import { create } from "zustand".',
+  "@tiptap/react": "Rich text: useEditor, EditorContent. Save editor.getJSON(). Show it with editable: false. Never set HTML into the page.",
+  "@tiptap/starter-kit": 'import StarterKit from "@tiptap/starter-kit". Bold, headings, lists, links. No tables or images.',
 });

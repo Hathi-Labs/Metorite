@@ -51,11 +51,13 @@ type Checked = { checkAttrs: (values: unknown) => void };
 export const checked = (type: unknown): Checked => type as Checked;
 
 /** Give each attribute of this schema its rule. */
-export function guardSchema(schema: Schema): void {
+export function guardSchema(schema: Schema, plain = false): void {
   for (const type of [...Object.values(schema.nodes), ...Object.values(schema.marks)]) {
     const attrs = (type as unknown as { attrs?: Record<string, { validate?: Rule }> }).attrs ?? {};
     for (const [name, attr] of Object.entries(attrs)) {
-      if (Object.hasOwn(ATTRIBUTE_RULES, name)) attr.validate = ATTRIBUTE_RULES[name];
+      // A declared rule stays. `plain` is for a schema with attributes that this table does not know.
+      const rule = Object.hasOwn(ATTRIBUTE_RULES, name) ? ATTRIBUTE_RULES[name] : plain ? text : undefined;
+      attr.validate ??= rule;
     }
   }
   // A copy of a node with only default attributes writes `null` for them in the
@@ -118,8 +120,11 @@ export function pasteGuardPlugin(): Plugin {
 export const PasteGuard = Extension.create({
   name: "pasteGuard",
   priority: 1,
+  addOptions() {
+    return { plain: false };
+  },
   onBeforeCreate() {
-    guardSchema(this.editor.schema);
+    guardSchema(this.editor.schema, this.options.plain);
   },
   addProseMirrorPlugins() {
     return [pasteGuardPlugin()];

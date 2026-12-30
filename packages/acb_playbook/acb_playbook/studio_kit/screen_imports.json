@@ -260,6 +260,20 @@
       "version": "5.1.0",
       "needs": [],
       "use": "Shared state. import { create } from \"zustand\"."
+    },
+    {
+      "spec": "@tiptap/react",
+      "version": "3.30.6",
+      "needs": [],
+      "use": "Rich text: useEditor, EditorContent. Save editor.getJSON(). Show it with editable: false. Never set HTML into the page."
+    },
+    {
+      "spec": "@tiptap/starter-kit",
+      "version": "3.30.6",
+      "needs": [
+        "@tiptap/react"
+      ],
+      "use": "import StarterKit from \"@tiptap/starter-kit\". Bold, headings, lists, links. No tables or images."
     }
   ],
   "dark_vendors": [
@@ -457,6 +471,8 @@
       "jsbarcode": "3.12.3",
       "signature_pad": "5.1.12",
       "zustand": "5.1.0",
+      "@tiptap/react": "3.30.6",
+      "@tiptap/starter-kit": "3.30.6",
       "@types/papaparse": "5.5.2",
       "@types/three": "0.187.0",
       "@types/qrcode": "1.5.6",
