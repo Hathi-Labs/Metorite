@@ -16,6 +16,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/lib/gateway";
 import { refuseUnsafePath } from "@/lib/gatewayPath";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 export const dynamic = "force-dynamic";
 
@@ -100,7 +101,7 @@ async function forward(
       if (disposition) headers["Content-Disposition"] = disposition;
       const noSniff = res.headers.get("x-content-type-options");
       if (noSniff) headers["X-Content-Type-Options"] = noSniff;
-      return new NextResponse(res.body, { status: res.status, headers });
+      return new NextResponse(res.body, { status: res.status, headers: fileHeaders(headers) });
     }
     const buf = await res.arrayBuffer();
     // 204 and every other empty body: no content type to guess at, and
@@ -146,7 +147,7 @@ async function forward(
     // `src/lib/export.test.ts`, the same way the BOM defect was.
     const noSniff = res.headers.get("x-content-type-options");
     if (noSniff) headers["X-Content-Type-Options"] = noSniff;
-    return new NextResponse(buf, { status: res.status, headers });
+    return new NextResponse(buf, { status: res.status, headers: fileHeaders(headers) });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 502 });
   }

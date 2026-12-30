@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -133,6 +134,11 @@ type door struct {
 	gone        []string // the ids of `stored` in each answer to an ingest
 	voices      []voiceBody
 	voiceOrgs   []string
+	directs     []directBody
+	directOrgs  []string
+	person      string        // the answer of the direct door. Empty is `linked`
+	directGives int           // the status of the direct door. Zero is 200
+	directGate  chan struct{} // the direct door waits for it when it is set
 	voiceAnswer int           // the status of the voice path. Zero is 200
 	voiceGate   chan struct{} // the voice path waits for it when it is set
 }
@@ -165,6 +171,7 @@ func newDoor(t *testing.T, answer int) *door {
 		status := int(d.answer.Load())
 		said := stored{Stored: []string{}}
 		var gate chan struct{}
+		var direct *directAnswer
 		d.mu.Lock()
 		switch req.URL.Path {
 		case ingestPath:
@@ -178,6 +185,14 @@ func newDoor(t *testing.T, answer int) *door {
 			}
 			said.Stored, said.Voice = append(said.Stored, d.gone...), d.ask
 			said.Files = d.askFiles
+		case directPath:
+			var one directBody
+			if err := json.Unmarshal(plain, &one); err != nil {
+				t.Error(err)
+			}
+			d.directs, d.directOrgs = append(d.directs, one), append(d.directOrgs, org)
+			direct = &directAnswer{Person: cmp.Or(d.person, "linked")}
+			status, gate = cmp.Or(d.directGives, 200), d.directGate
 		case voicePath:
 			var v voiceBody
 			if err := json.Unmarshal(plain, &v); err != nil {
@@ -207,6 +222,9 @@ func newDoor(t *testing.T, answer int) *door {
 		}
 		text := answerText(status, signature)
 		answer, _ := json.Marshal(said)
+		if direct != nil {
+			answer, _ = json.Marshal(direct)
+		}
 		env, err := k.sealBody(answer, text)
 		if err != nil {
 			t.Error(err)

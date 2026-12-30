@@ -192,7 +192,7 @@ def _render(tmp_path: Path, *, parity: str = "on", signup: str = "true",
             armed: bool = True, marker: bool = False, db: str = "no"):
     from tests.unit import test_aroh_metorite_parity as par
 
-    return par._render_with(tmp_path, parity, "on", armed=armed, signup=signup,
+    return par._render_with(tmp_path, parity, "on", armed=armed, signup=signup, access="on",
                             pre=MARKER if marker else "", db=db)
 
 

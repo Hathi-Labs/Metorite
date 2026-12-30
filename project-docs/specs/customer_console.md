@@ -1121,9 +1121,10 @@ automation seam bound it. `acb_common.chat_agent_label` is the one rule.
 
 **The names.** The email features are `rule_match`, `thread_status`,
 `cold_check`, `sender_pin`, `draft`, `compose_assist`, `draft_consult`,
-`reply_memory`, `voice_profile`, `digest`, `template_fill`, `rules_generate`
-and `insights_screen` (`core.EMAIL_AI_FEATURES`). The five `decide` features
-keep their names. The background jobs bind `email.automation`,
+`reply_memory`, `voice_profile`, `digest`, `template_fill`, `rules_generate`,
+`insights_screen` and `notify` (`core.EMAIL_AI_FEATURES`). The six `decide`
+features keep their names. A `notify` question that rides on another request
+counts under the name of that request. The background jobs bind `email.automation`,
 `whatsapp.automation` and `workflows.automation`. WhatsApp names
 `whatsapp.draft`, `whatsapp.group_summary` and `whatsapp.nudge`. Tasks names
 `tasks.capture_email`. Notes, Shell and the custom apps rely on the backstop.

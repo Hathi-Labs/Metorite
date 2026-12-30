@@ -36,6 +36,7 @@ import {
   gatewayHeaders,
   requireIdentity,
 } from "@/lib/gateway";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 export type ConsentAction = "check" | "approve";
 
@@ -51,7 +52,7 @@ function answer(body: string, status: number, retryAfter?: string | null): NextR
     "Cache-Control": "no-store",
   };
   if (retryAfter) headers["Retry-After"] = retryAfter;
-  return new NextResponse(body, { status, headers });
+  return new NextResponse(body, { status, headers: fileHeaders(headers) });
 }
 
 function refuse(error: string, status: number): NextResponse {
