@@ -17,7 +17,7 @@
  * Fence: `recordQuotes.live.test.tsx`.
  */
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import Icon from "@/components/Icon";
 import { useUndo } from "@/components/UndoProvider";
@@ -56,6 +56,7 @@ import {
   type PartyKey,
   type Quote,
 } from "../lib/quotes";
+import { backTo, fieldNow, focusPart, goTo, inView, keepField, moveFocus, moveView, placeNow, type Field as FieldAt, type Place } from "../lib/quotePlace";
 import type { LineDraft, QuoteDraft, QuoteFormState, QuoteStore } from "../lib/quoteStore";
 import type { DealQuotes } from "../lib/useDealQuotes";
 
@@ -69,6 +70,9 @@ const LABEL = "text-[11px] text-muted-foreground";
 
 /** Longer than the wait of `askBarClearance.ts`. */
 const ROOM_MS = 350;
+/** The way to a refused place, for a member who typed on. */
+const SHOW = "Show the problem";
+const PROBLEM = "crm-quote:problem";
 /** A small act in a line of words. 24 px is the least target size, and a rem gives 21 at compact density. */
 const ACT = "min-h-[24px] text-[11px] underline";
 
@@ -90,15 +94,8 @@ export default function QuoteEditor({ quotes }: { quotes: DealQuotes }) {
   const loaded = state.saved !== null && state.draft !== null;
   // The button that opened the quote is gone, so the title takes the focus.
   useEffect(() => {
-    box.current?.querySelector<HTMLElement>("[data-quote-title]")?.focus();
+    moveFocus(box.current?.querySelector<HTMLElement>("[data-quote-title]"));
   }, [loaded]);
-  // A refused save moves the focus to the place that needs a correction.
-  const seen = useRef(state.invalidCount);
-  useEffect(() => {
-    if (state.invalidCount === seen.current) return;
-    seen.current = state.invalidCount;
-    box.current?.querySelector<HTMLElement>('[aria-invalid="true"], [data-quote-refused]')?.focus();
-  }, [state.invalidCount]);
 
   const back = (
     <Button variant="ghost" size="sm" icon="ArrowLeft" onClick={() => mayLeave(dirty) && store.close()}>
@@ -144,41 +141,95 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
   const box = useRef<HTMLDivElement>(null);
   /** The words for a screen reader after an add or a move. */
   const [said, setSaid] = useState("");
-  /** The control that takes the focus after the next draw: a new line, or a line that moved. */
-  const focusNext = useRef<string | null>(null);
+  /** The control that takes the focus after the next draw, and the one that the member pressed for it. */
+  const focusNext = useRef<{ to: string; from: Element | null } | null>(null);
+  const nextFocus = (to: string) => {
+    focusNext.current = { to, from: document.activeElement };
+  };
   useEffect(() => {
-    if (focusNext.current === null) return;
-    box.current?.querySelector<HTMLElement>(focusNext.current)?.focus();
+    const next = focusNext.current;
     focusNext.current = null;
+    if (next) moveFocus(box.current?.querySelector<HTMLElement>(next.to), { from: next.from });
   }, [draft.lines]);
   const conflictBox = useRef<HTMLDivElement>(null);
   const bar = useRef<HTMLDivElement>(null);
-  const fromBox = useRef(false);
-  /**
-   * Save turns off while it runs, and a button that turns off drops the focus to the page. So the
-   * focus goes to the mark beside it, as its own buttons do (`SaveMark.tsx`). Its live region says
-   * the result.
-   */
-  const focusMark = () => bar.current?.querySelector<HTMLElement>("[data-save-mark]")?.focus();
-  const { conflict, errors } = state;
-  useEffect(() => {
-    if (conflict) conflictBox.current?.focus();
-    // "Keep what I typed" goes away with its box.
-    else if (fromBox.current) focusMark();
-    fromBox.current = false;
-    if (!conflict) return;
-    // The box can turn the card into one scroller, and the room above the Ask bar comes a moment
-    // later (`askBarClearance.ts`). So the box comes into view once more after that.
-    const later = setTimeout(() => conflictBox.current?.scrollIntoView({ block: "nearest" }), ROOM_MS);
-    return () => clearTimeout(later);
-  }, [conflict]);
+  const { conflict, errors, refusal, refusalText, invalidCount } = state;
+  const mark = () => bar.current?.querySelector<HTMLElement>("[data-save-mark]");
+  const title = () => box.current?.querySelector<HTMLElement>("[data-quote-title]");
+  /** The place that the last refusal is about. */
+  const problem = () =>
+    conflictBox.current ?? box.current?.querySelector<HTMLElement>('[aria-invalid="true"], [data-quote-refused]') ?? mark();
+  const showProblem = () => {
+    toast.dismiss(PROBLEM);
+    goTo(problem());
+  };
 
-  // The words of a refusal come after the press, and in a low window they grow under the fold. The
-  // focus stays where it is. A refused field has its own words, and the focus goes to it.
-  const { refusal, refusalText } = state;
+  // ── The place of the member, over an answer (`lib/quotePlace.ts`) ──────────
+  /** The field of the last focus in the form. */
+  const last = useRef<Element | null>(null);
+  const field = useRef<FieldAt | null>(null);
+  /** The place before the box of a 409 came. The box can give the form another scroller. */
+  const place = useRef<Place | null>(null);
+  /** The answer of the member to that box. */
+  const chose = useRef<{ act: "keep" | "theirs"; place: Place | null } | null>(null);
+  // The store calls before React draws, so the old layout still stands here.
+  useEffect(
+    () =>
+      store.subscribe(() => {
+        if (!box.current) return;
+        field.current = fieldNow(box.current);
+        if (store.get().conflict && !conflictBox.current) place.current = placeNow(box.current, last.current);
+      }),
+    [store],
+  );
+  useLayoutEffect(() => {
+    const [own, end] = [field.current, chose.current];
+    field.current = null;
+    if (own) keepField(own);
+    if (conflict || !end || !box.current) return;
+    chose.current = null;
+    const part = backTo(box.current, end.place);
+    // Save is off while it runs, so the mark beside it takes the focus, as after a press of Save.
+    if (end.act === "keep") moveFocus(mark(), { stay: part !== null });
+    else if (part) focusPart(part);
+    else moveFocus(title());
+  }, [state, conflict]);
+  const choose = (act: "keep" | "theirs") => {
+    const form = box.current;
+    if (!form) return;
+    const now = placeNow(form, last.current);
+    chose.current = { act, place: now?.top == null ? place.current ?? now : now };
+  };
+
+  // The answer of a save. It moves the focus or the view by the rule of `lib/quotePlace.ts`. When
+  // it moves nothing and the save bar is not on the screen, a toast says the reason and goes there.
+  const shown = useRef({ conflict, refusal, refusalText, invalidCount });
+  /** The Undo that the member pressed. The box of a 409 can come back by it. */
+  const pressed = useRef<Element | null>(null);
   useEffect(() => {
-    if (refusalText && refusal !== "invalid" && refusal !== "conflict") bar.current?.scrollIntoView({ block: "nearest" });
-  }, [refusal, refusalText]);
+    const was = shown.current;
+    shown.current = { conflict, refusal, refusalText, invalidCount };
+    const from = pressed.current;
+    pressed.current = null;
+    // Another tab of the deal, and back: the words are old, so nothing moves.
+    if (was.conflict === conflict && was.refusalText === refusalText && was.invalidCount === invalidCount) return;
+    if (!conflict && !refusalText) return;
+    const moved = conflict || refusal === "invalid" ? moveFocus(problem(), { from }) : moveView(bar.current);
+    const later = conflict
+      ? // The room above the Ask bar comes a moment after a new scroller (`askBarClearance.ts`).
+        setTimeout(() => {
+          const own = box.current && fieldNow(box.current);
+          if (!moveView(conflictBox.current) && own) keepField(own);
+        }, ROOM_MS)
+      : undefined;
+    const tell = !moved && bar.current !== null && !inView(bar.current);
+    if (tell) toast.show({ key: PROBLEM, variant: "error", title: refusalText, action: { label: SHOW, onClick: showProblem } });
+    return () => {
+      clearTimeout(later);
+      if (tell) toast.dismiss(PROBLEM);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one run for each answer
+  }, [conflict, refusal, refusalText, invalidCount]);
 
   // The Undo of this form goes away with it: it never changes a quote off the screen.
   const offered = useRef(new Set<string>());
@@ -195,6 +246,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
     offered.current.add(key);
     const undo = () => {
       if (!offered.current.has(key)) return;
+      pressed.current = document.activeElement?.closest("button") ?? null;
       if (back()) toast.dismiss(key);
       else toast.show({ key, variant: "error", title: MOVED_ON });
     };
@@ -212,7 +264,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
   const addText = (kind: "section" | "note") => {
     const key = store.addText(kind);
     if (!key) return;
-    focusNext.current = spot(key, "text");
+    nextFocus(spot(key, "text"));
     setSaid(`Added a ${kind} as line ${draft.lines.length + 1}.`);
   };
   const move = (line: LineDraft, at: number, step: 1 | -1) => {
@@ -220,20 +272,29 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
     // The button at the end of the list turns off, so the other one takes the focus.
     const last = to === 0 || to === draft.lines.length - 1;
     const down = last ? step === -1 : step === 1;
-    focusNext.current = spot(line.key, down ? "down" : "up");
+    nextFocus(spot(line.key, down ? "down" : "up"));
     store.move(line.key, step);
     setSaid(`Moved to line ${to + 1} of ${draft.lines.length}.`);
   };
   const remove = (line: LineDraft, at: number) => {
     const name = lineName(line);
     const next = draft.lines[at + 1] ?? draft.lines[at - 1];
-    focusNext.current = next ? spot(next.key, "remove") : "[data-quote-title]";
+    nextFocus(next ? spot(next.key, "remove") : "[data-quote-title]");
     offerUndo(line.key, `Removed ${name}`, `removed ${name}`, store.remove(line.key));
   };
 
   return (
     <>
-      <div ref={box} className="@container min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-3 short:flex-none short:overflow-visible">
+      <div
+        ref={box}
+        data-quote-form=""
+        onFocusCapture={(e) => {
+          last.current = e.target;
+          // The member works on under the box, so that place is the newer one.
+          place.current = null;
+        }}
+        className="@container min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-3 short:flex-none short:overflow-visible"
+      >
         <p className="sr-only" role="status">
           {said}
         </p>
@@ -373,7 +434,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
               <Button
                 size="sm"
                 onClick={() => {
-                  fromBox.current = true;
+                  choose("keep");
                   void action.run({ write: store.keepMine });
                 }}
               >
@@ -383,8 +444,8 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
                 size="sm"
                 variant="secondary"
                 onClick={() => {
+                  choose("theirs");
                   offerUndo("theirs", "The quote shows the saved version now", "used the saved version", store.takeTheirs());
-                  box.current?.querySelector<HTMLElement>("[data-quote-title]")?.focus();
                 }}
               >
                 Use the saved version
@@ -392,17 +453,23 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
             </div>
           </div>
         ) : (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <div data-quote-home="" className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <Button
               disabled={!dirty || state.saving}
               onClick={() => {
                 save();
-                focusMark();
+                // A button that turns off drops the focus to the page. The live region of the mark says the result.
+                moveFocus(mark());
               }}
             >
               Save quote
             </Button>
             <SaveMark action={markOf(state, action, save)} className="w-auto min-w-0" />
+            {refusal === "invalid" ? (
+              <Button variant="text" size="none" className={ACT} onClick={showProblem}>
+                {SHOW}
+              </Button>
+            ) : null}
             {dirty ? (
               <span className="ml-auto">
                 <UnsavedMark label />
@@ -485,7 +552,7 @@ function Line({ line, at, count, stored, currency, dirty, errors, store, onMove,
     const word = line.kind === "section" ? "Section" : "Note";
     const set = (text: string) => store.setLine(line.key, { text });
     return (
-      <li data-line={line.key} className={`rounded-lg border p-3 ${line.kind === "section" ? "border-border bg-secondary/50" : "border-border"}`}>
+      <li data-line={line.key} data-line-id={line.id ?? undefined} className={`rounded-lg border p-3 ${line.kind === "section" ? "border-border bg-secondary/50" : "border-border"}`}>
         <div className="flex items-end justify-between gap-2">
           <label htmlFor={id("text")} className={`${LABEL} pb-1.5`}>
             {word}
@@ -508,7 +575,7 @@ function Line({ line, at, count, stored, currency, dirty, errors, store, onMove,
 
   const item = stored?.kind === "item" ? stored : null;
   return (
-    <li data-line={line.key} className="space-y-2 rounded-lg border border-border p-3">
+    <li data-line={line.key} data-line-id={line.id ?? undefined} className="space-y-2 rounded-lg border border-border p-3">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 pt-0.5">
           <p className="break-words text-xs font-medium text-foreground">{line.name || line.sku}</p>

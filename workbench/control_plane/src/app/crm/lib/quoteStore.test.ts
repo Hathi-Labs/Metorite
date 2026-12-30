@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { leaveAccount, resetAccountLeft } from "@/lib/accountLeave";
 
-import { BAD_DISCOUNT, createQuoteStore, FIX_PLACE, GONE, isDirty, LINE_IS_NEW, MAKE_DOUBT, MAKE_DOUBT_MIRROR, MAKE_DOUBT_OUT, MAKE_LEFT, NO_DATE, NO_RIGHT, OTHER_QUOTE, PRODUCT_GONE, PRODUCT_GONE_TODAY, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT } from "./quoteStore";
+import { BAD_DISCOUNT, createQuoteStore, GONE, isDirty, LINE_IS_NEW, MAKE_DOUBT, MAKE_DOUBT_MIRROR, MAKE_DOUBT_OUT, MAKE_LEFT, NO_DATE, NO_RIGHT, OTHER_QUOTE, PRODUCT_GONE, PRODUCT_GONE_TODAY, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT } from "./quoteStore";
 import { MAKE_UNSURE, MAX_LINES, type ItemLine, type Quote } from "./quotes";
 import type { CatalogProduct } from "./prices";
 
@@ -158,13 +158,30 @@ describe("a save", () => {
     const b = keys(store)[1];
     store.setLine(b, { qty: "0" });
     script.push(refusal(422, "x", "The gateway says why.", field));
-    expect(await failed(store.save())).toBe(FIX_PLACE);
+    expect(await failed(store.save())).toBe("Not saved. The gateway says why.");
     expect(store.get().errors).toEqual({ [`${b}.${part}`]: "The gateway says why." });
     expect(store.get().invalidCount).toBe(1);
     store.move(b, -1);
     expect(Object.keys(store.get().errors)).toEqual([`${b}.${part}`]);
-    store.setLine(b, { qty: "2", discount: "" });
+    // Only an edit of that place takes its message away. The place of a whole line is its price.
+    const own = { qty: { qty: "2" }, discount: { discount: "" }, line: { today: true } }[part]!;
+    store.setLine(b, part === "qty" ? { discount: "1" } : { qty: "2" });
+    store.setParty("bill_to", "pin", "411002");
+    store.setDay("quote_date", "2027-03-11");
+    expect([Object.keys(store.get().errors), store.get().refusal]).toEqual([[`${b}.${part}`], "invalid"]);
+    store.setLine(b, own);
     expect([store.get().errors, store.get().refusal]).toEqual([{}, null]);
+  });
+
+  it("a new date of the quote keeps the message of the other date", async () => {
+    const store = await opened();
+    store.setDay("valid_until", "2027-01-01");
+    script.push(refusal(422, "x", "Why.", "valid_until"));
+    await failed(store.save());
+    store.setDay("quote_date", "2026-12-01");
+    expect(store.get().errors).toEqual({ valid_until: "Why." });
+    store.setDay("valid_until", "2027-06-01");
+    expect(store.get().errors).toEqual({});
   });
 
   it.each(["bill_to.pin", "ship_to.gstin", "valid_until", "lines"])("keeps the place %s", async (field) => {

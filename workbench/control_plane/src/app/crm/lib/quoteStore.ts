@@ -100,7 +100,6 @@ export type QuoteFormState = {
 export const SAVE_UNSURE =
   "The server did not answer, so the save may have landed. What you typed is still here. Try again to make sure.";
 export const SAVE_FAILED = "Not saved. What you typed is still here. Try again.";
-export const FIX_PLACE = "Not saved. Correct the marked place, then save again.";
 export const CHANGED = "Not saved. This quote changed after you opened it.";
 export const CHANGED_UNREAD =
   "Not saved. This quote changed after you opened it, and we cannot read the new version now. What you typed is still here. Try again.";
@@ -346,7 +345,10 @@ export function createQuoteStore(dealId: string): QuoteStore {
     }
   };
 
-  /** An edit clears the message of its own place, and the reason of the last refusal with it. */
+  /**
+   * An edit clears the message of its own place only, and the reason of the last refusal with it. A
+   * message that goes away by another edit hides a value that the gateway refused.
+   */
   const edit = (draft: QuoteDraft, clears: (place: string) => boolean) => {
     const errors = Object.fromEntries(Object.entries(state.errors).filter(([place]) => !clears(place)));
     const mended = state.refusal === "invalid" && Object.keys(errors).length === 0;
@@ -366,7 +368,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
     return new Error(words);
   };
   const invalid = (place: string, words: string) =>
-    refuse("invalid", FIX_PLACE, { errors: { [place]: words }, invalidCount: state.invalidCount + 1 });
+    refuse("invalid", `Not saved. ${words}`, { errors: { [place]: words }, invalidCount: state.invalidCount + 1 });
 
   /** `lines.3.qty` as the place of the form: `<key of that line>.qty`. */
   const placeOf = (field: string, sent: QuoteDraft): string => {
@@ -515,7 +517,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
       return id;
     },
     setDay: (name, value) => {
-      if (state.draft) edit({ ...state.draft, [name]: value }, (p) => p === "quote_date" || p === "valid_until");
+      if (state.draft) edit({ ...state.draft, [name]: value }, (p) => p === name);
     },
     setParty: (side, name, value) => {
       if (state.draft) edit({ ...state.draft, [side]: { ...state.draft[side], [name]: value } }, (p) => p === `${side}.${name}`);
@@ -523,7 +525,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
     setLine: (key, patch) => {
       if (!state.draft) return;
       const lines = state.draft.lines.map((l) => (l.key === key ? { ...l, ...patch } : l));
-      edit({ ...state.draft, lines }, (p) => p === `${key}.line` || Object.keys(patch).some((k) => p === `${key}.${k}`));
+      edit({ ...state.draft, lines }, (p) => Object.keys(patch).some((k) => p === `${key}.${k === "today" ? "line" : k}`));
     },
     addItem: (p) => add({ ...BLANK_LINE, kind: "item", product_id: p.id, sku: p.sku, name: p.name, unit: p.unit, qty: "1" }),
     addText: (kind) => add({ ...BLANK_LINE, kind }),

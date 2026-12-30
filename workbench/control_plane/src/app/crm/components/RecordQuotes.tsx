@@ -36,6 +36,7 @@ import {
   sumText,
   type QuoteRow,
 } from "../lib/quotes";
+import { moveFocus } from "../lib/quotePlace";
 import type { QuoteFormState } from "../lib/quoteStore";
 import type { DealQuotes } from "../lib/useDealQuotes";
 
@@ -142,7 +143,7 @@ export function RecordQuotesView({
     const back = takeBack?.();
     if (!back) return;
     const find = (what: string) => box.current?.querySelector<HTMLElement>(what);
-    (find(`[data-quote-row="${back}"]`) ?? find("[data-quotes-make]"))?.focus();
+    moveFocus(find(`[data-quote-row="${back}"]`) ?? find("[data-quotes-make]"));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as the list comes back
   }, []);
   return (

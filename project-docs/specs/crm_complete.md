@@ -1260,12 +1260,15 @@ A printed or sent version never gives its number again. Today, a new quote takes
 - **⚠️ The limit of the guard.** The Back button of the browser asks nothing, as on each form with `useLeaveGuard`. A command of the command bar that opens another app asks nothing too. Both drop the unsaved lines. When a member loses the right to the CRM during an edit, the page closes and the typed lines go. That rule of the page is older than this form.
 - **A low window.** At a height of 580 px or less (`short:` in `globals.css`), the stage row, the tabs, the form and the save bar share one scroller. While the box of a 409 shows, that limit is 840 px. Both limits come from measurements with each CRM flag on, at widths from 390 to 1440 px. Above them, three whole fields stay in view. A window about 844 px wide and 585 to 620 px high shows two.
 - **Room for the form.** At a height of 740 px or less, an open quote hides the last touch and the tags of the deal. They come back with "All quotes".
-- **A refusal comes into view,** above the Ask bar. The focus stays where it is, also when the member types in a field. The box of a 409 takes the focus.
+- **⚠️ A late answer moves nothing under a member who types.** `lib/quotePlace.ts` holds the one rule. An answer moves the focus or the view only while the focus waits on Save, on its mark, or on nothing. In each other case the refused field keeps its mark, and the save bar says the reason. "Show the problem" goes to the field. When the save bar is off the screen, a toast says the reason and has the same button.
+- **The message of a field goes away only by an edit of that field,** or by the next save. The message of a whole line goes away by its price of today, or with the line.
+- **The place in a long quote.** After the box of a 409, both choices bring the old line back. In one scroller that is the line of the last edit, because the member went to the foot for Save. When the saved version does not have the line, the title takes the focus.
+- **A limit that is older than the quotes.** In a very low window with no open quote, the header of the card leaves little room for the Overview. This slice does not change that.
 - **Each part of the card has its own key.** `RecordPage` draws the parts side by side, and two parts with one key leave old copies on the screen. The live tests of the quotes also run in the whole card with each record flag on.
 - **The focus after a save** goes to the mark beside Save, whose live region says the result. Save is off then, and a button that is off drops the focus.
 - **The product search reads the SKU only,** as the catalog does, and the box says so.
 - **The chat.** The list and the new quote are planned rows for 10g-4 (task 7297). A change and a delete of a quote have no chat tool.
-- **Fences:** `lib/quotes.test.ts` (no arithmetic on a sum), `lib/quoteStore.test.ts`, `lib/quoteGuard.test.ts`, `components/recordQuotes.live.test.tsx` and `test_crm_quotes_r8.py`.
+- **Fences:** `lib/quotes.test.ts` (no arithmetic on a sum), `lib/quoteStore.test.ts`, `lib/quoteGuard.test.ts`, `components/recordQuotes.live.test.tsx` (the rule of a late answer too) and `test_crm_quotes_r8.py`.
 
 **Verify with** the scratch databases up (`scripts/dev_db.sh`). A skip is not a pass.
 `uv run pytest tests/unit/test_crm_quotes_r8.py tests/unit/test_crm_quote_money.py tests/unit/test_crm_recycle_r8.py tests/unit/test_crm_reset_r8.py tests/unit/test_org_purge_tenant.py tests/unit/test_tenant_coverage.py`

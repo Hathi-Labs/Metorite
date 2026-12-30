@@ -11,6 +11,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/components/AccessProvider", () => ({ useAccess: () => ({ access: { email: "asha@example.com" } }) }));
@@ -69,19 +70,23 @@ let id: string;
 
 /** True: the tests run in the whole card of the deal, with each flag of the CRM on. */
 let full = false;
-/** What `page.tsx` gives the card for its flags. The last test of this file reads that page, so no flag is left out. */
-const EVERY_FLAG = { journey: true, tasks: true, map: true, onDelete: () => {}, pipelineName: null };
 const PLACE = { country_code: "IN", state_code: "KA", state_name: "Karnataka", district: "Bengaluru Urban", city: "Whitefield", pin: "560066", lat: 12.97, lng: 77.75, precision: "pin", source: "pin" };
-function Card({ on }: { on: boolean }) {
-  const [tab, setTab] = useState<RecordTab>("overview");
+/** All that `page.tsx` gives the card, with each flag on. A test below reads that page, so no prop is left out. */
+function cardProps(on: boolean, tab: RecordTab, onTab: (tab: RecordTab) => void) {
   const none = () => {};
-  return createElement(RecordSheet, {
-    ...EVERY_FLAG, entity: "deals", id, quotes: on, tab, onTab: setTab, order: ["d0", id, "d999"], onStep: none, onClose: none,
-    record: { id, name: "Showroom", currency: "INR", status_id: "s1", place: PLACE, last_touch: { words: "Call", at: "2027-03-01T00:00:00Z" } },
+  return {
+    journey: true, tasks: true, map: true, quotes: on, onDelete: none, pipelineName: null, labels: null, places: new Map<string, number>(),
+    entity: "deals" as const, id, tab, onTab, order: ["d0", id, "d999"], onStep: none, onClose: none,
+    record: { id, name: "Showroom", currency: "INR", status_id: "s1", place: PLACE, touch: { came_from: "Web form: Showroom", latest: "Web form: Fair", latest_at: "2027-03-01T00:00:00Z" } },
     statuses: [], timeline: [], dealContacts: [], saving: false,
     tags: createElement(RecordTags, { key: `tags:${id}`, entity: "deals", id, all: [], onChanged: none }),
     onPatch: none, onMoveStatus: none, onLog: none, onToggleTask: none, onConvert: none, onSetPrimary: none, onDetach: none, onOpenContact: none,
-  });
+    onNearby: none, related: undefined, callRequest: 0, onOpenRelated: none, onRetryRelated: none, onViewAll: none,
+  };
+}
+function Card({ on }: { on: boolean }) {
+  const [tab, setTab] = useState<RecordTab>("overview");
+  return createElement(RecordSheet, cardProps(on, tab, setTab));
 }
 /** The reads of the other parts of the card. No test here asks for them. */
 function otherRead(url: string): unknown {
@@ -105,6 +110,8 @@ function FlagHost() {
   return createElement(Host, { on: useQuotesFlag() });
 }
 let mode: Reply;
+/** The next answers wait for this. */
+let held: Promise<void> | null = null;
 let said: ReturnType<typeof vi.spyOn>;
 const settle = (ms = 0) => act(async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, ms)); });
 const count = (mark: string) => miniDocument.querySelectorAll(`[${mark}]`).length;
@@ -166,7 +173,7 @@ beforeEach(() => {
   const Watch = class { observe() {} disconnect() {} };
   vi.stubGlobal("ResizeObserver", Watch);
   vi.stubGlobal("MutationObserver", Watch);
-  vi.stubGlobal("getComputedStyle", () => ({ fontSize: "16px" }));
+  vi.stubGlobal("getComputedStyle", () => ({ fontSize: "16px", getPropertyValue: () => "" }));
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     const other = full && method === "GET" ? otherRead(url) : undefined;
@@ -175,6 +182,7 @@ beforeEach(() => {
     if (method === "GET" && /\/deals\/[^/]+\/quotes$/.test(url)) return new Response(JSON.stringify({ quotes: list }), { status: 200 });
     const next = url.endsWith("/crm/mode") ? mode : script.shift();
     if (!next) throw new Error(`no reply is scripted for ${method} ${url}`);
+    if (held) await held;
     if (next instanceof Error) throw next;
     return new Response(next.status === 204 ? null : JSON.stringify(next.body), { status: next.status });
   });
@@ -194,6 +202,7 @@ afterEach(async () => {
 describe.each([["alone", false], ["in the card of the deal, with every flag on", true]])("the quotes %s", (_, whole) => {
 beforeEach(() => {
   full = whole;
+  held = null;
 });
 
 it("draws nothing and sends nothing off the flag", async () => {
@@ -346,21 +355,160 @@ it("moves a line with the keys, keeps the focus on it, and says it", async () =>
   expect(miniDocument.querySelectorAll('[role="status"]').map((s) => s.textContent).join()).toContain("Moved to line 2 of 2.");
 });
 
-it("brings the words of a refused save into view, and leaves the focus in the field", async () => {
-  await openQuote();
-  await type("Quantity of Kite printer, in NOS", "4");
-  // The words in the bar at the moment of the scroll: a scroll before they come shows too little.
-  const seen: string[] = [];
-  const scroll = vi.spyOn(MiniElement.prototype, "scrollIntoView").mockImplementation(function (this: MiniElement) {
-    seen.push(this.querySelector("[data-save-mark]")!.textContent);
+const QTY = "Quantity of Kite printer, in NOS";
+const PIN = '[id="quote-bill_to-pin"]';
+const THEIRS = quote({ updated_by: "ravi@example.com", updated_at: "2027-03-10T11:00:00+00:00", lines: [{ ...LINE, qty: "9" }] });
+const CHANGED_409: Reply = { status: 409, body: { detail: { code: "quote_changed", message: "x", field: null } } };
+/** Each scroll of the form, with the words of the save bar at that moment. */
+function watchScroll() {
+  const seen: { on: MiniElement; bar: string }[] = [];
+  const spy = vi.spyOn(MiniElement.prototype, "scrollIntoView").mockImplementation(function (this: MiniElement) {
+    seen.push({ on: this, bar: miniDocument.querySelector("[data-save-mark]")?.textContent ?? "" });
   });
+  return { seen, stop: () => spy.mockRestore() };
+}
+/** Press Save, and hold the answer. The result lets it come. */
+async function saveAndWait(...replies: Reply[]) {
+  let go = () => {};
+  held = new Promise((done) => (go = done));
+  script.push(...replies);
+  await press("Save quote");
+  return async () => {
+    held = null;
+    await act(async () => go());
+    await settle(80);
+  };
+}
+
+it("brings the words of a refused save into view, while the focus waits at Save", async () => {
+  await openQuote();
+  await type(QTY, "4");
+  const scroll = watchScroll();
   script.push({ status: 403, body: {} });
-  const typing = field("Quantity of Kite printer, in NOS");
-  await act(async () => { button("Save quote")!.press(); typing.focus(); });
-  await settle();
-  scroll.mockRestore();
-  expect(seen).toEqual([expect.stringContaining(NO_RIGHT)]);
-  expect(miniDocument.activeElement).toBe(typing);
+  await press("Save quote");
+  scroll.stop();
+  expect(scroll.seen.map((s) => s.bar)).toEqual([expect.stringContaining(NO_RIGHT)]);
+});
+
+it.each<[string, Reply[], string]>([
+  ["422 on a field", [{ status: 422, body: { detail: { code: "x", message: "Write a quantity over 0.", field: "lines.0.qty" } } }], "Write a quantity over 0."],
+  ["409", [CHANGED_409, { status: 200, body: THEIRS }], "ravi@example.com saved it on"],
+  ["401", [{ status: 401, body: {} }], "You are signed out"],
+  ["403", [{ status: 403, body: {} }], NO_RIGHT],
+  ["404", [{ status: 404, body: {} }], "is not in your CRM now"],
+  ["500", [{ status: 500, body: { detail: { code: "x", message: "" } } }], "Not saved."],
+  ["lost answer", [new TypeError("Failed to fetch")], SAVE_UNSURE],
+  ["save", [{ status: 200, body: quote({ lines: [{ ...LINE, qty: "0" }, NOTE] }) }], "Saved"],
+])("a late %s moves neither the focus nor the view of a member who types on", async (name, replies, words) => {
+  await openQuote();
+  await type(QTY, "0");
+  const come = await saveAndWait(...replies);
+  const pin = miniDocument.querySelector(PIN)!;
+  await act(async () => { pin.focus(); pin.enter("41100"); });
+  const scroll = watchScroll();
+  await come();
+  scroll.stop();
+  expect(scroll.seen).toEqual([]);
+  expect(miniDocument.activeElement).toBe(pin);
+  expect(text()).toContain(words);
+  // The next digit goes where the member types, and the refused field keeps its mark and its value.
+  await act(async () => (miniDocument.activeElement as MiniElement).enter("411002"));
+  expect([field(QTY).value, pin.value]).toEqual(["0", "411002"]);
+  expect(field(QTY).getAttribute("aria-invalid")).toBe(name === "422 on a field" ? "true" : null);
+  if (name === "422 on a field") {
+    expect(miniDocument.querySelectorAll('[role="status"]').some((e) => e.textContent.includes("Not saved. Write a quantity over 0."))).toBe(true);
+    await press("Show the problem");
+    expect(miniDocument.activeElement).toBe(field(QTY));
+    await act(async () => pin.focus());
+  }
+  script.push({ status: 200, body: quote() });
+  await press(name === "409" ? "Keep what I typed and save" : "Save quote");
+  const body = sent.filter((s) => s.method === "PUT").at(-1)!.body as { lines: { qty: string }[]; bill_to: { pin: string } };
+  expect([body.lines[0].qty, body.bill_to.pin]).toEqual(["0", "411002"]);
+});
+
+it("says a problem that is off the screen in a toast, with the way to it", async () => {
+  await openQuote();
+  await type(QTY, "0");
+  const come = await saveAndWait({ status: 422, body: { detail: { code: "x", message: "Write a quantity over 0.", field: "lines.0.qty" } } });
+  await act(async () => miniDocument.querySelector(PIN)!.focus());
+  const low = vi.spyOn(MiniElement.prototype, "getBoundingClientRect").mockReturnValue({ left: 0, right: 100, width: 100, height: 20, top: 1000, bottom: 1020 });
+  await come();
+  low.mockRestore();
+  const toast = [...toasts.values()].find((t) => t.action?.label === "Show the problem")!;
+  expect(toast.title).toBe("Not saved. Write a quantity over 0.");
+  await act(async () => toast.action!.onClick());
+  expect(miniDocument.activeElement).toBe(field(QTY));
+});
+
+/** A layout for the form: each line is 100 high, and *view* scrolls. The box of a 409 can change *view*. */
+function layout(view: () => MiniElement) {
+  vi.stubGlobal("getComputedStyle", (el: MiniElement) => ({ fontSize: "16px", overflowY: el === view() ? "auto" : "visible", getPropertyValue: () => "" }));
+  return vi.spyOn(MiniElement.prototype, "getBoundingClientRect").mockImplementation(function (this: MiniElement) {
+    const all = miniDocument.querySelectorAll("[data-line]");
+    const line = this.closest("[data-line]");
+    const at = line ? all.indexOf(line) * 100 - view().scrollTop : this === view() ? 0 : (/^quote-(date|until)$/.test(this.id) ? -100 : 5000) - view().scrollTop;
+    const height = this === view() ? 300 : line === this ? 100 : 20;
+    return { left: 0, right: 100, width: 100, height, top: at, bottom: at + height };
+  });
+}
+const MANY = Array.from({ length: 30 }, (_, n) => ({ ...LINE, id: `l${n}`, name: `Part ${n}` }));
+const form = () => miniDocument.querySelector("[data-quote-title]")!.closest("[data-quote-form]")!;
+const page = () => miniDocument.querySelector("[data-quote-editor]")!;
+const lineTop = (n: number) => miniDocument.querySelector(`[data-line-id="l${n}"]`)?.getBoundingClientRect().top;
+
+it.each([
+  ["Use the saved version", "one scroller while the box shows"], ["Keep what I typed and save", "one scroller while the box shows"],
+  ["Use the saved version", "one scroller"], ["Keep what I typed and save", "one scroller"],
+  ["Use the saved version", "two scrollers"], ["Keep what I typed and save", "two scrollers"],
+])("%s gives the old place in a long quote back, with %s", async (choice, how) => {
+  await openQuote(quote({ lines: MANY }));
+  const one = () => how === "one scroller" || (how !== "two scrollers" && miniDocument.querySelector("[data-quote-conflict]") !== null);
+  const rects = layout(() => (one() ? page() : form()));
+  const own = field("Quantity of Part 20, in NOS");
+  // The small DOM tells nobody of a focus, and a browser does.
+  await act(async () => { own.focus(); own.dispatchEvent(new MiniEvent("focusin")); });
+  await act(async () => own.enter("7"));
+  (one() ? page() : form()).scrollTop = one() ? 4900 : 1950;
+  script.push(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY }) });
+  await press("Save quote");
+  if (one()) page().scrollTop = 5000;
+  if (how === "one scroller while the box shows") form().scrollTop = 0;
+  script.push({ status: 200, body: quote({ lines: MANY }) });
+  await press(choice);
+  // In one scroller the member had to go to the foot for Save, so the line of the last edit comes back.
+  expect(how === "one scroller" ? lineTop(20) : lineTop(19)).toBe(how === "one scroller" ? 100 : -50);
+  const on = miniDocument.activeElement;
+  if (choice.startsWith("Keep")) expect(on.hasAttribute("data-save-mark")).toBe(true);
+  else expect(on.getAttribute("data-line-id")).toBe(how === "one scroller" ? "l20" : "l19");
+  rects.mockRestore();
+});
+
+it("goes to the title when the saved version does not have the line", async () => {
+  await openQuote(quote({ lines: MANY }));
+  const rects = layout(form);
+  form().scrollTop = 1950;
+  await type("Quantity of Part 20, in NOS", "7");
+  script.push(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY.slice(0, 5) }) });
+  await press("Save quote");
+  await press("Use the saved version");
+  expect(miniDocument.activeElement.hasAttribute("data-quote-title")).toBe(true);
+  rects.mockRestore();
+});
+
+it("keeps the field of a member who types on in its place, when the box of a 409 changes the scroller", async () => {
+  await openQuote(quote({ lines: MANY }));
+  const boxed = () => miniDocument.querySelector("[data-quote-conflict]") !== null;
+  const rects = layout(() => (boxed() ? page() : form()));
+  await type("Quantity of Part 3, in NOS", "7");
+  const come = await saveAndWait(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY }) });
+  const own = field("Quantity of Part 20, in NOS");
+  form().scrollTop = 1950;
+  await act(async () => own.focus());
+  await come();
+  expect(boxed()).toBe(true);
+  expect([page().scrollTop, own.getBoundingClientRect().top, miniDocument.activeElement === own]).toEqual([1950, 50, true]);
+  rects.mockRestore();
 });
 
 it("brings the box of a 409 into view again, after the room above the Ask bar came", async () => {
@@ -567,13 +715,43 @@ it("draws each part of the card once, through a quote, the tabs and the next dea
   expect(parts.map(count)).toEqual([1, 1, 1]);
 });
 
-it("the card of these tests has each flag that the page gives it", () => {
-  const src = readFileSync(join(__dirname, "../page.tsx"), "utf-8");
-  const at = src.indexOf("<RecordSheet");
-  const card = src.slice(at, src.indexOf("</SidePanelMotion>", at));
-  // A prop whose value reads a flag, or the state of one.
-  const flagged = [...card.matchAll(/^ {12}(\w+)=\{([^]*?)\n(?= {12}\S| {10}\S)/gm)].filter((m) => /\w+Flag\b|tags\.on/.test(m[2])).map((m) => m[1]);
-  expect(flagged.filter((p) => p !== "onMoveStatus").sort()).toEqual(["journey", "map", "onDelete", "quotes", "tags", "tasks"]);
+it("the card of these tests has each prop that the page gives it", () => {
+  // Not the props with a flag in their value, because a flag can come under any name. A new prop
+  // of the card is red here until these tests give it too.
+  const file = ts.createSourceFile("page.tsx", readFileSync(join(__dirname, "../page.tsx"), "utf-8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const cards: string[][] = [];
+  const walk = (node: ts.Node) => {
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText() === "RecordSheet")
+      cards.push(node.attributes.properties.map((p) => (ts.isJsxAttribute(p) ? p.name.getText() : `a spread: ${p.getText()}`)));
+    ts.forEachChild(node, walk);
+  };
+  walk(file);
+  expect(cards).toHaveLength(1);
+  expect(Object.keys(cardProps(true, "overview", () => {})).sort()).toEqual(cards[0].sort());
+});
+
+it("draws the touch, and an open quote hides it with the tags on the Overview only", async () => {
+  full = true;
+  await openQuote();
+  const over = (mark: string) => miniDocument.querySelector(`[${mark}]`)!.parentElement!.getAttribute("class");
+  const rows = () => ["data-record-touch", "data-record-tags"].map(over);
+  expect(text()).toContain("Came from: Web form: Showroom");
+  expect(rows()).toEqual(Array(2).fill("contents [@media(max-height:740px)]:hidden"));
+  for (const tab of ["Timeline", "Related", "Fields"]) {
+    await press(tab);
+    expect(rows()).toEqual(["contents", "contents"]);
+  }
+  await press("Overview");
+  await press("All quotes");
+  expect(rows()).toEqual(["contents", "contents"]);
+});
+
+it("no other file of the quotes moves the focus or the view", () => {
+  const files = [...["QuoteEditor.tsx", "RecordQuotes.tsx"].map((f) => join(__dirname, f)),
+    ...readdirSync(join(__dirname, "../lib")).filter((f) => /quote/i.test(f) && !f.includes(".test.") && f !== "quotePlace.ts").map((f) => join(__dirname, "../lib", f))];
+  expect(files.length).toBeGreaterThanOrEqual(6);
+  const moves = files.flatMap((f) => readFileSync(f, "utf-8").split("\n").filter((l) => /\.focus\b|\["focus"\]|scrollIntoView|scrollTo\b|scrollBy|scrollTop|autoFocus/.test(l)));
+  expect(moves).toEqual([]);
 });
 
 it("in a low window the form and its save bar share one scroller", () => {
@@ -581,7 +759,8 @@ it("in a low window the form and its save bar share one scroller", () => {
   // The limits are measured, with each flag of the CRM on: `crm_complete.md`, "10g-2, as built".
   const variant = read("../../globals.css").split("@custom-variant short {")[1].split("\n}\n")[0];
   expect(variant.match(/max-height: \d+px/g)).toEqual(["max-height: 580px", "max-height: 840px"]);
-  expect(variant).toContain("[data-crm-record-page]:has([data-quote-conflict]) *");
+  // The page of the record scrolls, so the rule names it too, not only the parts in it.
+  expect(variant).toContain("&:where([data-crm-record-page]:has([data-quote-conflict]), [data-crm-record-page]:has([data-quote-conflict]) *) {");
   expect(read("QuoteEditor.tsx")).toContain("data-quote-conflict=");
   expect(read("RecordSheet.tsx")).toContain('quoteOpen ? "contents [@media(max-height:740px)]:hidden" : "contents"');
   expect(read("RecordSheet.tsx")).toContain('shown === "overview" && quoteOpen ? "short:overflow-y-auto short:[&>*]:shrink-0"');
@@ -591,7 +770,9 @@ it("in a low window the form and its save bar share one scroller", () => {
   expect(editor).toContain("pb-askbar shrink-0 scroll-mb-[var(--askbar-extra,0px)] short:pb-3!");
   // 24 px at each density. A rem gives 21 px at compact.
   expect(editor).toContain('const ACT = "min-h-[24px]');
-  expect(editor.match(/className=\{ACT\}/g)).toHaveLength(2);
+  expect(editor.match(/className=\{ACT\}/g)).toHaveLength(3);
+  // The box of a 409 stops above the Ask bar.
+  expect(editor.match(/data-quote-conflict=""\s+className="([^"]*)"/)![1].split(" ")).toEqual(expect.arrayContaining(["scroll-mb-[var(--askbar-extra,0px)]", "short:max-h-none"]));
 });
 
 it("each caller of a sign-out or an account change asks first, or has no app page behind it", () => {
