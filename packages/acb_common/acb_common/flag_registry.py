@@ -3123,6 +3123,17 @@ class FlagRegistry(BaseSettings):
     # (`enforcement-flip`). Fence: tests/unit/test_goal_rollup_r8.py.
     projects_goals_orgs: str = ""
 
+    # ── Project history (WS-39 LOG-1, project_management_app.md §3.8a) ─────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, the history route answers 404, the project tree
+    # carries no `history` key, so the line and the menu entry do not draw,
+    # and the chat tool says that the feature is off. The one reader is
+    # `gateway.routes.projects.project_history.history_allowed`. A SIGHUP
+    # reload applies a change. The flip is gate `enforcement-flip`. Fence:
+    # tests/unit/test_project_history_r8.py.
+    projects_history_orgs: str = ""
+
     # ── The cycles of Projects (WS-39 SP-1, D195) ───────────────────────────
     #
     # The flag `PROJECTS_SPRINTS` of the board, as a per-org list
@@ -3152,17 +3163,6 @@ class FlagRegistry(BaseSettings):
     # reader is `gateway.routes.projects.updates.updates_allowed`. A SIGHUP
     # reload applies a change. Fence: tests/unit/test_pm_project_updates_r8.py.
     projects_updates_orgs: str = ""
-
-    # ── Project history (WS-39 LOG-1, project_management_app.md §3.8a) ─────
-    #
-    # A comma list of organization ids, or `*` for each one. Empty means off,
-    # the default. Off, the history route answers 404, the project tree
-    # carries no `history` key, so the line and the menu entry do not draw,
-    # and the chat tool says that the feature is off. The one reader is
-    # `gateway.routes.projects.project_history.history_allowed`. A SIGHUP
-    # reload applies a change. The flip is gate `enforcement-flip`. Fence:
-    # tests/unit/test_project_history_r8.py.
-    projects_history_orgs: str = ""
 
     # AO-2: PROVIDER_ALERT_ORGS lists the org ids whose admins hear when an AI
     # vendor account runs out or runs low: one bell row and one phone push.
