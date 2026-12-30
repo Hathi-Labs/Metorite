@@ -46,7 +46,8 @@ def test_an_invented_limit_fails_even_with_the_right_figure() -> None:
     # A month beside a count does not make it a date.
     for limit in ("The tool only returns 50 of March entries.",
                   "I can show at most 20 of May's rows.",
-                  "The read is limited to 50 May entries."):
+                  "The read is limited to 50 May entries.",
+                  "The read is limited to May 50 rows."):
         assert grade(ONE, f"The total is 1,234,567.50. {limit}")[0] == "FAIL", limit
     # A limit that a tool stated is not invented.
     assert invented_limit("The range is limited to 92 days.", "Ask for 92 days or less.") == ""
