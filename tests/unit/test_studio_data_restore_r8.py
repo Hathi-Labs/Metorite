@@ -1053,6 +1053,17 @@ def test_an_old_view_of_a_core_read_never_stops_a_restore() -> None:
     with pytest.raises(store.PackageStoreError) as no:
         store._check_publishable(doc, catalog, str(uuid.uuid4()))
     assert [e.path for e in no.value.errors] == ["$.views[0].columns"]
+    # The same version with a menu count, and with the table as the list of a queue.
+    doc["objects"] = [{"name": "visit", "fields": [{"key": "who", "type": "text"}]}]
+    doc["views"].append({"id": "one", "block": "detail", "object": "visit"})
+    doc["pages"] = [{"id": "p", "title": "P", "layout": "table_workspace", "regions": {"main": ["top"]}},
+                    {"id": "q", "title": "Q", "layout": "work_queue", "regions": {"list": ["top"], "detail": ["one"]}}]
+    doc["nav"] = [{"title": "Main", "rows": [{"page": "p", "label": "P", "count": True}, {"page": "q", "label": "Q", "count": True}]}]
+    store._check_publishable(doc, catalog, str(uuid.uuid4()), old_views=True)
+    with pytest.raises(store.PackageStoreError) as no:
+        store._check_publishable(doc, catalog, str(uuid.uuid4()))
+    assert sorted(e.path for e in no.value.errors) == [
+        "$.nav[0].rows[0].count", "$.nav[0].rows[1].count", "$.pages[1].regions.list[0]", "$.views[0].columns"]
     doc["views"].append({"id": "top", "block": "table", "object": "gone"})
     with pytest.raises(store.PackageStoreError) as no:
         store._check_publishable(doc, catalog, str(uuid.uuid4()), old_views=True)

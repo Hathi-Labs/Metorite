@@ -16,15 +16,26 @@ vi.mock("@/components/ui/Button", async () => {
   return { default: (p: (typeof buttons)[number]) => { buttons.push(p); return react.createElement("button", { disabled: p.disabled }, p.children as string); } };
 });
 
-import StudioCoreTable, { CORE_PREVIEW_SENTENCE, CoreTablePage } from "@/components/studio/StudioCoreTable";
+/** A failed read. The server render runs no effect, so the real hook never reports one here. */
+const fault = vi.hoisted(() => ({ error: null as string | null }));
+vi.mock("@/lib/useCachedResource", async (orig) => {
+  const real = await orig<typeof import("@/lib/useCachedResource")>();
+  return { ...real, useCachedResource: (...args: Parameters<typeof real.useCachedResource>) => {
+    const got = real.useCachedResource(...args);
+    return fault.error ? { ...got, data: undefined, loading: false, error: fault.error } : got;
+  } };
+});
+
+import StudioCoreTable, { CORE_PREVIEW_SENTENCE, CORE_TOO_BIG_SENTENCE, CoreTablePage } from "@/components/studio/StudioCoreTable";
 import { clearAll, put } from "@/lib/dataCache";
 import { CORE_COLUMNS, CORE_TABLE_PAGE } from "@/lib/studio/coreColumns";
 import { sourceKey, withMeta, type Row, type StudioDataDoor } from "@/lib/studio/dataDoor";
+import { CORE_BIG_SENTENCE, CORE_DENIED_SENTENCE } from "@/lib/studio/realDoor";
 import { makeSampleDoor } from "@/lib/studio/sampleDoor";
 import { makeDraftDoor, makeRefusingDoor, makeTestDoor } from "@/lib/studio/sampleRows";
 import type { ViewCoreTable } from "@/lib/studio/viewBlocks";
 
-beforeEach(() => { clearAll(); buttons.length = 0; });
+beforeEach(() => { fault.error = null; clearAll(); buttons.length = 0; });
 
 const ACTION = "crm.list_deals";
 const pick = (...keys: string[]) => keys.map((k) => CORE_COLUMNS[ACTION].find((c) => c[0] === k)!);
@@ -65,6 +76,15 @@ describe("StudioCoreTable", () => {
     expect(button("Previous")?.disabled).toBe(false);
     seed(1, [], 0);
     expect(draw(1)).toContain("There are no CRM deals that you can see.");
+  });
+  it("a page over the size limit says so and keeps Next, and a refusal shows the sentence of the door with no Next", () => {
+    fault.error = CORE_BIG_SENTENCE;
+    expect(draw(1)).toContain(CORE_TOO_BIG_SENTENCE);
+    expect(button("Next")?.disabled).toBe(false);
+    buttons.length = 0;
+    fault.error = CORE_DENIED_SENTENCE;
+    expect(draw(1)).toContain(CORE_DENIED_SENTENCE);
+    expect(buttons).toHaveLength(0);
   });
   it("a preview says that it has none, and every sample door gives no row", async () => {
     const fields = { visit: [{ key: "title", type: "text" as const }] };

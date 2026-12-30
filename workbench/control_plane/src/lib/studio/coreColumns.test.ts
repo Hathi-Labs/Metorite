@@ -14,6 +14,7 @@ import { checkDraft } from "./draftProblems";
 import { countView, countSourceFor } from "./railCounts";
 import type { ViewDef } from "./manifest";
 import type { PageModel } from "./pageModel";
+import { removeCellGuarded } from "./tabEdit";
 import { CORE_VIEW_SENTENCE, mapView, type ViewMapContext } from "./viewBlocks";
 
 const ACTIONS = [{ id: "deals", uses: "crm.list_deals" }, { id: "deal", uses: "crm.get_deal" }, { id: "jobs", uses: "object:job.list" }];
@@ -106,6 +107,12 @@ describe("the rail and the draft", () => {
     expect(countView(page, [view(), jobs], ACTIONS)?.id).toBe("jobs");
     expect(countSourceFor(page, [view(), jobs], [JOB], ACTIONS)?.action).toBe("object:job.list");
     expect(countSourceFor(page, [view()], [JOB], ACTIONS)).toBeNull();
+  });
+  it("the IDE keeps the last table of the app on a counted page, because a core table gives no count", () => {
+    const cells = [{ view: "jobs" }, { view: "deals" }];
+    const m = { actions: ACTIONS, views: [view(), jobs], pages: [{ id: "p", title: "P", cells }], nav: [{ rows: [{ page: "p", count: true }] }] };
+    expect(removeCellGuarded(m, "p", { tabId: null, index: 0 })).toBe(m);
+    expect(removeCellGuarded(m, "p", { tabId: null, index: 1 })).not.toBe(m);
   });
   it("the quick checks name the faults that the server names, at the same paths", () => {
     const draft = (v: object) => ({ studio: 1, id: "a", name: "A", purpose: "B", objects: [JOB], actions: ACTIONS, views: [view(v)] });

@@ -15,11 +15,15 @@ import { DataGrid } from "@/components/genui/DataGrid";
 import Button from "@/components/ui/Button";
 import { CORE_LIST_WORDS, CORE_TABLE_PAGE, coreCell, coreCellKind, corePageFacts } from "@/lib/studio/coreColumns";
 import { rowsMeta, sourceKey, type Row, type StudioDataDoor } from "@/lib/studio/dataDoor";
+import { CORE_BIG_SENTENCE } from "@/lib/studio/realDoor";
 import type { ViewCoreTable } from "@/lib/studio/viewBlocks";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 /** What a preview says. Its door gives no row, and an empty table would look like an empty CRM. */
 export const CORE_PREVIEW_SENTENCE = "A preview shows no CRM records or project tasks. They show in the live app.";
+
+/** What a page over the size limit of the door says. The door asks for fewer rows, and no app can set that here. */
+export const CORE_TOO_BIG_SENTENCE = "A record on this page is too large to show here. Go to the next page, or open the records in their own app.";
 
 /** True for each door of sample rows. */
 const isPreview = (door: StudioDataDoor): boolean => door.sample === true || door.scope.startsWith("sample");
@@ -44,10 +48,14 @@ export function CoreTablePage({ model, door, page, onPage }: CoreTableProps & { 
   if (preview) return <EmptyState icon="Table" message={model.title} hint={CORE_PREVIEW_SENTENCE} />;
 
   const rows = data ?? [];
-  const facts = corePageFacts(page, rows.length, rowsMeta(data)?.total);
+  // One very large record can stop a page. The next page can still read, so Next stays on.
+  const tooBig = data === undefined && error === CORE_BIG_SENTENCE;
+  const facts = tooBig ? { words: null, hasNext: true } : corePageFacts(page, rows.length, rowsMeta(data)?.total);
   const words = CORE_LIST_WORDS[model.action] ?? "records";
   let body: React.ReactNode;
-  if (data === undefined) {
+  if (tooBig) {
+    body = <EmptyState icon="Table" message={CORE_TOO_BIG_SENTENCE} />;
+  } else if (data === undefined) {
     body = <BoundStatus view={error ? "error" : "loading"} onRetry={refresh} error={error} />;
   } else if (rows.length === 0) {
     body = <EmptyState icon="Inbox" message={page > 1 ? "This page has no rows." : `There are no ${words} that you can see.`} />;
@@ -62,11 +70,12 @@ export function CoreTablePage({ model, door, page, onPage }: CoreTableProps & { 
     );
   }
   return (
-    <section aria-label={model.title} aria-busy={loading || undefined} data-core-table={model.action} className="flex flex-col gap-2">
+    <section aria-label={model.title} aria-busy={loading || undefined} data-core-table={model.action} className="flex min-w-0 flex-col gap-2">
       {body}
+      {/* At the start of the line: a table workspace is wider than a phone, and its end is out of sight there. */}
       {page > 1 || facts.hasNext || facts.words ? (
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {facts.words ? <span role="status" className="mr-auto text-xs text-muted-foreground">{facts.words}</span> : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {facts.words ? <span role="status" className="text-xs text-muted-foreground">{facts.words}</span> : null}
           {page > 1 || facts.hasNext ? (
             <>
               <Button size="sm" variant="secondary" disabled={page === 1} onClick={() => onPage(page - 1)}>Previous</Button>

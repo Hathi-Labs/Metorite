@@ -744,7 +744,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
         return <div className={PANEL}><StudioTree model={model} door={door} /></div>;
       case "core":
         // BRAIN-8b-2: the CRM records or the project tasks that this member can read. A new list starts at page 1.
-        return <div className={PANEL}><StudioCoreTable key={`${door.scope}:${view!.id}:${model.action}`} model={model} door={door} /></div>;
+        return <StudioCoreTable key={`${door.scope}:${view!.id}:${model.action}`} model={model} door={door} />;
       case "code":
         // L1b: one cell, over the door of the app. The route follows the `access` of the package answer (D4).
         // With the client flag off, `renderView` gives null and the cell is the "not built" card.

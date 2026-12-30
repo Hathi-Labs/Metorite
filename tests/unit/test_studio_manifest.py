@@ -3141,6 +3141,15 @@ def test_a_core_table_has_no_bulk_action_and_no_rail_count():
     one(_core_doc(pages=[page], nav=nav), "$.nav[0].rows[0].count", contains="to count")
 
 
+@pytest.mark.parametrize("layout", ["list_detail", "work_queue", "approval_queue"])
+def test_a_core_table_is_never_the_list_of_a_queue(layout):
+    """No row of it opens a record, so the `detail` region would stay empty."""
+    d = _core_doc()
+    d["views"].append({"id": "one", "block": "detail", "object": "visit"})
+    d["pages"] = [{"id": "q", "title": "Q", "layout": layout, "regions": {"list": ["deals"], "detail": ["one"]}}]
+    one(d, "$.pages[0].regions.list[0]", contains="table_workspace")
+
+
 def test_a_core_table_counts_as_an_outside_read():
     """The no-save rule reads the declared actions, so a view names an action and never a list."""
     assert outside_reads(_core_doc()).core is True
