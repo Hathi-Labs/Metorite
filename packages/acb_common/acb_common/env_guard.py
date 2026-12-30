@@ -462,6 +462,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # Task 7226: the orgs whose block also says how to use an answer. It adds text
     # to the context of each turn, so only the operator writes it.
     "CONNECTOR_ANSWER_RULES_ORGS",
+    # Task 7239: the orgs whose local connector answers the box counts. It adds a
+    # Redis write to each call, so only the operator writes it.
+    "CONNECTOR_HEALTH_ORGS",
     # CSY-11: the orgs whose chat connects its MCP servers at the same time,
     # with one retry. It changes the time and the reach of each turn, so only
     # the operator writes it.

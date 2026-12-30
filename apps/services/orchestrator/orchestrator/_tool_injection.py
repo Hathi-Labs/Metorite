@@ -9389,9 +9389,10 @@ async def _count_connectors_left_out(org: str, rows: list[Any], reasons: dict[st
         from gateway import outbound_guard
 
         links = {str(row.name) for row in rows if outbound_guard.is_link_server(row)}
-        for name, reason in reasons.items():
-            if str(name) in links and str(reason) in _NOT_CONNECTED_REASONS:
-                await connector_health.count(org, "not_connected")
+        out = [n for n, reason in reasons.items()
+               if str(n) in links and str(reason) in _NOT_CONNECTED_REASONS]
+        # At the same time, so a slow Redis costs the turn one time limit, not one each.
+        await asyncio.gather(*(connector_health.count(org, "not_connected") for _ in out))
     except Exception as exc:  # the class only
         _log.warning("connector_health.fault", op="left_out", error=type(exc).__name__)
 

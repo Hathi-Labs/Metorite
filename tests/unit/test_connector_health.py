@@ -135,6 +135,31 @@ async def test_a_connector_that_is_not_connected_counts_once_a_turn(counter):
     assert day is not None and day["not_connected"] == 1
 
 
+async def test_left_out_connectors_are_counted_at_the_same_time(monkeypatch):
+    """A slow Redis costs the turn one time limit, not one for each connector."""
+    pytest.importorskip("agent_framework")
+    pytest.importorskip("gateway")
+    from orchestrator import _tool_injection
+
+    inside, most = 0, 0
+
+    async def _slow(org, key):
+        nonlocal inside, most
+        inside += 1
+        most = max(most, inside)
+        await asyncio.sleep(0)
+        inside -= 1
+        return True
+
+    monkeypatch.setattr(ch, "enabled", lambda org: True)
+    monkeypatch.setattr(ch, "count", _slow)
+    names = ["books", "stock", "wages"]
+    await _tool_injection._count_connectors_left_out(
+        ORG, [SimpleNamespace(name=n, transport="link") for n in names],
+        dict.fromkeys(names, "unreachable"))
+    assert most == 3
+
+
 # The wiring: the count through the real gate and the real attach.
 
 
