@@ -22,6 +22,10 @@ and one at a time for a server that answered 429. Such a server also gets
 :data:`SPACE_S` seconds between two requests. The process remembers it for
 :data:`KEEP_S` seconds, so the next turn starts slowly too.
 
+:meth:`Pace.slot` also waits for a busy server BEFORE the call starts, so a
+write has all of its 30 seconds. No request holds a lock while it runs, so a
+server that never answers one call does not stop the next one.
+
 ⚠️ The error that this module writes holds a random mark of the run. A server
 cannot write it, so no text of a server reads as our own failure.
 
@@ -57,6 +61,9 @@ FIRST_WAIT_S = 2.0
 #: The last second of a call at which a request may start. It is below the
 #: ``REQUEST_TIMEOUT_S`` (30) of ``_maf_mcp``, so the last request has time.
 CALL_S = 24.0
+#: The most seconds that a WRITE waits after its timer started. A write that
+#: waits longer does not go out, because a late start can cut its answer off.
+WRITE_WAIT_S = 2.0
 #: The seconds of waits after a 429 that one run gives to one server.
 RUN_WAIT_S = 60.0
 #: How long the process remembers that a server answered 429.
@@ -102,6 +109,14 @@ def _tool_call(request: Any) -> tuple[str, Any] | None:
     return (name, body["id"]) if isinstance(name, str) else None
 
 
+class _NotSent(Exception):
+    """The server is busy for too long, so the call did not start."""
+
+    def __init__(self, failure: OutsideFailure) -> None:
+        super().__init__("not sent")
+        self.failure = failure
+
+
 class Pace:
     """The pace of one server in one run. *reads* says if a tool only reads."""
 
@@ -110,7 +125,6 @@ class Pace:
         self._saw_busy = False
         self._active = 0
         self._waiters: list[asyncio.Future[None]] = []
-        self._turn = asyncio.Lock()
         self._next_at = 0.0
         self._waited = 0.0
         self._mark = secrets.token_hex(12)
@@ -134,7 +148,8 @@ class Pace:
     @contextlib.asynccontextmanager
     async def slot(self) -> AsyncIterator[None]:
         """One place of the gate for one call. The time in the queue does not
-        count for the timeout of the call, because the call starts after it."""
+        count for the timeout of the call, because the call starts after it.
+        A busy server gets its wait here. Raises :class:`_NotSent`."""
         while self._active >= (1 if self.busy else MAX_PARALLEL):
             waiter = asyncio.get_running_loop().create_future()
             self._waiters.append(waiter)
@@ -144,6 +159,7 @@ class Pace:
                 self._waiters.remove(waiter)
         self._active += 1
         try:
+            await self._wait_before_call()
             yield
         finally:
             # No await here, so a Stop of one call always wakes the others.
@@ -152,24 +168,30 @@ class Pace:
                 if not waiter.done():
                     waiter.set_result(None)
 
+    async def _wait_before_call(self) -> None:
+        """Wait until a busy server can take a request, inside the caps."""
+        end = _now() + CALL_S
+        while self.busy and (left := self._next_at - _now()) > 0:
+            # The second between two requests is no wait after a 429.
+            counted = left if left > SPACE_S else 0.0
+            if self._next_at > end or self._waited + counted > RUN_WAIT_S:
+                _log.warning("mcp.busy_not_sent", server=self.server, wait_s=round(left, 1))
+                raise _NotSent(OutsideFailure(
+                    "busy", tries=0, wait_s=math.ceil(min(left, _WAIT_HINT_MAX_S))))
+            self._waited += counted
+            await _sleep(left)
+
     async def _take_turn(self, end: float) -> bool:
-        """Wait for the next free second of a busy server. True with the lock
-        held. False, with no lock, when a request cannot start before *end*."""
-        try:
-            async with asyncio.timeout(max(0.0, end - _now())):
-                await self._turn.acquire()
-        except TimeoutError:
+        """Wait for the next free second of a busy server, and take it. False
+        when a request cannot start before *end*."""
+        while (left := self._next_at - _now()) > 0:
+            if self._next_at > end:
+                return False
+            await _sleep(left)  # another call can take the second first
+        if _now() > end:
             return False
-        try:
-            while (left := self._next_at - _now()) > 0 and self._next_at <= end:
-                await _sleep(left)  # a call in flight can move the time again
-            ready = max(self._next_at, _now()) <= end
-        except BaseException:
-            self._turn.release()
-            raise
-        if not ready:
-            self._turn.release()
-        return ready
+        self._next_at = _now() + SPACE_S
+        return True
 
     async def send(self, inner: Callable[..., Awaitable[Any]], request: Any,
                    *args: Any, **kwargs: Any) -> Any:
@@ -185,16 +207,10 @@ class Pace:
         started = _now()
         end, sent, asked = started + CALL_S, 0, None
         while True:
-            paced = self.busy
-            if paced and not await self._take_turn(end):
+            if self.busy and not await self._take_turn(end if read else started + WRITE_WAIT_S):
                 return self._give_up(request, rid, name, sent, started, write=False,
                                      asked=asked if sent else self._next_at - _now())
-            try:
-                response = await inner(request, *args, **kwargs)
-            finally:
-                if paced:
-                    self._next_at = max(self._next_at, _now() + SPACE_S)
-                    self._turn.release()
+            response = await inner(request, *args, **kwargs)
             if getattr(response, "status_code", 0) != 429:
                 return response
             sent += 1
@@ -228,11 +244,14 @@ class Pace:
                 "message": f"{self._mark} {sent} {seconds} {wait} {int(write)}"}})
 
     def failure(self, exc: BaseException) -> OutsideFailure | None:
-        """The failure that :meth:`_give_up` wrote, when *exc* carries it.
+        """The failure of :meth:`slot`, or the one that :meth:`_give_up` wrote,
+        when *exc* carries it.
 
         A write that met a 429 keeps ``may_have_run``: no rule says that a
         server did nothing before it answered 429. A write that never went
         out did nothing."""
+        if isinstance(exc, _NotSent):
+            return exc.failure
         message = getattr(getattr(exc.__cause__, "error", None), "message", None)
         found = re.fullmatch(rf"{self._mark} (\d+) (\d+) (-?\d+) ([01])", str(message or ""))
         if found is None:

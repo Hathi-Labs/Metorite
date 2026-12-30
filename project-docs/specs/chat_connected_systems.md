@@ -511,6 +511,9 @@ then call it". The chat needs that recipe.
   - A write goes out one time. After a 429 its text says that it may have been
     done. A read is a tool that `_call_only_reads` shows as a read, so a tool
     with no hint and no read-only key counts as a write.
+  - A call waits for a busy server before it starts, so a write has all of its
+    30 seconds. A write that must wait more than 2 seconds after its start does
+    not go out, and its text says so.
   - When the tries end, that one call gets the `busy` text. The session and the
     other calls of the turn live on.
   - A `link` row has no pace. The fence is `tests/unit/test_mcp_call_pace.py`.

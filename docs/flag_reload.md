@@ -2097,7 +2097,8 @@ box through the secrets drop (`app-env`), and a change needs a restart.
 (`chat_connected_systems.md` §3.5, task 7193). For each listed org, at most 4
 calls of a run go to one server at the same time. A server that answered 429
 gets one call at a time. A read that gets a 429 waits and goes again, inside a
-cap, and a write goes out one time. A 429 then ends no other call of the turn.
+cap, and a write goes out one time. A 429 of a call then ends no other call of
+the turn.
 
 `*` lists every org, and the default is empty. Empty keeps the path of main.
 Its one reader is `orchestrator._mcp_busy.pace_org_allowed`, which

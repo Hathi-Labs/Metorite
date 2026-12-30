@@ -302,8 +302,14 @@ async def test_a_run_has_a_cap_of_waits(monkeypatch, clock, attach):
         pace = _maf_mcp._pace_of(run.tool)
         for i in range(12):
             await run.call("read", str(i))
-    assert _mcp_busy.RUN_WAIT_S / 2 < pace._waited <= _mcp_busy.RUN_WAIT_S
-    assert [q for _n, q, _t in server.calls].count("11") == 1
+        assert _mcp_busy.RUN_WAIT_S / 2 < pace._waited <= _mcp_busy.RUN_WAIT_S
+        sent, pace._waited = len(server.calls), _mcp_busy.RUN_WAIT_S
+        pace._next_at = clock.now + 5
+        text = await run.call("read", "early")
+        assert len(server.calls) == sent and "sent no request" in text
+        clock.now += 30  # the pause of the server is over
+        await run.call("read", "late")
+        assert [q for _n, q, _t in server.calls[sent:]] == ["late"]
 
 
 # ── A write ─────────────────────────────────────────────────────────────────
@@ -321,13 +327,17 @@ async def test_a_write_is_never_sent_twice(clock, attach):
         assert server.sessions == 1
 
 
-async def test_a_write_beside_a_busy_read_goes_out_one_time_and_is_done(clock, attach):
-    server = _Server(clock)
-    server.refuse["read"] = 2
-    async with attach(server) as run:
-        read, write = await _all(run.call("read", "a"), run.call("write", "w"))
-    assert "row a" in read and "row w" in write
-    assert [n for n, _q, _t in server.calls].count("write") == 1
+async def test_a_write_beside_a_busy_read(clock, attach):
+    """The write starts, and then the read gets a 429. A short wait: the write
+    goes out one time. A long wait: it does not go out, and the text says so."""
+    for retry_after, sent in (("1", 1), ("10", 0)):
+        server = _Server(clock, retry_after=retry_after)
+        server.refuse["read"] = 1
+        async with attach(server, connection_id=f"conn-{retry_after}") as run:
+            read, write = await _all(run.call("read", "a"), run.call("write", "w"))
+        assert "row a" in read
+        assert [n for n, _q, _t in server.calls].count("write") == sent
+        assert ("row w" if sent else "sent no request") in write
 
 
 # ── The edges ───────────────────────────────────────────────────────────────
@@ -347,10 +357,10 @@ async def test_a_stop_frees_the_place_of_the_call(clock, attach):
         assert pace._active == 1 and pace._waiters == []
         tasks[5].cancel()
         await asyncio.gather(tasks[5], return_exceptions=True)
-        assert pace._active == 0 and not pace._turn.locked()
+        assert pace._active == 0
 
 
-async def test_a_stop_in_a_wait_frees_the_turn(clock, monkeypatch):
+async def test_a_stop_in_the_wait_of_a_busy_server_frees_the_place(clock, monkeypatch):
     pace = _mcp_busy.Pace("odoo", "conn-1", lambda _n: True)
     pace._note_busy()
     pace._next_at = clock.now + 5
@@ -358,13 +368,93 @@ async def test_a_stop_in_a_wait_frees_the_turn(clock, monkeypatch):
     async def _forever(_s: float) -> None:
         await asyncio.sleep(60)
 
+    async def _enter() -> None:
+        async with pace.slot():
+            raise AssertionError("the wait did not end")
+
     monkeypatch.setattr(_mcp_busy, "_sleep", _forever)
-    task = asyncio.ensure_future(pace._take_turn(clock.now + 20))
+    task = asyncio.ensure_future(_enter())
     await asyncio.sleep(0.01)
-    assert pace._turn.locked()
+    assert pace._active == 1
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
-    assert not pace._turn.locked()
+    assert pace._active == 0
+
+
+# ── The real clock: the timer of the SDK runs too ───────────────────────────
+
+
+@pytest.fixture
+def real_clock(monkeypatch) -> Any:
+    """The real clock, with each time of the module and the SDK at a tenth."""
+    monkeypatch.setattr(_mcp_busy, "_BUSY", {})
+    monkeypatch.setattr(get_settings(), "mcp_call_pace_orgs", "*", raising=False)
+    monkeypatch.setattr(_maf_mcp, "REQUEST_TIMEOUT_S", 3)
+    for name in ("CALL_S", "SPACE_S", "FIRST_WAIT_S", "WRITE_WAIT_S"):
+        monkeypatch.setattr(_mcp_busy, name, getattr(_mcp_busy, name) / 10)
+
+    class _Real:
+        @property
+        def now(self) -> float:
+            return _mcp_busy._now()
+
+    return _Real()
+
+
+async def test_a_call_that_never_ends_does_not_stop_the_next_ones(real_clock, attach):
+    """Review of PR 5461 (P1). Mutation: hold a lock while the request runs,
+    and each later call answers "busy" with no request."""
+    server = _Server(real_clock)
+    async with attach(server) as run:
+        server.refuse["read"] = 1
+        assert "row a" in await run.call("read", "a")
+        server.hold_s = 60
+        await _all(run.call("read", "hangs"))
+        server.hold_s = 0.01
+        assert "row w" in await run.call("write", "w")
+        assert "row b" in await run.call("read", "b")
+
+
+async def test_a_write_after_a_long_wait_has_all_of_its_time(real_clock, attach):
+    """Review of PR 5461 (P2). The wait of 2 s and the 1.5 s of the server are
+    more than the 3 s of the SDK. Mutation: drop ``_wait_before_call``, and
+    the write does not go out."""
+    server = _Server(real_clock, hold_s=1.5)
+    async with attach(server) as run:
+        pace = _maf_mcp._pace_of(run.tool)
+        pace._note_busy()
+        pace._next_at = real_clock.now + 2
+        assert "row w" in await run.call("write", "w")
+    assert server.done == ["w"]
+
+
+async def test_a_write_that_must_wait_too_long_does_not_go_out(clock, attach):
+    """A read moves the time after the write took its place."""
+    server = _Server(clock)
+    async with attach(server) as run:
+        pace = _maf_mcp._pace_of(run.tool)
+        real = pace._wait_before_call
+
+        async def _late() -> None:
+            await real()
+            pace._note_busy()
+            pace._next_at = clock.now + 10
+
+        pace._wait_before_call = _late
+        text = await run.call("write", "w")
+    assert server.calls == [] and "sent no request" in text
+    assert "may have been done" not in text
+
+
+async def test_a_server_that_asks_for_a_long_wait_gets_no_later_call(clock, attach):
+    server = _Server(clock, retry_after="300")
+    server.refuse["read"] = 1
+    async with attach(server) as run:
+        await run.call("read", "a")
+        text = await run.call("write", "w")
+        assert len(server.calls) == 1 and clock.slept == []
+        assert "odoo is busy" in text and "sent no request" in text
+        assert _maf_mcp._pace_of(run.tool)._active == 0
 
 
 def test_a_server_cannot_write_our_failure():
