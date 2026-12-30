@@ -205,7 +205,7 @@ function NotActive({
   );
 }
 
-/** A page left in the background longer than this reads the list again. */
+/** An open page reads the list again after this time. */
 const STALE_MS = 5 * 60_000;
 
 export default function ConnectedComputers({
@@ -217,6 +217,7 @@ export default function ConnectedComputers({
   renderItem,
   onRemoveAll,
   onStale,
+  readOf,
 }: {
   testId: string;
   items: ListItem[];
@@ -226,20 +227,34 @@ export default function ConnectedComputers({
   renderItem: (item: ListItem, view: ItemView) => ReactNode;
   /** The sign-ins of the fold, as the page shows them now. */
   onRemoveAll: (rows: AgentConnection[]) => void;
-  /** Read the list again: the member came back to an old page. */
+  /** Read the list again: the page is old. */
   onStale: () => void;
+  /** The answer that `items` comes from. A new one moves the clock. */
+  readOf: unknown;
 }) {
-  // One clock while the member looks, so no row moves under the pointer. It
-  // moves on, with a new read, when the member comes back to an old page.
+  // The clock of the last read, so no row moves between two reads. An old clock
+  // with new rows would call a use of 90 minutes ago live, and would hide a new
+  // address. So each read moves it, from whatever asked for that read.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    function back() {
+    // The clock is an external system, and this is the one place that reads it.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNow(Date.now());
+  }, [readOf]);
+  // A page that stays open on a second screen gets no focus and no
+  // visibilitychange. The minute tick reads again there too.
+  useEffect(() => {
+    function check() {
       if (document.visibilityState !== "visible" || Date.now() - now < STALE_MS) return;
       setNow(Date.now());
       onStale();
     }
-    document.addEventListener("visibilitychange", back);
-    return () => document.removeEventListener("visibilitychange", back);
+    const tick = setInterval(check, 60_000);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      clearInterval(tick);
+      document.removeEventListener("visibilitychange", check);
+    };
   }, [now, onStale]);
   const { live, quiet, unused } = computerList(items, now);
   const headingId = `${testId}-title`;

@@ -174,9 +174,27 @@ describe("live or not active", () => {
     expect(names(list([row("new", { created_at: ago(HOUR) })]).quiet)).toEqual(["Claude Code"]);
   });
 
+  it("says that a new sign-in is why its row is live", () => {
+    const rows = [row("new", { created_at: ago(5 * MIN) }), row("old", { last_used_at: ago(5 * DAY) })];
+    const [computer] = list(rows).live;
+    expect(statusWords(computer, NOW)).toBe("Connected 5m ago");
+  });
+
+  it("gives a use with no run to the one computer of the sign-in", () => {
+    const one = row("b", { credential: "box", client_name: "Lab", last_used_at: ago(MIN) }, [on("PC", 3 * DAY)]);
+    const got = list([one]);
+    expect([names(got.live), got.live[0].lastUsed, names(got.quiet)]).toEqual([["PC"], ago(MIN), []]);
+  });
+
+  it("gives it a row of its own when the sign-in has several computers", () => {
+    const one = row("b", { credential: "box", client_name: "Lab", last_used_at: ago(MIN) }, [on("A", 3 * DAY), on("B", 4 * DAY)]);
+    const got = list([one]);
+    expect([names(got.live), names(got.quiet)]).toEqual([["Lab"], ["A", "B"]]);
+  });
+
   it("says what the fold holds", () => {
-    expect(quietWords(2, 15)).toBe("2 used in the last 14 days, 15 sign-ins not used for 14 days");
-    expect(quietWords(2, 0)).toBe("2 used in the last 14 days");
+    expect(quietWords(2, 15)).toBe("2 from the last 14 days, 15 sign-ins not used for 14 days");
+    expect(quietWords(2, 0)).toBe("2 from the last 14 days");
     expect(quietWords(0, 1)).toBe("1 sign-in not used for 14 days");
   });
 });
@@ -332,7 +350,7 @@ describe("the page", () => {
     expect(main.match(/data-computer="[^"]*"/g)).toEqual(['data-computer="metorite-home"', 'data-computer="aroh-dev-1"']);
     expect(main).not.toContain("Last used 2h ago");
     expect(fold.match(/data-computer="[^"]*"/g)).toEqual(['data-computer="Ingenuity"', 'data-computer="Claude"']);
-    expect(fold).toContain("2 used in the last 14 days, 15 sign-ins not used for 14 days");
+    expect(fold).toContain("2 from the last 14 days, 15 sign-ins not used for 14 days");
   });
 
   it("says so when nothing is live, and shows no row", () => {

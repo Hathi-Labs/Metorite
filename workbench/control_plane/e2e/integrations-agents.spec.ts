@@ -196,6 +196,39 @@ test.describe("the AI agents view of Integrations (EA-4b)", () => {
     await expect(mine.locator(`[data-agent-id="${quiet.id}"]`).getByRole("button", { name: /^Disconnect/ })).toBeVisible();
   });
 
+  test("a page that stays open moves its clock with each read", async ({ page }) => {
+    // Mutation: hold one clock for the life of the page. Then the second read
+    // calls a use of 90 minutes ago live, and hides the new address.
+    await page.clock.install();
+    await setup(page, MEMBER);
+    const at = (ms: number) => new Date(ms).toISOString();
+    let rows: Record<string, unknown>[] = [MINE[0]];
+    let reads = 0;
+    await page.route("**/api/agent-access/connections**", (r) => {
+      reads += 1;
+      return r.fulfill({ json: { connections: rows } });
+    });
+    await page.goto("/integrations?view=agents");
+    const mine = page.getByTestId("agents-mine");
+    await expect(mine.getByTestId("computer-row").filter({ visible: true })).toHaveCount(1);
+
+    const later = Date.now() + 3 * 3_600_000;
+    const box = { ...MINE[1], credential: "box", client_name: "build-box", client_origin: "urn:metorite:box" };
+    rows = [
+      { ...MINE[0], last_used_at: at(later - 90 * 60_000) },
+      { ...box, last_used_at: at(later - 60_000), last_seen_addr: "203.0.113.7", addr_changed_at: at(later - 60_000) },
+    ];
+    const before = reads;
+    // No focus and no visibilitychange: only the minute tick of the page.
+    await page.clock.fastForward(3 * 3_600_000);
+    await expect.poll(() => reads).toBeGreaterThan(before);
+    await expect(mine.getByTestId("computer-row").filter({ visible: true })).toHaveCount(1);
+    await expect(mine.locator('[data-computer="build-box"]').getByText("New address").first()).toBeVisible();
+    const settled = reads;
+    await page.clock.runFor(4 * 60_000);
+    expect(reads).toBe(settled);
+  });
+
   test("a member does not see the org table, and never asks for it", async ({ page }) => {
     const asked = await setup(page, MEMBER);
     await page.goto("/integrations?view=agents");

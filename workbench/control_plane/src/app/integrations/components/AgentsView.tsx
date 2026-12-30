@@ -967,6 +967,7 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
         renderItem={ownLine}
         onRemoveAll={(rows) => setRemoving({ rows, trouble: null })}
         onStale={readAgain}
+        readOf={mine.data}
       />
 
       {cloudPlaces ? <ClaudeCloudPlace places={cloudPlaces} onCopy={copyText} /> : null}

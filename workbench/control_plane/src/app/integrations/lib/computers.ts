@@ -56,8 +56,12 @@ export function lastUse(row: AgentConnection): string | null {
   return newest([row.last_used_at, ...(row.place?.computers ?? []).map((c) => c.last_used_at)]);
 }
 
+function within(time: string | null, ms: number, now: number): boolean {
+  return time !== null && now - Date.parse(time) <= ms;
+}
+
 function recent(time: string | null, now: number): boolean {
-  return time !== null && now - Date.parse(time) <= UNUSED_MS;
+  return within(time, UNUSED_MS, now);
 }
 
 /** No use for two weeks. A sign-in made in that time is new, so it is not unused. */
@@ -117,8 +121,7 @@ export interface ComputerList {
 
 /** An agent works there, or did a moment ago, or the sign-in is brand new. */
 export function isLive(row: Pick<ComputerRow, "sessions" | "lastUsed" | "made">, now: number): boolean {
-  const at = newest([row.lastUsed, row.made]);
-  return row.sessions > 0 || (at !== null && now - Date.parse(at) <= LIVE_MS);
+  return row.sessions > 0 || within(newest([row.lastUsed, row.made]), LIVE_MS, now);
 }
 
 function sessionsOf(item: ListItem, name: string | null): number {
@@ -169,11 +172,16 @@ export function computerList(items: readonly ListItem[], now: number): ComputerL
       continue;
     }
     const named = computersOf(item).filter((c) => recent(c.lastUsed, now));
+    // A use that is newer than each run names no computer. With one computer it
+    // was there. With more, nobody knows which, so it gets its own row below.
+    const stamp = newest(rowsOf(item).map((row) => row.last_used_at));
+    const unplaced = within(stamp, LIVE_MS, now) && !named.some((c) => within(c.lastUsed, LIVE_MS, now));
+    if (unplaced && named.length === 1) named[0].lastUsed = stamp ?? named[0].lastUsed;
     for (const c of named) {
       add(`c:${c.name.toLowerCase()}`, c.name, false, item, c.lastUsed, sessionsOf(item, c.name));
     }
     // Sessions that work now and named no computer must not drop out of sight.
-    if (named.length > 0 && sessionsOf(item, null) === 0) continue;
+    if (named.length > 0 && sessionsOf(item, null) === 0 && !(unplaced && named.length > 1)) continue;
     const used = newest(rowsOf(item).map(lastUse));
     const box = boxName(item);
     if (box !== null) {
@@ -195,9 +203,18 @@ export function computerList(items: readonly ListItem[], now: number): ComputerL
   };
 }
 
-/** "Working now, 6 sessions", "Last used 2h ago" or "No use recorded". */
-export function statusWords(row: Pick<ComputerRow, "sessions" | "lastUsed">, now: number): string {
+/** "Working now, 6 sessions", "Connected 5m ago", "Last used 2h ago" or "No use recorded". */
+export function statusWords(
+  row: Pick<ComputerRow, "sessions" | "lastUsed"> & Partial<Pick<ComputerRow, "made">>,
+  now: number,
+): string {
   if (row.sessions > 0) return `Working now, ${row.sessions} ${row.sessions === 1 ? "session" : "sessions"}`;
+  const made = row.made ?? null;
+  // The new sign-in is why the row is live, so the row says that.
+  if (within(made, LIVE_MS, now) && !within(row.lastUsed, LIVE_MS, now)) {
+    const since = relativeTime(made!, now);
+    return since === "now" || since.startsWith("in ") ? "Connected just now" : `Connected ${since}`;
+  }
   if (!row.lastUsed) return NO_USE;
   const ago = relativeTime(row.lastUsed, now);
   // A clock that is behind must not print "in 2m".
@@ -220,7 +237,7 @@ export function foldWords(n: number): string {
 /** The second line of the fold: how many rows it holds, of each kind. */
 export function quietWords(quiet: number, unused: number): string {
   const said: string[] = [];
-  if (quiet > 0) said.push(`${quiet} used in the last ${UNUSED_DAYS} days`);
+  if (quiet > 0) said.push(`${quiet} from the last ${UNUSED_DAYS} days`);
   if (unused > 0) said.push(foldWords(unused));
   return said.join(", ");
 }
