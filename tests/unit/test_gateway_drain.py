@@ -805,6 +805,7 @@ def test_the_notice_takes_the_token_and_the_header(monkeypatch) -> None:
     client = TestClient(app)
     url = "/internal/drain/cut"
     token, step = {"Authorization": "Bearer tok-123"}, {"X-Gateway-Stop": "1"}
+    assert client.post(url).status_code == 401, "the token comes before the header"
     assert client.post(url, headers=step).status_code == 401
     assert client.post(url, headers={**step, "Authorization": "Bearer other"}).status_code == 401
     assert client.post(url, headers=token).status_code == 404
