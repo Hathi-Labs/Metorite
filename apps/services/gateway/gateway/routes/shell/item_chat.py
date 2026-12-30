@@ -46,7 +46,6 @@ Fences: ``tests/unit/test_item_chat.py`` (pure) and
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import uuid
 from dataclasses import dataclass
@@ -56,6 +55,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user
 from acb_common import get_settings
 from fastapi import Depends, HTTPException
+from gateway.reach.item_link import item_key as _digest
 from gateway.reach.push_message import MY_DAY_URL
 from gateway.reminders.context import data
 from gateway.routes.shell import cache, feed, needs, state
@@ -107,10 +107,6 @@ class OpenChatIn(BaseModel):
 
 
 # ── The words (pure) ────────────────────────────────────────────────────────
-
-
-def _digest(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:32]
 
 
 def item_message_id(signal_id: str) -> str:
