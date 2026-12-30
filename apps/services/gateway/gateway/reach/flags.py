@@ -26,6 +26,9 @@ This module is the ONE reader of the ``REACH_*`` settings, and of
   (NDG-6, ``proactive_reach.md`` §19.4), or ``*`` for each org. Empty allows
   none. No other ``REACH_*`` switch gates it, because a pause also holds a web
   push.
+* ``REACH_SETTINGS_ORGS`` — the organization ids whose members can change how
+  Reach reaches them (WN-2, §20.4), or ``*`` for each org. Empty allows none.
+  A stored setting binds without it.
 
 The organization and the member always come from a session or from the loop's
 own list, never from request input (R5, R11).
