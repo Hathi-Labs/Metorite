@@ -1242,7 +1242,7 @@ shows it.
   chat itself through a chat tool (chat parity).
 - The chat header shows "Paused until 15:30 · Resume" while the pause runs.
 
-**As built (NDG-6, task 7008, dark).** Migration 895 adds
+**As built (NDG-6, task 7008, dark).** Migration 901 adds
 `user_settings.reach_prefs`. `reach/prefs.py` is its one reader and writer, and
 `reach/pause.py` holds the rules.
 

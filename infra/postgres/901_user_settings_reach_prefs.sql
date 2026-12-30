@@ -1,5 +1,5 @@
 -- ============================================================================
--- 895_user_settings_reach_prefs.sql - how Reach may reach one member
+-- 901_user_settings_reach_prefs.sql - how Reach may reach one member
 -- (WS-59 NDG-6, task 7008)
 -- ============================================================================
 -- Spec: project-docs/specs/proactive_reach.md §14 and §19.4 · R5 · R6 · R8.
