@@ -858,7 +858,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | Somebody copies a whole machine | Metorite sees two callers with one token. It pauses the seat and asks |
 | A PC has Windows and a Linux inside it | They share one memory and have two numbers. The person writes one line in the Foreman of the Linux to name its host. Until then the map shows two machines. Advisory (R7) |
 | A laptop is stolen | Revoke its token in Integrations |
-| The Foreman is old | With `FORGE_READY_ORGS` on, Metorite gives it no order, and the row says "Update the Foreman" (§21.4). The page says that it updates itself. That needs a signed file, as LNK-5 has, so it is later work |
+| The Foreman is old | With `FORGE_READY_ORGS` on, Metorite gives it no order, and the row says that the Metorite program on the machine is old (§21.4). The page says that it updates itself. That needs a signed file, as LNK-5 has, so it is later work |
 | The clock of a machine is wrong | No rule uses it. The database clock decides each lease and each limit |
 | **Trouble** | |
 | A PC goes down | Metorite asks, and a press moves its jobs to another machine of the project (§10) |
@@ -2375,7 +2375,7 @@ some PC or session that cannot take up work ... It should be a generic system
 that should work for all."
 ```
 
-This section changes the approved table of §19.1. It amends §4.2, §5, §11.4, §11.5 and §11.6 where they differ. Each change is dark behind `FORGE_READY_ORGS`.
+This section changes the approved table of §19.1. It amends §4.2, §5, §11.4, §11.5, §11.6, §12 and §14.2 (FORGE-4c, the target) where they differ. Each change is dark behind `FORGE_READY_ORGS`.
 
 **What is wrong today (read in the code, 2026-12-30).**
 
@@ -2414,7 +2414,7 @@ One pure function holds conditions 1 to 4. It is in the new module `gateway/agen
 | The list, `agent_places.make_places` | `GET /agent-access/connections` | The stored report of each own seat |
 | The press, `agent_run_starts.py` | Before the insert of a new run | The stored report of the seat, read in the transaction of the press |
 | The take, `_take_orders` | At a sync of the Foreman | The report of that sync |
-| The restart on another machine, `_silent_target` (FORGE-4c) | The press "Start again" | As the press. It names no CLI, so the function picks one that is ready. Its codes `machine_silent` and `no_folder` become those of §21.1 |
+| The restart on another machine, `_silent_target` (FORGE-4c) | The press "Start again" | As the press. The order keeps its CLI when that CLI is ready. Else the function picks one that is ready. Its codes `machine_silent` and `no_folder` become those of §21.1 |
 
 **One clock.** The list, the press and the restart read "silent for 3 minutes" from the database clock, as `seat_facts` does. The list does not use the clock of the gateway for this.
 
@@ -2476,10 +2476,11 @@ With the flag on, the state `waits` and the words "Waits until you open it" do n
 | A machine that passes the rule | `true` | `ready` | "Starts right away" | In the list |
 | A machine that fails the rule | `false`, with its code | `not_ready`, or `asleep` for the code `offline` | The sentence of its code | In the folded line |
 | A box token of a machine that never ran the Foreman | `false`, `no_foreman` | `not_ready` | The sentence of its code | In the folded line |
+| The agent token of a machine whose Foreman is silent for 24 hours, when it stands for the machine (§11.4) | `false`, `offline` | `asleep` | The sentence of its code, with the last sync of the Foreman | In the folded line |
 | An editor sign-in | `false`, `not_a_place` | `not_ready` | The sentence of its code | Nowhere |
 | A Claude cloud place | No key | `hand_off`, no change | No change | In the list. The member sends the prompt there, so Metorite delegates nothing |
 
-- **`offer`, `starts`, `projects` and `agent_left` keep their values.** Other screens find the name of a session through them.
+- **`offer`, `starts`, `projects` and `agent_left` keep their values.** The one exception is `offer` under the rule of two rows with one name, below. Other screens find the name of a session through them.
 - **Only a row with `offer` true** is in the list or in the folded line. The agent token of a machine with a Foreman has `offer` false, so the folded line never names a ready machine.
 - **The rule of two rows with one name prefers the ready one.** Today the newest use wins, so an editor sign-in could hide a ready machine.
 - **A codespace (§19.5) is not in this table.** Its start wakes the machine first, so CLD-6 must define when a stopped codespace is ready. Until then no codespace place exists.
