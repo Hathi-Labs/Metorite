@@ -5283,33 +5283,16 @@ org B with the thread id read the transcript of an org A run. That was true
 during the run and for one hour after it. After the run, no run record and no
 live-run entry is left. So `run_control_verdict` answers `idle`.
 
-1. The drain task of `start_detached` marks the stream with its org. It
-   writes the mark while the run streams, and again as it ends. The key is
-   `cc:<org>:runstream:<thread>`, through the tenant-prefix wrapper. The
-   org is the server-side org of the run. The value is the id (ms) of the
-   head entry of the stream. The mark lives 60 seconds longer than the
-   stream, and a parked stream lives 24 hours. The end write comes before
-   `mark_inactive`.
-2. A drain marks only the head that it marked first. It marks only while
-   it still holds the thread (`stream_relay._StreamOrgMark`). A start puts
-   a new token in `_RUN_TOKENS` before it cancels the last run. So a
-   drain that outlives a reset never marks the stream of the next run. This
-   is true also while the start waits for the last run to stop.
-   The cost: a trim of `STREAM_MAXLEN` (50000 events) also moves the head.
-   A run that long keeps its first mark. After it ends, its stream fails
-   closed on a thread with no row.
-3. Since task 4923 (item 10) the check reads the caller's own stream and
-   no mark. The text of this item and of items 6 to 8 is the design of task
-   4838, before the keys moved. `run_liveness.stream_read_check` asked
-   `run_control_verdict` first. A
-   live run decided as it does for a control. With no live run, the mark
-   decided. The caller's org must have marked the stream. The mark must
-   name the head entry that the stream holds now. So a mark never covers a
-   newer run that reset the stream. No stream answers `idle`. The check
-   also gives the head that its verdict covers. For a live run, it runs
-   the verdict again after it reads the head. A run of another org that
-   took the thread in between gives `foreign`. A run that ended in between
-   leaves the mark to decide.
+1. The stream carries its org in its key: `cc:<org>:stream:<thread>` (task
+   4923, item 10). So only a run of the caller's org can write the stream
+   that the caller reads.
+2. Task 4838 kept the org of an ended stream in a mark,
+   `cc:<org>:runstream:<thread>`. The new key made the mark redundant.
+   Slice 2b-3 (task 4924, 2026-12-30) deleted the mark and its writes.
+3. `run_liveness.stream_read_check` asks `run_control_verdict` first. A
+   live run of another org gives `foreign`. Else the check reads the
+   caller's own stream. A stream gives `own`, with the head that the
+   verdict covers. No stream and no run give `idle`.
 4. `gateway/rooms.py` `refuse_stream_of_another_org` is the read door's
    form of the ONE guard. It shares the room test and the answer of
    `refuse_run_of_another_org`: 404 "Session not found" for `foreign`, 503
@@ -5330,16 +5313,10 @@ live-run entry is left. So `run_control_verdict` answers `idle`.
    The cost: a trim before the first read moves the head past the head
    that the check saw. On a live run of more than 50000 events, an own
    reconnect can then get the end frame early. This fails closed.
-7. A stream with no mark of the caller's org fails closed (404), for a
-   member of every org. The cost at the deploy: a stream of a run that
-   ended before the deploy has no mark. A reconnect to such a stream on a
-   thread with no row answers 404. This lasts up to one hour after the
-   deploy, or 24 hours after a park. A thread with a row is not touched.
-   The fold of a chat run writes the row, so most chats keep their replay.
-8. `run_liveness.interrupt_run` marks the stream of a dead run. It uses
-   the org of the run record, while the run is still marked active. A dead
-   run with no record that names an org leaves an unmarked stream. Its
-   reconnect on a thread with no row answers 404.
+7. A thread with no row, whose stream another org wrote, reads as `idle`
+   for the caller. The replay sends only the end frame, and no event.
+8. `run_liveness.interrupt_run` closes a dead run under the org of its
+   record. The stream stays under that org, so only that org reads it.
 
 A thread whose row is in another org gets the room answer of §21.11 before
 the guard runs. That answer is 403 "Not your conversation". The race of item
@@ -5347,9 +5324,9 @@ the guard runs. That answer is 403 "Not your conversation". The race of item
 run before its first fold, are such threads.
 
 **Fence (R7), the read door.** The R8 cases are in
-`tests/unit/test_run_control_tenant_r8.py`. Org B gets 404 and no event,
-during the run and after it. Org A still replays. A thread with no stream
-answers as before. A stream with no mark fails closed.
+`tests/unit/test_run_control_tenant_r8.py`. During the run, org B gets 404
+and no event. After the run, org B gets the end frame only. Org A still
+replays. A thread with no stream answers as before.
 
 The R8 cases of item 5 are there too. A reconnect that passed on `idle`
 reads no later run. An own reconnect stops when a run of another org
@@ -5360,9 +5337,9 @@ cases of item 5 failed on the code of the first round. With the guard
 made a no-op, six cases fail.
 
 The hermetic cases of `tests/unit/test_run_control_tenant.py` fence the
-verdict: own, foreign, no mark, a mark of an older head, and unknown. They
-also fence the binding of items 5 and 6, the second verdict of item 3, and
-the marks of items 2 and 8.
+verdict: own, foreign, idle and unknown. They also fence the binding of items
+5 and 6, the reset by a later run, the dead run of item 8, and that a run
+writes no mark.
 
 **The other read doors (task 4838).** These read the stream or the run
 state of a thread, and none leaks another org's run:
@@ -5378,9 +5355,6 @@ state of a thread, and none leaks another org's run:
 
 **Not in this slice.**
 
-- Task 4348 slice 2b moves the relay keys (`cc:stream`, `cc:active`,
-  `cc:runactor` and the rest) under the tenant prefix. Then the org mark of
-  task 4838 can go.
 - `/copilot/chat` (`gateway/main.py`) has no room check, so the guard has
   no room to read. It starts `run_detached` on a thread id from the
   request. With no Redis, the start-time guard of `start_detached` fails

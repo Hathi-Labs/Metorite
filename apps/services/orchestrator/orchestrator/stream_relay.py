@@ -1244,127 +1244,6 @@ async def list_live_runs(organization_id: str) -> list[dict[str, str]]:
 
 
 # ---------------------------------------------------------------------------
-# The org mark of an ended run's stream (task 4838)
-# ---------------------------------------------------------------------------
-#
-# Before slice 2b-2b, the run stream ``cc:stream:<thread>`` carried no tenant,
-# so the mark kept the org of an ended run's stream:
-# ``cc:<org>:runstream:<thread>``, through the tenant-prefix wrapper. Its value
-# is the id (ms) of the head entry of the stream. That was the narrow fix of
-# the read leak of task 4838. Since slice 2b-2b (task 4923) the stream is
-# ``cc:<org>:stream:<thread>``, so only the caller's org can write the stream
-# that the caller reads, and ``run_liveness.stream_read_check`` reads no mark.
-# The writes stay for one release. Slice 2b-3 (task 4924) deletes the mark,
-# its writes and :func:`stream_marked_by`, which has no production caller now.
-
-RUN_STREAM_NAMESPACE = "runstream"
-#: The mark outlives its stream by this margin, so the stream never reads as
-#: unmarked while it lives.
-STREAM_MARK_GRACE_SECONDS = 60
-
-
-async def mark_stream_org(
-    thread_id: str, organization_id: str | None, *, only_head: int | None = None,
-) -> int | None:
-    """Mark the stream of *thread_id* as the stream of *organization_id*.
-    Returns the head (ms) that the mark names, or None when nothing is
-    written.
-
-    The drain task of :func:`start_detached` calls it while the run streams,
-    and again as the run ends, before :func:`mark_inactive`. The last call
-    sets the life of the mark from the life of the stream (24 hours after a
-    park). The org is the server-side org of the run (R5). With no org, or no
-    stream, nothing is written. Best-effort: a fault only logs, and the
-    stream then fails closed for every reader on a thread with no row.
-
-    *only_head* (review of task 4838, P2): the head that this run marked
-    first. A drain gives it on each later call, so a drain that outlives a
-    reset never puts its org on the next run's stream. A head that differs
-    writes nothing. ⚠️ A trim of ``STREAM_MAXLEN`` also moves the head, so a
-    run of more than ``STREAM_MAXLEN`` events keeps its first mark, and its
-    stream fails closed after the run on a thread with no row.
-    """
-    if not organization_id or not thread_id:
-        return None
-    try:
-        head = await stream_head_ms(thread_id, organization_id=organization_id)
-        if head is None or (only_head is not None and head != only_head):
-            return None
-        from acb_common.tenant_redis import TenantKey, organization_scope
-
-        with organization_scope(organization_id):
-            r = await _tenant_client()
-            await r.set(
-                TenantKey(organization_id, RUN_STREAM_NAMESPACE, (thread_id,)),
-                str(head),
-                ex=_stream_ttl(thread_id) + STREAM_MARK_GRACE_SECONDS,
-            )
-    except Exception:  # never fail a run, or its finally
-        _log.warning("stream_relay.mark_stream_org_failed", thread_id=thread_id[:12])
-        return None
-    return head
-
-
-class _StreamOrgMark:
-    """The org mark that ONE drain of :func:`start_detached` writes (task
-    4838, review P2).
-
-    :meth:`tick` runs at each line of the run. It marks once a second until
-    the stream has a head, then once a minute. :meth:`end` marks once more
-    as the run ends, so the mark lives as long as the stream (24 hours after
-    a park). Both write only while *owns* says this drain still holds the
-    thread (its token in ``_RUN_TOKENS``), and only the head that the drain
-    marked first. So a drain that outlives a reset never puts its org on the
-    next run's stream. Fences: ``tests/unit/test_run_control_tenant.py``
-    (``test_a_drain_that_lost_its_thread_*``).
-    """
-
-    def __init__(
-        self, thread_id: str, organization_id: str | None, owns: Callable[[], bool],
-    ) -> None:
-        self.thread_id = thread_id
-        self.organization_id = organization_id
-        self.owns = owns
-        self.head: int | None = None
-        self.tried = float("-inf")
-
-    def _may(self) -> bool:
-        return bool(self.organization_id) and self.owns()
-
-    async def tick(self, now: float) -> None:
-        if not self._may() or now - self.tried < (60 if self.head is not None else 1):
-            return
-        self.tried = now
-        written = await mark_stream_org(
-            self.thread_id, self.organization_id, only_head=self.head,
-        )
-        if self.head is None:
-            self.head = written
-
-    async def end(self) -> None:
-        if self._may():
-            await mark_stream_org(
-                self.thread_id, self.organization_id, only_head=self.head,
-            )
-
-
-async def stream_marked_by(organization_id: str, thread_id: str, head: int) -> bool:
-    """True when *organization_id* marked the stream of *thread_id* whose
-    head entry is *head* (ms). One GET through the tenant-prefix wrapper.
-    Raises on a Redis error, so the caller can tell "not marked" from "could
-    not ask". No production caller since slice 2b-2b. Slice 2b-3 deletes
-    it."""
-    from acb_common.tenant_redis import TenantKey, organization_scope
-
-    with organization_scope(organization_id):
-        r = await _tenant_client()
-        mark = await r.get(TenantKey(organization_id, RUN_STREAM_NAMESPACE, (thread_id,)))
-    if isinstance(mark, bytes):
-        mark = mark.decode()
-    return mark is not None and str(mark) == str(head)
-
-
-# ---------------------------------------------------------------------------
 # The live step of a run (WS-51 S3)
 # ---------------------------------------------------------------------------
 #
@@ -1764,8 +1643,8 @@ def _apply_control_local(
 
 #: The wire field that carried the caller's org in slices 2b-1 and 2b-2a.
 #: Since slice 2b-2b the channel name carries the org, so the publisher
-#: writes no such field. The listener still takes it out for one release,
-#: so an applier never sees it. Slice 2b-3 can drop the ``pop``.
+#: writes no such field. The listener still takes it out, so an applier never
+#: sees a field that a sender put there.
 _CONTROL_ORG_FIELD = "_org"
 
 
@@ -2030,10 +1909,10 @@ def _forget_task(thread_id: str, task: Any) -> None:
         _DETACHED_TASKS.pop(thread_id, None)
         _DETACHED_ORGS.pop(thread_id, None)
 
-#: The run that holds each thread for the org mark of its stream (task 4838,
-#: review round 2). A start sets a new token BEFORE it cancels the run before
-#: it, and ``_DETACHED_TASKS`` changes only after the reset. So a drain that
-#: still runs in that window never marks the stream of the next run.
+#: The run that holds each thread. A start sets a new token BEFORE it cancels
+#: the run before it, and ``_DETACHED_TASKS`` changes only after the reset. So a
+#: drain that still runs in that window knows that it lost the thread, and
+#: writes no closing line into the stream of the next run (task 6228).
 _RUN_TOKENS: dict[str, object] = {}
 
 # Background sub-agent tasks spawned during a run (call_agent_background),
@@ -2379,7 +2258,7 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
                 _log.info("stream_relay.exclusive_refused", thread_id=thread_id[:12])
                 raise SupersedeRefused(thread_id, "a run in flight", actor or "")
 
-        # Task 4838: from here this start holds the thread for the org mark.
+        # From here this start holds the thread (see ``_RUN_TOKENS``).
         _run_token = object()
         _RUN_TOKENS[thread_id] = _run_token
 
@@ -2502,11 +2381,6 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
                 from acb_common.db import bind_tenant
                 _tenant_token = bind_tenant(organization_id)
             _live_refreshed = asyncio.get_running_loop().time()
-            # Task 4838: the org mark of this run's stream.
-            _org_mark = _StreamOrgMark(
-                thread_id, organization_id,
-                lambda: _RUN_TOKENS.get(thread_id) is _run_token,
-            )
             try:
                 async for line in gen:
                     # Keep the org's live-run index alive on a long run, at most
@@ -2522,11 +2396,6 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
                             )
                         except Exception:  # noqa: BLE001
                             pass  # never let Redis issues kill the agent run
-                    # Task 4838: mark the stream with the run's org while the run
-                    # streams, so the short gap after the executor's own
-                    # mark_inactive never reads as unmarked. After the tee push,
-                    # so a teed run marks at its first line.
-                    await _org_mark.tick(_now)
             except asyncio.CancelledError:
                 # Do NOT push RUN_ERROR into the stream here.  This task was
                 # cancelled by a new run_detached() call for the same thread
@@ -2554,11 +2423,6 @@ async def start_detached(  # noqa: C901 — the body of run_detached before RESU
                 except Exception:  # noqa: BLE001
                     pass
             finally:
-                # Task 4838: the org of the run stays on its stream after the run
-                # ends. Before mark_inactive, so the stream never reads as idle
-                # and unmarked while it lives.
-                with contextlib.suppress(BaseException):
-                    await _org_mark.end()
                 # Task 6228: a run that a member stopped, with no answer text,
                 # ends with one line of what it did so far. Only while this run
                 # still holds the thread, so a new run's stream gets no line.
