@@ -719,7 +719,7 @@ def test_the_crm_lead_assign_rules_are_tenant_scoped(table: str) -> None:
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
 
 
-@pytest.mark.parametrize("table", ["crm_deleted_records"])
+@pytest.mark.parametrize("table", ["crm_deleted_records", "crm_merged_ids"])
 def test_the_crm_recycle_bin_is_tenant_scoped(table: str) -> None:
     """CRX 6d (task 6114, ``crm_complete.md`` §12). The bin holds deleted records of a
     customer. It may not be exempt, and the committed policy phase must carry it (R5).

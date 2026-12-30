@@ -100,6 +100,8 @@ EMPTIED = (
     "crm_lead_assign_rules",
     # CRX 6d: the bin holds deleted records of the old account.
     "crm_deleted_records",
+    # BRAIN-12b: the ids of its old merges.
+    "crm_merged_ids",
     # CRX 9c: a target names the pipelines and the owners of the old setup.
     "crm_targets",
 )
@@ -350,6 +352,9 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
             "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, "
             "deleted_by, record) VALUES (CAST(:o AS uuid), 'leads', gen_random_uuid(), 'A', "
             "'a@x.test', '{}'::jsonb)"), o)
+        c.execute(text(
+            "INSERT INTO crm_merged_ids (organization_id, entity, gone_id, kept_id, merged_at) "
+            "VALUES (CAST(:o AS uuid), 'leads', gen_random_uuid(), gen_random_uuid(), now())"), o)
         c.execute(text(
             "INSERT INTO crm_targets (organization_id, period_kind, period_start, amount, "
             "currency, created_by, updated_by) VALUES (CAST(:o AS uuid), 'month', "

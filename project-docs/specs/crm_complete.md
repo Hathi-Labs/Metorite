@@ -812,7 +812,7 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
   - **R8. The bin follows a merge.** A deal in the bin that names a merged company, lead or person comes back with the one that stayed. The Undo of the merge gives it back.
   - **R9. The Change history holds no name** and no title of a record, because an erase does not reach it.
   - **R10. The mode of the CRM** does not end the Undo. A Mirror CRM refuses it, and a Native CRM takes it again.
-  - **R11. The links of the Studio apps** move too, and the Undo gives them back. Dark behind `CRM_MERGE_APP_LINKS_ORGS` (`ai_studio_rows/BRAIN-12.md`, task 6846).
+  - **R11. The links of the Studio apps** move too, and the Undo gives them back. Dark behind `CRM_MERGE_APP_LINKS_ORGS` (`ai_studio_rows/BRAIN-12.md`, task 6846). When the bin removes a merge after 30 days, `crm_merged_ids` keeps its two ids and nothing else.
 - **Migration:** `741_crm_merges.sql`, one nullable column on `crm_deleted_records`.
 - **Fences:** `tests/unit/test_crm_merge_r8.py`, `crmMerge.test.ts`.
 - **Not built:** a merge of deals. "These are not the same", which hides a pair for good. The chat has no tool (class X).

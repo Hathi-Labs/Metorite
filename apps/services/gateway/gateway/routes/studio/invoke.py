@@ -1880,7 +1880,63 @@ async def _core_read(source: Any, user: UserContext, refs: list[str],
     this source in this chunk keep None. A timeout gives None: the budget is
     spent. A cancel and a ``ProgrammingError`` are not swallowed. *key* is the
     door key of the source, for the log line: the project reader has the
-    ``Source.key`` ``tasks`` (REL-R4c-2)."""
+    ``Source.key`` ``tasks`` (REL-R4c-2).
+
+    BRAIN-12b: an id that a CRM merge took away gets the hit of the record that
+    stayed, with the id that was asked (:func:`_kept_hits`). A fault there keeps
+    the first hits."""
+    end = time.monotonic() + left
+    hits = await _core_open(source, user, refs, left, key=key)
+    if key != "crm" or not isinstance(hits, list):
+        return None if hits is None else list(hits)
+    return hits + await _kept_hits(source, user, refs, hits, end)
+
+
+async def _kept_hits(source: Any, user: UserContext, refs: list[str], hits: list[Any],
+                     end: float) -> list[Any]:
+    """BRAIN-12b. A hit for each ref of *refs* with no hit whose record a CRM merge took
+    away: the hit of the live record that stayed, with the id of the ref. *source* reads that
+    record as *user*, so a member who may not open it gets nothing. It opens no session for an
+    org off ``CRM_MERGE_APP_LINKS_ORGS`` and for a caller that the source refuses. Each read
+    closes its session before the next one."""
+    from gateway.routes.crm import flags as crm_flags
+
+    org = str(user.organization_id or "")
+    if not crm_flags.app_links_allowed(org) or user.sandbox is not None:
+        return []
+    have = {f"{h.kind}:{h.id}" for h in hits}
+    lost = [r for r in refs if r not in have]
+    if not lost or not source.reaches(user):
+        return []
+
+    async def ask() -> dict[tuple[str, str], str]:
+        async with _tenant_session(org) as db:
+            return await objects_store.kept_core_records(
+                db, org, [(f"crm.{kind}", rid) for kind, _, rid in (r.partition(":") for r in lost)])
+
+    try:
+        kept = await asyncio.wait_for(ask(), timeout=max(0.0, end - time.monotonic()))
+    except (TimeoutError, HTTPException, SQLAlchemyError) as exc:
+        _stop_if_cancelled(exc)
+        if isinstance(exc, ProgrammingError):
+            raise  # a fault of the statement itself, never a reason for None
+        _log.warning("studio.invoke.kept_names_failed", error=type(exc).__name__, refs=len(lost))
+        return []
+    left = end - time.monotonic()
+    if not kept or left <= 0:
+        return []
+    asked: dict[str, list[str]] = {}
+    for (target, gone), stays in kept.items():
+        asked.setdefault(f"{target.partition('.')[2]}:{stays}", []).append(gone)
+    found = await _core_open(source, user, list(asked), left, key="crm")
+    return [dataclasses.replace(hit, id=gone) for hit in found or ()
+            for gone in asked.get(f"{hit.kind}:{hit.id}", ())]
+
+
+async def _core_open(source: Any, user: UserContext, refs: list[str],
+                     left: float, *, key: str) -> list[Any] | tuple[()] | None:
+    """One read of :func:`_core_read`. A refusal and a database error give the empty
+    tuple, so the caller tells them from an answer with no hit. A timeout gives None."""
     try:
         return list(await asyncio.wait_for(source.open_refs(user, refs), timeout=left))
     except (TimeoutError, HTTPException, SQLAlchemyError) as exc:
@@ -1890,7 +1946,7 @@ async def _core_read(source: Any, user: UserContext, refs: list[str],
         _log.warning("studio.invoke.core_names_failed", error=type(exc).__name__,
                      source=key, timeout=isinstance(exc, TimeoutError),
                      refs=len(refs))
-        return None if isinstance(exc, TimeoutError) else []
+        return None if isinstance(exc, TimeoutError) else ()
 
 
 #: REL-R4a. The most refs of one kind in one call of a core reader. It is the

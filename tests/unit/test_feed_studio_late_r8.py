@@ -476,6 +476,28 @@ async def test_r8_the_store_session_is_closed_before_the_names(late, firm, monke
     assert held == [0] and card["facts"]["linked"] == FIRM
 
 
+async def test_r8_a_merged_record_gives_the_name_of_the_kept_one(late, firm, monkeypatch) -> None:
+    """BRAIN-12b. The card asks the door for the name, so it follows a CRM merge too."""
+    for flag in ("crm_recycle_bin_orgs", "crm_merge_orgs", "crm_merge_app_links_orgs"):
+        monkeypatch.setattr(get_settings(), flag, "*", raising=False)
+    gone = str(uuid.uuid4())
+    with late.p.admin_engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO crm_merged_ids (organization_id, entity, gone_id, kept_id, merged_at) "
+            "VALUES (CAST(:o AS uuid), 'organizations', CAST(:g AS uuid), CAST(:k AS uuid), now())"),
+            {"o": late.a, "g": gone, "k": firm})
+
+    async def go() -> Any:
+        pid = await _shared(late)
+        await _claim(late, pid, ANA, customer={"id": gone})
+        return await _cards(late.a, ANA)
+
+    [card] = await _scoped(late, go)
+    with late.p.admin_engine.begin() as c:
+        c.execute(text("DELETE FROM crm_merged_ids WHERE gone_id = CAST(:g AS uuid)"), {"g": gone})
+    assert card["facts"]["linked"] == FIRM
+
+
 # ── 7: another organization ─────────────────────────────────────────────────
 
 def test_r8_a_record_of_org_b_reaches_no_member_of_org_a(late) -> None:

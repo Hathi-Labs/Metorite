@@ -56,7 +56,7 @@ pytestmark = _DB_GATE
 _ROOT = Path(__file__).resolve().parents[2]
 BIN = "/crm/recycle"
 _RECORDS = ("crm_leads", "crm_deals", "crm_contacts", "crm_companies")
-_WIPE = ("crm_deleted_records", "crm_zoho_tombstones", "crm_status_changes", "crm_activities",
+_WIPE = ("crm_deleted_records", "crm_merged_ids", "crm_zoho_tombstones", "crm_status_changes", "crm_activities",
          "crm_deal_contacts", "crm_leads", "crm_deals", "crm_contacts", "crm_companies",
          "crm_pipeline_stages", "crm_lead_pipeline_stages", "crm_pipelines",
          "crm_lead_statuses", "crm_deal_statuses", "crm_lost_reasons", "crm_settings")
@@ -205,9 +205,10 @@ def _user(p: Any, org: str, email: str, status: str = "active") -> None:
 # ── 1. The schema ───────────────────────────────────────────────────────────
 
 
-def test_r8_the_migration_runs_again_and_forces_rls(ns) -> None:
+@pytest.mark.parametrize("table", ["crm_deleted_records", "crm_merged_ids"])
+def test_r8_the_migration_runs_again_and_forces_rls(ns, table) -> None:
     files = [f for f in (_ROOT / "infra" / "postgres").glob("*.sql")
-             if "CREATE TABLE IF NOT EXISTS crm_deleted_records" in f.read_text(encoding="utf-8")]
+             if f"CREATE TABLE IF NOT EXISTS {table}" in f.read_text(encoding="utf-8")]
     assert len(files) == 1
     dsn = ns.admin_engine.url.set(drivername="postgresql").render_as_string(hide_password=False)
     for _ in range(2):
@@ -215,11 +216,11 @@ def test_r8_the_migration_runs_again_and_forces_rls(ns) -> None:
                               capture_output=True, text=True, check=False)
         assert done.returncode == 0, done.stderr
     flags = _run(ns, "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
-                     "WHERE oid = to_regclass('crm_deleted_records')")[0]
+                     "WHERE oid = to_regclass(:t)", t=table)[0]
     assert tuple(flags) == (True, True)
     policies = {r[0] for r in _run(ns, "SELECT policyname FROM pg_policies "
-                                       "WHERE tablename = 'crm_deleted_records'")}
-    assert policies & {"crm_deleted_records_tenant_isolation", HARNESS_POLICY}
+                                       "WHERE tablename = :t", t=table)}
+    assert policies & {f"{table}_tenant_isolation", HARNESS_POLICY}
 
 
 def test_r8_the_links_of_the_code_are_the_links_of_the_database(ns) -> None:
@@ -789,6 +790,89 @@ async def test_r8_a_row_goes_after_thirty_days(ns, app_engine, monkeypatch) -> N
         assert _bin(ns, ns.org_a) == 2
         await import_job.run_tick(clean=True)
     assert _bin(ns, ns.org_a) == 1 and _bin(ns, ns.org_b) == 0
+
+
+def _pairs(p: Any, org: str) -> dict[str, str]:
+    """BRAIN-12b: the ids of the merges that the bin forgot."""
+    return {str(g): str(k) for g, k in _run(p, "SELECT gone_id, kept_id FROM crm_merged_ids "
+                                               "WHERE organization_id = CAST(:o AS uuid)", o=org)}
+
+
+def _old_merge(p: Any, org: str, gone: str, kept: Any, days: int = 31) -> None:
+    """A row of the bin that a merge of *days* ago left."""
+    _run(p, "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, "
+            "deleted_by, record, merged, deleted_at) VALUES (CAST(:o AS uuid), 'leads', "
+            "CAST(:g AS uuid), 'A', 'a@bin.test', '{}'::jsonb, "
+            "jsonb_build_object('kept', CAST(:k AS text)), now() - CAST(:d AS int) * interval '1 day')",
+         o=org, g=gone, k=kept, d=days)
+
+
+async def _clean(p: Any, *orgs: str) -> None:
+    async with tenant_engine_scope(_app_dsn(p)):
+        for org in orgs:
+            await recycle.clean_up(org)
+
+
+async def test_r8_the_cleanup_keeps_the_ids_of_a_merge(ns, app_engine, monkeypatch) -> None:
+    """BRAIN-12b. An org off each flag too. A row with no merge or with an odd ``kept`` leaves
+    nothing, and it never stops the delete. Of two merges of one id, the newest counts.
+    Mutations: no test of the UUID; no DISTINCT; the older one wins; no time in the conflict."""
+    _flag(monkeypatch, "")
+    o, live, other = ns.org_a, _make(ns, ns.org_a, "crm_leads"), _make(ns, ns.org_a, "crm_leads")
+    gone, twice, odd, none, self_, fresh = (str(uuid.uuid4()) for _ in range(6))
+    _old_merge(ns, o, gone, live)
+    _old_merge(ns, o, twice, other, 40)
+    _old_merge(ns, o, twice, live, 35)
+    _old_merge(ns, o, odd, "no id")
+    _old_merge(ns, o, none, None)
+    _old_merge(ns, o, self_, self_)
+    _old_merge(ns, o, fresh, live, 29)
+    theirs = _make(ns, ns.org_b, "crm_leads")
+    _old_merge(ns, ns.org_b, gone, theirs)
+    await _clean(ns, o)
+    assert _bin(ns, o) == 1 and _bin(ns, ns.org_b) == 1
+    assert _pairs(ns, o) == {gone: live, twice: live} and _pairs(ns, ns.org_b) == {}
+    # An older merge of the same id that the cleanup meets later changes nothing. A newer does.
+    _old_merge(ns, o, gone, other, 50)
+    _old_merge(ns, o, twice, other, 33)
+    await _clean(ns, o, o)
+    assert _pairs(ns, o) == {gone: live, twice: other}
+
+
+async def test_r8_a_pair_goes_with_its_kept_record(ns, app_engine) -> None:
+    """BRAIN-12b. A kept record that waits in the bin keeps the pair, and so does one that a
+    later merge took. An erase, or a delete with no bin, takes it at the next cleanup.
+    Mutations: no sweep; no test of the bin; no test of the next pair."""
+    o = ns.org_a
+    waits, erased, plain, end = (_make(ns, o, "crm_leads") for _ in range(4))
+    middle = str(uuid.uuid4())
+    kept = {str(uuid.uuid4()): k for k in (waits, erased, plain, middle)}
+    kept[middle] = end
+    for gone, k in kept.items():
+        _old_merge(ns, o, gone, k)
+    await _clean(ns, o)
+    assert _pairs(ns, o) == kept
+    await _delete(ns, o, "leads", waits)
+    entry = await _delete(ns, o, "leads", erased)
+    await _ok(ns, _admin(o), "DELETE", f"{BIN}/{entry}", 204)
+    _run(ns, "DELETE FROM crm_leads WHERE id = CAST(:i AS uuid)", i=plain)
+    await _clean(ns, o)
+    assert _pairs(ns, o) == {g: k for g, k in kept.items() if k not in (erased, plain)}
+    _run(ns, "DELETE FROM crm_leads WHERE id = CAST(:i AS uuid)", i=end)
+    await _clean(ns, o, o)
+    assert _pairs(ns, o) == {g: k for g, k in kept.items() if k == waits}
+
+
+async def test_r8_a_sweep_that_fails_brings_no_row_back(ns, app_engine, monkeypatch) -> None:
+    """BRAIN-12b. Mutation: the sweep inside the transaction of the delete."""
+    from sqlalchemy.exc import DBAPIError
+
+    o, live = ns.org_a, _make(ns, ns.org_a, "crm_leads")
+    _old_merge(ns, o, str(uuid.uuid4()), live)
+    monkeypatch.setattr(recycle, "_SWEEP_SQL", "SELECT 1 / 0 WHERE :org <> ''")
+    with pytest.raises(DBAPIError):
+        await _clean(ns, o)
+    assert _bin(ns, o) == 0 and list(_pairs(ns, o).values()) == [live]
 
 
 # ── 10. Mirror and Zoho ─────────────────────────────────────────────────────
