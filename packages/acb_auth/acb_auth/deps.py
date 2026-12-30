@@ -87,7 +87,7 @@ from typing import Annotated
 from acb_common import app_manifests, bind_run_context, db_busy, get_logger, tenant_redis
 from acb_common.api_connections_flag import sandbox_door_api_allowed
 from acb_common.brand import branded
-from acb_common.db import bind_tenant, clear_tenant
+from acb_common.db import bind_actor, bind_tenant, clear_tenant
 from acb_common.settings import (
     RUN_AGENT_HEADER,
     RUN_TASK_HEADER,
@@ -113,6 +113,7 @@ from acb_auth.access import (
     resolve_identity,
     role_read_failed,
 )
+from acb_auth.actor_via import actor_stamp
 from acb_auth.permissions import NO_ACCESS
 from acb_auth.roles import AgentScope, SandboxScope, UserContext, UserRole, _coerce_role
 
@@ -266,11 +267,19 @@ async def _with_resolved_access(user: UserContext) -> UserContext:
     Every other failure keeps the answer it had.
 
     Fence: ``tests/unit/test_identity_pool_timeout.py``.
+
+    LOG-2 (``project_management_app.md`` §3.8a.4): it also names the member as
+    the actor of the database sessions of this request. The agent, the sandbox
+    and the stamp are not known here. :func:`_bind_request_actor` binds the
+    final values.
     """
     try:
-        return await _resolve_and_bind(user)
+        resolved = await _resolve_and_bind(user)
     except IdentityUnavailable as exc:
         raise _identity_unavailable() from exc
+    if resolved.email:
+        bind_actor(resolved.email)
+    return resolved
 
 
 def _identity_unavailable() -> HTTPException:
@@ -1731,6 +1740,30 @@ def _with_run_agent(
     return dataclasses.replace(user, run_agent=agent, run_task=task or None)
 
 
+def _bind_request_actor(user: UserContext, header: str | None = None) -> UserContext:
+    """Name who acts for the database sessions of this request (LOG-2).
+
+    ``project_management_app.md`` §3.8a.4. Each branch of
+    :func:`get_current_user` ends here with its final *user*. The actor comes
+    only from *user*, which a branch resolved. *header* is ``X-Actor-Via``. It
+    can move the stamp, and the channel ``chat``, and never the actor.
+
+    * A refused or an anonymous call binds no actor and no stamp.
+    * A dispatched run is ``agent:<name>``, on behalf of the member.
+    * An outside agent has the stamp of its connection row.
+    * ``system:internal`` acts as itself, and it reads as ``automation``.
+    """
+    if not user.email:
+        bind_actor(None, via="")
+        return user
+    stamp = actor_stamp(user, user.agent.actor_via if user.agent else header)
+    if user.run_agent:
+        bind_actor(f"agent:{user.run_agent}", on_behalf_of=user.email, via=stamp)
+    else:
+        bind_actor(user.email, via=stamp)
+    return user
+
+
 async def get_current_user(
     x_user_email: Annotated[str | None, Header(alias="X-User-Email")] = None,
     x_user_role: Annotated[str | None, Header(alias="X-User-Role")] = None,
@@ -1768,11 +1801,14 @@ async def get_current_user(
     # 00. A sandbox call (SBX-2, agent_sandbox.md §12.2). It runs FIRST and
     # decides each request that triggers it. Each refusal raises.
     if request is not None and _is_sandbox_request(request):
-        return await _sandbox_user(request)
+        return _bind_request_actor(await _sandbox_user(request))
 
     # 0. A signed outside-agent request (spec §10.1). Decided here, always.
     if request is not None and _is_agent_request(request):
-        return await _agent_user(request)
+        return _bind_request_actor(await _agent_user(request))
+
+    # LOG-2: the raw stamp. It names no actor (`_bind_request_actor`).
+    actor_via = request.headers.get("x-actor-via") if request is not None else None
 
     # 1. Internal Bearer token (Next.js proxy, cron jobs, CI)
     bearer_ok = False
@@ -1818,12 +1854,12 @@ async def get_current_user(
                       if request is not None else None)
         run_tasks = (request.headers.getlist(RUN_TASK_HEADER)
                      if request is not None else None)
-        return _with_run_agent(await _with_resolved_access(
+        return _bind_request_actor(_with_run_agent(await _with_resolved_access(
             UserContext(
                 email=email or x_user_email,  # still trust Next.js but flag domain mismatch
                 role=_coerce_role(x_user_role),
             )
-        ), run_agents, run_tasks)
+        ), run_agents, run_tasks), actor_via)
 
     # 1b. Bearer-matched call WITHOUT user headers → internal service call.
     #     Used by cron jobs, CI pipelines, and legacy LangGraph batch mode
@@ -1843,12 +1879,12 @@ async def get_current_user(
                        if request is not None else [])
         if run_headers:
             _log.warning("auth.run_without_member_refused", count=len(run_headers))
-            return UserContext(email=None, role=UserRole.EMPLOYEE)
-        return UserContext(
+            return _bind_request_actor(UserContext(email=None, role=UserRole.EMPLOYEE))
+        return _bind_request_actor(UserContext(
             email="system:internal",
             role=UserRole.AGENT,
             access=SERVICE_ACCESS,
-        )
+        ), actor_via)
 
     # 2. SSO headers WITHOUT a valid Bearer token.
     #    X-User-Email is only trustworthy when it arrives WITH the internal Bearer
@@ -1865,7 +1901,7 @@ async def get_current_user(
         and (_get_internal_token() or not _unset_token_is_open())
         and not _trust_unverified_sso_headers()
     ):
-        return UserContext(email=None, role=UserRole.EMPLOYEE, access=NO_ACCESS)
+        return _bind_request_actor(_anonymous())
 
     # Domain enforcement (defence in depth) for the fail-open / escape-hatch
     # paths that still trust the header. An off-domain address is treated as
@@ -1874,9 +1910,9 @@ async def get_current_user(
     # already proved the caller is the proxy, here nothing has.
     email = x_user_email if is_company_email(x_user_email) else None
 
-    return await _with_resolved_access(
+    return _bind_request_actor(await _with_resolved_access(
         UserContext(email=email, role=_coerce_role(x_user_role))
-    )
+    ), actor_via)
 
 
 async def require_internal_auth(
