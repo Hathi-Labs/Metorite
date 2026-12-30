@@ -25,6 +25,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -291,6 +292,32 @@ def test_the_word_of_the_chat_is_the_word_of_the_server(on, text) -> None:
 
     assert milestone_words(text) == epic_words(text, ORG_ON)
     assert "epic " not in milestone_words(text).lower().replace("epicentre", "")
+
+
+@pytest.mark.parametrize("which", [ORG_ON, ORG_OFF], ids=["on", "off"])
+def test_a_tool_that_takes_a_type_finds_the_epic_type_by_the_word_of_the_org(
+    org, monkeypatch, which,
+) -> None:
+    """``_resolve_type`` is the seam of ``create_task`` and ``update_task``. The
+    label comes from the server. Mutation: ``_matches_by_name`` reads ``name`` only."""
+    from gateway.routes.projects.core import type_label
+    from skill_projects.refusals import GatewayRefusal
+
+    org(which)
+    system = {"id": "1", "name": "Epic", "is_epic": True, "is_system": True}
+    system["label"] = type_label(SimpleNamespace(**system), which)
+    rows = [system, {"id": "2", "name": "Bug", "label": "Bug", "is_epic": False}]
+    fake_gateway(monkeypatch, lambda _call: {"rows": rows}, user=MEMBER)
+
+    def find(said: str) -> str:
+        return asyncio.run(writes._resolve_type(PID, said))["id"]
+
+    assert find("epic") == find("Epic") == "1"
+    if which == ORG_ON:
+        assert find("Milestone") == find("milestone") == "1"
+    else:
+        with pytest.raises(GatewayRefusal, match="Epic"):
+            find("Milestone")
 
 
 def test_the_system_type_answers_to_both_words_and_a_refusal_lists_milestone(on) -> None:
