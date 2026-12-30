@@ -9,6 +9,8 @@ Rung 5 is ACTIVE by the owner's words of 2026-12-10: "make CRM fully featured".
 Rung 11 (places and the map, §18) is ACTIVE by the owner's words of 2026-12-12
 (task 6236). Slice 11f-1 is built, dark, on 2026-12-21.
 
+Slice 10g-1, the store and the routes of a quote, is built, dark, on 2026-12-30 (task 7089).
+
 This spec is the **single owner** of the rungs of the full CRM. Metorite holds
 the state of each slice (D118). This spec holds the scope, the order and the
 acceptance. The plan page `project-docs/research/crm_full_plan_2026-12/index.html`
@@ -1120,7 +1122,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10e. WhatsApp on the record | HIGH, R8 | `CRM_RECORD_WHATSAPP_ORGS` | Whose chats, with a safe default |
 | 10f-1. Prices on products (CRX-3a), no cost. **Built, dark** | HIGH, R8 (money), no migration | `CRM_PRICES_ORGS` | Where the prices are, with a safe default |
 | 10f-2. The cost that named people read | HIGH, R8 (money) | `CRM_PRICES_ORGS` | No. It waits for C8b |
-| 10g. A quote, as a draft (CRX-3b) | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The tax rules |
+| 10g. A quote, as a draft (CRX-3b), slices 10g-1 to 10g-6. **10g-1 built, dark** | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The flip, and the questions of 10g |
 | 10h. Send a quote, and "I accept" | HIGH | not named yet | **Yes.** Mail to a customer, a public page |
 | 10i. Campaigns (CRM-M8) and scopes (CRM-M6) | HIGH | owned by `crm_conversational.md` | Scopes: the word of each org |
 | 10j. Quote templates and optional lines (task 7200) | HIGH, migration, R8 | `CRM_QUOTES_ORGS` | No |
@@ -1186,7 +1188,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
   - **The Products tab.** It reads 50 products a page, by SKU, and says "1–50 of M". A search keeps the SKUs that hold its text. With the flag off, `?tab=products` goes to the default tab.
   - **Fences:** `test_crm_product_owner.py` (section 8), `test_crm_price_tools.py` and `test_crm_prices_r8.py`.
 - **10f-2 (open).** The cost, a field that only named people read (D263). It uses the `hide` grants of C8a (`studio_access.py`) on the object `price`. It waits for the role map of C8b (task 1416, after J2, task 1200). The chat and script paths need C8c to C8e. **Acceptance (R8):** a member with no right to the cost gets no cost from the screen, the export, the chat or a script.
-- **10g needs only 10f-1.** A quote takes the price, and not the cost.
+- **The quote store of 10g needs only 10f-1.** A quote takes the price, and not the cost. The PDF of 10g-3 also needs OI-6a.
 - **Why:** A quote needs a price that a person set, and not one that the AI wrote.
 - **A member can then:** open Products, and read and change the price, the currency and the day it starts.
 - **What exists:** the Studio object `product` with SKU, name, HSN code, GST rate and unit (`crm_objects.py:66`). D205.7: one source of price. FO-30 asks for a price for each currency and region.
@@ -1200,12 +1202,48 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **A member can then:** press Make a quote on a deal, change the lines, and download a PDF marked DRAFT.
 - **Change:** `crm_quotes` and `crm_quote_lines`. Code takes each price from 10f and works out the tax and the total. The AI writes no number. A line with no price says "Needs a price", and the total waits. The quote opens on the deal screen, and it does not wait for the document editor (D280). The PDF comes from the one seam `gateway/pdf_render.py`. Its base is the record layout (`ai_studio_rows/D13a.md`), which holds a logo and a table of lines today.
 - **Added on 2026-12-29 (D287).** Sections and notes between the lines. An invoice address and a delivery address. An expiry date, from the validity days of OI-6. The unit of each product.
-- **The format.** The company details of OI-6 (`organization_identity.md`) fill the page: the addresses, the GSTIN, the bank, the terms and the number series. The admin picks one of three fixed layouts and the columns. There is no template designer.
+- **The format.** The company details of OI-6a (`organization_identity.md`) fill the page: the addresses, the GSTIN, the bank and the terms. The number series, the three fixed layouts and the pick of the columns come from OI-6b, which is not built. There is no template designer.
 - **One quote.** `crm_quotes` is the only quote of the product. The Studio template `quote_builder` stays a sample app. A mirrored Zoho quote stays read-only.
 - **Acceptance (R8):** a hand count of 20 quotes equals the code, to the paisa. A quote of one customer never reads a file of another. A changed price asks before the next version.
-- **Files:** a new `routes/crm/quotes.py`, `RecordSheet.tsx`. **Fence:** `test_crm_quotes_r8.py` (new).
+- **Files:** `routes/crm/quotes.py`, `routes/crm/quote_money.py`, `RecordSheet.tsx`. **Fences:** `test_crm_quotes_r8.py`, `test_crm_quote_money.py`.
 - **The tax (D280).** Code works out CGST and SGST, or IGST, from the place of supply. An admin confirms the tax settings, which Mira drafts from an uploaded old quotation. Code then works out that quotation again and shows each difference. An accountant can check the rules later, and that check blocks nothing. With no confirmed settings, the tax line says "Tax as applicable", with no tax sum.
-- **Owner question:** is a discount above 10% still the line that asks you? Safe default: yes (your answer of 2026-12-10).
+- **Gate: mixed.** Each dark build is 🟢 AGENT-SAFE. The flip of `CRM_QUOTES_ORGS` is gate `enforcement-flip`, after the owner preview. A send to a customer is 10h.
+
+| Slice | Task | What it gives | Tier | State |
+|---|---|---|---|---|
+| 10g-1 | 7089 | The store, the routes and the money rule. No screen | HIGH, migration, R8 | ◐ built 2026-12-30 on branch `crm-quotes-631522fc`, dark |
+| 10g-2 | 7295 | Quotes on the deal screen | HIGH, R8 | 🔴 |
+| 10g-3 | 7296 | The PDF marked DRAFT. It needs OI-6a | HIGH, R8 | 🔴 |
+| 10g-4 | 7297 | The chat makes and reads a quote | HIGH, R8 | 🔴 |
+| 10g-5 | 7298 | The next version, a duplicate, and a changed price that asks | HIGH, R8 | 🔴 |
+| 10g-6 | 7299 | The tax sums. Blocked by OI-6b (task 7251). It needs its own audit | HIGH, R8 | 🔴 |
+
+#### The money contract of a quote
+- Money is a whole number of minor units. A quantity has up to three decimals. No float is in the code. The API sends each amount as a decimal text.
+- The server copies the price of the day into a line when a member adds it. A save keeps that price. Only `use_today_price` on the line changes it.
+- A line is price x quantity x (10000 - `discount_bp`) / 10000. Code rounds it one time, half up, to one minor unit. The subtotal is the sum of the rounded lines.
+- With one missing price the subtotal is null and the state is `needs_price`. It is never 0. A quote with no product line has the state `empty`.
+- The currency stays as it was at the create. There is no conversion. A sum of 10^12 units or more is 422.
+- `tests/unit/_crm_quote_sums.py` holds the 20 quotes. A person can check the working beside each line. No code made the amounts of that file.
+
+#### 10g-1, as built
+- **Routes:** `GET` and `POST /crm/deals/{id}/quotes`, and `GET`, `PUT` and `DELETE /crm/quotes/{id}`. A body with a price, a tax or a total is 422. `PUT` replaces each line, and its `updated_at` must be the one of the read (409 `quote_changed`). One `idem_key` makes one quote.
+- **The deal owns the quote.** Each route reads the deal first. A quote of a deal in the Recycle bin is 404, and a restore of the deal brings it back. A deal that goes for good takes its quotes: each path that calls `tags.forget` also calls `quotes.forget`.
+- **No key to a record.** `deal_id` has no foreign key, as a tag has none. The table holds no total and no detail of the seller.
+- **The flag.** `CRM_QUOTES_ORGS` needs `CRM_PRODUCTS_ORGS` and `CRM_PRICES_ORGS` too. `GET /crm/mode` says `quotes` for a Native org that has all three.
+- **For 10g-2:** the validity days of OI-6a fill `valid_until` on the screen, and the member can change it.
+
+**Verify with** the scratch databases up (`scripts/dev_db.sh`). A skip is not a pass.
+`uv run pytest tests/unit/test_crm_quotes_r8.py tests/unit/test_crm_quote_money.py tests/unit/test_crm_recycle_r8.py tests/unit/test_crm_reset_r8.py tests/unit/test_org_purge_tenant.py tests/unit/test_tenant_coverage.py`
+
+#### Questions that are open for the owner
+Each default is in the code, or in the plan of its slice. Question 4 blocks the flip and not the build.
+1. **A discount above 10%.** You said on 2026-12-10 that it asks you, and no approval step exists. Default: only a holder of `admin:access:manage` saves it. Each other member gets 422 `discount_needs_approval`, also for a line that an admin saved before.
+2. **A price typed by hand.** Default: no. A member adds a missing price in Products.
+3. **Who makes a quote?** Default: each member who passes the CRM gates.
+4. **Which organizations get the flag?** D280 says all. D287 says one owner of the quotes for each company, and ODO-3 is not built. Default: named organizations only, and none that still quotes in Odoo.
+5. **A Mirror organization.** Default: no quotes (409 `mirror_mode_quote`). This narrows D280.
+6. **The bank details on a draft.** Each CRM member can then download them. Default: print them, as OI-6a plans.
 
 ### 10h. Send a quote, and "I accept". Task 7090. HIGH. **OWNER**
 - It sends mail to a customer and opens a public page. Both stay with the owner (CLAUDE.md §3a rule 3).

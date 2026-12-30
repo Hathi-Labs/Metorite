@@ -1,9 +1,8 @@
 # Organization Identity — the customer's own mark inside the product
 
-**Status: ◐ PARTIAL, 2026-12-29. OI-6a (company details, task 7092) is built on
-branch `company-details-f23541b3`. It is dark behind `ORG_DOCUMENT_DETAILS_ORGS`,
-and it is not merged. OI-6b is not built. The table of §1 holds the state of each
-other item. The logo parts were last checked against the code on 2026-08-14.**
+**Status: ◐ PARTIAL, 2026-12-29. OI-6a (company details, task 7092) is merged
+(PR 5401, `655e992724`). It is dark behind `ORG_DOCUMENT_DETAILS_ORGS`.
+OI-6b is not built. The table of §1 holds the state of each other item. The logo parts were last checked against the code on 2026-08-14.**
 
 > **This spec was written AFTER OI-1 was built, which is backwards and is
 > recorded as such.** The owner asked for the logo upload mid-session; it was
@@ -33,7 +32,7 @@ lives.** It is one surface (Settings → Organization), admin-gated, tenant-owne
 | **OI-3b** | **True SSR branding.** The server-rendered HTML itself carries the mark. | 🟢 AGENT-SAFE | 🔴 |
 | **OI-4** | **Organization display name** — shown beside/instead of the logo, in the operator console, and on invoices (D38). | 🟢 AGENT-SAFE | 🟡 The tenant rename is built (#1035, 2026-10-15). The operator rename and the cross-plane name sync are built on branch `org-rename` (2026-10-27), not merged. `customer_console.md` CP-8 "Rename an organization" holds the contract. The invoice name waits for SC-5. |
 | **OI-5** | **Logo on billing documents** — the customer's mark on their own tax invoice. | 🔴 depends on D38's invoice renderer | 🔴 |
-| **OI-6a** | **Company details for documents: the form** (task 7092, D280). The company, the premises, the bank and the usual terms that a quote prints. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | ◐ built 2026-12-29 on a branch, dark, not merged |
+| **OI-6a** | **Company details for documents: the form** (task 7092, D280). The company, the premises, the bank and the usual terms that a quote prints. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | ◐ merged 2026-12-29 (PR 5401, `655e992724`), dark |
 | **OI-6b** | **Company details for documents: the format** (D280). The layouts and columns, the number series and the tax settings. The contract is §4a. | 🟢 AGENT-SAFE, HIGH | 🔴 |
 
 ### Non-goals
@@ -223,7 +222,7 @@ logo contains that logo and not the fallback caption.
 
 **Objective.** One form in Settings, Organization holds each detail that a quote or a proposal prints. The store is `org_settings`, under the key `document_details`. There is no new table.
 
-### OI-6a: the form (built, dark, not merged)
+### OI-6a: the form (merged, dark)
 
 | Group | Fields |
 |---|---|
