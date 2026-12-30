@@ -13,6 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { projectsApi } from "../lib/api";
+import { knownMilestoneType, rememberEpicTypes, rememberMilestoneType } from "../lib/milestonePage";
 import { onlyOpen } from "./useRereadOnPlan";
 import { useTaskWrites } from "./useTaskWrites";
 import { TaskBody } from "./TaskBody";
@@ -28,6 +29,7 @@ interface Held {
 const server = vi.hoisted(() => ({
   contracts: new Map<string, { version: string; epic_contract: Record<string, unknown> }>(),
   puts: [] as unknown[],
+  entries: [] as unknown[],
   failRead: false,
   failTask: false as boolean | string,
   subtasks: [] as unknown[],
@@ -50,6 +52,18 @@ vi.mock("@/components/ui/Toast", async (load) => ({
     promise: <T,>(work: Promise<T>) => work,
   }),
 }));
+
+// The entries that the card records, so a test can run Undo and Redo.
+vi.mock("@/components/UndoProvider", async (load) => {
+  const actual = await load<typeof import("@/components/UndoProvider")>();
+  return {
+    ...actual,
+    useUndo: () => ({
+      ...actual.useUndo(),
+      record: (entry: unknown) => void server.entries.push(entry),
+    }),
+  };
+});
 
 vi.mock("../lib/api", async (load) => {
   const never = () => new Promise(() => {});
@@ -214,6 +228,7 @@ beforeEach(() => {
     ["B", contract("B")],
   ]);
   server.puts = [];
+  server.entries = [];
   server.patches = [];
   server.toasts = [];
   server.failRead = false;
@@ -438,6 +453,137 @@ describe("a removed check", () => {
   });
 });
 
+describe("Undo of a removed check with typed evidence", () => {
+  const CHECK = "First check of A";
+  const box = () => field(`Evidence for ${CHECK}`);
+  const acceptance = (at: number) =>
+    puts()[at].body.epic_contract.acceptance as { id: string; evidence: string | null }[];
+  const start = async () => {
+    const seeded = contract("A");
+    Object.assign(seeded.epic_contract.acceptance[0], { done: true, evidence: "Old" });
+    server.contracts.set("A", seeded);
+    await show(row("A"));
+  };
+  /** Answers each save in turn, and presses Undo when the removal is in. */
+  const undoAfterRemoval = async () => {
+    let at = 0;
+    for (; at < puts().length; at += 1) await puts()[at].answer();
+    const toast = server.toasts.find((t) => t.title === "Removed the check");
+    await act(async () => toast!.action!.onClick());
+    await settle();
+    for (; at < puts().length; at += 1) await puts()[at].answer();
+    return acceptance(puts().length - 1).find((c) => c.id === "A-c1")?.evidence;
+  };
+  const lost = () => server.toasts.filter((t) => t.title.startsWith("Not saved"));
+  const remove = () => press(field(`Remove the check ${CHECK}`));
+
+  it("puts the typed text back after a quick save", async () => {
+    await start();
+    await type(box(), "New");
+    await leave(box());
+    await remove();
+    expect(await undoAfterRemoval()).toBe("New");
+    expect(lost()).toEqual([]);
+  });
+
+  it("puts back the text typed during a slow save", async () => {
+    await start();
+    await type(box(), "New");
+    await leave(box());
+    await type(box(), "New and more");
+    await leave(box());
+    await remove();
+    expect(await undoAfterRemoval()).toBe("New and more");
+    expect(lost()).toEqual([]);
+  });
+
+  it("puts the typed text back with no blur before the press", async () => {
+    await start();
+    await type(box(), "New");
+    await remove();
+    expect(await undoAfterRemoval()).toBe("New");
+    expect(lost()).toEqual([]);
+  });
+
+  it("puts the typed text back after the card closed", async () => {
+    await start();
+    await type(box(), "New");
+    await leave(box());
+    await type(box(), "New and more");
+    await leave(box());
+    await remove();
+    await close();
+    expect(await undoAfterRemoval()).toBe("New and more");
+    expect(lost()).toEqual([]);
+  });
+
+  it("keeps the check when the save of the text is refused", async () => {
+    await start();
+    await type(box(), "New");
+    await leave(box());
+    await remove();
+    await puts()[0].refuse(422, "Too long.");
+    expect(puts()).toHaveLength(1);
+    expect((box() as unknown as { value: string }).value).toBe("New");
+  });
+
+  it("removes a check whose text was refused before, and names the text", async () => {
+    await start();
+    await type(box(), "New");
+    await leave(box());
+    await puts()[0].refuse(422, "Too long.");
+    await remove();
+    expect(puts()).toHaveLength(2);
+    expect(acceptance(1).map((c) => c.id)).toEqual(["A-c2"]);
+    await puts()[1].answer();
+    expect(lost().some((t) => t.description?.includes("New"))).toBe(true);
+  });
+});
+
+describe("Redo of a removed check", () => {
+  type Entry = { undo: () => Promise<void>; redo: () => Promise<void> };
+  const CHECK = "First check of A";
+  const box = () => field(`Evidence for ${CHECK}`);
+
+  /** Runs one act, and answers each save that it sends. */
+  let answered = 0;
+  const run = async (step: () => unknown) => {
+    let done: unknown;
+    await act(async () => void (done = step()));
+    await settle();
+    for (; answered < puts().length; answered += 1) await puts()[answered].answer();
+    await act(async () => void (await done));
+    await settle();
+  };
+  const removeThenUndo = async () => {
+    answered = 0;
+    const seeded = contract("A");
+    Object.assign(seeded.epic_contract.acceptance[0], { done: true, evidence: "Old" });
+    server.contracts.set("A", seeded);
+    await show(row("A"));
+    await run(() => field(`Remove the check ${CHECK}`).press());
+    const entry = server.entries[0] as Entry;
+    await run(() => entry.undo());
+    return entry;
+  };
+  const kept = () =>
+    (puts().at(-1)!.body.epic_contract.acceptance as { id: string; evidence: string }[]).find(
+      (c) => c.id === "A-c1",
+    )?.evidence;
+
+  it.each([
+    ["saved", true],
+    ["not saved yet", false],
+  ])("brings back evidence typed after the first Undo, %s", async (_name, saved) => {
+    const entry = await removeThenUndo();
+    await type(box(), "New");
+    if (saved) await run(() => box().dispatchEvent(new MiniEvent("keydown", { key: "Enter" })));
+    await run(() => entry.redo());
+    await run(() => entry.undo());
+    expect(kept()).toBe("New");
+  });
+});
+
 describe("a refused add after the member left", () => {
   it("names the text in a toast", async () => {
     await show(row("A"));
@@ -608,5 +754,115 @@ describe("a failed first read of a milestone", () => {
     server.failTask = true;
     await show(row("A"));
     expect(miniDocument.body.textContent).not.toContain("Could not read this milestone");
+  });
+});
+
+const WAIT_WORDS = "You can add a task when this milestone has loaded.";
+
+describe("a milestone card draws its late parts together", () => {
+  const body = () => miniDocument.querySelectorAll("[data-card-body]")[0]!;
+  const hidden = () => body().hasAttribute("hidden");
+  // The agent routes are off, so the agent block answers at once.
+  const agentOff = () => vi.stubGlobal("fetch", async () => new Response("{}", { status: 404 }));
+  beforeEach(() => rememberMilestoneType("epic-type", true));
+
+  it("waits for the contract, then draws once", async () => {
+    agentOff();
+    server.holdRead = "A";
+    await show(row("A"));
+    expect(hidden()).toBe(true);
+    expect(has('[aria-label="Loading the milestone"]')).toBe(true);
+    await act(async () => server.releaseRead!());
+    await settle();
+    expect(hidden()).toBe(false);
+    expect(has('[aria-label="Loading the milestone"]')).toBe(false);
+  });
+
+  it("waits for the agent block", async () => {
+    await show(row("A"));
+    expect(hidden()).toBe(true);
+  });
+
+  it("does not hide again for a later read", async () => {
+    agentOff();
+    await show(row("A"));
+    server.holdRead = "A";
+    await show(row("A", { updated_at: "A-2" }));
+    expect(hidden()).toBe(false);
+  });
+
+  it("draws a type that it does not know, and never hides it", async () => {
+    agentOff();
+    server.holdRead = "A";
+    await show(row("A", { type_id: "cold-type" }));
+    expect(hidden()).toBe(false);
+  });
+
+  it("never hides an open task whose type becomes a milestone", async () => {
+    agentOff();
+    server.rollup = { slices: { done: 0, total: 0 } };
+    await show(row("A", { type_id: "plain-type" }));
+    server.rollup = structuredClone({ ...(server.rollup as object), state: null });
+    server.holdRead = "A";
+    await show(row("A", { updated_at: "A-2" }));
+    expect(hidden()).toBe(false);
+  });
+
+  it("shows the card when the read of the task fails, and keeps it shown", async () => {
+    server.types = [{ id: "epic-type", name: "Epic", label: "Milestone", is_system: true, is_epic: true }];
+    // The agent block never answers here, so only the failed read can draw.
+    server.failTask = true;
+    await show(row("A"));
+    expect(hidden()).toBe(false);
+    server.failTask = false;
+    server.holdRead = "A";
+    const again = miniDocument.querySelectorAll("button").filter((b) => b.textContent === "Try again");
+    await press(again[0]!);
+    expect(hidden()).toBe(false);
+  });
+
+  it("never waits longer than 15 seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      server.holdTask = true;
+      await act(async () => {
+        root!.render(
+          createElement(TaskBody, {
+            task: row("A"),
+            statuses: [{ id: "s1", name: "To do", category: "todo" }],
+            onChanged: changed,
+          } as never),
+        );
+      });
+      await act(() => vi.advanceTimersByTimeAsync(14_000));
+      expect(hidden()).toBe(true);
+      expect(miniDocument.body.textContent).not.toContain(WAIT_WORDS);
+      await act(() => vi.advanceTimersByTimeAsync(1_500));
+      expect(hidden()).toBe(false);
+      // The Task button is off, and the card says why.
+      expect(miniDocument.body.textContent).toContain(WAIT_WORDS);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never hides a task with the flag off", async () => {
+    server.rollup = { slices: { done: 0, total: 0 } };
+    await show(row("P", { type_id: "plain-type" }));
+    expect(hidden()).toBe(false);
+  });
+});
+
+describe("the types of a project", () => {
+  const types = (label: string) => [
+    { id: "t-epic", name: "Epic", label, is_system: true, is_epic: true },
+  ];
+
+  it("name a milestone type only where the flag is on", () => {
+    rememberEpicTypes(types("Epic"));
+    expect(knownMilestoneType("t-epic")).toBe(false);
+    rememberEpicTypes(types("Milestone"));
+    expect(knownMilestoneType("t-epic")).toBe(true);
+    rememberMilestoneType("t-epic", false);
   });
 });

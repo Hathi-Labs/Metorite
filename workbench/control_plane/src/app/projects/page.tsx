@@ -141,6 +141,7 @@ import {
   GITHUB_REPO_LABEL, firstRepoNode, hasRepoLink, takesIssuesFilter, takesRepo,
 } from "./lib/githubRepo";
 import { probeSprints } from "./lib/backlogCanvas";
+import { rememberEpicTypes } from "./lib/milestonePage";
 import { miraDraft } from "./lib/planView";
 import { MilestoneDialog, type ExistingTask } from "./components/MilestoneDialog";
 import { NewMenu } from "./components/NewMenu";
@@ -3400,7 +3401,9 @@ function ProjectsWorkspace() {
     projectsApi
       .types(selected.id)
       .then((res) => {
-        if (live) setTaskTypes(res.rows);
+        if (!live) return;
+        rememberEpicTypes(res.rows);
+        setTaskTypes(res.rows);
       })
       .catch(() => {
         if (live) setTaskTypes([]);

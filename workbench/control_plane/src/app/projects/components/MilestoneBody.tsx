@@ -90,6 +90,8 @@ interface SaveState {
 interface SaveAnswer {
   message: string | null;
   snapshot: ContractSnapshot;
+  /** After a save that worked: the contract that it changed. */
+  sentOn?: ContractSnapshot["contract"];
 }
 
 export interface MilestonePageInput {
@@ -129,7 +131,7 @@ export function useMilestonePage(input: MilestonePageInput) {
     try {
       const row = await projectsApi.task(taskId);
       if (at !== rollupReads.current || !shown(taskId)) return;
-      rememberMilestoneType(row.type_id, isMilestoneRollup(row.rollup));
+      if (!row.parent_task_id) rememberMilestoneType(row.type_id, isMilestoneRollup(row.rollup));
       if (on || isMilestoneRollup(row.rollup)) setRollup(row.rollup ?? null);
       setStale(null);
     } catch (err) {
@@ -291,7 +293,9 @@ export function useMilestonePage(input: MilestonePageInput) {
         });
         // The answer of the save does not wait for the read of the task.
         if (result.ok) void refreshTask(taskId);
-        return { message: result.ok ? null : result.message, snapshot: result.snapshot };
+        return result.ok
+          ? { message: null, snapshot: result.snapshot, sentOn: result.sentOn }
+          : { message: result.message, snapshot: result.snapshot };
       };
       const before = queues.current.get(taskId) ?? Promise.resolve();
       const next = before.then(run, run);
@@ -693,7 +697,18 @@ function ContractText({
 
 // ── Done when ───────────────────────────────────────────────────────────────
 
-function Evidence({ page, check }: { page: MilestonePage; check: ContractCheck }) {
+/** Sends the unsent text of one evidence field (`useDraft.flush`). */
+type FlushEvidence = () => Promise<boolean> | undefined;
+
+function Evidence({
+  page,
+  check,
+  register,
+}: {
+  page: MilestonePage;
+  check: ContractCheck;
+  register: (checkId: string, flush: FlushEvidence) => void;
+}) {
   const saved = check.evidence ?? "";
   const lost = useLost(page);
   // The text of the check that the member writes about.
@@ -714,6 +729,8 @@ function Evidence({ page, check }: { page: MilestonePage; check: ContractCheck }
     },
     lost(`evidence:${check.id}`),
   );
+  const { flush } = draft;
+  useEffect(() => register(check.id, flush), [register, check.id, flush]);
   return (
     <div>
       <Input
@@ -825,20 +842,62 @@ function Checks({ page }: { page: MilestonePage }) {
     return message;
   }
 
+  // The evidence field of each check, so a removal can send its text first.
+  const flushes = useRef(new Map<string, FlushEvidence>());
+  const register = useCallback((checkId: string, flush: FlushEvidence) => {
+    flushes.current.set(checkId, flush);
+  }, []);
+  const removing = useRef(new Set<string>());
+
   /** It runs at once, and Undo puts the same check back (M5). */
   async function remove(check: ContractCheck, index: number) {
+    if (removing.current.has(check.id)) return;
+    removing.current.add(check.id);
+    try {
+      await removeOnce(check, index);
+    } finally {
+      removing.current.delete(check.id);
+    }
+  }
+
+  async function removeOnce(check: ContractCheck, index: number) {
     // The row and its button go away.
     addBox.current?.focus();
-    if (await onRow({ kind: "removeCheck", id: check.id, checkText: check.text })) return;
+    // Text that the member typed goes first, so Undo can bring it back. A
+    // refusal shows at the field, and the check stays.
+    const sent = flushes.current.get(check.id)?.();
+    if (sent && !(await sent)) return;
+    setRowError(null);
+    const answer = await save({ kind: "removeCheck", id: check.id, checkText: check.text });
+    if (answer.message) {
+      setRowError({ id: check.id, message: answer.message });
+      return;
+    }
     addBox.current?.focus();
+    // The check as the server last held it, not as this row drew it.
+    const rows = answer.sentOn?.acceptance ?? [];
+    const found = rows.findIndex((c) => c.id === check.id);
+    let removed = rows[found] ?? check;
+    let place = found < 0 ? index : found;
     const run = async (edit: ContractEdit) => {
-      const { message } = await save(edit);
+      const { message, sentOn } = await save(edit);
       if (message) throw new Error(message);
+      return sentOn?.acceptance ?? [];
+    };
+    // A redo removes the check as it is then, so the next Undo brings that back.
+    const again = async () => {
+      const sent = flushes.current.get(check.id)?.();
+      if (sent && !(await sent)) throw new Error("The evidence is not saved, so the check stays.");
+      const before = await run({ kind: "removeCheck", id: check.id, checkText: check.text });
+      const now = before.findIndex((c) => c.id === check.id);
+      if (now < 0) return;
+      removed = before[now];
+      place = now;
     };
     const entry: UndoEntry = {
       label: `removed a check of ${task.title}`,
-      undo: () => run({ kind: "restoreCheck", check, index }),
-      redo: () => run({ kind: "removeCheck", id: check.id, checkText: check.text }),
+      undo: async () => void (await run({ kind: "restoreCheck", check: removed, index: place })),
+      redo: again,
     };
     undo.record(entry);
     toast.show({
@@ -918,7 +977,7 @@ function Checks({ page }: { page: MilestonePage }) {
                       </p>
                     ) : null
                   ) : (
-                    <Evidence page={page} check={check} />
+                    <Evidence page={page} check={check} register={register} />
                   )}
                 </div>
               ) : null}
