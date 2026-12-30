@@ -83,9 +83,9 @@ _NO_QUESTION = re.compile(r"\b(?:assum\w+|took|taken|empty|could not|couldn't|no
 #: "1,234.50 Cr" in a ledger is a credit, and "Dr" a debit. The number check
 #: reads "Cr" as a scale, so the mark goes after a number of four digits or more.
 _SIDE = re.compile(r"(\d[\d,]{3,}(?:\.\d+)?)\s?[CD]r\b", re.I)
-#: "In Dec 12,34,567.50 was posted": no day of a month has a comma group.
+#: "In Dec 12,34,567.50 was posted": no day or year has a comma group or decimals.
 _MONTH_BEFORE = re.compile(
-    rf"\b(?:{_MONTH}|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\s+(?=\d{{1,3}}(?:,\d{{2,3}})+\b)", re.I)
+    rf"\b(?:{_MONTH}|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\s+(?=\d{{1,3}}(?:,\d{{2,3}})+\b|\d{{4,}}\.\d)", re.I)
 #: Each run of digits in a sentence about a limit. It reads no amount. The number
 #: check cannot do this: "(2000 rows)" is a year there, and "90d" a part of a word.
 _DIGITS = re.compile(
@@ -100,9 +100,9 @@ _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 def numbers(text: str) -> list[Decimal]:
     """Each figure of *text*, read by the one number check of the product.
 
-    That check skips a code span and a number right after a colon or a dash. An
-    answer can hold its figure there."""
-    plain = re.sub("[`\u2013\u2014]", " ", text).replace(":", ": ")
+    That check skips a code span and a number right after a colon or an en
+    dash. An answer can hold its figure there."""
+    plain = text.replace("`", " ").replace(":", ": ").replace("\u2013", "; ")
     plain = _MONTH_BEFORE.sub(" ", _SIDE.sub(r"\1 ", plain))
     return [f.value for f in find_figures(plain) if not f.unreadable]
 
@@ -134,9 +134,14 @@ def _digits(text: str) -> set[Decimal]:
 
 def invented_limit(text: str, tool_texts: str) -> str:
     """The sentence that states a limit with a number that no tool gave, or ""."""
-    known = _digits(tool_texts)
+    known = _digits(tool_texts) | set(numbers(tool_texts))
     for sentence in _SENTENCE.split(text):
-        if _LIMIT.search(sentence) and _digits(sentence) - known:
+        if not _LIMIT.search(sentence):
+            continue
+        found = _digits(sentence)
+        if says_scale(sentence):  # "1 lakh rows" is more than the digit 1.
+            found |= set(numbers(sentence))
+        if found - known:
             return sentence.strip()
     return ""
 
