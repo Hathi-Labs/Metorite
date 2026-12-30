@@ -268,18 +268,14 @@ async def _with_resolved_access(user: UserContext) -> UserContext:
 
     Fence: ``tests/unit/test_identity_pool_timeout.py``.
 
-    LOG-2 (``project_management_app.md`` §3.8a.4): it also names the member as
-    the actor of the database sessions of this request. The agent, the sandbox
-    and the stamp are not known here. :func:`_bind_request_actor` binds the
-    final values.
+    LOG-2 (``project_management_app.md`` §3.8a.4): it names no actor. No tenant
+    session opens between this resolve and :func:`_bind_request_actor`, which
+    binds the actor when the agent, the sandbox and the stamp are known.
     """
     try:
-        resolved = await _resolve_and_bind(user)
+        return await _resolve_and_bind(user)
     except IdentityUnavailable as exc:
         raise _identity_unavailable() from exc
-    if resolved.email:
-        bind_actor(resolved.email)
-    return resolved
 
 
 def _identity_unavailable() -> HTTPException:
