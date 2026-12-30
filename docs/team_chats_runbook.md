@@ -182,6 +182,8 @@ A second admin who opens the dialog while a pairing runs sees "A connection is i
 
 **Unlink** stops the new messages of one group. **Disconnect** logs the number out. In both cases the messages that are here stay until an admin removes the group.
 
+The two acts also delete photos and files (`team_chats.md` §7.15.4). **Unlink** deletes the ones that the number brought to that group. **Disconnect** deletes the ones that it brought to each group. The ones from an exported file stay, and so does each copy that a person saved. On `TEAM_CHATS_FILES_ORGS`, the page and the chat tool say this before the act. An org that left the flag still has its files, and the two acts delete them. The page then does not say it.
+
 | State on the page | What the admin does |
 |---|---|
 | Not connected | Click **Connect WhatsApp**. |
