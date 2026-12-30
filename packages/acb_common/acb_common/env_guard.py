@@ -679,7 +679,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # group of real people. Only the owner writes it.
     "TEAM_CHATS_REPLY_ORGS",
     # FILES-5a (task 6803): WHATSAPP_BOT_FILES_ORGS keeps the files that a member
-    # sends to the bot number, and a model reads them. Only the owner writes it.
+    # sends to the bot number, and a model reads them. A speech service gets the
+    # voice notes (FILES-5b). Only the owner writes it.
     "WHATSAPP_BOT_FILES_ORGS",
     "WA_GROUP_TRIAL_SECRET",
     "WA_GROUP_TRIAL_CONTROL",
@@ -965,6 +966,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # lane_release.py reads to find the slug of a worktree. A tenant must
     # never save it.
     "METORITE_WT_ROOT",
+    # MAINT (task 7194): the end time that scripts/home_server/maint.py gives to
+    # its jobs. A tenant must never save it.
+    "METORITE_DEADLINE",
     # LANE-LIFE-2: the session id of the caller, which exempts only that one
     # session in a self-release of its lane. A tenant must never save it.
     "CLAUDE_CODE_SESSION_ID",

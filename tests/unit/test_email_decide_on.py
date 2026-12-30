@@ -102,7 +102,9 @@ OWNER = "owner@acme-on.example"
 
 #: The four triage features. EM-T14b-0 added `email.insights_screen` to the
 #: registry. It is not a triage site, and the owner flips it on its own.
-TRIAGE = tuple(f for f in df.FEATURES if f != "email.insights_screen")
+#: WN-5 added `email.notify`, which is not a triage site either.
+TRIAGE = tuple(f for f in df.FEATURES
+               if f not in ("email.insights_screen", "email.notify"))
 
 #: Every triage feature in `on`, the value the orchestrator sets on the box.
 ALL_ON = ",".join(f"{f}=on" for f in TRIAGE)
@@ -193,6 +195,7 @@ async def test_the_orchestrator_value_turns_all_four_on(monkeypatch, tenant) -> 
     _modes(monkeypatch, ALL_ON)
     assert {f: df.mode_for(f) for f in TRIAGE} == dict.fromkeys(TRIAGE, "on")
     assert df.mode_for("email.insights_screen") == "off"
+    assert df.mode_for("email.notify") == "off"
 
 
 @pytest.mark.parametrize("name", ["email.cold_sender", "email.pin", "email.rule_pick"])

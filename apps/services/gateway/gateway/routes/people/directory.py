@@ -342,7 +342,7 @@ async def get_person_work(
     list rather than a bare empty list — "this surface is not yours" and "they
     have nothing open" must not render identically.
     """
-    from gateway.routes.projects.core import resolve_visibility
+    from gateway.routes.projects.core import on_lists_clause, resolve_visibility
 
     if not user.has_permission("feature:projects"):
         return WorkResponse(rows=[], total=0, available=False)
@@ -389,6 +389,8 @@ async def get_person_work(
         # ``root_project_id``, so a root scope would hide them. Both arms hold
         # every visible node at any depth, so this is the task read's own set.
         clauses.append(_scope(vis, params, "t.project_id"))
+        # §9.8.5: the same rule as the dashboard's `_OPEN`.
+        clauses.append(on_lists_clause("t"))
         rows = (await db.execute(
             text(
                 "SELECT t.id, t.title, t.task_number, t.due_at, t.project_id, "

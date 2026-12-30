@@ -1569,7 +1569,8 @@ REPLACE_INPUT = "replace"
 
 #: STU-MCP S3b-2 (§6.9). The inputs and the outputs of ``studio_publish`` for a
 #: publish that migrates records. An answer holds the outputs only after such a call. The keys of
-#: :data:`_OPENED_PARTS` are not here, because a plain publish names them too (SHARE-2c-2d).
+#: :data:`_OPENED_PARTS` and ``fields_edited`` (S3h) are not here, because a plain publish names them
+#: too (SHARE-2c-2d). A hidden key is an answer that does not fit the closed schema.
 MIGRATE_KEYS = frozenset({"backup_id", "remove_objects", "state", "migrated",
                           "record_problems", "problem_count", "stale_views", "stale_workflows"})
 
@@ -10657,6 +10658,9 @@ _STUDIO_PUBLISH_OUTPUT["properties"] |= {key: {
         "Each field that this version newly lets other Studio apps keep a copy of. With state"
         " prepared, that starts at the press. Tell the member about them."), strict=True)}
 
+#: STU-MCP S3h. One row of ``sync.fields_edited``. The part is label, options or required.
+_EDITED_PARTS = ("object", "field", "part")
+
 # S3b-2. No one is required: an answer holds them only after a call with backup_id. The three keys of
 # `_OPENED_PARTS` come also after a plain publish that opened something (SHARE-2c-2d).
 _STUDIO_PUBLISH_OUTPUT["properties"] |= {
@@ -10681,6 +10685,9 @@ _STUDIO_PUBLISH_OUTPUT["properties"] |= {
     # is a member with more than one role.
     "chat_readers": {"type": "array", "items": _object(
         {k: _SHAPED_OR_NULL for k in ("object", "role", "field")})},
+    # STU-MCP S3h. Each part of a published field that changed in place, with no migration.
+    "fields_edited": {"type": "array", "items": _object(
+        {k: _SHAPED_OR_NULL for k in _EDITED_PARTS})},
 }
 
 #: The name of a table or a field in a manifest.
@@ -10734,6 +10741,12 @@ def _sync_rows(body: Mapping[str, Any], key: str, parts: tuple[str, ...]) -> lis
              for k, v in zip(parts, row, strict=True)}
             for row in (found if isinstance(found, list) else [])
             if isinstance(row, list) and len(row) == len(parts)]
+
+
+def _edited_out(body: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """``fields_edited`` of a publish (STU-MCP S3h), or nothing when no field changed in place."""
+    rows = _sync_rows(body, "fields_edited", _EDITED_PARTS)
+    return {"fields_edited": rows} if rows else {}
 
 
 #: What a publish opens of the sensitive fields: each key of ``sync``, with the parts of one row.
@@ -10866,7 +10879,7 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     sync = out.get("sync") if isinstance(out.get("sync"), dict) else {}
     if move and out.get("state") == "prepared":
         return {**_publish_refused(pid, "not_valid", []), "reason": None, "version": number,
-                **_exported_out(ctx, sync), **_migrate_out("prepared", out)}
+                **_exported_out(ctx, sync), **_edited_out(out), **_migrate_out("prepared", out)}
     behind = out.get("installs_behind")
     shared = out.get("shared_people")
     screens = out.get("unchecked_screens")
@@ -10888,6 +10901,7 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
                          for p in added if isinstance(p, list) and len(p) == 2]
         if isinstance(added, list) else [],
         **_exported_out(ctx, sync),
+        **_edited_out(out),
         # SHARE-2c-2d. A plain publish that opens nothing has no key, as before.
         **{key: rows for key, rows in _opened_out(out).items() if rows},
         **(_migrate_out("done", out) if move else {}),
@@ -10896,6 +10910,8 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
 
 #: S3b-2. The text that ``studio_publish`` gains with the migration flag.
 _MIGRATE_NOTE = (
+    " A new label, an added option and required to optional need no migration, and fields_edited"
+    " names them."
     " When the reason is objects_out_of_sync, or when you change records, migrate the data: call"
     " studio_export_data for a backup, studio_import_data for each record that changes, and then"
     " this tool with the backup_id. The new version and its records go live in one step, or"

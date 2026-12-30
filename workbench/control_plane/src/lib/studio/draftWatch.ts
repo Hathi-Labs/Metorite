@@ -23,7 +23,8 @@ export const STALE_LINE = "The draft could not refresh. The page shows the last 
 export function nextDraft(prev: PackageDraft | null, next: PackageDraft): PackageDraft {
   if (!prev) return next;
   const same = draftHash(prev.manifest) === draftHash(next.manifest)
-    && prev.name === next.name && prev.liveVersion === next.liveVersion && prev.manifestHash === next.manifestHash;
+    && prev.name === next.name && prev.liveVersion === next.liveVersion && prev.manifestHash === next.manifestHash
+    && prev.liveEdits === next.liveEdits;
   return same ? prev : next;
 }
 

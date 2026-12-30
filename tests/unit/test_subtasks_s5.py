@@ -755,6 +755,8 @@ async def test_the_bulk_move_carries_each_descendant_through_the_seam(
     monkeypatch.setattr(move, "_plan", plan)
     monkeypatch.setattr(move, "move_task_in", move_task_in)
     monkeypatch.setattr(move, "emit", noop)
+    # Task 7122: this move ends in no finished project.
+    monkeypatch.setattr(move, "finished_home", noop)
     got = await move.move_tasks(
         move.MoveIn(task_ids=["p"], destination_project_id="z",
                     include_subtasks=True),

@@ -2179,7 +2179,7 @@ export default function AgentsPage() {
 
   return (
     <div className="flex flex-col h-full overflow-hidden">
-      <div className="flex items-center justify-between px-4 sm:px-6 py-3 sm:py-4 border-b border-border shrink-0">
+      <div className="flex items-center justify-between px-4 sm:px-6 py-3 sm:py-4 border-b border-border glass:border-(color:--frame-line) shrink-0">
         <div>
           <h1 className="text-base sm:text-lg font-bold text-foreground">Agents</h1>
           <p className="text-xs text-muted-foreground mt-0.5">
