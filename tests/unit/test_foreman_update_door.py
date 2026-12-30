@@ -132,7 +132,7 @@ async def test_no_part_of_a_request_picks_a_file(dist) -> None:
 def test_the_app_mounts_four_get_routes() -> None:
     routes = {r.path: r.methods for r in create_app().routes
               if r.path.startswith("/foreman/update")}
-    assert routes == dict.fromkeys(PATHS, {"GET"})
+    assert routes == {path: {"GET"} for path in PATHS}
 
 
 def test_the_caps_and_the_version_are_those_of_the_check() -> None:
@@ -147,9 +147,9 @@ def test_the_caps_and_the_version_are_those_of_the_check() -> None:
             out *= int(part)
         return out
 
-    assert fu.MAX_MANIFEST_BYTES == number("MAX_MANIFEST_BYTES")
-    assert fu.MAX_FILE_BYTES == number("MAX_FILE_BYTES")
-    assert fu.SIGNATURE_BYTES == number("SIGNATURE_BYTES")
+    assert number("MAX_MANIFEST_BYTES") == fu.MAX_MANIFEST_BYTES
+    assert number("MAX_FILE_BYTES") == fu.MAX_FILE_BYTES
+    assert number("SIGNATURE_BYTES") == fu.SIGNATURE_BYTES
     assert r"const VERSION = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;" in text
 
 
