@@ -11,7 +11,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { sandbox, until } from './helpers.mjs';
 import { refusal } from '../src/screen/guard.mjs';
 import { setupSteps } from '../src/screen/steps.mjs';
-import { startScreen } from '../src/screen/server.mjs';
+import { launchCode, startScreen } from '../src/screen/server.mjs';
 import { forgetAccount } from '../src/screen/account.mjs';
 import { appStatus, hasScreen, installApp, plan, uninstallApp, widePath } from '../src/screen/desktop.mjs';
 
@@ -272,6 +272,59 @@ test('foreman screen --stop leaves a program alone that got the process id of an
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(stranger.signalCode, null, 'the other program still runs');
   } finally { stranger.kill(); other.run(['screen', '--stop']); other.cleanup(); sb.cleanup(); }
+});
+
+test('foreman screen --stop waits for a screen that is busy with a slow Claude Code', { timeout: 60000 }, async () => {
+  const port = 29100 + (process.pid % 500);
+  const sb = sandbox({ extraEnv: { FOREMAN_NO_BROWSER: '1', FOREMAN_SCREEN_PORT: String(port), FAKE_AUTH_MS: '7000' } });
+  try {
+    assert.equal(sb.run(['open', '--json']).code, 0);
+    const f = JSON.parse(fs.readFileSync(path.join(sb.home, 'screen.json'), 'utf8'));
+    const get = (p, headers = {}) => new Promise((resolve, reject) => { http.get({ host: '127.0.0.1', port, path: p, headers: { host: `127.0.0.1:${port}`, ...headers } }, (r) => { r.resume(); resolve(r); }).on('error', reject); });
+    const cookie = String((await get(`/?c=${await launchCode(f)}`)).headers['set-cookie']).split(';')[0];
+    let read = false;
+    get('/api/state', { cookie }).then(() => { read = true; }, () => { read = true; });
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(read, false, 'the read of the page still waits for Claude Code');
+    const r = sb.run(['screen', '--stop']);
+    assert.match(r.out, /The screen is stopped/, r.out + r.err);
+    assert.throws(() => process.kill(f.pid, 0), 'the old screen is gone');
+  } finally { sb.run(['screen', '--stop']); sb.cleanup(); }
+});
+
+test('stopScreen uses a new connection for each call, because a busy screen closes an old one', { timeout: 60000 }, async () => {
+  const sb = sandbox();
+  // A screen that closes the connection of a second call, as Node does after its keep-alive time.
+  const fake = spawn(process.execPath, ['-e', `const seen = new WeakSet(); const s = require('node:http').createServer((q, r) => { if (seen.has(q.socket)) return q.socket.destroy(); seen.add(q.socket); r.end(JSON.stringify({ foreman: true, code: 'c' })); }); s.listen(0, '127.0.0.1', () => console.log(s.address().port));`], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+  try {
+    const port = Number(await new Promise((r) => fake.stdout.once('data', (d) => r(String(d)))));
+    fs.writeFileSync(path.join(sb.home, 'screen.json'), JSON.stringify({ pid: fake.pid, port, secret: 'x' }));
+    const c = spawn(process.execPath, ['--input-type=module', '-e', `import { stopScreen } from ${JSON.stringify(new URL('../src/screen/desktop.mjs', import.meta.url).href)}; console.log(await stopScreen(3000)); process.exit(0);`], { env: { ...sb.env, FOREMAN_SCREEN_PORT: String(port) } });
+    let t = ''; c.stdout.on('data', (d) => { t += d; });
+    await new Promise((r) => c.on('close', r));
+    assert.equal(t.trim(), 'true');
+  } finally { fake.kill(); sb.cleanup(); }
+});
+
+test('stopScreen says that a screen with no answer did not stop, and it ends nothing', { timeout: 60000 }, async () => {
+  const silent = net.createServer(() => {}); // it takes each call and never answers
+  await new Promise((r) => silent.listen(0, '127.0.0.1', r));
+  const port = silent.address().port;
+  const sb = sandbox({ extraEnv: { FOREMAN_SCREEN_PORT: String(port) } });
+  const old = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  try {
+    fs.writeFileSync(path.join(sb.home, 'screen.json'), JSON.stringify({ pid: old.pid, port, secret: 'x' }));
+    const stop = () => new Promise((resolve) => {
+      const c = spawn(process.execPath, ['--input-type=module', '-e', `import { stopScreen } from ${JSON.stringify(new URL('../src/screen/desktop.mjs', import.meta.url).href)}; console.log(await stopScreen(500)); process.exit(0);`], { env: sb.env });
+      let t = ''; c.stdout.on('data', (d) => { t += d; }); c.stderr.on('data', (d) => { t += d; }); c.on('close', () => resolve(t.trim()));
+    });
+    assert.equal(await stop(), 'null');
+    silent.close(); silent.unref();
+    assert.equal(old.signalCode, null);
+    fs.writeFileSync(path.join(sb.home, 'screen.json'), JSON.stringify({ pid: old.pid, port: port, secret: 'x' }));
+    assert.equal(await stop(), 'false', 'nothing listens there, so no screen runs');
+    assert.equal(old.signalCode, null);
+  } finally { old.kill(); silent.close(); sb.cleanup(); }
 });
 
 test('a screen that ends at once is reported without the long wait', { timeout: 60000 }, async () => {

@@ -162,6 +162,36 @@ def test_the_command_records_both_balance_operators_and_keeps_the_answer(
     assert "REAL values" in said and KEY not in said
 
 
+async def test_no_input_of_a_call_reaches_the_file(fake, monkeypatch, tmp_path):
+    """BC-FIX R1: a document number, an account and a cursor are values of the
+    customer. The facts file holds only tokens for them."""
+    monkeypatch.setenv(record_bc.SECRET_ENV, KEY)
+    args = record_bc._args(_argv(fake, tmp_path, companies=(TRADING,)))
+    o = record_bc.Options(
+        url=args.url, instance=args.instance, user=args.user, secret=KEY, tls="plain",
+        companies=(TRADING,), from_date=args.from_date, to_date=args.to_date,
+        customer="C00010", vendor="V00010",
+    )
+    _, facts, _ = await record_bc.record(o, say=lambda line: None)
+    held = [c["args"] for c in facts["calls"]]
+    for key in ("number", "document_no", "after", "accounts", "customer", "vendor", "party"):
+        assert any(key in a for a in held), key
+    text = json.dumps(held)
+    for value in ("SO-0", "SI-1", "13100", "40100", "C00010", "V00010"):
+        assert value not in text, value
+    assert {a["after"] for a in held if isinstance(a.get("after"), int)} == {0}
+    assert bc_scrub._check_calls(facts) == []
+
+
+@pytest.mark.parametrize("args", [
+    {"number": "SO-0001"}, {"after": 7}, {"after": "SO-0001"}, {"accounts": ["13100"]},
+    {"document_no": "SI-1001"}, {"company": TRADING}, {"type": "SO-0001"}, {"new_input": "x"},
+])
+def test_the_scrub_check_stops_a_raw_input(args):
+    (found,) = bc_scrub._check_calls({"calls": [{"args": args}]})
+    assert next(iter(args)) in found and str(next(iter(args.values()))) not in found
+
+
 def test_a_second_run_of_a_label_needs_replace(fake, tmp_path, monkeypatch):
     assert _run(fake, tmp_path, monkeypatch, companies=(TRADING,))[0] == 0
     before = _text(tmp_path)
