@@ -382,7 +382,8 @@ def _named_only(req: AssistantSettingsModel) -> AssistantSettingsModel:
     """*req* with only the settings that ``changed`` names (task 6954). Each
     other setting gets the default that the GET answers with no row. A new row
     stores these, and a stored row keeps its own (``_UPSERT_COLUMNS``).
-    ``auto_run`` stays None, so ``auto_run_on`` gives it."""
+    ``auto_run`` stays None, so ``auto_run_on`` gives it. A retired tier field
+    stays, so ``_log_retired_model_fields`` still sees it (task 7197)."""
     named = set(req.changed or ())
     if named & set(_FOLLOW_UP_WAIT):
         first = next(n for n in _FOLLOW_UP_WAIT if n in named)
@@ -390,7 +391,7 @@ def _named_only(req: AssistantSettingsModel) -> AssistantSettingsModel:
         req = req.model_copy(update=dict.fromkeys(_FOLLOW_UP_WAIT, wait))
         named |= set(_FOLLOW_UP_WAIT)
     values = dict.fromkeys(_EMPTY_TEXTS, "")
-    values |= {n: getattr(req, n) for n in named}
+    values |= {n: getattr(req, n) for n in (*named, *RETIRED_MODEL_FIELDS)}
     return AssistantSettingsModel.model_construct(
         account_id=req.account_id, changed=sorted(named),
         auto_run_choice=req.auto_run_choice and "auto_run" in named,

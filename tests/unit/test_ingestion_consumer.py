@@ -684,8 +684,8 @@ def test_gateway_lifespan_starts_the_consumer_and_stops_it_after_yield():
     # shutdown can differ from the one at startup and would leak the task.
     tail = text[yield_at:stop_at]
     assert "consumer_enabled" not in tail, (
-        "stop_ingestion_consumer must be called unconditionally, like "
-        "stop_whatsapp_enrichment — not behind an INGESTION_CONSUMER check"
+        "stop_ingestion_consumer must be called unconditionally, "
+        "not behind an INGESTION_CONSUMER check"
     )
 
 

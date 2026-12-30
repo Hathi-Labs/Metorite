@@ -528,7 +528,8 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     "--elevation", "--glass-shadow", "--glass-float-shadow",
     // The jobs of a line and the one calm ground (decision 25, task 7095).
     "--surface-edge", "--surface-lift", "--frame-line", "--row-line", "--page-panel", "--page-panel-shadow", "--page-solid",
-    "--page-rail", "--side-panel", "--side-panel-shadow", "--choice-line", "--choice-fill", "--control-line", "--side-line", "--peek-edge", "--forced-edge",
+    "--page-rail", "--side-panel", "--side-panel-shadow", "--choice-line", "--choice-fill", "--choice-hover", "--control-line", "--side-line", "--peek-edge", "--forced-edge",
+    "--page-card", "--page-card-solid", "--inner-card", "--inner-box", "--page-card-shadow", "--page-card-radius", "--page-card-pad", "--page-card-gap", "--page-card-min",
   ];
   const OWN = [
     "--aroh-elevated", "--aroh-fresh", "--aroh-radius-control", "--aroh-radius-card", "--aroh-shadow-card", "--aroh-shadow-raised",
@@ -705,12 +706,37 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
     const from = css.indexOf("/* ── The edges of the page (task 7095)");
     expect(from).toBeGreaterThan(-1);
     const part = css.slice(from, css.indexOf("/* ── GL-6, controls slice: the toolbar size", from)).replace(/\/\*[\s\S]*?\*\//g, "");
-    for (const t of ["--side-panel", "--side-line", "--frame-line", "--page-rail", "--surface-edge", "--surface-lift", "--choice-line", "--choice-fill", "--control-line", "--forced-edge"]) {
+    for (const t of ["--side-panel", "--side-line", "--frame-line", "--page-rail", "--surface-edge", "--surface-lift", "--choice-line", "--choice-fill", "--control-line", "--forced-edge", "--page-card", "--page-card-shadow"]) {
       expect(part, t).toContain(`var(${t})`);
     }
+    // Each selector that carries a job. Another rule can hold the same token, so a token alone is no proof.
+    for (const s of [
+      ".sidebar-rail:not([data-peek]) {", ".sidebar-rail .border-sidebar-border {", "[data-app-bar],", ".border-b.border-border.overflow-x-auto",
+      ':has(> [role="tablist"])', ":is(nav, aside, .shrink-0).bg-card:is(.border-r, .border-l)", ":is(section, div, p).rounded-xl.border.border-border",
+      "border-top-color: var(--surface-edge)", "border-left-color: var(--surface-edge)", ":is(input, select, textarea).border.border-border",
+      ".rounded-full.border-2.border-border", "outline: var(--forced-edge) solid CanvasText",
+    ]) expect(part, s).toContain(s);
+    expect(part).toMatch(/:is\(section, div, p\)\.rounded-xl[^{]*\{\s*border-color: var\(--surface-edge\)/);
+    // The choice rule leaves an empty tick alone. The tick has no text, so it takes the control edge.
+    expect(part).toMatch(/:is\(button, a\):is\([^{]*:not\([^{]*\.w-4,[^{]*\{\s*border-color: var\(--choice-line\)/);
+    expect(part).toMatch(/:is\(button, a\):is\([^{]*:not\(\.w-4,[^{]*\{\s*background-color: var\(--choice-fill\)/);
+    expect(part).toContain("button.w-4.rounded-full.border.border-border");
+    // A choice has a fill at rest, so its hover must not paint the same one.
+    expect(part).toMatch(/\.hover\\:bg-secondary:hover[^{]*\{\s*background-color: var\(--choice-hover\)/);
+    expect(dark["--choice-hover"]).not.toBe(dark["--choice-fill"]);
+    // A card in a card has the fill of its parent, so no surface rule may take its line or give it a shadow.
+    const surface = [...part.matchAll(/^\s*(html[^{]*\.border\.border-border[^{]*)\{([^}]*)\}/gm)]
+      .filter(([, selector, body]) => !/main :is\(\.page-card, /.test(selector) && /--surface-(edge|lift)|--page-card/.test(body));
+    expect(surface).toHaveLength(5);
+    for (const [, selector] of surface) {
+      expect(selector).toContain(".page-card *");
+      expect(selector).toContain('.rounded-xl.border.border-border:not([class*="bg-"]) *');
+    }
+    expect(part).toMatch(/main :is\(\.page-card, :is\(section, div, p\)\.rounded-xl[^{]*\) \.border\.border-border[^{]*\{[^}]*background-color: var\(--inner-card\)/);
+    expect(part).toMatch(/main :is\(\.page-card, :is\(section, div, p\)\.rounded-xl[^{]*\) :is\(section, div, p\)[^{]*\{[^}]*background-color: var\(--inner-box\)/);
     // A colour here would skip the brand layer, and Metorite would change with it.
-    for (const [, prop, value] of part.matchAll(/^\s+(border[\w-]*|background[\w-]*|box-shadow):\s*([^;]+);/gm)) {
-      expect(value, prop).toMatch(/^var\(--[\w-]+\)$/);
+    for (const [, prop, value] of part.matchAll(/[{;]\s*(border[\w-]*|background[\w-]*|box-shadow|outline):\s*([^;}]+)/g)) {
+      expect(value.trim(), prop).toMatch(/^var\(--[\w-]+\)( solid CanvasText)?$/);
     }
     // A pinned column lies over content that scrolls, so it keeps its fill (the Projects timeline).
     expect(part).toMatch(/:is\(nav, aside, \.shrink-0\)\.bg-card[^{]*:not\([^{]*\.sticky[^{]*\{/);
@@ -746,6 +772,15 @@ describe("6. the look blocks (AROH-10b, task 6046, aroh_look.md §3.1, §4, §6)
       "--page-panel-shadow": "var(--card-shadow)",
       "--page-solid": "var(--card)",
       "--peek-edge": "0 0 0 0 transparent",
+      "--page-rail": "var(--card)",
+      // The class `page-card` draws nothing on Metorite.
+      "--page-card": "transparent",
+      "--page-card-solid": "var(--background-grouped)",
+      "--page-card-shadow": "0 0 0 0 transparent",
+      "--page-card-radius": "0px",
+      "--page-card-pad": "0px",
+      "--page-card-gap": "0px",
+      "--page-card-min": "auto",
     };
     const shared = CP.rest.replace(/\/\*[\s\S]*?\*\//g, "");
     for (const [t, v] of Object.entries(metorite)) {

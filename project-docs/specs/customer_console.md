@@ -9894,7 +9894,7 @@ asks one yes-or-no question before it downloads or sends any audio.
 | Slice | Caller | State |
 |---|---|---|
 | 1a | The WhatsApp voice-note button, and the chat tool that uses it | Built. No flag, because it only refuses |
-| 1b | The voice notes of the WhatsApp enrichment loop | Built. No flag, because it only refuses. `WHATSAPP_ENRICHMENT` stays off until it is live |
+| 1b | The voice notes of the WhatsApp enrichment loop | Built (PR 5421), then deleted with the loop (task 6787, 2026-12-30) |
 | 2a | Meeting recordings and the browser captions | Built, dark behind `STT_LIFECYCLE_ORGS` |
 | 2b | A Re-transcribe button on a failed or stopped meeting that has a recording | Built. No flag |
 | 3 | The captions of the meeting bot, through `GET /notes/meetings/{id}/live/wanted` | Built, dark behind `STT_LIFECYCLE_ORGS`. Gateway only |
@@ -9908,20 +9908,6 @@ Transcription works for them today, and it would stop.
 member who started the job. For the bot captions, it takes
 the member who sent the newest bot of the meeting. On the recording and bot paths, a payer who left the
 organization (`my_day_loop.departed`) gives `unknown`.
-
-**Done when (1b).** `transcribe_pending` asks before each note, as the owner of the
-number, with no open database session.
-
-- For `closed` and for `unknown`, the pass of that account stops. It makes no download
-  and no speech-to-text call for that note and the notes after it. They stay `pending`.
-- A later cycle that gets `open` takes them. The other accounts of the cycle do not change.
-  Meta deletes the media after some time. A note that waited longer fails its download and
-  becomes `failed`, with no cost.
-- An account with no pending note asks nothing.
-- An organization that closes during a pass can still spend on the one note that runs.
-
-Summaries and embeddings do not ask this question. They go through the Router, and it
-refuses a closed organization itself.
 
 **Done when (2a).** With the flag off, nothing asks the Console and nothing changes.
 With it on:
@@ -9977,7 +9963,7 @@ download and no vendor call, and the note stays `pending`. A later click works.
 
 **Fences.** `tests/unit/test_stt_lifecycle_gate.py` holds the answers. It also names
 each function that starts a paid speech call and does not ask yet. `tests/unit/test_stt_lifecycle_gate_r8.py` holds the
-button (R8). `tests/unit/test_wa_enrichment_bound_r8.py` holds the loop (R8).
+button (R8).
 `tests/unit/test_customer_console_ai_allowed.py` holds the door (R8).
 
 In Notes, `tests/unit/test_notes_stt_gate_r8.py` holds the meetings and the bot captions (R8).

@@ -22,7 +22,7 @@ An MCP server that runs on the machine with TallyPrime. It reads Tally on
 | `tally_bridge/transport/` | How Metorite reaches the tools (address mode now, link mode in rung 2) | `tools`, `reader`, `setup`, `settings`, `secret_store` |
 | `tally_bridge/setup/` | The setup page on 127.0.0.1 (brief §6.7) | `reader`, `settings`, `secret_store` |
 | `tally_bridge/bc/reader/` | Reads Business Central on-premises over HTTP (BC-OP-2, `integrations_console.md` §3.8.15) | `settings` only |
-| `tally_bridge/bc/tools/` | The ten `bc_` read tools (BC-OP-3, §3.8.15.5). `guard.py` maps each BC error to one sentence | `bc/reader/`, `settings`, `tools/base.py` |
+| `tally_bridge/bc/tools/` | The twelve `bc_` read tools (BC-OP-3, §3.8.15.5). `guard.py` maps each BC error to one sentence | `bc/reader/`, `settings`, `tools/base.py` |
 | `tally_bridge/bc/credentials.py` | The stores of the BC user and its key or password: `bc.bin` (DPAPI) on Windows, `--dev-bc-file` (DEV ONLY) on a dev box | `transport/link/store.py` (`Blob` only) |
 
 The BC kind is dark. The setting `BC_ENABLED` is off, and `validate` refuses
