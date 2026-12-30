@@ -14,7 +14,7 @@
 > linked-device routes dropped)
 > **Status:** ✅ **BUILT W0–W14 per §11** (2026-07-24) — routes in
 > `apps/services/gateway/gateway/routes/whatsapp/`, migrations 102–111, 227 backend unit
-> tests; activation gated on env config (`WHATSAPP_ENRICHMENT`, `WHATSAPP_APP_SECRET`,
+> tests. Activation gated on env config (`WHATSAPP_APP_SECRET`,
 > `WHATSAPP_PUBLIC_URL`, …) and Meta app review (Embedded Signup). §1–§10 are the design
 > record. §11 is the build log and current state. · sibling surface: `whatsapp_calls_note_taker.md` Surface C (calls + recording) shipped on 2026-08-02, and FO-70d deleted it on 2026-12-23
 > *(Update 2026-08-01, doc-truth pass: header previously said "PLANNING — no code yet",
@@ -551,9 +551,7 @@ proof that the email vertical's shape was a *channel* shape all along.
   key-points, rejects an empty summary); `summarize_group` OR-s the model's
   `mentions_you` with a deterministic @mention check so a direct address is never
   missed, and carries the drafting doctrines (transcript-as-DATA,
-  sentinel-on-failure). `summarize_stale_groups` is a bounded (20/pass),
-  watermarked (`covered_through`) schedule/digest trigger, never the hot webhook
-  path. Routes: `POST /groups/{id}/summarize`, `GET /groups/summaries`.
+  sentinel-on-failure). A summary runs on demand only (task 6787). Routes: `POST /groups/{id}/summarize`, `GET /groups/summaries`.
 - **Waiting-on nudge drafts (W4.2) — completes the "no dropped promises" loop.**
   The theirs-direction commitments (what they owe us) become one-tap chases.
   `commitments.py` gains a pure `build_nudge_messages` (gentle/warm register,
@@ -577,9 +575,8 @@ proof that the email vertical's shape was a *channel* shape all along.
   the transcript flows through the SAME deterministic classifiers — a spoken
   "kal AWB bhej dunga" becomes a real waiting-on commitment. The classifiers now
   read an effective-text (`COALESCE(NULLIF(body_text,''), transcript_text)`).
-  STT is a network call, so it runs on demand (`POST /messages/{id}/transcribe`)
-  or on a bounded schedule (`transcribe_pending`, 25/pass), never the hot webhook
-  path; download/STT failure marks the media `failed` and returns a sentinel,
+  STT is a network call, so it runs on demand only (`POST /messages/{id}/transcribe`),
+  never the hot webhook path. A download/STT failure marks the media `failed` and returns a sentinel,
   never a fabricated transcript. The transcript feeds the existing FTS index
   (already covers `transcript_text`) and shows in the thread bubble, with a
   one-tap "Transcribe" chip on untranscribed inbound voice notes.
@@ -652,32 +649,16 @@ window, where a template is the Meta-approved message required once it closes. A
 partial unique index (NULLs coexist, duplicate shortcut rejected) was verified on
 real Postgres 16.
 
-**W9 — background enrichment scheduler — BUILT (makes W4.1 + W4.3 autonomous).**
-Group summaries and voice transcription were built as bounded, watermarked batch
-passes but only ran on-demand — WhatsApp had no background loop (it's
-webhook-driven). `whatsapp/scheduler.py` adds ONE lightweight loop that
-periodically sweeps every live account through `summarize_stale_groups` +
-`transcribe_pending`, wired into the gateway lifespan (start on boot, cancel on
-shutdown) alongside the email/tasks schedulers. **Cost-gated OFF unless
-`WHATSAPP_ENRICHMENT=1`** (each cycle can call the LLM and STT); interval via
-`WHATSAPP_ENRICHMENT_INTERVAL_SECS` (default 900s, min 120s). Both passes are
-per-pass bounded and only touch stale/pending rows, so a caught-up account does
-no work, and a per-account failure is logged, never fatal to the sweep. Since task
-566 S3 the sweep binds each organization in turn. Before, it read no row under
-FORCE RLS, so **turning the flag on now starts paid model calls for every live
-member account**. The limits of one cycle are per account: 20 group summaries, 25
-voice notes and 32 embeddings. No limit covers all organizations together. An
-account whose owner is not an active member of its organization gets no work
-(`my_day_loop.departed`), because the Console bills the organization of the owner.
-A person with an active membership in two organizations gets no work in either one.
-A group whose call gave no summary, also after an outage, waits 6 hours.
-**A closed organization pays for no voice note (task 6836 slice 1b).** The loop asks the
-Console before each note, as the voice-note button does (`customer_console.md` §6A.10d).
-With no clear yes, the note stays `pending` for a later cycle. Slice 1b must be on
-production before the flip. Fence: `test_wa_enrichment_bound_r8.py`. The pure
-gate (`enrichment_enabled`) + interval clamp (`resolve_interval`) + the
-single-cycle sweep (`run_enrichment_cycle`, with per-account error resilience)
-are unit-tested; the on-demand routes keep working regardless of the flag.
+**W9 — background enrichment scheduler — DELETED (owner decision, 2026-12-27,
+confirmed 2026-12-30, task 6787).** A background loop made group summaries, voice
+transcripts and search vectors for each live member account. It was off by default
+and never ran in production. The loop, its two passes and its two settings are gone.
+
+- **What stays.** The buttons "Summarize" (`POST /groups/{id}/summarize`) and
+  "Transcribe" (`POST /messages/{id}/transcribe`). A member asks for each paid call.
+- **What it costs.** No summary and no transcript comes by itself. Nothing fills
+  `wa_message_embeddings` now, so leave `whatsapp_semantic_search_enabled` off.
+- **Do not build the loop again** without a new owner decision.
 
 **W10 — semantic search over history — BUILT (reuses the proven email/mem0
 embedder).** Find a chat by MEANING, not just keywords — and because the embedded
@@ -691,8 +672,8 @@ concern that deferred OCR does not apply here), gated by
 `whatsapp_semantic_search_enabled` (reusing `email_embedding_model`). `/whatsapp/
 search?hybrid=true` keeps recall LEXICAL (every FTS match returned) and only
 RE-ORDERS by `0.5·ts_rank + 0.5·cosine`, so a keyword hit is never dropped and an
-unembedded message still ranks on its lexical score. The enrichment sweep (W9)
-also backfills embeddings per account (no-op when the flag is off), and the
+unembedded message still ranks on its lexical score. Nothing writes new
+embeddings since task 6787 deleted the sweep (W9). The
 companion agent's `search_whatsapp` passes `hybrid=true` so it benefits
 automatically. The Python `content_hash` was verified byte-for-byte against the
 SQL predicate on real Postgres 16 — including the trailing-newline case that once
@@ -852,12 +833,9 @@ LLM-vision precedent yet; semantic search over history (pgvector embeddings on
 `wa_messages`, already indexed for FTS); scheduler wiring for the bounded batch
 ~~group intelligence~~, ~~waiting-on nudge drafts~~, ~~voice-note transcription~~,
 the ~~`wa_*` AI companion toolset~~, ~~chat snooze~~, ~~Pulse analytics~~,
-~~saved replies~~, the ~~batch-trigger scheduler wiring~~, and ~~semantic search~~
-are now BUILT (W4.1–W10). To activate in production, first check that production
-serves slice 1b of task 6836 (see W9). Then the owner flips: `WHATSAPP_ENRICHMENT=1`
-turns on the autonomous group/voice/embedding sweep, and
-`whatsapp_semantic_search_enabled=true` turns on hybrid semantic ranking — both
-cost-gated off by default. A frontend WhatsApp search UI (the hybrid route is
+~~saved replies~~, the ~~batch-trigger scheduler wiring~~ (deleted, task 6787), and ~~semantic search~~
+are now BUILT (W4.1–W10). `whatsapp_semantic_search_enabled` stays off, because nothing
+fills its vectors since task 6787 (see W9). A frontend WhatsApp search UI (the hybrid route is
 consumed by the companion agent today) is the remaining surface.
 
 **Next (integration-bound, later):** wire `answer_from_system` to live Odoo
@@ -934,7 +912,7 @@ Each slice is one PR. Each one ships dark where it changes behaviour.
 | Id | What | Gate | Done when |
 |---|---|---|---|
 | **WA-C1** | **Bind the tenant on the webhook POST path.** Migration (next free number at build time, R1): a partial unique index on `wa_accounts(phone_number_id) WHERE provider = 'cloud_api'`, with a DO-block pre-check that raises with the duplicate count. One SECURITY DEFINER function in the shape of `222_chat_session_exists.sql` returns `(account_id, organization_id)` for a `cloud_api` `phone_number_id`. Only `acb_app` may execute it. It returns an org id, which goes past the one-bit rule of 222, and the reason is that the gateway can already bind any tenant. The POST reads through it, binds the org, runs `persist_sync_result` in `_tenant_session()`, fires the hooks, and releases the tenant in `finally` (the pattern of `routes/email/transport/sync.py:328-352`). The two hooks on that path (`replyzero.py:142`, `intent.py:120`) take `_tenant_session()`. F8: with `WHATSAPP_APP_SECRET` unset and `ACB_ENV` not `dev`, the POST answers 403, and `verify_signature` stays pure. A second connect of a connected number answers 409, not 500. `H2_WHATSAPP_EXEMPT_SITES` in `test_db_engine_seam.py` shrinks to the sites that remain | AGENT-SAFE | An R8 test on the `promoted` fixture, as a NOBYPASSRLS non-owner role. A signed webhook for a connected number writes its message, chat status and intent rows under that org, and a member of another org sees none. An unknown number answers 200 and writes nothing. With no app secret outside dev, the POST answers 403. It is red before the fix. **BUILT 2026-10-07** (migration 230). Each number in a batch binds its own tenant. Meta confirms a number at the server's Graph version before a manual connect inserts it. R8 `test_whatsapp_webhook_under_rls.py` is 14 passed, red first. The review rounds found a batch of two orgs (P0) and an unproven connect (P1), and both are fixed |
-| **WA-C1b** | **Bind the tenant on the other service paths.** ✅ The enrichment scheduler loops per org since task 566 S3 (2026-12-25). It takes the org list of `org_events._organization_ids`, binds each org, and each group and each voice note has its own session. Fence: `test_wa_enrichment_bound_r8.py`. The GET verify fallback (`webhook.py:64`) is removed, because a Tech Provider app has one verify token, `WHATSAPP_VERIFY_TOKEN`. **Task 6760 did the broadcast handler:** it runs in the bound company of the approver, because `_tenant_session` raises with none, and row security hides the number of another company. Fence: `test_wa_broadcast_r8.py` | AGENT-SAFE | With live accounts in two orgs, one enrichment cycle reads and writes each account's rows under its own org (R8). The GET answers 403 for any token but the env token. A broadcast writes under its account's org (R8) |
+| **WA-C1b** | **Bind the tenant on the other service paths.** ✅ Task 566 S3 bound the enrichment scheduler per org (2026-12-25), and task 6787 then deleted it (2026-12-30, see W9). The GET verify fallback (`webhook.py:64`) is removed, because a Tech Provider app has one verify token, `WHATSAPP_VERIFY_TOKEN`. **Task 6760 did the broadcast handler:** it runs in the bound company of the approver, because `_tenant_session` raises with none, and row security hides the number of another company. Fence: `test_wa_broadcast_r8.py` | AGENT-SAFE | The GET answers 403 for any token but the env token. A broadcast writes under its account's org (R8) |
 | **WA-C2** | **Coexistence in Embedded Signup.** `featureType: "whatsapp_business_app_onboarding"`. A listener that reads `event` (FINISH, FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING, CANCEL, ERROR). No phone `/register` for a coexistence number. The WABA subscribe is a hard step. `sync_status` moves to `live`, and an error shows as an error. **P1:** the coexistence event returns no `phone_number_id`, so the backend reads the WABA numbers (`list_waba_phone_numbers`) and selects one. Coexistence picks the number with `is_on_biz_app`. `verify_cloud_number` then confirms it. **P2:** no migration. `onboarding` (`cloud` or `coexistence`) goes in the encrypted credentials, and `provider` stays `cloud_api`. **P3:** the order is exchange, find and confirm, subscribe, then save. A failed subscribe answers 400 and saves no row | AGENT-SAFE | A hermetic test per event type. A subscribe failure shows an error and saves no live account. The connect screen names the limits of §12.2. **BUILT 2026-10-07** |
 | **WA-C3** | **History and contacts.** Call `smb_app_data` for `smb_app_state_sync` and `history` right after connect, and record the phase. Parse the `history`, `smb_app_state_sync` and `smb_message_echoes` fields. An echo is `direction="out"`, and its chat is the `to` number. Save statuses. The picks P1 to P12 bind the build, and §12.4.1 holds them with the out-of-scope list | AGENT-SAFE. The production flip of `WHATSAPP_HISTORY_SYNC` waits on WA-C0 only (Q1 answered 2026-10-07: triage normally) | Meta's sample payload for each field persists the right rows (R8). A history batch is idempotent on `wa_message_id`. An echo threads into the right chat. The nine acceptance tests of §12.4.1 pass. **BUILT 2026-10-07** (migration 232). The R8 suite `test_whatsapp_history_under_rls.py` is 14 passed, and eight mutations of the persist rules each turn it red |
 | **WA-C4a** | Rung 1. Error 190 marks the number, stops its calls and lets its owner connect it again in place. Dark behind `WHATSAPP_REAUTH_ORGS`. No migration. Demo: a fake Meta refuses the token, the number stops, and a new token brings it back (§12.4.2) | AGENT-SAFE on fakes | A1 to A13 of §12.4.2. Task 664. **BUILT DARK 2026-12-24**, no migration |
@@ -950,7 +928,7 @@ Each slice is one PR. Each one ships dark where it changes behaviour.
 **The bridge routes are gone.** FO-70d deleted them on 2026-12-23, so no slice of §12 works on them. F2 above names a path of the deleted file, and it is history.
 
 **Order.** WA-C1 comes first, because nothing else can work on production
-without it. WA-C1b comes before `WHATSAPP_ENRICHMENT` is turned on. Then WA-C2 and WA-C3, which the Meta App Review needs for its
+without it. Then WA-C2 and WA-C3, which the Meta App Review needs for its
 videos. Then WA-C4a, WA-C4b and WA-C5. WA-C0 runs beside them.
 
 ### 12.4.1 WA-C3 picks (spec-auditor, 2026-10-07)
@@ -1114,8 +1092,7 @@ and that is the design, not a gap. The production flip of
 - Fix round. A history copy of a live message keeps the live sender. The
   parser reads a `state_sync[]` item with a `contact` and no `type`, and the
   decline code as an int or a string.
-- Still open: the embedding pass reads history rows when `WHATSAPP_ENRICHMENT`
-  is on. Transcription skips them.
+- Closed by task 6787: the embedding pass that read history rows is gone.
 
 ### 12.4.2 WA-C4a and WA-C4b: a number whose token Meta refuses
 

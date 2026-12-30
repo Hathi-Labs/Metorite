@@ -29,7 +29,7 @@ from gateway.db import get_session_factory as _get_session_factory  # noqa: F401
 #
 # ⚠️ NOT every site in this package uses it. The tenant discovery of the Meta
 # webhook runs with NO ambient tenant (`system:internal` binds nothing), so it
-# stays on `_get_db`. The enrichment loop binds each org itself (task 566 S3).
+# stays on `_get_db`.
 #
 # WS-20 WA-C1: the Meta webhook POST binds the tenant of the account row that
 # owns the number, read through a SECURITY DEFINER resolver. The two post-sync

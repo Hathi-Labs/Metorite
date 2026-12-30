@@ -8366,7 +8366,7 @@ raises after the Zoho call leaves the native row dirty. `pending_action_for`
 (`routes/crm/broker_handlers.py`) sees only `pending` rows, so the next sync
 offers a new card. A second approve then creates the record again. Close this
 before the flip · `AGENT_PERMISSION_MODE=
-enforce`, `MEM0_ENABLED`, `GRAPHITI_ENABLED`, `WHATSAPP_ENRICHMENT`,
+enforce`, `MEM0_ENABLED`, `GRAPHITI_ENABLED`,
 `SKILLS_FAIL_CLOSED` — the WS-23 fail-closed default-profile flip; review
 `skills_scope_out.md` §3 dynamic-agent rows first · `SKILLS_INDEX_ONLY` —
 the WS-23-successor skills-index flip: every agent's prompt becomes a
