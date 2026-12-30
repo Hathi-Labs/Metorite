@@ -227,10 +227,17 @@ export function allowFolder(folder, { commands = false } = {}) {
   return real;
 }
 
-/** The nearest allowed folder that holds this one. Agents can work in `real` because of it, also after `foreman disallow` of `real`. @param {string} real */
-export function allowedAbove(real) {
-  const up = allowedFolders().filter((a) => a !== real && isInside(a, real)).sort((a, b) => b.length - a.length)[0];
-  return up === undefined ? null : { folder: up, commands: commandFolders().includes(up) };
+/**
+ * What stays open around a folder when it is not in the list. `above` is the nearest allowed folder that holds it, or the
+ * project of a copy that Foreman made. `inside` is each allowed folder in it.
+ * @param {string} real
+ */
+export function allowedAround(real) {
+  const list = allowedFolders(); const may = commandFolders();
+  const say = (/** @type {string} */ f) => ({ folder: f, commands: may.includes(f) });
+  const at = copyAt(real)?.repo ?? real;
+  const up = list.filter((a) => a !== real && isInside(a, at)).sort((a, b) => b.length - a.length)[0];
+  return { above: up === undefined ? null : say(up), inside: list.filter((a) => a !== real && isInside(real, a)).map(say) };
 }
 
 /** A question named this exact folder. A link that came in its place since then is another folder. @param {string} asked @param {string} real */
@@ -252,7 +259,7 @@ export function disallowFolder(folder, { exact = false } = {}) {
   const next = list.filter((x) => x !== real && x !== path.resolve(folder));
   writeJson(path.join(homeDir(), 'allowed.json'), next);
   writeJson(path.join(homeDir(), 'commands.json'), commandFolders().filter((x) => x !== real && x !== path.resolve(folder)));
-  return { removed: next.length !== list.length, folder: real, above: allowedAbove(real) };
+  return { removed: next.length !== list.length, folder: real, ...allowedAround(real) };
 }
 
 export const jobsDir = () => {
