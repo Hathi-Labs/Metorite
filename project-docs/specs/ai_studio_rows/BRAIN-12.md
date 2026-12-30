@@ -63,8 +63,34 @@ There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out
 
 - **12b (task 7256).** The name of the kept record shows on an append-only record that still names the other one.
 - **12c (task 7257).** A one-time repair of the links of merges before the flip, from the bin rows of the last 30 days. It writes customer data, so the owner runs it.
-
 - **12d (task 7258).** A save from a screen that was open before the merge, and the Undo of a link that a member changed between two merges. Decide it before the flip.
+
+## 12d, the design
+
+**A save follows a merge.** A create or an update of an app record can name a CRM record that a merge took away. The store then saves the record that stayed.
+
+- **Which ids.** An id of a field that `move_core_links` moves, and that the record did not hold before the write. An id that the record holds already stays as it is, so an old link blocks no edit.
+- **How.** The batch holds the org lock. It reads `crm_deleted_records` for a fresh row with `merged`, one read for all the ids of a step, and at most 20 merges one after the other. It takes no lock on a CRM row, because a merge takes those before the org lock. The merge holds the org lock until its commit, so a save that waited sees it.
+- **When the kept record is gone too,** the id stays as the member sent it.
+- **Where in the write.** Before the checks of the fields, so each rule, formula and access rule sees the kept record. A stale screen then changes nothing, and it writes no history for that field.
+- **The Undo.** A link that a save sent to the kept record stays there, because the bin row does not name it. A link that the merge moved goes back, also after a stale save.
+- **The flag** is `CRM_MERGE_APP_LINKS_ORGS`. With it off, a save runs no new statement.
+
+**The Undo knows a later merge.** When a later merge into the same kept record moved the same link, a field with one value stays, and it counts as "stayed". The Undo of the later merge gives it back. A list keeps its rule, because it can hold both records.
+
+**Done when (12d)**
+
+1. A real-database test shows the stale save and the Undo of two merges, and each one is red before the change.
+2. A stale save of another field leaves the kept record in the claim, and the history has no change of the link.
+3. A create that names the merged record saves the kept one. A chain of two merges ends at the last record.
+4. After a stale save, the Undo gives the claim its first record.
+5. B merges into K, a member sets A, and A merges into K. In each order of the two Undos, the claim names A at the end.
+6. An id of another organization, and an id with no merge, stay as sent.
+7. With the flag off, a save runs no statement on `crm_deleted_records`.
+8. A save and a merge at the same moment give no deadlock.
+9. A sensitive field and a record of an object with a `writer` move. A record whose object became append-only counts as "stayed".
+
+**Limit that stays.** A member sets a link to another record, and later back to the kept one on purpose. The Undo still gives it the first record.
 
 ## Files
 
