@@ -2494,7 +2494,7 @@ Two limits that we accept:
   - `command.txt` and `engine.json` are local files. Foreman copies both from `app` to `app.new` after the check.
   - Foreman keeps the update file and its signature in `update/`, beside the state. A newer verified offer replaces `app.new`, and never while a trial runs.
   - No agent may work in the base folder of an installed Foreman, or in a folder inside it. `foreman uninstall` also removes `update/`.
-- **U18, the next try.** A failed download never refuses the version. The next try waits 10 minutes, then two times as long at each failure, to 24 hours at most. A new start of the watcher does not reset the wait.
+- **U18, the next try.** A failed download never refuses the version. The next try waits 10 minutes, then two times as long at each failure, to 24 hours at most. A new start of the watcher does not reset the wait. A look that fails before the signed update file is verified is no failed download. It follows U12.
 
 **APP-4c-2, the swap and the proof. It is done when:**
 
