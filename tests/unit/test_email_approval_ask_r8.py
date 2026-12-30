@@ -57,7 +57,10 @@ Mutations this file catches (R7):
 * a colleague ask with the status AWAITING shows a mark (APR-6 item 7) ->
   ``test_an_awaiting_colleague_thread_shows_no_mark``;
 * a forced AWAITING keeps the mark (APR-6 item 8, §26.3 item 6) ->
-  ``test_the_owners_reply_removes_the_mark_of_a_colleague_ask``.
+  ``test_the_owners_reply_removes_the_mark_of_a_colleague_ask``;
+* a saved or a discarded draft hides the ask of a colleague, or voids the
+  write after the owner's reply (tasks 7164 and 7253) ->
+  ``test_a_draft_does_not_change_the_mark_of_a_colleague_ask``.
 
 Run::
 
@@ -82,6 +85,7 @@ pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import text
 
+from tests.unit.test_email_draft_status_r8 import _save_draft, _trash
 from tests.unit.test_email_keep_separate import _account, _address, _as_member, _mail
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -1129,6 +1133,40 @@ async def test_the_owners_reply_removes_the_mark_of_a_colleague_ask(
     row = _row(db, box, thread)
     assert row.status == ("NEEDS_REPLY" if path == "job" else "AWAITING")
     assert row.approval_ask is None
+
+
+@pytest.mark.parametrize("discard", [False, True])
+async def test_a_draft_does_not_change_the_mark_of_a_colleague_ask(
+    db, monkeypatch, discard
+) -> None:
+    """The owner saves a reply to the colleague, and can discard it. The draft
+    is the newest row of the thread, and it is no message. So the request
+    still reads the ask and its recipients, and TRUE lands. The owner then
+    answers, with a date before the draft, and the mark goes."""
+    _flag(monkeypatch, db.org_b)
+    fake = _fake(monkeypatch, status="REPLY", p=0.9)
+    box = _account(db.admin_engine, org=db.org_b, owner=ME)
+    rule_match = _reply_rule(db, box)
+    thread, mid = _colleague_ask(db, box)
+    async with _as_member(db, db.org_b):
+        draft = await _save_draft(box, thread)
+    if discard:
+        _trash(db, draft)
+    seen = await _job(db, box, mid, rule_match)
+    assert seen.ctx.colleague_last is True
+    (call,) = fake.calls
+    assert set(call["questions"]) == {"status", "approval"}
+    assert [m["to"] for m in call["state"]["thread"]] == [_address(db.admin_engine, box)]
+    row = _row(db, box, thread)
+    assert (row.status, row.approval_ask) == ("NEEDS_REPLY", True)
+
+    _reply(db, box, thread)
+    fake = _fake(monkeypatch, status="AWAITING_REPLY", p=0.9)
+    await _recompute(db, box, thread)
+    (call,) = fake.calls
+    assert set(call["questions"]) == {"status"}
+    row = _row(db, box, thread)
+    assert (row.status, row.approval_ask) == ("AWAITING", None)
 
 
 async def test_a_colleague_mail_that_says_approved_removes_the_mark(db, monkeypatch) -> None:
