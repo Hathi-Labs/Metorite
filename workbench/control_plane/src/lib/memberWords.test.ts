@@ -7,11 +7,15 @@ import { join, relative } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { typeFacts } from "@/app/projects/lib/card";
 import { typeSelectOptions, SUBTASK_EPIC_REASON, subtaskEpicReason } from "@/app/projects/lib/taskEpic";
 import { taskMenuItems, type TaskMenuContext } from "@/app/projects/lib/taskMenu";
 import type { TaskRow, TaskTypeRow } from "@/app/projects/lib/api";
 
+import { fieldSpec } from "./cardFields";
 import { memberText, milestoneWord } from "./memberWords";
+import { setMilestoneFlag } from "./planFlag";
+import { describeToolStep } from "./toolSteps";
 
 const SRC = join(__dirname, "..");
 
@@ -61,6 +65,28 @@ describe("the one word", () => {
   });
 });
 
+describe("the chat step, the card label and the card flag", () => {
+  const event = { id: "1", name: "set_epic_contract", args: {}, status: "done" } as never;
+
+  it("says epic with the flag off and milestone with it on", () => {
+    try {
+      expect(describeToolStep(event).label).toContain("an epic contract");
+      expect(fieldSpec("is_epic").label).toBe("Epic");
+      setMilestoneFlag(true);
+      expect(describeToolStep(event).label).toContain("a milestone contract");
+      expect(fieldSpec("is_epic").label).toBe("Milestone");
+    } finally {
+      setMilestoneFlag(false);
+    }
+  });
+
+  it("draws the server's word on the card flag of a type", () => {
+    const type = { id: "e", name: "Epic", label: "Milestone", icon: null, color: null };
+    expect(typeFacts([type as never]).get("e")?.name).toBe("Milestone");
+    expect(typeFacts([{ ...type, label: undefined } as never]).get("e")?.name).toBe("Epic");
+  });
+});
+
 /**
  * No file beside `memberWords.ts` writes "epic" in a text a person reads. The
  * entries below are the fixed texts that go through `memberText` at the read,
@@ -74,6 +100,8 @@ const READ_THROUGH: Record<string, readonly string[]> = {
   "app/projects/lib/compactChrome.ts": ['{ kind: "epic" }', 'key: "epic"'],
   "app/projects/lib/taskEpic.ts": ['"A subtask cannot be an epic.'],
   "components/projects/ProjectToolCards.tsx": ['label: "Epic contract saved"'],
+  // A tool name that the code reads, not a text.
+  "components/ThinkingContainer.tsx": ['name.includes("epic")'],
   "lib/cardFields.ts": ['"is_epic": { label: "Epic"'],
   "lib/toolSteps.ts": ['object: "an epic contract"'],
 };

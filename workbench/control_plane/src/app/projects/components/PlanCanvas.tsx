@@ -10,14 +10,14 @@
  * The gateway computes each number and each state. This file only draws them.
  * A change from the task card drops the cached reads, so the tab reads again.
  */
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import Icon from "@/components/Icon";
 import { ControlLink } from "@/components/ControlLink";
 import { QuickAdd } from "@/components/QuickAdd";
 import { TaskMeta } from "@/components/TaskMeta";
 import { useToast } from "@/components/ui/Toast";
-import Badge, { BADGE_PILL, BADGE_SHAPE } from "@/components/ui/Badge";
+import Badge, { BADGE_SHAPE } from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import ProgressBar from "@/components/ui/ProgressBar";
 import { SkeletonRows } from "@/components/ui/Skeleton";
@@ -214,7 +214,7 @@ function Milestone({
           // A span, not a `Badge`: a state takes its hue from `statusAccent`,
           // and a Badge tone has no violet. A class on a Badge loses to the tone.
           <span
-            className={`${BADGE_SHAPE} ${BADGE_PILL} px-1.5 py-0.5 text-[10px] font-medium ${accent.chip}`}
+            className={`${BADGE_SHAPE} px-1.5 py-0.5 text-[10px] font-medium glass:rounded-full glass:px-2.5 glass:text-footnote ${accent.chip}`}
             data-state={state.code}
           >
             <Icon name={icon ?? "CircleDashed"} size={11} aria-hidden />
@@ -301,16 +301,15 @@ export function PlanCanvas({
   const plan = read.data?.on ? read.data.plan : null;
   const readOnly = archived || Boolean(plan?.archived);
   const [closedOpen, setClosedOpen] = useState(false);
-  const [more, setMore] = useState<{ after: string; rows: PlanTaskRef[]; next: string | null } | null>(null);
+  // The pages after the first one, each tied to the read they came from.
+  const [loaded, setMore] = useState<{ of: unknown; rows: PlanTaskRef[]; next: string | null } | null>(null);
+  // A new first page drops the pages after it, so no row shows twice.
+  const more = loaded && loaded.of === plan ? loaded : null;
   const [loadingMore, setLoadingMore] = useState(false);
   const toast = useToast();
   const tick = useTick(() => void read.refresh());
 
-  // A new first page drops the pages after it, so no row shows twice.
   const first = plan?.next_cursor ?? null;
-  useEffect(() => {
-    setMore(null);
-  }, [plan]);
 
   if (!plan) {
     if (read.error) {
@@ -337,8 +336,8 @@ export function PlanCanvas({
     try {
       const page = await projectsApi.projectPlan(projectId, next);
       setMore((current) => ({
-        after: next,
-        rows: [...(current?.rows ?? []), ...page.tasks],
+        of: plan,
+        rows: [...(current?.of === plan ? current.rows : []), ...page.tasks],
         next: page.next_cursor,
       }));
     } catch (err) {

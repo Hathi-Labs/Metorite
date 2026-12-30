@@ -48,7 +48,7 @@ import ReminderReceiptCard from "./ReminderReceiptCard";
 import { glassToneFrame } from "@/components/glassCard";
 import { PROJECTS_CHANGED_EVENT } from "@/lib/projectsEvents";
 import { memberText } from "@/lib/memberWords";
-import { useMilestoneProbe } from "./useMilestoneProbe";
+import { useMilestoneProbe } from "@/app/projects/lib/milestoneProbe";
 import { cardOutcomeOf, memberLineOf, NOT_DONE_AT_CARD } from "@/lib/cardOutcomes";
 import { DISPOSITION_WORDS, VIEW_TITLES } from "@/app/tasks/lib/viewTitles";
 

@@ -37,8 +37,6 @@ export const BADGE_SHAPE = "inline-flex items-center gap-1 rounded-md";
  * `Badge` wears it. `EntityPill` reads `BADGE_SHAPE` and keeps its own shape.
  */
 const GLASS_PILL = "glass:rounded-full glass:px-2.5 glass:py-0.5 glass:text-footnote glass:font-medium";
-/** The pill of the glass look, for a chip whose hue `Badge` has no tone for. */
-export const BADGE_PILL = GLASS_PILL;
 /** The shape plus `.cc-control`: the themed focus ring and hover layer. */
 export const BADGE_BASE = `cc-control ${BADGE_SHAPE}`;
 

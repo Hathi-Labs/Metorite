@@ -102,6 +102,8 @@ import { LENS_LABEL as AGENTS_LENS_LABEL } from "./lib/agentsAtWork";
 import { projectSummary } from "./lib/projectSummary";
 import { arriveAt, backLabel, EMPTY_TRAIL, pushStep, stepBack, type Trail } from "./lib/taskTrail";
 import { isEpicTask } from "./lib/taskEpic";
+import { askMilestoneFlag } from "./lib/milestoneProbe";
+import { useMilestoneFlag } from "@/lib/planFlag";
 import { taskRef } from "./lib/card";
 import { NeedsAttentionList } from "./components/NeedsAttentionList";
 import { type AttentionPage, LENS_LABEL, badgeText } from "./lib/needsAttention";
@@ -141,7 +143,6 @@ import { MilestoneDialog, type ExistingTask } from "./components/MilestoneDialog
 import { NewMenu } from "./components/NewMenu";
 import { PlanCanvas } from "./components/PlanCanvas";
 import { PutInMilestoneDialog, type PutTask } from "./components/PutInMilestoneDialog";
-import { usePlanRead } from "./components/usePlanRead";
 import { openAssistant } from "@/lib/shell/assistant";
 import { WORK_STYLE_LABEL } from "./lib/projectMenu";
 import { backlogOffered, canvasOnScreen, canvasesFor, stylePickerOffered } from "./lib/viewTabs";
@@ -1372,18 +1373,15 @@ function ProjectsWorkspace() {
   const sprintsOn = sprintsFlag ?? probed;
   const pickerOn = stylePickerOffered(sprintsOn);
   /**
-   * WS-39 EM-3 and EM-4 — `PROJECTS_PLAN_VIEW_ORGS`. The plan read answers
-   * 404 while the org does not hold it, so the page asks with the selected
-   * node until one read answers, as the Sprints probe does. Until then, and
-   * while off, no Plan tab, no New menu and no new word show.
+   * WS-39 EM-3 and EM-4 — `PROJECTS_PLAN_VIEW_ORGS`. No flag list reaches
+   * the browser, so `milestoneProbe` asks one plan read once: a 404 is off.
+   * It asks at once, so My tasks and the settings read the right word before
+   * a member opens a project. While off, no Plan tab, New menu or new word.
    */
-  const [planFlag, setPlanFlag] = useState<boolean | null>(null);
-  const planProbe = usePlanRead(selected && planFlag === null ? selected.id : null);
-  const planProbed = planFlag === null && planProbe.data ? planProbe.data.on : null;
+  const planOn = useMilestoneFlag();
   useEffect(() => {
-    if (planProbed !== null) setPlanFlag(planProbed);
-  }, [planProbed]);
-  const planOn = (planFlag ?? planProbed) === true;
+    void askMilestoneFlag();
+  }, [selected?.id]);
   /** The task composer that the New menu's "Task" opens. */
   const [composing, setComposing] = useState(false);
   /** WS-39 EM-3 — the New milestone dialog, and "Put in a milestone". */
