@@ -20,6 +20,8 @@ import pytest
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
+from gateway.routes.projects import delta
+
 from acb_common import get_settings
 from sqlalchemy import text
 
@@ -305,3 +307,49 @@ class TestOneDragOneUndo:
                                   {"parent_task_id": parent})
                 assert got.status_code == 200, got.text
                 assert _held(w, task)[1] == parent
+
+
+@_DB_GATE
+class TestTheOtherReads:
+    """The delta and the export take the same clause and the same flag."""
+
+    async def test_the_delta_keeps_the_tasks_of_a_milestone(self, w, monkeypatch):
+        # The delta reads rows older than its lag. A seeded row is new.
+        monkeypatch.setattr(delta, "HORIZON_LAG_SECONDS", 0)
+        async with _session(w) as call:
+            at = await _place(call, w)
+            milestone = await _seed(call, w, at)
+
+            async def changed(extra: str) -> dict[str, dict]:
+                got = await call(
+                    w.alice, "GET",
+                    f"/delta/tasks?project_id={at.id}&include_subtree=true&top_level=true{extra}")
+                assert got.status_code == 200, got.text
+                return {r["title"]: r for r in got.json()["rows"]}
+
+            kept = await changed("&milestone_children=true")
+            assert "Deep" not in kept
+            assert kept["Task a"]["milestone"]["id"] == milestone
+            assert "Task a" not in await changed("")
+            monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", "")
+            off = await changed("&milestone_children=true")
+            assert "Loose" in off and "Task a" not in off
+            assert all(r.get("milestone") is None for r in off.values())
+
+    async def test_the_export_keeps_them_only_with_the_flag(self, w, monkeypatch):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            await _seed(call, w, at)
+
+            async def file() -> str:
+                got = await call(
+                    w.alice, "GET",
+                    f"/export/tasks.csv?project_id={at.id}&include_subtree=true"
+                    "&top_level=true&milestone_children=true")
+                assert got.status_code == 200, got.text
+                return got.text
+
+            assert "Task a" in await file()
+            monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", "")
+            off = await file()
+            assert "Loose" in off and "Task a" not in off
