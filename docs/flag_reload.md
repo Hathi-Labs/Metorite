@@ -306,14 +306,6 @@ needs `ASSISTANT_PROFILE_CARD_WRITES_ORGS` for the org. Its one reader is
 `acb_common.assistant_profile.concerns_for`. A reload applies a change. The
 flip stays OWNER-GATE (`enforcement-flip`).
 
-`CONNECTOR_HEALTH_ORGS` turns on the daily count of local connector answers
-(`integrations_console.md` §3.8.15.9, task 7239). For each listed org, the box
-adds one to a count in Redis for each call of a local connector. It keeps no
-text, name or argument. `*` lists every org, and the default is empty. Its one
-reader is `acb_common.connector_health.enabled`, on each call, so a reload
-applies a change. The count of `not_connected` also needs
-`CONNECTED_SYSTEMS_ORGS` for the org, because that flag finds the reason.
-
 `BC_CONNECTOR_ORGS` opens the Business Central kind of a local connector
 (`integrations_console.md` §3.8.15.7, BC-OP-4a). Off for an org, a
 `business-central` row does not run. No chat and no agent gets it as a tool,
@@ -897,6 +889,14 @@ fences it.
 
 Each reader takes the org of the bound tenant, on each call. So a
 reload applies to the next call. A flip is the gate `enforcement-flip`.
+
+`CONNECTOR_HEALTH_ORGS` turns on the daily count of local connector answers
+(`integrations_console.md` §3.8.15.9, task 7239). For each listed org, the box
+adds one to a count in Redis for each call of a local connector. It keeps no
+text, name or argument. `*` lists every org, and the default is empty. Its one
+reader is `acb_common.connector_health.enabled`, on each call, so a reload
+applies a change. The count of `not_connected` also needs
+`CONNECTED_SYSTEMS_ORGS` for the org, because that flag finds the reason.
 
 `CONNECT_GUIDE_ORGS` shows the guided connect dialogs of a local connector
 (`integrations_console.md` §3.8.4, LCJ-1, task 5677). For a listed org, the
