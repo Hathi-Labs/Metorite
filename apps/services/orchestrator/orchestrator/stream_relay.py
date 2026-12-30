@@ -1803,8 +1803,8 @@ async def _control_listener(thread_id: str, *, organization_id: str) -> None:
             except (json.JSONDecodeError, TypeError):
                 continue
             if isinstance(command, dict):
-                # The channel names the org now. A field of the old wire
-                # shape goes for one release, so the applier never sees it.
+                # The channel names the org, so the applier never sees an org
+                # field that a sender put on the wire.
                 command.pop(_CONTROL_ORG_FIELD, None)
                 applied = _apply_control_local(
                     thread_id, command, organization_id=org,

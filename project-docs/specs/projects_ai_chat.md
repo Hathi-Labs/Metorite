@@ -5313,8 +5313,9 @@ live-run entry is left. So `run_control_verdict` answers `idle`.
    The cost: a trim before the first read moves the head past the head
    that the check saw. On a live run of more than 50000 events, an own
    reconnect can then get the end frame early. This fails closed.
-7. A thread with no row, whose stream another org wrote, reads as `idle`
-   for the caller. The replay sends only the end frame, and no event.
+7. After the run ends, a thread with no row, whose stream another org
+   wrote, reads as `idle` for the caller. The replay sends only the end
+   frame, and no event.
 8. `run_liveness.interrupt_run` closes a dead run under the org of its
    record. The stream stays under that org, so only that org reads it.
 
