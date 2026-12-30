@@ -561,9 +561,10 @@ def scripted_models(sc: Scenario, arm: str,  # noqa: C901 - one plan per arm
 #: the turn-kind request with its time, and each load of a pack, with the
 #: number of model calls that came before it in the turn.
 WATCHED = ("ai_route.turn_kind", "tool_packs.", "executor.pack", "unknown_tool.")
-#: STL-6. The event of the unknown-name path. Its ``loaded`` field names the pack that the
-#: path loaded, so stop result 5 counts the load beside the model's own loads.
-UNKNOWN_EVENT = "unknown_tool.answered"
+#: STL-6. The events of the unknown-name path. The ``loaded`` field names the pack that the
+#: path loaded, so stop result 5 counts the load beside the model's own loads. The second one
+#: is a load before the call ran, so the first call runs (task 6983).
+UNKNOWN_EVENTS = ("unknown_tool.answered", "unknown_tool.loaded_for_call")
 #: The event that the measure itself adds: the time of layer (a) in ms.
 LAYER_A_EVENT = "measure.layer_a"
 #: STL-8. The event that the measure adds for each ``left_line`` block that a request carried.
@@ -1479,7 +1480,7 @@ def _layers_of(row: dict[str, Any]) -> dict[str, str]:
 
 def unknown_loads_of(events: list[dict[str, Any]]) -> list[str]:
     """STL-6: the pack of each load of the unknown-name path, from the tapped events."""
-    return [str(e["loaded"]) for e in events if e["event"] == UNKNOWN_EVENT and e.get("loaded")]
+    return [str(e["loaded"]) for e in events if e["event"] in UNKNOWN_EVENTS and e.get("loaded")]
 
 
 def _layer_b(row: dict[str, Any]) -> bool:

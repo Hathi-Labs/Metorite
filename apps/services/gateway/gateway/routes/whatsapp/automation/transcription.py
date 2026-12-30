@@ -180,7 +180,16 @@ async def transcribe_pending(account_id: str) -> int:
     The caller binds the org (``scheduler.run_enrichment_cycle``). Each note has
     its own session, so a fault in one note keeps the transcripts before it, and
     the notes after it still run (task 566 S3).
+
+    🔴 Task 6836 slice 1b: before EACH note, the loop asks the Console if the
+    organization of the owner may spend. Only a clear yes goes on. In each other
+    case the pass stops before the download, and the notes stay ``pending`` for a
+    later cycle. One question for the whole pass would let up to 25 notes spend
+    after the organization closed.
     """
+    from acb_common import job_member_scope
+    from acb_stt import SttAccess, stt_access
+
     refused: MediaFetchError | None = None
     async with _tenant_session() as db:
         rows = (await db.execute(
@@ -200,10 +209,22 @@ async def transcribe_pending(account_id: str) -> int:
         except reauth.NumberNeedsReauth:
             # WS-20 WA-C4a: the notes wait, pending, for a new token.
             return 0
+        # The payer comes from our own table, so the scope may bind them as proven.
+        owner = (await db.execute(
+            text("SELECT user_id FROM wa_accounts WHERE id = :aid"),
+            {"aid": account_id},
+        )).scalar()
     n = 0
     paid: list[str] = []
     for r in rows:
         note = str(r.id)
+        # No session is open while the Console answers.
+        with job_member_scope(owner, app="whatsapp", agent="whatsapp.automation"):
+            access = await stt_access()
+        if access is not SttAccess.OPEN:
+            _log.info("whatsapp.transcribe_pending.held",
+                      account_id=account_id, access=access.value)
+            break
         try:
             async with _tenant_session() as db:
                 done = await transcribe_message(

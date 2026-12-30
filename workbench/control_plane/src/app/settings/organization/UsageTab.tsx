@@ -487,9 +487,12 @@ export function othersLabel(count: number): string {
 export function UsageLoadError({
   message,
   onRetry,
+  busy = false,
 }: {
   message: string;
   onRetry: () => void;
+  /** The read runs, so the button takes no second press. */
+  busy?: boolean;
 }) {
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-destructive/30 bg-destructive/10 p-4">
@@ -498,7 +501,7 @@ export function UsageLoadError({
         <span className="flex-1">{message}</span>
       </div>
       <div>
-        <Button size="sm" variant="secondary" icon="RefreshCw" onClick={onRetry}>
+        <Button size="sm" variant="secondary" icon="RefreshCw" loading={busy} onClick={onRetry}>
           Try again
         </Button>
       </div>

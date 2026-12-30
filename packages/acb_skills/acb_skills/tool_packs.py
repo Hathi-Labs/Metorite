@@ -1220,8 +1220,9 @@ No Projects agent exists to hand a task to.
   one card. delete_project_update deletes one, on one card.
 - The health of an update is the member's word: on track, at risk or off
   track. Ask the member when the words do not say it.
-- The contract of an epic is set_epic_contract: the outcome, 3 to 7 checks,
-  the scope, the risk tier and the appetite. Draft the outcome and the checks.
+- The contract of an epic is set_epic_contract: the outcome, 0 to 7 checks,
+  the scope, the risk tier and the appetite. Draft the outcome and 3 checks.
+  The member may keep fewer or none.
   It replaces the saved contract, so read the task first and send each part
   to keep.
 - agent_questions lists the questions that agents put and that wait on the
@@ -5847,6 +5848,24 @@ class PackRun:
             return ()
         return tuple(slug for slug in self._spare(incoming, settled=True)
                      if self.flight.get(slug, 0) > 0)
+
+    @contextlib.contextmanager
+    def expects(self, slugs: Iterable[str]) -> Iterator[None]:
+        """Task 6983. Hold the packs *slugs* in the run during a load that comes
+        just before their calls start. Each reads as a pack with a call in flight
+        (:func:`pack_tool_runs`), so :meth:`spare` never gives it. The marks go
+        at the end, and the calls then make their own."""
+        packs = {str(slug) for slug in slugs if slug}
+        fresh = packs - self.ran
+        self.ran.update(packs)
+        for slug in packs:
+            self.flight[slug] = self.flight.get(slug, 0) + 1
+        try:
+            yield
+        finally:
+            for slug in packs:
+                self.flight[slug] = max(self.flight.get(slug, 0) - 1, 0)
+            self.ran.difference_update(fresh)
 
     def can_leave(self, slug: str) -> bool:
         """True when pack *slug* of :meth:`spare` may still leave, after an

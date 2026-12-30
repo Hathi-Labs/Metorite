@@ -99,6 +99,11 @@ IMPORTERS[EXECUTOR] = frozenset({"recent"})
 IMPORTERS[GATEWAY / "chat_join_shadow.py"] = frozenset({
     "ELIGIBLE_SQL", "NOT_OFF_SQL", "OPEN_RUN_SQL", "list_for_member",
     "member_switch_on"})
+#: (c) WS-59 NDG-3: the open route of a My Day item (`routes/shell/item_chat.py`).
+#: A full or archived chat of the item gives its stored summary to the new chat
+#: of the same member, gated as `recent` is (the flag and the member's switch).
+IMPORTERS[GATEWAY / "routes" / "shell" / "item_chat.py"] = frozenset({
+    "member_switch_on", "read"})
 #: The trees that (c) reads: all code of the platform.
 PLATFORM = (ROOT / "apps", ROOT / "packages")
 
