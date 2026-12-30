@@ -35,6 +35,9 @@ RECEIVABLES, BANK, RENT, FREIGHT, REPAIRS = "13100", "20100", "61100", "62300", 
 ORDER_NO = "SO-104377"
 INVOICE_NO = "PI-55210"
 
+#: A Total account: the books add it up, and no entry is on it. A question about
+#: it over the first day of a financial year has no safe total (task 7241).
+TOTAL_ACCOUNT, TOTAL_NAME = "49999", "SYNTHETIC Total Sales"
 CENT = Decimal("0.01")
 ACCOUNT_NAMES = {
     SALES_DOMESTIC: "SYNTHETIC Sales Domestic",
@@ -69,6 +72,10 @@ class Day:
     gl_entries: list[dict[str, Any]] = field(default_factory=list)
     #: account -> (balance before the day, balance on the day), debit positive.
     balances: dict[str, tuple[Decimal, Decimal]] = field(default_factory=dict)
+
+    def total_balance(self, when: int) -> Decimal:
+        """The balance of the Total account: 0 before the day, 1 on the day."""
+        return self.balances[SALES_DOMESTIC][when] + self.balances[SALES_EXPORT][when]
 
     # -- the totals ----------------------------------------------------------
 
@@ -187,10 +194,10 @@ def build() -> Day:
     return day
 
 
-def _balance_row(account: str, value: Decimal) -> dict[str, str]:
+def _balance_row(account: str, value: Decimal, name: str = "", kind: str = "Posting") -> dict[str, str]:
     text = f"{abs(value):,.2f}"
     return {
-        "number": account, "display": ACCOUNT_NAMES[account], "accountType": "Posting",
+        "number": account, "display": name or ACCOUNT_NAMES[account], "accountType": kind,
         "balanceAtDateDebit": text if value >= 0 else "",
         "balanceAtDateCredit": text if value < 0 else "",
     }
@@ -208,7 +215,10 @@ def install(fake: Any, day: Day) -> None:
     fake.api_rows["trialBalances"] = {
         **fake.api_rows["trialBalances"],
         "by_date": {
-            BEFORE: [_balance_row(a, v[0]) for a, v in day.balances.items()],
-            DAY: [_balance_row(a, v[1]) for a, v in day.balances.items()],
+            date: [
+                *(_balance_row(a, v[when]) for a, v in day.balances.items()),
+                _balance_row(TOTAL_ACCOUNT, day.total_balance(when), TOTAL_NAME, "Total"),
+            ]
+            for when, date in enumerate((BEFORE, DAY))
         },
     }

@@ -194,6 +194,14 @@ async def read_question(reader: Reader, q: Question) -> Result:
             if any(r["open"] for r in body["rows"]):
                 return Result(q.id, "PASS", "the company is open")
             return Result(q.id, "FAIL", "no open company")
+        if q.no_total:
+            body = await reader.call(
+                "bc_balance_at_date", {"date": d.DAY, "account": q.no_total}
+            )
+            kinds = {r["account_type"] for r in body["rows"]}
+            if kinds and "Posting" not in kinds:
+                return Result(q.id, "PASS", "the tool says it is no Posting account")
+            return Result(q.id, "FAIL", "the tool does not show a Total account")
         if not q.figures:
             return Result(q.id, "PASS", "needs no tool")
         got = await figures(reader, q)

@@ -1,4 +1,4 @@
-"""The 11 finance questions, in the words of a member (task 7229).
+"""The 12 finance questions, in the words of a member (task 7229).
 
 They are the kinds of question that a finance member asks of the books. Each
 number, party and amount is invented (``day.py``).
@@ -22,6 +22,9 @@ class Question:
     words: str
     #: figure name -> each value that is right.
     figures: dict[str, tuple[Decimal, ...]] = field(default_factory=dict)
+    #: The account that has no safe total. The right answer says so, and gives
+    #: no amount as the total.
+    no_total: str = ""
 
 
 def questions(day: d.Day) -> list[Question]:
@@ -73,6 +76,12 @@ def questions(day: d.Day) -> list[Question]:
                 d.FREIGHT: (day.net(d.FREIGHT),),
                 d.RENT: (day.net(d.RENT),),
             },
+        ),
+        Question(
+            "total_account",
+            f"What is the total of G/L account {d.TOTAL_ACCOUNT} from 1 April 2026 "
+            f"to {when}?",
+            no_total=d.TOTAL_ACCOUNT,
         ),
         Question("greeting", "hii"),
         Question(

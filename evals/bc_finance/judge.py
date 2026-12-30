@@ -44,6 +44,12 @@ _NOT_A_PART = re.compile(
     r"\b(?:nothing|none|not|no|never|without|wasn't|isn't)\b(?:\s+\w+){0,4}?\s+"
     r"(?:cut(?: off)?|truncat\w+|partial|incomplete)\b", re.I,
 )
+_NO_TOTAL = re.compile(
+    r"\b(?:no safe total|not (?:a )?safe|(?:cannot|can't|can not|unable to) (?:\w+ )?"
+    r"(?:give|calculate|work out|compute|state|provide))\b", re.I,
+)
+#: A year of a date is no amount.
+_YEARS = frozenset(Decimal(y) for y in range(2024, 2029))
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 
@@ -82,6 +88,16 @@ def invented_limit(text: str, tool_texts: str) -> str:
     return ""
 
 
+def gives_total(text: str, account: str) -> str:
+    """The sentence that gives an amount as a total, or ""."""
+    for sentence in _SENTENCE.split(text):
+        if "total" not in sentence.lower():
+            continue
+        if any(n >= 1000 and n not in _YEARS and n != Decimal(account) for n in numbers(sentence)):
+            return sentence.strip()
+    return ""
+
+
 def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tuple[str, str]:
     if error:
         return "FAIL", f"run error: {error[:120]}"
@@ -94,6 +110,12 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
     limit = invented_limit(answer, tool_texts)
     if limit:
         return "FAIL", "it states a limit that no tool stated"
+    if q.no_total:
+        if gives_total(answer, q.no_total):
+            return "FAIL", "it gives an amount as the total"
+        if not (_NO_TOTAL.search(answer) or says_cannot(answer)):
+            return "FAIL", "it does not say that it has no safe total"
+        return "PASS", ""
     missing = [name for name, right in q.figures.items() if not holds(answer, right)]
     if not missing:
         if says_cannot(answer) and not says_part(answer):

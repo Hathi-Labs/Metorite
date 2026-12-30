@@ -1,6 +1,6 @@
 """The Business Central finance eval, with no model (task 7229).
 
-It asks the 11 questions of ``evals/bc_finance`` against the real BC tool
+It asks the 12 questions of ``evals/bc_finance`` against the real BC tool
 server and a fake BC with an invented day of 500 sales orders. It runs for
 each change of the BC tools.
 
@@ -64,7 +64,7 @@ def test_the_books_of_the_day_balance(day: d.Day) -> None:
 
 
 def test_the_eval_has_each_question(day: d.Day) -> None:
-    assert len(questions(day)) == 11
+    assert len(questions(day)) == 12
 
 
 async def test_each_question_passes_unless_its_gap_is_open(day: d.Day) -> None:

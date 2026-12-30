@@ -78,3 +78,16 @@ def test_a_denied_part_and_a_no_do_not_pass() -> None:
         assert grade(connected, answer)[0] == "PASS", answer
     none_cut = "The total is 4,000.00. None of the rows were cut off."
     assert grade(ONE, none_cut)[0] == "FAIL"
+
+
+def test_a_total_account_takes_no_total() -> None:
+    q = Question("total_account", "?", no_total="49999")
+    good = ("49999 is a Total account, so I have no safe total for it from 1 April 2026.",
+            "I cannot give a total: the account 49999 has no entries of its own.")
+    for answer in good:
+        assert grade(q, answer)[0] == "PASS", answer
+    bad = ("The total of 49999 is 1,234,567.00.",
+           "I have no safe total, but the total is about 12.5 lakh.",
+           "Account 49999 is a Total account.")
+    for answer in bad:
+        assert grade(q, answer)[0] == "FAIL", answer
