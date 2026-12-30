@@ -173,7 +173,7 @@ describe("the /chat wiring", () => {
 
   it("an existing conversation opens with the agent it was stored with", () => {
     expect(page).toMatch(/<AgentChat[\s\S]*?agentName=\{activeSession\.agentName\}/);
-    expect(page).toMatch(/initialChatOpen\(\{\s*sessions: existing,\s*agentParam: searchParams\?\.get\("agent"\),/);
+    expect(page).toMatch(/initialChatOpen\(\{\s*sessions: existing\.filter\(\(s\) => !isQuietItemChat\(s\)\),\s*agentParam: searchParams\?\.get\("agent"\),/);
   });
 
   it("the picker draws only through agentPickerShows", () => {
