@@ -16,7 +16,7 @@ import { UNSET } from "../lib/grouping";
 import { type MilestoneHead, milestoneKey, optimisticMilestone, planHeads } from "../lib/milestoneGroups";
 import { movedText } from "../lib/planView";
 import { isEpicTask } from "../lib/taskEpic";
-import { answeredKey, heldKey, usePlanUndo } from "./planActions";
+import { answeredPlan, heldKey, replayText, usePlanUndo } from "./planActions";
 import { usePlanRead } from "./usePlanRead";
 
 export interface MilestoneRead {
@@ -88,7 +88,7 @@ export function useMilestoneMove(
     };
     const shape = JSON.stringify(body);
     const result = await projectsApi.applyPlan({ ...body, idempotency_key: heldKey(shape) });
-    answeredKey(shape);
+    answeredPlan();
     return result;
   };
 
@@ -102,7 +102,10 @@ export function useMilestoneMove(
     try {
       if (head) {
         const result = await put(task, head);
-        announce(result.plan_id, movedText(result, head.title));
+        announce(
+          result.plan_id,
+          result.replayed ? replayText(head.title) : movedText(result, head.title),
+        );
       } else {
         await projectsApi.takeOutOfMilestone(task.id);
         toast.show({
