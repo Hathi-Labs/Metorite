@@ -213,6 +213,8 @@ PARENT_ONLY_TOOLS = frozenset({"read_tool_result"})
 TEAM_CHAT_READS = frozenset({
     "list_team_chats", "search_team_chats", "read_team_chat", "team_chats_day",
     "open_team_chat_file",
+    # FILES-3c (task 6785): a copy of a file of a group. Only the chat that asked holds it.
+    "save_team_chat_files",
     # TC-WA-3b (task 6231): the titles of the groups are for an admin only.
     "whatsapp_groups", "link_whatsapp_group", "unlink_whatsapp_group"})
 

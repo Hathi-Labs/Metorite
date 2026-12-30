@@ -107,6 +107,7 @@ The messages of a company's groups (spec `team_chats.md` §7.5 and §8). The pan
 - ⚠️ An idle page must not keep messages that a person may not read. `lib/listPoll.ts` reads the list again each minute, and when the tab comes back. Fences: `lib/listPoll.test.ts`, `e2e/team-chats.spec.ts`.
 - ⚠️ A newer file of a group sends no time zone. The server takes the zone of the last file, and another one doubles the history.
 - ⚠️ A change of the people sends only what the admin changed (`peopleChange`), never the whole list.
+- ⚠️ Each confirm that erases messages carries `COPIES_STAY` of `lib/words.ts`: a copy that a person saved with Mira stays (FILES-3c, D275 point 3). A new erase confirm needs it too. Fence: `lib/words.test.ts`.
 - `lib/dialog.ts` holds the steps of the upload. While a file is held or sent, a press outside does not close the dialog. Fence: `lib/dialog.test.ts`.
 
 ### Tasks and Projects

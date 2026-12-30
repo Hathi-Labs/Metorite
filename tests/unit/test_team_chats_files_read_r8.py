@@ -14,6 +14,8 @@ the signed door, and each read goes through the gateway app as a member.
 | F9 | the body is the last message of the answer | ``test_a_slow_reader_holds_its_place`` |
 | F7 | a type that a browser runs shows in the page | ``test_the_headers_of_each_type`` |
 | F8 | the list reads no index | ``test_the_list_uses_its_index`` |
+| F10 | the save keeps bytes of a file that went | ``test_mira_saves_no_file_that_went`` |
+| F11 | a copy opens for another member | ``test_a_saved_copy_stays_for_its_member_only`` |
 
 Run (real Postgres)::
 
@@ -27,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -54,6 +57,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 )
 from tests.unit.test_team_chats_pack_r8 import _ask, _used, gateway  # noqa: F401 - a fixture
 from tests.unit.test_team_chats_pack_r8 import _chat as _own
+from tests.unit.test_team_chats_pack_r8 import _run as _run_as
 from tests.unit.test_team_chats_routes_r8 import (  # noqa: F401 - the fixtures too
     _admin,
     _as,
@@ -69,6 +73,7 @@ from tests.unit.test_team_chats_routes_r8 import (  # noqa: F401 - the fixtures 
     ns,
     world,
 )
+from tests.unit.test_team_chats_save_tool import _files as _on_disk
 
 PDF, JPG = intake.PDF, intake.JPG
 MISSING = str(uuid.uuid4())
@@ -625,9 +630,9 @@ async def test_a_search_for_files_ends_in_its_time(wa, app_engine) -> None:  # n
 
 # ── Mira opens a file (FILES-3b, task 6784) ─────────────────────────────────
 
-def _link_of(w: Any, chat: str) -> str:
+def _link_of(w: Any, chat: str, key: str = "M1") -> str:
     mid = _admin(w.p, w.a, "SELECT id FROM team_channel_messages WHERE organization_id = "
-                           "CAST(:o AS uuid) AND source_key = 'M1'")[0]
+                           "CAST(:o AS uuid) AND source_key = :k", k=key)[0]
     return f"/team-chats/{chat}?message={mid}"
 
 
@@ -681,3 +686,146 @@ async def test_mira_opens_no_file_that_went(wa, gateway, cause, code) -> None:  
     text = await _ask(wa, "asha", "open_team_chat_file", message=link)
     assert text == tc.refusal(code)
     assert not any(p.endswith("/content") for p in gateway.paths)
+
+
+# ── Mira saves a file (FILES-3c, task 6785) ─────────────────────────────────
+
+@pytest.fixture
+def saves(wa, gateway, tmp_path, monkeypatch) -> Any:  # noqa: F811 - the fixtures
+    """The working dir of the assistant in each org, as a run and the workspace
+    route find it. ``ask`` is one call of the save, and ``files`` the disk."""
+    from importlib import import_module
+
+    from acb_graph import db as graph_db
+    from acb_skills.agent_paths import agent_state_dir, tenant_instance, thread_slug
+    from gateway.routes import agent as agent_routes
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import NullPool
+
+    write = import_module("acb_skills.write_artifact")
+    monkeypatch.setattr(get_settings(), "agents_clone_dir", str(tmp_path / "agents"))
+    clone = tmp_path / "agents" / "repos" / "orchestrator"
+    clone.mkdir(parents=True)
+    (clone / "config.json").write_text('{"name": "x"}', encoding="utf-8")
+    monkeypatch.setattr(agent_routes, "_AGENT_REGISTRY", [{"name": "orchestrator"}])
+    monkeypatch.setattr(agent_routes, "_load_dynamic_agents", lambda: [])
+    eng = create_engine(wa.p.app_url, poolclass=NullPool, future=True)
+    factory = sessionmaker(bind=eng, expire_on_commit=False, future=True)
+    monkeypatch.setattr(graph_db, "_session_factory", lambda: factory)
+
+    async def nothing(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(write, "_notify", nothing)
+
+    def root(org: str) -> Any:
+        made = agent_state_dir("orchestrator", tenant_instance(org))
+        made.mkdir(parents=True, exist_ok=True)
+        return made
+
+    async def ask(who: str, sid: str, *links: str, org: str | None = None) -> str:
+        async with _run_as(wa, who, sid, org=org, workspace_root=str(root(org or wa.a)),
+                           instance=tenant_instance(org or wa.a)):
+            return await tc.save_team_chat_files("\n".join(links))
+
+    def on_disk(org: str | None = None) -> dict[str, bytes]:
+        return _on_disk(root(org or wa.a), "inputs")
+
+    wa.ask, wa.on_disk, wa.gateway = ask, on_disk, gateway
+    wa.folder = lambda sid: f"inputs/{thread_slug(sid)}"
+    yield wa
+    eng.dispose()
+
+
+def _content(w: Any) -> int:
+    return sum(p.endswith("/content") for p in w.gateway.paths)
+
+
+def _token(text: str) -> str:
+    return re.sub(r"\b[0-9a-f]{16}\b", "TOKEN", text)
+
+
+@_DB_GATE
+async def test_mira_saves_a_photo_and_a_pdf_for_a_reader_only(saves) -> None:
+    chat = await intake._link(saves)
+    await _share(saves, "M1", PDF)
+    await _share(saves, "M2", JPG, media_name="")
+    links = [_link_of(saves, chat, mid) for mid in ("M1", "M2")]
+    sid = _own(saves, "asha")
+    text = await saves.ask("asha", sid, *links)
+    assert "Saved 2 of 2 files" in text and _used(saves, sid)
+    folder = saves.folder(sid)
+    assert saves.on_disk() == {f"{folder}/Offer.pdf": PDF, f"{folder}/file.jpg": JPG}
+    # A person who is no reader, and one of another org, hear the words of a
+    # group that is not there.
+    absent = links[0].replace(chat, MISSING)
+    for who, org in (("admin", None), ("owner", None), ("ben", None), ("bob", saves.b)):
+        saves.gateway.paths.clear()
+        own = _own(saves, who, org=org)
+        made = await saves.ask(who, own, links[0], org=org)
+        assert made == await saves.ask(who, own, absent, org=org) == tc.refusal("no_group"), who
+        assert _content(saves) == 0
+    # So does a former reader, at once.
+    r = await _http(saves, "admin", "PATCH", f"/team-chats/{chat}",
+                    json={"remove_readers": [_email("asha")]})
+    assert r.status_code == 200, r.text
+    saves.gateway.paths.clear()
+    assert _token(await saves.ask("asha", sid, links[0])) == _token(
+        await saves.ask("asha", sid, absent))
+    assert _content(saves) == 0
+    assert len(saves.on_disk()) == 2 and saves.on_disk(saves.b) == {}
+
+
+@_DB_GATE
+@pytest.mark.parametrize(("cause", "code"), list(zip(intake.CAUSES, (
+    "no_file", "no_file", "no_file", "no_group", "no_message", "no_message"), strict=True)))
+async def test_mira_saves_no_file_that_went(saves, cause, code) -> None:
+    chat = await intake._link(saves)
+    await _share(saves, "M1", PDF)
+    link = _link_of(saves, chat)
+    await cause(saves)
+    assert await saves.ask("asha", _own(saves, "asha"), link) == tc.refusal(code)
+    assert saves.on_disk() == {} and _content(saves) == 0
+
+
+@_DB_GATE
+async def test_a_delete_after_the_row_is_read_saves_no_byte(saves, monkeypatch) -> None:
+    """The row was there, and the file goes before its bytes are asked for."""
+    chat = await intake._link(saves)
+    await _share(saves, "M1", PDF)
+    real = tc._file_bytes
+
+    async def late(path: str, member: str) -> bytes:
+        await intake._delete_message(saves)
+        return await real(path, member)
+
+    monkeypatch.setattr(tc, "_file_bytes", late)
+    text = await saves.ask("asha", _own(saves, "asha"), _link_of(saves, chat))
+    assert text == tc.refusal("no_file") and _content(saves) == 1
+    assert saves.on_disk() == {}
+
+
+@_DB_GATE
+@pytest.mark.parametrize("cause", intake.CAUSES)
+async def test_a_saved_copy_stays_for_its_member_only(saves, cause) -> None:
+    """D275 point 3. The copy outlives each cause, and it opens in the chat of
+    its member. Another member gets a 404, through that chat and through a chat
+    of their own."""
+    chat = await intake._link(saves)
+    await _share(saves, "M1", PDF)
+    sid, theirs = _own(saves, "asha"), _own(saves, "ben")
+    await saves.ask("asha", sid, _link_of(saves, chat))
+    await cause(saves)
+    path = f"{saves.folder(sid)}/Offer.pdf"
+
+    async def opened(who: str, session: str) -> Any:
+        return await _http(saves, who, "GET", f"/agent/workspace/{session}/file",
+                           params={"path": path})
+
+    mine = await opened("asha", sid)
+    assert (mine.status_code, mine.content) == (200, PDF)
+    assert mine.headers["content-type"] == "application/pdf"
+    for session in (sid, theirs):
+        got = await opened("ben", session)
+        assert got.status_code == 404 and PDF not in got.content, session

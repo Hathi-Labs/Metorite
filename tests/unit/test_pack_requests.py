@@ -651,6 +651,9 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                        "give me the daily brief of my group chats for yesterday"),
     # FILES-3b (task 6784): the text of a file of a group.
     "open_team_chat_file": ("what does the PDF in the Dispatch WhatsApp group say?",),
+    # FILES-3c (task 6785): the files themselves, for a zip too.
+    "save_team_chat_files": ("save the files of the Dispatch WhatsApp group as a zip",
+                             "give me the photos from the group chat"),
     # -- whatsapp-groups: the groups of the connected number (TC-WA-3b, task 6231) --
     "whatsapp_groups": ("which WhatsApp groups can I link?", "show the linked WhatsApp groups"),
     "link_whatsapp_group": ("link the WhatsApp group Dispatch for Arun and Meena",),
