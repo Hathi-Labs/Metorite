@@ -148,12 +148,12 @@ export function MilestoneDialog({
     ...loose.filter((t) => !initial.some((i) => i.id === t.id)),
   ];
   // A chosen task stays on screen when a new read drops it from the list.
-  const names = useRef(new Map<string, string>());
+  const [names, setNames] = useState<Record<string, string>>({});
   const choices: ExistingTask[] = [
     ...listed,
     ...draft.existing
       .filter((id) => !listed.some((t) => t.id === id))
-      .map((id) => ({ id, title: names.current.get(id) ?? "A task" })),
+      .map((id) => ({ id, title: names[id] ?? "A task" })),
   ];
 
   const patch = (next: Partial<MilestoneDraft>, field: keyof DraftErrors) => {
@@ -192,7 +192,7 @@ export function MilestoneDialog({
   };
 
   const toggle = ({ id, title }: ExistingTask) => {
-    names.current.set(id, title);
+    setNames((held) => ({ ...held, [id]: title }));
     patch(
       {
         existing: draft.existing.includes(id)
