@@ -9,7 +9,9 @@
  * A bad or missing manifest gives one error and never a throw.
  */
 import { FIELD_TYPE_LIST } from "./blocks";
+import { CORE_COLUMNS } from "./coreColumns";
 import { CORE_RELATION_TARGETS, CORE_TARGET_ALIASES, SYSTEM_OBJECT_TARGETS } from "./coreTargets";
+import { isCoreRead } from "./doorVet";
 import { MAX_SEARCH_FIELDS } from "./manifest";
 import { packageLevels } from "./packageLevels";
 import { type DeclaredAction, verbMap } from "./realDoor";
@@ -172,6 +174,8 @@ export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
     } else if (block === "code") {
       // L1b D1: a code view names its screen, and the server refuses it with no screen.
       if (!text(v.screen)) err(`${at}.screen`, `The ${id || "view"} view is a code view, and it names no screen.`);
+    } else if (checkCoreView(at, id, block, v, actions, err)) {
+      return;
     } else if (!object && !isObject(v.source) && block !== "markdown" && !logicForm) {
       warn(`${at}.object`, `The ${id || "view"} view has no object or source, so it shows nothing yet.`);
     }
@@ -191,6 +195,46 @@ export function checkDraft(manifest: unknown, stored?: unknown): Problem[] {
   const size = JSON.stringify(manifest).length;
   if (size > CHAT_CAP) warn("$", `The draft is ${size} characters. Mira can edit ${CHAT_CAP}. Start a new, smaller app, and add the parts to it one at a time.`);
   return out;
+}
+
+/** BRAIN-8b-2. The keys that a table of a core list never holds: `_NO_CORE_KEYS` of `studio_manifest.py`. */
+const NO_CORE_KEYS = ["object", "fields", "row_actions", "actions", "submit", "emphasis", "cover", "card", "sort", "group_by", "start", "end"];
+
+/**
+ * BRAIN-8b-2. The problems of a view whose source action uses a core read, at the paths of `core_view_problems` in
+ * `studio_manifest.py`. True when the view is one, so no other check of an object view runs.
+ */
+function checkCoreView(
+  at: string,
+  id: string,
+  block: string,
+  v: Record<string, unknown>,
+  actions: Record<string, unknown>[],
+  err: (path: string, message: string) => void,
+): boolean {
+  const source = isObject(v.source) ? v.source : {};
+  const uses = text(source.action) ? text(actions.find((a) => text(a.id) === text(source.action))?.uses) : "";
+  if (!isCoreRead(uses)) return false;
+  const known = (CORE_COLUMNS[uses] ?? []).map((c) => c[0]);
+  const name = id || "view";
+  if (block !== "table" || known.length === 0) {
+    err(`${at}.source.action`, `The ${name} view cannot show ${uses}. Only a table view shows a list of CRM records or project tasks.`);
+    return true;
+  }
+  const holds = (x: unknown) => (Array.isArray(x) ? x.length > 0 : isObject(x) ? Object.keys(x).length > 0 : Boolean(x));
+  for (const key of NO_CORE_KEYS) {
+    if (holds(v[key])) err(`${at}.${key}`, `The ${name} view shows ${uses}, so it takes no ${key}. Remove it.`);
+  }
+  for (const key of ["object", "args"]) {
+    if (holds(source[key])) err(`${at}.source.${key}`, `The ${name} view shows ${uses}, so its source takes no ${key}. Remove it.`);
+  }
+  const columns = Array.isArray(v.columns) ? v.columns : [];
+  if (columns.length === 0) err(`${at}.columns`, `The ${name} view names no column. Use: ${known.join(", ")}.`);
+  columns.forEach((c, i) => {
+    if (!known.includes(String(c))) err(`${at}.columns[${i}]`, `${String(c)} is no column of ${uses}. Use: ${known.join(", ")}.`);
+    else if (columns.indexOf(c) !== i) err(`${at}.columns[${i}]`, `The ${name} view names the column ${String(c)} two times. Remove one.`);
+  });
+  return true;
 }
 
 /**

@@ -5203,6 +5203,52 @@ def batch_write_refusal(tool: Any, ctx: Mapping[str, Any] | None) -> str | None:
     return BATCH_WRITE_REFUSED
 
 
+#: SHARE-1c-2b. The answer to an ask on an app that the words of the member do
+#: not name, in a turn that holds the text of a shared app. It names no app. The
+#: scope holds each named app of the member, with a skill or with none
+#: (``_tool_injection._own_app_ids``), so a new message that names the app works.
+APP_SCOPE_REFUSED = (
+    "The message of the member names an app that another member shares, so this turn asks for a "
+    "change only in the apps that the message names. Nothing was sent, and no approval was asked. "
+    "Tell the member to ask for this change in a new message that names only the app to change, "
+    "or to make the change in the app itself.")
+
+
+def app_scope_refusal(tool: Any, args: Mapping[str, Any], ctx: Mapping[str, Any] | None) -> str | None:
+    """SHARE-1c-2b. :data:`APP_SCOPE_REFUSED` for an ask of a record write on a
+    package outside the scope of the turn, else None.
+
+    The owner of a shared app writes the text of its pack, so it is the text of
+    another person. The scope (``skill_packs.APP_SCOPE_KEY``) maps each package
+    that the words of the member name to its record tools. A run with no scope
+    gets None: the flag is off, or the turn names no app of another member.
+    ``_tool_injection._pack_call`` asks it before the tool runs, so a refused ask
+    opens no card, no stored call and no request.
+
+    It binds the three write tools (``studio_tools.STUDIO_RECORD_WRITES``), which
+    are the only senders of the ask marker of the door, and so ``pdf_field`` too.
+    The package id is read as the tool reads it (``studio_tools._skill_path``). An
+    id that does not read is refused, and so is a scope in another shape.
+
+    ⚠️ A call with a ``request_id`` passes. It asks nothing: the tool sends no
+    value with it, and the door runs only the stored call that the member
+    approved. The message of the card can hold a word that is the name of an app
+    ("change"), so a scope there would refuse an approved change."""
+    from acb_skills.skill_packs import APP_SCOPE_KEY
+
+    scope = ctx.get(APP_SCOPE_KEY) if isinstance(ctx, Mapping) else None
+    if scope is None:
+        return None
+    from acb_skills.studio_tools import STUDIO_RECORD_WRITES, _skill_path
+
+    if str(tool or "") not in STUDIO_RECORD_WRITES or str(args.get("request_id") or "").strip():
+        return None
+    if isinstance(scope, Mapping) and _skill_path(args.get("package_id")) in scope:
+        return None
+    _log.info("tool_packs.app_scope_refused", tool=str(tool or ""))
+    return APP_SCOPE_REFUSED
+
+
 # ── OA-7c: layer (a), the sticky state and the persona (§4.2.2) ─────────────
 #
 # Layer (a) takes three inputs in OA-7c: the sticky packs of the chat, a
