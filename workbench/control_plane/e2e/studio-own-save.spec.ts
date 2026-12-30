@@ -5,7 +5,7 @@
  * The page runs the REAL screens of the two reference apps in Chromium, against a store in the page. The store can hold a
  * write back and land it later. The functions of `data.ts` have their own tests. This spec holds what only the page does.
  *
- * It needs no dev server. It proves nothing about the frame, the real store or the approval card.
+ * It opens no page of the app. It proves nothing about the frame, the real store or the approval card.
  *
  * Mutations, each turns a test red: pass no `me` to `staleNotice`; let `newsOf` read no line; keep the words of a full list
  * in the state; clear the error of a pick after each write.
@@ -91,7 +91,7 @@ s.mount();
 interface Store {
   record: Record<string, unknown>;
   rows: Record<string, Record<string, unknown>[]>; next: string[]; picks: string[]; writes: number;
-  land(email?: string): void; mount(): void;
+  land(email?: string): void; mount(): void; apply(data: unknown): boolean;
 }
 
 const js: Partial<Record<App, string>> = {};
@@ -159,6 +159,28 @@ for (const { app, act, own, theirs } of FLOWS) {
       await expect(page.getByText(/changed\. Check it, then try again\./)).toHaveCount(who === "the member" ? 0 : 1);
       expect(await store(page, (s) => s.writes)).toBe(1);
       expect(await store(page, (s) => (s.rows.survey_reading ?? []).length)).toBe(app === "surveys" ? 1 : 0);
+    });
+  }
+}
+
+for (const { app, kind, status, button } of [
+  { app: "surveys", kind: "started", status: "in progress", button: /^Start/ }, { app: "visits", kind: "on the way", status: "on the way", button: /on my way|On my way|Go/ },
+] as const) {
+  for (const email of ["asha@example.in", "ben@example.in"]) {
+    test(`${app}: a first step from the list, after ${email} took it in another place, says whose it is`, async ({ page }) => {
+      await page.setContent('<!doctype html><html><body><div id="root"></div></body></html>');
+      await page.addScriptTag({ content: js[app]! });
+      await store(page, (s) => { Object.assign(s.record, { status: "planned", started_at: null, arrived_at: null }); s.mount(); });
+      const press = page.getByRole("button", { name: button }).first();
+      await expect(press).toBeVisible();
+      await store(page, (s, more) => {
+        s.apply({ status: more.status, line_count: 2, lines: [{ data: { ...more, author: "Somebody", author_email: more.email, saved_at: new Date().toISOString(), position: 2, slot: "x1:2" } }] });
+      }, { kind, status, email });
+      await press.click();
+      const own = email.startsWith("asha");
+      await expect(page.getByText(own ? /You changed this (survey|visit) after this page read it, and that change is stored: .*This press saved nothing\./ : /Somebody else changed this (survey|visit)\. Nothing is saved\./)).toBeVisible();
+      await expect(page.getByText(/changed\. Check it, then try again\./)).toHaveCount(own ? 0 : 1);
+      expect(await store(page, (s) => s.writes)).toBe(0);
     });
   }
 }

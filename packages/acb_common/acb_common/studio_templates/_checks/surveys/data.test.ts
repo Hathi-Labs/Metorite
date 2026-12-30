@@ -333,7 +333,7 @@ export default function tests({ test, expect }: TestKit): void {
     // Both of them: the page names the own part only, and it says that there is more.
     const two = store(mine, planOf(mine, "save", work({ readings: [{ key: "k4", label: "Depth", value: 9, unit: "m", at: AT }] }), BEN));
     expect([said(two).includes("Height 3 m"), said(two).includes("Depth"), said(two).includes("Somebody else changed it too.")]).toEqual([true, false, true]);
-    // Ben corrects the row of Asha, and it keeps her name. Mutation: drop the filter of `fixedAt`. The page then says that she entered 5 m.
+    // Ben corrects the row of Asha, and it keeps her name. Mutation: drop the filter of `fixedAt`, or list the new photos always. The page then says that she entered 5 m.
     const fixed = said(store(mine, planOf(mine, "save", work({ fixes: { [mine.readings.find((r) => r.label === "Height")!.id]: { label: "Height", value: "5", unit: "m" } } }), BEN)));
     expect([fixed.startsWith("You changed this survey"), fixed.includes("Height"), fixed.includes("Mast"), fixed.includes("OK: Fence")]).toEqual([true, false, false, true]);
     // A line that the page did not read can be of anybody.

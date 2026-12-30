@@ -945,7 +945,7 @@ export function afterPlan(v: SurveyForm, plan: Plan): SurveyForm {
     solved_note: c.solvedNote, solved_by: c.solvedBy, solved_at: c.solvedAt }), checkOf, (r) => !kept(r)).sort(byPosition);
   const readings = next(v.readings, "readings", (r) => ({ id: r.id, position: r.position, label: r.label, value: r.value, unit: r.unit, author: r.by, author_email: r.byEmail, measured_at: r.at,
     was: r.was, corrected_by: r.fixedBy, corrected_at: r.fixedAt }), readingOf, (r) => !kept(r)).sort(byPosition);
-  const photos = next(v.photos, "photos", (p) => ({ id: p.id, position: p.position, photo: p.file, label: p.label, item: p.item, author: p.by, added_at: p.at }), photoOf, (r) => !linkOf(r.photo)).sort(byPosition);
+  const photos = next(v.photos, "photos", (p) => ({ id: p.id, position: p.position, photo: p.file, label: p.label, item: p.item, author: p.by, author_email: p.byEmail, added_at: p.at }), photoOf, (r) => !linkOf(r.photo)).sort(byPosition);
   const top = (list: readonly { position: number }[], old: number) => list.reduce((max, x) => Math.max(max, x.position), old);
   return {
     ...v, status: "status" in data ? statusOf(data.status).id : v.status, day: text("day", v.day), surveyor: text("surveyor", v.surveyor), surveyorName: text("surveyor_name", v.surveyorName),
