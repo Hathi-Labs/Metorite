@@ -293,6 +293,41 @@ class TestThePass:
         assert call["params"][-1] == plan.HIDDEN_LINE
         assert SECRET not in str(call) and "Meera" not in str(call)
 
+    @pytest.mark.parametrize("links", ["", ORG])
+    async def test_hide_details_hides_them_in_the_needs_you_template_and_its_row(
+            self, world, monkeypatch, links):  # noqa: F811
+        """The window is closed, so a template goes. Its parameters and the text
+        that the outbox keeps beside it hold no detail."""
+        await self._base(world)
+        monkeypatch.setattr(get_settings(), "reach_needs_you_template", "needs_you")
+        monkeypatch.setattr(get_settings(), "reach_link_orgs", links)
+        world.open, world.mine, world.cards = False, chose(hide=True), [secret_card()]
+        assert await loop.member_pass(ORG, ME) == "interrupt:sent"
+        (call,) = world.sent.calls
+        assert call["template"] and call["params"]
+        for held in (str(call), str(world.outbox.rows)):
+            assert SECRET not in held and "Meera" not in held and "/open?item=" not in held
+
+    @pytest.mark.parametrize("links", ["", ORG])
+    async def test_hide_details_hides_them_in_the_full_brief_after_a_template(
+            self, world, monkeypatch, links):  # noqa: F811
+        """A template brief goes first. The full brief of the first open window
+        holds the count only, and a group with no WhatsApp is not in the count."""
+        await self._base(world)
+        no_brief_yet(world)
+        monkeypatch.setattr(get_settings(), "reach_brief_template", "day")
+        monkeypatch.setattr(get_settings(), "reach_link_orgs", links)
+        world.now, world.open = at(9, 30), False
+        world.mine = chose(hide=True, channels={"tasks": "app"})
+        world.cards = [secret_card(), card("tasks:1", "overdue", title=SECRET)]
+        assert "brief:sent" in await loop.member_pass(ORG, ME)
+        world.now, world.open = at(9, 45), True
+        assert "brief_full:sent" in await loop.member_pass(ORG, ME)
+        full = world.sent.calls[1]["body"]
+        assert "1 thing needs you" in full
+        for held in (str(world.sent.calls), str(world.outbox.rows)):
+            assert SECRET not in held and "Meera" not in held and "/open?item=" not in held
+
     async def test_a_setting_that_changes_before_the_send_stops_the_send(
             self, world, monkeypatch):  # noqa: F811
         """The member hides the details between the plan and the send. Nothing goes
