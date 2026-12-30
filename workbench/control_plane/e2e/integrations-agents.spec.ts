@@ -196,36 +196,54 @@ test.describe("the AI agents view of Integrations (EA-4b)", () => {
     await expect(mine.locator(`[data-agent-id="${quiet.id}"]`).getByRole("button", { name: /^Disconnect/ })).toBeVisible();
   });
 
-  test("a page that stays open moves its clock with each read", async ({ page }) => {
-    // Mutation: hold one clock for the life of the page. Then the second read
-    // calls a use of 90 minutes ago live, and hides the new address.
-    await page.clock.install();
-    await setup(page, MEMBER);
+  test("a page that stays open reads again, also after a failed read, and moves its clock", async ({ page }) => {
+    // Mutations, each one red here: no minute tick; a tick that `invalidate`s,
+    // which nothing hears after a failed read; one clock for the life of the
+    // page, which calls a use of 90 minutes ago live and hides a new address.
+    const HOUR = 3_600_000;
+    const start = Date.now();
     const at = (ms: number) => new Date(ms).toISOString();
+    await page.clock.install({ time: start });
+    await setup(page, MEMBER);
     let rows: Record<string, unknown>[] = [MINE[0]];
+    let down = false;
     let reads = 0;
     await page.route("**/api/agent-access/connections**", (r) => {
       reads += 1;
-      return r.fulfill({ json: { connections: rows } });
+      return down ? r.fulfill({ status: 502, json: {} }) : r.fulfill({ json: { connections: rows } });
     });
+    // The cache waits a moment after each write. A jump over that wait would
+    // read too, and it would hide a dead tick. So let it end first.
+    const settle = async () => {
+      await page.waitForLoadState("networkidle");
+      await page.clock.runFor(5_000);
+    };
     await page.goto("/integrations?view=agents");
     const mine = page.getByTestId("agents-mine");
-    await expect(mine.getByTestId("computer-row").filter({ visible: true })).toHaveCount(1);
+    const shown = mine.getByTestId("computer-row").filter({ visible: true });
+    await expect(shown).toHaveCount(1);
+    await settle();
 
-    const later = Date.now() + 3 * 3_600_000;
+    const later = start + 3 * HOUR;
     const box = { ...MINE[1], credential: "box", client_name: "build-box", client_origin: "urn:metorite:box" };
     rows = [
       { ...MINE[0], last_used_at: at(later - 90 * 60_000) },
       { ...box, last_used_at: at(later - 60_000), last_seen_addr: "203.0.113.7", addr_changed_at: at(later - 60_000) },
     ];
+    down = true;
     const before = reads;
-    // No focus and no visibilitychange: only the minute tick of the page.
-    await page.clock.fastForward(3 * 3_600_000);
-    await expect.poll(() => reads).toBeGreaterThan(before);
-    await expect(mine.getByTestId("computer-row").filter({ visible: true })).toHaveCount(1);
+    await page.clock.fastForward(3 * HOUR);
+    await expect(mine.getByText("This list did not refresh")).toBeVisible();
+    expect(reads).toBeGreaterThan(before);
+
+    down = false;
+    await page.clock.runFor(61_000);
     await expect(mine.locator('[data-computer="build-box"]').getByText("New address").first()).toBeVisible();
+    await expect(mine.getByText("This list did not refresh")).toHaveCount(0);
+    await expect(mine.locator('[data-computer="Claude Code"]')).toBeHidden();
+    await settle();
     const settled = reads;
-    await page.clock.runFor(4 * 60_000);
+    await page.clock.runFor(3 * 60_000);
     expect(reads).toBe(settled);
   });
 

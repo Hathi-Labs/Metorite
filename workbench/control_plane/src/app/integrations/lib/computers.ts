@@ -175,14 +175,20 @@ export function computerList(items: readonly ListItem[], now: number): ComputerL
     // A use that is newer than each run names no computer. With one computer it
     // was there. With more, nobody knows which, so it gets its own row below.
     const stamp = newest(rowsOf(item).map((row) => row.last_used_at));
-    const unplaced = within(stamp, LIVE_MS, now) && !named.some((c) => within(c.lastUsed, LIVE_MS, now));
+    // A run that named no computer explains the use, so it is not unplaced.
+    const nameless = newest(
+      rowsOf(item).flatMap((row) => (row.place?.computers ?? []).filter((c) => !c.name).map((c) => c.last_used_at)),
+    );
+    const unplaced =
+      within(stamp, LIVE_MS, now) && ![nameless, ...named.map((c) => c.lastUsed)].some((t) => within(t, LIVE_MS, now));
     if (unplaced && named.length === 1) named[0].lastUsed = stamp ?? named[0].lastUsed;
     for (const c of named) {
       add(`c:${c.name.toLowerCase()}`, c.name, false, item, c.lastUsed, sessionsOf(item, c.name));
     }
     // Sessions that work now and named no computer must not drop out of sight.
-    if (named.length > 0 && sessionsOf(item, null) === 0 && !(unplaced && named.length > 1)) continue;
-    const used = newest(rowsOf(item).map(lastUse));
+    const loose = sessionsOf(item, null) > 0 || within(nameless, LIVE_MS, now) || (unplaced && named.length > 1);
+    if (named.length > 0 && !loose) continue;
+    const used = named.length > 0 ? newest([nameless, unplaced ? stamp : null]) : newest(rowsOf(item).map(lastUse));
     const box = boxName(item);
     if (box !== null) {
       add(`c:${box.toLowerCase()}`, box, false, item, used, sessionsOf(item, null));

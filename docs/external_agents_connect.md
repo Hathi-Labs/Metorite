@@ -264,7 +264,7 @@ When the operator turns the hint on, `my_work` and `whoami` tell the agent: "The
 
 The dialog names each other computer that uses the same sign-in. Those computers lose access too.
 
-The list shows a computer while an agent works there, and for 30 minutes after. A new sign-in also shows for 30 minutes. All else is under **Not active now**. For the sign-ins with no use for 14 days, select **Remove** on one of them, or select **Remove all**.
+The list shows a computer while it is in use, and for 30 minutes after. A new sign-in also shows for 30 minutes. All else is under **Not active now**. For the sign-ins with no use for 14 days, select **Remove** on one of them, or select **Remove all**.
 
 The next call of the agent gets a sign-in error, and it cannot renew its sign-in. An admin with `integrations:manage` sees each agent connection of the organization in the same view, and can revoke any of them.
 

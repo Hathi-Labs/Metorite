@@ -227,7 +227,7 @@ export default function ConnectedComputers({
   renderItem: (item: ListItem, view: ItemView) => ReactNode;
   /** The sign-ins of the fold, as the page shows them now. */
   onRemoveAll: (rows: AgentConnection[]) => void;
-  /** Read the list again: the page is old. */
+  /** Read the list from the server, also after a read that failed. Stable. */
   onStale: () => void;
   /** The answer that `items` comes from. A new one moves the clock. */
   readOf: unknown;
@@ -242,12 +242,12 @@ export default function ConnectedComputers({
     setNow(Date.now());
   }, [readOf]);
   // A page that stays open on a second screen gets no focus and no
-  // visibilitychange. The minute tick reads again there too.
+  // visibilitychange. The minute tick reads again there too. Only an answer
+  // moves the clock, so a failed read is tried again at the next minute.
   useEffect(() => {
+    if (off) return;
     function check() {
-      if (document.visibilityState !== "visible" || Date.now() - now < STALE_MS) return;
-      setNow(Date.now());
-      onStale();
+      if (document.visibilityState === "visible" && Date.now() - now >= STALE_MS) onStale();
     }
     const tick = setInterval(check, 60_000);
     document.addEventListener("visibilitychange", check);
@@ -255,7 +255,7 @@ export default function ConnectedComputers({
       clearInterval(tick);
       document.removeEventListener("visibilitychange", check);
     };
-  }, [now, onStale]);
+  }, [now, off, onStale]);
   const { live, quiet, unused } = computerList(items, now);
   const headingId = `${testId}-title`;
   return (
@@ -265,7 +265,7 @@ export default function ConnectedComputers({
           {COMPUTERS_TITLE}
         </h2>
         <p className="mt-0.5 text-xs text-muted-foreground">
-          The computers where an agent works now, or worked in the last {LIVE_MINUTES} minutes.
+          The computers in use now, or in the last {LIVE_MINUTES} minutes.
         </p>
       </div>
       {loading ? (
@@ -278,6 +278,11 @@ export default function ConnectedComputers({
         <EmptyState icon="Bot" message="You have not connected an agent yet." hint="Use the steps above to connect one." />
       ) : (
         <>
+          {error ? (
+            <p role="status" className="text-xs text-warning">
+              This list did not refresh, so it can be out of date. Metorite tries again each minute.
+            </p>
+          ) : null}
           {live.length > 0 ? (
             <ul className="flex flex-col gap-2">
               {live.map((computer) => (
@@ -285,7 +290,7 @@ export default function ConnectedComputers({
               ))}
             </ul>
           ) : (
-            <p className="text-xs text-muted-foreground">No agent works on a computer now.</p>
+            <p className="text-xs text-muted-foreground">No computer is in use now.</p>
           )}
           {quiet.length + unused.length > 0 ? (
             <NotActive

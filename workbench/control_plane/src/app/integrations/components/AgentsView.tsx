@@ -662,9 +662,6 @@ export function AgentList({
 
 // ── The view ───────────────────────────────────────────────────────────────
 
-/** Stable, because `ConnectedComputers` holds it in an effect. */
-const readAgain = () => invalidate(AGENTS_KEY_PREFIX);
-
 export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) {
   const toast = useToast();
   const mine = useCachedResource(MY_AGENTS_KEY, listMyAgents);
@@ -966,7 +963,7 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
         off={off}
         renderItem={ownLine}
         onRemoveAll={(rows) => setRemoving({ rows, trouble: null })}
-        onStale={readAgain}
+        onStale={mine.refresh}
         readOf={mine.data}
       />
 

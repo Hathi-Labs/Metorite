@@ -186,6 +186,15 @@ describe("live or not active", () => {
     expect([names(got.live), got.live[0].lastUsed, names(got.quiet)]).toEqual([["PC"], ago(MIN), []]);
   });
 
+  it("does not give a computer the use of a run that named none", () => {
+    const working = row("a", { last_used_at: ago(MIN) }, [on("lap", 3 * DAY), on(null, MIN, 1)]);
+    const ended = row("a", { last_used_at: ago(50 * MIN) }, [on("lap", 3 * DAY), on(null, 10 * MIN)]);
+    for (const one of [working, ended]) {
+      expect([names(list([one]).live), names(list([one]).quiet)]).toEqual([["Claude Code"], ["lap"]]);
+    }
+    expect(statusWords(list([ended]).live[0], NOW)).toBe("Last used 10m ago");
+  });
+
   it("gives it a row of its own when the sign-in has several computers", () => {
     const one = row("b", { credential: "box", client_name: "Lab", last_used_at: ago(MIN) }, [on("A", 3 * DAY), on("B", 4 * DAY)]);
     const got = list([one]);
@@ -357,7 +366,7 @@ describe("the page", () => {
     const [main, fold] = page([row("pc", { last_used_at: ago(2 * HOUR) }, [on("Ingenuity", 2 * HOUR)])]).split(
       'data-testid="computers-quiet"',
     );
-    expect(main).toContain("No agent works on a computer now.");
+    expect(main).toContain("No computer is in use now.");
     expect(main).not.toContain("computer-row");
     expect(fold).toContain('data-computer="Ingenuity"');
   });
