@@ -3,10 +3,12 @@
  * Above all, the form loses nothing, and a 412 keeps the text of the member.
  */
 import { dueInstantForDay } from "./quickAdd";
+import { intoRow, onlyOpen } from "../components/useRereadOnPlan";
+import { onTaskWrite, projectsApi } from "./api";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   type ContractBody,
@@ -393,8 +395,9 @@ describe("one rule for a late answer", () => {
   it("asks for no roll-up after a type change while the flag is off", () => {
     // With the flag off the server labels the type "Epic", so this is false.
     expect(read("components", "TaskBody.tsx")).toContain(
-      "typeIsEpic: Boolean(newType?.is_epic) && (milestones || flagFromTypes(taskTypes) === true),",
+      "Boolean(newType?.is_epic) && (milestones || flagFromTypes(taskTypes) === true);",
     );
+    expect(read("components", "TaskBody.tsx")).toContain("typeIsEpic: epicOnPlan,");
   });
 
   it("is the guard of the page, and the guard of the card", () => {
@@ -422,5 +425,55 @@ describe("one of each, for the Plan tab and the card", () => {
     expect(milestoneDay(dueInstantForDay(`${year}-01-15`))).toBe("15 Jan");
     expect(milestoneDay(dueInstantForDay(`${year + 1}-09-03`))).toBe(`3 Sep ${year + 1}`);
     expect(milestoneDay(`${year}-12-31`)).toBe("31 Dec");
+  });
+});
+
+describe("an older answer never wins", () => {
+  const at = (updated_at: string, title: string) => ({ id: "t", updated_at, title });
+  const held = at("2026-12-30T10:00:00.000500Z", "held");
+
+  it.each([
+    ["an hour older", "2026-12-30T09:00:00.000000Z", "held"],
+    ["a few microseconds older", "2026-12-30T10:00:00.000400Z", "held"],
+    ["equal", "2026-12-30T10:00:00.000500Z", "next"],
+    ["newer", "2026-12-30T10:00:01.000000Z", "next"],
+  ])("when it is %s", (_name, time, winner) => {
+    expect(onlyOpen(at(time, "next"))(held)?.title).toBe(winner);
+    expect(intoRow(at(time, "next"))(held).title).toBe(winner);
+  });
+
+  it("is what the board row of the page uses", () => {
+    const page = readFileSync(join(__dirname, "..", "page.tsx"), "utf-8");
+    expect(page).toContain("setTasks((current) => current.map(intoRow(fresh)));");
+  });
+});
+
+describe("a write that can move a milestone", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const heard = async (write: () => Promise<unknown>) => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ id: "t" })));
+    const listen = vi.fn();
+    const stop = onTaskWrite(listen);
+    await write();
+    stop();
+    return listen.mock.calls.length;
+  };
+
+  it("is a status change, a new subtask or a bulk status change", async () => {
+    expect(await heard(() => projectsApi.patchTask("t", { status_id: "s" }))).toBe(1);
+    expect(await heard(() => projectsApi.createTask({ title: "x", parent_task_id: "m" }))).toBe(1);
+    expect(await heard(() => projectsApi.bulkEdit({ patch: { status: "Done" } }))).toBe(1);
+  });
+
+  it("is not a title, a new task with no parent or another bulk field", async () => {
+    expect(await heard(() => projectsApi.patchTask("t", { title: "x" }))).toBe(0);
+    expect(await heard(() => projectsApi.createTask({ title: "x" }))).toBe(0);
+    expect(await heard(() => projectsApi.bulkEdit({ patch: { importance: 1 } }))).toBe(0);
+  });
+
+  it("is heard by the page only with the plan flag on", () => {
+    const page = readFileSync(join(__dirname, "..", "page.tsx"), "utf-8");
+    expect(page).toContain("useTaskWrites(planOn, () => setPlanNonce((n) => n + 1));");
   });
 });

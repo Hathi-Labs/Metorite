@@ -2565,6 +2565,21 @@ function scopeQuery(nodeId?: string, weeks?: number, subject?: AnalyticsSubject)
  */
 export type AnalyticsSubject = "me";
 
+// WS-39 SP-8b — a write that can move the state of a milestone: a status, or a
+// new subtask. The page tells the open card to read again (`useTaskWrites`).
+// The signal goes out after the server answered, so the read is not early.
+const taskWrites = new Set<() => void>();
+
+export function onTaskWrite(listen: () => void): () => void {
+  taskWrites.add(listen);
+  return () => void taskWrites.delete(listen);
+}
+
+function wrote<T>(answer: T, moves: boolean): T {
+  if (moves) taskWrites.forEach((listen) => listen());
+  return answer;
+}
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/projects/${path}`, {
     ...init,
@@ -3227,7 +3242,8 @@ export const projectsApi = {
   /** The one add seam. A finished project is said in one message (§9.8.5). */
   createTask: (payload: Record<string, unknown>) =>
     call<TaskRow>("tasks", { method: "POST", body: JSON.stringify(payload) })
-      .then(announceFinishedHome),
+      .then(announceFinishedHome)
+      .then((row) => wrote(row, Boolean(payload.parent_task_id))),
 
   /**
    * Assignee addresses → the names people read. Unknown ones are absent.
@@ -3264,7 +3280,7 @@ export const projectsApi = {
       },
     ).then((row) => {
       taskVersions.note(taskId, row?.updated_at);
-      return row;
+      return wrote(row, "status_id" in payload);
     }),
 
   /**
@@ -3455,7 +3471,10 @@ export const projectsApi = {
         skipped: Array<{ task_id: string; reason: string }>;
         failed: Array<{ task_id: string; reason: string }>;
       } & CascadeReport
-    >("tasks/bulk", { method: "POST", body: JSON.stringify(payload) }),
+    >("tasks/bulk", { method: "POST", body: JSON.stringify(payload) }).then((answer) => {
+      const patch = (payload.patch ?? {}) as Record<string, unknown>;
+      return wrote(answer, "status" in patch || "status_id" in patch);
+    }),
 
   tags: (projectId: string) =>
     call<{ rows: TagRow[]; total: number }>(`nodes/${projectId}/tags`),

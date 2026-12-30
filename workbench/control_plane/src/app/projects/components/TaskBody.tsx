@@ -109,6 +109,7 @@ import {
   MilestoneSections,
   MilestoneSummary,
   MilestonePlaceholder,
+  ReadError,
   useMilestonePage,
 } from "./MilestoneBody";
 import { useShownTask } from "./useShownTask";
@@ -537,6 +538,27 @@ export function TaskBody({
     [task.id],
   );
   const milestones = useMilestoneFlag();
+  // The task whose first read failed, with the reason.
+  const [unread, setUnread] = useState<{ id: string; message: string } | null>(null);
+  const takeRead = useCallback((id: string, row: TaskRow) => {
+    setSpent(row.time_spent_mins ?? 0);
+    rememberMilestoneType(row.type_id, isMilestoneRollup(row.rollup));
+    setRollupOf({ id, value: row.rollup ?? null });
+    setUnread(null);
+  }, []);
+  const failRead = useCallback((id: string, err: unknown) => {
+    setRollupOf({ id, value: null });
+    setUnread({ id, message: String((err as Error)?.message ?? err) });
+  }, []);
+  async function readAgain() {
+    const id = task.id;
+    try {
+      const row = await projectsApi.task(id);
+      if (shownTask(id)) takeRead(id, row);
+    } catch (err) {
+      if (shownTask(id)) failRead(id, err);
+    }
+  }
   // SP-6 — the types of THIS task's project, read here so the host (the
   // Projects panel or My Tasks' detail) need not pass them. A failed read
   // leaves the list empty: the control then offers "No type" only.
@@ -608,20 +630,17 @@ export function TaskBody({
     projectsApi
       .task(task.id)
       .then((row) => {
-        if (!live) return;
-        setSpent(row.time_spent_mins ?? 0);
-        rememberMilestoneType(row.type_id, isMilestoneRollup(row.rollup));
-        setRollupOf({ id: task.id, value: row.rollup ?? null });
+        if (live) takeRead(task.id, row);
       })
-      .catch(() => {
-        if (live) setRollupOf({ id: task.id, value: null });
+      .catch((err: unknown) => {
+        if (live) failRead(task.id, err);
       });
     return () => {
       live = false;
     };
     // `onPeopleSeen` is `useCallback`'d with no dependencies on the page, so
     // listing it here costs nothing.
-  }, [task.id, onPeopleSeen]);
+  }, [task.id, onPeopleSeen, takeRead, failRead]);
 
   // A different task, or a save that came back: the draft follows the row.
   useEffect(() => {
@@ -1050,14 +1069,16 @@ export function TaskBody({
   // SP-8b — the page of a milestone, in this card. Null for each other task,
   // and for each task while PROJECTS_PLAN_VIEW_ORGS is off.
   const newType = taskTypes.find((type) => type.id === task.type_id);
+  // The server labels its top-level type "Milestone" only while the flag holds
+  // the org, so a card outside /projects needs no probe.
+  const epicOnPlan =
+    Boolean(newType?.is_epic) && (milestones || flagFromTypes(taskTypes) === true);
   const milestonePage = useMilestonePage({
     task,
     rollup,
     setRollup,
     shown: shownTask,
-    // The server labels its top-level type "Milestone" only while the flag
-    // holds the org, so a card outside /projects needs no probe.
-    typeIsEpic: Boolean(newType?.is_epic) && (milestones || flagFromTypes(taskTypes) === true),
+    typeIsEpic: epicOnPlan,
     category: currentStatus?.category,
     reload,
     onChanged,
@@ -1119,6 +1140,14 @@ export function TaskBody({
             a tab (D181, `specs/one_record_card.md` §3.3). */}
         {milestonePage ? <MilestoneSummary key={task.id} page={milestonePage} /> : null}
         {reserved ? <MilestonePlaceholder rows={3} /> : null}
+        {epicOnPlan && !milestonePage && unread?.id === task.id ? (
+          <div className="px-3 pt-3">
+            <ReadError
+              message={`Could not read this milestone. ${unread.message}`}
+              onRetry={() => void readAgain()}
+            />
+          </div>
+        ) : null}
         <div className="px-3 py-3">
           {/* WS-MCP SW-23 — the Check of the task, read only. It draws
               nothing while the Check flag is off or the task has none. */}

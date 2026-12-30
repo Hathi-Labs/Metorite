@@ -8,11 +8,13 @@
  */
 import { miniDocument, MiniElement, MiniEvent } from "@/lib/testing/miniDom";
 
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { projectsApi } from "../lib/api";
 import { onlyOpen } from "./useRereadOnPlan";
+import { useTaskWrites } from "./useTaskWrites";
 import { TaskBody } from "./TaskBody";
 
 interface Held {
@@ -31,6 +33,9 @@ const server = vi.hoisted(() => ({
   holdTask: false,
   archived: false as boolean | "held",
   releaseNode: null as null | (() => void),
+  types: [] as unknown[],
+  holdRead: "",
+  releaseRead: null as null | (() => void),
   patches: [] as Record<string, unknown>[],
   toasts: [] as { title: string; description?: string; action?: { onClick: () => void } }[],
   rollup: null as unknown,
@@ -61,7 +66,7 @@ vi.mock("../lib/api", async (load) => {
         if (server.failTask) throw new Error("The gateway did not answer.");
         return { ...row(id), time_spent_mins: 0, rollup: server.rollup };
       },
-      types: async () => ({ rows: [] }),
+      types: async () => ({ rows: server.types }),
       timeline: async () => ({ rows: [], total: 0 }),
       relations: async () => ({ subtasks: [], links: [], progress: null }),
       node: () =>
@@ -72,6 +77,11 @@ vi.mock("../lib/api", async (load) => {
           : Promise.resolve({ archived_at: server.archived ? "2026-01-01" : null }),
       milestoneContract: async (id: string) => {
         if (server.failRead) throw new Error("The gateway did not answer.");
+        if (server.holdRead === id) {
+          await new Promise<void>((done) => {
+            server.releaseRead = done;
+          });
+        }
         return structuredClone(server.contracts.get(id));
       },
       patchTask: async (id: string, patch: Record<string, unknown>) => {
@@ -206,6 +216,8 @@ beforeEach(() => {
   server.failRead = false;
   server.failTask = false;
   server.holdTask = false;
+  server.types = [];
+  server.holdRead = "";
   server.archived = false;
   server.rollup = {
     state: { code: "on_track", word: "On track", line: null },
@@ -447,3 +459,120 @@ describe("the place of the summary", () => {
   });
 });
 
+
+// The host of the card, as `page.tsx` holds it: a write raises `reread`.
+function Host({ on }: { on: boolean }) {
+  const [reread, setReread] = useState(0);
+  useTaskWrites(on, () => setReread((n) => n + 1));
+  return createElement(TaskBody, {
+    task: row("A"),
+    statuses: [{ id: "s1", name: "To do", category: "todo" }],
+    onChanged: changed,
+    reread,
+  } as never);
+}
+
+describe("a tick on the Plan tab or a move on the Board", () => {
+  // The write of the Plan tab or the Board, through the real client.
+  const tickElsewhere = async (on: boolean) => {
+    await act(async () => root!.render(createElement(Host, { on })));
+    await settle();
+    Object.assign(server.rollup as object, { slices: { done: 1, total: 1 } });
+    server.rollup = structuredClone(server.rollup);
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ id: "t1" })));
+    const real = await vi.importActual<{ projectsApi: typeof projectsApi }>("../lib/api");
+    await act(async () => {
+      await real.projectsApi.patchTask("t1", { status_id: "s2" });
+    });
+    await settle();
+    return miniDocument.body.textContent;
+  };
+
+  it("changes the summary of the open milestone", async () => {
+    expect(await tickElsewhere(true)).toContain("1 of 1 task done");
+  });
+
+  it("reads nothing with the plan flag off", async () => {
+    expect(await tickElsewhere(false)).not.toContain("1 of 1 task done");
+  });
+});
+
+describe("a new time on the task", () => {
+  it("reads the roll-up again, and the summary changes", async () => {
+    await show(row("A"));
+    server.rollup = {
+      ...(server.rollup as object),
+      slices: { done: 2, total: 3 },
+      state: { code: "late", word: "Late", line: "The date passed." },
+    };
+    await show(row("A", { updated_at: "A-2" }));
+    expect(miniDocument.body.textContent).toContain("2 of 3 tasks done");
+    expect(miniDocument.body.textContent).toContain("The date passed.");
+  });
+});
+
+describe("a refused save while another milestone still reads", () => {
+  it("does not drop that read, so the other card shows its form", async () => {
+    await show(row("A"));
+    await press(field("Tick First check of A"));
+    server.holdRead = "B";
+    await show(row("B"));
+    await puts()[0].refuse(422, "Too long.");
+    server.holdRead = "";
+    await act(async () => server.releaseRead!());
+    await settle();
+    // A new textarea holds its first value as `defaultValue` in this DOM.
+    expect((field("Outcome") as unknown as { defaultValue: string }).defaultValue).toBe("Outcome of B");
+    expect(miniDocument.body.textContent).toContain("First check of B");
+  });
+});
+
+describe("a queued change of a check that another person reworded", () => {
+  const reworded = () => {
+    const next = contract("A");
+    next.version = "A-9";
+    next.epic_contract.acceptance[1].text = "Another check now";
+    return next;
+  };
+
+  it.each([
+    ["tick", "Tick Second check of A"],
+    ["removal", "Remove the check Second check of A"],
+  ])("sends no %s", async (_name, label) => {
+    await show(row("A"));
+    await press(field("Tick First check of A"));
+    await press(field(label));
+    // The first save meets a newer version, reads again and sends once more.
+    server.contracts.set("A", reworded());
+    await puts()[0].refuse(412);
+    await puts()[1].answer();
+    expect(puts()).toHaveLength(2);
+    expect(miniDocument.body.textContent).toContain("Somebody else changed this check");
+  });
+});
+
+describe("a failed first read of a milestone", () => {
+  const types = (label: string) => [
+    { id: "epic-type", name: "Epic", label, is_epic: true, is_system: true },
+  ];
+  const retry = () =>
+    miniDocument.querySelectorAll("button").find((b) => b.textContent.includes("Try again"));
+
+  it("says so, and Try again draws the page", async () => {
+    server.types = types("Milestone");
+    server.failTask = true;
+    await show(row("A"));
+    expect(miniDocument.body.textContent).toContain("Could not read this milestone");
+    server.failTask = false;
+    await press(retry()!);
+    expect(has('[data-testid="milestone-summary"]')).toBe(true);
+    expect(miniDocument.body.textContent).not.toContain("Could not read this milestone");
+  });
+
+  it("says nothing with the plan flag off", async () => {
+    server.types = types("Epic");
+    server.failTask = true;
+    await show(row("A"));
+    expect(miniDocument.body.textContent).not.toContain("Could not read this milestone");
+  });
+});

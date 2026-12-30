@@ -380,7 +380,7 @@ function FieldError({ message, quiet = false }: { message: string; quiet?: boole
 }
 
 /** A read that failed, with the way to try it again. */
-function ReadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+export function ReadError({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
     <div>
       <FieldError message={message} quiet />
@@ -824,7 +824,7 @@ function Checks({ page }: { page: MilestonePage }) {
   async function remove(check: ContractCheck, index: number) {
     // The row and its button go away.
     addBox.current?.focus();
-    if (await onRow({ kind: "removeCheck", id: check.id })) return;
+    if (await onRow({ kind: "removeCheck", id: check.id, checkText: check.text })) return;
     addBox.current?.focus();
     const run = async (edit: ContractEdit) => {
       const { message } = await save(edit);
@@ -833,7 +833,7 @@ function Checks({ page }: { page: MilestonePage }) {
     const entry: UndoEntry = {
       label: `removed a check of ${task.title}`,
       undo: () => run({ kind: "restoreCheck", check, index }),
-      redo: () => run({ kind: "removeCheck", id: check.id }),
+      redo: () => run({ kind: "removeCheck", id: check.id, checkText: check.text }),
     };
     undo.record(entry);
     toast.show({
@@ -880,7 +880,14 @@ function Checks({ page }: { page: MilestonePage }) {
                     icon={check.done ? "CheckCircle2" : "Circle"}
                     aria-label={`${check.done ? "Untick" : "Tick"} ${check.text}`}
                     aria-pressed={check.done}
-                    onClick={() => void onRow({ kind: "tick", id: check.id, done: !check.done })}
+                    onClick={() =>
+                      void onRow({
+                        kind: "tick",
+                        id: check.id,
+                        done: !check.done,
+                        checkText: check.text,
+                      })
+                    }
                   />
                 )}
                 <span className="min-w-0 flex-1 py-1 text-xs text-foreground [overflow-wrap:anywhere]">

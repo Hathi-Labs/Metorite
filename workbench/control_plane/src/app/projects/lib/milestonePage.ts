@@ -127,9 +127,9 @@ export type ContractEdit =
   | { kind: "outcome"; text: string; base: string }
   | { kind: "outOfScope"; text: string; base: string }
   | { kind: "addCheck"; text: string }
-  | { kind: "removeCheck"; id: string }
-  | { kind: "tick"; id: string; done: boolean }
-  /** `checkText` is the text of the check that the member wrote about. */
+  /** `checkText` is the text of the check that the member saw or wrote about. */
+  | { kind: "removeCheck"; id: string; checkText?: string }
+  | { kind: "tick"; id: string; done: boolean; checkText?: string }
   | { kind: "evidence"; id: string; evidence: string; base: string; checkText?: string }
   /** Undo of a removal: the same check, with the same id, in its place. */
   | { kind: "restoreCheck"; check: ContractCheck; index: number };
@@ -209,8 +209,10 @@ export function conflictOf(
   const was = before?.acceptance.find((c) => c.id === edit.id);
   // A reworded check is another check: nothing of the member lands on it.
   if (was && was.text !== now.text) return STALE_TICK;
+  // A save that waited in the queue starts from a newer read. So the text that
+  // the member saw counts too.
+  if (edit.checkText !== undefined && edit.checkText !== now.text) return STALE_TICK;
   if (edit.kind === "evidence") {
-    if (edit.checkText !== undefined && edit.checkText !== now.text) return STALE_TICK;
     return (now.evidence ?? "") === edit.base ? null : STALE_TEXT;
   }
   const same = was && was.done === now.done && was.evidence === now.evidence;
