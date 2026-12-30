@@ -1258,7 +1258,7 @@ CHILD_TOOLS: dict[str, frozenset[str]] = {
     "projects-bulk": frozenset({"my_led_projects"}),
     "projects-reminders": frozenset({
         "intake_queue", "list_reminders", "my_areas", "my_contexts", "my_decisions",
-        "notifications", "project_history"}),
+        "notifications"}),
     "projects-authority": frozenset({"agent_questions", "find_similar_tasks", "list_project_updates",
                                      "project_authorities",  # SF-2: find_similar_tasks
                                      "triage_verdict",  # SF-5b: the verdict read
@@ -1266,7 +1266,7 @@ CHILD_TOOLS: dict[str, frozenset[str]] = {
                                      "agents_list", "agent_recent_runs",
                                      # SW-121c: who answers for the member
                                      "answer_stand_ins"}),
-    "projects-cycles": frozenset({"cycle_detail", "list_cycles"}),  # WS-39 SP-5a
+    "projects-cycles": frozenset({"cycle_detail", "list_cycles", "project_history"}),  # WS-39 SP-5a
     # WS-AP AP-10a: both tools write, so a child holds none of them.
     "projects-waiting": frozenset(),
     # STU-G1: STUDIO_ORGS holds no org here, so the pack builds no tool.

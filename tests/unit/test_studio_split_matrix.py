@@ -121,8 +121,8 @@ dark pack ``studio-workflows``. Each row of BOTH columns that holds that pack
 gained the name and one tool (89 to 90). No other field of a row changed.
 
 WS-39 LOG-1 (task 7213) added one tool, ``project_history``, to
-``projects-reminders``. Each row of BOTH columns that holds that pack gained the
-name and one tool. No other field of a row changed.
+``projects-cycles``. The two rows of the split column that hold that pack gained
+the name and one tool (86 to 87). No other field of a row changed.
 
 The sticky state of a chat from before the split has its own tests at the end.
 
@@ -431,11 +431,11 @@ NAMED_CHANGES: dict[str, frozenset[str]] = {
     # reach of the Projects owner, unless HELD_CARD_WRITES_ORGS makes the word
     # pack spare.
     "studio_with_projects_reminders|held=off": frozenset({"offered", "via_loader"}),
-    # The older sticky pack (crm-records) leaves, not studio-more: 98 becomes 86.
+    # The older sticky pack (crm-records) leaves, not studio-more: 98 becomes 87.
     "studio_with_two_sticky_packs|held=off": frozenset({"tools", "names", "evicted"}),
     # With the switch on, the loader also stops the offer of the email pack. On
     # main the spare packs freed 19 tools: 98 - 19 + 31 = 110, so email fit. After
-    # the split only projects-cycles is spare: 86 - 6 + 31 = 111, over the cap.
+    # the split only projects-cycles is spare: 87 - 7 + 31 = 111, over the cap.
     # The email specialist stays in the run, so a hand-off to it still works.
     # crm-records, which left, is on offer in its place.
     "studio_with_two_sticky_packs|held=on": frozenset({"tools", "names", "evicted", "offered"}),
@@ -513,8 +513,8 @@ def test_the_core_stays_and_comes_first() -> None:
         ("studio_with_email", 110, 110),
         ("studio_with_crm_records_and_calendar_day", 112, 99),
         ("studio_with_email_and_crm_records", 99, 109),
-        ("studio_with_projects_reminders", 100, 100),
-        ("studio_with_two_sticky_packs", 98, 86),
+        ("studio_with_projects_reminders", 99, 99),
+        ("studio_with_two_sticky_packs", 98, 87),
         ("studio_with_a_sticky_pair_and_two_word_packs", 112, 99),
     ],
 )

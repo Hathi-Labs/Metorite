@@ -332,7 +332,7 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                         "unpin the page from the board", "unpin a page"),
     # WS-39 LP-1a: the updates of a project sit in the same pack.
     "list_project_updates": ("show the project updates of Website Relaunch",),
-    # WS-39 LOG-1: the history of a project sits in the reminders pack, beside the notifications.
+    # WS-39 LOG-1: the history of a project sits in the cycles pack, which has room.
     "project_history": ("who changed this project last week?",
                         "show the project history of Website Relaunch"),
     "post_project_update": ("post a project update: the vendor slipped a week",),

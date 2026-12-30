@@ -52,14 +52,14 @@ WHEN = {
     "projects-structure": "Load to change statuses, task types, custom fields, tags, project access, saved views or project templates.",
     "projects-bulk": "Load for new projects or sub-projects, many tasks at once, and to archive, delete, move, merge, attach, watch, nudge or undo.",
     "projects-reminders": (
-        'Load for "remind me", to list, move, snooze or resolve a reminder (not a task), '
-        "areas, task inbox, notifications, project history."),
+        'Load for "remind me", or to list, move, snooze or resolve a reminder (not a task). '
+        "Also my areas, task inbox and notifications."),
     "projects-reports": "Load for a status report, saved reports, who gets a report and when, or to export tasks.",
     # SP-8a and WS-39 LP-1a share the authority pack.
     # SF-2: a known bug. AGA-11: the agents at work and their runs.
     "projects-authority": "Load for agents at work, their runs and questions, a project's authority page or update, an epic contract or a known bug.",
     # WS-39 SP-5a: the cycles pack.
-    "projects-cycles": "Load for cycles (sprints): to list them, plan one, add or remove tasks, start one or close one.",
+    "projects-cycles": "Load for cycles (sprints): to list, plan, fill, start or close one, or for the history of a project and who changed it.",
     # SW-18d: the waiting pack holds approve_agent_work, so its line names it.
     "projects-waiting": "Load to ask a member about a task, wait on someone, withdraw an ask, or approve or send back agent work that waits for review.",
     # FORGE-W4: the coding agents of the member. Hidden off AGENT_CHAT_START_ORGS.

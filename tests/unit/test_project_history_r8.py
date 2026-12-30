@@ -6,10 +6,10 @@ Code: ``gateway/routes/projects/project_history.py`` and the chat tool
 
 Two halves.
 
-**Database-free (always runs).** The flag has one reader and is off by
-default. Each body that a writer puts on a project has its own words. The
-labels equal the ones of the web app. The pair is on no agent list. The chat
-tool says that the feature is off.
+**Database-free (always runs).** The flag is off by default. The labels equal
+the ones of the web app. The pair is on no agent list. The chat tool says that
+the feature is off. The two tests that read the source tree are in
+``test_project_history_scans.py``.
 
 **R8 (a real database, as a NON-privileged role, on a promoted catalog of its
 own).** The real gateway app. Org A: a member who leads a project, a member
@@ -39,7 +39,6 @@ not a pass.
 
 from __future__ import annotations
 
-import ast
 import json
 import re
 import uuid
@@ -67,7 +66,6 @@ from tests.unit import test_mcp_edge_writes as w
 _DB_GATE = w._DB_GATE
 
 _ROOT = Path(__file__).resolve().parents[2]
-_PROJECTS = _ROOT / "apps" / "services" / "gateway" / "gateway" / "routes" / "projects"
 _WEB = _ROOT / "workbench" / "control_plane" / "src"
 
 #: The members. The domain is the one ``live_app`` allows. No real person.
@@ -131,76 +129,11 @@ def test_the_flag_is_off_by_default_and_reads_a_list(monkeypatch, value, org, on
     assert _h().history_allowed(org) is on
 
 
-def test_the_flag_has_one_reader_in_the_tree() -> None:
-    readers = []
-    for base in (_ROOT / "apps", _ROOT / "packages"):
-        for path in base.rglob("*.py"):
-            if ".venv" in path.parts or "node_modules" in path.parts:
-                continue
-            if "projects_history_orgs" in path.read_text(encoding="utf-8", errors="replace"):
-                readers.append(path.relative_to(_ROOT).as_posix())
-    assert sorted(readers) == [
-        "apps/services/gateway/gateway/routes/projects/project_history.py",
-        "packages/acb_common/acb_common/flag_registry.py",
-    ], readers
-
-
 def test_no_outside_agent_and_no_dispatched_run_reaches_the_route() -> None:
     from gateway.routes.projects.run_gate import RUN_ALLOWED_ROUTES
 
     assert PAIR not in agent_oauth.MCP_ROUTES
     assert PAIR not in RUN_ALLOWED_ROUTES
-
-
-def _sample(node: ast.expr) -> list[str]:
-    """Each text that a ``body=`` expression can give, with a sample in the
-    place of each value."""
-    if isinstance(node, ast.Constant):
-        return [str(node.value)]
-    if isinstance(node, ast.IfExp):
-        return _sample(node.body) + _sample(node.orelse)
-    if isinstance(node, ast.BinOp):
-        return [a + b for a in _sample(node.left) for b in _sample(node.right)]
-    if isinstance(node, ast.Name):
-        assert node.id == "CONVERTED_BODY", node.id
-        from gateway.routes.projects.tree import CONVERTED_BODY
-
-        return [CONVERTED_BODY]
-    assert isinstance(node, ast.JoinedStr), ast.dump(node)
-    said = [""]
-    for part in node.values:
-        if isinstance(part, ast.Constant):
-            values = [str(part.value)]
-        else:
-            source = ast.unparse(part)
-            values = (
-                ["On track", "At risk", "Off track"] if "HEALTH_LABELS" in source
-                else ["archived", "deleted"] if "outcome" in source
-                else ["3"] if "remapped" in source or "written" in source
-                else ["someone@x.test"] if "subject" in source
-                else ["A 'quoted' name"])
-        said = [a + b for a in said for b in values]
-    return said
-
-
-def test_each_body_that_a_writer_puts_on_a_project_has_its_own_words() -> None:
-    """A new writer of a project row adds its words to ``_BODIES``. Without
-    them the row says "Changed the project", which tells a member nothing."""
-    bodies: list[tuple[str, str]] = []
-    for path in sorted(_PROJECTS.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not (isinstance(node, ast.Call)
-                    and getattr(node.func, "id", "") == "record_activity"):
-                continue
-            named = {k.arg: k.value for k in node.keywords}
-            if "project_id" in named and "task_id" not in named and "body" in named:
-                bodies += [(path.name, b) for b in _sample(named["body"])]
-    assert len(bodies) >= 20, "the scan lost the writers"
-    plain = [b for b in bodies if _say(b[1]) == "Changed the project"]
-    assert plain == [], plain
-    for name, body in bodies:
-        said = _say(body)
-        assert "A 'quoted' name" not in said or "area" in said, (name, said)
 
 
 def test_the_words_name_the_kind_of_the_node() -> None:
