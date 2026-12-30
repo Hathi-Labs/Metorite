@@ -1567,6 +1567,9 @@ The plan still creates everything under one card, in one batch.
 ⚠️ **Amended 2026-10-17 (§26).** A row can have no owner. That row shows no
 fit, no hours and no mark, and the plan creates it with nobody assigned.
 
+⚠️ **Amended 2026-12-29 (D285).** A milestone may hold the tasks of a plan. A
+phase still makes no parent task (`project_management_app.md` §13.10.7).
+
 **No phases (owner, 2026-09-24).** The first draft of this section created
 phases as parent tasks. The owner declined them. The Projects app already has
 stages, which are the workflow steps a task moves through (Backlog, To do, In
@@ -7380,7 +7383,9 @@ that "the UI looks poor". The card drew a full form for each task. On
 2. **The server change is additive.** `_plan_row` keeps a `phase` that the
    model gives, and `_card_rows` passes it to the card. No POST, no preview
    and no confirm card reads it.
-3. **The confirmation card stays.** "Create 7 tasks" sends the plan. The one
+3. **The confirmation card stays.** ⚠️ *Amended by D285 (2026-12-29): when
+   EM-5 builds, the plan card is the one consent for a project that exists (`project_management_app.md`
+   §13.10.7).* "Create 7 tasks" sends the plan. The one
    approval that follows creates all the ticked tasks (§26.2).
 
 ### 27.4 Fences (R7)

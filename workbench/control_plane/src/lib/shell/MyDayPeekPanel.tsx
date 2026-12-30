@@ -56,6 +56,8 @@ export interface MyDayPeekPanelProps {
   target: PeekTarget;
   /** ✕ and Escape: back over the page's own history entries. */
   onClose: () => void;
+  /** The open task was deleted: back to its parent, or no panel. */
+  onDeleted: () => void;
   /**
    * A tap on a phone bar tab. The tab goes on to its own page, so this
    * closes in place and moves no history entry, or Back and the tab race.
@@ -90,6 +92,7 @@ function useCardWidth(ref: RefObject<HTMLElement | null>): { width: number; rem:
 export default function MyDayPeekPanel({
   target,
   onClose,
+  onDeleted,
   onLeave,
   onOpen,
   onChanged,
@@ -152,6 +155,7 @@ export default function MyDayPeekPanel({
           mode={panelModeFor(stop, card.width, card.rem)}
           expand={expand}
           onClose={onClose}
+          onDeleted={onDeleted}
           onOpen={onOpen}
           onChanged={onChanged}
           me={me}
@@ -167,6 +171,7 @@ function TaskPeek({
   mode,
   expand,
   onClose,
+  onDeleted,
   onOpen,
   onChanged,
   me,
@@ -176,6 +181,7 @@ function TaskPeek({
   mode: "side" | "full";
   expand: { expanded: boolean; onToggle: () => void } | undefined;
   onClose: () => void;
+  onDeleted: () => void;
   onOpen: (target: PeekTarget) => void;
   onChanged: () => void;
   me?: string;
@@ -249,6 +255,10 @@ function TaskPeek({
         onClose={onClose}
         onOpenTask={(taskId) => onOpen({ kind: "task", id: taskId })}
         onTaskAdded={onChanged}
+        onTaskDeleted={() => {
+          onChanged();
+          onDeleted();
+        }}
         onChanged={(fresh) => {
           loaded.setTask(fresh);
           onChanged();
