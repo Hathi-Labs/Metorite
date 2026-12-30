@@ -3405,7 +3405,39 @@ def test_r8_an_app_that_reads_the_core_saves_nothing_in_the_words_too(cworld, mo
             pid, "note", data={"text": "x"}))
 
     read, asked = _run(w, go)
-    assert "This app saves nothing for you" in read["note"]
+    assert "This app saves nothing for the member" in read["note"]
     assert {a["uses"].rsplit(".", 1)[1] for a in read["actions"]} <= {"list", "get"}
     assert asked["saved"] is False and asked["code"] == "read_only"
     assert "in Studio" not in json.dumps(asked)
+
+
+def test_r8_a_member_runs_a_named_action_with_a_set_from_the_chat(aworld, monkeypatch) -> None:
+    """SHARE-1c-2a, review. The only update of ``slip`` has a ``set``. The note names it, the plain
+    call asks nothing, and the real door opens and runs the named one for a clerk."""
+    w = aworld
+    monkeypatch.setattr(get_settings(), "agent_access_enabled", True)
+
+    def change(doc: dict[str, Any]) -> None:
+        doc["actions"] = [a for a in doc["actions"] if a["id"] != "slip_update"] + [
+            {"id": "slip_sign", "uses": "object:slip.update", "set": {"text": "signed"}}]
+
+    async def go() -> list[Any]:
+        await _upgrade(w, change)
+        await _map(w, w.app, {"clerk": [OPS]})
+        st = _tools(w, monkeypatch)
+        read = await _bound(w.a, lambda: st.studio_package_get(w.app))
+        plain = await _bound(w.a, lambda: st.studio_record_update(
+            w.app, "slip", w.slip, data={"text": "x"}))
+        asked = await _bound(w.a, lambda: st.studio_record_update(
+            w.app, "slip", w.slip, action="slip_sign"))
+        assert asked.get("state") == "awaiting", asked
+        await _approve(w, asked["request_id"])
+        ran = await _bound(w.a, lambda: st.studio_record_update(request_id=asked["request_id"]))
+        return [read["note"], plain, ran]
+
+    note, plain, ran = _run(w, go)
+    assert "with a named action only: slip (update: slip_sign)." in note, note
+    assert "slip (create, delete)" in note
+    assert plain["saved"] is False and "no plain action" in plain["errors"][0]["message"]
+    assert ran["saved"] is True, ran
+    assert _record_data(w, w.slip)["text"] == "signed"

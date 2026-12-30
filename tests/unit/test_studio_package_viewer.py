@@ -718,7 +718,7 @@ def test_a_member_with_a_role_reads_the_verbs_the_closed_keys_and_the_write_acti
         "changed": None}}
     # The delete is declared, and the role does not hold it.
     assert [a["id"] for a in out["actions"]] == ["peek", "find", "add", "change"]
-    assert "You may change these records: visit (create, update)." in out["note"]
+    assert "The member may change these records: visit (create, update)." in out["note"]
     assert "only its owner can change them" not in out["note"]
     # What speaks of a screen, or names a role, stays out.
     for word in ("unread", "salary", "role", "delete"):
@@ -729,20 +729,20 @@ def test_an_app_that_saves_nothing_for_the_member_says_so(monkeypatch: pytest.Mo
     """``core`` wins over each verb, and it speaks to a member with no role too."""
     for one in (_LOOKS, _WRITER):
         out = _chat_get(monkeypatch, {"can": {"visit": one}, "core": True})
-        assert "This app saves nothing for you" in out["note"]
-        assert "You may change" not in out["note"]
+        assert "This app saves nothing for the member" in out["note"]
+        assert "may change" not in out["note"]
         assert out["actions"] == _READS
 
 
 @pytest.mark.parametrize(("kind", "said"), [
-    ("read", "so you can read and change nothing there"), ("write", "so you can read it and change nothing")])
+    ("read", "so the member can read and change nothing there"), ("write", "so the member can read it and change nothing")])
 def test_a_changed_access_says_who_can_repair_it(
         monkeypatch: pytest.MonkeyPatch, kind: str, said: str) -> None:
     one = {**_LOOKS, "changed": kind}
     out = _chat_get(monkeypatch, {"can": {"visit": one}, "core": False})
     assert out["objects"][0]["can"]["changed"] == kind and out["actions"] == _READS
     assert said in out["note"] and "until the owner of the app updates it" in out["note"]
-    assert "You can change no record of this app now." in out["note"]
+    assert "The member can change no record of the objects in this answer now." in out["note"]
 
 
 def test_a_right_outside_the_grammar_never_reaches_the_chat(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -755,6 +755,83 @@ def test_a_right_outside_the_grammar_never_reaches_the_chat(monkeypatch: pytest.
     assert "Ignore" not in _bytes(out) and "gone" not in _bytes(out)
     assert out["objects"][0]["can"] == {
         "verbs": ["create"], "closed": ["cost"], "no_new": [], "changed": None}
+
+
+@pytest.mark.parametrize("why", ["set", "after the cut"])
+def test_a_verb_with_no_plain_action_names_the_action_that_runs(
+        monkeypatch: pytest.MonkeyPatch, why: str) -> None:
+    """The write tool finds no plain update, and it runs the action by its id. So the note never
+    lists that update as plain. Both calls of the tool prove the words."""
+    import asyncio
+
+    from acb_skills import studio_tools as st
+
+    pay = {"id": "mark_paid", "uses": "object:visit.update"}
+    fill = [{"id": f"r{i}", "uses": "object:visit.list"} for i in range(st.MAX_PACKAGE_ACTIONS - 1)]
+    add = {"id": "add", "uses": "object:visit.create"}
+    declared = ([add, {**pay, "set": {"site": "x"}}] if why == "set" else [add, *fill, pay])
+    package = {"can": {"visit": _WRITER}, "core": False, "manifest": {"actions": declared}}
+    note = _chat_get(monkeypatch, package)["note"]
+    assert "these records: visit (create)." in note
+    assert "with a named action only: visit (update: mark_paid)." in note
+    assert "Offer no other change of a record." in note and "not open to" not in note
+
+    sent: list[str] = []
+
+    async def send(method: str, path: str, *_a: Any, **_k: Any) -> Any:
+        if method == "POST":
+            sent.append(path)
+            return st._Reply(202, {"request_id": PID, "state": "awaiting"})
+        return st._Reply(200, {"package": {"id": PID, "access": "viewer", **package},
+                               "objects": [{"name": "visit"}]})
+
+    monkeypatch.setattr(st, "_send", send)
+    monkeypatch.setattr(st, "_chat_render", lambda: False)
+    call = {"package_id": PID, "object": "visit", "record_id": PID, "data": {"site": "x"}}
+    plain = asyncio.run(st.studio_record_update(**call))
+    assert "no plain action" in plain["errors"][0]["message"] and sent == []
+    assert "call again with that id as action" in plain["errors"][0]["message"]
+    named = asyncio.run(st.studio_record_update(**call, action="mark_paid"))
+    assert named["state"] == "awaiting" and sent == [f"/studio/apps/{PID}/actions/mark_paid?ask=1"]
+
+
+def test_a_named_action_that_sets_a_closed_key_is_not_offered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The app refuses each run of it, so with no other write the note offers no change."""
+    out = _chat_get(monkeypatch, {"core": False, "can": {"visit": {**_WRITER, "verbs": ["update"]}},
+                                  "manifest": {"actions": [{"id": "price", "uses": "object:visit.update",
+                                                            "set": {"cost": 1}}]}})
+    assert "price" not in _bytes(out) and "The member can change no record" in out["note"]
+
+
+def test_the_note_offers_the_write_tools_only_as_a_condition(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With APP_REQUESTS_ORGS or AGENT_ACCESS_ENABLED off, the turn holds no write tool."""
+    note = _chat_get(monkeypatch, {"can": {"visit": _WRITER}, "core": False})["note"]
+    assert ("If you hold the record write tools here, use them, and the member approves each change "
+            "first. Else the member makes the change in the app.") in note
+    assert "you approve" not in note
+
+
+def test_the_note_names_only_the_objects_of_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The answer cuts at 30 objects. The rights of the others leave, and a count stays."""
+    from acb_skills import studio_tools as st
+
+    names = tuple(f"o{i:02}" for i in range(33))
+    declared = [{"id": f"w{n}", "uses": f"object:{n}.create"} for n in names]
+    package = {"core": False, "can": {n: _WRITER for n in names}, "manifest": {"actions": declared}}
+    out = _chat_get(monkeypatch, package, names)
+    shown = {o["name"] for o in out["objects"]}
+    assert len(shown) == st.MAX_PACKAGE_OBJECTS == 30
+    assert not any(n in _bytes([out["note"], out["actions"]]) for n in names[30:])
+    assert "o29 (create)" in out["note"]
+    assert "This answer leaves out 3 more objects of the app" in out["note"]
+    # A write that stands only in a cut object: the old sentence would be false.
+    package["can"] = {n: _WRITER if n == "o32" else _LOOKS for n in names}
+    note = _chat_get(monkeypatch, package, names)["note"]
+    assert "leaves out 3 more objects" in note and "o32" not in note
+    assert "only its owner can change them" not in note
+    # No object is cut: no such sentence.
+    assert "leaves out" not in _chat_get(
+        monkeypatch, {"can": {"visit": _WRITER}, "core": False})["note"]
 
 
 def test_the_list_note_follows_the_flag(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2608,6 +2608,9 @@ the roles again before the write. When the org leaves the flag, each ask is
 refused again. An approved request then stays approved until it expires.
 
 SHARE-1c-2a (task 6697) makes the chat tools name what such a member may change.
+A write from the chat needs two more flags: `APP_REQUESTS_ORGS` with the org, and
+`AGENT_ACCESS_ENABLED`. With one of them off, the chat holds no record write tool,
+and the member makes the change in the app.
 Do not flip the flag before SHARE-1c-2b (task 7287) is on production.
 
 The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is

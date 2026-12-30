@@ -6774,7 +6774,7 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
         out["actions"] = [a for a in out["actions"] if re.match(_READ_USES, a["uses"])]
         out["note"] = _VIEWER_EMPTY if not objects else _VIEWER_NOTE
         if objects and (rights := _viewer_rights(_package_of(reply))) is not None:
-            _add_rights(out, rights, _declared_actions(reply), _package_of(reply).get("core") is True)
+            _add_rights(out, rights, reply)
     elif not objects:
         out["note"] = "This package has no object yet. Publish it in Studio to make its objects."
     return out
@@ -6861,23 +6861,31 @@ _VIEWER_EMPTY = ("This app has no object that you can read yet. Only its owner c
 # answers below say them in words. They open nothing: the door resolves the role again. With no
 # ``can`` (the flag off, an old gateway, or the owner), each answer keeps its bytes.
 # Fence: ``tests/unit/test_studio_package_viewer.py``.
-_RIGHTS_START = "You read this app through an install, and another member owns it."
-_RIGHTS_VERBS = " The can of each object lists the verbs that the app lets you use there."
-_RIGHTS_WRITES = (
-    " You may change these records: {writes}. Use the record write tools, and you approve each "
-    "change first. You cannot set a key in closed, and a lines key in no_new takes no new line. "
-    "A rule of the app can still refuse one record. Any other change of a record is not open to "
-    "you.")
-_RIGHTS_CORE = (" This app saves nothing for you, so never offer to add, change or delete one of "
-                "its records.")
-_RIGHTS_NO_WRITES = " You can change no record of this app now."
+# Mira reads the note, so it speaks of the member as "the member" and of Mira as "you".
+_RIGHTS_START = "This member reads this app through an install, and another member owns it."
+_RIGHTS_VERBS = " The can of each object lists the verbs that the app lets the member use there."
+_RIGHTS_WRITES = " The member may change these records: {writes}."
+_RIGHTS_NAMED = (" The member may make these changes with a named action only: {named}. Give its id as "
+                 "action to the write tool of the verb.")
+_RIGHTS_HOW = (
+    " If you hold the record write tools here, use them, and the member approves each change first. "
+    "Else the member makes the change in the app. No change can set a key in closed, and a lines key "
+    "in no_new takes no new line. A rule of the app can still refuse one record. Offer no other "
+    "change of a record.")
+_RIGHTS_CORE = (" This app saves nothing for the member, so never offer to add, change or delete one "
+                "of its records.")
+_RIGHTS_NO_WRITES = " The member can change no record of the objects in this answer now."
 _RIGHTS_CHANGED = {
-    "read": (" The access rules of {names} changed after the install, so you can read and change "
-             "nothing there until the owner of the app updates it."),
-    "write": (" The access rules around {names} changed after the install, so you can read it and "
-              "change nothing there until the owner of the app updates it."),
+    "read": (" The access rules of {names} changed after the install, so the member can read and "
+             "change nothing there until the owner of the app updates it."),
+    "write": (" The access rules around {names} changed after the install, so the member can read it "
+              "and change nothing there until the owner of the app updates it."),
 }
+_RIGHTS_LEFT_OUT = (" This answer leaves out {count} more objects of the app, so it does not name the "
+                    "rights of the member there.")
 _RIGHTS_END = " Only the owner of the app can change the app itself."
+#: The most ids of named actions that the note gives for one verb of one object.
+MAX_NAMED_WRITES = 3
 
 
 def _viewer_rights(package: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
@@ -6902,36 +6910,80 @@ def _viewer_rights(package: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
     return out
 
 
-def _add_rights(out: dict[str, Any], rights: dict[str, dict[str, Any]],
-                declared: list[dict[str, str]], core: bool) -> None:
-    """SHARE-1c-2a. Put *rights* (:func:`_viewer_rights`) in *out*, the package read of a member
-    who does not own the app: the ``can`` of each object, the write actions and the note.
+def _named_writes(package: _Reply, uses: str, closed: list[str]) -> str:
+    """SHARE-1c-2a. The ids of the declared actions of *uses* that a write tool runs only by name:
+    an action with a ``set``, or one after the cut of :func:`_declared_actions`. The door runs a
+    named action of a member with the role as it runs a plain one (``invoke._check``). An action
+    whose ``set`` holds a key of *closed* stays out, because the app refuses each run of it."""
+    manifest = _package_of(package).get("manifest")
+    found = manifest.get("actions") if isinstance(manifest, dict) else None
+    ids: list[str] = []
+    for a in found if isinstance(found, list) else []:
+        if isinstance(a, dict) and a.get("uses") == uses and _ident(a.get("id")):
+            pinned = a["set"] if isinstance(a.get("set"), dict) else {}
+            if not set(pinned) & set(closed):
+                ids.append(a["id"])
+    shown, more = first_names(ids, MAX_NAMED_WRITES)
+    return " or ".join(shown) + (f" or {more} more" if more else "")
+
+
+def _writes_said(package: _Reply, rights: dict[str, dict[str, Any]], plain: set[str]) -> str:
+    """SHARE-1c-2a. What the note says of the writes in *rights*. *plain* holds the ``uses`` that a
+    write tool finds with no action id. Each other verb of ``can`` needs its named action."""
+    direct: list[str] = []
+    named: list[str] = []
+    for name, one in rights.items():
+        verbs = [v for v in one["verbs"] if v in WRITE_VERBS]
+        open_verbs = [v for v in verbs if f"object:{name}.{v}" in plain]
+        ids = {v: _named_writes(package, f"object:{name}.{v}", one["closed"])
+               for v in verbs if v not in open_verbs}
+        by_name = [f"{v}: {found}" for v, found in ids.items() if found]
+        if open_verbs:
+            direct.append(f"{name} ({', '.join(open_verbs)})")
+        if by_name:
+            named.append(f"{name} ({', '.join(by_name)})")
+    if not direct and not named:
+        return _RIGHTS_NO_WRITES
+    return ((_RIGHTS_WRITES.format(writes=", ".join(direct)) if direct else "")
+            + (_RIGHTS_NAMED.format(named=", ".join(named)) if named else "") + _RIGHTS_HOW)
+
+
+def _add_rights(out: dict[str, Any], every: dict[str, dict[str, Any]], package: _Reply) -> None:
+    """SHARE-1c-2a. Put *every* (:func:`_viewer_rights`) in *out*, the answer of the read *package*
+    of a member who does not own the app: the ``can`` of each object, the write actions and the note.
 
     A member who writes nothing, in an app that saves for others and with no changed access,
-    reads the answer of before. *core* wins over each verb, as in ``viewer.may_save``."""
-    writes = {} if core else {
-        name: [v for v in one["verbs"] if v in WRITE_VERBS] for name, one in rights.items()}
-    writes = {name: verbs for name, verbs in writes.items() if verbs}
-    changed = {kind: [n for n, one in rights.items() if one["changed"] == kind]
-               for kind in _RIGHTS_CHANGED}
-    if not core and not writes and not any(changed.values()):
+    reads the answer of before. ``core`` wins over each verb, as in ``viewer.may_save``. The
+    answer cuts its objects, so it names the rights of the objects that it holds, and a count."""
+    core = _package_of(package).get("core") is True
+    if not core and not any(one["changed"] or set(one["verbs"]) & set(WRITE_VERBS)
+                            for one in every.values()):
         return
+    rights = {row["name"]: every[row["name"]] for row in out["objects"] if row["name"] in every}
     for row in out["objects"]:
         if row["name"] in rights:
             row["can"] = rights[row["name"]]
-    opened = {f"object:{name}.{verb}" for name, verbs in writes.items() for verb in verbs}
+    declared = _declared_actions(package)
+    opened = set() if core else {f"object:{name}.{v}" for name, one in rights.items()
+                                 for v in one["verbs"] if v in WRITE_VERBS}
     out["actions"] = [a for a in declared if re.match(_READ_USES, a["uses"]) or a["uses"] in opened]
-    said = _RIGHTS_CORE if core else _RIGHTS_NO_WRITES if not writes else _RIGHTS_WRITES.format(
-        writes=", ".join(f"{name} ({', '.join(verbs)})" for name, verbs in writes.items()))
-    out["note"] = (_RIGHTS_START + _RIGHTS_VERBS + said + "".join(
-        text.format(names=", ".join(changed[kind]))
-        for kind, text in _RIGHTS_CHANGED.items() if changed[kind]) + _RIGHTS_END)
+    note = _RIGHTS_START + _RIGHTS_VERBS + (
+        _RIGHTS_CORE if core else _writes_said(package, rights, {a["uses"] for a in declared}))
+    for kind, text in _RIGHTS_CHANGED.items():
+        names = ", ".join(name for name, one in rights.items() if one["changed"] == kind)
+        note += text.format(names=names) if names else ""
+    left = len(every) - len(rights)
+    out["note"] = note + (_RIGHTS_LEFT_OUT.format(count=left) if left else "") + _RIGHTS_END
 
 
 #: SHARE-1c-2a. The refusals of a record tool for a member who does not own the app. Each twin of
 #: these tells the owner to edit or to publish the app in Studio, and this member can do neither.
 _VIEWER_NO_ACTION = ("This app has no plain action for {uses}, so nothing was read or changed. Only "
                      "the owner of the app can add one. Tell the member to ask the owner.")
+#: The twin for a write: an action with a ``set`` runs by its id only (:func:`_named_writes`).
+_VIEWER_NO_WRITE = ("This app has no plain action for {uses}, so nothing was read or changed. Read the "
+                    "package. When its note names an action for this change, call again with that id as "
+                    "action. Else only the owner of the app can add one.")
 _VIEWER_NO_NAMED = ("This app has no action with the id {action}, so nothing was read or changed. "
                     "Read the package for its actions. Only the owner of the app can add one.")
 #: The same for each code of the door that has such a twin.
@@ -8180,7 +8232,7 @@ def _write_target(package: _Reply, named_id: str, verb: str, name: str, *, ask: 
     if not named_id:
         found = next((a["id"] for a in _declared_actions(package) if a["uses"] == uses), None)
         return (found, None) if found is not None else _for_reader(
-            package, _NO_WRITE_ACTION, _VIEWER_NO_ACTION).format(uses=uses)
+            package, _NO_WRITE_ACTION, _VIEWER_NO_WRITE).format(uses=uses)
     named = _named_action(package, named_id)
     refused = _named_problem(named, named_id, verb, name)
     if named is None:
