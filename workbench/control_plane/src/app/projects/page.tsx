@@ -91,6 +91,7 @@ import { ConvertFolderDialog } from "./components/ConvertFolderDialog";
 import BrowseProjects from "./components/BrowseProjects";
 import { MembersDialog } from "./components/MembersDialog";
 import { ShareButton } from "./components/ShareButton";
+import { ProjectHistoryDialog } from "./components/ProjectHistory";
 import { useProjectMembers } from "./components/useProjectMembers";
 import { DeleteProjectDialog } from "./components/DeleteProjectDialog";
 import { MoveDialog } from "./components/MoveDialog";
@@ -1197,6 +1198,10 @@ function ProjectsWorkspace() {
   const membersOn = Boolean(tree.data?.members_on);
   /** The project whose Members dialog is open. */
   const [sharing, setSharing] = useState<ProjectRow | null>(null);
+  // WS-39 LOG-1: the server says that the history of a project is on here.
+  const historyOn = tree.data?.history === true;
+  /** The project whose History dialog is open. */
+  const [historyOf, setHistoryOf] = useState<{ id: string; name: string } | null>(null);
   /** WS-64 PJM-3 — is Browse projects open? */
   const [browsing, setBrowsing] = useState(false);
   /** PJM-3 — a press on the switch, drawn before the server keeps it. */
@@ -2499,8 +2504,16 @@ function ProjectsWorkspace() {
             },
           }
         : {}),
+      ...(historyOn
+        ? {
+            onHistory: (project: ProjectRow) => {
+              setSheet(null);
+              setHistoryOf(project);
+            },
+          }
+        : {}),
     }),
-    [repo.on, membersOn, projectMenuActions]
+    [repo.on, membersOn, historyOn, projectMenuActions]
   );
   /** The project of the Share button: a team project on screen, else none. */
   const shareTarget =
@@ -4255,6 +4268,7 @@ function ProjectsWorkspace() {
     Boolean(pickingUnder) ||
     Boolean(workStyleFor) ||
     Boolean(sharing) ||
+    Boolean(historyOf) ||
     browsing ||
     Boolean(repoDialogFor);
 
@@ -6209,6 +6223,7 @@ function ProjectsWorkspace() {
                 finished={finished}
                 outlook={outlook}
                 onReport={(href) => router.push(href)}
+                onHistory={historyOn ? setHistoryOf : undefined}
                 personal={isPersonalRoot(selected)}
                 personalPlaces={personalPlacesOf(selected)}
               />
@@ -6761,6 +6776,14 @@ function ProjectsWorkspace() {
           onClose={() => setSharing(null)}
           onRead={members.put}
           onChanged={() => setTreeKey((k) => k + 1)}
+        />
+      ) : null}
+
+      {historyOf ? (
+        <ProjectHistoryDialog
+          key={`history:${historyOf.id}`}
+          project={historyOf}
+          onClose={() => setHistoryOf(null)}
         />
       ) : null}
 
