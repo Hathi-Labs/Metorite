@@ -29,6 +29,8 @@ test('claude parser keeps the reset time of a limit, and a warning is no limit',
     assert.match(ev.limit, /rejected/);
     assert.ok(!('limitReset' in ev), String(v));
   }
+  assert.equal(p({ status: 'rejected', resetsAt: at / 1000, isUsingOverage: true }), null, 'credits pay, so the work goes on');
+  assert.match(p({ status: 'rejected', isUsingOverage: false }).limit, /rejected/);
   for (const status of ['allowed', 'allowed_warning']) assert.equal(p({ status, resetsAt: at / 1000 }), null, status);
 });
 

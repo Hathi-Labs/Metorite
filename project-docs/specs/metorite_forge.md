@@ -2453,14 +2453,16 @@ Each row of `agents` in the sync (§4.2) gets two optional keys.
 - **`takes_tasks` is `false` on each row** when the program runs as an administrator, because it then refuses each order (`adminOf`).
 - **`blocked` is worked out at each sync.** The other values of a row are read again each 5 minutes.
 - **`room`:** the Foreman runs its maximum of jobs, or its free memory is under the reserve (`fullMachine`).
-- **`account`:** the last ended job of this CLI on this machine hit a limit. The block ends at the reset time that the CLI named, and with no reset time after 15 minutes. A later job that ended well ends it at once. A job that a person stopped, or that failed for another cause, says nothing of the account. A reset time before the start of the job, or more than 8 days after its end, counts as no time.
+- **`account`:** a job of this CLI on this machine hit a limit, with the account and the settings folder that the Foreman uses now. The block ends at the reset time that the CLI named, and with no reset time after 15 minutes. A reset time before the start of the job, or more than 8 days after its end, counts as no time. Paid credits are no limit, because the work goes on.
+- **Whose account.** Each turn of a job keeps two digests: one of the settings folder, and one of the account (`login.mjs`). The adapter says what identifies the account. A limit of another account or of another folder does not block. When one of the two accounts is not known, the block ends after 15 minutes at most.
+- **What ends the block early.** A job of the same account ended well, and its turn started after the job with the limit ended. A job that a person stopped, that failed for another cause, or that waited too long for a person says nothing of the account.
 - **`sign_in`:** the CLI has a status command, and it gave no clear answer. A CLI with no status command sends `signed_in` `unknown` and no `blocked`. It sends `takes_tasks` `true` only after its proof of task 7331, so `unknown` alone does not block it.
 - **More than one holds.** The one word is the first step of a person: `sign_in`, then `account`, then `room`.
 - **The machine agrees with its report for `account` and `room`.** One function (`heldBy`) gives both words, for the report and for the check of an order. An order that arrives then waits. It starts no job, and it gets no refusal.
 - **`sign_in` is in the report only.** With the flag on, the server holds the order. The machine itself starts it, as before. With the flag off, the server does not read `blocked`, and a slow status command would hold an order with no end. A limit behind an unclear sign-in still holds the order.
 - **An unknown word** in `blocked` is a 422, as for each closed word of the wire.
 - **The store.** Both keys go into the `agents` column of `agent_box_health`. No migration.
-- **Known limits.** The Foreman cannot read a limit from each kind of session. Then it sends no `blocked`, and the job ends with its own result. A folder that is no git project holds one job at a time, and the report does not say that it is busy. The order then waits, as today.
+- **Known limits.** The digest of an account holds the first letter and the domain of its address (FORGE-W10). So two accounts with the same letter and domain read as one. The Foreman cannot read a limit from each kind of session. Then it sends no `blocked`, and the job ends with its own result. A folder that is no git project holds one job at a time, and the report does not say that it is busy. The order then waits, as today.
 
 ### 21.4 An older Foreman (R6)
 

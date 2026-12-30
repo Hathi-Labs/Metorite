@@ -10,8 +10,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ADAPTERS, takesTasks } from '../src/adapters.mjs';
 import { BLOCKED, WIRE, bodyOf, checkStart, handleStart, journalFile, newForeman } from '../src/forge.mjs';
-import { listJobs } from '../src/jobs.mjs';
+import { listJobs, loadJob, startJob, tellJob } from '../src/jobs.mjs';
 import { NO_RESET_MS, RESET_MAX_MS, fullAccounts } from '../src/limits.mjs';
+import { accountId } from '../src/accountwire.mjs';
+import { compareLogin, loginOf } from '../src/login.mjs';
 import { WIN, sandbox, until } from './helpers.mjs';
 
 const PROJECT = '0aaaaaaa-2222-4333-8444-555555555555';
@@ -19,6 +21,12 @@ const NOW = Date.UTC(2026, 11, 30, 12);
 const MIN = 60 * 1000;
 const cli = (agent, signed_in = 'yes') => ({ agent, version: '1.2.3', signed_in, proof: 'live' });
 const order = (over = {}) => ({ start_id: crypto.randomUUID(), run_id: crypto.randomUUID(), task_id: crypto.randomUUID(), project_id: PROJECT, agent: 'claude', folder: 'Work', kind: 'work', ...over });
+
+/** The login that `loginOf` gives for a settings folder, with no program. @param {string} folder */
+function CLAUDE_LOGIN(folder) {
+  const a = /** @type {any} */ (ADAPTERS.find((x) => x.id === 'claude'));
+  return loginOf({ ...a, status: null, account: { ...a.account, folder: () => folder } });
+}
 
 /** One fake machine: a sandbox home, much free memory, and an ordinary user. */
 const machine = (name, body) => test(name, { timeout: 60000 }, async () => {
@@ -31,15 +39,17 @@ const machine = (name, body) => test(name, { timeout: 60000 }, async () => {
     at: (ms) => { clock = ms; },
     make: (o = {}) => newForeman({ machine: 'a'.repeat(32), folders: [{ label: 'Work', projectId: PROJECT, path: sb.work }], agents: [cli('claude')], accounts: null, now: () => clock, sys: WIN ? { run: () => ({ status: 0, stdout: 'False' }) } : { uid: 1000 }, say: (t) => w.lines.push(t), ...o }),
     /** The record of an ended job, as its supervisor writes it. `endedAt` is `ago` milliseconds before NOW. */
-    job(status, { agent = 'claude', ago = 0, limit = null, reset = undefined, ran = 10 * MIN } = {}) {
+    job(status, { agent = 'claude', ago = 0, limit = null, reset = undefined, ran = 10 * MIN, login = w.login(), waited } = {}) {
       const id = crypto.randomBytes(4).toString('hex');
       const dir = path.join(sb.home, 'jobs', id);
       fs.mkdirSync(dir, { recursive: true });
       const start = new Date(NOW - ago - ran).toISOString();
-      fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify({ id, agent, folder: sb.work, status, turn: 1, startedAt: start, turnStartedAt: start, ...(status === 'running' ? {} : { endedAt: new Date(NOW - ago).toISOString() }) }));
+      fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify({ id, agent, folder: sb.work, status, turn: 1, startedAt: start, turnStartedAt: start, login, waited, ...(status === 'running' ? {} : { endedAt: new Date(NOW - ago).toISOString() }) }));
       if (status === 'running') fs.writeFileSync(path.join(dir, 'heartbeat.1'), '{}');
       else fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ status, limit, limitReset: reset }));
     },
+    /** The login of the fake CLI, with another address or another settings folder on request. */
+    login: (email = 'secret@example.invalid', folder = sb.env.CLAUDE_CONFIG_DIR) => ({ ...CLAUDE_LOGIN(folder), account: email && accountId(email) }),
     forget: () => fs.rmSync(path.join(sb.home, 'jobs'), { recursive: true, force: true }),
     /** The word of a CLI in a report of a new Foreman, so each one is also a restart. */
     word: (row = cli('claude')) => bodyOf(w.make({ agents: [row] }), []).agents[0].blocked,
@@ -113,12 +123,107 @@ machine('a later good end ends the block at once, and a job that says nothing of
   w.job('stopped', { ago: 3 * MIN, limit: 'x' });
   w.job('failed', { ago: 2 * MIN });
   assert.equal(w.word(), 'account');
-  w.job('done', { agent: 'codex', ago: MIN });
+  w.job('done', { agent: 'codex', ago: 0, ran: MIN });
   assert.equal(w.word(), 'account', 'a good end of another CLI');
-  w.job('done', { ago: MIN });
+  w.job('done', { ago: MIN, ran: 5 * MIN });
+  assert.equal(w.word(), 'account', 'it started before the end of the job with the limit');
+  w.job('done', { ago: MIN, ran: MIN, waited: true });
+  assert.equal(w.word(), 'account', 'a session that waited too long for a person proves nothing');
+  w.job('done', { ago: MIN, ran: MIN, limit: 'a warning of a job that ended well' });
   assert.equal(w.word(), undefined);
-  w.job('done', { ago: 0, limit: 'a warning of a job that ended well' });
+});
+
+machine('a job that a person stopped gives no block, also when it names a limit', (w) => {
+  w.job('stopped', { limit: 'x', reset: NOW + 60 * MIN });
   assert.equal(w.word(), undefined);
+});
+
+machine('a limit is of the account and of the settings folder that this Foreman uses now', (w) => {
+  const reset = NOW + 3 * 24 * 3600 * 1000;
+  w.job('failed', { limit: 'x', reset });
+  w.at(NOW + 60 * MIN);
+  assert.equal(w.word(), 'account');
+  process.env.FAKE_EMAIL = 'other@example.invalid'; // the person signed in to account 2
+  assert.equal(w.word(), undefined);
+  w.job('done', { ago: -30 * MIN, ran: MIN, login: w.login('other@example.invalid') });
+  delete process.env.FAKE_EMAIL; // and back to account 1, which is at its limit still
+  assert.equal(w.word(), 'account', 'a good end of account 2 says nothing of account 1');
+  process.env.CLAUDE_CONFIG_DIR = path.join(w.root, 'second');
+  assert.equal(w.word(), undefined, 'another settings folder');
+  process.env.CLAUDE_CONFIG_DIR = w.env.CLAUDE_CONFIG_DIR;
+  // A job of another settings folder, also with the same account there, neither blocks nor clears.
+  w.job('done', { ago: -40 * MIN, ran: MIN, login: w.login(undefined, path.join(w.root, 'second')) });
+  assert.equal(w.word(), 'account');
+  w.forget();
+  w.job('failed', { limit: 'x', reset, login: w.login(undefined, path.join(w.root, 'second')) });
+  w.at(NOW);
+  assert.equal(w.word(), undefined);
+});
+
+machine('with an account that is not known, a limit blocks for 15 minutes at most', (w) => {
+  const reset = NOW + 60 * MIN;
+  const at = (ms, word, why) => { w.at(ms); assert.equal(w.word(), word, why); };
+  for (const [why, login, email] of [['of the job', w.login(null), undefined], ['of an older job file', null, undefined], ['of now', w.login(), 'none']]) {
+    w.forget();
+    if (email) process.env.FAKE_EMAIL = email; else delete process.env.FAKE_EMAIL;
+    w.job('failed', { limit: 'x', reset, login });
+    at(NOW + NO_RESET_MS - 1, 'account', why);
+    at(NOW + NO_RESET_MS, undefined, why);
+  }
+  delete process.env.FAKE_EMAIL;
+  // A good end of an account that is not known clears such a block, and not the one of a known account.
+  w.forget();
+  w.job('failed', { ago: 5 * MIN, limit: 'x', reset, login: w.login(null) });
+  w.job('done', { ran: MIN, login: w.login(null) });
+  at(NOW, undefined);
+  w.job('failed', { ago: 5 * MIN, limit: 'x', reset });
+  at(NOW, 'account');
+});
+
+machine('each turn of a job keeps two digests of its account, and no address and no folder', async (w) => {
+  const job = startJob({ agent: 'claude', folder: w.work, job: 'hello' });
+  await until(() => loadJob(job.id).status === 'done', 30000);
+  const file = path.join(w.home, 'jobs', job.id, 'job.json');
+  assert.deepEqual(loadJob(job.id).login, w.login());
+  process.env.FAKE_EMAIL = 'other@example.invalid';
+  tellJob(job.id, 'more');
+  await until(() => loadJob(job.id).status === 'done', 30000);
+  assert.deepEqual(loadJob(job.id).login, w.login('other@example.invalid'), 'a later turn can have another account');
+  const text = fs.readFileSync(file, 'utf8');
+  assert.doesNotMatch(text, /@|example|secret/);
+  assert.ok(!text.includes(w.env.CLAUDE_CONFIG_DIR));
+  for (const v of Object.values(loadJob(job.id).login)) assert.match(v, /^[0-9a-f]{12}$/);
+  assert.equal(loginOf(/** @type {any} */ (ADAPTERS.find((a) => a.id === 'codex'))), null, 'its adapter names no account');
+  assert.equal(compareLogin(null, w.login()), 'unknown');
+});
+
+machine('the result of a job too old to block is not read, and no status command runs with no limit', (w) => {
+  w.job('failed', { ago: RESET_MAX_MS, limit: 'x' });
+  w.job('failed', { ago: MIN });
+  w.job('done', {});
+  const read = fs.readFileSync;
+  const results = [];
+  fs.readFileSync = /** @type {any} */ ((f, ...a) => { if (String(f).endsWith('result.json')) results.push(f); return read(f, ...a); });
+  let asked = 0;
+  try { assert.equal(fullAccounts(NOW, () => { asked += 1; return null; }).size, 0); } finally { fs.readFileSync = read; }
+  assert.equal(results.length, 1, 'only the failed job of the last days');
+  assert.equal(asked, 0);
+});
+
+machine('the limits are read once for a report and its orders, and again after the copy of the project', async (w) => {
+  let opens = 0;
+  // The second look of `open` comes right after the copy is made: the CLI hits its limit in that time.
+  const f = w.make({ mayStart: () => { opens += 1; if (opens === 2) w.job('failed', { limit: 'x' }); return true; } });
+  const o = order();
+  assert.equal(bodyOf(f, []).agents[0].blocked, undefined);
+  assert.equal(await handleStart(f, o), 'held');
+  assert.equal(opens, 2);
+  assert.ok(!fs.existsSync(journalFile(o.start_id)));
+  assert.equal(fs.readdirSync(path.join(w.home, 'jobs')).length, 1, 'only the job with the limit');
+  const full = f.limited;
+  checkStart(f, order());
+  checkStart(f, order());
+  assert.equal(f.limited, full, 'the check of an order reads no job file for the limits');
 });
 
 machine('a clock that went back blocks nothing for longer than the limit', (w) => {
@@ -201,19 +306,20 @@ machine('an unclear sign-in is in the report only: an order that arrives starts,
   assert.equal(fs.readdirSync(path.join(w.home, 'jobs')).length, 1);
 });
 
-test('the check for an administrator runs once when its answer is sure, and at each sync when it could not run', async () => {
+test('the check for an administrator runs once when its answer is sure, and after 5 minutes when it could not run', async () => {
   const { cycle } = await import('../src/forge.mjs');
   const sb = sandbox();
   const saved = { ...process.env };
   Object.assign(process.env, sb.env, { FOREMAN_TEST_FREE_MB: '999999' });
   try {
-    for (const [answer, runs, takes] of [[{ status: 0, stdout: 'False' }, 1, true], [{ status: 0, stdout: 'True' }, 1, false], [{ status: 1, stdout: '' }, 3, false]]) {
+    for (const [answer, runs, takes] of [[{ status: 0, stdout: 'False' }, 1, true], [{ status: 0, stdout: 'True' }, 1, false], [{ status: 1, stdout: '' }, 2, false]]) {
       let n = 0;
+      let t = NOW;
       const bodies = [];
       const lines = [];
       const f = newForeman({ machine: 'a'.repeat(32), folders: [], agents: [cli('claude')], accounts: null, token: () => 't', say: (t) => lines.push(t),
-        sys: { platform: 'win32', env: {}, run: () => { n += 1; return answer; } }, syncer: () => ({ sync: async (b) => { bodies.push(b); return { start: [], stop: [], wait_s: 60 }; } }) });
-      for (let i = 0; i < 3; i++) await cycle(f);
+        now: () => t, sys: { platform: 'win32', env: {}, run: () => { n += 1; return answer; } }, syncer: () => ({ sync: async (b) => { bodies.push(b); return { start: [], stop: [], wait_s: 60 }; } }) });
+      for (const ms of [0, 60000, 300000]) { t = NOW + ms; await cycle(f); }
       assert.equal(n, runs, JSON.stringify(answer));
       assert.deepEqual(bodies.map((b) => b.agents[0].takes_tasks), [takes, takes, takes]);
       assert.equal(lines.filter((l) => /No job starts here/.test(l)).length, takes ? 0 : 1);

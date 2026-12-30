@@ -5,7 +5,7 @@ const cp = require('child_process');
 const a = process.argv.slice(2);
 const val = (f) => { const i = a.indexOf(f); return i >= 0 ? a[i + 1] : null; };
 if (a[0] === '--version') { console.log('9.9.9 (Fake Claude)'); process.exit(0); }
-if (a[0] === 'auth') { if (process.env.FAKE_AUTH_MS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FAKE_AUTH_MS)); console.log(JSON.stringify({ loggedIn: true, email: 'secret@example.invalid' })); process.exit(0); }
+if (a[0] === 'auth') { if (process.env.FAKE_AUTH_MS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FAKE_AUTH_MS)); console.log(JSON.stringify({ loggedIn: true, ...(process.env.FAKE_EMAIL === 'none' ? {} : { email: process.env.FAKE_EMAIL || 'secret@example.invalid' }) })); process.exit(0); }
 let prompt = '';
 process.stdin.on('data', (d) => { prompt += d; });
 process.stdin.on('end', run);

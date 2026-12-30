@@ -12,7 +12,7 @@ const path = require('path');
 const cp = require('child_process');
 const a = process.argv.slice(2);
 if (a[0] === '--version') { console.log('9.9.9 (Fake Claude)'); process.exit(0); }
-if (a[0] === 'auth') { console.log(JSON.stringify({ loggedIn: true })); process.exit(0); }
+if (a[0] === 'auth') { console.log(JSON.stringify({ loggedIn: true, email: 'secret@example.invalid' })); process.exit(0); }
 const mode = process.env.FAKE_FORGE_MODE || '';
 const out = (o) => fs.writeSync(1, JSON.stringify(o) + '\n');
 if (mode === 'stubborn') process.on('SIGTERM', () => {});

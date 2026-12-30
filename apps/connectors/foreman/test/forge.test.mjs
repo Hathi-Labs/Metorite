@@ -552,11 +552,12 @@ test('the wait of the loop touches the lock, so a long wait never makes it stale
   assert.ok(age !== null && age < 60000, String(age));
 }));
 
-test('the check for an administrator runs once in a sync, and the log names its cause once', T, () => world(async (w) => {
+test('the check for an administrator that could not run is done again after 5 minutes, and the log names its cause once', T, () => world(async (w) => {
   let runs = 0;
   const said = [];
   const sys = { platform: 'win32', env: {}, run: () => { runs += 1; return { status: null, stdout: '', error: Object.assign(new Error('x'), { code: 'ETIMEDOUT' }) }; } };
-  const a = w.make({ sys, say: (t) => said.push(t) });
+  let t = Date.now();
+  const a = w.make({ sys, now: () => t, say: (x) => said.push(x) });
   const orders = [order(), order(), order()];
   w.answer({ start: orders });
   await w.m.cycle(a);
@@ -565,7 +566,10 @@ test('the check for an administrator runs once in a sync, and the log names its 
   assert.equal(said.filter((t) => /did not answer in 15 seconds/.test(t)).length, 1);
   w.answer({ start: [order()] });
   await w.m.cycle(a);
-  assert.equal(runs, 2, 'the next sync checks again');
+  assert.equal(runs, 1, 'the unsure answer stays, so the next sync starts no PowerShell');
+  t += w.m.AGENTS_EVERY_MS;
+  await w.m.cycle(a);
+  assert.equal(runs, 2, 'after 5 minutes it checks again');
 }));
 
 test('the stub of a stop for an unknown id goes 1 hour after Metorite had it, and a real result stays', T, () => world(async (w) => {

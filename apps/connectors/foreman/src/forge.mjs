@@ -189,7 +189,7 @@ const journalCount = () => fs.readdirSync(journalDir()).length;
  *   accounts?:(()=>Promise<any[]|null>|any[]|null)|null,accountsTimeoutMs?:number,
  *   org:string|null,readFolders:(()=>Folder[])|null,readAgents:(()=>AgentRow[])|null,agentsAt:number,
  *   reader:()=>any,mayStart:()=>boolean,signedIn:()=>boolean,mayUpdate:(agent:string)=>boolean,changed:()=>boolean,holds?:()=>boolean,started:{run:string,task:string,job:string}[],untold?:boolean,able?:boolean,
- *   fails:number,revoked:number,saidFull?:boolean,admin?:{admin:boolean,cause:string|null}|null,saidAdmin?:string|null,notes:import('./cliorder.mjs').Notes}} Foreman
+ *   fails:number,revoked:number,saidFull?:boolean,admin?:{admin:boolean,cause:string|null}|null,saidAdmin?:string|null,adminAt?:number,limited?:Set<string>|null,notes:import('./cliorder.mjs').Notes}} Foreman
  */
 
 /**
@@ -364,13 +364,14 @@ const SURE = new Set([null, 'root', 'elevated']);
 
 /**
  * Does this Foreman run as an administrator? A sure answer stays, because the rights
- * of a process do not change. A check that could not run is done again at the next
- * sync. The log names each new cause once. It fails closed.
+ * of a process do not change. A check that could not run is done again after
+ * AGENTS_EVERY_MS, so no sync starts PowerShell each time. The log names each new cause once. It fails closed.
  * @param {Foreman} f
  */
 function adminOf(f) {
   if (!f.admin) {
     f.admin = adminCheck(f.sys);
+    f.adminAt = f.now();
     const told = f.saidAdmin === f.admin.cause;
     f.saidAdmin = f.admin.cause;
     if (f.admin.admin && !told) f.say(`No job starts here: Foreman runs as an administrator, or it cannot check that. Cause: ${f.admin.cause}.`);
@@ -381,8 +382,12 @@ function adminOf(f) {
 /** No room for one more job: the limit of the person, or too little free memory. */
 const fullMachine = () => runningCount() >= settings().maxRunning || freeMb() < floorMb();
 
-/** The facts of `blockedOf` at this moment. With job folders that do not read, no job can start, so the machine is full. @param {Foreman} f */
-const factsNow = (f) => ({ full: guard(fullMachine, true), limited: guard(() => fullAccounts(f.now()), new Set()) });
+/** The facts of `blockedOf` at this moment. With job folders that do not read, no job can start, so the machine is full.
+ * The limits are read once for a report and its orders, and `fresh` reads them again. The room is read each time, because each start takes some. @param {Foreman} f @param {boolean} [fresh] */
+function factsNow(f, fresh = false) {
+  if (fresh || !f.limited) f.limited = guard(() => fullAccounts(f.now()), new Set());
+  return { full: guard(fullMachine, true), limited: f.limited };
+}
 
 /**
  * Why this machine holds an order of a CLI: `account`, `room` or null. The check of an
@@ -419,7 +424,7 @@ export function blockedOf(row, adapter, facts) {
 /** The rows of `agents` in this report. `takes_tasks` and `blocked` are of this sync, and the rest is of the last read. @param {Foreman} f */
 function agentsNow(f) {
   const { adapters } = allAdapters();
-  const facts = factsNow(f);
+  const facts = factsNow(f, true);
   const admin = adminOf(f); // then each order gets a refusal, so no CLI takes a task
   return f.agents.slice(0, WIRE.AGENTS_MAX).map((row) => {
     const adapter = adapters.find((a) => a.id === row.agent);
@@ -521,7 +526,7 @@ export async function handleStart(f, order) {
     // A copy of a big project can take minutes, and a person can turn watching off in them.
     if (!open(f)) return hold('nothing may start here now');
     const row = f.agents.find((a) => a.agent === order.agent);
-    const held = row ? heldBy(row, factsNow(f)) : null; // the copy took time
+    const held = row ? heldBy(row, factsNow(f, true)) : null; // the copy took time, so each fact is read again
     if (held) return hold(HOLDS[held]);
     // A live job is in this copy, or a person works on in the session of an earlier job of this task.
     if (worksIn(listJobs(), place.folder) || listJobs({ all: true }).some((j) => j.task === facts.taskId && sessionWorks(j))) return hold(NO_ROOM);
@@ -629,7 +634,7 @@ const guard = (fn, other) => { try { return fn(); } catch { return other; } };
  */
 export async function cycle(f) {
   f.saidFull = false;
-  if (f.admin && !SURE.has(f.admin.cause)) f.admin = null;
+  if (f.admin && !SURE.has(f.admin.cause) && Math.abs(f.now() - (f.adminAt ?? 0)) >= AGENTS_EVERY_MS) f.admin = null;
   f.started = [];
   f.untold = false;
   prune(f.now());

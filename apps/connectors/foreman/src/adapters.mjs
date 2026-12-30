@@ -25,9 +25,11 @@
  *   parse:(line:string)=>Event|null,
  *   proof:{start:string,resume:string,parse:string},
  *   source:{url:string,date:string},notes:string,custom?:boolean,allowUnsafe?:boolean,mcp?:boolean,
- *   commandsMode?:string}} Adapter
+ *   commandsMode?:string,account?:{folder:(env?:NodeJS.ProcessEnv)=>string,id:(out:string)=>string|null}}} Adapter
  */
 import path from 'node:path';
+import { accountId } from './accountwire.mjs';
+import { claudeHome } from './bg.mjs';
 import { homeDir, readJson } from './store.mjs';
 import { findUnsafeArg, validSessionId } from './safety.mjs';
 
@@ -62,8 +64,8 @@ function parseClaude(line) {
   const o = json(line);
   if (!o) return line.trim() ? { text: line } : null;
   if (o.type === 'system' && o.session_id && o.subtype === 'init') return { sessionId: o.session_id, ...(typeof o.permissionMode === 'string' ? { mode: o.permissionMode } : {}) };
-  // `allowed` and `allowed_warning` both let the work go on, so neither one is a limit.
-  if (o.type === 'rate_limit_event' && o.rate_limit_info && o.rate_limit_info.status && !String(o.rate_limit_info.status).startsWith('allowed')) {
+  // `allowed` and `allowed_warning` both let the work go on, and so do paid credits (`isUsingOverage`). None is a limit.
+  if (o.type === 'rate_limit_event' && o.rate_limit_info && o.rate_limit_info.status && !String(o.rate_limit_info.status).startsWith('allowed') && o.rate_limit_info.isUsingOverage !== true) {
     const reset = resetTime(o.rate_limit_info.resetsAt);
     return { limit: `Claude rate limit: ${o.rate_limit_info.status}`, ...(reset ? { limitReset: reset } : {}) };
   }
@@ -86,6 +88,15 @@ function parseClaude(line) {
     return ev;
   }
   return null;
+}
+
+/** The digest of the account in the answer of `claude auth status`, or null when it names no address. @param {string} out */
+function claudeAccountId(out) {
+  try {
+    const o = JSON.parse(out);
+    const name = o && o.loggedIn === true && [o.email, o.account].find((v) => typeof v === 'string' && v.includes('@'));
+    return name ? accountId(name) : null;
+  } catch { return null; }
 }
 
 /** Codex `exec --json` events. Shapes from the vendor page. */
@@ -183,6 +194,8 @@ export const ADAPTERS = [
     start: { stdin: true, args: ['-p', ...claudeModes, '--output-format', 'stream-json', '--verbose', { if: 'session', args: ['--session-id', '{session}'] }, claudeMcp, model('--model')] },
     resume: { stdin: true, args: ['-p', ...claudeModes, '--output-format', 'stream-json', '--verbose', '--resume', '{session}', claudeMcp, model('--model')] },
     newSessionId: true, parse: parseClaude, mcp: true, commandsMode: 'auto',
+    // What identifies the account: the folder of its settings, and a digest from the status command (login.mjs).
+    account: { folder: claudeHome, id: claudeAccountId },
     // FORGE-STEER: the start of a session that a person can open. `-p` has no Remote Control.
     // `{rc}` is one whole argument, `--remote-control=<name>`, and it comes before each list flag.
     bg: { stdin: true, args: ['--bg', claudeName, ...claudeModes, claudeMcp, model('--model')] },

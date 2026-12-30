@@ -159,7 +159,9 @@ def test_the_real_report_of_the_foreman_fits_the_model_and_the_rule(tmp_path: Pa
     """READY-1b (§21.3, Y9). The body that the Foreman makes passes the closed
     model, and the one rule of a ready place reads the state that it means."""
     env = {**os.environ, "FOREMAN_HOME": str(tmp_path), "FOREMAN_TEST": "1",
-           "FOREMAN_TEST_FREE_MB": "999999"}
+           "FOREMAN_TEST_FREE_MB": "999999",
+           # No real CLI of this machine runs: Foreman finds no program at all.
+           "PATH": str(tmp_path)}
     done = subprocess.run(
         [str(shutil.which("node")), "--input-type=module", "-e", _FOREMAN_REPORTS],
         cwd=_REPO / "apps" / "connectors" / "foreman", env=env,
