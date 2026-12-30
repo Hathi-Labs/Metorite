@@ -188,8 +188,8 @@ A number connects once on the platform (migration 230). So one number is a membe
 
 | Reader | What it does today with every row | The change |
 |---|---|---|
-| `routes/whatsapp/scheduler.py` | The enrichment sweep: summaries, transcription, embeddings | Skip an org row |
-| `routes/whatsapp/automation/groups.py` | A model call as the account owner | Skip an org row |
+| `routes/whatsapp/scheduler.py` | The enrichment sweep: summaries, transcription, embeddings | Skip an org row. Task 6787 deleted the sweep (2026-12-30) |
+| `routes/whatsapp/automation/groups.py` | A model call as the account owner | Skip an org row. Task 6787 deleted the job, and the button stays |
 | `kb_entities/graph.py` | Three WhatsApp reads: the `origin` form, the sender phones of the `participant` forms, and `_ORG_NUMBERS_SQL` | The two edge forms exclude org accounts. `_ORG_NUMBERS_SQL` keeps every number, because it gives the org's calling code |
 | `routes/integrations_connections.py` | Lists a row as scope `member` | Show an org row as scope `org` |
 | `routes/admin/members.py` | The account cascade list | Add `wa_event` |
@@ -636,7 +636,7 @@ The task park of a forward is done-when 9 of CH-TEAM-4 (task 4468). It relaxes t
 
 - An org-number message writes one `wa_event` row and one message. A replay adds no row. One `wamid` on two numbers makes two events.
 - A two-org R8 test shows that each org sees only its own events.
-- The enrichment sweep, the group job and the graph forms skip an org account. The connection list shows it as org scope. No member inbox lists it.
+- The graph forms skip an org account. The connection list shows it as org scope. No member inbox lists it.
 - A status moves forward only. A staff echo writes no message row.
 - The member cascade list holds `wa_event`, and an org account runs no post-sync hook.
 - A member number and the bot number work as before.

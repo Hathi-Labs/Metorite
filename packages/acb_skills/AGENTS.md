@@ -150,6 +150,7 @@ not write a second copy of that seam. A bare test file name is under
    - `TierPolicyMiddleware` sets only `options["model"]`. Each `TOOL_HINTS` name must be a real tool. Fence: `test_tier_policy.py`.
    - `turn_kind_parallel_on` is the ONE reader of `AI_TURN_KIND_PARALLEL`, and it fails closed. `RunTierPolicy.seal` and `settle` own the window of a restart. `ToolHintRecorder` seals before a tool runs. Fence: `test_turn_kind_parallel.py`.
    - `turn_kind_nowait_on` is the ONE reader of `AI_TURN_KIND_NOWAIT_ORGS`, and it fails closed (task 3592). `turn_kind(ask=False)` sends no question and keeps the cheap sources. Fence: `test_turn_kind_nowait.py`.
+   - `accounting_tier_on` is the ONE reader of `AI_ACCOUNTING_TIER_ORGS`, and it fails closed (task 7226). `asks_for_books` reads the words with no model. Fence: `test_accounting_tier.py`.
 5c. permission_policy.py -- the B6 risk-aware handler and the D85 guard `guard_shared_agent_shell`.
    - The guard refuses a shell request unless the artifact context says `host_shell_refused=False`. Fence: `test_shared_agent_shell_tools.py`.
    - `decide()` refuses a read of a BINARY workspace file (`read_binary_file`). ⚠️ It never refuses a name in `_CLI_IMAGE_SUFFIXES`, and a CLI upgrade must check that list again. Fence: `test_chat_nul_persist.py`.
