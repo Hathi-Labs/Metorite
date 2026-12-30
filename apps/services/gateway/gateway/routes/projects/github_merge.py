@@ -51,9 +51,9 @@ from typing import Any
 
 from acb_common import get_logger
 from fastapi import HTTPException
+from gateway.db import session_actor
 from gateway.routes.projects import agent_worked
 from gateway.routes.projects.core import (
-    ACTOR_VIA,
     CLOSING_CATEGORIES,
     COMPLETED_CATEGORY,
     TRIAGE_CATEGORY,
@@ -272,8 +272,7 @@ async def _rule_for_task(
         return
     # 6. The move, as GitHub, in the one status helper.
     repo, number = _repo_and_number(ref)
-    token = ACTOR_VIA.set(GITHUB_VIA)
-    try:
+    async with session_actor(db, GITHUB_ACTOR, via=GITHUB_VIA):
         moved = await apply_status_transition(
             db, task, str(lane.id), created_by=GITHUB_ACTOR, automation=True,
         )
@@ -290,8 +289,6 @@ async def _rule_for_task(
             body=f"GitHub moved this to Done after {ref} {word}",
             meta=meta, automation=True,
         )
-    finally:
-        ACTOR_VIA.reset(token)
     outcome.moved.append(task_id)
     # 7. The events wait for the caller's commit.
     outcome.events.append(("pm.task.updated", {"task_id": task_id}))
