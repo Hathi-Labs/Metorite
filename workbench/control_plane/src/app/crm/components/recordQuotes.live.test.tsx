@@ -201,6 +201,7 @@ afterEach(async () => {
   resetAccountLeft();
   invalidate("crm:");
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   expect(clash).toEqual([]);
 });
 
@@ -416,6 +417,8 @@ it.each<[string, Reply[], string]>([
   expect(scroll.seen).toEqual([]);
   expect(miniDocument.activeElement).toBe(pin);
   expect(text()).toContain(words);
+  // The save bar is on the screen and says it, so no toast says it again.
+  expect([...toasts.values()].filter((t) => t.action?.label === "Show the problem")).toEqual([]);
   // The next digit goes where the member types, and the refused field keeps its mark and its value.
   await act(async () => (miniDocument.activeElement as MiniElement).enter("411002"));
   expect([field(QTY).value, pin.value]).toEqual(["0", "411002"]);
@@ -447,13 +450,13 @@ it("says a problem that is off the screen in a toast, with the way to it", async
 });
 
 /** A layout for the form: each line is 100 high, and *view* scrolls. The box of a 409 can change *view*. */
-function layout(view: () => MiniElement) {
-  vi.stubGlobal("getComputedStyle", (el: MiniElement) => ({ fontSize: "16px", overflowY: el === view() ? "auto" : "visible", getPropertyValue: () => "" }));
+function layout(view: () => MiniElement, tall = () => 300, ask = 0) {
+  vi.stubGlobal("getComputedStyle", (el: MiniElement) => ({ fontSize: "16px", overflowY: el === view() ? "auto" : "visible", getPropertyValue: () => (ask ? `${ask}px` : "") }));
   return vi.spyOn(MiniElement.prototype, "getBoundingClientRect").mockImplementation(function (this: MiniElement) {
     const all = miniDocument.querySelectorAll("[data-line]");
     const line = this.closest("[data-line]");
     const at = line ? all.indexOf(line) * 100 - view().scrollTop : this === view() ? 0 : (/^quote-(date|until)$/.test(this.id) ? -100 : 5000) - view().scrollTop;
-    const height = this === view() ? 300 : line === this ? 100 : 20;
+    const height = this === view() ? tall() : line === this ? 100 : 20;
     return { left: 0, right: 100, width: 100, height, top: at, bottom: at + height };
   });
 }
@@ -486,6 +489,66 @@ it.each([
   const on = miniDocument.activeElement;
   if (choice.startsWith("Keep")) expect(on.hasAttribute("data-save-mark")).toBe(true);
   else expect(on.getAttribute("data-line-id")).toBe(how === "one scroller" ? "l20" : "l19");
+  rects.mockRestore();
+});
+
+it.each([
+  ["the smaller form", 0, 1874, 126], ["the Ask bar", 74, 1948, 52],
+])("a field that would go under %s moves up, and no more than that", async (_, ask, scrolled, top) => {
+  await openQuote(quote({ lines: MANY }));
+  const boxed = () => miniDocument.querySelector("[data-quote-conflict]") !== null;
+  const rects = layout(form, () => (boxed() ? 150 : 400), ask);
+  await type("Quantity of Part 3, in NOS", "7");
+  const come = await saveAndWait(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY }) });
+  const own = field("Quantity of Part 20, in NOS");
+  form().scrollTop = 1750;
+  await act(async () => own.focus());
+  await come();
+  expect([form().scrollTop, own.getBoundingClientRect().top]).toEqual([scrolled, top]);
+  rects.mockRestore();
+});
+
+it("an open list of a field keeps the place of the form too", async () => {
+  await openQuote(quote({ lines: MANY }));
+  const boxed = () => miniDocument.querySelector("[data-quote-conflict]") !== null;
+  const rects = layout(() => (boxed() ? page() : form()));
+  await type("Quantity of Part 3, in NOS", "7");
+  const come = await saveAndWait(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY }) });
+  form().scrollTop = 4900;
+  const state = miniDocument.querySelector('[id="quote-bill_to-state_code"]')!;
+  await act(async () => state.press());
+  await settle();
+  // The list draws at the end of the page, and its filter has the focus.
+  const filter = miniDocument.querySelectorAll("input").find((i) => i.getAttribute("aria-controls") === state.getAttribute("aria-controls"))!;
+  filter.focus();
+  await act(async () => { filter.dispatchEvent(new MiniEvent("focusin")); });
+  expect(form().contains(filter)).toBe(false);
+  await come();
+  expect([page().scrollTop, state.getBoundingClientRect().top, miniDocument.activeElement === filter]).toEqual([4900, 100, true]);
+  // Work in the list under the box makes that field the last place, so "Keep" comes back to it.
+  await act(async () => { filter.dispatchEvent(new MiniEvent("focusin")); });
+  miniDocument.activeElement.blur();
+  page().scrollTop = 9000;
+  script.push({ status: 200, body: quote({ lines: MANY }) });
+  await press("Keep what I typed and save");
+  expect(state.getBoundingClientRect().top).toBe(140);
+  rects.mockRestore();
+});
+
+it("work under the box of a 409 is the newer place", async () => {
+  await openQuote(quote({ lines: MANY }));
+  const boxed = () => miniDocument.querySelector("[data-quote-conflict]") !== null;
+  const rects = layout(() => (boxed() ? page() : form()));
+  form().scrollTop = 1950;
+  await type("Quantity of Part 20, in NOS", "7");
+  script.push(CHANGED_409, { status: 200, body: quote({ updated_by: "ravi@example.com", lines: MANY }) });
+  await press("Save quote");
+  const own = field("Quantity of Part 5, in NOS");
+  await act(async () => { own.focus(); own.dispatchEvent(new MiniEvent("focusin")); });
+  miniDocument.activeElement.blur();
+  script.push({ status: 200, body: quote({ lines: MANY }) });
+  await press("Keep what I typed and save");
+  expect([lineTop(5), lineTop(19)]).toEqual([100, 1500]);
   rects.mockRestore();
 });
 
@@ -853,6 +916,59 @@ it("a focus outside the card keeps a new quote in the list, and a delete takes t
   script.push({ status: 204, body: null });
   await press("Delete quote");
   expect(status()).not.toContain("is ready.");
+});
+
+it("reads a quote once for a double press on its row", async () => {
+  const come = await pressAndWait("open", { status: 200, body: quote() });
+  await act(async () => miniDocument.querySelector('[data-quote-row="q1"]')!.press());
+  await come();
+  expect(sent.filter((s) => s.url.endsWith("/quotes/q1"))).toHaveLength(1);
+  expect(count("data-quote-editor")).toBe(1);
+});
+
+it("keeps an open that waits through a failed read of the mode", async () => {
+  full = true;
+  list = [quote()];
+  await draw(true, FlagHost);
+  let go = () => {};
+  const wait = new Promise<void>((done) => (go = done));
+  script.push({ status: 200, body: quote() });
+  held = wait;
+  await act(async () => miniDocument.querySelector('[data-quote-row="q1"]')!.press());
+  await settle();
+  held = null;
+  mode = { status: 500, body: {} };
+  await readModeAgain();
+  await act(async () => go());
+  await settle(30);
+  expect(count("data-quote-editor")).toBe(1);
+});
+
+it("offers no quote that is gone", async () => {
+  for (const gone of ["delete", "open"] as const) {
+    const come = await pressAndWait("open", { status: 200, body: quote() });
+    await press("Timeline");
+    await come();
+    await press("Overview");
+    expect(status()).toContain("Quote 1 is ready.");
+    script.push({ status: 404, body: {} });
+    if (gone === "delete") {
+      await press("Delete version 1");
+      await press("Delete quote");
+    } else {
+      await press("Open it");
+      expect(count("data-quote-editor")).toBe(1);
+      await press("All quotes");
+    }
+    expect([gone, status().includes("is ready.")]).toEqual([gone, false]);
+    await act(async () => root.unmount());
+    invalidate("crm:");
+  }
+  // A member who went on gets no offer of it either.
+  const come = await pressAndWait("open", { status: 404, body: {} });
+  await act(async () => EDIT_NAME().press());
+  await come();
+  expect([count("data-quote-editor"), button("Open it"), button("Try again")]).toEqual([0, undefined, undefined]);
 });
 
 it("an open edit with no text box keeps a quote closed, and a tick box does not", async () => {

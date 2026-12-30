@@ -87,17 +87,28 @@ export function inView(el: Element): boolean {
   return view ? top >= view.getBoundingClientRect().top - 1 && bottom <= floor(view) + 1 : bottom <= window.innerHeight + 1;
 }
 
+/**
+ * The control of *form* that *el* belongs to. An open list draws at the end of the page, not in the
+ * form, so its button stands for it. Null: *el* is somewhere else.
+ */
+export function partOf(form: Element, el: Element | null): Element | null {
+  if (!el || form.contains(el)) return el;
+  const list = el.getAttribute("aria-controls") ?? el.closest('[role="listbox"]')?.getAttribute("id");
+  return [...form.querySelectorAll("[aria-controls]")].find((e) => e.getAttribute("aria-controls") === list) ?? null;
+}
+
 /** Where the field that the member works in stands now. `keepField` puts it back there after the draw. */
-export type Field = { el: Element; top: number };
+export type Field = { el: Element; on: Element | null; top: number };
 
 export function fieldNow(form: Element): Field | null {
-  const el = document.activeElement;
-  return el && form.contains(el) && el.closest(FIELD) === el ? { el, top: el.getBoundingClientRect().top } : null;
+  const on = document.activeElement;
+  const el = partOf(form, on);
+  return el && el.closest(FIELD) === el ? { el, on, top: el.getBoundingClientRect().top } : null;
 }
 
 /** An answer can add words over the field, or give the form another scroller. The field stays in its place. */
-export function keepField({ el, top }: Field): void {
-  if (document.activeElement !== el) return;
+export function keepField({ el, on, top }: Field): void {
+  if (document.activeElement !== on) return;
   const view = scroller(el);
   if (!view) return;
   view.scrollTop += el.getBoundingClientRect().top - top;

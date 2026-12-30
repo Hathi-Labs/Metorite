@@ -68,6 +68,7 @@ export default function RecordQuotes({ quotes, currency }: {
     } catch (error) {
       const status = error instanceof CrmError ? error.status : 0;
       // Gone already is what the member asked for.
+      if (status === 404) store.forget(asked.id);
       if (status === 404) toast.show({ key, variant: "success", title: `Version ${version} is not there any more.` });
       else if (status >= 400 && status < 500) toast.show({ key, variant: "error", title: failureWords(error) });
       else toast.show({ key, variant: "error", title: DELETE_UNSURE });

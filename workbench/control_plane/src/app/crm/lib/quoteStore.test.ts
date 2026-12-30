@@ -163,9 +163,9 @@ describe("a save", () => {
     expect(store.get().invalidCount).toBe(1);
     store.move(b, -1);
     expect(Object.keys(store.get().errors)).toEqual([`${b}.${part}`]);
-    // Only an edit of that place takes its message away. The place of a whole line is its price.
+    // Only an edit of that place takes its message away. A whole line has three: see the next test.
     const own = { qty: { qty: "2" }, discount: { discount: "" }, line: { today: true } }[part]!;
-    store.setLine(b, part === "qty" ? { discount: "1" } : { qty: "2" });
+    if (part !== "line") store.setLine(b, part === "qty" ? { discount: "1" } : { qty: "2" });
     store.setParty("bill_to", "pin", "411002");
     store.setDay("quote_date", "2027-03-11");
     expect([Object.keys(store.get().errors), store.get().refusal]).toEqual([[`${b}.${part}`], "invalid"]);
@@ -173,15 +173,47 @@ describe("a save", () => {
     expect([store.get().errors, store.get().refusal]).toEqual([{}, null]);
   });
 
-  it("a new date of the quote keeps the message of the other date", async () => {
+  it.each([{ qty: "2" }, { discount: "3" }, { today: true }])("the edit %o takes away the message of its line", async (patch) => {
+    const store = await opened();
+    const [a, b] = keys(store);
+    store.setLine(a, { qty: "9" });
+    script.push(refusal(422, "amount_too_large", "This sum is too large.", "lines.0"));
+    await failed(store.save());
+    store.setLine(b, { text: "x", qty: "1" });
+    expect(store.get().errors).toEqual({ [`${a}.line`]: "This sum is too large." });
+    store.setLine(a, patch);
+    expect([store.get().errors, store.get().refusal]).toEqual([{}, null]);
+  });
+
+  it("a removed line comes back with its message", async () => {
+    const store = await opened();
+    const [a] = keys(store);
+    store.setLine(a, { qty: "0" });
+    script.push(refusal(422, "x", "Why.", "lines.0.qty"));
+    await failed(store.save());
+    const undo = store.remove(a);
+    expect([store.get().errors, store.get().refusal]).toEqual([{}, null]);
+    expect(undo()).toBe(true);
+    expect(store.get()).toMatchObject({ errors: { [`${a}.qty`]: "Why." }, refusal: "invalid", refusalText: "Not saved. Why." });
+    // A newer refusal keeps its own words, and the mark comes back all the same.
+    const again = store.remove(a);
+    script.push(json(403, {}));
+    await failed(store.save());
+    again();
+    expect(store.get()).toMatchObject({ errors: { [`${a}.qty`]: "Why." }, refusal: "blocked", refusalText: NO_RIGHT });
+  });
+
+  it("either date takes away the message of the last day, and not of the first", async () => {
     const store = await opened();
     store.setDay("valid_until", "2027-01-01");
     script.push(refusal(422, "x", "Why.", "valid_until"));
     await failed(store.save());
     store.setDay("quote_date", "2026-12-01");
-    expect(store.get().errors).toEqual({ valid_until: "Why." });
-    store.setDay("valid_until", "2027-06-01");
     expect(store.get().errors).toEqual({});
+    script.push(refusal(422, "x", "Why.", "quote_date"));
+    await failed(store.save());
+    store.setDay("valid_until", "2027-06-01");
+    expect(store.get().errors).toEqual({ quote_date: "Why." });
   });
 
   it.each(["bill_to.pin", "ship_to.gstin", "valid_until", "lines"])("keeps the place %s", async (field) => {

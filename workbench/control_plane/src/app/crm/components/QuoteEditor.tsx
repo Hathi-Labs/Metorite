@@ -56,7 +56,7 @@ import {
   type PartyKey,
   type Quote,
 } from "../lib/quotes";
-import { backTo, fieldNow, focusPart, goTo, inView, keepField, moveFocus, moveView, placeNow, type Field as FieldAt, type Place } from "../lib/quotePlace";
+import { backTo, fieldNow, focusPart, goTo, inView, keepField, moveFocus, moveView, partOf, placeNow, type Field as FieldAt, type Place } from "../lib/quotePlace";
 import type { LineDraft, QuoteDraft, QuoteFormState, QuoteStore } from "../lib/quoteStore";
 import type { DealQuotes } from "../lib/useDealQuotes";
 
@@ -289,7 +289,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
         ref={box}
         data-quote-form=""
         onFocusCapture={(e) => {
-          last.current = e.target;
+          last.current = partOf(e.currentTarget, e.target);
           // The member works on under the box, so that place is the newer one.
           place.current = null;
         }}

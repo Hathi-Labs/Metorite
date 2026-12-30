@@ -361,8 +361,9 @@ export function createQuoteStore(dealId: string): QuoteStore {
   };
 
   /**
-   * An edit clears the message of its own place only, and the reason of the last refusal with it. A
-   * message that goes away by another edit hides a value that the gateway refused.
+   * An edit clears the message of its own place only. The last day depends on both dates, and the
+   * message of a whole line on each value of that line. The
+   * reason of the last refusal goes with the last message. A message that goes away by another edit hides a value that the gateway refused.
    */
   const edit = (draft: QuoteDraft, clears: (place: string) => boolean) => {
     const errors = Object.fromEntries(Object.entries(state.errors).filter(([place]) => !clears(place)));
@@ -528,7 +529,13 @@ export function createQuoteStore(dealId: string): QuoteStore {
       } catch (error) {
         if (form !== at) return;
         const words = failureWords(error, api.OPEN_FAILED);
-        if (gate() === "open") set({ opening: null, openId: id, openFailed: words });
+        const gone = error instanceof CrmError && error.status === 404;
+        const ready = gone && state.ready?.id === id ? null : state.ready;
+        if (gate() === "open") set({ opening: null, openId: id, openFailed: words, ready });
+        else if (gone) {
+          set({ opening: null, ready });
+          changed();
+        }
         else wait(null, words, false);
       }
     },
@@ -545,7 +552,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
       return id;
     },
     setDay: (name, value) => {
-      if (state.draft) edit({ ...state.draft, [name]: value }, (p) => p === name);
+      if (state.draft) edit({ ...state.draft, [name]: value }, (p) => p === name || p === "valid_until");
     },
     setParty: (side, name, value) => {
       if (state.draft) edit({ ...state.draft, [side]: { ...state.draft[side], [name]: value } }, (p) => p === `${side}.${name}`);
@@ -553,7 +560,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
     setLine: (key, patch) => {
       if (!state.draft) return;
       const lines = state.draft.lines.map((l) => (l.key === key ? { ...l, ...patch } : l));
-      edit({ ...state.draft, lines }, (p) => Object.keys(patch).some((k) => p === `${key}.${k === "today" ? "line" : k}`));
+      edit({ ...state.draft, lines }, (p) => p === `${key}.line` || Object.keys(patch).some((k) => p === `${key}.${k}`));
     },
     addItem: (p) => add({ ...BLANK_LINE, kind: "item", product_id: p.id, sku: p.sku, name: p.name, unit: p.unit, qty: "1" }),
     addText: (kind) => add({ ...BLANK_LINE, kind }),
@@ -572,6 +579,9 @@ export function createQuoteStore(dealId: string): QuoteStore {
       if (!draft || at < 0) return () => false;
       const line = draft.lines[at];
       const below = new Set(draft.lines.slice(at + 1).map((l) => l.key));
+      /** The messages of the line go with it, and an Undo brings both back. */
+      const marks = Object.fromEntries(Object.entries(state.errors).filter(([p]) => p.startsWith(`${key}.`)));
+      const words = state.refusalText;
       edit({ ...draft, lines: draft.lines.filter((l) => l.key !== key) }, (p) => p === "lines" || p.startsWith(`${key}.`));
       const own = form;
       return () => {
@@ -583,6 +593,10 @@ export function createQuoteStore(dealId: string): QuoteStore {
         const lines = [...now.lines];
         lines.splice(before < 0 ? lines.length : before, 0, line);
         edit({ ...now, lines }, () => false);
+        if (Object.keys(marks).length > 0) {
+          const told = state.refusal ? {} : { refusal: "invalid" as const, refusalText: words };
+          set({ errors: { ...state.errors, ...marks }, ...told });
+        }
         return true;
       };
     },
