@@ -34,6 +34,7 @@ import zipfile
 from collections.abc import Mapping
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -993,3 +994,86 @@ async def test_r8_a_member_off_the_crm_gets_403(qs, app_engine) -> None:
     for call in _calls(deal, made["id"]):
         r = await _call(qs, _principal("out@x.test", qs.org_a, "feature:chat"), *call)
         assert r.status_code == 403, call
+
+
+# ── The day that a new quote ends (CRX 10g-2) ───────────────────────────────
+
+
+def _details(p: Any, org: str, value: Any) -> None:
+    """Store *value* as the company details of *org*, as the superuser."""
+    _run(p, "DELETE FROM org_settings WHERE organization_id = CAST(:o AS uuid) "
+            "AND key = 'document_details'", o=org)
+    if value is not None:
+        _run(p, "INSERT INTO org_settings (organization_id, key, value) "
+                "VALUES (CAST(:o AS uuid), 'document_details', CAST(:v AS jsonb))",
+             o=org, v=json.dumps(value))
+
+
+@pytest.fixture
+def usual(qs, monkeypatch):
+    """Company details of org A with a validity of 30 days and a bank account."""
+    from gateway import document_details as details
+
+    monkeypatch.setattr(get_settings(), "org_document_details_orgs", "*", raising=False)
+    doc = details.empty_doc()
+    doc["company"]["legal_name"] = "Kite SECRET Limited"
+    doc["defaults"]["validity_days"] = 30
+    _details(qs, qs.org_a, doc)
+    yield SimpleNamespace(p=qs, org=qs.org_a, doc=doc, deal=_make(qs, qs.org_a, "crm_deals"))
+    _details(qs, qs.org_a, None)
+
+
+async def test_r8_a_new_quote_ends_after_the_usual_days(usual, app_engine) -> None:
+    """A member who is not an admin gets the day, and no other word of the details."""
+    made = await _quote(usual.p, usual.org, usual.deal, quote_date="2027-03-01")
+    assert made["valid_until"] == "2027-03-31"
+    assert "SECRET" not in json.dumps(made) and "validity" not in json.dumps(made)
+    assert (await _quote(usual.p, usual.org, usual.deal))["valid_until"] == "2027-04-09"
+    # What the member sends wins, and an empty date stays empty.
+    typed = await _quote(usual.p, usual.org, usual.deal, valid_until="2027-05-01")
+    assert typed["valid_until"] == "2027-05-01"
+    assert (await _quote(usual.p, usual.org, usual.deal, valid_until=None))["valid_until"] is None
+    # A save never fills it again.
+    saved = await _ok(usual.p, _member(usual.org), "PUT", f"/crm/quotes/{made['id']}",
+                      _save(made, valid_until=None))
+    assert saved["valid_until"] is None
+    # The details are of one org.
+    other = await _quote(usual.p, usual.p.org_b, _make(usual.p, usual.p.org_b, "crm_deals"))
+    assert other["valid_until"] is None
+
+
+async def test_r8_the_details_never_block_a_quote(usual, app_engine, monkeypatch) -> None:
+    from gateway import document_details as details
+
+    def with_days(days: Any) -> dict[str, Any]:
+        return {**usual.doc, "defaults": {**usual.doc["defaults"], "validity_days": days}}
+
+    for stored in (None, with_days(None), with_days(0), with_days(10**9), with_days("30"),
+                   with_days(True), {"company": "SECRET"}, ["SECRET"], "SECRET"):
+        _details(usual.p, usual.org, stored)
+        made = await _quote(usual.p, usual.org, usual.deal, {"kind": "note", "text": "Kept"})
+        assert made["valid_until"] is None and len(made["lines"]) == 1
+    _details(usual.p, usual.org, usual.doc)
+    last = await _quote(usual.p, usual.org, usual.deal, quote_date="9999-12-20")
+    assert last["valid_until"] is None
+    # A broken read keeps the transaction of the quote usable.
+    with monkeypatch.context() as broken:
+        broken.setattr(details, "_READ_SQL", "SELECT nothing FROM no_such_table WHERE :key = ''")
+        made = await _quote(usual.p, usual.org, usual.deal, {"kind": "note", "text": "Kept"})
+        assert made["valid_until"] is None and len(made["lines"]) == 1
+    monkeypatch.setattr(get_settings(), "org_document_details_orgs", "", raising=False)
+    assert (await _quote(usual.p, usual.org, usual.deal))["valid_until"] is None
+
+
+async def test_r8_the_copy_holds_the_quotes_of_a_short_last_page(
+        qs, app_engine, monkeypatch) -> None:
+    """Three quotes and a page of two. A page of one never has a short last page."""
+    from gateway.routes.crm import quotes
+
+    deal = _make(qs, qs.org_a, "crm_deals")
+    made = [await _quote(qs, qs.org_a, deal, {"kind": "note", "text": f"Note {n}"})
+            for n in range(3)]
+    monkeypatch.setattr(quotes, "COPY_PAGE", 2)
+    got = await _files(qs, _admin(qs.org_a))
+    assert sorted(q["id"] for q in got["quotes.csv"]) == sorted(q["id"] for q in made)
+    assert sorted(x["text"] for x in got["quote_lines.csv"]) == ["Note 0", "Note 1", "Note 2"]

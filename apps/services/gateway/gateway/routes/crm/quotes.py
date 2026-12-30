@@ -50,7 +50,7 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
@@ -58,7 +58,12 @@ from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from fastapi import Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from gateway.document_details import FieldSpec, clean_field
+from gateway.document_details import (
+    FieldSpec,
+    clean_field,
+    details_allowed,
+    usual_validity_days,
+)
 from gateway.routes.crm import flags, prices, quote_money
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
@@ -174,7 +179,8 @@ class LineIn(BaseModel):
 
 class QuoteIn(BaseModel):
     """The body of a new quote. ``idem_key`` is a new id for each press of "Make a
-    quote". With no ``quote_date``, the quote is of today."""
+    quote". With no ``quote_date``, the quote is of today. With no key ``valid_until``,
+    the server fills it (:func:`_usual_end`). An explicit null stays null."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -259,6 +265,20 @@ def _party(raw: PartyIn, path: str) -> dict[str, str]:
 def _check_days(quote_date: date, valid_until: date | None) -> None:
     if valid_until is not None and valid_until < quote_date:
         raise _refused(422, "quote_days", DAYS_TEXT, "valid_until")
+
+
+async def _usual_end(db: Any, day: date) -> date | None:
+    """The day that a new quote of *day* ends: *day* plus the usual validity of the
+    company details (OI-6a). Only this day leaves the details, because a member who is
+    not an admin may not read them. None off ``ORG_DOCUMENT_DETAILS_ORGS``, with no
+    validity set, and for each fault, so the details never block a quote."""
+    if not details_allowed(_org()):
+        return None
+    days = await usual_validity_days(db)
+    try:
+        return None if days is None else day + timedelta(days=days)
+    except OverflowError:
+        return None
 
 
 def _checked_line(line: LineIn, at: str, *, admin: bool) -> _Line:
@@ -626,9 +646,11 @@ async def create_quote(
                                f"A deal has at most {MAX_QUOTES} quotes. Delete one first.")
             lines = await _fill(db, user, currency, checked, body.lines, {})
             _check_size(lines)
+            until = (body.valid_until if "valid_until" in body.model_fields_set
+                     else await _usual_end(db, day))
             made = (await db.execute(text(_INSERT_SQL), {
                 **args, "version": n.last + 1, "currency": currency, "day": day,
-                "until": body.valid_until, "bill": json.dumps(bill), "ship": json.dumps(ship),
+                "until": until, "bill": json.dumps(bill), "ship": json.dumps(ship),
                 "who": actor(user).lower()})).scalar()
         if made is None and (old is None or str(old.deal_id) != found):
             raise _refused(409, "idem_key_used", "This key made a quote of another deal. "

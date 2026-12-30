@@ -23,7 +23,8 @@ lock and an ``If-Match`` time.
    the default on a fault, and an empty form that is saved wipes the details.
 3. No HTTP route gives the details to a member who is not an admin. The one
    route file is ``routes/document_details.py``. The PDF route of a quote calls
-   :func:`printable_details` in this process.
+   :func:`printable_details` in this process. One number leaves the module:
+   :func:`usual_validity_days` gives the day that a new quote ends, and nothing else.
 
 **The write.** :func:`save_details` takes the whole document. ``if_match`` is the
 ``updated_at`` of the read that the admin edits, and None means "the read found
@@ -42,10 +43,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from acb_common import get_logger
 from acb_common.app_manifests.crm_objects import PRICE_CURRENCIES
 from sqlalchemy import text
 
 from gateway.places_data import GSTIN_STATES, STATE_NAME
+
+_log = get_logger("gateway.document_details")
 
 #: The key in ``org_settings``. ⚠️ The ONE place that names it.
 SETTING_KEY = "document_details"
@@ -483,6 +487,23 @@ async def printable_details(db: Any) -> dict[str, Any]:
     premises = [{**one, "state_name": STATE_NAME.get(one["state"], "")}
                 for one in doc["premises"]]
     return {**doc, "premises": premises}
+
+
+async def usual_validity_days(db: Any) -> int | None:
+    """How many days a quote of the bound org stays valid, for the first
+    ``valid_until`` of a new quote (CRX 10g-2). None when the admin set none.
+
+    It gives the number alone, so a member who makes a quote learns no other
+    detail. It never raises: a fault of the read or of the stored value gives None,
+    and the savepoint keeps the transaction of the quote usable. The log names the
+    class of the fault only."""
+    try:
+        async with db.begin_nested():
+            days = (await read_details(db)).doc["defaults"][VALIDITY.name]
+    except Exception as exc:
+        _log.warning("document_details.validity_unread", error=type(exc).__name__)
+        return None
+    return days if days is not None and 1 <= days <= MAX_VALIDITY_DAYS else None
 
 
 # ── The flag, and the choices of the form ───────────────────────────────────

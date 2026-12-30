@@ -599,3 +599,33 @@ def test_each_statement_names_the_bound_org() -> None:
         want = f"VALUES ({store._BOUND_ORG}, :key" if name == "_INSERT_SQL" else \
             f"WHERE organization_id = {store._BOUND_ORG} AND key = :key"
         assert want in sql, name
+
+
+# ── The usual validity, for a new quote (CRX 10g-2) ─────────────────────────
+
+
+class SavepointDB(FakeDB):
+    """:class:`FakeDB` with the savepoint that the read opens."""
+
+    def begin_nested(self) -> Any:
+        return contextlib.nullcontext()
+
+
+@pytest.mark.parametrize("stored,expected", [
+    ({"defaults": {"validity_days": 30}}, 30), ({"defaults": {"validity_days": 1}}, 1),
+    ({"defaults": {"validity_days": store.MAX_VALIDITY_DAYS + 1}}, None),
+    ({"defaults": {"validity_days": 0}}, None), ({"defaults": {"validity_days": None}}, None), (None, None),
+])
+async def test_the_usual_validity_is_one_number(stored: Any, expected: int | None) -> None:
+    doc = None if stored is None else _doc(**stored)
+    assert await store.usual_validity_days(SavepointDB(doc)) == expected
+
+
+@pytest.mark.parametrize("db", [
+    SavepointDB(_doc(), fail="SELECT"), SavepointDB({"company": SECRET}), SavepointDB(SECRET),
+])
+async def test_a_fault_of_the_details_gives_no_validity_and_leaks_nothing(
+        db: Any, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture) -> None:
+    assert await store.usual_validity_days(db) is None
+    out = capsys.readouterr()
+    assert SECRET not in out.out + out.err + caplog.text
