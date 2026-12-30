@@ -13,8 +13,9 @@
  */
 import InstallWords from "@/components/studio/InstallWords";
 import PackageLifetimeMenu from "@/components/studio/PackageLifetimeMenu";
+import { SHARE_ON } from "@/lib/studio/shareFlag";
 
-export default function AppInstallBar({ pkg, purpose, labels, lifetime = true }: {
+export default function AppInstallBar({ pkg, purpose, labels, lifetime = true, share = SHARE_ON }: {
   pkg: string;
   /** The line that the manifest states for the app. */
   purpose?: string | null;
@@ -22,10 +23,12 @@ export default function AppInstallBar({ pkg, purpose, labels, lifetime = true }:
   labels?: Record<string, string>;
   /** False for the floor view, which draws no end date. */
   lifetime?: boolean;
+  /** The window "Who can use this app" shares the app, so no install button shows (SHARE-3a-2b). */
+  share?: boolean;
 }) {
   return (
     <>
-      <InstallWords pkg={pkg} scope="org" purpose={purpose} labels={labels} />
+      {share ? null : <InstallWords pkg={pkg} scope="org" purpose={purpose} labels={labels} />}
       {lifetime ? <PackageLifetimeMenu pkg={pkg} /> : null}
     </>
   );

@@ -24,6 +24,8 @@ export interface ObjectCan {
   noNew: readonly string[];
   /** What a newer publish stops: each act (`read`), or the writes (`write`). Null for nothing. Absent when the gateway is older than this mark. */
   changed?: "read" | "write" | null;
+  /** No role changes a record of the app, because it reads CRM records, tasks or another app (SHARE-3a-2b). Absent for no. */
+  core?: true;
 }
 
 export type MemberCan = Readonly<Record<string, ObjectCan>>;
@@ -49,8 +51,8 @@ const WRITE = /^object:([a-z][a-z0-9_]{0,47})\.(create|update|delete)$/;
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const names = (v: unknown): string[] | null => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : null);
 
-/** Read `package.can`. No key gives undefined. An entry that does not read gives no verb. */
-export function parseCan(raw: unknown): MemberCan | undefined {
+/** Read `package.can`. No key gives undefined. An entry that does not read gives no verb. `core` is `package.core`, and it goes on each entry, so each reader of the words has it. */
+export function parseCan(raw: unknown, core = false): MemberCan | undefined {
   if (raw === undefined || raw === null) return undefined;
   const out: Record<string, ObjectCan> = {};
   for (const [name, one] of Object.entries(isObject(raw) ? raw : {})) {
@@ -59,7 +61,7 @@ export function parseCan(raw: unknown): MemberCan | undefined {
     // With no list of closed keys, a write could send one. So the entry gives the reads only.
     const verbs = (names(o.verbs) ?? []).filter((v) => closed !== null || v === "list" || v === "get");
     out[name] = { verbs, closed: closed ?? [], unread: names(o.unread), noNew: names(o.no_new) ?? [],
-      ...(o.changed === null || o.changed === "read" || o.changed === "write" ? { changed: o.changed } : {}) };
+      ...(o.changed === null || o.changed === "read" || o.changed === "write" ? { changed: o.changed } : {}), ...(core ? { core: true as const } : {}) };
   }
   return out;
 }
@@ -156,8 +158,9 @@ export function readOnlyWords(who: Rights, object?: string): string {
   }
   const all = Object.values(who.can);
   const changed = all.filter((o) => o.changed);
-  if (object || changed.length === 0) return NO_ROLE_SENTENCE;
-  return changed.length === all.length ? APP_UPDATE_SENTENCE : readSomeSentence(changed.some((o) => o.changed === "read"));
+  const core = all.some((o) => o.core);
+  if (object || changed.length === 0) return core ? READ_ONLY_SENTENCE : NO_ROLE_SENTENCE;
+  return changed.length === all.length ? APP_UPDATE_SENTENCE : readSomeSentence(changed.some((o) => o.changed === "read"), core);
 }
 
 /** The words of a refusal for this member. The door gives the owner sentence for `read_only`, and it does not know `can`. */

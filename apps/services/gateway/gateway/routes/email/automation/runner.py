@@ -19,7 +19,7 @@ from gateway.routes.email.account_ref import resolve_account_filter
 # senders, rules) and the tests address these through the runner seam, and the
 # apply loop below calls them via this module's namespace — so a test patching
 # ``runner.apply_label`` still intercepts every caller.
-from gateway.routes.email.automation import mark_done, rule_once
+from gateway.routes.email.automation import mark_done, notify_flag, rule_once
 from gateway.routes.email.automation.actions import (  # noqa: F401
     _apply_rule_actions,
     _email_looks_sensitive,
@@ -1730,6 +1730,7 @@ async def _apply_matches(
 
 async def _stamp_processed_watermark(
     db: Any, message_id: Any, *, provider: Any, dry_run: bool = False,
+    notice: notify_flag.Flag | None = None,
 ) -> None:
     """Mark a message rules-processed — the guarded write every apply path shares.
 
@@ -1739,8 +1740,19 @@ async def _stamp_processed_watermark(
     burns it forever. That is exactly what an expired refresh token used to do:
     one scheduler tick with a failed ``authenticate()`` marked 50 emails
     processed, applied nothing, and they were never looked at again.
+
+    WN-5: *notice* is the answer of the notice question. The same UPDATE stores
+    it. With None the statement is the one of before.
     """
     if dry_run or provider is None:
+        return
+    if notice is not None:
+        await db.execute(text(
+            "UPDATE email_messages SET rules_processed_at = now(), "
+            "rules_held_back_at = NULL, notify_answer = :notify_answer, "
+            "notify_reason = :notify_reason, notify_asked_at = now() WHERE id = :id"
+        ), {"id": str(message_id), "notify_answer": notice.answer,
+            "notify_reason": notice.reason})
         return
     await db.execute(text(
         "UPDATE email_messages SET rules_processed_at = now(), "
@@ -2100,6 +2112,7 @@ def _classify_unavailable(account_id: str, r: Any, exc: Exception) -> None:
 async def _project_and_stamp(
     db: Any, provider: Any, account_id: str, r: Any,
     matches: list[dict[str, Any]], *, dry_run: bool, projected_threads: set[str],
+    notice: notify_flag.Flag | None = None,
 ) -> LabelStep | None:
     """The tail of the last block of a mail in :func:`_run_rules_job`: the
     Reply Zero projection of the thread, then the watermark stamp. It makes no
@@ -2113,7 +2126,7 @@ async def _project_and_stamp(
     status_last = mark_done.mark_done_on()
     if status_last:
         await _stamp_processed_watermark(
-            db, r.id, provider=provider, dry_run=dry_run)
+            db, r.id, provider=provider, dry_run=dry_run, **_notice_kw(notice))
     # Reply Zero: project this thread's status from the matched
     # rule (latest message per thread only). Read-only of the
     # mailbox — runs even when the provider failed to
@@ -2144,8 +2157,14 @@ async def _project_and_stamp(
     # the helper).
     if not status_last:
         await _stamp_processed_watermark(
-            db, r.id, provider=provider, dry_run=dry_run)
+            db, r.id, provider=provider, dry_run=dry_run, **_notice_kw(notice))
     return step
+
+
+def _notice_kw(notice: notify_flag.Flag | None) -> dict[str, Any]:
+    """The keyword of a notice answer for the stamp. With none, the call keeps
+    its old arguments (WN-5)."""
+    return {} if notice is None else {"notice": notice}
 
 
 def _acting(matches: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -2189,7 +2208,7 @@ async def _plan_split(
 async def _write_in_block(
     db: Any, provider: Any, r: Any, frm: dict[str, Any], email: dict[str, str],
     matches: list[dict[str, Any]], opts: dict[str, Any],
-    projected_threads: set[str],
+    projected_threads: set[str], mail: notify_flag.MailNotify | None = None,
 ) -> tuple[SenderPin | None, LabelStep | None]:
     """A mail of the rules job on which nothing acts: its log, its projection
     and its stamp, in one block. ``_apply_matches`` gets no provider, so nothing
@@ -2200,13 +2219,15 @@ async def _write_in_block(
     pin = await _apply_matches(db, None, r, frm, email, logged, **opts)
     return pin, await _project_and_stamp(
         db, provider, opts["account_id"], r, matches,
-        dry_run=opts["dry_run"], projected_threads=projected_threads)
+        dry_run=opts["dry_run"], projected_threads=projected_threads,
+        **_notice_kw(notify_flag.stamp_of(mail)))
 
 
 async def _apply_split(
     run: RuleRun | None, moved: list[MovedOut], mailbox: Mailbox, r: Any,
     frm: dict[str, Any], email: dict[str, str], matches: list[dict[str, Any]],
     opts: dict[str, Any], projected_threads: set[str],
+    mail: notify_flag.MailNotify | None = None,
 ) -> tuple[SenderPin | None, LabelStep | None]:
     """One mail of the rules job after its plan block (EM-T4a-3 PR 4a): the
     acts with no session open, then ONE final block. The audit rows, the
@@ -2232,7 +2253,7 @@ async def _apply_split(
         return await own_block(partial(
             _write_in_block, provider=mailbox.provider, r=r, frm=frm,
             email=email, matches=matches, opts=opts,
-            projected_threads=projected_threads))
+            projected_threads=projected_threads, mail=mail))
     try:
         pin = await _apply_matches(
             None, mailbox.provider, r, frm, email, matches, run=run, **opts)
@@ -2248,7 +2269,8 @@ async def _apply_split(
         await run.end(db)
         return await _project_and_stamp(
             db, mailbox.provider, run.account_id, r, matches,
-            dry_run=False, projected_threads=projected_threads)
+            dry_run=False, projected_threads=projected_threads,
+            **_notice_kw(notify_flag.stamp_of(mail, run)))
 
     step = await own_block(_end)
     if run.hold_unread:
@@ -2374,6 +2396,11 @@ async def _run_rules_job(
         # The provider authenticates with NO session open.
         mailbox = await _rules_job_mailbox(account_id, acc)
         provider = mailbox.provider if mailbox else None
+        # WN-5: None while `email.notify` is off, in each manual run and for a
+        # shared mailbox. Each `notify_flag` step below then does nothing.
+        notices = await notify_flag.start_job(
+            auto=user_email == _SCHEDULER and not dry_run,
+            account_id=account_id, owner=account_user, provider=provider)
 
         # Reply Zero (unified): project each thread's reply status from the rule
         # the engine matched. Rows are newest-first, so the first message seen per
@@ -2406,18 +2433,22 @@ async def _run_rules_job(
                     plan = await read_classification(
                         db, account_id, r, email,
                         multi_rule=multi_rule, resolve=not dry_run)
+                    mail = await notify_flag.plan(notices, db, r, email)
                     # Fail closed: this raises when a reader swallowed a failed statement.
                     await db.execute(text("SELECT 1"))
                 # PR-B3: in `on`, the status-first ask runs with NO block
                 # open, before the rule match. "Undecided" raises here.
-                status = await rz.ask_status_first(plan.first)
+                # WN-5: the notice question rides on the first ask that runs.
+                status = await rz.ask_status_first(
+                    notify_flag.on_status_first(mail, plan.first))
                 # EM-T16 PR-B: when the status decides the thread, the rule
                 # match is not asked. The APPLIED line of the status rule is
                 # its History, and the skip writes no line of its own.
                 skipped = rz.skip_rule_match(
                     plan.first, status, account_id=account_id, job="runner")
                 # Multi-rule applies every match; otherwise the single best.
-                asked = [] if skipped else await ask_rule_match(plan.match)
+                asked = [] if skipped else await ask_rule_match(
+                    notify_flag.on_match(mail, plan.match))
                 # Task 6997: a rule that only tells the member runs beside the
                 # rule that wins, and beside the status of a conversation.
                 told = await ask_tells(plan.tells, filed=skipped or bool(asked))
@@ -2433,8 +2464,10 @@ async def _run_rules_job(
                                 move_keys=rz.status_move_keys(plan))
                             # Fail closed, as at the end of Block R.
                             await db.execute(text("SELECT 1"))
-                        status = await rz.ask_job_status(seen)
+                        status = await rz.ask_job_status(
+                            notify_flag.on_status(mail, seen))
                         memo[r.thread_id] = status
+                await notify_flag.ask_alone(mail)
                 # Block W: ONE block, where the per-row commit used to land.
                 # With no rule that acts, the log, the projection and the
                 # stamp commit together. A rule that acts makes it the plan
@@ -2466,11 +2499,11 @@ async def _run_rules_job(
                     if not split:
                         pin, step = await _write_in_block(
                             db, provider, r, frm, email, matches, opts,
-                            projected_threads)
+                            projected_threads, mail)
                 if split:
                     pin, step = await _apply_split(
                         run, moved, mailbox, r, frm, email, matches, opts,
-                        projected_threads)
+                        projected_threads, mail)
                 # The labels of the thread, with no session open. Never raises.
                 await settle_step(mailbox, step)
                 # After the last block commits, and before the next row reads

@@ -40,6 +40,8 @@ export interface CardPerson {
   roles: readonly string[] | null;
   canSave: boolean | null;
   canDelete: boolean | null;
+  /** No role changes a record for this person, because the app reads CRM records, tasks or another app. */
+  core: boolean;
   /** A share: the share is there already, the way of now, and the way after. */
   shared: boolean;
   opens: Way | null;
@@ -59,6 +61,8 @@ export interface Card {
   version: number | null;
   paused: boolean;
   hash: string | null;
+  /** The app reads records of another app. False also for a gateway that does not say it. */
+  readsApps: boolean;
   person: CardPerson | null;
 }
 
@@ -92,7 +96,7 @@ function readPerson(p: unknown, act: Act, paused: boolean): CardPerson | null {
     : typeof p.active !== "boolean" || typeof p.named_role !== "boolean" || !("user_id" in p) || (!paused && (!lost || !back))) return null;
   return {
     email: p.email, name: text(p.name), hasStudio: p.has_studio, guest: p.guest,
-    roles: paused ? null : roles, canSave: paused ? null : p.can_save === true, canDelete: paused ? null : p.can_delete === true,
+    roles: paused ? null : roles, canSave: paused ? null : p.can_save === true, canDelete: paused ? null : p.can_delete === true, core: p.core === true,
     shared: p.shared === true, opens, gets, id: text(p.user_id), active: act === "share" || p.active === true, keeps, namedRole: p.named_role === true,
     lost: paused ? null : lost, back: paused ? null : back,
   };
@@ -103,7 +107,7 @@ export function parseCheck(raw: unknown, act: Act): Card | null {
   if (!isObject(raw) || raw.act !== act || typeof raw.paused !== "boolean" || !Array.isArray(raw.asked) || raw.asked.length !== 1) return null;
   const [row] = raw.asked as unknown[];
   if (!isObject(row) || !Array.isArray(row.people)) return null;
-  const base = { act, version: whole(raw.version), paused: raw.paused };
+  const base = { act, version: whole(raw.version), paused: raw.paused, readsApps: raw.reads_apps === true };
   if (row.result === "none") return { ...base, hash: null, person: null };
   const person = row.result === "one" && row.people.length === 1 ? readPerson(row.people[0], act, raw.paused) : null;
   if (!person || typeof raw.share_hash !== "string" || !HASH.test(raw.share_hash)) return null;
@@ -118,7 +122,14 @@ export const personName = (p: { name: string | null; email: string }): string =>
 /** The title of the card. */
 export const cardTitle = (act: Act, name: string): string => (act === "share" ? `Share the app with ${name}?` : `Remove your share with ${name}?`);
 
-const teamName = (team: string | null): string => (team?.trim() ? `the team ${shown(team)}` : "a team with no name");
+/** Nobody but the owner changes a record of an app that reads outside records. */
+export const CORE_CARD_LINE = "Nobody but you can change records in this app, because it reads CRM records, tasks or the records of another app.";
+/** The app reads another app, and a role here opens nothing there. */
+export const READS_APPS_LINE = "This app also shows records of another app. A person sees those screens only with access to that app too.";
+
+export const teamName = (team: string | null): string => (team?.trim() ? (team === GONE_TEAM ? "a team that is gone" : `the team ${shown(team)}`) : "a team with no name");
+/** The name that `audience._install_name` of the server gives for a team that is gone. It is no name, so "the team" does not go before it. */
+const GONE_TEAM = "A team that is gone";
 
 /** How a person gets the app, as the end of a sentence. */
 function wayWords(way: Way, live: number | null): string {
@@ -145,6 +156,7 @@ export interface Fact {
 function rightsWords(p: CardPerson, on: boolean | null): Fact[] {
   if (p.roles === null || on === null) return [];
   if (!on) return [{ words: `${p.hasStudio ? "This person" : "With AI Studio, this person"} can look at the app. Only you can add, change or delete its records.` }];
+  if (p.core) return [{ words: CORE_CARD_LINE }, ...(p.roles.length > 0 ? [] : [{ words: `This person has no role, so some records can stay hidden. You give a role under "${ROLES_TAB}".` }])];
   if (p.roles.length === 0) {
     return [{ words: `This person has no role, so cannot add, change or delete records. Some records can stay hidden too. You give a role under "${ROLES_TAB}".` }];
   }
@@ -216,6 +228,7 @@ export function cardNotes(card: Card): string[] {
   const who = card.person?.hasStudio === false ? "With AI Studio, this person" : "This person";
   return [
     ...(front ? [] : [`${who} gets each new version when you publish it. If a new version holds program code, somebody must approve it first. The app may not run for this person until then.`]),
+    ...(card.readsApps ? [READS_APPS_LINE] : []),
     `${who} sees real records only, and not your sample rows.`,
     `${quiet} Tell this person yourself.`,
   ];

@@ -207,6 +207,8 @@ class RuleRun:
     #: The cold check that this mail needs (``senders.ColdCheck``), or None.
     #: No rule matched the mail then (PR 5, item 9).
     cold: Any = None
+    #: True when that check found a cold mail (WN-5: it stores no notice).
+    cold_found: bool = False
 
     def __post_init__(self) -> None:
         self._stored = self.pmid

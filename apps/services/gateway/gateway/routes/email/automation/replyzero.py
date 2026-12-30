@@ -70,34 +70,12 @@ def _addr_dict(raw: Any) -> dict:
     return raw if isinstance(raw, dict) else json.loads(raw or "{}")
 
 
-#: The guard of a status write after a model call (WS-17 EM-T4a-2 item 6).
-#: A row of the thread that is newer than the newest stored ``received_at``
-#: that the read step saw (``:seen``) voids the write. Three kinds of row
-#: never void it:
-#:
-#: - a row in ``sent`` or ``drafts``. The sent copy of the member's own reply
-#:   started the recompute, so it is not news.
-#: - a row with a NULL ``received_at``.
-#: - a tie: a row with the same ``received_at`` as ``:seen``.
-#:
-#: When the read saw no row with a date, ``:seen`` is NULL, and any dated row
-#: is newer. That is the order of ``build_thread_context``
-#: (``ASC NULLS FIRST``).
-_NO_NEWER_MAIL_SQL = """NOT EXISTS (
-               SELECT 1 FROM email_messages m
-                WHERE m.account_id = CAST(:aid AS uuid) AND m.thread_id = :tid
-                  AND m.received_at IS NOT NULL
-                  AND (CAST(:seen AS timestamptz) IS NULL
-                       OR m.received_at > CAST(:seen AS timestamptz))
-                  AND LOWER(COALESCE(m.folder, '')) NOT IN ('sent', 'drafts'))"""
-
-
 def _draft_sql(alias: str) -> str:
     """The SQL test "this row is a draft" (task 7164).
 
     A draft is no message of the thread. A save gives it the time of the save,
     so it reads as the newest row, and as a reply of the owner that nobody got.
-    The backfill and the status question leave it out.
+    The backfill, the status question and the guard of the write leave it out.
 
     A discard on Outlook and IMAP moves the row to the trash, and it keeps that
     time. ``draft_kind`` is set on each draft that Metorite writes, so such a
@@ -107,6 +85,30 @@ def _draft_sql(alias: str) -> str:
     folder = f"LOWER(COALESCE({alias}.folder, ''))"
     return (f"({folder} = 'drafts' OR ({folder} = 'trash' "
             f"AND {alias}.draft_kind IS NOT NULL))")
+
+
+#: The guard of a status write after a model call (WS-17 EM-T4a-2 item 6).
+#: A row of the thread that is newer than the newest stored ``received_at``
+#: that the read step saw (``:seen``) voids the write. Three kinds of row
+#: never void it:
+#:
+#: - a row in ``sent``, or a draft (:func:`_draft_sql`). The sent copy of the
+#:   member's own reply started the recompute, so it is not news. The read step
+#:   leaves out the drafts, so ``:seen`` can be older than a discarded one.
+#: - a row with a NULL ``received_at``.
+#: - a tie: a row with the same ``received_at`` as ``:seen``.
+#:
+#: When the read saw no row with a date, ``:seen`` is NULL, and any dated row
+#: is newer. That is the order of ``build_thread_context``
+#: (``ASC NULLS FIRST``).
+_NO_NEWER_MAIL_SQL = f"""NOT EXISTS (
+               SELECT 1 FROM email_messages m
+                WHERE m.account_id = CAST(:aid AS uuid) AND m.thread_id = :tid
+                  AND m.received_at IS NOT NULL
+                  AND (CAST(:seen AS timestamptz) IS NULL
+                       OR m.received_at > CAST(:seen AS timestamptz))
+                  AND LOWER(COALESCE(m.folder, '')) <> 'sent'
+                  AND NOT {_draft_sql("m")})"""
 
 
 async def _upsert_thread_status(
@@ -984,6 +986,7 @@ async def _decide_thread_status(
     account_id: str | None, message_id: str | None, member: str | None,
     move_keys: frozenset[str] = frozenset(),
     approval: approval_ask.Ask | None = None,
+    rider: decide_features.Rider | None = None,
 ) -> tuple[str, bool]:
     """The thread status in ``on``: the ``decide`` answer decides.
 
@@ -1012,7 +1015,7 @@ async def _decide_thread_status(
             approval=approval),
         read=lambda decision: _read_status(
             decision, user_sent_last, move_keys, approval=approval),
-        member=member,
+        member=member, **decide_features.rider_kw(rider),
     )
     if verdict is None:
         raise DecisionUnavailable("decide gave no thread status")
@@ -1028,6 +1031,7 @@ async def _llm_determine_thread_status(
     member: str | None = None,
     move_keys: frozenset[str] = frozenset(),
     approval: approval_ask.Ask | None = None,
+    rider: decide_features.Rider | None = None,
 ) -> tuple[str, bool]:
     """Determine an email thread's status from the user's perspective — a faithful
     port of inbox-zero's aiDetermineThreadStatus.
@@ -1061,7 +1065,8 @@ async def _llm_determine_thread_status(
             thread_messages, user_email, about,
             user_sent_last=user_sent_last, corrections=corrections,
             account_id=account_id, message_id=message_id, member=member,
-            move_keys=move_keys, **approval_ask.carry(approval))
+            move_keys=move_keys, **approval_ask.carry(approval),
+            **decide_features.rider_kw(rider))
 
     async def _old() -> tuple[str, bool]:
         fallback = "AWAITING_REPLY" if user_sent_last else "FYI"
@@ -2338,6 +2343,9 @@ class StatusRead:
     message_id: str | None = None
     move_keys: frozenset[str] = frozenset()
     approval: approval_ask.Ask | None = None
+    #: The notice question of the mail (WN-5, ``notify_flag.on_status``). It
+    #: rides in ``on`` of ``email.thread_status`` only.
+    rider: decide_features.Rider | None = None
 
     @property
     def seen_at(self) -> Any:
@@ -2417,7 +2425,8 @@ async def ask_thread_status(read: StatusRead) -> tuple[str, bool] | None:
             thread_messages=getattr(ctx, "messages", None),
             message_id=str(last_id) if last_id is not None else None,
             member=read.member, move_keys=read.move_keys,
-            **approval_ask.carry(read.approval))
+            **approval_ask.carry(read.approval),
+            **decide_features.rider_kw(read.rider))
     except DecisionUnavailable:
         return None
 

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 __all__ = [
     "ACT_KEYS", "APP_ID_KEYS", "APP_SLUG_PREFIX", "AUTOMATIC_AGENT", "CUSTOM_APP",
-    "MODULE_KEYS", "PERSON_FEATURES", "ROLE_LABELS",
+    "HEALTH_KEYS", "MODULE_KEYS", "PEOPLE_KINDS", "PERSON_FEATURES", "ROLE_LABELS",
 ]
 
 #: The key of every app that a customer made. The name of the app never shows.
@@ -76,3 +76,20 @@ APP_ID_KEYS = frozenset({CUSTOM_APP, "app_made", "app_published", "app_shared"})
 
 #: The role labels of a person (§4.3). Until USG-4, each row holds ``unknown``.
 ROLE_LABELS = frozenset({"owner", "head", "manager", "member", "unknown"})
+
+#: The kinds of the health totals and their keys (§4.4, USG-6). ``error`` holds the
+#: values of ``failure_events.surface``. The box has a copy when it counts.
+#:
+#: ⚠️ A lead, a deal, a contact and a company are not here. No column names who made
+#: one, so nobody can say that five people are behind the count.
+HEALTH_KEYS: dict[str, frozenset[str]] = {
+    "answer": frozenset({"ok", "failed"}),
+    "error": frozenset({
+        "chat", "whatsapp", "projects_assistant", "automation", "mcp_edge", "studio", "app", "other"}),
+    "vote": frozenset({"up", "down"}),
+    "input": frozenset({"typed", "whatsapp"}),
+    "record": frozenset({"task", "crm_activity", "app_record"}),
+}
+
+#: The kinds that count acts of people. The other two measure the product.
+PEOPLE_KINDS = frozenset({"vote", "input", "record"})

@@ -54,6 +54,8 @@ export interface FileFormTabProps {
   locked: boolean;
   saving: boolean;
   live: readonly LiveObject[];
+  /** STU-MCP S3h: a publish changes a live field in place. */
+  liveEdits?: boolean;
   /** The Data form picks another object: open the form of that object. */
   onObject: (name: string) => void;
 }
@@ -87,9 +89,9 @@ export default function FileFormTab(props: FileFormTabProps) {
   );
 }
 
-function Visual({ part, manifest, onChange, locked, live, onObject }: FileFormTabProps) {
+function Visual({ part, manifest, onChange, locked, live, liveEdits, onObject }: FileFormTabProps) {
   if (part.kind === "object") {
-    return <DataTab manifest={manifest} object={part.name} onObject={onObject} onChange={onChange} live={live} locked={locked} />;
+    return <DataTab manifest={manifest} object={part.name} onObject={onObject} onChange={onChange} live={live} liveEdits={liveEdits} locked={locked} />;
   }
   if (part.kind === "view") return <ViewsTab manifest={manifest} onChange={onChange} locked={locked} only={part.name} />;
   return <PagesTab manifest={manifest} onChange={onChange} locked={locked} focusPage={part.name} only={part.name} />;

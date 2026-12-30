@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WhatsApp nudges: the shape</title>
+<style>
+@page{size:A4;margin:7mm 9mm}
+:root{--ink:#1b1d1f;--mut:#5d646b;--line:#dcdfe2;--acc:#0b6b4f;--soft:#eef6f2;--warn:#8a4b00;--wsoft:#fdf3e2}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--ink);font:13px/1.42 "Segoe UI",system-ui,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px}
+h1{font-size:25px;line-height:1.15;margin:0 0 6px;letter-spacing:-.01em}
+h2{font-size:14.5px;margin:0 0 4px;color:var(--acc)}
+p{margin:0 0 6px}
+.lead{font-size:14.5px;margin-bottom:10px}
+.now{background:var(--wsoft);border-radius:8px;padding:9px 12px;margin-bottom:13px}
+.now b{color:var(--warn)}
+.row{display:grid;grid-template-columns:262px 1fr;gap:20px;margin-bottom:13px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-bottom:13px}
+.phone{background:#e9e2d8;border-radius:14px;overflow:hidden;align-self:start}
+.phone header{background:#0b6b4f;color:#fff;padding:8px 12px;font-weight:600;font-size:13px}
+.phone header small{display:block;font-weight:400;font-size:11px}
+.msg{background:#fff;border-radius:9px;margin:10px;padding:8px 10px;font-size:12.5px}
+.msg .btn{border-top:1px solid #e6e6e6;color:#0a6fc2;text-align:center;padding:6px 0 2px;margin-top:6px}
+.msg .btn+.btn{margin-top:4px}
+.me{background:#d9f5cf;margin-left:70px}
+ol,ul{margin:0;padding-left:18px}li{margin-bottom:3px}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{text-align:left;vertical-align:top;padding:4px 8px 4px 0;border-bottom:1px solid var(--line)}
+th{color:var(--mut);font-weight:600;font-size:12px}
+.q{background:var(--soft);border-radius:8px;padding:10px 12px}
+.sec{margin-bottom:13px}
+.mut{color:var(--mut)}
+@media(max-width:720px){.row,.two{grid-template-columns:1fr}.sec{overflow-x:auto}main{padding:16px}}
+@media print{main{padding:0;max-width:none}body{font-size:9.9px;line-height:1.28}h1{font-size:20px}h2{font-size:12.4px}.lead{font-size:11.8px;margin-bottom:7px}table{font-size:9.7px}th{font-size:10px}.msg{font-size:9.7px;margin:6px;padding:6px 8px}.row,.two,.sec,.now{margin-bottom:6px}.row{grid-template-columns:205px 1fr;gap:15px}.two{gap:15px}td,th{padding-top:1.8px;padding-bottom:1.8px}li{margin-bottom:1px}p{margin-bottom:4px}.now,.q,.phone,.phone header{-webkit-print-color-adjust:exact;print-color-adjust:exact}.now,.q{padding:6px 10px}}
+</style></head><body><main>
+
+<h1>WhatsApp nudges that bring people back to Metorite</h1>
+<p class="lead">Each person gets a few WhatsApp messages a day about things that truly need them. Each message names one item, and its link opens that item in Metorite. Each person turns it on or off, in the app or by asking the chat.</p>
+
+<div class="now"><b>Today it reaches nobody.</b> Much of the engine is built: a morning brief, a daily limit, quiet hours and a WhatsApp chat. But a wrong setting blocks every company, and the last message went out on 29 October. The sender is still Meta's test number. Of 58 user accounts, 5 have a linked phone.</div>
+
+<div class="row">
+<div class="phone"><header>Acme Tools<small>Business account</small></header>
+<div class="msg">Hi Priya, an email needs you today.<br><b>Ravi, Bharat Steel:</b> wants your approval of the revised quote by 5 pm.
+<div class="btn">Open in Metorite</div><div class="btn">Remind me later</div><div class="btn">Fewer like this</div></div>
+<div class="msg me">What else is due today?</div>
+<div class="msg">Two tasks are due: the Bharat Steel drawing and the stock count.</div>
+</div>
+<div>
+<h2>How it works</h2>
+<ol>
+<li><b>An app notices something.</b> Email, tasks, approvals, calendar and CRM each raise a flag.</li>
+<li><b>One gate decides.</b> It picks now, the morning brief, or only in the app. It holds the limit of 3 a day and the quiet hours.</li>
+<li><b>Two notifications go out:</b> WhatsApp and the normal app notification. WhatsApp stays silent if the person already saw the item.</li>
+<li><b>The link opens the exact item,</b> in the right company, ready to act on.</li>
+<li><b>Each tap teaches it.</b> "Fewer like this" lowers that kind for that person.</li>
+</ol>
+<h2 style="margin-top:9px">What email learns to flag</h2>
+<p>The email model already sorts each new email. We add one question: <b>should this person know now, in the brief, or not at all?</b> It also gives the reason:</p>
+<p>someone waits for you · a deadline today · money in or late · an unhappy customer · an approval · a changed meeting · an account or security problem.</p>
+<p>This also catches email that needs no reply, such as a failed payment. Newsletters, cold email and login codes never go to WhatsApp.</p>
+</div></div>
+
+<div class="sec"><h2>Every setting works in the app and in the chat</h2>
+<table><tr><th style="width:25%">Setting</th><th style="width:37%">Choices</th><th>What a person can say to the chat</th></tr>
+<tr><td>WhatsApp messages</td><td>On or off. Off until the person says yes</td><td>"Stop sending me WhatsApp messages"</td></tr>
+<tr><td>What may reach me</td><td>For each kind: WhatsApp, app, both, or neither</td><td>"Only customer emails and approvals on WhatsApp"</td></tr>
+<tr><td>How much and when</td><td>Daily limit, quiet hours, brief time, pause</td><td>"Pause until tomorrow" · "Send my brief at 8"</td></tr>
+<tr><td>Privacy</td><td>Show the sender and reason, or only "an email needs you"</td><td>"Hide details on WhatsApp"</td></tr>
+<tr><td>My number</td><td>Link, change or remove</td><td>"Link my WhatsApp" gives a link to tap</td></tr>
+<tr><td>Company (admin)</td><td>Company switch, sender number, invite everyone</td><td>"Invite the team to WhatsApp"</td></tr></table>
+<p style="margin-top:5px">Replying STOP on WhatsApp always works too.</p></div>
+
+<div class="two">
+<div><h2>Everyone's number</h2>
+<p>An admin invites the team. Each person taps a link and sends one ready message, which proves that the phone is theirs. A number that an admin typed can carry an invite, but it never gives access to company data.</p>
+<h2>Chat on WhatsApp</h2>
+<p>A linked person can already ask about their day, tasks, calendar and company data. Next come voice notes and photos. Changes need a Confirm tap. Meta bans general AI assistants there, so it answers only about the company's work.</p></div>
+<div><h2>More nudges worth sending</h2>
+<ul><li>The morning brief, and an optional end-of-day note</li>
+<li>A task given to you, or a colleague blocked by you</li>
+<li>An approval, or a question from an AI agent</li>
+<li>A meeting soon, with a short preparation note</li>
+<li>A deal gone quiet, or a promise you made that is due</li></ul>
+<h2 style="margin-top:6px">From WhatsApp to the home screen</h2>
+<p>After a few visits from links, Metorite offers "Add to home screen", then app notifications. After that, it offers to keep WhatsApp for urgent items only.</p></div>
+</div>
+
+<div class="sec"><h2>Two rules from Meta shape this</h2>
+<p><b>"We miss you" messages count as marketing.</b> They cost much more, so each nudge must be about a real item of that person. <b>Replies are no longer all free.</b> Since 1 October 2026, a number gets 1,000 free replies a month, and Meta charges for each notification.</p></div>
+
+<div class="sec"><h2>Order of work: each step ends in something you can try</h2>
+<table>
+<tr><td style="width:19%"><b>0. Make it live</b></td><td>Fix the setting, get a real number, approve the message formats, and check who gets alerts for a shared mailbox. <b>You get your own brief on WhatsApp.</b></td></tr>
+<tr><td><b>1. People and control</b></td><td>Invites, yes and STOP, all settings in the app and the chat, and links to the exact item. <b>Your team turns it on.</b></td></tr>
+<tr><td><b>2. Important email</b></td><td>The new email question runs silently for a week. You check its choices, and then it sends. <b>A key email reaches your phone.</b></td></tr>
+<tr><td><b>3. Company numbers</b></td><td>Nudges come from the company's own number. Voice notes and photos work. <b>One customer runs on its own number.</b></td></tr>
+<tr><td><b>4. Move to the app</b></td><td>The home screen offer and app notifications. <b>We compare visits before and after.</b></td></tr></table>
+<p style="margin-top:5px"><b>We measure:</b> messages opened, people who come back that day, STOP replies and blocks, and home screen installs.</p></div>
+
+<div class="q"><h2>Three decisions for you</h2>
+<ol>
+<li><b>Which number sends first?</b> I recommend one official Metorite number for all companies, then each company's own in step 3. It avoids a setup at Meta for each customer. The number that companies connect today by QR code cannot send nudges: it is unofficial, and WhatsApp can block it.</li>
+<li><b>How much of an email may show on WhatsApp?</b> I recommend the sender and a one-line reason, with a switch to hide them. "An email needs you" is more private, but fewer people will open it.</li>
+<li><b>Who pays Meta when a company uses its own number?</b> I recommend the company, through its own Meta account. Metorite already agreed to pay for messages from the shared number.</li>
+</ol></div>
+</main></body></html>

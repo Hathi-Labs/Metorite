@@ -54,6 +54,7 @@ import { createHmac } from "node:crypto";
 import { NextResponse } from "next/server";
 import { auth, isAuthEnabled } from "@/auth";
 import { gatewayFetch } from "@/lib/gatewayFetch";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 // The one fetch to the gateway (H-194). It lives in its own module so that it
 // imports nothing from `@/auth`, and its tests need no session.
@@ -375,8 +376,8 @@ export async function proxyToGateway(
   const body = await res.text();
   return new Response(body, {
     status: res.status,
-    headers: {
+    headers: fileHeaders({
       "Content-Type": res.headers.get("content-type") ?? "application/json",
-    },
+    }),
   });
 }

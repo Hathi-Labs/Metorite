@@ -27,6 +27,7 @@ import { useMemberMode } from "@/lib/theme/syncAppearance";
 import Icon from "@/components/Icon";
 import Tabs from "@/components/Tabs";
 import Button from "@/components/ui/Button";
+import { SectionCard } from "@/components/ui/SectionCard";
 import { Input } from "@/components/ui/Input";
 import { useAppearanceStore, effectiveDensity } from "@/lib/theme/store";
 import { isSafeColor } from "@/lib/theme/css";
@@ -124,15 +125,14 @@ function AppearanceHeader() {
 /** The way into Settings → Assistant settings, while it has no nav pane (WS-63 PZ-7). */
 function AssistantLinkRow() {
   return (
-    <section>
-      <SectionHeading
-        title="Assistant settings"
-        description="What the assistant remembers about you and how it talks to you."
-      />
+    <SectionCard
+      title="Assistant settings"
+      description="What the assistant remembers about you and how it talks to you."
+      >
       <Button variant="secondary" size="sm" icon="Sparkles" href="/settings/assistant">
         Open Assistant settings
       </Button>
-    </section>
+    </SectionCard>
   );
 }
 
@@ -166,11 +166,10 @@ function PersonalSettings() {
 
   return (
     <div className="space-y-8">
-      <section>
-        <SectionHeading
-          title="Colour mode"
-          description="The same look, lit two ways."
-        />
+      <SectionCard
+        title="Colour mode"
+        description="The same look, lit two ways."
+        >
         <div className="flex gap-2">
           {(["dark", "light"] as const).map((m) => (
             <OptionPill
@@ -182,13 +181,12 @@ function PersonalSettings() {
             />
           ))}
         </div>
-      </section>
+      </SectionCard>
 
-      <section>
-        <SectionHeading
-          title="Density"
-          description="Scales text and spacing together. Useful on very large or very small screens."
-        />
+      <SectionCard
+        title="Density"
+        description="Scales text and spacing together. Useful on very large or very small screens."
+        >
         <div className="flex flex-wrap gap-2">
           {(Object.keys(DENSITY_SCALE) as Density[]).map((d) => (
             <OptionPill
@@ -200,13 +198,12 @@ function PersonalSettings() {
             />
           ))}
         </div>
-      </section>
+      </SectionCard>
 
-      <section>
-        <SectionHeading
-          title="Accent colour"
-          description="Overrides the primary colour. Leave on Default unless you have a reason."
-        />
+      <SectionCard
+        title="Accent colour"
+        description="Overrides the primary colour. Leave on Default unless you have a reason."
+        >
         <div className="flex flex-wrap gap-2">
           {ACCENT_PRESETS.map((preset) => (
             <button
@@ -228,7 +225,7 @@ function PersonalSettings() {
           ))}
         </div>
         <CustomAccentInput value={accent} onChange={setAccent} />
-      </section>
+      </SectionCard>
     </div>
   );
 }
@@ -252,11 +249,10 @@ function SidebarSettings() {
     setOn(next);
   };
   return (
-    <section>
-      <SectionHeading
-        title="Sidebar"
-        description="Fold the sidebar when you start to work in an app you opened from it. The button at its top opens it again."
-      />
+    <SectionCard
+      title="Sidebar"
+      description="Fold the sidebar when you start to work in an app you opened from it. The button at its top opens it again."
+      >
       <div className="flex flex-wrap gap-2">
         <OptionPill
           selected={on}
@@ -271,7 +267,7 @@ function SidebarSettings() {
           label="Keep it open"
         />
       </div>
-    </section>
+    </SectionCard>
   );
 }
 
@@ -407,11 +403,10 @@ function OrganisationSettings() {
         </div>
       )}
 
-      <section>
-        <SectionHeading
-          title="Default colour mode"
-          description="What members see before they choose for themselves."
-        />
+      <SectionCard
+        title="Default colour mode"
+        description="What members see before they choose for themselves."
+        >
         <div className="flex gap-2">
           {(["dark", "light"] as const).map((m) => (
             <OptionPill
@@ -424,13 +419,12 @@ function OrganisationSettings() {
             />
           ))}
         </div>
-      </section>
+      </SectionCard>
 
-      <section>
-        <SectionHeading
-          title="Personal overrides"
-          description="Turn off to standardise the whole company on the defaults above."
-        />
+      <SectionCard
+        title="Personal overrides"
+        description="Turn off to standardise the whole company on the defaults above."
+        >
         <OptionPill
           selected={settings.org.allowUserOverride}
           onClick={() => save({ allowUserOverride: !settings.org.allowUserOverride })}
@@ -438,7 +432,7 @@ function OrganisationSettings() {
           label={settings.org.allowUserOverride ? "Members may choose" : "Locked to default"}
           disabled={saving || !settings.orgManaged}
         />
-      </section>
+      </SectionCard>
 
       {message && (
         <p
@@ -460,15 +454,6 @@ function OrganisationSettings() {
 }
 
 // ── Shared pieces ───────────────────────────────────────────────────────────
-
-function SectionHeading({ title, description }: { title: string; description: string }) {
-  return (
-    <div className="mb-3">
-      <h2 className="text-sm font-semibold text-foreground">{title}</h2>
-      {description && <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>}
-    </div>
-  );
-}
 
 function OptionPill({
   selected,

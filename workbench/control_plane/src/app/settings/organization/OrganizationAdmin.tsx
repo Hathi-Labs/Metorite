@@ -6,7 +6,7 @@
  * Owning spec: `project-docs/specs/launch_surface.md` §6.2 · LS-6 · LS-8.
  * Also: org_access_control.md §6 · colleague_onboarding.md §6 (Requests).
  *
- * Six tabs, one surface:
+ * Seven tabs, one surface:
  *
  *   • **Members** — the roster. Invite, activate, drill into one
  *     person's access (the per-person editor at `/settings/members/[email]` is
@@ -20,6 +20,10 @@
  *     (`launch_surface.md` §12, ORG-USAGE-1). It draws only for a holder of
  *     `admin:audit:read`, and only on a 200 answer of its read, so an org that
  *     `MEMBER_USAGE_ORGS` does not hold sees no tab.
+ *   • **Company details**: what a quote prints about the company
+ *     (`organization_identity.md` §4a, OI-6a). It draws only for a holder of
+ *     `admin:settings:manage`, and never for an org that
+ *     `ORG_DOCUMENT_DETAILS_ORGS` does not hold.
  *
  * This was `/settings/members`, which now redirects here. The owner asked for
  * "Members & Roles, Seat assignments become tabs in Organisation"; ONE tab strip
@@ -59,6 +63,7 @@ import {
   splitRoster,
 } from "./lib/rosterView";
 import BrandingTab from "./BrandingTab";
+import CompanyDetailsTab from "./CompanyDetailsTab";
 import EmailTab from "./EmailTab";
 import SeatsTab from "./SeatsTab";
 import UsageTab from "./UsageTab";
@@ -73,8 +78,10 @@ import {
   WAITING_HOLD_MS,
 } from "./lib/seatWaiting";
 import { USAGE_CAPABILITY } from "./lib/usageTable";
+import { DETAILS_CAPABILITY, useDocumentDetails } from "./lib/useDocumentDetails";
 import { useUsageReport } from "./lib/useUsageReport";
 import { hasCapability } from "@/lib/access";
+import { SkeletonRows } from "@/components/ui/Skeleton";
 import type {
   AccessRequest,
   Member,
@@ -134,6 +141,8 @@ export default function OrganizationAdmin() {
   const [seatWaiting, setSeatWaiting] = useState<SeatWaiting>(NOBODY_WAITS);
   /** True after the first waiting read settled, or after its limit. */
   const [waitingSettled, setWaitingSettled] = useState(false);
+  /** The page is open for `WAITING_HOLD_MS`, so nothing waits on a slow read now. */
+  const [holdOver, setHoldOver] = useState(false);
   const [roles, setRoles] = useState<Role[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -187,18 +196,37 @@ export default function OrganizationAdmin() {
   const canReadUsage = hasCapability(access, USAGE_CAPABILITY);
   // ORG-USAGE-4b: `?start=&end=` names the range that the tab reads.
   const usage = useUsageReport(canReadUsage, tab === "usage", search);
+  // OI-6a: the same rule for the company details. The page holds the form, so a
+  // look at another tab keeps what the admin typed. Its tab waits for the usage
+  // check, so no tab moves, and never longer than the hold below.
+  const details = useDocumentDetails(hasCapability(access, DETAILS_CAPABILITY));
   const shownTab =
-    tab === "usage" && !usage.shown ? (usage.pending ? "usage" : "members") : tab;
+    tab === "usage" && !usage.shown ? (usage.pending ? "usage" : "members")
+    : tab === "company-details" && !details.shown ? (details.pending ? "company-details" : "members")
+    : tab;
   // The phone bar (MOB-12) holds Members, Requests and Invite. The page keeps
   // the other tabs in its strip, and the top Invite tool leaves. Invite hides
-  // where the page hides it: above the branding, seats, email and usage tabs.
+  // where the page hides it: above the branding, seats, email, usage and
+  // company details tabs.
   const { isMobile } = useViewMode();
   const rosterTab = !(
     shownTab === "branding" ||
     shownTab === "seats" ||
     shownTab === "email" ||
-    shownTab === "usage"
+    shownTab === "usage" ||
+    shownTab === "company-details"
   );
+  // On a phone the strip is wider than the screen. The open tab comes into view,
+  // also when a count or a tab arrives late and moves it.
+  const tabStrip = useRef<HTMLDivElement>(null);
+  const stripShape = [
+    shownTab, usage.shown, details.shown, holdOver, members.length, seatWaiting.count, queueError ? 0 : requests.length,
+  ].join();
+  useEffect(() => {
+    tabStrip.current
+      ?.querySelector('[role="tab"][aria-selected="true"]')
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [stripShape]);
   // A member who is not an admin sees the admin-only card, so no tab shows.
   const notAdmin = !access.is_admin && !loading;
   usePhoneBar({
@@ -241,7 +269,10 @@ export default function OrganizationAdmin() {
   // The notice stands above the seat rows, and a row there can release a seat at
   // once. So those rows wait for the first answer, and never longer than this.
   useEffect(() => {
-    const t = setTimeout(() => setWaitingSettled(true), WAITING_HOLD_MS);
+    const t = setTimeout(() => {
+      setWaitingSettled(true);
+      setHoldOver(true);
+    }, WAITING_HOLD_MS);
     return () => clearTimeout(t);
   }, []);
 
@@ -467,65 +498,78 @@ export default function OrganizationAdmin() {
         }
       />
 
-      <Tabs
-        variant="underline"
-        activeTab={shownTab}
-        onTabChange={setTab}
-        tabs={[
-          {
-            id: "members",
-            label: "Members & roles",
-            icon: "Users",
-            count: counts.all,
-          },
-          {
-            id: "seats",
-            label: "Seat assignments",
-            icon: "UserCheck",
-            count: seatWaiting.count || undefined,
-            note: seatWaiting.count
-              ? waitingTitle(seatWaiting.count)
-              : "Who holds a paid seat, and who is unassigned",
-          },
-          {
-            id: "branding",
-            label: "Branding",
-            icon: "Building2",
-            note: "Your logo, as every member sees it",
-          },
-          {
-            id: "requests",
-            label: "Requests",
-            icon: "DoorOpen",
-            // Only badged when there is something to answer — a permanent "0"
-            // is the kind of chrome people stop reading. When the queue failed
-            // to load there is no honest count, so the tooltip says so rather
-            // than letting an absent badge read as "nobody is waiting".
-            count: queueError ? undefined : requests.length || undefined,
-            note: queueError || "People who signed in and found no account",
-          },
-          {
-            id: "email",
-            label: "Email",
-            icon: "Mail",
-            note: "Approve Microsoft 365 for all members, and see how many connected a mailbox",
-          },
-          // ORG-USAGE-1: only on a 200 answer of the usage check (§12.7).
-          ...(usage.shown
-            ? [
-                {
-                  id: "usage",
-                  label: "Usage",
-                  icon: "Activity",
-                  note: "The counts of each member for the last 7 days",
-                },
-              ]
-            : []),
-        ].filter((t) => !(isMobile && (t.id === "members" || t.id === "requests")))}
-      />
+      <div ref={tabStrip} className="contents">
+        <Tabs
+          variant="underline"
+          activeTab={shownTab}
+          onTabChange={setTab}
+          tabs={[
+            {
+              id: "members",
+              label: "Members & roles",
+              icon: "Users",
+              count: counts.all,
+            },
+            {
+              id: "seats",
+              label: "Seat assignments",
+              icon: "UserCheck",
+              count: seatWaiting.count || undefined,
+              note: seatWaiting.count
+                ? waitingTitle(seatWaiting.count)
+                : "Who holds a paid seat, and who is unassigned",
+            },
+            {
+              id: "branding",
+              label: "Branding",
+              icon: "Building2",
+              note: "Your logo, as every member sees it",
+            },
+            {
+              id: "requests",
+              label: "Requests",
+              icon: "DoorOpen",
+              // Only badged when there is something to answer — a permanent "0"
+              // is the kind of chrome people stop reading. When the queue failed
+              // to load there is no honest count, so the tooltip says so rather
+              // than letting an absent badge read as "nobody is waiting".
+              count: queueError ? undefined : requests.length || undefined,
+              note: queueError || "People who signed in and found no account",
+            },
+            {
+              id: "email",
+              label: "Email",
+              icon: "Mail",
+              note: "Approve Microsoft 365 for all members, and see how many connected a mailbox",
+            },
+            // ORG-USAGE-1: only on a 200 answer of the usage check (§12.7).
+            ...(usage.shown
+              ? [
+                  {
+                    id: "usage",
+                    label: "Usage",
+                    icon: "Activity",
+                    note: "The counts of each member for the last 7 days",
+                  },
+                ]
+              : []),
+            // OI-6a: last, and after the usage check, so no tab moves when it arrives.
+            ...(details.shown && (!usage.pending || holdOver)
+              ? [
+                  {
+                    id: "company-details",
+                    label: "Company details",
+                    icon: "FileText",
+                    note: "What your quotes and proposals say about your company",
+                  },
+                ]
+              : []),
+          ].filter((t) => !(isMobile && (t.id === "members" || t.id === "requests")))}
+        />
+      </div>
 
       {shownTab === "members" && (
-        <div className="border-b border-border px-4 py-2.5 sm:px-6">
+        <div className="border-b border-border glass:border-(color:--frame-line) px-4 py-2.5 sm:px-6">
           <FilterPills
             items={[
               { id: "all", label: "All", count: counts.all },
@@ -574,6 +618,13 @@ export default function OrganizationAdmin() {
       <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
         {shownTab === "branding" ? (
           <BrandingTab />
+        ) : shownTab === "company-details" ? (
+          // Its own read, so it does not wait on the roster below.
+          details.shown ? (
+            <CompanyDetailsTab store={details.store} state={details.state} />
+          ) : (
+            <SkeletonRows count={6} label="Loading the company details" />
+          )
         ) : shownTab === "email" ? (
           // Its own reads, so it does not wait on the roster below.
           <EmailTab />

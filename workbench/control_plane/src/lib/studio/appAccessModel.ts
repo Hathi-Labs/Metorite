@@ -195,6 +195,8 @@ export type SubjectKind = "everyone" | "team" | "person";
 export const kindOf = (subject: string): SubjectKind =>
   (subject === EVERYONE ? "everyone" : subject.startsWith("group:") ? "team" : "person");
 
+/** Everyone, as a place that the app goes to. */
+export const EVERYONE_PLACE = "Everyone in the company";
 export const EVERYONE_LABEL = "Everyone who has this app";
 
 /** The name of a subject, and the line beside it: the address of a person, or the short name of a team. */
@@ -388,9 +390,16 @@ export function roleHits(entries: readonly DirectoryEntry[], query: string, curr
   return [...out, ...directoryHits(entries, current)];
 }
 
-/** The people of the directory, without `current`. A share with a team or with everyone is not here (SHARE-3a-2b). */
+/** The people of the directory, without `current`. A team and everyone have a field of their own ({@link placeHits}). */
 export const personHits = (entries: readonly DirectoryEntry[], current: readonly string[]): SearchHit[] =>
   directoryHits(entries.filter((e) => e.kind === "person"), current);
+
+/** Everyone in the company and the teams, without the ones of `current` (SHARE-3a-2b). */
+export function placeHits(entries: readonly DirectoryEntry[], query: string, current: readonly string[]): SearchHit[] {
+  const all = !current.includes(EVERYONE) && EVERYONE_PLACE.toLowerCase().includes(query.trim().toLowerCase())
+    ? [{ id: EVERYONE, name: EVERYONE_PLACE, hint: "Each person of the company, also the ones who join later" }] : [];
+  return [...all, ...directoryHits(entries.filter((e) => e.kind === "group"), current)];
+}
 
 function directoryHits(entries: readonly DirectoryEntry[], current: readonly string[]): SearchHit[] {
   const seen = new Set(current);

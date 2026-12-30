@@ -511,7 +511,7 @@ import re
 import time
 import uuid
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -536,7 +536,7 @@ from acb_common.studio_folder import (
     unbound_views,
 )
 from acb_common.studio_limits import ERROR_CODES
-from acb_common.studio_manifest import held_targets, manifest_hash
+from acb_common.studio_manifest import held_targets, manifest_hash, outside_reads
 from acb_common.studio_query import QueryError
 from acb_common.studio_sensitivity import field_reads
 from acb_skills.studio_tools import complete_record_actions
@@ -1007,6 +1007,8 @@ def _sync_out(result: objects_store.SyncResult) -> dict[str, Any]:
         **({"lowered": [list(row) for row in result.lowered]} if result.lowered else {}),
         # Task 6886: who reads a sensitive field in the AI chat now, and read it in the app before.
         **({"chat_readers": [list(row) for row in result.chat_readers]} if result.chat_readers else {}),
+        # STU-MCP S3h: each part of a published field that changed in place.
+        **({"fields_edited": [list(row) for row in result.fields_edited]} if result.fields_edited else {}),
     }
 
 
@@ -1058,6 +1060,8 @@ def _sync_audit(version: int, result: objects_store.SyncResult,
            if result.revealed else {}),
         **({"chat_readers": [".".join(row) for row in result.chat_readers][:MAX_AUDIT_NAMES]}
            if result.chat_readers else {}),
+        **({"fields_edited": [".".join(row) for row in result.fields_edited][:MAX_AUDIT_NAMES]}
+           if result.fields_edited else {}),
         **{key: [".".join(row) for row in rows][:MAX_AUDIT_NAMES]
            for key in GIVEN_KEYS if (rows := (sync or {}).get(key))},
     }
@@ -1386,15 +1390,17 @@ def _without_samples(manifest: dict[str, Any]) -> dict[str, Any]:
                                     else o for o in objects]}
 
 
-def _viewer_out(app: viewer.InstalledApp, can: dict[str, Any] | None = None) -> dict[str, Any]:
+def _viewer_out(app: viewer.InstalledApp, can: dict[str, Any] | None = None,
+                core: bool = False) -> dict[str, Any]:
     """The app as a member who does not own it reads it (J2a): the installed
     version and its manifest, with no sample rows. It names no owner, no slug
     and no draft. The hash is the hash of the installed version. SHARE-1f: *can*
     is ``viewer.can_do`` of the session member. With None the answer has no
-    ``can``, as before SHARE-1f."""
+    ``can``, as before SHARE-1f. SHARE-3a-2b: *core* stands beside
+    ``can``. When it is true no role changes a record, so a screen does not ask for one."""
     return {"id": app.id, "name": app.name, "description": app.description,
             "access": viewer.VIEWER, "version": app.version, "manifest": _without_samples(app.manifest),
-            "manifest_hash": manifest_hash(app.manifest), **({} if can is None else {"can": can})}
+            "manifest_hash": manifest_hash(app.manifest), **({} if can is None else {"can": can, "core": core})}
 
 
 def _live_out(package: store.Package, app: viewer.InstalledApp,
@@ -1465,17 +1471,22 @@ async def get_package(
             shown = [app.project(o) for o in rows if o.name in names]
             who = viewer.row_viewer(user.email, app, user.organization_id)
             # With the roles flag off, ``can_do`` answers None. A viewer who writes no object
-            # gets no write verb, so neither one reads a version (BRAIN-9c).
-            core = (any(viewer.may_write(who, name) for name in names)
-                    and await viewer.core_app(db, app, user.email))
+            # gets no write verb, so neither one reads a version (BRAIN-9c). SHARE-3a-2b: such a
+            # viewer gets ``core`` from the manifest in hand, for the words. It opens no right.
+            core = (await viewer.core_app(db, app, user.email)
+                    if any(viewer.may_write(who, name) for name in names)
+                    else outside_reads(app.manifest).core)
             can = viewer.can_do(app, who, rows, core)
-            return {"package": _viewer_out(app, can), "objects": [_object_out(o) for o in shown]}
+            return {"package": _viewer_out(app, can, core), "objects": [_object_out(o) for o in shown]}
         if live == "1":
             found = await _live_package(db, user, package)
             if found is not None:
                 return found
         objects = await objects_store.list_objects(db, pid)
-    return {"package": _package_out(package), "objects": [_object_out(o) for o in objects]}
+    return {"package": _package_out(package), "objects": [_object_out(o) for o in objects],
+            # STU-MCP S3h: the words of the page for a live field.
+            **({"can_edit_live_fields": True}
+               if flags.data_migrate_allowed(user.organization_id) else {})}
 
 
 @router.put("/packages/{package_id}/draft", dependencies=[Depends(capture_actor_via)])
@@ -2111,7 +2122,9 @@ async def check_draft_tree(
                 problems = _code_problems(refused, files, current.files)
             more = ({} if not replace or user.agent is not None or _manifest is None
                     else {"base": current.tree_sha,
-                          "changes": await _replace_changes(db, pid, current, _manifest, files, kept)})
+                          "changes": await _replace_changes(
+                              db, pid, current, _manifest, files, kept,
+                              edits=flags.data_migrate_allowed(user.organization_id))})
     out = await _check_out(folder, problems, record, files, manifest=_manifest,
                            code_first=code_first_on(user.organization_id),
                            maps=maps_on(user.organization_id))
@@ -2119,7 +2132,8 @@ async def check_draft_tree(
 
 
 async def _replace_changes(db: Any, pid: str, current: store.DraftTree, manifest: dict[str, Any],
-                           files: Mapping[str, str], kept: Sequence[str]) -> dict[str, Any]:
+                           files: Mapping[str, str], kept: Sequence[str], *,
+                           edits: bool) -> dict[str, Any]:
     """What an overwrite does, for the member who reads it before the press (STU-MCP S2b,
     §6.9). ``files`` compares the draft with what the save would store. ``data`` compares the
     live tables with the new manifest: ``shape`` needs a migration, and each publish refuses
@@ -2127,7 +2141,7 @@ async def _replace_changes(db: Any, pid: str, current: store.DraftTree, manifest
     found = store.folder_changes(current, manifest, files)
     data = await objects_store.data_changes(
         db, pid, manifest.get("objects") or [], exports=manifest.get("exports"),
-        reads=field_reads(manifest.get("views"), manifest.get("actions")))
+        reads=field_reads(manifest.get("views"), manifest.get("actions")), edits=edits)
 
     def said(problems: Sequence[objects_store.SyncProblem]) -> list[dict[str, Any]]:
         return [{"kind": p.kind, "object": p.object, "field": p.field, "message": p.message}
@@ -2137,6 +2151,8 @@ async def _replace_changes(db: Any, pid: str, current: store.DraftTree, manifest
                       "kept": list(kept)},
             "data": {"added": [{"object": o, "field": f} for o, f in data.added],
                      "shape": said(data.shape), "refused": said(data.refused),
+                     **({"edited": [{"object": o, "field": f, "part": part}
+                                    for o, f, part in data.edited]} if data.edited else {}),
                      "labels": data.labels}}
 
 
@@ -2517,6 +2533,10 @@ async def _land(db: Any, user: UserContext, pid: str, version: store.PackageVers
         await objects_store.lock_org(db)
         moves = await _open_installs(
             db, user, pid, version, [s for s, _ in behind], press, live_version)
+    # S3h. A migration writes each changed field before the sync, so its list comes first.
+    edits = flags.data_migrate_allowed(user.organization_id)
+    moved = None if migration is None else (
+        await objects_store.data_changes(db, pid, objects, edits=edits)).edited
     plan = await _start_move(db, pid, migration, objects, live_version)
     levels = (await store.copy_history(db, pid, skip=version.version)
               if (version.manifest or {}).get("exports") else None)
@@ -2524,9 +2544,11 @@ async def _land(db: Any, user: UserContext, pid: str, version: store.PackageVers
         db, user.email, package_id=pid, objects=objects,
         exports=(version.manifest or {}).get("exports"),
         reads=field_reads((version.manifest or {}).get("views"), (version.manifest or {}).get("actions")),
-        held=data_publish.held(plan))
+        held=data_publish.held(plan), edits=edits)
     if result is None:
         raise _not_found()
+    if moved is not None:
+        result = replace(result, fields_edited=moved)
     await _keep_install(db, user, pid, version, origin)
     await _move_installs(db, user, pid, version, moves)
     rows = await objects_store.list_objects(db, pid)
@@ -2812,7 +2834,7 @@ async def _with_move(user: UserContext, pid: str, refused: HTTPException) -> HTT
         manifest = package.manifest
         found = await objects_store.data_changes(
             db, pid, manifest.get("objects") or [], exports=manifest.get("exports"),
-            reads=field_reads(manifest.get("views"), manifest.get("actions")))
+            reads=field_reads(manifest.get("views"), manifest.get("actions")), edits=True)
     move = {"possible": bool(found.shape) and not found.refused,
             "live_version": package.live_version,
             "tables": [p.object for p in found.shape if p.kind == objects_store.OBJECT_REMOVED],

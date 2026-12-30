@@ -196,6 +196,25 @@ Its fence is `tests/unit/test_lane_keeper.py`.
 - A session counts as a lane only when its name starts with a prefix of
   `KEEPER_LANE_PREFIXES` (default `lane-,gcp-`). A session with a live
   process beats a stopped session of the same name.
+- **After an account change, a lane continues in a copy** (task 7141, owner
+  2026-12-29). A session continues only under the account that started it. A resume
+  opens on a dialog that nobody sees, and still exits 0. So the keeper reads the
+  last `session-owner` row. It copies the session with `--fork-session` and
+  `--allow-account-switch`, which are options of Claude Code. The copy keeps the
+  name, the model and the history, and the live account owns it.
+  - The history goes through the new account. The admins of its organization may
+    be able to read it.
+  - `~/lanes/copies/` names each copy. When `claude agents` lists the copy, the old
+    transcript moves to `~/.claude/switched-sessions/`. To undo, move it back.
+  - Each try counts before it runs, also when the copy, the stop or the resume
+    fails. After 3 tries, the keeper makes no more copies of that session.
+  - A copy that did not start goes to `~/.claude/switched-sessions/` too. The
+    keeper ignores a session of that folder that has no process.
+  - A limit of the account that left does not hold the lane.
+  - When the copy fails, the lane starts fresh from its start note, or from
+    `~/lanes/<lane>.txt`. A lane with no note stays down, and one NOTE goes to
+    `merge-queue.log`.
+  - A lane with `#` in `keeper-lanes.txt` stays paused. No copy is made.
 - Each start and each resume of the keeper passes
   `--disallowedTools EnterWorktree`.
 - The keeper never wakes `lane-chat` or `lane-bill`, because those lanes
@@ -258,6 +277,37 @@ Each keeper pass writes `~/lanes/limit-state.json` (task 4702). An empty
 Only a later good answer of the model clears a lane. A wake with no answer
 clears nothing. A lane that leaves `keeper-lanes.txt` leaves the file. The
 file holds no raw address and no error text.
+
+#### Limit waker
+
+`limit-waker.timer` runs `limit_waker.py` every 10 minutes (task 7208). It
+wakes each live session whose last answer is a usage limit, 2 minutes after the
+reset. It also covers the sessions that `keeper-lanes.txt` does not list. It types
+the note with `~/lanes/wake_box.sh`, which is on the box only.
+
+- It reads the limit with `limit_of` of `lane_keeper.py`, so one parser exists.
+  Keep both files in `~/.local/lib/metorite/`, from the same commit.
+- `~/lanes/limit_waker.log` has one line for each wake. A reset that it cannot
+  read gets one line and no wake.
+- `~/lanes/limit_waker.allow` limits the lanes that wake while two boxes share
+  one Claude account.
+- To see what it would do, run
+  `python3 ~/.local/lib/metorite/limit_waker.py --dry`.
+
+Install it, or update it after a merge. ⚠️ This also replaces the installed
+keeper. First make sure that the box does not run a keeper from an open pull
+request: compare its SHA-256 with the file on `main`.
+
+```bash
+cd ~/Metorite && git fetch -q origin main
+for f in lane_keeper.py limit_waker.py; do
+  git show origin/main:scripts/home_server/$f > ~/.local/lib/metorite/$f
+done
+for u in limit-waker.service limit-waker.timer; do
+  git show origin/main:scripts/home_server/$u > ~/.config/systemd/user/$u
+done
+systemctl --user daemon-reload && systemctl --user enable --now limit-waker.timer
+```
 
 ### 3.8 The merge lane and its queue
 
@@ -960,8 +1010,7 @@ in its row. The open decisions are for the owner and metorite-78:
 | Unit (user `dev`) | What it runs |
 |---|---|
 | `metorite-rc.service` | `claude remote-control --name metorite-home --spawn worktree`, through the wrapper `~/.local/bin/metorite-rc`. It lets the owner open a box session from the Claude app. |
-| `cloudcli.service` | The CloudCLI web UI on `127.0.0.1:3456`. Tailscale Serve on the Windows host publishes it on the tailnet. |
-| `claude-account-switcher.service` | The account Hub (§5). |
+| `claude-hub.service` | The Hub on `127.0.0.1:4777`: the web UI and the accounts (§5) in one service. Tailscale Serve publishes it on the tailnet. It replaced `cloudcli` and `claude-account-switcher` on 2026-12-29 (task 7141). Both old units are disabled. |
 
 A session that the owner opens through Remote Control runs as `dev` in
 `~/Metorite`. It does not end by itself. Archive it in the Claude app when it
@@ -1212,4 +1261,4 @@ Run `install` again only when a merge changes the units or the first step of
 | `~/.local/lib/metorite/` | The installed copies of `lane_keeper.py` and `nightly_release.sh`. |
 | `~/.local/bin/` | `metorite-rc`, `hub-add-accounts`, `metorite-dev-toolchain`, `metorite-dev-verify`. |
 | `~/.claude/settings.json` | Allows the project MCP servers `metorite`, `supabase` and `codegraph`. |
-| User units of `dev` | `metorite-rc`, `cloudcli`, `claude-account-switcher`, `metorite-lane-keeper.timer`, `metorite-nightly-release.timer`, `metorite-maint-<job>.timer` (§6.5), `metorite-close-6379`. |
+| User units of `dev` | `metorite-rc`, `claude-hub`, `metorite-lane-keeper.timer`, `metorite-nightly-release.timer`, `metorite-maint-<job>.timer` (§6.5), `metorite-close-6379`. |

@@ -649,7 +649,7 @@ export function addForChip(chip: MyTasksChip, today: string): MyTaskAdd | null {
 }
 
 /** The start of an add. A day of the Calendar that is past starts on that day, so no start is after its due date. */
-export function startOfAdd(add: MyTaskAdd, dueAt?: string): string | undefined {
+export function startOfAdd(add: Pick<MyTaskAdd, "start_date">, dueAt?: string): string | undefined {
   const due = dueAt ? dueDayOf(dueAt) : "";
   return add.start_date && due && due < add.start_date ? due : add.start_date;
 }
