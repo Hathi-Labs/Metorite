@@ -8225,7 +8225,7 @@ def _check_step_access(batch: _Batch, index: int, step: Write) -> None:
         prior = mark.after or {}
         # Task 7267: `_apply_write` reads a blank that the field cannot hold as no change, so the
         # record after the write keeps the old value. ⚠️ Only this record drops it. `named` keeps
-        # each key that the write names, because the store refuses a hidden key before the drop.
+        # each key that the write names, so the answer for a hidden key follows no sent value.
         mark.after = {**prior, **drop_unsaveable_blanks(held.fields, data)}
         named = set(data) | set(step.lines)
         # As `_check_write`: the keys that each role of this record hides, before and after.

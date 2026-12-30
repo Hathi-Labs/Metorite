@@ -2996,7 +2996,7 @@ async def _two_ways(w: Any, action: str, body: Callable[[], Awaitable[Any]]) -> 
     cards = _cards(w)
     asked = await _ask(w, action, await body())
     if asked[0] != 202:
-        assert _cards(w) == cards
+        assert asked[0] >= 400 and _cards(w) == cards, asked  # an ask never writes with no card
         return _left(w, direct), _left(w, asked)
     await _approve(w, asked[1]["request_id"])
     ran = await _spend(w, action, asked[1]["request_id"])
@@ -3011,8 +3011,9 @@ def test_r8_an_update_with_an_empty_person_asks_as_the_app_writes(aworld) -> Non
     """Task 7267. Ana owns and manages the slip, so she sets its pay. The store reads an
     empty manager as no change, and the ask must judge that same record. A manager that the
     write clears (None) or gives away counts, and both ways refuse the pay. An empty owner
-    is the same fault with the other role. An empty text for a key that the role closes, or
-    that the role of the record hides, stays a named key, so the chat refuses it. Mutation: read the raw data for ``mark.after`` in ``_check_step_access``, or
+    changes no answer here, because the manager hides nothing. An empty text for a key that
+    the role closes, or that the role of the record hides, stays a named key, so the chat
+    refuses it. Mutation: read the raw data for ``mark.after`` in ``_check_step_access``, or
     drop the blanks for ``named`` or for the closed keys -> red."""
     w = aworld
 
