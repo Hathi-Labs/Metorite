@@ -515,6 +515,28 @@ export function projectHealthChip(value?: string | null): string {
   return ACCENTS[visual ? visual.hue : "gray"].chip;
 }
 
+/* ── The state of a milestone (WS-39 EM-6, §13.10.8) ────────────────────────
+ *
+ * The gateway computes the state and sends its code and its word. This table
+ * gives only the hue and the glyph. It is a CLOSED lookup, as `PROJECT_HEALTHS`
+ * is, and "At risk" and "On track" draw as they do there.
+ */
+
+export const MILESTONE_STATES: Record<string, { hue: AccentHue; icon: string }> = {
+  on_track: { hue: "green", icon: "CircleCheck" },
+  at_risk: { hue: "amber", icon: "TriangleAlert" },
+  late: { hue: "red", icon: "CircleAlert" },
+  ready_to_check: { hue: "violet", icon: "ClipboardCheck" },
+  met: { hue: "blue", icon: "CircleCheckBig" },
+  no_tasks: { hue: "gray", icon: "CircleDashed" },
+};
+
+/** The accent of a state code. A milestone with no state is gray. */
+export function milestoneStateAccent(code?: string | null): StatusAccent {
+  const visual = code && Object.hasOwn(MILESTONE_STATES, code) ? MILESTONE_STATES[code] : null;
+  return ACCENTS[visual ? visual.hue : "gray"];
+}
+
 /* ── Agent run state (WS-55 EA-12c, `external_agent_access.md` §12.1) ──────
  *
  * The pill on a task that an outside agent works on. A third axis, beside a

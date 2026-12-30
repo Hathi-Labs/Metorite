@@ -5,14 +5,38 @@
  *   • a list of records with no row says so, and draws no empty list;
  *   • on a phone, "Where to look first" follows the stages, each row with its act;
  *   • a page turn keeps the old rows and the pager, dimmed and busy, with no skeleton;
- *   • a failed page turn puts its alert above the kept rows and the pager.
+ *   • a failed page turn puts its alert above the kept rows and the pager;
+ *   • the Company map and the Sales map of the CRM say the same figures (MAP-10).
  */
+import { readFileSync } from "node:fs";
+
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { recordsEmpty, type CompanyMapReport, type MapRecords } from "../lib/companyMap";
 import { FIXTURE } from "../lib/fixture";
-import { PhoneList, RecordList, RecordsBody } from "./CompanyMap";
+import CompanyMap, { PhoneList, RecordList, RecordsBody, SalesStretch } from "./CompanyMap";
+import { STRETCH_START } from "../lib/stretchUrl";
+
+const reads = vi.hoisted(() => [] as (string | null)[]);
+/** The address of the page under test. */
+const address = vi.hoisted(() => ({ query: "" }));
+vi.mock("next/navigation", async (real) => ({
+  ...(await real<typeof import("next/navigation")>()),
+  useSearchParams: () => new URLSearchParams(address.query),
+  useRouter: () => ({ push: () => {}, replace: () => {} }),
+  usePathname: () => "/company-map",
+}));
+vi.mock("@/lib/useCachedResource", async (real) => {
+  const { FIXTURE: report } = await import("../lib/fixture");
+  return {
+    ...(await real<object>()),
+    useCachedResource: (key: string | null) => {
+      reads.push(key);
+      return { data: { on: true, report }, loading: false, error: null, revalidating: false, refresh: () => {} };
+    },
+  };
+});
 
 const report = (): CompanyMapReport => structuredClone(FIXTURE);
 const none: MapRecords = { total: 0, page: 1, page_size: 50, rows: [] };
@@ -86,5 +110,33 @@ describe("the phone", () => {
     expect(rows).not.toContain("data-leak-row");
     expect(rows).toContain("Ask Mira about this");
     expect(rows).toContain("Each quote shows the owner of its deal.");
+  });
+});
+
+describe("an old link with a stage", () => {
+  it("opens the map with no stage, so the next change does not leave for the CRM", () => {
+    const plain = renderToStaticMarkup(<CompanyMap />);
+    address.query = "stage=quotes";
+    try {
+      expect(renderToStaticMarkup(<CompanyMap />)).toBe(plain);
+    } finally {
+      address.query = "";
+    }
+  });
+});
+
+describe("one section, two places (MAP-10, D283)", () => {
+  const words = (html: string) => html.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, "\n").replace(/\n+/g, "\n").trim();
+  it("the Company map and the Sales map of the CRM ask the same read and say the same figures", () => {
+    reads.length = 0;
+    const map = words(renderToStaticMarkup(<CompanyMap />));
+    const crm = words(renderToStaticMarkup(<SalesStretch view={STRETCH_START} onView={() => {}} />));
+    expect(new Set(reads.filter((k) => k?.includes("company-map"))).size).toBe(1);
+    expect(crm).toContain("Orders won");
+    expect(crm).toMatch(/\d/);
+    expect(map.endsWith(crm)).toBe(true);
+    // The grey stages of the books are on the map, and not in the CRM.
+    const src = readFileSync(new URL("./CompanyMap.tsx", import.meta.url), "utf8");
+    expect(src).toContain("answer && !stagesLeave ? { ...answer, later: [] } : answer");
   });
 });

@@ -50,6 +50,7 @@ import {
 } from "@/lib/taskCard";
 import { useMemo, useRef, useState } from "react";
 
+import { typeWord } from "../lib/taskEpic";
 import { accentForStatus } from "../lib/accent";
 import type { FieldRow, StatusRow, TaskRow, TaskTypeRow } from "../lib/api";
 import { projectsApi } from "../lib/api";
@@ -431,7 +432,7 @@ export function TableView({
         // deleted after the task was written. `taskFacts` takes the same
         // decision for the card chip; both refuse to render an id.
         const type = task.type_id ? typeById.get(task.type_id) : undefined;
-        return type ? type.name : "—";
+        return type ? typeWord(type) : "—";
       }
       case "source":
         // ⚠️ `source` joined FIELD_KEYS, so the Fields menu offers a Source

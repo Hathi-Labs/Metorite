@@ -315,7 +315,7 @@ export function ComposePanel({
   };
 
   /** Read picked files into base64 and append them to the attachments. A
-   *  pick that makes the files pass 7.5 MB is refused whole (EM-G3c-2 item 10).
+   *  pick that makes the files pass the limit is refused whole (EM-G3c-2 item 10).
    *  The limit counts the picks that are being read too (EM-G3c-3 item 5). */
   const addFiles = async (files: FileList | File[] | null) => {
     if (!files || files.length === 0) return;

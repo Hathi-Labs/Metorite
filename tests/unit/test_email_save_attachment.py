@@ -339,6 +339,37 @@ def test_a_run_with_no_chat_of_its_own_saves_nothing(
     assert _files(ws) == []
 
 
+@pytest.mark.parametrize(("instance", "state", "saves"), [
+    ("t:sales", "READ", False), ("", "READ", False), ("t:sales", "UNKNOWN", False),
+    ("t:sales", "CLEAR", True), (f"o:{ORG}", "READ", True), ("u:member@contoso.test", "READ", True),
+])
+def test_a_chat_that_read_a_team_chat_saves_mail_where_nobody_else_reads(
+    gw: _Gateway, seen: dict, flag: Any, ws: Path, monkeypatch: pytest.MonkeyPatch,
+    instance: str, state: str, saves: bool,
+) -> None:
+    """FILES-3c (``team_chats.md`` §7.15.7 item 13). Mutation: drop
+    ``team_chat_write_refusal`` from ``save_chat_input`` -> red."""
+    from acb_skills import egress
+
+    async def read(_ctx: Any = None) -> Any:
+        return egress.TeamChatState[state]
+
+    monkeypatch.setattr(egress, "team_chat_state", read)
+
+    async def one():
+        wa.bind_artifact_context(
+            workspace_root=str(ws), session_id=CHAT, instance=instance,
+            agent_name="email-assistant", member="member@contoso.test")
+        return await save(MAIL_ID, A_ID)
+
+    said = _run(one)
+    if saves:
+        assert "Saved the original file" in said and len(_files(ws)) == 1
+        return
+    assert said == (ci.CHAT_SAVE_NOT_CHECKED if state == "UNKNOWN" else ci.TEAM_CHAT_SAVE_REFUSED)
+    assert _files(ws) == [] and not seen["mirrored"] and not seen["cards"]
+
+
 def _built(name: str = "read_email_attachment") -> Any:
     found = [fn for fn in agents._agent_tools() if fn.__name__ == name]
     assert len(found) == 1, "one tool of that name"

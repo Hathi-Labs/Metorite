@@ -162,9 +162,11 @@ SITES: dict[str, str] = {
     _PACKS + "tool_packs.py::FindTools._fit": "none: a size",
     _PACKS + "tool_packs.py::_reads_strangers": "none: a fact for the plan",
     _PACKS + "tool_packs.py::marks_chat": "none: marks the chat",
+    _PACKS + "tool_result_spill.py::_of_mail_pack": "none: the frame of a long answer",
     _PACKS + "tool_result_spill.py::_source": "none: the frame of a long answer",
     _PACKS + "tool_result_spill.py::_sync_untrusted": "none: the frame of a long answer",
     _PACKS + "tool_result_spill.py::_untrusted": "none: the frame of a long answer",
+    _PACKS + "tool_result_spill.py::shrink_stored": "none: the frame of a long answer",
 }
 
 RULE = (

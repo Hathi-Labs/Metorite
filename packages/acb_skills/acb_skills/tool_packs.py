@@ -2276,7 +2276,7 @@ _STUDIO_ART_WORDS = (
 
 #: The rules of the ``studio-history`` pack (WS-STU BRAIN-4a, task 6662, and STU-MCP S5, task 6734).
 #: The two tools that it names are the tools of this pack.
-_STUDIO_HISTORY_RULES = """STUDIO VERSION AND BACKUP TOOLS. You hold studio_revisions and studio_backups. Use them yourself. studio_revisions lists the saved versions of the draft of a Studio app and restores one. studio_backups lists the backups of the records and the files of an app, restores one and deletes one.
+_STUDIO_HISTORY_RULES = """STUDIO VERSION AND BACKUP TOOLS. You hold studio_revisions and studio_backups. Use them yourself. studio_revisions lists the saved versions of the draft of a Studio app and restores one. studio_backups lists the backups of the records and the files of an app, makes one, restores one and deletes one.
 - "Undo my last change to the design" is a version. "Bring back the records" or "the data of before" is a backup. When you cannot tell, ask.
 SAVED VERSIONS.
 - Each save of a draft is a version. It is not a published version. Never guess the package id: take it from what you know of the member's apps.
@@ -2289,10 +2289,11 @@ SAVED VERSIONS.
 - A version never changes the live app. The member publishes to make the draft live.
 BACKUPS.
 - List first. Say the time, what it holds and when it expires. Take the backup id from the list only, and never say an id to the member.
+- act make copies the data of now. Send no backup id and do not ask in words first. When it would end an older backup, or the chat read outside mail, it shows ONE card. Say what replaced names. Only state ready is a backup.
 - act restore changes the LIVE app at once, for everyone who uses it. act delete ends the backup for good. Each shows ONE card, in every chat. Do not ask in words first.
 - Only approved changes something. For revised, stopped or no_card, say that nothing changed.
 - After a restore, say the new version number, how many newer records went, and each line of the changes. Say that the backup made before it can undo it.
-- When a restore still runs or may have worked, list the backups. Never start a second one.
+- When a restore or a copy still runs or may have worked, list the backups. Never start a second one.
 - prepared_version in the list is a new version that an agent made and that waits for the member. act prepared reads what it changes. You cannot publish it. Give the member the page, where they press Publish.
 BOTH.
 - The error text is the server text. Give it to the member as it is.
@@ -2366,8 +2367,8 @@ _APP_GO_BACK = re.compile(
     r"|\b" + _AN_APP + r"[^.?!\n]{0,20}\brestore\s+the\s+(?:version|revision)\b(?!\s+of\b)"
 )
 #: STU-MCP S5. "restore the backup of my claims app", "which backups does the leave app have?",
-#: "bring back the records of my claims app". A bare "backup" is out: a phone, a server, a chat and a
-#: person who stands in for another use it too.
+#: "bring back the records of my claims app", "back up my claims app". A bare "backup" is out: a phone,
+#: a server, a chat and a person who stands in for another use it too.
 _WHO_DID = r"(?:(?:that\s+|which\s+)?(?:i|we|you|mira|(?:the|an)\s+agent)\s+\w+(?:\s+(?:yesterday|today|last\s+\w+))?\s+)?"
 #: No app of the member: the backup of a phone.
 _BACKUP_APP = r"(?!(?:my|the|this|that|our)\s+(?:phone|photos?|camera)\s+app\b)" + _AN_APP
@@ -2378,6 +2379,9 @@ _APP_BACKUPS = re.compile(
     r"|\b(?:restore|recover|bring\s+back|get\s+back|undo)\s+(?:the\s+|my\s+|all\s+)?(?:old\s+|deleted\s+|lost\s+)?"
     r"(?:data|records|files)\s+" + _WHO_DID + r"(?:of|in|from)\s+" + _BACKUP_APP
     + r"|\bundo\s+(?:the|my|that)\s+(?:last\s+)?restore\s+(?:of|in)\s+" + _BACKUP_APP
+    + r"|(?<!scroll )(?<!roll )(?<!go )\bback[\s-]?up\s+(?:(?:all\s+)?(?:the\s+)?(?:data|records|files)\s+"
+    r"(?:of|in|from)\s+)?" + _BACKUP_APP
+    + r"|\bback\s+" + _BACKUP_APP + r"\s+up\b"
 )
 #: The words of the ``studio-history`` pack (BRAIN-4a). Each one holds "app". A bare "version",
 #: "draft", "restore" or "undo" is out: a mail, a contract, a page and a task use them too. A phrase
@@ -2938,8 +2942,8 @@ _CHAT_THREADS_DELEGATION_REFUSED = (
 #: owner (``org-admin``) has no persona text, and it never runs as an agent.
 #: Fences: ``tests/unit/test_team_chats_pack.py`` and
 #: ``tests/unit/test_team_chats_pack_r8.py``.
-_TEAM_CHATS_RULES = """TEAM CHAT TOOLS. You hold five reads of the company's group chats, such as its
-WhatsApp groups. Use them yourself. No team chat agent exists to hand a task to.
+_TEAM_CHATS_RULES = """TEAM CHAT TOOLS. You read the company's group chats, such as its WhatsApp
+groups, and you can save their files to this chat. Use the tools yourself. No team chat agent exists to hand a task to.
 - list_team_chats lists the groups that this member reads, and the days that each
   history covers. search_team_chats finds messages by words, by person and by day.
   read_team_chat reads one group in the order of time. team_chats_day gives one day
@@ -2979,6 +2983,10 @@ WhatsApp groups. Use them yourself. No team chat agent exists to hand a task to.
   message. It gives the words of a PDF, a scan, an Office file and a picture. Give a
   question only for a picture, and only when its words are not enough, because a look
   at a picture costs AI credits. Then answer with the link of the message.
+- "Save those photos", "give me both files as a zip": find the files, then ONE call of
+  save_team_chat_files with the links of all the messages. For a zip, call
+  package_artifacts next, with each path that it gave. Say that the copies stay in this
+  chat when the message or the group goes, and name each file that was not saved.
 - People mix Hindi and English, and they spell freely. Before you say that a thing was
   not said, search with at least two other words: tomorrow and kal, send and bhej,
   dispatch and nikal, paid and payment or paisa, late and der.
@@ -3654,7 +3662,7 @@ PACKS: dict[str, Pack] = {
     # it stays off until the owner adds a TOOL_PACKS line. It sits before ``studio-share``.
     "studio-history": Pack(
         slug="studio-history",
-        when="Load to list or restore the saved versions or the data backups of a Studio app.",
+        when="Load to list or restore the saved versions or the data backups of a Studio app, or to back up its data.",
         rules=_STUDIO_HISTORY_RULES,
         references=(_APP_VERSIONS, _APP_GO_BACK, _APP_BACKUPS),
         words=_STUDIO_HISTORY_WORDS,
@@ -3740,8 +3748,10 @@ PACKS: dict[str, Pack] = {
     # Team chats is a preview.
     "team-chats": Pack(
         slug="team-chats",
+        # No word "team" here: with it, six tools tie with team_capacity for "team",
+        # and the tool search drops that one (test_tool_search_index.py).
         when=("Load for what people said, promised, asked or decided in a WhatsApp group or "
-              "team chat, or for the daily summary of the groups."),
+              "chat, or for the daily summary of the groups."),
         rules=_TEAM_CHATS_RULES,
         references=(_TEAM_CHAT_LINK,),
         words=_TEAM_CHATS_WORDS,

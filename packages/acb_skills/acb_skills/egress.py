@@ -2979,11 +2979,14 @@ HELD_CLASS_C_TOOLS: Mapping[str, frozenset[str]] = {
 #: ``tests/unit/test_integrations_admin_tools.py``.
 HELD_WRITE_OWNERS: frozenset[str] = frozenset(
     {"projects-assistant", "crm-assistant", "org-admin"})
-#: The tools of an owner's own agent that stay though no pack family names them:
-#: each sends only reads, and writes only a file of the chat, as
-#: ``tool_packs.CHAT_FILE_TOOLS``. ``crm_report`` says ``read_only=False`` so that
-#: an edited turn does not run it again unseen (``projects_ai_chat.md`` §14.10.9).
-HELD_OWNER_CHAT_FILES: frozenset[str] = frozenset({"crm_report"})
+#: The tools of a listed owner that stay in a held chat with no card: each sends
+#: only reads, and writes only a file of the chat, as ``tool_packs.CHAT_FILE_TOOLS``.
+#: They say ``read_only=False`` so that an edited turn does not run one again
+#: unseen. ``crm_report`` (``projects_ai_chat.md`` §14.10.9) is an own tool of the
+#: CRM agent that no pack family names. ``save_team_chat_files`` is of the pack
+#: ``team-chats`` (FILES-3c, ``team_chats.md`` §7.15.7): the search that finds a file
+#: marks the chat, so without this entry the save is gone when a member asks for it.
+HELD_OWNER_CHAT_FILES: frozenset[str] = frozenset({"crm_report", "save_team_chat_files"})
 
 
 def _pinned_params(name: str) -> frozenset[str] | None:

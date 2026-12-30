@@ -101,6 +101,10 @@ import { AgentsCanvas } from "./components/AgentsCanvas";
 import { LENS_LABEL as AGENTS_LENS_LABEL } from "./lib/agentsAtWork";
 import { projectSummary } from "./lib/projectSummary";
 import { arriveAt, backLabel, EMPTY_TRAIL, pushStep, stepBack, type Trail } from "./lib/taskTrail";
+import { isEpicTask } from "./lib/taskEpic";
+import { useMilestoneProbe } from "./lib/milestoneProbe";
+import { onlyOpen } from "./components/useRereadOnPlan";
+import { CARD_PLACE, type ReturnTo, returnFocus, returnPlace } from "./lib/focusReturn";
 import { taskRef } from "./lib/card";
 import { NeedsAttentionList } from "./components/NeedsAttentionList";
 import { type AttentionPage, LENS_LABEL, badgeText } from "./lib/needsAttention";
@@ -135,6 +139,12 @@ import {
   GITHUB_REPO_LABEL, firstRepoNode, hasRepoLink, takesIssuesFilter, takesRepo,
 } from "./lib/githubRepo";
 import { probeSprints } from "./lib/backlogCanvas";
+import { miraDraft } from "./lib/planView";
+import { MilestoneDialog, type ExistingTask } from "./components/MilestoneDialog";
+import { NewMenu } from "./components/NewMenu";
+import { PlanCanvas } from "./components/PlanCanvas";
+import { PutInMilestoneDialog, type PutTask } from "./components/PutInMilestoneDialog";
+import { openAssistant } from "@/lib/shell/assistant";
 import { WORK_STYLE_LABEL } from "./lib/projectMenu";
 import { backlogOffered, canvasOnScreen, canvasesFor, stylePickerOffered } from "./lib/viewTabs";
 import { savedStyleTitle, workStyleOf } from "./lib/workStyle";
@@ -271,6 +281,7 @@ import {
   type ViewMode,
   availableCommands,
   isSequenceKey,
+  isInPopup,
   isTypingTarget,
   shortcutSections,
   stepSequence,
@@ -1362,12 +1373,42 @@ function ProjectsWorkspace() {
   }, [probed]);
   const sprintsOn = sprintsFlag ?? probed;
   const pickerOn = stylePickerOffered(sprintsOn);
+  /**
+   * WS-39 EM-3 and EM-4 — `PROJECTS_PLAN_VIEW_ORGS`. No flag list reaches
+   * the browser, so `milestoneProbe` asks one plan read once: a 404 is off.
+   * It asks at once, so My tasks and the settings read the right word before
+   * a member opens a project. While off, no Plan tab, New menu or new word.
+   */
+  const planOn = useMilestoneProbe(true);
+  /** The task composer that the New menu's "Task" opens. */
+  /** The task box of the New menu. It holds the view that opened it, so a
+   *  change of project or canvas closes it. `"new"` takes the next view. */
+  const [composeAt, setComposeAt] = useState<string | null>(null);
+  const composerRef = useRef<HTMLInputElement | null>(null);
+  /** WS-39 EM-3 — a new number makes the open card read again. */
+  const [planNonce, setPlanNonce] = useState(0);
+  /** WS-39 EM-3 — the New milestone dialog, and "Put in a milestone". */
+  const [newMilestone, setNewMilestone] = useState<{
+    projectId: string;
+    initial: ExistingTask[];
+    /** "New milestone from these" keeps the row that the focus goes back to. */
+    from?: ReturnTo | null;
+  } | null>(null);
+  const [puttingTasks, setPuttingTasks] = useState<PutTask[] | null>(null);
+  /** The row or card that the focus goes back to after that dialog. */
+  const putFrom = useRef<ReturnTo | null>(null);
+  const openPutting = useCallback((found: PutTask[], from?: ReturnTo) => {
+    putFrom.current = from ?? (found.length === 1
+      ? returnPlace(found[0].id, document as unknown as Parameters<typeof returnPlace>[1])
+      : null);
+    setPuttingTasks(found);
+  }, []);
   const offeredModes: ViewMode[] = useMemo(
     () =>
-      canvasesFor(VIEW_MODES, backlogOffered(workStyleOf(selected), sprintsOn)).map(
+      canvasesFor(VIEW_MODES, backlogOffered(workStyleOf(selected), sprintsOn), planOn).map(
         (entry) => entry.id as ViewMode,
       ),
-    [selected, sprintsOn],
+    [selected, sprintsOn, planOn],
   );
   const offeredKey = offeredModes.join("|");
   // SW-112 — the Agents canvas. The map read of the selected project says if it
@@ -1428,7 +1469,8 @@ function ProjectsWorkspace() {
    * Overview: none of them acts on it.
    */
   const backlogCanvas = mode === "backlog";
-  const ownChrome = overview || backlogCanvas;
+  const planCanvas = mode === "plan";
+  const ownChrome = overview || backlogCanvas || planCanvas;
   /**
    * ⚠️ `loading` means NOTHING TO SHOW — it is not "a request is running".
    *
@@ -3196,6 +3238,8 @@ function ProjectsWorkspace() {
       await loadMonth();
       return;
     }
+    // WS-39 EM-4: the Plan tab reads through the cache, so drop it.
+    if (mode === "plan") invalidate(PROJECTS_CACHE);
     if (selected) await loadProject(selected);
   }, [mode, loadMonth, selected, loadProject]);
 
@@ -4286,6 +4330,8 @@ function ProjectsWorkspace() {
         return;
       }
       if (live.current.overlayOpen) return;
+      // The task card opens menus and a dialog of its own. Their keys are theirs.
+      if (isInPopup(event.target as HTMLElement | null)) return;
       // Escape closes the task panel from the BOARD as well as from inside it.
       // Opening a task leaves focus on the row that was clicked (deliberately —
       // WS-27y's cursor has to keep working), so the panel's own handler never
@@ -5302,6 +5348,37 @@ function ProjectsWorkspace() {
     [selected, selectedLevel, mode, app, filters, openTask, picked, myTasks],
   );
   useAssistantFacts(assistantFacts);
+  // The box of New > Task closes when the view under it changes, and it never
+  // shows on an archived project.
+  const composeView = `${selected?.id}|${app}|${mode}|${agentsOpen}`;
+  const composeNow = archiveBarNow || composeAt === null ? null
+    : composeAt === "new" ? composeView
+    : composeAt === composeView ? composeAt : null;
+  if (composeNow !== composeAt) {
+    setComposeAt(composeNow);
+    if (composeNow === null) setNewTask("");
+  }
+  const composing = composeNow !== null;
+  const closeComposer = () => {
+    setComposeAt(null);
+    setNewTask("");
+    // Focus returns to the button that opened the box.
+    document.querySelector<HTMLElement>("[data-new-menu]")?.focus();
+  };
+  /** An archived project takes no write. */
+  const planActs = planOn && !archiveBarNow;
+  /** Read each screen again after a plan write or its undo. The undo can land
+   *  on another view, so the ref holds what is on screen now. */
+  const planChangedRef = useRef<() => void>(() => {});
+  planChangedRef.current = () => {
+    if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
+    else if (isMyWorkId(app)) void useTaskStore.getState().reloadItems();
+    else void refreshRef.current();
+    setTreeKey((k) => k + 1);
+    setPlanNonce((n) => n + 1);
+  };
+  const planChanged = useCallback(() => planChangedRef.current(), []);
+
   if (loading) return renderState("loading", LOADING_COPY, "page");
 
   // ── The parts both layouts render ────────────────────────────────────────
@@ -5359,6 +5436,20 @@ function ProjectsWorkspace() {
       <UndoControls hideWhenIdle />
     ) : selected ? (
       <>
+      {planOn && !archiveBarNow && nodeKind(selected) !== "folder" && !dashboardOnly && !noProjectChrome ? (
+        <NewMenu
+          compact={compact}
+          onTask={() => {
+            setAttentionFor(null);
+            setAgentsOpen(false);
+            setComposeAt("new");
+            // A second "Task" finds the box open, so the caret goes to it.
+            requestAnimationFrame(() => composerRef.current?.focus());
+          }}
+          onMilestone={() => setNewMilestone({ projectId: selected.id, initial: [] })}
+          onMira={ONE_ASSISTANT ? () => askMira(selected) : undefined}
+        />
+      ) : null}
       {/* Undo/redo sits with the VIEW ACTIONS, not in the filter bar: it acts
           on the project, not on what is on screen, and the filter bar is
           where you narrow rather than where you change things. Beside the
@@ -5606,6 +5697,17 @@ function ProjectsWorkspace() {
         onOpen={() => setSharing(shareTarget)}
       />
     ) : null;
+  /** WS-39 EM-3: the New menu's "Set it up with Mira". The draft waits in the
+   *  box. Nothing sends until the member does. */
+  const askMira = (node: ProjectRow) =>
+    openAssistant({ draft: miraDraft(displayNodeName(node)), fresh: true });
+  /** The picked tasks, from the rows on screen, for "Put in a milestone". */
+  const putInMilestone = (ids: readonly string[], from?: ReturnTo) => {
+    const wanted = new Set(ids);
+    const rows = [...tasks, ...(openTask ? [openTask] : [])];
+    const found = rows.filter((t, i) => wanted.has(t.id) && rows.findIndex((r) => r.id === t.id) === i);
+    if (found.length) openPutting(found, from);
+  };
   const headerTools = () => (
     <>
         {shareTool}
@@ -6072,14 +6174,13 @@ function ProjectsWorkspace() {
             setMergingTasks([...picked]);
           }}
           onAskAgent={agentRunsOn ? () => setAskingTasks([...picked]) : undefined}
+          onPutInMilestone={planActs ? () => putInMilestone([...picked]) : undefined}
         />
       ) : null}
 
       {selected &&
-      !overview &&
-      !agentsCanvas &&
       nodeKind(selected) !== "folder" &&
-      (mode === "timeline" || prefillAssignee) ? (
+      (composing || (!overview && !planCanvas && !agentsCanvas && (mode === "timeline" || prefillAssignee))) ? (
         // Capture-first, but WHERE work lands (owner ask 2026-08-31,
         // Plane's discipline — no global composer above a board that
         // captures per column). Board, list, table and calendar each carry
@@ -6110,7 +6211,17 @@ function ProjectsWorkspace() {
               </button>
             </p>
           ) : null}
+          <div className="flex items-center gap-1">
           <input
+            ref={composerRef}
+            // The New menu's "Task" opens the box with the caret in it.
+            key={composing ? "composing" : "always"}
+            autoFocus={composing}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape" || !composing) return;
+              e.stopPropagation();
+              closeComposer();
+            }}
             value={newTask}
             onChange={(e) => setNewTask(e.target.value)}
             placeholder={
@@ -6121,6 +6232,18 @@ function ProjectsWorkspace() {
             aria-label="New task title"
             className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
           />
+          {composing ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              icon="X"
+              aria-label="Close the new task box"
+              onClick={closeComposer}
+              data-close-composer=""
+            />
+          ) : null}
+          </div>
         </form>
       ) : null}
 
@@ -6173,6 +6296,17 @@ function ProjectsWorkspace() {
               "empty",
               "Nothing here yet. Projects appear once a space is granted to you."
             )
+          ) : mode === "plan" ? (
+            <PlanCanvas
+              key={selected.id}
+              projectId={selected.id}
+              projectName={projectName}
+              archived={Boolean(archiveBarNow)}
+              onOpenTask={(id) => void openTaskById(id)}
+              onNewMilestone={() => setNewMilestone({ projectId: selected.id, initial: [] })}
+              onMira={ONE_ASSISTANT ? () => askMira(selected) : undefined}
+              onPut={openPutting}
+            />
           ) : mode === "backlog" ? (
             <BacklogCanvas
               node={selected}
@@ -6345,6 +6479,7 @@ function ProjectsWorkspace() {
                 setMergingTasks([taskId]);
               }}
               onAskAgent={agentRunsOn ? (taskId) => setAskingTasks([taskId]) : undefined}
+              onPutInMilestone={planActs ? (taskId) => putInMilestone([taskId]) : undefined}
               onWaitOnSomeone={
                 waitOn
                   ? (taskId) => {
@@ -6518,6 +6653,12 @@ function ProjectsWorkspace() {
         setMoveTasksError(null);
         setMovingTasks([openTask.id]);
       }}
+      onPutInMilestone={
+        planActs && !isEpicTask(openTask, taskTypes)
+          ? () => putInMilestone([openTask.id], CARD_PLACE)
+          : undefined
+      }
+      reread={planNonce}
       waitRequest={waitFor && waitFor.taskId === openTask.id ? waitFor.n : 0}
       onWaitTaken={takeWait}
       statuses={panelStatuses}
@@ -6537,8 +6678,32 @@ function ProjectsWorkspace() {
       back={lastStep ? { label: backLabel(lastStep), onBack: () => void goBack(openTask.id) } : undefined}
       onClose={() => setOpenTask(null)}
       onTaskAdded={() => {
+        // `refreshRef`, not the board alone: the calendar, the timeline and the
+        // My work lists hold a subtask that was deleted from its row (task 7308).
         if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
-        else void reloadBoard();
+        else if (isMyWorkId(app)) void useTaskStore.getState().reloadItems();
+        else void refreshRef.current();
+      }}
+      // Task 7308: deleted from the card's own menu. A subtask that was
+      // opened from its parent goes back to the parent. Else the card closes.
+      // The list and the tree's counts still hold the task, so both reload.
+      onTaskDeleted={(id) => {
+        // A click on a tab of the card can keep `?task=` in the address. A
+        // reload would then ask for a task that is gone. `replaceState`, as
+        // `useTaskTab` does: its cleanup reads the address one tick later,
+        // and a `router.replace` has not landed by then.
+        const at = new URLSearchParams(window.location.search);
+        if (at.get("task") === id) {
+          at.delete("task");
+          const qs = at.toString();
+          window.history.replaceState(null, "", qs ? `/projects?${qs}` : "/projects");
+        }
+        if (lastStep) void goBack(id);
+        else setOpenTask(null);
+        if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
+        else if (isMyWorkId(app)) void useTaskStore.getState().reloadItems();
+        else void refreshRef.current();
+        setTreeKey((k) => k + 1);
       }}
       onChanged={(fresh) => {
         // OP-11 — My tasks reads the board endpoints, so it reads them again.
@@ -6546,7 +6711,7 @@ function ProjectsWorkspace() {
         // OP-2b — the My work list reads the task store, so a change in the
         // panel (status, fields) is read back into it. One source, no loop.
         else if (isMyWorkId(app)) void useTaskStore.getState().refreshItem(fresh.id);
-        setOpenTask(fresh);
+        setOpenTask(onlyOpen(fresh));
         setTasks((current) =>
           current.map((t) => (t.id === fresh.id ? { ...t, ...fresh } : t))
         );
@@ -6559,6 +6724,42 @@ function ProjectsWorkspace() {
    *  branches cannot end up offering different dialogs. */
   const overlays = (
     <>
+      {newMilestone ? (
+        <MilestoneDialog
+          projectId={newMilestone.projectId}
+          initial={newMilestone.initial}
+          phone={isMobile}
+          onClose={() => {
+            setNewMilestone(null);
+            if (newMilestone.from) returnFocus(newMilestone.from);
+          }}
+          onCreated={() => {
+            setPicked(new Set());
+            planChanged();
+          }}
+          onUndone={planChanged}
+        />
+      ) : null}
+      {puttingTasks ? (
+        <PutInMilestoneDialog
+          tasks={puttingTasks}
+          phone={isMobile}
+          onClose={() => {
+            setPuttingTasks(null);
+            if (putFrom.current) returnFocus(putFrom.current);
+          }}
+          onDone={() => {
+            setPicked(new Set());
+            planChanged();
+          }}
+          onUndone={planChanged}
+          onNew={(projectId, initial) => {
+            setPuttingTasks(null);
+            setNewMilestone({ projectId, initial, from: putFrom.current });
+          }}
+        />
+      ) : null}
+
       {/* NS-2: the command bar's "New space" opens the draft row at the root
           of the tree, as the + on the Spaces heading does. `POST
           /projects/nodes` asks only `feature:projects` for a root, and the

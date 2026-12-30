@@ -106,6 +106,7 @@ import { RelationsBlock } from "./RelationsBlock";
 import { AttachmentViewer } from "./AttachmentViewer";
 import { RemindMeModal } from "@/components/RemindMeModal";
 import { useTaskUndo } from "./useTaskUndo";
+import { useRereadOnPlan } from "./useRereadOnPlan";
 import { useTaskTab } from "./useTaskTab";
 import { TASK_TABS, TASK_TAB_LABEL, type TaskTab, tabCount } from "../lib/taskTabs";
 import { useSubtaskComplete } from "./useSubtaskComplete";
@@ -117,6 +118,7 @@ import {
   threadComments,
 } from "../lib/activityStream";
 import { typeRefusal, typeSelectOptions } from "../lib/taskEpic";
+import { useMilestoneFlag } from "@/lib/planFlag";
 import { type EpicRollup, rollupLine } from "../lib/epicRollup";
 import { parseAssignees, withAssignee, withoutAssignee } from "../lib/assignees";
 import { insertMention, notDeliveredNotice } from "../lib/notifications";
@@ -125,6 +127,9 @@ export interface TaskBodyProps {
   task: TaskRow;
   statuses: StatusRow[];
   onChanged: (task: TaskRow) => void;
+  /** WS-39 EM-3. A new number asks the card to read the task and its related
+   *  tasks again, after a plan write or its undo. */
+  reread?: number;
   /** SW-121e3. Nobody can answer the open question of the run. Optional. */
   onRunGone?: (taskId: string, gone: boolean) => void;
   /** FORGE-10c. The agent of the run stopped before it finished, for the panel's pill. */
@@ -378,6 +383,7 @@ export function TaskBody({
   task,
   statuses,
   onChanged,
+  reread = 0,
   onRunGone,
   onRunStopped,
   onRunSilent,
@@ -543,6 +549,7 @@ export function TaskBody({
   // SP-9 — the roll-up of an epic, from the same single read. Absent for a
   // task that is not an epic.
   const [rollup, setRollup] = useState<EpicRollup | null>(null);
+  const milestones = useMilestoneFlag();
   // SP-6 — the types of THIS task's project, read here so the host (the
   // Projects panel or My Tasks' detail) need not pass them. A failed read
   // leaves the list empty: the control then offers "No type" only.
@@ -807,6 +814,23 @@ export function TaskBody({
     onChanged(fresh);
   }
 
+  // WS-39 EM-3 — a plan write or its undo changed tasks around this one. Read
+  // the task, its roll-up and its related tasks again. The body stays mounted,
+  // so a half-typed comment stays.
+  useRereadOnPlan(
+    reread,
+    task.id,
+    (id) => {
+      setRelationsKey((k) => k + 1);
+      return projectsApi.task(id);
+    },
+    (fresh) => {
+      setRollup(fresh.rollup ?? null);
+      onChanged(fresh);
+    },
+    setError,
+  );
+
   /** The two streams again, and not the task: an agent write (EA-12c). */
   async function reloadStreams() {
     const got = await loadStreams(task.id, allEvents);
@@ -890,7 +914,7 @@ export function TaskBody({
   /** SP-6 — set the type through the same save path as the other fields. */
   async function changeType(next: string) {
     const type = taskTypes.find((t) => t.id === next);
-    const refusal = typeRefusal(task, type);
+    const refusal = typeRefusal(task, type, milestones);
     if (refusal) {
       setError(refusal);
       return;
@@ -1351,7 +1375,7 @@ export function TaskBody({
                     value={task.type_id ?? ""}
                     disabled={busy || typesFor !== task.project_id}
                     onChange={(next) => void changeType(next)}
-                    options={typeSelectOptions(taskTypes, task)}
+                    options={typeSelectOptions(taskTypes, task, milestones)}
                   />
                 </FieldCell>
 
@@ -1507,6 +1531,11 @@ export function TaskBody({
                     task={task}
                     refreshKey={relationsKey}
                     onOpenTask={onOpenTask}
+                    statuses={statuses}
+                    onSubtaskChanged={() => {
+                      void reload();
+                      onTaskAdded?.();
+                    }}
                     onCount={setRelationCount}
                   />
                 ) : null}

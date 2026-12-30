@@ -21,6 +21,8 @@ import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
 
+import { memberText } from "@/lib/memberWords";
+import { useMilestoneFlag } from "@/lib/planFlag";
 import type { ProjectRow } from "../lib/api";
 import { SPACE_DEFAULT_STATUSES } from "../lib/statusSetCopy";
 import { FieldManager } from "./FieldManager";
@@ -129,6 +131,7 @@ export default function ProjectsSettings({
   importsVersion = 0,
   onOpenStatuses,
 }: ProjectsSettingsProps) {
+  const milestones = useMilestoneFlag();
   const firstSection: SettingsSection =
     initialSection ?? (spaces.length > 0 ? "general" : mayImport ? "import" : "vocabulary");
   const [section, setSection] = useState<SettingsSection>(firstSection);
@@ -340,7 +343,7 @@ export default function ProjectsSettings({
               {/* I-10b: what a status is, what a stage is, and the five stages. */}
               {current.id === "statuses" ? <StatusStageTip /> : null}
             </div>
-            <p className="text-xs text-muted-foreground">{current.hint}</p>
+            <p className="text-xs text-muted-foreground">{memberText(current.hint, milestones)}</p>
           </header>
           {body}
         </div>

@@ -446,6 +446,7 @@ export function TaskList({
                       <li
                         key={task.id}
                         ref={attach(task.id)}
+                        data-task-row={task.id}
                         data-phone-row=""
                         {...(DESIGN_REFRESH ? { "data-rf-row": selected?.has(task.id) ? "selected" : "" } : {})}
                         onClick={() => {
@@ -720,6 +721,7 @@ export function TaskList({
                 <tr
                   key={task.id}
                   ref={attach(task.id)}
+                  data-task-row={task.id}
                   {...(DESIGN_REFRESH ? { "data-rf-row": selected?.has(task.id) ? "selected" : "" } : {})}
                   onClick={() => onSelect(task)}
                   className={`cursor-pointer border-b border-border last:border-0 hover:bg-muted ${

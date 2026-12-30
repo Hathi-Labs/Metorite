@@ -58,6 +58,10 @@ REACH_CLASS: dict[str, str] = {
     # The MD-3 kinds, as the table of proactive_reach.md §4.2 gives them.
     "no_answer": "brief",
     "promise_due": "brief",
+    # WN-5 PR 2 (email_app_master_plan.md §28.9): a mail that the member must
+    # know about. ``facts.notify`` holds ``now`` or ``brief``. Both are in the
+    # brief until the owner approves a class that interrupts.
+    "email_notify": "brief",
     # PW-1 (proactive_agent.md §13.6): the offer "Draft follow-ups for me".
     # An offer asks for a choice in the app, so it never leaves My Day.
     "followup_offer": "none",

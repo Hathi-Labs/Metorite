@@ -9,6 +9,7 @@
 // All of it is parse/serialize over URLSearchParams, so it is pure and the
 // deep-link behaviour is testable without a browser.
 
+import { STRETCH_START, parseStretch, writeStretch, type StretchView } from "../../company-map/lib/stretchUrl";
 import { hasPlaceFilter, parsePlaceFilter, placeQuery, type PlaceFilter } from "./places";
 import { parseExplore, writeExplore, type ExploreChoice } from "./exploreUrl";
 import { isSettingsSection, type SettingsSectionId } from "./settingsSections";
@@ -83,6 +84,10 @@ export function shownRecordTab(entity: EntitySlug, tab: RecordTab): RecordTab {
  * `products` is the prices of the catalog products (CRX 10f-1, task 6199). The tab
  * shows while `prices` of `GET /crm/mode` is true (`usePricesFlag`).
  *
+ * `sales-map` is the Sales stretch of the Company map (MAP-10, task 7112). The
+ * tab shows while `company_map` of `GET /crm/mode` is true. `?split=`, `?mine=`,
+ * `?stage=` and `?leak=` hold what it shows (`company-map/lib/stretchUrl.ts`).
+ *
  * The old `board` tab is gone (CRM-Q3, spec section 18.4). The board is the
  * `board` LAYOUT of the Deals view, and `LEGACY_TABS` keeps the old links alive.
  *
@@ -90,7 +95,7 @@ export function shownRecordTab(entity: EntitySlug, tab: RecordTab): RecordTab {
  * load effect both have to learn it, or the tab parses, the row highlights
  * and the screen keeps showing whatever was there.
  */
-export const NON_ENTITY_TABS = ["settings", "reports", "module", "forms", "products"] as const;
+export const NON_ENTITY_TABS = ["settings", "reports", "module", "forms", "products", "sales-map"] as const;
 export type NonEntityTab = (typeof NON_ENTITY_TABS)[number];
 
 /**
@@ -264,6 +269,8 @@ export type CrmView = {
    * the slice still type-checks: absent reads as no filter.
    */
   place?: PlaceFilter;
+  /** What the Sales map shows (MAP-10), on its tab only. */
+  stretch?: StretchView;
   /** The saved view in effect (`?view=`), or null. */
   viewId: string | null;
   /**
@@ -428,6 +435,7 @@ export function parseView(search: string | URLSearchParams): CrmView {
     formRange: tab === "forms" && params.get("form") ? (FORM_RANGES.find((r) => r === params.get("fdays")) ?? "all") : "all",
     funnelId: tab === "reports" ? params.get("funnel") || null : null,
     explore: tab === "reports" ? parseExplore(params) : null,
+    ...(tab === "sales-map" ? { stretch: parseStretch(params) } : {}),
     // Only the Results tab of an open form has answers.
     failedAnswers: tab === "forms" && !!params.get("form") && params.get("ftab") === "results" && params.get("answers") === "failed",
   };
@@ -580,6 +588,7 @@ export function serializeView(view: CrmView): string {
   if (view.tab === "settings" && view.section) params.set("section", view.section);
   if (view.tab === "reports" && view.funnelId) params.set("funnel", view.funnelId);
   if (view.tab === "reports" && view.explore) writeExplore(params, view.explore);
+  if (view.tab === "sales-map" && view.stretch) writeStretch(params, view.stretch);
   if (view.tab === "forms" && view.form) {
     params.set("form", view.form);
     if (view.formTab && view.formTab !== "edit" && (view.form !== NEW_FORM || view.formTab === "answers")) params.set("ftab", view.formTab);
@@ -736,6 +745,7 @@ export function selectTab(view: CrmView, tab: CrmView["tab"]): CrmView {
     failedAnswers: false,
     funnelId: null,
     explore: null,
+    ...(view.stretch || tab === "sales-map" ? { stretch: tab === "sales-map" ? STRETCH_START : undefined } : {}),
   };
 }
 

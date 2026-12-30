@@ -96,6 +96,7 @@ import {
   type TaskMenuActions,
   type TaskMenuContext,
   taskMenuItems,
+  taskMenuKind,
   taskQuickActions,
 } from "../lib/taskMenu";
 import { CardInput } from "./CardInput";
@@ -113,6 +114,8 @@ import { TaskCardActions } from "./TaskCardActions";
 import { useFlash } from "./useFlash";
 import { useTaskUndo } from "./useTaskUndo";
 import { useToast } from "@/components/ui/Toast";
+import { milestoneWord } from "@/lib/memberWords";
+import { useMilestoneFlag } from "@/lib/planFlag";
 import { epicTypeOf, isEpicTask, makeEpicTarget, typeRefusal } from "../lib/taskEpic";
 import { useAccess } from "@/components/AccessProvider";
 
@@ -198,6 +201,8 @@ interface Props {
   onToggle?: (id: string, shift: boolean) => void;
   /** WS-27bl §9.13.4 — raise the move card for one task. */
   onMoveTask?: (taskId: string) => void;
+  /** EM-3 — open the milestone picker for one task. Absent = not offered. */
+  onPutInMilestone?: (taskId: string) => void;
   /** Open the merge card for one task. Absent = not offered. */
   onMergeTask?: (taskId: string) => void;
   /**
@@ -304,6 +309,7 @@ export function TaskBoard({
   selected,
   onToggle,
   onMoveTask,
+  onPutInMilestone,
   onMergeTask,
   onAskAgent,
   onWaitOnSomeone,
@@ -345,6 +351,8 @@ export function TaskBoard({
   // UNDO-1 — an inline rename offers Undo.
   const taskUndo = useTaskUndo();
   const toast = useToast();
+  const milestones = useMilestoneFlag();
+  const word = milestoneWord(milestones);
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(
     null
   );
@@ -709,6 +717,7 @@ export function TaskBoard({
     // not, because a right-click has no anchor to extend a range from.
     toggleSelect: (task, shift) => onToggle?.(task.id, shift ?? false),
     moveToProject: (task) => onMoveTask?.(task.id),
+    putInMilestone: (task) => onPutInMilestone?.(task.id),
     mergeInto: (task) => onMergeTask?.(task.id),
     askAgent: (task) => onAskAgent?.(task.id),
     waitOnSomeone: (task) => onWaitOnSomeone?.(task.id),
@@ -749,6 +758,8 @@ export function TaskBoard({
     // presence of `onToggle`, so a surface that cannot select cannot offer it.
     canSelect: Boolean(onToggle),
     canMoveToProject: Boolean(onMoveTask),
+    canPutInMilestone: Boolean(onPutInMilestone) && !task.archived_at,
+    milestones,
     // ⚠️ Not offered on a task that has already been merged away:
     // the gateway refuses it, so the entry would only ever produce an
     // error. On the Archived shelf the useful verbs are Restore and
@@ -783,7 +794,7 @@ export function TaskBoard({
   async function makeEpic(task: TaskRow) {
     const epic = makeEpicTarget(task, taskTypes);
     if (!epic) return;
-    const refusal = typeRefusal(task, epic);
+    const refusal = typeRefusal(task, epic, milestones);
     if (refusal) {
       toast.show({ variant: "error", title: refusal });
       return;
@@ -791,15 +802,15 @@ export function TaskBoard({
     try {
       const fresh = await projectsApi.patchTask(task.id, { type_id: epic.id });
       taskUndo.edited(task, { type_id: epic.id }, fresh, {
-        label: `made ${task.title} an epic`,
-        receipt: "Now an epic",
+        label: `made ${task.title} ${word.a}`,
+        receipt: `Now ${word.a}`,
         after: () => onRenamed?.(),
       });
       onRenamed?.();
     } catch (err) {
       toast.show({
         variant: "error",
-        title: "Couldn't make this an epic",
+        title: `Couldn't make this ${word.a}`,
         description: `${String((err as Error).message)} Check the task and try again.`,
       });
     }
@@ -899,6 +910,7 @@ export function TaskBoard({
             label: entry.label,
             icon: entry.icon ? themedIcon(entry.icon) : undefined,
             checked: entry.checked,
+            danger: taskMenuKind(entry.id) === "task.delete",
             onSelect: () => entry.run(menuActions, ctx),
           }
         : entry
@@ -943,6 +955,7 @@ export function TaskBoard({
     // in the card's own action pill, which stays lit once the card is in the
     // selection. The card is full width at all times.
     <li
+      data-task-row={task.id}
       key={task.id}
       data-card
       data-agent-edge={agentLook.edge ?? undefined}

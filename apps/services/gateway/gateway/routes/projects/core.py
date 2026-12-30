@@ -5384,6 +5384,38 @@ async def resolve_fk_labels(db: Any, changes: list[dict]) -> list[dict]:
     return out
 
 
+async def word_type_changes(
+    db: Any, activities: list[dict], organization_id: str | None,
+) -> None:
+    """EM-6. The labels of a type change in *activities*, in the word of
+    :func:`type_label`. It changes the answer, in place, and never the row.
+
+    The row keeps the stored name, so an old row reads right too, and with the
+    flag off each row reads as before. The id decides and not the text, so a
+    team's own type named "Epic" keeps its name.
+    """
+    if type_label(_SYSTEM_EPIC, organization_id) == EPIC_TYPE_NAME:
+        return
+    ends = [
+        (change, change[f"{end}_id"], f"{end}_label")
+        for activity in activities
+        for change in ((activity.get("meta") or {}).get("changes") or [])
+        if isinstance(change, dict) and change.get("field") == "type_id"
+        for end in ("old", "new")
+        if change.get(f"{end}_id") and change.get(f"{end}_label") == EPIC_TYPE_NAME
+    ]
+    if not ends:
+        return
+    rows = (await db.execute(
+        text("SELECT id, name, is_system FROM pm_task_types"
+             " WHERE id = ANY(CAST(:ids AS uuid[]))"),
+        {"ids": sorted({str(type_id) for _, type_id, _ in ends})},
+    )).fetchall()
+    words = {str(r.id): type_label(r, organization_id) for r in rows}
+    for change, type_id, key in ends:
+        change[key] = words.get(str(type_id), change[key])
+
+
 async def _coalescible_prior(
     db: Any, *, created_by: str, changes: list[dict],
     task_id: str | None, project_id: str | None,
