@@ -6,8 +6,8 @@ so each case is a table row. The routes run in ``test_forge_ready_r8.py``.
 **The mutations (R7).** ``P`` is ``gateway/agent_place_ready.py`` and ``A`` is
 ``gateway/agent_places.py``.
 
-* P1. ``P`` :func:`place_ready` tests the folder before an old program.
-  ``test_the_code_is_the_first_thing_to_do``.
+* P1. ``P`` :func:`place_ready` drops the test of the folder.
+  ``test_only_one_condition_fails`` and ``test_the_code_is_the_first_thing_to_do``.
 * P2. ``P`` :func:`_row_code` drops ``blocked``. ``test_only_one_condition_fails``.
 * P3. ``P`` compares the key of a CLI with a name. ``test_no_decision_reads_the_key_of_a_cli``.
 * P4. ``A`` sorts two rows of one name by the use alone.

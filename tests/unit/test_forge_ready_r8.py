@@ -242,16 +242,22 @@ class TestOneRule:
                 assert detail["message"] == place["left"]["text"] == place["starts_text"]
         assert rows(ws) == (0, 0)
 
-    async def test_a_token_that_stands_for_a_gone_machine(self, ready) -> None:
+    @pytest.mark.parametrize("pair", ["name", "claim"])
+    async def test_a_token_that_stands_for_a_gone_machine(self, ready, pair) -> None:
         """§21.5. The Foreman of vj-pc is silent for 3 days, and the agent token
         of the same machine works. The list offers the token, as a machine that
-        does not answer. The press finds the same pair, by the same function."""
+        does not answer. The press finds the same pair, by the same function:
+        one name of the member, or a start that the token claimed."""
         ws, token = ready, ready.c["box_a_projects"]
-        await sync(ws, **facts(ws))
+        if pair == "claim":
+            await _silent_job(ws)
+        else:
+            await sync(ws, **facts(ws))
         silent(ws, ago="3 days")
+        before = rows(ws)
         name = ("UPDATE agent_connection SET client_name = :n, last_used_at = now()"
                 " WHERE id = CAST(:c AS uuid)")
-        _sql(ws, name, c=token, n="VJ-pc")
+        _sql(ws, name, c=token, n="VJ-pc" if pair == "name" else "my agents")
         try:
             task = _task(ws)
             places = await listed(ws, f"?task_id={task}")
@@ -264,7 +270,9 @@ class TestOneRule:
                     assert detail["message"] == places[ws.c[seat]]["left"]["text"]
         finally:
             _sql(ws, name, c=token, n="agents-of-vj-pc")
-        # Under its own name it is a machine that never ran the Foreman.
+        assert rows(ws) == before
+        # With no pair, it is a machine that never ran the Foreman.
+        _sql(ws, "DELETE FROM pm_agent_runs")
         assert left_of((await listed(ws))[token]) == "no_foreman"
         refused(await press(ws, task, "box_a_projects"), "no_foreman")
         assert rows(ws) == (0, 0)

@@ -179,11 +179,6 @@ def day_text(moment: datetime, *, year: bool = False) -> str:
     return f"{base} {moment.year}" if year else base
 
 
-def machine_name(client_name: Any) -> str:
-    """The name of a machine: the name that its member gave the connection."""
-    return _cut(_plain(client_name), NAME_MAX) or "Box"
-
-
 def agent_name_of(client_name: str) -> str:
     """The agent of a sign-in: its claimed name without a ``(host)`` suffix."""
     cleaned = _plain(client_name)
@@ -288,8 +283,8 @@ def _one_row_per_machine(
             if newer or used:
                 stands = newer or used
                 seat["offer"] = False
-                for d in twins if not newer else ():
-                    if d["id"] in used:
+                for d in twins:
+                    if not newer and d["id"] in used:
                         d["_gone"] = max(d["_gone"] or seat["_use"], seat["_use"])
                 taken[seat["id"]] = stands
                 twins = [d for d in twins if d["id"] not in stands]
@@ -374,7 +369,7 @@ def make_places(
         if is_box:
             last_use = _utc(seat.seen) if seat else stamped
             starts = NOW if last_use and now - last_use <= NOW_WINDOW else OFFLINE
-            name = machine_name(row.client_name)
+            name = _cut(_plain(row.client_name), NAME_MAX) or "Box"
             offer = seat is not None or (writes and stamped is not None)
             # A box says `server` on each run (`agent_runs._box_place`).
             kind = group_kind = "server"
