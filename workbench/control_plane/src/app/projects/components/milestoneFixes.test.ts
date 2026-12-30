@@ -23,6 +23,7 @@ import { MilestoneDialog } from "./MilestoneDialog";
 import { useMorePlanPages, useTick, PlanCanvas } from "./PlanCanvas";
 import { PutInMilestoneDialog } from "./PutInMilestoneDialog";
 import { KEY_LIFE_MS, answeredPlan, heldKey, usePlanUndo } from "./planActions";
+import { useProjectLink } from "./useProjectLink";
 import { onlyOpen, useRereadOnPlan } from "./useRereadOnPlan";
 import { find, mount, settle } from "./testHooks";
 
@@ -647,6 +648,47 @@ describe("round 5 — Delete stays last in the menu of the task card", () => {
     const all = drawn({ ...ctx, canArchive: true, canAskAgent: true } as TaskMenuContext);
     expect(all.indexOf("task.putInMilestone")).toBeLessThan(all.indexOf("task.delete"));
     expect(all.indexOf("task.askAgent")).toBeGreaterThan(all.indexOf("task.delete"));
+  });
+});
+
+describe("round 6 — a link opens the Plan view", () => {
+  const roots = [{ id: "p", children: [] }] as unknown as Parameters<typeof useProjectLink>[2];
+  const visit = (view: string | null, flag: object) => {
+    fake.resources = { "milestone-flag": flag as Record<string, unknown> };
+    const link = { projectId: "p" as string | null, view };
+    const onOpen = vi.fn();
+    const onConsume = vi.fn(() => { link.projectId = null; link.view = null; });
+    const hook = mount(() => useProjectLink(link.projectId, link.view, [...roots], onOpen, onConsume));
+    return { hook, onOpen, onConsume };
+  };
+  const canvas = (t: ReturnType<typeof visit>) => t.onOpen.mock.calls.map((c) => c[1]);
+
+  it("opens the Plan view where the flag is on, one time only", () => {
+    const t = visit("plan", { data: { on: true } });
+    t.hook.render();
+    t.hook.render();
+    expect(canvas(t)).toEqual(["plan"]);
+    expect(t.onConsume).toHaveBeenCalledTimes(1);
+  });
+  it("waits for the flag, and then opens it", () => {
+    const t = visit("plan", {});
+    expect(t.onOpen).not.toHaveBeenCalled();
+    fake.resources = { "milestone-flag": { data: { on: true } } };
+    t.hook.render();
+    expect(canvas(t)).toEqual(["plan"]);
+  });
+  it("opens the project alone with the flag off, a failed read or another value", () => {
+    expect(canvas(visit("plan", { data: { on: false } }))).toEqual([null]);
+    expect(canvas(visit("plan", { error: "Boom" }))).toEqual([null]);
+    expect(canvas(visit("board", { data: { on: true } }))).toEqual([null]);
+    expect(canvas(visit(null, {}))).toEqual([null]);
+  });
+  it("is wired at the page, which takes both keys out of the address", () => {
+    const page = read("app/projects/page.tsx");
+    expect(page).toContain("useProjectLink(");
+    expect(page).toContain('searchParams.get("view")');
+    expect(page).toContain('rest.delete("view");');
+    expect(page).toContain("setChosenMode(canvas);");
   });
 });
 

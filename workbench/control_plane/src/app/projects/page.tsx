@@ -103,6 +103,7 @@ import { projectSummary } from "./lib/projectSummary";
 import { arriveAt, backLabel, EMPTY_TRAIL, pushStep, stepBack, type Trail } from "./lib/taskTrail";
 import { isEpicTask } from "./lib/taskEpic";
 import { useMilestoneProbe } from "./lib/milestoneProbe";
+import { useProjectLink } from "./components/useProjectLink";
 import { onlyOpen } from "./components/useRereadOnPlan";
 import { CARD_PLACE, type ReturnTo, returnFocus, returnPlace } from "./lib/focusReturn";
 import { taskRef } from "./lib/card";
@@ -4145,24 +4146,29 @@ function ProjectsWorkspace() {
   }, "projects");
 
   // `?project=<id>` selects a node (WS-27bm S6): the link `open_in_app`
-  // returns for a member who is not on this page. Consumed after the select,
-  // like `?app=` and `?task=`, so the same link works twice.
-  const projectLink = searchParams.get("project");
-  useEffect(() => {
-    if (!projectLink) return;
-    const row = flatten(visibleRoots).find((e) => e.node.id === projectLink);
-    if (!row) return; // the tree is still loading; the effect runs again when it lands
-    // A deep link is consumed by setting state once, as `?app=` above does.
-    /* eslint-disable react-hooks/set-state-in-effect */
-    setApp(null);
-    setSelected(row.node as ProjectRow);
-    /* eslint-enable react-hooks/set-state-in-effect */
-    const rest = new URLSearchParams(searchParams.toString());
-    rest.delete("project");
-    const qs = rest.toString();
-    router.replace(qs ? `/projects?${qs}` : "/projects");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectLink, visibleRoots]);
+  // returns for a member who is not on this page. `&view=plan` opens its Plan
+  // view. Consumed after the select, like `?app=` and `?task=`, so the same
+  // link works twice (`useProjectLink`).
+  useProjectLink(
+    searchParams.get("project"),
+    searchParams.get("view"),
+    visibleRoots,
+    (node, canvas) => {
+      setApp(null);
+      setSelected(node as ProjectRow);
+      if (!canvas) return;
+      setAttentionFor(null);
+      setAgentsOpen(false);
+      setChosenMode(canvas);
+    },
+    () => {
+      const rest = new URLSearchParams(searchParams.toString());
+      rest.delete("project");
+      rest.delete("view");
+      const qs = rest.toString();
+      router.replace(qs ? `/projects?${qs}` : "/projects");
+    },
+  );
 
   const deepLink = searchParams.get("task");
   useEffect(() => {
