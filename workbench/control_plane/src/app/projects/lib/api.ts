@@ -1890,6 +1890,16 @@ export interface MilestoneState {
   line: string | null;
 }
 
+/** WS-39 EM-7. The nearest milestone above a task, as `milestone_rows.py` gives it. */
+export interface MilestoneFact {
+  id?: string;
+  title?: string;
+  /** A milestone that the reader cannot see. It has no id and no title. */
+  hidden?: boolean;
+  /** True when the milestone is the parent of the task. */
+  direct: boolean;
+}
+
 export interface PlanTaskRef {
   id: string;
   task_number: number | null;
@@ -2077,6 +2087,8 @@ export interface TaskRow {
    * see it, or `null` for a top-level task. `ParentCrumb` draws it.
    */
   parent?: ParentFact | null;
+  /** WS-39 EM-7. Absent while `PROJECTS_PLAN_VIEW_ORGS` is off for the org. */
+  milestone?: MilestoneFact | null;
   /**
    * D77 — minutes every member has timed on this task (their overlay
    * actuals, summed). Only the single read (`GET /tasks/{id}`) carries it;
@@ -3224,6 +3236,13 @@ export const projectsApi = {
     call<PlanUndoResult>("plan/undo", { method: "POST", body: JSON.stringify({ plan_id: planId }) }),
 
   /** The one add seam. A finished project is said in one message (§9.8.5). */
+  /** WS-39 EM-7: a task leaves its milestone and goes to the top level. */
+  takeOutOfMilestone: (taskId: string) =>
+    call<TaskRow>(`tasks/${taskId}/move`, {
+      method: "POST",
+      body: JSON.stringify({ parent_task_id: null }),
+    }),
+
   createTask: (payload: Record<string, unknown>) =>
     call<TaskRow>("tasks", { method: "POST", body: JSON.stringify(payload) })
       .then(announceFinishedHome),

@@ -13,7 +13,7 @@
  * a board decides that "Mark Green" is a done lane.
  */
 
-import { statusAccent, type StatusAccent } from "@/lib/statusAccent";
+import { accentForHue, statusAccent, type StatusAccent } from "@/lib/statusAccent";
 
 import type { StatusRow } from "./api";
 import type { GroupBy } from "./grouping";
@@ -105,6 +105,10 @@ export function accentForGroup(
       ? accentForStatus(lane, index, total)
       : statusAccent({ category: groupKey, index, total });
   }
+
+  // WS-39 EM-7: a milestone group is neutral. Its state colour is on the
+  // diamond and the state chip of its header, with the word.
+  if (groupBy === "milestone") return accentForHue("gray");
 
   return statusAccent({ index, total });
 }
