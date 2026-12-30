@@ -396,6 +396,21 @@ class TestTheDoorRefuses:
         assert provider["calls"] == []
         assert _rows(db, org["id"]) == []
 
+    @pytest.mark.parametrize(("to_last_credit", "status"), [("1", 402), ("", 200)])
+    def test_a_paid_company_below_zero_has_no_grace_with_the_last_credit_rule(
+        self, client, db, org, aimlapi_key, provider, monkeypatch, to_last_credit, status
+    ):
+        """Task 7139. This door reserves nothing, so the gate alone stops it."""
+        monkeypatch.setenv("CUSTOMER_CONSOLE_SPEND_GATE", "1")
+        monkeypatch.setenv("CUSTOMER_CONSOLE_SPEND_TO_LAST_CREDIT", to_last_credit)
+        r = client.post("/credits/grant", headers=OP, json={
+            "org_slug": org["slug"], "credits": "-50", "reason": "adjustment"})
+        assert r.status_code == 200, r.text
+        with db.begin() as c:
+            c.execute(text("UPDATE organization SET status = 'active' "
+                           "WHERE id = CAST(:o AS uuid)"), {"o": org["id"]})
+        assert _embed(client, org["key"]).status_code == status
+
     def test_no_key_for_the_vendor_is_503_and_no_call(self, client, db, org, provider):
         with db.begin() as c:
             live = c.execute(text(

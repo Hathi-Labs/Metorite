@@ -62,6 +62,7 @@ const ICON: Record<string, IconName> = {
   "seat.tier_schedule": "edit",
   "seat.tier_cancel": "cancel",
   "member.add": "add",
+  "member.domain_join": "add",
   "member.remove": "removePerson",
   "member.make_owner": "owner",
   "key.issue": "key",

@@ -266,6 +266,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # OB-5 (onboarding.md): the orgs whose chat reads the setup steps. The owner
     # approves the flip, so only the operator writes it.
     "SETUP_CHAT_ORGS",
+    # AP-10b (waiting_on_me.md §8): the orgs whose chat reads what waits on the
+    # member. The owner approves the flip, so only the operator writes it.
+    "WAITING_CHAT_ORGS",
     # SGN-7 (signin_and_joining.md §7): the orgs whose person with no free seat
     # reads the waiting card. It changes a sign-in, so only the operator writes it.
     "SEAT_WAITING_ORGS",
@@ -738,6 +741,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # GitHub issues of an org and close them. A tenant must not open it for
     # another org, so only the owner writes it.
     "GITHUB_WRITEBACK_ORGS",
+    # WS-59 NDG-3: ITEM_CHAT_ORGS makes a chat for an item of a member of an
+    # org, so only the owner writes it.
+    "ITEM_CHAT_ORGS",
     # WS-AP AP-1a: WAITING_ORGS opens the list of what waits on a member for
     # an org. The list reads held writes, chat questions, app requests and
     # decisions, so only the owner writes it.
@@ -753,6 +759,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # The report shows the counts of each member to the admins, so only the
     # owner writes it.
     "MEMBER_USAGE_ORGS",
+    # OI-6a: ORG_DOCUMENT_DETAILS_ORGS opens the company details form of an org.
+    # The form holds the bank account of the company, so a tenant must not open
+    # it for another org.
+    "ORG_DOCUMENT_DETAILS_ORGS",
     # WS-MCP SW-102: AGENT_MAP_ORGS opens the map read of the agent runs for
     # an org. The map reads the runs of the org, so only the owner writes it.
     "AGENT_MAP_ORGS",

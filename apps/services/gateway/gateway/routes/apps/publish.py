@@ -28,6 +28,7 @@ from acb_skills import safe_open
 from action_broker import AuthorityTier, propose, submit
 from fastapi import Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse
+from gateway.file_headers import FILE_SANDBOX
 from gateway.routes.apps import tools as _tools
 from gateway.routes.apps._common import (
     _log,
@@ -72,7 +73,7 @@ def _may_go_live(review_status: Any) -> bool:
 # Sent on every bundle response: even a direct visit renders sandboxed, and
 # nothing sniffs the payload into another content type.
 _BUNDLE_HEADERS = {
-    "Content-Security-Policy": "sandbox allow-scripts allow-forms",
+    "Content-Security-Policy": FILE_SANDBOX,
     "X-Content-Type-Options": "nosniff",
 }
 

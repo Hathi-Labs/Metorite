@@ -293,10 +293,12 @@ def tool_result_fields(content: Any) -> tuple[str, bool]:
     exc = getattr(content, "exception", None)
     result = getattr(content, "result", "") or ""
     try:
-        from acb_skills.unknown_tool import MEMBER_LINE, unknown_call_name
+        from acb_skills.unknown_tool import MEMBER_LINE, result_without_note, unknown_call_name
 
         if unknown_call_name(content):
             return MEMBER_LINE, False
+        # Task 6983: the rules of a pack that loaded for this call are for the model.
+        result = result_without_note(content) or ""
     except Exception:  # the mapping of before, never a lost result
         _log.warning("event_translator.unknown_call_check_failed", exc_info=True)
     text = str(exc) if exc else str(result)

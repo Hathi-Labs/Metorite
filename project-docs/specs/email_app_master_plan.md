@@ -26169,7 +26169,8 @@ no migration). SG-3d, the earlier signatures, is MERGED as `068f3e21b5`
 (task 2498, PR 4995, migration 845).
 SG-3e, the earlier pasted signatures, is BUILT (task 6757, no migration), dark behind
 `EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS`. SG-3b, the form, is BUILT (task 2496, no migration),
-behind the flag of SG-2. SG-3c, SG-4 and SG-6 to SG-9 are not built.**
+behind the flag of SG-2. SG-3c, the image fixes, is BUILT (task 2497, no migration), behind the
+same flag. SG-4 and SG-6 to SG-9 are not built.**
 
 **The flag is not dark any more.** The parity snapshot of Metorite production of 2026-12-15
 (`deploy/gcp/parity/metorite_flags.env`) reads `EMAIL_SIGNATURE_TEMPLATES_ORGS=*`. It is a
@@ -26665,7 +26666,8 @@ holds items a, b and d.
 | No signature, a company signature exists | "Your company has a signature" with its preview, and "Use it" |
 | `template` or `company` | The preview, Edit, and the reply choice |
 | `custom` | Today's editor, now with hosted image upload, and "Try a layout" |
-| `custom` with a `data:` image | The warning and "Fix it" (23.3.4) |
+| `custom` with a `data:` image | The settings row warns "One image in your signature may not show in Gmail", with "Fix it" (SG-3c) |
+| A dark logo on a clear background | Under the logo: a warning, and "Add a white background" (SG-3c) |
 | Upload refused | What failed, and the next step. For example: "That file is not a picture. Upload a PNG or a JPEG." |
 | No public base URL | The upload button is off, with "Image upload is not set up on this server" |
 | Phone width | The same steps, one column. The layouts show as a list |
@@ -26674,8 +26676,8 @@ holds items a, b and d.
 | The flag is off | The window of before SG-3b, after one request |
 
 SG-3b built each state, with three exceptions. The two company states wait for SG-4: the second row,
-and the `company` half of the third. The `data:` state waits for SG-3c. Until then the editor and the
-save treat a `data:` image as before SG-3b.
+and the `company` half of the third. SG-3c built the two picture states. The editor and the save
+treat a `data:` image as before SG-3b.
 
 #### 23.3.10 The SG-3 slices and routes (spec-auditor, 2026-11-09)
 
@@ -26740,6 +26742,34 @@ already holds each column and CHECK.
 - "Add a white background" draws the member's own file over white on a canvas, then uploads it
   through `POST /signature/images`. A canvas cannot read the hosted image, because the public
   route sends no CORS header. Do not add one, because it widens a public route.
+
+**SG-3c as built (2026-12-28, task 2497).**
+
+- The route needs `manage` on the mailbox. The task said `send`. But the route changes the
+  signature, and `shared_mailbox.md` §4.3 refuses that to a `send` member. The PUT has the same rule.
+- The route hosts the images first, all or none, with no session open. Then one transaction checks
+  the access again and writes. The write names the signature that the route read
+  (`signature.replace_stored`), so a save in between wins and the member reads "Try again".
+- After such a 409 the image rows stay. The next try finds them by their bytes, so the caps do not
+  count them twice.
+- The clean of a save runs too. The row then says which address it removed, as the dialog does.
+- With no embedded image, the route writes nothing.
+- The settings answer does not hold the mode or the flag. So a signature with an embedded image
+  makes the settings row ask for `GET /email/signature/settings` once. Other mailboxes ask nothing.
+- `lib/signatureImages.ts` holds the numbers of the dark logo and the white canvas. The canvas is at
+  most 960 px wide or high, because the server stores 480 px.
+- The proxy waits 120 s for "Fix it", because it can host five images one after the other.
+- The row of the upload decides if a picture is a logo. The server answers the same bytes with
+  the kind of their first upload.
+- **Known limit.** A logo that the member uploads in the HTML editor gets no dark warning.
+- **Known limit.** Each white logo is one more image of the 20 that a member may upload.
+
+SG-3c also repairs three findings of the SG-3b review:
+
+- A window that opens during a save of the last one waits for that save. Before, the old title
+  could come back at the next save.
+- An upload error ends with "Remove" of that picture and with a new layout.
+- An error with no picture row names the logo or the photo.
 
 **SG-3d, the field-change fix.** `SignatureForms.for_body` looks for `full` and `stored` in a
 draft. After a field edit, the draft holds the old render, so the send adds the new one under
@@ -26817,7 +26847,7 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 | **SG-3** | The member form. Four slices (23.3.10) | — | — | SG-2 | 2179 (parent) |
 | **SG-3a** | The writer: `GET` and `PUT /email/signature/settings`, the owner check, the hosted-image rule. No UI, no migration | HIGH (a writer to a FORCE-RLS table, the content of sent mail) | AGENT-SAFE, dark | SG-2 | 2495, built |
 | **SG-3b** | The form: the layout gallery, the fields from the profile, the live preview in light, dark and phone width, the reply choice, "Edit as HTML", the states of 23.3.9. An owner preview | STANDARD | AGENT-SAFE, dark | SG-3a | 2496, built |
-| **SG-3c** | "Fix it" for a `data:` image, and the dark-logo warning with "Add a white background" | STANDARD | AGENT-SAFE, dark | SG-3b | 2497 |
+| **SG-3c** | "Fix it" for a `data:` image, and the dark-logo warning with "Add a white background" | STANDARD | AGENT-SAFE, dark | SG-3b | 2497, built |
 | **SG-3d** | A draft written before a signature edit gets one signature at the send: the earlier renders | HIGH (migration, the send path) | AGENT-SAFE, dark. Must merge before the flag flip | SG-3a | 2498, built |
 | **SG-3e** | The same for an edit of a pasted signature: `{html}` entries in the list | HIGH (the send path) | AGENT-SAFE, dark behind its own flag | SG-3d | 6757, built |
 | **SG-4** | The company signature: the `org_settings` key, the admin section, "Use the company signature" | STANDARD | AGENT-SAFE, dark | SG-2 | 2180 |
@@ -26959,8 +26989,8 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   works then.
 - A drawing keeps the layout and the fields that it came from. A save of the HTML stores those, and
   not the open changes of the form.
-- **Known gap (task 2642).** Save in the HTML editor does not wait for an image upload of that editor.
-  An image that arrives after the save is not in the signature.
+- **Known gap (task 2642).** Save and Back in the HTML editor do not wait for an image upload of that
+  editor. An image that arrives after either is not in the signature.
 - "Edit as HTML" asks for the name, as Save does. With each field empty, a save could store an empty
   signature.
 - After a save of the HTML, the window has no layout view to go back to.
@@ -27441,6 +27471,8 @@ person who flips it names the flag and the box in the same message.
 | A draft from before an edit of a pasted signature goes with that one signature and its HTML, in each send, card and schedule. With the flag off, nothing is stored | `tests/unit/test_email_draft_kind_r8.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-3e, R8), `tests/unit/test_email_signature_resolver.py` section 14, `signatureCases.json` rows q1 to q16 |
 | Each writer of `email_assistant_settings.signature` calls `keep_pasted`. One function reads the flag | `tests/unit/test_email_signature_resolver.py` section 14 and `test_templates_on_is_the_one_reader_of_the_flag` (SG-3e) |
 | With the flag off, the window sends one request and then draws the window of before. The HTML is saved before the mode, and a refused save changes no mode. The form never writes the profile | `src/app/email/lib/signatureForm.test.ts` (SG-3b, vitest) |
+| "Fix it" hosts each embedded image and changes the signature in one transaction. A refusal, a save in between and a `send` member change nothing | `tests/unit/test_email_signature_images_r8.py` (SG-3c, R8) |
+| The numbers of the dark logo are 0.10 and 0.50. The white background is under the member's own file | `src/app/email/lib/signatureImages.test.ts` and `e2e/email-signature-window.spec.ts` (SG-3c) |
 | The form shows the fields that the renderer draws, for each layout | `signatureLayouts.json`, read by `signatureForm.test.ts` and `tests/unit/test_email_signature_render.py` (SG-3b) |
 | The saved view saves the stored signature only. An upload that ends late, a second draft and a failed refresh lose no text and keep no old signature | `src/app/email/lib/signatureWindow.test.ts`, `signatureForm.test.ts` and `signature.test.ts` (SG-3b fix round 1, vitest) |
 | The preview frame runs no script | `src/lib/htmlSinks.test.ts` and `signatureForm.test.ts` (SG-3b) |
