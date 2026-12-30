@@ -512,7 +512,7 @@ _UPDATE_SQL = (
 
 #: G8a. The draft files of ONE package of the member. Only this statement and
 #: the lock below read ``draft_files``: ``_PACKAGE_COLUMNS`` does not name it,
-#: so a list read never carries 1 MiB more (fence:
+#: so a list read never carries 5 MiB more (fence:
 #: ``test_the_package_reads_do_not_select_the_draft_files``).
 _DRAFT_FILES_SQL = (
     "SELECT draft_files, draft_files_sha256 FROM apps "
@@ -586,7 +586,7 @@ _VERSION_COPY_SQL = (
 )
 
 #: The paths of the files of a version as a text array, or NULL when the
-#: version holds no files (G8b). The array reads the keys only, never 1 MiB
+#: version holds no files (G8b). The array reads the keys only, never 5 MiB
 #: of text. :func:`is_tool_version` reads the answer.
 _FILE_PATHS = ("CASE WHEN v.files IS NULL THEN NULL "
                "ELSE ARRAY(SELECT jsonb_object_keys(v.files)) END")
