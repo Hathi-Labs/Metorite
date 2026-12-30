@@ -22,6 +22,7 @@ from acb_common import get_settings
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from gateway.reach import classes, loop, plan, settings
+from gateway.reach.item_link import item_url
 from gateway.routes.shell import feed_rank
 
 from tests.unit.test_reach_loop import (  # noqa: F401
@@ -182,6 +183,30 @@ def test_the_own_request_keeps_its_words_and_the_rest_is_a_count() -> None:
     assert "My Day" not in text and SECRET not in text
     assert plan.compose_message([own], "https://x.test", now=NOW, hide=True) == \
         plan.compose_message([own], "https://x.test", now=NOW)
+
+
+def test_the_links_of_the_items_and_the_hidden_details_together() -> None:
+    """WN-4 gives each line a link, and WN-2 hides the lines. A hidden message
+    has no line of a card, so it has no link of one. The line of a request
+    carries the link of the item, and never the address of its page."""
+    app, org = "https://x.test", "11111111-1111-4111-8111-111111111111"
+    cards = [secret_card(1, href="/email?thread=t1"), secret_card(2, href="/email?thread=t2")]
+    texts = [plan.compose_brief(cards, app, NOW.date(), now=NOW, hide=True, org=org),
+             plan.compose_interrupt(cards, app, now=NOW, hide=True, org=org)]
+    assert texts == [plan.compose_brief(cards, app, NOW.date(), now=NOW, hide=True),
+                     plan.compose_interrupt(cards, app, now=NOW, hide=True)]
+    mail = {**request(False, SECRET, 3), "href": "/email?email=INBOX.Legal%3A7"}
+    nowhere = {**request(False, SECRET, 4), "href": ""}
+    text, kept = plan.compose_message([mail, nowhere, cards[0]], app, now=NOW, hide=True, org=org)
+    rows = text.splitlines()
+    at_mail = rows.index("• An email rule has a message for you")
+    assert rows[at_mail + 1] == item_url(app, org, mail["signal_id"])
+    assert text.count("/open?item=") == 1 and "Legal" not in text and SECRET not in text
+    assert "Its text is hidden" in text and len(kept) == 3
+    # The member's own request keeps its words, and it has its link too.
+    own = {**request(True, "Vendor number", 5), "href": "/notes"}
+    text, _ = plan.compose_message([own, cards[0]], app, now=NOW, hide=True, org=org)
+    assert "Vendor number" in text and item_url(app, org, own["signal_id"]) in text
 
 
 # ── The pass of the loop ────────────────────────────────────────────────────

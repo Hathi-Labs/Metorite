@@ -27,6 +27,10 @@ because it lives in the orchestrator's tool manifests (§11.4).
 with one chat of its own, and My Day is its home. A member can pause Reach. §19
 holds it, with the slices NDG-1 to NDG-6.
 
+**NDG-1 is BUILT, dark, 2026-12-29** (Metorite 7003, branch
+`mt-dbf8eefb-ndg-1`). The empty state of a new chat lists the open items of
+"Needs you" (§19.2). `NEW_CHAT_ITEMS_ORGS` is empty, so no member sees it.
+
 **WhatsApp nudges, 2026-12-29 (owner ask, epic 7150).** §20 holds the consent
 rule, the settings, the email question and the slices WN-1 to WN-9. ⚠️ Reach
 sends nothing on WhatsApp in production now. Production sets `REACH_ORGS=*`, and
@@ -606,6 +610,45 @@ Off by default. When on, it lists what was handled today and what moved to
 tomorrow. It reads the Handled group of MD-2c. It sends only on a day with
 at least one item.
 
+### 9.4 The link of each item (WN-4)
+
+**Built, dark (task 7155, part A).** `REACH_LINK_ORGS` is empty, and a message
+then keeps the text of before. For a listed org, each line of a message carries
+the link of its item, below the line: `<app>/open?item=<key>&org=<organization id>`.
+
+- **The key is a digest of the signal id.** The link holds no token and no
+  private text. ⚠️ A signal id never goes in a link, because the thread id of an
+  IMAP mailbox can hold the address of the sender. `reach/item_link.py` makes
+  the key.
+- **The key opens nothing by itself.** `POST /shell/feed/open-item` looks for it
+  in the messages of the signed-in member, in the bound organization, for 30
+  days. It then reads the item again as that member. Each miss gives the same
+  404.
+- **Where the link goes.** With `ITEM_CHAT_ORGS` on, it opens the chat of the
+  item (§19.1). With the flag off, it opens the item in its app. A batch card
+  opens My Day, and a request opens the link that it recorded.
+- **A card ends before its task.** The block starts, or the member reads the
+  mention in the bell. The link then opens the task, when the member may see it.
+- **Two companies.** `OrgLinkGate` switches to the signed-in account of `org`,
+  or it asks the member to sign in. The page asks for the item only after that.
+  ⚠️ The gate compares accounts. It cannot choose between two companies that
+  share one address.
+- **Sign-in.** A signed-out member signs in and lands on the item. ⚠️ A sign-in
+  that fails, for example with a wrong account, loses the link. The member then
+  taps the message again.
+- **Hidden details (§20.4).** A message then has no line of a card, so it carries
+  no link of a card. The line of a request carries the link of its item, and
+  never the address of its page.
+- **Length.** The words stay under 1,000 characters, and the message with its
+  links stays under 3,500. So the links take no card of normal length out of a
+  message. A line and its link leave together.
+
+`REACH_ORGS` and `REACH_MEMBERS` still decide who gets a message. A template
+message carries no link of an item. The reply words LATER and FEWER are part B.
+Fences: `test_reach_open_link.py`, `test_reach_open_link_r8.py` and
+`e2e/open-link.spec.ts`. A check inside WhatsApp on a real iPhone and a real
+Android phone stays open for a person.
+
 ---
 
 ## 10. The reply loop
@@ -934,6 +977,7 @@ summary. It is the number that tells us whether the balance of §1 holds.
 | `REACH_MEMBERS` | empty | The members that may get a WhatsApp message. Empty allows nobody, and `*` is not a wildcard. It stays until the owner removes it |
 | `REACH_CHANNELS` | empty | `whatsapp` and `web_push`. D276 removed the planned `chat` channel |
 | `NEW_CHAT_ITEMS_ORGS` | empty | The orgs whose new chat lists the open items (NDG-1, NDG-2, §19.2) |
+| `REACH_LINK_ORGS` | empty | The orgs whose messages link each item (WN-4, §9.4) |
 | `ITEM_CHAT_ORGS` | empty | The orgs whose items open their own chat (NDG-3, NDG-4, §19.1) |
 | `REACH_CARD_PUSH_ORGS` | empty | The orgs whose interrupt cards send a web push (NDG-5) |
 | `REACH_PAUSE_ORGS` | empty | The orgs whose members can pause Reach (NDG-6, §19.4) |
@@ -1104,6 +1148,22 @@ start held. Its title can come from an email too, and the marks fence it.
   (`STALE_CHAT_MS`). The open items do not live in a chat, so none is lost.
 - The empty state of a new chat shows the count and at most 3 items of "Needs
   you". It reads `GET /shell/feed`. A tap opens the chat of the item.
+- **As built (NDG-1).** Only the one assistant draws the list, in the full view
+  and in the dock. A room draws none. The first chat of a day on a phone holds
+  the day's brief, so it draws none. The rows are the cards of the group
+  `needs_you`, so a card of "Now" is not in the list. A chat question carries
+  the link of its chat. Fence: `lib/shell/newChatItems.test.tsx`.
+- **The order (2026-12-29).** In this list, a chat question comes before each
+  other card. Inside each part, the order of the feed stays. My Day and
+  `feed_rank` do not change.
+- **One thing at a time (2026-12-29).** While the "Want me to get to know you?"
+  offer draws, the list does not draw. While the list draws, the "Try asking"
+  pills do not draw, because they repeat its items. The pills also wait until
+  the reads of the offer and of the feed end.
+- **Fresh (2026-12-29).** The dock stays mounted while it is closed. So the list
+  reads the feed again when the dock opens, and when the window gets the focus.
+- **No cut (2026-12-29).** With the flag on, the empty state never cuts its
+  top. When it is taller than its box, it starts at the top and scrolls.
 - The list goes away at the first message. **Nothing shows near the text box in
   a chat that has a message.** An element that appears there can cause a send
   that the member did not see.
@@ -1206,7 +1266,7 @@ The order is D276.2: step 1, then step 2, then `account_at_risk` (LOOP-29).
 
 | Slice | What | Depends on | Tier | Task |
 |---|---|---|---|---|
-| **NDG-1** | The empty state of a new chat lists at most 3 open items | — | STANDARD | Metorite 7003 |
+| **NDG-1** | The empty state of a new chat lists at most 3 open items. **BUILT, dark** (2026-12-29) | — | STANDARD | Metorite 7003 |
 | **NDG-2** | "Ask again" on a question that passed 7 days | WAIT-1 (1550) | STANDARD | Metorite 7004 |
 | **NDG step 1 demo** | A question from an old chat shows in a new chat, and one tap opens it | WAIT-1 (1550), AP-10b (2227), NDG-1, NDG-2 | — | Metorite 7009 |
 | **NDG-3** | The link from an item to its chat, the open route, and the first message by code | — | HIGH | Metorite 7005. Built, dark |

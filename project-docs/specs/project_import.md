@@ -847,6 +847,10 @@ themselves, uploaded as a ZIP.
   kept. The result counts these as `updates_kept`. A status lane, a task type
   or a tag that this run added to a space it did not create stays too.
 
+  **Amended 2026-12-29 (D288).** After LOG-4, the change log keeps the import and the
+  discard for one year, with the earlier value of each field
+  (`project_management_app.md` §3.8a). A discard does not read it, so the rules above stay.
+
   **When it refuses.** It deletes nothing, and it names up to 10 of the
   tasks or nodes that stop it:
 
