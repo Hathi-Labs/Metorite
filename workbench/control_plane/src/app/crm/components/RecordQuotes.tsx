@@ -20,10 +20,12 @@ import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { useToast } from "@/components/ui/Toast";
+import { accountHasLeft } from "@/lib/accountLeave";
 import { failureWords } from "@/lib/failureWords";
 
 import { CrmError } from "../lib/api";
 import {
+  DELETE_LEFT,
   DELETE_UNSURE,
   deleteQuote,
   QUOTES_EMPTY,
@@ -37,12 +39,10 @@ import {
 import type { QuoteFormState } from "../lib/quoteStore";
 import type { DealQuotes } from "../lib/useDealQuotes";
 
-export default function RecordQuotes({ quotes, currency, focusId }: {
+export default function RecordQuotes({ quotes, currency }: {
   quotes: DealQuotes;
   /** The currency of the deal. A quote keeps it for good. */
   currency: string;
-  /** The quote that the member comes back from. Its row takes the focus. */
-  focusId: string | null;
 }) {
   const toast = useToast();
   const { store, state, rows, failed, refresh } = quotes;
@@ -53,6 +53,11 @@ export default function RecordQuotes({ quotes, currency, focusId }: {
     if (!asked || busy) return;
     const key = `crm-quote-delete:${asked.id}`;
     const { version } = asked;
+    if (accountHasLeft()) {
+      setAsked(null);
+      toast.show({ key, variant: "error", title: DELETE_LEFT });
+      return;
+    }
     setBusy(true);
     try {
       await deleteQuote(asked.id);
@@ -77,7 +82,7 @@ export default function RecordQuotes({ quotes, currency, focusId }: {
         failed={failed}
         making={state.making}
         makingText={state.makingText}
-        focusId={focusId}
+        takeBack={store.takeBack}
         onMake={() => void store.make(currency)}
         onAgain={() => void store.makeAgain()}
         onOpen={(id) => void store.open(id)}
@@ -112,7 +117,7 @@ export function RecordQuotesView({
   failed = false,
   making = "idle",
   makingText = "",
-  focusId = null,
+  takeBack,
   onMake,
   onAgain,
   onOpen,
@@ -123,7 +128,8 @@ export function RecordQuotesView({
   failed?: boolean;
   making?: QuoteFormState["making"];
   makingText?: string;
-  focusId?: string | null;
+  /** The quote that the member comes back from, once. Its row takes the focus. */
+  takeBack?: () => string | null;
   onMake: () => void;
   onAgain: () => void;
   onOpen: (id: string) => void;
@@ -133,9 +139,10 @@ export function RecordQuotesView({
   const box = useRef<HTMLElement>(null);
   // Only on the way back from the editor, so an open of the deal leaves the focus alone.
   useEffect(() => {
-    if (!focusId) return;
+    const back = takeBack?.();
+    if (!back) return;
     const find = (what: string) => box.current?.querySelector<HTMLElement>(what);
-    (find(`[data-quote-row="${focusId}"]`) ?? find("[data-quotes-make]"))?.focus();
+    (find(`[data-quote-row="${back}"]`) ?? find("[data-quotes-make]"))?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as the list comes back
   }, []);
   return (

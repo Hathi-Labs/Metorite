@@ -1167,6 +1167,17 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
     return ids.includes(view.record.id) ? ids : null;
   }
 
+  /**
+   * Open a record in the card, from the list or lane *from*, which `j` and `k` then walk. Unsaved
+   * lines of a quote ask first (CRX 10g-2). False: the member stays, and nothing changed.
+   */
+  function openFrom(from: typeof cameFrom, next: CrmView): boolean {
+    if (!mayLeaveQuote(viewHref(next))) return false;
+    setCameFrom(from);
+    openInCard(next);
+    return true;
+  }
+
   /** Open a record and forget the list: it came from a link or a related row. */
   function openAlone(next: CrmView): void {
     if (!mayLeaveQuote(viewHref(next))) return;
@@ -1796,8 +1807,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 const lanes = view.tab === "leads" ? leadLanes : dealLanes;
                 const lane = lanes.find((l) => l.rows.some((row) => row.id === id));
                 const param = view.tab === "leads" ? "lead" : "deal";
-                setCameFrom({ param, lane: lane?.status.id ?? null });
-                openInCard(openRecord(view, param, id));
+                openFrom({ param, lane: lane?.status.id ?? null }, openRecord(view, param, id));
               }}
               onMore={(id) => void store.loadLaneMore(id)}
               moreLane={store.moreLane}
@@ -1816,8 +1826,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               selectedId={view.moduleRecord?.id ?? null}
               otherCardOpen={Boolean(view.record)}
               onOpen={(id) => {
-                setCameFrom(null);
-                openInCard(openModuleRecord(view, view.module!, id));
+                openFrom(null, openModuleRecord(view, view.module!, id));
               }}
               reloadToken={moduleReload}
               actions={viewActions}
@@ -2036,17 +2045,16 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                     reload={mapReload}
                     onClearFilters={() => go(clearFilters(view))}
                     onOpen={(id) => {
-                      setCameFrom({ param: PARAM_FOR[listEntity], lane: null });
-                      openInCard(openRecord(view, PARAM_FOR[listEntity], id));
+                      openFrom({ param: PARAM_FOR[listEntity], lane: null }, openRecord(view, PARAM_FOR[listEntity], id));
                     }}
                     onSelect={bulkFlag ? (ids) => setPicked({ all: false, ids }) : undefined}
                     selectedIds={bulkFlag && !picked.all ? picked.ids : undefined}
                     onLogCall={(id) => {
                       // The call-log job of the record page: its Timeline opens on Call (CRX 11d-b).
-                      setCameFrom({ param: PARAM_FOR[listEntity], lane: null });
                       // A push, as "Open record" does, so Back returns to the map.
-                      openInCard(selectRecordTab(openRecord(view, PARAM_FOR[listEntity], id), "timeline"));
-                      setCallAsk((ask) => ({ n: (ask?.n ?? 0) + 1, id }));
+                      const next = selectRecordTab(openRecord(view, PARAM_FOR[listEntity], id), "timeline");
+                      if (openFrom({ param: PARAM_FOR[listEntity], lane: null }, next))
+                        setCallAsk((ask) => ({ n: (ask?.n ?? 0) + 1, id }));
                     }}
                     mobile={isMobile}
                     // CRX 11f: a region opens its list, with the filters of the map and its place.
@@ -2095,8 +2103,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
                 otherCardOpen={Boolean(view.moduleRecord)}
                 onOpen={(id) => {
                   // `j` and `k` walk the rows of this list (CRM-X4 item 5).
-                  setCameFrom({ param: PARAM_FOR[listEntity], lane: null });
-                  openInCard(openRecord(view, PARAM_FOR[listEntity], id));
+                  openFrom({ param: PARAM_FOR[listEntity], lane: null }, openRecord(view, PARAM_FOR[listEntity], id));
                 }}
               />
               )}

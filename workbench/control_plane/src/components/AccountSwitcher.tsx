@@ -45,7 +45,7 @@ import { ProductMark } from "@/components/ProductMark";
 import { productName, supportMail } from "@/lib/brand";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { BrandMark, useOrgBranding } from "@/components/OrgBrandLockup";
-import { mayLeaveAccount } from "@/lib/accountLeave";
+import { mayLeaveAccount, stayInAccount } from "@/lib/accountLeave";
 import { categoricalAccent } from "@/lib/categorical";
 import { useDismiss } from "@/hooks/useDismiss";
 import {
@@ -122,7 +122,7 @@ function leaveAll(): void {
   if (mayLeaveAccount()) void signOutAll();
 }
 function leaveToAdd(): void {
-  if (mayLeaveAccount()) void addAccount();
+  if (mayLeaveAccount()) void addAccount().then((ok) => ok || stayInAccount(), stayInAccount);
 }
 
 /**
@@ -142,6 +142,7 @@ export function useSwitchAccount(onChanged: () => void, onCover?: (cover: Cover 
     onCover?.({ email: o.email });
     const failed = await trySwitch(o);
     if (failed) {
+      stayInAccount();
       setSwitching(null);
       onCover?.(null);
       setError(failed.error);
@@ -977,6 +978,7 @@ export function AccountFootMenu({
       if (others.length === 0) await signOutAll();
       else if ((await signOutThis(active.email, others[0])) === "all") onChanged();
     } catch {
+      stayInAccount();
       setLeaving(false);
       setCover(null);
       onChanged();

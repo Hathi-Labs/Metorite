@@ -6,7 +6,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { BAD_DISCOUNT, createQuoteStore, FIX_PLACE, GONE, isDirty, NO_DATE, NO_RIGHT, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT } from "./quoteStore";
+import { leaveAccount, resetAccountLeft } from "@/lib/accountLeave";
+
+import { BAD_DISCOUNT, createQuoteStore, FIX_PLACE, GONE, isDirty, LINE_IS_NEW, MAKE_LEFT, NO_DATE, NO_RIGHT, OTHER_QUOTE, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT } from "./quoteStore";
 import { MAKE_UNSURE, MAX_LINES, type ItemLine, type Quote } from "./quotes";
 import type { CatalogProduct } from "./prices";
 
@@ -42,7 +44,10 @@ beforeEach(() => {
     return next;
   });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  resetAccountLeft();
+  vi.unstubAllGlobals();
+});
 
 const LOST = () => new TypeError("Failed to fetch");
 async function opened(q = quote()) {
@@ -211,7 +216,7 @@ describe("a save", () => {
   it("sends nothing after the browser moved to another account", async () => {
     const store = await opened();
     store.setLine(keys(store)[0], { qty: "7" });
-    store.accountLeft();
+    leaveAccount();
     await failed(store.save());
     expect(sent).toHaveLength(0);
   });
@@ -344,6 +349,179 @@ describe("the lines", () => {
     expect(store.addItem(PRODUCT)).toBeNull();
     expect(store.get().draft!.lines).toHaveLength(MAX_LINES);
   });
+});
+
+describe("a late answer of a form that is closed", () => {
+  /** A save of q1 that waits, while the member goes on. `answer` gives it its reply. */
+  async function slowSave(...replies: Reply[]) {
+    const store = await opened();
+    let changes = 0;
+    store.bind("asha@example.com", () => { changes++; });
+    store.setLine(keys(store)[0], { qty: "7" });
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    script.push(...replies);
+    const run = store.save().catch(() => {});
+    hold = undefined;
+    // The slow request took its reply, so each later request takes the next one.
+    return { store, changes: () => changes, answer: async () => { go(); await run; } };
+  }
+  const ANSWERS: [string, () => Reply][] = [
+    ["a 200", () => json(200, quote({ updated_at: "T2" }))],
+    ["a lost line", LOST],
+    ["a 409", () => refusal(409, "quote_changed", "x")],
+    ["a 422", () => refusal(422, "x", "Why.", "lines.0.qty")],
+    ["a 404", () => refusal(404, "quote_not_found", "x")],
+  ];
+  const Q2 = () => quote({ id: "q2", version: 2, updated_at: "S1", lines: [item("z")] });
+
+  it.each(ANSWERS)("%s changes nothing of another quote", async (_, reply) => {
+    const { store, changes, answer } = await slowSave(reply());
+    store.close();
+    script.push(json(200, Q2()));
+    await store.open("q2");
+    store.setLine(keys(store)[0], { qty: "3" });
+    const [before, seen, count] = [store.get(), changes(), sent.length];
+    await answer();
+    expect(store.get()).toBe(before);
+    expect(changes()).toBeGreaterThan(seen);
+    expect(sent).toHaveLength(count);
+    script.push(json(200, Q2()));
+    await store.save();
+    expect(sent.at(-1)).toMatchObject({ method: "PUT", path: "/quotes/q2", body: { updated_at: "S1", lines: [{ id: "z", qty: "3" }] } });
+  });
+
+  it.each(ANSWERS)("%s changes nothing of a new quote", async (_, reply) => {
+    const { store, answer } = await slowSave(reply());
+    store.close();
+    script.push(json(201, quote({ id: "q3", version: 3, lines: [], state: "empty", subtotal: null })));
+    await store.make("INR");
+    const before = store.get();
+    await answer();
+    expect(store.get()).toBe(before);
+    expect(store.get().openId).toBe("q3");
+  });
+
+  it.each(ANSWERS)("%s changes nothing of the same quote, open again", async (_, reply) => {
+    const { store, answer } = await slowSave(reply());
+    store.close();
+    script.push(json(200, quote()));
+    await store.open("q1");
+    store.setLine(keys(store)[1], { qty: "5" });
+    const before = store.get();
+    await answer();
+    expect(store.get()).toBe(before);
+    expect(store.get().draft!.lines.map((l) => l.qty)).toEqual(["1", "5"]);
+  });
+
+  it("the read after a 409 lands on no other quote", async () => {
+    const { store, answer } = await slowSave(refusal(409, "quote_changed", "x"), json(200, quote({ updated_at: "T9" })));
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    const run = answer();
+    await new Promise((r) => setTimeout(r, 0));
+    hold = undefined;
+    store.close();
+    script.push(json(200, Q2()));
+    await store.open("q2");
+    const before = store.get();
+    go();
+    await run;
+    expect(store.get()).toBe(before);
+  });
+
+  it("a slow make opens nothing over a quote that is open, and an undo does not bring it back to running", async () => {
+    const store = createQuoteStore("d1");
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    script.push(json(201, quote({ id: "q3" })));
+    const run = store.make("INR");
+    hold = undefined;
+    script.push(json(200, quote()));
+    await store.open("q1");
+    store.setLine(keys(store)[0], { qty: "7" });
+    script.push(refusal(409, "quote_changed", "x"), json(200, quote({ updated_at: "T9", updated_by: "ravi@example.com" })));
+    await failed(store.save());
+    const undo = store.takeTheirs();
+    go();
+    await run;
+    expect(store.get().openId).toBe("q1");
+    expect(undo()).toBe(true);
+    expect(store.get().making).toBe("idle");
+  });
+});
+
+it("a removed line that comes back after a lost save goes in as a new line", async () => {
+  const store = await opened();
+  const undo = store.remove(keys(store)[0]);
+  script.push(LOST());
+  await failed(store.save());
+  expect(undo()).toBe(true);
+  script.push(refusal(409, "quote_changed", "x"), json(200, quote({ updated_at: "T2", lines: [item("b")] })));
+  expect(await failed(store.save())).toBe(LINE_IS_NEW);
+  expect(store.get().draft!.lines[0]).toMatchObject({ id: null, product_id: "p-a" });
+  expect(sent.filter((s) => s.method === "PUT")).toHaveLength(2);
+  script.push(json(200, quote({ updated_at: "T3" })));
+  await store.save();
+  expect(lines(sent.length - 1)[0]).toEqual({ kind: "item", product_id: "p-a", qty: "1", discount_bp: 0, use_today_price: false });
+});
+
+it("never sends the form of one quote to another", async () => {
+  const store = await opened();
+  store.setLine(keys(store)[0], { qty: "7" });
+  store.get().draft!.quote_id = "q2";
+  expect(await failed(store.save())).toBe(OTHER_QUOTE);
+  expect(sent).toHaveLength(0);
+});
+
+it("names the quote that the member just closed, once", async () => {
+  const store = await opened();
+  expect(store.takeBack()).toBeNull();
+  store.close();
+  expect([store.takeBack(), store.takeBack()]).toEqual(["q1", null]);
+});
+
+describe("a press with no clear answer", () => {
+  it.each([401, 403, 404, 408, 429, 409])("stays through a %i", async (status) => {
+    const store = createQuoteStore("d1");
+    script.push(LOST(), status === 409 ? refusal(409, "mirror_mode_quote", "Zoho owns this CRM.") : json(status, { detail: "no" }), json(200, quote()));
+    await store.make("INR");
+    await store.makeAgain();
+    expect(store.get().making).toBe("unsure");
+    // Also a press of "Make a quote" sends the same key.
+    await store.make("INR");
+    expect(sent.map((s) => s.body!.idem_key)).toEqual(Array(3).fill(sent[0].body!.idem_key));
+    expect(store.get().openId).toBe("q1");
+  });
+
+  it("starts with a 408 too, because the request can have landed", async () => {
+    const store = createQuoteStore("d1");
+    script.push(json(408, {}), json(200, quote()));
+    await store.make("INR");
+    expect(store.get().making).toBe("unsure");
+    expect(store.get().makingText).toContain(MAKE_UNSURE);
+    await store.makeAgain();
+    expect(sent[1].body).toEqual(sent[0].body);
+  });
+
+  it.each([[409, "too_many_quotes"], [422, "currency_invalid"]])("ends at a %i %s, because the key made no quote", async (status, code) => {
+    const store = createQuoteStore("d1");
+    script.push(LOST(), refusal(status, code, "No."));
+    await store.make("INR");
+    await store.makeAgain();
+    expect(store.get().making).toBe("refused");
+  });
+});
+
+it("no store of this page writes after the account changed", async () => {
+  const store = await opened();
+  store.setLine(keys(store)[0], { qty: "7" });
+  leaveAccount();
+  await failed(store.save());
+  const next = createQuoteStore("d2");
+  await next.make("INR");
+  expect(sent).toHaveLength(0);
+  expect([next.get().making, next.get().makingText]).toEqual(["refused", MAKE_LEFT]);
 });
 
 it("an answer of an older open changes nothing", async () => {

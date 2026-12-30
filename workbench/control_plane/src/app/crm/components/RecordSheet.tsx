@@ -224,10 +224,8 @@ export default function RecordSheet({
       : "Loading…";
 
   // CRX 10g-2: held here, so a look at another tab of the deal keeps the unsaved lines.
-  const dealQuotes = useDealQuotes(quotes && entity === "deals" ? id : null);
+  const dealQuotes = useDealQuotes(id, quotes && entity === "deals");
   const openQuote = dealQuotes?.state.openId ?? null;
-  const [lastQuote, setLastQuote] = useState<string | null>(null);
-  if (openQuote !== null && openQuote !== lastQuote) setLastQuote(openQuote);
 
   const zoho = zohoLink(record);
   const steps = order ? <RecordSteps order={order} id={id} onStep={onStep} /> : null;
@@ -305,7 +303,7 @@ export default function RecordSheet({
           tasks={tasks ? <RecordTasks key={`${entity}:${id}`} entity={entity} id={id} /> : null}
           quotes={
             dealQuotes ? (
-              <RecordQuotes key={id} quotes={dealQuotes} currency={quoteCurrency(record)} focusId={lastQuote} />
+              <RecordQuotes key={id} quotes={dealQuotes} currency={quoteCurrency(record)} />
             ) : null
           }
           quoteOpen={dealQuotes && openQuote !== null ? <QuoteEditor key={openQuote} quotes={dealQuotes} /> : null}

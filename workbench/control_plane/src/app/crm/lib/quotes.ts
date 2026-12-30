@@ -200,4 +200,5 @@ export const MAKE_UNSURE =
   "The server did not answer, so your quote may be there already. Try again. That never makes a second quote.";
 export const MAKE_FAILED = "The quote was not made. Try again.";
 export const OPEN_FAILED = "Could not open this quote. Try again.";
+export const DELETE_LEFT = "This browser moved to another account, so nothing was deleted. Reload the page.";
 export const DELETE_UNSURE = "The server did not answer. The list shows if the quote is still there.";

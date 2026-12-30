@@ -9,7 +9,7 @@ import { MiniEvent, miniDocument } from "@/lib/testing/miniDom";
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { act, createElement, useState } from "react";
+import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -30,10 +30,12 @@ vi.mock("@/components/ui/ConfirmDialog", () => ({
 }));
 
 import { UndoProvider } from "@/components/UndoProvider";
-import { leaveAccount, mayLeaveAccount } from "@/lib/accountLeave";
+import { leaveAccount, mayLeaveAccount, onAccountAsk, resetAccountLeft, stayInAccount } from "@/lib/accountLeave";
+import { invalidate } from "@/lib/dataCache";
 import { mayLeaveQuote, releaseQuote } from "../lib/quoteGuard";
-import { FULL, MAKE_UNSURE, SAVE_FOR_SUMS, type Quote } from "../lib/quotes";
-import { SAVE_UNSURE } from "../lib/quoteStore";
+import { DELETE_LEFT, FULL, MAKE_UNSURE, SAVE_FOR_SUMS, type Quote } from "../lib/quotes";
+import { MAKE_LEFT, SAVE_UNSURE } from "../lib/quoteStore";
+import { useQuotesFlag } from "../lib/useCrmMode";
 import { useDealQuotes } from "../lib/useDealQuotes";
 import QuoteEditor from "./QuoteEditor";
 import RecordQuotes from "./RecordQuotes";
@@ -62,15 +64,17 @@ let deal = 0;
 let id: string;
 
 function Host({ on = true }: { on?: boolean }) {
-  const quotes = useDealQuotes(on ? id : null);
-  const opened = quotes?.state.openId ?? null;
-  const [last, setLast] = useState<string | null>(null);
-  if (opened !== null && opened !== last) setLast(opened);
+  const quotes = useDealQuotes(id, on);
   if (!quotes) return null;
   return quotes.state.openId !== null
     ? createElement(QuoteEditor, { quotes })
-    : createElement(RecordQuotes, { quotes, currency: "INR", focusId: last });
+    : createElement(RecordQuotes, { key: id, quotes, currency: "INR" });
 }
+/** The page: the flag comes from the read of the mode, as in `page.tsx`. */
+function FlagHost() {
+  return createElement(Host, { on: useQuotesFlag() });
+}
+let mode: Reply;
 const settle = (ms = 0) => act(async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, ms)); });
 const text = () => miniDocument.body.textContent;
 const button = (label: string) =>
@@ -81,16 +85,30 @@ async function press(label: string) {
   await settle();
 }
 const type = (label: string, value: string) => act(async () => field(label).enter(value));
-async function draw(on = true) {
+async function draw(on = true, what: Parameters<typeof createElement>[0] = Host) {
   const box = miniDocument.createElement("div");
   miniDocument.body.appendChild(box);
   root = createRoot(box as unknown as Element);
-  await act(async () => root.render(createElement(UndoProvider, null, createElement(Host, { on }))));
+  await act(async () => root.render(createElement(UndoProvider, null, createElement(what as typeof Host, { on }))));
   await settle();
 }
-async function openQuote(q = quote()) {
+/** The page reads the mode again, as it does at a focus of the window. */
+async function readModeAgain() {
+  const reads = () => sent.filter((s) => s.url.endsWith("/mode")).length;
+  const before = reads();
+  await act(async () => invalidate("crm:mode"));
+  await settle(60);
+  expect(reads()).toBeGreaterThan(before);
+}
+/** Another deal under the open sheet, as `j` and `k` do. */
+async function nextDeal() {
+  id = `d${++deal}`;
+  await act(async () => root.render(createElement(UndoProvider, null, createElement(Host, { on: true }))));
+  await settle();
+}
+async function openQuote(q = quote(), what?: typeof FlagHost) {
   list = [q];
-  await draw();
+  await draw(true, what);
   script.push({ status: 200, body: q });
   await act(async () => miniDocument.querySelector('[data-quote-row="q1"]')!.press());
   await settle();
@@ -108,6 +126,7 @@ beforeEach(() => {
   script = [];
   sent = [];
   toasts = new Map();
+  mode = { status: 200, body: { mode: "native", quotes: true } };
   answer = true;
   confirm = vi.fn(() => answer);
   (window as unknown as { confirm: unknown }).confirm = confirm;
@@ -116,7 +135,7 @@ beforeEach(() => {
     const method = init?.method ?? "GET";
     sent.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null });
     if (method === "GET" && /\/deals\/[^/]+\/quotes$/.test(url)) return new Response(JSON.stringify({ quotes: list }), { status: 200 });
-    const next = script.shift();
+    const next = url.endsWith("/crm/mode") ? mode : script.shift();
     if (!next) throw new Error(`no reply is scripted for ${method} ${url}`);
     if (next instanceof Error) throw next;
     return new Response(next.status === 204 ? null : JSON.stringify(next.body), { status: next.status });
@@ -125,6 +144,8 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   releaseQuote();
+  resetAccountLeft();
+  invalidate("crm:");
   vi.unstubAllGlobals();
 });
 
@@ -318,6 +339,77 @@ it("goes back to the list, and lists each quote with its version, date, state an
   expect(text()).toMatch(/Priced₹\s?3,470\.14/);
 });
 
+it.each<[string, Reply]>([
+  ["a lost line", new TypeError("Failed to fetch")],
+  ["a 401", { status: 401, body: {} }],
+  ["a 500", { status: 500, body: {} }],
+  ["a flag that is off now", { status: 200, body: { mode: "native" } }],
+])("keeps the text, the guard and the save when the read of the mode gives %s", async (_, reply) => {
+  await openQuote(quote(), FlagHost);
+  await type("Quantity of Kite printer, in NOS", "4");
+  mode = reply;
+  await readModeAgain();
+  expect(field("Quantity of Kite printer, in NOS").value).toBe("4");
+  answer = false;
+  expect([mayLeaveQuote("/crm"), mayLeaveAccount(), reloadAsks()]).toEqual([false, false, true]);
+  script.push({ status: 200, body: quote({ lines: [{ ...LINE, qty: "4" }, NOTE] }) });
+  await press("Save quote");
+  expect(sent.filter((s) => s.method === "PUT")).toHaveLength(1);
+  expect(reloadAsks()).toBe(false);
+  // With no quote open, nothing is at risk, so the section goes as the flag says.
+  await press("All quotes");
+  expect(text()).toBe("");
+});
+
+it("keeps a new quote with no clear answer through a failed read of the mode", async () => {
+  await draw(true, FlagHost);
+  script.push(new TypeError("Failed to fetch"));
+  await press("Make a quote");
+  mode = { status: 500, body: {} };
+  await readModeAgain();
+  script.push({ status: 200, body: quote() });
+  await press("Try again");
+  const posts = sent.filter((s) => s.method === "POST");
+  expect(posts[1].body).toEqual(posts[0].body);
+  expect(text()).toContain("Quote, version 1");
+});
+
+it("moves the focus once on the way back, and never on another deal", async () => {
+  await openQuote();
+  await press("All quotes");
+  expect(miniDocument.activeElement.getAttribute("data-quote-row")).toBe("q1");
+  miniDocument.activeElement.blur();
+  await nextDeal();
+  expect(miniDocument.activeElement.getAttribute("data-quotes-make")).toBeNull();
+  expect(miniDocument.activeElement.getAttribute("data-quote-row")).toBeNull();
+});
+
+it("asks again after a change of account that failed, with no other edit", async () => {
+  await openQuote();
+  await type("Quantity of Kite printer, in NOS", "4");
+  expect([mayLeaveAccount(), reloadAsks()]).toEqual([true, false]);
+  await act(async () => stayInAccount());
+  expect(reloadAsks()).toBe(true);
+  // Another form says no after this one said yes: the act does not run, so this one asks again.
+  const stop = onAccountAsk(() => false);
+  expect([mayLeaveAccount(), reloadAsks()]).toEqual([false, true]);
+  stop();
+});
+
+it("writes nothing on the next deal after another tab changed the account", async () => {
+  await openQuote();
+  list = [quote()];
+  leaveAccount();
+  await nextDeal();
+  sent = [];
+  await press("Make a quote");
+  expect(text()).toContain(MAKE_LEFT);
+  await press("Delete version 1");
+  await press("Delete quote");
+  expect([...toasts.values()].at(-1)!.title).toBe(DELETE_LEFT);
+  expect(sent.filter((s) => s.method !== "GET")).toEqual([]);
+});
+
 it("asks before a delete, and reads a gone quote as deleted", async () => {
   list = [quote()];
   await draw();
@@ -348,9 +440,27 @@ it("each act that ends the account asks first", () => {
   expect(src).toMatch(/const pick = async [^]{0,200}if \(!mayLeaveAccount\(\)\) return;/);
 });
 
+it("each account act that fails brings the question back", () => {
+  const src = readFileSync(join(__dirname, "../../../components/AccountSwitcher.tsx"), "utf-8");
+  expect(src).toContain("void addAccount().then((ok) => ok || stayInAccount(), stayInAccount)");
+  expect(src).toMatch(/if \(failed\) \{\s*stayInAccount\(\);/);
+  expect(src).toMatch(/\} catch \{\s*stayInAccount\(\);\s*setLeaving\(false\);/);
+});
+
+it("the page asks before it changes the list behind the card", () => {
+  const src = readFileSync(join(__dirname, "../page.tsx"), "utf-8");
+  // One place sets a list, and it asks first. Each other call only forgets the list, after the same question.
+  const sets = src.split("\n").filter((l) => /setCameFrom\(/.test(l)).map((l) => l.trim());
+  expect(sets.filter((l) => l !== "setCameFrom(null);")).toEqual(["setCameFrom(from);"]);
+  expect(src).toMatch(/if \(!mayLeaveQuote\(viewHref\(next\)\)\) return false;\s*setCameFrom\(from\);\s*openInCard\(next\);/);
+  const forgets = [...src.matchAll(/([^\n]*\n){4}\s*setCameFrom\(null\);/g)].map((m) => m[0]);
+  expect(forgets).toHaveLength(3);
+  expect(forgets.every((f) => /mayLeaveQuote\(viewHref\(next\)\)|releaseQuote\(\)/.test(f))).toBe(true);
+});
+
 it("the record sheet holds the quotes, and shows them on a deal on the flag only", () => {
   const read = (name: string) => readFileSync(join(__dirname, name), "utf-8");
-  expect(read("RecordSheet.tsx")).toContain('useDealQuotes(quotes && entity === "deals" ? id : null)');
+  expect(read("RecordSheet.tsx")).toContain('useDealQuotes(id, quotes && entity === "deals")');
   expect(read("../page.tsx")).toContain("quotes={quotesFlag}");
   expect(read("../page.tsx")).toContain("const quotesFlag = useQuotesFlag();");
 });
