@@ -458,7 +458,7 @@ def test_the_tool_refuses_an_oversized_file_before_it_reads_it(ws, monkeypatch) 
     path = ws / upload_dir_rel(KEY, SID_A) / "huge.txt"
     path.parent.mkdir(parents=True)
     with open(path, "wb") as fh:
-        fh.truncate(at.MAX_FILE_BYTES + 1)  # sparse: no disk space used
+        fh.truncate(at.CHAT_MAX_FILE_BYTES + 1)  # sparse: no disk space used
     reads: list[int] = []
     real_open = tools.safe_open.open_read
 
@@ -487,7 +487,7 @@ def test_the_tool_refuses_an_oversized_file_before_it_reads_it(ws, monkeypatch) 
 
     monkeypatch.setattr(tools.safe_open, "open_read", _spy_open)
     out = _read(ws, SID_A, "huge.txt")
-    assert "I read files of at most" in out
+    assert "I read chat files of at most 50 MB" in out
     assert reads == []
     # The control: a small file is read through the same spy.
     _attach(ws, SID_A, "small.txt", b"small")
