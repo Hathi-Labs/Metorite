@@ -42,6 +42,11 @@ were left out. A record of more than :data:`MAX_RECORD` is deleted as it is toda
 **The tags** (CRX 6e). They stay while the record is in the bin, so a restore has them.
 The delete for good and the daily clean-up remove them.
 
+**The old merges** (BRAIN-12b). When a merge leaves the bin by age, :func:`clean_up` keeps
+the id that went and the id that stayed in ``crm_merged_ids``, and nothing else. A record of
+an app that can never change then still finds the name (:func:`kept_records`). A pair goes
+with the first clean-up after its kept record is gone for good.
+
 **Not kept.** The links that a job writes again (:data:`REBUILT_LINKS`). The labels and
 the vectors of the notes (they are made again), and the
 values that an added app holds for a record. The delete of today drops both.
