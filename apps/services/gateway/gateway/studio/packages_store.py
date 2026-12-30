@@ -333,6 +333,7 @@ from acb_common.studio_manifest import (
     ManifestError,
     OutsideReads,
     copy_allowed,
+    core_read_problems,
     ever_exported,
     held_targets,
     manifest_hash,
@@ -2283,12 +2284,14 @@ async def _check_held(db: Any, m: str, current: Package, manifest: dict[str, Any
 
 def _view_refusals(doc: Mapping[str, Any]) -> set[tuple[str, str]]:
     """The path and the text of each refusal that a view of *doc* can get, because it reads a
-    restricted field (SHARE-2c-2)."""
+    restricted field (SHARE-2c-2), or because it names a core read in a shape that the check
+    took before BRAIN-8b-2. The page draws no row for such a view."""
     reads = field_reads(doc.get("views"), doc.get("actions"))
     levels: dict[str, dict[str, str]] = {}
     for r in reads:
         levels.setdefault(r.object, {})[r.field] = RESTRICTED
-    return {(r.path, said) for r, said in read_problems(reads, levels)}
+    return {(r.path, said) for r, said in read_problems(reads, levels)} | {
+        (e.path, e.message) for e in core_read_problems(doc)}
 
 
 def _check_publishable(doc: dict[str, Any], catalog: Mapping[str, str], package_id: str, *,
