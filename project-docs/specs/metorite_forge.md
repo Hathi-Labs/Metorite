@@ -2470,6 +2470,38 @@ Two limits that we accept:
 - **U10a.** A release replaces the files in this order: the engine and the app, then the signature, then the update file. Each one goes under a temporary name first, and a rename puts it in place. A machine that reads during a release can see two versions together. Its check then fails, and it changes nothing. That never refuses the version for ever. The machine tries again after a wait that grows, and not at each sync. APP-5 builds the first part, and APP-4c the second.
 - **U11.** `FOREMAN_UPDATE_ON` is off by default. Then each route answers 404, and no answer holds `latest`. The flip is an owner act (`work_plan.md` §6). It waits for the keys of APP-5.
 
+**APP-4c-1, the look and the download. It is done when:**
+
+- **U12.** The watcher looks when the answer of a sync holds a `latest` above its own version. Without that, it looks one time in 24 hours. It looks only when it runs as the service from the installed place. A watcher in a terminal says that a new version is there, and it takes nothing.
+- **U13.** With an empty key list, with `autoUpdate` off, or with a state file that does not read, the Foreman makes no request at all for an update. That is so also when an answer holds `latest`.
+- **U14.** Each request goes to the fixed address of Metorite. It holds no token and follows no redirect. It has a limit of time and the size limit of U5. The keys come only from `keys.mjs`. No setting, variable or test switch gives a key or an address to a real run.
+- **U15.** The state lives in `update/state.json` beside `app`, and never in a Foreman home. It holds the highest verified version, the newest verified date, the refused versions and the phase. The check saves the version and the date before it does anything else.
+- **U16.** `/foreman/update/engine` gives each file of the platform `any`, as text. `/foreman/update/app-<platform>` gives the one other file, `foreman-app.exe`. A machine takes the app only when `app` holds one already. So a server gets no app. An offer with no app for a machine that has one is no offer for it, and it says so.
+- **U17.** The engine file is input that nobody trusts. A name that is not in the offer, a value that is no text, or a wrong hash drops the whole download. The new program goes to `app.new` only after `checkFiles` holds.
+- **U18.** A failed download never refuses the version. The next try waits 10 minutes, then two times as long at each failure, to 24 hours at most.
+
+**APP-4c-2, the swap and the proof. It is done when:**
+
+- **U19.** The swap waits until no agent and no update of a CLI runs, in each Foreman home that uses this program. After 7 days of waiting, the window says so. From the last look at the jobs to the end of the swap, no job can start: a start reads the file `update/lock`.
+- **U20.** The old watcher swaps as its last act. It does the two renames with no pause between them, and then it ends. So it never loads a new file into the old program. If a rename fails, the old folder comes back, nothing changed, and U18 gives the next try. Measured on Windows on 2026-12-30: the rename works while a program of the folder runs, and it fails while a process has its current folder inside.
+- **U21.** The service starts the watcher again, from the same path. Nothing changes a service, a scheduled task or a unit.
+- **U22.** Before the swap, the old program copies a small guard to `update/` and starts it. The guard uses only modules of Node and loads nothing later. It gets the base folder as an argument, and it has no default. It counts 120 seconds of its own, so a PC that sleeps does not use up the time.
+- **U23.** The new watcher writes `update/proof.json` with its version, its process and the result of its first sync. The result decides:
+
+| The first sync of the new program | What happens |
+|---|---|
+| A good answer | The version is proven |
+| No network, a wait (429), or a server that is down (5xx) | It is proven when the 120 seconds end. The program ran and asked |
+| The sign-in is not good (401, 403) | It is proven when the 120 seconds end. The old program has the same sign-in |
+| Metorite does not accept the report (400, 422), or the answer does not read | The old program comes back, and this version is refused |
+| An error on this machine, no proof, or a program that does not start | The old program comes back, and this version is refused |
+
+- **U24.** To go back, the guard ends the new watcher by its process and start time, and renames the two folders again. The service then starts the old program. The guard writes the reason in the log and in the state.
+- **U25.** After a proof, the new watcher stops the old screen as the installer does. `foreman follow` ends when the version on the disk is not its own, and the app starts it again. The old program stays in `app.old` until the next update.
+- **U26.** The Windows app runs its old program until it starts again. After a proof, it starts itself again when its window is closed. APP-4d builds this. An `app.old` that is still in use stops the next update, and the window says to start Foreman again.
+
+One limit that we accept: when the power fails in the 120 seconds and the new program cannot start, no guard is left. The person then runs the install command again.
+
 ### 21.6 One repository
 
 **The Foreman stays in this repository.** An update needs a signed release, and not a repository.
@@ -2489,8 +2521,9 @@ Two limits that we accept:
 | APP-3b | 7339 | The connection with no typed command (B17 to B20). It waits for APP-Q3 | HIGH | `foreman/test/asks.test.mjs` |
 | APP-4a | 7340 | The version, the pinned keys and the check of the update file (U1 to U6). It ships dark, with no key | HIGH | `foreman/test/selfupdate.test.mjs`, `tests/unit/test_foreman_release.py` |
 | APP-4b | 7340 | The server gives the update file, its signature and the files. The answer of a sync holds `latest` (U7 to U11). Dark | HIGH | `tests/unit/test_foreman_update_door.py` |
-| APP-4c | 7340 | The swap, the proof of the new program and the return to the old one | HIGH | Named in its own pull request |
-| APP-4d | 7340 | Update now, and the line in the window | STANDARD | Named in its own pull request |
+| APP-4c-1 | 7340 | The look, the check and the download to `app.new` (U12 to U18). It swaps nothing | HIGH | `foreman/test/selfupdate-get.test.mjs` |
+| APP-4c-2 | 7340 | The swap, the proof of the new program and the return to the old one (U19 to U25) | HIGH | `foreman/test/selfupdate-swap.test.mjs`, on Windows and Linux |
+| APP-4d | 7340 | Update now, the line in the window, and the new start of the app (U26) | STANDARD | Named in its own pull request |
 | APP-5 | 7341 | The release workflow, the installer that adds the app, and the start at sign-in | HIGH | `tests/unit/test_foreman_release.py`, a clean Windows run |
 | APP-6 | 7342 | `foreman status`, `foreman pause`, `foreman resume` and `foreman log` for a server | LOW | `foreman/test/status.test.mjs` |
 | APP-7 | 7343 | The app for macOS and Linux | STANDARD | As APP-1. It needs a real Mac |
