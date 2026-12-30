@@ -11,9 +11,9 @@ import { TRAYS, trayOf } from '../src/screen/tray.mjs';
 
 const base = {
   metorite: { connected: true }, watcher: { on: true, refused: null }, running: 0, setup: [{ id: 'watch', title: 'New agents can start here', done: true }],
-  machines: { status: 'ok', view: { top: { asks: 0, asksText: 'No agent waits for your answer' } } },
+  machines: { status: 'ok', view: { top: { asks: 0, asksText: 'No agent waits for your answer' }, groups: [] } },
 };
-const ask = { status: 'ok', view: { top: { asks: 1, asksText: '1 agent waits for your answer' } } };
+const ask = { status: 'ok', view: { top: { asks: 1, asksText: '1 agent waits for your answer' }, groups: [] } };
 
 test('the tray: a problem goes first, then a question, then a pause', () => {
   const t = (x) => { const r = trayOf({ ...base, ...x }); assert.ok(TRAYS.includes(r.tray)); return [r.tray, r.line]; };

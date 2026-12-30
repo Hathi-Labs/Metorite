@@ -114,10 +114,6 @@ test('no full address anywhere in the view, and no line or graph key', () => {
   for (const k of ['lines', 'edges', 'graph', 'handoffs', 'children']) assert.ok(!(k in view()), k);
 });
 
-test('sessions of this PC with no task show as one quiet line, from the jobs of the Foreman itself', () => {
-  const [pc] = view().groups;
-});
-
 test('defensive: an unknown key is ignored, a missing key is blank, a bad value is dropped', () => {
   const a = answer();
   a.map.sessions[1].surprise = { deep: ['x'] };

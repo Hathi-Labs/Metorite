@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { jobRow, mergeJobs } from '../src/screen/here.mjs';
 import { buildView } from '../src/screen/machines.mjs';
+import { trayOf } from '../src/screen/tray.mjs';
 
 const T1 = '7a000000-0000-4000-8000-000000000001';
 const T2 = '7a000000-0000-4000-8000-000000000002';
@@ -29,6 +30,20 @@ test('a job of a listed session shows one time, and one session never hides two 
 test('a session that Metorite holds as quiet names no task, and the job gives it its words', () => {
   const [one, ...more] = mergeJobs([listed('s', { number: null, title: '', taskUrl: null })], [job('a', { task: T1, name: 'ask-1' })]);
   assert.deepEqual([more.length, one.id, one.title, one.taskUrl], [0, 's', 'ask-1', url(T1)]);
+});
+
+test('a paired row keeps the name and the team of the session, and says when the job hangs', () => {
+  const quiet = listed('s', { name: 'lead', number: null, title: '', taskUrl: null, role: 'Orchestrator', leads: 'Leads 1 agent, on This PC' });
+  const [q] = mergeJobs([quiet], [job('a', { task: T1, name: 'ask-1' })]);
+  assert.deepEqual([q.name, q.role, q.leads, q.title], ['lead', 'Orchestrator', 'Leads 1 agent, on This PC', 'ask-1']);
+  const [h] = mergeJobs([listed('s')], [job('a', { task: T1, status: 'not answering' })]);
+  assert.deepEqual([h.title, h.state, h.tone], ['Listed', 'Does not answer', 'bad']);
+});
+
+test('the tray says the count of the page', () => {
+  const s = (o) => ({ watcher: { on: true }, metorite: { connected: true }, setup: [], running: 1, machines: { status: 'ok', view: { top: { asks: 0 }, groups: [{ here: true, hidden: 5, sessions: [listed('s'), listed('t', { state: 'Done' })] }] } }, ...o });
+  assert.equal(trayOf(s({})).line, '6 agents work here');
+  assert.equal(trayOf(s({ machines: { status: 'error', view: null } })).line, '1 agent works here');
 });
 
 test('a session that ended or that asks never hides a job', () => {

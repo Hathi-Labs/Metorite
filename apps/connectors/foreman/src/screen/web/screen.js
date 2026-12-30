@@ -245,7 +245,7 @@ async function tick() {
     if (!r.ok) throw new Error('bad');
     const s = await r.json();
     // An older program can still run after an update. It gives this page no list, and only a restart helps.
-    if (!s.setup || !s.program) { $('stale').textContent = 'Foreman was updated, and the old one still runs. Run: foreman screen --stop. Then run: foreman open'; $('stale').hidden = false; setTimeout(tick, next); return; }
+    if (!s.setup || !s.program || !s.here) { $('stale').textContent = 'Foreman was updated, and the old one still runs. Run: foreman screen --stop. Then run: foreman open'; $('stale').hidden = false; setTimeout(tick, next); return; }
     window.__state = s; render(s); lastOk = Date.now(); $('stale').hidden = true;
     $('stale').textContent = `Foreman does not answer. What you see is old. To start it again, run: ${s.program.open}`;
     if (s.machines.status === 'loading') next = 700; // the first list shows as soon as Metorite gives it

@@ -32,12 +32,12 @@ export function mergeJobs(sessions, jobs) {
   /** @type {Map<any,any>} */ const at = new Map();
   const left = jobs.filter((j) => {
     const s = j.task && take((x) => (taskOf(x.taskUrl) === j.task || (j.number !== null && x.number === j.number)));
-    if (s) at.set(s, { ...s, _job: true });
+    if (s) at.set(s, { ...s, ...(j.tone === 'bad' ? { state: j.state, tone: j.tone } : {}), _job: true }); // only this PC sees a job that hangs
     return !s;
   });
   const alone = left.filter((j) => {
     const s = j.task && take((x) => !x.taskUrl && x.number === null && !x._asks);
-    if (s) at.set(s, { ...s, ...j, id: s.id, _job: true });
+    if (s) at.set(s, { ...s, title: j.title, number: j.number, taskUrl: j.taskUrl, state: j.state, tone: j.tone, age: j.age, folder: j.folder, _job: true }); // the name and the team stay
     return !s;
   });
   return [...sessions.map((s) => at.get(s) || s), ...alone.map((j) => ({ ...j, _job: true, _asks: false, _last: 0 }))];
