@@ -505,6 +505,82 @@ async def test_drafts_undated_mail_and_the_last_hour_stay(
         _drop(m)
 
 
+class _Threads(_Box):
+    """A provider whose mail names its folder and its thread."""
+
+    def __init__(self, mail: dict[str, tuple[Any, str, str]], *, reads_all: bool) -> None:
+        super().__init__({pid: at for pid, (at, _, _) in mail.items()})
+        self.places = {pid: (folder, thread) for pid, (_, folder, thread) in mail.items()}
+        self.import_reads_all = reads_all
+        self.import_folders = frozenset(
+            () if reads_all else {folder for folder, _ in self.places.values()})
+
+    def _placed(self, msgs: list[Any]) -> list[Any]:
+        for msg in msgs:
+            msg.folder, msg.thread_id = self.places[msg.provider_message_id]
+        return msgs
+
+    async def import_batches(self, **kw: Any) -> Any:
+        async for batch in super().import_batches(**kw):
+            yield self._placed(batch)
+
+    async def sync_messages(self, **kw: Any) -> Any:
+        res = await super().sync_messages(**kw)
+        self._placed(res.messages)
+        return res
+
+
+@pytest.mark.parametrize("reads_all", [False, True], ids=["by-folder", "one-list"])
+async def test_a_discarded_draft_stays_and_its_thread_still_needs_a_reply(
+        promoted, app_engine, monkeypatch, reads_all):  # noqa: F811
+    """A discard on Outlook moves the draft to the trash. Only ``draft_kind``
+    says that the row is no mail, and no read brings it back. Without it, the
+    row is the newest mail of the thread, and the backfill files the thread. A
+    trashed mail, with no ``draft_kind``, goes and comes back."""
+    from gateway.routes.email.automation import replyzero
+
+    _assert_non_priv(app_engine)
+    m = _box(promoted, promoted.org_b, synced=_ago(0.01))
+    mail = {"ask": (_ago(5), "inbox", "t-ask"), "draft": (_ago(4), "trash", "t-ask"),
+            "filed": (_ago(6), "archive", "t-filed"),
+            "binned": (_ago(6), "trash", "t-binned")}
+    try:
+        ids = {pid: _put(m, pid, at, folder) for pid, (at, folder, _) in mail.items()}
+        for pid, (_, _, thread) in mail.items():
+            _exec(m, "UPDATE email_messages SET thread_id = :t WHERE id = CAST(:i AS uuid)",
+                  t=thread, i=ids[pid])
+        _exec(m, "UPDATE email_messages SET draft_kind = 'reply' WHERE id = CAST(:i AS uuid)",
+              i=ids["draft"])
+        for thread, pid in (("t-ask", "ask"), ("t-filed", "filed")):
+            _exec(m, (
+                "INSERT INTO email_thread_status (account_id, thread_id, status, "
+                "last_message_id, last_message_at, reason, classified_at, "
+                "organization_id) VALUES (CAST(:a AS uuid), :t, 'NEEDS_REPLY', "
+                "CAST(:i AS uuid), CAST(:at AS timestamptz), 'Asks', "
+                "CAST(:at AS timestamptz), CAST(:o AS uuid))"),
+                t=thread, i=ids[pid], at=mail[pid][0])
+
+        await _hard(m, monkeypatch, _Threads(mail, reads_all=reads_all))
+        assert set(_stored(m)) == {"draft"}
+        await _loop(m, monkeypatch, lambda: _Threads(mail, reads_all=reads_all))
+        assert _stored(m) == dict.fromkeys(mail, 1), "a mail is missing or came twice"
+        kept = _exec(m, "SELECT id::text AS id, folder, draft_kind FROM email_messages "
+                        "WHERE account_id = CAST(:a AS uuid) "
+                        "AND provider_message_id = 'draft'").one()
+        assert tuple(kept) == (ids["draft"], "trash", "reply")
+
+        async with _as_member(m):
+            await replyzero._maybe_classify_threads(m.aid)
+        status = dict(_exec(m, "SELECT thread_id, status FROM email_thread_status "
+                               "WHERE account_id = CAST(:a AS uuid)").tuples().all())
+        # The filed thread proves that the backfill ran.
+        assert status["t-filed"] == "FYI"
+        assert status["t-ask"] == "NEEDS_REPLY"
+    finally:
+        _exec(m, "DELETE FROM email_thread_status WHERE account_id = CAST(:a AS uuid)")
+        _drop(m)
+
+
 async def test_imap_mail_of_a_folder_that_is_not_read_stays(
         promoted, app_engine, monkeypatch):  # noqa: F811
     _assert_non_priv(app_engine)

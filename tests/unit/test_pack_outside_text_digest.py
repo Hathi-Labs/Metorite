@@ -130,7 +130,8 @@ OWNER_FILES: dict[str, str] = {
 #: the member's own mailbox, as the removal does, or the reason of
 #: the gateway, which is one of the fixed texts of ``hard_resync``. The card
 #: takes the lines of ``hard_resync.confirm_lines``, which hold a date and no
-#: word of a mail. So it stays ``False``.
+#: word of a mail. So it stays ``False``. Its two routes take the id of the
+#: mailbox through ``path_id``, which changes no answer.
 #: Task 6941 (2026-12-27): ``_card_shows_mail`` reads the head of the card with
 #: ``_send_card_shows``. Both give a bool, so the entry stays as it was.
 #: Task 6954 (2026-12-27): ``update_assistant_settings`` and
@@ -178,7 +179,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "638008ad54689f5587d19c701f3897ad44be681d99c01219a4befa3bebadcb13",
         (EA, "sync_account"):
-            "635a4e1bae9b9fa34768f146281e1f838eb8a34e476570d993bf9601cb890c76",
+            "46e368e6151ca281c66721c885f7a42a153f3927aeb5cffe51f422c43d2e8cfc",
         (EA, "update_account"):
             "32ac3b4478827d800b34563420fd21ddac7cc175cf18a9ac1087e39f7e71c930",
         (EA, "update_assistant_settings"):
@@ -212,7 +213,7 @@ DIGESTS: dict[tuple[int, int], dict[tuple[str, str], str]] = {
         (EA, "send_email"):
             "e2a00978d2c7e26e660ffe2abeb6114cb993db2481cd12e68947bb1c011d6a49",
         (EA, "sync_account"):
-            "408636859b238a34001df461db51c83d993ea61c1fc6f22f592b8def12b6351b",
+            "c981e70474be63b9e14b5a6bfa61c2b4ac041075162da88f62f8ee81732c1d91",
         (EA, "update_account"):
             "030bcb65f8f86e3c597ac7439707d0c65bc8487098edd98de3084a44e1d6ec04",
         (EA, "update_assistant_settings"):

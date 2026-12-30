@@ -12,7 +12,8 @@ start. This module is the ONE owner of its rules:
   goes on from ``import_reached_at`` after each fault.
 * **A mail that may not come back stays** (:data:`_GOES`). That is a draft, a
   mail with no date, a mail outside the range, and the mail of a folder that
-  the first read did not see.
+  the first read did not see. A discarded draft of Metorite stays too, because
+  no read brings its ``draft_kind`` back.
 * **A mail that comes back is history** (D-EM-74). Each deleted mail is older
   than ``history_before``, so no automatic rule runs on it.
 * **The words** of a refusal (:func:`refusal`) and of the confirm
@@ -102,11 +103,14 @@ _MAILBOX_OF_ID = """CASE WHEN em.provider_message_id ~ '^[0-9]+$' THEN 'INBOX'
                    ELSE substring(em.provider_message_id from '^(.+):[0-9]+$') END"""
 
 #: The mail that goes. It reads ``em``. ⚠️ Each line keeps a mail that may not
-#: come back, so do not take one away.
+#: come back, so do not take one away. A discarded draft lies in the trash, and
+#: only ``draft_kind`` says that it is no mail (``replyzero._draft_sql``). The
+#: sync never writes that column, so the row stays, and the read updates it.
 _GOES = f"""em.account_id = CAST(:id AS uuid)
          AND em.received_at >= CAST(:start AS timestamptz)
          AND em.received_at < CAST(:before AS timestamptz)
          AND {storage.KEPT_FOLDERS_SQL}
+         AND NOT (LOWER(COALESCE(em.folder, '')) = 'trash' AND em.draft_kind IS NOT NULL)
          AND (CAST(:all_folders AS boolean)
               OR LOWER(COALESCE(em.folder, '')) = ANY(CAST(:folders AS text[])))
          AND (CAST(:mailboxes AS jsonb) IS NULL

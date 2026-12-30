@@ -13560,7 +13560,7 @@ async def _hard_resync(account_id: str) -> str:
     box, label = str(row["id"]), _mailbox_text(row)
     if _mailbox_is_shared(row):
         return _RESYNC_SHARED.format(box=label)
-    plan = await _get(f"/email/accounts/{box}/hard-resync")
+    plan = await _get(f"/email/accounts/{path_id(box)}/hard-resync")
     if not plan.get("allowed"):
         why = plan.get("reason") or "This request deleted nothing. Try again later."
         return f"No Hard resync of {label}. {why}"
@@ -13570,7 +13570,7 @@ async def _hard_resync(account_id: str) -> str:
     if refusal:
         return refusal
     try:
-        await _request("POST", f"/email/accounts/{box}/resync?purge=true",
+        await _request("POST", f"/email/accounts/{path_id(box)}/resync?purge=true",
                        timeout=_REMOVAL_TIMEOUT_S, json={})
     except httpx.TransportError:  # a timeout is one
         return _RESYNC_LATE.format(box=label)
