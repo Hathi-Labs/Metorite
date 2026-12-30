@@ -2389,6 +2389,34 @@ The owner approved the design on 2026-12-30: "approved, build it with Tauri, Win
 - In a browser, the page shows the command to type, as today.
 - **A limit that we accept:** an agent with `--commands` acts as the person, so it can change the files of that person. This rule stops a silent press. It is not a wall against such an agent.
 
+**APP-3a, the asks.** It is done when:
+
+- **B1.** On the real Windows app, a press in the page reaches the app with `foreman-ask:resume`. The app shows its dialog, and Windows shows none. Measured on 2026-12-30: a press and a script of the page reach the app, and a navigation inside a frame does not.
+- **B2.** The asks are a closed list: `folder`, `folder-remove`, `resume` and `service`. The app compares the whole address, and one more character makes it nothing.
+- **B3.** An ask holds no parameter. No word of the page reaches a dialog or a command.
+- **B4.** Only a navigation of the main window asks. A new window does not. The app registers no scheme with Windows.
+- **B5.** One dialog is open at a time, and the app drops each other ask. After a "no", it drops each ask for 5 seconds, and the page holds the button for that time. It also drops an ask when its window is not in front.
+- **B6.** The first button changes nothing, and Enter presses it. Only the exact text of another button acts. Escape and the X change nothing.
+- **B7.** After a yes, the app runs the engine with fixed words, no window and no terminal. The free words are the folder of the system dialog and the project and label that the dialog showed. The folder stands after `--`, so it never reads as an option.
+- **B8.** The app gives its environment to the engine unchanged, so an app that an agent started gets the refusal of the engine. The app never removes the marker of an agent.
+- **B9.** `folder` opens the folder dialog. One dialog then names the real path and the project, with three choices: Cancel, Edit files only, and Edit files and run commands. "Edit files only" takes away an old right to run commands first.
+- **B10.** `foreman connect --code` saves the project of the code. `--project saved` uses it, and the engine makes the label. With no saved project, Foreman uses the project of the folders when all of them have the same one. Else the dialog says to use the command, and nothing changes.
+- **B11.** The engine reads the name of the project with `get_project` before the question. When that read fails, Foreman asks nothing and changes nothing.
+- **B12.** `folder-remove` opens the folder dialog, and the next dialog names the folder to remove.
+- **B13.** The page gets no new route. `POST /api/launch` stays the only route of the package that is no GET.
+- **B14.** `foreman addon add` and `foreman config remoteControl on` refuse an agent.
+- **B15.** The page shows a button only in the app, which names itself in its user agent. In a browser, the page shows the command.
+- **B16.** The app shows the error of a command in one dialog. A command ends after 3 minutes at most.
+
+Not in APP-3a: a list of projects to choose from, the sign-in of Claude Code, the install of Foreman, Update now, macOS and Linux.
+
+**APP-3b, the connection with no typed command.** It waits for APP-Q3. The ask `connect` opens Metorite, and the person copies the setup code there. After a yes in the dialog, the engine reads the code from the clipboard.
+
+- **B17.** The app never holds the code. No code is in an argument, an environment value, a log, an error or an answer.
+- **B18.** That way refuses an agent. It takes a whole code only, and never one token alone.
+- **B19.** After a success, Foreman empties the clipboard when it still holds the code. The last dialog names the person and the machine.
+- **B20.** Foreman is installed and Claude Code is signed in. The person then connects, chooses a folder and starts the service, with no typed command.
+
 ### 21.4 The window and the tray
 
 - The X closes the window and ends its browser, so a hidden app needs little memory. The tray icon stays. One time after each start, a notice says that Foreman still runs.
@@ -2439,7 +2467,8 @@ Two limits that we accept:
 |---|---|---|---|---|
 | APP-1 | 7337 | `foreman follow`, and the Windows app: window, tray, close to tray, one instance. No button that changes a right | STANDARD | `foreman/test/follow.test.mjs`, `cargo test` (by hand until APP-5), `tests/unit/test_foreman_app_fences.py`, and `foreman_app/test/drive.mjs` on a real Windows PC |
 | APP-2 | 7338 | The approved look of the four pages and the tray panel, in dark and light | STANDARD | `foreman/test/screen-look.test.mjs`, captures |
-| APP-3 | 7339 | The buttons of §21.3, with system dialogs, and the set-up with no typed command | HIGH | `foreman/test/asks.test.mjs` |
+| APP-3a | 7339 | The asks of §21.3 with system dialogs: a folder, new agents and the start at sign-in (B1 to B16) | HIGH | `foreman/test/asks.test.mjs`, `cargo test` and `foreman_app/test/drive.mjs` (both by hand until APP-5) |
+| APP-3b | 7339 | The connection with no typed command (B17 to B20). It waits for APP-Q3 | HIGH | `foreman/test/asks.test.mjs` |
 | APP-4 | 7340 | The version and the signed automatic update of §21.5. It ships dark, with an empty key | HIGH | `foreman/test/selfupdate.test.mjs`, `tests/unit/test_foreman_release.py` |
 | APP-5 | 7341 | The release workflow, the installer that adds the app, and the start at sign-in | HIGH | `tests/unit/test_foreman_release.py`, a clean Windows run |
 | APP-6 | 7342 | `foreman status`, `foreman pause`, `foreman resume` and `foreman log` for a server | LOW | `foreman/test/status.test.mjs` |
@@ -2451,9 +2480,11 @@ Two limits that we accept:
 |---|---|---|---|
 | APP-Q1 | Where is the private key of the update, and who signs? | **Decided by the owner on 2026-12-30.** The key is a secret of a GitHub environment, and the owner approves each release. A second key is in the password manager of the owner, and the program pins both public keys. No key is on the server of Metorite, so a break-in there cannot send a program to each machine | Nothing. The owner makes the keys in APP-5 |
 | APP-Q2 | Do we buy a code-signing certificate for Windows? | Yes, before customers install it. It is the same certificate as LNK-Q3. HathiLabs can start without it | The general release |
+| APP-Q3 | The approved page connects with Allow in the browser, and that needs a new sign-in flow on the server. May the first version use the copied setup code? | Yes. The setup code exists today, and the browser way can follow | APP-3b |
 
 ## Changelog
 
+- 2026-12-30. APP-3 (task 7339): the audit of the spec found no "done when", so §21.3 now holds B1 to B20. The slice is split in two, and APP-Q3 is new.
 - 2026-12-30. FORGE-APP (task 7335): §21, the app, the automatic update and the one-repository answer. The owner approved the design.
 - 2026-12-28. FORGE-4c-2 (task 6139): §14.2 holds the card and the chat tool of K12. FORGE-10d (task 6939): the agent block finds a claimed run. FORGE-4c-1, FORGE-10c and CLI-4a read merged. The review of FORGE-4c-2 added the 24 hours, the ready machine and the way of the saved answer. It also set the text of the machine row and the pill.
 - 2026-12-27. FORGE-4c (task 6139): the owner moved one press of FORGE-20 to rung 2. §14.2 holds K1 to K12. §10 says 3 minutes, as §4.10 does.

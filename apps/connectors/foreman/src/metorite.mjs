@@ -11,7 +11,7 @@
 import { TOKEN_RE, metoriteUrl } from './connection.mjs';
 
 /** The only tools that this program may call. Each one is a read. */
-export const READS = new Set(['whoami', 'list_agent_runs', 'get_agent_run', 'get_task']);
+export const READS = new Set(['whoami', 'list_agent_runs', 'get_agent_run', 'get_task', 'get_project']);
 
 /**
  * The one write over MCP (FORGE-STEER): how to reach a session that this Foreman

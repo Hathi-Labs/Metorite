@@ -34,6 +34,17 @@ function command(text, label) {
   return put(d, el('code', null, text), b);
 }
 
+/** The app shows this page under its own name. A browser has no dialog for an ask, so there the page shows the command. */
+const IN_APP = navigator.userAgent === 'MetoriteForeman';
+const ASKS = ['folder', 'folder-remove', 'resume', 'service'];
+/** A button that asks the app for its dialog. The page itself changes nothing. */
+function asker(name, text, look = 'btn') {
+  if (!IN_APP || !ASKS.includes(name)) return null;
+  const b = el('button', look, text); b.type = 'button'; b.dataset.key = `ask-${name}`;
+  b.onclick = () => { b.disabled = true; setTimeout(() => { b.disabled = false; }, 5000); location.href = `foreman-ask:${name}`; };
+  return b;
+}
+
 const TONE = { ok: 'ok', ask: 'ask', bad: 'bad' };
 /** The machine list of Metorite. An old one still counts: a question in it still waits. The page says how old it is. */
 const listOf = (s) => (['ok', 'old'].includes(s.machines.status) && s.machines.view) || null;
@@ -76,7 +87,9 @@ function renderSteps(s) {
     const now = x === left[0];
     const li = el('li', x.done ? 'done' : now ? 'now' : ''); const body = el('div'); const t = el('b', null, x.title); if (x.done) t.append(el('span', 'sr', ' (done)'));
     if (!broke(s)) body.append(t); // the title of the page names the fault
-    if (now) put(body, x.note ? el('p', 'muted', x.note) : null, x.command ? command(x.command, 'Copy the command') : null, x.link ? link(x.link.text, x.link.url, 'btn go') : null);
+    const ask = now && x.ask && asker(x.ask.name, x.ask.text, 'btn go');
+    if (ask) put(body, el('p', 'muted', x.ask.note), ask);
+    else if (now) put(body, x.note ? el('p', 'muted', x.note) : null, x.command ? command(x.command, 'Copy the command') : null, x.link ? link(x.link.text, x.link.url, 'btn go') : null);
     return put(li, body);
   }));
 }
@@ -102,7 +115,7 @@ function renderHome(s) {
     return put(b, el('span', 'state small', a.state), el('strong', null, a.title), put(el('span', 'foot muted small'), el('span', null, a.who), el('span', 'num', a.age || '')));
   }));
   const room = roomHere(s);
-  if (!setup && !s.watcher.refused && (!s.watcher.on || (room > 0 && !limitText(s)))) bays.append(put(el('div', 'bay free'), el('span', null, s.watcher.on ? 'Free' : 'Paused'), el('span', 'small', s.watcher.on ? `Room for ${room} more. Start one from a task in Metorite` : 'No new agent starts here')));
+  if (!setup && !s.watcher.refused && (!s.watcher.on || (room > 0 && !limitText(s)))) bays.append(put(el('div', 'bay free'), el('span', null, s.watcher.on ? 'Free' : 'Paused'), el('span', 'small', s.watcher.on ? `Room for ${room} more. Start one from a task in Metorite` : 'No new agent starts here'), s.watcher.on ? null : asker('resume', 'Take new agents')));
 
   const a = agents.find((x) => x.id === bay); const d = $('detail'); d.hidden = !a; d.replaceChildren();
   if (a) put(d, put(el('div'), el('strong', null, a.title), el('p', 'muted', [a.who, a.state, a.age].filter(Boolean).join(', '))), a.more ? el('p', null, a.more) : null, a.url ? put(el('div', 'acts'), link('Open the task', a.url, 'btn')) : null);
@@ -171,6 +184,8 @@ function renderSettings(s) {
     const p = el('p', 'path muted', x.folder);
     f.append(put(el('div'), put(el('div'), x.label ? el('b', null, x.label) : null, p), el('span', 'muted small', x.commands ? 'Edits files and runs commands' : 'Edits files only')));
   }
+  const add = s.metorite.connected && asker('folder', 'Choose a folder');
+  if (add) f.append(put(el('div'), put(el('div'), el('p', 'muted small', 'Foreman asks you before it changes anything. To change what agents may do in a folder, choose it again.')), put(el('div', 'acts'), add, s.folders.length ? asker('folder-remove', 'Take one away') : null)));
   const l = $('link'); const w = s.watcher; const acc = s.account;
   l.replaceChildren(row('Metorite', s.metorite.connected ? [s.metorite.email, s.metorite.machine].filter(Boolean).join(', ') : 'This PC is not connected', s.metorite.connected && !w.refused ? el('span', 'ok small', 'Connected') : el('span', 'warn small', w.refused ? 'Not accepted now' : 'Not connected')));
   if (w.state && !w.refused) l.append(row('Last check for new work', w.state));

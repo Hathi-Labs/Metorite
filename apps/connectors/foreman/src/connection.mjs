@@ -132,12 +132,12 @@ export function saveRunner(token) {
  * Both are sealed before the first change, so a Windows that cannot protect one keeps the old pair.
  * The runner token goes first: a stop between the two writes leaves a machine that is not
  * signed in. Then nothing starts an agent, and the next install asks for the code again.
- * @param {{token:string,runner:string,email:string,machine:string,organizationId?:string|null}} c
+ * @param {{token:string,runner:string,email:string,machine:string,organizationId?:string|null,projectId?:string|null}} c
  */
-export function savePair({ token, runner, email, machine, organizationId }) {
+export function savePair({ token, runner, email, machine, organizationId, projectId }) {
   const savedAt = new Date().toISOString();
   const second = { version: 1, kind: 'runner', savedAt, ...sealed(runner, BAD_RUNNER) };
-  const first = { version: 1, email, machine, ...(organizationId ? { organizationId } : {}), savedAt, ...sealed(token, BAD_STORE) };
+  const first = { version: 1, email, machine, ...(organizationId ? { organizationId } : {}), ...(projectId ? { projectId } : {}), savedAt, ...sealed(token, BAD_STORE) };
   // The old two go first, so an old token never stands beside a new one. The sign-in goes before the runner token:
   // a sign-in alone can start an agent in the old way. When it does not go, the old pair stays whole.
   fs.rmSync(connectionFile(), { force: true });
@@ -167,6 +167,12 @@ export const seatStamp = () => `${stampOf(connectionFile())}|${stampOf(runnerFil
 /** The organization that `foreman connect` saved, or null for a sign-in of an older Foreman. @returns {string|null} */
 export function savedOrganization() {
   const id = readJson(connectionFile(), null)?.organizationId;
+  return typeof id === 'string' && UUID.test(id) ? id : null;
+}
+
+/** The project of the setup code, or null. A new sign-in replaces it. @returns {string|null} */
+export function savedProject() {
+  const id = readJson(connectionFile(), null)?.projectId;
   return typeof id === 'string' && UUID.test(id) ? id : null;
 }
 

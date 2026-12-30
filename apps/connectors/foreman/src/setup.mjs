@@ -19,7 +19,7 @@ import { readHidden, readLine, Stopped } from './connect.mjs';
 import { COMMAND_FILE, INSTALL, connectionFile, connectionInfo, forgetConnection, hasRunner, savedOrganization, runnerFile } from './connection.mjs';
 import { runningCount } from './jobs.mjs';
 import { findProgram } from './resolve.mjs';
-import { LABEL_OK, WIRE } from './forge.mjs';
+import { freeLabel } from './bindings.mjs';
 import { inAgent, withoutTokens } from './safety.mjs';
 import { NAME, appStatus, hasScreen, installApp, staysText, stopScreen, uninstallApp } from './screen/desktop.mjs';
 import { memory } from './screen/offer.mjs';
@@ -145,18 +145,6 @@ function typedFolder(c, text) {
   const full = (/** @type {string} */ x) => path.resolve(c.cwd, /^~(?=$|[\\/])/.test(x) ? path.join(c.home, x.slice(1)) : x);
   // A drag into the Terminal of a Mac gives "my\ app". A real folder with that name wins.
   return c.win || t !== typed || fs.existsSync(full(t)) ? full(t) : full(t.replace(/\\(.)/g, '$1'));
-}
-
-/** The short name that Metorite shows: the one that the folder has, or a free one from the name of the folder. @param {string} folder */
-function freeLabel(folder) {
-  const has = bindings().find((b) => b.folder === realOr(folder));
-  if (has && has.organizationId === savedOrganization()) return has.label; // an order that waits names it
-  const used = new Set(bindings().map((b) => b.label));
-  const base = path.basename(folder).trim().slice(0, WIRE.FOLDER_LABEL_MAX - 4).trim();
-  const name = LABEL_OK(base) ? base : 'project';
-  let label = name;
-  for (let n = 2; used.has(label); n += 1) label = `${name} ${n}`;
-  return label;
 }
 
 const yes = (/** @type {string|null} */ t) => /^y(es)?$/i.test((t || '').trim());

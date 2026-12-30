@@ -216,7 +216,7 @@ export async function connectCode({ readSecret = readHidden } = {}) {
   const who = await checkAgent(code.agent).catch(newCode);
   const runner = alone ? await askRunner(readSecret) : code.runner;
   await checkRunner(runner).catch(newCode);
-  savePair({ token: code.agent, runner, email: who.email, machine: who.machine, organizationId: who.organizationId });
+  savePair({ token: code.agent, runner, email: who.email, machine: who.machine, organizationId: who.organizationId, projectId: code.projectId });
   return { email: who.email, machine: who.machine, projectId: code.projectId };
 }
 

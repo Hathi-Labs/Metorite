@@ -12,9 +12,15 @@ test('each id that the script asks for is in the page, one time', () => {
   for (const [, id] of web('screen.js').matchAll(/\$\('([\w-]+)'\)/g)) assert.ok(ids.includes(id), id);
 });
 
-test('the page has no control that looks as if it changes a setting', () => {
-  // APP-3 adds the buttons, each with a dialog of the app (metorite_forge.md 21.3).
-  assert.doesNotMatch(web('index.html') + web('screen.js'), /role', 'switch'|role="switch"|<(input|select|textarea)|el\('(input|select|textarea)'|createElement\('input'|method: 'POST'|foreman-ask:/);
+test('the page changes nothing itself: a button only asks the app, by one word of a closed list', () => {
+  const js = web('screen.js');
+  assert.equal(js.match(/foreman-ask:/g).length, 1);
+  assert.match(js, /if \(!IN_APP \|\| !ASKS\.includes\(name\)\) return null;/);
+  const rust = fs.readFileSync(new URL('../../foreman_app/src/gate.rs', import.meta.url), 'utf8');
+  const known = [...rust.matchAll(/"foreman-ask:([a-z-]+)" =>/g)].map((m) => m[1]).sort();
+  assert.deepEqual(js.match(/const ASKS = \[([^\]]+)\]/)[1].match(/[a-z-]+/g).sort(), known, 'the page and the app know the same words');
+  assert.ok(fs.readFileSync(new URL('../../foreman_app/src/main.rs', import.meta.url), 'utf8').includes(`.user_agent("${js.match(/IN_APP = navigator\.userAgent === '(\w+)'/)[1]}")`));
+  assert.doesNotMatch(web('index.html') + web('screen.js'), /role', 'switch'|role="switch"|<(input|select|textarea)|el\('(input|select|textarea)'|createElement\('input'|method: 'POST'/);
 });
 
 test('each colour of the page is a token, and light holds each token of dark', () => {

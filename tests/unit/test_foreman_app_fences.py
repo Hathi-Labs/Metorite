@@ -39,6 +39,16 @@ def test_the_app_starts_only_the_engine() -> None:
     assert len(re.findall(r"Command::new\(", code)) == 1
     assert "Command::new(&place.node)" in code
     assert "screen.json" not in code, "the app never reads the secret of the screen"
+    # After a dialog, the words are fixed. Only the folder of the system dialog and the plan of the engine are free.
+    asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8")
+    assert re.findall(r"&\[(\"[^\]]*)\]", asks) == [
+        '"allow", "--project", "saved", "--plan"',
+        '"allow", &format!("--project={id}"), &format!("--label={label}"), right',
+        '"disallow"',
+        '"service", "install"',
+    ]
+    assert 'cmd.arg("--").arg(f)' in code
+    assert ".env" not in code.replace('.env("FOREMAN', ""), "the engine sees the environment of the app as it is"
     # A release build takes the engine from `engine.json` only, never from a variable.
     assert 'env("FOREMAN_PROGRAM").filter(|_| cfg!(debug_assertions))' in code
 
