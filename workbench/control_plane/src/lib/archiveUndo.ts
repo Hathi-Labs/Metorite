@@ -15,6 +15,11 @@
  * A 409 wrote nothing either, and the member may click Undo again.
  * The event carries no token, and the model names no part of it.
  *
+ * WS-39 EM-5: the plan card of `propose_plan` offers Undo too, with the kind
+ * "plan" and no version. The browser calls the undo of the plan door, which
+ * takes back what nobody changed and leaves the rest. Its own rules are the
+ * `plan` arms below.
+ *
  * Pure: the network is `ArchiveIo`, so these rules are tests and not clicks.
  * Fence: `src/lib/archiveUndo.test.ts`.
  */
@@ -27,18 +32,21 @@ export { STALE_MESSAGE };
 /** The event name. The server owns it (`CONFIRMATION_UNDO` in `ask_tools.py`). */
 export const CONFIRMATION_UNDO = "confirmation_undo";
 
-export type ArchiveKind = "task" | "project";
+export type ArchiveKind = "task" | "project" | "plan";
 
 /** What an archive receipt can restore. */
 export interface ArchiveUndo {
   kind: ArchiveKind;
   id: string;
-  /** The row's `updated_at` after the archive: the `If-Match` of the Undo. */
+  /** The row's `updated_at` after the archive: the `If-Match` of the Undo. A plan has "". */
   version: string;
 }
 
 /** Where a receipt's Undo is. "ready" and "failed" offer the button. */
-export type ArchiveUndoState = "ready" | "busy" | "done" | "stale" | "failed" | "refused";
+export type ArchiveUndoState =
+  | "ready" | "busy" | "done" | "stale" | "failed" | "refused"
+  /** A plan went back, and some work stays because somebody changed it. */
+  | "partly";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const STAMP = /^\d{4}-\d{2}-\d{2}T[0-9:.]+(Z|[+-]\d{2}:?\d{2})$/;
@@ -56,6 +64,7 @@ export function archiveUndoFromEvent(
   const requestId = typeof v.request_id === "string" ? v.request_id : "";
   const kind = v.kind;
   const id = typeof v.id === "string" ? v.id.toLowerCase() : "";
+  if (kind === "plan") return requestId && UUID.test(id) ? { requestId, undo: { kind, id, version: "" } } : null;
   const version = typeof v.version === "string" ? v.version : "";
   if (!requestId || (kind !== "task" && kind !== "project")) return null;
   if (!UUID.test(id) || !STAMP.test(version)) return null;
@@ -64,7 +73,9 @@ export function archiveUndoFromEvent(
 
 export interface ArchiveIo {
   /** POST the unarchive route of the row, with `If-Match`. Throws `{status}`. */
-  unarchive: (kind: ArchiveKind, id: string, ifMatch: string) => Promise<unknown>;
+  unarchive: (kind: "task" | "project", id: string, ifMatch: string) => Promise<unknown>;
+  /** POST the undo of a saved plan. Throws `{status, body}`. */
+  undoPlan: (id: string) => Promise<unknown>;
 }
 
 /** The status of a failed call, or null for a network fault. */
@@ -82,6 +93,7 @@ const statusOf = (err: unknown): number | null => {
  * stops.
  */
 export async function runArchiveUndo(io: ArchiveIo, undo: ArchiveUndo): Promise<ArchiveUndoState> {
+  if (undo.kind === "plan") return runPlanUndo(io, undo.id);
   try {
     await io.unarchive(undo.kind, undo.id, undo.version);
     return "done";
@@ -93,6 +105,26 @@ export async function runArchiveUndo(io: ArchiveIo, undo: ArchiveUndo): Promise<
     return "failed";
   }
 }
+
+/**
+ * The undo of a plan, once. "partly" kept work that somebody changed. A 409
+ * with `undo_expired` (24 hours) and each other 4xx stop the Undo. Any other 409
+ * is a lock, and the member may try again.
+ */
+async function runPlanUndo(io: ArchiveIo, id: string): Promise<ArchiveUndoState> {
+  try {
+    const answer = (await io.undoPlan(id)) as { left?: unknown } | null;
+    return Array.isArray(answer?.left) && answer.left.length > 0 ? "partly" : "done";
+  } catch (err) {
+    const status = statusOf(err);
+    const detail = (err as { body?: { detail?: { error?: unknown } } } | null)?.body?.detail;
+    if (status === 409 && detail?.error !== PLAN_UNDO_EXPIRED) return "failed";
+    return status !== null && status >= 400 && status < 500 ? "refused" : "failed";
+  }
+}
+
+/** The error code of an undo after 24 hours (`plan_apply.UNDO_EXPIRED`). */
+export const PLAN_UNDO_EXPIRED = "undo_expired";
 
 /**
  * The command of one receipt, for `lib/undo.ts`. `undo` runs the unarchive,
@@ -126,7 +158,7 @@ export function archiveUndoEntry(
 }
 
 /** The unarchive route of each kind, under `/api/projects` (the session proxy). */
-export function unarchivePath(kind: ArchiveKind, id: string): string {
+export function unarchivePath(kind: "task" | "project", id: string): string {
   return kind === "task"
     ? `/api/projects/tasks/${id}/unarchive`
     : `/api/projects/nodes/${id}/unarchive`;
@@ -147,11 +179,23 @@ export function browserArchiveIo(fetchFn: typeof fetch = fetch): ArchiveIo {
       if (!res.ok) throw Object.assign(new Error(`unarchive ${res.status}`), { status: res.status });
       return res.json().catch(() => null);
     },
+    async undoPlan(id) {
+      const res = await fetchFn("/api/projects/plan/undo", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ plan_id: id }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw Object.assign(new Error(`undo plan ${res.status}`), { status: res.status, body });
+      return body;
+    },
   };
 }
 
 /** The words of an archive receipt after its Undo, or null to keep the line. */
-export function archiveUndoText(state: ArchiveUndoState | undefined, label: string): string | null {
+export function archiveUndoText(state: ArchiveUndoState | undefined, label: string, kind: ArchiveKind = "task"): string | null {
+  if (kind === "plan") return planUndoText(state, label);
   switch (state) {
     case "busy":
       return `Restoring… ${label}`;
@@ -161,6 +205,24 @@ export function archiveUndoText(state: ArchiveUndoState | undefined, label: stri
       return `Approved · ${label}. ${STALE_MESSAGE}`;
     case "refused":
       return `Approved · ${label}. Undo could not restore it. Restore it from the Archive view.`;
+    case "failed":
+      return `Approved · ${label}. Undo did not go through. Try again.`;
+    default:
+      return null;
+  }
+}
+
+/** The words of a plan receipt after its Undo, or null to keep the line. */
+function planUndoText(state: ArchiveUndoState | undefined, label: string): string | null {
+  switch (state) {
+    case "busy":
+      return `Undoing… ${label}`;
+    case "done":
+      return `Undone · ${label}`;
+    case "partly":
+      return `Undone · ${label}. Work that somebody changed stays in the project.`;
+    case "refused":
+      return `Approved · ${label}. It is too late to undo it, or you cannot open it now. Change the tasks by hand.`;
     case "failed":
       return `Approved · ${label}. Undo did not go through. Try again.`;
     default:

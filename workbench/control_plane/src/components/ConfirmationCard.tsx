@@ -53,6 +53,7 @@ import type { PublishCard } from "@/lib/studio/publishCard";
 import NewMailCardForm from "@/components/NewMailCardForm";
 import ReplyCardForm from "@/components/ReplyCardForm";
 import RollupCard, { RollupBody, RollupHeader } from "@/components/RollupCard";
+import PlanCardForm, { usePlanCardEdits } from "@/components/PlanCardForm";
 import TaskCardForm, { useTaskCardEdits } from "@/components/TaskCardForm";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
@@ -66,6 +67,7 @@ import { unfenced } from "@/lib/fencedText";
 import { slotLine, type CardDraft, type CardText } from "@/lib/redraftCard";
 import { isNewMail, type EarlierDraft, type NewMailEdits, type ReplyApproval, type ReplyForm } from "@/lib/replyCard";
 import { noRecipientHint, rowMark } from "@/lib/sendCard";
+import { PLAN_CARD_HINT, PLAN_CARD_TITLE, planApproval, planProblem, withoutPlanRows, type PlanEditForm, type PlanEdits } from "@/lib/planEditCard";
 import { TASK_EDITED_HINT, isUnchanged, pendingLine, problemOf, taskApproval, withoutFormRows, type TaskCardEdits, type TaskEditApproval, type TaskEditForm } from "@/lib/taskEditCard";
 
 /**
@@ -353,6 +355,15 @@ interface ConfirmationCardProps {
   onTaskEdits?: (edits: TaskCardEdits) => void;
   /** The Approve of a task card with a form. */
   onEditAnswer?: (answer: "APPROVE" | TaskEditApproval) => void;
+  /**
+   * WS-39 EM-5: the form of a plan card. The card draws `PlanCardForm` only with
+   * `planEdit` AND `onEditAnswer`. Without it, the card is the card of before.
+   */
+  planEdit?: PlanEditForm;
+  /** The member's edits of a plan card, from before a change of tab. */
+  savedPlanEdits?: PlanEdits;
+  /** A plan card reports the member's edits, for `savedPlanEdits`. */
+  onPlanEdits?: (edits: PlanEdits) => void;
 }
 
 /** A line of card text: fenced names as tokens, or the text as sent. */
@@ -392,6 +403,9 @@ export default function ConfirmationCard({
   savedTaskEdits,
   onTaskEdits,
   onEditAnswer,
+  planEdit,
+  savedPlanEdits,
+  onPlanEdits,
 }: ConfirmationCardProps) {
   const [armed, setArmed] = useState(false);
   // Task 3978: Reject of a plain card that names a draft of the chat asks
@@ -410,6 +424,8 @@ export default function ConfirmationCard({
   // EAC-2: a form that the card cannot answer for is no form (the card of before).
   const taskForm = edit && onEditAnswer ? edit : undefined;
   const task = useTaskCardEdits(taskForm, savedTaskEdits, onTaskEdits);
+  const planForm = planEdit && onEditAnswer ? planEdit : undefined;
+  const draft = usePlanCardEdits(planForm, savedPlanEdits, onPlanEdits);
   useEffect(() => {
     const t = setTimeout(() => setArmed(true), ARM_MS);
     return () => clearTimeout(t);
@@ -419,13 +435,15 @@ export default function ConfirmationCard({
   // goes up through `onToggle`, and Approve sends what the queue computed.
   const hasRows = rows !== undefined;
   // EAC-2: Approve waits for a due date that the server would refuse, and for a person typed but not added.
-  const formProblem = task.edits ? problemOf(task.edits) || pendingLine(task.typed) : "";
+  const formProblem = task.edits
+    ? problemOf(task.edits) || pendingLine(task.typed)
+    : planForm && draft.edits ? planProblem(planForm, draft.edits) : "";
   const approvable = canApprove(rows) && !formProblem;
   const parsed = parseCardBody(context);
   // A field that repeats the detail or the summary is drawn once (owner
   // report, 2026-10-07: "Impact" restated the detail word for word).
   // The form draws the rows that it edits (the due date, the people), so those rows go.
-  const formRows = taskForm ? withoutFormRows(parsed.fields) : parsed.fields;
+  const formRows = taskForm ? withoutFormRows(parsed.fields) : planForm ? withoutPlanRows(parsed.fields) : parsed.fields;
   // Task 4894: when a Markdown field says what the detail says, the field
   // stays and the flat detail goes, from the headline too. So the member reads
   // the text once, with its lists and breaks.
@@ -453,6 +471,7 @@ export default function ConfirmationCard({
     hasRows || body.fields.length > 0 || !!body.text || body.notes.length + body.trailing.length > 0;
   const approve = () => {
     if (!armed || !approvable) return;
+    if (planForm && draft.edits && onEditAnswer) { onEditAnswer(planApproval(planForm, draft.edits)); return; }
     // A task card with a form: no change is a plain APPROVE, a change is the edit answer.
     if (taskForm && task.edits && onEditAnswer) onEditAnswer(taskApproval(taskForm.values, task.edits));
     else onApprove();
@@ -465,8 +484,8 @@ export default function ConfirmationCard({
   return (
     <RollupCard
       id={id ?? "confirm"}
-      title={newMail ? NEW_MAIL_TITLE : isReply ? REPLY_TITLE : buildPlan ? `Build ${buildPlan.name}?` : CONFIRM_TITLE}
-      icon={newMail ? "Mail" : isReply ? "Reply" : buildPlan ? buildPlan.icon ?? "Boxes" : "ShieldCheck"}
+      title={newMail ? NEW_MAIL_TITLE : isReply ? REPLY_TITLE : buildPlan ? `Build ${buildPlan.name}?` : planForm ? PLAN_CARD_TITLE : CONFIRM_TITLE}
+      icon={newMail ? "Mail" : isReply ? "Reply" : buildPlan ? buildPlan.icon ?? "Boxes" : planForm ? "ListChecks" : "ShieldCheck"}
       header="own"
       pending
     >
@@ -527,7 +546,7 @@ export default function ConfirmationCard({
         )}
         {/* A reply card draws its own summary: who gets the reply NOW, as the
             member toggles Reply and Reply all (review of #1191). */}
-        {!slot && !isReply && !buildPlan && (
+        {!slot && !isReply && !buildPlan && !planForm && (
         <div className="min-w-0">
           <p className="break-words text-xs font-medium leading-relaxed text-foreground">
             <CardText text={summary} fenced={fenced} />
@@ -568,6 +587,9 @@ export default function ConfirmationCard({
       )}
       {!slot && !isReply && plan && <StudioPlanBody plan={plan} />}
       {!slot && !isReply && publish && <StudioPublishBody publish={publish} />}
+      {!slot && planForm && draft.edits && (
+        <PlanCardForm form={planForm} edits={draft.edits} onChange={draft.change} disabled={disabled} />
+      )}
       {!slot && !isReply && !plan && !publish && hasBody && (
         <div className="space-y-2">
           {strangerWarning && (
@@ -761,7 +783,7 @@ export default function ConfirmationCard({
           aria-disabled={!armed || undefined}
           data-confirmation-approve=""
         >
-          {error ? "Retry" : publish ? "Publish" : buildPlan ? "Build it" : "Approve"}
+          {error ? "Retry" : publish ? "Publish" : buildPlan ? "Build it" : planForm ? "Create all" : "Approve"}
         </Button>
         <Button
           variant="secondary"
@@ -773,7 +795,7 @@ export default function ConfirmationCard({
           aria-disabled={!armed || undefined}
           autoFocus={cameBack}
         >
-          {publish ? "Not yet" : buildPlan ? "Not now" : "Reject"}
+          {publish ? "Not yet" : buildPlan || planForm ? "Not now" : "Reject"}
         </Button>
         {error ? (
           <span role="alert" className="text-[10px] text-destructive" data-confirmation-error="">
@@ -781,7 +803,7 @@ export default function ConfirmationCard({
           </span>
         ) : (
           <span className="text-[10px] text-muted-foreground" data-confirmation-hint="">
-            {formProblem || (taskEdited ? TASK_EDITED_HINT : noRecipientHint(rows) || (buildPlan ? PLAN_HINT : CONFIRM_HINT))}
+            {formProblem || (taskEdited ? TASK_EDITED_HINT : noRecipientHint(rows) || (buildPlan ? PLAN_HINT : planForm ? PLAN_CARD_HINT : CONFIRM_HINT))}
           </span>
         )}
       </div>

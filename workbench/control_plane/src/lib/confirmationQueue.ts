@@ -40,6 +40,7 @@ import { publishFromEvent, type PublishCard } from "@/lib/studio/publishCard";
 import { sharesTo, tickedOfSent, type PeopleBefore, type SentVersion } from "@/lib/redraftCard";
 import { DELETE_EARLIER_ANSWER, earlierFromEvent, isNewMail, isNewMailEdits, replyFromEvent, startTicks, type EarlierDraft, type NewMailEdits, type ReplyForm } from "@/lib/replyCard";
 import { classOf, kindOf, sendCanGo, type PersonClass, type SendRowKind } from "@/lib/sendCard";
+import { isPlanEdits, planEditFromEvent, planReceiptLabel, type PlanEditForm, type PlanEdits } from "@/lib/planEditCard";
 import { isTaskCardEdits, isUnchanged, taskEditFromEvent, type TaskCardEdits, type TaskEditForm } from "@/lib/taskEditCard";
 
 /** The event a closed card arrives as. The server owns the name
@@ -155,6 +156,8 @@ export interface PendingConfirmation {
    * with no `edit`, and one with an unknown shape, is the card of before.
    */
   edit?: TaskEditForm;
+  /** WS-39 EM-5: the edit form of a plan card (`lib/planEditCard.ts`). An unknown shape is the plain card. */
+  planEdit?: PlanEditForm;
   /**
    * §18.11: the slot of a new-mail card that a chat message closed as
    * REVISED. "updating" waits for the new draft, and "unchanged" says that
@@ -307,7 +310,7 @@ export type RowTicks = Readonly<Record<string, readonly string[]>>;
  * A reader of one kind asks its guard (`isNewMailEdits`, `isTaskCardEdits`),
  * and never casts. `redraftCard.ts` reads the `NewMailEdits` kind only.
  */
-export type FormEdit = NewMailEdits | TaskCardEdits;
+export type FormEdit = NewMailEdits | TaskCardEdits | PlanEdits;
 export type FormEdits = ReadonlyMap<string, FormEdit>;
 
 export const NO_EDITS: FormEdits = new Map();
@@ -352,6 +355,7 @@ function sameEdits(was: FormEdit, now: FormEdit): boolean {
     return was.subject === now.subject && was.body === now.body && was.ticks === now.ticks && was.fileTicks === now.fileTicks;
   }
   if (isTaskCardEdits(was) && isTaskCardEdits(now)) return isUnchanged(was, now);
+  if (isPlanEdits(was) && isPlanEdits(now)) return was === now;
   return false;
 }
 
@@ -363,6 +367,11 @@ export function asNewMailEdits(e: FormEdit | undefined): NewMailEdits | undefine
 /** The kept edits as task-card edits, or undefined for none and for another kind. */
 export function asTaskEdits(e: FormEdit | undefined): TaskCardEdits | undefined {
   return isTaskCardEdits(e) ? e : undefined;
+}
+
+/** The kept edits as plan edits, or undefined for none and for another kind. */
+export function asPlanEdits(e: FormEdit | undefined): PlanEdits | undefined {
+  return isPlanEdits(e) ? e : undefined;
 }
 
 export const NO_TICKS: RowTicks = {};
@@ -527,7 +536,8 @@ export const EMPTY_CONFIRMATIONS: ConfirmationQueueState = {
  * values. The receipt line is plain text, so the marks go (owner report,
  * 2026-11-02: "Approved · «Video and Marketing»").
  */
-export function receiptLabel(card: Pick<PendingConfirmation, "detail" | "title" | "fenced">): string {
+export function receiptLabel(card: Pick<PendingConfirmation, "detail" | "title" | "fenced" | "planEdit">): string {
+  if (card.planEdit) return planReceiptLabel(card.planEdit);
   const text = card.detail || card.title;
   return card.fenced ? unfenced(text) : text;
 }
@@ -571,7 +581,7 @@ export function collapsedReceipts(receipts: readonly ConfirmationReceipt[]): Con
 
 function receiptHead(r: ConfirmationReceipt): string {
   // WT-6a: an archive line says what its Undo did.
-  const undone = r.archive ? archiveUndoText(r.archive.state, r.label) : null;
+  const undone = r.archive ? archiveUndoText(r.archive.state, r.label, r.archive.kind) : null;
   if (undone) return undone;
   // Task 5642: an email card says what became of the Send, never "Approved".
   if (r.card) return cardActText(r.card, r.label);
@@ -737,6 +747,7 @@ export function cardFromEvent(value: unknown): PendingConfirmation | null {
     ...(v.reply !== undefined ? { reply: replyFromEvent(v.reply, requestId) } : {}),
     // EAC-2: a form the client cannot read is no form, and the card is the card of before.
     ...(taskEditOf(v.edit) ? { edit: taskEditOf(v.edit) } : {}),
+    ...planEditOf(v.edit),
     // Task 3978: a plain card that names a draft of the chat. Reject asks about it.
     ...(v.rows === undefined && v.reply === undefined && v.edit === undefined ? earlierFromEvent(v) : {}),
   };
@@ -749,6 +760,12 @@ function isApproveAnswer(answer: string | undefined): boolean {
 
 function taskEditOf(raw: unknown): TaskEditForm | undefined {
   return (raw === undefined ? null : taskEditFromEvent(raw)) ?? undefined;
+}
+
+/** WS-39 EM-5: the plan form of an event, or nothing for any other card. */
+function planEditOf(raw: unknown): Pick<PendingConfirmation, "planEdit"> {
+  const planEdit = planEditFromEvent(raw);
+  return planEdit ? { planEdit } : {};
 }
 
 function withAdded(set: ReadonlySet<string>, key: string): Set<string> {
