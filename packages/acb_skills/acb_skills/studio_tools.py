@@ -16490,26 +16490,11 @@ async def _bkp_make(pid: str) -> dict[str, Any]:
     joined, bid = row.get("created") is False, _skill_path(row.get("backup_id"))
     if bid is None:
         return _refusal(_BKP_MAYBE["make"], **said)
-    end = time.monotonic() + RESTORE_READ_SECONDS
-    while row.get("state") == "running":
-        if time.monotonic() >= end:
-            return _result(True, [], [], package_id=pid, backup_id=bid, state="running", note=_BKP_COPIES, **said)
-        await asyncio.sleep(RESTORE_POLL_SECONDS)
-        # The copy runs on the server. So a read that fails never says that nothing was made.
-        try:
-            read = await _send("GET", f"/studio/packages/{pid}/backups/{bid}", None, miss=_BKP_MAYBE["make"])
-        except _Refused as exc:
-            return _refusal(str(exc), backup_id=bid, **said)
-        if not read.ok or not isinstance(read.data, dict):
-            return _refusal(_BKP_MAYBE["make"], status=read.status, backup_id=bid, **said)
-        row = read.data
-    if row.get("state") != "ready":
-        failed = row.get("state") == "failed"
-        words = (_BKP_MAYBE["make"] if not failed else
-                 _BKP_TOO_LARGE if row.get("failure") == "too_large" else _BKP_FAILED)
-        return _refusal(words, backup_id=bid, state="failed" if failed else "unknown", **said)
+    row, ended = await _bkp_follow(pid, bid, row, [_BKP_JOINED] if joined else [], said)
+    if ended is not None:
+        return ended
     # The storage limit of the organization can end an older backup too, and no card can know that
-    # before the copy. So a ready answer says what went, and each other answer says that one can go.
+    # before the copy. So a ready answer says what went. An answer that does not know says that one can go.
     try:
         after = await _bkp_rows(pid)
     except _Refused:
@@ -16524,6 +16509,32 @@ async def _bkp_make(pid: str) -> dict[str, Any]:
              *([_BKP_UNSURE_OLD] if left is None else [])]
     return _result(True, [], [], package_id=pid, **{**_bkp_row(row), "backup_id": bid},
                    **({"replaced": went} if went else {}), note=" ".join(notes), **said)
+
+
+async def _bkp_follow(pid: str, bid: str, row: dict[str, Any], joined: list[str],
+                      said: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Read the copy *bid* until it ends. The answer is its last row, and the result that ends the call,
+    or None when the backup is ready. *joined* is the note of a copy that ran before this call."""
+    end = time.monotonic() + RESTORE_READ_SECONDS
+    while row.get("state") == "running":
+        if time.monotonic() >= end:
+            return row, _result(True, [], [], package_id=pid, backup_id=bid, state="running",
+                                note=" ".join([_BKP_COPIES, *joined]), **said)
+        await asyncio.sleep(RESTORE_POLL_SECONDS)
+        # The copy runs on the server. So a read that fails never says that nothing was made.
+        try:
+            read = await _send("GET", f"/studio/packages/{pid}/backups/{bid}", None, miss=_BKP_MAYBE["make"])
+        except _Refused as exc:
+            return row, _refusal(str(exc), backup_id=bid, **said)
+        if not read.ok or not isinstance(read.data, dict):
+            return row, _refusal(_BKP_MAYBE["make"], status=read.status, backup_id=bid, **said)
+        row = read.data
+    if row.get("state") == "ready":
+        return row, None
+    failed = row.get("state") == "failed"
+    words = (_BKP_MAYBE["make"] if not failed else
+             _BKP_TOO_LARGE if row.get("failure") == "too_large" else _BKP_FAILED)
+    return row, _refusal(words, backup_id=bid, state="failed" if failed else "unknown", **said)
 
 
 async def _bkp_restore(pid: str, bid: str) -> dict[str, Any]:

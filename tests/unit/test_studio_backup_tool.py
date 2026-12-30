@@ -486,6 +486,9 @@ async def test_a_long_copy_says_that_it_still_runs(gw, card, monkeypatch) -> Non
     gw.answers = [_started("running")]
     out = await _call("make", "")
     assert out["ok"] is True and out["state"] == "running" and out["note"] == st._BKP_COPIES
+    gw.answers = [(201, _backup(BID, reason="export", state="running", created=False))]
+    joined = await _call("make", "")
+    assert joined["state"] == "running" and joined["note"] == f"{st._BKP_COPIES} {st._BKP_JOINED}"
 
 
 @pytest.mark.parametrize(("failure", "words"), [

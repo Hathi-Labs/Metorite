@@ -1305,7 +1305,7 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
    - It starts at once in a clear chat. A chat that read outside mail shows one card first, as each other write.
    - An app keeps five unused backups (`KEEP_UNUSED`), so a new one ends the oldest. The list route marks each such backup with `ends_next`, from the query of the copy itself. The act then shows one card, which names each one. A delete always asks, so this end asks too.
    - After the yes, the tool reads the list again. When another backup would go, it starts nothing and says so. A publish or a copy between that read and the start can still change it, and the answer then names what went.
-   - The storage limit of the organization can also end an older backup, and no read knows that before the copy. So a ready answer names each backup that went (`replaced`). An answer with no ready copy says that an older backup can go.
+   - The storage limit of the organization can also end an older backup, and no read knows that before the copy. So a ready answer names each backup that went (`replaced`). An answer that does not know how the copy ended says that an older backup can go. A copy that failed ends no backup.
    - A copy that runs already is the answer. The tool then says that a change made after its start may not be in it.
    - After 90 seconds the tool says that the copy still runs. A read that fails never says that no backup was made.
 9. Check: `uv run pytest tests/unit/test_studio_backup_tool.py tests/unit/test_studio_backup_tool_r8.py tests/unit/test_chat_parity.py` on a database of `dev_db.sh`.
