@@ -117,6 +117,14 @@ export function useAccounts(withOrgs = false) {
   return { accounts, reload, loaded };
 }
 
+/** Each act that ends the account of this page asks an unsaved form first (`onAccountAsk`). */
+function leaveAll(): void {
+  if (mayLeaveAccount()) void signOutAll();
+}
+function leaveToAdd(): void {
+  if (mayLeaveAccount()) void addAccount();
+}
+
 /**
  * One tap to another account: the cover while the page reloads, and the
  * error when the account is no longer signed in. The menu, the phone's
@@ -503,7 +511,7 @@ function AccountMenu({
             size="none"
             layout="flex items-center"
             icon="UserPlus"
-            onClick={() => void addAccount()}
+            onClick={leaveToAdd}
             className="w-full gap-3 px-3 py-2 text-[13px]"
           >
             Add another account
@@ -514,7 +522,7 @@ function AccountMenu({
           size="none"
           layout="flex items-center"
           icon="LogOut"
-          onClick={() => void signOutAll()}
+          onClick={leaveAll}
           className="w-full gap-3 px-3 py-2 text-[13px]"
         >
           {accounts.others.length > 0 ? "Sign out of all accounts" : "Sign out"}
@@ -1053,7 +1061,7 @@ export function AccountFootMenu({
         );
       case "add-account":
         return (
-          <Button variant="ghost" size="none" layout="flex items-center" icon="UserPlus" onClick={() => void addAccount()} className={ROW}>
+          <Button variant="ghost" size="none" layout="flex items-center" icon="UserPlus" onClick={leaveToAdd} className={ROW}>
             Add another account
           </Button>
         );
@@ -1101,7 +1109,7 @@ export function AccountFootMenu({
         );
       case "sign-out-all":
         return (
-          <Button variant="ghost" size="none" layout="flex items-center" icon="LogOut" onClick={() => void signOutAll()} className={ROW}>
+          <Button variant="ghost" size="none" layout="flex items-center" icon="LogOut" onClick={leaveAll} className={ROW}>
             Sign out of all accounts
           </Button>
         );
@@ -1329,7 +1337,7 @@ export function DrawerAccountHeader({ onClose }: { onClose: () => void }) {
           {accounts.enabled && (
             <button
               type="button"
-              onClick={() => void addAccount()}
+              onClick={leaveToAdd}
               className="flex items-center gap-3 rounded-lg px-2 py-2 text-left text-sm text-muted-foreground hover:bg-secondary hover:text-foreground tech-transition"
             >
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-dashed border-border">
@@ -1432,7 +1440,7 @@ export function DrawerAccountFoot({
         </a>
       )}
       {children}
-      <button type="button" onClick={() => void signOutAll()} className={row}>
+      <button type="button" onClick={leaveAll} className={row}>
         <Icon name="LogOut" size={16} className="shrink-0" />
         {others > 0 ? "Sign out of all accounts" : "Sign out"}
       </button>

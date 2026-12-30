@@ -294,8 +294,16 @@ it("asks before the record closes, a reload and a change of account, and not wit
   // A yes to the change of account asks no second time at the reload.
   answer = true;
   expect(mayLeaveAccount()).toBe(true);
-  leaveAccount();
   expect(reloadAsks()).toBe(false);
+  // The act failed and the page stayed: the next change brings the question back.
+  await type("Quantity of Kite printer, in NOS", "5");
+  expect(reloadAsks()).toBe(true);
+  // Another tab changed the account: no save goes out as the other member.
+  leaveAccount();
+  const before = sent.length;
+  await press("Save quote");
+  expect(sent).toHaveLength(before);
+  expect(text()).toContain("This browser moved to another account.");
 });
 
 it("goes back to the list, and lists each quote with its version, date, state and subtotal", async () => {
@@ -329,6 +337,15 @@ it("says a failed read, with a way back", async () => {
   await draw();
   expect(text()).toContain("Could not load the quotes.");
   expect(button("Try again")).toBeDefined();
+});
+
+it("each act that ends the account asks first", () => {
+  const src = readFileSync(join(__dirname, "../../../components/AccountSwitcher.tsx"), "utf-8");
+  const acts = [...src.matchAll(/^.*\b(?:signOutAll|addAccount)\(\).*$/gm)].map((m) => m[0]).filter((l) => !/^\s*(?:\/\/|\*)/.test(l));
+  // `signOut` asks at its start, so its own call has the ask above it.
+  expect(acts.filter((l) => !l.includes("if (mayLeaveAccount())")).map((l) => l.trim())).toEqual(["if (others.length === 0) await signOutAll();"]);
+  expect(src).toMatch(/const signOut = async \(\) => \{\s*if \(!mayLeaveAccount\(\)\) return;/);
+  expect(src).toMatch(/const pick = async [^]{0,200}if \(!mayLeaveAccount\(\)\) return;/);
 });
 
 it("the record sheet holds the quotes, and shows them on a deal on the flag only", () => {

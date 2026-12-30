@@ -46,20 +46,18 @@ export function useDealQuotes(dealId: string | null): DealQuotes | null {
   const state = useSyncExternalStore(store.subscribe, store.get, store.get);
   const dirty = isDirty(state);
 
-  /** The member said yes to a change of account, so the reload that follows asks nothing. */
-  const agreed = useRef(false);
+  /** The member said yes to a change of account, so the page that then goes away asks nothing. */
   const skip = useRef(false);
   useLeaveGuard(dirty, skip);
+  // The act can fail, and the page then stays. The next change of the form brings the question back.
+  useEffect(() => {
+    skip.current = false;
+  }, [state]);
   useEffect(() => {
     if (!dirty || !dealId) return;
-    agreed.current = false;
-    skip.current = false;
     holdQuote(dealId);
-    const stopAsk = onAccountAsk(() => (agreed.current = mayLeave(true)));
-    const stopLeave = onAccountLeave(() => {
-      skip.current = agreed.current;
-      store.accountLeft();
-    });
+    const stopAsk = onAccountAsk(() => (skip.current = mayLeave(true)));
+    const stopLeave = onAccountLeave(() => store.accountLeft());
     return () => {
       releaseQuote(dealId);
       stopAsk();
