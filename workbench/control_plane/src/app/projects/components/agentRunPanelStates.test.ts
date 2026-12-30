@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SILENT_COPY, silentSince } from "../lib/stoppedAgents";
 import { HANDOFF_MARKER } from "../lib/agentRuns";
-import { AgentRunPanel } from "./AgentRunPanel";
+import { AGENT_RUN_POLL_MS, AgentRunPanel } from "./AgentRunPanel";
 import { AgentStarting } from "./AgentStarting";
 import { SilentAgentView, type SilentAgentViewProps } from "./SilentAgent";
 import { forgetPlaces } from "./useAgentPlaces";
@@ -266,7 +266,7 @@ function elementOf(fits: (el: Element) => boolean, node: unknown): Element | nul
   if (Array.isArray(node)) return node.map((n) => elementOf(fits, n)).find(Boolean) ?? null;
   const el = node as Element | null;
   if (!el?.props) return null;
-  return fits(el) ? el : elementOf(fits, [el.props.children, el.props.foot]);
+  return fits(el) ? el : elementOf(fits, [el.props.children, el.props.foot, el.props.details]);
 }
 
 /** The props of the silent part in the newest tree. A press calls one of them. */
@@ -522,6 +522,9 @@ describe("the new agent waits for the silent machine (FORGE-4c-2)", () => {
 
   // Mutation caught: a press on an old screen ends an agent that started a moment ago.
   it.each(["onCancel", "onTryAgain"] as const)("%s ends no agent that took the task in that moment", async (press) => {
+    const polls: (() => void)[] = [];
+    vi.stubGlobal("document", { hidden: false });
+    vi.spyOn(globalThis, "setInterval").mockImplementation(((fn: () => void, ms?: number) => polls.push(ms === AGENT_RUN_POLL_MS ? fn : () => undefined)) as never);
     await pressSilentSeat();
     await after(25 * HOUR);
     world.next = { ...world.next, status: "in_progress", state: "working" };
@@ -531,6 +534,12 @@ describe("the new agent waits for the silent machine (FORGE-4c-2)", () => {
     // The server tests the status under its lock, so no claim fits between a read and the release.
     expect(sent.map((s) => s.body)).toEqual([{ expected_status: "created" }]);
     expect(world.next.status).toBe("in_progress");
+    // Mutation caught: the words of the refused press open the box when that agent ends.
+    world.next = { ...world.next, status: "released", state: "released" };
+    polls.forEach((poll) => poll());
+    const later = await openCard();
+    expect(later).toContain('data-agent-block="ask"');
+    expect(later).not.toContain("My answer: Rubber");
   });
 
   // Mutation caught: a member who sees the task gets a Cancel that the server refuses.
@@ -553,6 +562,8 @@ describe("the new agent waits for the silent machine (FORGE-4c-2)", () => {
     starting()[press]();
     const html = await openCard();
     expect(html).toContain('role="alert"');
+    // The way out that the words of the server name is on the card.
+    expect(elementOf((el) => "data-agent-release" in el.props, tree)?.props.disabled).toBe(false);
     expect(html).toContain("did not start it");
     expect(html).not.toContain("<textarea");
   });
@@ -567,7 +578,7 @@ describe("the new agent waits for the silent machine (FORGE-4c-2)", () => {
   });
 
   // Mutation caught: "did not start it" at the moment that the person did the step of the card.
-  it("counts the 90 seconds from the moment that the step is done", async () => {
+  it.each([[600_000, true], [25 * HOUR, false]])("counts the 90 seconds from the moment that the step is done, for 24 hours: %i", async (ms, starts) => {
     const seat = (left?: string) => [
       { ...connection(SEAT, "VJ PC", { projects: ["p-1"], ...(left ? { agent_left: left } : {}) }), scopes: ["box:runner"] }];
     let reread = () => undefined as void;
@@ -578,11 +589,16 @@ describe("the new agent waits for the silent machine (FORGE-4c-2)", () => {
     Object.assign(world, { silent: [], connections: seat("signed_out"),
       run: theRun({ status: "created", state: "queued", connection_id: SEAT, created_at: new Date().toISOString(), last_agent_activity_at: null }) });
     expect(await openCard()).toContain("One step is left: sign in to Claude Code on it.");
-    expect(await after(600_000)).toContain("Try again");
+    expect(await after(ms)).toContain("Try again");
     world.connections = seat();
+    vi.stubGlobal("document", { hidden: true });
     reread();
-    expect(await openCard()).toContain("Starting on VJ PC");
-    expect(await after(600_000 + 91_000)).toContain("VJ PC did not start it");
+    expect(await openCard()).not.toContain("Starting on VJ PC");
+    vi.stubGlobal("document", { hidden: false });
+    reread();
+    // Mutation caught: a start that the server dropped reads "Starting" again.
+    expect((await openCard()).includes("Starting on VJ PC")).toBe(starts);
+    expect(await after(ms + 91_000)).toContain("VJ PC did not start it");
   });
 
   it("stops nothing when the saved answer cannot be read", async () => {

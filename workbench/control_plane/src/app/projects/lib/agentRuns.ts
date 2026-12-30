@@ -518,6 +518,8 @@ export function mergeRun(held: AgentRun, fresh: AgentRun): AgentRun {
   if (!("steer_unread" in fresh)) delete next.steer_unread;
   // FORGE-STEER: the same for the two keys of a flag that can go off.
   if (!("reach" in fresh)) delete next.reach;
+  // FORGE-4c-3: only the read of a start has it, so an old answer never stays.
+  if (!("may_end" in fresh)) delete next.may_end;
   if (!("steers" in fresh)) delete next.steers;
   return next;
 }

@@ -482,7 +482,9 @@ async def test_cancel_ends_a_free_start_and_never_one_that_an_agent_holds(f) -> 
             read = await call(f.alice, "GET", path)
             assert read.json()["run"]["may_end"] is True
             if claimed:
-                assert (await _claim(call, _worker(f), task)).status_code == 200
+                worker = _worker(f)
+                assert (await _claim(call, worker, task)).status_code == 200
+                assert "may_end" not in (await call(worker, "GET", path)).json()["run"]
                 held = _run(f, run)
                 assert held.status == "created" and held.session_key is not None
                 refused = await call(f.alice, "POST", f"{path}/release", cancel)
@@ -496,3 +498,12 @@ async def test_cancel_ends_a_free_start_and_never_one_that_an_agent_holds(f) -> 
                 assert done.status_code == 200, done.text
             assert done.json()["task_status"]["reason"] == "already_released"
             assert _run(f, run).status == "released"
+        # An agent that acted holds the start too, also with no session key.
+        got = await call(f.alice, "POST", f"/projects/tasks/{_task(f)}/agent-runs",
+                         {"connection_id": f.work, "body": "Fix it."})
+        run = got.json()["run"]["id"]
+        with f.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_runs SET last_agent_activity_at = now()"
+                           " WHERE id = CAST(:r AS uuid)"), {"r": run})
+        acted = await call(f.alice, "POST", f"/projects/agent-runs/{run}/release", cancel)
+        assert acted.status_code == 409, acted.text

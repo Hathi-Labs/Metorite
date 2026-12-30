@@ -7693,7 +7693,10 @@ async def _after_release(user: UserContext, done: _Released, task_id: str | None
 
 #: The 409 of a release with ``expected_status`` when the start is not free.
 #: The task card shows it, so it uses the words of a person.
-RELEASE_MOVED = "This start changed a moment ago, so nothing was stopped."
+RELEASE_MOVED = (
+    "An agent has this task, so nothing was stopped. To end it, open Details and "
+    "press Release."
+)
 
 
 def _start_is_free(run: Any) -> bool:

@@ -121,15 +121,19 @@ export function useStartFrom(
     if (runId === null) return undefined;
     if (waiting) {
       waited.current = runId;
-      const timer = window.setInterval(reread, WAIT_REREAD_MS);
+      const timer = window.setInterval(() => {
+        if (!document.hidden) reread();
+      }, WAIT_REREAD_MS);
       return () => window.clearInterval(timer);
     }
     if (waited.current === runId) {
       waited.current = null;
+      // After 24 hours the server dropped the start, so no machine takes it now.
+      if (Date.now() - Date.parse(made ?? "") >= OFFLINE_LIMIT_MS) return undefined;
       setReady({ runId, at: new Date().toISOString() });
     }
     return undefined;
-  }, [runId, waiting, reread]);
+  }, [runId, made, waiting, reread]);
   return !waiting && ready !== null && ready.runId === runId ? ready.at : made;
 }
 

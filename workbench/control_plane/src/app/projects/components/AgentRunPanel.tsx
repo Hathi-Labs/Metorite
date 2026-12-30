@@ -607,7 +607,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   // run's member, an assignee or an admin may release it. H-409 item 2: the
   // admin is a holder of the gateway's release permission, not `is_admin`.
   const holding = isOpenRun(live);
-  const canRelease = canReleaseRun(live, {
+  // The server says it for a start, and it also knows the lead of the project.
+  const canRelease = live.may_end ?? canReleaseRun(live, {
     me,
     isAdmin: hasCapability(access, RELEASE_ADMIN_PERMISSION),
     assignees: task.assignees,
@@ -1040,7 +1041,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         <AgentStarting
           view={startingView({ created_at: startFrom }, place, machine ?? who, startingNow, task.project_id)}
           busy={busy}
-          canEnd={live.may_end ?? canRelease}
+          canEnd={canRelease}
           canChange={(placesState.places?.length ?? 0) > 1}
           onCancel={() => void giveUpStart()}
           onTryAgain={() => void startOver(false)}
