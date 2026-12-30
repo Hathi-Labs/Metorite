@@ -295,8 +295,13 @@ export function draftErrors(draft: MilestoneDraft): DraftErrors {
   return out;
 }
 
+/** `plan_apply.TASK_REFUSED`: the server refused a task by its title. */
+export const TASK_REFUSED = "task_refused";
+
 /** Where a refusal of the server shows. A sentence that names no field shows below. */
-export function serverField(message: string): DraftField {
+export function serverField(message: string, code?: string): DraftField {
+  // A refusal of a task names it with no quotes, so its code decides.
+  if (code === TASK_REFUSED) return "tasks";
   // A refusal can quote a task title, and a title can hold any word.
   const words = message.replace(/\x27.*\x27|“.*”|\x22[^\x22]*\x22/g, "").replace(/:[\s\S]*$/, "");
   if (/\bdate\b/i.test(words)) return "date";

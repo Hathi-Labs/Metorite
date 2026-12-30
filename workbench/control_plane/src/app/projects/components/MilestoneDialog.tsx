@@ -30,7 +30,7 @@ import {
   openLooseTasks,
   serverField,
 } from "../lib/planView";
-import { answeredKey, heldKey, usePlanUndo } from "./planActions";
+import { answeredPlan, heldKey, replayText, usePlanUndo } from "./planActions";
 
 export interface ExistingTask {
   id: string;
@@ -112,14 +112,16 @@ export function MilestoneDialog({
   initial = [],
   onClose,
   onCreated,
+  onUndone,
 }: {
   projectId: string;
   phone: boolean;
   /** Tasks the member chose before, such as "New milestone from these". */
   initial?: readonly ExistingTask[];
   onClose: () => void;
-  /** Read the screens again, after the create and after its undo. */
   onCreated: () => void;
+  /** Read the screens again after an undo. It keeps the member's selection. */
+  onUndone: () => void;
 }) {
   const [draft, setDraft] = useState<MilestoneDraft>({
     ...EMPTY_MILESTONE,
@@ -129,7 +131,7 @@ export function MilestoneDialog({
   const [errors, setErrors] = useState<DraftErrors>({});
   const [busy, setBusy] = useState(false);
   const nameRef = useRef<HTMLInputElement | null>(null);
-  const announce = usePlanUndo(onCreated);
+  const announce = usePlanUndo(onUndone);
   /** A save is in flight: nothing closes the dialog. */
   const close = () => {
     if (!busy) onClose();
@@ -141,9 +143,17 @@ export function MilestoneDialog({
     () => openLooseTasks((cursor) => projectsApi.projectPlan(projectId, cursor), projectId),
   );
   const loose = existing.data?.tasks ?? [];
-  const choices: ExistingTask[] = [
+  const listed: ExistingTask[] = [
     ...initial,
     ...loose.filter((t) => !initial.some((i) => i.id === t.id)),
+  ];
+  // A chosen task stays on screen when a new read drops it from the list.
+  const names = useRef(new Map<string, string>());
+  const choices: ExistingTask[] = [
+    ...listed,
+    ...draft.existing
+      .filter((id) => !listed.some((t) => t.id === id))
+      .map((id) => ({ id, title: names.current.get(id) ?? "A task" })),
   ];
 
   const patch = (next: Partial<MilestoneDraft>, field: keyof DraftErrors) => {
@@ -165,13 +175,15 @@ export function MilestoneDialog({
     setBusy(true);
     try {
       const result = await projectsApi.applyPlan(milestoneBody(projectId, key, draft));
-      answeredKey(shape);
-      announce(result.plan_id, `Created “${draft.name.trim()}”.`);
+      answeredPlan();
+      const name = draft.name.trim();
+      announce(result.plan_id, result.replayed ? replayText(name) : `Created “${name}”.`);
       onCreated();
       onClose();
     } catch (err) {
       const message = String((err as Error).message);
-      const field = serverField(message);
+      const code = (err as { detail?: { error?: string } }).detail?.error;
+      const field = serverField(message, code);
       if (field === "outcome" || field === "checks") setMore(true);
       setErrors({ [field]: message });
     } finally {
@@ -179,7 +191,8 @@ export function MilestoneDialog({
     }
   };
 
-  const toggle = (id: string) =>
+  const toggle = ({ id, title }: ExistingTask) => {
+    names.current.set(id, title);
     patch(
       {
         existing: draft.existing.includes(id)
@@ -188,6 +201,7 @@ export function MilestoneDialog({
       },
       "tasks",
     );
+  };
 
   return (
     <Modal
@@ -294,7 +308,7 @@ export function MilestoneDialog({
                         <label className="flex cursor-pointer items-center gap-2 px-3 py-2 hover:bg-muted">
                           <Checkbox
                             checked={draft.existing.includes(task.id)}
-                            onChange={() => toggle(task.id)}
+                            onChange={() => toggle(task)}
                           />
                           <span className="min-w-0 flex-1 text-foreground [overflow-wrap:anywhere]">
                             {task.title}

@@ -52,7 +52,7 @@ export const standIns = {
   },
 };
 
-export function mount<T>(run: () => T): { now: () => T; render: () => T } {
+export function mount<T>(run: () => T): { now: () => T; render: () => T; unmount: () => void } {
   hooks.slots = [];
   let out: T;
   const render = () => {
@@ -66,7 +66,8 @@ export function mount<T>(run: () => T): { now: () => T; render: () => T } {
     return out;
   };
   render();
-  return { now: () => render(), render };
+  const unmount = () => hooks.slots.forEach((s) => s.cleanup?.());
+  return { now: () => render(), render, unmount };
 }
 
 export interface Found {
