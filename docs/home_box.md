@@ -1233,6 +1233,26 @@ To stop a timer, run `python3 ~/.local/lib/metorite/maint.py disable <job>`.
 Run `install` again only when a merge changes the units or the first step of
 `maint.py`. A change of a job needs no install.
 
+**A Windows PC** gets the sweep and the stalled report, as daily scheduled
+tasks. Run this in PowerShell on the PC, as your own user:
+
+```powershell
+cd $HOME\Metorite
+git fetch -q origin main
+cmd /c "git show origin/main:scripts/home_server/laptop_maint.ps1 > %TEMP%\laptop_maint.ps1"
+function lm { powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\laptop_maint.ps1 @args }
+lm -Action Install                       # maint.py from origin/main. Starts nothing
+$maint = "$HOME\.local\lib\metorite\maint.py"
+python $maint run sweep --dry            # read the list
+lm -Action Enable -Job sweep
+python $maint run stalled --dry
+lm -Action Enable -Job stalled
+```
+
+`lm -Action Status` shows the last runs. `lm -Action Uninstall` removes the two
+tasks and nothing else. The stalled report needs the box token (§5.2) on the
+PC first. With no token its dry run fails, so `Enable` refuses it.
+
 ---
 
 ## 7. Traps

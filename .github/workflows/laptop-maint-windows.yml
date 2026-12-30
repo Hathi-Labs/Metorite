@@ -1,0 +1,46 @@
+# Metorite: the maintenance installer of a Windows PC (task 7235).
+#
+# scripts/home_server/laptop_maint.ps1 registers scheduled tasks, and only a
+# real Windows can prove that. The test installs, runs the command of a task as
+# a dry run, and uninstalls.
+#
+# The `paths:` filter is on purpose. This check is not a required check, so a
+# filtered skip cannot block a merge. It runs on a GitHub-hosted runner only
+# (test_box_runner_routing.py). It gets no token for gh, so it changes nothing.
+
+name: laptop-maint-windows
+
+on:
+  pull_request:
+    paths:
+      - "scripts/home_server/laptop_maint*.ps1"
+      - "scripts/home_server/maint.py"
+      - ".github/workflows/laptop-maint-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: laptop-maint-windows-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  laptop-maint-windows:
+    name: "Maintenance installer (Windows)"
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install, run and uninstall in Windows PowerShell 5.1
+        shell: powershell
+        env:
+          METORITE_REPO: ${{ github.workspace }}
+        run: |
+          & scripts/home_server/laptop_maint.test.ps1
+          if (-not $?) { exit 1 }

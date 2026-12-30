@@ -207,6 +207,26 @@ def test_enable_needs_a_good_dry_run_first(box, monkeypatch):
     assert calls == [("enable", "--now", "metorite-maint-reaper.timer")]
 
 
+def test_windows_has_two_jobs_and_reads_its_scheduled_task(box, monkeypatch, capsys):
+    monkeypatch.setattr(box, "WINDOWS", True)
+    assert set(box.jobs()) == {"sweep", "stalled"}
+    answer = [0, b""]
+    monkeypatch.setattr(box.subprocess, "run", lambda argv, **kw: box.subprocess.CompletedProcess(argv, *answer))
+    on = "<Task><Settings><Enabled>{}</Enabled></Settings></Task>"
+    for text, want in ((on.format("true"), True), (on.format("false"), False), ("<Task/>", True)):
+        for coding in ("utf-8", "utf-16"):  # schtasks writes one or the other
+            answer[1] = text.encode(coding)
+            assert box.is_on("sweep") is want
+    answer[0] = 1
+    assert not box.is_on("sweep")
+    for args in (["install"], ["enable", "sweep"], ["disable", "sweep"]):
+        assert box.main(args) == 2
+    assert box.main(["ready", "sweep"]) == 2
+    box.record(box.utc(), "sweep", "dry", "ok", "")
+    assert box.main(["ready", "sweep"]) == 0
+    assert "laptop_maint.ps1" in capsys.readouterr().err
+
+
 def test_install_takes_all_files_from_origin_main_or_none(box, monkeypatch):
     calls = []
     monkeypatch.setattr(box, "systemctl", lambda *a: calls.append(a) or 0)
