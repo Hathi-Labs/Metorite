@@ -151,7 +151,7 @@ and the scale plan for all of them.
 | The change bus | In-process only | `ingestion/event_hooks.py` |
 | WhatsApp sends | Replies only. No template send, no window check, no proactive path | `routes/whatsapp_channel/bot_run.py:1652` |
 | Template primitive | `send_template` exists in the provider, and nothing in the bot calls it | `whatsapp_ingestion/providers/cloud_api.py:114` |
-| Opt-in | ✅ WN-1 reads and writes `whatsapp_member_links.opted_in_at` and `stopped_at` (§20.3) | `reach/consent.py`, `infra/postgres/873_whatsapp_member_links_stopped_at.sql` |
+| Opt-in | ✅ WN-1 reads and writes `whatsapp_member_links.opted_in_at` and `stopped_at` (§20.3) | `reach/consent.py`, `infra/postgres/888_whatsapp_member_links_stopped_at.sql` |
 | Notify seam | None. The bell, the feed, the activity stream and the email digest are separate | — |
 | Quiet hours | None. `day_start_hour`, `day_end_hour` and `work_schedule` can serve | `gateway/work_schedule.py` |
 | Web push | Built (PN-1, 2026-10-25, dark): migration 306, `gateway/push/`, `public/sw.js`. Its first sender is RE-9b | `chat_run_continuity.md` §S7, `calendar_events_reminders.md` §5.6 |
@@ -909,7 +909,7 @@ summary. It is the number that tells us whether the balance of §1 holds.
   channel, the cap, the brief on or off, the day-end note on or off. A null
   reads as the defaults of §6.1. Expand only (R6). D177 adds two keys:
   `paused_until` (the pause, §19.4) and `pop` (on or off, §19.3).
-- **`whatsapp_member_links`**: WN-1 writes `opted_in_at`, and migration 873
+- **`whatsapp_member_links`**: WN-1 writes `opted_in_at`, and migration 888
   adds the nullable column `stopped_at` (§20.3). Expand only. The window needs
   no `last_inbound_at`, because `whatsapp_bot_messages` holds the time.
 - **The mutes and corrections** stay in `user_settings.my_day_prefs`. Reach
