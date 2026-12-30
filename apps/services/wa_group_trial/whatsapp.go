@@ -21,8 +21,9 @@ import (
 // (GetQRChannel and Connect), the logout and SendMessage are its only acts that
 // change a state at WhatsApp. listen_test.go pins this list.
 //
-// SendMessage has ONE caller, postAnswer below. It posts the answer of Mira to a
-// message that tagged her, and send.go holds the rules before it.
+// SendMessage has TWO callers. postAnswer posts the answer of Mira to a message
+// that tagged her, and send.go holds the rules before it. postDirect sends one
+// direct message to a linked member (WN-10), and direct.go holds the rules.
 //
 // Download gets one voice note or file that the gateway asked for (voice.go).
 // It asks WhatsApp for a file, and no other person sees that.
@@ -60,6 +61,19 @@ func postAnswer(ctx context.Context, device linkedDevice, a answerAsk, sender ty
 		},
 	}}, whatsmeow.SendRequestExtra{ID: a.ID, Timeout: wait})
 	return res.Timestamp, res.Sender, err
+}
+
+// postDirect sends plain text to one linked member. The address is the one that
+// the member wrote from. It quotes nothing and names nobody.
+func postDirect(ctx context.Context, device linkedDevice, to types.JID, d directAsk) (time.Time, error) {
+	wait := answerWait
+	if end, ok := ctx.Deadline(); ok {
+		wait = max(time.Until(end), time.Millisecond)
+	}
+	res, err := device.SendMessage(ctx, to, &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+		Text: proto.String(d.Text),
+	}}, whatsmeow.SendRequestExtra{ID: d.ID, Timeout: wait})
+	return res.Timestamp, err
 }
 
 // newClient makes the client of one device. A test gives a fake one.

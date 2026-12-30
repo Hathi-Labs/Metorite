@@ -42,7 +42,7 @@ Do this before Gate 1.
 2. Write the goal: the result in one sentence, how you know it is met, and the target date.
 3. Draft two to six epics. Give each epic this contract:
    - **Outcome:** one sentence that is true when the epic is done.
-   - **Acceptance:** three to seven checks that a reviewer can tick.
+   - **Acceptance:** the checks that a reviewer can tick. Draft three. The person may keep fewer or none, and seven is the most.
    - **Out of scope:** what this epic does not do.
    - **Risk tier:** LOW, STANDARD or HIGH. Security, money, access and data changes are HIGH.
    - **Appetite:** the review hours and the credits that the epic may spend.
@@ -128,7 +128,7 @@ When a tool ships, use it. Do not keep your own copy of the order.
 ## Checklist
 
 - [ ] Each gate has an approval on the planning task.
-- [ ] Each epic has an outcome, acceptance checks, out of scope, a risk tier and an appetite.
+- [ ] Each epic has an outcome, the acceptance checks that the person kept, out of scope, a risk tier and an appetite.
 - [ ] Each slice has a brief, two sizes, an assignee and its `blocks` links.
 - [ ] Each rung has a demo task with the tag `Demo`, and each slice has a `Rung N` tag.
 - [ ] The question of Gate 3 showed the waves, the critical path and the review load.
