@@ -637,8 +637,8 @@ the link of its item, below the line: `<app>/open?item=<key>&org=<organization i
   that fails, for example with a wrong account, loses the link. The member then
   taps the message again.
 - **Hidden details (§20.4).** A message then has no line of a card, so it carries
-  no link of a card. The line of a request carries the link of its item, and
-  never the address of its page.
+  no link of a card. For a listed org, the line of a request carries the link of
+  its item, and never the address of its page.
 - **Length.** The words stay under 1,000 characters, and the message with its
   links stays under 3,500. So the links take no card of normal length out of a
   message. A line and its link leave together.
