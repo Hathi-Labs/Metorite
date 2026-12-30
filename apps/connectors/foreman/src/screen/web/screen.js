@@ -41,7 +41,7 @@ const ASKS = ['folder', 'folder-remove', 'resume', 'service'];
 function asker(name, text, look = 'btn') {
   if (!IN_APP || !ASKS.includes(name)) return null;
   const b = el('button', look, text); b.type = 'button'; b.dataset.key = `ask-${name}`;
-  b.onclick = () => { b.disabled = true; setTimeout(() => { b.disabled = false; }, 5000); location.href = `foreman-ask:${name}`; };
+  b.onclick = () => { b.disabled = true; setTimeout(() => { b.disabled = false; }, 3000); location.href = `foreman-ask:${name}`; };
   return b;
 }
 

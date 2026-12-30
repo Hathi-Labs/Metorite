@@ -32,3 +32,8 @@ test('each colour of the page is a token, and light holds each token of dark', (
   assert.deepEqual([...new Set(rest.match(/#[0-9a-f]{3,6}\b(?=[;\s}])|hsl\(|rgb\(/gi) || [])], ['#fff'], 'white text on a filled button is the one fixed colour');
   for (const [, t] of rest.matchAll(/var\((--[\w-]+)\)/g)) assert.ok(css.includes(`${t}:`), t);
 });
+
+test('a new page with an old engine says so, and draws nothing from a state with no list of agents', () => {
+  const js = web('screen.js').replace(/\r\n/g, '\n');
+  assert.match(js, /if \(!s\.setup \|\| !s\.program \|\| !s\.here\) \{ \$\('stale'\)\.textContent = .*; setTimeout\(tick, next\); return; \}\n\s*window\.__state = s; render\(s\);/);
+});

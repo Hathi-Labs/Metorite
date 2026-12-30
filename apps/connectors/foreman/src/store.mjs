@@ -227,10 +227,22 @@ export function allowFolder(folder, { commands = false } = {}) {
   return real;
 }
 
-/** @param {string} folder */
-export function disallowFolder(folder) {
+/** The nearest allowed folder that holds this one. Agents can work in `real` because of it, also after `foreman disallow` of `real`. @param {string} real */
+export function allowedAbove(real) {
+  const up = allowedFolders().filter((a) => a !== real && isInside(a, real)).sort((a, b) => b.length - a.length)[0];
+  return up === undefined ? null : { folder: up, commands: commandFolders().includes(up) };
+}
+
+/** A question named this exact folder. A link that came in its place since then is another folder. @param {string} asked @param {string} real */
+export function sameFolder(asked, real) {
+  if (asked !== real) throw new Error('That folder is another one now, so Foreman changed nothing. Choose the folder again.');
+}
+
+/** @param {string} folder @param {{exact?:boolean}} [o] */
+export function disallowFolder(folder, { exact = false } = {}) {
   let real;
   try { real = realFolder(folder); } catch { real = path.resolve(folder); }
+  if (exact) sameFolder(folder, real);
   withLock(() => {
     const all = bindings();
     const keep = all.filter((b) => b.folder !== real && b.folder !== path.resolve(folder));
@@ -240,7 +252,7 @@ export function disallowFolder(folder) {
   const next = list.filter((x) => x !== real && x !== path.resolve(folder));
   writeJson(path.join(homeDir(), 'allowed.json'), next);
   writeJson(path.join(homeDir(), 'commands.json'), commandFolders().filter((x) => x !== real && x !== path.resolve(folder)));
-  return { removed: next.length !== list.length, folder: real };
+  return { removed: next.length !== list.length, folder: real, above: allowedAbove(real) };
 }
 
 export const jobsDir = () => {

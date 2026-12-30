@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { newToken, PERSON, world } from './forge-helpers.mjs';
-import { bindings, commandFolders } from '../src/store.mjs';
+import { allowedFolders, bindings, commandFolders, commandsAllowed } from '../src/store.mjs';
+import { freeLabel } from '../src/bindings.mjs';
 import { connectCode } from '../src/connect.mjs';
 import { saveConnection, savedProject } from '../src/connection.mjs';
 import { setupSteps } from '../src/screen/steps.mjs';
@@ -22,7 +23,7 @@ const withProject = async (f, project = P1) => {
 };
 const folder = (f, name) => { const d = path.join(f.root, name); fs.mkdirSync(d); return fs.realpathSync.native(d); };
 const plan = (f, d, env = PERSON) => f.run(['allow', '--project', 'saved', '--plan', '--json', '--', d], { env });
-const yes = (f, p, right) => f.run(['allow', `--project=${p.project.id}`, `--label=${p.label}`, right, '--json', '--', p.folder], { env: PERSON });
+const yes = (f, p, right) => f.run(['allow', `--project=${p.project.id}`, `--label=${p.label}`, '--exact', right, '--json', '--', p.folder], { env: PERSON });
 
 at('the setup code leaves its project, and a new sign-in replaces it', async (f) => {
   await withProject(f);
@@ -68,6 +69,70 @@ at('with no saved project, one project of the folders is enough, and two are not
   assert.equal(plan(f, c).json.project.id, P1);
   f.run(['allow', b, '--project', P2, '--label', 'b'], { env: PERSON });
   assert.match(plan(f, c).json.error, /does not know which project/);
+});
+
+at('a folder that has a project keeps it, also when the setup code names another one', async (f) => {
+  await withProject(f);
+  const [a, b, c] = ['a', 'b', 'c'].map((n) => folder(f, n));
+  f.run(['allow', a, '--project', P2, '--label', 'mine'], { env: PERSON });
+  assert.deepEqual([plan(f, a).json.project.id, plan(f, a).json.label], [P2, 'mine']);
+  yes(f, plan(f, a).json, '--files-only');
+  assert.equal(bindings()[0].projectId, P2);
+  assert.equal(plan(f, c).json.project.id, P1, 'a new folder takes the project of the setup code');
+  await withProject(f, null);
+  f.run(['allow', b, '--project', P1, '--label', 'b'], { env: PERSON });
+  assert.equal(plan(f, a).json.project.id, P2, 'two projects are no problem for a folder that has one');
+});
+
+at('a folder that comes out of the list says which folder above still lets agents in', async (f) => {
+  await withProject(f);
+  const code = folder(f, 'code'); const shop = folder(f, path.join('code', 'shop'));
+  const off = (...o) => f.run(['disallow', ...o, '--json', '--', shop], { env: PERSON }).json;
+  f.run(['allow', code, '--commands'], { env: PERSON });
+  assert.deepEqual(off('--plan'), { folder: shop, listed: false, above: { folder: code, commands: true } });
+  f.run(['allow', shop], { env: PERSON });
+  assert.equal(commandsAllowed(shop), false);
+  assert.deepEqual(off('--plan'), { folder: shop, listed: true, above: { folder: code, commands: true } });
+  assert.ok(allowedFolders().includes(shop), 'the plan changes nothing');
+  assert.deepEqual(off('--exact'), { removed: true, folder: shop, above: { folder: code, commands: true } });
+  assert.equal(plan(f, shop).json.commands, true, 'the plan says the right that counts now, also from a folder above');
+  f.run(['disallow', code], { env: PERSON });
+  assert.deepEqual(off('--plan'), { folder: shop, listed: false, above: null });
+});
+
+at('after the question, a link in place of the folder changes nothing', async (f) => {
+  await withProject(f);
+  const swap = folder(f, 'swap'); const victim = folder(f, 'victim');
+  const p = plan(f, swap).json;
+  fs.rmdirSync(swap); fs.symlinkSync(victim, swap, 'junction');
+  assert.match(yes(f, p, '--commands').json.error, /another one now/);
+  assert.deepEqual(bindings(), []);
+  f.run(['allow', victim], { env: PERSON });
+  assert.match(f.run(['disallow', '--exact', '--json', '--', swap], { env: PERSON }).json.error, /another one now/);
+  assert.deepEqual(allowedFolders().includes(victim), true);
+});
+
+at('a folder with a hidden character gets no question', async (f) => {
+  await withProject(f);
+  for (const n of ['x\u202egnp', 'a\u2028b', 'a\u200bb']) {
+    const d = folder(f, n);
+    assert.match(plan(f, d).json.error, /hidden character/);
+    assert.match(f.run(['disallow', '--plan', '--json', '--', d], { env: PERSON }).json.error, /hidden character/);
+  }
+});
+
+at('a word that would do nothing is refused, and nothing changes', async (f) => {
+  await withProject(f);
+  const d = folder(f, 'shop');
+  for (const o of [['--plan'], ['--exact'], ['--commands', '--files-only']]) assert.match(f.run(['allow', d, ...o, '--json'], { env: PERSON }).json.error, /only with --project/);
+  assert.deepEqual([allowedFolders().includes(d), commandFolders()], [false, []]);
+});
+
+at('a mistyped folder gives a label and no error, so the installer can ask again', async (f) => {
+  await withProject(f);
+  const d = folder(f, 'shop');
+  f.run(['allow', d, '--project', P1, '--label', 'shop'], { env: PERSON });
+  assert.equal(freeLabel(path.join(f.root, 'typo')), 'typo');
 });
 
 at('with no answer or no name from Metorite, there is no question', async (f) => {
