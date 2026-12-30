@@ -52,6 +52,10 @@ _ROOT = Path(__file__).resolve().parents[2]
 _MIGRATION = next(
     p for p in (_ROOT / "infra" / "postgres").glob("*.sql")
     if "CREATE TABLE IF NOT EXISTS studio_draft_revisions" in p.read_text(encoding="utf-8"))
+#: STU-CAP-1. The file that raised the caps of the files and of the manifest. Found by content (R1).
+_SIZE_MIGRATION = next(
+    p for p in (_ROOT / "infra" / "postgres").glob("*.sql")
+    if "$studio_app_size$" in p.read_text(encoding="utf-8"))
 _STORE = _ROOT / "apps" / "services" / "gateway" / "gateway" / "studio" / "packages_store.py"
 
 ANA = "ana@x.test"
@@ -556,7 +560,7 @@ def test_a_revert_to_files_that_the_gate_refuses_writes_nothing(
 
 
 def test_a_revert_to_files_over_the_limit_writes_nothing(gate: dict[str, Any]) -> None:
-    many = {f"f{i}.ts": "x" for i in range(101)}
+    many = {f"f{i}.ts": "x" for i in range(2001)}
     db = _FakeDb(_pkg_row(_manifest(name="Two")), _full_rev(1, _manifest(), many), _NO_DRAFT)
     with pytest.raises(store.FilesLimitExceeded):
         _run(store.revert_to_revision(db, ANA, str(uuid.uuid4()), 1,
@@ -705,7 +709,8 @@ def test_the_caps_of_the_store_are_the_checks_of_the_migration() -> None:
     sql = _MIGRATION.read_text(encoding="utf-8")
     assert f"char_length(message) <= {store.MAX_MESSAGE_CHARS}" in sql
     assert f"octet_length(diff) <= {store.MAX_DIFF_BYTES}" in sql
-    assert f"octet_length(manifest::text) <= {store.MAX_MANIFEST_BYTES}" in sql
+    assert (f"octet_length(manifest::text) <= {store.MAX_MANIFEST_BYTES}"
+            in _SIZE_MIGRATION.read_text(encoding="utf-8"))
     kinds = re.search(r"author_kind IN \(([^)]*)\)", sql)
     assert kinds is not None
     assert {k.strip(" '") for k in kinds.group(1).split(",")} == store.AUTHOR_KINDS
@@ -736,7 +741,8 @@ def test_the_files_migration_is_expand_only_with_the_cap_of_the_store() -> None:
     body = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
     assert "ADD COLUMN IF NOT EXISTS files JSONB NULL" in body
     assert "ADD COLUMN IF NOT EXISTS files_sha256 TEXT NULL" in body
-    assert f"octet_length(files::text) <= {store.MAX_FILES_BYTES}" in body
+    assert (f"octet_length(files::text) <= {store.MAX_FILES_BYTES}"
+            in _SIZE_MIGRATION.read_text(encoding="utf-8"))
     assert "(files IS NULL) = (files_sha256 IS NULL)" in body
     assert not re.search(r"\bDROP\s+(TABLE|COLUMN)\b|\bRENAME\b|\bUPDATE\s+\w|TRIGGER",
                          body, re.I)

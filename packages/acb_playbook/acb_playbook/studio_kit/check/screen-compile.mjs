@@ -159,8 +159,8 @@ var PROBE_START = Object.freeze({ outcome: null, render: null, runtime: Object.f
 // src/lib/studio/limits.ts
 var STUDIO_LIMITS = {
   browser: {
-    source_bytes: 262144,
-    source_files: 100,
+    source_bytes: 5242880,
+    source_files: 2e3,
     compile_seconds: 10,
     input_bytes: 1048576,
     output_bytes: 4194304,
@@ -171,8 +171,8 @@ var STUDIO_LIMITS = {
     map_tile_bytes: 524288
   },
   server: {
-    source_bytes: 262144,
-    source_files: 100,
+    source_bytes: 5242880,
+    source_files: 2e3,
     build_seconds: 180,
     memory_bytes: 268435456,
     call_seconds: 30,

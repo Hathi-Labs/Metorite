@@ -10,7 +10,7 @@
  * This module holds three parts:
  *
  *  - the policy, which the worker and the node tests share: the limits of the
- *    source (256 KiB in at most 100 files, `limits.ts`), the import plugin, and
+ *    source (5 MiB in at most 2,000 files, `limits.ts`), the import plugin, and
  *    the compile itself over an esbuild API ({@link compileWithEsbuild}). A screen
  *    imports a relative file of its map, `react`, `react/jsx-runtime`,
  *    `react-dom/client` or `@cc/ui/blocks`, and nothing else. The runtime in the
@@ -233,7 +233,7 @@ export function sourceBytes(files: ScreenFiles): number {
 }
 
 /**
- * A refusal of the source before any compile, or null. Over 256 KiB or over 100
+ * A refusal of the source before any compile, or null. Over 5 MiB or over 2,000
  * files is `limit_exceeded`. A path that is not relative and posix, or a map with
  * no entry file, is `compile_failed` with the file.
  */

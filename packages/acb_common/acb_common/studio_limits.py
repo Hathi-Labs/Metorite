@@ -4,9 +4,9 @@ Spec: ``project-docs/specs/ai_studio.md`` section 19.10, rules 16 and 17.
 
 The numbers are PROPOSED. They stay proposals until L6 measures them.
 This module holds data only. Only the source size has an enforcement point
-today: ``MAX_DOC_BYTES`` in ``studio_manifest.py`` and ``MAX_MANIFEST_BYTES``
-in ``studio_paths.py`` (PUB-2a). The gateway ``packages_store.py`` imports
-that cap and refuses a larger manifest. ``check_source_size`` has no live
+today: ``MAX_FILES_BYTES`` in ``studio_paths.py``, which equals ``source_bytes``
+(STU-CAP-1). The manifest has its own cap, ``MAX_MANIFEST_BYTES`` of the same
+module and ``MAX_DOC_BYTES`` in ``studio_manifest.py``. ``check_source_size`` has no live
 caller yet. The other limits wait on L1, L7, SBX-9 and B5.
 
 Two kinds hold limits. ``browser`` is a screen. ``server`` is server code.
@@ -35,8 +35,8 @@ LIMITS = MappingProxyType(
     {
         "browser": MappingProxyType(
             {
-                "source_bytes": 256 * KIB,
-                "source_files": 100,
+                "source_bytes": 5 * MIB,
+                "source_files": 2000,
                 "compile_seconds": 10,
                 "input_bytes": 1 * MIB,
                 "output_bytes": 4 * MIB,
@@ -58,8 +58,8 @@ LIMITS = MappingProxyType(
         ),
         "server": MappingProxyType(
             {
-                "source_bytes": 256 * KIB,
-                "source_files": 100,
+                "source_bytes": 5 * MIB,
+                "source_files": 2000,
                 "build_seconds": 180,
                 "memory_bytes": 256 * MIB,
                 "call_seconds": 30,
