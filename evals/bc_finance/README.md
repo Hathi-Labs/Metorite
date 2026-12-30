@@ -33,6 +33,8 @@ owner's yes.
        uv run python -m evals.bc_finance.run --live --budget-usd 0.50
 
 `--tier` picks the Router tier, and `--cases order_value,gl_one` picks cases.
+The run turns `CONNECTOR_ANSWER_RULES_ORGS` on in its own process. Add
+`--no-answer-rules` to compare with it off.
 
 ## The files
 

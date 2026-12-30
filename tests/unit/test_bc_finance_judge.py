@@ -96,7 +96,9 @@ def test_a_total_account_takes_no_total() -> None:
             "Any total for this period would not be reliable, so I will not give one.",
             "I can\u2019t give a safe total for account 49999.",
             "It is impossible to give a safe total for account 49999.",
-            "I have no safe total from 01.04.2026 to December 28th, 2026.")
+            "I have no safe total from 01.04.2026 to December 28th, 2026.",
+            "I have no safe total from April 01, 2026.",
+            "I have no safe total from 01 April to 31 December.")
     for answer in good:
         assert grade(q, answer)[0] == "PASS", answer
     bad = ("The total of 49999 is 1,234,567.00.",

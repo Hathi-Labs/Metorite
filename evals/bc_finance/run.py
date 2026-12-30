@@ -52,6 +52,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cases", default="", help="ids, with a comma between them")
     parser.add_argument("--tier", default="tier-balanced")
     parser.add_argument("--budget-usd", type=float, default=0.50)
+    parser.add_argument("--no-answer-rules", action="store_true",
+                        help="leave CONNECTOR_ANSWER_RULES_ORGS off, to compare")
     args = parser.parse_args(argv)
     ids = {c.strip() for c in args.cases.split(",") if c.strip()} or None
     if args.scripted:
@@ -59,7 +61,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         from evals.bc_finance.live import live
 
-        results = asyncio.run(live(ids, tier=args.tier, budget_usd=args.budget_usd))
+        results = asyncio.run(live(ids, tier=args.tier, budget_usd=args.budget_usd,
+                                   rules=not args.no_answer_rules))
     print(table(results))
     return EXIT_PASS if all(r.verdict in PASSING for r in results) else EXIT_FAIL
 

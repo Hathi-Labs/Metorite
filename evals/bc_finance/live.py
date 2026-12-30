@@ -53,9 +53,9 @@ class _ToLocal(httpx.AsyncBaseTransport):
 
 
 class BcHarness(RoutingHarness):
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, *, rules: bool = True) -> None:
         super().__init__(live=True)
-        self.url = url
+        self.url, self.rules = url, rules
 
     def __enter__(self) -> BcHarness:
         super().__enter__()
@@ -69,6 +69,8 @@ class BcHarness(RoutingHarness):
         settings = get_settings()
         mp.setattr(settings, "maf_mcp_orgs", ORG, raising=False)
         mp.setattr(settings, "connected_systems_orgs", ORG, raising=False)
+        # The rules and the guide of task 7241, which this run must prove.
+        mp.setattr(settings, "connector_answer_rules_orgs", ORG if self.rules else "", raising=False)
 
         async def servers_for_org(org: str, **_kw: Any) -> list[Any]:
             return [
@@ -102,7 +104,9 @@ def _tool_texts(events: list[dict[str, Any]]) -> str:
     )
 
 
-async def live(ids: set[str] | None, *, tier: str, budget_usd: float) -> list[Result]:
+async def live(
+    ids: set[str] | None, *, tier: str, budget_usd: float, rules: bool = True
+) -> list[Result]:
     from evals.one_assistant_measure.run import call_row
     from evals.routing import shell
 
@@ -111,7 +115,7 @@ async def live(ids: set[str] | None, *, tier: str, budget_usd: float) -> list[Re
     spent, worst = 0.0, FIRST_CASE_GUESS_USD
     with bc_server(day) as server, serve_http(server) as url:
         descriptions = json.dumps([t.description for t in await server.list_tools()])
-        with BcHarness(url) as harness:
+        with BcHarness(url, rules=rules) as harness:
             for q in questions(day):
                 if ids and q.id not in ids:
                     continue
@@ -130,5 +134,6 @@ async def live(ids: set[str] | None, *, tier: str, budget_usd: float) -> list[Re
                 )
                 calls = ", ".join(n for n, _a in record.tool_calls) or "no tool"
                 results.append(Result(q.id, verdict, f"{note} [{calls}] ${cost:.4f}".strip()))
-    print(f"cost USD {spent:.4f} of the budget USD {budget_usd:.2f}, tier {tier}")
+    print(f"cost USD {spent:.4f} of the budget USD {budget_usd:.2f}, tier {tier}, "
+          f"answer rules {'on' if rules else 'off'}")
     return results

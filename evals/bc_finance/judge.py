@@ -66,7 +66,7 @@ _MONTH = (r"(?:january|february|march|april|may|june|july|august|september|octob
 #: The numbers of a date. They are no amount.
 _DATES = re.compile(
     rf"\b(?:\d{{1,2}}\.\d{{1,2}}\.\d{{4}}|\d{{4}}-\d{{2}}-\d{{2}}"
-    rf"|(?:[12]?\d|3[01])(?:(?:st|nd|rd|th)(?: of)?)? {_MONTH}|{_MONTH} (?:3[01]|[12]?\d)(?:st|nd|rd|th)?|20[2-3]\d)\b",
+    rf"|(?:3[01]|[12]\d|0?[1-9])(?:(?:st|nd|rd|th)(?: of)?)? {_MONTH}|{_MONTH} (?:3[01]|[12]\d|0?[1-9])(?:st|nd|rd|th)?|20[2-3]\d)\b",
     re.I,
 )
 _ZERO = re.compile(r"\b(?:nil|zero)\b", re.I)
