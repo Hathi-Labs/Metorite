@@ -107,7 +107,7 @@ test('G2 the state holds the list, the program and its commands, and the icon ha
 test('G2 the page: a press on a tab reads the newest state, and a part that failed to draw is drawn again', () => {
   const js = fs.readFileSync(fileURLToPath(new URL('../src/screen/web/screen.js', import.meta.url)), 'utf8');
   assert.match(js, /b\.onclick = \(\) => show\(id\);/, 'the state of the first draw is old');
-  assert.match(js, /\{ draw\(\); drawn\[name\] = sig; \}/);
+  assert.match(js, /\{ keep\(draw\); drawn\[name\] = sig; \}/);
 });
 
 test('G2 the entry: a name outside ASCII, a desktop in OneDrive, and the PATH of a start with no terminal', () => {

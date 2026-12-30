@@ -32,6 +32,8 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .muted { color: var(--muted-foreground); }
 .small { font-size: 13px; }
 .num { font-variant-numeric: tabular-nums; }
+.foot .num, .sess .state { white-space: nowrap; }
+.marks { display: flex; align-items: center; justify-content: flex-end; gap: 8px; white-space: nowrap; }
 .ok { color: var(--success); } .warn { color: var(--warning); } .bad { color: var(--destructive); }
 .path { font: 13px var(--mono); overflow-wrap: anywhere; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -46,7 +48,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .count { background: var(--primary); color: #fff; border-radius: 99px; font-size: 12px; font-weight: 600; padding: 0 7px; }
 .take { margin-top: auto; padding: 12px 12px 4px; border-top: 1px solid var(--border); font-size: 13px; }
 .take::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; background: currentColor; }
-.page { background: var(--card); border-radius: 12px 0 0 0; overflow: auto; min-width: 0; display: flex; flex-direction: column; }
+.page { overflow-wrap: anywhere; background: var(--card); border-radius: 12px 0 0 0; overflow: auto; min-width: 0; display: flex; flex-direction: column; }
 .page > main { width: 100%; max-width: 960px; padding: 26px 30px 30px; display: flex; flex-direction: column; gap: 24px; }
 iframe { flex: 1; width: 100%; border: 0; }
 
@@ -93,7 +95,8 @@ iframe { flex: 1; width: 100%; border: 0; }
 /* The first set-up. */
 #steps { list-style: none; margin: 0; padding: 0; counter-reset: step; max-width: 640px; }
 #steps li { counter-increment: step; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; padding: 15px 0; border-top: 1px solid var(--border); }
-#steps li:first-child { border-top: 0; padding-top: 0; }
+#steps.fix li { display: block; padding: 16px; border-radius: 10px; background: var(--muted); } #steps.fix li::before { content: none; }
+#steps:not(.fix) li:first-child { border-top: 0; padding-top: 0; } #steps.fix li { border: 0; }
 #steps li::before { content: counter(step); width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--muted); font-size: 13px; font-weight: 600; }
 #steps li.now::before { background: var(--primary); color: #fff; }
 #steps li.done::before { content: "\2713"; color: var(--success); }
@@ -112,7 +115,9 @@ iframe { flex: 1; width: 100%; border: 0; }
   .side { flex-direction: row; align-items: center; gap: 8px; padding: 6px 8px; }
   h1 { padding: 0 4px; font-size: 0; gap: 0; }
   #tabs { flex-direction: row; flex: 1; overflow-x: auto; }
-  #tabs button { white-space: nowrap; padding: 8px 10px; }
+  #tabs { gap: 0; }
+  #tabs button { white-space: nowrap; padding: 8px 7px; font-size: 13px; }
+  #tabs .count { padding: 0 6px; }
   .take { margin: 0; border: 0; padding: 4px; font-size: 0; }
   .page { border-radius: 0; }
   .page > main { padding: 18px 16px; }
@@ -121,4 +126,5 @@ iframe { flex: 1; width: 100%; border: 0; }
   .strip.ask { flex-direction: column; align-items: flex-start; }
   .rows > :has(> .use), .sess > :has(> .use) { grid-template-columns: minmax(0, 1fr); }
   .use { justify-content: flex-start; }
+  .mini { max-width: 112px; }
 }

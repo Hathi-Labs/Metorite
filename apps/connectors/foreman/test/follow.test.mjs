@@ -23,7 +23,7 @@ test('the tray: a problem goes first, then a question, then a pause', () => {
   assert.deepEqual(t({ running: 1 }), ['ready', '1 agent works here']);
   assert.deepEqual(t({ running: 3 }), ['ready', '3 agents work here']);
   assert.deepEqual(t({ machines: ask }), ['ask', '1 agent waits for your answer']);
-  assert.deepEqual(t({ machines: { ...ask, status: 'old' } })[0], 'ready', 'an old list asks for nothing');
+  assert.deepEqual(t({ machines: { ...ask, status: 'old' } })[0], 'ask', 'a question in an old list still waits');
   assert.deepEqual(t({ watcher: off, setup: watchOpen, running: 2 }), ['paused', 'Paused. 2 agents work here']);
   assert.deepEqual(t({ watcher: off, setup: watchOpen, machines: ask })[0], 'ask');
   assert.deepEqual(t({ setup: watchOpen })[0], 'problem');

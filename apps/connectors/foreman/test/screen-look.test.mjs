@@ -14,7 +14,7 @@ test('each id that the script asks for is in the page, one time', () => {
 
 test('the page has no control that looks as if it changes a setting', () => {
   // APP-3 adds the buttons, each with a dialog of the app (metorite_forge.md 21.3).
-  assert.doesNotMatch(web('index.html') + web('screen.js'), /role', 'switch'|role="switch"|<input|createElement\('input'|method: 'POST'|foreman-ask:/);
+  assert.doesNotMatch(web('index.html') + web('screen.js'), /role', 'switch'|role="switch"|<(input|select|textarea)|el\('(input|select|textarea)'|createElement\('input'|method: 'POST'|foreman-ask:/);
 });
 
 test('each colour of the page is a token, and light holds each token of dark', () => {

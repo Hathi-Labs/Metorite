@@ -21,7 +21,7 @@ export function trayOf(s) {
   const open = s.setup.find((x) => !x.done);
   if (open && open.id !== 'watch') return say('ask', `Finish the set-up: ${open.title}`);
   if (open && !paused) return say('problem', 'Foreman does not look for new work now');
-  const view = s.machines && s.machines.status === 'ok' ? s.machines.view : null;
+  const view = s.machines && ['ok', 'old'].includes(s.machines.status) ? s.machines.view : null; // a question in an old list still waits
   if (view && view.top.asks > 0) return say('ask', view.top.asksText);
   if (paused) return say('paused', `Paused. ${works}`);
   return say('ready', works);

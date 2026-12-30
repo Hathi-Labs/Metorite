@@ -35,35 +35,49 @@ function command(text, label) {
 }
 
 const TONE = { ok: 'ok', ask: 'ask', bad: 'bad' };
-/** The agents of this PC. Metorite knows the tasks. Without its list, the own jobs of Foreman are what we know. */
+/** The machine list of Metorite. An old one still counts: a question in it still waits. The page says how old it is. */
+const listOf = (s) => (['ok', 'old'].includes(s.machines.status) && s.machines.view) || null;
+/** How many more agents a machine takes. Null when nobody knows. */
+const roomOf = (g) => { const m = /^Room for (\d+)/.exec((g && g.room) || ''); return m ? Number(m[1]) : g && g.room ? 0 : null; }; // the words of buildView
+const live = (g) => g.sessions.filter((x) => x.state !== 'Done');
+const jobTile = (j) => ({ id: `job-${j.id}`, title: j.name || j.agent || 'Agent', who: j.task ? j.agent || '' : 'No task', state: 'Working', tone: 'ok', age: j.startedText || '', url: null, more: j.folder || '' });
+/** The agents of this PC. Metorite knows the tasks. A job with no task is not in its list, so Foreman adds it. */
 function agentsHere(s) {
-  const g = s.machines.status === 'ok' && s.machines.view ? s.machines.view.groups.find((x) => x.here) : null;
-  if (g) return g.sessions.filter((x) => x.state !== 'Done').map((x) => ({ id: x.id, title: x.title || x.name, who: x.name, state: x.state, tone: x.tone, age: x.age, url: x.taskUrl, more: [x.role, x.leads, x.ledBy].filter(Boolean).join('. ') }));
-  return s.jobs.filter((j) => j.status === 'running').map((j) => ({ id: j.id, title: j.name || j.agent || 'Agent', who: j.agent || '', state: 'Working', tone: 'ok', age: j.startedText || '', url: null, more: j.folder || '' }));
+  const v = listOf(s); const g = v && v.groups.find((x) => x.here);
+  const jobs = s.jobs.filter((j) => j.status === 'running');
+  if (!g) return jobs.map(jobTile);
+  return [...live(g).map((x) => ({ id: x.id, title: x.title || x.name, who: x.name, state: x.state, tone: x.tone, age: x.age, url: x.taskUrl, more: [x.role, x.leads, x.ledBy].filter(Boolean).join('. ') })), ...jobs.filter((j) => !j.task).map(jobTile)];
 }
 /** The set-up counts as open while a step is left. A pause that the person chose is no open step. */
 const openSteps = (s) => s.setup.filter((x) => !x.done && !(x.id === 'watch' && !s.watcher.on));
+/** This PC worked before, and one thing broke. That is a problem, and not a first set-up. */
+const broke = (s) => s.setup.every((x) => x.done || !['metorite', 'folder'].includes(x.id)) || Boolean(s.metorite.connected && s.watcher.refused);
+const limitText = (s) => (s.account.limit && s.account.limit.reached ? `The Claude account reached its limit ${s.account.limit.sinceText || 'lately'}.` : '');
+const roomHere = (s) => { const v = listOf(s); const n = roomOf(v && v.groups.find((x) => x.here)); return n === null ? Math.max(0, s.maxRunning - s.running) : n; };
 
 function headline(s, agents) {
   const left = openSteps(s);
   const asks = agents.filter((a) => a.tone === 'ask').length;
   const works = agents.length - asks;
-  if (s.metorite.connected && s.watcher.refused) return ['Metorite does not accept this PC now', left[0] ? 'No new agent can start.' : ''];
+  if (s.metorite.connected && s.watcher.refused) return ['Metorite does not accept this PC now', 'No new agent can start.'];
+  if (left.length && broke(s)) return [left[0].id !== 'claude' ? 'Foreman does not look for new work' : s.account.found ? 'Claude Code is signed out' : 'Claude Code is not on this PC', 'No new agent can start. This is how to go on:'];
   if (left.length) return ['Set up this PC', `${count(left.length, 'step is', 'steps are')} left. Then agents can work here.`];
-  const free = !s.watcher.on ? 'New agents are paused. The ones that work now go on.' : s.maxRunning > s.running ? `There is room for ${s.maxRunning - s.running} more.` : 'There is no room for more.';
+  const room = roomHere(s);
+  const free = !s.watcher.on ? 'New agents are paused. The ones that work now go on.' : limitText(s) || (room > 0 ? `There is room for ${room} more.` : 'There is no room for more.');
   if (asks) return [`${count(asks, 'agent needs', 'agents need')} you`, `${works ? `${count(works, 'more is', 'more are')} on this PC. ` : ''}${free}`];
-  if (!agents.length) return ['No agent works on this PC now', s.watcher.on ? 'Open a task in Metorite and press "Ask an agent".' : 'New agents are paused.'];
+  if (!agents.length && s.machines.status === 'error') return ['Foreman cannot see your agents now', s.machines.message];
+  if (!agents.length) return ['No agent works on this PC now', s.watcher.on && limitText(s) ? limitText(s) : s.watcher.on ? 'Open a task in Metorite and press "Ask an agent".' : 'New agents are paused.'];
   return [`${count(agents.length, 'agent is', 'agents are')} on this PC`, free];
 }
 
 /** What is left before an agent can start here. Only the first open step shows how, so there is one thing to do. */
 function renderSteps(s) {
   const left = openSteps(s);
-  $('steps').hidden = !left.length;
-  $('steps').replaceChildren(...s.setup.map((x) => {
+  $('steps').hidden = !left.length; $('steps').className = broke(s) ? 'fix' : '';
+  $('steps').replaceChildren(...(broke(s) ? left.slice(0, 1) : s.setup).map((x) => {
     const now = x === left[0];
     const li = el('li', x.done ? 'done' : now ? 'now' : ''); const body = el('div'); const t = el('b', null, x.title); if (x.done) t.append(el('span', 'sr', ' (done)'));
-    body.append(t);
+    if (!broke(s)) body.append(t); // the title of the page names the fault
     if (now) put(body, x.note ? el('p', 'muted', x.note) : null, x.command ? command(x.command, 'Copy the command') : null, x.link ? link(x.link.text, x.link.url, 'btn go') : null);
     return put(li, body);
   }));
@@ -76,22 +90,21 @@ function renderHome(s) {
   renderSteps(s);
   const setup = openSteps(s).length > 0;
 
-  const top = s.machines.status === 'ok' && s.machines.view ? s.machines.view.top : null;
+  const list = listOf(s); const top = list && list.top;
+  const age = $('hnote'); age.hidden = !(s.machines.status === 'old' || (s.machines.status === 'error' && agents.length)); age.textContent = [s.machines.message, s.machines.updated].filter(Boolean).join(' ');
   const mine = agents.find((a) => a.tone === 'ask');
   const box = $('ask'); box.replaceChildren(); box.hidden = !(top && top.asks > 0 && safe(top.answerUrl));
   if (!box.hidden) put(box, put(el('div'), el('p', 'muted small', mine ? 'On this PC' : 'On another machine'), el('strong', null, mine ? mine.title : top.asksText)), link('Answer', mine && mine.url ? mine.url : top.answerUrl, 'btn go'));
 
   const bays = $('bays'); bays.hidden = setup && !agents.length;
   if (bay && !agents.some((a) => a.id === bay)) bay = null;
-  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.bay : null;
   bays.replaceChildren(...agents.map((a) => {
-    const b = el('button', `bay ${TONE[a.tone] || ''}`); b.type = 'button'; b.dataset.bay = a.id; b.setAttribute('aria-expanded', String(bay === a.id)); b.setAttribute('aria-controls', 'detail');
-    b.onclick = () => { bay = bay === a.id ? null : a.id; renderHome(window.__state); };
+    const b = el('button', `bay ${TONE[a.tone] || ''}`); b.type = 'button'; b.dataset.key = `bay-${a.id}`; b.setAttribute('aria-expanded', String(bay === a.id)); b.setAttribute('aria-controls', 'detail');
+    b.onclick = () => { bay = bay === a.id ? null : a.id; keep(() => renderHome(window.__state)); };
     return put(b, el('span', 'state small', a.state), el('strong', null, a.title), put(el('span', 'foot muted small'), el('span', null, a.who), el('span', 'num', a.age || '')));
   }));
-  const room = s.maxRunning - s.running;
-  if (!setup && (room > 0 || !s.watcher.on)) bays.append(put(el('div', 'bay free'), el('span', null, s.watcher.on ? 'Free' : 'Paused'), el('span', 'small', s.watcher.on ? `Room for ${room} more. Start one from a task in Metorite` : 'No new agent starts here')));
-  if (focused) { const b = [...bays.children].find((x) => x.dataset.bay === focused); if (b) b.focus(); }
+  const room = roomHere(s);
+  if (!setup && !s.watcher.refused && (!s.watcher.on || (room > 0 && !limitText(s)))) bays.append(put(el('div', 'bay free'), el('span', null, s.watcher.on ? 'Free' : 'Paused'), el('span', 'small', s.watcher.on ? `Room for ${room} more. Start one from a task in Metorite` : 'No new agent starts here')));
 
   const a = agents.find((x) => x.id === bay); const d = $('detail'); d.hidden = !a; d.replaceChildren();
   if (a) put(d, put(el('div'), el('strong', null, a.title), el('p', 'muted', [a.who, a.state, a.age].filter(Boolean).join(', '))), a.more ? el('p', null, a.more) : null, a.url ? put(el('div', 'acts'), link('Open the task', a.url, 'btn')) : null);
@@ -102,18 +115,19 @@ function renderHome(s) {
     const week = acc.usage && acc.usage.weekly;
     const limit = acc.limit && acc.limit.reached;
     around.append(row('Claude account', [acc.signedIn === 'no' ? 'Signed out' : acc.name, acc.plan].filter(Boolean).join(', ') || 'Signed in',
-      limit ? el('span', 'bad small', `Limit reached ${acc.limit.sinceText || 'lately'}`) : week ? meter(week.percent, `${Math.round(week.percent)}% of the week used`) : null));
+      limit ? el('span', 'bad small', `Limit reached ${acc.limit.sinceText || 'lately'}`) : week && Number.isFinite(week.percent) ? meter(week.percent, `${Math.round(week.percent)}% of the week used`) : null));
   }
-  if (top) for (const g of s.machines.view.groups.filter((x) => !x.here)) around.append(row(g.name, g.offline || [count(g.sessions.length + g.hidden, 'agent', 'agents'), g.room].filter(Boolean).join('. '), mini(g)));
+  if (list) for (const g of list.groups.filter((x) => !x.here)) around.append(row(g.name, g.offline || [count(g.sessions.length + g.hidden, 'agent', 'agents'), g.room].filter(Boolean).join('. '), mini(g)));
 }
 
+/** One mark for each agent and each free place, at most 12, and the count beside them. */
 function mini(g) {
-  const live = g.sessions.filter((x) => x.state !== 'Done');
-  const m = el('span', 'mini'); m.setAttribute('role', 'img'); m.setAttribute('aria-label', count(live.length + g.hidden, 'agent', 'agents'));
-  const free = /^Room for (\d+)/.exec(g.room || ''); // the words of buildView
-  for (const x of live.slice(0, 12)) m.append(el('i', TONE[x.tone] || ''));
-  for (let i = 0; i < Math.min(free ? Number(free[1]) : 0, 12 - Math.min(12, live.length)); i += 1) m.append(el('i', 'free'));
-  return m;
+  const all = live(g); const room = roomOf(g); const n = all.length + g.hidden;
+  const m = el('span', 'mini');
+  for (const x of all.slice(0, 12)) m.append(el('i', TONE[x.tone] || ''));
+  for (let i = 0; i < Math.min(room || 0, 12 - Math.min(12, all.length)); i += 1) m.append(el('i', 'free'));
+  m.setAttribute('aria-hidden', 'true');
+  return put(el('div', 'marks small num'), m.children.length ? m : null, el('span', null, room === null ? count(n, 'agent', 'agents') : `${n} of ${n + room}`));
 }
 
 function renderMachines(s) {
@@ -127,8 +141,8 @@ function renderMachines(s) {
   if (machine === null && v.groups[0]) machine = v.groups[0].key;
   for (const g of v.groups) {
     const on = machine === g.key; const a = g.account;
-    const name = el('button', 'open', g.name); name.type = 'button'; name.setAttribute('aria-expanded', String(on)); name.dataset.machine = g.key;
-    name.onclick = () => { machine = on ? '' : g.key; renderMachines(window.__state); const b = [...groups.querySelectorAll('.open')].find((x) => x.dataset.machine === g.key); if (b) b.focus(); };
+    const name = el('button', 'open', g.name); name.type = 'button'; name.setAttribute('aria-expanded', String(on)); name.dataset.key = `machine-${g.key}`;
+    name.onclick = () => { machine = on ? '' : g.key; keep(() => renderMachines(window.__state)); };
     const d = row(name, [g.kind && g.kind[0].toUpperCase() + g.kind.slice(1), g.offline, g.room, g.memory].filter(Boolean).join('. '), mini(g)); if (old) d.classList.add('old');
     if (on) {
       const list = el('div', 'sess');
@@ -164,8 +178,8 @@ function renderSettings(s) {
   l.replaceChildren(row('Metorite', s.metorite.connected ? [s.metorite.email, s.metorite.machine].filter(Boolean).join(', ') : 'This PC is not connected', s.metorite.connected && !w.refused ? el('span', 'ok small', 'Connected') : el('span', 'warn small', w.refused ? 'Not accepted now' : 'Not connected')));
   if (w.state && !w.refused) l.append(row('Last check for new work', w.state));
   l.append(row('Claude Code', !acc.found ? 'Foreman did not find it on this PC' : [acc.name, acc.plan].filter(Boolean).join(', '), !acc.found ? el('span', 'warn small', 'Not found') : el('span', `${acc.signedIn === 'no' ? 'warn' : 'ok'} small`, acc.signedIn === 'yes' ? 'Signed in' : acc.signedIn === 'no' ? 'Signed out' : 'Not known')));
-  if (acc.usage && acc.usage.fiveHour) l.append(row('Last 5 hours', acc.usage.fiveHour.resets ? `Resets ${acc.usage.fiveHour.resets}` : '', meter(acc.usage.fiveHour.percent, `${Math.round(acc.usage.fiveHour.percent)}% used`)));
-  if (acc.usage && acc.usage.weekly) l.append(row('This week', acc.usage.weekly.resets ? `Resets ${acc.usage.weekly.resets}` : '', meter(acc.usage.weekly.percent, `${Math.round(acc.usage.weekly.percent)}% used`)));
+  if (acc.usage && acc.usage.fiveHour && Number.isFinite(acc.usage.fiveHour.percent)) l.append(row('Last 5 hours', acc.usage.fiveHour.resets ? `Resets ${acc.usage.fiveHour.resets}` : '', meter(acc.usage.fiveHour.percent, `${Math.round(acc.usage.fiveHour.percent)}% used`)));
+  if (acc.usage && acc.usage.weekly && Number.isFinite(acc.usage.weekly.percent)) l.append(row('This week', acc.usage.weekly.resets ? `Resets ${acc.usage.weekly.resets}` : '', meter(acc.usage.weekly.percent, `${Math.round(acc.usage.weekly.percent)}% used`)));
   if (typeof acc.addonProblem === 'string') l.append(row('Account add-on', acc.addonProblem.slice(0, 300)));
   const p = $('program'); const g = s.program;
   p.replaceChildren(row('Agents at one time', 'More agents need more memory.', String(s.maxRunning)),
@@ -182,7 +196,18 @@ function renderSettings(s) {
 
 /** Draw a part only when its data changed, so a poll never takes the focus or a selected text. */
 const drawn = {};
-function part(name, data, draw) { const sig = JSON.stringify(data); if (drawn[name] !== sig) { draw(); drawn[name] = sig; } }
+const keyOf = (e) => `${e.tagName} ${e.dataset.key || e.getAttribute('aria-label') || `${e.getAttribute('href') || ''} ${e.textContent}`}`;
+/** A new drawing makes new elements. The one that had the focus gets it again: the same key, and the same place among equals. */
+function keep(draw) {
+  const was = document.activeElement; const find = () => [...document.querySelectorAll('a, button')];
+  if (!was || !['A', 'BUTTON'].includes(was.tagName)) return draw();
+  const key = keyOf(was); const at = find().filter((e) => keyOf(e) === key).indexOf(was);
+  draw();
+  if (was.isConnected) return undefined;
+  const same = find().filter((e) => keyOf(e) === key); const to = same[at] || same[0]; if (to) to.focus({ preventScroll: true });
+  return undefined;
+}
+function part(name, data, draw) { const sig = JSON.stringify(data); if (drawn[name] !== sig) { keep(draw); drawn[name] = sig; } }
 const OWN = ['home', 'machines', 'settings'];
 
 function render(s) {
@@ -192,13 +217,12 @@ function render(s) {
   part('settings', [s.metorite, watcher, s.account, s.jobs, s.maxRunning, s.folders, s.program, s.version], () => renderSettings(s));
   const asks = agentsHere(s).filter((a) => a.tone === 'ask').length;
   part('tabs', [s.tabs, asks], () => {
-    const was = $('tabs').contains(document.activeElement);
-    const add = (id, title, n) => { const b = el('button', null, title); b.type = 'button'; b.setAttribute('role', 'tab'); b.dataset.id = id; b.setAttribute('aria-controls', OWN.includes(id) ? id : 'addon'); if (n) { const c = el('span', 'count', String(n)); c.append(el('span', 'sr', ' need you')); b.append(c); } b.onclick = () => show(id); $('tabs').append(b); };
+    const add = (id, title, n) => { const b = el('button', null, title); b.type = 'button'; b.setAttribute('role', 'tab'); b.dataset.id = id; b.dataset.key = `tab-${id}`; b.setAttribute('aria-controls', OWN.includes(id) ? id : 'addon'); if (n) { const c = el('span', 'count', String(n)); c.append(el('span', 'sr', ' need you')); b.append(c); } b.onclick = () => show(id); $('tabs').append(b); };
     $('tabs').replaceChildren(); add('home', 'This PC', asks); add('machines', 'Machines'); for (const t of s.tabs) add(t.id, t.title); add('settings', 'Settings');
-    mark(); if (was) { const b = [...$('tabs').children].find((x) => x.dataset.id === current); if (b) b.focus(); }
+    mark();
   });
   const can = s.watcher.on && !s.watcher.refused && s.setup.every((x) => x.done);
-  const take = $('take'); take.textContent = can ? 'Takes new agents' : !s.watcher.on ? 'New agents are paused' : 'No new agent can start'; take.className = `take ${can ? 'ok' : !s.watcher.on ? 'muted' : 'warn'}`; take.title = take.textContent;
+  const take = $('take'); const limit = can && limitText(s); take.textContent = limit ? 'Claude limit reached' : can ? 'Takes new agents' : !s.watcher.on ? 'New agents are paused' : 'No new agent can start'; take.className = `take ${limit ? 'warn' : can ? 'ok' : !s.watcher.on ? 'muted' : 'warn'}`; take.title = take.textContent;
   show(current, s);
 }
 function mark() { for (const b of $('tabs').children) { const on = b.dataset.id === current; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; } }
