@@ -1091,6 +1091,12 @@ _REVIEW_READ_REASON = (
 )
 
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
+    # WS-39 EM-5. The read gives every milestone on the first page. Only the
+    # tasks in no milestone have more pages.
+    ("GET", "/projects/nodes/{project_id}/plan"): {
+        "cursor": "get_plan reads the first page, says how many tasks it leaves out, and "
+                  "names find_tasks, which lists them.",
+    },
     # WS-64 MW-2 (one_projects_app.md §9d.3 item 2): the list on the screen.
     ("POST", "/projects/my/tasks"): {
         "disposition": "The add row of My tasks sends the list on the screen. The chat has no "

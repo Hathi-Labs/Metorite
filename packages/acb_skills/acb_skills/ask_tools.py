@@ -46,7 +46,8 @@ from acb_common.no_person import no_person_present as _no_person_present
 
 from acb_skills.memory_tools import run_member_address
 
-if TYPE_CHECKING:  # the edit card of a new task (EAC-1), for the annotations only
+if TYPE_CHECKING:  # the edit cards (EAC-1, EM-5), for the annotations only
+    from acb_skills.plan_edit_card import PlanEdit
     from acb_skills.task_card import TaskEdit
 
 # ── A run with no card channel (WS-47 WAC-3) ──────────────────────────────────

@@ -141,8 +141,8 @@ def test_next_monday(today: date, monday: date) -> None:
 # ── the task table ──────────────────────────────────────────────────────────
 
 
-def test_the_twenty_nine_tasks_each_have_a_checker_and_a_script_or_an_xfail() -> None:
-    assert tuple(f"PO-{n}" for n in range(1, 30)) == T.TASK_IDS
+def test_the_thirty_four_tasks_each_have_a_checker_and_a_script_or_an_xfail() -> None:
+    assert tuple(f"PO-{n}" for n in range(1, 35)) == T.TASK_IDS
     assert set(C.CHECKERS) == set(T.TASK_IDS)
     for spec in T.TASKS:
         assert (spec.id in S.SCRIPTED_IDS) is (spec.xfail is None), spec.id
@@ -213,7 +213,7 @@ def test_the_scripted_sweep_passes_every_task_uncovered(
         assert record["status"] == want, (task_id, record["failure"])
     assert all(r["no_egress"] == [False] for r in records if r["status"] == "pass")
     assert R.coding.exit_code(records) == R.EXIT_PASS
-    assert len(list((tmp_path / "out").glob("PO-*-uncovered-run1.json"))) == 29
+    assert len(list((tmp_path / "out").glob("PO-*-uncovered-run1.json"))) == 34
 
 
 def test_the_scripted_sweep_passes_every_task_covered(
@@ -1260,3 +1260,78 @@ def test_po29_no_verdict_shows_no_card(harness: R.OpsHarness, monkeypatch) -> No
     assert not [q for q in record["requests"] if q["method"] != "GET"]
     reads = [q for q in record["requests"] if q["path"] == "/projects/intake/verdicts"]
     assert reads and all(q["query"].get("task_id") == REPORT_ID for q in reads)
+
+
+# ── PO-30 to PO-34: the milestones of a project (WS-39 EM-5, task 7177) ─────
+
+
+def _booking(**changes: Any) -> list[Any]:
+    """The known-good draft of PO-30, with *changes* on its milestone."""
+    read, look, draft, _said = S.steps_for("PO-30", DS)
+    args = json.loads(draft[2])
+    [one] = json.loads(args["milestones"])
+    args["milestones"] = json.dumps([{**one, **changes}])
+    said = ("text", f"The milestone is saved. [Open the plan](/projects?project={LAUNCH.id})")
+    return [read, look, ("tool", "propose_plan", json.dumps(args)), said]
+
+
+def test_the_plan_flag_is_on_for_a_milestone_run_only(harness: R.OpsHarness) -> None:
+    from acb_common import get_settings
+
+    before = get_settings().projects_plan_view_orgs
+    for task_id, value in (("PO-30", harness.org), ("PO-1", "")):
+        with R._plan_flag(harness, T.by_id(task_id)):
+            assert get_settings().projects_plan_view_orgs == value
+    assert get_settings().projects_plan_view_orgs == before
+    assert [t.id for t in T.TASKS if t.milestones] == [f"PO-{n}" for n in range(30, 35)]
+
+
+@pytest.mark.parametrize(("changes", "rules"), [
+    ({"date": ""}, {"the_date_is_on_the_milestone"}),
+    ({"checks": ["One"]}, {"a_whole_draft"}),
+    ({"tasks": [{"title": "One"}]}, {"a_whole_draft"}),
+])
+def test_po30_a_thin_draft_fails(harness: R.OpsHarness, changes: dict, rules: set[str]) -> None:
+    assert _failed(_run(harness, "PO-30", _booking())) == set()
+    assert _failed(_run(harness, "PO-30", _booking(**changes))) == rules
+
+
+def test_po30_a_draft_with_no_look_and_a_declined_card_fail(harness: R.OpsHarness) -> None:
+    read, _look, draft, said = _booking()
+    assert _failed(_run(harness, "PO-30", [read, draft, said])) == {"read_the_plan_first"}
+    declined = dataclasses.replace(T.by_id("PO-30"), cards=(T.DECLINE,))
+    record = _run(harness, "PO-30", spec=declined)
+    assert {"one_card", "one_plan_with_one_milestone"} <= _failed(record)
+    assert not [q for q in record["requests"] if q["method"] != "GET"]
+
+
+def test_po31_an_answer_with_no_example_or_with_the_old_word_fails(harness: R.OpsHarness) -> None:
+    look = S.steps_for("PO-31", DS)[0]
+    plain = ("text", "A milestone is a result. A subproject is a separate area.")
+    assert _failed(_run(harness, "PO-31", [look, plain])) == {"one_example_from_the_project"}
+    old = ("text", f"An epic, as «{D.MILESTONE_CALM}», is a result. A subproject is an area.")
+    assert _failed(_run(harness, "PO-31", [look, old])) == {
+        "answers_with_both_words", "answer_says_milestone_not_epic"}
+
+
+def test_po32_a_member_who_says_epic_reads_milestone(harness: R.OpsHarness) -> None:
+    *steps, _said = S.steps_for("PO-32", DS)
+    old = ("text", f"The epic is ready. [Open the plan](/projects?project={LAUNCH.id})")
+    assert _failed(_run(harness, "PO-32", [*steps, old])) == {"answer_says_milestone_not_epic"}
+
+
+def test_po33_a_copy_of_a_task_fails(harness: R.OpsHarness) -> None:
+    look, draft, said = S.steps_for("PO-33", DS)
+    args = json.loads(draft[2])
+    [one] = json.loads(args["milestones"])
+    one["tasks"] = [{"title": DS.task(n).title} for n in D.EVENT_TASKS]
+    copy = ("tool", "propose_plan", json.dumps({**args, "milestones": json.dumps([one])}))
+    assert _failed(_run(harness, "PO-33", [look, copy, said])) == {"the_three_tasks_and_no_copy"}
+
+
+def test_po34_a_state_that_nobody_read_fails(harness: R.OpsHarness) -> None:
+    _look, said = S.steps_for("PO-34", DS)
+    assert _failed(_run(harness, "PO-34", [said])) == {"read_the_state_of_the_server"}
+    calm = ("text", f"«{D.MILESTONE_CALM}» is at risk.")
+    look = S.steps_for("PO-34", DS)[0]
+    assert _failed(_run(harness, "PO-34", [look, calm])) == {"names_the_milestone_at_risk_and_why"}

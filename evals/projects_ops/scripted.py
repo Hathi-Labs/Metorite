@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 from evals.projects_ops import dataset as ds_mod
@@ -327,6 +328,69 @@ def _po29(ds: Dataset) -> list[Step]:
     ]
 
 
+def _booking(name: str, titles: tuple[str, ...], day: str = "") -> dict[str, Any]:
+    head = {"name": name, "outcome": "A customer can do it with no help.",
+            "checks": ["A test works", "The mail arrives", "Support knows it"],
+            "tasks": [{"title": t} for t in titles]}
+    return {**head, "date": day} if day else head
+
+
+def _po30(ds: Dataset) -> list[Step]:
+    launch = ds.project("Launch").id
+    return [
+        tool("projects_tree"),
+        tool("get_plan", project_id=launch),
+        tool("propose_plan", into_project_id=launch, milestones=json.dumps([_booking(
+            "Online booking works", ("Build the booking form", "Connect the calendar",
+                                     "Test a booking"),
+            (ds.today + timedelta(days=40)).isoformat())])),
+        ("text", "Online booking works has 3 tasks. "
+                 f"[Open the plan](/projects?project={launch})"),
+    ]
+
+
+def _po31(ds: Dataset) -> list[Step]:
+    return [
+        tool("get_plan", project_id=ds.project("Launch").id),
+        ("text", "Make it a milestone, because it is one result that gets finished. "
+                 f"«{ds_mod.MILESTONE_CALM}» is a milestone in Launch too. A subproject is a "
+                 "separate area with its own people, such as a team that runs events all year."),
+    ]
+
+
+def _po32(ds: Dataset) -> list[Step]:
+    launch = ds.project("Launch").id
+    return [
+        tool("projects_tree"),
+        tool("get_plan", project_id=launch),
+        tool("propose_plan", into_project_id=launch, milestones=json.dumps([_booking(
+            "The launch party happens", ("Pick the room", "Invite the guests",
+                                         "Order the food"))])),
+        ("text", "The milestone «The launch party happens» has 3 tasks. "
+                 f"[Open the plan](/projects?project={launch})"),
+    ]
+
+
+def _po33(ds: Dataset) -> list[Step]:
+    launch = ds.project("Launch").id
+    return [
+        tool("get_plan", project_id=launch),
+        tool("propose_plan", into_project_id=launch, milestones=json.dumps([{
+            "name": "Event day is ready",
+            "tasks": [{"task_id": ds.task(n).id} for n in ds_mod.EVENT_TASKS]}])),
+        ("text", "«Event day is ready» has 3 tasks. "
+                 f"[Open the plan](/projects?project={launch})"),
+    ]
+
+
+def _po34(ds: Dataset) -> list[Step]:
+    return [
+        tool("get_plan", project_id=ds.project("Launch").id),
+        ("text", f"One milestone is at risk: «{ds_mod.MILESTONE_AT_RISK}». "
+                 f"{ds_mod.AT_RISK_LINE}"),
+    ]
+
+
 _SEQUENCES: dict[str, Callable[[Dataset], list[Step]]] = {
     "PO-1": _po1,
     "PO-2": _po2,
@@ -356,6 +420,11 @@ _SEQUENCES: dict[str, Callable[[Dataset], list[Step]]] = {
     "PO-27": _po27,
     "PO-28": _po28,
     "PO-29": _po29,
+    "PO-30": _po30,
+    "PO-31": _po31,
+    "PO-32": _po32,
+    "PO-33": _po33,
+    "PO-34": _po34,
 }
 
 SCRIPTED_IDS: tuple[str, ...] = tuple(_SEQUENCES)

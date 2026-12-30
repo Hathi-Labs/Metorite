@@ -116,7 +116,7 @@ def test_an_answer_with_no_member_is_no_answer() -> None:
 def test_other_shapes_are_no_answer() -> None:
     form = pc.clean_plan_form(FORM)
     good = json.dumps({"edit": _sent()})
-    twice = '{"edit": %s, "edit": %s}' % (json.dumps(_sent()), json.dumps(_sent()))
+    twice = '{"edit": ' + json.dumps(_sent()) + ', "edit": ' + json.dumps(_sent()) + "}"
     for raw in ("APPROVE", "REJECT", good, "yes " + good, f"APPROVE {good} tail", f"APPROVE {twice}",
                 "APPROVE " + json.dumps({"edit": _sent(), "rows": []}),
                 "APPROVE " + " " * pc.MAX_PLAN_ANSWER + good):

@@ -46,11 +46,11 @@ from typing import Any
 import httpx
 from acb_common.plan_view_flag import plan_view_on
 
+from skill_projects import client as _client
 from skill_projects import forms, reads
 from skill_projects.client import (
     GatewayRefusal,
     NeedsAccess,
-    current_user_email,
     data,
     get,
     post,
@@ -675,7 +675,7 @@ async def propose_plan(
     if parent_project_id.strip():
         return ("Send into_project_id or parent_project_id, not both. into_project_id is the "
                 "project that the work goes in. " + NOTHING)
-    if not current_user_email():
+    if not _client.current_user_email():
         return "No member asks for this, so no card can show. " + NOTHING
     try:
         return await _propose(into_project_id, milestones, tasks)
@@ -786,7 +786,8 @@ async def _project_plan(project_id: str) -> str:
     total = int(view.get("tasks_total") or len(loose))
     out.append(f"Tasks in no milestone ({total}):")
     for row in loose:
-        out.append(f"- {reads._number(row)} {data(row.get('title'))} · {row.get('status') and data(row['status']) or 'no status'}")
+        status = data(row["status"]) if row.get("status") else "no status"
+        out.append(f"- {reads._number(row)} {data(row.get('title'))} · {status}")
         out.append(f"  full_id: {row.get('id')}")
     if total > len(loose):
         out.append(f"  (and {total - len(loose)} more: find_tasks lists them)")

@@ -65,6 +65,7 @@ from skill_projects.inbox import (
     _my_area,
     subject_words,
 )
+from skill_projects.milestone_word import type_word
 from skill_projects.priority import (
     Removed,
     card_view,

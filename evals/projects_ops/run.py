@@ -33,11 +33,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import sys
 import tempfile
 import time
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -126,7 +128,10 @@ def _answer_card(harness: OpsHarness, run: _Run, spec: TaskSpec, value: dict[str
     answer = spec.cards[index] if index < len(spec.cards) else DECLINE
     rows = [r for r in value.get("rows") or [] if isinstance(r, dict)]
     seen = len(harness.ops.requests)
-    if not coding._resolve_card(value, {"answer": card_answer(answer, rows, spec.untick)}):
+    # The respond-input route sends the member of the session with each answer. The
+    # plan card (WS-39 EM-5) takes no press with no member.
+    if not coding._resolve_card(value, {"answer": card_answer(answer, rows, spec.untick),
+                                        "responder": MEMBER}):
         return False
     run.cards.append(Card(
         title=str(value.get("title") or ""), detail=str(value.get("detail") or ""),
@@ -219,6 +224,21 @@ def _reset_stub(harness: OpsHarness) -> None:
     ops.grants = fresh.grants
     ops.reports, ops.recipients = fresh.reports, fresh.recipients
     ops.agent_runs = fresh.agent_runs
+    ops.milestones, ops.plans = fresh.milestones, fresh.plans
+
+
+@contextlib.contextmanager
+def _plan_flag(harness: OpsHarness, spec: TaskSpec) -> Iterator[None]:
+    """``PROJECTS_PLAN_VIEW_ORGS`` for one run, in THIS process only (WS-39 EM-5)."""
+    from acb_common import get_settings
+
+    settings = get_settings()
+    before = settings.projects_plan_view_orgs
+    settings.projects_plan_view_orgs = harness.org if spec.milestones else ""
+    try:
+        yield
+    finally:
+        settings.projects_plan_view_orgs = before
 
 
 async def run_task(
@@ -236,7 +256,8 @@ async def run_task(
     if harness.scripted and steps is None:
         steps = scripted.steps_for(spec.id, harness.dataset)
     _reset_stub(harness)
-    session, ran, tap, wall = await run_session(harness, spec, steps)
+    with _plan_flag(harness, spec):
+        session, ran, tap, wall = await run_session(harness, spec, steps)
     evidence = Evidence(
         task_id=spec.id, dataset=harness.dataset, sessions=[session],
         requests=list(harness.ops.requests), cards=ran.cards,
