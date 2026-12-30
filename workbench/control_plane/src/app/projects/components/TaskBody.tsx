@@ -1114,9 +1114,7 @@ export function TaskBody({
     Boolean(milestonePage?.checking) ||
     milestonePage?.contract.status === "loading";
   const waits = asMilestone && late && drawn !== task.id && unread?.id !== task.id;
-  useEffect(() => {
-    if (asMilestone && !late) setDrawn(task.id);
-  }, [asMilestone, late, task.id]);
+  if (asMilestone && !late && drawn !== task.id) setDrawn(task.id);
   useEffect(() => {
     if (!waits) return;
     const id = task.id;
