@@ -953,7 +953,8 @@ summary. It is the number that tells us whether the balance of §1 holds.
 **The nudge counts are BUILT, off (WN-9, task 7160).** `GET
 /organizations/{slug}/nudges` on the operator door shows the last 1 to 30 India
 days of one company. Each day has the messages sent, the members who got one,
-the messages with an opened link, and the members who came back that day.
+the messages with an opened link, the members who came back that day, and the
+members who said no.
 
 - **Counts only (D273).** The answer names no member and holds no text.
 - **`returned` is null when nobody measured the day.** It reads the module use
@@ -963,6 +964,10 @@ the messages with an opened link, and the members who came back that day.
   the count can show 0. The oldest days of a 30-day report can show null.
 - **`reach_outbox.opened_at` holds the first tap** on a link of the message. Two
   messages can hold the same link. The tap then counts for the newer one.
+- **`stopped` counts the members whose last no falls on the day**, by a STOP in
+  WhatsApp or in the app. A later yes does not remove it. A second no moves it to
+  the later day. A day with a no and no message has a row, with null for
+  `returned`.
 - **It is no act of the usage totals.** The operator console counts each person
   with a row as active. So a member who only got a nudge would count as active.
 - The act `nudge_report` is off until `GATEWAY_OPERATOR_ACTS` names it.

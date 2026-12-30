@@ -80,7 +80,8 @@ async def test_the_counts_of_a_day(promoted, seeded):  # noqa: F811
     _used(p, OTHER, NOON + timedelta(hours=1))  # before its message
     async with _as_member(p, p.org_b):
         got = await report.nudge_days(p.org_b, 7, now=NOON + timedelta(hours=5))
-    assert got == [{"day": NOON.date(), "sent": 3, "members": 2, "opened": 1, "returned": 1}]
+    assert got == [{"day": NOON.date(), "sent": 3, "members": 2, "opened": 1, "returned": 1,
+                    "stopped": 0}]
 
 
 async def test_a_day_that_nobody_measured_is_null_and_not_zero(promoted, seeded):  # noqa: F811
@@ -123,6 +124,32 @@ def test_the_statement_names_the_company_beside_rls(promoted, seeded):  # noqa: 
         rows = c.execute(text(report._REPORT_SQL), {
             "lo": day - timedelta(hours=1), "hi": day + timedelta(hours=1)}).mappings().all()
     assert [r["sent"] for r in rows] == [1]
+
+
+async def test_the_members_who_said_no(promoted, seeded):  # noqa: F811
+    """18:30 UTC is midnight in India. A stop on a day with no message shows too."""
+    p, late = promoted, datetime(2026, 7, 5, 18, 29, tzinfo=UTC)
+
+    def link(member: str, at: datetime, *, org=None, status="active", yes=None) -> None:
+        with p.admin_engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO whatsapp_member_links (organization_id, member_email, wa_id, "
+                "status, is_current, stopped_at, opted_in_at) VALUES "
+                "(CAST(:o AS uuid), :m, :w, :s, false, :t, :y)"),
+                {"o": org or p.org_b, "m": member, "w": str(uuid.uuid4().int)[:12],
+                 "s": status, "t": at, "y": yes})
+
+    _nudge(p, ME, late)
+    link(ME, late, yes=late + timedelta(hours=1))  # a later yes keeps the count
+    link(ME.upper(), late, status="revoked")  # the same member, an old phone
+    link(OTHER, late + timedelta(minutes=2))  # the next day, with no message
+    link(ME, late, org=p.org_a)  # the other company
+    async with _as_member(p, p.org_b):
+        got = await report.nudge_days(p.org_b, 2, now=late + timedelta(hours=1))
+        week = await report.nudge_days(p.org_b, 7, now=late - timedelta(days=1))
+    assert [(r["day"].isoformat(), r["sent"], r["returned"], r["stopped"]) for r in got] == [
+        ("2026-07-05", 1, None, 1), ("2026-07-06", 0, None, 1)]
+    assert week == []
 
 
 async def test_a_tap_marks_the_message_of_its_member_once(promoted, seeded):  # noqa: F811

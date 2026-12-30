@@ -27,7 +27,7 @@ Fences: ``tests/unit/test_reach_consent.py`` (database-free) and
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 
 from acb_common import get_logger
 from acb_common.db import tenant_session
@@ -60,6 +60,16 @@ _STOPPED_SQL = (
     "WHERE organization_id = CAST(:org AS uuid) "
     "AND lower(member_email) = lower(:m) AND wa_id = :wa "
     "AND status = 'active' AND is_current"
+)
+
+#: The members whose LAST no falls on a day. A link in any state counts, because
+#: the no was said. A person with two links is one member.
+_NO_DAYS_SQL = (
+    "SELECT CAST(stopped_at AT TIME ZONE :tz AS date) AS day, "
+    "count(DISTINCT lower(member_email)) AS members FROM whatsapp_member_links "
+    "WHERE organization_id = CAST(:org AS uuid) "
+    "AND stopped_at >= CAST(:lo AS timestamptz) AND stopped_at < CAST(:hi AS timestamptz) "
+    "GROUP BY 1"
 )
 
 _STOP_PHONE_SQL = (
@@ -123,6 +133,16 @@ async def stopped_at(org: str, member: str, wa_id: str) -> datetime | None:
         row = (await db.execute(text(_STOPPED_SQL),
                                 {"org": org, "m": member, "wa": wa_id})).first()
     return row[0] if row is not None else None
+
+
+async def no_days(org: str, lo: datetime, hi: datetime, tz: str) -> dict[date, int]:
+    """How many members of *org* said no on each day of *tz*, from *lo* to before
+    *hi*. Counts only (D273). The link keeps one time, so a member who says no
+    again moves to the later day."""
+    async with tenant_session(org) as db:
+        rows = (await db.execute(text(_NO_DAYS_SQL),
+                                 {"org": org, "lo": lo, "hi": hi, "tz": tz})).all()
+    return {row[0]: int(row[1]) for row in rows}
 
 
 async def _change(sql: str, org: str, params: dict[str, object], *, said: str,
