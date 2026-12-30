@@ -45,7 +45,7 @@ Fences: ``tests/unit/test_signin_landing_r8.py`` (R8),
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import StrEnum
 
 from acb_common import get_logger, get_settings
@@ -161,9 +161,10 @@ def proof_refusal(claims: SignInClaims) -> str | None:
     return CONSOLE_UNAVAILABLE
 
 
-def _refused(code: str | None, source: str) -> Landing:
+def _refused(code: str | None, source: str, *, unlisted: bool = False) -> Landing:
     return Landing(
         LandingCase.REFUSED, admit=False, code=code or CONSOLE_UNAVAILABLE, source=source,
+        unlisted=unlisted,
     )
 
 
@@ -188,8 +189,7 @@ async def _refused_member(
         email=email, org_id=person.org_id,
     ):
         return _refused(CONSOLE_UNAVAILABLE, "waiting-write-failed")
-    return replace(
-        _refused(decision.code, decision.source), unlisted=decision.signup_eligible)
+    return _refused(decision.code, decision.source, unlisted=decision.signup_eligible)
 
 
 async def _seat_step(
