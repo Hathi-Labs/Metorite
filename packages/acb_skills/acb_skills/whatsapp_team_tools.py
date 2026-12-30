@@ -28,7 +28,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from acb_common.paging import paged
+from acb_common.paging import first_names, paged
 
 from acb_skills import org_admin_tools as _oa
 from acb_skills.tool_annotations import annotate
@@ -199,7 +199,8 @@ async def invite_to_whatsapp(emails: list[str] | None = None,
             invited += [str(e) for e in got] if isinstance(got, list) else []
     except _oa._Refused as exc:
         return _oa._refusal(str(exc))
-    return {"ok": True, "decision": decision, "invited": len(invited), "emails": invited[:MAX_NAMED],
+    named, more = first_names(invited, MAX_NAMED)
+    return {"ok": True, "decision": decision, "invited": len(invited), "emails": named, "more": more,
             "note": "They see it under Needs you. No message went out."}
 
 

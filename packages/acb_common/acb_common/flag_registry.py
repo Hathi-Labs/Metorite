@@ -3178,15 +3178,6 @@ class FlagRegistry(BaseSettings):
     # Spec: proactive_reach.md section 20.4. Fence: test_reach_settings_r8.py.
     reach_settings_orgs: str = ""
 
-    # WN-6 (task 7157): WHATSAPP_TEAM_INVITE_ORGS lists the org ids where an admin
-    # can invite the team to link WhatsApp, on the Members tab and from the chat.
-    # An invite is one bell row for the member, for 7 days. It sends no mail, no
-    # push and no WhatsApp message. `*` opens every org. Empty opens none, the
-    # default. The flip is the owner's. Reader: `gateway.routes.whatsapp_channel.
-    # flags.team_invite_on`. A SIGHUP reload applies a change. Spec:
-    # proactive_reach.md section 20.7. Fence: test_whatsapp_team_r8.py.
-    whatsapp_team_invite_orgs: str = ""
-
     # `salesforce_health_orgs` (DIG-6d, task 5257, email_app_master_plan.md
     # §24.2c) lists the organization ids whose Salesforce store the hourly
     # health check reads, with a comma between ids, or `*`. Empty: off, the
@@ -4314,6 +4305,15 @@ class FlagRegistry(BaseSettings):
     # (`work_plan.md` §6 D4). Fences: tests/unit/test_wa_reauth.py and
     # tests/unit/test_wa_reauth_r8.py.
     whatsapp_reauth_orgs: str = ""
+
+    # WN-6 (task 7157): WHATSAPP_TEAM_INVITE_ORGS lists the org ids where an admin
+    # can invite the team to link WhatsApp, on the Members tab and from the chat.
+    # An invite is one bell row for the member, for 7 days. It sends no mail, no
+    # push and no WhatsApp message. `*` opens every org. Empty opens none, the
+    # default. The flip is the owner's. Reader: `gateway.routes.whatsapp_channel.
+    # flags.team_invite_on`. A SIGHUP reload applies a change. Spec:
+    # proactive_reach.md section 20.7. Fence: test_whatsapp_team_r8.py.
+    whatsapp_team_invite_orgs: str = ""
 
     # FO-62 (workflows_app.md section 16.6, task 4476): the orgs whose workflow
     # step `http.request` calls only a host on the list of the org. An empty

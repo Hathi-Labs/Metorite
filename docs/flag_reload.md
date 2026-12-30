@@ -2414,19 +2414,6 @@ orchestrator the chat tools `reach_get_preferences` and `reach_set_preferences`
 Its one reader is `gateway.reach.flags.settings_allowed`, and a reload applies at
 the next call. The owner approves the flip, `enforcement-flip`.
 
-`WHATSAPP_TEAM_INVITE_ORGS` lets an admin of each listed org invite the team to link
-WhatsApp (`proactive_reach.md` §20.7, WN-6, task 7157). It shows the section
-"WhatsApp for the team" on the Members tab, and it gives the orchestrator the chat tools
-`whatsapp_team` and `invite_to_whatsapp`. An invite is one bell row of the member for 7
-days, and it sends no message. `*` lists every org, and the default is empty. Empty
-answers 404 on `/admin/whatsapp-team`, and it hides each open invite. Set it on the
-gateway and on the orchestrator. Also set `REACH_SETTINGS_ORGS`,
-`WHATSAPP_ASSISTANT_ORGS` and the number of the WhatsApp chat first, or an invite
-answers 409.
-
-Its one reader is `gateway.routes.whatsapp_channel.flags.team_invite_on`, and a reload
-applies at the next call. The owner approves the flip, `enforcement-flip`.
-
 `SALESFORCE_HEALTH_ORGS` turns on the hourly health check of the Salesforce
 store (`email_app_master_plan.md` §24.2c, DIG-6d, task 5257). For each listed
 org, the one job of `MAIL_HEALTH_ORGS` also reads the rows of the Salesforce
@@ -3493,6 +3480,19 @@ Its one reader is `gateway.routes.whatsapp.reauth.reauth_enabled`, and only the
 gateway reads it, so the env file of the edge does not need it. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`), after the owner
 preview of WA-C4b.
+
+`WHATSAPP_TEAM_INVITE_ORGS` lets an admin of each listed org invite the team to link
+WhatsApp (`proactive_reach.md` §20.7, WN-6, task 7157). It shows the section
+"WhatsApp for the team" on the Members tab, and it gives the orchestrator the chat tools
+`whatsapp_team` and `invite_to_whatsapp`. An invite is one bell row of the member for 7
+days, and it sends no message. `*` lists every org, and the default is empty. Empty
+answers 404 on `/admin/whatsapp-team`, and it hides each open invite. Set it on the
+gateway and on the orchestrator. Also set `REACH_SETTINGS_ORGS`,
+`WHATSAPP_ASSISTANT_ORGS` and the number of the WhatsApp chat first, or an invite
+answers 409.
+
+Its one reader is `gateway.routes.whatsapp_channel.flags.team_invite_on`, and a reload
+applies at the next call. The owner approves the flip, `enforcement-flip`.
 
 `WORKFLOW_HTTP_ALLOWLIST_ORGS` restricts the workflow step `http.request` to the
 allowed hosts of the org (`workflows_app.md` §16.6, FO-62, task 4476). For each
