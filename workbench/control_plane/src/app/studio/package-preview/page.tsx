@@ -49,6 +49,7 @@ import InstallConsent, { RunAsConsent } from "@/components/studio/InstallConsent
 import { runAsConsentOn } from "@/lib/studio/installConsent";
 import { objectLabels } from "@/lib/studio/installWords";
 import { INSTALL_WORDS_ON } from "@/lib/studio/installWordsFlag";
+import { SHARE_ON } from "@/lib/studio/shareFlag";
 import PackageLifetimeBar from "@/components/studio/PackageLifetimeBar";
 import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
@@ -183,7 +184,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
   const ownerBar = controls.owner ? (
     <>
       {INSTALL_WORDS_ON && <AppInstallBar pkg={pkg} purpose={detail.data?.purpose} labels={objectLabels(detail.data?.objects ?? [])} />}
-      <AppAccessButton pkg={pkg} name={detail.data?.name ?? ""} />
+      <AppAccessButton pkg={pkg} name={detail.data?.name ?? ""} app={{ purpose: detail.data?.purpose, labels: objectLabels(detail.data?.objects ?? []) }} />
       <Button variant="secondary" size="sm" icon="Code" href={buildHref(pkg)}>Open in Studio IDE</Button>
       <DeletePackageButton id={pkg} onDeleted={onDeleted} />
     </>
@@ -217,7 +218,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
       <Shell title={detail.data.name} actions={ownerBar}>
         {draftLine}
         {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
-        {INSTALL_WORDS_ON ? null : controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
+        {INSTALL_WORDS_ON || SHARE_ON ? null : controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
         <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
         <EmptyState icon="PackageOpen" message={controls.owner
           ? "This app has no object yet. Ask Mira to add one, then publish it." : VIEWER_NO_OBJECT} />
@@ -244,7 +245,7 @@ function Records({ pkg, objectName, scope }: { pkg: string; objectName: string |
       {draftLine}
       {controls.owner ? <AppConnectCard pkg={pkg} /> : null}
       {INSTALL_WORDS_ON ? null : <PackageLifetimeBar pkg={pkg} />}
-      {INSTALL_WORDS_ON ? null : controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
+      {INSTALL_WORDS_ON || SHARE_ON ? null : controls.owner ? <InstallConsent pkg={pkg} scope="org" /> : null}
       <RunAsConsent pkg={pkg} scope={scope} onDone={rereadNeeds} />
       {hidden ? (
         <EmptyState icon="Lock" message={seesNothing(controls, detail.data.objects) ? readOnlyWords({ ...controls, objects: detail.data.objects }) : hiddenWords(controls, object.name)} />

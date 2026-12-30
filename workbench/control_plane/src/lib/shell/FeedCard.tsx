@@ -814,7 +814,7 @@ export function FeedColumn({
             </div>
             {/* One surface per group, a row per card (owner, 2026-11-01:
                 optimise My Day). The rows part with a hairline. */}
-            <div className="flex flex-col divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card glass:rounded-[16px] glass:border-transparent glass:glass-raised">{group.cards.map((c) => drawCard(c, group.id === OVERDUE_GROUP))}</div>
+            <div className="flex flex-col divide-y divide-border/60 glass:divide-(color:--row-line) overflow-hidden rounded-xl border border-border bg-card glass:rounded-[16px] glass:border-transparent glass:glass-raised">{group.cards.map((c) => drawCard(c, group.id === OVERDUE_GROUP))}</div>
             {followUps.at === group.id && followUps.folded > 0 ? (
               <div className="flex justify-center pt-1">
                 <Button
@@ -878,7 +878,7 @@ export function FeedColumn({
               </span>
             </Button>
             {laterOpen ? (
-              <div id="feed-later-cards" className="mt-2 flex flex-col divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card glass:rounded-[16px] glass:border-transparent glass:glass-raised">
+              <div id="feed-later-cards" className="mt-2 flex flex-col divide-y divide-border/60 glass:divide-(color:--row-line) overflow-hidden rounded-xl border border-border bg-card glass:rounded-[16px] glass:border-transparent glass:glass-raised">
                 {later.cards.map((c) => drawCard(c))}
               </div>
             ) : null}

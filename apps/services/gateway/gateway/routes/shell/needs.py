@@ -1684,22 +1684,83 @@ async def _link_attention(user: UserContext) -> list[Item] | None:
     return [_link_row(d) for d in await mcp_registry.link_down_rows(org)]
 
 
+# ── Integrations: an API connection that needs an admin (FLOW-6) ───────────
+#
+# integrations_console.md §3.11.5, task 5245. The same source and the same
+# holders of `integrations:manage`. ONE row for each API connection that reads
+# `reconnect` or `more_access`, kind `connection_attention`. The rule is
+# `connect.attention`, which the console reads too.
+#
+# **One item until the state changes.** The id is
+# `integrations:api:<name>:<state>`. A row that is well again, or that an
+# admin disconnected, gives no item. ⚠️ `at` is None on purpose: a token
+# refresh writes `updated_at` each hour, so a date would move while the state
+# stays, and the row stores no time of the change.
+#
+# The source writes no SQL (`api_connections.attention_rows`, one
+# `tenant_session(org)`). The org comes from the session (R5). The flags:
+# `API_CONNECTIONS_ORGS` and `API_RECONNECT_ORGS` (dark by default). With
+# either off, the part reads nothing. It does not ride the Studio flags.
+# Fence: `TestTheApiConnectionBell` in `tests/unit/test_shell_needs.py`, and
+# `test_flow6_*` in `tests/unit/test_api_connect_r8.py` (R8).
+
+#: What each reason code needs, in words. The reasons come in the order of the
+#: states, so the first one belongs to the state of the title.
+_API_NEED = {
+    "token_refused": "It needs a new sign-in.",
+    "operations_changed": "Its actions changed, so an admin must approve them again.",
+    "missing_scope": "Some of its actions need more access.",
+    "new_operations": "Some of its actions need more access.",
+}
+_API_NEED_ELSE = "It does not work now."
+#: Where an API with no deep link opens: its row in the list.
+CONNECTIONS_HREF = "/integrations?view=connections"
+
+
+def _api_row(found: Any) -> Item:
+    from gateway.connections.api import connect
+
+    more = found.state == connect.ATTENTION_MORE_ACCESS
+    return _item(id=f"integrations:api:{found.name}:{found.state}", app="integrations",
+                 kind="connection_attention",
+                 title=(f"Give {found.label} more access" if more
+                        else f"Connect {found.label} again"),
+                 detail=_API_NEED.get(next(iter(found.reasons), ""), _API_NEED_ELSE),
+                 href=connect.connect_href(found.name) or CONNECTIONS_HREF, at=None)
+
+
+async def _api_attention(user: UserContext) -> list[Item] | None:
+    """The API connections of the bell, or ``None`` when the part is dark for
+    the org."""
+    from acb_common.api_connections_flag import api_connections_allowed, api_reconnect_allowed
+
+    org = str(getattr(user, "organization_id", None) or "")
+    if not (api_connections_allowed(org) and api_reconnect_allowed(org)):
+        return None
+    from gateway.routes import api_connections
+
+    return [_api_row(r) for r in await api_connections.attention_rows(org)]
+
+
 async def _integrations(user: UserContext) -> Found:
-    """The `integrations` source: the asks (WS-STU I8b-1b) and the link rows
-    (LCJ-5). Each part keeps its own flags. The source reads ``absent`` only
-    when both parts are dark, so a holder on neither flag sees no change."""
+    """The `integrations` source: the asks (WS-STU I8b-1b), the link rows
+    (LCJ-5) and the API connections (FLOW-6). Each part keeps its own flags.
+    The source reads ``absent`` only when every part is dark, so a holder on
+    no flag sees no change."""
     try:
         asks: Found | None = await _connection_asks(user)
     except SourceAbsent:
         asks = None
     links = await _link_attention(user)
-    if asks is None and links is None:
+    apis = await _api_attention(user)
+    if asks is None and links is None and apis is None:
         raise SourceAbsent("no part of the integrations source is on for the org")
-    if not links:
+    down = [*(links or []), *(apis or [])]
+    if not down:
         return asks if asks is not None else Found([], 0, capped=False)
-    items = list(asks.rows if asks is not None else []) + links
+    items = list(asks.rows if asks is not None else []) + down
     shown = _sort(items)[:PER_APP]
-    return Found(shown, (asks.total if asks is not None else 0) + len(links),
+    return Found(shown, (asks.total if asks is not None else 0) + len(down),
                  capped=(asks is not None and asks.capped) or len(items) > PER_APP)
 
 
@@ -2231,6 +2292,7 @@ register(Provider("email", ("email",), _email, frozenset({"needs_reply"}),
 # right `integrations:manage` (`permission`). The two flags live inside.
 # LCJ-5: the same source gives the link rows that need an admin
 # (`_integrations`), under the same gate and right, with their own two flags.
+# FLOW-6: so do the API connections that need an admin.
 register(Provider("integrations", ("integrations",), _integrations,
                   CONNECTION_ASK_KINDS | CONNECTION_ATTENTION_KINDS,
                   permission=CONNECT_RIGHT))

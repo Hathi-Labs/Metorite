@@ -79,6 +79,7 @@ copy the word from the pictures.
 | 22 | The search shortcut | ⌘K on macOS and iPadOS, Ctrl+K on Windows and Linux, from the platform. No badge on a touch-only phone. The `$$ + K` in the light mockup is a fault of the picture. Withdrawn with the Aroh header: the shell bar is Metorite's (AROH-11c) |
 | 23 | Landmarks and keyboard | Home's Needs you and Your apps are each a `<section aria-labelledby>`. The skip link and the roving sidebar list are withdrawn: the shell is Metorite's (AROH-11b) |
 | 24 | Icons (2026-12-28, task 7015) | **The same icons as Metorite:** the Lucide outline glyphs, in the sizes, the strokes and the colour rules of Metorite. Ishaan, 28 Dec 2026: "can we use the same icon packs Metorite uses on Aroh? I see the Aroh icon packs are bold and coloured, and they are not really looking good. Metorite is looking nice." It replaces decisions 10 and 17, and the glyph colour of decision 20 |
+| 25 | Lines (2026-12-29, task 7095) | **No line round a card, a panel or a list.** Ishaan, 29 Dec 2026: "can we better this ui, these thin lines", then "okay lets go ahead with option b". The sidebar, the title bar, the rails and the page are one ground. Only the cards and the chat stand out, by a white surface and a soft shadow. It replaces the card line of decision 18. The page is a step darker, so a card is easy to see. A control keeps its edge. Step 2 of the task puts the content of a page with no card on one. **Aroh only.** Vijay, 29 Dec 2026: "No, keep Metorite as it is". Each edge rule names the brand inside `:where`, and `brandLayer.test.ts` holds it. |
 
 ## 3. Colour
 
@@ -86,14 +87,14 @@ copy the word from the pictures.
 
 | Role | Dark | Light |
 |---|---|---|
-| Background (the page behind everything) | `#080E0C` | `#F7F9F7` warm off-white, never pure white |
-| Sidebar | `#080E0C` (the background) | `#F0F4F1`, with a clear divider |
-| Surface (cards) | `#111B17` | `#FFFFFF` |
+| Background (the page behind everything) | `#080E0C` | `#F0F4F1` warm off-white, never pure white (was `#F7F9F7`, decision 25) |
+| Sidebar | `#080E0C` (the background) | `#F0F4F1` (the background, decision 25) |
+| Surface (cards) | `#16231D` (was `#111B17`, decision 25) | `#FFFFFF` |
 | Elevated (a raised card, a menu, a hover) | `#1B2A22` | `#FFFFFF` plus a soft shadow |
 | Primary text | `#F1F5F2` | `#17211C` |
 | Secondary text | `#A3B3AA` | `#47544D` (was `#59665F`, decision 18) |
-| Border (cards, dividers) | `#263B30` | `#C2CEC5` (was `#DFE7E1`, decision 18) |
-| Control edge (input, select, checkbox, toggle) | `#647A6F` (3.8 on `#111B17`, 3.3 on `#1B2A22`) | `#7E8C83` (3.5 on white), for WCAG 1.4.11 |
+| Divider (inside a surface only, decision 25) | `#27352E` | `#DFE6E1` |
+| Control edge (input, select, checkbox, toggle) | `#647A6F` (3.5 on `#16231D`, 3.3 on `#1B2A22`) | `#7E8C83` (3.5 on white, 3.2 on `#F0F4F1`), for WCAG 1.4.11 |
 | Active row text and icon | `#35D68A` | `#065C3C`, weight 600 (decision 21) |
 | Primary (active state, main button) | `#35D68A` emerald | `#087A50` deep forest |
 | Text on primary | `#080E0C` | `#FFFFFF` |
@@ -105,15 +106,15 @@ copy the word from the pictures.
 
 | Pair | Ratio |
 |---|---|
-| `#F1F5F2` on `#080E0C` / `#111B17` / `#1B2A22` | 17.7 / 16.0 / 13.6 |
-| `#A3B3AA` on `#111B17` / `#1B2A22` | 8.0 / 6.8 |
-| `#35D68A` on `#111B17` | 9.3 |
+| `#F1F5F2` on `#080E0C` / `#16231D` / `#1B2A22` | 17.7 / 14.8 / 13.6 |
+| `#A3B3AA` on `#16231D` / `#1B2A22` | 7.4 / 6.8 |
+| `#35D68A` on `#16231D` | 8.6 |
 | `#080E0C` on `#35D68A` (dark button) | 10.3 |
-| `#17211C` on `#F7F9F7` | 15.6 |
-| `#47544D` on `#FFFFFF` / `#F7F9F7` / `#F0F4F1` | 7.9 / 7.5 / 7.2 |
-| `#7E8C83` (control edge) on `#FFFFFF` | 3.5 |
+| `#17211C` on `#F0F4F1` | 14.9 |
+| `#47544D` on `#FFFFFF` / `#F0F4F1` | 7.9 / 7.2 |
+| `#7E8C83` (control edge) on `#FFFFFF` / `#F0F4F1` | 3.5 / 3.2 |
 | `#065C3C` on `#FFFFFF` (active row) | 8.1 |
-| `#087A50` on `#FFFFFF` / `#F7F9F7` | 5.4 / 5.1 |
+| `#087A50` on `#FFFFFF` / `#F0F4F1` | 5.4 / 4.8 |
 | `#FFFFFF` on `#087A50` (light button) | 5.4 |
 
 Three rules follow from the numbers:
@@ -174,10 +175,30 @@ and never a glow. Use dark neutral surfaces with restrained emerald.
 - **Spacing:** an 8 px system (4 for the tightest gap, then 8, 16, 24, 32,
   48). There is clearly more space between sections than inside them (the
   mockups use about 32 px between sections).
-- **Borders:** 1 px, thin and subtle. No glowing outline.
-- **Shadows:** dark mode uses almost none. It uses a lighter surface step for
-  depth. Light mode uses very soft shadows, for example
-  `0 1px 2px rgb(23 33 28 / .04), 0 8px 24px -12px rgb(23 33 28 / .10)`.
+- **Lines (decision 25):** a line has one of three jobs, and each job has its
+  own token.
+  - `--surface-edge` goes round a card, a panel or a list. It is clear. A
+    forced-colours page draws it, so write `transparent` and never `none`.
+  - `--border` divides the parts inside one surface. It is faint. `--row-line`
+    (the rows of My Day and of the mail list) and `--frame-line` (a title bar,
+    a rail) are clear.
+  - `--input` is the edge of a field, a checkbox and a tick. It keeps 3:1. A
+    choice button that is not chosen has a soft fill and its words, with no
+    edge. The chosen one has the accent edge.
+  - A menu, the Ask bar and a sidebar that peeks float, so each keeps a hair
+    of an edge.
+- **One ground:** the sidebar, the title bar, the rails and the page have no
+  panel. Text on the bare ground is for heads, tabs and filters. The content
+  of a page sits on a card.
+- **Shadows:** a card stands out by its tone and a soft shadow. Light mode uses
+  `0 1px 3px rgb(23 33 28 / .06), 0 12px 30px -12px rgb(23 33 28 / .18)`. Dark
+  mode uses a lighter surface step and a faint light on the top edge.
+- **No page rule:** a page sets no edge of its own. The tokens and the block
+  "The edges of the page" in `globals.css` hold every rule. Fence for the
+  tokens and the block: `src/lib/brandLayer.test.ts`. No test reads each page,
+  so for a page this rule is advisory.
+- **The operator console** keeps its own page, card and line for now. A digest in
+  the same test holds them.
 - **Icons: Lucide, the same as Metorite** (decision 24). `lib/icons.tsx` is the
   one icon seam, and it reads no brand. Each brand draws the same glyph, stroke
   and size.

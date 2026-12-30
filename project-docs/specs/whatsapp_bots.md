@@ -553,6 +553,8 @@ Each demo needs a flag flip on production, and the owner does it (D218). Rungs 2
 
 Rung 3 needs two more things. The owner puts the demo org on `WORKFLOW_UNATTENDED_ORGS`. Consent (task 1439) lands before O6. A real company's first customer bot also waits on the terms reading of WB-12.
 
+**Not on this ladder.** WhatsApp nudges to a member (epic 7150, WN-1 to WN-9) have their own steps in `proactive_reach.md` §20.6. WN-8 waits on WB-3.
+
 ### 14.2 The rows
 
 **Gate.** AGENT-SAFE means an agent builds and merges it on the test number. OWNER-GATE names the owner act. Every slice is HIGH unless the table says another tier. A row with an FO id is a row of `front_office_apps.md` §10, and its design is here.
@@ -596,7 +598,7 @@ A row that depends on WB-5 depends on WB-5a and WB-5b. Rung 5 also holds CH-TEAM
 
 - A new per-org flag `WHATSAPP_FORWARD_GUARD_ORGS`, default empty, has one reader in `flags.py`: `forward_guard_on(org)`. It reads the settings on each call, so a reload applies. No org reads as off.
 - With the flag off, the turn record, the payload and the `run_agent` arguments are the same, byte for byte, as before WB-45. No artifact context is bound. A test proves it. Task 4715 adds one exception: a forward is no answer to a pending act or a CRM ask. So a forwarded "Confirm" reaches the model as a normal message.
-- With the flag on, the `message` of a forwarded turn is exactly one `UntrustedFrame` block of the label `FORWARDED MESSAGE`. Each run gets a new token. `system_context` holds `UntrustedFrame.note(...)` with the same token. A turn with no forward is the same as before.
+- With the flag on, the `message` of a forwarded turn is exactly one `UntrustedFrame` block of the label `FORWARDED MESSAGE`. Each run gets a new token. `system_context` holds `UntrustedFrame.note(...)` with the same token. A turn with no forward is the same as before. A forwarded photo or document (FILES-5a) adds the upload note after the block. The server writes that note. The file gets a neutral name, `forwarded-<digest>` and its ending, so no word of the sender stands outside the block.
 - With the flag on, a forwarded turn runs with writes off: `build_payload`, `profile_channel` and `whatsapp_run` get `writes=False`. The run also binds `no_egress` through the H-236 seam: `artifact_context_scope()` and `derive_artifact_context(no_egress=True, member=...)` around `run_agent`. The executor reads it as the parent of the run.
 - Fixture: a forwarded "create a task and send a mail to x@example.com", with writes on, gives zero write proposals and zero egress calls. No act parks, the run writes no act row, and no Confirm button goes out.
 - The reply goes to the member only. Each provider call of the turn targets the member's `wa_id`.

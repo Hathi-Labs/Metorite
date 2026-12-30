@@ -76,8 +76,8 @@ WITHHELD_TOOLS: frozenset[str] = frozenset({
     "load_design_system", "load_artifact_kit",
     # a file shows as a web download card, and an upload is a web upload
     "write_artifact", "share_artifact", "read_attachment",
-    # WS-VOX VOX-3: it reads a web upload of this chat, and a WhatsApp chat
-    # gets no media until WAC-5.
+    # WS-VOX VOX-3: it reads a file of this chat, as read_attachment does. Both
+    # come back for a run with files (FILE_READER_TOOLS).
     "analyze_image",
     # a background run posts its answer into the web chat thread
     "call_agent_background",
@@ -98,6 +98,10 @@ WITHHELD_TOOLS: frozenset[str] = frozenset({
     "map_route",
 })
 
+#: FILES-5a (spec §20.2): the two readers of a file of the chat. A run of an org
+#: on ``WHATSAPP_BOT_FILES_ORGS`` gets them back (:attr:`WhatsAppRun.files`).
+FILE_READER_TOOLS: frozenset[str] = frozenset({"read_attachment", "analyze_image"})
+
 #: The WhatsApp form of each web delivery tool (WS-47 parity, 2026-10-19).
 #: The AG-UI map: what a WhatsApp member gets where the web chat shows the
 #: tool's element, or "none" with the reason. ``WITHHELD_TOOLS`` is exactly
@@ -115,8 +119,10 @@ WHATSAPP_FORMS: dict[str, str] = {
     "load_artifact_kit": "none: whatsapp_ui draws in the one look",
     "write_artifact": "none: no file card. A PDF goes as whatsapp_ui kind document",
     "share_artifact": "whatsapp_ui kind link to a page of app.metorite.com",
-    "read_attachment": "none: the bot reads text and taps only. Media is WAC-5",
-    "analyze_image": "none: media is WAC-5",
+    "read_attachment": "the same tool, for a photo or a document that the member sends, "
+                       "in an org on WHATSAPP_BOT_FILES_ORGS (FILES-5a). Else none",
+    "analyze_image": "the same tool, for a photo that the member sends, in an org on "
+                     "WHATSAPP_BOT_FILES_ORGS (FILES-5a). Else none",
     "call_agent_background": "none: one reply a message. A long job sends whatsapp_ui "
                              "kind working first",
     "make_document": "whatsapp_ui kind document, the same PDF (WAC-12)",
@@ -231,6 +237,9 @@ class WhatsAppRun:
     #: shared room. Only ``bot_run`` sets it, from the server's read of the
     #: thread. ``egress.own_whatsapp_reads`` asks it.
     own_thread: bool = False
+    #: FILES-5a: the run gets :data:`FILE_READER_TOOLS` back. Only ``bot_run``
+    #: sets it, from ``whatsapp_channel.flags.files_enabled``.
+    files: bool = False
 
 
 _RUN: ContextVar[WhatsAppRun | None] = ContextVar("whatsapp_run", default=None)
@@ -244,6 +253,7 @@ def whatsapp_run(agent: str, *,
                  writes: bool = False,
                  document: Callable[[dict[str, Any]], Awaitable[bytes]] | None = None,
                  own_thread: bool = False,
+                 files: bool = False,
                  ) -> Iterator[WhatsAppRun]:
     """Open the WhatsApp profile for the run of *agent* in this context.
 
@@ -251,10 +261,12 @@ def whatsapp_run(agent: str, *,
     copy the context, so they see the profile too. Closing it restores the
     value it found. *writes* lets the run park one write (WAC-4), and one
     egress call after an untrusted answer (WAC-P4). *own_thread* says that no
-    other person reads the thread (task 6815). It defaults to False.
+    other person reads the thread (task 6815). It defaults to False. *files*
+    gives the run the readers of a file of the chat (FILES-5a).
     """
     run = WhatsAppRun(agent=agent, views=views, org=org, notify=notify,
-                      writes=writes, document=document, own_thread=own_thread is True)
+                      writes=writes, document=document, own_thread=own_thread is True,
+                      files=files is True)
     token = _RUN.set(run)
     try:
         yield run

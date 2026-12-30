@@ -304,6 +304,7 @@ seat('--status shows the loop, and says that nothing starts while FORGE_ORGS is 
   f.set({ sync: { status: 403 } });
   f.run(['watch', '--on']);
   await until(() => /refused this machine/.test(f.run(['watch', '--status', '--json']).json.state), 20000);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.home, 'watch', 'status.json'), 'utf8')).refused, 'later', 'the page reads it');
   forgetRunner();
   assert.doesNotMatch(f.run(['watch', '--status']).out, /A runner token is saved/);
 }, { folder: false });
