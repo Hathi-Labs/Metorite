@@ -13,8 +13,10 @@ import { bindIdentity } from "@/lib/dataCache";
 import { milestoneFlagOn, setMilestoneFlag } from "@/lib/planFlag";
 
 import type { PlanRead } from "../lib/api";
+import { type RowNode, returnFocus, returnPlace, returnTarget } from "../lib/focusReturn";
+import { askPlanFlag } from "../lib/milestoneProbe";
 import {
-  FLAG_OFF_DETAIL, openLooseTasks, probePlan, readPlanFlag, serverField, undoToast,
+  FLAG_OFF_DETAIL, flagFromTypes, openLooseTasks, probePlan, readPlanFlag, serverField, undoToast,
 } from "../lib/planView";
 import { MilestoneDialog } from "./MilestoneDialog";
 import { useMorePlanPages, useTick, PlanCanvas } from "./PlanCanvas";
@@ -27,6 +29,7 @@ const fake = vi.hoisted(() => ({
   api: {} as Record<string, ReturnType<typeof vi.fn>>,
   resources: {} as Record<string, Record<string, unknown>>,
   plan: {} as Record<string, unknown>,
+  reads: {} as Record<string, () => Promise<unknown>>,
 }));
 
 vi.mock("react", async (original) => ({
@@ -36,7 +39,8 @@ vi.mock("react", async (original) => ({
 vi.mock("@/components/ui/Toast", () => ({ useToast: () => ({ show: (t: unknown) => fake.toasts.push(t) }) }));
 vi.mock("@/components/UndoProvider", () => ({ useUndo: () => ({ record: () => {}, undoEntry: async () => {} }) }));
 vi.mock("@/lib/useCachedResource", () => ({
-  useCachedResource: (key: string | null) => {
+  useCachedResource: (key: string | null, fetcher: () => Promise<unknown>) => {
+    if (key) fake.reads[key] = fetcher;
     const hit = Object.entries(fake.resources).find(([part]) => key?.includes(part));
     return { data: undefined, error: null, loading: false, refresh: () => {}, ...(hit?.[1] ?? {}) };
   },
@@ -253,6 +257,7 @@ describe("9 — a second tick is kept", () => {
     fake.api.task = vi.fn(async (id: string) => ({ id, title: id, project_id: "p", status_id: "o", subtasks: null }));
     fake.api.statuses = vi.fn(async () => ({ rows: [{ id: "o", category: "todo" }, { id: "d", category: "done" }] }));
     fake.api.patchTask = vi.fn(async () => ({}));
+    fake.api.relations = vi.fn(async () => ({ progress: { done: 0, total: 0 } }));
     const hook = mount(() => useTick(() => {}));
     const a = hook.now().tick("a", false);
     const b = hook.now().tick("b", false);
@@ -276,9 +281,9 @@ describe("P3", () => {
     expect(hook.now().rows.map((t) => t.id)).toEqual(["a", "b"]);
     expect(fake.api.projectPlan).toHaveBeenCalledTimes(2);
   });
-  it("asks the flag with no tree and through the one cache", () => {
+  it("asks the flag through the one cache", () => {
     const probe = read("app/projects/lib/milestoneProbe.ts");
-    expect(probe).not.toContain("projectsApi.tree");
+    expect(probe).toContain('await read(projectsKey("tree"), () => projectsApi.tree())');
     expect(probe).toContain("useCachedResource(wanted ? FLAG_KEY : null, askPlanFlag)");
   });
   it("does not read a task title as a field", () => {
@@ -293,5 +298,161 @@ describe("P3", () => {
     const page = read("app/projects/page.tsx");
     expect(page).toContain("const planActs = planOn && !archiveBarNow;");
     expect(page).not.toMatch(/onPutInMilestone=\{planOn/);
+  });
+});
+
+const drawTree = (archived: boolean, milestones: unknown[]) => {
+  fake.plan = { data: { on: true, plan: planRead({ milestones: milestones as never }) }, error: null, refresh: () => {} };
+  return mount(() =>
+    PlanCanvas({
+      projectId: "p", projectName: () => "P", archived, onOpenTask: () => {},
+      onNewMilestone: () => {}, onPut: () => {},
+    }),
+  ).now();
+};
+const section = (tree: unknown) =>
+  find(tree as never, (el) => typeof el.type === "function" && "milestone" in el.props)[0];
+const markup = async (tree: unknown) => {
+  const { renderToStaticMarkup } = await vi.importActual<typeof import("react-dom/server")>("react-dom/server");
+  const el = section(tree);
+  let html = "";
+  mount(() => {
+    html = renderToStaticMarkup((el.type as (p: unknown) => any)(el.props)); // eslint-disable-line @typescript-eslint/no-explicit-any
+  });
+  return html;
+};
+
+describe("B — an archived project shows the tasks of a milestone", () => {
+  const paramsOf = async (archived: boolean) => {
+    fake.reads = {};
+    fake.api.tasks = vi.fn(async () => ({ rows: [], total: 0 }));
+    fake.api.statuses = vi.fn(async () => ({ rows: [] }));
+    await markup(drawTree(archived, [milestone]));
+    await fake.reads[Object.keys(fake.reads).find((key) => key.includes("plan-tasks"))!]();
+    return fake.api.tasks.mock.calls[0][0];
+  };
+  it("asks for the archived tasks there", async () => {
+    expect((await paramsOf(true)).include_archived).toBe(true);
+  });
+  it("asks for no archived task on a live project", async () => {
+    expect((await paramsOf(false)).include_archived).toBeUndefined();
+  });
+});
+
+describe("C — a tick with open subtasks asks first", () => {
+  it("reads the count from the relations and writes nothing before the answer", async () => {
+    fake.api.task = vi.fn(async () => ({ id: "a", title: "A", project_id: "p", status_id: "o" }));
+    fake.api.statuses = vi.fn(async () => ({ rows: [{ id: "o", category: "todo" }, { id: "d", category: "done" }] }));
+    fake.api.relations = vi.fn(async () => ({ progress: { done: 1, total: 3 } }));
+    fake.api.patchTask = vi.fn(async () => ({}));
+    const hook = mount(() => useTick(() => {}));
+    void hook.now().tick("a", false);
+    await settle();
+    expect((hook.now().dialog as { props: { open: number } }).props.open).toBe(2);
+    expect(fake.api.patchTask).not.toHaveBeenCalled();
+  });
+});
+
+describe("E — a child with subtasks says so", () => {
+  it("draws the count chip of a board card", async () => {
+    fake.resources = {
+      "plan-tasks": { data: { rows: [{ id: "t", title: "Paint", status_id: "s", due_at: null, subtasks: { done: 1, total: 3 } }], total: 1 } },
+      "plan-lanes": { data: { rows: [] } },
+    };
+    const html = await markup(drawTree(false, [milestone]));
+    expect(html).toContain("1/3");
+    expect(html).toContain("No date");
+    expect(html).toContain('data-task-row="t"');
+  });
+});
+
+/** A small stand-in for the rows of a list. */
+function rows(ids: string[]) {
+  const page = { focused: null as null | object };
+  const list = {
+    isConnected: true,
+    ids,
+    querySelectorAll: () => list.ids.map(row),
+    querySelector: (selector: string) => {
+      const id = /="(.*)"/.exec(selector)?.[1] ?? "";
+      return list.ids.includes(id) ? row(id) : null;
+    },
+  };
+  const made = new Map<string, RowNode & { id: string }>();
+  function row(id: string): RowNode & { id: string } {
+    if (!made.has(id)) {
+      made.set(id, {
+        id, isConnected: true, tagName: "LI", parentElement: list,
+        getAttribute: () => id, matches: () => true, setAttribute: () => {},
+        querySelector: () => null, querySelectorAll: () => [],
+        focus() { page.focused = this; },
+      } as unknown as RowNode & { id: string });
+    }
+    return made.get(id)!;
+  }
+  const root = { querySelector: list.querySelector };
+  return { list, root, page, row };
+}
+
+describe("G — the focus goes back to the row", () => {
+  it("takes the row, then the next one, then the one before", () => {
+    const dom = rows(["a", "b", "c"]);
+    const place = returnPlace("b", dom.root);
+    expect(place.ids).toEqual(["b", "c", "a"]);
+    expect((returnTarget(place, dom.root) as { id: string } | null)?.id).toBe("b");
+    dom.list.ids = ["a", "c"];
+    expect((returnTarget(place, dom.root) as { id: string } | null)?.id).toBe("c");
+  });
+  it("gives it again when the row moves away", () => {
+    vi.useFakeTimers();
+    const dom = rows(["a", "b"]);
+    const body = { tagName: "BODY", isConnected: true };
+    const doc = {
+      body,
+      querySelector: dom.root.querySelector,
+      get activeElement() {
+        const at = dom.page.focused as { id?: string } | null;
+        return at && dom.list.ids.includes(at.id ?? "") ? at : body;
+      },
+    } as unknown as Document;
+    returnFocus(returnPlace("a", dom.root), doc);
+    vi.advanceTimersByTime(200);
+    expect((dom.page.focused as { id: string }).id).toBe("a");
+    dom.list.ids = ["b"];
+    vi.advanceTimersByTime(200);
+    expect((dom.page.focused as { id: string }).id).toBe("b");
+    vi.useRealTimers();
+  });
+  it("is wired at the dialog, the board, the list and the plan", () => {
+    const page = read("app/projects/page.tsx");
+    expect(page).toContain("returnFocus(putFrom.current);");
+    expect(page).toContain("onPut={openPutting}");
+    expect(read("app/projects/components/TaskBoard.tsx")).toContain("data-task-row={task.id}");
+    expect(read("app/projects/components/TaskList.tsx")).toContain("data-task-row={task.id}");
+  });
+});
+
+describe("H — the flag costs no failed request", () => {
+  const types = (label: string) => ({ rows: [{ name: "Epic", label, is_system: true, is_epic: true }] });
+  it("reads the label of the built-in type", () => {
+    expect(flagFromTypes(types("Milestone").rows)).toBe(true);
+    expect(flagFromTypes(types("Epic").rows)).toBe(false);
+    expect(flagFromTypes([{ name: "Task", label: "Task" }])).toBeNull();
+  });
+  it("asks the types, and never the plan route", async () => {
+    bindIdentity("h@x.in", "org-h");
+    fake.api.tree = vi.fn(async () => ({ rows: [{ id: "n" }] }));
+    fake.api.types = vi.fn(async () => types("Epic"));
+    fake.api.projectPlan = vi.fn();
+    expect(await askPlanFlag()).toEqual({ on: false });
+    expect(fake.api.projectPlan).not.toHaveBeenCalled();
+  });
+});
+
+describe("I — one primary button on the empty tab", () => {
+  it("keeps New milestone secondary", () => {
+    const tree = drawTree(false, []);
+    const [button] = find(tree, (el) => el.props.children === "New milestone");
+    expect(button.props.variant).toBe("secondary");
   });
 });

@@ -61,6 +61,7 @@ function Row({
   title,
   done,
   due,
+  subtasks,
   readOnly,
   busy,
   onTick,
@@ -71,19 +72,21 @@ function Row({
   title: string;
   done: boolean;
   due: string | null;
+  subtasks?: { done: number; total: number };
   readOnly: boolean;
   busy: boolean;
   onTick: () => void;
   onOpen: (id: string) => void;
   onPut?: () => void;
 }) {
-  const chips = due
-    ? taskMeta({ dueAt: due, completedAt: done ? due : null }).filter((c) => c.key === "due")
-    : [];
+  // The same chips as a board card: the date, and "1/3" for its subtasks.
+  const chips = taskMeta({ dueAt: due, completedAt: done ? due : null, subtasks })
+    .filter((c) => c.key === "due" || c.key === "subtasks");
   return (
     <li
       className="flex min-h-9 items-center gap-2 border-b border-border px-2 py-1 last:border-0 hover:bg-muted"
       data-plan-task={title}
+      data-task-row={id}
     >
       <Button
         variant="ghost"
@@ -125,7 +128,10 @@ function Row({
         </Button>
       ) : null}
       <span className="shrink-0">
-        {chips.length ? <TaskMeta chips={chips} /> : <span className="text-[11px] text-muted-foreground">No date</span>}
+        <span className="flex items-center gap-1">
+          {chips.length ? <TaskMeta chips={chips} /> : null}
+          {due ? null : <span className="text-[11px] text-muted-foreground">No date</span>}
+        </span>
       </span>
     </li>
   );
@@ -152,7 +158,14 @@ export function useTick(after: () => void) {
         toast.show({ variant: "error", title: "This project has no status to move the task to." });
         return;
       }
-      if ((await subtasks.changeStatus(task, target.id, lanes, after)) === null) {
+      // D-PM-38: a single task read carries no subtask count, so the relations
+      // give it, as the card and its menu do. A failed read stops the tick.
+      let openCount: number | undefined;
+      if (!done) {
+        const { progress } = await projectsApi.relations(id);
+        openCount = Math.max(0, (progress?.total ?? 0) - (progress?.done ?? 0));
+      }
+      if ((await subtasks.changeStatus(task, target.id, lanes, after, openCount)) === null) {
         const patch = { status_id: target.id };
         const fresh = await projectsApi.patchTask(id, patch);
         taskUndo.edited(task, patch, fresh, {
@@ -245,18 +258,23 @@ function Milestone({
   milestone: m,
   projectId,
   readOnly,
+  archived,
   tick,
   onOpen,
 }: {
   milestone: PlanMilestone;
   projectId: string;
   readOnly: boolean;
+  /** An archived project: its tasks are archived too, so the read asks for them. */
+  archived: boolean;
   tick: Tick;
   onOpen: (id: string) => void;
 }) {
   const tasks = useCachedResource(
-    projectsKey("plan-tasks", { parent: m.id }),
-    () => projectsApi.tasks({ parent_task_id: m.id, page_size: 100 }),
+    projectsKey("plan-tasks", { parent: m.id, archived }),
+    () => projectsApi.tasks({
+      parent_task_id: m.id, page_size: 100, include_archived: archived || undefined,
+    }),
   );
   const lanes = useCachedResource(
     projectsKey(`plan-lanes/${m.project_id}`),
@@ -327,6 +345,7 @@ function Milestone({
                   title={task.title}
                   done={done}
                   due={task.due_at ?? null}
+                  subtasks={task.subtasks}
                   readOnly={readOnly || !lanesKnown}
                   busy={tick.busy.has(task.id)}
                   onTick={() => void tick.tick(task.id, done)}
@@ -420,7 +439,7 @@ export function PlanCanvas({
           <p className="text-sm text-muted-foreground">{MILESTONE_LINE}</p>
           {readOnly ? null : (
             <div className="flex flex-wrap items-center justify-center gap-2">
-              <Button size="sm" icon="Plus" onClick={onNewMilestone}>
+              <Button size="sm" variant="secondary" icon="Plus" onClick={onNewMilestone}>
                 New milestone
               </Button>
               {onMira ? (
@@ -434,7 +453,7 @@ export function PlanCanvas({
       ) : null}
 
       {open.map((m) => (
-        <Milestone key={m.id} milestone={m} projectId={projectId} readOnly={readOnly} tick={tick} onOpen={onOpenTask} />
+        <Milestone key={m.id} milestone={m} projectId={projectId} readOnly={readOnly} archived={readOnly} tick={tick} onOpen={onOpenTask} />
       ))}
 
       {!empty && !readOnly ? (
@@ -471,7 +490,7 @@ export function PlanCanvas({
           </Button>
           {closedOpen
             ? closed.map((m) => (
-                <Milestone key={m.id} milestone={m} projectId={projectId} readOnly={readOnly} tick={tick} onOpen={onOpenTask} />
+                <Milestone key={m.id} milestone={m} projectId={projectId} readOnly={readOnly} archived={readOnly} tick={tick} onOpen={onOpenTask} />
               ))
             : null}
         </div>

@@ -990,6 +990,7 @@ export function TaskBoard({
     // in the card's own action pill, which stays lit once the card is in the
     // selection. The card is full width at all times.
     <li
+      data-task-row={task.id}
       key={task.id}
       data-card
       data-agent-edge={agentLook.edge ?? undefined}

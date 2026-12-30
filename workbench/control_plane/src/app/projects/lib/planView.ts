@@ -55,6 +55,18 @@ export async function readPlanFlag(read: () => Promise<unknown>): Promise<boolea
 }
 
 /**
+ * The flag, as the types of a project tell it. The gateway sends the label
+ * "Milestone" for the built-in top-level type while the flag holds the org
+ * (`core.type_label`). `null` means these types do not tell.
+ */
+export function flagFromTypes(
+  types: readonly { name: string; label?: string | null; is_system?: boolean | null; is_epic?: boolean | null }[],
+): boolean | null {
+  const built = types.find((t) => t.is_system && t.is_epic);
+  return built?.label ? built.label !== built.name : null;
+}
+
+/**
  * Read the plan of a node. Only the flag-off 404 means off. Any other failure
  * is thrown: the caller does not know, and an unknown answer also hides every
  * part.
