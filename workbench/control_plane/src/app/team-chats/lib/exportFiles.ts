@@ -308,7 +308,7 @@ export function spokenCount(step: Pick<RunStep, "done" | "total">): string {
   return countLine({ done: Math.floor(step.done / quarter) * quarter, total: step.total });
 }
 
-export const KEEP_OPEN = "Keep this window open. If you close it, the rest of the files do not come in.";
+export const KEEP_OPEN = "Keep this window open. If you close it, the rest does not come in.";
 /** The wait has more than one cause, such as another file or a lost line. So the words name none. */
 export const WAITING = "Waiting to try again.";
 

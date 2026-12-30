@@ -219,6 +219,8 @@ On Aroh, there is no shell, and `infra.sh logs` does not show that line. Read `d
 
 **The file is too big.** Export the chat again and choose **Without media**. The limit is 30 MiB.
 
+On `TEAM_CHATS_FILES_ORGS`, the page opens the zip in the browser (`team_chats.md` §7.15.9). The limit of a zip is then 256 MB, and the steps say **Include media**. A photo or a file over 16 MB does not come in. When the run stops, bring in the same zip again. It sends only what is missing.
+
 **What does "4/5" mean?** A phone writes 4/5 for the 4th of May or for the 5th of April. The file does not say which. The page asks the admin to choose. The code is `date_order_unknown`.
 
 **The import timed out.** The import may have worked. The admin looks at the group list before a retry. A second try of a new group can make the group twice. See "The same group twice".

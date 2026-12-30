@@ -918,7 +918,8 @@ test.describe("the files of an export", () => {
     const run = await start(page, 3);
     run.door = () => "busy";
     await bringIn(page, 3);
-    const dialog = page.getByRole("dialog");
+    // By its name: a toast has the role of a dialog too.
+    const dialog = page.getByRole("dialog", { name: /Bring in a newer file/ });
     await expect(dialog.getByText(/Waiting to try again\./)).toBeVisible();
     // A press beside the window does not end it. Close does.
     await page.mouse.click(5, 5);
@@ -939,7 +940,13 @@ test.describe("the files of an export", () => {
       return route.fulfill({ status: 401, json: { error: "x" } });
     });
     await bringIn(page, 3);
+    const dialog = page.getByRole("dialog", { name: /Bring in a newer file/ });
+    await expect(dialog.getByText("You are signed out. 3 files are left. Sign in, and bring in the same file again.")).toBeVisible();
     await expect(page.getByText("the newest message")).toBeHidden({ timeout: 10_000 });
+    await dialog.getByRole("button", { name: "Done" }).click();
+    // The page itself has the words of a lost session, as after each other read.
+    await expect(page.getByRole("region", { name: "Messages of Dispatch" })).toHaveCount(0);
+    await expect(page.getByText(/sign in/i).first()).toBeVisible();
     expect(run.tries).toHaveLength(1);
   });
 
