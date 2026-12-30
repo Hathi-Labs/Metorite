@@ -59,7 +59,7 @@ MAX_CAP = 6
 #: kind of ``classes.REACH_CLASS`` that may reach has exactly one group, except
 #: the kinds of :data:`UNGROUPED`. Fence: ``test_reach_settings.py``.
 GROUPS: dict[str, tuple[str, ...]] = {
-    "email": ("needs_reply", "no_answer", "promise_due"),
+    "email": ("needs_reply", "no_answer", "promise_due", "email_notify"),
     "tasks": ("notification", "overdue", "due_today", "unblocked", "waiting_quiet",
               "stale_next", "absent_on_due", "colleague_out", "timer_soon"),
     "calendar": ("block_soon", "block_overlap", "day_overbooked", "no_plan_yet"),
