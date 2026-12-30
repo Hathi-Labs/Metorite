@@ -20,6 +20,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -64,6 +65,8 @@ class _FakeDB:
         # The write. Postgres does the merge; the fake only answers a value
         # of the right shape, so the route's answer can be read.
         base = self.row if isinstance(self.row, dict) else {}
+        if "pkey" not in p:
+            return _Result((base,))  # one change of `setup` (SH-12a)
         return _Result(({**base, p["pkey"]: json.loads(p["pval"])},))
 
 
@@ -749,3 +752,89 @@ class TestTeamDigestOpen:
     def test_the_put_never_takes_the_key(self, fake: _FakeDB) -> None:
         assert _put({"key": "team_digest_open", "value": True}).status_code == 422
         assert fake.sql == []
+
+
+class TestSetupOneChange:
+    """SH-12a: ``{key: "setup", change}`` merges one item. The R8 half proves
+    the merge. This half proves what the route refuses and what it sends."""
+
+    _AT = "2026-11-02T10:00:00Z"
+
+    def _change(self, **change: Any):
+        return _put({"key": "setup", "change": change})
+
+    @staticmethod
+    def _ahead(**delta: int) -> str:
+        return (datetime.now(UTC) + timedelta(**delta)).isoformat()
+
+    @pytest.mark.parametrize(("field", "item"), [
+        ("hidden_at", None), ("done_seen_at", None),
+        ("skipped", "first_project"), ("snoozed_until", "first_project"),
+    ])
+    @pytest.mark.parametrize("clear", [False, True])
+    def test_one_statement_writes_one_field(
+        self, fake: _FakeDB, field: str, item: str | None, clear: bool,
+    ) -> None:
+        value = None if clear else self._ahead(days=7)
+        change = {"field": field, "value": value} | ({"item": item} if item else {})
+        res = self._change(**change)
+        assert res.status_code == 200, res.text
+        inserts = [(s, p) for s, p in _writes(fake) if s.startswith("INSERT")]
+        [(sql, params)] = inserts
+        assert "ON CONFLICT (organization_id, user_id) DO UPDATE" in sql
+        assert "EXCLUDED" not in sql
+        assert (params["field"], json.loads(params["val"])) == (field, value)
+        assert params["uid"] == "ana@alpha.example"
+        assert params.get("item") == item
+        # A clear of an item, and each snooze, reach the other spellings of the address.
+        others = [s for s, _ in _writes(fake) if s.startswith("UPDATE")]
+        assert len(others) == (1 if item and (clear or field == "snoozed_until") else 0)
+
+    @pytest.mark.parametrize("change", [
+        {},
+        {"field": "hidden_at"},                              # no value
+        {"field": "skipped", "item": "first_project"},       # no value
+        {"field": "other", "value": None},
+        {"field": "hidden_at", "item": "first_project", "value": None},
+        {"field": "skipped", "value": None},                 # no item
+        {"field": "skipped", "item": "no_such_step", "value": None},
+        {"field": "snoozed_until", "item": "no_such_step", "value": None},
+        {"field": "skipped", "item": "first_project", "value": "2026-11-02T10:00:00"},
+        {"field": "hidden_at", "value": 5},
+        {"field": "hidden_at", "value": None, "extra": 1},
+        {"field": "snoozed_until", "item": "first_project", "value": "2020-01-01T00:00:00Z"},
+        # Python reads this as a time, and jsonb refuses it.
+        {"field": "hidden_at", "value": "2027-01-05\x0010:00:00+00:00"},
+        "hide",
+    ])
+    def test_a_bad_change_is_refused(self, fake: _FakeDB, change: Any) -> None:
+        res = _put({"key": "setup", "change": change})
+        assert res.status_code == 422, res.text
+        assert fake.sql == []
+
+    def test_a_snooze_reaches_366_days_and_no_further(self, fake: _FakeDB) -> None:
+        near = self._ahead(days=365, hours=23)
+        far = self._ahead(days=366, hours=1)
+        assert self._change(field="snoozed_until", item="know_me", value=far).status_code == 422
+        assert fake.sql == []
+        assert self._change(field="snoozed_until", item="know_me", value=near).status_code == 200
+
+    @pytest.mark.parametrize("body", [
+        {"key": "mutes", "change": {"field": "hidden_at", "value": None}},
+        {"key": "setup", "value": {}, "change": {"field": "hidden_at", "value": None}},
+        {"key": "setup", "change": {"field": "hidden_at", "value": None},
+         "user_id": "someone@else.example"},
+    ])
+    def test_the_body_is_key_and_change_only(self, fake: _FakeDB, body: Any) -> None:
+        assert _put(body).status_code == 422
+        assert fake.sql == []
+
+    def test_a_failed_write_is_503(self, fake: _FakeDB) -> None:
+        fake.fail = True
+        assert self._change(field="hidden_at", value=self._AT).status_code == 503
+
+    def test_the_read_shows_the_snoozes_of_known_steps(self, fake: _FakeDB) -> None:
+        fake.row = {"setup": {"snoozed_until": {
+            "first_project": self._AT, "gone": self._AT, "know_me": "soon"}}}
+        got = _client(_user()).get("/shell/feed/prefs").json()
+        assert got["setup"]["snoozed_until"] == {"first_project": self._AT}
