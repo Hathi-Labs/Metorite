@@ -977,6 +977,7 @@ No Projects agent exists to hand a task to.
 - intake_queue reads the task inbox. capture_intake adds a row. triage_intake
   files one. notifications reads the bell, and mark_notifications_read clears
   it.
+- project_history says who created a project, who leads it and who changed it.
 - Each area, inbox and notification write shows a card with the exact change.
   The card is the question: do not ask in text before it.
 - Compare times with now and the member's zone. When the time is unclear,
@@ -1198,7 +1199,6 @@ No Projects agent exists to hand a task to.
   card.
 - export_tasks writes the tasks to a file. Quote the count that the tool
   printed.
-- project_history says who created a project, who leads it and who changed it.
 - Each write shows a card. The card is the question: do not ask in text before
   it. Say that a change happened only after the receipt says so.
 - Never invent a task, a person, a number or a date. If no tool gave it, you
@@ -1393,11 +1393,6 @@ _PROJECTS_REPORTS_WORDS = (
     "status report", "status reports", "weekly report", "weekly reports",
     "task report", "task reports", "project report", "project reports",
     "export tasks", "export the tasks", "export my tasks", "tasks to csv",
-    # WS-39 LOG-1: the history of a project.
-    "project history", "history of the project", "history of this project",
-    "who changed the project", "who changed this project",
-    "who created the project", "who created this project",
-    "who renamed the project", "who renamed this project",
 )
 _PROJECTS_BULK_WORDS = (
     "archive task", "archive tasks", "delete task", "delete tasks",
@@ -1454,6 +1449,11 @@ _PROJECTS_REMINDERS_WORDS = (
     "delete the area", "delete area", "rename the area", "rename area", "my area",
     "an area called", "my notifications", "mark notifications",
     "notifications as read", "unread notifications", "my contexts", "gtd contexts",
+    # WS-39 LOG-1: the history of a project.
+    "project history", "history of the project", "history of this project",
+    "who changed the project", "who changed this project",
+    "who created the project", "who created this project",
+    "who renamed the project", "who renamed this project",
 )
 
 #: The words of the authority pack (WS-ALN ALN-4). A bare "pin" is out.
@@ -3394,8 +3394,8 @@ PACKS: dict[str, Pack] = {
     ),
     "projects-reminders": Pack(
         slug="projects-reminders",
-        when=("Load for \"remind me\", or to list, move, snooze or resolve a reminder (not a task). "
-              "Also my areas, task inbox and notifications."),
+        when=("Load for \"remind me\", to list, move, snooze or resolve a reminder (not a task), "
+              "areas, task inbox, notifications, project history."),
         rules=_PROJECTS_REMINDERS_RULES,
         words=_PROJECTS_REMINDERS_WORDS,
         replaces_core="projects",
@@ -3408,7 +3408,7 @@ PACKS: dict[str, Pack] = {
     # name it.
     "projects-reports": Pack(
         slug="projects-reports",
-        when="Load for a status report, saved reports, who gets a report and when, who changed a project, or to export tasks.",
+        when="Load for a status report, saved reports, who gets a report and when, or to export tasks.",
         rules=_PROJECTS_REPORTS_RULES,
         words=_PROJECTS_REPORTS_WORDS,
         replaces_core="projects",

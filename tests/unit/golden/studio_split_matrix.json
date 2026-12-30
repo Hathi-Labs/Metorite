@@ -1569,6 +1569,7 @@
     "my_contexts",
     "my_decisions",
     "notifications",
+    "project_history",
     "promote_reminder",
     "rename_area",
     "reopen_reminder",
@@ -1611,7 +1612,7 @@
    ],
    "skills_skipped": [],
    "skipped": [],
-   "tools": 99,
+   "tools": 100,
    "via_loader": []
   },
   "studio_with_projects_reminders_and_a_named_skill|held=on": {
@@ -1632,6 +1633,7 @@
     "my_contexts",
     "my_decisions",
     "notifications",
+    "project_history",
     "promote_reminder",
     "rename_area",
     "reopen_reminder",
@@ -1689,7 +1691,7 @@
    ],
    "skills_skipped": [],
    "skipped": [],
-   "tools": 99,
+   "tools": 100,
    "via_loader": [
     "projects-assistant"
    ]
@@ -1712,6 +1714,7 @@
     "my_contexts",
     "my_decisions",
     "notifications",
+    "project_history",
     "promote_reminder",
     "rename_area",
     "reopen_reminder",
@@ -1761,7 +1764,7 @@
    "skills": [],
    "skills_skipped": [],
    "skipped": [],
-   "tools": 99,
+   "tools": 100,
    "via_loader": [
     "projects-assistant"
    ]
@@ -1784,6 +1787,7 @@
     "my_contexts",
     "my_decisions",
     "notifications",
+    "project_history",
     "promote_reminder",
     "rename_area",
     "reopen_reminder",
@@ -1839,7 +1843,7 @@
    "skills": [],
    "skills_skipped": [],
    "skipped": [],
-   "tools": 99,
+   "tools": 100,
    "via_loader": [
     "projects-assistant"
    ]
@@ -3843,6 +3847,7 @@
     "my_contexts",
     "my_decisions",
     "notifications",
+    "project_history",
     "promote_reminder",
     "rename_area",
     "reopen_reminder",
@@ -3886,7 +3891,7 @@
     "skill-weekly-digest"
    ],
    "skipped": [],
-   "tools": 99,
+   "tools": 100,
    "via_loader": []
   },
   "studio_with_projects_reminders_and_a_named_skill|held=on": {
@@ -3908,6 +3913,7 @@
     "my_contexts",
     "my_decisions",
     "notifications",
+    "project_history",
     "promote_reminder",
     "rename_area",
     "reopen_reminder",
@@ -3966,7 +3972,7 @@
     "skill-weekly-digest"
    ],
    "skipped": [],
-   "tools": 99,
+   "tools": 100,
    "via_loader": [
     "projects-assistant"
    ]
@@ -3990,6 +3996,7 @@
     "my_contexts",
     "my_decisions",
     "notifications",
+    "project_history",
     "promote_reminder",
     "rename_area",
     "reopen_reminder",
@@ -4031,7 +4038,7 @@
    "skills": [],
    "skills_skipped": [],
    "skipped": [],
-   "tools": 99,
+   "tools": 100,
    "via_loader": []
   },
   "studio_with_projects_reminders|held=on": {
@@ -4053,6 +4060,7 @@
     "my_contexts",
     "my_decisions",
     "notifications",
+    "project_history",
     "promote_reminder",
     "rename_area",
     "reopen_reminder",
@@ -4109,7 +4117,7 @@
    "skills": [],
    "skills_skipped": [],
    "skipped": [],
-   "tools": 99,
+   "tools": 100,
    "via_loader": [
     "projects-assistant"
    ]

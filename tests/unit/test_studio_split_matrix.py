@@ -120,6 +120,10 @@ CH-TEAM-2d-1 (task 6314) added one tool, ``studio_workflow_post_level``, to the
 dark pack ``studio-workflows``. Each row of BOTH columns that holds that pack
 gained the name and one tool (89 to 90). No other field of a row changed.
 
+WS-39 LOG-1 (task 7213) added one tool, ``project_history``, to
+``projects-reminders``. Each row of BOTH columns that holds that pack gained the
+name and one tool. No other field of a row changed.
+
 The sticky state of a chat from before the split has its own tests at the end.
 
 The test is pure: no database, no Redis and no model. Run this file as a
@@ -509,7 +513,7 @@ def test_the_core_stays_and_comes_first() -> None:
         ("studio_with_email", 110, 110),
         ("studio_with_crm_records_and_calendar_day", 112, 99),
         ("studio_with_email_and_crm_records", 99, 109),
-        ("studio_with_projects_reminders", 99, 99),
+        ("studio_with_projects_reminders", 100, 100),
         ("studio_with_two_sticky_packs", 98, 86),
         ("studio_with_a_sticky_pair_and_two_word_packs", 112, 99),
     ],

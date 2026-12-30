@@ -52,8 +52,8 @@ WHEN = {
     "projects-structure": "Load to change statuses, task types, custom fields, tags, project access, saved views or project templates.",
     "projects-bulk": "Load for new projects or sub-projects, many tasks at once, and to archive, delete, move, merge, attach, watch, nudge or undo.",
     "projects-reminders": (
-        'Load for "remind me", or to list, move, snooze or resolve a reminder (not a task). '
-        "Also my areas, task inbox and notifications."),
+        'Load for "remind me", to list, move, snooze or resolve a reminder (not a task), '
+        "areas, task inbox, notifications, project history."),
     "projects-reports": "Load for a status report, saved reports, who gets a report and when, or to export tasks.",
     # SP-8a and WS-39 LP-1a share the authority pack.
     # SF-2: a known bug. AGA-11: the agents at work and their runs.

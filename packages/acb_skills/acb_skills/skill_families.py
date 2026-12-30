@@ -727,7 +727,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "summary": (
             "The member's own organising: reminders, which are not tasks, the "
             "decisions that wait for the member, the task inbox, areas, "
-            "contexts and notifications."
+            "contexts, notifications and the history of a project."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools for the "
@@ -737,7 +737,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "subject. The pack holds the tools to set, list, change, "
             "reschedule, resolve, reopen and promote a reminder. It also "
             "holds the task inbox, the member's own areas and contexts, and "
-            "the notifications, and the decisions that wait for the member. A reminder acts at once with Undo. Each other write asks the member first. A run loads a pack only where tool "
+            "the notifications, the read of who changed a project, and the decisions that wait for the member. A reminder acts at once with Undo. Each other write asks the member first. A run loads a pack only where tool "
             "packs are on, so until then this switch has no effect."
         ),
         "tools": (
@@ -752,6 +752,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "my_contexts",
             "my_decisions",
             "notifications",
+            # LOG-1: a read of what changed, beside the notifications. The other
+            # Projects packs have no room: one tool more changes their routes.
+            "project_history",
             "promote_reminder",
             "rename_area",
             "reopen_reminder",
@@ -770,22 +773,19 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Projects reports",
         "summary": (
             "Reports on projects: a status report, saved reports, their "
-            "recipients and schedule, the export of tasks, and the history "
-            "of a project."
+            "recipients and schedule, and the export of tasks."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools for reports, "
             "for the main assistant to load when a turn needs them. It "
             "holds the status report, the saved reports with their "
-            "recipients and schedule, the export of tasks, and the read of "
-            "who changed a project. A run loads "
+            "recipients and schedule, and the export of tasks. A run loads "
             "a pack only where tool packs are on, so until then this switch "
             "has no effect."
         ),
         "tools": (
             "add_report_recipient",
             "export_tasks",
-            "project_history",
             "remove_report_recipient",
             "render_report",
             "report_delete",

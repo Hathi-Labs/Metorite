@@ -85,7 +85,7 @@ SLUGS = ("projects", "projects-plan", "projects-structure", "projects-bulk", "pr
 #: SW-18c added approve_agent_work to waiting, because plan is full, and authority at
 #: 17 tools has no room left beside plan (an 18th fails test_pack_requests.py).
 SIZES = {"projects": 23, "projects-plan": 26, "projects-structure": 27, "projects-bulk": 23,
-         "projects-reminders": 19, "projects-reports": 12, "projects-authority": 17,
+         "projects-reminders": 20, "projects-reports": 11, "projects-authority": 17,
          "projects-cycles": 6, "projects-waiting": 3}
 #: CAL-1a: the owner also holds the ``calendar-day`` pack. It is no Projects family
 #: (its eight tools are not in ``skill_projects.__all__``), so ``SLUGS`` stays the seven.
@@ -1597,7 +1597,8 @@ def test_the_reminder_tools_are_in_one_pack_that_the_words_load() -> None:
     # WS-39 LP-1a: the two tools of a project update sit with the authority page.
     authority = {"pin_authority", "project_authorities", "unpin_authority",
                  "list_project_updates", "post_project_update", "delete_project_update"}
-    assert set(_family("projects-reminders")) == seven | organising | {"answer_decision", "my_decisions"}
+    assert set(_family("projects-reminders")) == seven | organising | {
+        "answer_decision", "my_decisions", "project_history"}  # WS-39 LOG-1
     assert not organising & set(_family("projects-structure"))
     # SP-8a: the contract of an epic joins the authority pack.
     assert set(_family("projects-authority")) == authority | {
