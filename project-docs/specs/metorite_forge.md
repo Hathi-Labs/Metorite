@@ -2491,13 +2491,13 @@ Two limits that we accept:
 | The first sync of the new program | What happens |
 |---|---|
 | A good answer | The version is proven |
-| No network, a wait (429), or a server that is down (5xx) | It is proven when the 120 seconds end. The program ran and asked |
+| No network, a wait (429), a server that is down (5xx), or an answer that does not read | It is proven when the 120 seconds end. The program ran and asked |
 | The sign-in is not good (401, 403) | It is proven when the 120 seconds end. The old program has the same sign-in |
-| Metorite does not accept the report (400, 422), or the answer does not read | The old program comes back, and this version is refused |
+| Metorite does not accept the report (400, 413 or 422) | The old program comes back, and this version is refused |
 | An error on this machine, no proof, or a program that does not start | The old program comes back, and this version is refused |
 
 - **U24.** To go back, the guard ends the new watcher by its process and start time, and renames the two folders again. The service then starts the old program. The guard writes the reason in the log and in the state.
-- **U25.** After a proof, the new watcher stops the old screen as the installer does. `foreman follow` ends when the version on the disk is not its own, and the app starts it again. The old program stays in `app.old` until the next update.
+- **U25.** After a proof, the new watcher stops the old screen as the installer does. `foreman follow` ends when the version on the disk is not its own, and the app starts it again. The old program stays in `app.old` until the next update. `foreman uninstall` also removes `app.old` and `update/`.
 - **U26.** The Windows app runs its old program until it starts again. After a proof, it starts itself again when its window is closed. APP-4d builds this. An `app.old` that is still in use stops the next update, and the window says to start Foreman again.
 
 One limit that we accept: when the power fails in the 120 seconds and the new program cannot start, no guard is left. The person then runs the install command again.
