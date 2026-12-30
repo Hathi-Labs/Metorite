@@ -127,7 +127,7 @@ MAX_TASKS = 100
 #: Not in the spec. A call holds at most this many links, so one press cannot
 #: hold the lock of the ``blocks`` graph for a long time.
 MAX_AFTER = 20
-MAX_LINKS = 200
+MAX_LINKS = 100
 #: The hours that an undo works (rule 10).
 UNDO_HOURS = 24
 #: The read: the other tasks of one page, and the milestones of one answer.
@@ -1238,11 +1238,14 @@ async def _undo_in(
             by=actor(user), user=user, activity_meta=dict(meta))
         undo["restored"].append(row["id"])
 
-    # A task that stays never waits for a task that this undo archives.
+    # A task that stays never waits for a task that this undo archives. The
+    # archived end finds the link, because a merge of the other end moves the
+    # link to the task that stays. A merged source is archived with a change, so
+    # it is not in ``gone``, and its link holds the task that it went into.
     gone = {r["id"] for r in drop}
     for link in result["links"]:
         if link["from"] in gone and link["to"] not in gone:
-            await delete_task_link(db, link["to"], link["id"], by=actor(user))
+            await delete_task_link(db, link["from"], link["id"], by=actor(user))
 
     cleared: list[str] = []
 
