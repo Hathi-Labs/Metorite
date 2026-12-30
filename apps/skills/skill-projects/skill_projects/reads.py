@@ -875,9 +875,11 @@ def _epic_contract_block(contract: Any) -> list[str]:
             # A whole number reads as 40, not 40.0.
             shown = int(value) if isinstance(value, float) and value.is_integer() else value
             out.append(f"  {label}: {shown}")
-    for check in contract.get("acceptance") or ():
-        if not isinstance(check, dict):
-            continue
+    checks = [c for c in contract.get("acceptance") or () if isinstance(c, dict)]
+    if not checks:
+        # EM-1: no checks is a legal contract, and the model reads that it is.
+        out.append("  checks: (none)")
+    for check in checks:
         mark = "[x]" if check.get("done") else "[ ]"
         line = f"  check {mark} {data(check.get('text') or '')}"
         if check.get("evidence"):

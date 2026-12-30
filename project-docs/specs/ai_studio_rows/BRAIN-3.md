@@ -14,7 +14,7 @@ Rung: 1 of the group. After BRAIN-2b. Demo: Mira makes the PDF of one record, an
 - Session A tests the approval with the one spend statement, in a SAVEPOINT that always rolls back.
 - When the PDF replaces a file, the card says: "You cannot undo this: the old file is deleted." The class stays B. Each other card keeps its line.
 - The stamp covers the record, and not its lines. The card says: "The PDF shows the record and its lines at the time it is made."
-- A viewer of an install gets `read_only` for a chat render, also with a role that writes the object (SHARE-1a). SHARE-1c decides that later.
+- A viewer of an install gets `read_only` for a chat render, also with a role that writes the object (SHARE-1a). SHARE-1c-1 kept that: it opens an object write only.
 - With the flag on, an update with a `request_id` always reads the stored request first. So the package id and the object name with it are legal, and they must match.
 
 **BRAIN-F1 (2026-12-23, task 6636).** The stored call also holds the live version of the app. A publish between the card and the yes gives 409 `app_changed`, and it closes the request. The card names the old file. When `reader_hidden_keys` holds the title field, the card shows no file name and says "Removes a file".

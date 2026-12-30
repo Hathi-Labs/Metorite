@@ -33,6 +33,7 @@ import {
 import { isSafeColor } from "@/lib/theme/css";
 import { DENSITY_SCALE } from "@/lib/theme/types";
 import type { AppearanceSettings, Density, ThemeMode } from "@/lib/theme/types";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 export const dynamic = "force-dynamic";
 
@@ -156,7 +157,7 @@ export async function PUT(req: NextRequest): Promise<NextResponse> {
     const text = await res.text();
     return new NextResponse(text, {
       status: res.status,
-      headers: { "Content-Type": res.headers.get("content-type") ?? "application/json" },
+      headers: fileHeaders({ "Content-Type": res.headers.get("content-type") ?? "application/json" }),
     });
   } catch (err) {
     if (err instanceof NoIdentityError) return unauthenticated();

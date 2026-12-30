@@ -573,7 +573,9 @@ def _door_codes() -> set[str]:
     door = {invoke.APPROVAL_REQUIRED, invoke.STORE_BUSY, invoke.BAD_INPUT,
             invoke.OBJECT_MISSING, invoke.BODY_TOO_LARGE,
             # F10b-2b: the refusals of a declared set (F10b-2a).
-            invoke.SET_CONFLICT, invoke.BAD_SET}
+            invoke.SET_CONFLICT, invoke.BAD_SET,
+            # SHARE-1c-1: the refusals of a member who does not own the app.
+            invoke.READ_ONLY, invoke.APP_CHANGED, invoke.ACCESS_DENIED}
     return spend | ask | door
 
 
@@ -589,15 +591,31 @@ def test_each_refusal_code_of_the_door_has_a_sentence() -> None:
         "request_expired", "request_mismatch", "request_closed", "result_unknown"}
 
 
+@pytest.mark.parametrize("said", [
+    invoke.NO_ACCESS_TEXT, invoke.APPEND_ONLY_TEXT, invoke.WRITER_ONLY_TEXT])
+async def test_a_refusal_of_the_access_says_not_to_send_it_again(gw, said) -> None:
+    """SHARE-1c-1. No new value helps, so the text asks for none. It says one time that
+    nothing was saved, and the cut keeps the whole text of the door. Mutation: drop the
+    row ``access_denied`` -> red."""
+    gw.door = (422, {"detail": {"code": invoke.ACCESS_DENIED, "message": said}})
+    text = _message(await st.studio_record_create(PID, "visit", request_id=RID))
+    assert text == f"Nothing was saved. {said} Do not send this change again."
+    assert "ask again" not in text and "values" not in text
+    assert len(text) <= st.MAX_ERROR_MESSAGE_CHARS
+
+
 @pytest.mark.parametrize("code", sorted(st.WRITE_REFUSALS))
 async def test_each_refusal_says_nothing_was_saved_in_one_whole_sentence(gw, code) -> None:
     gw.door = (409, {"detail": {"code": code, "message": "The text of the door."}})
     out = await st.studio_record_create(PID, "visit", request_id=RID)
     text = _message(out)
-    assert out["saved"] is False and out["code"] == code and text == st.WRITE_REFUSALS[code]
+    assert out["saved"] is False and out["code"] == code and text == (
+        st.WRITE_REFUSALS[code].replace("{message}", "The text of the door. "))
     assert len(text) <= st.MAX_ERROR_MESSAGE_CHARS, "a cut hides the next step"
     assert "othing" in text, text  # Nothing / nothing
-    assert "The text of the door." not in text
+    # SHARE-1c-1: `access_denied` alone carries the door's words. An owner gets this code
+    # for an append-only object, and only the door knows which cause it was.
+    assert ("The text of the door." in text) == (code == invoke.ACCESS_DENIED)
 
 
 async def test_a_declined_card_says_that_nothing_was_written(gw) -> None:
