@@ -263,6 +263,16 @@ describe("one file of an export (FILES-6b, team_chats.md §7.15.9)", () => {
     expect(gateway.calls).toEqual([]);
   });
 
+  it("a POST with four parts under files goes the old way, as JSON with the small cap", async () => {
+    const four = [ID, "files", ID, "content"];
+    const big = { body: "{}", headers: { "content-length": String(128 * 1024 + 1) } };
+    expect((await call("POST", four, "", big)).status).toBe(413);
+    expect(gateway.calls).toEqual([]);
+    expect((await call("POST", four, "", { body: "{}" })).status).toBe(200);
+    const [{ init }] = gateway.calls;
+    expect([init.body, (init.headers as Record<string, string>)["Content-Type"]]).toEqual(["{}", "application/json"]);
+  });
+
   it("a Stop of the page ends its call to the gateway, and never the one of an import", async () => {
     const page = new AbortController();
     await call("POST", path, "", { ...form("a", 1), signal: page.signal });
