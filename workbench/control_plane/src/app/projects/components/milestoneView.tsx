@@ -9,7 +9,7 @@
  */
 import { createContext, useContext, useMemo } from "react";
 
-import { Button } from "@/components/ui/Button";
+import Button from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 
 import { type TaskRow, type TaskTypeRow, projectsApi } from "../lib/api";

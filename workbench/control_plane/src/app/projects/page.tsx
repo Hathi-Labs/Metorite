@@ -6331,7 +6331,7 @@ function ProjectsWorkspace() {
         <LayoutBoundary key={canvasKey} layout={canvasLabel}>
           <MilestoneViewProvider value={milestoneView}>
           {milestoneRead.error && !overview && !planCanvas && !agentsCanvas
-            && (mode === "timeline" || axis === "milestone" || shownLanes === "milestone") ? (
+            && (mode === "timeline" || axis === "milestone" || shownLanes.subGroupBy === "milestone") ? (
             <MilestoneReadError error={milestoneRead.error} onRetry={milestoneRead.retry} />
           ) : null}
           {!selected && membersOn && tree.data ? (
