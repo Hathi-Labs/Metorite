@@ -637,7 +637,7 @@ the link of its item, below the line: `<app>/open?item=<key>&org=<organization i
   message. A line and its link leave together.
 
 `REACH_ORGS` and `REACH_MEMBERS` still decide who gets a message. A template
-message carries no link of an item. The reply words LATER and FEWER are part B.
+message carries no link of an item. "Remind me later" and "Fewer like this" are part B.
 **The home screen (WN-9).** A tab that a link opened shows the install offer at
 the third such visit, one time in 30 days. A normal tab offers as before.
 Inside the browser of WhatsApp nothing can install. So the page says how to open
