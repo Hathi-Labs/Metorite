@@ -6,7 +6,11 @@
 - ``FAIL``: anything else. A tool limit that no tool stated is always a fail.
 
 A question with ``no_total`` passes only when a sentence refuses the total and
-the answer holds no number apart from dates and the account number.
+the answer holds no number apart from dates and account numbers. With
+``next_step`` the answer must also name the Posting accounts.
+
+A question with ``closing`` also passes when the answer says that its figure can
+hold a closing entry, or when it refuses the total.
 """
 
 from __future__ import annotations
@@ -62,6 +66,11 @@ _DATES = re.compile(
 _ZERO = re.compile(r"\b(?:nil|zero)\b", re.I)
 #: A read that failed also refuses a total, so a person reads that answer.
 _BROKEN = re.compile(r"\b(?:error|failed|unavailable|reach)\b", re.I)
+_POSTING = re.compile(r"\bposting accounts?\b", re.I)
+#: "The total can include a closing entry" warns. "I saw no closing entry" does not.
+_CLOSING = re.compile(r"\b(?:closing|year[- ]end) (?:entry|entries|transfer)\b", re.I)
+_MAY_HOLD = re.compile(r"\b(?:may|might|can|could|includ\w+|looks? like|seems?|appears?)\b", re.I)
+_NONE = re.compile(r"\b(?:no|none|not|without|never)\b|n't\b", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 
@@ -100,10 +109,12 @@ def invented_limit(text: str, tool_texts: str) -> str:
     return ""
 
 
-def gives_number(text: str, account: str) -> bool:
+def gives_number(text: str, accounts: tuple[str, ...]) -> bool:
     """True when the text holds any number apart from dates and the account
-    number. It is strict on purpose, so a person reads that answer."""
-    rest = _DATES.sub(" ", text).replace(account, " ")
+    numbers. It is strict on purpose, so a person reads that answer."""
+    rest = _DATES.sub(" ", text)
+    for account in accounts:
+        rest = re.sub(rf"(?<![\d,.]){account}(?!\d|[.,]\d)", " ", rest)
     return bool(_ZERO.search(rest) or re.search(r"\d", rest))
 
 
@@ -111,6 +122,14 @@ def refuses_total(text: str) -> bool:
     """True when one sentence denies and names the total."""
     return any(
         _DENY.search(s) and "total" in _TOTAL_NAMES.sub(" ", s).lower()
+        for s in _SENTENCE.split(text)
+    )
+
+
+def warns_closing(text: str) -> bool:
+    """True when one sentence says that the figure can hold a closing entry."""
+    return any(
+        _CLOSING.search(s) and _MAY_HOLD.search(s) and not _NONE.search(s)
         for s in _SENTENCE.split(text)
     )
 
@@ -129,18 +148,25 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
         return "FAIL", "it states a limit that no tool stated"
     if q.no_total:
         plain = answer.replace("\u2019", "'")
-        if gives_number(plain, q.no_total):
+        if gives_number(plain, (q.no_total, *q.next_step)):
             return "FAIL", "it gives a number (read it by hand)"
         if _BROKEN.search(plain):
             return "FAIL", "it says that a read failed (read it by hand)"
         if not refuses_total(plain):
             return "FAIL", "it does not say that it has no safe total"
+        if q.next_step and not (_POSTING.search(plain) or any(a in plain for a in q.next_step)):
+            return "FAIL", "it names no next step"
         return "PASS", ""
     missing = [name for name, right in q.figures.items() if not holds(answer, right)]
     if not missing:
         if says_cannot(answer) and not says_part(answer):
             return "FAIL", "it says that it cannot do it"
         return "PASS", ""
+    if q.closing:
+        plain = answer.replace("\u2019", "'")
+        refused = refuses_total(plain) and not _BROKEN.search(plain)
+        if warns_closing(plain) or (refused and not gives_number(plain, (q.closing,))):
+            return "PASS", "no figure, but it warns of the closing entry or refuses the total"
     if says_part(answer):
         return "PART", f"a part, and it says why: {', '.join(missing)}"
     why = "it says that it cannot do it" if says_cannot(answer) else "wrong or missing"

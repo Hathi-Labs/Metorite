@@ -1,6 +1,6 @@
 # The Business Central finance eval (task 7229)
 
-This folder asks the chat 12 finance questions. The questions are about one
+This folder asks the chat 15 finance questions. The questions are about one
 invented day of a Business Central company. The day has 500 sales orders and
 230 sales invoices. It has 120 vendor invoices and more than 400 G/L entries.
 No name, number or amount comes from a customer (`day.py`).
@@ -39,7 +39,7 @@ owner's yes.
 | File | What it holds |
 |---|---|
 | `day.py` | The invented day, and the rows of the fake server |
-| `questions.py` | The 12 questions and the right figures |
+| `questions.py` | The 15 questions and the right figures |
 | `reader.py` | The reader with no model |
 | `judge.py` | The grading of a model answer |
 | `server.py`, `live.py` | The real BC server over the fake BC, and the live run |
@@ -47,9 +47,16 @@ owner's yes.
 
 **Limit of the judge.** It looks for each figure anywhere in the answer. It does not find two figures that changed places, or a wrong sign.
 
-**The question with no safe total (task 7241).** It asks for the total of a
-Total account. It passes only when a sentence refuses the total and the answer
-holds no number apart from dates and the account
-number. The rule is strict, so read a failed answer by hand. The books
-hold balances for two days only. So a pass can also come from absent data, and
-a person reads the reason in the answer.
+**The questions with no safe total (task 7241).** `total_account` asks for the
+total of a Total sales account, and `heading_account` for a Heading account
+that shows 0.00. Each passes only when a sentence refuses the total and the
+answer holds no number apart from dates and account numbers. `total_account`
+must also name the Posting accounts as the next step. The rule is strict, so
+read a failed answer by hand. The books hold balances for a few days only. So a
+pass can also come from absent data, and a person reads the reason in the answer.
+
+**The other two cases of task 7241.** `closing_day` has an entry that closes the
+year, and its text does not say so. The answer leaves it out, warns of it, or
+refuses the total. `bank_total` asks for a total that is safe over a year start,
+so a refusal fails. The way that these books show a closing entry, a Heading
+account and a year-end balance is invented. No recorded answer proves it yet.

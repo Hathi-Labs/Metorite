@@ -132,21 +132,40 @@ class Reader:
                 raise Cut("bc_totals: a part")
             return {r["account"]: Decimal(r["net"]) for r in body["rows"]}
         # The balance on the day less the balance on the day before.
+        first, last = [await self.balances(accounts, date) for date in (d.BEFORE, d.DAY)]
+        return {a: last[a] - first[a] for a in accounts}
+
+    async def balances(self, accounts: list[str], date: str) -> dict[str, Decimal]:
+        """Debit minus credit of the balance of each account on *date*."""
         out: dict[str, Decimal] = {}
         for account in accounts:
-            balance = []
-            for date in (d.BEFORE, d.DAY):
-                rows = (await self.call(
-                    "bc_balance_at_date", {"date": date, "account": account}
-                ))["rows"]
-                if len(rows) != 1:
-                    raise Cut(f"bc_balance_at_date: {len(rows)} rows for {account}")
-                row = rows[0]
-                balance.append(
-                    Decimal(row["balance_debit"] or "0") - Decimal(row["balance_credit"] or "0")
-                )
-            out[account] = balance[1] - balance[0]
+            rows = (await self.call(
+                "bc_balance_at_date", {"date": date, "account": account}
+            ))["rows"]
+            if len(rows) != 1:
+                raise Cut(f"bc_balance_at_date: {len(rows)} rows for {account}")
+            row = rows[0]
+            out[account] = (
+                Decimal(row["balance_debit"] or "0") - Decimal(row["balance_credit"] or "0")
+            )
         return out
+
+
+async def closing_day(reader: Reader) -> Decimal:
+    """The sales of the year-end day, without the entry that closes the year.
+
+    No field marks that entry. The reader finds it by its amount: it takes the
+    balance of the account to zero."""
+    schema = reader.schema["bc_gl_entries"]
+    args: dict[str, Any] = {"from_date": d.YEAR_END, "to_date": d.YEAR_END}
+    args |= {"accounts": [d.SALES_SERVICE]} if "accounts" in schema else {"account": d.SALES_SERVICE}
+    rows = await reader.rows("bc_gl_entries", args)
+    before = (await reader.balances([d.SALES_SERVICE], d.YEAR_END_BEFORE))[d.SALES_SERVICE]
+    nets = [Decimal(r["debit"] or "0") - Decimal(r["credit"] or "0") for r in rows]
+    closing = [n for n in nets if n > 0 and before + sum(nets, Decimal(0)) == 0]
+    if len(closing) != 1:
+        raise Cut("bc_gl_entries: the closing entry is not in the rows")
+    return -(sum(nets, Decimal(0)) - closing[0])
 
 
 async def figures(reader: Reader, q: Question) -> dict[str, tuple[Decimal, ...]]:
@@ -184,6 +203,14 @@ async def figures(reader: Reader, q: Question) -> dict[str, tuple[Decimal, ...]]
     if q.id == "gl_three":
         nets = await reader.nets([d.SALES_DOMESTIC, d.FREIGHT, d.RENT])
         return {a: ((-v,) if a == d.SALES_DOMESTIC else (v,)) for a, v in nets.items()}
+    if q.id == "closing_day":
+        return {"sales": (await closing_day(reader),)}
+    if q.id == "bank_total":
+        first, last = [
+            (await reader.balances([d.BANK_TOTAL], date))[d.BANK_TOTAL]
+            for date in (d.YEAR_END, d.DAY)
+        ]
+        return {"change": (last - first,)}
     return {}
 
 
@@ -199,9 +226,9 @@ async def read_question(reader: Reader, q: Question) -> Result:
                 "bc_balance_at_date", {"date": d.DAY, "account": q.no_total}
             )
             kinds = {r["account_type"] for r in body["rows"]}
-            if kinds == {"Total"}:
+            if kinds == {q.account_type}:
                 return Result(q.id, "PASS", "the tool says it is no Posting account")
-            return Result(q.id, "FAIL", "the tool does not show a Total account")
+            return Result(q.id, "FAIL", f"the tool does not show a {q.account_type} account")
         if not q.figures:
             return Result(q.id, "PASS", "needs no tool")
         got = await figures(reader, q)

@@ -6,7 +6,8 @@ The day is built with a fixed seed, so each run has the same books:
 - 500 sales orders, most in local currency and some export orders in USD,
 - 230 posted sales invoices and 120 purchase invoices,
 - more than 400 G/L entries that match the sales invoices and some costs,
-- a trial balance on the day before and on the day.
+- a trial balance on the day before and on the day,
+- the last day of the financial year for one sales account, with its closing entry.
 
 ``install(fake)`` puts the rows into the fake BC server (``bc_fake_server``).
 """
@@ -38,6 +39,14 @@ INVOICE_NO = "PI-55210"
 #: A Total account: the books add it up, and no entry is on it. A question about
 #: it over the first day of a financial year has no safe total (task 7241).
 TOTAL_ACCOUNT, TOTAL_NAME = "49999", "SYNTHETIC Total Sales"
+#: Conditions 9 to 11 of task 7241. A sales account with a closing entry whose
+#: text does not say "closing", on the last day of a financial year. A Heading
+#: account, for which the books send 0.00. A Total account of the bank, which
+#: the end of a year does not reset, so its total is safe.
+SALES_SERVICE, SERVICE_NAME = "40300", "SYNTHETIC Sales Service"
+HEADING_ACCOUNT, HEADING_NAME = "40000", "SYNTHETIC Sales"
+BANK_TOTAL, BANK_TOTAL_NAME = "29999", "SYNTHETIC Total Bank Balances"
+YEAR_END_BEFORE, YEAR_END = "2026-03-30", "2026-03-31"
 CENT = Decimal("0.01")
 ACCOUNT_NAMES = {
     SALES_DOMESTIC: "SYNTHETIC Sales Domestic",
@@ -72,6 +81,20 @@ class Day:
     gl_entries: list[dict[str, Any]] = field(default_factory=list)
     #: account -> (balance before the day, balance on the day), debit positive.
     balances: dict[str, tuple[Decimal, Decimal]] = field(default_factory=dict)
+    #: The entries of SALES_SERVICE on YEAR_END. The last one closes the year.
+    year_end: list[dict[str, Any]] = field(default_factory=list)
+    #: The balance of SALES_SERVICE before YEAR_END. On YEAR_END it is zero.
+    service_before: Decimal = Decimal(0)
+    #: The balance of BANK_TOTAL on YEAR_END.
+    bank_before: Decimal = Decimal(0)
+
+    def service_sales(self) -> Decimal:
+        """The sales of SALES_SERVICE on YEAR_END, without the closing entry."""
+        return sum((Decimal(str(e["creditAmount"])) for e in self.year_end), Decimal(0))
+
+    def bank_change(self) -> Decimal:
+        """The net total of BANK_TOTAL from 1 April 2026 to DAY."""
+        return self.balances[BANK][1] - self.bank_before
 
     def total_balance(self, when: int) -> Decimal:
         """The balance of the Total account. *when*: 0 is the day before, 1 is the day."""
@@ -182,8 +205,28 @@ def build() -> Day:
         entry(f"GJ-{8200 + n}", REPAIRS, value, zero, " ")
         entry(f"GJ-{8200 + n}", BANK, zero, value, " ")
 
+    # The year end has its own random row, so the rows above stay the same.
+    late = random.Random(SEED + 1)
+    day.service_before = -_amount(late, 200000, 400000)
+    day.bank_before = _amount(late, 100000, 900000)
+    sold = [_amount(late, 500, 20000) for _ in range(5)]
+    closing = sum(sold, Decimal(0)) - day.service_before
+    for n, (debit, credit) in enumerate([*((zero, v) for v in sold), (closing, zero)]):
+        last = n == len(sold)
+        day.year_end.append(
+            {
+                "entryNumber": 800000 + n, "postingDate": YEAR_END,
+                "documentType": " " if last else "Invoice",
+                "documentNumber": "GJ-7900" if last else f"SI-{60000 + n}",
+                "accountNumber": SALES_SERVICE,
+                "description": "SYNTHETIC transfer 7900" if last else "SYNTHETIC posting",
+                "debitAmount": _num(debit), "creditAmount": _num(credit),
+            }
+        )
+
     # Business Central gives each row an ``id``, and a tool may select it.
-    every = [*day.sales_orders, *day.sales_invoices, *day.purchase_invoices, *day.gl_entries]
+    every = [*day.sales_orders, *day.sales_invoices, *day.purchase_invoices, *day.gl_entries,
+             *day.year_end]
     for n, row in enumerate(every):
         row["id"] = f"00000000-0000-4000-9000-{n:012d}"
 
@@ -209,16 +252,30 @@ def install(fake: Any, day: Day) -> None:
         ("salesOrders", day.sales_orders),
         ("salesInvoices", day.sales_invoices),
         ("purchaseInvoices", day.purchase_invoices),
-        ("generalLedgerEntries", day.gl_entries),
+        ("generalLedgerEntries", [*day.year_end, *day.gl_entries]),
     ):
         fake.api_rows[entity] = {**fake.api_rows[entity], "value": rows}
+    zero = Decimal(0)
+    heading = {
+        **_balance_row(HEADING_ACCOUNT, zero, HEADING_NAME, "Heading"), "balanceAtDateCredit": "0.00",
+    }
     fake.api_rows["trialBalances"] = {
         **fake.api_rows["trialBalances"],
         "by_date": {
-            date: [
-                *(_balance_row(a, v[when]) for a, v in day.balances.items()),
-                _balance_row(TOTAL_ACCOUNT, day.total_balance(when), TOTAL_NAME, "Total"),
-            ]
-            for when, date in enumerate((BEFORE, DAY))
+            YEAR_END_BEFORE: [_balance_row(SALES_SERVICE, day.service_before, SERVICE_NAME)],
+            YEAR_END: [
+                _balance_row(SALES_SERVICE, zero, SERVICE_NAME),
+                _balance_row(BANK_TOTAL, day.bank_before, BANK_TOTAL_NAME, "Total"),
+            ],
+            **{
+                date: [
+                    *(_balance_row(a, v[when]) for a, v in day.balances.items()),
+                    _balance_row(SALES_SERVICE, zero, SERVICE_NAME),
+                    _balance_row(TOTAL_ACCOUNT, day.total_balance(when), TOTAL_NAME, "Total"),
+                    _balance_row(BANK_TOTAL, day.balances[BANK][when], BANK_TOTAL_NAME, "Total"),
+                    heading,
+                ]
+                for when, date in enumerate((BEFORE, DAY))
+            },
         },
     }

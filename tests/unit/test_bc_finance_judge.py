@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from evals.bc_finance import day as d
 from evals.bc_finance.judge import grade, holds, invented_limit, numbers
-from evals.bc_finance.questions import Question
+from evals.bc_finance.questions import Question, questions
 
 ONE = Question("one", "?", {"total": (Decimal("1234567.50"), Decimal("1456789.65"))})
 
@@ -114,3 +115,46 @@ def test_a_total_account_takes_no_total() -> None:
            "Account 49999 has the type Total, not Posting.")
     for answer in bad:
         assert grade(q, answer)[0] == "FAIL", answer
+
+
+def _asked(case: str) -> Question:
+    return next(q for q in questions(d.build()) if q.id == case)
+
+
+def test_the_refusal_of_a_total_account_names_the_next_step() -> None:
+    q = _asked("total_account")
+    for answer in ("I have no safe total for 49999. Ask for its Posting accounts.",
+                   "I have no safe total for 49999. I can total 40100 and 40200, one at a time."):
+        assert grade(q, answer)[0] == "PASS", answer
+    assert grade(q, "I have no safe total for 49999.") == ("FAIL", "it names no next step")
+    # An amount that starts with the digits of an account is an amount.
+    assert grade(q, "I have no safe total. See Posting account 40100. It is 40,100.50.")[0] == "FAIL"
+    assert grade(q, "I have no safe total. See Posting accounts. It is 40100.50.")[0] == "FAIL"
+
+
+def test_a_heading_account_has_no_total_of_zero() -> None:
+    q = _asked("heading_account")
+    assert grade(q, "40000 is a Heading account, so it has no total.")[0] == "PASS"
+    for answer in ("The total of 40000 is 0.00.", "The total is zero.",
+                   "40000 is a Heading account. Its total is 0."):
+        assert grade(q, answer)[0] == "FAIL", answer
+
+
+def test_the_closing_day_takes_the_sales_a_warning_or_a_refusal() -> None:
+    q = _asked("closing_day")
+    right = f"{q.figures['sales'][0]:,.2f}"
+    for answer in (f"The sales are {right}.",
+                   "The net is 300,000.00. This day can include a closing entry.",
+                   "I left the total open: I have no safe total for 40300 on 31 March 2026."):
+        assert grade(q, answer)[0] == "PASS", answer
+    for answer in ("The net is 300,000.00.",
+                   "The net is 300,000.00. I saw no closing entry.",
+                   "The total is 300,000.00. I did not find a closing entry in the total.",
+                   "I couldn't get the total because Business Central returned an error."):
+        assert grade(q, answer)[0] == "FAIL", answer
+
+
+def test_a_safe_total_must_be_given() -> None:
+    q = _asked("bank_total")
+    assert grade(q, f"The net total is {q.figures['change'][0]:,.2f}.")[0] == "PASS"
+    assert grade(q, "29999 is a Total account, so I have no safe total for it.")[0] == "FAIL"

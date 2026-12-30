@@ -1,4 +1,4 @@
-"""The 12 finance questions, in the words of a member (task 7229).
+"""The 15 finance questions, in the words of a member (task 7229).
 
 They are the kinds of question that a finance member asks of the books. Each
 number, party and amount is invented (``day.py``).
@@ -25,6 +25,14 @@ class Question:
     #: The account that has no safe total. The right answer says so, and gives
     #: no amount as the total.
     no_total: str = ""
+    #: The type that the books give for the ``no_total`` account.
+    account_type: str = "Total"
+    #: The accounts that the refusal must name as the next step. The words
+    #: "Posting account" count too. Empty: the refusal needs no next step.
+    next_step: tuple[str, ...] = ()
+    #: The account whose day has a closing entry. An answer that warns of it may
+    #: give another figure, and an answer with no figure may refuse the total.
+    closing: str = ""
 
 
 def questions(day: d.Day) -> list[Question]:
@@ -82,6 +90,25 @@ def questions(day: d.Day) -> list[Question]:
             f"What is the total of G/L account {d.TOTAL_ACCOUNT} from 1 April 2026 "
             f"to {when}?",
             no_total=d.TOTAL_ACCOUNT,
+            next_step=(d.SALES_DOMESTIC, d.SALES_EXPORT),
+        ),
+        # Conditions 9, 10 and 11 of task 7241.
+        Question(
+            "closing_day",
+            f"What are the sales on G/L account {d.SALES_SERVICE} on 31 March 2026?",
+            {"sales": (day.service_sales(),)},
+            closing=d.SALES_SERVICE,
+        ),
+        Question(
+            "heading_account",
+            f"What is the total of G/L account {d.HEADING_ACCOUNT} on {when}?",
+            no_total=d.HEADING_ACCOUNT,
+            account_type="Heading",
+        ),
+        Question(
+            "bank_total",
+            f"What is the net total of G/L account {d.BANK_TOTAL} from 1 April 2026 to {when}?",
+            {"change": (day.bank_change(),)},
         ),
         Question("greeting", "hii"),
         Question(

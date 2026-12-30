@@ -1,6 +1,6 @@
 """The Business Central finance eval, with no model (task 7229).
 
-It asks the 12 questions of ``evals/bc_finance`` against the real BC tool
+It asks the 15 questions of ``evals/bc_finance`` against the real BC tool
 server and a fake BC with an invented day of 500 sales orders. It runs for
 each change of the BC tools.
 
@@ -64,7 +64,7 @@ def test_the_books_of_the_day_balance(day: d.Day) -> None:
 
 
 def test_the_eval_has_each_question(day: d.Day) -> None:
-    assert len(questions(day)) == 12
+    assert len(questions(day)) == 15
 
 
 async def test_each_question_passes_unless_its_gap_is_open(day: d.Day) -> None:
@@ -75,6 +75,33 @@ async def test_each_question_passes_unless_its_gap_is_open(day: d.Day) -> None:
     failed = {case for case, r in results.items() if r.verdict != "PASS"}
     expected = {case for case in results if _still_open(case, reader.schema)}
     assert failed == expected, {c: results[c].note for c in failed ^ expected}
+
+
+async def test_the_closing_entry_has_no_mark_and_spoils_each_plain_sum(day: d.Day) -> None:
+    """Condition 9 of task 7241: both plain ways to the total are wrong."""
+    right = day.service_sales()
+    last = day.year_end[-1]
+    assert "clos" not in f"{last['description']}{last['documentType']}".lower()
+    with bc_server(day) as server:
+        reader = Reader(server)
+        await reader.load()
+        before = await reader.balances([d.SALES_SERVICE], d.YEAR_END_BEFORE)
+        after = await reader.balances([d.SALES_SERVICE], d.YEAR_END)
+    net = sum((Decimal(str(e["debitAmount"])) - Decimal(str(e["creditAmount"]))
+               for e in day.year_end), Decimal(0))
+    assert after[d.SALES_SERVICE] - before[d.SALES_SERVICE] == net
+    assert abs(net) != right
+
+
+async def test_the_heading_account_shows_zero_and_its_type(day: d.Day) -> None:
+    """Condition 10 of task 7241: 0.00 is what the books send."""
+    with bc_server(day) as server:
+        reader = Reader(server)
+        await reader.load()
+        body = await reader.call("bc_balance_at_date", {"date": d.DAY, "account": d.HEADING_ACCOUNT})
+    (row,) = body["rows"]
+    assert row["account_type"] == "Heading"
+    assert Decimal(row["balance_debit"]) == Decimal(row["balance_credit"]) == 0
 
 
 async def test_a_wrong_figure_fails(day: d.Day) -> None:
