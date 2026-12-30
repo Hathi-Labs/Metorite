@@ -440,6 +440,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   });
   /** No agent read the answer, so nothing here may say that the agent works. */
   const silent = silentAgent.silent;
+  /** Nobody knows yet if the machine is silent, so the head makes no claim about the agent. */
+  const checking =
+    (placesState.places === null && run !== null && isRunMember(run, me)) || (Boolean(maySilent) && silentAgent.checking);
   /** The machine said that this agent is gone, so nothing here may say that it works. */
   const lost = isStopped(stoppedAgents.read, run?.id);
   // The pill of the task panel reads these same two facts.
@@ -805,14 +808,19 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
    * End a start that no agent took. A Stop waits for an act of the agent, and
    * none is there, so the block would read "Stopping" for ever. A release ends
    * it at once, and no machine takes it then. True when it ended. False when it
-   * failed, or when an agent took it in this moment. Then the block shows that agent.
+   * failed, or when an agent took it in this moment (409). Then the block shows
+   * that agent. The server tests the status, so no claim fits in between.
    */
   async function giveUpStart(): Promise<boolean> {
     let taken = false;
     const ok = await write(
       async () => {
-        taken = (await agentRunsApi.get(shownRunId)).run.status !== "created";
-        if (!taken) await agentRunsApi.release(shownRunId);
+        try {
+          await agentRunsApi.release(shownRunId, { expected_status: "created" });
+        } catch (err) {
+          if (!(err instanceof ProjectsApiError && err.status === 409)) throw err;
+          taken = true;
+        }
       },
       "stale",
       "Could not stop the agent.",
@@ -1021,8 +1029,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     return (
       <>
         <AgentStarting
-          view={startingView(live, place, machine ?? who, startingNow)}
+          view={startingView(live, place, machine ?? who, startingNow, task.project_id)}
           busy={busy}
+          canEnd={canRelease}
           canChange={(placesState.places?.length ?? 0) > 1}
           onCancel={() => void giveUpStart()}
           onTryAgain={() => void startOver(false)}
@@ -1124,7 +1133,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
             title={
               asking
                 ? gone === null ? BLOCK_COPY.asks(who) : BLOCK_COPY.asksAgain(who)
-                : state === "stopping" ? BLOCK_COPY.stopping : BLOCK_COPY.works(who)
+                : state === "stopping" ? BLOCK_COPY.stopping : checking ? who : BLOCK_COPY.works(who)
             }
             wrap={asking && gone !== null}
             time={elapsed}

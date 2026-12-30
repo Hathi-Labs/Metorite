@@ -8,7 +8,8 @@
  * agent it says "<machine> did not start it", with Try again and Change. A
  * machine that starts when the member opens it says "Waits until you open
  * <machine>", with no clock. A machine that is off gets 24 hours to come back,
- * and Change sends the same words to another machine.
+ * and Change sends the same words to another machine. A machine whose CLI is
+ * missing or signed out gets the same 24 hours, and the block names that step.
  */
 
 import { type ReactNode, useEffect, useState } from "react";
@@ -28,6 +29,8 @@ interface Props {
   onTryAgain: () => void;
   /** Cancel, then open the Ask state with the list of machines. */
   onChange: () => void;
+  /** This person may end the start (`canReleaseRun`). Without it, no button shows. */
+  canEnd: boolean;
   /** The place has more than one machine to pick from. */
   canChange: boolean;
   /** The status of the session, kept on `data-agent-run-panel`. */
@@ -38,9 +41,10 @@ interface Props {
   details?: ReactNode;
 }
 
-export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canChange, status, strand = null, details = null }: Props) {
+export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canEnd, canChange, status, strand = null, details = null }: Props) {
   const stalled = view.kind === "stalled";
-  const change = canChange ? (
+  const waits = view.kind === "waits" || view.kind === "offline" || view.kind === "step";
+  const change = canChange && canEnd ? (
     <Button variant="secondary" size="sm" disabled={busy} data-agent-change-place="" aria-label={BLOCK_COPY.changeMachine} onClick={onChange}>
       {BLOCK_COPY.change}
     </Button>
@@ -52,7 +56,7 @@ export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canC
       tone={stalled ? "warn" : "plain"}
       label={BLOCK_COPY.askLabel}
       foot={
-        stalled ? (
+        stalled && canEnd ? (
           <>
             <Button size="sm" icon="RotateCw" disabled={busy} data-agent-try-again="" onClick={onTryAgain}>
               {BLOCK_COPY.tryAgain}
@@ -62,12 +66,12 @@ export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canC
               {BLOCK_COPY.cancel}
             </Button>
           </>
-        ) : view.kind === "offline" ? change : null
+        ) : view.kind === "offline" || view.kind === "step" ? change : null
       }
     >
       <div className="flex min-w-0 items-center gap-2 text-sm" data-agent-starting="">
         <Icon
-          name={stalled ? "CircleAlert" : view.kind === "waits" || view.kind === "offline" ? "Hourglass" : "Loader"}
+          name={stalled ? "CircleAlert" : waits ? "Hourglass" : "Loader"}
           size={14}
           className={`shrink-0 ${stalled ? "text-warning" : "text-primary"} ${view.kind === "starting" ? "animate-spin" : ""}`}
           aria-hidden
@@ -79,9 +83,11 @@ export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canC
               ? BLOCK_COPY.waitsForOpen(view.name)
               : view.kind === "offline"
                 ? BLOCK_COPY.waitsForMachine(view.name)
+                : view.kind === "step"
+                  ? `${BLOCK_COPY.stepLeft(view.name, view.step)} ${BLOCK_COPY.afterStep}`
                 : BLOCK_COPY.startingOn(view.name)}
         </span>
-        {stalled ? null : (
+        {stalled || !canEnd ? null : (
           <Button className="shrink-0" variant="ghost" size="sm" disabled={busy} data-agent-cancel="" onClick={onCancel}>
             {BLOCK_COPY.cancel}
           </Button>

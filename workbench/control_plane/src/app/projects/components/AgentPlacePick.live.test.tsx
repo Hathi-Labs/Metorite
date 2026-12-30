@@ -15,12 +15,13 @@ import { PlaceLine, PlaceList } from "./AgentPlacePick";
 const place = (id: string, order: number): BlockPlace =>
   ({ id, name: id, detail: null, starts: "now", startsText: "Starts right away", order });
 
-it("gives the focus back to Change machine", () => {
+// The block of the task, and the Ask dialog of a card.
+it.each(["data-agent-block", "data-quick-ask"])("gives the focus back to Change machine in %s", (host) => {
   const places = [place("one", 0), place("two", 1)];
   function Host() {
     const [picking, setPicking] = useState(false);
     const [id, setId] = useState("one");
-    return createElement("div", { "data-agent-block": "silent" },
+    return createElement("div", { [host]: "" },
       createElement(PlaceLine, { place: places.find((p) => p.id === id)!, places, picking, onToggle: () => setPicking(!picking) }),
       picking ? createElement(PlaceList, { places, placeId: id, onPick: (next) => { setId(next); setPicking(false); } }) : null);
   }

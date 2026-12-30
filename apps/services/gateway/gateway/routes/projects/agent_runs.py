@@ -651,11 +651,16 @@ class FinishIn(BaseModel):
 class ReleaseIn(BaseModel):
     """``POST /projects/agent-runs/{id}/release`` (EA-14a). The run is the
     path, and the actor is the context. SW-24: an optional ``handoff``, so an
-    old client that sends no body keeps working."""
+    old client that sends no body keeps working.
+
+    ``expected_status`` (FORGE-4c-3) releases the run only while it still has
+    that status, read under the lock of the run. The Cancel of a start sends
+    ``created``, so it never ends an agent that took the task in that moment."""
 
     model_config = ConfigDict(extra="forbid")
 
     handoff: HandoffIn | None = None
+    expected_status: Literal["created"] | None = None
 
 
 class SessionReleaseIn(BaseModel):
@@ -7683,6 +7688,10 @@ async def _after_release(user: UserContext, done: _Released, task_id: str | None
         await emit("pm.task.status_changed", done.move)
 
 
+#: The 409 of a release with ``expected_status`` when the run has another one.
+RELEASE_MOVED = "The run changed, so nothing was released. Read it again."
+
+
 @router.post("/agent-runs/{run_id}/release", dependencies=_ENABLED)
 async def release_agent_run(
     run_id: str, payload: ReleaseIn, user: UserContext = Depends(get_current_user),
@@ -7703,6 +7712,8 @@ async def release_agent_run(
       has no right to release gets 403.
     * A run that is already ``released`` answers 200 again, with no write.
       Any other terminal run is 409.
+    * FORGE-4c-3: with ``expected_status``, a run that has another status is
+      409 with nothing written. A run that is already ``released`` keeps 200.
     * SW-118: ``handoff.to`` names who takes the work. :func:`handoff_to_of`
       checks it before any write, and a refused taker is 422 with nothing
       written.
@@ -7718,6 +7729,8 @@ async def release_agent_run(
                 status_code=403, detail="You may not release this agent run.",
             )
         await check_fix_run(db, run, user)  # FORGE-12 (§9 rule B4)
+        if payload.expected_status and run.status not in (payload.expected_status, "released"):
+            raise HTTPException(status_code=409, detail=RELEASE_MOVED)
         # SW-118: the taker rides into the one release body, which checks
         # it after the replay check and before any write.
         to = payload.handoff.to if payload.handoff is not None else None

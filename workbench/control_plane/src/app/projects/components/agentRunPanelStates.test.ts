@@ -137,6 +137,8 @@ function writeOf(url: string, body: Row): Row | number {
   const key = url.includes(`agent-runs/${NEXT}/`) ? "next" : "run";
   if (url.endsWith("/release")) {
     if (!["created", "in_progress", "awaiting", "stopping", "released"].includes(String(world[key].status))) return 409;
+    // The status that the press expects, under the lock of the run.
+    if (body.expected_status && ![body.expected_status, "released"].includes(String(world[key].status))) return 409;
     world[key] = { ...world[key], status: "released", state: "released" };
     return { run: world[key], released: true };
   }
@@ -208,6 +210,22 @@ describe("an agent that stopped, on its task (FORGE-10d)", () => {
       expect(html).toContain("Start it again");
     },
   );
+
+  // Mutation caught: the head says "works on it" before the read of the silent machines answers.
+  it("claims nothing about the agent while it still reads the machines", async () => {
+    const ask = globalThis.fetch;
+    let answer = () => undefined as void;
+    const held = new Promise<void>((done) => { answer = done; });
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (String(url).includes("silent-jobs")) await held;
+      return ask(url, init);
+    });
+    const html = await openCard();
+    expect(html).toContain("Claude Code");
+    expect(html).not.toContain("works on it");
+    answer();
+    expect(await openCard()).toContain("Claude Code works on it");
+  });
 
   it("shows an agent that works as before", async () => {
     world.lost = { [SEAT]: [] };
@@ -508,7 +526,17 @@ describe("the new agent waits for the silent machine (FORGE-4c-2)", () => {
     sent.length = 0;
     starting()[press]();
     expect(await openCard()).toContain("Claude Code works on it");
-    expect(sent).toEqual([]);
+    // The server tests the status under its lock, so no claim fits between a read and the release.
+    expect(sent.map((s) => s.body)).toEqual([{ expected_status: "created" }]);
+    expect(world.next.status).toBe("in_progress");
+  });
+
+  // Mutation caught: a member who sees the task gets a Cancel that the server refuses.
+  it("shows no button to a person who may not end the start", async () => {
+    Object.assign(world, { silent: [], run: theRun({ status: "created", state: "queued", member_email: "ben@x.test", created_at: new Date().toISOString() }) });
+    const html = await openCard();
+    expect(html).toContain('data-agent-block="starting"');
+    expect(html).not.toMatch(/>Cancel<|>Try again<|>Change</);
   });
 
   it("stops nothing when the saved answer cannot be read", async () => {
@@ -578,7 +606,9 @@ describe("the machine that the card offers first (FORGE-4c-2)", () => {
     const draw = (over: Partial<SilentAgentViewProps>) =>
       renderToStaticMarkup(createElement(SilentAgentView, { ...props, projectId: id, ...over }));
     expect(props.projectId).toBe(TASK.project_id);
-    expect(draw({})).toContain(`--project ${id.toLowerCase()} --label`);
+    expect(draw({}).replace(/<\/?span[^>]*>/g, "")).toContain(`--project ${id.toLowerCase()} --label`);
+    // After `foreman watch --off` the machine reports no folder, and it has one.
+    expect(draw({})).toContain("foreman watch --on");
     expect(draw({})).toContain('aria-label="Copy the folder command"');
     expect(draw({})).toContain(SILENT_COPY.orOther);
     // The two reads of the card can take a little more than one minute, so the text promises no limit.
@@ -597,7 +627,7 @@ describe("the machine that the card offers first (FORGE-4c-2)", () => {
     silentPart().onPicking(true);
     const list = (await openCard()).split("data-agent-places")[1];
     expect(list.match(/>Not ready</g)).toHaveLength(2);
-    expect(list).toContain(">Might not be able to start an agent<");
+    expect(list).toContain(">Might not start<");
     expect(list).not.toContain("Starts right away");
     expect(list).not.toContain("text-success");
   });
@@ -629,7 +659,7 @@ describe("the machine that the card offers first (FORGE-4c-2)", () => {
     hooks.slots = [];
     const html = await openCard();
     expect(html).toContain('data-silent-start="unknown"');
-    expect(html).toContain("Might not be able to start an agent");
+    expect(html).toContain("Might not start");
     expect(html).not.toContain("is not ready");
     expect(html).not.toContain("Starts right away");
   });

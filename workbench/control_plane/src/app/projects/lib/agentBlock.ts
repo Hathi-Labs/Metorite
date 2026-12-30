@@ -13,7 +13,7 @@
  */
 
 import { CLAUDE_CLOUD, type AgentConnection, type CloudPlaceRow } from "@/app/integrations/lib/agents";
-import type { PlaceFacts } from "@/app/integrations/lib/runAgents";
+import { type PlaceFacts, STEP_WORDS, placeStepLeft } from "@/app/integrations/lib/runAgents";
 import { prChipTone, type PrChipTone } from "@/lib/statusAccent";
 
 import type { AgentActivity, AgentResultFile, AgentResultLink, AgentResults, AgentRun, AgentStartBody } from "./agentRuns";
@@ -313,25 +313,32 @@ export type StartingView =
   | { kind: "starting"; name: string }
   | { kind: "waits"; name: string }
   | { kind: "offline"; name: string }
+  /** A step of the CLI is left on the machine, and the start waits for it. */
+  | { kind: "step"; name: string; step: string }
   | { kind: "stalled"; name: string };
 
 /**
  * What the Starting state says. A place that starts when the member opens it
- * waits with no clock. A machine that is off gets 24 hours to come back. Any
- * other place stalls after 90 seconds.
+ * waits with no clock. A machine that is off gets 24 hours to come back, and so
+ * does one whose CLI is missing or signed out (FORGE-4c-3). Any other place
+ * stalls after 90 seconds, also one with no folder.
  */
 export function startingView(
   run: Pick<AgentRun, "created_at">,
-  place: Pick<BlockPlace, "name" | "starts"> | null,
+  place: (Pick<BlockPlace, "name" | "starts"> & PlaceFacts) | null,
   fallbackName: string,
   nowMs: number,
+  projectId: string,
 ): StartingView {
   const name = place?.name || fallbackName;
   if (place?.starts === "when_open") return { kind: "waits", name };
   const made = Date.parse(run.created_at ?? "");
   const age = Number.isFinite(made) ? nowMs - made : 0;
   const offline = place?.starts === "offline";
-  if (age >= (offline ? OFFLINE_LIMIT_MS : STARTING_LIMIT_MS)) return { kind: "stalled", name };
+  const left = place?.starts === "now" ? placeStepLeft(place, projectId) : null;
+  const step = left && left !== "folder" ? STEP_WORDS[left].step : null;
+  if (age >= (offline || step ? OFFLINE_LIMIT_MS : STARTING_LIMIT_MS)) return { kind: "stalled", name };
+  if (step) return { kind: "step", name, step };
   return { kind: offline ? "offline" : "starting", name };
 }
 
