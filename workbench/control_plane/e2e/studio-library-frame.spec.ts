@@ -178,7 +178,36 @@ const THREE = lines(
   "}",
 );
 
-test.use({ launchOptions: { args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] } });
+// The libraries of STU-CF-R1. Each vendor file registers in a new way, so the older ones draw here too.
+const OLDER = lines(
+  'import { BarChart, Bar, XAxis } from "recharts";',
+  'import { useForm } from "react-hook-form";',
+  'import { useTable, tableFeatures } from "@tanstack/react-table";',
+  'import { evaluate } from "mathjs";',
+  'import Papa from "papaparse";',
+  'import { z } from "zod";',
+  'import { format } from "date-fns";',
+  "",
+  "export default function Older() {",
+  "  const { register, watch } = useForm();",
+  '  const table = typeof useTable === "function" && typeof tableFeatures === "function";',
+  "  return (",
+  '    <div className="flex flex-col gap-2 p-3 text-xs text-foreground">',
+  '      <BarChart width={300} height={120} data={[{ m: "Jan", v: 3 }]}><XAxis dataKey="m" /><Bar dataKey="v" isAnimationActive={false} fill="var(--primary)" /></BarChart>',
+  '      <input data-in="" {...register("name")} className="rounded border border-border bg-card p-1" />',
+  "      <p data-out={`${watch(\"name\") ?? \"\"}|${table}|${evaluate(\"2+3*4\")}|${Papa.parse(\"a,b\").data[0].length}|${z.string().safeParse(1).success}|${format(new Date(2026, 0, 2), \"dd\")}`}>Older</p>",
+  "    </div>",
+  "  );",
+  "}",
+);
+
+// WebGL for drei. `test.use` replaces the launch options of the project, so the browser path comes too.
+test.use({
+  launchOptions: {
+    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
+    ...(process.env.PLAYWRIGHT_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH } : {}),
+  },
+});
 test.describe.configure({ mode: "serial" });
 
 test.beforeAll(async () => {
@@ -259,6 +288,15 @@ const CASES: [string, Record<string, string>, Act][] = [
       const at = await centre(frame, "[data-pad]");
       await drag(page, { x: at.x - 60, y: at.y }, { x: at.x + 60, y: at.y + 10 });
       await expect(frame.locator("[data-signed]")).toHaveAttribute("data-signed", "yes");
+    },
+  ],
+  [
+    "older",
+    OLDER,
+    async (_page, frame) => {
+      await expect(frame.locator(".recharts-bar-rectangle").first()).toBeAttached();
+      await frame.locator("[data-in]").fill("Ravi");
+      await expect(frame.locator("[data-out]")).toHaveAttribute("data-out", "Ravi|true|14|2|false|02");
     },
   ],
   ["three", THREE, async (_page, frame) => expect(frame.locator("[data-made]")).toHaveAttribute("data-made", "true")],

@@ -36,7 +36,7 @@
       "spec": "@tanstack/react-table",
       "version": "9.3.1",
       "needs": [],
-      "use": "Table logic, version 9. For a plain table use DataTable of the kit."
+      "use": "Table logic, version 9: useTable and tableFeatures. For a plain table use DataTable of the kit."
     },
     {
       "spec": "papaparse",

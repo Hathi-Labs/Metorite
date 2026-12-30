@@ -11,7 +11,7 @@ export const LIBRARY_HINT: Readonly<Record<string, string>> = Object.freeze({
   "date-fns": 'Dates. import { format } from "date-fns".',
   zod: 'Data checks, version 4. import { z } from "zod".',
   "react-hook-form": 'Forms. import { useForm } from "react-hook-form".',
-  "@tanstack/react-table": "Table logic, version 9. For a plain table use DataTable of the kit.",
+  "@tanstack/react-table": "Table logic, version 9: useTable and tableFeatures. For a plain table use DataTable of the kit.",
   papaparse: 'CSV. import Papa from "papaparse".',
   three: '3D. import * as THREE from "three".',
   "@react-three/fiber": "3D in React: Canvas, useFrame.",
