@@ -65,6 +65,44 @@ There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out
 - **12c (task 7257).** A one-time repair of the links of merges before the flip, from the bin rows of the last 30 days. It writes customer data, so the owner runs it.
 - **12d (task 7258).** A save from a screen that was open before the merge, and the Undo of a link that a member changed between two merges. Decide it before the flip.
 
+## 12b, the design
+
+**The name of the record that stayed.** A record of an append-only object keeps the id of a CRM record that a merge took away. The app then shows the name of the record that stayed, in the place of the missing name.
+
+- **Where.** In `invoke._core_read`, for the CRM source only. So the pages of an app and the late cards of My Day (`late_records._linked_names`) both get it, and no other place reads such a name.
+- **How.** The CRM reader answers first, as today. For each id with no answer, the door asks `recycle.kept_records`. It then asks the same CRM reader, as the same member, for the records that stayed. The name goes to the id that the app record holds.
+- **The rights.** The reader decides both times. So a member who cannot open the kept record sees no name, and the answer is the same as for a missing id. A record that the member may not open is live, so `kept_records` gives nothing for it.
+- **The budget.** The three reads share the names budget of the page. A timeout gives no name, and the page still draws.
+- **The stored value** never changes.
+- **The Undo** puts the record back, so it is live and gives its own name.
+- **The flag** is `CRM_MERGE_APP_LINKS_ORGS`. Off the list, the door runs no new statement. The names need `STUDIO_CORE_NAMES_ORGS` too, as today.
+
+**The trace that lasts.** The bin holds a merge for 30 days, and an app record can live for years. Migration 899 adds `crm_merged_ids`: the organization, the kind, the id that went, the id that stayed, and the day. It holds no name and no other value.
+
+- **One writer.** `recycle.clean_up` copies the pair when it removes a merge that is older than 30 days, in the same transaction. The Undo, an erase and a restore act only on a row of the bin, so they stay as they are.
+- **One reader.** `recycle.kept_records` reads the bin and then this table, in its one statement. It takes the row of the bin first. It no longer asks whether the row is fresh, because a day can pass between day 30 and the cleanup. So a save (12d) follows a merge of any age too.
+- **A merge that an admin erased** leaves no pair.
+- **A start over of the CRM** and the purge of an organization remove the pairs.
+
+**Done when (12b)**
+
+1. An append-only record that names the merged record shows the name of the kept one, in a `get`, a `list` and a late card. A test on a real database is red before the change.
+2. The stored record and its history do not change.
+3. After the Undo, the link shows its own name.
+4. A member with no right to the kept record gets the same empty answer as for a missing id. The same holds for a member of another organization, an agent with no CRM scope and a sandbox.
+5. A chain of two merges shows the name of the last record.
+6. After the cleanup of a merge that is 31 days old, the name still shows, and a save still follows the merge. Before the cleanup on that day, both hold too.
+7. An erase of the merge leaves no pair, and the link shows no name.
+8. Off the flag, the door runs the same statements as before.
+9. The table has forced row security. The start over and the purge remove its rows.
+10. A cleanup that runs twice gives one pair, and a second merge of the same id keeps the newest one.
+
+**Limits that stay (12b)**
+
+- An app shows a CRM link as a name and not as a way to open the record. So the member opens the kept record from the CRM.
+- The page of the kept record lists no app record that still holds the old id.
+- A filter by the kept record does not find it.
+
 ## 12d, the design
 
 **A save follows a merge.** A create or an update of an app record can name a CRM record that a merge took away. The store then saves the record that stayed.
