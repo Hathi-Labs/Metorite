@@ -112,7 +112,7 @@ from gateway.routes.projects.filters import (
     normalise_view_config,
     split_csv,
 )
-from gateway.routes.projects.mine import check_scope, mine_scope
+from gateway.routes.projects.mine import check_scope, keeps_finished, mine_scope
 from gateway.routes.tasks.priority import task_level_label
 from sqlalchemy import text
 
@@ -375,7 +375,10 @@ async def export_tasks_csv(
         definitions: list[dict[str, Any]] = []
         if check_scope(scope):
             # ANDed beside the visibility clause: "mine" narrows, never widens.
-            mine_sql, mine_params = await mine_scope(db, vis)
+            mine_sql, mine_params = await mine_scope(db, vis, finished=keeps_finished(
+                project_id=project_id, include_archived=include_archived,
+                archived_only=archived_only,
+            ))
             clauses.append(mine_sql)
             params.update(mine_params)
 

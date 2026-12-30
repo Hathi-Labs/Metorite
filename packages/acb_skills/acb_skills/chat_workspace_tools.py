@@ -80,6 +80,7 @@ import httpx
 from acb_common import get_logger
 from acb_common.brand import branded
 from acb_common.card_body import CARD_CLIP, one_line
+from acb_common.gateway_path import gateway_path
 from acb_common.paging import paged
 from acb_common.settings import internal_auth_headers
 
@@ -313,7 +314,7 @@ async def _send(method: str, path: str, member: str, *,
     try:
         async with httpx.AsyncClient(base_url=_gateway_url(), transport=_transport(),
                                      timeout=TIMEOUT_S) as client:
-            resp = await client.request(method, path, headers=headers, params=params,
+            resp = await client.request(method, gateway_path(path), headers=headers, params=params,
                                         json=body)
     except Exception as exc:
         _log.warning("chat_workspace_tool.request_failed", error=type(exc).__name__)

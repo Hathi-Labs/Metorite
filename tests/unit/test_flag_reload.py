@@ -385,6 +385,7 @@ _READERS = {
     "MCP_URL_MASK_ONLY_ORGS": ("gateway.connections.mcp", "mcp_url_mask_only_listed"),
     "MCP_URL_SEALED_ORGS": ("gateway.connections.mcp", "mcp_url_sealed_allowed"),
     "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),
+    "NEW_CHAT_ITEMS_ORGS": ("acb_common.chat_continue_flag", "new_chat_items_allowed"),
     "NOTES_AUTO_DISPATCH_ORGS": ("gateway.routes.notes.dispatch", "auto_dispatch_allowed"),
     "OPS_APPS_ORGS": ("gateway.routes.studio.flags", "ops_apps_allowed"),
     "ORG_DOCUMENT_DETAILS_ORGS": ("gateway.document_details", "details_allowed"),
@@ -394,6 +395,7 @@ _READERS = {
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
     "PROJECT_MEMBERS_ORGS": ("gateway.routes.projects.flags", "project_members_allowed"),
     "PUBLIC_DOOR_ORGS": ("gateway.public_door", "door_allowed"),
+    "REACH_LINK_ORGS": ("gateway.reach.flags", "links_allowed"),
     "SANDBOX_DOOR_API_ORGS": ("acb_common.api_connections_flag", "sandbox_door_api_allowed"),
     "SEAMLESS_TOOLS_ORGS": ("acb_common.seamless_tools_flag", "seamless_tools_on"),
     "SEAT_WAITING_ORGS": ("acb_auth.seat_waiting", "seat_waiting_allowed"),
@@ -1158,6 +1160,34 @@ def test_chat_topics_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> No
     assert topics_allowed("ACME ")
     assert not topics_allowed("globex")
     assert not topics_allowed(None)
+
+
+def test_ai_accounting_tier_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """Task 7226, ai_tier_routing.md §4.3b."""
+    from acb_skills.tier_policy import accounting_tier_on
+
+    assert fr.reloadable("AI_ACCOUNTING_TIER_ORGS")
+    monkeypatch.setenv("AI_ACCOUNTING_TIER_ORGS", "")
+    get_settings.cache_clear()
+    assert not accounting_tier_on("acme")
+    env(**{**_START, "AI_ACCOUNTING_TIER_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("AI_ACCOUNTING_TIER_ORGS",)
+    assert accounting_tier_on("ACME ")
+    assert not accounting_tier_on("globex")
+
+
+def test_connector_answer_rules_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """Task 7226, chat_connected_systems.md §3.9."""
+    from orchestrator._maf_mcp import answer_rules_org_allowed
+
+    assert fr.reloadable("CONNECTOR_ANSWER_RULES_ORGS")
+    monkeypatch.setenv("CONNECTOR_ANSWER_RULES_ORGS", "")
+    get_settings.cache_clear()
+    assert not answer_rules_org_allowed("acme")
+    env(**{**_START, "CONNECTOR_ANSWER_RULES_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("CONNECTOR_ANSWER_RULES_ORGS",)
+    assert answer_rules_org_allowed("ACME ")
+    assert not answer_rules_org_allowed("globex")
 
 
 def test_ai_turn_kind_nowait_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
