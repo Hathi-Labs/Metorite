@@ -10081,6 +10081,41 @@ _STUDIO_CODES: Mapping[str, str] = {
     "package_limit": TEXT_STUDIO_LIMIT,
 }
 
+#: STU-ISO-1. The limit of one Studio write. The gateway checks a large app in its own
+#: process, and that takes some seconds. It stays under :data:`TOOL_TIMEOUT_S`.
+STUDIO_WRITE_TIMEOUT_S = 22.0
+
+#: The codes of ``acb_skills.studio_child``: the check of a large app gave no answer.
+#: None of them says that the folder is wrong, and nothing was saved.
+_CHECK_STOPS: Mapping[str, str] = {
+    "app_check_busy": "Studio checks other large apps now. Nothing was saved.",
+    "app_check_timeout": (
+        "The check of this app did not end in time. Nothing was saved. If it stops again,"
+        " make the app smaller."),
+    "app_check_stopped": (
+        "The check of this app stopped before its end. Nothing was saved. If it stops again,"
+        " tell the member."),
+    "app_check_unavailable": (
+        "Studio cannot check a large app now. Nothing was saved. If it stops again, tell the"
+        " member."),
+    "app_check_too_long": (
+        "The check of this app takes too long. Nothing was saved. Make app.json and the files"
+        " under data/ smaller, or split the app into two apps. The same folder stops again."),
+    "app_check_too_large": (
+        "The check of this app needs too much memory. Nothing was saved. Make the app smaller,"
+        " or split it into two apps. The same folder stops again."),
+}
+
+
+def _refuse_check_stop(answer: Answer) -> None:
+    """Raise the fixed text of a check that gave no answer (STU-ISO-1). Such an answer is
+    a 503 or a 422, and its 422 is no problem of the folder."""
+    detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
+    code = detail.get("code") if isinstance(detail, dict) else None
+    if isinstance(code, str) and code in _CHECK_STOPS:
+        raise ToolError(_CHECK_STOPS[code], answer.retry_after)
+
+
 _PACKAGE_ID_INPUT: dict[str, Any] = {
     "type": "string", "pattern": _UUID_PATTERN,
     "description": "The id of a draft of this member. An id from studio_pull."}
@@ -10184,13 +10219,15 @@ async def _studio_write(ctx: Context, method: str, template: str, json_body: Map
     try:
         answer = await gateway_write(
             ctx.key, ctx.caller.lookup, method, template, json_body=json_body,
-            path_params=path_params, query=[], session=ctx.session)
+            path_params=path_params, query=[], session=ctx.session,
+            timeout_s=STUDIO_WRITE_TIMEOUT_S)
     except GatewayNotSent:
         raise _NotSent(TEXT_BUSY) from None
     except GatewayUnreachable:
         raise ToolError(TEXT_BUSY) from None
     except RouteRefused:
         raise ToolError(TEXT_BAD_REQUEST) from None
+    _refuse_check_stop(answer)
     return _studio_answer(answer, saves=saves, replace=REPLACE_INPUT in json_body)
 
 
@@ -10834,11 +10871,13 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     try:
         answer = await gateway_write(
             ctx.key, ctx.caller.lookup, "POST", STUDIO_VERSIONS_ROUTE, json_body=body,
-            path_params={"package_id": pid}, query=[], session=ctx.session)
+            path_params={"package_id": pid}, query=[], session=ctx.session,
+            timeout_s=STUDIO_WRITE_TIMEOUT_S)
     except GatewayUnreachable:
         raise ToolError(TEXT_BUSY) from None
     except RouteRefused:
         raise ToolError(TEXT_BAD_REQUEST) from None
+    _refuse_check_stop(answer)
     detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
     code = detail.get("code") if isinstance(detail, dict) else None
     if answer.status == 422 and isinstance(detail, dict):
@@ -11474,11 +11513,13 @@ async def _studio_restore_data(ctx: Context, args: dict[str, Any]) -> dict[str, 
         answer = await gateway_write(
             ctx.key, ctx.caller.lookup, "POST", STUDIO_RESTORE_ROUTE,
             json_body={"tree_sha": str(args["tree_sha"]), "key": str(args["idempotency_key"])},
-            path_params={"package_id": pid, "backup_id": bid}, query=[], session=ctx.session)
+            path_params={"package_id": pid, "backup_id": bid}, query=[], session=ctx.session,
+            timeout_s=STUDIO_WRITE_TIMEOUT_S)
     except GatewayUnreachable:
         raise ToolError(TEXT_BUSY) from None
     except RouteRefused:
         raise ToolError(TEXT_BAD_REQUEST) from None
+    _refuse_check_stop(answer)
     detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
     code = detail.get("code") if isinstance(detail, dict) else None
     known = {**_BACKUP_CODES, **_RESTORE_CODES}.get(code) if isinstance(code, str) else None

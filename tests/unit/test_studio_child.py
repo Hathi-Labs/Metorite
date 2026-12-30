@@ -30,9 +30,10 @@ from typing import Any
 import pytest
 from acb_common.db import bind_tenant, release_tenant
 from acb_common.studio_folder import FolderRefused, split_folder
-from acb_skills import child_confine, studio_checks
+from acb_skills import attachment_ocr, child_confine, studio_checks, studio_tools
 from acb_skills import studio_child as sc
 from acb_skills import studio_child_worker as worker
+from agent_edge import tools as edge_tools
 from fastapi import HTTPException
 from gateway.routes.studio import packages
 from gateway.studio import screen_imports
@@ -92,6 +93,21 @@ def _hostile(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: str) -> None
         return [python, isolated, str(script), limits, path]
 
     monkeypatch.setattr(sc, "_argv", argv)
+
+
+def test_a_child_that_closes_its_answer_and_ends_later_is_a_clean_end() -> None:
+    """Python closes stdout some time before it ends. A kill in that time made a good
+    answer a crash. A child that does not end in the grace is still killed."""
+    for later, clean in ((0.2, True), (30, False)):
+        body = ("import os, time; os.write(1, b'done'); os.close(1); "
+                f"time.sleep({later}); os._exit(0)")
+        running, answer = attachment_ocr._Running(), sc._Answer()
+        # The launcher of a Windows venv holds the pipe open, so this is the real Python.
+        python = getattr(sys, "_base_executable", sys.executable)
+        attachment_ocr._run_blocking([python, "-c", body], b"", 20.0, sc._Held(
+            sc._Slots(), ORG), running, answer)
+        assert bytes(answer.raw) == b"done" and not answer.timed_out
+        assert (running._proc.returncode == 0) is clean, later
 
 
 async def _one(org: str | None = ORG, doc: dict[str, Any] | None = None) -> str:
@@ -171,6 +187,55 @@ async def test_a_join_answers_the_two_checks_of_the_save(each_large) -> None:
     assert [e["step"] for e in logs if e["event"] == "studio.app_check"] == ["join"]
     assert text == studio_checks.check_manifest(json.loads(text))
     assert sha == studio_checks.check_draft_files(FILES)[1] and json.loads(encoded) == FILES
+
+
+@needs_child
+async def test_the_join_of_a_bad_folder_passes_nothing_on(each_large) -> None:
+    """A manifest with a problem seeds no outcome, so the save checks it again."""
+    bad = _manifest(objects=[{"name": "visit", "label": 7, "fields": []}])
+
+    async def save() -> None:
+        doc, _files, problems, _record = await sc.join(split_folder(bad, FILES))
+        assert problems and doc is None
+        await sc.manifest(bad)
+
+    with capture_logs() as logs, pytest.raises(studio_checks.PackageStoreError):
+        await sc.replay(save, ORG)
+    assert [e["step"] for e in logs if e["event"] == "studio.app_check"] == ["join", "manifest"]
+
+
+# --- the callers that are not the gateway -------------------------------------
+
+
+@needs_child
+async def test_the_chat_tools_check_a_large_stored_app_in_a_child(monkeypatch) -> None:
+    """The orchestrator serves every company too, and it binds the tenant of the turn. A
+    tool call with no tenant checks nothing, so it saves nothing."""
+    monkeypatch.setattr(sc, "DEADLINE_S", 60.0)
+    big = _manifest(objects=[{"name": f"thing_{i}", "label": f"Thing {i}", "fields": [
+        {"key": f"kind_{j}", "label": f"Kind {j}", "type": "select",
+         "options": [f"choice {j} {k}" for k in range(18)]} for j in range(40)]}
+        for i in range(12)])
+    assert sc.needs_child(len(json.dumps(big)))
+    with capture_logs() as logs:
+        assert await studio_tools._structure_problem(big) is None
+        bad = await studio_tools._structure_problem({**big, "objects": [*big["objects"], {}]})
+    assert bad is not None and bad["status"] == 422 and "code" not in bad
+    lines = [e for e in logs if e["event"] == "studio.app_check"]
+    assert [(e["org"], e["result"]) for e in lines] == [(ORG, "ok")] * 2
+    token = bind_tenant("")
+    try:
+        refused = await studio_tools._structure_problem(big)
+    finally:
+        release_tenant(token)
+    assert refused is not None and refused["code"] == "app_check_unavailable"
+
+
+def test_the_edge_has_a_text_for_each_stop() -> None:
+    """``agent_edge`` may not import ``acb_skills``, so it writes the codes again."""
+    assert set(edge_tools._CHECK_STOPS) == {code for code, _, _ in sc._STOPS.values()}
+    assert all("Nothing was saved." in text for text in edge_tools._CHECK_STOPS.values())
+    assert edge_tools.STUDIO_WRITE_TIMEOUT_S < edge_tools.TOOL_TIMEOUT_S
 
 
 @needs_limits

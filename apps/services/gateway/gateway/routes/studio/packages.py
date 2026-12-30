@@ -914,7 +914,8 @@ async def write_session() -> AsyncIterator[Any]:
 
 
 #: STU-ISO-1. The words of a write that waited too long.
-WRITE_BUSY = "Another change of this app runs now, so nothing was saved. Try again in a moment."
+WRITE_BUSY = ("Another change of this app runs now, or the save took too long, so nothing was saved. "
+              "Try again in a minute. If it stops again, tell the support team.")
 
 
 async def _read_body(request: Request, cap: int = MAX_BODY_BYTES) -> bytes | None:

@@ -128,7 +128,7 @@ _SMALL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="studio-check")
 #: status and the sentence. The two 422 are the two ends that the app itself causes.
 _STOPS: dict[str, tuple[str, int, str]] = {
     "busy": ("app_check_busy", 503,
-             "Studio checks other large apps of your organization now, so nothing was saved. "
+             "Studio checks other large apps now, so nothing was saved. "
              "Try again in a minute."),
     "timeout": ("app_check_timeout", 503,
                 "The check of this app did not end in time, so nothing was saved. Try again in a "

@@ -3101,3 +3101,14 @@ def test_a_broken_manifest_gives_the_same_problems_with_the_level_check(name, le
 def test_two_objects_with_one_name_say_used_twice():
     d = doc(objects=[*EXAMPLE["objects"], _pay_object(), _pay_object()])
     one(d, "$.objects[2]", contains="`pay` is used twice")
+
+
+def test_the_hash_walks_only_a_document_with_a_signed_zero():
+    """STU-ISO-1. The fast path gives the hash of the full walk, for each shape."""
+    from acb_common import studio_manifest as sm
+
+    for doc in ({"a": -0.0}, {"a": [0.0, (-0.0, 1)], "b": {"c": -0.05}}, {"a": "-0.0", "b": 0},
+                {"a": (1, 2.5, None, True)}, {"é": "\ud800", "z": -0.0}, [], None, {"n": -0.01}):
+        whole = sm._sorted_json(sm._canonical(doc))
+        assert sm.manifest_hash(doc) == hashlib.sha256(
+            whole.encode("utf-8", "surrogatepass")).hexdigest(), doc

@@ -664,3 +664,18 @@ def test_the_create_route_reuses_the_checks_of_create():
     assert src.count("write_session()") == 1
     params = list(inspect.signature(packages._create_checked).parameters)
     assert params[:3] == ["db", "user", "manifest"]
+
+
+async def test_a_check_with_no_answer_is_no_invalid_folder(edge):
+    """STU-ISO-1. The 422 of a check that stopped names no problem of the folder, and the
+    save frees its key, because nothing was saved."""
+    route = ("PUT", f"/studio/packages/{PID}/tree")
+    for code, status in (("app_check_too_large", 422), ("app_check_busy", 503)):
+        edge.gateway.answers[route] = (status, {"detail": {"code": code, "message": "x"}})
+        edge.gateway.answer_headers[route] = {"Retry-After": "15"} if status == 503 else {}
+        args = {"package_id": PID, "base": SHA, "files": {"app.json": "{}"},
+                "idempotency_key": f"{KEY}{status}"}
+        for _ in range(2):
+            refused = await _tool("studio_push", args)
+            assert _text(refused) == tools._CHECK_STOPS[code]
+        assert ("structuredContent" in refused) is (status == 503)
