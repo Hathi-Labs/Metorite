@@ -104,6 +104,16 @@ def test_no_answer_text_orders_a_retry() -> None:
         _assert_no_retry(text, "create_task", "create_tasks")
 
 
+def test_no_note_orders_a_retry() -> None:
+    """Task 6983. A note stays in the history too. Mutation: write "Call it
+    again" in ``ARGS_NOT_DECLARED`` → red."""
+    assert len(ut.NOTE_TEXTS) == 3
+    for template in ut.NOTE_TEXTS:
+        text = template.format(name="create_task", slug="projects", keys="thread_id",
+                               params="chat_id")
+        assert not _RETRY.search(text), text
+
+
 @pytest.mark.parametrize("slug", PACK_SLUGS)
 def test_each_tool_of_each_pack_resolves(slug: str) -> None:
     """Mutation: pass ``offered=()`` in the call → no pack named → red."""
