@@ -38,13 +38,13 @@ afterEach(() => act(() => root.unmount()));
 it("goes to the first older row when the last page takes the button away", async () => {
   await draw({ rows: [row("r1"), row("r2"), row("r3")] });
   expect(more()).toBeUndefined();
-  expect(miniDocument.activeElement.textContent).toContain("did r2");
+  expect(miniDocument.activeElement).toBe(box.querySelectorAll("li")[1]);
 });
 
 it("goes to the first older row when more pages follow", async () => {
   miniDocument.activeElement.blur(); // a browser drops the focus of a disabled button
   await draw({ rows: [row("r1"), row("r2")], onMore: () => {} });
-  expect(miniDocument.activeElement.textContent).toContain("did r2");
+  expect(miniDocument.activeElement).toBe(box.querySelectorAll("li")[1]);
 });
 
 it("goes back to the button when the page did not load", async () => {
