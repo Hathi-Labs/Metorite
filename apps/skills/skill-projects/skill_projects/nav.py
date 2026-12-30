@@ -155,8 +155,8 @@ async def show_view(
     filters and grouping. filters is a JSON object in save_view's words:
     query, status_category, assignee, unassigned, overdue, watching, archived
     and tags. It REPLACES the filters on screen, and {} clears them. group_by
-    is status, category, assignee, project, importance, tag, agent or none.
-    sub_group_by puts the board in lanes by a second axis, or none. Use
+    is status, category, assignee, project, importance, tag, agent, milestone
+    (where the org has milestones) or none. sub_group_by puts the board in lanes by a second axis, or none. Use
     save_view when the member wants the view kept. The result carries a
     link for a member who is not on the Projects page."""
     from skill_projects.inbox import _view_filters, axis_refusal

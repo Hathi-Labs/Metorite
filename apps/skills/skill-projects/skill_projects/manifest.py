@@ -1732,9 +1732,9 @@ UI_ACTIONS: dict[str, str] = {
     "projectsApi.deleteTask": "delete_task",
     "projectsApi.previewMove": "move_task",
     "projectsApi.moveTasks": "move_task",
-    # WS-39 EM-7: the drag to "No milestone". move_task does it with
-    # parent_task_id="none".
-    "projectsApi.takeOutOfMilestone": "move_task",
+    # WS-39 EM-7: the drag to "No milestone" and the Undo of a milestone drag.
+    # move_task does both: parent_task_id takes a task id, or "none".
+    "projectsApi.moveUnder": "move_task",
     "projectsApi.mergeTasks": "merge_tasks",
     "projectsApi.bulkEdit": "bulk_update",
     "projectsApi.setAssignees": "assign",

@@ -12,13 +12,13 @@ import { MILESTONE_STATES, milestoneStateAccent } from "@/lib/statusAccent";
 
 import { taskDeepLink } from "../lib/card";
 import type { MilestoneHead } from "../lib/milestoneGroups";
-import { planDay } from "./PlanCanvas";
+import { milestoneDay } from "../lib/planView";
 
 /** "3 Feb", or "No date". */
 export function milestoneDate(head: Pick<MilestoneHead, "due_at" | "stray">): string | null {
   // A head from a row alone: nobody read its date, so "No date" would be false.
   if (head.stray) return null;
-  return head.due_at ? planDay(head.due_at) : "No date";
+  return head.due_at ? milestoneDay(head.due_at) : "No date";
 }
 
 /** The state chip with its word. Nothing for a milestone with no state. */

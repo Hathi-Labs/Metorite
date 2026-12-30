@@ -17,13 +17,16 @@ import { undoToast } from "../lib/planView";
  */
 export function usePlanUndo(after: () => void) {
   const toast = useToast();
-  /** Show *title* with Undo. Undo takes the whole plan back in one server call. */
-  return function announce(planId: string, title: string): void {
+  /**
+   * Show *title* with Undo. Undo takes the whole plan back in one server call.
+   * With *undo* false the toast has no action, because nothing could come back.
+   */
+  return function announce(planId: string, title: string, undo = true): void {
     toast.show({
       key: `projects:plan:${planId}`,
       variant: "success",
       title,
-      action: {
+      action: !undo ? undefined : {
         label: "Undo",
         onClick: () =>
           void projectsApi

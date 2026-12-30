@@ -222,7 +222,14 @@ from gateway.routes.projects.write_fence import (
     check_parent,
     check_task,
 )
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 from sqlalchemy import text
 
 _log = get_logger("gateway.projects.tasks")
@@ -665,8 +672,17 @@ class TaskListResponse(ListResponse):
     #: status id -> its stage, for the lanes in ``status_counts``.
     status_categories: dict[str, str | None] | None = None
     #: WS-39 EM-7: status id -> the milestones in ``status_counts``, which the
-    #: Board draws no card for. None while the plan view is off.
+    #: Board draws no card for. Not on the wire while the plan view is off.
     milestone_status_counts: dict[str, int] | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_absent_milestones(self, handler: SerializerFunctionWrapHandler):
+        """With the flag off the body has the keys it had before (EM-7). Only
+        this key goes: the other null keys stay."""
+        body = handler(self)
+        if body.get("milestone_status_counts") is None:
+            body.pop("milestone_status_counts", None)
+        return body
 
 
 #: WS-39 SP-3a (`project_management_app.md` §13.6 row SP-3a). The values of

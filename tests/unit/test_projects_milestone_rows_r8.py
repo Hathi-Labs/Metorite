@@ -21,6 +21,7 @@ pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
 from acb_common import get_settings
+from sqlalchemy import text
 
 from tests.unit.test_projects_plan_apply_r8 import (
     _DB_GATE,
@@ -30,6 +31,7 @@ from tests.unit.test_projects_plan_apply_r8 import (
     _place,
     _session,
     _t,
+    _undo,
     w,
     world,
 )
@@ -189,7 +191,9 @@ class TestTheRepairs:
             assert sum(body["milestone_status_counts"].values()) == 1
             assert sum(body["status_counts"].values()) > 1
             monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", "")
-            assert (await counts())["milestone_status_counts"] is None
+            off = await counts()
+            # Off, the key is not on the wire. No other key goes with it.
+            assert set(body) - set(off) == {"milestone_status_counts"}
 
 
 def test_the_sql_reads_no_name_that_the_reader_cannot_see() -> None:
@@ -199,3 +203,105 @@ def test_the_sql_reads_no_name_that_the_reader_cannot_see() -> None:
     assert "CASE WHEN ({visible}) AND t.archived_at IS NULL THEN t.title END" \
         in milestone_rows._SQL
     assert "t.id, t.title" not in milestone_rows._SQL
+
+
+async def _send(
+    call: Any, user: Any, method: str, path: str, body: Any, match: str | None = None,
+) -> Any:
+    """One request with the ``If-Match`` that the Undo of the web sends."""
+    call.users[str(id(user))] = user
+    headers = {"x-test-as": str(id(user))} | ({"If-Match": match} if match else {})
+    return await call.client.request(method, f"/projects{path}", json=body, headers=headers)
+
+
+def _held(w: Any, task: str) -> tuple[str, str | None]:
+    """The status and the parent of *task*, read in SQL."""
+    with w.eng.connect() as c:
+        row = c.execute(text(
+            "SELECT status_id, parent_task_id FROM pm_tasks WHERE id = CAST(:t AS uuid)"
+        ), {"t": task}).one()
+    return str(row.status_id), str(row.parent_task_id) if row.parent_task_id else None
+
+
+@_DB_GATE
+class TestOneDragOneUndo:
+    """The writes of ``lib/milestoneDrop.ts``, in its order, on a real database."""
+
+    async def _ready(self, call: Any, w: Any) -> tuple[Any, ...]:
+        at = await _place(call, w)
+        milestone = await _seed(call, w, at)
+        rows = await _rows(call, w.alice, at.id)
+        lanes = (await call(w.alice, "GET", f"/nodes/{at.id}/statuses")).json()["rows"]
+        task = rows["Loose"]["id"]
+        other = next(s["id"] for s in lanes
+                     if s["id"] != rows["Loose"]["status_id"] and s["category"] != "done")
+        return at, milestone, task, rows["Loose"]["status_id"], other
+
+    async def test_into_a_milestone_and_back(self, w):
+        async with _session(w) as call:
+            at, milestone, task, first, second = await self._ready(call, w)
+            plan = await _ok(call, w.alice, at.id, milestones=[
+                {"milestone_id": milestone, "tasks": [{"task_id": task}]}])
+            set_ = await _send(call, w.alice, "PATCH", f"/tasks/{task}", {"status_id": second})
+            assert set_.status_code == 200, set_.text
+            assert _held(w, task) == (second, milestone)
+
+            back = await _send(call, w.alice, "PATCH", f"/tasks/{task}", {"status_id": first},
+                               set_.json()["updated_at"])
+            assert back.status_code == 200, back.text
+            out = await _send(call, w.alice, "POST", f"/tasks/{task}/move",
+                              {"parent_task_id": None}, back.json()["updated_at"])
+            assert out.status_code == 200, out.text
+            assert _held(w, task) == (first, None)
+            # Why the web does not call the plan door here: its rule leaves a
+            # task whose fields changed after the plan, ours included.
+            left = (await _undo(call, w.alice, plan["plan_id"])).json()["left"]
+            assert [row["reason"] for row in left] == ["changed"]
+
+    async def test_out_of_a_milestone_and_back(self, w):
+        async with _session(w) as call:
+            _at, milestone, _task, _first, second = await self._ready(call, w)
+            rows = await _rows(call, w.alice, _at.id)
+            task, first = rows["Task b"]["id"], rows["Task b"]["status_id"]
+            out = await _send(call, w.alice, "POST", f"/tasks/{task}/move",
+                              {"parent_task_id": None})
+            assert out.status_code == 200, out.text
+            set_ = await _send(call, w.alice, "PATCH", f"/tasks/{task}", {"status_id": second})
+            assert _held(w, task) == (second, None)
+
+            back = await _send(call, w.alice, "PATCH", f"/tasks/{task}", {"status_id": first},
+                               set_.json()["updated_at"])
+            assert back.status_code == 200, back.text
+            put = await _send(call, w.alice, "POST", f"/tasks/{task}/move",
+                              {"parent_task_id": milestone}, back.json()["updated_at"])
+            assert put.status_code == 200, put.text
+            assert _held(w, task) == (first, milestone)
+
+    async def test_the_write_of_another_person_stops_the_undo(self, w):
+        async with _session(w) as call:
+            _at, milestone, task, first, second = await self._ready(call, w)
+            set_ = await _send(call, w.alice, "PATCH", f"/tasks/{task}", {"status_id": second})
+            version = set_.json()["updated_at"]
+            renamed = await _send(call, w.alice, "PATCH", f"/tasks/{task}", {"title": "Theirs"})
+            assert renamed.status_code == 200, renamed.text
+            for method, path, body in (
+                ("PATCH", f"/tasks/{task}", {"status_id": first}),
+                ("POST", f"/tasks/{task}/move", {"parent_task_id": milestone}),
+            ):
+                got = await _send(call, w.alice, method, path, body, version)
+                assert got.status_code == 412, got.text
+            assert _held(w, task) == (second, None)
+
+    async def test_the_move_door_gives_back_a_milestone_of_another_project(self, w):
+        async with _session(w) as call:
+            at, _milestone, task, _first, _second = await self._ready(call, w)
+            sub = await call(w.alice, "POST", "/nodes",
+                             {"name": "Sub", "parent_project_id": at.id})
+            assert sub.status_code == 201, sub.text
+            far = (await _ok(call, w.alice, sub.json()["id"],
+                             milestones=[{"name": "Far"}]))["milestones"][0]["id"]
+            for parent in (far, None, far):
+                got = await _send(call, w.alice, "POST", f"/tasks/{task}/move",
+                                  {"parent_task_id": parent})
+                assert got.status_code == 200, got.text
+                assert _held(w, task)[1] == parent

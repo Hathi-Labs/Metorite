@@ -145,11 +145,12 @@ export interface Eligible {
 
 /**
  * Which of *tasks* may go into a milestone. A task of a normal parent is named
- * and left out, and so is a milestone. A task of another milestone moves.
- * *milestoneIds* holds each milestone of the plan read.
+ * and left out, and so is a milestone. A task of another milestone moves, also
+ * one of an archived milestone. *milestoneIds* holds each milestone of the plan
+ * read, which holds no archived one.
  */
 export function eligibleTasks(
-  tasks: readonly Pick<TaskRow, "id" | "title" | "parent_task_id" | "parent">[],
+  tasks: readonly Pick<TaskRow, "id" | "title" | "parent_task_id" | "parent" | "milestone">[],
   milestoneIds: ReadonlySet<string>,
 ): Eligible {
   const out: Eligible = { ids: [], left: [] };
@@ -159,7 +160,9 @@ export function eligibleTasks(
       continue;
     }
     const parent = task.parent_task_id;
-    if (parent && !milestoneIds.has(parent)) {
+    // The plan read holds no archived milestone, so the row says it (EM-7).
+    const leftBehind = Boolean(task.milestone?.archived && task.milestone.direct);
+    if (parent && !leftBehind && !milestoneIds.has(parent)) {
       const named = task.parent && "title" in task.parent && task.parent.title ? task.parent.title : null;
       out.left.push({
         id: task.id,

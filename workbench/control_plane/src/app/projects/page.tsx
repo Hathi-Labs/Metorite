@@ -1147,7 +1147,6 @@ const MODE_OPTIONS: readonly ModeOption<ViewMode>[] = VIEW_MODES.map((entry) => 
   icon: entry.icon,
 }));
 
-/** #918. The lane sizes of a task-list answer, or null when it sent none. */
 function ProjectsWorkspace() {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -5412,7 +5411,10 @@ function ProjectsWorkspace() {
   };
   const planChanged = useCallback(() => planChangedRef.current(), []);
   /** WS-39 EM-7: the drag of a card between milestone groups. */
-  const moveToMilestone = useMilestoneMove(milestoneRead, setTasks, reloadBoard, planChanged);
+  const moveToMilestone = useMilestoneMove(milestoneRead, setTasks, reloadBoard, planChanged, {
+    statuses,
+    ask: subtaskComplete.ask,
+  });
 
   if (loading) return renderState("loading", LOADING_COPY, "page");
 

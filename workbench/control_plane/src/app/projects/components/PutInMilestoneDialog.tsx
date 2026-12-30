@@ -69,9 +69,13 @@ export function PutInMilestoneDialog({
     try {
       const result = await projectsApi.applyPlan({ ...body, idempotency_key: heldKey(shape) });
       answeredPlan();
+      const said = result.replayed ? replayText(milestone.title) : movedText(result, milestone.title);
+      // No Undo can give an archived milestone its task back (EM-7).
+      const lost = chosen.length > 0 && chosen.every((t) => t.milestone?.archived);
       announce(
         result.plan_id,
-        result.replayed ? replayText(milestone.title) : movedText(result, milestone.title),
+        lost ? `${said} The old milestone is archived, so there is no Undo.` : said,
+        !lost,
       );
       onDone();
       onClose();

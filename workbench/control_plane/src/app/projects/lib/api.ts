@@ -3259,11 +3259,15 @@ export const projectsApi = {
   undoPlan: (planId: string) =>
     call<PlanUndoResult>("plan/undo", { method: "POST", body: JSON.stringify({ plan_id: planId }) }),
 
-  /** WS-39 EM-7: a task leaves its milestone and goes to the top level. */
-  takeOutOfMilestone: (taskId: string) =>
+  /**
+   * WS-39 EM-7: a task goes under *parentId*, or to the top level with null. A
+   * drag to "No milestone" uses it, and so does the Undo of a milestone drag.
+   */
+  moveUnder: (taskId: string, parentId: string | null, ifMatch?: string | null) =>
     call<TaskRow>(`tasks/${taskId}/move`, {
       method: "POST",
-      body: JSON.stringify({ parent_task_id: null }),
+      body: JSON.stringify({ parent_task_id: parentId }),
+      ...(ifMatch ? { headers: { "If-Match": ifMatch } } : {}),
     }),
 
   /** The one add seam. A finished project is said in one message (§9.8.5). */

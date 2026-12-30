@@ -11,13 +11,18 @@ import { createContext, useContext, useMemo } from "react";
 
 import Button from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
+import { useUndo } from "@/components/UndoProvider";
 
 import { type TaskRow, type TaskTypeRow, projectsApi } from "../lib/api";
+import { optimisticDrop } from "../lib/board";
+import { type CascadeLane, completionAsk } from "../lib/cascadeAsk";
+import { type DropIo, type DropPlan, type DropResult, dropIntoMilestone } from "../lib/milestoneDrop";
 import { UNSET } from "../lib/grouping";
 import { type MilestoneHead, milestoneKey, optimisticMilestone, planHeads } from "../lib/milestoneGroups";
-import { movedText } from "../lib/planView";
+import { movedText, undoToast } from "../lib/planView";
 import { isEpicTask } from "../lib/taskEpic";
-import { answeredPlan, heldKey, replayText, usePlanUndo } from "./planActions";
+import { taskVersions } from "../lib/taskUndo";
+import { answeredPlan, heldKey, replayText } from "./planActions";
 import { usePlanRead } from "./usePlanRead";
 
 export interface MilestoneRead {
@@ -35,9 +40,14 @@ export interface MilestoneView extends MilestoneRead {
   open: (id: string) => void;
   /**
    * Move a task to the group *target*: a milestone, or `UNSET` for none.
-   * False means that the server refused, and the card went back.
+   * *patch* is the other field of the same drop. False means that the server
+   * refused the milestone, and then nothing was written.
    */
-  move: (task: TaskRow, target: string) => Promise<boolean>;
+  move: (
+    task: TaskRow,
+    target: string,
+    patch?: Record<string, string | number | null> | null,
+  ) => Promise<boolean>;
 }
 
 const NONE: MilestoneRead = {
@@ -103,10 +113,17 @@ export function MilestoneReadError({ error, onRetry }: { error: string; onRetry:
   );
 }
 
+/** What the drag needs from the page for a second field on the same drop. */
+export interface MilestoneMoveExtras {
+  statuses: readonly (CascadeLane & { name?: string | null })[];
+  /** Ask whether the open subtasks close with their parent (D-PM-38). */
+  ask: (open: number, subject?: string | null) => Promise<boolean>;
+}
+
 /**
- * The drag of a card between milestone groups. It writes through the plan door,
- * with the same Undo toast as "Put in a milestone". A take-out moves the task
- * to the top level, and its Undo puts it back through the same door.
+ * The drag of a card between milestone groups, with the other field of the same
+ * drop. One message and one Undo for the whole gesture, also on Ctrl+Z. The
+ * order of the writes and of the Undo is in `lib/milestoneDrop.ts`.
  */
 export function useMilestoneMove(
   read: MilestoneRead,
@@ -114,58 +131,122 @@ export function useMilestoneMove(
   reload: () => Promise<void>,
   /** The dialog's own refresh: the lenses, the tree, the plan and the rows. */
   changed: () => void,
+  extras?: MilestoneMoveExtras,
 ): MilestoneView["move"] {
   const toast = useToast();
-  const announce = usePlanUndo(changed);
+  const undoApi = useUndo();
 
-  const put = async (task: TaskRow, head: MilestoneHead) => {
-    const body = {
-      project_id: head.project_id ?? task.project_id,
-      milestones: [{ milestone_id: head.id, tasks: [{ task_id: task.id }] }],
+  const ioFor = (task: TaskRow, head: MilestoneHead | null): DropIo => ({
+    put: async () => {
+      const target = head as MilestoneHead;
+      const body = {
+        project_id: target.project_id ?? task.project_id,
+        milestones: [{ milestone_id: target.id, tasks: [{ task_id: task.id }] }],
+      };
+      const shape = JSON.stringify(body);
+      const result = await projectsApi.applyPlan({ ...body, idempotency_key: heldKey(shape) });
+      answeredPlan();
+      return {
+        plan_id: result.plan_id,
+        text: result.replayed ? replayText(target.title) : movedText(result, target.title),
+      };
+    },
+    undoPlan: async (planId) => {
+      const result = await projectsApi.undoPlan(planId);
+      answeredPlan();
+      return undoToast(result);
+    },
+    move: (parentId, ifMatch) => projectsApi.moveUnder(task.id, parentId, ifMatch),
+    patch: (payload, ifMatch, includeSubtasks) =>
+      projectsApi.patchTask(task.id, payload, { ifMatch, includeSubtasks }),
+    read: (id) => projectsApi.task(id),
+    writeStatus: (id, statusId, ifMatch) =>
+      projectsApi.patchTask(id, { status_id: statusId }, { ifMatch }),
+    version: () => taskVersions.get(task.id),
+    note: (version) => taskVersions.note(task.id, version),
+  });
+
+  /** One toast with Undo, and the same step for Ctrl+Z. */
+  const offer = (task: TaskRow, plan: DropPlan, io: DropIo, result: DropResult) => {
+    const key = `projects:milestone-drop:${task.id}`;
+    let undo = result.undo;
+    if (!undo) {
+      toast.show({ key, ...result.message });
+      return;
+    }
+    let applied = true;
+    const entry = {
+      label: `moved ${task.title}`,
+      undo: async () => {
+        if (!applied || !undo) return;
+        const answer = await undo();
+        applied = !answer.done;
+        toast.show({ key, variant: answer.variant, title: answer.title });
+        changed();
+      },
+      redo: async () => {
+        if (applied) return;
+        const again = await dropIntoMilestone(plan, io);
+        undo = again.undo;
+        applied = again.moved;
+        toast.show({ key, ...again.message });
+        changed();
+      },
     };
-    const shape = JSON.stringify(body);
-    const result = await projectsApi.applyPlan({ ...body, idempotency_key: heldKey(shape) });
-    answeredPlan();
-    return result;
+    undoApi.record(entry);
+    toast.show({
+      key,
+      ...result.message,
+      action: {
+        label: "Undo",
+        onClick: () =>
+          void undoApi
+            .undoEntry(entry)
+            .catch((err: Error) => void toast.show({ variant: "error", title: err.message })),
+      },
+    });
   };
 
-  return async (task, target) => {
+  return async (task, target, patch = null) => {
     const from = milestoneKey(task, read.ids);
     if (from === target) return true;
     const head = read.heads.find((h) => h.id === target) ?? null;
     if (target !== UNSET && !head) return false;
     const old = read.heads.find((h) => h.id === from) ?? null;
-    setTasks((current) => optimisticMilestone(current, task.id, head));
-    try {
-      if (head) {
-        const result = await put(task, head);
-        announce(
-          result.plan_id,
-          result.replayed ? replayText(head.title) : movedText(result, head.title),
-        );
-      } else {
-        await projectsApi.takeOutOfMilestone(task.id);
-        toast.show({
-          key: `projects:milestone-out:${task.id}`,
-          variant: "success",
-          title: old ? `Took “${task.title}” out of “${old.title}”.` : `Took “${task.title}” out of its milestone.`,
-          action: old
-            ? {
-                label: "Undo",
-                onClick: () =>
-                  void put(task, old)
-                    .then(changed)
-                    .catch((err: Error) => void toast.show({ variant: "error", title: err.message })),
-              }
-            : undefined,
-        });
-      }
-      changed();
-      return true;
-    } catch (err) {
-      toast.show({ variant: "error", title: String((err as Error).message) });
+    const statuses = extras?.statuses ?? [];
+    const status = patch && typeof patch.status_id === "string" ? patch.status_id : null;
+    // The question comes before the first write.
+    const open =
+      status && Object.keys(patch ?? {}).length === 1 ? completionAsk(task, status, statuses) : 0;
+    const plan: DropPlan = {
+      task,
+      to: head ? { id: head.id, title: head.title } : null,
+      from:
+        from === UNSET
+          ? null
+          : {
+              id: from,
+              title: old?.title ?? task.milestone?.title ?? "its milestone",
+              projectId: old?.project_id ?? null,
+            },
+      projectId: task.project_id,
+      fromArchived: Boolean(task.milestone?.archived),
+      patch: patch && Object.keys(patch).length ? patch : null,
+      includeSubtasks: open && extras ? await extras.ask(open, task.title) : undefined,
+      statusName: (id) => statuses.find((s) => s.id === id)?.name ?? null,
+    };
+    setTasks((current) =>
+      optimisticDrop(optimisticMilestone(current, task.id, head), task.id, patch),
+    );
+    const io = ioFor(task, head);
+    const result = await dropIntoMilestone(plan, io);
+    if (!result.moved) {
+      toast.show(result.message);
       await reload();
       return false;
     }
+    offer(task, plan, io, result);
+    changed();
+    return true;
   };
 }

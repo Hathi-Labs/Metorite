@@ -598,10 +598,11 @@ export function TaskBoard({
     flash(task.id);
     const target = milestoneTarget(colKey, laneKey);
     if (target !== null && milestoneKey(task, milestoneView.ids) !== target) {
-      // The milestone first: it is the write that the server can refuse, and a
-      // refusal must leave the status and the order as they were.
-      void milestoneView.move(task, target).then((moved) => {
-        if (moved) onDrop(task, writes, patch);
+      // One gesture: the move writes the milestone and then the other field,
+      // with one message and one Undo. The order of the cards is written only
+      // after the server took the milestone.
+      void milestoneView.move(task, target, patch).then((moved) => {
+        if (moved) onDrop(task, writes, null);
       });
       return;
     }

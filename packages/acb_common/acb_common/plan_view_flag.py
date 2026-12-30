@@ -1,4 +1,4 @@
-"""The switch of the milestone experience of Projects (WS-39 EM-2 and EM-5,
+"""The switch of the milestone experience of Projects (WS-39 EM-2,
 ``project_management_app.md`` §13.10).
 
 ``PROJECTS_PLAN_VIEW_ORGS`` is a comma list of organization ids. ``*`` opens
@@ -6,13 +6,11 @@ every org. Empty opens none. The default is OFF. :func:`plan_view_on` is THE
 one reader. It reads the settings on each call, so a reload of the settings
 (SIGHUP) takes effect with no restart.
 
-Three callers: ``gateway.routes.projects.flags.plan_view_allowed`` (the
-routes and the word of the server), ``skill_projects.milestones`` (the chat
-tools and the word of the chat) and ``acb_skills.tool_packs`` with
-``acb_skills.egress`` (the rules, the words and the pin of the wide tool).
-The org is the caller's session org, or the bound tenant of the run. It is
-never request input (R5). A fault reads as off. A flip on a box is gate
-``enforcement-flip`` (EM-10). Fence: ``tests/unit/test_milestone_chat.py``.
+Two callers: ``gateway.routes.projects.flags.plan_view_allowed`` (the routes
+and the word of the server) and ``skill_projects.inbox`` (the chat). The org is
+the caller's session org, or the bound tenant of the run. It is never request
+input (R5). A fault reads as off. A flip on a box is gate ``enforcement-flip``
+(EM-10). Fence: ``tests/unit/test_projects_milestone_chat_axis.py``.
 """
 
 from __future__ import annotations
