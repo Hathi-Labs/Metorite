@@ -5,6 +5,8 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import type { TaskRow } from "../lib/api";
@@ -154,8 +156,9 @@ describe("finding 6: the Plan read fails", () => {
     const words = (tree: unknown) => JSON.stringify(tree);
     expect(words(MilestoneColumnLine({ head: stray.milestone!, onOpen: () => {} })))
       .not.toContain("No date");
-    expect(words(MilestoneGroupTitle({ head: stray.milestone!, count: 1, onOpen: () => {} })))
-      .not.toContain("No date");
+    expect(renderToStaticMarkup(createElement(MilestoneGroupTitle, {
+      head: stray.milestone!, count: 1, onOpen: () => {},
+    }))).not.toContain("No date");
     expect(milestoneDate(head("x"))).toBe("No date");
   });
 

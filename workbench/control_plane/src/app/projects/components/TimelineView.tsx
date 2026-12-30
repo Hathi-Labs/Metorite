@@ -1105,6 +1105,7 @@ export function TimelineView({
                       : undefined
                   }
                   onOpen={milestoneView.open}
+                  partial={groupBy === "milestone" && milestoneView.more}
                   key={`band-${row.band.key}`}
                   band={row.band}
                   collapsed={row.collapsed}
@@ -1595,7 +1596,10 @@ function BandHeading({
   onToggle,
   head,
   onOpen,
+  partial,
 }: {
+  /** More tasks can load, so the count of a milestone group can be short. */
+  partial?: boolean;
   head?: MilestoneHead;
   onOpen: (id: string) => void;
   band: TimelineBand;
@@ -1641,6 +1645,7 @@ function BandHeading({
           }`}
         >
           {band.count}
+          {partial ? "+" : ""}
         </span>
       </button>
       )}

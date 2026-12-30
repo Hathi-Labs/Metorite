@@ -21,7 +21,7 @@ import type { ExistingTask } from "./MilestoneDialog";
 import { answeredPlan, heldKey, replayText, usePlanUndo } from "./planActions";
 import { usePlanRead } from "./usePlanRead";
 
-export type PutTask = Pick<TaskRow, "id" | "title" | "parent_task_id" | "parent" | "project_id">;
+export type PutTask = Pick<TaskRow, "id" | "title" | "parent_task_id" | "parent" | "project_id" | "milestone">;
 
 export function PutInMilestoneDialog({
   tasks,

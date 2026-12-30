@@ -444,6 +444,7 @@ export function TaskList({
                       } in ${group.label}`}
                     >
                       {group.count}
+                      {groupBy === "milestone" && milestoneView.more ? "+" : ""}
                     </span>
                   </button>
                   )}
@@ -739,6 +740,7 @@ export function TaskList({
                       } in ${group.label}`}
                     >
                       {group.count}
+                      {groupBy === "milestone" && milestoneView.more ? "+" : ""}
                     </span>
                   </button>
                   )}

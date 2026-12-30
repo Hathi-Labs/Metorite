@@ -724,6 +724,7 @@ export function TableView({
                       } in ${section.label}`}
                     >
                       {section.count}
+                      {groupBy === "milestone" && milestoneView.more ? "+" : ""}
                     </span>
                     </>
                     )}

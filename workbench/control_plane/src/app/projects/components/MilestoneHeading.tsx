@@ -12,6 +12,7 @@ import { MILESTONE_STATES, milestoneStateAccent } from "@/lib/statusAccent";
 
 import { taskDeepLink } from "../lib/card";
 import type { MilestoneHead } from "../lib/milestoneGroups";
+import { useMilestoneView } from "./milestoneView";
 import { milestoneDay } from "../lib/planView";
 
 /** "3 Feb", or "No date". */
@@ -88,6 +89,8 @@ export function MilestoneGroupTitle({
   onOpen: (id: string) => void;
   withDate?: boolean;
 }) {
+  // More can load: the count is of the loaded rows, and says so with "+".
+  const { more } = useMilestoneView();
   return (
     <span className="flex min-w-0 items-center gap-2" data-milestone-group={head.title}>
       {onToggle ? (
@@ -113,9 +116,14 @@ export function MilestoneGroupTitle({
       <MilestoneStateChip head={head} />
       <span
         className="shrink-0 font-normal tabular-nums text-muted-foreground"
-        title={`${count} task${count === 1 ? "" : "s"} in ${head.title}`}
+        title={
+          more
+            ? `${count} loaded in ${head.title}. More tasks can load.`
+            : `${count} task${count === 1 ? "" : "s"} in ${head.title}`
+        }
       >
         {count}
+        {more ? "+" : ""}
       </span>
     </span>
   );

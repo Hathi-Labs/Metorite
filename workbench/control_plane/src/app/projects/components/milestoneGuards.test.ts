@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { StatusRow, TaskRow } from "../lib/api";
 import { EMPTY_FILTERS } from "../lib/grouping";
 import { HIDDEN_MILESTONE, drawsAsRow } from "../lib/milestoneGroups";
+import { MilestoneGroupTitle } from "./MilestoneHeading";
 import { MilestoneViewProvider, type MilestoneView } from "./milestoneView";
 import { TaskBoard } from "./TaskBoard";
 
@@ -101,5 +102,32 @@ describe("the Board draws no card for a milestone", () => {
     expect(readFileSync(join(__dirname, "..", "page.tsx"), "utf8")).toContain(
       "drawsAsRow(t, mode, milestoneRead.isMilestone)",
     );
+  });
+});
+
+describe("a group count while more tasks can load", () => {
+  const draw = (more: boolean) =>
+    renderToStaticMarkup(
+      createElement(
+        MilestoneViewProvider,
+        { value: { ...view, more } },
+        createElement(MilestoneGroupTitle, {
+          head: {
+            id: "m", title: "Handover", due_at: null, state: null, closed: false, project_id: "p1",
+          } as never,
+          count: 80,
+          onOpen: () => {},
+        }),
+      ),
+    );
+
+  it("says that the number is short", () => {
+    expect(draw(true)).toContain("80 loaded in Handover. More tasks can load.");
+    expect(draw(true)).toContain("80+");
+  });
+
+  it("is a plain count when every task is loaded", () => {
+    expect(draw(false)).not.toContain("80+");
+    expect(draw(false)).toContain("80 tasks in Handover");
   });
 });

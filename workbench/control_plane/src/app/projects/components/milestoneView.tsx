@@ -29,6 +29,8 @@ export interface MilestoneRead {
   on: boolean;
   heads: readonly MilestoneHead[];
   ids: ReadonlySet<string>;
+  /** True while more tasks can load, so a count of a group can be short. */
+  more?: boolean;
   /** True for a task that is a milestone itself. */
   isMilestone: (task: TaskRow) => boolean;
   /** Why the Plan read gave no milestones, or null. */

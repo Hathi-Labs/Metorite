@@ -5741,6 +5741,7 @@ function ProjectsWorkspace() {
   /** WS-39 EM-7: what the canvases read about milestones. */
   const milestoneView: MilestoneView = {
     ...milestoneRead,
+    more: taskTotal !== null && tasks.length < taskTotal,
     open: (id) => void openTaskById(id),
     move: moveToMilestone,
   };
