@@ -135,8 +135,11 @@ test('rule 6: only src/metorite.mjs uses the network, and only through fetch', (
     }
     else if (f.startsWith(path.join(src, 'src', 'screen', 'web') + path.sep)) {
       // FORGE-W9: browser files. They run in the page, never in Foreman. Their one fetch calls the own origin by a fixed relative path.
-      assert.match(f, /\.(html|css|js)$/, 'the folder of browser files holds no Node module');
-      const t = fs.readFileSync(f, 'utf8');
+      assert.match(f, /\.(html|css|js|svg)$/, 'the folder of browser files holds no Node module');
+      // FORGE-8g: the icon must name its format. That name is no address, and nothing else may be there.
+      const raw = fs.readFileSync(f, 'utf8');
+      const t = f.endsWith('.svg') ? raw.replace('xmlns="http://www.w3.org/2000/svg"', '') : raw;
+      if (f.endsWith('.svg')) assert.doesNotMatch(t, /<script|\bon\w+=|href/i, f);
       assert.deepEqual([...t.matchAll(/fetch\(([^,)]*)/g)].map((m) => m[1]), f.endsWith('screen.js') ? ["'/api/state'"] : [], f);
       assert.doesNotMatch(t, /https?:\/\/|XMLHttpRequest|WebSocket|EventSource/, f);
     }

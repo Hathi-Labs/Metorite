@@ -138,7 +138,7 @@ def build_agent() -> Any:
     )
     return Agent(
         client=client,
-        instructions=INSTRUCTIONS,
+        instructions=(job.instructions if job is not None else None) or INSTRUCTIONS,
         name=AGENT_NAME,
         description="Internal sub-agent: runs one read-only job and ends with items.",
         tools=pack_tools,

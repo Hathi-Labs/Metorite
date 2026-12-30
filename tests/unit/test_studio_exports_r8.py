@@ -1483,6 +1483,11 @@ def test_r8_the_share_check_and_the_role_facts_say_what_the_door_says(copies, mo
                                                       user=_user(w.a, BEN, PUBLISHER))
         finally:
             release_tenant(token)
+        # SHARE-3a-2b: no role helps exactly the person who cannot save here, and the card names
+        # that the app reads another app, with no name of it.
+        assert {p["email"]: p["core"] for p in card["people"]} == {
+            p["email"]: not p["can_save"] for p in card["people"]}
+        assert card["reads_apps"] is True and w.stock not in json.dumps(card)
         return ({p["email"]: p["can_save"] for p in card["people"]}, facts["core"],
                 facts["can"]["+editor"]["note"]["verbs"])
 

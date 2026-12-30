@@ -173,7 +173,9 @@ describe("installPackage", () => {
     const moved = vi.fn().mockResolvedValue(json(409, { detail: { code: "version_changed", message: "Moved.", live_version: 3 } }));
     expect(await installPackage("p", "org", read(), moved as unknown as typeof fetch)).toEqual({ kind: "changed", message: "Moved." });
     const other = vi.fn().mockResolvedValue(json(409, { detail: { code: "review_conflict", message: "No." } }));
-    expect(await installPackage("p", "org", read(), other as unknown as typeof fetch)).toEqual({ kind: "error", status: 409, message: "No." });
+    expect(await installPackage("p", "org", read(), other as unknown as typeof fetch)).toEqual({
+      kind: "error", status: 409, message: "No.", why: { status: 409, code: "review_conflict", message: "No.", version: null, review: null },
+    });
   });
 });
 

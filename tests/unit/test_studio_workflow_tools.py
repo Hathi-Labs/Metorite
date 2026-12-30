@@ -570,8 +570,8 @@ def test_the_parity_rows_name_the_two_tools() -> None:
     assert "GET /api/workflows" not in cp.DEBT and "GET /api/workflows/{}" not in cp.DEBT
     # STB-6b paid the four live routes (22 to 18): test_studio_workflow_write_tools.py.
     # PAR-8a paid the other 18 (18 to 0): test_studio_workflow_acts.py.
-    # FO-61a (task 4475) added Safe test (0 to 1). Task 6794 pays it.
-    assert cp.DEBT_CEILING["workflows"] == 1
+    # FO-61a (task 4475) added Safe test (0 to 1), and task 6794 paid it (1 to 0).
+    assert cp.DEBT_CEILING["workflows"] == 0
 
 
 # -- 10. A blank id lists, and a cut says so -----------------------------------

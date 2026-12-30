@@ -48,7 +48,8 @@ export function plain(v, n = 120) {
 /**
  * Mask each address in each string of a value. Strings only, to a depth of 12 and at most 50000 nodes. A node beyond
  * the limits is dropped (a string reads empty), so that nothing unmasked passes. The keys `folder` (a path) and `tabs`
- * (paths that the server builds from a checked add-on id) are not masked.
+ * (paths that the server builds from a checked add-on id) are not masked. Nor are `setup` and `program` at the top: they
+ * hold commands to copy, and a home folder can have an "@". They hold no address of a person's account.
  * @param {any} v @returns {any}
  */
 export function maskDeep(v) {
@@ -59,7 +60,7 @@ export function maskDeep(v) {
     if (!x || typeof x !== 'object') return x;
     if (depth >= 12 || budget < 0) return Array.isArray(x) ? [] : {};
     if (Array.isArray(x)) return x.map((y) => go(y, depth + 1));
-    return Object.fromEntries(Object.entries(x).map(([k, y]) => [k, k === 'folder' || k === 'tabs' ? y : go(y, depth + 1)]));
+    return Object.fromEntries(Object.entries(x).map(([k, y]) => [k, k === 'folder' || k === 'tabs' || (depth === 0 && (k === 'setup' || k === 'program')) ? y : go(y, depth + 1)]));
   };
   return go(v, 0);
 }
