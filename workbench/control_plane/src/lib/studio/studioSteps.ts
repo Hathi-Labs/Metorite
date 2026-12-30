@@ -293,6 +293,18 @@ export function notApproved(result: string | undefined): boolean {
   return !!decision && decision !== "approved";
 }
 
+/**
+ * True when a read gave the rules of the app and no record (`rules_first` of
+ * `studio_record_list`, task 6984). The key stands before the text of the rules, so a cut
+ * result holds it too, and only our own keys and sentence come before it.
+ */
+export function rulesFirst(result: string | undefined): boolean {
+  const obj = resultObject(result);
+  if (obj) return obj.ok === false && obj.rules_first === true;
+  const head = (result ?? "").split(/["']app_rules["']/, 1)[0];
+  return resultOk(head) === false && /["']rules_first["']\s*:\s*true\b/i.test(head);
+}
+
 /** Did the call fail? A wire error, a refusal text or an `ok: false` all say so. */
 export function callFailed(result: string | undefined, status: StepStatus): boolean {
   return status === "failed" || resultOk(result) === false;
@@ -565,12 +577,16 @@ function describeOne(
       return { kind: "read", label: `${running ? "Listing" : "Listed"} the versions of the app` };
     }
     case "studio_backups": {
-      // STU-MCP S5: one tool lists, restores, deletes and reads. A restore waits on its card while it runs.
+      // STU-MCP S5: one tool lists, makes, restores, deletes and reads. A restore waits on its card while it runs.
       const act = str(args.act)?.trim().toLowerCase();
       if (act === "restore") {
         // After 90 seconds the tool answers that the job still runs.
         const still = running || resultWord(result, "state") === "running";
         return { kind: "edit", label: still ? "Restoring a backup of the app" : "Restored a backup of the app" };
+      }
+      if (act === "make") {
+        const still = running || resultWord(result, "state") === "running";
+        return { kind: "edit", label: still ? "Making a backup of the app" : "Made a backup of the app" };
       }
       if (act === "delete") return { kind: "edit", label: running ? "Deleting a backup of the app" : "Deleted a backup of the app" };
       if (act === "prepared") return { kind: "read", label: `${running ? "Reading" : "Read"} the version that waits` };

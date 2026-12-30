@@ -2,7 +2,7 @@
 
 /**
  * "Open session" on the run row of the agent block (FORGE-STEER, task 6527):
- * one icon button, and behind it a popover on a desktop or a bottom sheet on a
+ * one button with its words, and behind it a popover on a desktop or a bottom sheet on a
  * phone. Nothing else is new on the card.
  */
 
@@ -112,7 +112,7 @@ export function AgentOpenSession({
 }) {
   return (
     <span data-agent-open="">
-      <SheetButton label={BLOCK_COPY.openSession} icon="SquareTerminal" phone={phone} iconOnly containFocus>
+      <SheetButton label={BLOCK_COPY.openSession} icon="SquareTerminal" phone={phone} containFocus>
         {(close) => (
           <OpenSessionBody
             reach={reach}
