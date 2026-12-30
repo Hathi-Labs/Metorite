@@ -426,9 +426,9 @@ async def test_r8_a_bad_body_is_422_and_writes_nothing(qs, app_engine) -> None:
             (_save(made, {**item, "product_id": str(uuid.uuid4())}), "line_fixed")):
         await _no(qs, member, "PUT", put, body, 422, code)
     assert _stored(qs, qs.org_a) == before
-    # Half of a surrogate pair in a key is 422, and the answer can carry the key.
+    # Half of a surrogate pair in a key is 422 and no fault. The answer leaves it out.
     r = await _raw(qs, member, "POST", post, json.dumps({**_new(), "\ud800": 1}))
-    assert (r.status_code, r.json()["detail"][0]["loc"]) == (422, ["?"])
+    assert (r.status_code, r.json()["detail"][0]["loc"]) == (422, [])
     assert _stored(qs, qs.org_a) == before
     # A control character and a lone surrogate leave the text, and are no fault.
     r = await _raw(qs, member, "POST", post, json.dumps(_new(

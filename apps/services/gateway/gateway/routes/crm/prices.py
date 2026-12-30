@@ -202,11 +202,9 @@ async def _read_body[Body: BaseModel](request: Request, model: type[Body], *,
         return model.model_validate(doc)
     except ValidationError as exc:
         found = exc.errors(include_input=False, include_url=False)[:MAX_ERRORS]
-        # The place of an unknown key is the key itself. It can be the whole body, and it
-        # can hold half of a surrogate pair, which no answer can carry.
+        # The place of an unknown key is the key itself, and it can be the whole body.
         raise RequestValidationError([{**e, "loc": tuple(
-            x[:MAX_LOC].encode("utf-8", "replace").decode() if isinstance(x, str) else x
-            for x in e["loc"])} for e in found],
+            x[:MAX_LOC] if isinstance(x, str) else x for x in e["loc"])} for e in found],
         ) from None
 
 
