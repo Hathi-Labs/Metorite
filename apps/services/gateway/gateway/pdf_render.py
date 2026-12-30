@@ -777,6 +777,8 @@ class _Writer:
         self.doc = pymupdf.open()
         self.archive, self.faces = _fonts()
         self.c = _palette()
+        #: The cell lines that the tables wrote so far.
+        self.table_lines = 0
 
     def html(self, page: Any, rect: Any, body: str, css: str, *,
              shrink: float = 1.0, where: str | None = None) -> float:
@@ -921,7 +923,8 @@ def _deck(w: _Writer, layout: dict[str, Any]) -> None:
                 spare = w.html(page, pymupdf.Rect(m, top + 18, width - m, bottom), body,
                                css.replace("21pt", "17pt"), shrink=0.45, where=where)
                 start = bottom - max(spare, 0)
-            _slide_table(w, page, start, bottom, title, slide["table"], m)
+            _slide_table(w, page, start, bottom, title, slide["table"], m,
+                         reserve=len(layout["slides"]) - number)
         elif visual and body and not bullets and len(text) <= LEAD_MAX:
             # A short lead line over a full-width visual.
             spare = w.html(page, pymupdf.Rect(m, top + 18, width - m, top + 80), body,
@@ -940,7 +943,7 @@ def _deck(w: _Writer, layout: dict[str, Any]) -> None:
 
 
 def _slide_table(w: _Writer, page: Any, y: float, bottom: float, title: str,
-                 raw: Any, margin: float) -> None:
+                 raw: Any, margin: float, *, reserve: int) -> None:
     """The table of a slide. Rows past the slide go on to more slides, each
     with the title and the header again."""
     table = _table_clean(raw)
@@ -953,7 +956,7 @@ def _slide_table(w: _Writer, page: Any, y: float, bottom: float, title: str,
         cv.y = 100 - spare
 
     cv = _RecordCanvas(w, page=page, y=y, bottom=bottom, noun="The deck", paper=DECK_SIZE,
-                       margin=margin, size=13.0, on_page=continued)
+                       margin=margin, size=13.0, on_page=continued, reserve=reserve)
     _draw_table(cv, w.c, table)
 
 
@@ -999,7 +1002,7 @@ def _report(w: _Writer, layout: dict[str, Any]) -> None:
                        where="A section of the report")
         y = bottom - max(spare, 0) + gap
 
-    for section in layout["sections"]:
+    for number, section in enumerate(layout["sections"], start=1):
         if w.doc.page_count > MAX_DOCUMENT_PAGES:
             raise PdfRenderError(f"The report runs past {MAX_DOCUMENT_PAGES} pages.", status=413)
         if section.get("heading"):
@@ -1011,7 +1014,8 @@ def _report(w: _Writer, layout: dict[str, Any]) -> None:
             place(f"<ul><li>{_inline(bullet)}</li></ul>", 2)
         if section.get("table") is not None:
             # DATA-2g: the rows of a dataset, in the paged text writer.
-            page, y = _report_table(w, page, y, bottom, section["table"])
+            page, y = _report_table(w, page, y, bottom, section["table"],
+                                    reserve=len(layout["sections"]) - number)
         visual = section.get("visual")
         if visual:
             vw, vh = w.visual_size(visual)
@@ -1173,7 +1177,7 @@ class _RecordCanvas:
     def __init__(self, w: _Writer, *, page: Any = None, y: float | None = None,
                  bottom: float | None = None, noun: str = "The record",
                  paper: tuple[float, float] | None = None, margin: float | None = None,
-                 size: float | None = None, on_page: Any = None) -> None:
+                 size: float | None = None, on_page: Any = None, reserve: int = 0) -> None:
         self.w, self.m = w, w.pymupdf
         a4 = self.m.paper_rect("a4")
         self.width, self.height = paper or (a4.width, a4.height)
@@ -1181,6 +1185,8 @@ class _RecordCanvas:
             self.MARGIN = margin
         if size is not None:
             self.SIZE, self.LEAD = size, round(size * 4 / 3)
+        #: The pages that the rest of the document still needs.
+        self.reserve = reserve
         #: Called with the canvas after each new page (a slide draws its title).
         self.on_page = on_page
         self.bottom = self.height - self.MARGIN if bottom is None else bottom
@@ -1191,6 +1197,9 @@ class _RecordCanvas:
                           True: self.m.Font(fontfile=str(bold))}
         else:
             self.fonts = {False: self.m.Font("helv"), True: self.m.Font("hebo")}
+        #: The width of each character at size 1, so a big table measures each
+        #: character once and not once for each use (task 7357).
+        self.advances: dict[bool, dict[str, float]] = {False: {}, True: {}}
         self.writers: dict[tuple[bool, str], Any] = {}
         self.page: Any = None
         self.y = 0.0
@@ -1216,39 +1225,57 @@ class _RecordCanvas:
 
     def full(self) -> bool:
         """True when the document has room for no more table pages."""
-        return self.w.doc.page_count >= MAX_DOCUMENT_PAGES - 4
+        return self.w.doc.page_count >= MAX_DOCUMENT_PAGES - 4 - self.reserve
+
+    def spent(self) -> bool:
+        """True when the tables of this document wrote all the lines that one
+        render has time for (:data:`MAX_TABLE_LINES`)."""
+        return self.w.table_lines >= MAX_TABLE_LINES
 
     def text(self, x: float, y: float, text: str, colour: str, *, bold: bool = False,
              size: float | None = None) -> None:
         tw = self.writers.setdefault((bold, colour), self.m.TextWriter(self.page.rect))
         tw.append((x, y), text, font=self.fonts[bold], fontsize=size or self.SIZE)
 
+    def length(self, text: str, *, bold: bool = False, size: float | None = None) -> float:
+        """The width of *text* in points. The sum of the advances, as
+        ``Font.text_length`` gives it."""
+        known, font = self.advances[bold], self.fonts[bold]
+        total = 0.0
+        for ch in text:
+            advance = known.get(ch)
+            if advance is None:
+                advance = known[ch] = font.text_length(ch, fontsize=1)
+            total += advance
+        return total * (size or self.SIZE)
+
     def wrap(self, text: str, width: float, *, bold: bool = False,
              size: float | None = None) -> list[str]:
         """The lines of *text* in *width* points. A long word breaks by letter."""
-        font, size = self.fonts[bold], size or self.SIZE
+        size = size or self.SIZE
+        space = self.length(" ", bold=bold, size=size)
         lines: list[str] = []
         for para in text.split("\n"):
-            line = ""
+            line, used = "", 0.0
             for word in para.split(" "):
-                trial = f"{line} {word}" if line else word
-                if font.text_length(trial, fontsize=size) <= width:
-                    line = trial
+                wide = self.length(word, bold=bold, size=size)
+                trial = used + space + wide if line else wide
+                if trial <= width:
+                    line, used = f"{line} {word}" if line else word, trial
                     continue
                 if line:
                     lines.append(line)
-                    line = ""
-                while len(word) > 1 and font.text_length(word, fontsize=size) > width:
-                    cut, high = 1, len(word) - 1
-                    while cut < high:
-                        mid = (cut + high + 1) // 2
-                        if font.text_length(word[:mid], fontsize=size) <= width:
-                            cut = mid
-                        else:
-                            high = mid - 1
+                while wide > width and len(word) > 1:
+                    cut, fill = 1, self.length(word[0], bold=bold, size=size)
+                    while cut < len(word):
+                        fill += self.length(word[cut], bold=bold, size=size)
+                        if fill > width:
+                            break
+                        cut += 1
                     lines.append(word[:cut])
                     word = word[cut:]
-                line = word
+                    wide = self.length(word, bold=bold, size=size)
+                line, used = word, wide
             lines.append(line)
         return lines
 
@@ -1270,6 +1297,88 @@ def _record_fields(cv: _RecordCanvas, c: dict[str, str], pairs: list[tuple[str, 
         cv.y += 3
 
 
+class _Grid:
+    """The columns of one table on a canvas: widths, header and rows."""
+
+    def __init__(self, cv: _RecordCanvas, c: dict[str, str], columns: list[str],
+                 rows: list[list[str]]) -> None:
+        from acb_skills.whatsapp_render import _is_numberish
+
+        if len(columns) > 8:
+            cv.SIZE, cv.LEAD = min(cv.SIZE, 7.5), min(cv.LEAD, 10.0)
+        self.cv, self.c = cv, c
+        self.numeric = [bool(rows) and all(not r[j] or _is_numberish(r[j]) for r in rows)
+                        for j in range(len(columns))]
+        self.widths = _column_widths(cv, columns, rows, self.numeric,
+                                     cv.width - 2 * cv.MARGIN)
+        self.lefts = [cv.MARGIN + sum(self.widths[:j]) for j in range(len(columns))]
+        self.heads = self.cells(columns, bold=True)
+        self.head_h = cv.LEAD * max(len(h) for h in self.heads) + 6
+        #: A very tall header is drawn once, as a first row that may split.
+        self.repeat = self.head_h <= (cv.bottom - cv.MARGIN) / 3
+
+    def cells(self, row: list[str], *, bold: bool = False) -> list[list[str]]:
+        return [self.cv.wrap(cell, max(self.widths[k] - 8, 4.0), bold=bold)
+                for k, cell in enumerate(row)]
+
+    def line(self, cells: list[list[str]], i: int, *, bold: bool = False) -> None:
+        cv = self.cv
+        cv.y += cv.LEAD
+        for k, cell in enumerate(cells):
+            if i < len(cell):
+                x = self.lefts[k]
+                if self.numeric[k]:
+                    x += max(self.widths[k] - 8 - cv.length(cell[i], bold=bold), 0.0)
+                cv.text(x, cv.y, cell[i], self.c["fg"], bold=bold)
+
+    def rule(self, colour: str, thick: float) -> None:
+        cv = self.cv
+        cv.page.draw_line((cv.MARGIN, cv.y), (cv.width - cv.MARGIN, cv.y),
+                          color=_rgb(colour), width=thick)
+
+    def header(self) -> None:
+        cv = self.cv
+        tall = max(len(h) for h in self.heads)
+        if self.repeat and cv.y + self.head_h + cv.LEAD > cv.bottom:
+            cv.new_page()
+        for i in range(tall):
+            if cv.y + cv.LEAD > cv.bottom:
+                cv.new_page()
+            self.line(self.heads, i, bold=True)
+        cv.y += 4
+        self.rule(self.c["border"], 0.8)
+        cv.y += 2
+
+    def turn(self) -> None:
+        self.cv.new_page()
+        if self.repeat:
+            self.header()
+
+    def row(self, row: list[str], *, limit: bool) -> bool:
+        """Draw one row. False when *limit* stops the table before it ends."""
+        cv = self.cv
+        cells = self.cells(row)
+        lines = max(len(x) for x in cells)
+        if limit and cv.spent():
+            return False
+        room = cv.bottom - cv.MARGIN - (self.head_h if self.repeat else 0) - cv.LEAD
+        if cv.y + cv.LEAD * lines > cv.bottom and cv.LEAD * lines <= room:
+            if limit and cv.full():
+                return False
+            self.turn()
+        for i in range(lines):
+            if cv.y + cv.LEAD > cv.bottom:
+                if limit and cv.full():
+                    return False
+                self.turn()
+            self.line(cells, i)
+        cv.w.table_lines += sum(len(x) for x in cells)
+        cv.y += 3
+        self.rule(self.c["stripe"], 0.4)
+        cv.y += 2
+        return True
+
+
 def _column_widths(cv: _RecordCanvas, columns: list[str], rows: list[list[str]],
                    numeric: list[bool], avail: float) -> list[float]:
     """Widths that follow the content: a short column stays narrow, and the
@@ -1278,8 +1387,7 @@ def _column_widths(cv: _RecordCanvas, columns: list[str], rows: list[list[str]],
 
     def length(text: str, bold: bool) -> float:
         # A text wider than the page only needs to read as "wide".
-        return max(cv.fonts[bold].text_length(line[:200], fontsize=cv.SIZE)
-                   for line in text.split("\n"))
+        return max(cv.length(line[:200], bold=bold) for line in text.split("\n"))
 
     need = [max([length(head, True)] + [length(r[j], False) for r in rows]) + 8
             for j, head in enumerate(columns)]
@@ -1291,66 +1399,15 @@ def _record_table(cv: _RecordCanvas, c: dict[str, str], columns: list[str],
     """Draw a table from the cursor of *cv*, with every word of every cell.
     A long text wraps and its row grows. A row that fits one page stays whole,
     and the header repeats on each page. Returns the count of rows drawn:
-    with *limit*, the table stops before the page cap of the document."""
-    from acb_skills.whatsapp_render import _is_numberish
-
-    m, width = cv.MARGIN, cv.width
-    if len(columns) > 8:
-        cv.SIZE, cv.LEAD = min(cv.SIZE, 7.5), min(cv.LEAD, 10.0)
-    numeric = [bool(rows) and all(not r[j] or _is_numberish(r[j]) for r in rows)
-               for j in range(len(columns))]
-    widths = _column_widths(cv, columns, rows, numeric, width - 2 * m)
-    lefts = [m + sum(widths[:j]) for j in range(len(columns))]
-
-    def put(k: int, y: float, line: str, colour: str, bold: bool) -> None:
-        x = lefts[k]
-        if numeric[k]:
-            x += max(widths[k] - 8 - cv.fonts[bold].text_length(line, fontsize=cv.SIZE), 0.0)
-        cv.text(x, y, line, colour, bold=bold)
-
-    heads = [cv.wrap(h, max(widths[k] - 8, 4.0), bold=True) for k, h in enumerate(columns)]
-    head_h = cv.LEAD * max(len(h) for h in heads) + 6
-
-    def header() -> None:
-        if cv.y + head_h + cv.LEAD > cv.bottom:
-            cv.new_page()
-        for i in range(max(len(h) for h in heads)):
-            cv.y += cv.LEAD
-            for k, h in enumerate(heads):
-                if i < len(h):
-                    put(k, cv.y, h[i], c["fg"], True)
-        cv.y += 4
-        cv.page.draw_line((m, cv.y), (width - m, cv.y), color=_rgb(c["border"]), width=0.8)
-        cv.y += 2
-
-    def turn() -> None:
-        cv.new_page()
-        header()
-
+    with *limit*, the table stops before the size limit of the document."""
+    grid = _Grid(cv, c, columns, rows)
     cv.y += 12
-    header()
-    #: The height a fresh page holds under its header.
-    room = cv.bottom - cv.MARGIN - head_h - cv.LEAD
+    if limit and (cv.spent() or (cv.full() and cv.y + grid.head_h + cv.LEAD > cv.bottom)):
+        return 0
+    grid.header()
     for number, row in enumerate(rows):
-        cells = [cv.wrap(cell, max(widths[k] - 8, 4.0)) for k, cell in enumerate(row)]
-        tall = cv.LEAD * max(len(x) for x in cells)
-        if cv.y + tall > cv.bottom:
-            if limit and cv.full():
-                return number
-            if tall <= room:
-                turn()
-        for i in range(max(len(x) for x in cells)):
-            if cv.y + cv.LEAD > cv.bottom:
-                if limit and cv.full():
-                    return number
-                turn()
-            cv.y += cv.LEAD
-            for k, cell in enumerate(cells):
-                if i < len(cell):
-                    put(k, cv.y, cell[i], c["fg"], False)
-        cv.y += 3
-        cv.page.draw_line((m, cv.y), (width - m, cv.y), color=_rgb(c["stripe"]), width=0.4)
-        cv.y += 2
+        if not grid.row(row, limit=limit):
+            return number
     return len(rows)
 
 
@@ -1358,11 +1415,15 @@ def _record_table(cv: _RecordCanvas, c: dict[str, str], columns: list[str],
 _TABLE_KEYS = frozenset({"title", "subtitle", "columns", "rows", "notes", "typed"})
 #: The most lines under a table: "N of M rows", "Partial", "No row" and a caption.
 _MAX_TABLE_NOTES = 4
+#: The most cell lines that the tables of one document write. A line costs
+#: about 0.25 ms, and a render has :data:`RENDER_TIMEOUT_S`. Past it a table
+#: stops and says so, where a timeout would give the member no PDF at all.
+MAX_TABLE_LINES = 24_000
 #: A note or a caption of a table.
 _MAX_NOTE_CHARS = 1200
 #: The line under a table that the page cap of the document stopped.
-ROWS_LEFT_TEXT = ("This PDF shows the first {shown:,} of {total:,} rows, because a document "
-                  "holds at most {pages} pages.")
+ROWS_LEFT_TEXT = ("This PDF shows the first {shown:,} of {total:,} rows of this table. A PDF "
+                  "has a size limit.")
 
 
 def _table_clean(raw: Any) -> dict[str, Any]:
@@ -1430,20 +1491,20 @@ def _draw_table(cv: _RecordCanvas, c: dict[str, str], t: dict[str, Any]) -> None
     _table_text(cv, t["subtitle"], c["muted"])
     shown = _record_table(cv, c, t["columns"], t["rows"], limit=True)
     if shown < len(t["rows"]):
-        _table_text(cv, ROWS_LEFT_TEXT.format(shown=shown, total=len(t["rows"]),
-                                              pages=MAX_DOCUMENT_PAGES), c["muted"])
+        _table_text(cv, ROWS_LEFT_TEXT.format(shown=shown, total=len(t["rows"])), c["muted"])
     for note in t["notes"]:
         _table_text(cv, note, c["muted"])
     cv.flush()
 
 
 def _report_table(w: _Writer, page: Any, y: float, bottom: float,
-                  raw: Any) -> tuple[Any, float]:
+                  raw: Any, *, reserve: int = 0) -> tuple[Any, float]:
     """Draw one table part of a report from *y* on *page*, with the record
     writer, and return the page and the cursor after it. The header repeats
     on each page."""
     t = _table_clean(raw)
-    cv = _RecordCanvas(w, page=page, y=y, bottom=bottom, noun="The report", size=9.5)
+    cv = _RecordCanvas(w, page=page, y=y, bottom=bottom, noun="The report", size=9.5,
+                       reserve=reserve)
     _draw_table(cv, w.c, t)
     return cv.page, cv.y + 14
 

@@ -343,6 +343,56 @@ def _visual(raw: Any, where: str) -> dict[str, Any]:
     raise DocumentError(f"{where}.visual: it could not be drawn")
 
 
+#: A card (SVG, 640 units wide) taller than this would print too small to
+#: read in one box. Its content then prints as a table, over several pages.
+CARD_MAX_HEIGHT = {"report": 1100, "deck": 600}
+_SVG_HEIGHT = re.compile(r'^<svg[^>]*? height="(\d+)"')
+
+
+def _rows_of_card(kind: str, data: dict[str, Any]) -> tuple[list[str], list[list[Any]]]:
+    """The columns and the rows of a card that :func:`_visual` drew."""
+    def of(key: str) -> list[Any]:
+        value = data.get(key)
+        return value if isinstance(value, list) else []
+
+    def pick(item: dict[str, Any], *keys: str) -> list[Any]:
+        return ["" if item.get(k) is None else str(item.get(k)) for k in keys]
+
+    if kind == "board":
+        return ["Column", "Card", "Detail"], [
+            [str(col.get("name") or ""), *pick(card, "title", "meta")]
+            for col in of("columns") for card in (col.get("cards") or [])]
+    if kind == "timeline":
+        return ["Date", "Event", "Detail", "State"], [
+            pick(e, "date", "title", "detail", "state") for e in of("events")]
+    if kind == "agenda":
+        return ["Start", "End", "Title", "Detail"], [
+            pick(i, "start", "end", "title", "detail") for i in of("items")] + [
+            ["All day", "", str(x), ""] for x in of("all_day")]
+    if kind == "gantt" or (kind == "chart" and data.get("type") == "gantt"):
+        return ["Item", "Start", "End"], [pick(r, "label", "start", "end") for r in of("rows")]
+    if kind == "stats":
+        return ["Figure", "Value", "Change", "Note"], [
+            pick(t, "label", "value", "delta", "hint") for t in of("tiles")]
+    if kind == "chart" and of("labels") and len(of("labels")) == len(of("values")):
+        return ["Item", "Value"], [[str(a), b] for a, b in zip(of("labels"), of("values"),
+                                                              strict=True)]
+    return [], []
+
+
+def _fitted(raw: dict[str, Any], drawn: dict[str, Any], fmt: str,
+            where: str) -> tuple[str, dict[str, Any]]:
+    """``("visual", drawn)``, or ``("table", part)`` for a card too tall."""
+    height = _SVG_HEIGHT.match(str(drawn.get("svg") or ""))
+    if not height or int(height[1]) <= CARD_MAX_HEIGHT[fmt]:
+        return "visual", drawn
+    columns, rows = _rows_of_card(str(raw.get("kind") or "").strip().lower(), raw)
+    if not rows:
+        return "visual", drawn
+    table = {k: raw[k] for k in ("title", "subtitle", "caption") if raw.get(k)}
+    return "table", _table_part({**table, "columns": columns, "rows": rows}, where)
+
+
 def _bound(raw: Any, where: str) -> bool:
     """True when *raw* is a visual that binds a dataset (DATA-2g). A visual
     with typed ``rows`` and a ``dataset`` together is refused."""
@@ -447,7 +497,9 @@ def prepare(data: Any, *, today: date | None = None,
                 del item["visual"]
                 item["table"] = _table_part(raw, where)
             else:
-                item["visual"] = _visual(raw, where)
+                part, value = _fitted(raw, _visual(raw, where), fmt, where)
+                del item["visual"]
+                item[part] = value
             continue
         if fmt == "deck":
             raise DocumentError(f"{where}.visual: {DECK_TABLE_TEXT}")

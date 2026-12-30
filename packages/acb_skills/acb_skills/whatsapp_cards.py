@@ -33,6 +33,7 @@ from acb_skills.whatsapp_render import (
     STRIPE,
     WIDTH,
     RenderError,
+    _fit,
     _footer,
     _header,
     _hsl,
@@ -41,7 +42,6 @@ from acb_skills.whatsapp_render import (
     _svg,
     _t,
     _text_width,
-    _fit,
     fmt,
     lines_of,
     text_cap,
@@ -221,14 +221,14 @@ def stats_svg(title: str, tiles: list[dict], *, subtitle: str | None = None) -> 
             fill, bold = HUES["green" if up == good else "red"], True
             arrow = "▲" if up else "▼"
             foot = lines_of(f"{arrow} {delta.lstrip('+-−▲▼ ')}" + (f"  {hint}" if hint else ""),
-                            13, w - 36, bold=True)
+                            13, w - 36, bold=whole())
         elif hint:
             foot = lines_of(hint, 13, w - 36)
         extra = 18 * (len(label) - 1) + 34 * (len(value) - 1) + 17 * max(len(foot) - 1, 0)
         drawn.append((tile.get("tone"), label, value, foot, fill, bold, h + extra))
     ty = y
     row_h = 0.0
-    for i, (tone, label, value, foot, fill, bold, own) in enumerate(drawn):
+    for i, (tone, label, value, foot, fill, bold, _own) in enumerate(drawn):
         x = PAD + (i % 2) * (w + gap)
         if i % 2 == 0:
             ty += row_h + (gap if i else 0)
@@ -462,7 +462,7 @@ def _agenda_cuts(parsed: list[tuple], all_day: list[str] | None) -> bool:
             _text_width(str(label), 13) > 260 for label in all_day)):
         return True
     for s, e, it in parsed:
-        when = f"{s // 60:02d}:{s % 60:02d}–{e // 60:02d}:{e % 60:02d}"
+        when = _when(s, e)
         detail = str(it.get("detail") or "")
         sub = f"{when} · {detail}" if detail else when
         if _text_width(str(it.get("title") or ""), 14, bold=True) > narrow:
@@ -472,6 +472,10 @@ def _agenda_cuts(parsed: list[tuple], all_day: list[str] | None) -> bool:
     return False
 
 
+def _when(start: int, end: int) -> str:
+    return f"{start // 60:02d}:{start % 60:02d}–{end // 60:02d}:{end % 60:02d}"  # noqa: RUF001
+
+
 def _agenda_list(parts: list[str], y: float, parsed: list[tuple],
                  all_day: list[str] | None) -> str:
     text_x = PAD + 112
@@ -479,7 +483,7 @@ def _agenda_list(parts: list[str], y: float, parsed: list[tuple],
     rows: list[tuple[str, str, str]] = [("All day", _s(label, "all-day item"), "")
                                         for label in (all_day or [])]
     for s, e, it in sorted(parsed, key=lambda p: (p[0], -p[1])):
-        rows.append((f"{s // 60:02d}:{s % 60:02d}–{e // 60:02d}:{e % 60:02d}",
+        rows.append((_when(s, e),
                      _s(it.get("title"), "item title"),
                      _s(it.get("detail"), "detail", required=False)))
     for when, label, detail in rows:

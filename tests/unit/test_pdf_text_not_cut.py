@@ -48,7 +48,7 @@ def _assert_whole(pages: list[str], values: list[str]) -> None:
 
 
 def _table(rows: list[list[object]], columns: list[str]) -> dict:
-    return {"kind": "table", "title": "Milestones M01–M11 Overview",
+    return {"kind": "table", "title": "Milestones M01-M11 Overview",
             "columns": columns, "rows": rows}
 
 
@@ -159,7 +159,7 @@ def test_a_table_past_the_page_cap_says_how_many_rows_it_shows() -> None:
             "sections": [{"visual": _table(rows, ["Id", "Note"])}]}
     pages = _pdf(spec)
     assert len(pages) <= pdf_render.MAX_DOCUMENT_PAGES
-    assert "of 500 rows, because a document holds" in " ".join("".join(pages).split())
+    assert "of 500 rows of this table" in " ".join("".join(pages).split())
 
 
 def test_a_record_wraps_its_cells_and_says_a_cut() -> None:
@@ -171,3 +171,62 @@ def test_a_record_wraps_its_cells_and_says_a_cut() -> None:
     flat = _flat("".join(pages))
     assert "lastword" in flat and "W" * 190 in flat
     assert _flat(pdf_render.CUT_TEXT) in flat
+
+
+# ── The verifier's cases (PR #5486) ─────────────────────────────────────────
+
+
+def _sized(rows: int, columns: int, cell: str) -> dict:
+    return _table([[cell] * columns for _ in range(rows)], [f"c{j}" for j in range(columns)])
+
+
+def test_many_full_tables_still_make_a_pdf_inside_the_page_cap() -> None:
+    """Twelve full tables raised "runs past 60 pages"."""
+    spec = {"format": "report", "title": "P",
+            "sections": [{"visual": _sized(500, 2, "x")} for _ in range(12)]}
+    assert len(_pdf(spec)) <= pdf_render.MAX_DOCUMENT_PAGES
+
+
+def test_a_deck_keeps_the_page_cap_with_slides_after_its_tables() -> None:
+    slides = [{"title": "t", "visual": _sized(500, 4, "ok")} for _ in range(2)]
+    slides += [{"title": f"s{i}", "bullets": ["x"]} for i in range(18)]
+    pages = _pdf({"format": "deck", "title": "P", "slides": slides})
+    assert len(pages) <= pdf_render.MAX_DOCUMENT_PAGES
+
+
+def test_a_very_large_table_stops_at_the_line_budget_and_says_so() -> None:
+    """500 x 15 took 15 s, past the render timeout, so no PDF came out."""
+    pages = _pdf({"format": "report", "title": "P",
+                  "sections": [{"visual": _sized(500, 15, "Task number 100 item 10 ok")}]})
+    assert "of 500 rows of this table" in " ".join("".join(pages).split())
+
+
+def test_a_card_too_tall_to_read_prints_as_a_table() -> None:
+    events = [{"date": f"{i} March", "title": f"E{i} " + _LONG * 2, "detail": _LONG * 3}
+              for i in range(1, 9)]
+    visual = {"kind": "timeline", "title": "Road", "events": events}
+    layout = documents.prepare({"format": "deck", "title": "P",
+                                "slides": [{"title": "Road", "visual": visual}]})
+    assert "table" in layout["slides"][0] and "visual" not in layout["slides"][0]
+    text = "".join(_read(pdf_render.document_to_pdf(json.dumps(layout))))
+    assert all(f"E{i}" in text for i in range(1, 9)) and "…" not in text
+
+
+@pytest.mark.parametrize("extra", [
+    {"series": [{"name": "Twenty twenty six", "values": [1]}]},
+    {"labels": [f"L{i}" for i in range(20)], "values": list(range(20))},
+    {"labels": ["a"], "values": [1], "horizontal": True},
+], ids=["series", "20-bars", "option"])
+def test_a_chart_our_renderer_cannot_draw_stays_with_the_engine(monkeypatch, extra) -> None:
+    from acb_skills import whatsapp_ui as wui
+
+    drawn: list[dict] = []
+
+    def _engine(spec: dict) -> bytes:
+        drawn.append(spec)
+        return b"\x89PNG"
+
+    monkeypatch.setattr(wui, "_engine_png", _engine)
+    with wui.printing():
+        wui.build("chart", {"type": "bar", "title": _LONG, "labels": ["N"], **extra})
+    assert drawn, "the engine draws it"
