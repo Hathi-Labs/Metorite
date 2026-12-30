@@ -738,8 +738,8 @@ def _run_317(db) -> None:
 
     from tests.unit._tenant_ladder import _LADDER_DIR
 
-    name = next(p.name for p in Path(_LADDER_DIR).glob(
-        "*_assistant_profile_interview_stopped.sql"))
+    name = next(p.name for p in sorted(Path(_LADDER_DIR).glob(
+        "*_assistant_profile_interview_stopped.sql")))
     with open(os.path.join(_LADDER_DIR, name), encoding="utf-8") as fh:
         sql = fh.read()
     # The ladder ran it on an empty table, so its run-once mark goes first.

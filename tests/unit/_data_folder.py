@@ -6,8 +6,9 @@ runs it (a scanner). Many tests list only files that they wrote themselves.
 They call this helper, and then they are no scanners.
 
 The helper refuses a folder that holds, or is in, the repository. So a test
-that reads the source tree cannot hide here. It calls ``rglob`` itself, and it
-stays a scanner. Fences: ``test_affected_tests.py`` (``test_the_data_folder_*``).
+that reads this source tree cannot hide here. It calls ``rglob`` itself, and it
+stays a scanner. Do not use the helper on a copy or a clone of the source: it knows
+only its own checkout. Fences: ``test_affected_tests.py`` (``test_the_data_folder_*``).
 """
 from __future__ import annotations
 
@@ -32,8 +33,11 @@ def names(folder: str | Path) -> list[str]:
 
 
 def below(folder: str | Path) -> list[Path]:
-    """Each path below the folder, sorted. A folder that is gone gives none."""
-    return sorted(_data(folder).rglob("*"))
+    """Each path below the folder, sorted. A folder that is gone gives none. A file raises."""
+    path = _data(folder)
+    if path.exists() and not path.is_dir():
+        raise NotADirectoryError(str(path))
+    return sorted(path.rglob("*"))
 
 
 def files_below(folder: str | Path) -> list[Path]:

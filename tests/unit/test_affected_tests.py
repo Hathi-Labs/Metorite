@@ -1954,16 +1954,26 @@ def test_the_data_folder_helper_lists_a_temporary_folder(tmp_path: Path) -> None
     assert data_folder.below(tmp_path / "gone") == []
     with pytest.raises(FileNotFoundError):
         data_folder.names(tmp_path / "gone")
+    with pytest.raises(NotADirectoryError):
+        data_folder.below(tmp_path / "a.txt")
 
 
 @pytest.mark.parametrize("lister", ["names", "below", "files_below"])
-def test_the_data_folder_helper_refuses_the_repository(tmp_path: Path, lister: str) -> None:
+def test_the_data_folder_helper_refuses_the_repository(lister: str) -> None:
     """Without this, a test that reads the source tree could hide from the selector."""
-    link = tmp_path / "link"
-    link.symlink_to(_ROOT / "apps", target_is_directory=True)
-    for folder in (_ROOT, _ROOT / "apps", _ROOT.parent, "/", link):
+    for folder in (_ROOT, _ROOT / "apps", _ROOT.parent, _ROOT.anchor):
         with pytest.raises(ValueError, match="folder of the repository"):
             getattr(data_folder, lister)(folder)
+
+
+def test_the_data_folder_helper_refuses_a_link_to_the_repository(tmp_path: Path) -> None:
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(_ROOT / "apps", target_is_directory=True)
+    except OSError:
+        pytest.skip("this Windows user may not make a link")
+    with pytest.raises(ValueError, match="folder of the repository"):
+        data_folder.below(link)
 
 
 def test_the_data_folder_helper_makes_no_scanner() -> None:

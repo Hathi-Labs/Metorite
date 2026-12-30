@@ -71,12 +71,13 @@ _OWNER_PW = "pz32stop_owner_pw"
 
 #: Found by content, never by number (R1): a renumber at merge must not read
 #: as a broken migration.
-_MIGRATION = next(p.name for p in Path(_LADDER_DIR).glob(
-    "*_assistant_profile_interview_stopped.sql"))
+_MIGRATION = next(p.name for p in sorted(Path(_LADDER_DIR).glob(
+    "*_assistant_profile_interview_stopped.sql")))
 _SQL = os.path.join(_LADDER_DIR, _MIGRATION)
 #: 294, which writes the comment of the column with no condition.
 _COLUMN_SQL = os.path.join(_LADDER_DIR, next(
-    p.name for p in Path(_LADDER_DIR).glob("*_user_settings_assistant_profile.sql")))
+    p.name for p in sorted(
+        Path(_LADDER_DIR).glob("*_user_settings_assistant_profile.sql"))))
 
 T0 = "2026-09-01T10:00:00Z"
 ASKED = "2026-09-20T08:30:00Z"
