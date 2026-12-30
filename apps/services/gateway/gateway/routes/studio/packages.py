@@ -544,7 +544,7 @@ from acb_common.studio_folder import (
     unbound_views,
 )
 from acb_common.studio_limits import ERROR_CODES
-from acb_common.studio_manifest import manifest_hash, outside_reads
+from acb_common.studio_manifest import manifest_hash
 from acb_common.studio_query import QueryError
 from acb_common.studio_sensitivity import field_reads
 from acb_skills import studio_child
@@ -1526,14 +1526,8 @@ async def get_package(
             # The installed version only: its objects, and their fields and rules (fix round 1).
             rows = await objects_store.list_objects(db, pid)
             shown = [app.project(o) for o in rows if o.name in names]
-            who = viewer.row_viewer(user.email, app, user.organization_id)
-            # With the roles flag off, ``can_do`` answers None. A viewer who writes no object
-            # gets no write verb, so neither one reads a version (BRAIN-9c). SHARE-3a-2b: such a
-            # viewer gets ``core`` from the manifest in hand, for the words. It opens no right.
-            core = (await viewer.core_app(db, app, user.email)
-                    if any(viewer.may_write(who, name) for name in names)
-                    else outside_reads(app.manifest).core)
-            can = viewer.can_do(app, who, rows, core)
+            # With the roles flag off, ``can`` is None. The pack of the chat asks the same function.
+            can, core = await viewer.rights_of(db, app, user.email, user.organization_id, rows)
             return {"package": _viewer_out(app, can, core), "objects": [_object_out(o) for o in shown]}
         if live == "1":
             found = await _live_package(db, user, package)

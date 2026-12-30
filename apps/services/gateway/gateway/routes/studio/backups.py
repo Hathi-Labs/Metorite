@@ -814,16 +814,18 @@ async def list_backups(package_id: str,
     whether the restore is open for the org. A prepared version older than the live one
     has no ``prepared_version``: a later publish took its place, so no press can publish it.
     S2b: ``used`` says that a migration used the backup, and ``staged`` counts the records that
-    an agent sent for it, so the Publish box of the page takes the backup that holds them."""
+    an agent sent for it, so the Publish box of the page takes the backup that holds them.
+    S5b: ``ends_next`` says that one more export ends the backup, so Mira asks first."""
     pid = _package_id(package_id)
     async with _tenant_session() as db:
         await _owned(db, user, pid)
         rows = await data_backups.list_backups(db, pid)
+        ends = await data_backups.next_ends(db, pid)
         live = await store.live_version(db, pid) or 0
         staged = await data_migrate.staged_counts(db, [b.id for b in rows if b.used_at is None])
     return {"live_version": live, "backups": [
                 {**_waits(b, live), "used": b.used_at is not None, "staged": staged.get(b.id, (0, 0))[0],
-                 "staged_removed": staged.get(b.id, (0, 0))[1]}
+                 "staged_removed": staged.get(b.id, (0, 0))[1], "ends_next": b.id in ends}
                 for b in rows],
             "can_restore": flags.data_migrate_allowed(user.organization_id)}
 

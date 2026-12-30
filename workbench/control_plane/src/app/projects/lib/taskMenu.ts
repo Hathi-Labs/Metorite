@@ -125,6 +125,11 @@ export interface TaskMenuContext {
   epicTypeId?: string | null;
   /** SP-6. This task already wears an epic type. */
   isEpic?: boolean;
+  /**
+   * Task 7308. The menu belongs to the card of this task, which is open
+   * already, so "Open" drops.
+   */
+  isOpen?: boolean;
   /** Start a focus session on this task (CC-4). The board offers it on an open task. */
   canFocus?: boolean;
 }
@@ -377,6 +382,7 @@ export const TASK_MENU_ACTIONS: readonly TaskMenuAction[] = [
     label: () => TASK_ACT_LABEL.open,
     icon: "PanelRight",
     group: 0,
+    when: (ctx) => !ctx.isOpen,
     run: (actions, ctx) => actions.open(ctx.task),
   },
   {

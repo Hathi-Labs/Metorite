@@ -29,7 +29,12 @@ from acb_common.secret_shapes import CODE_KEY_SHAPES, holds_code_key_shape
 from acb_common.studio_fields import RESTRICTED
 from acb_common.studio_folder import file_sha, join_folder, place_errors
 from acb_common.studio_limits import LIMIT_EXCEEDED, check_source_size
-from acb_common.studio_manifest import ManifestError, held_targets, validate_manifest
+from acb_common.studio_manifest import (
+    ManifestError,
+    core_read_problems,
+    held_targets,
+    validate_manifest,
+)
 from acb_common.studio_paths import (
     MAX_MANIFEST_BYTES,
     StudioPathError,
@@ -168,12 +173,14 @@ def check_manifest(doc: object, *, held: Collection[tuple[str, str, str]] = (),
 
 def _view_refusals(doc: Mapping[str, Any]) -> set[tuple[str, str]]:
     """The path and the text of each refusal that a view of *doc* can get, because it reads a
-    restricted field (SHARE-2c-2)."""
+    restricted field (SHARE-2c-2), or because it names a core read in a shape that the check
+    took before BRAIN-8b-2. The page draws no row for such a view."""
     reads = field_reads(doc.get("views"), doc.get("actions"))
     levels: dict[str, dict[str, str]] = {}
     for r in reads:
         levels.setdefault(r.object, {})[r.field] = RESTRICTED
-    return {(r.path, said) for r, said in read_problems(reads, levels)}
+    return {(r.path, said) for r, said in read_problems(reads, levels)} | {
+        (e.path, e.message) for e in core_read_problems(doc)}
 
 
 def _check_publishable(doc: dict[str, Any], catalog: Mapping[str, str], package_id: str, *,

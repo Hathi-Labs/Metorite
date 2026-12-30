@@ -184,6 +184,20 @@ export function useMyDayPeek(
     setParam(null);
   }, []);
 
+  // The open task was deleted (task 7308). One entry back is the parent that
+  // the subtask was opened from, or My Day with no panel. The entry of the
+  // deleted task gives up its panel first, so the browser's
+  // Forward never asks for a task that is gone.
+  const removed = useCallback(() => {
+    const at = depth.current;
+    if (at < 1) {
+      close();
+      return;
+    }
+    window.history.replaceState({ [PEEK_DEPTH_KEY]: at }, "", peekHref(window.location, null));
+    window.history.go(-1);
+  }, [close]);
+
   // A phone bar tab goes on to its own page at once. A traversal here would
   // race that push, so the panel closes in place (`MyDayPeekPanel`'s
   // `onLeave`).
@@ -287,6 +301,7 @@ export function useMyDayPeek(
       <MyDayPeekPanel
         target={target}
         onClose={close}
+        onDeleted={removed}
         onLeave={leave}
         onOpen={open}
         onChanged={markChanged}

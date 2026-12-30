@@ -110,11 +110,13 @@ describe("one task, with the flag on (UX-2)", () => {
     expect(canSend({ quick: true, place: null, payload: null, overLimit: false })).toBe(false);
   });
 
-  it("opens on the pick, else the last machine, else one that starts now", () => {
+  it("opens on the pick, else the last machine that starts now, else one that starts now", () => {
     const a = place({ id: "a", starts: "when_open" });
     const b = place({ id: "b", starts: "now" });
     expect(quickPlace([a, b], null, () => null)?.id).toBe("b");
-    expect(quickPlace([a, b], null, () => "a")?.id).toBe("a");
+    // Task 7309: an old choice that starts nothing gives way to one that starts now.
+    expect(quickPlace([a, b], null, () => "a")?.id).toBe("b");
+    expect(quickPlace([a, b], "a", () => "b")?.id).toBe("a");
     expect(quickPlace([a, b], "b", () => "a")?.id).toBe("b");
     expect(quickPlace([], null, () => "a")).toBeNull();
   });
