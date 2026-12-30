@@ -533,7 +533,7 @@ class TestWhatTheReaderCannotSee:
             await self._hide(call, w, *secrets.values(), str(rest))
             caplog.clear()
 
-            alice, bob = (await _states(call, u, at.id) for u in (w.alice, w.bob))
+            alice, bob = [await _states(call, u, at.id) for u in (w.alice, w.bob)]
             assert {k: v and v[0] for k, v in alice.items()} == {
                 k: v and v[0] for k, v in bob.items()}
             assert alice["Hidden only"] == (
