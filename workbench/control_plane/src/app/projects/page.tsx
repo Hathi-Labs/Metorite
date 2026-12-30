@@ -272,6 +272,7 @@ import {
   appendTasks, boardReadParams, columnReadFilter, columnSizes, countsOf, heldInColumn, nextBoardPage,
   nextTaskPage, type StatusCounts,
 } from "./lib/paging";
+import { drawsAsRow } from "./lib/milestoneGroups";
 import {
   type CalendarLayout,
   calendarGrid,
@@ -3533,8 +3534,7 @@ function ProjectsWorkspace() {
               (!waitingOnMe || isWaitingOnMe(t, me)) &&
               (!agentWork || isAgentWork(t)) &&
               (!agentFocus || matchesAgentFocus(t, agentFocus, me)) &&
-              // §13.10.6: the Board shows no card for a milestone.
-              !(mode === "board" && milestoneRead.isMilestone(t))
+              drawsAsRow(t, mode, milestoneRead.isMilestone)
           ),
           subtaskMode,
         ),

@@ -54,6 +54,11 @@ export function milestoneKey(task: Row, ids: ReadonlySet<string>): string {
   return fact === undefined && parent && ids.has(parent) ? parent : UNSET;
 }
 
+/** §13.10.6: the Board shows no card for a milestone. The other views list it. */
+export function drawsAsRow<T>(task: T, mode: string, isMilestone: (task: T) => boolean): boolean {
+  return mode !== "board" || !isMilestone(task);
+}
+
 /** True when the parent of *task* is its milestone, not a normal task. */
 export function isDirectMilestoneChild(task: Row, ids: ReadonlySet<string> = new Set()): boolean {
   if (task.milestone) return task.milestone.direct;
