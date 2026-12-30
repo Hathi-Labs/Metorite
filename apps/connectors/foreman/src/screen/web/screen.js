@@ -37,11 +37,15 @@ function command(text, label) {
 /** The app shows this page under its own name. A browser has no dialog for an ask, so there the page shows the command. */
 const IN_APP = navigator.userAgent === 'MetoriteForeman';
 const ASKS = ['folder', 'folder-remove', 'resume', 'service'];
+/** The end of the hold of each button. A redraw makes a new button, and that one keeps the rest of the hold. */
+const held = {};
 /** A button that asks the app for its dialog. The page itself changes nothing. */
 function asker(name, text, look = 'btn') {
   if (!IN_APP || !ASKS.includes(name)) return null;
   const b = el('button', look, text); b.type = 'button'; b.dataset.key = `ask-${name}`;
-  b.onclick = () => { b.disabled = true; setTimeout(() => { b.disabled = false; }, 3000); location.href = `foreman-ask:${name}`; };
+  const hold = () => { const left = (held[name] || 0) - Date.now(); if (left > 0) { b.disabled = true; setTimeout(() => { b.disabled = false; }, left); } };
+  b.onclick = () => { held[name] = Date.now() + 3000; hold(); location.href = `foreman-ask:${name}`; };
+  hold();
   return b;
 }
 

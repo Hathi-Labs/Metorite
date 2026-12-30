@@ -56,6 +56,25 @@ def test_the_app_starts_only_the_engine() -> None:
     assert 'env("FOREMAN_PROGRAM").filter(|_| cfg!(debug_assertions))' in code
 
 
+def test_the_first_button_of_each_question_changes_nothing() -> None:
+    asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8")
+    # rfd makes the first button the default, so Enter presses it (B6).
+    assert re.findall(r"MessageButtons::\w+(?:\([^()]*(?:\(\)[^()]*)*\))?", asks) == [
+        "MessageButtons::Ok",
+        "MessageButtons::OkCancelCustom(NO.into(), act.into())",
+        "MessageButtons::YesNoCancelCustom(NO.into(), FILES.into(), COMMANDS.into())",
+    ]
+    for word in ("Folder: {real}", "Project in Metorite: {name}", "Name of the folder in Metorite: {label}"):
+        assert word in asks, word
+
+
+def test_a_new_window_never_asks() -> None:
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    body = main[main.index(".on_new_window(") : main.index("NewWindowResponse::Deny")]
+    assert "Go::Browser" in body
+    assert "ask" not in body.lower()
+
+
 def test_no_plugin_puts_its_own_confirm_into_the_page() -> None:
     # The dialog plugin replaces `window.confirm` with a function that always reads as yes.
     assert "tauri-plugin-dialog" not in (APP / "Cargo.toml").read_text(encoding="utf-8")
