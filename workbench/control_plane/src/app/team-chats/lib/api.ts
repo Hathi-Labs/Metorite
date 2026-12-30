@@ -453,6 +453,8 @@ export interface WaStatus {
   holes: { count: number; oldest_from: string | null; shown: Hole[] };
   qr?: string;
   qr_expires_at?: string | null;
+  /** WN-10: the number also writes to the team. Absent when the company has no such switch. */
+  team?: boolean;
 }
 
 /**
@@ -532,6 +534,18 @@ export async function unlinkWhatsAppGroup(groupId: string): Promise<void> {
       cache: "no-store",
     }),
   );
+}
+
+/** Let the number write to the team, or stop it. For "on", the admin ticked the words (WN-10). */
+export async function setWhatsAppTeam(on: boolean): Promise<WaStatus> {
+  return (await send(() =>
+    fetch("/api/team-chats/whatsapp/team", {
+      method: "POST",
+      headers: WA_JSON,
+      body: JSON.stringify(on ? { on, risk_read: true } : { on }),
+      cache: "no-store",
+    }),
+  )) as WaStatus;
 }
 
 /** Log the number out. The messages that are here stay. */
