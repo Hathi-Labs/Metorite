@@ -52,7 +52,7 @@ def test_the_route_is_registered_on_the_shell_router() -> None:
 def test_the_registry_has_the_steps_of_the_spec() -> None:
     from gateway.setup_status import START, rows_of
 
-    REGISTRY = rows_of(START)  # noqa: N806  (the steps of the member, not the company rows)
+    REGISTRY = rows_of(START)  # the steps of the member, not the company rows
     ids = [s.id for s in REGISTRY]
     assert ids == ["invite_team", "connect_email", "first_project", "ask_assistant",
                    "org_profile", "phone_push", "know_me", "connect_surfaces"]
