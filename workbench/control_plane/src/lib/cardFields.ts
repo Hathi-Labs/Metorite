@@ -26,6 +26,8 @@
 
 import { TASK_WORDS } from "@/app/tasks/lib/viewTitles";
 import { splitFenced, unfenced } from "@/lib/fencedText";
+import { memberText } from "@/lib/memberWords";
+import { milestoneFlagOn } from "@/lib/planFlag";
 
 export type FieldKind =
   | "text"
@@ -394,7 +396,8 @@ export function fieldSpec(raw: string): FieldSpec {
   const custom = customFieldName(raw);
   if (custom) return { label: custom };
   const spec = ownSpec(cardKey(raw));
-  if (spec) return spec;
+  // EM-3 — the label of the map stays "Epic". The member reads the org's word.
+  if (spec) return { ...spec, label: memberText(spec.label, milestoneFlagOn()) };
   // `__proto__` reads "Proto": the underscores at the ends go with the space.
   const words = raw.trim().replace(/_/g, " ").trim() || raw.trim();
   return { label: words.charAt(0).toUpperCase() + words.slice(1) };

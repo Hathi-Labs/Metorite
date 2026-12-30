@@ -53,12 +53,12 @@ export function tagColours(
  * keying this by name would need a second lookup that does not exist.
  */
 export function typeFacts(
-  types: readonly Pick<TaskTypeRow, "id" | "name" | "icon" | "color">[]
+  types: readonly Pick<TaskTypeRow, "id" | "name" | "label" | "icon" | "color">[]
 ): Map<string, TypeFact> {
   return new Map(
     types.map((type) => [
       type.id,
-      { name: type.name, icon: type.icon, color: type.color },
+      { name: type.label ?? type.name, icon: type.icon, color: type.color },
     ])
   );
 }

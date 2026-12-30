@@ -117,6 +117,7 @@ import {
   threadComments,
 } from "../lib/activityStream";
 import { typeRefusal, typeSelectOptions } from "../lib/taskEpic";
+import { useMilestoneFlag } from "@/lib/planFlag";
 import { type EpicRollup, rollupLine } from "../lib/epicRollup";
 import { parseAssignees, withAssignee, withoutAssignee } from "../lib/assignees";
 import { insertMention, notDeliveredNotice } from "../lib/notifications";
@@ -543,6 +544,7 @@ export function TaskBody({
   // SP-9 — the roll-up of an epic, from the same single read. Absent for a
   // task that is not an epic.
   const [rollup, setRollup] = useState<EpicRollup | null>(null);
+  const milestones = useMilestoneFlag();
   // SP-6 — the types of THIS task's project, read here so the host (the
   // Projects panel or My Tasks' detail) need not pass them. A failed read
   // leaves the list empty: the control then offers "No type" only.
@@ -890,7 +892,7 @@ export function TaskBody({
   /** SP-6 — set the type through the same save path as the other fields. */
   async function changeType(next: string) {
     const type = taskTypes.find((t) => t.id === next);
-    const refusal = typeRefusal(task, type);
+    const refusal = typeRefusal(task, type, milestones);
     if (refusal) {
       setError(refusal);
       return;
@@ -1351,7 +1353,7 @@ export function TaskBody({
                     value={task.type_id ?? ""}
                     disabled={busy || typesFor !== task.project_id}
                     onChange={(next) => void changeType(next)}
-                    options={typeSelectOptions(taskTypes, task)}
+                    options={typeSelectOptions(taskTypes, task, milestones)}
                   />
                 </FieldCell>
 

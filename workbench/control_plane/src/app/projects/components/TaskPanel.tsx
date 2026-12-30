@@ -87,6 +87,8 @@ interface Props {
   /** WS-AP AP-9a — see `TaskBody`. The page owns the move card and the key `W`. */
   personalTask?: boolean;
   onMoveToProject?: () => void;
+  /** EM-3 — open the milestone picker for this task. */
+  onPutInMilestone?: () => void;
   waitRequest?: number;
   /** AP-9c: the decision block took request `n`. The page drops it. */
   onWaitTaken?: (n: number) => void;
@@ -195,6 +197,7 @@ export function TaskPanel({
   serverOverlay = false,
   personalTask,
   onMoveToProject,
+  onPutInMilestone,
   waitRequest,
   onWaitTaken,
   actions,
@@ -413,6 +416,7 @@ export function TaskPanel({
               <TaskCardMenu
                 task={task}
                 onMoveToProject={onMoveToProject}
+                onPutInMilestone={onPutInMilestone}
                 onDeleted={() => {
                   if (onTaskDeleted) return onTaskDeleted(task.id);
                   onClose();

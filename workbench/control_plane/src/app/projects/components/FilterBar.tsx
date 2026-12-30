@@ -40,6 +40,8 @@ import SelectButton, { OFF_DEFAULT } from "@/components/ui/SelectButton";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { useEffect, useRef, useState } from "react";
 
+import { milestoneWord } from "@/lib/memberWords";
+import { useMilestoneFlag } from "@/lib/planFlag";
 import { HOLD_FILTERS, type HoldFocus } from "../lib/agentRuns";
 import type { FieldRow, TagRow, ViewRow } from "../lib/api";
 import {
@@ -311,6 +313,7 @@ export function FilterBar({
   fromIssues = false,
   onFromIssues,
 }: Props) {
+  const word = milestoneWord(useMilestoneFlag());
   const subGroupBy = lanes.subGroupBy;
 
   /**
@@ -513,12 +516,12 @@ export function FilterBar({
         />
         {onEpic && epics.length ? (
           <SelectButton
-            label="Epic"
+            label={word.Noun}
             widthClass="w-40"
             className={epic ? OFF_DEFAULT : AT_DEFAULT}
             value={epic}
             onChange={onEpic}
-            options={[{ value: "", label: "Any epic" }, ...epics]}
+            options={[{ value: "", label: `Any ${word.noun}` }, ...epics]}
           />
         ) : null}
         <Button

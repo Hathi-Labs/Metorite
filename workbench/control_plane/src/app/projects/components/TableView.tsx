@@ -431,7 +431,7 @@ export function TableView({
         // deleted after the task was written. `taskFacts` takes the same
         // decision for the card chip; both refuse to render an id.
         const type = task.type_id ? typeById.get(task.type_id) : undefined;
-        return type ? type.name : "—";
+        return type ? (type.label ?? type.name) : "—";
       }
       case "source":
         // ⚠️ `source` joined FIELD_KEYS, so the Fields menu offers a Source

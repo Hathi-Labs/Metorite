@@ -47,6 +47,8 @@ import { ALREADY_HEAD, readReminderReceipt } from "@/lib/reminderReceipt";
 import ReminderReceiptCard from "./ReminderReceiptCard";
 import { glassToneFrame } from "@/components/glassCard";
 import { PROJECTS_CHANGED_EVENT } from "@/lib/projectsEvents";
+import { memberText } from "@/lib/memberWords";
+import { useMilestoneProbe } from "./useMilestoneProbe";
 import { cardOutcomeOf, memberLineOf, NOT_DONE_AT_CARD } from "@/lib/cardOutcomes";
 import { DISPOSITION_WORDS, VIEW_TITLES } from "@/app/tasks/lib/viewTitles";
 
@@ -864,7 +866,10 @@ export function receiptIdOf(result: string): string {
  * receipt after it.
  */
 function ActionResultCard({ event: e }: { event: ToolEvent }) {
-  const meta = ACTION_META[e.name] ?? { icon: "Wrench", label: genericLabel(e.name) };
+  const stored = ACTION_META[e.name] ?? { icon: "Wrench", label: genericLabel(e.name) };
+  // EM-3 — the one card that writes "epic" takes the word of the org.
+  const milestones = useMilestoneProbe(e.name === "set_epic_contract");
+  const meta = { ...stored, label: memberText(stored.label, milestones) };
   const result = (e.result || "").trim();
   const outcome = classifyActionResult(result, e.status, e.name);
   useEffect(() => {
