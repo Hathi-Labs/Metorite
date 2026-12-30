@@ -270,6 +270,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # OB-5 (onboarding.md): the orgs whose chat reads the setup steps. The owner
     # approves the flip, so only the operator writes it.
     "SETUP_CHAT_ORGS",
+    # SH-12 (personalization.md §18.15): the orgs whose admins read the setup list
+    # of the company. The owner approves the flip, so only the operator writes it.
+    "SETUP_HEALTH_ORGS",
     # AP-10b (waiting_on_me.md §8): the orgs whose chat reads what waits on the
     # member. The owner approves the flip, so only the operator writes it.
     "WAITING_CHAT_ORGS",
