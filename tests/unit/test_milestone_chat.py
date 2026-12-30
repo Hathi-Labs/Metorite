@@ -744,14 +744,16 @@ def test_the_manifest_imports_with_the_flag_on_and_off(listed) -> None:
     import subprocess
     import sys
 
-    code = ("from skill_projects import manifest as m; "
-            "print(m.UI_ACTIONS['projectsApi.projectPlan'], m.UI_ACTIONS['projectsApi.applyPlan'], "
+    code = ("from acb_common.db import bind_tenant; from acb_common.plan_view_flag import plan_view_on; "
+            f"bind_tenant('{ORG_ON}'); on = plan_view_on(); "
+            "from skill_projects import manifest as m; "
+            "print(on, m.UI_ACTIONS['projectsApi.projectPlan'], m.UI_ACTIONS['projectsApi.applyPlan'], "
             "'projectsApi.undoPlan' in m.UI_EXEMPT)")
     done = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=120,
         env={**os.environ, "PROJECTS_PLAN_VIEW_ORGS": listed, "EPIC_CONTRACT_ORGS": listed})
     assert done.returncode == 0, done.stderr[-800:]
-    assert done.stdout.split() == ["get_plan", "propose_plan", "True"]
+    assert done.stdout.split() == [str(bool(listed)), "get_plan", "propose_plan", "True"]
 
 
 # ── 7. The verification of 2026-12-30 ────────────────────────────────────────
