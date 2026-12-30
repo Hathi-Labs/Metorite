@@ -150,6 +150,9 @@ operator.{{BASE}} {
 	reverse_proxy 127.0.0.1:3002 127.0.0.1:13002 {
 		lb_policy first
 		fail_duration 2s
+		# The address of the caller, as on the api site. The staff sign-in counts
+		# each caller by it (OPC-PK-2d, task 7042).
+		header_up X-Real-IP {remote_host}
 		lb_try_duration 30s
 		lb_try_interval 250ms
 	}
