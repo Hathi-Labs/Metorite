@@ -715,6 +715,32 @@ def test_adversarial_documents_validate_fast(text):
     assert elapsed < _HANG_GUARD_S, elapsed
 
 
+def test_the_rules_of_an_object_parse_a_fixed_number_of_times(monkeypatch):
+    """STU-CAP-1. The parse of the rules is linear in the object count. It was one parse for each
+    PAIR of objects, so a manifest of 1 MB held the gateway for 13 to 32 s. The count is the proof,
+    because a time limit moves with the load of the machine."""
+    import acb_common.studio_manifest as sm
+
+    calls = 0
+    real = sm.parse_rules
+
+    def counted(rules):
+        nonlocal calls
+        calls += 1
+        return real(rules)
+
+    monkeypatch.setattr(sm, "parse_rules", counted)
+    d = copy.deepcopy(EXAMPLE)
+    d["objects"] = [
+        {"name": f"thing_{i}", "label": f"Thing {i}",
+         "fields": [{"key": "code", "label": "Code", "type": "text"}],
+         "rules": [{"kind": "unique", "fields": ["code"]}]}
+        for i in range(120)
+    ]
+    assert any(e.path == "$.objects" for e in validate_manifest(d))
+    assert 120 <= calls <= 120 * 4, calls
+
+
 def test_one_adversarial_string_just_under_the_cap_is_fast():
     d = copy.deepcopy(EXAMPLE)
     d["skill"]["instructions"] = "eyJ-" * 4_999

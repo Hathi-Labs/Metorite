@@ -231,6 +231,7 @@
       "tests/unit/test_staging_box.py",
       "tests/unit/test_studio_app_index_r8.py",
       "tests/unit/test_studio_app_size_r8.py",
+      "tests/unit/test_studio_checks_off_the_loop.py",
       "tests/unit/test_studio_append_only.py",
       "tests/unit/test_studio_listing_file.py",
       "tests/unit/test_studio_skill_share.py",

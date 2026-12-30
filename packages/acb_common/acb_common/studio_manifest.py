@@ -2185,11 +2185,11 @@ def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[Manifest
         out.append(_err(
             "$.objects", f"A package holds at most {MAX_HOT_PER_ORG} hot fields, the budget of an org."))
     parsed: _Parsed = [_object_fields(oi, o, objects, out, held) for oi, o in enumerate(m.objects)]
-    pairs = list(zip(m.objects, parsed, strict=True))
+    sources = _rollup_sources(list(zip(m.objects, parsed, strict=True)))
     for oi, o in enumerate(m.objects):
         if o.record is not None:
             _dupes(list(o.record.tabs), f"$.objects[{oi}].record.tabs", "record tab", out)
-        _check_rules(o, f"$.objects[{oi}].rules", out, parsed[oi], pairs)
+        _check_rules(o, f"$.objects[{oi}].rules", out, parsed[oi], sources)
     _check_lines(m, parsed, out)
     _check_access(m, parsed, out)
     _check_levels(m, parsed, out)
@@ -2497,17 +2497,19 @@ def _check_host_fields(m: Manifest, out: list[ManifestError]) -> None:
             seen.add((record, key))
 
 
-def _rollup_sources(others: Sequence[tuple[ObjectDef, list[FieldSpec] | None]],
-                    own: str) -> dict[str, RollupSource]:
-    """The other objects of the package, as the sources of a roll-up (C7b).
-    *others* pairs each object with its parsed fields from
+def _rollup_sources(objects: Sequence[tuple[ObjectDef, list[FieldSpec] | None]],
+                    ) -> dict[str, RollupSource]:
+    """The objects of the package, as the sources of a roll-up (C7b). It runs once for a
+    manifest, so each rule list parses once here. One run for each object made the cost grow
+    with the square of the object count (STU-CAP-1: 13 to 32 s for 1 MB).
+    *objects* pairs each object with its parsed fields from
     :func:`_object_fields`. An object with no parsed fields is left out, and
     its field refusal is in the list. An object whose rules do not parse is
     left out, and :func:`_check_rules` of that object puts its refusal in the
     list."""
     out: dict[str, RollupSource] = {}
-    for other, fields in others:
-        if other.name == own or fields is None:
+    for other, fields in objects:
+        if fields is None:
             continue
         try:
             rules = parse_rules(other.rules) if other.rules else ()
@@ -2519,18 +2521,19 @@ def _rollup_sources(others: Sequence[tuple[ObjectDef, list[FieldSpec] | None]],
 
 def _check_rules(o: ObjectDef, path: str, out: list[ManifestError],
                  specs: list[FieldSpec] | None,
-                 others: Sequence[tuple[ObjectDef, list[FieldSpec] | None]] = ()) -> None:
+                 sources: Mapping[str, RollupSource]) -> None:
     """The rules of an object run through the one parser of the object store.
     The fit check needs fields that passed their own check: *specs* from
     :func:`_object_fields`. It is None only when a field refusal of *o* is in
-    the list. A roll-up reads the other objects of the package."""
+    the list. A roll-up reads the other objects of the package: *sources* from
+    :func:`_rollup_sources`, without *o* itself."""
     if not o.rules:
         return
     try:
         rules = parse_rules(o.rules)
         if specs is not None:
             check_rules_fit(rules, specs, object_name=o.name,
-                            sources=_rollup_sources(others, o.name))
+                            sources={k: v for k, v in sources.items() if k != o.name})
     except ConstraintError as exc:
         out.append(_err(path, exc.message))
 

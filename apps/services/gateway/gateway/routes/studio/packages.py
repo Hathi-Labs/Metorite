@@ -1162,7 +1162,7 @@ async def _create_draft(user: UserContext, manifest: dict[str, Any], *,
     """The create of the create route and the template route: the checks of
     the manifest, :func:`_create_checked` in one session, and the audit row."""
     with _store_errors():
-        encoded = store.check_manifest(manifest)
+        encoded = await asyncio.to_thread(store.check_manifest, manifest)
     async with _tenant_session() as db:
         with _store_errors():
             package, created = await _create_checked(db, user, manifest, resume=resume)
@@ -1239,7 +1239,7 @@ async def _create_template_draft(user: UserContext, manifest: dict[str, Any],
     that failed) must hold exactly the files of the template, or the answer is
     409 ``package_exists`` and nothing is written, as for a changed manifest."""
     with _store_errors():
-        encoded = store.check_manifest(manifest)
+        encoded = await asyncio.to_thread(store.check_manifest, manifest)
     held = await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():
@@ -2217,7 +2217,7 @@ async def create_package_from_folder(
     if problems or manifest is None:
         raise _folder_refused(problems)
     with _store_errors():
-        encoded = store.check_manifest(manifest)
+        encoded = await asyncio.to_thread(store.check_manifest, manifest)
     held = await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():
