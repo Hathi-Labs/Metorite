@@ -1902,7 +1902,7 @@ async def _kept_hits(source: Any, user: UserContext, refs: list[str], hits: list
     from gateway.routes.crm import flags as crm_flags
 
     org = str(user.organization_id or "")
-    if not crm_flags.app_links_allowed(org) or user.sandbox is not None:
+    if not crm_flags.app_links_allowed(org):
         return []
     have = {f"{h.kind}:{h.id}" for h in hits}
     lost = [r for r in refs if r not in have]

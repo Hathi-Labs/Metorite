@@ -909,7 +909,7 @@ async def test_r8_a_chain_an_old_merge_and_two_links_give_the_name(named) -> Non
 async def test_r8_who_may_not_open_the_kept_record_gets_no_name(named, monkeypatch) -> None:
     """The answer is that of a missing id, and a caller that the CRM refuses runs no read of
     the bin. The access rule of the CRM decides at the second read too. Mutations: the read of
-    the name with no user rights; no `reaches`; no test of the sandbox."""
+    the name with no user rights; no `reaches`."""
     import dataclasses
 
     from acb_auth.roles import AgentScope, SandboxScope
