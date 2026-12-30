@@ -7,28 +7,38 @@
 <link rel="icon" type="image/svg+xml" href="/icon.svg">
 <link rel="stylesheet" href="/screen.css">
 </head>
-<body>
-<header class="bar">
-  <h1>Metorite Foreman</h1>
+<body class="shell">
+<header class="side">
+  <h1><img src="/icon.svg" alt="" width="18" height="18">Foreman</h1>
   <nav id="tabs" role="tablist" aria-label="Foreman"></nav>
-  <a id="maplink" class="link" href="#" target="_blank" rel="noopener noreferrer" hidden>See all agents in Metorite</a>
+  <p id="take" class="take"></p>
 </header>
-<div id="stale" class="notice" role="status" hidden>Foreman does not answer. What you see is old. To start it again, run: foreman open</div>
-<section id="setup" class="card setup" aria-labelledby="h-setup" hidden><h2 id="h-setup">Set up this machine</h2><p id="setupleft" class="muted"></p><ol id="steps"></ol></section>
-<main id="machines" class="machines" role="tabpanel" aria-label="Machines">
-  <div id="topline" class="top" hidden><span id="lead"></span><span id="leadsep" class="sep" aria-hidden="true">&middot;</span><span id="asks"></span><a id="answer" class="btn" href="#" target="_blank" rel="noopener noreferrer" hidden>Answer</a></div>
-  <p id="mnote" class="notice" role="status" hidden></p>
-  <div id="groups"></div>
-  <p id="mfoot" class="muted" hidden></p>
-</main>
-<main id="home" class="grid" role="tabpanel" aria-label="This PC" hidden>
-  <section class="card" aria-labelledby="h-link"><h2 id="h-link">Metorite</h2><div id="link" class="rows"></div></section>
-  <section class="card" aria-labelledby="h-acct"><h2 id="h-acct">Claude account</h2><div id="account" class="rows"></div></section>
-  <section class="card" aria-labelledby="h-prog"><h2 id="h-prog">This program</h2><div id="program" class="rows"></div></section>
-  <section class="card wide" aria-labelledby="h-jobs"><h2 id="h-jobs">Agents that Foreman started here</h2><div id="jobs"></div></section>
-  <section class="card wide" aria-labelledby="h-fold"><h2 id="h-fold">Folders where agents may work</h2><div id="folders"></div></section>
-</main>
-<iframe id="addon" title="Add-on" hidden></iframe>
+<div class="page">
+  <div id="stale" class="strip warn" role="status" hidden>Foreman does not answer. What you see is old. To start it again, run: foreman open</div>
+  <main id="home" role="tabpanel" aria-label="This PC">
+    <div><h2 id="head" class="big"></h2><p id="sub" class="muted"></p></div>
+    <div id="ask" class="strip ask" hidden></div>
+    <ol id="steps" hidden></ol>
+    <section id="bays" class="bays" aria-label="Agents on this PC" hidden></section>
+    <section id="detail" class="detail" aria-live="polite" hidden></section>
+    <section id="around" class="rows"></section>
+  </main>
+  <main id="machines" role="tabpanel" aria-label="Machines" hidden>
+    <div><h2 class="big">Machines</h2><p id="msub" class="muted"></p></div>
+    <p id="mnote" class="muted" role="status" hidden></p>
+    <section id="groups" class="rows"></section>
+    <p id="mfoot" class="muted" hidden></p>
+    <p><a id="maplink" class="btn" href="#" target="_blank" rel="noopener noreferrer" hidden>See all agents in Metorite</a></p>
+  </main>
+  <main id="settings" role="tabpanel" aria-label="Settings" hidden>
+    <h2 class="big">Settings</h2>
+    <section aria-labelledby="h-fold"><h3 id="h-fold">Folders for agents</h3><div id="folders" class="rows"></div></section>
+    <section aria-labelledby="h-link"><h3 id="h-link">Metorite and Claude</h3><div id="link" class="rows"></div></section>
+    <section aria-labelledby="h-prog"><h3 id="h-prog">This app</h3><div id="program" class="rows"></div></section>
+    <section aria-labelledby="h-jobs"><h3 id="h-jobs">Agents that Foreman started here</h3><div id="jobs" class="rows"></div></section>
+  </main>
+  <iframe id="addon" title="Add-on" hidden></iframe>
+</div>
 <script src="/screen.js"></script>
 </body>
 </html>
