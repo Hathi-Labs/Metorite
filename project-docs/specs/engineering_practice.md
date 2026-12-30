@@ -1526,9 +1526,9 @@ answer-watcher timer does.
     split on tabs. The task comes from the regex `task (\d+)` in the last
     field, else `-`.
   - One report line for each (pr, sha) in each run, even when both logs name
-    it.
-- Its clone `~/lanes/live-check-src`. Each run fetches `main` and the
-  deployed SHA. The script makes the clone with `git clone` when it is
+    it. An old DONE line with no commit SHA gives no report line.
+- Its clone `~/lanes/live-check-src`. Each run fetches `main`, and then each
+  SHA that the clone does not have. The script makes the clone with `git clone` when it is
   missing.
 
 **The time of a merge** is the committer date of its SHA in the clone. A
