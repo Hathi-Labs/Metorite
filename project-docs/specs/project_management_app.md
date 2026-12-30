@@ -10286,7 +10286,9 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 
 ### 13.10 Milestones: group the work, and meet a date (EM, epic task 7172, 2026-12-29)
 
-**Status: ACTIVE.** The owner approved the clickable mock of the one-word design on 2026-12-29 (D285). EM-1 merged on 2026-12-30 (PR 5402). EM-2 is built and dark (PR 5459). EM-7 is built and dark behind `PROJECTS_PLAN_VIEW_ORGS`, and it waits for its review. EM-7 covers Board, lanes, List, Table and Timeline. §13.10.11 holds the slices and the demos.
+**Status: ACTIVE.** The owner approved the clickable mock of the one-word design on 2026-12-29 (D285). EM-1 merged on 2026-12-30 (PR 5402). EM-2 is built and dark (PR 5459).
+
+**EM-7.** EM-7 is built and dark behind `PROJECTS_PLAN_VIEW_ORGS`, and it waits for its review. EM-7 covers Board, lanes, List, Table and Timeline. §13.10.11 holds the slices and the demos.
 
 **Intent page.** `project-docs/research/projects_epics_milestones_2026-12/README.md` holds the owner's words and the mock. The mock sets the look and the flow. Where this section and the mock disagree, this section wins.
 
@@ -10579,7 +10581,7 @@ An archived project still answers this read, because it opens read-only.
 | EM-6 | `tests/unit/test_milestone_state_r8.py` (new): each state and each line, the zone, a hidden task, two organizations, and `label` with the flag on and off |
 | EM-3, EM-4, EM-7, SP-8b | `src/app/projects/lib/planView.test.ts` (new) and `src/app/projects/lib/viewTabs.test.ts`, then `visual-review` at four widths. A new fetch also needs its row in `tests/unit/test_chat_parity.py` |
 | EM-3 | `workbench/control_plane/src/lib/memberWords.test.ts` (new, task 2529) fails when a string for a member says "epic" |
-| EM-2, EM-7 or EM-8, EM-9 | `tests/unit/test_flag_doc_sorted.py` and `tests/unit/test_flag_reload.py`, for each new flag |
+| EM-2, EM-9 | `tests/unit/test_flag_doc_sorted.py` and `tests/unit/test_flag_reload.py`, for each new flag |
 | EM-5, EM-8 | `tests/unit/test_chat_parity.py`, `tests/unit/test_pack_room.py`, `tests/unit/test_pack_requests.py`, `tests/unit/test_mcp_edge_coverage.py`, and one eval case for each row of §13.10.7 |
 | EM-9 | `tests/unit/test_milestone_nudge.py` (new) |
 
