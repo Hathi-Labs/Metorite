@@ -12,6 +12,10 @@ Every 60 seconds, for each org of ``REACH_ORGS`` and each member of
    switching Reach on does not send a day of old cards at once.
 4. **The window.** The pass reads the member's link and 24-hour window once
    (RE-2a). Meta allows free text only while the window is open.
+   A linked member with no yes to nudges gets none (WN-1, §20.3). The pass then
+   sends no brief. It logs the new interrupts and the rule requests
+   ``skipped``, so a yes of a later day does not release them all at once. Only
+   the member's own requests go on.
 5. **The brief**, once for each local date, at any hour of a working day.
    Window open: free text, and the cards it names that would interrupt are
    logged ``deferred``. Window closed: the brief template in the first 3
@@ -80,7 +84,7 @@ from acb_common import get_logger
 
 from gateway.brief import flags as brief_flags
 from gateway.jobs import unattended
-from gateway.reach import exceptions, flags, outbox, plan, requests
+from gateway.reach import consent, exceptions, flags, outbox, plan, requests
 from gateway.reach import whatsapp as channel
 
 _log = get_logger("reach.loop")
@@ -199,23 +203,24 @@ async def _send(org: str, member: str, *, kind: str, cards: list[dict[str, Any]]
                 key: str, body: str, local_date: date | None,
                 template: Template | None = None,
                 reach: tuple[str | None, bool] | None = None,
-                record: str | None = None) -> str:
+                record: str | None = None, own_act: bool = False) -> str:
     """Plan one message, send it, and close its row. Answers the outcome.
 
     Shielded: the member timeout must not cut between the send and the log,
     or the row stays planned and the items go out again in a later batch.
-    *record* is what the member's thread records, when it is not *body*."""
+    *record* is what the member's thread records, when it is not *body*.
+    *own_act* is True when the member asked for this message now (WN-1)."""
     return await asyncio.shield(_send_now(org, member, kind=kind, cards=cards, key=key,
                                           body=body, local_date=local_date,
                                           template=template, reach=reach,
-                                          record=record))
+                                          record=record, own_act=own_act))
 
 
 async def _send_now(org: str, member: str, *, kind: str, cards: list[dict[str, Any]],
                     key: str, body: str, local_date: date | None,
                     template: Template | None,
                     reach: tuple[str | None, bool] | None,
-                    record: str | None = None) -> str:
+                    record: str | None = None, own_act: bool = False) -> str:
     outbox_id = await outbox.plan(org, member, kind=kind,
                                   signal_ids=[c["signal_id"] for c in cards],
                                   key=key, body=body, local_date=local_date)
@@ -227,7 +232,7 @@ async def _send_now(org: str, member: str, *, kind: str, cards: list[dict[str, A
     got = await channel.deliver(org, member, kind=kind, body=body, outbox_id=outbox_id,
                                 template=template.name if template else None,
                                 template_params=template.params if template else None,
-                                reach=reach, record=record)
+                                reach=reach, record=record, own_act=own_act)
     await outbox.finish(org, outbox_id, state=got.state, regime=got.regime,
                         reason=got.reason, provider_message_id=got.provider_message_id)
     outcome = "sent" if got.state == "sent" else "skipped"
@@ -242,6 +247,13 @@ async def _send_now(org: str, member: str, *, kind: str, cards: list[dict[str, A
             # that surely did not reach Meta, or a 429, is tried again. A
             # timeout may have delivered, so it is logged and never resent.
             logs = [c for c in cards if not plan.is_request(c)]
+        elif got.reason in ("no_consent", "read_failed"):
+            # A STOP came between the plan and the send, or the read of the yes
+            # failed. The member's own request stays open, and the next pass
+            # decides on it alone (WN-1). The other items close, and My Day
+            # still shows them. An interrupt cannot try again: its outbox key
+            # has no time in it, so the same cards would be a duplicate.
+            logs = [c for c in cards if not plan.is_self_request(c)]
         await outbox.log(org, member, map(plan.entry, logs), outcome, outbox_id)
     _log.info("reach.message", kind=kind, state=got.state, reason=got.reason,
               items=len(cards))
@@ -256,12 +268,13 @@ async def first_name(org: str, member: str) -> str:
 async def send_brief(org: str, member: str, snap: Snapshot, *, key: str,
                      template: str | None = None,
                      reach: tuple[str | None, bool] | None = None,
-                     record_empty: bool = False) -> str:
+                     record_empty: bool = False, own_act: bool = False) -> str:
     """Compose and send one brief. Answers what happened.
 
     *template* is the brief template the channel uses when the window is
     closed. ``POST /reach/brief`` passes the setting. The loop passes it only
-    when it chose the template itself. Only the cards that may go on
+    when it chose the template itself. *own_act* is True for ``POST
+    /reach/brief`` only, and the loop never sets it (WN-1). Only the cards that may go on
     WhatsApp are in it (``plan.on_whatsapp``, D114.7)."""
     cards = plan.on_whatsapp(snap.cards)
     body = plan.compose_brief(cards, app_url(), snap.local_date, now=snap.now,
@@ -283,7 +296,7 @@ async def send_brief(org: str, member: str, snap: Snapshot, *, key: str,
                                                      snap.now))
     return await _send(org, member, kind="brief", cards=plan.brief_items(cards),
                        key=key, body=body, local_date=snap.local_date,
-                       template=sends, reach=reach)
+                       template=sends, reach=reach, own_act=own_act)
 
 
 def brief_outcome(got: str) -> tuple[str, str | None]:
@@ -410,6 +423,9 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
 
     try:
         reach = await channel.reach_state(org, member)
+        # No link: the pass goes on, and the channel skips with no_link.
+        yes = reach[0] is None or await consent.consented(org, member, reach[0])
+        stopped = None if yes else await consent.stopped_at(org, member, str(reach[0]))
     except Exception as exc:
         _log.warning("reach.state_failed", error_class=type(exc).__name__)
         return "state_failed"
@@ -424,6 +440,9 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
                                            rules=brief_flags.exceptions(org),
                                            muted=await muted_rules(org, member),
                                            lowered=snap.lowered)
+
+    if not yes:
+        return await _no_consent_step(org, member, snap, reach, candidates, stopped)
 
     brief, how = await _brief_step(org, member, snap, reach)
     if brief is not None:
@@ -445,6 +464,30 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
         asks = []
     await _message_step(org, member, snap, reach, candidates, asks, did)
     return ",".join(did) or "nothing"
+
+
+async def _no_consent_step(org: str, member: str, snap: Snapshot,
+                           reach: tuple[str | None, bool],
+                           candidates: list[dict[str, Any]],
+                           stopped: datetime | None) -> str:
+    """The rest of a pass for a linked member with no yes to nudges (WN-1).
+
+    No brief, no outbox row and no ledger slot, so a yes of this day can still
+    get the brief of this day. The new interrupts and the requests of rules and
+    workflows are logged ``skipped``. My Day still shows each card. The
+    member's own requests go on alone. One from before *stopped* does not: the
+    member asked for it, and then said stop."""
+    did = ["no_consent"]
+    asks = await _request_cards(org, member, snap, did)
+    own, closed = [], list(candidates)
+    for a in asks:
+        late = stopped is None or datetime.fromisoformat(a["at"]) > stopped
+        (own if plan.is_self_request(a) and late else closed).append(a)
+    if closed:
+        await outbox.log(org, member, map(plan.entry, closed), "skipped")
+        _log.info("reach.no_consent", items=len(closed))
+    await _message_step(org, member, snap, reach, [], own, did)
+    return ",".join(did)
 
 
 async def muted_rules(org: str, member: str) -> frozenset[str]:
@@ -609,11 +652,12 @@ async def _message_step(org: str, member: str, snap: Snapshot,
     if len(cards) < len(ready) + len(go):
         # The lines that did not fit stay open for a later pass (P1-5).
         did.append("overflow_wait")
-    kind = "request" if all(plan.is_self_request(c) for c in cards) else "interrupt"
+    own_act = all(plan.is_self_request(c) for c in cards)
+    kind = "request" if own_act else "interrupt"
     sent = await _send(org, member, kind=kind, cards=cards,
                        key=message_key(member, cards, snap.now), body=body,
                        local_date=snap.local_date, reach=reach,
-                       record=plan.thread_record(cards, body))
+                       record=plan.thread_record(cards, body), own_act=own_act)
     did.append(f"{kind}:{sent}")
 
 

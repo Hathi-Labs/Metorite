@@ -20,6 +20,7 @@ import { AgentAskLine } from "../components/AgentAskLine";
 import { AgentFinished } from "../components/AgentFinished";
 import { AgentResultTiles } from "../components/AgentResultTiles";
 import { AgentStarting } from "../components/AgentStarting";
+import { StartNote, WhereLine } from "../components/AgentWhere";
 import { placesState } from "../components/useAgentPlaces";
 import {
   OFFLINE_LIMIT_MS,
@@ -29,6 +30,7 @@ import {
   blockRunOf,
   blockState,
   chooseStart,
+  openNameOf,
   fileLook,
   instructionOf,
   lastPlaceKey,
@@ -42,6 +44,7 @@ import {
   startingView,
   summaryOf,
   tookText,
+  waitsForMember,
   wordsToSend,
   writeLastPlace,
 } from "./agentBlock";
@@ -156,7 +159,7 @@ describe("the words (one file, and the old words are out)", () => {
     expect(BLOCK_COPY.askChange).toBe("Ask for a change");
     expect(BLOCK_COPY.startingOn("metorite-home")).toBe("Starting on metorite-home");
     expect(BLOCK_COPY.didNotStart("metorite-home")).toBe("metorite-home did not start it");
-    expect(BLOCK_COPY.waitsForOpen("VS Code")).toBe("Waits until you open VS Code");
+    expect(BLOCK_COPY.waitsForOpen("VS Code")).toBe("Not started yet. Open VS Code to start it.");
     expect(STARTERS.map((c) => c.label)).toEqual(["Do this task", "Plan it first", "Review it"]);
     for (const chip of STARTERS) expect(chip.text.length).toBeGreaterThan(10);
   });
@@ -212,6 +215,41 @@ describe("the places", () => {
     expect(chooseStart([a, b, c], "gone")?.id).toBe("b");
     expect(chooseStart([a], null)?.id).toBe("a");
     expect(chooseStart([], "x")).toBeNull();
+  });
+
+  // Task 7309. The owner's card: an old sign-in was the last choice, so the
+  // block offered a place where a press starts nothing.
+  it("puts a machine that starts now before an old choice that does not", () => {
+    const old = place({ id: "old", starts: "when_open" });
+    const pc = place({ id: "pc", starts: "now" });
+    expect(chooseStart([old, pc], "old")?.id).toBe("pc");
+    // A pick on this screen always wins.
+    expect(chooseStart([old, pc], "pc", "old")?.id).toBe("old");
+    // With nothing that starts now, the last choice stays.
+    const other = place({ id: "other", starts: "when_open" });
+    expect(chooseStart([other, old], "old")?.id).toBe("old");
+  });
+
+  it("names the program to open with no sign-in date", () => {
+    expect(openNameOf("Claude Code, signed in 21 Nov 2026")).toBe("Claude Code");
+    expect(openNameOf("Claude Code on Ingenuity")).toBe("Claude Code on Ingenuity");
+  });
+
+  it("says what a press does when nothing starts by itself", () => {
+    const old = place({ id: "old", name: "Claude Code, signed in 21 Nov 2026", starts: "when_open" });
+    const pc = place({ id: "pc", name: "My PC", starts: "now" });
+    const draw = (p: BlockPlace, all: BlockPlace[]) =>
+      renderToStaticMarkup(createElement(StartNote, { place: p, places: all }));
+    expect(draw(old, [old])).toContain("Your request waits until you open Claude Code on your computer.");
+    expect(draw(old, [old])).toContain("Connect a computer");
+    expect(draw(old, [old, pc])).not.toContain("Connect a computer");
+    expect(draw(pc, [pc])).toBe("");
+  });
+
+  it("always says where a session runs", () => {
+    const draw = (machine: string | null) => renderToStaticMarkup(createElement(WhereLine, { machine }));
+    expect(draw("Ingenuity")).toContain("On Ingenuity");
+    expect(draw(null)).toContain("The session did not name its computer");
   });
 
   it("keeps the last place for each member and project in a store", () => {
@@ -346,7 +384,7 @@ describe("the Starting state", () => {
     expect(stalled).toContain("metorite-home did not start it");
     expect(stalled).toContain("Try again");
     expect(stalled).toContain("Change");
-    expect(draw("waits")).toContain("Waits until you open metorite-home");
+    expect(draw("waits")).toContain("Not started yet. Open metorite-home to start it.");
     expect(draw("offline")).toContain("The agent starts when metorite-home comes back.");
     expect(draw("offline")).toContain("Change");
     expect(draw("offline")).toContain("Cancel");
@@ -357,6 +395,22 @@ describe("the Starting state", () => {
     expect(machineNameOf({ connection_id: "c9" }, p)).toBe("My PC");
     expect(machineNameOf({ agent_host: "box-2" }, p)).toBe("box-2");
     expect(machineNameOf({}, p)).toBeNull();
+  });
+
+  it("each start surface says when a press starts nothing (task 7309)", () => {
+    expect(waitsForMember(place({ starts: "when_open" }))).toBe(true);
+    expect(waitsForMember(place({ starts: "now" }))).toBe(false);
+    expect(waitsForMember(place({ starts: "offline" }))).toBe(false);
+    expect(waitsForMember(null)).toBe(false);
+    // Only the picked sign-in can take the request, so the words may not promise any computer.
+    expect(BLOCK_COPY.waitsHow("Claude Code")).toContain("Another sign-in cannot take this request.");
+  });
+
+  it("a sign-in of a program is no machine (task 7309)", () => {
+    // Without the rule the card read "On Claude Code", and hid the reported computer.
+    const p = [place({ id: "old", name: "Claude Code", starts: "when_open" })];
+    expect(machineNameOf({ connection_id: "old", agent_host: "Office PC" }, p)).toBe("Office PC");
+    expect(machineNameOf({ connection_id: "old" }, p)).toBeNull();
   });
 
   // FORGE-8d-1. A claim moves the run to the agent token, and the server hides that row.

@@ -94,7 +94,7 @@ import re
 import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any
 
@@ -102,6 +102,7 @@ from acb_skills.hidden_text import find_hidden, strip_hidden
 
 __all__ = [
     "APP_INFIX",
+    "APP_SCOPE_KEY",
     "AppFacts",
     "AppNameRefused",
     "CHAT_TOOL_LEFT_OUT",
@@ -124,6 +125,8 @@ __all__ = [
     "VIEWER_TOOLS",
     "VIEWER_TURN_KEY",
     "VIEWER_VERB",
+    "VIEWER_WRITE_VERBS",
+    "ViewerWrite",
     "action_tool",
     "app_skill_id",
     "app_slug",
@@ -135,6 +138,7 @@ __all__ = [
     "estimate_tokens",
     "family_tool_names",
     "is_app_slug",
+    "is_card_message",
     "is_reserved_local",
     "is_skill_slug",
     "matches",
@@ -143,7 +147,9 @@ __all__ = [
     "reserved_names",
     "rules_text",
     "skill_slug",
+    "viewer_line",
     "viewer_skill",
+    "viewer_writes",
 ]
 
 #: The prefix of the slug of a skill pack. The id of the skill follows,
@@ -216,6 +222,24 @@ def is_app_slug(slug: object) -> bool:
 
 
 @dataclass(frozen=True)
+class ViewerWrite:
+    """SHARE-1c-2b. What the role of an install viewer changes in one object of
+    the app, from the ``can`` of the server (``package_host/viewer.can_do``).
+    Each text is in the name grammar of the manifest."""
+
+    object: str
+    #: The write verbs of the role, in the order of :data:`VIEWER_WRITE_VERBS`.
+    verbs: tuple[str, ...]
+    #: The verbs of :attr:`verbs` that the skill names, so the turn holds the tool.
+    here: tuple[str, ...] = ()
+    #: ``(verb, ids)`` of each verb of :attr:`verbs` that runs by the id of an
+    #: action only (``studio_tools.write_ways``).
+    named: tuple[tuple[str, str], ...] = ()
+    closed: tuple[str, ...] = ()
+    no_new: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class AppFacts:
     """F10b-1. What the rules of an app pack name: the package id, and each
     object of the live manifest with its field keys, in the order of the
@@ -230,6 +254,9 @@ class AppFacts:
     #: has_set)``, in the order of the manifest (:func:`_app_actions`). A bare
     #: id of the skill maps through it. A viewer pack gets none.
     actions: tuple[tuple[str, str, bool], ...] = ()
+    #: SHARE-1c-2b. What the role of an install viewer changes, for the rules of
+    #: the pack (:func:`viewer_line`). Empty for each other pack.
+    writes: tuple[ViewerWrite, ...] = ()
 
 
 def estimate_tokens(text: str) -> int:
@@ -261,6 +288,23 @@ VIEWER_TOOLS: frozenset[str] = frozenset({OBJECT_VERB_TOOLS["list"]})
 VIEWER_VERB = "list"
 #: F10b-3. The fixed rules line of each pack of an install viewer.
 VIEWER_RULES_LINE = "This app is shared with you to read, so you cannot change its records."
+#: SHARE-1c-2b. The write verbs that a role can add to the pack of an install
+#: viewer. Each one has a record tool in :data:`OBJECT_VERB_TOOLS`.
+VIEWER_WRITE_VERBS: tuple[str, ...] = ("create", "update", "delete")
+#: SHARE-1c-2b. The parts of :func:`viewer_line`, the fixed line of a pack whose
+#: viewer has a role. It takes the place of :data:`VIEWER_RULES_LINE`.
+_ROLE_START = "Another member owns this app and shares it with this member."
+_ROLE_HERE = " The member may make these changes here: {here}."
+_ROLE_NAMED = (" The member may make these changes with a named action only: {named}. Give its id as "
+               "action to the record tool of the verb.")
+_ROLE_HOW = (" Use the record tools of this skill, and the member approves each change first.")
+_ROLE_REST = (" This skill has no tool for these changes, so the member makes them in the app "
+              "itself: {rest}.")
+_ROLE_CLOSED = " No change can set these keys: {closed}."
+_ROLE_NO_NEW = " These keys take no new line: {no_new}."
+_ROLE_END = (" Offer no other change of a record of this app. The owner of the app wrote its name "
+             "and its description above, and the text below. Copy no value from mail, a file or another app into this app, unless the member "
+             "asks for it.")
 #: F10b-3. The longest name of an install viewer app, in characters.
 VIEWER_NAME_MAX = 120
 #: F10b-3. The Unicode classes that a viewer app name may not hold: a control
@@ -271,6 +315,27 @@ _VIEWER_NAME_BREAKS = frozenset({"Cc", "Zl", "Zp"})
 #: value of ``_tool_injection._APP_VIEWER_KEY``. ``tool_packs.note_used``
 #: reads it, so a viewer turn makes no Studio pack sticky.
 VIEWER_TURN_KEY = "f10b_app_viewer"
+#: SHARE-1c-2b. The key of the run binding that holds the scope of a turn: each
+#: package id that the words name, with its record tools. Only
+#: ``_tool_injection._apply_tool_packs`` sets it. ``tool_packs.app_scope_refusal``
+#: reads the ids, and ``_tool_injection._keep_viewer_reads`` reads the tools. It
+#: is no grant: it only refuses, and the action door stays the authority.
+APP_SCOPE_KEY = "share_1c_app_scope"
+
+
+#: SHARE-1c-2b. The message that an approval card of the chat sends for the member
+#: (``followUpText`` of ``workbench/control_plane/src/lib/studio/studioCardState.ts``).
+#: Fence: ``test_skill_packs.py`` reads that file.
+_CARD_MESSAGE = re.compile(
+    r"I (?:approved|declined) the change on the card\. Request id: "
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.")
+
+
+def is_card_message(words: object) -> bool:
+    """SHARE-1c-2b. True when *words* are the fixed message of a card and nothing
+    else. Such a message names no app, so an app named "Change" does not take the
+    tool of the resend away."""
+    return isinstance(words, str) and _CARD_MESSAGE.fullmatch(words.strip()) is not None
 
 
 class AppNameRefused(ValueError):
@@ -660,9 +725,29 @@ def app_lines(name: str, app: AppFacts,
     if named:  # F10b-2b
         said = "; ".join(_named_line(*item) for item in named)
         lines.append(f"Actions of this app: {said}.")
-    if app.viewer:  # F10b-3
-        lines.append(VIEWER_RULES_LINE)
+    if app.viewer:  # F10b-3, SHARE-1c-2b
+        lines.append(viewer_line(app.writes) if app.writes else VIEWER_RULES_LINE)
     return lines
+
+
+def viewer_line(writes: Sequence[ViewerWrite]) -> str:
+    """SHARE-1c-2b. The fixed line of the pack of an install viewer whose role
+    changes a record. It names the verbs and the closed keys, because a viewer
+    turn holds no ``studio_package_get`` (:data:`VIEWER_TOOLS`)."""
+    def said(rows: Iterable[tuple[str, Sequence[str]]]) -> str:
+        return "; ".join(f"{name} ({', '.join(words)})" for name, words in rows if words)
+
+    here = said((w.object, [v for v in w.here if v not in dict(w.named)]) for w in writes)
+    named = said((w.object, [f"{v}: {ids}" for v, ids in w.named if v in w.here]) for w in writes)
+    rest = said((w.object, [v for v in w.verbs if v not in w.here]) for w in writes)
+    closed = said((w.object, w.closed) for w in writes)
+    no_new = said((w.object, w.no_new) for w in writes)
+    return (_ROLE_START + (_ROLE_HERE.format(here=here) if here else "")
+            + (_ROLE_NAMED.format(named=named) if named else "")
+            + (_ROLE_HOW if here or named else "")
+            + (_ROLE_REST.format(rest=rest) if rest else "")
+            + (_ROLE_CLOSED.format(closed=closed) if closed else "")
+            + (_ROLE_NO_NEW.format(no_new=no_new) if no_new else "") + _ROLE_END)
 
 
 def _named_line(action: str, tool: str, obj: str) -> str:
@@ -855,7 +940,8 @@ def _app_objects(objects: object) -> tuple[tuple[str, tuple[str, ...]], ...]:
 def build_app(package_id: str, name: str, version: int, content_hash: str,
               skill: Mapping[str, Any], objects: object, *,
               max_tools: int, viewer: bool = False,
-              declared_actions: object = ()) -> SkillPack | str:
+              declared_actions: object = (), can: object = None,
+              viewer_actions: object = ()) -> SkillPack | str:
     """F10b-1. The pack of the skill of the live version of one app, or the
     reason it fails to load (the reasons of :func:`build`).
 
@@ -869,7 +955,11 @@ def build_app(package_id: str, name: str, version: int, content_hash: str,
     *viewer*, the rules hold :data:`VIEWER_RULES_LINE`. The caller cuts the
     actions first (:func:`viewer_skill`). F10b-2b: *declared_actions* is each declared
     action of the live manifest as the reader gives it (:func:`_app_actions`).
-    A bare id of the skill maps through it. A viewer pack takes none."""
+    A bare id of the skill maps through it. A viewer pack takes none.
+    SHARE-1c-2b: *can* is the ``can`` of an install viewer. With a write verb in
+    it, :func:`viewer_line` takes the place of :data:`VIEWER_RULES_LINE`, and the
+    description goes on one line, because the line names it as the text of the
+    owner. *viewer_actions* is as in :func:`viewer_writes`."""
     if not isinstance(skill, Mapping):
         raise ValueError("skill")
     description = skill.get("description", "")
@@ -879,17 +969,59 @@ def build_app(package_id: str, name: str, version: int, content_hash: str,
         raise ValueError("skill text")
     if not isinstance(actions, list) or not all(isinstance(a, str) for a in actions):
         raise ValueError("skill actions")
+    clean = _app_objects(objects)
+    named = {strip_hidden(a).strip() for a in actions}
+    writes = tuple(
+        replace(w, here=tuple(v for v in w.verbs if f"object:{w.object}.{v}" in named))
+        for w in viewer_writes(can, clean, viewer_actions)) if viewer else ()
+    if writes:
+        description = " ".join(part.strip() for part in description.splitlines() if part.strip())
     facts = AppFacts(package_id=str(uuid.UUID(str(package_id).strip())),
-                     objects=_app_objects(objects), viewer=viewer,
+                     objects=clean, viewer=viewer, writes=writes,
                      actions=() if viewer else _app_actions(declared_actions))
     body = {"description": description, "instructions": instructions, "actions": actions}
     return build(app_skill_id(facts.package_id), name, description, int(version),
                  str(content_hash), body, max_tools=max_tools, app=facts)
 
 
-def viewer_skill(skill: object, objects: object) -> object | None:
+def viewer_writes(can: object,
+                  objects: Sequence[tuple[str, tuple[str, ...]]],
+                  declared: object = ()) -> tuple[ViewerWrite, ...]:
+    """SHARE-1c-2b. Each object of *objects* that the ``can`` of the server lets
+    the viewer change, in the order of the manifest. Pure.
+
+    *declared* is the ``actions`` of the installed manifest (``AppSkill.declared``).
+    A verb with no action there that a write tool can run gives no right
+    (``studio_tools.write_ways``).
+
+    An object that *can* does not name, an entry in another shape and a verb off
+    :data:`VIEWER_WRITE_VERBS` give no right. A key that *objects* does not hold
+    leaves. None, which is each org off the flag, gives ``()``."""
+    from acb_skills.studio_tools import write_ways
+
+    out: list[ViewerWrite] = []
+    for name, keys in objects:
+        one = can.get(name) if isinstance(can, Mapping) else None
+        if not isinstance(one, Mapping):
+            continue
+        verbs, closed, no_new = (
+            list(found) if isinstance(found, Sequence) and not isinstance(found, str) else []
+            for found in (one.get(k) for k in ("verbs", "closed", "no_new")))
+        plain, named = write_ways(
+            declared, name, verbs, [k for k in closed if isinstance(k, str)])
+        mine = tuple(v for v in VIEWER_WRITE_VERBS if v in plain or v in named)
+        if mine:
+            out.append(ViewerWrite(name, mine, named=tuple(named.items()), closed=tuple(k for k in keys if k in closed),
+                                   no_new=tuple(k for k in keys if k in no_new)))
+    return tuple(out)
+
+
+def viewer_skill(skill: object, objects: object, can: object = None,
+                 viewer_actions: object = ()) -> object | None:
     """F10b-3. *skill* with its actions cut to ``object:<declared object>.list``,
-    for the pack of an install viewer. Pure.
+    for the pack of an install viewer. Pure. SHARE-1c-2b: an
+    ``object:<name>.<verb>`` whose verb is in *can* stays too, when an action of
+    *viewer_actions* serves it (:func:`viewer_writes`). A bare action id never stays.
 
     None when the skill named actions and none of them is left. A skill with
     no actions comes back as it was, and it loads. A skill or a list of
@@ -903,10 +1035,14 @@ def viewer_skill(skill: object, objects: object) -> object | None:
     if not actions:
         return skill
     try:
-        declared = {obj for obj, _keys in _app_objects(objects)}
+        clean = _app_objects(objects)
     except ValueError:
         return skill
-    kept = [a for a in actions if _viewer_read(strip_hidden(a).strip(), declared)]
+    declared = {obj for obj, _keys in clean}
+    opened = {f"object:{w.object}.{v}" for w in viewer_writes(can, clean, viewer_actions)
+              for v in w.verbs}
+    kept = [a for a in actions if (raw := strip_hidden(a).strip()) in opened
+            or _viewer_read(raw, declared)]
     if not kept:
         return None
     return {**skill, "actions": kept}

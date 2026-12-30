@@ -176,6 +176,8 @@ GATEWAY = "apps/services/gateway/gateway"
 VIEWERS: dict[tuple[str, str], list[str]] = {
     ("package_host/role_facts.py", "role_rights"): ["none"],
     ("package_host/share_check.py", "_roles"): ["none"],
+    # SHARE-1c-2b: it gives the rights of the member and no value, for the package route and the chat.
+    ("package_host/viewer.py", "rights_of"): ["none"],
     ("package_host/viewer.py", "row_viewer"): ["surface", "surface"],
     ("routes/crm/form_module.py", ""): ["none"],
     ("routes/crm/own_modules.py", "_viewer"): ["none"],
@@ -200,7 +202,6 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("routes/studio/invoke.py", "_run_logic"): ["SURFACE_LOGIC"],
     ("routes/studio/invoke.py", "_run_read"): ["out.surface"],
     ("routes/studio/invoke.py", "workflow_titles"): ["none"],
-    ("routes/studio/packages.py", "get_package"): ["none"],
     ("routes/studio/views.py", "_readable"): ["none"],
     ("studio/app_exports.py", "reach"): ["SURFACE_EXPORT", "SURFACE_EXPORT"],
     ("routes/workflows/record_values.py", "RecordValues"): ["none"],
