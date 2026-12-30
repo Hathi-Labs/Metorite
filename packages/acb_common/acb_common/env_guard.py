@@ -455,6 +455,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the admin's text about each server to the context, so only the operator
     # writes it.
     "CONNECTED_SYSTEMS_ORGS",
+    # Task 7193: the orgs whose chat limits its calls to an MCP server, and
+    # sends a read again after a 429. It changes what each turn sends to the
+    # server, so only the operator writes it.
+    "MCP_CALL_PACE_ORGS",
     # CSY-11: the orgs whose chat connects its MCP servers at the same time,
     # with one retry. It changes the time and the reach of each turn, so only
     # the operator writes it.

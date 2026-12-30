@@ -2738,6 +2738,16 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_maps_route.py and tests/unit/test_auth_me_shell.py.
     maps_route_orgs: str = ""
 
+    # `MCP_CALL_PACE_ORGS` (task 7193, chat_connected_systems.md §3.5) lists
+    # the organization ids whose chat limits its calls to each MCP server. A
+    # read that gets a 429 waits and goes again, inside a cap, and a write goes
+    # out one time. A 429 then ends no other call of the turn. Comma list, `*`
+    # for all, empty (default) for none. Empty keeps the path of main. The
+    # reader is `orchestrator._mcp_busy.pace_org_allowed`, on the run's org. A
+    # reload of the gateway applies a change. A flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_mcp_call_pace.py.
+    mcp_call_pace_orgs: str = ""
+
     # `MCP_CONNECT_RETRY_ORGS` (CSY-11, chat_connected_systems.md §3.6) lists
     # the organization ids whose chat connects the MCP servers of a turn at
     # the same time, 8 at a time in name order, within 15 s for the whole

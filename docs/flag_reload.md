@@ -2074,6 +2074,17 @@ privacy notice names the processor first.
 The key of the router, `MAPS_ORS_API_KEY`, is not a per-org list. It goes to the
 box through the secrets drop (`app-env`), and a change needs a restart.
 
+`MCP_CALL_PACE_ORGS` sets the pace of the chat's calls to each MCP server
+(`chat_connected_systems.md` §3.5, task 7193). For each listed org, at most 4
+calls of a run go to one server at the same time. A server that answered 429
+gets one call at a time. A read that gets a 429 waits and goes again, inside a
+cap, and a write goes out one time. A 429 then ends no other call of the turn.
+
+`*` lists every org, and the default is empty. Empty keeps the path of main.
+Its one reader is `orchestrator._mcp_busy.pace_org_allowed`, which
+`attach_mcp_tools` asks on each turn, on the run's org. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
 (`chat_connected_systems.md` §3.6, CSY-11). For each listed org, the servers
 of a turn connect at the same time, 8 at a time in name order. The whole step
