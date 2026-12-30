@@ -286,7 +286,7 @@ export function draftErrors(draft: MilestoneDraft): DraftErrors {
 /** Where a refusal of the server shows. A sentence that names no field shows below. */
 export function serverField(message: string): DraftField {
   // A refusal can quote a task title, and a title can hold any word.
-  const words = message.replace(/'.*'|“.*”|"[^"]*"/g, "").replace(/:[\s\S]*$/, "");
+  const words = message.replace(/\x27.*\x27|“.*”|\x22[^\x22]*\x22/g, "").replace(/:[\s\S]*$/, "");
   if (/\bdate\b/i.test(words)) return "date";
   if (/\bcheck/i.test(words)) return "checks";
   if (/\boutcome\b/i.test(words)) return "outcome";
