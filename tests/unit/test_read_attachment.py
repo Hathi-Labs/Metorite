@@ -1005,7 +1005,6 @@ def test_a_covered_run_reads_its_own_attachment_and_no_other(
 # quadratic close that took 313 s.
 
 import threading  # noqa: E402
-import time  # noqa: E402
 import zlib  # noqa: E402
 from concurrent.futures import ThreadPoolExecutor  # noqa: E402
 
