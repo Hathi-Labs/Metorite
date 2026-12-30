@@ -204,7 +204,7 @@ describe("a drag between groups", () => {
       parent: { id: "t", title: "Wire the till" },
       milestone: of("jan", false),
     });
-    expect(milestoneDropRefusal(sub, "feb", ids)).toContain("subtask of Wire the till");
+    expect(milestoneDropRefusal(sub, "feb", ids)).toContain("subtask of Wire the till. Move it out first.");
     expect(milestoneDropRefusal(sub, "jan", ids)).toBeNull();
   });
 

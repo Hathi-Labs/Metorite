@@ -3013,8 +3013,6 @@ function ProjectsWorkspace() {
     if (selected) await loadProject(selected);
   };
   const reloadBoard = useCallback(() => reloadRef.current(), []);
-  /** WS-39 EM-7: the drag of a card between milestone groups. */
-  const moveToMilestone = useMilestoneMove(milestoneRead, setTasks, reloadBoard);
 
   /**
    * Fetch the next page of tasks and add it to what is on screen.
@@ -5406,6 +5404,8 @@ function ProjectsWorkspace() {
     setPlanNonce((n) => n + 1);
   };
   const planChanged = useCallback(() => planChangedRef.current(), []);
+  /** WS-39 EM-7: the drag of a card between milestone groups. */
+  const moveToMilestone = useMilestoneMove(milestoneRead, setTasks, reloadBoard, planChanged);
 
   if (loading) return renderState("loading", LOADING_COPY, "page");
 

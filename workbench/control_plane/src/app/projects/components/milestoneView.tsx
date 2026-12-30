@@ -75,9 +75,11 @@ export function useMilestoneMove(
   read: MilestoneRead,
   setTasks: (next: (current: TaskRow[]) => TaskRow[]) => void,
   reload: () => Promise<void>,
+  /** The dialog's own refresh: the lenses, the tree, the plan and the rows. */
+  changed: () => void,
 ): MilestoneView["move"] {
   const toast = useToast();
-  const announce = usePlanUndo(() => void reload());
+  const announce = usePlanUndo(changed);
 
   const put = async (task: TaskRow, head: MilestoneHead) => {
     const body = {
@@ -112,12 +114,13 @@ export function useMilestoneMove(
                 label: "Undo",
                 onClick: () =>
                   void put(task, old)
-                    .then(() => reload())
+                    .then(changed)
                     .catch((err: Error) => void toast.show({ variant: "error", title: err.message })),
               }
             : undefined,
         });
       }
+      changed();
       return true;
     } catch (err) {
       toast.show({ variant: "error", title: String((err as Error).message) });

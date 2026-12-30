@@ -8,7 +8,7 @@
  */
 import type { MilestoneState, PlanMilestone, TaskRow } from "./api";
 import { UNSET, type TaskGroup } from "./grouping";
-import { isClosedMilestone, splitMilestones } from "./planView";
+import { eligibleTasks, isClosedMilestone, splitMilestones } from "./planView";
 
 /** The group of the tasks whose milestone the reader cannot see. */
 export const HIDDEN_MILESTONE = "__hidden_milestone__";
@@ -133,13 +133,9 @@ export function milestoneDropRefusal(
 ): string | null {
   if (milestoneKey(task, ids) === target) return null;
   if (target === HIDDEN_MILESTONE) return "You cannot see that milestone, so you cannot add to it.";
-  if (task.parent_task_id && !isDirectMilestoneChild(task, ids)) {
-    const parent = task.parent && !task.parent.hidden ? task.parent.title : null;
-    return parent
-      ? `This is a subtask of ${parent}. It goes where that task goes.`
-      : "This is a subtask of a task. It goes where that task goes.";
-  }
-  return null;
+  // The same rule and words as "Put in a milestone".
+  if (!task.parent_task_id || isDirectMilestoneChild(task, ids)) return null;
+  return eligibleTasks([task], ids).left[0]?.reason ?? null;
 }
 
 /** The row as it reads right after a move, before the next read lands. */
