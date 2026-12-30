@@ -32,7 +32,12 @@ from acb_common import get_settings
 from acb_common.db import current_tenant
 from fastapi import HTTPException
 from gateway.routes.projects import due_day, limit_pause
-from gateway.routes.projects.core import CLOSING_CATEGORIES, task_visibility_clause, wire
+from gateway.routes.projects.core import (
+    CLOSING_CATEGORIES,
+    is_system_label,
+    task_visibility_clause,
+    wire,
+)
 from gateway.routes.projects.due_day import overdue_sql
 from sqlalchemy import text
 
@@ -297,6 +302,7 @@ def build_task_filters(
     type_id: str | None = None,
     type_name: str | None = None,
     task_number: int | None = None,
+    organization_id: str | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
     """The WHERE fragments for one task query, and their bound parameters.
 
@@ -458,9 +464,16 @@ def build_task_filters(
             ) from None
         clauses.append("t.type_id = CAST(:type_id AS uuid)")
     if type_name and type_name.strip():
+        # EM-6. "Milestone" is the word of the system type "Epic" while the
+        # plan flag holds *organization_id* (the bound tenant). The stored
+        # name still matches, so "Epic" works, and an older team type named
+        # "Milestone" comes back beside the system type.
+        named = "lower(tn.name) = lower(:type_name)"
+        if is_system_label(type_name, organization_id):
+            named = f"({named} OR (coalesce(tn.is_system, false) AND tn.name = 'Epic'))"
         clauses.append(
             "EXISTS (SELECT 1 FROM pm_task_types tn WHERE tn.id = t.type_id"
-            " AND lower(tn.name) = lower(:type_name))"
+            f" AND {named})"
         )
         params["type_name"] = type_name.strip()
     if task_number is not None:

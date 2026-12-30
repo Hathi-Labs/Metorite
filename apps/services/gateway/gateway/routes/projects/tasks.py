@@ -114,6 +114,7 @@ from gateway.routes.projects.core import (
     diff_changes,
     drop_lost_goal,
     emit,
+    epic_words,
     finished_home,
     from_jsonb,
     goal_link_lost,
@@ -812,6 +813,7 @@ async def _task_scope(
         day_start=(await reader_day_start(db, actor(user).lower())
                    if filters.get("overdue") else None),
         viewer=actor(user) if watching else None,
+        organization_id=vis.organization_id,
         **filters,
     )
     clauses.extend(extra_clauses)
@@ -3339,11 +3341,13 @@ class ClaimIn(BaseModel):
 SKIP_REASON_KIND = "claim_skip_reason"
 
 
-def skip_warning_text(number: Any) -> str:
+def skip_warning_text(number: Any, organization_id: str | None) -> str:
     """EOS-7. The fixed ``warning`` of a claim that skips a higher slice. It
     names the slice by its number and holds no user text."""
-    return (f"The plan has a higher ready slice in this epic: task {number}."
-            " This claim skips it. Claim again with skip_reason to say why.")
+    return epic_words(
+        f"The plan has a higher ready slice in this epic: task {number}."
+        " This claim skips it. Claim again with skip_reason to say why.",
+        organization_id)
 
 
 #: SW-63 (agent_coordination.md §5.10). The most subtask ids a claim lists.
@@ -3373,9 +3377,9 @@ async def _warn_open_subtasks(
     )).fetchall()
     if not rows:
         return
-    result["warning"] = (
+    result["warning"] = epic_words(
         f"This task has {len(rows)} open subtasks."
-        " Claim the slice, not the epic.")
+        " Claim the slice, not the epic.", vis.organization_id)
     result["open_subtasks"] = [
         str(r[0]) for r in rows[:CLAIM_OPEN_SUBTASKS_MAX]]
 
@@ -3421,12 +3425,13 @@ async def _record_skip_reason(db: Any, user: Any, task_id: str, reason: str | No
     )
 
 
-def _warn_skip(result: dict[str, Any], note: dict[str, Any] | None) -> None:
+def _warn_skip(result: dict[str, Any], note: dict[str, Any] | None,
+               organization_id: str | None) -> None:
     """EOS-7: the skipped slice, by number, after the warnings already there."""
     if note is None:
         return
     said = result.get("warning")
-    text_ = skip_warning_text(note["number"])
+    text_ = skip_warning_text(note["number"], organization_id)
     result["warning"] = f"{said} {text_}" if isinstance(said, str) and said else text_
     result["skipped_slice"] = {"task_id": note["task_id"], "number": note["number"]}
 
@@ -3670,7 +3675,7 @@ async def claim_task(
         # SW-45: the warning of a claim outside the own apps, after SW-63's.
         if scope_note is not None:
             apply_warning(result, scope_note)
-        _warn_skip(result, skip_note)
+        _warn_skip(result, skip_note, vis.organization_id)
         # SW-107: a dropped dispatcher adds its fixed text after those warnings.
         agent_runs.warn_dispatch(result, dropped)
 
