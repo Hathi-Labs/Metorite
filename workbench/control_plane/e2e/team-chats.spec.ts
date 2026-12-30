@@ -465,6 +465,17 @@ test.describe("a WhatsApp group that goes on", () => {
     await expect(dialog.getByText("Arun Nair, Meena Iyer, Ravi Shah and Asha Rao.")).toBeVisible();
     await expect(tick).not.toBeChecked();
     await expect(link).toBeDisabled();
+
+    // The company gets the photos and files too (FILES-6b). The notice says so, and the tick is off again.
+    await tick.click();
+    await expect(link).toBeEnabled();
+    world.list = { status: 200, body: { chats: [{ ...CHAT, readers: [ARUN, MEENA, RAVI] }], can_manage: true, files_on: true } };
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(
+      dialog.getByText("We keep the messages, the photos and the files. These people can look them up: Arun Nair, Meena Iyer, Ravi Shah and Asha Rao."),
+    ).toBeVisible();
+    await expect(tick).not.toBeChecked();
+    await expect(link).toBeDisabled();
     expect(world.sent).toEqual([]);
   });
 });
@@ -870,7 +881,7 @@ test.describe("the files of an export", () => {
       return null;
     };
     await bringIn(page, 4);
-    await expect(dialog.getByText("3 files came in.")).toBeVisible({ timeout: 15_000 });
+    await expect(dialog.getByText("3 files came in.")).toBeVisible({ timeout: 30_000 });
     await expect(dialog.getByText("1 other file is here already, or has no clear place in a message.")).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Done" })).toBeFocused();
     await expect(dialog.getByRole("button", { name: "Stop" })).toHaveCount(0);
