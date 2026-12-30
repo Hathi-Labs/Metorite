@@ -25,11 +25,14 @@
 
 import Icon from "@/components/Icon";
 import Badge from "@/components/ui/Badge";
+import { TaskMeta } from "@/components/TaskMeta";
 import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
 import SelectButton from "@/components/ui/SelectButton";
 import { useCallback, useEffect, useReducer, useState } from "react";
+
+import { taskMeta } from "@/lib/taskCard";
 
 import type { StatusRow, TaskRow } from "../lib/api";
 import { projectsApi } from "../lib/api";
@@ -39,6 +42,7 @@ import { conflictLabel, conflicts } from "../lib/timeline";
 import {
   type LinkType,
   type Relations,
+  type SubtaskRow,
   completeRelations,
   isResolved,
   populated,
@@ -74,6 +78,91 @@ interface Props {
    * the tasks that block this one. The Related tab and its section show it.
    */
   onCount?: (count: number) => void;
+  /** SP-8b — a milestone lists its tasks on its own page, so not here. */
+  hideSubtasks?: boolean;
+}
+
+/**
+ * The subtask rows of the card, each with its right-click menu. This block and
+ * the page of a milestone (SP-8b) draw the same rows.
+ */
+export function SubtaskList({
+  subtasks,
+  parentProjectId,
+  statuses,
+  onOpen,
+  onChanged,
+  readOnly = false,
+  showDue = false,
+  className = "",
+}: {
+  subtasks: readonly SubtaskRow[];
+  parentProjectId: string | null;
+  statuses: readonly StatusRow[];
+  onOpen?: (taskId: string) => void;
+  onChanged: () => void | Promise<void>;
+  /** An archived project: the rows open, and no menu shows. */
+  readOnly?: boolean;
+  /** Draw the due day of each row, with the chip of a card. */
+  showDue?: boolean;
+  className?: string;
+}) {
+  return (
+    <ul className={`${className} space-y-0.5`}>
+      {subtasks.map((child) => {
+        const done = isResolved(child.category);
+        const due =
+          showDue && child.due_at
+            ? taskMeta({
+                dueAt: child.due_at,
+                completedAt: done ? (child.completed_at ?? child.due_at) : null,
+              }).filter((chip) => chip.key === "due")
+            : [];
+        const row = (
+          <button
+            type="button"
+            onClick={() => onOpen?.(child.id)}
+            className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left text-xs hover:bg-muted"
+          >
+            <Icon
+              name={done ? "CheckCircle2" : "Circle"}
+              size={12}
+              className="shrink-0 text-muted-foreground"
+            />
+            <span
+              className={`min-w-0 flex-1 truncate text-foreground ${
+                done ? "line-through opacity-60" : ""
+              }`}
+            >
+              <span data-ux="member">{child.title}</span>
+            </span>
+            {due.length ? (
+              <span className="shrink-0">
+                <TaskMeta chips={due} />
+              </span>
+            ) : null}
+            <span className="shrink-0 text-muted-foreground">{child.status_name}</span>
+          </button>
+        );
+        return readOnly ? (
+          <li key={child.id} className="flex items-center gap-1">
+            {row}
+          </li>
+        ) : (
+          <SubtaskRowMenu
+            key={child.id}
+            child={child}
+            parentProjectId={parentProjectId}
+            statuses={statuses}
+            onOpen={() => onOpen?.(child.id)}
+            onChanged={onChanged}
+          >
+            {row}
+          </SubtaskRowMenu>
+        );
+      })}
+    </ul>
+  );
 }
 
 export function RelationsBlock({
@@ -84,6 +173,7 @@ export function RelationsBlock({
   statuses = [],
   onSubtaskChanged,
   onCount,
+  hideSubtasks = false,
 }: Props) {
   const [data, setData] = useState<Relations | null>(null);
   /**
@@ -137,13 +227,16 @@ export function RelationsBlock({
   useEffect(() => {
     // ⚠️ Not `blocked_by` too: the gateway builds it from the incoming
     // `blocks` rows of `links` (`relations.py`), so a blocker is in both.
-    onCount?.(data ? relatedCount(data) : 0);
-  }, [data, onCount]);
+    // SP-8b: a milestone's tasks are on its own page, so they do not count here.
+    if (hideSubtasks) onCount?.(data ? relatedCount({ subtasks: [], links: data.links }) : 0);
+    else onCount?.(data ? relatedCount(data) : 0);
+  }, [data, onCount, hideSubtasks]);
 
   if (!data) return null;
 
   const sections = populated(data.links);
-  const hasAnything = data.subtasks.length > 0 || sections.length > 0;
+  const listed = hideSubtasks ? [] : data.subtasks;
+  const hasAnything = listed.length > 0 || sections.length > 0;
 
   async function addLink(event: React.FormEvent) {
     event.preventDefault();
@@ -225,7 +318,7 @@ export function RelationsBlock({
             ))
         : null}
 
-      {data.subtasks.length ? (
+      {listed.length ? (
         <div>
           <div className="flex items-center justify-between">
             <span className="text-xs text-muted-foreground">Subtasks</span>
@@ -239,43 +332,17 @@ export function RelationsBlock({
               style={{ width: `${progressPercent(data.progress)}%` }}
             />
           </div>
-          <ul className="mt-1 space-y-0.5">
-            {data.subtasks.map((child) => (
-              <SubtaskRowMenu
-                key={child.id}
-                child={child}
-                parentProjectId={task?.project_id ?? null}
-                statuses={statuses}
-                onOpen={() => onOpenTask(child.id)}
-                onChanged={async () => {
-                  await load();
-                  onSubtaskChanged?.();
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => onOpenTask(child.id)}
-                  className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left text-xs hover:bg-muted"
-                >
-                  <Icon
-                    name={isResolved(child.category) ? "CheckCircle2" : "Circle"}
-                    size={12}
-                    className="shrink-0 text-muted-foreground"
-                  />
-                  <span
-                    className={`min-w-0 flex-1 truncate text-foreground ${
-                      isResolved(child.category) ? "line-through opacity-60" : ""
-                    }`}
-                  >
-                    <span data-ux="member">{child.title}</span>
-                  </span>
-                  <span className="shrink-0 text-muted-foreground">
-                    {child.status_name}
-                  </span>
-                </button>
-              </SubtaskRowMenu>
-            ))}
-          </ul>
+          <SubtaskList
+            className="mt-1"
+            subtasks={data.subtasks}
+            parentProjectId={task?.project_id ?? null}
+            statuses={statuses}
+            onOpen={onOpenTask}
+            onChanged={async () => {
+              await load();
+              onSubtaskChanged?.();
+            }}
+          />
         </div>
       ) : null}
 

@@ -47,6 +47,7 @@ import {
 } from "./agentQuestions";
 import type { TaskHeldBy } from "./agentHolder";
 import type { EpicRollup } from "./epicRollup";
+import type { ContractBody, ContractRead } from "./milestonePage";
 import {
   ATTENTION_LIMIT,
   type AttentionPage,
@@ -3274,6 +3275,19 @@ export const projectsApi = {
       body: JSON.stringify(
         parentId ? { body, parent_id: parentId } : { body },
       ),
+    }),
+
+  /**
+   * SP-8b — the outcome and the checks of a milestone. 404 while
+   * EPIC_CONTRACT_ORGS does not hold the org. The write replaces the whole
+   * contract, so `lib/milestonePage.ts` builds its body.
+   */
+  milestoneContract: (taskId: string) => call<ContractRead>(`tasks/${taskId}/epic-contract`),
+  saveMilestoneContract: (taskId: string, body: ContractBody, version: string) =>
+    call<ContractRead>(`tasks/${taskId}/epic-contract`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+      headers: { "If-Match": version },
     }),
 
   /**

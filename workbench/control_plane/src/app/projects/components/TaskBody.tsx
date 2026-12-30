@@ -104,6 +104,7 @@ import { TagPicker } from "./TagPicker";
 import { RepeatEditor } from "./RepeatEditor";
 import { RelationsBlock } from "./RelationsBlock";
 import { AttachmentViewer } from "./AttachmentViewer";
+import { MilestoneSections, MilestoneSummary, useMilestonePage } from "./MilestoneBody";
 import { RemindMeModal } from "@/components/RemindMeModal";
 import { useTaskUndo } from "./useTaskUndo";
 import { useTaskTab } from "./useTaskTab";
@@ -466,11 +467,11 @@ export function TaskBody({
    */
   function reach(
     next: TaskTab,
-    section: FoldableSection,
+    section: FoldableSection | null,
     field: { current: HTMLInputElement | null },
   ) {
     showTab(next);
-    setSectionOpen(section, true);
+    if (section) setSectionOpen(section, true);
     window.requestAnimationFrame(() =>
       window.requestAnimationFrame(() => {
         const box = field.current;
@@ -795,11 +796,18 @@ export function TaskBody({
     }
   }
 
+  // SP-8b — the task on the card now, for a read that lands late.
+  const shownTask = useRef(task.id);
+  useEffect(() => {
+    shownTask.current = task.id;
+  }, [task.id]);
+
   async function reload() {
     const [fresh, got] = await Promise.all([
       projectsApi.task(task.id),
       loadStreams(task.id, allEvents),
     ]);
+    if (shownTask.current === fresh.id) setRollup(fresh.rollup ?? null);
     if (got) {
       setComments(got.comments);
       setEvents(got.events);
@@ -1023,6 +1031,19 @@ export function TaskBody({
   const currentStatus = statuses.find((x) => x.id === task.status_id);
   const doneStatus = statuses.find((x) => x.category === "done");
 
+  // SP-8b — the page of a milestone, in this card. Null for each other task,
+  // and for each task while PROJECTS_PLAN_VIEW_ORGS is off.
+  const milestone = useMilestonePage({
+    task,
+    rollup,
+    setRollup,
+    category: currentStatus?.category,
+    reload,
+    onChanged,
+    onTaskAdded,
+    onMarkDone: doneStatus ? () => changeStatus(doneStatus.id) : null,
+  });
+
   // ORC-3 — what each tab holds. `tabCount` draws nothing for none.
   const tabCounts: Record<TaskTab, number> = {
     overview: 0,
@@ -1071,6 +1092,7 @@ export function TaskBody({
         {/* ORC-3 — above the tabs, on each tab: what waits on the member,
             then the Add row. Nothing that waits on the member hides behind
             a tab (D181, `specs/one_record_card.md` §3.3). */}
+        {milestone ? <MilestoneSummary key={task.id} page={milestone} /> : null}
         <div className="px-3 py-3">
           {/* WS-MCP SW-23 — the Check of the task, read only. It draws
               nothing while the Check flag is off or the task has none. */}
@@ -1119,9 +1141,13 @@ export function TaskBody({
               size="sm"
               icon="ListPlus"
               disabled={busy}
-              onClick={() => reach("related", "links", subtaskBox)}
+              onClick={() =>
+                milestone
+                  ? reach("overview", null, subtaskBox)
+                  : reach("related", "links", subtaskBox)
+              }
             >
-              Subtask
+              {milestone ? "Task" : "Subtask"}
             </Button>
             <Button
               variant="secondary"
@@ -1213,6 +1239,15 @@ export function TaskBody({
             must win. */}
         <div role="tabpanel" aria-label={TASK_TAB_LABEL.overview} hidden={tab !== "overview"}>
           <div className={SECTION_COLUMN}>
+            {milestone ? (
+              <MilestoneSections
+                key={task.id}
+                page={milestone}
+                statuses={statuses}
+                onOpenTask={onOpenTask}
+                addBox={subtaskBox}
+              />
+            ) : null}
             <CollapsibleSection
               label="Details"
               icon="SlidersHorizontal"
@@ -1308,20 +1343,24 @@ export function TaskBody({
                     the overlay (`PersonalIn`'s docstring). Noon local, the
                     calendar quick-add's rule, so the day survives every
                     viewer's timezone. */}
-                <FieldCell label="Due" icon="CalendarClock">
-                  <Input
-                    type="date"
-                    inputSize="sm"
-                    aria-label="Due date"
-                    value={task.due_at ? dueDayOf(task.due_at) : ""}
-                    disabled={busy}
-                    onChange={(e) =>
-                      void patch({
-                        due_at: e.target.value ? dueInstantForDay(e.target.value) : null,
-                      })
-                    }
-                  />
-                </FieldCell>
+                {/* SP-8b — a milestone shows its date at the top of the
+                    card, so one control edits it. */}
+                {milestone ? null : (
+                  <FieldCell label="Due" icon="CalendarClock">
+                    <Input
+                      type="date"
+                      inputSize="sm"
+                      aria-label="Due date"
+                      value={task.due_at ? dueDayOf(task.due_at) : ""}
+                      disabled={busy}
+                      onChange={(e) =>
+                        void patch({
+                          due_at: e.target.value ? dueInstantForDay(e.target.value) : null,
+                        })
+                      }
+                    />
+                  </FieldCell>
+                )}
 
                 {/* Owner, 2026-10-19: Tags sat in a "Properties" section below
                     the description, folded by many, and the owner could not
@@ -1399,7 +1438,7 @@ export function TaskBody({
 
                 {/* SP-9 — an epic rolls up EVERY slice below it that the reader
                     can see. The board card keeps its direct-child count. */}
-                {rollup ? (
+                {rollup && !milestone ? (
                   <FieldCell label="Progress" icon="GitBranch">
                     <span className="text-sm text-foreground" data-testid="epic-rollup">
                       {rollupLine(rollup)}
@@ -1491,7 +1530,7 @@ export function TaskBody({
                 when the Links section below took that word for URLs. The fold
                 id stays "links" so a member's folded state survives. */}
             <CollapsibleSection
-              label="Subtasks & related"
+              label={milestone ? "Related" : "Subtasks & related"}
               icon="GitBranch"
               count={relationCount}
               className={twoColumn ? "min-w-0" : undefined}
@@ -1513,23 +1552,26 @@ export function TaskBody({
                       onTaskAdded?.();
                     }}
                     onCount={setRelationCount}
+                    hideSubtasks={milestone !== null}
                   />
                 ) : null}
-                <Input
-                  ref={subtaskBox}
-                  icon="Plus"
-                  value={subtask}
-                  disabled={busy}
-                  onChange={(e) => setSubtask(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      void addSubtask();
-                    }
-                  }}
-                  placeholder="Break this down…"
-                  aria-label="Add a subtask"
-                />
+                {milestone ? null : (
+                  <Input
+                    ref={subtaskBox}
+                    icon="Plus"
+                    value={subtask}
+                    disabled={busy}
+                    onChange={(e) => setSubtask(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void addSubtask();
+                      }
+                    }}
+                    placeholder="Break this down…"
+                    aria-label="Add a subtask"
+                  />
+                )}
               </div>
             </CollapsibleSection>
 
