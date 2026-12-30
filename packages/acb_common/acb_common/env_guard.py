@@ -395,6 +395,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # files. A wrong folder serves files to the public, so only the owner
     # writes them.
     "LINK_DOWNLOAD_ON", "CONNECTOR_DIST_DIR",
+    # APP-4b: FOREMAN_UPDATE_ON opens the public update files of the Foreman on
+    # the agent edge, and FOREMAN_DIST_DIR names their folder. A wrong folder
+    # serves files to the public, so only the owner writes them.
+    "FOREMAN_UPDATE_ON", "FOREMAN_DIST_DIR",
     # CONN-11f: LINK_DOWNLOAD_MACOS_ON adds the macOS package to that public
     # download. The owner writes it, as for LINK_DOWNLOAD_ON.
     "LINK_DOWNLOAD_MACOS_ON",

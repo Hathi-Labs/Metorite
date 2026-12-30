@@ -2378,6 +2378,16 @@ class Settings(FlagRegistry):
     link_download_macos_on: bool = False
     connector_dist_dir: str = ""
 
+    # APP-4b (metorite_forge.md §21.5, U7 to U11): the update files of the
+    # Foreman. `foreman_update_on` is ONE plain on/off flag, default OFF. While
+    # it is off, the four public routes of the agent edge (`/foreman/update*`)
+    # answer 404, and the answer of a sync holds no `latest`.
+    # `foreman_dist_dir` is the one folder of the files, empty by default. Only
+    # the edge reads them, through `acb_auth.foreman_update`. 🔴 A flip on a box
+    # is gate `enforcement-flip`. Fence: tests/unit/test_foreman_update_door.py.
+    foreman_update_on: bool = False
+    foreman_dist_dir: str = ""
+
     # STU-B2c-1, the direct proof of a Studio write (`ai_studio.md` §20.4).
     # The workbench BFF signs the direct-proof header under this key, and the action
     # door checks it. `acb_auth.direct_proof` is the one reader. The key is in

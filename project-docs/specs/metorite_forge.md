@@ -2430,7 +2430,7 @@ Not in APP-3a: a list of projects to choose from, the sign-in of Claude Code, th
 **One signed update for both parts, and the engine does it.** The updater of Tauri replaces only the app, so a server would stay old. A second scheme also breaks the one seam. The Foreman uses the scheme of LNK-5 (`integrations_console.md` §3.8.13). It has an Ed25519 signature over the exact bytes of the update file. It has a version that only moves forward, and the size and sha256 of each file.
 
 1. **A release.** A change of the version on `main` starts one workflow. It builds both parts, signs the update file, and makes the release `foreman-<version>`.
-2. **Metorite serves it.** The app of Metorite serves the update file, its signature and the files. A machine downloads only from the Metorite that it is connected to.
+2. **Metorite serves it.** The agent edge of Metorite serves the update file, its signature and the files. A machine downloads only from the Metorite that it is connected to.
 3. **A machine learns of it.** The answer of each sync holds `latest`, a version and nothing more. A machine with no sync looks one time in 24 hours. The server can only say "look now".
 4. **A machine checks it.** The public keys are in the program that already runs, and they sign no other product. A wrong signature or a wrong hash changes nothing.
 5. **It waits for a quiet moment.** The swap happens only when no agent works. A person can press Update now.
@@ -2461,6 +2461,14 @@ Two limits that we accept:
 - **U5.** The check refuses another product, a lower version, and a version below the highest verified one. It also refuses a path outside the program folder, one name for a file and a folder, and a missing, extra or changed file. The new `package.json` must say the version of the offer. A verified file always gives its version and date, also when this machine must not take it. That is so for the version that runs now and for a version that came back to the old one. It is also so for a program that needs a newer Node. Such an answer holds no file. A machine with another processor than x64 or arm64 gets no update.
 - **U6.** The check is pure. It reads no network, disk, clock or setting, and it changes nothing. No part of the program calls it before APP-4c (advisory).
 
+**APP-4b, the server. It is done when:**
+
+- **U7.** The agent edge has four public GET routes: `/foreman/update`, `/foreman/update.sig`, `/foreman/update/engine` and `/foreman/update/app-win32-x64`. They take no token, and the Foreman sends none.
+- **U8.** Each route gives one fixed file name of the folder `FOREMAN_DIST_DIR`. No part of a request picks a file. A link, a folder, a missing file and a file over the cap of U5 answer 404.
+- **U9.** The answer of a good sync holds `latest`, the version of the update file in that folder. A bad update file gives no `latest`, and it never costs an order. The gateway cannot send a `latest`. The old Foremans ignore the new key.
+- **U10.** The report of a Foreman gets no new key, because an old gateway refuses an unknown key with 422.
+- **U11.** `FOREMAN_UPDATE_ON` is off by default. Then each route answers 404, and no answer holds `latest`. The flip is an owner act (`work_plan.md` §6). It waits for the keys of APP-5.
+
 ### 21.6 One repository
 
 **The Foreman stays in this repository.** An update needs a signed release, and not a repository.
@@ -2479,7 +2487,7 @@ Two limits that we accept:
 | APP-3a | 7339 | The asks of §21.3 with system dialogs: a folder, new agents and the start at sign-in (B1 to B16) | HIGH | `foreman/test/asks.test.mjs`, `cargo test` and `foreman_app/test/drive.mjs` (both by hand until APP-5) |
 | APP-3b | 7339 | The connection with no typed command (B17 to B20). It waits for APP-Q3 | HIGH | `foreman/test/asks.test.mjs` |
 | APP-4a | 7340 | The version, the pinned keys and the check of the update file (U1 to U6). It ships dark, with no key | HIGH | `foreman/test/selfupdate.test.mjs`, `tests/unit/test_foreman_release.py` |
-| APP-4b | 7340 | The server gives the update file, its signature and the files. The answer of a sync holds `latest` | HIGH | Named in its own pull request |
+| APP-4b | 7340 | The server gives the update file, its signature and the files. The answer of a sync holds `latest` (U7 to U11). Dark | HIGH | `tests/unit/test_foreman_update_door.py` |
 | APP-4c | 7340 | The swap, the proof of the new program and the return to the old one | HIGH | Named in its own pull request |
 | APP-4d | 7340 | Update now, and the line in the window | STANDARD | Named in its own pull request |
 | APP-5 | 7341 | The release workflow, the installer that adds the app, and the start at sign-in | HIGH | `tests/unit/test_foreman_release.py`, a clean Windows run |

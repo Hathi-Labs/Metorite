@@ -42,7 +42,7 @@ from fastapi import Request
 from fastapi.responses import Response
 from starlette.requests import ClientDisconnect
 
-from agent_edge import bearer, tools
+from agent_edge import bearer, foreman_update, tools
 from agent_edge.connector_link import (
     _JSON,
     OUTAGE_RETRY_AFTER_S,
@@ -178,7 +178,8 @@ def _mapped(answer: Answer) -> Response:
     if status == 200:
         orders = _orders(body)
         if orders is not None:
-            return _answer(orders)
+            # APP-4b (§21.5 U9): a hint of the edge, never a key of the gateway.
+            return _answer({**orders, **foreman_update.latest()})
         _log.warning("agent_edge.foreman_answer_shape")
     elif status == 401:
         # ⚠️ Never `revoked`. See the module docstring.
