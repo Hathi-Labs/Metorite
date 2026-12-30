@@ -475,7 +475,7 @@ sends, digits only), `status` (`pending`, `active`, `revoked`), `code_hash`,
   once, so a copy of the database cannot be used to redeem one later.
 - **Uniqueness** *(amended 2026-10-09)*. A partial unique index on
   `(wa_id, organization_id)` where `status = 'active'`, and a second partial
-  unique index on `wa_id` where `is_current` is true. From WN-10 (migration 889)
+  unique index on `wa_id` where `is_current` is true. From WN-10 (migration 904)
   the second index binds the links of the bot only. A column `is_current`
   (boolean, default false) joins the column list.
 - **The cross-tenant read returns every active link of the phone**, each as
