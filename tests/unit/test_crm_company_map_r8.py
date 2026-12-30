@@ -419,6 +419,24 @@ async def test_the_flag_off_is_404_for_every_ask(m, monkeypatch) -> None:
     assert (await m.get(_MAP, user=_admin(m.b))).status_code == 200
 
 
+async def test_the_mode_answer_shows_the_sales_map_only_where_the_map_reads(m, monkeypatch) -> None:
+    """MAP-10 (D283): the CRM draws "Sales map" from ``company_map`` of ``GET /crm/mode``.
+    A member whom the CRM refuses gets neither. Mutation: the mode or the flag left out."""
+    mode = "/mode"
+    assert (await m.get(mode)).json()["company_map"] is True
+    assert (await m.get(_MAP)).status_code == 200
+    rep = _principal(f"rep.{m.a[:8]}@map-r8.test", m.a, "feature:crm")
+    assert [(await m.get(p, user=rep)).status_code for p in (mode, _MAP)] == [403, 403]
+    monkeypatch.setattr(get_settings(), "company_map_orgs", m.b, raising=False)
+    assert "company_map" not in (await m.get(mode)).json()
+    assert (await m.get(mode, user=_admin(m.b))).json()["company_map"] is True
+    monkeypatch.setattr(get_settings(), "company_map_orgs", "*", raising=False)
+    m.one("UPDATE crm_settings SET mode = 'mirror' WHERE organization_id = CAST(:o AS uuid)",
+          o=m.a)
+    assert "company_map" not in (await m.get(mode)).json()
+    assert (await m.get(_MAP)).status_code == 409
+
+
 @pytest.mark.parametrize("ask", [
     {"stretch": "books"}, {"period": "3m"}, {"split": "product"},
 ])

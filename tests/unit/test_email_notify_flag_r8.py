@@ -275,6 +275,19 @@ async def test_one_thread_asks_about_its_newest_mail_only(world, monkeypatch) ->
     assert box.stored() == {newest: NOW, older: STAMPED}
 
 
+@pytest.mark.parametrize("folder", ["drafts", "trash"])
+async def test_a_newer_draft_does_not_stop_the_question(world, monkeypatch, folder) -> None:
+    """A draft is no message of the thread, also after a discard."""
+    box = _Box(world, world.org_b)
+    mid = box.mail(thread_id="t-draft", ago=timedelta(minutes=30))
+    draft = box.mail(thread_id="t-draft", ago=timedelta(minutes=20), folder=folder)
+    box.sql("UPDATE email_messages SET draft_kind = 'reply' WHERE id = CAST(:m AS uuid)", m=draft)
+    fake = _say(monkeypatch, f"{HOSTS},email.notify=on")
+    await box.run()
+    assert [a & NOTIFY for a in _asks(fake)].count(NOTIFY) == 1
+    assert box.stored() == {mid: NOW}
+
+
 async def test_a_mail_that_the_cold_check_labels_stores_nothing(world, monkeypatch) -> None:
     box = _Box(world, world.org_b)
     mid = box.mail()
