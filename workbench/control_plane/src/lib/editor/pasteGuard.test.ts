@@ -1,0 +1,174 @@
+/**
+ * The fence of `pasteGuard.ts` (task 7378, GHSA-c8x8-7fp4-3x9w). It walks the
+ * schema of each editor of this app, so a new attribute with no type rule fails
+ * here and not in a pasted document.
+ */
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+
+import { Editor, getSchema, type AnyExtension } from "@tiptap/core";
+import { Fragment, Slice, type Schema } from "@tiptap/pm/model";
+import { EditorState, TextSelection } from "@tiptap/pm/state";
+import { describe, expect, it, vi } from "vitest";
+
+import { signatureExtensions } from "@/app/email/components/SignatureEditor";
+import { parseBody } from "@/app/knowledge/lib/editor/markdown";
+import { knowledgeExtensions } from "@/app/knowledge/lib/editor/schema";
+import { mailExtensions, mailMarkdown } from "@/lib/mailRich";
+
+import { checked, guardSchema, pasteGuardKey, pasteGuardPlugin } from "./pasteGuard";
+
+const build = (extensions: AnyExtension[]): Schema => {
+  const schema = getSchema(extensions);
+  guardSchema(schema);
+  return schema;
+};
+const SCHEMAS = {
+  knowledge: build(knowledgeExtensions()),
+  signature: build(signatureExtensions()),
+  mail: build(mailExtensions()),
+};
+type Attrs = Record<string, { default?: unknown; validate?: (v: unknown) => void }>;
+const typesOf = (schema: Schema) => [...Object.values(schema.nodes), ...Object.values(schema.marks)]
+  .map((type) => ({ type, attrs: (type as unknown as { attrs: Attrs }).attrs }));
+
+const SRC = path.resolve(__dirname, "../..");
+const sources = () => (readdirSync(SRC, { recursive: true }) as string[])
+  .map((f) => f.replace(/\\/g, "/"))
+  .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f));
+
+describe.each(Object.entries(SCHEMAS))("the %s editor", (_name, schema) => {
+  it("gives each node and mark attribute a type rule", () => {
+    const bare = typesOf(schema).flatMap(({ type, attrs }) =>
+      Object.keys(attrs).filter((a) => !attrs[a].validate).map((a) => `${type.name}.${a}`));
+    expect(bare).toEqual([]);
+  });
+
+  it("refuses a forged value of each attribute, and takes its own default", () => {
+    const forged = [{ onerror: "x" }, ["img", { src: "x" }], JSON.parse('{"__proto__":{"src":"x"}}')];
+    for (const { type, attrs } of typesOf(schema)) {
+      for (const [name, attr] of Object.entries(attrs)) {
+        for (const value of forged) {
+          // `colwidth` is a list of numbers, so a list of other things fails too.
+          expect(() => attr.validate!(value), `${type.name}.${name}`).toThrow(RangeError);
+        }
+        expect(() => attr.validate!(attr.default ?? null), `${type.name}.${name}`).not.toThrow();
+      }
+    }
+  });
+
+  it("takes the context that a copy from our own editor writes", () => {
+    // ProseMirror writes `null` for a node with only default attributes, and
+    // an old page can hold `null` or no value at all.
+    for (const type of Object.values(schema.nodes)) {
+      expect(() => checked(type).checkAttrs(null), type.name).not.toThrow();
+      expect(() => checked(type).checkAttrs({}), type.name).not.toThrow();
+      const nulls = Object.fromEntries(Object.keys((type as unknown as { attrs: Attrs }).attrs).map((a) => [a, null]));
+      expect(() => checked(type).checkAttrs(nulls), type.name).not.toThrow();
+    }
+  });
+});
+
+describe("a number attribute", () => {
+  it("refuses words, so a forged list start is no script address", () => {
+    const list = SCHEMAS.mail.nodes.orderedList;
+    expect(() => checked(list).checkAttrs({ start: "javascript:1" })).toThrow(RangeError);
+    expect(() => checked(list).checkAttrs({ start: 3 })).not.toThrow();
+    expect(() => checked(list).checkAttrs({ start: "3" })).not.toThrow();
+  });
+});
+
+describe("a stored document", () => {
+  const PAGE = [
+    "# Head", "## Two {align=center}", "Text with **bold**, `code`, ==mark== and [a link](https://example.com \"T\").",
+    "![2024](https://example.com/a.png \"1\")", "3. three\n4. four", "- [x] done\n- [ ] open", "```ts\nconst a = 1;\n```",
+    "> [!TIP] Extra\n> Body", "<details open>\n<summary>More</summary>\n\nIn\n\n</details>",
+    "| A | B |\n| :--- | ---: |\n| 1 | 2 |", "Note[^7].\n\n[^7]: The note.", "A<br>B <span>raw</span>",
+  ].join("\n\n");
+
+  it("loads in each editor with the rules on", () => {
+    const doc = SCHEMAS.knowledge.nodeFromJSON(parseBody(PAGE));
+    expect(() => doc.check()).not.toThrow();
+    const mail = SCHEMAS.mail.nodeFromJSON(mailMarkdown().parse("Hi **you**\n\n3. three\n\n- [a](https://example.com)"));
+    expect(() => mail.check()).not.toThrow();
+  });
+});
+
+describe("a paste that the schema cannot take", () => {
+  const schema = SCHEMAS.mail;
+  const paragraph = (words: string) => schema.node("paragraph", null, [schema.text(words)]);
+  const run = (slice: Slice, plain: string) => {
+    const state = EditorState.create({ schema, doc: schema.node("doc", null, [paragraph("x")]) });
+    const pasted: string[] = [];
+    const view = { state: state.apply(state.tr.setSelection(TextSelection.create(state.doc, 2))), pasteText: (t: string) => pasted.push(t) };
+    const event = { clipboardData: { getData: () => plain } };
+    const plugin = pasteGuardPlugin();
+    const taken = plugin.props.handlePaste!.call(plugin, view as never, event as never, slice);
+    return { taken, pasted };
+  };
+
+  it("leaves a good slice to ProseMirror", () => {
+    expect(run(new Slice(Fragment.from(paragraph("y")), 1, 1), "y")).toEqual({ taken: false, pasted: [] });
+  });
+
+  // The two shapes that a refused wrapper leaves: a slice whose insert throws
+  // inside prosemirror-transform (`reading 'append'`), and one that inserts a
+  // document no rule allows.
+  const item = (content: never) => schema.nodes.listItem.create(null, content);
+  const inItem = () => item(item(paragraph("z") as never) as never);
+  const throws = () => new Slice(Fragment.from(schema.nodes.orderedList.create(null, inItem())), 2, 2);
+  const invalid = () => new Slice(Fragment.from(inItem()), 0, 0);
+
+  it.each([["throws", throws], ["is not valid", invalid]])("takes the plain text when the insert %s", (_n, slice) => {
+    expect(run(slice(), "z")).toEqual({ taken: true, pasted: ["z"] });
+  });
+
+  it("does nothing when there is no plain text", () => {
+    expect(run(throws(), "")).toEqual({ taken: true, pasted: [] });
+  });
+
+  it("rewrites the one context that makes ProseMirror throw", () => {
+    const plugin = pasteGuardPlugin();
+    const to = plugin.props.transformPastedHTML!.call(plugin, "<p data-pm-slice='0 0 -1 null'>a</p>", null as never);
+    expect(to).toBe("<p data-pm-slice='0 0 -1 []'>a</p>");
+  });
+});
+
+// The cases above call `guardSchema` themselves. These build a real editor, so a
+// guard that an editor never runs fails here.
+describe.each([
+  ["knowledge", () => knowledgeExtensions()],
+  ["signature", () => signatureExtensions()],
+  ["mail", () => mailExtensions()],
+])("a real %s editor", (_name, extensions) => {
+  it("builds its schema with the rules and runs the paste plugin", () => {
+    // Tiptap asks for a window in its constructor. No view mounts here.
+    vi.stubGlobal("window", globalThis);
+    const content = { type: "doc", content: [{ type: "paragraph" }] };
+    const editor = new Editor({ element: null, extensions: extensions(), content });
+    try {
+      const list = editor.schema.nodes.orderedList;
+      expect(() => checked(list).checkAttrs({ start: "javascript:1" })).toThrow(RangeError);
+      expect(() => checked(list).checkAttrs(null)).not.toThrow();
+      const plugins = editor.extensionManager.plugins;
+      expect(plugins.map((p) => p.spec.key)).toContain(pasteGuardKey);
+    } finally {
+      editor.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("each editor of the app", () => {
+  it("is one of the three that this file walks, and adds the guard", () => {
+    const makers = sources().filter((f) => /useEditor\(|new Editor\(/.test(readFileSync(path.join(SRC, f), "utf8")));
+    expect(makers.sort()).toEqual([
+      "app/email/components/SignatureEditor.tsx",
+      "app/knowledge/components/editor/KnowledgeEditor.tsx",
+      "components/email/MailRichEditor.tsx",
+    ]);
+    for (const list of [knowledgeExtensions(), signatureExtensions(), mailExtensions()]) {
+      expect(list.map((e) => e.name)).toContain("pasteGuard");
+    }
+  });
+});

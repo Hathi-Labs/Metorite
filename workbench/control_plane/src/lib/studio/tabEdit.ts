@@ -16,6 +16,7 @@
  * (AF-3a). The key may not exist on the server yet. So `countHolds` reads it from `unknown`. It is
  * true for a manifest with no such row, before and after AF-3a.
  */
+import { coreListOf } from "./coreColumns";
 import { MAX_LABEL, nameFrom } from "./draftEdit";
 import { isObj, put, shifted } from "./frameEdit";
 import type { StudioManifest } from "./manifest";
@@ -62,7 +63,10 @@ const cellsOfPage = (page: Obj): Obj[] => [
 
 /** True when the page holds a view of a counted block in its cells, in any tab, or in `side`. */
 function pageCountable(m: Obj, page: Obj): boolean {
-  const blocks = new Map(list(m.views).map((v) => [str(v.id), str(v.block)]));
+  // BRAIN-8b-2: the rail counts records of the app, so a table of a core list does not count. The server says the same.
+  const actions = list(m.actions).map((a) => ({ id: str(a.id), uses: str(a.uses) }));
+  const own = list(m.views).filter((v) => coreListOf({ source: isObj(v.source) ? { action: str(v.source.action) } : null }, actions) === null);
+  const blocks = new Map(own.map((v) => [str(v.id), str(v.block)]));
   const ids = cellsOfPage(page).map((c) => str(c.view));
   if (isObj(page.side)) ids.push(str(page.side.view));
   // A page with a preset (STU-LY-0) holds its views in `regions`. `_check_nav.countable` reads them too.
