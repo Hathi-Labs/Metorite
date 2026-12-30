@@ -29,7 +29,8 @@ const server = vi.hoisted(() => ({
   contracts: new Map<string, { version: string; epic_contract: Record<string, unknown> }>(),
   puts: [] as unknown[],
   failRead: false,
-  failTask: false,
+  failTask: false as boolean | string,
+  subtasks: [] as unknown[],
   holdTask: false,
   archived: false as boolean | "held",
   releaseNode: null as null | (() => void),
@@ -63,12 +64,14 @@ vi.mock("../lib/api", async (load) => {
       MAX_TIMELINE_PAGE: 100,
       task: async (id: string) => {
         if (server.holdTask) await never();
-        if (server.failTask) throw new Error("The gateway did not answer.");
+        if (server.failTask) {
+          throw new Error(server.failTask === true ? "The gateway did not answer." : server.failTask);
+        }
         return { ...row(id), time_spent_mins: 0, rollup: server.rollup };
       },
       types: async () => ({ rows: server.types }),
       timeline: async () => ({ rows: [], total: 0 }),
-      relations: async () => ({ subtasks: [], links: [], progress: null }),
+      relations: async () => ({ subtasks: server.subtasks, links: [], progress: null }),
       node: () =>
         server.archived === "held"
           ? new Promise((done) => {
@@ -215,6 +218,7 @@ beforeEach(() => {
   server.toasts = [];
   server.failRead = false;
   server.failTask = false;
+  server.subtasks = [];
   server.holdTask = false;
   server.types = [];
   server.holdRead = "";
@@ -474,9 +478,12 @@ function Host({ on }: { on: boolean }) {
 
 describe("a tick on the Plan tab or a move on the Board", () => {
   // The write of the Plan tab or the Board, through the real client.
-  const tickElsewhere = async (on: boolean) => {
+  const tickElsewhere = async (on: boolean, before: () => void = () => {}) => {
+    server.subtasks = [row("t1", { title: "Paint the wall", parent_task_id: "A" })];
     await act(async () => root!.render(createElement(Host, { on })));
     await settle();
+    server.subtasks = [row("t1", { title: "Paint the door", parent_task_id: "A" })];
+    before();
     Object.assign(server.rollup as object, { slices: { done: 1, total: 1 } });
     server.rollup = structuredClone(server.rollup);
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ id: "t1" })));
@@ -488,8 +495,27 @@ describe("a tick on the Plan tab or a move on the Board", () => {
     return miniDocument.body.textContent;
   };
 
-  it("changes the summary of the open milestone", async () => {
-    expect(await tickElsewhere(true)).toContain("1 of 1 task done");
+  it("changes the summary and the tasks of the open milestone", async () => {
+    const text = await tickElsewhere(true);
+    expect(text).toContain("1 of 1 task done");
+    expect(text).toContain("Paint the door");
+    expect(text).not.toContain("Paint the wall");
+  });
+
+  it("keeps the card when the read fails, and says it in plain words", async () => {
+    const text = await tickElsewhere(true, () => {
+      server.failTask = "Failed to fetch";
+    });
+    expect(text).not.toContain("Failed to fetch");
+    expect(text).toContain("Could not refresh the state and the counts. The connection dropped.");
+    expect(field("Outcome")).toBeTruthy();
+    server.failTask = false;
+    const again = miniDocument
+      .querySelectorAll("button")
+      .find((b) => b.textContent.includes("Try again"));
+    await press(again!);
+    expect(miniDocument.body.textContent).not.toContain("Could not refresh");
+    expect(miniDocument.body.textContent).toContain("1 of 1 task done");
   });
 
   it("reads nothing with the plan flag off", async () => {
@@ -567,6 +593,14 @@ describe("a failed first read of a milestone", () => {
     await press(retry()!);
     expect(has('[data-testid="milestone-summary"]')).toBe(true);
     expect(miniDocument.body.textContent).not.toContain("Could not read this milestone");
+  });
+
+  it("words a lost connection, and never shows the raw text", async () => {
+    server.types = types("Milestone");
+    server.failTask = "Failed to fetch";
+    await show(row("A"));
+    expect(miniDocument.body.textContent).toContain("The connection dropped.");
+    expect(miniDocument.body.textContent).not.toContain("Failed to fetch");
   });
 
   it("says nothing with the plan flag off", async () => {

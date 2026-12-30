@@ -109,10 +109,12 @@ export interface MilestonePageInput {
   onChanged: (task: TaskRow) => void;
   onTaskAdded?: () => void;
   onMarkDone: (() => Promise<void>) | null;
+  /** A new number: a write beside the card (`TaskBody.reread`). */
+  reread: number;
 }
 
 export function useMilestonePage(input: MilestonePageInput) {
-  const { task, rollup, setRollup, reload, shown, typeIsEpic } = input;
+  const { task, rollup, setRollup, reload, shown, typeIsEpic, reread } = input;
   const milestone: MilestoneRollup | null = isMilestoneRollup(rollup) ? rollup : null;
   const on = milestone !== null;
   const taskId = task.id;
@@ -322,7 +324,7 @@ export function useMilestonePage(input: MilestonePageInput) {
     return () => {
       live = false;
     };
-  }, [on, taskId, task.updated_at, listKey]);
+  }, [on, taskId, task.updated_at, listKey, reread]);
 
   if (!milestone) return null;
   return {
@@ -334,6 +336,9 @@ export function useMilestonePage(input: MilestonePageInput) {
     retryContract: () => setRetry((n) => n + 1),
     mark: mark?.taskId === taskId ? mark : null,
     stale: stale?.taskId === taskId ? stale.message : null,
+    /** A read beside a save failed, or it worked again. */
+    markStale: (message: string | null) =>
+      setStale(message === null ? null : { taskId, message }),
     refresh: () => refreshTask(taskId),
     retryTasks: () => setListKey((n) => n + 1),
     save,

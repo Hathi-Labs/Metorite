@@ -2565,8 +2565,9 @@ function scopeQuery(nodeId?: string, weeks?: number, subject?: AnalyticsSubject)
  */
 export type AnalyticsSubject = "me";
 
-// WS-39 SP-8b — a write that can move the state of a milestone: a status, or a
-// new subtask. The page tells the open card to read again (`useTaskWrites`).
+// WS-39 SP-8b — a write that can move the state of a milestone: a status, a
+// date, a parent, a new subtask, an archive, a delete, a move or a merge. The
+// page tells the open card to read again (`useTaskWrites`).
 // The signal goes out after the server answered, so the read is not early.
 const taskWrites = new Set<() => void>();
 
@@ -2579,6 +2580,10 @@ function wrote<T>(answer: T, moves: boolean): T {
   if (moves) taskWrites.forEach((listen) => listen());
   return answer;
 }
+
+/** The fields of a patch that can move the state of a milestone. */
+const movesByPatch = (patch: Record<string, unknown>) =>
+  ["status", "status_id", "due_at", "parent_task_id"].some((field) => field in patch);
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/projects/${path}`, {
@@ -3162,7 +3167,7 @@ export const projectsApi = {
     call<MoveResult>("tasks/move", {
       method: "POST",
       body: JSON.stringify(payload),
-    }).then(announceFinishedHome),
+    }).then(announceFinishedHome).then((answer) => wrote(answer, true)),
 
   /**
    * H-8 — the unrecoverable cascade, given a control at last.
@@ -3280,7 +3285,7 @@ export const projectsApi = {
       },
     ).then((row) => {
       taskVersions.note(taskId, row?.updated_at);
-      return wrote(row, "status_id" in payload);
+      return wrote(row, movesByPatch(payload));
     }),
 
   /**
@@ -3299,11 +3304,11 @@ export const projectsApi = {
     call<TaskRow & CascadeReport>(
       `tasks/${taskId}/archive${opts?.includeSubtasks ? "?include_subtasks=true" : ""}`,
       { method: "POST" },
-    ),
+    ).then((row) => wrote(row, true)),
 
   /** Bring one back. No guard in this direction. */
   unarchiveTask: (taskId: string) =>
-    call<TaskRow>(`tasks/${taskId}/unarchive`, { method: "POST" }),
+    call<TaskRow>(`tasks/${taskId}/unarchive`, { method: "POST" }).then((row) => wrote(row, true)),
 
   /**
    * Delete a task for good, and say what went with it.
@@ -3338,7 +3343,7 @@ export const projectsApi = {
         subtasks_deleted?: number;
         subtasks_kept_hidden?: number;
       };
-    }>(`tasks/${taskId}${query}`, { method: "DELETE" });
+    }>(`tasks/${taskId}${query}`, { method: "DELETE" }).then((answer) => wrote(answer, true));
   },
 
   /** D-OP-10 — the subtasks a delete offers: every one the caller can see. */
@@ -3409,7 +3414,7 @@ export const projectsApi = {
     call<TaskRow & { merged: string[] }>(`tasks/${targetId}/merge`, {
       method: "POST",
       body: JSON.stringify({ sources }),
-    }),
+    }).then((answer) => wrote(answer, true)),
 
   /**
    * WS-27p — subtasks and links in both directions, plus derived blocked-ness.
@@ -3473,7 +3478,8 @@ export const projectsApi = {
       } & CascadeReport
     >("tasks/bulk", { method: "POST", body: JSON.stringify(payload) }).then((answer) => {
       const patch = (payload.patch ?? {}) as Record<string, unknown>;
-      return wrote(answer, "status" in patch || "status_id" in patch);
+      const action = ["archive", "unarchive", "delete"].includes(String(payload.action));
+      return wrote(answer, action || movesByPatch(patch));
     }),
 
   tags: (projectId: string) =>

@@ -130,6 +130,7 @@ import {
 } from "../lib/activityStream";
 import { typeRefusal, typeSelectOptions } from "../lib/taskEpic";
 import { useMilestoneFlag } from "@/lib/planFlag";
+import { failureWords } from "@/lib/failureWords";
 import { type EpicRollup, rollupLine } from "../lib/epicRollup";
 import { parseAssignees, withAssignee, withoutAssignee } from "../lib/assignees";
 import { insertMention, notDeliveredNotice } from "../lib/notifications";
@@ -548,7 +549,7 @@ export function TaskBody({
   }, []);
   const failRead = useCallback((id: string, err: unknown) => {
     setRollupOf({ id, value: null });
-    setUnread({ id, message: String((err as Error)?.message ?? err) });
+    setUnread({ id, message: failureWords(err, "The gateway did not answer.") });
   }, []);
   async function readAgain() {
     const id = task.id;
@@ -833,23 +834,6 @@ export function TaskBody({
     }
   }
 
-  // WS-39 EM-3 — a plan write or its undo changed tasks around this one. Read
-  // the task, its roll-up and its related tasks again. The body stays mounted,
-  // so a half-typed comment stays.
-  useRereadOnPlan(
-    reread,
-    task.id,
-    (id) => {
-      setRelationsKey((k) => k + 1);
-      return projectsApi.task(id);
-    },
-    (fresh) => {
-      setRollup(fresh.rollup ?? null);
-      onChanged(fresh);
-    },
-    setError,
-  );
-
   /** The two streams again, and not the task: an agent write (EA-12c). */
   async function reloadStreams() {
     const got = await loadStreams(task.id, allEvents);
@@ -1079,12 +1063,33 @@ export function TaskBody({
     setRollup,
     shown: shownTask,
     typeIsEpic: epicOnPlan,
+    reread,
     category: currentStatus?.category,
     reload,
     onChanged,
     onTaskAdded,
     onMarkDone: doneStatus ? () => changeStatus(doneStatus.id) : null,
   });
+
+  // WS-39 EM-3 — a plan write or its undo changed tasks around this one. Read
+  // the task, its roll-up and its related tasks again. The body stays mounted,
+  // so a half-typed comment stays. A failed read keeps the card as it is. A
+  // milestone then says that its summary is old, and offers "Try again".
+  useRereadOnPlan(
+    reread,
+    task.id,
+    (id) => {
+      setRelationsKey((k) => k + 1);
+      return projectsApi.task(id);
+    },
+    (fresh) => {
+      setRollup(fresh.rollup ?? null);
+      milestonePage?.markStale(null);
+      onChanged(fresh);
+    },
+    (message) =>
+      milestonePage?.markStale(failureWords(message, "The gateway did not answer.")),
+  );
 
   // The read of a task of a milestone type still runs: keep its place.
   const reserved = !milestonePage && rollupPending && knownMilestoneType(task.type_id);

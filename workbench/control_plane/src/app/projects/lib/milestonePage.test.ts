@@ -466,6 +466,18 @@ describe("a write that can move a milestone", () => {
     expect(await heard(() => projectsApi.bulkEdit({ patch: { status: "Done" } }))).toBe(1);
   });
 
+  it("is a date, a parent, an archive, a delete, a move or a merge", async () => {
+    expect(await heard(() => projectsApi.patchTask("t", { due_at: null }))).toBe(1);
+    expect(await heard(() => projectsApi.patchTask("t", { parent_task_id: "m" }))).toBe(1);
+    expect(await heard(() => projectsApi.archiveTask("t"))).toBe(1);
+    expect(await heard(() => projectsApi.unarchiveTask("t"))).toBe(1);
+    expect(await heard(() => projectsApi.deleteTask("t"))).toBe(1);
+    expect(await heard(() => projectsApi.moveTasks({ task_ids: ["t"] } as never))).toBe(1);
+    expect(await heard(() => projectsApi.mergeTasks("t", ["u"]))).toBe(1);
+    expect(await heard(() => projectsApi.bulkEdit({ action: "delete" }))).toBe(1);
+    expect(await heard(() => projectsApi.bulkEdit({ patch: { due_at: null, status: "Done" } }))).toBe(1);
+  });
+
   it("is not a title, a new task with no parent or another bulk field", async () => {
     expect(await heard(() => projectsApi.patchTask("t", { title: "x" }))).toBe(0);
     expect(await heard(() => projectsApi.createTask({ title: "x" }))).toBe(0);
