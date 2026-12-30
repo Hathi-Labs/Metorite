@@ -770,19 +770,22 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Projects reports",
         "summary": (
             "Reports on projects: a status report, saved reports, their "
-            "recipients and schedule, and the export of tasks."
+            "recipients and schedule, the export of tasks, and the history "
+            "of a project."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools for reports, "
             "for the main assistant to load when a turn needs them. It "
             "holds the status report, the saved reports with their "
-            "recipients and schedule, and the export of tasks. A run loads "
+            "recipients and schedule, the export of tasks, and the read of "
+            "who changed a project. A run loads "
             "a pack only where tool packs are on, so until then this switch "
             "has no effect."
         ),
         "tools": (
             "add_report_recipient",
             "export_tasks",
+            "project_history",
             "remove_report_recipient",
             "render_report",
             "report_delete",

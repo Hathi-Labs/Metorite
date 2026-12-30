@@ -1267,6 +1267,72 @@ async def post_project_update(project_id: str, health: str, body: str) -> str:
     )
 
 
+# ── WS-39 LOG-1: the history of a project ────────────────────────────────────
+
+#: What the member reads while PROJECTS_HISTORY_ORGS is off for the organization.
+HISTORY_OFF = "Project history is not on for this organization yet."
+
+#: The default page of ``project_history``, and the route's cap.
+HISTORY_PAGE = 20
+HISTORY_PAGE_MAX = 100
+
+#: The ``via`` of a row, as the dialog of the app says it.
+HISTORY_VIA: dict[str, str] = {
+    "chat": "in chat",
+    "agent": "by an agent",
+    "import": "by an import",
+    "automation": "automatically",
+}
+
+
+def _who(person: Any) -> str:
+    """A person of the history: the name, else the address."""
+    found = person if isinstance(person, dict) else {}
+    return data(found.get("name") or found.get("address") or "nobody")
+
+
+@_annotate(read_only=True, idempotent=True, open_world=False)
+async def project_history(project_id: str, limit: int = HISTORY_PAGE, before: str = "") -> str:
+    """Who created a project, who leads it, and who changed it, newest
+    first: its name, lead, state, sharing, moves and archive. For the
+    changes of ONE task read task_detail. A move never says from where. To
+    read older changes, pass the before value of the last line."""
+    pid, node = await _node(project_id)
+    params: dict[str, Any] = {"limit": max(1, min(int(limit or HISTORY_PAGE), HISTORY_PAGE_MAX))}
+    if str(before or "").strip():
+        params["before"] = str(before).strip()
+    try:
+        got = (await get(f"/projects/nodes/{pid}/history", params)) or {}
+    except GatewayRefusal as exc:
+        if getattr(exc, "status", None) == 404:
+            return HISTORY_OFF
+        raise
+    rows = got.get("rows") or []
+    lead = f"led by {_who(got['lead'])}" if got.get("lead") else "no lead"
+    out = [
+        legend(),
+        f"History of {data(node.get('name'))}: created by {_who(got.get('created_by'))}"
+        f" on {got.get('created_at')}, {lead}. Newest change first ({len(rows)} shown):",
+    ]
+    for row in rows:
+        via = HISTORY_VIA.get(str(row.get("via")))
+        out.append(
+            f"- {row.get('at')} · {_who(row.get('by'))} · {data(row.get('text') or '')}"
+            + (f" · {via}" if via else "")
+        )
+        for change in row.get("changes") or []:
+            old, new = change.get("old"), change.get("new")
+            out.append(
+                f"  {change.get('label')}: {data(old) if old else 'empty'}"
+                f" → {data(new) if new else 'empty'}"
+            )
+    if got.get("next"):
+        out.append(f"(older changes exist. Pass before={got['next']} to read them)")
+    if not rows:
+        out.append("(no changes yet)")
+    return "\n".join(out)
+
+
 __all__ = [  # noqa: RUF022 — reads first, then the writes
     "calendar",
     "intake_queue",
@@ -1279,6 +1345,7 @@ __all__ = [  # noqa: RUF022 — reads first, then the writes
     "watchers",
     "my_decisions",
     "list_project_updates",
+    "project_history",
     "capture_intake",
     "mark_notifications_read",
     "save_view",

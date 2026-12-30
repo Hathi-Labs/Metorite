@@ -85,7 +85,7 @@ SLUGS = ("projects", "projects-plan", "projects-structure", "projects-bulk", "pr
 #: SW-18c added approve_agent_work to waiting, because plan is full, and authority at
 #: 17 tools has no room left beside plan (an 18th fails test_pack_requests.py).
 SIZES = {"projects": 23, "projects-plan": 26, "projects-structure": 27, "projects-bulk": 23,
-         "projects-reminders": 19, "projects-reports": 11, "projects-authority": 17,
+         "projects-reminders": 19, "projects-reports": 12, "projects-authority": 17,
          "projects-cycles": 6, "projects-waiting": 3}
 #: CAL-1a: the owner also holds the ``calendar-day`` pack. It is no Projects family
 #: (its eight tools are not in ``skill_projects.__all__``), so ``SLUGS`` stays the seven.
@@ -153,8 +153,8 @@ def test_the_four_families_equal_the_owners_tools() -> None:
     # agent_recent_runs (151), SW-121c the three stand-in tools (154), and
     # SW-18c approve_agent_work (155). FORGE-W4 the four tools of the hidden
     # pack of the coding agents (159). FORGE-10b two more there (161), and
-    # FORGE-4c-2 restart_silent_agent (162).
-    assert len(union) == 162 == len(set(union)), "no tool is in two packs"
+    # FORGE-4c-2 restart_silent_agent (162). WS-39 LOG-1 project_history (163).
+    assert len(union) == 163 == len(set(union)), "no tool is in two packs"
     assert set(union) == set(skill_projects.__all__) == _own_tool_scope()
     for slug in SLUGS:
         assert sf.SKILL_FAMILIES[slug]["owner"] == PA and sf.is_pack(slug)
@@ -749,7 +749,7 @@ async def test_no_projects_tool_takes_an_organization_or_a_member_argument(store
             declared = set(tool.input_model.model_fields)
             assert not declared & identity, (_name(tool), sorted(declared & identity))
             seen += 1
-    assert seen == 162  # FORGE-4c-2, FORGE-10b (2), FORGE-W4 (4), SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
+    assert seen == 163  # LOG-1, FORGE-4c-2, FORGE-10b (2), FORGE-W4 (4), SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
     # AP-10a, SF-7a, SF-5b, AGA-11, SW-121c, SW-18c
 
 

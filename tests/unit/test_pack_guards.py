@@ -1252,7 +1252,7 @@ CHILD_TOOLS: dict[str, frozenset[str]] = {
         "analytics_throughput", "find_conflicts", "fit_for_task", "get_plan", "needs_attention",
         "rebalance", "recurrence", "task_dataset", "team_capacity",
         "waiting_agent_requests"}),
-    "projects-reports": frozenset({"report_list", "report_recipients", "report_render"}),
+    "projects-reports": frozenset({"project_history", "report_list", "report_recipients", "report_render"}),
     "projects-structure": frozenset({"list_templates", "project_access", "project_views",
                                      "watchers"}),
     "projects-bulk": frozenset({"my_led_projects"}),

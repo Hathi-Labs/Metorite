@@ -1198,6 +1198,7 @@ No Projects agent exists to hand a task to.
   card.
 - export_tasks writes the tasks to a file. Quote the count that the tool
   printed.
+- project_history says who created a project, who leads it and who changed it.
 - Each write shows a card. The card is the question: do not ask in text before
   it. Say that a change happened only after the receipt says so.
 - Never invent a task, a person, a number or a date. If no tool gave it, you
@@ -1392,6 +1393,11 @@ _PROJECTS_REPORTS_WORDS = (
     "status report", "status reports", "weekly report", "weekly reports",
     "task report", "task reports", "project report", "project reports",
     "export tasks", "export the tasks", "export my tasks", "tasks to csv",
+    # WS-39 LOG-1: the history of a project.
+    "project history", "history of the project", "history of this project",
+    "who changed the project", "who changed this project",
+    "who created the project", "who created this project",
+    "who renamed the project", "who renamed this project",
 )
 _PROJECTS_BULK_WORDS = (
     "archive task", "archive tasks", "delete task", "delete tasks",
@@ -3402,7 +3408,7 @@ PACKS: dict[str, Pack] = {
     # name it.
     "projects-reports": Pack(
         slug="projects-reports",
-        when="Load for a status report, saved reports, who gets a report and when, or to export tasks.",
+        when="Load for a status report, saved reports, who gets a report and when, who changed a project, or to export tasks.",
         rules=_PROJECTS_REPORTS_RULES,
         words=_PROJECTS_REPORTS_WORDS,
         replaces_core="projects",
