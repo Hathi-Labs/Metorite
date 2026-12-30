@@ -20,7 +20,9 @@ describe("SectionCard, the one section of a settings page (task 7095)", () => {
   it("takes the focus only where a link can land on it (task 7135)", () => {
     const anchor = renderToStaticMarkup(<SectionCard id="here" title="A">x</SectionCard>);
     expect(anchor).toMatch(/id="here" tabindex="-1"/);
-    expect(anchor).toContain("focus-visible:ring-2");
+    // An outline: a ring would take the place of the shadow of the card.
+    expect(anchor).toContain("focus-visible:outline-2");
+    expect(anchor).not.toContain("focus-visible:ring");
     const plain = renderToStaticMarkup(<SectionCard title="A">x</SectionCard>);
     expect(plain).not.toMatch(/tabindex|focus-visible/);
   });

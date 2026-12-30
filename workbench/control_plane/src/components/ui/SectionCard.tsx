@@ -24,8 +24,10 @@ export interface SectionCardProps {
   children: ReactNode;
 }
 
+/** An outline and not a ring: it keeps the shadow of the card, and the gap shows
+    the page behind it. The radius is the card's own, and never square. */
 const ANCHOR_FOCUS =
-  "outline-none focus-visible:rounded-lg focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background";
+  "focus-visible:rounded-[max(var(--page-card-radius),var(--radius-lg))] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring";
 
 export function SectionCard({ title, description, id, level = 2, className = "", children }: SectionCardProps) {
   const Title = level === 3 ? "h3" : "h2";
