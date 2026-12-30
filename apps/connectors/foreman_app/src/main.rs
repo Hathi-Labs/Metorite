@@ -31,6 +31,8 @@ struct App {
     paused: AtomicBool,
     /// The person chose Quit, and the engine did not yet say that no new agent starts.
     quitting: AtomicBool,
+    /// The app ends now. No new engine may start: it would take the pause of Quit back.
+    ending: AtomicBool,
     /// The running screen, as the engine names it.
     screen: AtomicU64,
     /// Why no engine can run at all.
@@ -196,7 +198,9 @@ fn heard(app: &AppHandle, said: Said) {
             }
         }
         Said::Quit => {
+            // An answer after "Keep it open" ends only the engine. The next one takes the pause back at its start.
             if s.quitting.swap(false, Ordering::SeqCst) {
+                s.ending.store(true, Ordering::SeqCst);
                 app.exit(0);
             }
         }
@@ -223,6 +227,9 @@ fn follow(app: AppHandle, place: engine::Place) {
             }
             heard(&app, said);
         });
+        if s.ending.load(Ordering::SeqCst) {
+            return;
+        }
         not_paused(&app);
         let _ = s.pause.set_enabled(false);
         show(&app, Tray::Problem, "Foreman does not answer. It tries again.");
@@ -255,6 +262,7 @@ fn main() {
                 pause,
                 paused: AtomicBool::new(false),
                 quitting: AtomicBool::new(false),
+                ending: AtomicBool::new(false),
                 screen: AtomicU64::new(0),
                 broken: Mutex::new(None),
                 wanted: AtomicBool::new(!hidden),

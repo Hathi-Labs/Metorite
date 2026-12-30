@@ -54,7 +54,7 @@ export async function follow({ input = process.stdin, write = (l) => { process.s
 
   const look = async () => {
     let t;
-    try { t = await ask(); } catch { cookie = null; t = 'The Foreman screen gives no answer'; }
+    try { t = await ask(); } catch (e) { cookie = null; t = /^Another program/.test(String(e && /** @type {any} */ (e).message)) ? 'Another program uses the address of Foreman' : 'The Foreman screen gives no answer'; }
     first = false;
     if (ended) return;
     // `screen` changes when a new screen runs. The open window then needs a new address.

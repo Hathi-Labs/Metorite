@@ -253,7 +253,7 @@ export const staysText = (command = 'foreman') => `The Foreman screen gives no a
 export async function stopScreen(ms = BUSY_MS) {
   // screen.json can stay after a crash, and then its pid can be another program. Only our own screen knows the secret.
   const f = savedScreen();
-  if (!f) return false;
+  if (!f) { restScreen(); return false; }
   const until = performance.now() + ms; // one limit for all the steps
   const left = () => Math.max(500, until - performance.now());
   const answers = await screenAnswers(f.port, left());
