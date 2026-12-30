@@ -131,6 +131,7 @@ import {
   priorityFor,
   settlePatch,
   showTimeout,
+  toastActions,
   toastIdFor,
 } from "@/lib/toast";
 
@@ -138,7 +139,7 @@ export type { ToastAction, ToastPromiseSpec, ToastVariant };
 
 /** Custom payload carried per toast. Base UI hands it back on `toast.data`. */
 interface ToastData {
-  action?: ToastAction;
+  actions: ToastAction[];
 }
 
 /** The glyph per variant. Every name is mapped for all three icon packs. */
@@ -169,7 +170,7 @@ function toOptions(patch: ToastPatch) {
     description: patch.description,
     priority: patch.priority,
     timeout: patch.timeout,
-    data: { action: patch.action } satisfies ToastData,
+    data: { actions: toastActions(patch) } satisfies ToastData,
   };
 }
 
@@ -188,6 +189,8 @@ export interface ToastApi {
     title: string;
     description?: string;
     action?: ToastAction;
+    /** A second button, after `action` (`lib/toast.ts`). Rare. */
+    secondAction?: ToastAction;
     /**
      * A success toast's own window, in ms (`showTimeout`). My Tasks' undo
      * toast closes on `UNDO_WINDOW_SECONDS`, the number its delete dialog
@@ -299,7 +302,9 @@ function ToastBridge({ children }: { children: React.ReactNode }) {
         );
       },
 
-      show({ key, variant = "success", title, description, action, timeout, onClose }) {
+      show({
+        key, variant = "success", title, description, action, secondAction, timeout, onClose,
+      }) {
         return add({
           id: toastIdFor(key),
           // `priorityFor`/`showTimeout`, never a ternary here: whether a message
@@ -314,6 +319,7 @@ function ToastBridge({ children }: { children: React.ReactNode }) {
             priority: priorityFor(variant),
             timeout: showTimeout(variant, timeout),
             action,
+            secondAction,
           }),
           // Explicit, like every key `toOptions` sets: the store MERGES, so a
           // replacing `show` without one must clear the old callback.
@@ -344,7 +350,24 @@ function ToastViewport() {
       <BaseToast.Viewport className="toast-viewport-bottom pointer-events-none fixed right-4 z-[110] flex w-[min(24rem,calc(100vw-2rem))] flex-col-reverse gap-2 outline-none">
         {toasts.map((toast) => {
           const variant = (toast.type ?? "loading") as ToastVariant;
-          const action = toast.data?.action;
+          const actions = toast.data?.actions ?? [];
+          // Closed BEFORE the action runs. A "Retry" re-fires under the same
+          // key, and closing afterwards would dismiss the toast the retry had
+          // just raised.
+          const buttons = actions.map((action) => (
+            <Button
+              key={action.label}
+              variant="secondary"
+              size="sm"
+              className="shrink-0"
+              onClick={() => {
+                close(toast.id);
+                action.onClick();
+              }}
+            >
+              {action.label}
+            </Button>
+          ));
           return (
             <BaseToast.Root
               key={toast.id}
@@ -363,23 +386,11 @@ function ToastViewport() {
                     — so an empty `<h2>`/`<p>` never lands in the live region. */}
                 <BaseToast.Title className="text-xs font-medium text-foreground" />
                 <BaseToast.Description className="mt-0.5 text-[11px] text-muted-foreground" />
+                {/* Two buttons take a row of their own, so the words keep the
+                    width of the toast. */}
+                {buttons.length > 1 ? <div className="mt-2 flex gap-2">{buttons}</div> : null}
               </div>
-              {action ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="shrink-0"
-                  // Closed BEFORE the action runs. A "Retry" re-fires under the
-                  // same key, and closing afterwards would dismiss the toast the
-                  // retry had just raised.
-                  onClick={() => {
-                    close(toast.id);
-                    action.onClick();
-                  }}
-                >
-                  {action.label}
-                </Button>
-              ) : null}
+              {buttons.length === 1 ? buttons : null}
               <Button
                 variant="ghost"
                 size="icon-xs"

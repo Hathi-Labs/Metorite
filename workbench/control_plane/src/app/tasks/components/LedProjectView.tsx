@@ -29,6 +29,7 @@ import { useMemo } from "react";
 import AppIcon from "@/components/Icon";
 
 import { useTaskStore } from "../lib/taskStore";
+import { FINISHED_WORDS } from "../lib/viewTitles";
 import { TaskCard } from "./TaskCard";
 
 export function LedProjectView() {
@@ -85,8 +86,9 @@ export function LedProjectView() {
           </Link>
         </div>
         <p className="mt-1 text-[11px] text-muted-foreground">
-          {project.openTasks} open {project.openTasks === 1 ? "task" : "tasks"} ·{" "}
-          {mine.length} assigned to you
+          {project.offLists
+            ? FINISHED_WORDS.ledCount
+            : `${project.openTasks} open ${project.openTasks === 1 ? "task" : "tasks"} · ${mine.length} assigned to you`}
         </p>
       </div>
 
@@ -116,7 +118,9 @@ export function LedProjectView() {
             The rest of the project
           </p>
           <p className="mt-1 text-sm text-muted-foreground">
-            {others === 0
+            {project.offLists
+              ? FINISHED_WORDS.ledRest
+              : others === 0
               ? "Nothing else is open."
               : `${others} more open ${others === 1 ? "task" : "tasks"} on the board, assigned to others or to nobody.`}{" "}
             <Link

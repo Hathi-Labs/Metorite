@@ -41,6 +41,7 @@ from gateway.routes.projects.core import (
     mine_binds,
     mine_clause,
     node_kind,
+    on_lists_clause,
     reader_day_start,
     resolve_visibility,
     router,
@@ -81,14 +82,34 @@ def check_scope(scope: str | None) -> bool:
     )
 
 
-async def mine_scope(db: Any, vis: Visibility) -> tuple[str, dict[str, Any]]:
+async def mine_scope(
+    db: Any, vis: Visibility, *, finished: bool = False,
+) -> tuple[str, dict[str, Any]]:
     """The clause and the binds that narrow a board read to the caller's own.
 
     The binds are the MEMBER's (:func:`core.mine_binds`). ``vis_groups``
     joins a ``data:org:read`` holder's binds too, where no other clause
     reads it, so the WAITING arm keeps the member's own closure.
+
+    The open tasks of a finished project are not in the list
+    (``core.on_lists_clause``). ``finished=True`` keeps them: for the archive
+    view, and for a read inside one project (:func:`keeps_finished`).
     """
-    return mine_clause("t"), await mine_binds(db, vis.email)
+    clause = mine_clause("t")
+    if not finished:
+        clause = f"{clause} AND {on_lists_clause('t')}"
+    return clause, await mine_binds(db, vis.email)
+
+
+def keeps_finished(
+    *, project_id: str | None, include_archived: bool, archived_only: bool,
+) -> bool:
+    """True when a read over mine shows the open work of a finished project.
+
+    Inside a project its open tasks stay in sight, also when the board is
+    narrowed to mine. The archive view does not change.
+    """
+    return bool(project_id) or include_archived or archived_only
 
 
 #: The two facts of a ready agent task that live on the task row. Aliases
@@ -217,10 +238,11 @@ def mine_where(vis: Visibility) -> tuple[str, dict[str, Any]]:
 
     The SAME clauses ``GET /projects/tasks?scope=mine`` composes with no
     other filter: the visibility clause, the one "mine", the archive rules
-    of ``build_task_filters`` (the task and its project), and the triage
+    of ``build_task_filters`` (the task and its project), the rule of a
+    finished project (``core.on_lists_clause``), and the triage
     exclusion. So the Overview counts the rows the List shows.
     """
-    clauses = [task_visibility_clause(vis), mine_clause("t")]
+    clauses = [task_visibility_clause(vis), mine_clause("t"), on_lists_clause("t")]
     extra, params = build_task_filters()
     clauses.extend(extra)
     clauses.append(triage_exclusion_clause())
