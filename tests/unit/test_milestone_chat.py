@@ -519,6 +519,25 @@ def test_a_plan_that_the_door_refuses_never_shows_a_card(on, monkeypatch, call, 
     assert sent == [] and "Nothing was saved." in out and said in out, out
 
 
+@pytest.mark.parametrize("extra", [0, 1], ids=["one batch", "more than one batch"])
+def test_the_card_never_checks_a_part_of_the_hours_in_silence(on, monkeypatch, extra) -> None:
+    """The preview takes one batch. Mutation: send the first batch only."""
+    count = forms.MAX_BATCH + extra
+    rows = [{"title": f"T{i}", "effort_mins": 30, "due": "2027-02-01"} for i in range(count)]
+    calls: list[int] = []
+
+    def answer(call: dict[str, Any]) -> Any:
+        if call["path"] == forms.PREVIEW_PATH:
+            calls.append(len(call["json"]["rows"]))
+            return {"rows": [], "hr_visible": False}
+        return _gateway()(call)
+
+    [card], _out, _sent = _drive(
+        monkeypatch, _call([{"name": "M", "tasks": rows}]), NO, gateway=answer)
+    assert calls == ([] if extra else [count])
+    assert ("The hours were not checked" in card["context"]) is bool(extra)
+
+
 def test_the_caps_are_the_caps_of_the_door() -> None:
     from gateway.routes.projects import plan_apply as door
 

@@ -174,7 +174,7 @@ def _known(row: dict[str, Any], fields: frozenset[str], what: str) -> None:
 
 
 def _day(value: Any, what: str) -> str:
-    text = _line(value)[:10]
+    text = _line(value).split("T")[0]  # a date, or the date of an ISO stamp
     if text:
         try:
             date.fromisoformat(text)
@@ -391,7 +391,7 @@ def _form(plan: _Plan, project: str, owners: dict[str, str], titles: dict[str, s
     def task(row: _TaskRow) -> dict[str, Any]:
         facts = _line(_facts(row, owners, titles))
         return {"key": row.key, "title": row.title, "fixed": bool(row.task_id),
-                "facts": facts if len(facts) <= FACTS_MAX else facts[: FACTS_MAX - 1] + "…"}
+                "facts": facts if len(facts) <= FACTS_MAX else f"{facts[: FACTS_MAX - 1]}…"}
 
     try:
         return clean_plan_form({
@@ -437,9 +437,14 @@ async def _warnings(plan: _Plan, owners: dict[str, str]) -> dict[str, Any]:
         {"key": t.key, "title": t.title, "owner": t.owner, "effort_mins": t.effort_mins,
          "start": t.start or None, "due": t.due, "after": list(t.after)}
         for t in plan.new_rows if t.effort_mins and t.due
-    ][: forms.MAX_BATCH]
+    ]
     if not rows:
         return {}
+    if len(rows) > forms.MAX_BATCH:
+        # The preview takes one batch. A part of the plan with warnings would read
+        # as the whole plan, so the card says that it checked none.
+        return {"capacity": f"The hours were not checked. One check takes {forms.MAX_BATCH} "
+                            f"tasks, and this plan has {len(rows)} with an effort and a due date."}
     keys = {r["key"] for r in rows}
     for row in rows:
         row["after"] = [k for k in row["after"] if k in keys]
