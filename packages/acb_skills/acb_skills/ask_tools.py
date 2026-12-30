@@ -1078,7 +1078,18 @@ def undo_value(kind: str, row_id: str, version: str | None) -> dict[str, Any] | 
     return {"kind": kind, "id": rid, "version": stamp}
 
 
-async def publish_card_undo(kind: str, row_id: str, version: str | None) -> bool:
+def approved_card() -> Any:
+    """The card that the member just approved, as an opaque value, or None.
+
+    For a tool that shows a second card before its write ends (EM-5): it keeps
+    the first card and gives it to :func:`publish_card_undo`. Read it right
+    after the approve, because each new card replaces it."""
+    return _APPROVED_CARD.get()
+
+
+async def publish_card_undo(
+    kind: str, row_id: str, version: str | None, *, card: Any = None,
+) -> bool:
     """Offer Undo on the receipt of the card that the member just approved.
 
     WT-6a. A tool calls it after the write that its card approved. It sends
@@ -1086,8 +1097,11 @@ async def publish_card_undo(kind: str, row_id: str, version: str | None) -> bool
     keyed by that card's ``request_id``. The tool names no card: the id comes
     from :data:`_APPROVED_CARD`. True when the event went out. A frame with no
     approved card, a value that :func:`undo_value` refuses, or a fault gives
-    False, and the receipt then offers no Undo. It never raises."""
-    card = _APPROVED_CARD.get()
+    False, and the receipt then offers no Undo. It never raises.
+
+    *card* is an earlier value of :func:`approved_card`, for a write that two
+    cards approved. The Undo then goes on the receipt of that card."""
+    card = card or _APPROVED_CARD.get()
     # One card gives one Undo. A second call names no card.
     _APPROVED_CARD.set(None)
     value = undo_value(kind, row_id, version)

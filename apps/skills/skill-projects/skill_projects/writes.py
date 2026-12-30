@@ -453,14 +453,16 @@ async def _statuses_of(project_id: str) -> list[dict[str, Any]]:
 
 
 def _matches_by_name(rows: list[dict[str, Any]], wanted: str) -> list[dict[str, Any]]:
-    """EVERY case-insensitive match, never the first (WS-26d-write decision 3)."""
+    """EVERY case-insensitive match, never the first (WS-26d-write decision 3).
+
+    The stored name wins over the word that a type shows (EM-5). So a type of
+    the team with the name "Milestone" stays reachable beside the system type
+    "Epic", which shows the same word."""
     target = str(wanted or "").strip().lower()
     if not target:
         return []
-    return [
-        r for r in rows
-        if target in (str(r.get("name") or "").strip().lower(), type_word(r).strip().lower())
-    ]
+    named = [r for r in rows if str(r.get("name") or "").strip().lower() == target]
+    return named or [r for r in rows if type_word(r).strip().lower() == target]
 
 
 def _names(rows: list[dict[str, Any]]) -> str:
@@ -487,7 +489,7 @@ def _one_named(
         raise GatewayRefusal(
             f"No {what} is called {data(wanted)} in that project. The {many} are: {_names(rows)}."
         )
-    quoted = ", ".join(data(r.get("name")) for r in found)
+    quoted = ", ".join(data(type_word(r)) for r in found)
     raise GatewayRefusal(
         f"{data(wanted)} matches more than one {what} ({quoted}). "
         "Ask the member which one they mean."

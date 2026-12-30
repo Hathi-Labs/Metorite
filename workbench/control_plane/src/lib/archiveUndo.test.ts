@@ -163,6 +163,23 @@ describe("browserArchiveIo", () => {
     expect(await runArchiveUndo(io, undo)).toBe("stale");
   });
 
+  // Mutation: raise no event, or raise it after a refusal → red.
+  it("tells an open Projects screen to read again, only after a plan went back", async () => {
+    const win = new EventTarget();
+    const heard: string[] = [];
+    win.addEventListener("cc-projects-changed", (e) => heard.push((e as CustomEvent).detail.eventId));
+    vi.stubGlobal("window", win);
+    try {
+      const io = (status: number) => browserArchiveIo((async () => new Response('{"left":[]}', { status })) as unknown as typeof fetch);
+      expect(await runArchiveUndo(io(409), { kind: "plan", id: TID, version: "" })).toBe("failed");
+      expect(heard).toEqual([]);
+      expect(await runArchiveUndo(io(200), { kind: "plan", id: TID, version: "" })).toBe("done");
+      expect(heard).toEqual([`undo-plan-${TID}`]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("a 409 from the proxy reads failed, so the member may try again", async () => {
     const fetchFn = vi.fn(async () => new Response("{}", { status: 409 }));
     const io = browserArchiveIo(fetchFn as unknown as typeof fetch);

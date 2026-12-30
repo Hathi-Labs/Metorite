@@ -67,7 +67,7 @@ import { unfenced } from "@/lib/fencedText";
 import { slotLine, type CardDraft, type CardText } from "@/lib/redraftCard";
 import { isNewMail, type EarlierDraft, type NewMailEdits, type ReplyApproval, type ReplyForm } from "@/lib/replyCard";
 import { noRecipientHint, rowMark } from "@/lib/sendCard";
-import { PLAN_CARD_HINT, PLAN_CARD_TITLE, planApproval, planProblem, withoutPlanRows, type PlanEditForm, type PlanEdits } from "@/lib/planEditCard";
+import { PLAN_CARD_HINT, PLAN_CARD_TITLE, PLAN_CHECKS_GONE, planApproval, planCardRows, planChecksGone, planProblem, type PlanEditForm, type PlanEdits } from "@/lib/planEditCard";
 import { TASK_EDITED_HINT, isUnchanged, pendingLine, problemOf, taskApproval, withoutFormRows, type TaskCardEdits, type TaskEditApproval, type TaskEditForm } from "@/lib/taskEditCard";
 
 /**
@@ -443,7 +443,7 @@ export default function ConfirmationCard({
   // A field that repeats the detail or the summary is drawn once (owner
   // report, 2026-10-07: "Impact" restated the detail word for word).
   // The form draws the rows that it edits (the due date, the people), so those rows go.
-  const formRows = taskForm ? withoutFormRows(parsed.fields) : planForm ? withoutPlanRows(parsed.fields) : parsed.fields;
+  const formRows = taskForm ? withoutFormRows(parsed.fields) : planForm ? planCardRows(parsed.fields, planForm, draft.edits ?? planForm.values) : parsed.fields;
   // Task 4894: when a Markdown field says what the detail says, the field
   // stays and the flat detail goes, from the headline too. So the member reads
   // the text once, with its lists and breaks.
@@ -589,6 +589,9 @@ export default function ConfirmationCard({
       {!slot && !isReply && publish && <StudioPublishBody publish={publish} />}
       {!slot && planForm && draft.edits && (
         <PlanCardForm form={planForm} edits={draft.edits} onChange={draft.change} disabled={disabled} />
+      )}
+      {!slot && planForm && draft.edits && planChecksGone(parsed.fields, planForm, draft.edits) && (
+        <p className="text-[11px] text-muted-foreground" role="status" data-plan-checks-gone="">{PLAN_CHECKS_GONE}</p>
       )}
       {!slot && !isReply && !plan && !publish && hasBody && (
         <div className="space-y-2">

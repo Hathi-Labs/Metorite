@@ -24,7 +24,9 @@ for byte.
    card, so an edit can only take them off.
 3. A person joins the project only after a second card that names them. The
    names come from the refusal of the door, never from the model.
-4. One press has one key, and a retry of a broken connection sends it again.
+4. The card shows all that the press saves, and it never cuts a text. The
+   project, each description and each person is on it.
+5. One press has one key, and a retry of a broken connection sends it again.
    A card is pressed once, and a late approve is spent once (HRD-22), so no
    second press exists.
 
@@ -37,6 +39,7 @@ Fences: ``tests/unit/test_milestone_chat.py`` and
 from __future__ import annotations
 
 import json
+import unicodedata
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -44,6 +47,7 @@ from datetime import date
 from typing import Any
 
 import httpx
+from acb_common.epic_contract_flag import epic_contracts_on
 from acb_common.plan_view_flag import plan_view_on
 
 from skill_projects import client as _client
@@ -74,6 +78,7 @@ from skill_projects.writes import (
     _reach_rows,
     _resolve_assignee,
     _task,
+    _vocab,
     agent_assignee_refusal_as_text,
 )
 
@@ -84,6 +89,11 @@ MAX_TASKS = 100
 MAX_LINKS = 100
 MAX_AFTER = 20
 MAX_CHECKS = 7
+MIN_YEAR, MAX_YEAR = 1900, 2999
+MAX_MINUTES = 2_147_483_647
+#: ``epic_contract.MAX_OUTCOME_CHARS`` and ``MAX_CHECK_CHARS``.
+MAX_OUTCOME_CHARS = 500
+MAX_CHECK_CHARS = 300
 
 NOTHING = "Nothing was saved."
 SPLIT = f"Split it into two plans. {NOTHING}"
@@ -107,6 +117,8 @@ class _Stop(Exception):
 
 @dataclass
 class _TaskRow:
+    #: OUR key of the row (``task-3``). The door never sees a key of the model,
+    #: because a key of the model can hold a character that the door refuses.
     key: str
     title: str
     #: The id of a task that exists, or "".
@@ -121,6 +133,8 @@ class _TaskRow:
     after: list[str] = field(default_factory=list)
     #: The name of the milestone that an old task leaves, or "".
     leaves: str = ""
+    #: The key that the model gave the row, or "". Only ``after`` reads it.
+    said_key: str = ""
 
 
 @dataclass
@@ -153,6 +167,20 @@ def _line(value: Any) -> str:
     return " ".join(str(value or "").split())
 
 
+def _key(value: Any) -> str:
+    """A key of the model. The number 0 is a key too."""
+    return "" if value is None else " ".join(str(value).split())
+
+
+def _body_text(value: Any) -> str:
+    """A description, as the card can draw it: the line breaks stay, and no
+    other control character does. The press saves this same text."""
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("\u2028", "\n").replace("\u2029", "\n")
+    return "".join(
+        c for c in text if c in "\n\t" or unicodedata.category(c) != "Cc").strip()
+
+
 def _json_list(raw: Any, what: str) -> list[Any]:
     if isinstance(raw, str):
         if not raw.strip():
@@ -175,12 +203,15 @@ def _known(row: dict[str, Any], fields: frozenset[str], what: str) -> None:
 
 def _day(value: Any, what: str) -> str:
     text = _line(value).split("T")[0]  # a date, or the date of an ISO stamp
-    if text:
-        try:
-            date.fromisoformat(text)
-        except ValueError:
-            raise _Stop(f"{what} is a date, YYYY-MM-DD, or empty. {NOTHING}") from None
-    return text
+    if not text:
+        return ""
+    try:
+        day = date.fromisoformat(text)
+    except ValueError:
+        raise _Stop(f"{what} is a date, YYYY-MM-DD, or empty. {NOTHING}") from None
+    if not MIN_YEAR <= day.year <= MAX_YEAR:
+        raise _Stop(f"{what} is a date in the years {MIN_YEAR} to {MAX_YEAR}. {NOTHING}")
+    return day.isoformat()
 
 
 def _texts(value: Any) -> list[str]:
@@ -208,6 +239,8 @@ async def _read_task(row: dict[str, Any], n: int, in_milestone: bool) -> _TaskRo
     mins = row.get("effort_mins")
     if mins not in (None, "") and (isinstance(mins, bool) or not str(mins).strip().isdigit()):
         raise _Stop(f"effort_mins of {data(title)} is a whole number of minutes. {NOTHING}")
+    if mins not in (None, "") and int(mins) > MAX_MINUTES:
+        raise _Stop(f"effort_mins of {data(title)} is too large. {NOTHING}")
     spoken = row.get("priority")
     level = row.get("level") or (
         spoken if isinstance(spoken, str) and not spoken.strip().isdigit() else "")
@@ -222,12 +255,13 @@ async def _read_task(row: dict[str, Any], n: int, in_milestone: bool) -> _TaskRo
         out["important"] = bool(important_from_importance(flags["importance"]))
     if "leveraged" in flags:
         out["leveraged"] = bool(flags["leveraged"])
-    after = row.get("after") or []
+    after = row.get("after")
+    after = after if isinstance(after, list) else _key(after).split(",")
     return _TaskRow(
-        key=_line(row.get("key")) or f"task-{n}", title=title, owner=_line(row.get("owner")),
+        key=f"task-{n}", said_key=_key(row.get("key")), title=title, owner=_line(row.get("owner")),
         start=start, due=due, effort_mins=int(mins) if mins not in (None, "") else None,
-        description=str(row.get("description") or "").strip(), phase=_line(row.get("phase")),
-        flags=out, after=_texts(after if isinstance(after, list) else str(after).replace(",", "\n")),
+        description=_body_text(row.get("description")), phase=_line(row.get("phase")),
+        flags=out, after=[k for k in map(_key, after) if k],
     )
 
 
@@ -257,8 +291,26 @@ async def _read_plan(milestones: Any, tasks: Any) -> _Plan:
         count += 1
         loose.append(await _read_task(sent, count, False))
     plan = _Plan(made, loose)
+    _own_links(plan)
     _check_shape(plan)
     return plan
+
+
+def _own_links(plan: _Plan) -> None:
+    """Turn each key of the model in ``after`` into our key of that row. A row
+    with no key answers to our own key, if no other row took that word."""
+    rows = plan.new_rows
+    said = [t.said_key for t in rows if t.said_key]
+    if len(set(said)) != len(said):
+        raise _Stop(f"Two tasks have the same key. Give each task its own key. {NOTHING}")
+    ours = {t.key: t.key for t in rows if not t.said_key}
+    ours.update({t.said_key: t.key for t in rows if t.said_key})
+    for t in rows:
+        for blocker in t.after:
+            if ours.get(blocker, t.key) == t.key:
+                raise _Stop(f"Task {data(t.title)} waits for {data(blocker)}, and no other task "
+                            f"of the plan has that key. {NOTHING}")
+        t.after = list(dict.fromkeys(ours[k] for k in t.after))
 
 
 def _check_shape(plan: _Plan) -> None:
@@ -275,29 +327,32 @@ def _check_shape(plan: _Plan) -> None:
         if len(m.checks) > MAX_CHECKS:
             raise _Stop(f"{data(m.name)} has {len(m.checks)} checks. A milestone holds at most "
                         f"{MAX_CHECKS}. {NOTHING}")
+        if len({c.casefold() for c in m.checks}) != len(m.checks):
+            raise _Stop(f"{data(m.name)} has the same check twice. {NOTHING}")
+        if len(m.outcome) > MAX_OUTCOME_CHARS or any(len(c) > MAX_CHECK_CHARS for c in m.checks):
+            raise _Stop(f"An outcome has at most {MAX_OUTCOME_CHARS} characters, and a check has "
+                        f"at most {MAX_CHECK_CHARS}. {NOTHING}")
+        if (m.outcome or m.checks) and not epic_contracts_on():
+            # The door answers 404 to it, and that comes after the press.
+            raise _Stop("This organization does not have the outcome and the checks of a "
+                        "milestone yet. Send the plan again with no outcome and no checks, and "
+                        f"tell the member. {NOTHING}")
     if plan.milestones and any(t.phase for t in rows):
         raise _Stop("A plan with a milestone takes no phase, because the milestone is the "
                     f"group. Put each task in its milestone. {NOTHING}")
-    keys = [t.key for t in rows]
-    new = {t.key for t in plan.new_rows}
-    if len(set(keys)) != len(keys):
-        raise _Stop(f"Two tasks have the same key. Give each task its own key. {NOTHING}")
     old = [t.task_id for t in rows if t.task_id]
-    if len(set(old)) != len(old):
-        raise _Stop(f"The plan names one task twice. {NOTHING}")
+    homes = [m.milestone_id for m in plan.milestones if m.milestone_id]
+    if len(set(old)) != len(old) or len(set(homes)) != len(homes):
+        raise _Stop(f"The plan names one task or one milestone twice. {NOTHING}")
     links = sum(len(t.after) for t in rows)
     if links > MAX_LINKS or any(len(t.after) > MAX_AFTER for t in rows):
         raise _Stop(f"One task waits for at most {MAX_AFTER} tasks, and one plan holds at most "
                     f"{MAX_LINKS} links. {SPLIT}")
-    for t in plan.new_rows:
-        for blocker in t.after:
-            if blocker not in new or blocker == t.key:
-                raise _Stop(f"Task {data(t.title)} waits for {data(blocker)}, and no other task "
-                            f"of the plan has that key. {NOTHING}")
     loop = forms._block_cycle([{"key": t.key, "after": t.after} for t in plan.new_rows])
     if loop:
+        titles = {t.key: t.title for t in rows}
         raise _Stop("These tasks wait for each other in a circle, so none could start: "
-                    + ", ".join(data(k) for k in loop) + f". {NOTHING}")
+                    + ", ".join(data(titles[k]) for k in loop) + f". {NOTHING}")
 
 
 # ── What the project says before the card ────────────────────────────────────
@@ -327,15 +382,21 @@ async def _check_against(plan: _Plan, pid: str, view: dict[str, Any]) -> None:
                     and str(row.get("project_id")) == pid):
                 raise _Stop(
                     f"An open milestone here has the name {data(one.name)}. Ask the member if "
-                    "the tasks go into it. To add to it, send its milestone_id with the tasks. "
-                    f"{NOTHING}\n  milestone_id: {mid}")
-    for one in plan.milestones:
-        for task in one.tasks:
-            if task.task_id:
-                await _check_old(task, one, pid, known)
+                    # In the sentence, and never on a line of its own: a card reads
+                    # a line ``<kind>_id: <uuid>`` as the receipt of a done write.
+                    f"the tasks go into it. To add to it, send milestone_id {mid} with the tasks. "
+                    f"{NOTHING}")
+    if any(t.task_id for m in plan.milestones for t in m.tasks):
+        goals = {str(t.get("id")) for t in await _vocab(pid, "types") if t.get("is_goal")}
+        for one in plan.milestones:
+            for task in one.tasks:
+                if task.task_id:
+                    await _check_old(task, one, pid, known, goals)
 
 
-async def _check_old(task: _TaskRow, home: _Milestone, pid: str, known: dict[str, Any]) -> None:
+async def _check_old(
+    task: _TaskRow, home: _Milestone, pid: str, known: dict[str, Any], goals: set[str],
+) -> None:
     _tid, row = await _task(task.task_id)
     title = data(row.get("title"))
     task.title = _line(row.get("title"))
@@ -343,6 +404,8 @@ async def _check_old(task: _TaskRow, home: _Milestone, pid: str, known: dict[str
         raise _Stop(f"{title} is in another project. Move it to this project first. {NOTHING}")
     if task.task_id in known:
         raise _Stop(f"{title} is a milestone. A milestone never sits in a milestone. {NOTHING}")
+    if str(row.get("type_id") or "") in goals:
+        raise _Stop(f"{title} is a Goal. A Goal never sits in a milestone. {NOTHING}")
     if row.get("archived_at"):
         raise _Stop(f"{title} is archived. Restore it first. {NOTHING}")
     parent = str(row.get("parent_task_id") or "")
@@ -357,8 +420,10 @@ async def _check_old(task: _TaskRow, home: _Milestone, pid: str, known: dict[str
 # ── The card ─────────────────────────────────────────────────────────────────
 
 
-def _facts(row: _TaskRow, owners: dict[str, str], titles: dict[str, str]) -> str:
-    """The read-only line of a row, in plain words."""
+def _facts(row: _TaskRow, owners: dict[str, str], titles: dict[str, str] | None) -> str:
+    """The read-only line of a row, in plain words. With no *titles*, it leaves
+    out what the task waits for and its description: the form holds those two
+    in values of their own, so they follow what the member removes."""
     parts: list[str] = []
     if row.task_id:
         parts.append(f"already here, moves out of {row.leaves}" if row.leaves else "already here")
@@ -376,6 +441,8 @@ def _facts(row: _TaskRow, owners: dict[str, str], titles: dict[str, str]) -> str
         parts.append("leveraged")
     if row.phase:
         parts.append(f"phase {row.phase}")
+    if titles is None:
+        return " · ".join(parts)
     if row.after:
         parts.append("waits for " + ", ".join(titles[k] for k in row.after))
     if row.description:
@@ -383,19 +450,20 @@ def _facts(row: _TaskRow, owners: dict[str, str], titles: dict[str, str]) -> str
     return " · ".join(parts)
 
 
-def _form(plan: _Plan, project: str, owners: dict[str, str], titles: dict[str, str]) -> Any:
+def _form(plan: _Plan, project: str, owners: dict[str, str]) -> Any:
     """The form of the card that the member edits, or None when a value does
-    not fit it. The card then shows its lines, and Approve saves them."""
-    from acb_skills.plan_edit_card import FACTS_MAX, PLAN, clean_plan_form
+    not fit it. The card then shows its lines, and Approve saves them. It never
+    cuts a value, because the press saves the whole one."""
+    from acb_skills.plan_edit_card import PLAN, clean_plan_form
 
     def task(row: _TaskRow) -> dict[str, Any]:
-        facts = _line(_facts(row, owners, titles))
         return {"key": row.key, "title": row.title, "fixed": bool(row.task_id),
-                "facts": facts if len(facts) <= FACTS_MAX else f"{facts[: FACTS_MAX - 1]}…"}
+                "facts": _line(_facts(row, owners, None)), "owner": owners.get(row.owner, ""),
+                "after": list(row.after), "description": row.description}
 
     try:
         return clean_plan_form({
-            "kind": PLAN, "project": project,
+            "kind": PLAN, "project": project, "contract": epic_contracts_on(),
             "milestones": [
                 {"key": m.key, "name": m.name, "date": m.date, "outcome": m.outcome,
                  "checks": m.checks, "fixed": bool(m.milestone_id),
@@ -547,6 +615,9 @@ def _refused(exc: GatewayRefusal) -> str:
 async def _save(plan: _Plan, pid: str, project: str, owners: dict[str, str]) -> str:
     """Save the plan of the pressed card. A person who cannot open the project
     needs a second card that names them (rule 5)."""
+    # The Undo is of the whole plan, so it goes on the receipt of the plan card
+    # and never on the receipt of the access card.
+    card = _pressed_card()
     # One press, one key (§13.10.5 rule 3).
     body = {**_body(plan, pid, owners), "idempotency_key": f"chat-{uuid.uuid4()}"}
     try:
@@ -573,24 +644,37 @@ async def _save(plan: _Plan, pid: str, project: str, owners: dict[str, str]) -> 
     except GatewayRefusal as exc:
         return _refused(exc)
     except httpx.TransportError:
-        return ("The connection broke twice, so the plan may or may not be saved. Read the plan "
-                "of the project before you try again.\n  project_id: " + pid)
+        # ``unknown:`` with ``stopped:`` is the partial receipt of the chat. No
+        # line is ``project_id: <uuid>``, because a card reads that as done.
+        return (f"unknown: row 1 the plan for {data(project)} may or may not be saved.\n"
+                "stopped: the connection broke twice.\n"
+                f"Call get_plan with project_id {pid} before you try again.")
     _act_ran()
-    await _offer_undo(str(answer.get("plan_id") or ""))
-    return _receipt(answer, project, pid)
+    undo = await _offer_undo(str(answer.get("plan_id") or ""), card)
+    return _receipt(answer, project, pid, undo)
 
 
-async def _offer_undo(plan_id: str) -> None:
-    """Undo on the receipt of the card. The browser calls ``/projects/plan/undo``
-    under the member's own session. Nothing here writes."""
+def _pressed_card() -> Any:
+    """The card that the member just pressed, or None with no chat."""
+    try:
+        from acb_skills.ask_tools import approved_card
+    except ImportError:  # pragma: no cover — platform package absent in isolation
+        return None
+    return approved_card()
+
+
+async def _offer_undo(plan_id: str, card: Any) -> bool:
+    """Undo on the receipt of *card*, and whether the offer went out. The
+    browser calls ``/projects/plan/undo`` under the member's own session.
+    Nothing here writes."""
     try:
         from acb_skills.ask_tools import UNDO_PLAN, publish_card_undo
     except ImportError:  # pragma: no cover — platform package absent in isolation
-        return
-    await publish_card_undo(UNDO_PLAN, plan_id, None)
+        return False
+    return card is not None and await publish_card_undo(UNDO_PLAN, plan_id, None, card=card)
 
 
-def _receipt(answer: dict[str, Any], project: str, pid: str) -> str:
+def _receipt(answer: dict[str, Any], project: str, pid: str, undo: bool) -> str:
     """The short answer (rule 6): what the plan holds, a link and the ids."""
     tasks = [t for t in answer.get("tasks") or [] if isinstance(t, dict)]
     moved = [t for t in answer.get("moved") or [] if isinstance(t, dict)]
@@ -619,8 +703,8 @@ def _receipt(answer: dict[str, Any], project: str, pid: str) -> str:
                     " joined the project.")
     return "\n".join([
         "Done. " + " ".join(said),
-        "Say this in one or two short sentences, with a link named Open the plan. "
-        "The card offers Undo for 24 hours.",
+        "Say this in one or two short sentences, with a link named Open the plan."
+        + (" The card offers Undo for 24 hours." if undo else ""),
         f"  link: /projects?project={pid}",
         f"  plan_id: {answer.get('plan_id')}",
         *ids,
@@ -649,12 +733,14 @@ async def propose_plan(
     milestones is a JSON list of {name, date?, outcome?, checks?, tasks?}, or
     {milestone_id, tasks} to add to an open one. date is YYYY-MM-DD, or left
     out for no date yet. outcome is one sentence. checks are the Done when
-    lines: draft 3, at most 7. tasks of a milestone is a list of
+    lines, at most 7. Leave both out when your rules say so. tasks of a milestone is a list of
     {title, key?, description?, owner?, start?, due?, effort_mins?, after?,
     level?, important?, leveraged?}, or {task_id} for a task that exists. The
     argument tasks holds the new tasks in no milestone. Only the title is
     needed. after lists the keys of the tasks that must finish first. A plan
-    with a milestone takes no phase. At most 10 milestones and 100 tasks. Call
+    with a milestone takes no phase. At most 10 milestones. The whole plan
+    must also fit on one card of about 4,000 characters: about 50 tasks with
+    short titles, and fewer with descriptions. Split a larger plan. Call
     get_plan with project_id first, and never make a second milestone for a
     result that is there. The member edits the card and presses it, and that
     saves the plan. Never ask in text before it, and never send the values
@@ -727,7 +813,7 @@ async def _propose(into_project_id: str, milestones: str, tasks: str) -> str:
     if old:
         counts.append(f"{_count(old, 'task')} that you have")
     # A held chat shows the plain card, as the edit card of a new task does.
-    form = None if held else _form(plan, project, owners, titles)
+    form = None if held else _form(plan, project, owners)
     answer = await _confirm(
         title="Save this plan?",
         detail=f"{', '.join(counts)} in {data(project[:120])}",

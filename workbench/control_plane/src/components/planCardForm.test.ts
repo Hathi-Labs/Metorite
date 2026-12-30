@@ -12,14 +12,16 @@ import { NO_EDITS, asPlanEdits, asTaskEdits, cardFromEvent, formEditsReducer, re
 import { PLAN_CARD_TITLE } from "@/lib/planEditCard";
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(`../${rel}`, import.meta.url)), "utf8").replace(/\r\n/g, "\n");
+const own = { owner: "", after: [] as string[], description: "" };
+const LONG = `First line\n${"word ".repeat(300)}THE END`;
 const EDIT = {
-  kind: "plan", project: "Website",
+  kind: "plan", project: "Website", contract: true,
   milestones: [{
     key: "milestone-1", name: "Online booking works", date: "2027-03-01", outcome: "A customer books.",
     checks: ["It books"], fixed: false,
     tasks: [
-      { key: "a", title: "Build the page", fixed: false, facts: "Asha" },
-      { key: "old-2", title: "Pick <b>colours</b>", fixed: true, facts: "already here" },
+      { key: "a", title: "Build the page", fixed: false, facts: "Asha", ...own, owner: "dan@acme.test", description: LONG },
+      { key: "old-2", title: "Pick <b>colours</b>", fixed: true, facts: "already here", ...own },
     ],
   }],
   tasks: [],
@@ -50,6 +52,35 @@ describe("the plan card", () => {
       expect(html).toContain(`value="${value}"`);
     }
     expect(html).not.toContain(">Approve<");
+  });
+
+  // Mutation: draw no line of the project → the member cannot see where the press writes → red.
+  it("names the project that it writes to, in text and before the plan", () => {
+    const html = draw();
+    const text = html.replace(/<[^>]+>/g, "|");
+    expect(text).toMatch(/In the project \|+Website\|/);
+    expect(html.indexOf("data-plan-project")).toBeLessThan(html.indexOf("data-plan-milestone"));
+    expect(html.indexOf("data-plan-project")).toBeGreaterThan(html.indexOf(PLAN_CARD_TITLE));
+    expect(html).not.toContain('data-card-field="project"');
+  });
+
+  // Mutation: cut the description, or leave it out → the press saves words that nobody saw → red.
+  it("holds each word of a description, and folds it with Show all", () => {
+    expect(draw()).toContain(LONG);
+    expect(read("components/PlanCardForm.tsx")).toMatch(/<ShowMore cap=\{DESCRIPTION_CAP\}>\s*<p [^>]*data-plan-description="">\{row\.description\}/);
+  });
+
+  // Mutation: draw the fields always → the press of an org with no contract gets a 404 → red.
+  it("has no Outcome and no Done when for an organization without them", () => {
+    const off = { ...EDIT, contract: false, milestones: [{ ...EDIT.milestones[0], outcome: "", checks: [] }] };
+    const html = draw({ planEdit: cardFromEvent({ ...VALUE, edit: off })!.planEdit });
+    expect(html).toContain("Date (optional)");
+    for (const gone of ["Outcome", "Done when", "Add a check"]) expect(html).not.toContain(gone);
+  });
+
+  // Mutation: let the field take each year → red.
+  it("offers the years that the plan door takes", () => {
+    expect(draw()).toMatch(/type="date"[^>]*min="1900-01-01"[^>]*max="2999-12-31"/);
   });
 
   // Mutation: draw a fixed row as an input → the server refuses the change after the press → red.

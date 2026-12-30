@@ -51,8 +51,48 @@ AGENT_NAME = "projects-assistant"
 
 #: WS-39 EM-5: the lines of ``instructions.md`` that change for an org on
 #: ``PROJECTS_PLAN_VIEW_ORGS``, as ``(old, new)``. The rules of a milestone are
-#: ``tool_packs.MILESTONE_RULES``, the one copy.
+#: ``tool_packs.MILESTONE_RULES``, the one copy (``milestone_rules``).
 _MILESTONE_SWAPS: tuple[tuple[str, str], ...] = (
+    (
+        """3. Draft the tasks. Every task has a short `key` (t1, t2), a
+   verb-plus-object title, an effort in minutes and a due date. A task that
+   lacks one of these is not proposed. The owner is optional.""",
+        """3. Draft the tasks. Every task has a short `key` (t1, t2) and a
+   verb-plus-object title. For a NEW project, a task also needs an effort in
+   minutes and a due date, and a task that lacks one is not proposed. For a
+   project that exists, send an effort or a date only when you know it. The
+   owner is optional.""",
+    ),
+    (
+        """Do not group tasks under parent tasks. To group
+   tasks on the card, give each one the optional `phase` label. A phase
+   is a display label and never a task. A plan big enough to need groups
+   of its own uses sub-projects.
+4. Name three ways the plan fails. Pass them as `risks`.
+""",
+        """The tasks of one result go in one
+   milestone, in a project that exists. Use no other parent task. A separate
+   area with its own people or its own steps is a sub-project. Only the plan
+   of a NEW project takes the optional `phase` label, which is a display
+   label and never a task.
+4. For a NEW project, name three ways the plan fails. Pass them as `risks`.
+""",
+    ),
+    (
+        """An unassigned row
+   shows no fit and no hours, and the member can give it an owner on the
+   card.""",
+        """An unassigned row
+   shows no fit and no hours. On the card of a NEW project, the member can
+   give it an owner.""",
+    ),
+    (
+        """One card then
+   asks to create the project, every task and every link as one batch.""",
+        """For a
+   NEW project, one more card asks to create the project, every task and every
+   link as one batch. For a project that exists, the one press saves the plan.""",
+    ),
     (
         """6. `propose_plan` always makes a NEW project. To add tasks to a project
    that exists, never propose a plan with its name. Instead, call
@@ -84,12 +124,12 @@ def _instructions() -> str:
     plan flag."""
     if not _milestones_on():
         return INSTRUCTIONS
-    from acb_skills.tool_packs import MILESTONE_RULES
+    from acb_skills.tool_packs import milestone_rules
 
     out = INSTRUCTIONS
     for old, new in _MILESTONE_SWAPS:
         out = out.replace(old, new)
-    return f"{out.rstrip()}\n\n## Milestones\n\n{MILESTONE_RULES}"
+    return f"{out.rstrip()}\n\n## Milestones\n\n{milestone_rules()}"
 
 
 def _pack_variant(slug: str) -> str:

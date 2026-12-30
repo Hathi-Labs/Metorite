@@ -8,22 +8,24 @@ import { describe, expect, it } from "vitest";
 
 import {
   CHECK_MAX, MAX_CHECKS, MAX_MILESTONES, MAX_TASKS, NAME_MAX, OUTCOME_MAX, TITLE_MAX,
-  planApproval, planEditFromEvent, planProblem, planReceiptLabel, withoutPlanRows,
+  planApproval, planCardRows, planChecksGone, planEditFromEvent, planFacts, planProblem, planReceiptLabel,
   type PlanEditForm, type PlanEdits,
 } from "@/lib/planEditCard";
 
+const own = { owner: "", after: [] as string[], description: "" };
 const EVENT = {
   kind: "plan",
   project: "Website",
+  contract: true,
   milestones: [{
     key: "milestone-1", name: "Online booking works", date: "2027-03-01", outcome: "A customer books.",
     checks: ["It books"], fixed: false,
     tasks: [
-      { key: "a", title: "Build the page", fixed: false, facts: "Asha · due 2027-02-10" },
-      { key: "old-2", title: "Pick the colours", fixed: true, facts: "already here" },
+      { key: "a", title: "Build the page", fixed: false, facts: "Asha · due 2027-02-10", owner: "Asha@acme.test", after: ["c"], description: "Line one\nLine two" },
+      { key: "old-2", title: "Pick the colours", fixed: true, facts: "already here", ...own },
     ],
   }],
-  tasks: [{ key: "c", title: "Tell the team", fixed: false, facts: "" }],
+  tasks: [{ key: "c", title: "Tell the team", fixed: false, facts: "", ...own, owner: "dan@acme.test" }],
 };
 const form = () => planEditFromEvent(EVENT) as PlanEditForm;
 const edited = (change: (e: PlanEdits) => void): PlanEdits => {
@@ -37,11 +39,13 @@ describe("the form", () => {
   it("reads the event, and an unknown shape is the plain card", () => {
     const f = form();
     expect([...f.fixed]).toEqual(["old-2"]);
-    expect(f.facts.get("a")).toBe("Asha · due 2027-02-10");
+    expect(f.shown.get("a")).toEqual({ facts: "Asha · due 2027-02-10", owner: "Asha@acme.test", after: ["c"], description: "Line one\nLine two" });
     for (const bad of [
-      null, {}, { ...EVENT, kind: "create_task" }, { ...EVENT, milestones: "x" }, { ...EVENT, tasks: [{ key: "", title: "x", fixed: false, facts: "" }] },
+      null, {}, { ...EVENT, kind: "create_task" }, { ...EVENT, milestones: "x" }, { ...EVENT, tasks: [{ key: "", title: "x", fixed: false, facts: "", ...own }] },
+      // A card that cannot say where it writes, or what it saves, is the plain card.
+      { ...EVENT, project: "" }, { ...EVENT, contract: undefined }, { ...EVENT, tasks: [{ key: "c", title: "x", fixed: false, facts: "" }] },
       // A row that does not say if it exists: the card must not offer a field for it.
-      { ...EVENT, tasks: [{ key: "c", title: "x", facts: "" }] },
+      { ...EVENT, tasks: [{ key: "c", title: "x", facts: "", ...own }] },
       { ...EVENT, milestones: [{ ...EVENT.milestones[0], date: "tomorrow" }] },
       { ...EVENT, milestones: [{ ...EVENT.milestones[0], checks: [1] }] },
     ]) expect(planEditFromEvent(bad)).toBeNull();
@@ -93,15 +97,44 @@ describe("the problems, before the press", () => {
     expect(says((e) => { e.tasks = Array(MAX_TASKS).fill(0).map((_, i) => ({ key: "", title: `t${i}` })); })).toContain(String(MAX_TASKS));
     expect(says((e) => { e.milestones = []; e.tasks = []; })).toContain("empty");
     expect(says((e) => { e.milestones[0].date = "2027-02-31"; })).toContain("date");
+    // The door takes the years 1900 to 2999. Mutation: check the shape of the date only → red.
+    for (const date of ["1899-12-31", "3000-01-01"]) expect(says((e) => { e.milestones[0].date = date; })).toContain("1900 to 2999");
+    expect(says((e) => { e.milestones[0].checks = ["It books", "it BOOKS "]; })).toContain("same");
   });
 });
 
 describe("the card around the form", () => {
-  it("keeps the rows that the form does not draw, and hides the plan", () => {
-    const keys = ["project", "milestone 1", "milestone 1 outcome", "milestone 2 task 3", "milestone 1 check 1", "task 4",
-      "joins the project", "not in the directory", "capacity", "check 1", "dependency warnings"];
-    expect(withoutPlanRows(keys.map((key) => ({ key }))).map((f) => f.key)).toEqual(
-      ["joins the project", "not in the directory", "capacity", "check 1", "dependency warnings"]);
+  const ROWS = [
+    ...["project", "milestone 1", "milestone 1 outcome", "milestone 2 task 3", "milestone 1 check 1", "task 4"].map((key) => ({ key, value: "x" })),
+    { key: "joins the project", value: "«asha@acme.test, dan@acme.test»" },
+    { key: "not in the directory", value: "«dan@acme.test»" },
+    ...["capacity", "check 1", "dependency warnings", "note"].map((key) => ({ key, value: "x" })),
+  ];
+  const now = (change: (e: PlanEdits) => void) => planCardRows(ROWS, form(), edited(change)).map((f) => [f.key, f.value]);
+
+  // The form draws the plan and the project (`planCardForm.test.ts` holds that it draws the project).
+  it("keeps the rows that the form does not draw, and draws no plan row twice", () => {
+    expect(planCardRows(ROWS, form(), form().values)).toEqual(ROWS.slice(6));
+    expect(now((e) => { e.milestones[0].name = "New"; e.tasks.push({ key: "", title: "More" }); }).length).toBe(6);
+    expect(planChecksGone(ROWS, form(), form().values)).toBe(false);
+  });
+
+  // Mutation: keep the rows of the first draw → a person who left the plan still "joins" → red.
+  it("follows the rows that the member removes", () => {
+    const noDan = (e: PlanEdits) => { e.tasks = []; };
+    expect(now(noDan)).toEqual([["joins the project", "«asha@acme.test»"]]);
+    expect(planChecksGone(ROWS, form(), edited(noDan))).toBe(true);
+    expect(planChecksGone(ROWS.slice(0, 7), form(), edited(noDan))).toBe(false);
+    expect(now((e) => { e.milestones = []; })).toEqual([["joins the project", "«dan@acme.test»"], ["not in the directory", "«dan@acme.test»"]]);
+    expect(now((e) => { e.milestones = []; e.tasks = [{ key: "", title: "Mine" }]; })).toEqual([]);
+  });
+
+  // Mutation: read the title of the first draw, or keep a blocker that is gone → red.
+  it("says what a task waits for now", () => {
+    const facts = (change: (e: PlanEdits) => void) => planFacts(form(), edited(change), "a");
+    expect(facts(() => {})).toBe("Asha · due 2027-02-10 · waits for Tell the team");
+    expect(facts((e) => { e.tasks[0].title = "Tell all"; })).toContain("waits for Tell all");
+    expect(facts((e) => { e.tasks = []; })).toBe("Asha · due 2027-02-10");
   });
 
   it("names the project on the receipt, because the member can rename each row", () => {

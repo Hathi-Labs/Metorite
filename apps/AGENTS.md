@@ -243,6 +243,7 @@ They run *inside* the orchestrator or gateway process, with no server of their o
   - In a `no_egress` run, a write refuses an `agent:` assignee before any write (`skill_projects.writes._refuse_agent_assignee`). Fence: `test_delegation_no_egress.py`.
   - EM-5 (`project_management_app.md` §13.10.7, dark behind `PROJECTS_PLAN_VIEW_ORGS`): `milestones.for_this_org` swaps `propose_plan` and `get_plan` for the wide tools of the same name. With the flag off it gives the same objects. Fences: `test_milestone_chat.py`, `test_milestone_chat_r8.py` (R8).
     - The press calls `POST /projects/plan/apply` with the values of the card. A person who cannot open the project needs a second card that names them.
+    - A refusal never ends with a line `<kind>_id: <uuid>`, because the chat reads that line as a done write. A key of the model never reaches the door.
     - The state and its `line` come from the server, as data. The tool never computes a state.
     - `milestone_word.py` is the ONE place of the word in this skill.
   - EAC-1 (`projects_ai_chat.md` §32, dark behind `PROJECT_EDIT_CARD_ORGS`): the card of `create_task` carries a form of its values (`writes._new_task_form`). A held chat and a repeating task keep the card of before. The tool text does not change. Fences: `test_task_edit_card_answer.py`, `test_task_edit_card_late.py`, `test_task_edit_card_r8.py` (R8).

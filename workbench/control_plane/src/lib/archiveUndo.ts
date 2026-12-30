@@ -25,6 +25,7 @@
  */
 
 import { STALE_MESSAGE, isStale } from "@/app/projects/lib/taskUndo";
+import { PROJECTS_CHANGED_EVENT } from "@/lib/projectsEvents";
 import type { UndoEntry } from "@/lib/undo";
 
 export { STALE_MESSAGE };
@@ -188,6 +189,10 @@ export function browserArchiveIo(fetchFn: typeof fetch = fetch): ArchiveIo {
       });
       const body = await res.json().catch(() => null);
       if (!res.ok) throw Object.assign(new Error(`undo plan ${res.status}`), { status: res.status, body });
+      // The plan left the project, so an open Projects screen reads again.
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent(PROJECTS_CHANGED_EVENT, { detail: { eventId: `undo-plan-${id}` } }));
+      }
       return body;
     },
   };

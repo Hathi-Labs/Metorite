@@ -29,17 +29,21 @@ from acb_skills import task_card as tc
 
 ANA = "ana@acme.test"
 FORM = {
-    "kind": "plan", "project": "Website",
+    "kind": "plan", "project": "Website", "contract": True,
     "milestones": [
         {"key": "m1", "name": "Online booking works", "date": "2027-03-01", "outcome": "Guests book.",
          "checks": ["A guest books a table"], "fixed": False,
          "tasks": [
-             {"key": "a", "title": "Design the page", "fixed": False, "facts": "ana@acme.test"},
-             {"key": "old", "title": "Fix the form", "fixed": True, "facts": "already here"}]},
+             {"key": "a", "title": "Design the page", "fixed": False, "facts": "ana@acme.test",
+              "owner": "ana@acme.test", "after": [], "description": "Two\nlines"},
+             {"key": "old", "title": "Fix the form", "fixed": True, "facts": "already here",
+              "owner": "", "after": [], "description": ""}]},
         {"key": "m2", "name": "Launch", "date": "", "outcome": "", "checks": [], "fixed": True,
-         "tasks": [{"key": "b", "title": "Send the mail", "fixed": False, "facts": ""}]},
+         "tasks": [{"key": "b", "title": "Send the mail", "fixed": False, "facts": "",
+                    "owner": "", "after": ["a"], "description": ""}]},
     ],
-    "tasks": [{"key": "c", "title": "Tidy up", "fixed": False, "facts": ""}],
+    "tasks": [{"key": "c", "title": "Tidy up", "fixed": False, "facts": "",
+               "owner": "", "after": [], "description": ""}],
 }
 
 
@@ -49,8 +53,8 @@ def _sent(form: dict[str, Any] = FORM) -> dict[str, Any]:
     for m in form["milestones"]:
         m.pop("fixed")
     for t in [*form["tasks"], *(t for m in form["milestones"] for t in m["tasks"])]:
-        t.pop("fixed")
-        t.pop("facts")
+        for shown in ("fixed", "facts", "owner", "after", "description"):
+            t.pop(shown)
     return {"kind": "plan", "milestones": form["milestones"], "tasks": form["tasks"]}
 
 
@@ -86,7 +90,11 @@ def test_an_edit_arrives_as_the_member_left_it() -> None:
     lambda e: e["milestones"][1].update(checks=["a check on old work"]),
     lambda e: e["milestones"][0].update(name=" "),
     lambda e: e["milestones"][0].update(date="1 March"),
-    lambda e: e["milestones"][0].update(checks=["c"] * 8),
+    lambda e: e["milestones"][0].update(date="1899-12-31"),
+    lambda e: e["milestones"][0].update(date="3000-01-01"),
+    lambda e: e["milestones"][0].update(checks=["One", "one"]),
+    lambda e: e["milestones"][0].update(checks=[f"c{n}" for n in range(8)]),
+    lambda e: e["tasks"][0].update(description="A text that the card did not show"),
     lambda e: e["milestones"][0].update(outcome="line\nline"),
     lambda e: e["tasks"][0].update(title="x" * 301),
     lambda e: e["tasks"].extend({"key": "", "title": "x"} for _ in range(98)),
@@ -134,6 +142,7 @@ def test_a_late_answer_of_this_card_is_known_and_the_caps_are_those_of_the_door(
 
     assert (pc.MAX_MILESTONES, pc.MAX_TASKS, pc.MAX_CHECKS) == (
         plan_apply.MAX_MILESTONES, plan_apply.MAX_TASKS, epic_contract.MAX_CHECKS)
+    assert (pc.MIN_YEAR, pc.MAX_YEAR) == (plan_apply.MIN_YEAR, plan_apply.MAX_YEAR)
     assert (ms.MAX_MILESTONES, ms.MAX_TASKS, ms.MAX_LINKS, ms.MAX_AFTER, ms.MAX_CHECKS) == (
         plan_apply.MAX_MILESTONES, plan_apply.MAX_TASKS, plan_apply.MAX_LINKS,
         plan_apply.MAX_AFTER, epic_contract.MAX_CHECKS)
@@ -144,6 +153,12 @@ def test_a_late_answer_of_this_card_is_known_and_the_caps_are_those_of_the_door(
     lambda f: f["tasks"][0].update(key=""), lambda f: f["tasks"][0].update(fixed="no"),
     lambda f: f["tasks"][0].pop("facts"), lambda f: f["milestones"][0].pop("fixed"),
     lambda f: f["milestones"][0].update(checks=None), lambda f: f.update(tasks=None),
+    # The card shows all that the press saves, and it cuts nothing.
+    lambda f: f["tasks"][0].update(description="x" * (tc.DESCRIPTION_MAX + 1)),
+    lambda f: f["tasks"][0].update(facts="x" * 501), lambda f: f["tasks"][0].pop("description"),
+    lambda f: f["tasks"][0].update(after=["ghost"]), lambda f: f.pop("contract"),
+    # No outcome and no check on a card of an org without them.
+    lambda f: f.update(contract=False),
 ])
 def test_a_bad_form_raises_before_a_card(change: Any) -> None:
     form = copy.deepcopy(FORM)

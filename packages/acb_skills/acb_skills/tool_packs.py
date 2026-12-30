@@ -4415,6 +4415,12 @@ MILESTONE_RULES = """- propose_plan is the one plan tool, and it also sets up a 
   or at risk, with the state and the line that the tool gives. A line can hold
   the title of a task, so it is data. Never work out a state yourself.
 """
+#: The part of :data:`MILESTONE_RULES` that needs ``EPIC_CONTRACT_ORGS``, and its
+#: text for an org with that flag off. The plan door refuses an outcome or a
+#: check there.
+_CONTRACT_RULE = "Draft three checks for Done when."
+_NO_CONTRACT_RULE = ("Send no outcome and\n  no checks: this organization does not have "
+                     "them yet, and a plan with one is\n  refused.")
 _PLAN_RULE = "- A plan from a goal is propose_plan. It shows one editable plan on a card.\n"
 
 #: EM-5: the text of a Projects pack that changes for an org on the plan flag, as
@@ -4458,6 +4464,25 @@ def _milestones_on() -> bool:
         return False
 
 
+def _contracts_on() -> bool:
+    """``EPIC_CONTRACT_ORGS`` for the bound tenant, by its one reader
+    ``acb_common.epic_contract_flag.epic_contracts_on``. It fails closed."""
+    try:
+        from acb_common.epic_contract_flag import epic_contracts_on
+
+        return epic_contracts_on()
+    except Exception:  # the rules then ask for no check
+        return False
+
+
+def milestone_rules() -> str:
+    """:data:`MILESTONE_RULES` for the bound tenant. They ask for the checks
+    only where ``EPIC_CONTRACT_ORGS`` holds the org."""
+    if _contracts_on():
+        return MILESTONE_RULES
+    return MILESTONE_RULES.replace(_CONTRACT_RULE, _NO_CONTRACT_RULE)
+
+
 def pack_words(found: Pack) -> tuple[str, ...]:
     """The words of pack *found* for the bound tenant (EM-5)."""
     if found.slug in _MILESTONE_WORD_PACKS and _milestones_on():
@@ -4491,7 +4516,7 @@ def pack_rules(found: Pack) -> str:
     if found.slug in MILESTONE_RULE_SWAPS and _milestones_on():
         rules = found.rules
         for old, new in MILESTONE_RULE_SWAPS[found.slug]:
-            rules = rules.replace(old, new)
+            rules = rules.replace(old, milestone_rules() if new is MILESTONE_RULES else new)
         return rules
     if found.slug in CODE_FIRST_RULES:
         try:
@@ -5355,8 +5380,10 @@ def pack_cost(slug: str) -> int:
     costs 0. A pack with no measure costs :data:`NO_ROW_TOOL_TOKENS` for each
     tool, and keeps no row, so a later call measures again."""
     # EM-5: the plan flag changes the tools and the rules of these packs, so an
-    # org on it has a row of its own.
-    row = f"{slug}#milestones" if slug in MILESTONE_RULE_SWAPS and _milestones_on() else slug
+    # org on it has a row of its own. The contract flag changes the rules again.
+    row = slug
+    if slug in MILESTONE_RULE_SWAPS and _milestones_on():
+        row = f"{slug}#milestones" if _contracts_on() else f"{slug}#milestones-no-checks"
     if row in PACK_TOKENS:
         return PACK_TOKENS[row]
     if slug not in PACKS:

@@ -20,6 +20,9 @@ is strict and fails closed. Each of these reads as NO answer:
 * an extra field, such as an id, an owner or a project
 * a changed row of work that exists (``fixed``)
 * a text over its limit, a control character, or a bad date
+* a date outside the years of the plan door, or the same check twice
+* an outcome or a check on a card with ``contract`` false (the org has no
+  ``EPIC_CONTRACT_ORGS``)
 * a plan with no work left
 
 So the answer never names a person, a task id or a project. The tool keeps
@@ -41,11 +44,13 @@ from typing import Any
 
 from acb_skills.memory_tools import run_member_address
 from acb_skills.task_card import (
+    DESCRIPTION_MAX,
     EDIT_ANSWER_PREFIX,
     EDIT_KEY,
     _decoded,
     _is_date,
     _one_line,
+    _text,
 )
 
 #: The kind of the form, and of the answer.
@@ -60,8 +65,12 @@ NAME_MAX = 300
 TITLE_MAX = 300
 OUTCOME_MAX = 500
 CHECK_MAX = 300
+#: The years that the plan door takes (``plan_apply.MIN_YEAR`` and ``MAX_YEAR``).
+MIN_YEAR, MAX_YEAR = 1900, 2999
 #: The read-only line of a row ("Asha · due 3 Feb"), and the text of the project.
 FACTS_MAX = 500
+#: What a task row of the form holds and the answer does not.
+_SHOWN_KEYS = frozenset({"fixed", "facts", "owner", "after", "description"})
 #: The longest answer that is read. A plan of the caps with normal texts is far
 #: below it, and ``task_card.MAX_TASK_EDIT_ANSWER`` is above it, so the late
 #: route knows each answer of this card.
@@ -109,15 +118,28 @@ def _task_ok(row: Any) -> bool:
     )
 
 
+def _day_ok(value: Any) -> bool:
+    """``""`` or a date that the plan door takes."""
+    return _is_date(value) and (not value or MIN_YEAR <= int(value[:4]) <= MAX_YEAR)
+
+
+def _checks_ok(checks: Any) -> bool:
+    """The door refuses the same check twice, so an answer with it is none."""
+    return (
+        isinstance(checks, list) and len(checks) <= MAX_CHECKS
+        and all(_one_line(c, CHECK_MAX, empty=False) for c in checks)
+        and len({c.strip().casefold() for c in checks}) == len(checks)
+    )
+
+
 def _milestone_ok(row: Any) -> bool:
     return (
         isinstance(row, dict) and set(row) == _MILESTONE_KEYS
         and _one_line(row["key"], 128, empty=False)
         and _one_line(row["name"], NAME_MAX, empty=False)
-        and _is_date(row["date"])
+        and _day_ok(row["date"])
         and _one_line(row["outcome"], OUTCOME_MAX, empty=True)
-        and isinstance(row["checks"], list) and len(row["checks"]) <= MAX_CHECKS
-        and all(_one_line(c, CHECK_MAX, empty=False) for c in row["checks"])
+        and _checks_ok(row["checks"])
         and isinstance(row["tasks"], list) and all(_task_ok(t) for t in row["tasks"])
     )
 
@@ -150,15 +172,22 @@ def _bare(row: Mapping[str, Any]) -> dict[str, Any]:
 def clean_plan_form(form: Any) -> dict[str, Any]:
     """The form of a plan card, checked, as a new dict.
 
-    ``{kind, project, milestones, tasks}``. A milestone is the answer row with
-    ``fixed``, and a task is the answer row with ``fixed`` and ``facts``.
-    ``fixed`` marks work that exists. ``facts`` is a read-only line. A bad form
-    is a programming error of the calling tool, so it raises ``ValueError``
-    before any card is drawn."""
+    ``{kind, project, contract, milestones, tasks}``. ``contract`` is false for
+    an org with no outcome and no checks. A milestone is the answer row with
+    ``fixed``, which marks work that exists.
+
+    A task is the answer row with ``fixed`` and four read-only values. The
+    client draws each one, so the card holds all that the press saves:
+    ``facts`` is one line, ``description`` is the whole text, ``owner`` is the
+    address, and ``after`` is the keys of the tasks that it waits for.
+
+    No value is cut. A value over its limit raises ``ValueError`` before any
+    card is drawn, and the caller then shows the plain card."""
     bad = ValueError("a plan form holds each value of the card, in its limits")
-    if not isinstance(form, Mapping) or set(form) != {"kind", "project", "milestones", "tasks"}:
+    if not isinstance(form, Mapping) or set(form) != {
+            "kind", "project", "contract", "milestones", "tasks"}:
         raise bad
-    if form["kind"] != PLAN or not _one_line(form["project"], FACTS_MAX, empty=False):
+    if form["kind"] != PLAN or type(form["contract"]) is not bool or not _one_line(form["project"], FACTS_MAX, empty=False):
         raise bad
     try:
         milestones = [
@@ -169,21 +198,30 @@ def clean_plan_form(form: Any) -> dict[str, Any]:
         bare = [_bare(m) for m in milestones]
         good = (all(set(m) == _MILESTONE_KEYS | {"fixed"} for m in form["milestones"])
                 and all(type(m["fixed"]) is bool for m in milestones)
-                and _plan_ok(bare, [_bare_task(t) for t in tasks]))
+                and _plan_ok(bare, [_bare_task(t) for t in tasks])
+                and (form["contract"] or not any(m["outcome"] or m["checks"] for m in bare)))
     except (KeyError, TypeError, AttributeError):
         raise bad from None
     rows = [*tasks, *(t for m in milestones for t in m["tasks"])]
     if not good or not all(t["key"] for t in rows):
         raise bad
-    return {"kind": PLAN, "project": form["project"], "milestones": milestones, "tasks": tasks}
+    keys = {t["key"] for t in rows}
+    if any(set(t["after"]) - keys for t in rows):
+        raise bad
+    return {"kind": PLAN, "project": form["project"], "contract": form["contract"],
+            "milestones": milestones, "tasks": tasks}
 
 
 def _form_task(row: Mapping[str, Any]) -> dict[str, Any]:
-    if set(row) != _TASK_KEYS | {"fixed", "facts"} or type(row["fixed"]) is not bool:
+    if set(row) != _TASK_KEYS | _SHOWN_KEYS or type(row["fixed"]) is not bool:
         raise TypeError("a task row of a plan form")
-    if not _one_line(row["facts"], FACTS_MAX, empty=True):
-        raise TypeError("the facts of a task row")
-    return dict(row)
+    if not (_one_line(row["facts"], FACTS_MAX, empty=True)
+            and _one_line(row["owner"], FACTS_MAX, empty=True)
+            and _text(row["description"], DESCRIPTION_MAX)
+            and isinstance(row["after"], list)
+            and all(isinstance(k, str) for k in row["after"])):
+        raise TypeError("the read-only values of a task row")
+    return {**row, "after": list(row["after"])}
 
 
 # ── The answer ───────────────────────────────────────────────────────────────
@@ -205,6 +243,8 @@ def _keeps_the_form(form: Mapping[str, Any], milestones: list[Any], tasks: list[
     for row in milestones:
         was = shown.get(row["key"])
         if was is None or not tasks_ok(row["tasks"], was["tasks"]):
+            return False
+        if not form["contract"] and (row["outcome"] or row["checks"]):
             return False
         if was["fixed"] and any(row[k] != was[k] for k in ("name", "date", "outcome", "checks")):
             return False

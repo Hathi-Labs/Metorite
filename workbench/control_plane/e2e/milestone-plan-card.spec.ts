@@ -10,26 +10,29 @@ import { expect, test, type Page } from "@playwright/test";
 
 const REQ = "b".repeat(32);
 const PLAN = "99999999-2222-4333-8444-555555555555";
+const own = { owner: "", after: [] as string[], description: "" };
+const LONG = `The form asks for the name, the date and the number of guests.\n${"It checks each field before it sends. ".repeat(20)}\nTHE LAST LINE.`;
 const FORM = {
-  kind: "plan", project: "Website",
+  kind: "plan", project: "Website", contract: true,
   milestones: [
     {
       key: "m1", name: "Online booking works", date: "2027-02-20", outcome: "Guests book a table online.",
       checks: ["A guest books a table on a phone"], fixed: false,
       tasks: [
-        { key: "a", title: "Build the form", fixed: false, facts: "Asha · due 3 Feb" },
-        { key: "old", title: "Fix the old form", fixed: true, facts: "#214 · already here" },
+        { key: "a", title: "Build the form", fixed: false, facts: "Asha · due 3 Feb", ...own, owner: "asha@acme.test", description: LONG },
+        { key: "old", title: "Fix the old form", fixed: true, facts: "#214 · already here", ...own },
       ],
     },
     { key: "m2", name: "Launch", date: "", outcome: "", checks: [], fixed: true,
-      tasks: [{ key: "b", title: "Send the mail", fixed: false, facts: "" }] },
+      tasks: [{ key: "b", title: "Send the mail", fixed: false, facts: "", ...own, after: ["a"] }] },
   ],
-  tasks: [{ key: "c", title: "Tidy up the images", fixed: false, facts: "" }],
+  tasks: [{ key: "c", title: "Tidy up the images", fixed: false, facts: "Dan", ...own, owner: "dan@acme.test" }],
 };
 const CONTEXT = [
   "project: «Website»",
   "milestone 1: «Online booking works» · by 2027-02-20",
-  "joins the project: «Dan»",
+  "joins the project: «dan@acme.test»",
+  "capacity: «Asha has 12 hours of work and 10 hours free.»",
 ].join("\n");
 
 declare global {
@@ -136,7 +139,7 @@ test.describe("the plan card of Mira", () => {
     await expect(page.locator("[data-plan-milestone]")).toHaveCount(2);
     await expect(page.getByText("Fix the old form")).toBeVisible();
     await expect(page.locator('input[value="Fix the old form"]')).toHaveCount(0);
-    await expect(page.getByText("Dan")).toBeVisible();
+    await expect(page.getByText(/dan@acme\.test/)).toBeVisible();
 
     const first = page.getByRole("group", { name: "Milestone 1" });
     await first.getByLabel("Milestone", { exact: true }).fill("Booking is live");
@@ -158,6 +161,27 @@ test.describe("the plan card of Mira", () => {
       }],
       tasks: [{ key: "c", title: "Tidy up the images" }],
     } });
+  });
+
+  test("the card says where it writes, shows a whole description, and follows a removed row", async ({ page }) => {
+    await open(page);
+    await expect(page.getByText("In the project Website")).toBeVisible();
+    // The description folds, and Show all opens each word of it.
+    await page.getByRole("button", { name: "Show all" }).click();
+    await expect(page.getByRole("button", { name: "Show less" })).toBeVisible();
+    await expect(page.locator("[data-plan-description]")).toContainText("THE LAST LINE.");
+    const [text, box] = await page.locator("[data-plan-description]").evaluate((el) => [
+      el.getBoundingClientRect().bottom, el.parentElement!.getBoundingClientRect().bottom]);
+    expect(text).toBeLessThanOrEqual(box + 1);
+
+    await expect(page.getByText("waits for Build the form")).toBeVisible();
+    await expect(page.getByText(/12 hours of work/)).toBeVisible();
+    await page.getByRole("group", { name: "Milestone 1" }).getByRole("button", { name: "Remove task 1" }).click();
+    await page.getByRole("group", { name: "Other tasks" }).getByRole("button", { name: "Remove task 1" }).click();
+    await expect(page.getByText(/waits for/)).toHaveCount(0);
+    await expect(page.getByText(/12 hours of work/)).toHaveCount(0);
+    await expect(page.getByText(/dan@acme\.test/)).toHaveCount(0);
+    await expect(page.locator("[data-plan-checks-gone]")).toBeVisible();
   });
 
   test("a card that nobody changed sends the plain APPROVE, and Undo calls the plan door once", async ({ page }) => {

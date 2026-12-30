@@ -8,9 +8,11 @@
  * folds by milestone. `lib/planEditCard.ts` owns every rule and builds the answer.
  * This file draws, and holds no rule.
  *
+ * - The project that the press writes to is the first line.
  * - Work that exists shows as text with "already here". It can leave the plan, and
  *   nothing on the card changes it.
- * - The owner and the dates of a task show under its title, read-only.
+ * - The owner, the dates and the whole description of a task show under its title,
+ *   read-only. A long description folds, and "Show all" opens it.
  * - Enter in a task adds the next row. It never presses the card.
  *
  * Fences: `src/lib/planEditCard.test.ts` and `src/components/planCardForm.test.ts`.
@@ -20,8 +22,12 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import ShowMore from "@/components/ui/ShowMore";
 import {
+  DATE_MAX,
+  DATE_MIN,
   MAX_CHECKS,
+  planFacts,
   samePlan,
   type PlanEditForm,
   type PlanEdits,
@@ -46,6 +52,8 @@ export function usePlanCardEdits(
   return { edits, change };
 }
 
+/** The fold of a description, in px: about five lines. */
+const DESCRIPTION_CAP = 88;
 const LABEL = "text-[11px] font-medium text-muted-foreground";
 
 interface ListProps {
@@ -53,7 +61,7 @@ interface ListProps {
   /** What one row is, for the names of its controls: "Task", "Check". */
   noun: string;
   add: string;
-  rows: { text: string; fixed?: boolean; facts?: string }[];
+  rows: { text: string; fixed?: boolean; facts?: string; description?: string }[];
   onText: (index: number, text: string) => void;
   onRemove: (index: number) => void;
   onAdd: () => void;
@@ -100,6 +108,11 @@ function RowList({ label, noun, add, rows, onText, onRemove, onAdd, disabled, fu
               {row.facts && (
                 <p className="mt-0.5 break-words text-[11px] text-muted-foreground" data-plan-facts="">{row.facts}</p>
               )}
+              {row.description && (
+                <ShowMore cap={DESCRIPTION_CAP}>
+                  <p className="mt-0.5 whitespace-pre-wrap break-words text-[11px] text-muted-foreground" data-plan-description="">{row.description}</p>
+                </ShowMore>
+              )}
             </div>
             <Button
               variant="ghost"
@@ -138,7 +151,7 @@ export default function PlanCardForm({ form, edits, onChange, disabled = false }
       label={label}
       noun="Task"
       add="Add a task"
-      rows={rows.map((t) => ({ text: t.title, fixed: form.fixed.has(t.key), facts: form.facts.get(t.key) }))}
+      rows={rows.map((t) => ({ text: t.title, fixed: form.fixed.has(t.key), facts: planFacts(form, edits, t.key), description: form.shown.get(t.key)?.description }))}
       onText={(i, title) => save(put(rows, i, { ...rows[i], title }))}
       onRemove={(i) => save(without(rows, i))}
       onAdd={() => save([...rows, { key: "", title: "" }])}
@@ -148,6 +161,9 @@ export default function PlanCardForm({ form, edits, onChange, disabled = false }
   const many = edits.milestones.length > 1;
   return (
     <div className="space-y-4" data-plan-edit-card="" data-plan-edit-state={samePlan(form.values, edits) ? "original" : "edited"}>
+      <p className="break-words text-xs text-muted-foreground" data-plan-project="">
+        In the project <span className="font-medium text-foreground">{form.project}</span>
+      </p>
       {edits.milestones.map((m, n) => {
         const field = (name: string) => `${id}-${n}-${name}`;
         return (
@@ -181,16 +197,18 @@ export default function PlanCardForm({ form, edits, onChange, disabled = false }
               <>
                 <div className="space-y-1">
                   <label htmlFor={field("date")} className={LABEL}>Date (optional)</label>
-                  <Input id={field("date")} type="date" inputSize="lg" min="1000-01-01" max="9999-12-31" value={m.date} onChange={(e) => setMilestone(n, { date: e.target.value })} disabled={disabled} className="w-full" />
+                  <Input id={field("date")} type="date" inputSize="lg" min={DATE_MIN} max={DATE_MAX} value={m.date} onChange={(e) => setMilestone(n, { date: e.target.value })} disabled={disabled} className="w-full" />
                 </div>
-                <div className="space-y-1">
-                  <label htmlFor={field("outcome")} className={LABEL}>Outcome</label>
-                  <Input id={field("outcome")} inputSize="lg" value={m.outcome} onChange={(e) => setMilestone(n, { outcome: e.target.value })} disabled={disabled} className="w-full" />
-                </div>
+                {form.contract && (
+                  <div className="space-y-1">
+                    <label htmlFor={field("outcome")} className={LABEL}>Outcome</label>
+                    <Input id={field("outcome")} inputSize="lg" value={m.outcome} onChange={(e) => setMilestone(n, { outcome: e.target.value })} disabled={disabled} className="w-full" />
+                  </div>
+                )}
               </>
             )}
             {tasks(m.tasks, (next) => setMilestone(n, { tasks: next }), "Tasks")}
-            {!form.fixed.has(m.key) && (
+            {form.contract && !form.fixed.has(m.key) && (
               <RowList
                 label="Done when"
                 noun="Check"

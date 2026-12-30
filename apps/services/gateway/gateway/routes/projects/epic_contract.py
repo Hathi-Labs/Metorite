@@ -85,8 +85,8 @@ from decimal import Decimal
 from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user
-from acb_common import get_settings
 from acb_common.brand import branded, product_name
+from acb_common.epic_contract_flag import epic_contracts_on
 from fastapi import Depends, Header, HTTPException
 from gateway.routes.projects.core import (
     _tenant_session,
@@ -170,15 +170,12 @@ def epic_contracts_allowed(organization_id: str | None) -> bool:
     Default OFF.
 
     The org comes from the session or from a row that the session bound,
-    never from request input (R5). It reads ``get_settings()`` on each call,
-    so a flag reload needs no restart.
+    never from request input (R5). The one reader of the flag is
+    ``acb_common.epic_contract_flag.epic_contracts_on``, because the chat asks
+    it too (EM-5). A reload of the flag needs no restart.
     """
-    org = str(organization_id or "").strip().lower()
-    if not org:
-        return False
-    raw = str(getattr(get_settings(), "epic_contract_orgs", "") or "")
-    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
-    return "*" in listed or org in listed
+    # None means "the bound tenant" to the reader. A route with no org is off.
+    return epic_contracts_on(organization_id or "")
 
 
 def refuse_when_off(organization_id: str | None) -> None:

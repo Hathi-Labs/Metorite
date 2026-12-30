@@ -229,16 +229,18 @@ def _reset_stub(harness: OpsHarness) -> None:
 
 @contextlib.contextmanager
 def _plan_flag(harness: OpsHarness, spec: TaskSpec) -> Iterator[None]:
-    """``PROJECTS_PLAN_VIEW_ORGS`` for one run, in THIS process only (WS-39 EM-5)."""
+    """``PROJECTS_PLAN_VIEW_ORGS`` and ``EPIC_CONTRACT_ORGS`` for one run, in THIS
+    process only (WS-39 EM-5). The two flags go on together."""
     from acb_common import get_settings
 
     settings = get_settings()
-    before = settings.projects_plan_view_orgs
-    settings.projects_plan_view_orgs = harness.org if spec.milestones else ""
+    before = settings.projects_plan_view_orgs, settings.epic_contract_orgs
+    value = harness.org if spec.milestones else ""
+    settings.projects_plan_view_orgs = settings.epic_contract_orgs = value
     try:
         yield
     finally:
-        settings.projects_plan_view_orgs = before
+        settings.projects_plan_view_orgs, settings.epic_contract_orgs = before
 
 
 async def run_task(

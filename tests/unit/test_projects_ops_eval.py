@@ -1282,6 +1282,7 @@ def test_the_plan_flag_is_on_for_a_milestone_run_only(harness: R.OpsHarness) -> 
     for task_id, value in (("PO-30", harness.org), ("PO-1", "")):
         with R._plan_flag(harness, T.by_id(task_id)):
             assert get_settings().projects_plan_view_orgs == value
+            assert get_settings().epic_contract_orgs == value
     assert get_settings().projects_plan_view_orgs == before
     assert [t.id for t in T.TASKS if t.milestones] == [f"PO-{n}" for n in range(30, 35)]
 
