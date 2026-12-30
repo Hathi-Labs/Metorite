@@ -38,6 +38,7 @@ import {
   gatewayHeaders,
   requireIdentity,
 } from "@/lib/gateway";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 /** A box body is far under this: two lists of 50 ids and the scopes. */
 export const MAX_BOX_BODY = 16_384;
@@ -66,7 +67,7 @@ function answer(body: string | null, status: number, retryAfter?: string | null)
   const headers: Record<string, string> = { "Cache-Control": "no-store" };
   if (body !== null) headers["Content-Type"] = "application/json";
   if (retryAfter) headers["Retry-After"] = retryAfter;
-  return new NextResponse(body, { status, headers });
+  return new NextResponse(body, { status, headers: fileHeaders(headers) });
 }
 
 function refuse(error: string, status: number): NextResponse {

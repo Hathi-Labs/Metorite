@@ -35,6 +35,7 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
    - `my_day.day_plan` (`DAY_PLAN_FEATURES`) ranks "Rebuild my day" through `routes/tasks/calendar_decide.py`. It is not in `MY_DAY_FEATURES`, which holds the eight feed features. It may run `on`, and the LLM call is its fallback. Fence: `test_calendar_plan_decide.py`.
 0f. routes/workspace.py -- **The session file routes** (`maf_coding_engine.md` §7.5, §16.3).
    - **Every route that reads or writes a file by path opens it with `acb_skills.safe_open`.**
+   - **A route that shows a file as it is takes its headers from `file_headers.py`** (task 7262). It sends `nosniff`, and the `sandbox` policy for HTML, SVG and XML. The picture proxy of the mail accepts one clean image type only. Fence: `test_file_headers.py`.
    - A session of a shared agent sees only its own `outputs/<thread slug>/` and `inputs/<thread slug>/`. `agent_paths.is_other_thread_rel` is the one rule. A loose file opens only for the session that began it.
    - `_tenant_history` takes the store key from the path and the caller's tenant, never from the `.cc-instance` marker.
    - A chat delete purges the chat's files BEFORE it deletes the row. A failed purge answers 503 and keeps the chat.
