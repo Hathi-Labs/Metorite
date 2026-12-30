@@ -213,6 +213,7 @@ _ON_CONFLICT_UPDATE = "".join((
 #
 # `draft_kind` goes too (SG-5b): it says what the old draft was. The sync never
 # writes it otherwise, so it is not in `_SYNCED_COLUMNS` or in the INSERT.
+# The notice answer goes for the same reason (WN-5, `notify_flag.py`).
 #
 # ⚠️ `rules_processed_at` stays. Without it, the rules run again on each mail
 # of the rebuilt folder, and a rule can send mail out. Fence: the R8 tests of
@@ -236,7 +237,8 @@ _EMPTY_OTHER_MAIL = f"""UPDATE email_messages
        snippet = NULL, unsubscribe_link = NULL, received_at = NULL,
        categories = '{{}}', snoozed_until = NULL, invite_tries = NULL,
        insights_at = NULL, insights_tries = 0, insights_busy_since = NULL,
-       draft_kind = NULL
+       draft_kind = NULL,
+       notify_answer = NULL, notify_reason = NULL, notify_asked_at = NULL
  WHERE account_id = :account_id AND provider_message_id = :provider_id
    AND {OTHER_MAIL_SQL}
  RETURNING id"""

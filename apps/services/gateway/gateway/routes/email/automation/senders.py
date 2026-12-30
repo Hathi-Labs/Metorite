@@ -1699,6 +1699,7 @@ async def _maybe_block_cold(
         _log.info("email.cold_check_overtaken", account_id=account_id,
                   message_id=message_id)
         return
+    run.cold_found = True
     # Lazy: the runner imports this module.
     from gateway.routes.email.automation.actions import mirror_label, push_label
     from gateway.routes.email.automation.runner import run_status
