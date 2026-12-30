@@ -15,7 +15,7 @@ import { expect, test, type Page, type Route } from "@playwright/test";
  * WhatsApp on a real phone. A person checks that.
  */
 
-const KEY = "0123456789abcdef0123456789abcdef";
+const DIGEST = "0123456789abcdef0123456789abcdef";
 const ITEM = "/approvals?action=a1";
 const ACTIVE_ORG = "11111111-1111-4111-8111-111111111111";
 const OTHER_ORG = "22222222-2222-4222-8222-222222222222";
@@ -68,7 +68,7 @@ async function stub(page: Page, calls: string[], status = 200) {
   });
 }
 
-const ASK = `/api/shell/feed/open-item {"item":"${KEY}"}`;
+const ASK = `/api/shell/feed/open-item {"item":"${DIGEST}"}`;
 const atItem = (u: URL) => `${u.pathname}${u.search}` === ITEM;
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
@@ -77,7 +77,7 @@ test("the link opens the item, and Back does not return to the link", async ({ p
   const calls: string[] = [];
   await stub(page, calls);
   await page.goto("/settings/appearance");
-  await page.goto(`/open?item=${KEY}&org=${ACTIVE_ORG}`);
+  await page.goto(`/open?item=${DIGEST}&org=${ACTIVE_ORG}`);
   await page.waitForURL(atItem);
   expect(new Set(calls)).toEqual(new Set([ASK]));
   await page.goBack();
@@ -87,7 +87,7 @@ test("the link opens the item, and Back does not return to the link", async ({ p
 test("a link of the other company switches the account before it asks", async ({ page }) => {
   const calls: string[] = [];
   await stub(page, calls);
-  await page.goto(`/open?item=${KEY}&org=${OTHER_ORG}`);
+  await page.goto(`/open?item=${DIGEST}&org=${OTHER_ORG}`);
   await page.waitForURL(atItem);
   expect(calls[0]).toBe('/api/accounts/switch {"slot":2}');
   expect(new Set(calls.slice(1))).toEqual(new Set([ASK]));
@@ -95,14 +95,14 @@ test("a link of the other company switches the account before it asks", async ({
 
 test("a closed item says so and offers My Day", async ({ page }) => {
   await stub(page, [], 404);
-  await page.goto(`/open?item=${KEY}&org=${ACTIVE_ORG}`);
+  await page.goto(`/open?item=${DIGEST}&org=${ACTIVE_ORG}`);
   await expect(page.getByText("This item is closed, or you cannot open it any more.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Open My Day" })).toBeVisible();
 });
 
 test("a source that did not answer offers a retry", async ({ page }) => {
   await stub(page, [], 503);
-  await page.goto(`/open?item=${KEY}&org=${ACTIVE_ORG}`);
+  await page.goto(`/open?item=${DIGEST}&org=${ACTIVE_ORG}`);
   await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
 });
 

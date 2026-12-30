@@ -18,9 +18,10 @@ import (
 
 // allowed is each method of the whatsmeow client that this source may name.
 // None of them sends a read receipt or a presence, or joins a group. The
-// pairing, the logout and the one answer are the exceptions: GetQRChannel and
+// pairing, the logout and the two sends are the exceptions: GetQRChannel and
 // Connect pair a device, Logout ends one at WhatsApp (D272), and SendMessage
-// posts the answer of Mira to a message that tagged her (FO-71b part 3). Download gets
+// posts the answer of Mira to a message that tagged her (FO-71b part 3) and a direct message to a linked
+// member (WN-10). Download gets
 // a voice note or a file that the gateway asked for (sections 7.11 and 7.15).
 var allowed = []string{
 	"AddEventHandlerWithSuccessStatus", "Connect", "DecryptSecretEncryptedMessage",
@@ -52,7 +53,7 @@ func sources(t *testing.T) map[string]*ast.File {
 
 // The ban is every method of the client that is not on the list above. So a
 // new method of a later whatsmeow is banned on the day that it comes.
-func TestTheSourceSendsOneAnswerAndNothingElse(t *testing.T) {
+func TestTheSourceSendsTwoThingsAndNothingElse(t *testing.T) {
 	banned := map[string]bool{}
 	for _, v := range []any{&whatsmeow.Client{}, &whatsmeow.DangerousInternalClient{}} {
 		for i := range reflect.TypeOf(v).NumMethod() {
@@ -78,8 +79,8 @@ func TestTheSourceSendsOneAnswerAndNothingElse(t *testing.T) {
 						posts[file+" SendMessage"]++
 					}
 				case *ast.Ident:
-					if fun.Name == "postAnswer" {
-						posts[file+" postAnswer"]++
+					if fun.Name == "postAnswer" || fun.Name == "postDirect" {
+						posts[file+" "+fun.Name]++
 					}
 				}
 			}
@@ -92,9 +93,9 @@ func TestTheSourceSendsOneAnswerAndNothingElse(t *testing.T) {
 			return true
 		})
 	}
-	// One call posts, one function makes it, and only the rules of send.go call
-	// that function.
-	if want := map[string]int{"whatsapp.go SendMessage": 1, "send.go postAnswer": 1}; !maps.Equal(posts, want) {
+	// Two functions post. Only the rules of send.go call the first one, and only
+	// the rules of direct.go call the second one.
+	if want := map[string]int{"whatsapp.go SendMessage": 2, "send.go postAnswer": 1, "direct.go postDirect": 1}; !maps.Equal(posts, want) {
 		t.Errorf("the calls that post are %v, not %v", posts, want)
 	}
 	for _, name := range allowed {
