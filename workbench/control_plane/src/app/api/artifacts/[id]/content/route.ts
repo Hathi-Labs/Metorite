@@ -7,6 +7,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayHeaders, requireIdentity, gatewayFetch } from "@/lib/gateway";
 import { refuseUnsafePath } from "@/lib/gatewayPath";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 export const dynamic = "force-dynamic";
 
@@ -32,7 +33,7 @@ export async function GET(
       // The reader's reason, in its own words: the viewer shows it as it stands.
       return new NextResponse(await res.text(), {
         status: 422,
-        headers: { "content-type": res.headers.get("content-type") ?? "application/json" },
+        headers: fileHeaders({ "content-type": res.headers.get("content-type") ?? "application/json" }),
       });
     }
     if (!res.ok) return NextResponse.json({ error: "Not available" }, { status: res.status });
@@ -41,7 +42,7 @@ export async function GET(
       const v = res.headers.get(name);
       if (v) headers.set(name, v);
     }
-    return new NextResponse(res.body, { status: 200, headers });
+    return new NextResponse(res.body, { status: 200, headers: fileHeaders(headers) });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 503 });
   }
