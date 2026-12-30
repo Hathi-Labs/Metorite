@@ -403,6 +403,8 @@ class _Card:
     package_id: str
     files: list[dict[str, Any]]
     values: record_values.Found | None = None
+    #: STU-MCP S3h. The installed version of a member who does not own the app.
+    installed: Any = None
 
     def origin(self, key: str) -> str:
         """Where the value of the field *key* of the record comes from."""
@@ -540,6 +542,8 @@ async def _value_lines(
             continue
         child = await objects_store.get_object_by_name(
             card.db, str(field.to), package_id=card.package_id)
+        if child is not None and card.installed is not None:
+            child = card.installed.relabel(child)
         for place, item in enumerate(value, start=1):
             old = item.get("id") is not None
             out.append(f"{indent}- {name}, line {place}{' (a line that exists)' if old else ''}:")
@@ -566,6 +570,9 @@ async def card_detail(
     obj = await objects_store.get_object_by_name(db, plan.object, package_id=package_id)
     if obj is None:
         raise park.ParkRefused(OBJECT_MISSING)
+    installed = getattr(plan, "installed", None)
+    if installed is not None:
+        obj = installed.relabel(obj)
     what = _quoted(obj.label or plan.object)
     change = plan.op == "update"
     lines = [
@@ -594,7 +601,7 @@ async def card_detail(
         record_id=record_id if change else None)
     if code is not None:
         raise park.ParkRefused(code, field)
-    card = _Card(db, member, package_id, files, values)
+    card = _Card(db, member, package_id, files, values, installed)
     empty = dict.fromkeys(values.empty) if values else {}
     lines.extend(await _value_lines(card, obj, {**data, **empty}, change=change))
     detail = "\n".join(lines)

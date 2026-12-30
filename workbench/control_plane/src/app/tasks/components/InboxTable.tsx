@@ -25,7 +25,7 @@ const SORT_CHIP: Record<SortBucket, string> = {
 };
 
 /** MW-1. The pinned Done column. Opaque, on the surface the table sits on. */
-const PINNED = "sticky right-0 bg-background glass:bg-grouped md:bg-card glass:md:bg-card";
+const PINNED = "sticky right-0 bg-background glass:bg-(--page-card-solid) md:bg-card glass:md:bg-card";
 
 // Dense Notion-style list view for the inbox: one row per task with the
 // attributes that matter at triage time as columns — far more items on
@@ -62,7 +62,7 @@ export function InboxTable({
 
   return (
     // The right scroll padding keeps a focused control clear of the pinned Done.
-    <div className="overflow-x-auto scroll-pr-24 rounded-lg border border-border">
+    <div className="page-card overflow-x-auto scroll-pr-24 rounded-lg border border-border glass:border-(color:--surface-edge)">
       <table className="w-full min-w-[640px] border-collapse text-left">
         <thead>
           <tr className="border-b border-border bg-secondary/40 text-[10px] uppercase tracking-wide text-muted-foreground">

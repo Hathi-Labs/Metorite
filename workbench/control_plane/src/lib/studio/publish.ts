@@ -41,7 +41,7 @@ export const HONEST_LINE =
   "Each new record type becomes a table in your organization. No member can remove a published record type or field yet.";
 
 export type PublishResult =
-  | { kind: "published"; version: number; created: string[]; fieldsAdded: number; opened?: string[] }
+  | { kind: "published"; version: number; created: string[]; fieldsAdded: number; fieldsEdited?: number; opened?: string[] }
   | { kind: "stale"; message: string }
   | { kind: "problems"; message: string; problems: Problem[]; move?: DataMove }
   /** Another install holds the app, so a version waits for the press of the owner (STU-MCP S3d). */
@@ -165,6 +165,9 @@ export async function publishDraft(
   return publishedOf(pkg, body);
 }
 
+const edited = (v: unknown): number =>
+  new Set((Array.isArray(v) ? v : []).map(strings).filter((r) => r.length === 3).map(([o, key]) => `${o}.${key}`)).size;
+
 /** The answer of a publish that went live. */
 export function publishedOf(pkg: string, body: unknown): PublishResult {
   const v = isObject(body) && isObject(body.version) ? body.version : {};
@@ -175,6 +178,8 @@ export function publishedOf(pkg: string, body: unknown): PublishResult {
   return {
     kind: "published", version: v.version, created: strings(sync.objects_created),
     fieldsAdded: Array.isArray(sync.fields_added) ? sync.fields_added.length : 0,
+    // STU-MCP S3h: one row for each part, so a field with two parts counts one time.
+    ...(edited(sync.fields_edited) > 0 ? { fieldsEdited: edited(sync.fields_edited) } : {}),
     ...(openedLines(sync).length > 0 ? { opened: openedLines(sync) } : {}),
   };
 }
@@ -215,7 +220,8 @@ export function publishedWords(r: Extract<PublishResult, { kind: "published" }>)
   const made: string[] = [];
   if (r.created.length > 0) made.push(`${r.created.length} new table${r.created.length === 1 ? "" : "s"}`);
   if (r.fieldsAdded > 0) made.push(`${r.fieldsAdded} new field${r.fieldsAdded === 1 ? "" : "s"}`);
-  return `Published version ${r.version}.${made.length > 0 ? ` Studio added ${made.join(" and ")} to your organization.` : " Studio added no tables or fields."}`;
+  const changed = r.fieldsEdited ? ` ${r.fieldsEdited} published field${r.fieldsEdited === 1 ? "" : "s"} changed in place.` : "";
+  return `Published version ${r.version}.${made.length > 0 ? ` Studio added ${made.join(" and ")} to your organization.` : " Studio added no tables or fields."}${changed}`;
 }
 
 /** Read the manifest of one version, and the stored field levels when it is the live one. Throws an `Error` with words, or `StudioOff`. */
