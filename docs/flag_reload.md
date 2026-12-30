@@ -2688,7 +2688,11 @@ SHARE-1c-2a (task 6697) makes the chat tools name what such a member may change.
 A write from the chat needs two more flags: `APP_REQUESTS_ORGS` with the org, and
 `AGENT_ACCESS_ENABLED`. With one of them off, the chat holds no record write tool,
 and the member makes the change in the app.
-Do not flip the flag before SHARE-1c-2b (task 7287) is on production.
+
+SHARE-1c-2b (task 7287) gives the pack of a shared app the write tools of the
+role. `STUDIO_APP_SKILL_VIEWER_ORGS` must hold the org too. In a turn that names
+an app of another member, Mira asks for a change only in the apps that the words
+name. Do not flip the flag before SHARE-1c-2b is on production.
 
 The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
 `acb_common.studio_flags.app_roles_on`, and each call asks it. When you close
@@ -2718,6 +2722,8 @@ with `tool_absent` and gives no pack. They are `expense_claims`, `hiring`,
 the chat of a member who does not own the app (`ai_studio_rows/F10.md`,
 F10b-3). The member must see an approved org install of the app. The pack then
 reads only: the chat holds `studio_record_list` and no write tool of the app.
+With `STUDIO_APP_ROLES_ORGS` on, the pack also holds the writes of the member's
+role (SHARE-1c-2b).
 `*` lists every org, and the default is empty, so no turn reads the skill of an
 install. Its one reader is
 `gateway.routes.studio.flags.app_skill_viewer_allowed`, and each turn of a
