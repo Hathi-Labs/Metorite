@@ -252,13 +252,7 @@ from acb_common.url_mask import HELD_MIN as _SHARED_HELD_MIN
 from acb_common.url_mask import key_like as _key_like
 from acb_skills.permission_policy import MCP_HINT_NAMES
 
-from orchestrator.mcp_op_class import (
-    CONNECTION_ID_KEY,
-    DESCRIBE_TOOL,
-    GENERIC_TOOL,
-    OpClass,
-    OpClassifier,
-)
+from orchestrator.mcp_op_class import CONNECTION_ID_KEY, DESCRIBE_TOOL, GENERIC_TOOL, OpClass, OpClassifier
 from orchestrator.mcp_op_class import READ as READ_CLASS
 
 if TYPE_CHECKING:
