@@ -438,6 +438,94 @@ describe("a removed check", () => {
   });
 });
 
+describe("Undo of a removed check with typed evidence", () => {
+  const CHECK = "First check of A";
+  const box = () => field(`Evidence for ${CHECK}`);
+  const acceptance = (at: number) =>
+    puts()[at].body.epic_contract.acceptance as { id: string; evidence: string | null }[];
+  const start = async () => {
+    const seeded = contract("A");
+    Object.assign(seeded.epic_contract.acceptance[0], { done: true, evidence: "Old" });
+    server.contracts.set("A", seeded);
+    await show(row("A"));
+  };
+  /** Answers each save in turn, and presses Undo when the removal is in. */
+  const undoAfterRemoval = async () => {
+    let at = 0;
+    for (; at < puts().length; at += 1) await puts()[at].answer();
+    const toast = server.toasts.find((t) => t.title === "Removed the check");
+    await act(async () => toast!.action!.onClick());
+    await settle();
+    for (; at < puts().length; at += 1) await puts()[at].answer();
+    return acceptance(puts().length - 1).find((c) => c.id === "A-c1")?.evidence;
+  };
+  const lost = () => server.toasts.filter((t) => t.title.startsWith("Not saved"));
+  const remove = () => press(field(`Remove the check ${CHECK}`));
+
+  it("puts the typed text back after a quick save", async () => {
+    await start();
+    await type(box(), "New");
+    await leave(box());
+    await puts()[0].answer();
+    await remove();
+    expect(await undoAfterRemoval()).toBe("New");
+    expect(lost()).toEqual([]);
+  });
+
+  it("puts back the text typed during a slow save", async () => {
+    await start();
+    await type(box(), "New");
+    await leave(box());
+    await type(box(), "New and more");
+    await leave(box());
+    await remove();
+    expect(await undoAfterRemoval()).toBe("New and more");
+    expect(lost()).toEqual([]);
+  });
+
+  it("puts the typed text back with no blur before the press", async () => {
+    await start();
+    await type(box(), "New");
+    await remove();
+    expect(await undoAfterRemoval()).toBe("New");
+    expect(lost()).toEqual([]);
+  });
+
+  it("puts the typed text back after the card closed", async () => {
+    await start();
+    await type(box(), "New");
+    await leave(box());
+    await type(box(), "New and more");
+    await leave(box());
+    await remove();
+    await close();
+    expect(await undoAfterRemoval()).toBe("New and more");
+    expect(lost()).toEqual([]);
+  });
+
+  it("keeps the check when the save of the text is refused", async () => {
+    await start();
+    await type(box(), "New");
+    await leave(box());
+    await remove();
+    await puts()[0].refuse(422, "Too long.");
+    expect(puts()).toHaveLength(1);
+    expect((box() as unknown as { value: string }).value).toBe("New");
+  });
+
+  it("removes a check whose text was refused before, and names the text", async () => {
+    await start();
+    await type(box(), "New");
+    await leave(box());
+    await puts()[0].refuse(422, "Too long.");
+    await remove();
+    expect(puts()).toHaveLength(2);
+    expect(acceptance(1).map((c) => c.id)).toEqual(["A-c2"]);
+    await puts()[1].answer();
+    expect(lost().some((t) => t.description?.includes("New"))).toBe(true);
+  });
+});
+
 describe("a refused add after the member left", () => {
   it("names the text in a toast", async () => {
     await show(row("A"));

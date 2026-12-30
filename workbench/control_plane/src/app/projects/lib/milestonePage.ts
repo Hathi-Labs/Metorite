@@ -231,7 +231,8 @@ export interface ContractIo {
 }
 
 export type SaveResult =
-  | { ok: true; snapshot: ContractSnapshot }
+  /** `sentOn` is the contract that the saved body was built on. */
+  | { ok: true; snapshot: ContractSnapshot; sentOn: MilestoneContract | null }
   | { ok: false; snapshot: ContractSnapshot; message: string };
 
 const snapshotOf = (read: ContractRead): ContractSnapshot => ({
@@ -268,7 +269,7 @@ export async function saveEdit(
   for (let attempt = 0; ; attempt += 1) {
     try {
       const saved = await io.write(contractBody(current.contract, edit), current.version);
-      return { ok: true, snapshot: snapshotOf(saved) };
+      return { ok: true, snapshot: snapshotOf(saved), sentOn: current.contract };
     } catch (err) {
       if (statusOf(err) !== 412) return { ok: false, snapshot: current, message: messageOf(err) };
       let fresh: ContractSnapshot;
