@@ -6766,13 +6766,15 @@ async def studio_package_get(package_id: str = "", offset: int = 0, limit: int =
         out["graphics"] = graphics
     if package.get("access", "owner") != "owner":
         # J2a: the member reads the installed version of an app that another member owns. A
-        # value other than the owner's reads as a viewer. A viewer writes nothing, so the
-        # answer lists the reads only (fix round 2).
+        # value other than the owner's reads as a viewer. The answer lists the reads (fix
+        # round 2), and SHARE-1c-2a adds each write that the gateway allows the member.
         version = package.get("version")
         out["access"] = "viewer"
         out["installed_version"] = version if type(version) is int else None
         out["actions"] = [a for a in out["actions"] if re.match(_READ_USES, a["uses"])]
         out["note"] = _VIEWER_EMPTY if not objects else _VIEWER_NOTE
+        if objects and (rights := _viewer_rights(_package_of(reply))) is not None:
+            _add_rights(out, rights, _declared_actions(reply), _package_of(reply).get("core") is True)
     elif not objects:
         out["note"] = "This package has no object yet. Publish it in Studio to make its objects."
     return out
@@ -6801,6 +6803,18 @@ def _app_index() -> bool:
         return False
 
 
+def _app_roles() -> bool:
+    """True when the org of the run is on ``STUDIO_APP_ROLES_ORGS`` (SHARE-1c-2a). The org is
+    :func:`_run_org`, never an argument (R5). It fails closed: the words of before. It opens no
+    right, because the door reads the flag and the role again."""
+    try:
+        from acb_common.studio_flags import app_roles_on
+
+        return bool(app_roles_on(_run_org() or None))
+    except Exception:  # fail closed
+        return False
+
+
 def _installed_list(data: Any, offset: int, limit: int) -> dict[str, Any]:
     """BRAIN-1. The apps that the member sees through an install, from the key ``installed`` of
     the list answer, or {} with no such app. Other members wrote the text, so it is framed."""
@@ -6818,12 +6832,19 @@ def _installed_list(data: Any, offset: int, limit: int) -> dict[str, Any]:
     frame = UntrustedFrame.new()
     body = json.dumps(page.items, ensure_ascii=False, separators=(",", ":"), default=repr)
     return {"installed": frame.wrap("STUDIO APPS", body), "installed_total": page.total,
-            "installed_page": page.line, "note": frame.note(_INSTALLED_NOTE)}
+            "installed_page": page.line, "note": frame.note(
+                _INSTALLED_ROLES_NOTE if _app_roles() else _INSTALLED_NOTE)}
 
 
 #: BRAIN-1. The note of the installed apps in the package list.
 _INSTALLED_NOTE = ("The installed apps belong to other members. This member can read their "
                    "records with studio_record_list, and cannot change them.")
+#: SHARE-1c-2a. Its twin for an org on ``STUDIO_APP_ROLES_ORGS``. The list holds no ``can``.
+_INSTALLED_ROLES_NOTE = (
+    "The installed apps belong to other members. This member can read their records with "
+    "studio_record_list. This list does not say what the member may change. Before you say "
+    "that, read the app with studio_package_get and its id: its note and the can of each "
+    "object say it.")
 
 #: J2a. The reads of an object: the only actions that a viewer can run.
 _READ_USES = r"^object:[a-z][a-z0-9_]{0,47}\.(list|get)$"
@@ -6834,6 +6855,124 @@ _VIEWER_NOTE = ("You read this app through an install. You can read its records,
                 "its owner can change them.")
 _VIEWER_EMPTY = ("This app has no object that you can read yet. Only its owner can publish "
                  "one in Studio.")
+
+# SHARE-1c-2a (task 6697). While ``STUDIO_APP_ROLES_ORGS`` holds the org, the package read of a
+# member who does not own the app carries ``can`` and ``core`` (``viewer.can_do``, SHARE-1f). The
+# answers below say them in words. They open nothing: the door resolves the role again. With no
+# ``can`` (the flag off, an old gateway, or the owner), each answer keeps its bytes.
+# Fence: ``tests/unit/test_studio_package_viewer.py``.
+_RIGHTS_START = "You read this app through an install, and another member owns it."
+_RIGHTS_VERBS = " The can of each object lists the verbs that the app lets you use there."
+_RIGHTS_WRITES = (
+    " You may change these records: {writes}. Use the record write tools, and you approve each "
+    "change first. You cannot set a key in closed, and a lines key in no_new takes no new line. "
+    "A rule of the app can still refuse one record. Any other change of a record is not open to "
+    "you.")
+_RIGHTS_CORE = (" This app saves nothing for you, so never offer to add, change or delete one of "
+                "its records.")
+_RIGHTS_NO_WRITES = " You can change no record of this app now."
+_RIGHTS_CHANGED = {
+    "read": (" The access rules of {names} changed after the install, so you can read and change "
+             "nothing there until the owner of the app updates it."),
+    "write": (" The access rules around {names} changed after the install, so you can read it and "
+              "change nothing there until the owner of the app updates it."),
+}
+_RIGHTS_END = " Only the owner of the app can change the app itself."
+
+
+def _viewer_rights(package: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
+    """SHARE-1c-2a. What the member may do on each object of *package*, from its ``can``, or None
+    for the owner and for an answer with no ``can``.
+
+    A name or a key outside the grammar leaves, as in :func:`_package_objects`. ``unread``
+    leaves too, because it speaks of the screens of the app and not of the chat."""
+    can = package.get("can")
+    if package.get("access", "owner") == "owner" or not isinstance(can, dict):
+        return None
+    out: dict[str, dict[str, Any]] = {}
+    for name, one in can.items():
+        if _ident(name) is None or not isinstance(one, dict):
+            continue
+        verbs, closed, no_new = ([w for w in found if _ident(w)] if isinstance(found, list) else []
+                                 for found in (one.get(k) for k in ("verbs", "closed", "no_new")))
+        out[name] = {
+            "verbs": [v for v in ("list", "get", *WRITE_VERBS) if v in verbs],
+            "closed": closed, "no_new": no_new,
+            "changed": one["changed"] if one.get("changed") in ("read", "write") else None}
+    return out
+
+
+def _add_rights(out: dict[str, Any], rights: dict[str, dict[str, Any]],
+                declared: list[dict[str, str]], core: bool) -> None:
+    """SHARE-1c-2a. Put *rights* (:func:`_viewer_rights`) in *out*, the package read of a member
+    who does not own the app: the ``can`` of each object, the write actions and the note.
+
+    A member who writes nothing, in an app that saves for others and with no changed access,
+    reads the answer of before. *core* wins over each verb, as in ``viewer.may_save``."""
+    writes = {} if core else {
+        name: [v for v in one["verbs"] if v in WRITE_VERBS] for name, one in rights.items()}
+    writes = {name: verbs for name, verbs in writes.items() if verbs}
+    changed = {kind: [n for n, one in rights.items() if one["changed"] == kind]
+               for kind in _RIGHTS_CHANGED}
+    if not core and not writes and not any(changed.values()):
+        return
+    for row in out["objects"]:
+        if row["name"] in rights:
+            row["can"] = rights[row["name"]]
+    opened = {f"object:{name}.{verb}" for name, verbs in writes.items() for verb in verbs}
+    out["actions"] = [a for a in declared if re.match(_READ_USES, a["uses"]) or a["uses"] in opened]
+    said = _RIGHTS_CORE if core else _RIGHTS_NO_WRITES if not writes else _RIGHTS_WRITES.format(
+        writes=", ".join(f"{name} ({', '.join(verbs)})" for name, verbs in writes.items()))
+    out["note"] = (_RIGHTS_START + _RIGHTS_VERBS + said + "".join(
+        text.format(names=", ".join(changed[kind]))
+        for kind, text in _RIGHTS_CHANGED.items() if changed[kind]) + _RIGHTS_END)
+
+
+#: SHARE-1c-2a. The refusals of a record tool for a member who does not own the app. Each twin of
+#: these tells the owner to edit or to publish the app in Studio, and this member can do neither.
+_VIEWER_NO_ACTION = ("This app has no plain action for {uses}, so nothing was read or changed. Only "
+                     "the owner of the app can add one. Tell the member to ask the owner.")
+_VIEWER_NO_NAMED = ("This app has no action with the id {action}, so nothing was read or changed. "
+                    "Read the package for its actions. Only the owner of the app can add one.")
+#: The same for each code of the door that has such a twin.
+_VIEWER_DOOR = {
+    "object_missing": ("This app has no such object here, so nothing was read or changed. Read the "
+                       "package for its objects. Only the owner of the app can add one."),
+    "not_published": ("This app does not run now, so nothing was read or changed. Only the owner of "
+                      "the app can start it. Tell the member to ask the owner."),
+    "bad_set": ("This action sets fields on a change that cannot take them, so nothing was saved. "
+                "Only the owner of the app can repair it. Tell the member to ask the owner."),
+}
+
+
+def _for_reader(package: _Reply, owner_text: str, viewer_text: str) -> str:
+    """SHARE-1c-2a. *viewer_text* when the read *package* carries the ``can`` of a member who does
+    not own the app, else *owner_text*."""
+    return owner_text if _viewer_rights(_package_of(package)) is None else viewer_text
+
+
+def _viewer_door(package: _Reply, reply: _Reply) -> str | None:
+    """SHARE-1c-2a. The sentence for a refusal *reply* of the door whose usual words are for the
+    owner of the app, or None: for the owner, for no ``can`` and for each other answer."""
+    text = None if reply.ok else _VIEWER_DOOR.get(_detail_code(reply)[0])
+    return None if text is None else _for_reader(package, "", text) or None
+
+
+def _door_read_fail(package: _Reply, reply: _Reply) -> dict[str, Any]:
+    """:func:`_record_read_fail` for a refusal of the door after the read *package*."""
+    text = _viewer_door(package, reply)
+    return _record_read_fail(reply) if text is None else _refusal(text, status=reply.status)
+
+
+async def _viewer_resend(pid: str, reply: _Reply) -> str | None:
+    """:func:`_viewer_door` for a resend by the request_id alone, which read no package. It reads
+    one only for a code of :data:`_VIEWER_DOOR` and an org on the flag."""
+    if reply.ok or _detail_code(reply)[0] not in _VIEWER_DOOR or not _app_roles():
+        return None
+    try:
+        return _viewer_door(await _get(_run_path(pid)), reply)
+    except _Refused:
+        return None
 
 
 _BAD_ARG: Any = object()
@@ -6989,7 +7128,7 @@ async def _read_records(pid: str, name: str, *, filter: Any, sort: Any, offset: 
             return _record_read_fail(package)
         declared = _action_id(package, uses)
         if declared is None:
-            return _refusal(_NO_LIST_ACTION.format(uses=uses))
+            return _refusal(_for_reader(package, _NO_LIST_ACTION, _VIEWER_NO_ACTION).format(uses=uses))
         body: dict[str, Any] = {"limit": size, "offset": start}
         if where is not None:
             body["filter"] = where
@@ -6999,7 +7138,7 @@ async def _read_records(pid: str, name: str, *, filter: Any, sort: Any, offset: 
     except _Refused as exc:
         return _refusal(str(exc))
     if not reply.ok:
-        return _record_read_fail(reply)
+        return _door_read_fail(package, reply)
     from acb_skills.untrusted import UntrustedFrame
 
     data = reply.data if isinstance(reply.data, dict) else {}
@@ -7152,14 +7291,14 @@ async def _one_record(pid: str, name: str, record_id: Any) -> dict[str, Any]:
             return _record_read_fail(package)
         declared = _plain_action(package, uses)
         if declared is None:
-            return _refusal(_NO_LIST_ACTION.format(uses=uses))
+            return _refusal(_for_reader(package, _NO_LIST_ACTION, _VIEWER_NO_ACTION).format(uses=uses))
         reply = await _send("POST", f"/studio/apps/{pid}/actions/{declared}", {"id": rid})
     except _Refused as exc:
         return _refusal(str(exc))
     if reply.status == 404:
         return _refusal(_NO_SUCH_RECORD, status=404)
     if not reply.ok:
-        return _record_read_fail(reply)
+        return _door_read_fail(package, reply)
     from acb_skills.untrusted import UntrustedFrame
 
     data = reply.data if isinstance(reply.data, dict) else {}
@@ -7231,13 +7370,14 @@ async def _record_totals(pid: str, name: str, filter: Any, measures: Any,
         declared = (_plain_action(package, uses)
                     or _plain_action(package, f"object:{name}.list"))
         if declared is None:
-            return _refusal(_NO_LIST_ACTION.format(uses=f"object:{name}.list"))
+            return _refusal(_for_reader(package, _NO_LIST_ACTION, _VIEWER_NO_ACTION).format(
+                uses=f"object:{name}.list"))
         body |= {k: v for k, v in (("measures", wanted), ("group_by", group)) if v is not None}
         reply = await _send("POST", f"/studio/apps/{pid}/actions/{declared}", body)
     except _Refused as exc:
         return _refusal(str(exc))
     if not reply.ok:
-        return _record_read_fail(reply)
+        return _door_read_fail(package, reply)
     from acb_skills.untrusted import UntrustedFrame
 
     data = reply.data if isinstance(reply.data, dict) else {}
@@ -7336,7 +7476,7 @@ async def _record_history(pid: str, name: str, record_id: str, after: Any,
             return _record_read_fail(package)
         declared = _action_id(package, uses)
         if declared is None:
-            return _refusal(_NO_HISTORY_ACTION.format(uses=uses))
+            return _refusal(_for_reader(package, _NO_HISTORY_ACTION, _VIEWER_NO_ACTION).format(uses=uses))
         # The body of the door: id, limit and, past the first page, after. Nothing else.
         body: dict[str, Any] = {"id": rid, "limit": size}
         if after:
@@ -7345,7 +7485,7 @@ async def _record_history(pid: str, name: str, record_id: str, after: Any,
     except _Refused as exc:
         return _refusal(str(exc))
     if not reply.ok:
-        return _record_read_fail(reply)
+        return _door_read_fail(package, reply)
     from acb_skills.untrusted import UntrustedFrame
 
     data = reply.data if isinstance(reply.data, dict) else {}
@@ -7431,7 +7571,7 @@ async def _record_runs(pid: str, name: str, record_id: str, after: Any,
             return _record_read_fail(package)
         declared = _action_id(package, uses)
         if declared is None:
-            return _refusal(_NO_RUNS_ACTION.format(uses=uses))
+            return _refusal(_for_reader(package, _NO_RUNS_ACTION, _VIEWER_NO_ACTION).format(uses=uses))
         # The body of the door: id, limit and, past the first page, after. Nothing else.
         body: dict[str, Any] = {"id": rid, "limit": size}
         if cursor_in:
@@ -7440,7 +7580,7 @@ async def _record_runs(pid: str, name: str, record_id: str, after: Any,
     except _Refused as exc:
         return _refusal(str(exc))
     if not reply.ok:
-        return _record_read_fail(reply)
+        return _door_read_fail(package, reply)
     from acb_skills.untrusted import UntrustedFrame
 
     data = reply.data if isinstance(reply.data, dict) else {}
@@ -7830,10 +7970,13 @@ async def _record_pdf(package_id: Any, object: Any, record_id: Any, pdf_field: A
             return {**_record_read_fail(package), "saved": False}
         declared = _plain_action(package, f"object:{name}.render")
         if declared is None:
-            return _not_saved(_NO_RENDER_ACTION.format(object=name))
+            return _not_saved(_for_reader(package, _NO_RENDER_ACTION, _VIEWER_NO_ACTION).format(
+                object=name, uses=f"object:{name}.render"))
         key, value = _ASK_MARKER
-        return _asked(await _send("POST", f"/studio/apps/{pid}/actions/{declared}?{key}={value}",
-                                  {"id": rec, "field": field}, miss=_ASK_MAYBE))
+        reply = await _send("POST", f"/studio/apps/{pid}/actions/{declared}?{key}={value}",
+                            {"id": rec, "field": field}, miss=_ASK_MAYBE)
+        said = _viewer_door(package, reply)
+        return _asked(reply) if said is None else _not_saved(said, reply, _detail_code(reply)[0])
     except _Refused as exc:
         return _not_saved(str(exc))
 
@@ -7889,7 +8032,7 @@ def _fields_problem(package: _Reply, name: str, verb: str,
         return None
     obj = next((o for o in found if isinstance(o, dict) and o.get("name") == name), None)
     if obj is None:
-        return WRITE_REFUSALS["object_missing"]
+        return _for_reader(package, WRITE_REFUSALS["object_missing"], _VIEWER_DOOR["object_missing"])
     data, fields = body.get("data"), obj.get("fields")
     if verb == "delete" or not isinstance(data, dict) or not isinstance(fields, list):
         return None
@@ -7992,6 +8135,9 @@ async def _resend_by_request(verb: str, rid: str, package_id: Any,
         sent = await _send("POST", f"/studio/apps/{subject}/actions/{stored}?request_id={rid}",
                            None, miss=_RESEND_MAYBE,
                            timeout=15.0 if pdf is None else RENDER_TIMEOUT)
+        said = await _viewer_resend(subject, sent)
+        if said is not None:
+            return _not_saved(said, sent, _detail_code(sent)[0])
     except _Refused as exc:
         return _not_saved(str(exc))
     return _resent(sent, verb, rid) if pdf is None else _rendered(sent, subject, pdf, rid)
@@ -8033,11 +8179,14 @@ def _write_target(package: _Reply, named_id: str, verb: str, name: str, *, ask: 
     uses = f"object:{name}.{verb}"
     if not named_id:
         found = next((a["id"] for a in _declared_actions(package) if a["uses"] == uses), None)
-        return (found, None) if found is not None else _NO_WRITE_ACTION.format(uses=uses)
+        return (found, None) if found is not None else _for_reader(
+            package, _NO_WRITE_ACTION, _VIEWER_NO_ACTION).format(uses=uses)
     named = _named_action(package, named_id)
     refused = _named_problem(named, named_id, verb, name)
-    if refused is not None or named is None:
-        return refused or _NO_NAMED_ACTION.format(action=named_id)
+    if named is None:
+        return _for_reader(package, _NO_NAMED_ACTION, _VIEWER_NO_NAMED).format(action=named_id)
+    if refused is not None:
+        return refused
     if ask and named["set"] is None and verb != "delete" and _json_arg(data, dict) is None:
         return _NO_DATA
     return named_id, named["set"]
@@ -8100,17 +8249,17 @@ async def _record_write(verb: str, package_id: Any, object: Any, request_id: Any
         if isinstance(target, str):
             return _not_saved(target)
         declared, declared_set = target
-        if rid is None:
-            wrong = _fields_problem(package, name, verb, _with_declared_set(body, declared_set))
-            if wrong is not None:
-                return _not_saved(wrong)
-            key, value = _ASK_MARKER
-            reply = await _send("POST", f"/studio/apps/{pid}/actions/{declared}?{key}={value}",
-                                body, miss=_ASK_MAYBE)
-        else:
-            # The resend sends NO body: the door runs the stored call.
-            reply = await _send("POST", f"/studio/apps/{pid}/actions/{declared}?request_id={rid}",
-                                None, miss=_RESEND_MAYBE)
+        wrong = None if rid else _fields_problem(
+            package, name, verb, _with_declared_set(body, declared_set))
+        if wrong is not None:
+            return _not_saved(wrong)
+        # The resend sends NO body: the door runs the stored call.
+        key, value = ("request_id", rid) if rid else _ASK_MARKER
+        reply = await _send("POST", f"/studio/apps/{pid}/actions/{declared}?{key}={value}",
+                            None if rid else body, miss=_RESEND_MAYBE if rid else _ASK_MAYBE)
+        said = _viewer_door(package, reply)
+        if said is not None:
+            return _not_saved(said, reply, _detail_code(reply)[0])
     except _Refused as exc:
         return _not_saved(str(exc))
     return _asked(reply) if rid is None else _resent(reply, verb, rid)
@@ -8283,7 +8432,7 @@ async def studio_app_read(
             return _record_read_fail(package)
         uses = next((a["uses"] for a in _declared_actions(package) if a["id"] == name), None)
         if uses is None:
-            return _refusal(_NO_DOOR_ACTION.format(action=name))
+            return _refusal(_for_reader(package, _NO_DOOR_ACTION, _VIEWER_NO_NAMED).format(action=name))
         ref = parse_uses(uses)
         # BRAIN-8a: a core read counts here too. The route checks its flag.
         door = ((door_op(ref.app, ref.op) or studio_read_op(ref.app, ref.op))
@@ -8297,7 +8446,8 @@ async def studio_app_read(
     if reply.status == 423:
         return _refusal(_PAUSED_TEXT, status=423)
     if not reply.ok:
-        return _door_refusal(reply)
+        said = _viewer_door(package, reply)
+        return _door_refusal(reply) if said is None else _refusal(said, status=reply.status)
     data = reply.data if isinstance(reply.data, dict) else {}
     wrapped = door_value(data.get("result"), frozenset(door.route.plain))
     if len(compact_json(wrapped)) > MAX_APP_READ_CHARS:
