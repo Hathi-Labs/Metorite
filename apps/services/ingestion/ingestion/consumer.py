@@ -65,8 +65,7 @@ swallows sink exceptions, so it could not even surface as ``cycle_failed``.
 Flag
 ----
 ``INGESTION_CONSUMER`` (default **off**) — read through ``consumer_enabled()``
-at call time, a verbatim mirror of
-``gateway/routes/whatsapp/scheduler.py::enrichment_enabled``.  Deliberately not
+at call time.  Deliberately not
 a ``Settings`` field: ``get_settings`` is ``@lru_cache(maxsize=1)``, which makes
 a per-call flag untestable.  Flipping it in an environment is an OWNER-GATE
 (``work_plan.md`` §6): it also cuts the receivers over from inline ``emit_event``
@@ -132,8 +131,7 @@ _client: aioredis.Redis | None = None
 def consumer_enabled(env: dict[str, str] | None = None) -> bool:
     """True when the ingestion consumer should run. Pure.
 
-    Mirrors ``whatsapp/scheduler.py::enrichment_enabled`` — ``os.environ`` is
-    read at call time so a test (and a receiver, per request) sees the current
+    ``os.environ`` is read at call time so a test (and a receiver, per request) sees the current
     value rather than one frozen in a cached ``Settings``.
     """
     src = env if env is not None else os.environ
