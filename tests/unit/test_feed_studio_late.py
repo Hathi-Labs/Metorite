@@ -104,7 +104,7 @@ def test_the_kind_is_in_each_place_a_feed_kind_must_be() -> None:
     assert feed_rank.group("record_late", {}, NOW, NOW.date()) == "needs_you"
     # MAX_KINDS is the count of the kinds, so a member can mute each one.
     assert "record_late" in shell_prefs.feed_kinds()
-    assert shell_prefs.MAX_KINDS == 43 == len(shell_prefs.feed_kinds())
+    assert shell_prefs.MAX_KINDS == 44 == len(shell_prefs.feed_kinds())
     ops = (_REPO / "deploy/gcp/ops_logs.py").read_text(encoding="utf-8")
     listed = re.search(r"FEED_SOURCES = .*?\{(.*?)\}", ops, re.S)
     assert listed is not None and '"studio_late"' in listed[1]

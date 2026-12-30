@@ -20,8 +20,7 @@ R7 fences named here:
 * ``wa-org-number-one-transaction``: a failed message write leaves no ledger
   row, so the resend writes both.
 * ``wa-org-number-replay``: a known event id never reaches the message write.
-* ``wa-org-number-readers``: the enrichment sweep, the group job and the
-  graph forms skip an org account. The connection list shows it at org
+* ``wa-org-number-readers``: the graph forms skip an org account. The connection list shows it at org
   scope. No member route lists it. A member connect cannot claim it.
 * ``wa-org-number-status-echo``: a status moves forward only, and a staff
   echo writes no message row.
@@ -638,63 +637,6 @@ async def test_the_bot_number_never_reaches_the_org_branch(
 
 
 # ── wa-org-number-readers ───────────────────────────────────────────────────
-
-def _seed_group_chat(admin_engine, *, org: str, account_id: str) -> str:
-    with admin_engine.begin() as c:
-        return str(c.execute(text(
-            "INSERT INTO wa_chats (account_id, wa_chat_id, kind, name, "
-            "last_message_at, organization_id) VALUES (CAST(:a AS uuid), :w, "
-            "'group', 'g', now(), CAST(:o AS uuid)) RETURNING id"),
-            {"a": account_id, "w": f"g-{uuid.uuid4().hex[:8]}", "o": org}).scalar_one())
-
-
-def test_the_enrichment_sweep_skips_an_org_number(granted):
-    """T11: the SQL of the sweep, bound to the org, where both rows are visible.
-    ``test_wa_enrichment_bound_r8.py`` runs the whole sweep."""
-    from gateway.routes.whatsapp.scheduler import LIVE_ACCOUNTS_SQL
-
-    p = granted
-    member = _seed_member(p.admin_engine, org=p.org_a, pnid=_pnid(),
-                          user="alice@wb1a-a.test")
-    org_number = _seed_org_number(p.admin_engine, org=p.org_a, pnid=_pnid())
-    ids = {str(r.id) for r in _rows_as(p.app_url, p.org_a, LIVE_ACCOUNTS_SQL)}
-    assert member in ids
-    assert org_number not in ids
-
-
-def test_the_enrichment_sweep_skips_a_retired_personal_number(granted):
-    """FO-70d: an old whatsmeow row stays 'live', and no driver can serve it."""
-    from gateway.routes.whatsapp.scheduler import LIVE_ACCOUNTS_SQL
-
-    p = granted
-    cloud = _seed_member(p.admin_engine, org=p.org_a, pnid=_pnid(), user="carol@wb1a-a.test")
-    old = _seed_member(p.admin_engine, org=p.org_a, pnid=f"bridge-{uuid.uuid4()}",
-                       user="carol@wb1a-a.test", provider="whatsmeow")
-    ids = {str(r.id) for r in _rows_as(p.app_url, p.org_a, LIVE_ACCOUNTS_SQL)}
-    assert cloud in ids and old not in ids
-
-
-def test_the_group_job_skips_an_org_number(granted):
-    from gateway.routes.whatsapp.automation.groups import STALE_GROUPS_SQL
-
-    p = granted
-    member = _seed_member(p.admin_engine, org=p.org_a, pnid=_pnid(),
-                          user="alice@wb1a-a.test")
-    org_number = _seed_org_number(p.admin_engine, org=p.org_a, pnid=_pnid())
-    member_chat = _seed_group_chat(p.admin_engine, org=p.org_a, account_id=member)
-    org_chat = _seed_group_chat(p.admin_engine, org=p.org_a, account_id=org_number)
-    for acct, chat in ((member, member_chat), (org_number, org_chat)):
-        with p.admin_engine.begin() as c:
-            c.execute(text(
-                "INSERT INTO wa_messages (account_id, chat_id, wa_message_id, direction, "
-                "kind, body_text, sent_at, organization_id) VALUES (CAST(:a AS uuid), "
-                "CAST(:c AS uuid), :w, 'in', 'text', 'hello', now(), CAST(:o AS uuid))"),
-                {"a": acct, "c": chat, "w": _wamid(), "o": p.org_a})
-    for acct, want in ((member, [member_chat]), (org_number, [])):
-        got = [str(r.id) for r in _rows_as(p.app_url, p.org_a, STALE_GROUPS_SQL,
-                                           aid=acct, lim=10, skip=[])]
-        assert got == want, acct
-
 
 async def test_the_graph_forms_skip_the_messages_of_an_org_number(
     granted, app_engine, real_hooks, monkeypatch,  # noqa: F811

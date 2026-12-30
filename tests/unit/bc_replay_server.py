@@ -3,7 +3,8 @@
 ``ReplayBc`` is the fake of ``bc_fake_server.py`` with one change: it answers
 each GET from the files that ``recorder/record_bc.py`` wrote. It matches the
 path as the reader sends it, and ``$skiptoken`` and ``$skip``, and nothing else of the
-query, because a recorded filter is scrubbed.
+query, because a recorded filter is scrubbed. Two calls can read one entity
+with two filters, so the answers of the call that runs now come first.
 
 ``replay`` runs each recorded tool call against it.
 """
@@ -32,6 +33,7 @@ from tally_bridge.bc.credentials import BcCredential  # noqa: E402
 from tally_bridge.bc.reader import BcClient  # noqa: E402
 from tally_bridge.bc.reader.client import canonical_path  # noqa: E402
 from tally_bridge.bc.tools import build_bc_server  # noqa: E402
+from tally_bridge.bc.tools import server as bc_server  # noqa: E402
 from tally_bridge.settings import Settings  # noqa: E402
 
 from tests.unit.bc_fake_server import KEY, USER, FakeBc  # noqa: E402
@@ -74,17 +76,21 @@ class ReplayBc(FakeBc):
 
     def use(self, folder: Path, label: str) -> ReplayBc:
         self.facts, documents = load(folder, label)
+        self.call = 0
         self.recorded: dict[tuple[bytes, str], dict[str, Any]] = {}
+        self.by_call: dict[tuple[int, tuple[bytes, str]], dict[str, Any]] = {}
         for document in documents:
             if document.get("variant"):  # the ``eq`` read is a fact, not a replay
                 continue
             path, _, query = document["request"].partition("?")
             self.recorded.setdefault(_key(path, query), document)
+            self.by_call.setdefault((document.get("call", -1), _key(path, query)), document)
         return self
 
     def _route(self, request: Request, raw_query: str) -> Response:
         raw_path = request.scope.get("raw_path", b"").decode("latin-1")
-        found = self.recorded.get(_key(raw_path, raw_query))
+        key = _key(raw_path, raw_query)
+        found = self.by_call.get((self.call, key)) or self.recorded.get(key)
         if found is None:
             return Response(status_code=404)
         body = found["body"]
@@ -101,7 +107,11 @@ class ReplayBc(FakeBc):
 
 async def replay(folder: Path, label: str) -> list[tuple[dict[str, Any], str, Any]]:
     """Each recorded tool call, run against the replay: the recorded call, the
-    code of now and the answer of now."""
+    code of now and the answer of now.
+
+    The scrub gives each number other digits, so the order of the rows is gone.
+    The order check ran in the recording itself, and the replay leaves it out."""
+    in_order, bc_server._in_order = bc_server._in_order, lambda keys: True
     fake = ReplayBc().use(folder, label)
     fake.start()
     try:
@@ -114,11 +124,13 @@ async def replay(folder: Path, label: str) -> list[tuple[dict[str, Any], str, An
         ).validate()
         server = build_bc_server(BcClient(settings, BcCredential(USER, KEY)), settings)
         out = []
-        for call in fake.facts["calls"]:
+        for n, call in enumerate(fake.facts["calls"]):
+            fake.call = n
             if call["variant"]:
                 continue
             code, answer = await _call(server, call["tool"], call["args"])
             out.append((call, code, answer))
         return out
     finally:
+        bc_server._in_order = in_order
         fake.stop()

@@ -63,6 +63,13 @@ export const CRM_FORMS_VIEW: CrmRailView = { id: "forms", label: "Forms", icon: 
  */
 export const CRM_PRODUCTS_VIEW: CrmRailView = { id: "products", label: "Products", icon: "PackageOpen" };
 
+/**
+ * The Sales map row (MAP-10, task 7112). It is NOT in `CRM_VIEWS`, because it
+ * shows only while `company_map` of `GET /crm/mode` is true. The rail draws it
+ * after Reports.
+ */
+export const CRM_SALES_MAP_VIEW: CrmRailView = { id: "sales-map", label: "Sales map", icon: "Network" };
+
 /** Every row the rail draws, settings last. */
 export const CRM_RAIL: readonly CrmRailView[] = [...CRM_VIEWS, CRM_SETTINGS_VIEW];
 
@@ -112,7 +119,7 @@ export function sourceSingular(
 
 /** The label of a view, for the phone bar's title and the list heading. */
 export function viewLabel(tab: CrmView["tab"], labels?: SourceLabels | null): string {
-  return sourcePlural(tab, labels) ?? [...CRM_RAIL, CRM_FORMS_VIEW, CRM_PRODUCTS_VIEW].find((v) => v.id === tab)?.label ?? "Deals";
+  return sourcePlural(tab, labels) ?? [...CRM_RAIL, CRM_FORMS_VIEW, CRM_PRODUCTS_VIEW, CRM_SALES_MAP_VIEW].find((v) => v.id === tab)?.label ?? "Deals";
 }
 
 /** The views of the rail, with the source's labels in place of the CRM's. */
