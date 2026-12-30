@@ -1467,11 +1467,11 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "studio-history": {
         "label": "AI Studio version history",
         "summary": (
-            "List the saved versions or the data backups of a Studio app, or restore one."
+            "List the saved versions or the data backups of a Studio app, restore one, or back up its data."
         ),
         "description": (
             "A tool pack: the tool that lists the saved versions of the draft of an app of the "
-            "member and restores one, and the tool that lists, restores and deletes the backups "
+            "member and restores one, and the tool that lists, makes, restores and deletes the backups "
             "of its records and files. A restore and a delete always show one card first. Only "
             "the restore of a backup changes the live app. A run loads a pack only where tool packs are on, so until "
             "then this switch has no effect."

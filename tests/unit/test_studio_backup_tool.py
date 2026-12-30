@@ -37,6 +37,7 @@ from acb_skills.untrusted import MARKER_LINE_RE
 from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
 from gateway.routes.studio.actions import NOT_FOUND
 from gateway.routes.studio.actions import router as studio_router
+from gateway.studio import data_backups
 
 MEMBER = "jane@acme.test"
 PID, BID, OLD = (str(uuid.uuid4()) for _ in range(3))
@@ -71,6 +72,9 @@ class Gateway:
         self.answers: list[tuple[int, Any]] = []
         self.prepared: Any = None
         self.hidden = False
+        #: S5b. The answers of the reads of one backup, first to last, and an act beside a write.
+        self.reads: list[Any] = []
+        self.on_write: Any = None
 
     def writes(self) -> list[tuple[str, str, Any, dict[str, str]]]:
         return [c for c in self.calls if c[0] != "GET"]
@@ -87,6 +91,8 @@ class Gateway:
         if self.hidden:
             return 404, {"detail": NOT_FOUND}
         if method != "GET":
+            if self.on_write is not None:
+                self.on_write()
             return self.answers.pop(0)
         if tail == "":
             return 200, {"package": {"id": PID, "name": "Claims", "live_version": 4, "manifest": {}}}
@@ -94,6 +100,9 @@ class Gateway:
             return 200, {"backups": self.rows, "can_restore": True}
         if tail.endswith("/prepared"):
             return 200, self.prepared
+        if self.reads:
+            got = self.reads.pop(0)
+            return got if isinstance(got, tuple) else (200, got)
         row = next((r for r in self.rows if tail == f"/backups/{r['backup_id']}"), None)
         if row is None:
             return 404, {"detail": {"code": "no_backup", "message": "x"}}
@@ -347,12 +356,135 @@ async def test_a_copy_that_failed_can_be_deleted(gw, card) -> None:
     assert "It holds no data" in card.shown[0]["context"]
 
 
-@pytest.mark.parametrize("act", ["list", "restore", "delete", "prepared"])
+@pytest.mark.parametrize("act", ["list", "make", "restore", "delete", "prepared"])
 async def test_each_404_is_one_sentence_and_shows_no_card(gw, card, act) -> None:
     gw.hidden = True
     out = await _call(act)
     assert out["status"] == 404 and card.shown == [] and gw.writes() == []
     assert _said(out) == (st._BKP_NOT_PREPARED if act == "prepared" else st._BKP_NOT_FOUND)
+
+
+def _started(state: str = "ready", **over: Any) -> tuple[int, Any]:
+    return 201, _backup(BID, reason="export", state=state, created=True, **over)
+
+
+def _exports(n: int, **over: Any) -> list[dict[str, Any]]:
+    """*n* unused exports, newest first. The oldest one holds 1 record."""
+    return [_backup(str(uuid.uuid4()), reason="export", used=False, created_at=f"2026-12-{28 - i}T08:05:00+00:00",
+                    counts={"record": n - i, "file": 0}, **over) for i in range(n)]
+
+
+def test_the_tool_knows_the_count_of_the_store() -> None:
+    assert st.KEEP_BACKUPS == data_backups.KEEP_UNUSED
+
+
+async def test_a_make_that_ends_nothing_starts_at_once(gw, card) -> None:
+    gw.rows, gw.answers = _exports(4), [_started()]
+    out = await _call("make", "")
+    assert out["ok"] is True and out["state"] == "ready" and out["backup_id"] == BID, out
+    assert out["holds"] == "12 records, 3 files, version 3" and st._BKP_MADE in out["note"]
+    assert "decision" not in out and "replaced" not in out and card.shown == []
+    ((method, path, body, headers),) = gw.writes()
+    assert (method, path, body) == ("POST", f"/studio/packages/{PID}/backups", None)
+    assert headers["X-Actor-Via"] == st.ACTOR_VIA
+
+
+async def test_a_make_that_ends_an_older_backup_asks_first(gw, card) -> None:
+    """Mutation: start the copy with no card -> red."""
+    gw.rows, gw.answers = _exports(5), [_started()]
+    oldest = gw.rows[-1]
+    gw.on_write = lambda: gw.rows.remove(oldest)
+    out = await _call("make", "")
+    (shown,) = card.shown
+    assert "2026-12-24 08:05 UTC" in shown["context"] and "1 record, 0 files" in shown["context"]
+    assert "2026-12-25" not in shown["context"] and st._BKP_WHY_OLD in shown["context"]
+    assert out["ok"] is True and out["decision"] == "approved", out
+    assert out["replaced"] == [{"made_at": "2026-12-24 08:05 UTC", "holds": "1 record, 0 files, version 3"}]
+
+
+@pytest.mark.parametrize(("answer", "channel", "decision"), [
+    (False, True, "stopped"), (ask_tools.REVISED, True, "revised"), (False, False, "no_card")])
+async def test_a_make_with_no_approval_makes_nothing(gw, card, answer, channel, decision) -> None:
+    gw.rows, card.answer, card.open = _exports(5), answer, channel
+    out = await _call("make", "")
+    assert out["ok"] is False and out["decision"] == decision and gw.writes() == []
+    assert st._BKP_KEPT["make"] in out["errors"][0]["message"]
+
+
+@pytest.mark.parametrize("over", [{"used": True}, {"reason": "before_restore"}, {"expires_at": None},
+                                  {"prepared_version": 9}, {"state": "failed"}])
+async def test_a_backup_that_the_store_keeps_is_not_counted(gw, card, over) -> None:
+    gw.rows, gw.answers = _exports(5), [_started()]
+    gw.rows[2].update(over)
+    assert (await _call("make", ""))["ok"] is True and card.shown == []
+
+
+async def test_a_chat_that_read_outside_mail_asks_before_a_make(gw, card, monkeypatch) -> None:
+    async def held(ctx=None) -> bool:
+        return True
+
+    monkeypatch.setattr(egress, "write_must_show_card", held)
+    gw.answers, card.answer = [_started()], False
+    out = await _call("make", "")
+    assert out["decision"] == "stopped" and len(card.shown) == 1 and gw.writes() == []
+
+
+async def test_a_make_reads_the_running_copy_and_starts_no_other(gw, card) -> None:
+    gw.answers = [_started("running", counts={})]
+    gw.reads = [_backup(state="running", counts={}), _backup()]
+    out = await _call("make", "")
+    assert out["state"] == "ready" and out["holds"] == "12 records, 3 files, version 3", out
+    assert len(gw.writes()) == 1 and gw.reads == []
+
+
+async def test_a_copy_that_ran_already_is_the_answer(gw, card) -> None:
+    """Five unused backups and a running copy: the start answers that copy, so no card asks."""
+    gw.rows = [_backup(BID, reason="export", state="running", counts={}), *_exports(5)]
+    gw.answers = [(201, _backup(BID, reason="export", state="ready", created=False))]
+    out = await _call("make", "")
+    assert out["ok"] is True and st._BKP_JOINED in out["note"] and card.shown == []
+
+
+async def test_a_long_copy_says_that_it_still_runs(gw, card, monkeypatch) -> None:
+    monkeypatch.setattr(st, "RESTORE_READ_SECONDS", 0.0)
+    gw.answers = [_started("running")]
+    out = await _call("make", "")
+    assert out["ok"] is True and out["state"] == "running" and out["note"] == st._BKP_COPIES
+
+
+@pytest.mark.parametrize(("failure", "words"), [
+    ("too_large", st._BKP_TOO_LARGE), ("timed_out", st._BKP_FAILED), ("stopped", st._BKP_FAILED)])
+async def test_a_copy_that_failed_says_why(gw, card, failure, words) -> None:
+    gw.answers = [_started("failed", failure=failure, counts={})]
+    out = await _call("make", "")
+    assert out["ok"] is False and out["state"] == "failed" and out["errors"][0]["message"] == words
+
+
+@pytest.mark.parametrize("status", [401, 404, 429, 503])
+async def test_a_failed_read_of_the_copy_never_says_that_none_was_made(gw, card, status) -> None:
+    gw.answers, gw.reads = [_started("running")], [(status, {"detail": "x"})]
+    out = await _call("make", "")
+    assert out["ok"] is False and out["errors"][0]["message"] == st._BKP_MAYBE["make"], out
+
+
+@pytest.mark.parametrize(("status", "words"), [(503, st._BKP_MAYBE["make"]), (409, "A restore of this app is running.")])
+async def test_a_start_that_is_refused_keeps_its_words(gw, card, status, words) -> None:
+    gw.answers = [(status, {"detail": {"code": "busy", "message": "A restore of this app is running."}})]
+    out = await _call("make", "")
+    assert out["ok"] is False and words in out["errors"][0]["message"], out
+
+
+async def test_a_backup_before_the_first_publish_says_that_it_cannot_come_back(gw, card) -> None:
+    gw.answers = [_started(app_version=None)]
+    assert st._BKP_UNPUBLISHED in (await _call("make", ""))["note"]
+
+
+async def test_a_storage_limit_that_ended_a_backup_is_in_the_answer(gw, card) -> None:
+    """No card can know it before the copy, so the answer says it."""
+    gw.rows, gw.answers = _exports(2), [_started()]
+    gw.on_write = lambda: gw.rows.pop()
+    out = await _call("make", "")
+    assert card.shown == [] and [r["made_at"] for r in out["replaced"]] == ["2026-12-27 08:05 UTC"]
 
 
 def _prepared(**over: Any) -> dict[str, Any]:
@@ -472,7 +604,7 @@ def test_no_act_publishes() -> None:
     source = "".join(inspect.getsource(fn) for name, fn in vars(st).items()
                      if name.startswith("_bkp_") or name == "studio_backups")
     assert "/restore" in source and "/publish" not in source
-    assert st.BACKUP_ACTS == ("list", "restore", "delete", "prepared")
+    assert st.BACKUP_ACTS == ("list", "make", "restore", "delete", "prepared")
 
 
 @pytest.mark.parametrize("kw", [{"act": "publish"}, {"act": "restore"}, {"act": "delete", "backup_id": "../x"},
@@ -486,6 +618,9 @@ async def test_a_bad_call_sends_nothing(gw, card, kw) -> None:
     ("which backups does my claims app have?", True), ("restore the backup of my claims app", True),
     ("bring back the records of the leave app", True), ("show my claims app backups", True),
     ("undo the restore of my claims app", True),
+    ("back up my claims app", True), ("make a backup of the leave app", True),
+    ("back up the records of my claims app first", True), ("back up my photos app", False),
+    ("the traffic can back up near the app office", False),
     ("bring back the records that the agent deleted from my claims app", True),
     ("restore the backup I made yesterday for my claims app", True),
     ("my phone app backup", False), ("recover deleted files from my Photos app", False),

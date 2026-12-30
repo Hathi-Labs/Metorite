@@ -13,6 +13,8 @@ Without the database every test here SKIPS, and the run reads green. A skip is n
   ``test_r8_a_save_or_a_publish_behind_the_card_restores_nothing`` goes red.
 * M2. ``backups._restore_opens``: read the reach at the live version, not at 0.
   ``test_r8_the_card_names_the_installs_that_move`` goes red.
+* M4. ``studio_tools._bkp_ends``: answer ``[]``.
+  ``test_r8_the_sixth_backup_asks_before_it_ends_the_oldest`` goes red.
 * M3. ``studio_tools._bkp_card``: send for any decision.
   ``test_r8_a_card_that_is_not_approved_changes_nothing`` goes red.
 """
@@ -91,7 +93,8 @@ class _Dispatch:
             fn = packages.get_package if tail is None else GETS[act] if bid else routes.list_backups
         else:
             self.writes.append((method, act))
-            fn = {"restore": routes.restore_backup, None: routes.delete_backup}[act]
+            fn = ({"restore": routes.restore_backup, None: routes.delete_backup}[act] if bid
+                  else routes.start_backup)
             if act:
                 kw["request"] = _Body(json)
         got = await backup._call(self.org, headers["X-User-Email"], fn, **kw)
@@ -168,6 +171,45 @@ def test_r8_mira_lists_restores_undoes_and_deletes(tool) -> None:
     assert undo["undo_backup_id"] not in [r["backup_id"] for r in _rows(last)]
     assert len(tool.card.shown) == 3 and st._BKP_DRAFT in tool.card.shown[0]
     assert st._BKP_ENDS_UNDO in tool.card.shown[2]
+
+
+def test_r8_mira_makes_a_backup_that_a_restore_can_use(tool) -> None:
+    """S5b. The copy changes no app and no record, and it brings a changed record back."""
+    async def go() -> Any:
+        mark = _state(tool.w)
+        made = await _call(tool, "make")
+        now = _state(tool.w)
+        await _update(tool.w, tool.w.r2, {"title": "Changed since"})
+        changed = _state(tool.w)
+        back = await _call(tool, "restore", made["backup_id"])
+        return mark, made, now, changed, back, _state(tool.w), await _call(tool)
+
+    mark, made, now, changed, back, end, listed = _run(tool.w, go)
+    assert made["ok"] is True and made["state"] == "ready" and "decision" not in made, made
+    assert _parts(now, *_DATA) == _parts(mark, *_DATA)
+    assert made["backup_id"] in [r["backup_id"] for r in _rows(listed)]
+    assert back["ok"] is True, back
+    assert _parts(changed, "records") != _parts(mark, "records") == _parts(end, "records")
+    assert len(tool.card.shown) == 1
+
+
+def test_r8_the_sixth_backup_asks_before_it_ends_the_oldest(tool) -> None:
+    async def go() -> Any:
+        made = [await _call(tool, "make") for _ in range(st.KEEP_BACKUPS)]
+        assert tool.card.shown == [] and all("replaced" not in m for m in made), made
+        full = [r["backup_id"] for r in _rows(await _call(tool))]
+        tool.card.answer = False
+        no = await _call(tool, "make")
+        kept = [r["backup_id"] for r in _rows(await _call(tool))]
+        tool.card.answer = True
+        yes = await _call(tool, "make")
+        return made, full, no, kept, yes, [r["backup_id"] for r in _rows(await _call(tool))]
+
+    made, full, no, kept, yes, left = _run(tool.w, go)
+    assert no["ok"] is False and no["decision"] == "stopped" and kept == full
+    assert yes["ok"] is True and yes["decision"] == "approved" and len(yes["replaced"]) == 1, yes
+    assert set(left) == {yes["backup_id"], *full} - {made[0]["backup_id"]}
+    assert len(tool.card.shown) == 2 and st._BKP_WHY_OLD in tool.card.shown[0]
 
 
 @pytest.mark.parametrize("act", ["restore", "delete"])
@@ -291,12 +333,12 @@ def test_r8_another_member_and_another_org_read_the_same_nothing(tool) -> None:
         mark, out = _state(tool.w), []
         for email, org in ((ANA, tool.w.a), (ZED, tool.w.b)):
             tool.me["email"], tool.dispatch.org = email, org
-            out += [await _call(tool, act, "" if act == "list" else bid) for act in st.BACKUP_ACTS]
+            out += [await _call(tool, act, "" if act in ("list", "make") else bid) for act in st.BACKUP_ACTS]
         return mark, out, _state(tool.w)
 
     mark, out, now = _run(tool.w, go)
     assert {o["status"] for o in out} == {404} and tool.card.shown == [] and now == mark
-    assert len({o["errors"][0]["message"] for o in out[:3] + out[4:7]}) == 1
+    assert len({o["errors"][0]["message"] for o in out[:4] + out[5:9]}) == 1
 
 
 def test_the_parts_that_a_restore_makes_equal_are_known() -> None:

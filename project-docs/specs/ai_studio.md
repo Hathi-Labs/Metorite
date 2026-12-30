@@ -1077,6 +1077,7 @@ Each slice is one rung of the ladder (D211), and its demo is a call of a real ou
 | S4 | 6510 | The owner preview with a real Claude Code on the local stack | None | S3c | Advisory. The owner approves it on task 6502 |
 | S3h | 6531 | BUILT, dark. A published field takes a new label, an added option, and required to optional, with no migration. Dark behind `STUDIO_DATA_MIGRATE_ORGS` | HIGH, it changes a live table definition | S2b | `tests/unit/test_studio_field_edits_r8.py` (new, R8): each safe change lands with each record as it was, and each other change is refused as today |
 | S5 | 6734 | BUILT 2026-12-26, dark until the owner adds the `TOOL_PACKS` line of `studio-history`. Mira's own tool for the Backups sheet: `studio_backups` in the dark pack `studio-history` | HIGH for the restore, it changes records | S3f | `tests/unit/test_studio_backup_tool.py` and its R8 twin `tests/unit/test_studio_backup_tool_r8.py`: nothing changes before the member approves the card |
+| S5b | 6981 | BUILT, dark with the pack `studio-history`. Mira makes a data backup: the act `make` of `studio_backups` | STANDARD | S5, S2b | `tests/unit/test_studio_backup_tool.py` and its R8 twin: a make copies the data, and it asks before it ends an older backup |
 
 #### The flags
 
@@ -1300,7 +1301,13 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
 5. **No tool presses.** The press of S3d stays an act of a person, so `studio_backups` never sends `POST .../publish`. The route reads a chat call as a person (`_acting_agent` is False), so only the tool holds this rule. `test_studio_backup_tool.py` fails when an act sends that route. The owner confirmed the rule on 2026-12-27 (answer 62e27de6, task 6734): "Only my press in Studio". So the row is a `member-only` exemption of `chat_parity.py`. `studio_request_approval` pays the row of the approval request.
 6. Each text of a person comes in one `UntrustedFrame` block. The words of a refusal of the server come with no frame, as in each other Studio tool. They can hold the label of a table of the member's own app. Each 404 gives one sentence. A status of 500 or more after a write says that the act may have worked, and to list the backups first.
 7. `DEBT_CEILING["studio"]` goes from 15 to 9: five rows have a tool, and the press is exempt. `dataBackups.ts` writes the full path of the restore and the delete, so the parity reader names each route.
-8. Check: `uv run pytest tests/unit/test_studio_backup_tool.py tests/unit/test_studio_backup_tool_r8.py tests/unit/test_chat_parity.py` on a database of `dev_db.sh`.
+8. **`make`** (S5b, task 6981) starts a backup with the POST of the page, and reads the copy until it is ready or failed. It changes no app and no record.
+   - It starts at once in a clear chat. A chat that read outside mail shows one card first, as each other write.
+   - An app keeps five unused backups (`KEEP_UNUSED`), so a new one ends the oldest. The act then shows one card, which names each backup that goes. A delete always asks, so this end asks too.
+   - The storage limit of the organization can also end an older backup, and no read knows that before the copy. So the answer names each backup that went (`replaced`).
+   - A copy that runs already is the answer. The tool then says that a change made after its start may not be in it.
+   - After 90 seconds the tool says that the copy still runs. A read that fails never says that no backup was made.
+9. Check: `uv run pytest tests/unit/test_studio_backup_tool.py tests/unit/test_studio_backup_tool_r8.py tests/unit/test_chat_parity.py` on a database of `dev_db.sh`.
 
 **What S3a-1 proves.** Each line is a test in `test_studio_data_backup_r8.py`, or in `test_mcp_edge_studio_export.py` for the tool.
 
