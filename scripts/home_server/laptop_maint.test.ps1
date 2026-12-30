@@ -94,7 +94,9 @@ Check (@($log)[-1] -match '^stalled: \d+ rows') 'the stalled report of this comm
 Check (-not ($log -match '^job\treaper')) 'it asks for no job that a Windows PC cannot have'
 python $code job sweep --dry --sha $head
 $last = (Get-Content -LiteralPath $Runs -Encoding UTF8)[-1] -split "`t"
-Check ($last[2] -eq 'sweep' -and $last[4] -eq 'ok') 'the sweep of this commit runs to its end as a dry run'
+$log = Get-Content -LiteralPath (Join-Path $State 'sweep.dry.log') -Encoding UTF8
+# With no gh token it knows no PR. So it keeps everything, says so, and ends with 1.
+Check ($last[2] -eq 'sweep' -and $last[4] -eq 'exit 1' -and ($log -match '^worktrees: 0 can go') -and ($log -match '^PR state: not known')) 'the sweep of this commit runs to its end, and keeps all when it cannot tell'
 python (Join-Path $PSScriptRoot 'laptop_maint_test.py')
 Check ($LASTEXITCODE -eq 0) 'the freeze rule and the removal work on Windows'
 Remove-Item Env:\METORITE_REPO
