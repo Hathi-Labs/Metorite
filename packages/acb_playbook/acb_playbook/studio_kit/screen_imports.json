@@ -127,7 +127,7 @@
       "needs": [
         "@fullcalendar/core"
       ],
-      "use": "import FullCalendar from \"@fullcalendar/react\", then pass plugins={[...]}."
+      "use": "import FullCalendar from \"@fullcalendar/react\", then pass plugins={[...]}. Leave url out of an event: use eventClick."
     },
     {
       "spec": "@fullcalendar/daygrid",
@@ -185,7 +185,7 @@
       "spec": "echarts",
       "version": "6.1.0",
       "needs": [],
-      "use": "Heatmap, gauge, sankey, treemap. import * as echarts from \"echarts\". Read colors with getComputedStyle."
+      "use": "Heatmap, gauge, sankey, treemap. import * as echarts from \"echarts\". Read colors with getComputedStyle. Set tooltip.renderMode \"richText\": HTML is unsafe."
     },
     {
       "spec": "konva",
