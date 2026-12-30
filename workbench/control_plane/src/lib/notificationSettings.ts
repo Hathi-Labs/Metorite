@@ -24,7 +24,7 @@ export const LINK_PATH = "/api/me/whatsapp-link";
 
 /** The groups of `gateway/reach/settings.py`, in its order. */
 export const GROUPS = [
-  { id: "email", label: "Email", hint: "Mail that needs your reply, and promises that are due" },
+  { id: "email", label: "Email", hint: "Mail that needs your reply, important mail, and promises that are due" },
   { id: "tasks", label: "Tasks", hint: "Due, late, unblocked and mentioned work" },
   { id: "calendar", label: "Calendar", hint: "The next block, overlaps and an overbooked day" },
   { id: "approvals", label: "Approvals and decisions", hint: "Things that wait for your yes" },
