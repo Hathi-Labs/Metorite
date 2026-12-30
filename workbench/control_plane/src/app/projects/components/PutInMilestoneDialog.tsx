@@ -8,7 +8,7 @@
  * A subtask of a normal task is named and left out. A task of another milestone
  * moves, and the toast names the milestone that it left.
  */
-import { useRef, useState } from "react";
+import { useState } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
@@ -18,7 +18,7 @@ import { SkeletonRows } from "@/components/ui/Skeleton";
 import { type PlanMilestone, type TaskRow, projectsApi } from "../lib/api";
 import { eligibleTasks, movedText, pickable, progressText } from "../lib/planView";
 import type { ExistingTask } from "./MilestoneDialog";
-import { planKey, usePlanUndo } from "./planActions";
+import { answeredKey, heldKey, usePlanUndo } from "./planActions";
 import { usePlanRead } from "./usePlanRead";
 
 export type PutTask = Pick<TaskRow, "id" | "title" | "parent_task_id" | "parent" | "project_id">;
@@ -42,8 +42,13 @@ export function PutInMilestoneDialog({
   const read = plan.data?.on ? plan.data.plan : null;
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const sent = useRef<{ home: string; key: string } | null>(null);
-  const announce = usePlanUndo();
+  const announce = usePlanUndo(onDone);
+  /** A move is in flight: nothing closes the dialog. */
+  const close = () => {
+    if (!busy) onClose();
+  };
+  // With no answer the app does not know the milestones, so it judges no task.
+  const unread = !read && (Boolean(plan.error) || plan.data?.on === false);
 
   const eligible = eligibleTasks(tasks, new Set((read?.milestones ?? []).map((m) => m.id)));
   const offered = read && projectId ? pickable(read.milestones, projectId) : [];
@@ -51,16 +56,16 @@ export function PutInMilestoneDialog({
 
   const put = async (milestone: PlanMilestone) => {
     if (!projectId || busy) return;
-    const key = sent.current?.home === milestone.id ? sent.current.key : planKey();
-    sent.current = { home: milestone.id, key };
+    const body = {
+      project_id: projectId,
+      milestones: [{ milestone_id: milestone.id, tasks: eligible.ids.map((task_id) => ({ task_id })) }],
+    };
+    const shape = JSON.stringify(body);
     setBusy(milestone.id);
     setError(null);
     try {
-      const result = await projectsApi.applyPlan({
-        project_id: projectId,
-        idempotency_key: key,
-        milestones: [{ milestone_id: milestone.id, tasks: eligible.ids.map((task_id) => ({ task_id })) }],
-      });
+      const result = await projectsApi.applyPlan({ ...body, idempotency_key: heldKey(shape) });
+      answeredKey(shape);
       announce(result.plan_id, movedText(result, milestone.title));
       onDone();
       onClose();
@@ -75,7 +80,7 @@ export function PutInMilestoneDialog({
   return (
     <Modal
       open
-      onClose={onClose}
+      onClose={close}
       title="Put in a milestone"
       description={
         one
@@ -92,7 +97,14 @@ export function PutInMilestoneDialog({
           <p className="text-muted-foreground">
             These tasks are in different projects. Choose tasks of one project.
           </p>
-        ) : plan.loading ? (
+        ) : unread ? (
+          <div role="alert" className="space-y-2 text-destructive" data-plan-unread="">
+            <p>Could not read the milestones. {plan.error}</p>
+            <Button variant="secondary" size="sm" icon="RefreshCw" onClick={plan.refresh}>
+              Try again
+            </Button>
+          </div>
+        ) : !read ? (
           <SkeletonRows count={3} label="Loading milestones" />
         ) : (
           <>
@@ -161,7 +173,7 @@ export function PutInMilestoneDialog({
         ) : null}
       </div>
       <div className="flex shrink-0 justify-end gap-2 border-t border-border px-3 py-2">
-        <Button variant="secondary" size="sm" onClick={onClose}>
+        <Button variant="secondary" size="sm" onClick={close} disabled={busy !== null}>
           Cancel
         </Button>
       </div>

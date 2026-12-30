@@ -23,15 +23,47 @@ export const MAX_PLAN_TASKS = 100;
 export type PlanProbe = { on: true; plan: PlanRead } | { on: false };
 
 /**
- * Read the plan of a node. A 404 means `PROJECTS_PLAN_VIEW_ORGS` does not hold
- * the org. Any other failure is thrown: the caller does not know, and an
- * unknown answer also hides every part.
+ * The words of the gateway's flag-off 404 (`plan_apply.require_plan_view`).
+ * The status alone is not a signal: a project that the member cannot see
+ * answers 404 too, with "Project not found". `planView.test.ts` pins both.
+ */
+export const FLAG_OFF_DETAIL = "Not Found";
+
+export function isFlagOff(err: unknown): boolean {
+  const e = err as { status?: number; detail?: unknown } | null;
+  return e?.status === 404 && e.detail === FLAG_OFF_DETAIL;
+}
+
+/** A node id and a cursor that name nothing. The probe needs no real ones. */
+export const PROBE_NODE = "00000000-0000-0000-0000-000000000000";
+export const PROBE_CURSOR = "flag";
+
+/**
+ * Whether the flag holds the org, with no SQL on the server. The gateway checks
+ * the flag first and the cursor next, before it opens a session. So a bad
+ * cursor answers 404 while the flag is off, and 422 while it is on.
+ */
+export async function readPlanFlag(read: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await read();
+    return true;
+  } catch (err) {
+    if (isFlagOff(err)) return false;
+    if ((err as { status?: number } | null)?.status === 422) return true;
+    throw err;
+  }
+}
+
+/**
+ * Read the plan of a node. Only the flag-off 404 means off. Any other failure
+ * is thrown: the caller does not know, and an unknown answer also hides every
+ * part.
  */
 export async function probePlan(read: () => Promise<PlanRead>): Promise<PlanProbe> {
   try {
     return { on: true, plan: await read() };
   } catch (err) {
-    if ((err as { status?: number } | null)?.status === 404) return { on: false };
+    if (isFlagOff(err)) return { on: false };
     throw err;
   }
 }
@@ -138,11 +170,61 @@ export function movedText(result: Pick<PlanApplyResult, "moved" | "unchanged" | 
   return from.length ? `${head} Moved from ${from.join(", ")}.` : head;
 }
 
-/** What an undo could not take back, or null when it took back everything. */
-export function undoLeftText(result: Pick<PlanUndoResult, "left" | "hidden">): string | null {
-  if (result.left.length === 0) return null;
+/**
+ * What the toast says after an undo. `hidden` counts the tasks of the plan that
+ * the member cannot see, whether the undo took them back or not.
+ */
+export function undoToast(
+  result: Pick<PlanUndoResult, "left" | "hidden">,
+): { variant: "success" | "error"; title: string } {
+  const unseen = result.hidden === 0
+    ? ""
+    : ` You cannot see ${tasksWord(result.hidden)} of this plan.`;
+  if (result.left.length === 0) return { variant: "success", title: `Undone.${unseen}` };
   const rows = result.left.map((row) => (row.title ? `${row.title}: ${row.message}` : row.message));
-  return `Some things stay. ${rows.join(" ")}`;
+  return { variant: "error", title: `Some things stay. ${rows.join(" ")}${unseen}` };
+}
+
+// ── The pages of the plan read ──────────────────────────────────────────────
+
+/** Pages that one walk for the open tasks may read. A page holds 50 tasks. */
+export const MAX_LOOSE_PAGES = 10;
+
+/**
+ * Read up to *pages* pages of the loose tasks. *from* is `undefined` for the
+ * first page, and a cursor for a later one. `null` means no page is left.
+ * *enough* stops the walk early.
+ */
+export async function walkPlanPages(
+  readPage: (cursor: string | null) => Promise<Pick<PlanRead, "tasks" | "next_cursor">>,
+  from: string | null | undefined,
+  pages: number,
+  enough: (rows: PlanRead["tasks"]) => boolean = () => false,
+): Promise<{ rows: PlanRead["tasks"]; next: string | null }> {
+  const rows: PlanRead["tasks"] = [];
+  let next = from;
+  for (let i = 0; i < pages && next !== null && !enough(rows); i += 1) {
+    const page = await readPage(next ?? null);
+    rows.push(...page.tasks);
+    next = page.next_cursor;
+  }
+  return { rows, next: next ?? null };
+}
+
+/**
+ * The open loose tasks of one project. The read orders by date, so old closed
+ * tasks come first. `cut` says that pages are left unread.
+ */
+export async function openLooseTasks(
+  readPage: (cursor: string | null) => Promise<Pick<PlanRead, "tasks" | "next_cursor">>,
+  projectId: string,
+): Promise<{ tasks: PlanRead["tasks"]; cut: boolean }> {
+  const isOpen = (t: PlanRead["tasks"][number]) =>
+    t.project_id === projectId && t.category !== "done" && t.category !== "cancelled";
+  const { rows, next } = await walkPlanPages(
+    readPage, undefined, MAX_LOOSE_PAGES, (all) => all.filter(isOpen).length >= MAX_PLAN_TASKS,
+  );
+  return { tasks: rows.filter(isOpen), cut: next !== null };
 }
 
 // ── The New milestone dialog ────────────────────────────────────────────────
@@ -203,10 +285,12 @@ export function draftErrors(draft: MilestoneDraft): DraftErrors {
 
 /** Where a refusal of the server shows. A sentence that names no field shows below. */
 export function serverField(message: string): DraftField {
-  if (/\bdate\b/i.test(message)) return "date";
-  if (/\bcheck/i.test(message)) return "checks";
-  if (/\boutcome\b/i.test(message)) return "outcome";
-  if (/\btasks?\b/i.test(message)) return "tasks";
+  // A refusal can quote a task title, and a title can hold any word.
+  const words = message.replace(/'.*'|“.*”|"[^"]*"/g, "").replace(/:[\s\S]*$/, "");
+  if (/\bdate\b/i.test(words)) return "date";
+  if (/\bcheck/i.test(words)) return "checks";
+  if (/\boutcome\b/i.test(words)) return "outcome";
+  if (/\btasks?\b/i.test(words)) return "tasks";
   return "form";
 }
 

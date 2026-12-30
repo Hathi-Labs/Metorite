@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { PlanMilestone, PlanRead } from "./api";
 import {
   EMPTY_MILESTONE, draftErrors, eligibleTasks, milestoneBody, miraDraft, movedText, pickable,
-  probePlan, progressPercent, progressText, serverField, splitMilestones, subProjectName, undoLeftText,
+  probePlan, progressPercent, progressText, serverField, splitMilestones, subProjectName, undoToast,
 } from "./planView";
 
 const milestone = (over: Partial<PlanMilestone>): PlanMilestone =>
@@ -12,8 +12,9 @@ const milestone = (over: Partial<PlanMilestone>): PlanMilestone =>
     slices: { done: 2, total: 3 }, hidden: 0, ...over }) as PlanMilestone;
 
 describe("the flag", () => {
-  it("reads a 404 as off and throws on any other failure", async () => {
-    expect(await probePlan(async () => { throw Object.assign(new Error("x"), { status: 404 }); })).toEqual({ on: false });
+  it("reads the flag-off 404 as off and throws on any other failure", async () => {
+    const off = () => Object.assign(new Error("x"), { status: 404, detail: "Not Found" });
+    expect(await probePlan(async () => { throw off(); })).toEqual({ on: false });
     await expect(probePlan(async () => { throw Object.assign(new Error("x"), { status: 500 }); })).rejects.toThrow();
     const plan = {} as PlanRead;
     expect(await probePlan(async () => plan)).toEqual({ on: true, plan });
@@ -69,10 +70,10 @@ describe("put in a milestone", () => {
     const moved = [{ moved_from: { id: "o", title: "Old" } }] as never;
     expect(movedText({ moved, unchanged: [], hidden: 0 }, "New")).toBe("Put 1 task in “New”. Moved from Old.");
     expect(movedText({ moved: [], unchanged: [], hidden: 0 }, "New")).toBe("Those tasks are in “New” already.");
-    expect(undoLeftText({ left: [], hidden: 0 })).toBeNull();
-    expect(undoLeftText({ left: [{ id: "1", title: "A", reason: "r", message: "It moved." }], hidden: 0 })).toBe(
-      "Some things stay. A: It moved.",
-    );
+    expect(undoToast({ left: [], hidden: 0 })).toEqual({ variant: "success", title: "Undone." });
+    expect(undoToast({ left: [{ id: "1", title: "A", reason: "r", message: "It moved." }], hidden: 0 })).toEqual({
+      variant: "error", title: "Some things stay. A: It moved.",
+    });
   });
 });
 

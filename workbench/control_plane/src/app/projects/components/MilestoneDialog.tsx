@@ -14,8 +14,10 @@ import Button from "@/components/ui/Button";
 import Checkbox from "@/components/ui/Checkbox";
 import Input from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
+import { SkeletonRows } from "@/components/ui/Skeleton";
+import { useCachedResource } from "@/lib/useCachedResource";
 
-import { type PlanApplyResult, projectsApi } from "../lib/api";
+import { projectsApi, projectsKey } from "../lib/api";
 import {
   DATE_LINE,
   type DraftErrors,
@@ -25,10 +27,10 @@ import {
   type MilestoneDraft,
   draftErrors,
   milestoneBody,
+  openLooseTasks,
   serverField,
 } from "../lib/planView";
-import { planKey, usePlanUndo } from "./planActions";
-import { usePlanRead } from "./usePlanRead";
+import { answeredKey, heldKey, usePlanUndo } from "./planActions";
 
 export interface ExistingTask {
   id: string;
@@ -116,7 +118,8 @@ export function MilestoneDialog({
   /** Tasks the member chose before, such as "New milestone from these". */
   initial?: readonly ExistingTask[];
   onClose: () => void;
-  onCreated: (result: PlanApplyResult) => void;
+  /** Read the screens again, after the create and after its undo. */
+  onCreated: () => void;
 }) {
   const [draft, setDraft] = useState<MilestoneDraft>({
     ...EMPTY_MILESTONE,
@@ -126,16 +129,18 @@ export function MilestoneDialog({
   const [errors, setErrors] = useState<DraftErrors>({});
   const [busy, setBusy] = useState(false);
   const nameRef = useRef<HTMLInputElement | null>(null);
-  const sent = useRef<{ body: string; key: string } | null>(null);
-  const announce = usePlanUndo();
+  const announce = usePlanUndo(onCreated);
+  /** A save is in flight: nothing closes the dialog. */
+  const close = () => {
+    if (!busy) onClose();
+  };
 
-  const plan = usePlanRead(projectId);
-  const loose =
-    plan.data?.on
-      ? plan.data.plan.tasks.filter(
-          (t) => t.project_id === projectId && t.category !== "done" && t.category !== "cancelled",
-        )
-      : [];
+  // Read only when "More" opens: it can take several pages.
+  const existing = useCachedResource(
+    more ? projectsKey(`nodes/${projectId}/plan-loose`) : null,
+    () => openLooseTasks((cursor) => projectsApi.projectPlan(projectId, cursor), projectId),
+  );
+  const loose = existing.data?.tasks ?? [];
   const choices: ExistingTask[] = [
     ...initial,
     ...loose.filter((t) => !initial.some((i) => i.id === t.id)),
@@ -156,13 +161,13 @@ export function MilestoneDialog({
     }
     const shape = JSON.stringify(milestoneBody(projectId, "", draft));
     // The same body again sends the same key, so a retry saves once.
-    const key = sent.current?.body === shape ? sent.current.key : planKey();
-    sent.current = { body: shape, key };
+    const key = heldKey(shape);
     setBusy(true);
     try {
       const result = await projectsApi.applyPlan(milestoneBody(projectId, key, draft));
+      answeredKey(shape);
       announce(result.plan_id, `Created “${draft.name.trim()}”.`);
-      onCreated(result);
+      onCreated();
       onClose();
     } catch (err) {
       const message = String((err as Error).message);
@@ -187,7 +192,7 @@ export function MilestoneDialog({
   return (
     <Modal
       open
-      onClose={onClose}
+      onClose={close}
       title="New milestone"
       description={MILESTONE_LINE}
       icon="Diamond"
@@ -266,6 +271,20 @@ export function MilestoneDialog({
 
           {more ? (
             <div className="space-y-3">
+              {existing.loading ? <SkeletonRows count={2} label="Loading your tasks" /> : null}
+              {!existing.data && existing.error ? (
+                <p role="alert" className="flex flex-wrap items-center gap-2 text-destructive">
+                  Could not read your tasks. {existing.error}
+                  <Button type="button" variant="secondary" size="sm" icon="RefreshCw" onClick={existing.refresh}>
+                    Try again
+                  </Button>
+                </p>
+              ) : null}
+              {existing.data?.cut ? (
+                <p className="text-muted-foreground" data-list-cut="">
+                  This list is cut. It does not hold every open task. Add the others after you create it.
+                </p>
+              ) : null}
               {choices.length ? (
                 <fieldset className="space-y-1">
                   <legend className="mb-1 font-medium text-foreground">Tasks you already have</legend>
@@ -324,7 +343,7 @@ export function MilestoneDialog({
           ) : null}
         </div>
         <div className="flex shrink-0 justify-end gap-2 border-t border-border px-3 py-2">
-          <Button type="button" variant="secondary" size="sm" onClick={onClose} disabled={busy}>
+          <Button type="button" variant="secondary" size="sm" onClick={close} disabled={busy}>
             Cancel
           </Button>
           <Button type="submit" size="sm" icon="Diamond" loading={busy}>

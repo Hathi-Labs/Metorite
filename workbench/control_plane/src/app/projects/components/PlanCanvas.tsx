@@ -10,7 +10,7 @@
  * The gateway computes each number and each state. This file only draws them.
  * A change from the task card drops the cached reads, so the tab reads again.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
 import { ControlLink } from "@/components/ControlLink";
@@ -24,7 +24,7 @@ import { SkeletonRows } from "@/components/ui/Skeleton";
 import { MILESTONE_STATES, milestoneStateAccent } from "@/lib/statusAccent";
 import { useCachedResource } from "@/lib/useCachedResource";
 
-import { type PlanMilestone, type PlanTaskRef, projectsApi, projectsKey } from "../lib/api";
+import { type PlanMilestone, type PlanRead, type PlanTaskRef, projectsApi, projectsKey } from "../lib/api";
 import { taskMeta } from "@/lib/taskCard";
 
 import { taskDeepLink } from "../lib/card";
@@ -35,6 +35,7 @@ import {
   progressText,
   splitMilestones,
   subProjectName,
+  walkPlanPages,
 } from "../lib/planView";
 import { isResolved } from "../lib/relations";
 import { laneFor } from "../lib/taskMenu";
@@ -130,15 +131,19 @@ function Row({
   );
 }
 
-/** The tick of a task, through the same door as each other tick. */
-function useTick(after: () => void) {
+/**
+ * The tick of a task, through the same door as each other tick. Each row is
+ * busy by itself. The writes run one after the other, because the question
+ * about open subtasks holds one caller at a time.
+ */
+export function useTick(after: () => void) {
   const toast = useToast();
   const taskUndo = useTaskUndo();
   const subtasks = useSubtaskComplete();
-  const [busy, setBusy] = useState<string | null>(null);
-  const tick = async (id: string, done: boolean) => {
-    if (busy) return;
-    setBusy(id);
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  const held = useRef(new Set<string>());
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const write = async (id: string, done: boolean) => {
     try {
       const task = await projectsApi.task(id);
       const lanes = (await projectsApi.statuses(task.project_id)).rows;
@@ -160,13 +165,80 @@ function useTick(after: () => void) {
     } catch (err) {
       toast.show({ variant: "error", title: String((err as Error).message) });
     } finally {
-      setBusy(null);
+      held.current.delete(id);
+      setBusy(new Set(held.current));
     }
+  };
+  const tick = (id: string, done: boolean): Promise<void> => {
+    if (held.current.has(id)) return queue.current;
+    held.current.add(id);
+    setBusy(new Set(held.current));
+    queue.current = queue.current.then(() => write(id, done));
+    return queue.current;
   };
   return { tick, busy, dialog: subtasks.dialog };
 }
 
 type Tick = ReturnType<typeof useTick>;
+
+function ReadFailed({ text, onRetry }: { text: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs text-destructive">
+      <span>{text}</span>
+      <Button size="sm" variant="secondary" icon="RefreshCw" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * The pages of "Other tasks" after the first one. A new first page reads them
+ * again, so a tick or a return to the window keeps them on screen.
+ */
+export function useMorePlanPages(projectId: string, plan: PlanRead | null) {
+  const pages = useRef(0);
+  const [extra, setExtra] = useState<{ rows: PlanTaskRef[]; next: string | null } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const toast = useToast();
+  const readPage = (cursor: string | null) => projectsApi.projectPlan(projectId, cursor);
+
+  useEffect(() => {
+    if (!plan || !pages.current) return;
+    let live = true;
+    void walkPlanPages(readPage, plan.next_cursor, pages.current)
+      .then((read) => {
+        if (live) setExtra(read);
+      })
+      // The rows on screen stay. The next read of the plan tries again.
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+    // `readPage` follows `projectId`, and a new project mounts a new canvas.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plan]);
+
+  const next = extra ? extra.next : (plan?.next_cursor ?? null);
+  const first = new Set((plan?.tasks ?? []).map((t) => t.id));
+  const rows = [...(plan?.tasks ?? []), ...(extra?.rows ?? []).filter((t) => !first.has(t.id))];
+
+  const loadMore = async () => {
+    if (!next) return;
+    setLoading(true);
+    try {
+      const page = await readPage(next);
+      pages.current += 1;
+      setExtra((held) => ({ rows: [...(held?.rows ?? []), ...page.tasks], next: page.next_cursor }));
+    } catch (err) {
+      toast.show({ variant: "error", title: String((err as Error).message) });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return { rows, next, loading, loadMore };
+}
 
 /** The header and the tasks of one milestone. */
 function Milestone({
@@ -191,6 +263,9 @@ function Milestone({
     () => projectsApi.statuses(m.project_id),
   );
   const rows = tasks.data?.rows ?? [];
+  const total = tasks.data?.total ?? 0;
+  // With no lanes the app does not know which task is done, so no tick works.
+  const lanesKnown = Boolean(lanes.data);
   const lane = new Map((lanes.data?.rows ?? []).map((s) => [s.id, s.category]));
   const state = m.state;
   const accent = milestoneStateAccent(state?.code);
@@ -237,7 +312,9 @@ function Milestone({
         <p className={`px-1 text-xs [overflow-wrap:anywhere] ${accent.text}`}>{state.line}</p>
       ) : null}
       <div className="overflow-hidden rounded-lg border border-border bg-card">
-        {tasks.loading ? (
+        {!tasks.data && tasks.error ? (
+          <ReadFailed text={`Could not read the tasks. ${tasks.error}`} onRetry={tasks.refresh} />
+        ) : !tasks.data || (!lanes.data && !lanes.error) ? (
           <SkeletonRows count={2} label={`Loading the tasks of ${m.title}`} className="p-2" />
         ) : (
           <ul>
@@ -250,8 +327,8 @@ function Milestone({
                   title={task.title}
                   done={done}
                   due={task.due_at ?? null}
-                  readOnly={readOnly}
-                  busy={tick.busy === task.id}
+                  readOnly={readOnly || !lanesKnown}
+                  busy={tick.busy.has(task.id)}
                   onTick={() => void tick.tick(task.id, done)}
                   onOpen={onOpen}
                 />
@@ -259,8 +336,19 @@ function Milestone({
             })}
           </ul>
         )}
+        {!lanes.data && lanes.error ? (
+          <ReadFailed
+            text={`Could not read the statuses, so you cannot tick a task here. ${lanes.error}`}
+            onRetry={lanes.refresh}
+          />
+        ) : null}
+        {total > rows.length ? (
+          <p className="px-3 py-2 text-xs text-muted-foreground" data-more-tasks="">
+            Showing {rows.length} of {total} tasks. Open the milestone to see the others.
+          </p>
+        ) : null}
         {readOnly ? (
-          rows.length === 0 && !tasks.loading ? (
+          rows.length === 0 && tasks.data ? (
             <p className="px-3 py-2 text-xs text-muted-foreground">No tasks.</p>
           ) : null
         ) : (
@@ -301,15 +389,8 @@ export function PlanCanvas({
   const plan = read.data?.on ? read.data.plan : null;
   const readOnly = archived || Boolean(plan?.archived);
   const [closedOpen, setClosedOpen] = useState(false);
-  // The pages after the first one, each tied to the read they came from.
-  const [loaded, setMore] = useState<{ of: unknown; rows: PlanTaskRef[]; next: string | null } | null>(null);
-  // A new first page drops the pages after it, so no row shows twice.
-  const more = loaded && loaded.of === plan ? loaded : null;
-  const [loadingMore, setLoadingMore] = useState(false);
-  const toast = useToast();
+  const more = useMorePlanPages(projectId, plan);
   const tick = useTick(() => void read.refresh());
-
-  const first = plan?.next_cursor ?? null;
 
   if (!plan) {
     if (read.error) {
@@ -326,26 +407,8 @@ export function PlanCanvas({
   }
 
   const { open, closed } = splitMilestones(plan.milestones);
-  const others = [...plan.tasks, ...(more?.rows ?? [])];
-  const next = more ? more.next : first;
+  const others = more.rows;
   const empty = plan.milestones.length === 0;
-
-  const loadMore = async () => {
-    if (!next) return;
-    setLoadingMore(true);
-    try {
-      const page = await projectsApi.projectPlan(projectId, next);
-      setMore((current) => ({
-        of: plan,
-        rows: [...(current?.of === plan ? current.rows : []), ...page.tasks],
-        next: page.next_cursor,
-      }));
-    } catch (err) {
-      toast.show({ variant: "error", title: String((err as Error).message) });
-    } finally {
-      setLoadingMore(false);
-    }
-  };
 
   return (
     <div className="space-y-5 p-3 pb-24 sm:p-4 sm:pb-24" data-plan="">
@@ -438,7 +501,7 @@ export function PlanCanvas({
                     done={done}
                     due={task.due_at}
                     readOnly={readOnly}
-                    busy={tick.busy === task.id}
+                    busy={tick.busy.has(task.id)}
                     onTick={() => void tick.tick(task.id, done)}
                     onOpen={onOpenTask}
                     onPut={() =>
@@ -457,8 +520,8 @@ export function PlanCanvas({
               })}
             </ul>
           </div>
-          {next ? (
-            <Button size="sm" variant="secondary" loading={loadingMore} onClick={() => void loadMore()}>
+          {more.next ? (
+            <Button size="sm" variant="secondary" loading={more.loading} onClick={() => void more.loadMore()}>
               Load more tasks
             </Button>
           ) : null}

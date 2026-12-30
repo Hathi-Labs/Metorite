@@ -89,6 +89,8 @@ interface Props {
   onMoveToProject?: () => void;
   /** EM-3 — open the milestone picker for this task. */
   onPutInMilestone?: () => void;
+  /** WS-39 EM-3. A new number reads the card again (`TaskBody.reread`). */
+  reread?: number;
   waitRequest?: number;
   /** AP-9c: the decision block took request `n`. The page drops it. */
   onWaitTaken?: (n: number) => void;
@@ -198,6 +200,7 @@ export function TaskPanel({
   personalTask,
   onMoveToProject,
   onPutInMilestone,
+  reread,
   waitRequest,
   onWaitTaken,
   actions,
@@ -514,6 +517,7 @@ export function TaskPanel({
         task={task}
         statuses={statuses}
         onChanged={onChanged}
+        reread={reread}
         onRunGone={(id, g) => setGone({ id, gone: g })}
         onRunStopped={(id, s) => setStopped({ id, stopped: s })}
         onRunSilent={(id, s) => setSilent({ id, silent: s })}

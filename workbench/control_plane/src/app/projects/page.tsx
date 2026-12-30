@@ -102,8 +102,7 @@ import { LENS_LABEL as AGENTS_LENS_LABEL } from "./lib/agentsAtWork";
 import { projectSummary } from "./lib/projectSummary";
 import { arriveAt, backLabel, EMPTY_TRAIL, pushStep, stepBack, type Trail } from "./lib/taskTrail";
 import { isEpicTask } from "./lib/taskEpic";
-import { askMilestoneFlag } from "./lib/milestoneProbe";
-import { useMilestoneFlag } from "@/lib/planFlag";
+import { useMilestoneProbe } from "./lib/milestoneProbe";
 import { taskRef } from "./lib/card";
 import { NeedsAttentionList } from "./components/NeedsAttentionList";
 import { type AttentionPage, LENS_LABEL, badgeText } from "./lib/needsAttention";
@@ -1378,12 +1377,14 @@ function ProjectsWorkspace() {
    * It asks at once, so My tasks and the settings read the right word before
    * a member opens a project. While off, no Plan tab, New menu or new word.
    */
-  const planOn = useMilestoneFlag();
-  useEffect(() => {
-    void askMilestoneFlag();
-  }, [selected?.id]);
+  const planOn = useMilestoneProbe(true);
   /** The task composer that the New menu's "Task" opens. */
-  const [composing, setComposing] = useState(false);
+  /** The task box of the New menu. It holds the view that opened it, so a
+   *  change of project or canvas closes it. `"new"` takes the next view. */
+  const [composeAt, setComposeAt] = useState<string | null>(null);
+  const composerRef = useRef<HTMLInputElement | null>(null);
+  /** WS-39 EM-3 — a new number makes the open card read again. */
+  const [planNonce, setPlanNonce] = useState(0);
   /** WS-39 EM-3 — the New milestone dialog, and "Put in a milestone". */
   const [newMilestone, setNewMilestone] = useState<{ projectId: string; initial: ExistingTask[] } | null>(null);
   const [puttingTasks, setPuttingTasks] = useState<PutTask[] | null>(null);
@@ -5332,6 +5333,37 @@ function ProjectsWorkspace() {
     [selected, selectedLevel, mode, app, filters, openTask, picked, myTasks],
   );
   useAssistantFacts(assistantFacts);
+  // The box of New > Task closes when the view under it changes, and it never
+  // shows on an archived project.
+  const composeView = `${selected?.id}|${app}|${mode}|${agentsOpen}`;
+  const composeNow = archiveBarNow || composeAt === null ? null
+    : composeAt === "new" ? composeView
+    : composeAt === composeView ? composeAt : null;
+  if (composeNow !== composeAt) {
+    setComposeAt(composeNow);
+    if (composeNow === null) setNewTask("");
+  }
+  const composing = composeNow !== null;
+  const closeComposer = () => {
+    setComposeAt(null);
+    setNewTask("");
+    // Focus returns to the button that opened the box.
+    document.querySelector<HTMLElement>("[data-new-menu]")?.focus();
+  };
+  /** An archived project takes no write. */
+  const planActs = planOn && !archiveBarNow;
+  /** Read each screen again after a plan write or its undo. The undo can land
+   *  on another view, so the ref holds what is on screen now. */
+  const planChangedRef = useRef<() => void>(() => {});
+  planChangedRef.current = () => {
+    if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
+    else if (isMyWorkId(app)) void useTaskStore.getState().reloadItems();
+    else void refreshRef.current();
+    setTreeKey((k) => k + 1);
+    setPlanNonce((n) => n + 1);
+  };
+  const planChanged = useCallback(() => planChangedRef.current(), []);
+
   if (loading) return renderState("loading", LOADING_COPY, "page");
 
   // ── The parts both layouts render ────────────────────────────────────────
@@ -5395,7 +5427,9 @@ function ProjectsWorkspace() {
           onTask={() => {
             setAttentionFor(null);
             setAgentsOpen(false);
-            setComposing(true);
+            setComposeAt("new");
+            // A second "Task" finds the box open, so the caret goes to it.
+            requestAnimationFrame(() => composerRef.current?.focus());
           }}
           onMilestone={() => setNewMilestone({ projectId: selected.id, initial: [] })}
           onMira={ONE_ASSISTANT ? () => askMira(selected) : undefined}
@@ -6125,7 +6159,7 @@ function ProjectsWorkspace() {
             setMergingTasks([...picked]);
           }}
           onAskAgent={agentRunsOn ? () => setAskingTasks([...picked]) : undefined}
-          onPutInMilestone={planOn ? () => putInMilestone([...picked]) : undefined}
+          onPutInMilestone={planActs ? () => putInMilestone([...picked]) : undefined}
         />
       ) : null}
 
@@ -6162,17 +6196,16 @@ function ProjectsWorkspace() {
               </button>
             </p>
           ) : null}
+          <div className="flex items-center gap-1">
           <input
+            ref={composerRef}
             // The New menu's "Task" opens the box with the caret in it.
             key={composing ? "composing" : "always"}
             autoFocus={composing}
             onKeyDown={(e) => {
               if (e.key !== "Escape" || !composing) return;
               e.stopPropagation();
-              setComposing(false);
-              setNewTask("");
-              // Focus returns to the button that opened the box.
-              document.querySelector<HTMLElement>("[data-new-menu]")?.focus();
+              closeComposer();
             }}
             value={newTask}
             onChange={(e) => setNewTask(e.target.value)}
@@ -6184,6 +6217,18 @@ function ProjectsWorkspace() {
             aria-label="New task title"
             className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
           />
+          {composing ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              icon="X"
+              aria-label="Close the new task box"
+              onClick={closeComposer}
+              data-close-composer=""
+            />
+          ) : null}
+          </div>
         </form>
       ) : null}
 
@@ -6238,6 +6283,7 @@ function ProjectsWorkspace() {
             )
           ) : mode === "plan" ? (
             <PlanCanvas
+              key={selected.id}
               projectId={selected.id}
               projectName={projectName}
               archived={Boolean(archiveBarNow)}
@@ -6418,7 +6464,7 @@ function ProjectsWorkspace() {
                 setMergingTasks([taskId]);
               }}
               onAskAgent={agentRunsOn ? (taskId) => setAskingTasks([taskId]) : undefined}
-              onPutInMilestone={planOn ? (taskId) => putInMilestone([taskId]) : undefined}
+              onPutInMilestone={planActs ? (taskId) => putInMilestone([taskId]) : undefined}
               onWaitOnSomeone={
                 waitOn
                   ? (taskId) => {
@@ -6593,10 +6639,11 @@ function ProjectsWorkspace() {
         setMovingTasks([openTask.id]);
       }}
       onPutInMilestone={
-        planOn && !isEpicTask(openTask, taskTypes)
+        planActs && !isEpicTask(openTask, taskTypes)
           ? () => putInMilestone([openTask.id])
           : undefined
       }
+      reread={planNonce}
       waitRequest={waitFor && waitFor.taskId === openTask.id ? waitFor.n : 0}
       onWaitTaken={takeWait}
       statuses={panelStatuses}
@@ -6670,7 +6717,7 @@ function ProjectsWorkspace() {
           onClose={() => setNewMilestone(null)}
           onCreated={() => {
             setPicked(new Set());
-            void refreshRef.current();
+            planChanged();
           }}
         />
       ) : null}
@@ -6681,7 +6728,7 @@ function ProjectsWorkspace() {
           onClose={() => setPuttingTasks(null)}
           onDone={() => {
             setPicked(new Set());
-            void refreshRef.current();
+            planChanged();
           }}
           onNew={(projectId, initial) => {
             setPuttingTasks(null);

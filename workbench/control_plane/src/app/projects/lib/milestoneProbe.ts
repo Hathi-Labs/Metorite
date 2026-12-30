@@ -1,43 +1,35 @@
 "use client";
 
 /**
- * Ask once per page load whether the milestone words are on (WS-39 EM-3).
+ * Ask whether the milestone words are on (WS-39 EM-3).
  *
  * The words must be right before a member opens a project: My tasks, the
  * settings of types and a chat card all write one. So the Projects page and
- * the chat trail ask here. The answer is one plan read of the first node of
- * the tree, and a 404 means the flag is off. A failure keeps today's word and
- * lets the next caller ask again.
+ * the chat trail ask here. The answer goes through the one read cache, so one
+ * request serves every caller, and a change of member or org asks again. The
+ * request costs the server no SQL (`readPlanFlag`). A failure keeps today's
+ * word.
  */
 import { useEffect } from "react";
 
 import { setMilestoneFlag, useMilestoneFlag } from "@/lib/planFlag";
+import { useCachedResource } from "@/lib/useCachedResource";
 
 import { projectsApi } from "./api";
-import { probePlan } from "./planView";
+import { PROBE_CURSOR, PROBE_NODE, readPlanFlag } from "./planView";
 
-let asked: Promise<void> | null = null;
+/** Not under `projects/`: a write of a task must not ask again. */
+export const FLAG_KEY = "milestone-flag";
 
-export function askMilestoneFlag(): Promise<void> {
-  asked ??= (async () => {
-    try {
-      const node = (await projectsApi.tree()).rows[0]?.id;
-      if (!node) {
-        asked = null;
-        return;
-      }
-      setMilestoneFlag((await probePlan(() => projectsApi.projectPlan(node))).on);
-    } catch {
-      asked = null;
-    }
-  })();
-  return asked;
+export async function askPlanFlag(): Promise<{ on: boolean }> {
+  return { on: await readPlanFlag(() => projectsApi.projectPlan(PROBE_NODE, PROBE_CURSOR)) };
 }
 
 /** The flag, and the question when *wanted*. */
 export function useMilestoneProbe(wanted: boolean): boolean {
+  const { data } = useCachedResource(wanted ? FLAG_KEY : null, askPlanFlag);
   useEffect(() => {
-    if (wanted) void askMilestoneFlag();
-  }, [wanted]);
+    if (data) setMilestoneFlag(data.on);
+  }, [data]);
   return useMilestoneFlag();
 }

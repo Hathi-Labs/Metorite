@@ -10,6 +10,8 @@
  */
 import { useSyncExternalStore } from "react";
 
+import { onClear } from "./dataCache";
+
 let on = false;
 const listeners = new Set<() => void>();
 
@@ -22,6 +24,10 @@ export function setMilestoneFlag(next: boolean): void {
   on = next;
   for (const listener of listeners) listener();
 }
+
+// The answer is one org's. A sign-out or a change of member or org clears it,
+// at the same moment as the read cache (`bindIdentity`).
+onClear(() => setMilestoneFlag(false));
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);

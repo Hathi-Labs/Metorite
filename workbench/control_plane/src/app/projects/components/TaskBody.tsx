@@ -126,6 +126,9 @@ export interface TaskBodyProps {
   task: TaskRow;
   statuses: StatusRow[];
   onChanged: (task: TaskRow) => void;
+  /** WS-39 EM-3. A new number asks the card to read the task and its related
+   *  tasks again, after a plan write or its undo. */
+  reread?: number;
   /** SW-121e3. Nobody can answer the open question of the run. Optional. */
   onRunGone?: (taskId: string, gone: boolean) => void;
   /** FORGE-10c. The agent of the run stopped before it finished, for the panel's pill. */
@@ -379,6 +382,7 @@ export function TaskBody({
   task,
   statuses,
   onChanged,
+  reread = 0,
   onRunGone,
   onRunStopped,
   onRunSilent,
@@ -808,6 +812,25 @@ export function TaskBody({
     }
     onChanged(fresh);
   }
+
+  // WS-39 EM-3 — a plan write or its undo changed tasks around this one. Read
+  // the task, its roll-up and its related tasks again. The body stays mounted,
+  // so a half-typed comment stays.
+  const readAt = useRef(reread);
+  useEffect(() => {
+    if (readAt.current === reread) return;
+    readAt.current = reread;
+    setRelationsKey((k) => k + 1);
+    void projectsApi
+      .task(task.id)
+      .then((fresh) => {
+        setRollup(fresh.rollup ?? null);
+        onChanged(fresh);
+      })
+      .catch((err: Error) => setError(String(err.message)));
+    // Only a new `reread` asks. `task` and `onChanged` are the current ones.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reread]);
 
   /** The two streams again, and not the task: an agent write (EA-12c). */
   async function reloadStreams() {
