@@ -239,8 +239,6 @@ export type ButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "c
    * two conflicting answers to "what kind of control is this".
    */
   selected?: boolean;
-  /** The button element, for a caller that gives the focus back to it. */
-  ref?: React.Ref<HTMLButtonElement>;
   /**
    * Draw the control as a LINK: a Next `<Link href>` with the same classes,
    * so a link act wears the variant, the state layer and the house focus

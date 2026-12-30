@@ -131,29 +131,30 @@ function MoreButton({
   label,
   open,
   onOpen,
-  buttonRef,
+  boxRef,
 }: {
   label: string;
   open: boolean;
   onOpen: (at: { x: number; y: number }) => void;
-  buttonRef: React.RefObject<HTMLButtonElement | null>;
+  /** The box of the button. The shared `Button` takes no ref (it is in the Studio kit). */
+  boxRef: React.RefObject<HTMLSpanElement | null>;
 }) {
   return (
-    <Button
-      ref={buttonRef}
-      variant="ghost"
-      size="icon-xs"
-      icon="MoreHorizontal"
-      className="shrink-0"
-      aria-label={label}
-      title={label}
-      aria-haspopup="menu"
-      aria-expanded={open}
-      onClick={(event) => {
-        const box = event.currentTarget.getBoundingClientRect();
-        onOpen({ x: box.left, y: box.bottom + 4 });
-      }}
-    />
+    <span ref={boxRef} className="inline-flex shrink-0">
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        icon="MoreHorizontal"
+        aria-label={label}
+        title={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={(event) => {
+          const box = event.currentTarget.getBoundingClientRect();
+          onOpen({ x: box.left, y: box.bottom + 4 });
+        }}
+      />
+    </span>
   );
 }
 
@@ -175,7 +176,7 @@ export function TaskCardMenu({
   onDeleted: () => void;
 }) {
   const [at, setAt] = useState<At>(null);
-  const button = useRef<HTMLButtonElement | null>(null);
+  const box = useRef<HTMLSpanElement | null>(null);
   const copyLink = useCopyLink();
   const removal = useTaskDelete(onDeleted);
 
@@ -199,13 +200,13 @@ export function TaskCardMenu({
 
   return (
     <>
-      <MoreButton label="More for this task" open={at !== null} onOpen={setAt} buttonRef={button} />
+      <MoreButton label="More for this task" open={at !== null} onOpen={setAt} boxRef={box} />
       <Popup
         at={at}
         items={items}
         onClose={() => {
           setAt(null);
-          button.current?.focus();
+          box.current?.querySelector("button")?.focus();
         }}
       />
       {removal.dialog}
@@ -238,7 +239,7 @@ export function SubtaskRowMenu({
 }) {
   const [at, setAt] = useState<At>(null);
   const [full, setFull] = useState<TaskRow | null>(null);
-  const button = useRef<HTMLButtonElement | null>(null);
+  const box = useRef<HTMLSpanElement | null>(null);
   const toast = useToast();
   const taskUndo = useTaskUndo();
   const subtaskComplete = useSubtaskComplete();
@@ -316,14 +317,14 @@ export function SubtaskRowMenu({
         label={`More for ${child.title}`}
         open={at !== null}
         onOpen={openAt}
-        buttonRef={button}
+        boxRef={box}
       />
       <Popup
         at={at}
         items={items}
         onClose={() => {
           setAt(null);
-          button.current?.focus();
+          box.current?.querySelector("button")?.focus();
         }}
       />
       {removal.dialog}
