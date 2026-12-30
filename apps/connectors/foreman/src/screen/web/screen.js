@@ -43,8 +43,8 @@ const held = {};
 function asker(name, text, look = 'btn') {
   if (!IN_APP || !ASKS.includes(name)) return null;
   const b = el('button', look, text); b.type = 'button'; b.dataset.key = `ask-${name}`;
-  const hold = () => { const left = (held[name] || 0) - Date.now(); if (left > 0) { b.disabled = true; setTimeout(() => { b.disabled = false; }, left); } };
-  b.onclick = () => { held[name] = Date.now() + 3000; hold(); location.href = `foreman-ask:${name}`; };
+  const hold = () => { const left = (held[name] || 0) - performance.now(); if (left > 0) { b.disabled = true; setTimeout(() => { b.disabled = false; }, left); } };
+  b.onclick = () => { held[name] = performance.now() + 3000; hold(); location.href = `foreman-ask:${name}`; };
   hold();
   return b;
 }

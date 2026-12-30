@@ -155,7 +155,7 @@ export async function main(argv) {
           if (values.plan) {
             const folder = folderToShow(rest[0]);
             const name = await projectName(reader, want.projectId);
-            out({ folder, label: want.label, project: { id: want.projectId, name }, commands: commandsAllowed(folder) }, `Foreman would allow ${folder} for the project "${name}". Nothing changed.`);
+            out({ folder, label: want.label, project: { id: want.projectId, name }, commands: commandsAllowed(folder), inside: allowedAround(folder).inside }, `Foreman would allow ${folder} for the project "${name}". Nothing changed.`);
             return 0;
           }
           const { organizationId } = await whoIs(reader);
