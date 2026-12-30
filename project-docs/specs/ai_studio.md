@@ -3036,7 +3036,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | An app is large | More than 128 KiB of manifest, or more than 1 MiB of files, or the same weight of both |
 | Memory and CPU time of one check | 320 MiB and 12 s, on Linux. The largest legal app needs at most 128 MiB |
 | Deadline of one check | 20 s, and then the gateway kills the child |
-| Checks at the same time | 1 for each organization, and 3 for all of them. The gateway and the orchestrator each hold their own 3 |
+| Checks at the same time | 1 for each organization, and 3 for each process. On production the orchestrator runs in the gateway process, so 3 is the total |
 | Wait for a slot | 15 s, with at most 4 waiting checks for each organization |
 | All checks of one save or publish | 45 s, with each wait for a slot |
 | One write | 5 s of wait for a lock, and 30 s for a statement |
