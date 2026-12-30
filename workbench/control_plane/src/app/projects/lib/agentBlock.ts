@@ -170,19 +170,37 @@ export function placeGroups<P extends PickPlace>(
 }
 
 /**
- * The first choice: the last place of this member on this project if it is
- * still offered, else the first place that starts now, else the first one.
+ * The first choice. A place that the member picked on this screen always wins.
+ * Then the last place of this member on this project, when it starts now or is
+ * a cloud place. Then the first place that starts now. Then the last place,
+ * and then the first one. So an old sign-in, where a press starts nothing, never
+ * hides a computer that starts now (task 7309).
  * CLD-3b: a cloud place is the first choice only when there is no connection.
  */
-export function chooseStart<P extends PickPlace>(places: readonly P[], lastKey?: string | null): P | null {
+export function chooseStart<P extends PickPlace>(
+  places: readonly P[],
+  lastKey?: string | null,
+  pickedKey?: string | null,
+): P | null {
+  const picked = pickedKey ? places.find((p) => pickKey(p) === pickedKey) : undefined;
+  if (picked) return picked;
   const last = lastKey ? places.find((p) => pickKey(p) === lastKey) : undefined;
+  if (last && (last.starts === "now" || isCloudPlace(last))) return last;
   return (
-    last ??
     places.find((p) => p.starts === "now") ??
+    last ??
     places.find((p) => !isCloudPlace(p)) ??
     places[0] ??
     null
   );
+}
+
+/**
+ * The program that a member opens, from the name of a sign-in: "Claude Code,
+ * signed in 21 Nov 2026" gives "Claude Code". The date tells nobody what to open.
+ */
+export function openNameOf(name: string): string {
+  return name.replace(/, signed in [^,]*$/, "") || name;
 }
 
 /* ── The last machine of a member, for each project ─────────────────────── */
@@ -292,13 +310,17 @@ export function placeOfConnection(
  * The name of the machine of a session: its place when the connection is
  * known (`placeOfConnection`), else the machine that the agent reported, else
  * the box. Null when nothing names one.
+ *
+ * A place that waits until the member opens it is a sign-in of a program, and
+ * its name is the program ("Claude Code"). It is no machine, so it never
+ * answers "which computer?" (task 7309).
  */
 export function machineNameOf(
   run: Pick<AgentRun, "connection_id" | "agent_host" | "box">,
   places: readonly BlockPlace[] | null | undefined,
 ): string | null {
   const place = placeOfConnection(places, run.connection_id);
-  if (place) return place.name;
+  if (place && place.starts !== "when_open") return place.name;
   return placeText(run.agent_host) ?? placeText(run.box) ?? null;
 }
 

@@ -42,6 +42,7 @@ import { type Handoff, cloudPrompt, handOff } from "../lib/cloudHandoff";
 import { AgentBlockFrame } from "./AgentBlockFrame";
 import { AgentBlockHead } from "./AgentBlockHead";
 import { PlaceLine, PlaceList } from "./AgentPlacePick";
+import { StartNote } from "./AgentWhere";
 import { CloudHandoff } from "./CloudHandoff";
 
 interface Props {
@@ -83,7 +84,8 @@ export function AgentAskLine({
   const [open, setOpen] = useState(startOpen);
   const [text, setText] = useState(initialText);
   const [picking, setPicking] = useState(startPicking);
-  const [chosen, setChosen] = useState<string | null>(() => readLastPlace(email, projectId));
+  const [last] = useState<string | null>(() => readLastPlace(email, projectId));
+  const [chosen, setChosen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [handoff, setHandoff] = useState<Handoff | null>(null);
@@ -106,7 +108,9 @@ export function AgentAskLine({
     );
   }
 
-  const place = chooseStart(places, chosen) as PickPlace;
+  const place = chooseStart(places, last, chosen) as PickPlace;
+  /** A press here starts nothing by itself: it leaves a request. */
+  const waits = place.starts === "when_open" && !isCloudPlace(place);
 
   async function start() {
     if (busy) return;
@@ -219,12 +223,12 @@ export function AgentAskLine({
             <Button
               className="ml-auto"
               size="sm"
-              icon="Play"
+              icon={waits ? "Send" : "Play"}
               data-agent-start=""
               loading={busy}
               onClick={() => void start()}
             >
-              {BLOCK_COPY.startOn(place.name)}
+              {waits ? BLOCK_COPY.sendRequest : BLOCK_COPY.startOn(place.name)}
             </Button>
           </div>
         </div>
@@ -241,11 +245,13 @@ export function AgentAskLine({
             <Icon name="Bot" size={14} className="shrink-0" aria-hidden />
             <span className="truncate">{BLOCK_COPY.askLine}</span>
           </Button>
-          <Button size="sm" icon="Play" data-agent-start="" loading={busy} onClick={() => void start()}>
-            {BLOCK_COPY.start}
+          <Button size="sm" icon={waits ? "Send" : "Play"} data-agent-start="" loading={busy} onClick={() => void start()}>
+            {waits ? BLOCK_COPY.sendRequest : BLOCK_COPY.start}
           </Button>
         </div>
       )}
+
+      <StartNote place={place} places={places} />
 
       {picking ? (
         <PlaceList
