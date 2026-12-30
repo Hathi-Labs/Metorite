@@ -179,7 +179,7 @@ SYSTEM_ONLY_POINTS: frozenset[str] = frozenset({"anchors"})
 _STUDIO_NEEDS = "studio_needs_field"
 
 #: The caps that bound the work. Each refusal names a path and one sentence.
-MAX_DOC_BYTES = 256 * 1024
+MAX_DOC_BYTES = 1024 * 1024
 MAX_STRING_CHARS = 20_000
 MAX_LIST_ITEMS = 500
 MAX_DEPTH = 20  # the same bound as `_GENUI_MAX_DEPTH` in `acb_skills/write_artifact.py`

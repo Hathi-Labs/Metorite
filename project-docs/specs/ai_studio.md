@@ -742,7 +742,7 @@ The join reads only these paths. Each other path stays in the stored draft as it
 - The join takes a folder. It gives the one manifest and the code files. `pages/*.tsx`, `logic/*` and `AGENTS.md` go to the draft file store of G8a. So does `listing.json` (`app_store.md` §4). Each other path goes into the draft manifest.
 - The split takes the stored draft and gives the folder.
 - A split and then a join give the same `manifest_hash`.
-- A joined manifest may grow to the A2 cap of 256 KiB (`studio_manifest.py` `MAX_DOC_BYTES`).
+- A joined manifest may grow to the A2 cap of 1 MiB (`studio_manifest.py` `MAX_DOC_BYTES`).
 - The stored draft keeps its shape: one manifest and one file map. So the publish, the review and the revisions of G17 do not change.
 - Studio, the MCP tools and the CLI call this one join. None of them holds a copy.
 
@@ -792,7 +792,7 @@ The rules of the contract:
 6. **The flag.** The four routes answer 404 while `STUDIO_FOLDER_ORGS` or `STUDIO_ORGS` does not hold the org. The edge also leaves the three tools out of `tools/list` for that org. `agent_oauth.studio_folder_allowed` is the one reader of `STUDIO_FOLDER_ORGS`, and it also reads `STUDIO_ORGS`. `flags.folder_allowed` of the gateway calls it. No new flag exists.
 7. **The link.** `studio_url` is `<app_public_url>/studio/build?pkg=<id>`, the base of the task URL of the edge. The member previews and publishes there.
 8. **The author.** A revision that a tool saves names the member as its author, as a save in the IDE does. The audit row of the edge names the connection.
-9. **The caps.** The caps of ONE-3 hold: 256 KiB for the joined manifest, and the file caps of L6. The write cap of branch 0 counts each push and each check.
+9. **The caps.** The caps of ONE-3 hold: 1 MiB for the joined manifest, and the file caps of L6. The write cap of branch 0 counts each push and each check.
 10. **The text is data.** Each file text that `studio_pull` gives and each `message` of `studio_check` is `untrusted_text`.
 11. **The scope is `studio:write`** (owner decision on task 5277, answer 0b9c93d6, 2026-12-05). It is a new resource scope of `acb_auth/agent_oauth.py`, beside `projects:write`, and it gates all three tools. No other scope gives it: `projects:write` does not imply it, and it does not imply `projects:read`. A connection gets it only when the member grants it on the consent page, so a connection granted before ONE-5 sees none of the three tools. Branch 0 refuses each route of the three tools without it. The scope list, the consent page, the metadata and the pinned branch-0 digest change together. `tests/unit/test_mcp_edge_studio_folder.py` holds `test_a_connection_without_studio_write_sees_no_studio_tool`.
 
@@ -2406,7 +2406,7 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **Planned again.** A cancelled survey that is planned again loses its start, its finish, its review and its reason. The history keeps them, so the report never says the day of the first visit.
 - **A lost answer.** The page looks for the line of the Save before it sends one more. What is stored leaves the page, and what the member changed after it stays. So no answer, measurement or photo goes out twice.
 - **The text of the report.** It holds the checklist, the measurements and the problems. It holds no email, no note of the team and no reason of the review. The app sends nothing, and it says so.
-- **The size of the app.** An installed app holds at most 256 KiB of files, and its own tests count. This app uses about 240 KiB, so a member can add about 16 KiB. The measure is the bytes of the files as JSON text, as the store counts them. Most of its tests stand in `studio_templates/_checks/surveys/`, which no install takes. `referenceApps.test.ts` runs them.
+- **The size of the app.** An installed app holds at most 5 MiB of files, and its own tests count (STU-CAP-1). This app uses about 240 KiB. The measure is the bytes of the files as JSON text, as the store counts them. Most of its tests stand in `studio_templates/_checks/surveys/`, which no install takes. `referenceApps.test.ts` runs them.
 - **The limits of the lists.** The page reads 2,000 open surveys, the newest 500 closed ones and 500 open problems. It says when a list is cut. A survey number still opens any survey.
 - **The other limits.** One load of the page takes 20 files, and the page says so. The approval card shows a changed row by its id, and by its words beside it. The customer is text, as in STU-CF-EX-12. The frame opens no phone and no map. The app cannot read the members, so a surveyor who is not in the list is a typed email. The app tells nobody about a plan or a review.
 - **A photo of an item.** The wait, a failed upload and a full list show at the item whose button asked. A full list says why no photo goes in. Fence: `surveyPhotoButton.test.ts`.
@@ -3007,7 +3007,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 
 | Limit | Screen (kind `browser`) | Server code (kinds `sandbox` and `packages`) | Ceiling today |
 |---|---|---|---|
-| Source of one version | 256 KiB in at most 100 files | 256 KiB in at most 100 files | `app_versions.files` holds 262,144 bytes (`agent_sandbox.md` §7.2) |
+| Source of one version | 5 MiB in at most 2,000 files | 5 MiB in at most 2,000 files | `app_versions.files` holds 5,242,880 bytes, and the manifest 1,048,576 (STU-CAP-1, task 7349) |
 | Compile or build time | 10 s in the browser | 180 s for a build | 180 s for an install (§19.5) |
 | Memory | The limit of the browser | 256 MiB for each runtime | 1 GiB (§19.3) |
 | One call | No limit of its own. Each door call keeps the limits of the door | 30 s | 300 s (§19.3) |

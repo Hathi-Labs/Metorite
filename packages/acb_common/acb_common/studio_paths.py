@@ -56,11 +56,11 @@ __all__ = [
 ]
 
 #: The bound of the CHECK ``apps_manifest_package``: the JSON text of a
-#: manifest, in bytes (256 KiB). A2's ``MAX_DOC_BYTES`` is the same number.
-MAX_MANIFEST_BYTES = 262144
+#: manifest, in bytes (1 MiB). A2's ``MAX_DOC_BYTES`` is the same number.
+MAX_MANIFEST_BYTES = 1048576
 #: The bound of the CHECK ``app_versions_files`` (SBX-5a): the jsonb text of
-#: the files of a version, in bytes (256 KiB).
-MAX_FILES_BYTES = 262144
+#: the files of a version, in bytes (5 MiB, STU-CAP-1).
+MAX_FILES_BYTES = 5242880
 #: G8a. The longest path of one draft file, in characters.
 MAX_FILE_PATH_CHARS = 200
 #: G8a. The most segments in the path of one draft file.

@@ -2583,7 +2583,8 @@ async def _write_draft_files(db: Any, member: str, package_id: str, files: objec
         refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
         if refusal is not None:
             raise CodeRefused(refusal)
-    encoded, sha = check_draft_files(files)
+    # STU-CAP-1: in a thread, because the files hold up to 5 MiB. The function is pure.
+    encoded, sha = await asyncio.to_thread(check_draft_files, files)
     if not isinstance(files, Mapping):  # pragma: no cover - check_draft_files refused it
         raise _bad_path("The files are a JSON object of path to text.")
     params: dict[str, Any] = {"m": m, "id": pid, "files": encoded, "sha": sha}
@@ -2849,7 +2850,7 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
                 refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
                 if refusal is not None:
                     raise CodeRefused(refusal)
-            stored = check_draft_files(draft_doc)
+            stored = await asyncio.to_thread(check_draft_files, draft_doc)
         if current.live_version is not None:
             paths = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
                 "m": m, "id": pid, "v": current.live_version})).first()

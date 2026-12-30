@@ -178,12 +178,12 @@ describe("the raw manifest", () => {
     expect(JSON.parse(t.text)).toEqual({ studio: 1, id: "a" });
   });
   it("the page cap is above the server cap", () => {
-    expect(SERVER_MANIFEST_BYTES).toBe(256 * 1024);
+    expect(SERVER_MANIFEST_BYTES).toBe(1024 * 1024);
     expect(WORST_GROWTH).toBe(6);
     expect(MAX_MANIFEST_CHARS).toBeGreaterThanOrEqual(WORST_GROWTH * SERVER_MANIFEST_BYTES);
   });
   it("a manifest at the server cap shows whole", () => {
-    // About 256 KiB of compact JSON, in many short values, so the indents add a lot.
+    // About 1 MiB of compact JSON, in many short values, so the indents add a lot.
     const objects = Array.from({ length: 400 }, (_, i) => ({
       name: `o${i}`, fields: Array.from({ length: 20 }, (_, j) => ({ key: `f${j}`, type: "text" })),
     }));

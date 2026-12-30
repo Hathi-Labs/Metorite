@@ -60,6 +60,10 @@ _ROOT = Path(__file__).resolve().parents[2]
 _MIGRATION = next(
     p for p in (_ROOT / "infra" / "postgres").glob("*.sql")
     if "COMMENT ON COLUMN apps.format IS" in p.read_text(encoding="utf-8"))
+#: STU-CAP-1. The file that raised the caps of the files and of the manifest. Found by content (R1).
+_SIZE_MIGRATION = next(
+    p for p in (_ROOT / "infra" / "postgres").glob("*.sql")
+    if "$studio_app_size$" in p.read_text(encoding="utf-8"))
 
 MANIFEST: dict[str, Any] = {
     "studio": 1,
@@ -208,9 +212,10 @@ def test_a_missing_studio_key_is_refused() -> None:
 
 
 def test_the_size_cap_is_the_number_of_a2_and_of_the_check() -> None:
-    assert store.MAX_MANIFEST_BYTES == studio_manifest.MAX_DOC_BYTES == 262144
+    assert store.MAX_MANIFEST_BYTES == studio_manifest.MAX_DOC_BYTES == 1048576
     sql = _MIGRATION.read_text(encoding="utf-8")
-    assert f"octet_length(manifest::text) <= {store.MAX_MANIFEST_BYTES}" in sql
+    assert (f"octet_length(manifest::text) <= {store.MAX_MANIFEST_BYTES}"
+            in _SIZE_MIGRATION.read_text(encoding="utf-8"))
 
 
 def test_a_manifest_of_exactly_the_limit_passes_and_one_byte_more_is_refused() -> None:

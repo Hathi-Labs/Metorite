@@ -813,13 +813,13 @@ def test_a_release_may_not_name_graphics() -> None:
 
 
 def test_files_too_large() -> None:
-    """The ``browser`` kind holds 256 KiB of source."""
-    files = {**_golden_files(), "lib/big.ts": b"// " + b"x" * (300 * 1024) + b"\n"}
+    """The ``browser`` kind holds 5 MiB of source."""
+    files = {**_golden_files(), "lib/big.ts": b"// " + b"x" * (5 * 1024 * 1024) + b"\n"}
     _refused("files_too_large", ar.check_folder, _release(), files, _TODAY)
 
 
 def test_files_too_large_by_count() -> None:
-    files = {**_golden_files(), **{f"lib/f{i}.ts": _OK for i in range(101)}}
+    files = {**_golden_files(), **{f"lib/f{i}.ts": _OK for i in range(2001)}}
     _refused("files_too_large", ar.check_folder, _release(), files, _TODAY)
 
 
