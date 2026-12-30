@@ -876,16 +876,28 @@ function Checks({ page }: { page: MilestonePage }) {
     addBox.current?.focus();
     // The check as the server last held it, not as this row drew it.
     const rows = answer.sentOn?.acceptance ?? [];
-    const at = rows.findIndex((c) => c.id === check.id);
-    const removed = rows[at] ?? check;
+    const found = rows.findIndex((c) => c.id === check.id);
+    let removed = rows[found] ?? check;
+    let place = found < 0 ? index : found;
     const run = async (edit: ContractEdit) => {
-      const { message } = await save(edit);
+      const { message, sentOn } = await save(edit);
       if (message) throw new Error(message);
+      return sentOn?.acceptance ?? [];
+    };
+    // A redo removes the check as it is then, so the next Undo brings that back.
+    const again = async () => {
+      const sent = flushes.current.get(check.id)?.();
+      if (sent && !(await sent)) throw new Error("The evidence is not saved, so the check stays.");
+      const before = await run({ kind: "removeCheck", id: check.id, checkText: check.text });
+      const now = before.findIndex((c) => c.id === check.id);
+      if (now < 0) return;
+      removed = before[now];
+      place = now;
     };
     const entry: UndoEntry = {
       label: `removed a check of ${task.title}`,
-      undo: () => run({ kind: "restoreCheck", check: removed, index: at < 0 ? index : at }),
-      redo: () => run({ kind: "removeCheck", id: check.id, checkText: check.text }),
+      undo: async () => void (await run({ kind: "restoreCheck", check: removed, index: place })),
+      redo: again,
     };
     undo.record(entry);
     toast.show({

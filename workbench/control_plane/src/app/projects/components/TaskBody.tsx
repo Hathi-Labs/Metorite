@@ -553,6 +553,8 @@ export function TaskBody({
   const [agentFor, setAgentFor] = useState<string | null>(null);
   /** Whether the card of a task waits. It is decided at its first paint. */
   const [gate, setGate] = useState({ id: "", on: false });
+  /** The task whose card was drawn because its reads took too long. */
+  const [slow, setSlow] = useState<string | null>(null);
   const takeRead = useCallback((id: string, row: TaskRow) => {
     setSpent(row.time_spent_mins ?? 0);
     // A task inside a milestone says nothing about its type.
@@ -1111,8 +1113,9 @@ export function TaskBody({
 
   // A card of a known milestone type draws its late parts together, so nothing
   // moves after it is drawn. It waits for the task, the project, the contract
-  // and the agent block. A card that is drawn never hides again, so an unknown
-  // type draws at once. A failed or a hung read never keeps the card hidden.
+  // and the agent block. A drawn card never hides again while it stays mounted,
+  // so an unknown type draws at once. A new mount, such as the change to the
+  // full page, decides again. A failed or a hung read never keeps it hidden.
   const late =
     rollupPending ||
     agentFor !== task.id ||
@@ -1127,7 +1130,10 @@ export function TaskBody({
   useEffect(() => {
     if (!waits) return;
     const id = task.id;
-    const timer = setTimeout(() => setGate({ id, on: false }), DRAW_ANYWAY_MS);
+    const timer = setTimeout(() => {
+      setGate({ id, on: false });
+      setSlow(id);
+    }, DRAW_ANYWAY_MS);
     return () => clearTimeout(timer);
   }, [waits, task.id]);
 
@@ -1319,6 +1325,12 @@ export function TaskBody({
               </Button>
             ) : null}
           </div>
+          {/* The Task button is off until the read answers: say why. */}
+          {reserved && slow === task.id ? (
+            <p className="mt-1 text-xs text-muted-foreground">
+              You can add a task when this milestone has loaded.
+            </p>
+          ) : null}
         </div>
 
         {/* Where the bar sits before it sticks, so a new tab opens at its

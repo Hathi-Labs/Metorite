@@ -202,7 +202,8 @@ interface Props {
   onCloseTask?: (() => void) | null;
   /** The task is in a done status. A finished session then draws nothing. */
   taskDone?: boolean;
-  /** The block has its first answer for this task, so its height is known. */
+  /** The block has its first answer for this task. An open run reads its
+   *  detail after that, so the height of the block can still change. */
   onSettled?: (taskId: string) => void;
 }
 

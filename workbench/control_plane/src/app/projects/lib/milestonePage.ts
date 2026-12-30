@@ -91,7 +91,9 @@ const TYPES_KEY = "projects.milestoneTypes";
 
 function storedTypes(): string[] {
   try {
-    return JSON.parse(globalThis.localStorage?.getItem(TYPES_KEY) ?? "[]");
+    const kept: unknown = JSON.parse(globalThis.localStorage?.getItem(TYPES_KEY) ?? "[]");
+    // Another value under the key must not stop the module from loading.
+    return Array.isArray(kept) ? kept.filter((id): id is string => typeof id === "string") : [];
   } catch {
     return [];
   }
