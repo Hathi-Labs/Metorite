@@ -2105,7 +2105,7 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1b.md) |
 | **SHARE-1c** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
 | **SHARE-1c-1** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-29, task 6696) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-1.md) |
-| **SHARE-1c-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-2.md) |
+| **SHARE-1c-2** | 🔨 Part a BUILT, dark (2026-12-30, task 6697). Part b open (task 7287) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-2.md) |
 | **SHARE-1c-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3.md) |
 | **SHARE-1d** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |
 | **SHARE-1e** | 🔨 BUILT, no flag (2026-12-27, PR 4850) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1e.md) |
@@ -2444,7 +2444,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-9g** | 🔨 BUILT (2026-12-28, task 6942) | HIGH | AGENT-SAFE. After BRAIN-9e, before the flip | [row](ai_studio_rows/BRAIN-9g.md) |
 | **BRAIN-10** | BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS` (2026-12-28, task 6773) | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
 | **BRAIN-11** | 🔨 BUILT, dark (2026-12-26, task 6597) | HIGH | AGENT-SAFE, flip OWNER-GATE. After E9c-1 | [row](ai_studio_rows/BRAIN-11.md) |
-| **BRAIN-12** | open, 12a BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-29, task 6846) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-12.md) |
+| **BRAIN-12** | open, 12a and 12d BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-30, tasks 6846 and 7258) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-12.md) |
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
 

@@ -115,7 +115,7 @@ def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
 
 
 def test_each_write_of_the_door_is_in_this_suite() -> None:
-    assert set(WRITES) == op.OPERATOR_ACTS - {"form_find", "form_read"}
+    assert set(WRITES) == op.OPERATOR_ACTS - {"form_find", "form_read", "nudge_report"}
 
 
 @pytest.mark.parametrize("act", sorted(WRITES))
