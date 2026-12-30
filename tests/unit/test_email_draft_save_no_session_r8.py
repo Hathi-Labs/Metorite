@@ -448,7 +448,11 @@ async def test_r8_a_save_that_takes_too_long_stores_nothing(w, name) -> None:
     fields = _fields(w, name)
     before = [tuple(r) for r in _drafts(w)]
 
+    # A strong reference: a lock that nobody waits for leaves the weak dict.
+    turns: list[asyncio.Lock] = []
+
     async def _hangs(_kw: Any) -> None:
+        turns.extend(drafting._SAVE_TURNS.values())
         await asyncio.sleep(30)
 
     w.sender.during = _hangs
@@ -463,7 +467,7 @@ async def test_r8_a_save_that_takes_too_long_stores_nothing(w, name) -> None:
     assert w.sender.steps[-1] in ("create", "update")
     assert w.sender.writes == [] and [tuple(r) for r in _drafts(w)] == before
     assert w.mail.open_sessions == 0 and "rotated" in _token(w)
-    # Shorter than SAVE_TURN_WAIT_S, so a turn that stays held goes red.
+    assert len(turns) == ("draft_id" in fields) and not any(t.locked() for t in turns)
     w.sender.during = None
     async with asyncio.timeout(5):
         assert (await w.save(**fields))["id"]
