@@ -225,6 +225,12 @@ describe("proxy — a signed-out link keeps its query (MT-1k, org-aware links)",
     expect(location.searchParams.get("callbackUrl")).toBe(link);
   });
 
+  it("brings the link of a WhatsApp message back to its item (WN-4)", async () => {
+    const link = "/open?item=0123456789abcdef0123456789abcdef&org=3f2a6c1e-9b7d-4e2a-8c1f-0a1b2c3d4e5f";
+    const location = new URL((await proxy(request(link))).headers.get("location") ?? "");
+    expect(location.searchParams.get("callbackUrl")).toBe(link);
+  });
+
   it("sends the path alone when the link has no query", async () => {
     const res = await proxy(request("/projects"));
     const location = new URL(res.headers.get("location") ?? "");

@@ -55,6 +55,7 @@ import type { CrmView } from "../lib/urlState";
 import {
   CRM_FORMS_VIEW,
   CRM_PRODUCTS_VIEW,
+  CRM_SALES_MAP_VIEW,
   CRM_SETTINGS_VIEW,
   MODULE_GROUP_LABEL,
   railEntries,
@@ -130,6 +131,7 @@ export default function CrmRail({
   overlays = null,
   states = null,
   forms = false,
+  salesMap = false,
   products = false,
   home = null,
 }: {
@@ -164,6 +166,8 @@ export default function CrmRail({
    * true only while `prices` of `GET /crm/mode` is true (`usePricesFlag`).
    */
   products?: boolean;
+  /** MAP-10 (task 7112): draw the Sales map row after Reports, while `company_map` of `GET /crm/mode` is true. */
+  salesMap?: boolean;
   /**
    * AH-6 (`navigation_shell.md` §4.6.9b): the Dashboard entry, first in the
    * rail, while the Home is on for the org. `selected` is true on `/crm/home`.
@@ -260,6 +264,7 @@ export default function CrmRail({
         </div>
       ) : null}
       {sections.tail.map(viewEntry)}
+      {salesMap ? row(CRM_SALES_MAP_VIEW) : null}
       {forms ? row(CRM_FORMS_VIEW) : null}
       {products ? row(CRM_PRODUCTS_VIEW) : null}
       <div className="my-1.5 h-px bg-border" aria-hidden />

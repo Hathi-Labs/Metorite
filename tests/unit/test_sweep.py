@@ -66,6 +66,7 @@ class Fake:
         self.on_status = None
         self.worktree_sh = None
         self.procs: list[str] | None = []
+        self.me = "me"  # the login of `gh`. Empty: the call fails
 
     # -- builders --
     def worktree(self, name: str, *, age_h: float = 3.0, branch: str | None = None, head: str = "aaa",
@@ -87,10 +88,10 @@ class Fake:
         return path
 
     def pr(self, number: int, head: str, oid: str, state: str = "MERGED", base: str = "main",
-           updated_h: float = 48.0) -> None:
+           updated_h: float = 48.0, author: str = "me") -> None:
         stamp = sweep._dt.datetime.fromtimestamp(NOW - updated_h * H, sweep._dt.UTC)
         self.prs.append({"number": number, "state": state, "headRefName": head, "headRefOid": oid,
-                         "baseRefName": base, "updatedAt": stamp.isoformat().replace("+00:00", "Z")})
+                         "baseRefName": base, "author": {"login": author}, "updatedAt": stamp.isoformat().replace("+00:00", "Z")})
 
     # -- the stub --
     def run(self, argv, cwd=None, env=None, **_kw):
@@ -103,6 +104,8 @@ class Fake:
         exe = Path(argv[0]).name.lower()
         if exe == "git":
             return self._git([a for a in argv[1:] if a != "--no-optional-locks"], cwd)
+        if exe == "gh" and argv[1] == "api":
+            return (0, self.me + "\n") if self.me else (1, "")
         if exe == "gh":
             if "open" in argv:
                 if self.gh_open_code:
@@ -891,3 +894,201 @@ def test_worktree_sh_args_and_bash_paths():
     assert sweep.worktree_sh_args("/home/dev/wt-fix-1") == ("/home/dev/wt", "fix-1")
     assert sweep.worktree_sh_args("/home/dev/scratch") is None
     assert sweep.worktree_sh_args("/home/dev/wt-") is None
+
+
+# --- task 7210: the timer passes --mine -------------------------------------------
+
+
+def _mine(fake: Fake, apply: bool = False):
+    return sweep.sweep(str(fake.top), apply, True, lambda *_: None, mine=True)[1]
+
+
+def test_mine_keeps_the_worktree_and_the_branches_of_another_author(fake):
+    fake.sessions = [{"name": "x", "state": "done"}]
+    fake.worktree("wt-theirs", head="ttt", in_main=False, age_h=48)
+    fake.pr(7, "wt-theirs", "ttt", author="other")
+    fake.worktree("wt-ours", head="ooo", in_main=False, age_h=48)
+    fake.pr(8, "wt-ours", "ooo")
+    for name, sha, author in (("theirs", "bbb", "other"), ("ours", "ccc", "me")):
+        fake.local.append((name, sha, NOW - 48 * H))
+        fake.remote.append((name, sha, NOW - 48 * H))
+        fake.pr(ord(name[0]), name, sha, author=author)
+    plan = _mine(fake)
+    assert "another author" in verdict(plan, "worktree", str(fake.tmp / "wt-theirs")).why
+    assert verdict(plan, "worktree", str(fake.tmp / "wt-ours")).remove
+    for kind in ("local", "remote"):
+        assert not verdict(plan, kind, "theirs").remove
+        assert verdict(plan, kind, "ours").remove
+
+
+def test_mine_keeps_a_branch_when_only_one_of_its_prs_is_of_another_author(fake):
+    fake.remote.append(("shared", "bbb", NOW - 48 * H))
+    fake.pr(1, "shared", "bbb")
+    fake.pr(2, "shared", "old", author="other")
+    assert not verdict(_mine(fake), "remote", "shared").remove
+
+
+def test_mine_keeps_everything_when_the_login_or_the_author_is_not_known(fake):
+    fake.worktree("wt-a")
+    fake.remote.append(("a", "bbb", NOW - 48 * H))
+    fake.pr(1, "a", "bbb")
+    fake.me = ""
+    plan = _mine(fake)
+    assert not any(v.remove for v in plan)
+    assert "not known" in verdict(plan, "remote", "a").why
+    fake.me = "me"
+    fake.prs[0]["author"] = None
+    assert not verdict(_mine(fake), "remote", "a").remove
+
+
+def test_a_timer_drops_no_registration_of_a_gone_folder(fake):
+    """It can be the only ref to an unpushed commit: a detached HEAD."""
+    fake.worktrees.append({"path": fake.tmp / "wt-gone", "head": "ttt", "branch": "", "prunable": True})
+    assert not verdict(_mine(fake, apply=True), "worktree", str(fake.tmp / "wt-gone")).remove
+    assert fake.mutating() == []
+
+
+def _transcript(fake, monkeypatch, state, record=None):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(fake.tmp / "cfg"))
+    fake.sessions = [{"name": "x", "state": state, "sessionId": "abc-1", "pid": 7}]
+    if record:
+        folder = fake.tmp / "cfg" / "projects" / "p"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "abc-1.jsonl").write_text(record + "\n", encoding="utf-8")
+
+
+def test_a_timer_keeps_a_tree_that_a_live_session_works_in(fake, monkeypatch):
+    """The session waits for two days on a person. Its cwd is the main checkout, and there is no owner file."""
+    fake.worktree("wt-a", age_h=48)
+    fake.worktree("wt-a-2", age_h=48)
+    tree, other = str(fake.tmp / "wt-a"), str(fake.tmp / "wt-a-2")
+    for state in ("working", "blocked", "idle"):
+        _transcript(fake, monkeypatch, state, '{"type":"assistant","input":"cd ~/wt-a && ls"}')
+        plan = _mine(fake)
+        assert "works in it" in verdict(plan, "worktree", tree).why
+        assert verdict(plan, "worktree", other).remove
+    _transcript(fake, monkeypatch, "working", '{"type":"assistant","text":"I work in wt-a."}')  # the end of a sentence
+    assert not verdict(_mine(fake), "worktree", tree).remove
+    _transcript(fake, monkeypatch, "done")
+    assert verdict(_mine(fake), "worktree", tree).remove
+    _transcript(fake, monkeypatch, "working", '{"type":"user","result":"wt-a wt-a-2"}')  # a list that a tool printed
+    assert verdict(_mine(fake), "worktree", tree).remove
+
+
+def test_a_timer_keeps_a_tree_that_only_a_sub_agent_works_in(fake, monkeypatch):
+    fake.worktree("wt-a", age_h=48)
+    _transcript(fake, monkeypatch, "working", '{"type":"assistant"}')
+    sub = fake.tmp / "cfg" / "projects" / "p" / "abc-1" / "subagents"
+    sub.mkdir(parents=True)
+    (sub / "agent-1.jsonl").write_text('{"type":"assistant","input":"cd ~/wt-a"}\n', encoding="utf-8")
+    assert "works in it" in verdict(_mine(fake), "worktree", str(fake.tmp / "wt-a")).why
+
+
+def test_a_timer_keeps_a_tree_when_it_cannot_read_the_live_sessions(fake, monkeypatch):
+    fake.worktree("wt-a", age_h=48)
+    tree = str(fake.tmp / "wt-a")
+    _transcript(fake, monkeypatch, "working")
+    assert "no transcript" in verdict(_mine(fake), "worktree", tree).why
+    _transcript(fake, monkeypatch, "working", '{"type":"assistant"}')
+    fake.sessions.append({"name": "new", "state": "idle", "sessionId": "abc-2", "pid": 8})  # it did no work yet
+    assert verdict(_mine(fake), "worktree", tree).remove
+    monkeypatch.setattr(sweep, "_named_trees", lambda f: (_ for _ in ()).throw(OSError()))
+    assert "cannot be read" in verdict(_mine(fake), "worktree", tree).why
+    fake.sessions = None
+    assert "not known" in verdict(_mine(fake), "worktree", tree).why
+
+
+def test_a_timer_waits_a_day_for_a_tree_with_no_owner_file(fake):
+    fake.sessions = [{"name": "x", "state": "done"}]
+    fake.worktree("wt-new", age_h=23)
+    fake.worktree("wt-old", age_h=25)
+    plan = _mine(fake)
+    assert "limit 24 h" in verdict(plan, "worktree", str(fake.tmp / "wt-new")).why
+    assert verdict(plan, "worktree", str(fake.tmp / "wt-old")).remove
+
+
+def test_a_timer_reads_an_empty_session_list_as_not_known(fake):
+    fake.worktree("wt-a", age_h=48)
+    (fake.tmp / "gitdirs" / "wt-a" / sweep.LANE_FILE).write_text("forge-abc\n", encoding="utf-8")
+    fake.sessions = []
+    assert "no session list" in verdict(_mine(fake), "worktree", str(fake.tmp / "wt-a")).why
+
+
+def test_no_removal_starts_near_the_end_of_the_job(fake, monkeypatch):
+    fake.worktree("wt-a", age_h=48)
+    fake.sessions = [{"name": "x", "state": "done"}]
+    fake.worktree_sh = lambda argv, env: (0, "")
+    monkeypatch.setenv("METORITE_DEADLINE", str(NOW + 1700))
+    _mine(fake, apply=True)
+    assert not any("worktree.sh" in " ".join(a) for a, _, _ in fake.calls)
+    monkeypatch.setenv("METORITE_DEADLINE", str(NOW + 1900))
+    limits = []
+    monkeypatch.setattr(sweep, "remove_worktree", lambda v, facts, bash, limit: limits.append(limit) or (True, "removed"))
+    _mine(fake, apply=True)
+    assert limits == [1840]
+
+
+def test_the_time_of_a_removal_is_read_after_the_second_look(fake, monkeypatch):
+    """The second look can take minutes on a slow disk."""
+    fake.worktree("wt-a", age_h=48)
+    fake.sessions = [{"name": "x", "state": "done"}]
+    monkeypatch.setenv("METORITE_DEADLINE", str(NOW + 1900))
+    looks = []
+
+    def late(cwd):  # the plan is the first look
+        looks.append(cwd)
+        if len(looks) > 1:
+            monkeypatch.setattr(sweep, "clock", lambda: NOW + 300)
+
+    fake.on_status = late
+    monkeypatch.setattr(sweep, "remove_worktree", lambda *a: pytest.fail("it started too near the end"))
+    _mine(fake, apply=True)
+    assert len(looks) == 2
+
+
+def test_a_timer_looks_again_with_its_own_session_rule(fake, monkeypatch):
+    """The list can turn empty between the plan and the removal."""
+    fake.worktree("wt-a", age_h=48)
+    fake.sessions = [{"name": "x", "state": "done"}]
+    assert verdict(_mine(fake), "worktree", str(fake.tmp / "wt-a")).remove
+    fake.on_status = lambda cwd: setattr(fake, "sessions", [])
+    monkeypatch.setattr(sweep, "remove_worktree", lambda *a: pytest.fail("it removed a tree with no session list"))
+    _mine(fake, apply=True)
+
+
+@pytest.mark.parametrize("mine", [True, False])
+def test_the_mine_flag_reaches_the_rules(fake, monkeypatch, mine):
+    seen = []
+    monkeypatch.setattr(sweep, "gather", lambda *a, **k: seen.append(k["mine"]))
+    sweep.main(["--repo", str(fake.top), *(["--mine"] if mine else [])])
+    assert seen == [mine]
+
+
+def test_a_timer_pass_with_no_pr_state_is_a_failed_pass(fake, capsys):
+    args = ["--repo", str(fake.top), "--mine"]
+    assert sweep.main(args) == 0
+    fake.gh_code = 1
+    assert sweep.main(args) == 1
+    assert sweep.main(args[:2]) == 0  # a person reads this one
+
+
+@pytest.mark.parametrize("name", ["ishaan-mail", "auto-revert/123"])
+def test_mine_keeps_a_branch_with_the_name_of_another_person(fake, name):
+    fake.local.append((name, "bbb", NOW - 48 * H))
+    fake.ancestors.add(("bbb", MAIN))
+    assert "another person" in verdict(_mine(fake), "local", name).why
+
+
+def test_without_mine_the_author_changes_nothing(fake):
+    fake.remote.append(("a", "bbb", NOW - 48 * H))
+    fake.pr(1, "a", "bbb", author="other")
+    assert verdict(dry(fake)[1], "remote", "a").remove
+
+
+def test_the_git_limit_is_never_shorter_than_the_setting(fake, monkeypatch):
+    seen = []
+    monkeypatch.setattr(sweep, "run", lambda argv, cwd=None, timeout=0, env=None: seen.append(timeout))
+    monkeypatch.setattr(sweep, "GIT_TIMEOUT", 900.0)
+    sweep.git("status")
+    sweep.git("push", timeout=1200)
+    assert seen == [900.0, 1200]
