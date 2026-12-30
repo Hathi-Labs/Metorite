@@ -1,6 +1,6 @@
 # Email App — Master Plan (single source of truth)
 
-> **Dated 2026-12-29, the notice question (WN-5 PR 1, task 7156).** BUILT DARK, NOT MERGED, on branch `mt-3e3bbc18-email-notify`. Dark behind `email.notify` in `DECIDE_FEATURE_MODES`, with migration 887. The rules job asks if the owner must know about a new mail now, and stores the answer. It tells nobody. §28 holds the design, the numbers and the tests.
+> **Dated 2026-12-29, the notice question (WN-5 PR 1, task 7156).** BUILT DARK and MERGED on 2026-12-30 (#5381). Dark behind `email.notify` in `DECIDE_FEATURE_MODES`, with migration 887. The rules job asks if the owner must know about a new mail now, and stores the answer. It tells nobody. §28 holds the design, the numbers and the tests.
 
 > **Dated 2026-12-27, two texts that now tell the truth (tasks 6913 and 6920).** BUILT, NOT MERGED, on branch `miq-6913-honest-text`. No flag and no migration.
 >
@@ -28316,7 +28316,7 @@ The backend rows are in `tests/unit/test_email_rule_once_r8.py`, unless a file i
 
 ## 28. The notice question: must the owner know now (WN-5, task 7156, 2026-12-29)
 
-**Status: PR 1 BUILT DARK, NOT MERGED, on branch `mt-3e3bbc18-email-notify`. PR 2 (the card, §28.9) BUILT DARK, NOT MERGED, on branch `mt-3e3bbc18-notify-card`. No slice sends an alert. Verified against code: 2026-12-29.** `proactive_reach.md` §20.5 gives the ask and the acceptance. That section is in PR #5373, which was not merged on 2026-12-29. This section says how the email app answers it.
+**Status: PR 1 BUILT DARK and MERGED on 2026-12-30 (#5381). PR 2 (the card, §28.9) BUILT DARK in #5425. No slice sends an alert. Verified against code: 2026-12-29.** `proactive_reach.md` §20.5 gives the ask and the acceptance. That section is in PR #5373, which was not merged on 2026-12-29. This section says how the email app answers it.
 
 **Why.** Most mail can wait for the daily summary. A few mails cannot. The owner must hear about those few, and about no other mail.
 
