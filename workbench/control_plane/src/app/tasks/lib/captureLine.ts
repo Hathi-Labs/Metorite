@@ -10,6 +10,7 @@
  * Fence: `captureLine.test.ts`.
  */
 
+import type { MyTaskAdd } from "@/app/projects/lib/myTasks";
 import { dueInstantForDay } from "@/app/projects/lib/quickAdd";
 
 import type { OrganizeBody } from "./api";
@@ -299,6 +300,8 @@ export interface CaptureLineState {
   dueAt?: string;
   /** PF-4 — the due instant to write after the filing, or "" for no date. Organize cannot clear a date, and a hand-over keeps the old one. */
   dueAfter?: string;
+  /** PF-3c — the box of My tasks: the list that takes the task. Such a task is never in To sort. */
+  list?: MyTaskAdd;
   /** PF-4 — the steps to make with it, from the sort card. */
   steps?: string[];
 }
@@ -358,7 +361,7 @@ export function lineOf(input: LineInput): CaptureLineState {
 export function filingBody(line: CaptureLineState): OrganizeBody | null {
   if (line.project?.kind !== "project") return null;
   return {
-    kind: line.person ? "delegate" : "next",
+    kind: line.person ? "delegate" : line.list?.disposition === "SOMEDAY" ? "someday" : "next",
     next_action: line.title,
     project_id: line.project.id,
     filed: line.filed,
@@ -368,22 +371,28 @@ export function filingBody(line: CaptureLineState): OrganizeBody | null {
   };
 }
 
+/** Where the task is while no project takes it: To sort, or My tasks from its own box (PF-3c). */
+export const homeOf = (line: Pick<CaptureLineState, "list">): string => (line.list ? VIEW_TITLES.next : VIEW_TITLES.inbox);
+
 /** What the toast of a filing says while it waits, and after it is sent. */
 export interface FilingWords {
   waiting: { title: string; description: string };
   done: { title: string; description?: string };
+  /** After an Undo. Absent for To sort. */
+  kept?: string;
 }
 
 /** The words of the toasts of one filing. */
 export function filingWords(line: CaptureLineState, note?: string): FilingWords {
-  const where = line.project?.name ?? VIEW_TITLES.inbox;
+  const where = line.project?.name ?? homeOf(line);
   const who = line.person ? ` for ${line.person.name}` : "";
   return {
     waiting: {
       title: `Goes to ${where}${who}`,
-      description: [note, `Undo keeps it in ${VIEW_TITLES.inbox}.`].filter(Boolean).join(" "),
+      description: [note, `Undo keeps it in ${homeOf(line)}.`].filter(Boolean).join(" "),
     },
     done: { title: `Added to ${where}${who}`, ...(note ? { description: note } : {}) },
+    ...(line.list ? { kept: `Kept in ${homeOf(line)}` } : {}),
   };
 }
 
@@ -442,10 +451,10 @@ export const manyRefused = (failed: number, of: number, err: unknown): string =>
   }. ${failed === 1 ? "It stays" : "They stay"} in ${VIEW_TITLES.inbox}.`;
 
 /** The words of a filing that failed. The task stays where the capture put it. */
-export const filingRefused = (projectName: string, err: unknown): string =>
+export const filingRefused = (projectName: string, err: unknown, home: string = VIEW_TITLES.inbox): string =>
   `Couldn't add it to ${projectName}: ${
     err instanceof Error && err.message ? err.message : "the project refused it"
-  }. It stays in ${VIEW_TITLES.inbox}.`;
+  }. It stays in ${home}.`;
 
 /** The toast after an Undo. The task is safe, and it says where. */
 export const KEPT_WORDS = `Kept in ${VIEW_TITLES.inbox}`;

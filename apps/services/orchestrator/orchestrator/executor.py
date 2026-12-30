@@ -2770,7 +2770,13 @@ def _unknown_tool_view(agents: list[Any], *, step: bool) -> list[Any]:
 
         from orchestrator._native_run_context import agent_with_providers
 
-        agents[0] = agent_with_providers(agents[0], [UnknownToolProvider(step=step)])
+        provider = UnknownToolProvider(step=step)
+        view = agent_with_providers(agents[0], [provider])
+        if provider.autoload is not None:
+            # Task 6983: FIRST, so it reads the run's live tool list. The view is a
+            # copy with a new list, so the agent of another run never changes.
+            view.middleware = [provider.autoload, *list(getattr(view, "middleware", None) or [])]
+        agents[0] = view
     except Exception as exc:  # the better text never costs the turn
         _log.warning("executor.unknown_tool_view_off", error_type=type(exc).__name__)
     return agents

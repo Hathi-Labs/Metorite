@@ -29,6 +29,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { CaptureLine } from "@/app/tasks/components/CaptureLine";
 import { CaptureRows } from "@/app/tasks/components/CaptureRows";
+import { LOAD_FAILED, ensureLive } from "@/app/tasks/lib/ensureLive";
 import { useTaskStore } from "@/app/tasks/lib/taskStore";
 import { useCaptureLine } from "@/app/tasks/lib/useCaptureLine";
 import { browserTimeZone } from "@/app/tasks/lib/utils";
@@ -48,22 +49,6 @@ import { productName } from "@/lib/brand";
 import { TASK_WORDS, VIEW_TITLES } from "@/app/tasks/lib/viewTitles";
 
 const TOAST_KEY = "my-day-capture";
-const LOAD_FAILED = `${productName()} could not load ${VIEW_TITLES.inbox}. Try again.`;
-
-let loading: Promise<void> | null = null;
-/** Load the task store once. A demo store (no gateway) writes nothing, so it fails loudly. */
-async function ensureLive(): Promise<void> {
-  if (useTaskStore.getState().backend !== "live") {
-    loading ??= useTaskStore
-      .getState()
-      .hydrate()
-      .finally(() => {
-        loading = null;
-      });
-    await loading;
-  }
-  if (useTaskStore.getState().backend !== "live") throw new Error(LOAD_FAILED);
-}
 
 /** A capture still in flight holds a local id. Undo waits for the server's id. */
 async function settledCaptureIds(): Promise<string[]> {

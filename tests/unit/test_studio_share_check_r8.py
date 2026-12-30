@@ -161,9 +161,9 @@ def test_r8_the_owner_checks_shares_and_the_person_opens(world) -> None:  # noqa
     assert {k: v for k, v in card.items() if k not in ("share_hash", "asked")} == {
         "package_id": world.pid, "act": "share", "app_name": "Site visits", "version": 1,
         "installed_version": 1, "kept": True, "ends_at": None, "paused": False,
-        "people": [
+        "reads_apps": False, "people": [
             {"email": e, "name": n, "has_studio": s, "guest": False, "roles": [],
-             "can_save": False, "can_delete": False, "shared": False, "opens": None,
+             "can_save": False, "can_delete": False, "core": False, "shared": False, "opens": None,
              "gets": {"through": "share", "team": None, "version": 1}}
             for e, n, s in ((ANA_LOW, "Ana Diaz", True), (CAT, "Cat Moss", True),
                             (GUS, "Gus Guest", False))
@@ -510,7 +510,7 @@ def test_r8_case_12_an_unshare_says_who_keeps_the_app(world) -> None:  # noqa: F
                          f"AND email = '{SUE}'")
     assert by_mail["people"] == [
         {"email": SUE, "user_id": sue, "active": False, "named_role": False, "name": None, "has_studio": False, "guest": False,
-         "roles": [], "can_save": False, "can_delete": False, "keeps": None, "roles_lost": [], "roles_back": []}]
+         "roles": [], "can_save": False, "can_delete": False, "core": False, "keeps": None, "roles_lost": [], "roles_back": []}]
     # The words are true: after the unshare, each person has what the card said.
     for person in (ANA, BEN, CAT, SUE):
         assert _run(world, lambda p=person: _unshare(world, p)) == (200, {"removed": True})
@@ -804,7 +804,7 @@ def test_r8_a_paused_app_says_no_role_and_the_end_of_the_pause_moves_the_hash(
     pause = "UPDATE apps SET paused_at = {} WHERE id = CAST(:p AS uuid)"
     _admin(world, pause.format("now()"))
     card = _ok(_run(world, lambda: _check(world, ANA)))
-    unknown = {"roles": None, "can_save": None, "can_delete": None}
+    unknown = {"roles": None, "can_save": None, "can_delete": None, "core": None}
     assert card["paused"] is True and card["people"][0].items() >= {
         **unknown, "shared": False, "opens": None, "gets": None}.items()
     _run(world, lambda: _call(world, "share_package", {"people": [ANA]}))
