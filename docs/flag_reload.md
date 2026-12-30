@@ -2300,6 +2300,21 @@ gate `enforcement-flip`. Before the flip for a customer org, the org gives each
 member the notice, and a person measures the read on production
 (`launch_surface.md` §12.8, item (o), and §12.9, Q-USAGE-2).
 
+`MY_DAY_CHAT_ORGS` turns on the chat source of My Day
+(`chat_run_continuity.md` §8, WAIT-1a). For each listed org, a chat whose
+question waits on a member shows as a card in the feed of that member. It also
+needs `CHAT_DURABLE_ASKS`, and `MY_DAY_PROVIDERS` must list `chat`.
+
+⚠️ The flag also opens Reach for these cards. `gateway/reach/loop.py` reads the
+same feed, and `agent_asks` has the class `interrupt`. So a member with Reach on
+(`REACH_ENABLED`, `REACH_ORGS` and `REACH_MEMBERS`) can get a WhatsApp message
+for a chat question.
+
+`*` lists every org, and the default is empty. Its one reader is
+`acb_common.chat_continue_flag.my_day_chat_allowed`, and it fails closed. Each
+read of the feed asks it, and the read cache keys on it. So a reload applies at
+once. A flip stays OWNER-GATE (`enforcement-flip`).
+
 `MY_DAY_LEARN_ORGS` lets the My Day feed of each listed org learn from the
 member (`proactive_loop.md` §7.2, LOOP-4a). The feed reads the kind mutes of
 the member, and it adds the affinity of each kind to the score. A needs card

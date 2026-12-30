@@ -2936,6 +2936,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_module_runs_off.py.
     module_run_orgs: str = ""
 
+    # ── A chat question on My Day (chat_run_continuity.md §8, WAIT-1a) ──────
+    #
+    # MY_DAY_CHAT_ORGS: a comma list of organization ids, or `*`. Empty: off,
+    # the default. On, the feed of My Day shows a card for each chat whose
+    # question waits on the member. It also needs CHAT_DURABLE_ASKS, and
+    # MY_DAY_PROVIDERS must list `chat`. The one reader is
+    # `acb_common.chat_continue_flag.my_day_chat_allowed`, which fails closed.
+    # `feed._chat` and the read cache of My Day ask it. A SIGHUP reload applies
+    # a change. A flip is gate `enforcement-flip`. It also opens Reach for
+    # these cards: `reach/loop.py` reads the same feed, and `agent_asks` has the
+    # class `interrupt`, so a member with Reach on can get a WhatsApp message.
+    # Fences:
+    # tests/unit/test_feed_people_chat_kinds.py, tests/unit/test_flag_reload.py.
+    my_day_chat_orgs: str = ""
+
     # ── My Day's `decide` org list and ceiling (WS-58 MD-6a-1) ──────────────
     #
     # `my_day_decide_orgs` lists the organization ids that may run a

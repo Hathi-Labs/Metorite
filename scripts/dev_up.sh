@@ -18,6 +18,9 @@
 #   DEV_UP_ORGS_ON="GUIDE_ORGS" bash scripts/dev_up.sh   a per-org dark switch on, for a preview
 #   DEV_UP_TOOL_PACKS="studio" bash scripts/dev_up.sh    chat tool packs on, for every org of the stack
 #   DEV_UP_TOOL_BUILD=1 bash scripts/dev_up.sh            the build_tool demo, for the demo org only
+#   DEV_UP_MY_DAY_PROVIDERS="chat" bash scripts/dev_up.sh  the gated sources of My Day on, by id
+#   DEV_UP_DURABLE_ASKS=1 bash scripts/dev_up.sh          a chat question that nobody answered stays, and
+#                                           DEV_UP_ASK_PARK_SECONDS=20 parks its run after 20 s, not 600 s
 #
 #   LOCAL FIRST (task 5594, docs/local_first.md). Both options stay on for the
 #   stack until you turn them off:
@@ -251,6 +254,33 @@ tool_packs_env() {
   printf '%s\n' "TOOL_PACKS=$packs" "TOOL_PACKS_ORGS=*"
 }
 
+# my_day_env (WAIT-1a, chat_run_continuity.md section 8): the settings that show
+# a chat question on My Day. Their names are not in the SWITCH pattern, so
+# production's flags cannot carry them. Each one is off by default, and then it
+# prints nothing. The org switch itself goes through DEV_UP_ORGS_ON. Fence:
+# tests/unit/test_dev_up.py (TestMyDayChat).
+#   DEV_UP_DURABLE_ASKS=1 DEV_UP_ASK_PARK_SECONDS=20 DEV_UP_MY_DAY_PROVIDERS="chat" \
+#     DEV_UP_ORGS_ON="MY_DAY_CHAT_ORGS" bash scripts/dev_up.sh
+my_day_env() {
+  local list="${DEV_UP_MY_DAY_PROVIDERS:-}" park="${DEV_UP_ASK_PARK_SECONDS:-}"
+  list="${list// /}"
+  if [ -n "$list" ]; then
+    if [[ "$list" =~ ^[a-z_]+(,[a-z_]+)*$ ]]; then
+      printf 'MY_DAY_PROVIDERS=%s\n' "$list"
+    else
+      printf 'dev_up: DEV_UP_MY_DAY_PROVIDERS skips %s (a comma list of source ids)\n' "$list" >&2
+    fi
+  fi
+  if [ "${DEV_UP_DURABLE_ASKS:-}" = 1 ]; then printf 'CHAT_DURABLE_ASKS=true\n'; fi
+  if [ -n "$park" ]; then
+    if [[ "$park" =~ ^[1-9][0-9]{0,4}$ ]]; then
+      printf 'CHAT_ASK_PARK_SECONDS=%s\n' "$park"
+    else
+      printf 'dev_up: DEV_UP_ASK_PARK_SECONDS skips %s (whole seconds, 1 to 99999)\n' "$park" >&2
+    fi
+  fi
+}
+
 # tool_build_env (SBX-4b2, agent_sandbox.md §12.4 decision 16): the settings
 # of the rung 6b demo, for the seeded demo org of THIS stack only. Off by
 # default, and then it prints nothing. DEV_UP_TOOL_BUILD=1 turns it on. The
@@ -331,6 +361,7 @@ gateway_env() {
     "FORMS_PUBLIC_BASE_URL=http://localhost:$GW_PORT" \
     "GATEWAY_SESSION_SECRET=dev-session-$TOKEN"
   tool_packs_env
+  my_day_env
   studio_key_env
   tool_build_env
   profile_env root

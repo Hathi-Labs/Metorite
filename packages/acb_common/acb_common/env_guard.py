@@ -304,6 +304,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # proactive_reach.md §19.2 NDG-1: the orgs whose new chat lists the open
     # items of My Day. Only the operator writes it.
     "NEW_CHAT_ITEMS_ORGS",
+    # chat_run_continuity.md §8 WAIT-1a: the orgs whose My Day shows a chat
+    # question that waits. Only the operator writes it.
+    "MY_DAY_CHAT_ORGS",
     # projects_ai_chat.md §31 VOX-1: the orgs whose chat shows the mic. Each
     # clip draws AI credits, so only the operator writes it.
     "CHAT_VOICE_ORGS",
