@@ -183,6 +183,9 @@ class BridgeMCP(FastMCP):
     def __init__(self, limiter: CallLimiter, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._limiter = limiter
+        # An input that the schema does not name any more, for each tool. A
+        # saved call can still send it, and it still filters.
+        self.old_inputs: dict[str, set[str]] = {}
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
         start = time.monotonic()
@@ -219,7 +222,7 @@ class BridgeMCP(FastMCP):
         if tool is None or tool.parameters.get("additionalProperties") is not False:
             return
         known = tool.parameters.get("properties", {})
-        if set(arguments) - set(known):
+        if set(arguments) - set(known) - self.old_inputs.get(name, set()):
             # The wrong name is not in the text: it can hold any character.
             raise InputError(f"An input name is wrong. The inputs are: {', '.join(known)}.")
 

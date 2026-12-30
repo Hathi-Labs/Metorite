@@ -1949,7 +1949,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 
 - The reason: Metorite shows the tools of a server directly only with 12 tools or fewer and 1,500 tokens or fewer (`agent_architecture.md` items 23 and 24). Above that, the model sees loaders and 80 characters of each description.
 - Metorite puts the connector name before each tool name, and the name counts. The limit holds for the longest name, 50 characters.
-- The schema leaves out the defaults. `accounts` takes the place of the old input `account` of `bc_gl_entries`.
+- The schema leaves out the defaults. `accounts` takes the place of the old input `account` of `bc_gl_entries`. A saved call that still sends `account` works, and it filters. Fence: `test_the_old_account_input_still_filters`.
 - Each description says in its first 80 characters which question the tool answers. A list tool names `bc_totals` there.
 - An input with a clear name has no description. A wrong date gets a sentence with the right form, and a cut answer says how to go on.
 - A thirteenth tool ends the direct view. So a new question goes into a tool that exists.

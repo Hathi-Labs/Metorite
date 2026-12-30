@@ -215,7 +215,7 @@ async def test_metorite_shows_the_tools_directly(fake):
 
 
 @pytest.mark.parametrize("tool,wrong", [
-    ("bc_totals", {"customer": "C00010"}), ("bc_gl_entries", {"account": "20100"}),
+    ("bc_totals", {"customer": "C00010"}), ("bc_gl_entries", {"account_no": "20100"}),
     ("bc_sales_documents", {"party": "C00010"}),
 ])
 async def test_a_wrong_input_name_is_refused_and_never_widens_a_read(fake, tool, wrong):
@@ -233,6 +233,33 @@ async def test_a_wrong_input_name_is_refused_and_never_widens_a_read(fake, tool,
     schema = {t.name: t.inputSchema for t in await server.list_tools()}[tool]
     with pytest.raises(TypeError, match="Unexpected argument"):
         _validate_arguments_against_schema(arguments=args, schema=schema, tool_name=tool)
+
+
+async def test_the_old_account_input_still_filters(fake):
+    """A call saved against version 0.1 sends ``account``. A run that holds
+    the old schema forwards it. It must filter, and never widen the read."""
+    from agent_framework._tools import _validate_arguments_against_schema
+
+    server = _server(fake.url)
+    args = {"company": TRADING, "from_date": "2026-04-01", "to_date": "2026-06-30"}
+    old = _ok(await _call(server, "bc_gl_entries", {**args, "account": "13100"}))
+    assert "(accountNumber eq '13100')" in fake.seen[-1].query["$filter"]
+    assert old == _ok(await _call(server, "bc_gl_entries", {**args, "accounts": ["13100"]}))
+    both = {**args, "account": "13100", "accounts": ["20100"]}
+    _ok(await _call(server, "bc_gl_entries", both))
+    asked = fake.seen[-1].query["$filter"]
+    assert "'13100'" in asked and "'20100'" in asked
+    seen = len(fake.seen)
+    assert _err(await _call(server, "bc_gl_entries", {**args, "account": ""})) == bc_server.BLANK
+    assert "is wrong" in _err(await _call(server, "bc_totals", {**args, "type": "gl", "account": "1"}))
+    assert len(fake.seen) == seen
+    # A new run sees the new schema, and Metorite refuses the old name there.
+    schema = {t.name: t.inputSchema for t in await server.list_tools()}["bc_gl_entries"]
+    assert "account" not in schema["properties"]
+    with pytest.raises(TypeError, match="Unexpected argument"):
+        _validate_arguments_against_schema(
+            arguments={**args, "account": "13100"}, schema=schema, tool_name="bc_gl_entries"
+        )
 
 
 async def test_each_schema_names_all_its_inputs(fake):

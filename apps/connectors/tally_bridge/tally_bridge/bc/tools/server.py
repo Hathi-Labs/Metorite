@@ -416,6 +416,10 @@ def build_bc_server(client: BcClient, settings: Any) -> FastMCP:
     _register_lines(mcp, client, settings, companies)
     _register_totals(mcp, client, settings, companies)
     compact_schemas(mcp, strict=True)
+    # Version 0.1 named one account. The schema shows `accounts` alone, and the
+    # old input still filters for a saved call.
+    mcp.old_inputs["bc_gl_entries"] = {"account"}
+    mcp._tool_manager.get_tool("bc_gl_entries").parameters["properties"].pop("account")
     return mcp
 
 
@@ -603,11 +607,15 @@ def _register_entries(mcp: FastMCP, client: BcClient, settings: Any, companies: 
         document_no: DocNumber = None,
         after: AfterEntry = None,
         company: Company = None,
+        account: str | None = None,
     ) -> CallToolResult:
         async def work() -> dict[str, Any]:
             document = _named(document_no)
             dates = _dates(from_date, to_date, settings, document)
-            numbers = _account_list(accounts)
+            if account is not None:
+                numbers = _account_list([account, *(accounts or [])])
+            else:
+                numbers = _account_list(accounts)
             name = pick_company(settings, company)
             cid = await companies.api_id(name)
             currency = await companies.local_currency(name)
