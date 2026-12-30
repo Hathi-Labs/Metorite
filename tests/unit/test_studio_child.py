@@ -110,6 +110,31 @@ def test_a_child_that_closes_its_answer_and_ends_later_is_a_clean_end() -> None:
         assert (running._proc.returncode == 0) is clean, later
 
 
+def test_a_child_that_floods_gets_no_grace(monkeypatch) -> None:
+    """The kill of a flood and of a broken line comes at once. Mutation: wait after each
+    ``_read_blocking``, and the wait below is seen."""
+    order: list[str] = []
+    real_kill, real_popen = attachment_ocr._kill_group, attachment_ocr.subprocess.Popen
+
+    class Child(real_popen):
+        def wait(self, timeout: float | None = None) -> int:
+            order.append("wait" if timeout is None else "grace")
+            return super().wait(timeout)
+
+    monkeypatch.setattr(attachment_ocr.subprocess, "Popen", Child)
+    monkeypatch.setattr(attachment_ocr, "_kill_group",
+                        lambda proc: (order.append("kill"), real_kill(proc)))
+    monkeypatch.setattr(sc, "MAX_ANSWER_BYTES", 10)
+    body = "import os, time; os.write(1, b'x' * 100); time.sleep(30)"
+    for answer in (sc._Answer(), attachment_ocr._Stream()):
+        order.clear()
+        sent = body if isinstance(answer, sc._Answer) else body.replace("b'x' * 100", "b'no\\n'")
+        attachment_ocr._run_blocking([sys.executable, "-c", sent], b"", 20.0, sc._Held(
+            sc._Slots(), ORG), attachment_ocr._Running(), answer)
+        assert (answer.flooded or answer.bad) and not answer.timed_out
+        assert order[0] == "kill" and "grace" not in order, order
+
+
 async def _one(org: str | None = ORG, doc: dict[str, Any] | None = None) -> str:
     return await sc.replay(lambda: sc.manifest(doc or _manifest()), org)
 

@@ -580,6 +580,8 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 raise data_publish.Refused("app_changed", APP_CHANGED)
             if tree is not None:
                 await store.name_draft_tree(db, user.email, pid, tree)
+            if package.live_version != backup.app_version:
+                await _check_ahead(db, user, backup, package, known)
             await data_restore.begin(db, backup, job_id)
             live = (await store.get_version(db, user.email, pid, package.live_version)
                     if package.live_version is not None else None)
@@ -590,8 +592,6 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 raise data_publish.Refused("no_version", data_restore.NO_VERSION)
             # Before the rows come back, because the box read the levels then too (BRAIN-9e).
             history = await store.copy_history(db, pid)
-            if package.live_version != backup.app_version:
-                await _check_ahead(db, user, backup, old.manifest, live, before, known)
             done = await data_restore.put_back(db, backup)
             fitted = objects_store.fit_to_rows(
                 old.manifest, _objects_of(live), await objects_store.list_objects(db, pid),
@@ -645,16 +645,25 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
 
 
 async def _check_ahead(db: Any, user: UserContext, backup: data_backups.Backup,
-                       old: dict[str, Any], live: store.PackageVersion | None,
-                       now: Sequence[objects_store.StudioObject], known: Mapping[str, str]) -> None:
-    """The large checks of the restore, before it writes a row (STU-ISO-1). A large check
-    after :func:`data_restore.put_back` would write each row of the app two times."""
+                       package: store.Package, known: Mapping[str, str]) -> None:
+    """The large checks of the restore, before :func:`data_restore.begin` (STU-ISO-1). A
+    large check takes the transaction back and starts the restore again. So a check after
+    ``begin`` would copy each record and each file of the app again.
+
+    It writes nothing and takes no lock. The caller reads the same rows again after
+    ``begin``, and the outcome of a check counts only for the same bytes."""
+    pid, was = backup.package_id, int(backup.app_version or 0)
+    old = await store.get_version(db, user.email, pid, was)
+    if old is None or old.manifest is None:
+        return  # the restore refuses it after begin
+    live = (await store.get_version(db, user.email, pid, package.live_version)
+            if package.live_version is not None else None)
+    now = await objects_store.list_objects(db, pid)
     rows, stay = await objects_store.rows_after(db, now, backup.id)
-    fitted = objects_store.fit_to_rows(old, _objects_of(live), rows, now, stay)
+    fitted = objects_store.fit_to_rows(old.manifest, _objects_of(live), rows, now, stay)
     # A refusal comes again from the rollback, which knows the ledgers that stay.
     with contextlib.suppress(store.PackageStoreError):
-        await store.check_rollback(db, user.email, backup.package_id,
-                                   int(backup.app_version or 0), catalog=known,
+        await store.check_rollback(db, user.email, pid, was, catalog=known,
                                    fitted=fitted.manifest)
 
 
