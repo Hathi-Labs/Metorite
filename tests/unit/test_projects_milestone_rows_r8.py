@@ -20,9 +20,8 @@ import pytest
 pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
-from gateway.routes.projects import delta
-
 from acb_common import get_settings
+from gateway.routes.projects import delta
 from sqlalchemy import text
 
 from tests.unit.test_projects_plan_apply_r8 import (
