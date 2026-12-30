@@ -142,8 +142,10 @@ describe.each([
   ["mail", () => mailExtensions()],
 ])("a real %s editor", (_name, extensions) => {
   it("builds its schema with the rules and runs the paste plugin", () => {
-    // Tiptap asks for a window in its constructor. No view mounts here.
+    // Tiptap asks for a window and a navigator in its constructor. No view mounts
+    // here. Node 20 (pr-check) has no `navigator`, and Node 21 and later have one.
     vi.stubGlobal("window", globalThis);
+    vi.stubGlobal("navigator", { platform: "", userAgent: "" });
     const content = { type: "doc", content: [{ type: "paragraph" }] };
     const editor = new Editor({ element: null, extensions: extensions(), content });
     try {
