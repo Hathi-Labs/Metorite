@@ -323,7 +323,7 @@ That is more than this slice needs, so the table uses each CLI's own headless mo
 
 On a PC with a display, `foreman` opens one page in your default browser. On a server, `foreman` prints the help, and `foreman watch` is the program. `foreman --help` and `foreman -h` print the help on any machine.
 
-The window opens on **Machines**. It has three tabs: **Machines**, **Accounts** and **This PC**. Accounts is the private add-on tab, and it shows only when an add-on gives it. **This PC** holds the link to Metorite, the Claude account, the version, the allowed folders and the agents of this PC. It also holds the commands to update and to remove the program. A link at the top right, "See all agents in Metorite", opens the map in Metorite.
+The window opens on **This PC**. It shows the agents that work here, one place for each, and the steps of the set-up that are left. **Machines** shows all your machines. **Settings** holds the folders, the link to Metorite, the Claude account, the version and the last jobs. **Accounts** is the private add-on page, and it shows only when an add-on gives it.
 
 | Command | What it does |
 |---|---|
@@ -345,7 +345,7 @@ While a step is left, the page shows a list of four steps. They are Claude Code,
 
 ### The Machines view (FORGE-W12)
 
-- **The top line** says where the orchestrator is ("metorite-78 on This PC leads 2 agents"). It also says how many agents wait for you ("1 agent waits for your answer"). The **Answer** button opens that task in Metorite.
+- **The line below the title** says where the orchestrator is ("metorite-78 on This PC leads 2 agents"). It also says how many agents wait for you ("1 agent waits for your answer"). The **Answer** button on **This PC** opens that task in Metorite.
 - **One group for each machine** shows its name and kind (`your PC`, `cloud server`, `home server`). It shows the Claude account, the use of the week, the free memory and the room for more jobs. **This PC** is the machine of this Foreman, and it is first.
 - **One row for each session** shows its name, its role and `#number`. The task title is a link to the task in Metorite. The state is in words: Working, Waits on CI, Asks you, Done or Stopped at the limit. The row also says "Leads N agents, on A and B" and "Led by X on Y". The view draws no line and no graph.
 - Sessions group by the machine name, so one shared server is one group. Two machines with the same name read as one group, because the map holds no machine id.
