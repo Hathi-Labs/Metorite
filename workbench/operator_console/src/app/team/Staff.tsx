@@ -13,7 +13,10 @@ import {
   addBlocked,
   capital,
   filterStaff,
+  mayReset,
+  resetRefusal,
   roleChoices,
+  showsPasskeys,
   staffRefusal,
   staffState,
   type StaffRow,
@@ -35,7 +38,7 @@ const COLS = [
   { label: "Acts", quiet: true, num: true },
 ];
 
-type Open = { act: "add" } | { act: "role" | "deactivate"; row: StaffRow };
+type Open = { act: "add" } | { act: "role" | "deactivate" | "reset"; row: StaffRow };
 
 function RoleField({ value, held = value, onChange }: { value: string; held?: string; onChange: (v: string) => void }) {
   return (
@@ -49,7 +52,7 @@ function RoleField({ value, held = value, onChange }: { value: string; held?: st
   );
 }
 
-export default function Staff({ rows }: { rows: StaffRow[] }) {
+export default function Staff({ rows, me }: { rows: StaffRow[]; me?: string | null }) {
   const router = useRouter();
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState<Open | null>(null);
@@ -63,6 +66,7 @@ export default function Staff({ rows }: { rows: StaffRow[] }) {
     return null;
   };
   const shown = filterStaff(rows, query);
+  const keys = showsPasskeys(rows);
 
   return (
     <>
@@ -72,7 +76,7 @@ export default function Staff({ rows }: { rows: StaffRow[] }) {
           Staff
         </Button>
       </Bar>
-      <Table label="Staff" cols={COLS} empty={shown.length > 0 ? null : rows.length > 0 ? "No match" : "No staff yet"}>
+      <Table label="Staff" cols={keys ? withPasskeys(COLS) : COLS} empty={shown.length > 0 ? null : rows.length > 0 ? "No match" : "No staff yet"}>
         {shown.map((r) => {
           const state = staffState(r);
           return (
@@ -84,6 +88,7 @@ export default function Staff({ rows }: { rows: StaffRow[] }) {
               <Cell tip={state.tip}>
                 <Status tone={state.tone}>{state.text}</Status>
               </Cell>
+              {keys && <Cell num>{r.passkeys}</Cell>}
               <Cell num>{r.live_sessions}</Cell>
               <Cell>
                 <Stamp kind="operator" id={r.email} short />
@@ -93,6 +98,7 @@ export default function Staff({ rows }: { rows: StaffRow[] }) {
                 {r.status === "active" && (
                   <Acts>
                     <IconButton icon="edit" label={`Change role, ${r.email}`} onClick={() => setOpen({ act: "role", row: r })} />
+                    {mayReset(r, me) && <ResetButton row={r} onClick={() => setOpen({ act: "reset", row: r })} />}
                     <IconButton
                       icon="cancel"
                       danger
@@ -109,9 +115,20 @@ export default function Staff({ rows }: { rows: StaffRow[] }) {
       {open?.act === "add" && <Add rows={rows} done={done} onClose={close} />}
       {open?.act === "role" && <ChangeRole row={open.row} done={done} onClose={close} />}
       {open?.act === "deactivate" && <Deactivate row={open.row} done={done} onClose={close} />}
+      {open?.act === "reset" && <ResetPasskeys row={open.row} done={done} onClose={close} />}
     </>
   );
 }
+
+/** The number of passkeys goes after the state. */
+const withPasskeys = <C extends { label: string }>(cols: C[]) => {
+  const at = cols.findIndex((c) => c.label === "State") + 1;
+  return [...cols.slice(0, at), { label: "Passkeys", num: true, tip: "How many this person can sign in with" }, ...cols.slice(at)];
+};
+
+const ResetButton = ({ row, onClick }: { row: StaffRow; onClick: () => void }) => (
+  <IconButton icon="key" label={`Reset passkeys, ${row.email}`} onClick={onClick} />
+);
 
 type Form = { done: (got: Sent<unknown>) => string | null; onClose: () => void };
 
@@ -168,6 +185,39 @@ function Deactivate({ row, done, onClose }: Form & { row: StaffRow }) {
       onClose={onClose}
     >
       <ReasonField value={reason} onChange={setReason} />
+    </Dialog>
+  );
+}
+
+/** For a person who lost the device. The reason is necessary here: the act opens the
+ *  account to who reads the mail of that address. */
+function ResetPasskeys({ row, done, onClose }: Form & { row: StaffRow }) {
+  const [reason, setReason] = useState("");
+  return (
+    <Dialog
+      title="Reset passkeys?"
+      target={row.email}
+      line="Signs them out now. A code by mail sets up a new one."
+      act={{
+        label: "Reset passkeys",
+        icon: "key",
+        danger: true,
+        blocked: reason.trim() ? null : "Give a reason",
+        run: async () => {
+          const got = await send(`/api/operator/operators/${row.id}/passkeys/reset`, "POST", { reason: reason.trim() });
+          return got.ok ? done(got) : resetRefusal(got.status, got.error);
+        },
+      }}
+      onClose={onClose}
+    >
+      <Field
+        label="Reason"
+        hint="Speak to the person first. The log keeps the reason."
+        required
+        maxLength={REASON_MAX}
+        value={reason}
+        onChange={(e) => setReason(e.target.value)}
+      />
     </Dialog>
   );
 }
