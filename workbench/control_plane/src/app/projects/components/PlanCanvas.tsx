@@ -17,11 +17,11 @@ import { ControlLink } from "@/components/ControlLink";
 import { QuickAdd } from "@/components/QuickAdd";
 import { TaskMeta } from "@/components/TaskMeta";
 import { useToast } from "@/components/ui/Toast";
-import Badge, { BADGE_SHAPE } from "@/components/ui/Badge";
+import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import ProgressBar from "@/components/ui/ProgressBar";
 import { SkeletonRows } from "@/components/ui/Skeleton";
-import { MILESTONE_STATES, milestoneStateAccent } from "@/lib/statusAccent";
+import { milestoneStateAccent } from "@/lib/statusAccent";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import { type PlanMilestone, type PlanRead, type PlanTaskRef, projectsApi, projectsKey } from "../lib/api";
@@ -30,6 +30,7 @@ import { taskMeta } from "@/lib/taskCard";
 import { taskDeepLink } from "../lib/card";
 import {
   MILESTONE_LINE,
+  milestoneDay,
   OTHER_TASKS_LINE,
   progressPercent,
   progressText,
@@ -39,21 +40,11 @@ import {
 } from "../lib/planView";
 import { isResolved } from "../lib/relations";
 import { laneFor } from "../lib/taskMenu";
+import { MilestoneStateChip, MilestoneStateLine } from "./MilestoneState";
 import type { PutTask } from "./PutInMilestoneDialog";
 import { usePlanRead } from "./usePlanRead";
 import { useSubtaskComplete } from "./useSubtaskComplete";
 import { useTaskUndo } from "./useTaskUndo";
-
-/** A day as the member reads it: "15 Jan", with the year when it is not this one. */
-export function planDay(iso: string): string {
-  const at = new Date(iso);
-  const sameYear = at.getFullYear() === new Date().getFullYear();
-  return at.toLocaleDateString("en-GB", {
-    day: "numeric",
-    month: "short",
-    ...(sameYear ? {} : { year: "numeric" }),
-  });
-}
 
 /** One row of a task: the tick, the title, the date. */
 function Row({
@@ -310,7 +301,6 @@ function Milestone({
   const lane = new Map((lanes.data?.rows ?? []).map((s) => [s.id, s.category]));
   const state = m.state;
   const accent = milestoneStateAccent(state?.code);
-  const icon = state ? MILESTONE_STATES[state.code]?.icon : undefined;
   const sub = subProjectName(m, projectId);
   const titleId = `milestone-${m.id}`;
   return (
@@ -325,18 +315,8 @@ function Milestone({
             </ControlLink>
           </h3>
         </div>
-        <span className="shrink-0 text-xs text-muted-foreground">{m.due_at ? planDay(m.due_at) : "No date"}</span>
-        {state ? (
-          // A span, not a `Badge`: a state takes its hue from `statusAccent`,
-          // and a Badge tone has no violet. A class on a Badge loses to the tone.
-          <span
-            className={`${BADGE_SHAPE} px-1.5 py-0.5 text-[10px] font-medium glass:rounded-full glass:px-2.5 glass:text-footnote ${accent.chip}`}
-            data-state={state.code}
-          >
-            <Icon name={icon ?? "CircleDashed"} size={11} aria-hidden />
-            {state.word}
-          </span>
-        ) : null}
+        <span className="shrink-0 text-xs text-muted-foreground">{m.due_at ? milestoneDay(m.due_at) : "No date"}</span>
+        <MilestoneStateChip state={state} />
         {sub ? (
           <Badge size="sm" icon="FolderKanban">
             {sub}
@@ -349,9 +329,7 @@ function Milestone({
           <span className="text-xs text-muted-foreground">{progressText(m)}</span>
         </div>
       </div>
-      {state?.line ? (
-        <p className={`px-1 text-xs [overflow-wrap:anywhere] ${accent.text}`}>{state.line}</p>
-      ) : null}
+      <MilestoneStateLine state={state} className="px-1" />
       <div className="overflow-hidden rounded-lg border border-border bg-card">
         {!tasks.data && tasks.error ? (
           <ReadFailed text={`Could not read the tasks. ${tasks.error}`} onRetry={tasks.refresh} />

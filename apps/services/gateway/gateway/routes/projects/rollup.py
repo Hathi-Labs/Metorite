@@ -309,9 +309,9 @@ SELECT root,
        count(*) FILTER (WHERE NOT cancelled) AS live,
        count(*) FILTER (WHERE NOT closed) AS open,
        count(*) FILTER (WHERE NOT closed AND is_after) AS after,
-       (array_agg(title ORDER BY due_at DESC, task_number, id)
+       (array_agg(title ORDER BY due_at DESC NULLS LAST, task_number, id)
            FILTER (WHERE seen AND NOT closed AND is_after))[1] AS title,
-       (array_agg(due_at ORDER BY due_at DESC, task_number, id)
+       (array_agg(due_at ORDER BY due_at DESC NULLS LAST, task_number, id)
            FILTER (WHERE seen AND NOT closed AND is_after))[1] AS due_at
   FROM x
  GROUP BY root

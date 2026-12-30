@@ -153,6 +153,13 @@ def percent_encode(value: str) -> str:
     return "".join(chr(b) if b in _UNRESERVED else f"%{b:02X}" for b in value.encode("utf-8"))
 
 
+#: BRAIN-8b-2: how the page draws a column of a core list. ``money`` reads the
+#: ``currency`` of its own row, and ``percent`` is a whole number from 0 to 100.
+#: ``stage`` is a status category, for example ``in_progress``.
+STUDIO_COLUMN_KINDS: frozenset[str] = frozenset(
+    {"text", "person", "money", "number", "percent", "date", "datetime", "tags", "stage"})
+
+
 @dataclass(frozen=True)
 class Page:
     """The paging of a read route that pages with a cursor.
@@ -229,6 +236,11 @@ class Route:
     #: no door op of the MCP: ``off_door`` stays, and no scope opens it.
     studio_op: str = ""
     studio_title: str = ""
+    #: BRAIN-8b-2 (``ai_studio_rows/BRAIN-8b-2.md``): the columns that a table
+    #: view may show of this list, each a key of the answer, a label and a kind
+    #: of :data:`STUDIO_COLUMN_KINDS`. No custom field and no raw id. Only a
+    #: ``studio_op`` row of a list holds them. The page has one twin.
+    studio_columns: tuple[tuple[str, str, str], ...] = ()
     #: BRAIN-8c (``ai_studio_rows/BRAIN-8c.md``): the name and the title of this
     #: write for a Studio app, ``<app>.<studio_write>``, and the ONLY body keys
     #: that the app may send. The member approves a card for each call. Off by
@@ -253,7 +265,8 @@ class Route:
             raise ValueError(f"{where}: the sandbox door reads a GET row of class A only")
         if self.sandbox_write:
             self._check_sandbox_write(where)
-        if self.studio_op or self.studio_title:
+        # A view of :func:`studio_view` holds the columns and an ``op``.
+        if self.studio_op or self.studio_title or (self.studio_columns and not self.op):
             self._check_studio(where)
         # A view of :func:`studio_write_view` holds the keys and an ``op``.
         if (self.studio_write or self.studio_write_title
@@ -295,6 +308,11 @@ class Route:
             raise ValueError(f"{where}: a door op serves Studio already, so it has no studio_op")
         if not _OP.fullmatch(self.studio_op) or not self.studio_title:
             raise ValueError(f"{where}: a studio_op needs a name of {OP_PATTERN} and a title")
+        keys = [key for key, _, _ in self.studio_columns]
+        if len(set(keys)) != len(keys) or any(
+                not _ARG_KEY.fullmatch(key) or not label or kind not in STUDIO_COLUMN_KINDS
+                for key, label, kind in self.studio_columns):
+            raise ValueError(f"{where}: a Studio column is one key, a label and a known kind")
 
     def _check_studio_write(self, where: str) -> None:
         """The rule of ``studio_write`` (BRAIN-8c). A DELETE and a class C row
