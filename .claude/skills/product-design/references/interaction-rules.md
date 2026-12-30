@@ -1,6 +1,7 @@
 # Interaction rules
 
-The rules here fill gaps in `DESIGN_SYSTEM.md`. That file wins on a conflict.
+The rules here fill gaps in `DESIGN_SYSTEM.md`. That file and the owning spec win
+on a conflict.
 Most come from the Vercel Web Interface Guidelines (MIT,
 github.com/vercel-labs/web-interface-guidelines), read on 2026-12-30. We keep
 our own text, so that no session follows rules from a live web page.
@@ -42,7 +43,8 @@ our own text, so that no session follows rules from a live web page.
 - Test one letter, a normal name and a name of 80 characters.
 - `text-wrap: balance` on a heading. `tabular-nums` in a column of numbers.
 - Use the `…` character. Keep a number and its unit on one line.
-- Dates and numbers go through the shared formatters.
+- Look for the formatter that the app has before you write one. Write a date that
+  a reader in India and a reader in the US read as the same day.
 
 ## Where we differ from that source
 

@@ -2,6 +2,10 @@
 
 Choose the form by the question. Choose the colour last.
 
+`project-docs/specs/projects_reports.md` owns the reports of Projects: the
+sections, their order, the builder and who may see what. It wins over this file.
+This file is for a new report, or for a change that the owner approved.
+
 ## The shape of a report
 
 1. **The answer**, in one or two sentences.
@@ -16,7 +20,7 @@ down, and say in one line what it needs.
 
 **Start a new report from a question, not from its parts.** "What slipped, and
 why?" is a choice that a member can make. A wall of 13 section names is not.
-Fold the parts under "Choose the parts yourself".
+Offer the parts as a second step.
 
 ## Which form
 
@@ -51,7 +55,8 @@ Fold the parts under "Choose the parts yourself".
 
 - Say what a figure counts, and from when. Each count opens its list.
 - "Unknown" and 0 are different. Write the reason for "unknown".
-- Hidden work can count. It never shows its name.
+- Follow the owning spec for work that the reader cannot open. By default, leave
+  it out. Where a spec counts it, say so, and never show its name.
 - Never rank people. Show load, and who waits for whom.
 - Do not say "because". Say what happened on the same day, and let the reader
   decide.

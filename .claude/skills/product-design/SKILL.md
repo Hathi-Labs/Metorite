@@ -19,6 +19,11 @@ colours, and it passed each lint. It was still wrong. It was a flat list, and it
 did not start from the reports that the app already had. No checker finds that.
 This skill holds the work that comes before the first line of markup.
 
+**An ACTIVE spec wins over this skill.** When a rule here disagrees with a
+decision in the owning spec, follow the spec. If you think that the spec is
+wrong, show the owner a mock and ask. Change the spec in the same pull request
+as the build.
+
 ## Which skill does what
 
 | Question | Skill or file |
@@ -93,8 +98,9 @@ border only to a thing that a person can move, open or pick.
 ### 6. Mock it in the real frame, with real data
 
 Make one HTML file with the real tokens from `globals.css`, inside the real app
-frame. Make it clickable. Put it in `workbench/control_plane/ux-shots/<name>/`
-with a `shot.cjs`, and mark it MOCK.
+frame. Make it clickable. Put it in `workbench/control_plane/ux-shots/<name>/`,
+and mark it MOCK. Copy `scripts/shot.cjs` of this skill beside it. Git ignores
+that folder, so attach the pictures to the task.
 
 - **Show the whole path.** Create, read, share, and read on a phone.
 - **Use the seeded sample company.** Names, dates and counts must agree on all

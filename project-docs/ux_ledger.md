@@ -67,8 +67,8 @@ stylesheet that changes the layout. The frame layout lint of the Studio branch
 
 ## Complaints that no lint can catch
 
-A picture and a reviewer catch these. The table above needs a lint rule for
-each row, so they stay here. Each entry names its advisory rubric row.
+A picture and a reviewer catch these. The fence of the table needs a lint rule
+for each row, so these entries stay here and need no fixture. Each entry names its advisory rubric row.
 
 - **2026-12-30, the report mock (task 7336).** The owner said that the design
   "can be much better", and asked: "Don't we only have reports and reporting
