@@ -461,7 +461,7 @@ function readCodeFiles(root) {
     for (const entry of readdirSync(path.join(root, rel), { withFileTypes: true })) {
       const child = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
-        if (!entry.name.startsWith(".") && entry.name !== "node_modules" && !(rel === "" && SKIPPED.has(entry.name))) walk(child);
+        if (!entry.name.startsWith(".") && entry.name !== "node_modules" && entry.name !== "__pycache__" && !(rel === "" && SKIPPED.has(entry.name))) walk(child);
       } else if (entry.isFile() && storedCodePath(child)) out[child] = readFileSync(path.join(root, child), "utf-8");
     }
   };

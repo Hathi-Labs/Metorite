@@ -47,14 +47,14 @@ export function codeFiles(folder: Readonly<Record<string, string>>): Record<stri
   return out;
 }
 
-/** The code files of the folder at *root*, folder path to text. It opens no folder of the kit and no hidden folder. */
+/** The code files of the folder at *root*, folder path to text. It opens no folder of the kit, of a package or of a Python cache, and no hidden folder. */
 export function readCodeFiles(root: string): Record<string, string> {
   const out: Record<string, string> = {};
   const walk = (rel: string) => {
     for (const entry of readdirSync(path.join(root, rel), { withFileTypes: true })) {
       const child = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
-        if (!entry.name.startsWith(".") && entry.name !== "node_modules" && !(rel === "" && SKIPPED.has(entry.name))) walk(child);
+        if (!entry.name.startsWith(".") && entry.name !== "node_modules" && entry.name !== "__pycache__" && !(rel === "" && SKIPPED.has(entry.name))) walk(child);
       } else if (entry.isFile() && storedCodePath(child)) out[child] = readFileSync(path.join(root, child), "utf-8");
     }
   };

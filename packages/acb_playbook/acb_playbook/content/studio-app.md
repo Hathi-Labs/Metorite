@@ -1,6 +1,6 @@
 ---
 slug: studio-app
-version: 8
+version: 9
 title: Build a Studio app outside Metorite
 summary: The rules for a coding agent that builds a Studio app in a folder, outside Metorite. It is the AGENTS.md of the Studio app kit.
 audience: agent
@@ -154,7 +154,7 @@ The other rules of the table bind too. Each version obeys the limits of the tabl
 
 ## Plug it in
 
-The Metorite MCP server gives these tools for this folder. Send only the paths of the folder table, not the files of this kit. One call holds at most 1 MiB. Send a larger folder in several `studio_push` calls, with some of the files in each.
+The Metorite MCP server gives these tools for this folder. Send only the paths of the folder table, not the files of this kit. One call holds at most 1 MiB. For a larger folder, first call `studio_push` with `app.json`, `data/` and the smaller files. Then push the other files in parts, each with `package_id` and the newest `tree_sha` as `base`. After that, call `studio_check` with `package_id` and only the files that you changed since the last push.
 
 1. Call `studio_check` with the whole folder. It joins the files and runs the validator of Studio. It also checks the imports of each screen. Each problem names its file and its line. Fix each one, then check again.
 2. Call `studio_push` with `new_name`, the whole folder and a new `idempotency_key`. Send a new key for each push, and the same key again only when you send the same push again. It saves a new private draft and gives back `package_id`, `tree_sha` and `studio_url`. To change the draft later, call `studio_pull` for its `tree_sha`, then call `studio_push` with `package_id`, `base` and the changed files.

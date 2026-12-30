@@ -10010,8 +10010,6 @@ STUDIO_CREATE_ROUTE = "/studio/packages/tree"
 #: the gateway, which the edge may not import. ``test_mcp_edge_studio_folder.py``
 #: pins the two equal.
 STUDIO_NAME_MAX = 120
-#: The most files in one call. The gateway caps the bytes of the body.
-STUDIO_MAX_FILES = 2000
 #: The longest path of one file of the folder.
 STUDIO_PATH_MAX = 300
 
@@ -10116,8 +10114,10 @@ _PACKAGE_ID_INPUT: dict[str, Any] = {
 
 #: A free-form object, path to text or null. ``check_input`` refuses a null
 #: value under an ``additionalProperties`` rule, and null deletes a file
-#: here, so :func:`_studio_files` checks each key and value.
-_FILES_INPUT: dict[str, Any] = {"type": "object", "maxProperties": STUDIO_MAX_FILES}
+#: here, so :func:`_studio_files` checks each key and value. The schema sets no
+#: count: the body cap of the door bounds it, and the gateway counts the code
+#: files and answers ``limit_exceeded`` with the numbers (STU-CAP-4).
+_FILES_INPUT: dict[str, Any] = {"type": "object"}
 
 
 def studio_url(package_id: str) -> str:

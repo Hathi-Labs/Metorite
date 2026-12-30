@@ -667,6 +667,15 @@ async def test_a_refused_check_gives_each_problem_and_no_general_error(edge, det
     assert found == {"ok": False, "problems": [problem], "other_paths": []}
 
 
+async def test_the_edge_sets_no_file_count_of_its_own(edge):
+    """The gateway counts only the code files, so 2,000 of them with a manifest
+    is legal. Mutation: put ``maxProperties`` back in ``_FILES_INPUT`` -> red."""
+    files = {"app.json": "{}", **{f"pages/map/f{i}.ts": "" for i in range(2001)}}
+    _structured(await _tool("studio_check", {"files": files}))
+    [sent] = edge.gateway.requests
+    assert len(json.loads(sent.body)["files"]) == 2002
+
+
 @pytest.mark.parametrize("detail", ["x", {}, {"errors": "x"}])
 async def test_a_refused_check_with_no_problem_says_what_to_do(edge, detail):
     edge.gateway.answers[("POST", "/studio/folder/check")] = (422, {"detail": detail})

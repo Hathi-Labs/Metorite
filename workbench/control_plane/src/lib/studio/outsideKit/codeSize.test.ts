@@ -62,7 +62,7 @@ describe("the folder on a disk", () => {
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
   it("reads no file of the kit, of a package or of a hidden folder", () => {
-    for (const dir of [...KIT_FOLDERS, "node_modules", ".git", "pages/visits/node_modules"]) put(`${dir}/a.ts`, "x");
+    for (const dir of [...KIT_FOLDERS, "node_modules", ".git", "pages/visits/node_modules", "logic/tax/__pycache__"]) put(`${dir}/a.ts`, "x");
     for (const p of ["package.json", "tsconfig.json", "CLAUDE.md", "app.json", "data/visit.json", "pages/home.page.json", "pages/visits/notes.md"]) put(p, "x");
     // A folder deeper down may have the name of a kit folder.
     for (const p of ["AGENTS.md", "pages/visits/index.tsx", "pages/visits/types/a.ts", "logic/tax/main.py"]) put(p, "x");
