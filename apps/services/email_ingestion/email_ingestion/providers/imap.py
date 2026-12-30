@@ -79,17 +79,21 @@ from ..imap_threads import (
 )
 from ..mail_policy import parse_mail
 from .base import (
+    SEND_MIN_S,
     Attachment,
     BaseEmailProvider,
     EmailFolder,
     EmailMessage,
     EstimateCallback,
     ProviderFileRefused,
+    ProviderMailTooLarge,
+    ProviderTooSlow,
     StoredMail,
     SyncResult,
     canonical_folder,
     find_unsubscribe_link_in_html,
     inline_document,
+    mail_work,
     received_key,
     sign_in_fault,
 )
@@ -153,8 +157,11 @@ class _Deadline:
     wrap the caller must call :meth:`repoint` with the SSL socket that
     ``wrap_socket`` returned. :func:`_wrap_tls` does both steps."""
 
-    def __init__(self, seconds: float | None) -> None:
+    def __init__(self, seconds: float | None, *, from_now: bool = False) -> None:
         self._seconds = seconds
+        #: With ``from_now`` the time of the TCP connect counts too (task 7265).
+        self._end = (time.monotonic() + seconds
+                     if from_now and seconds is not None else None)
         self._timer: threading.Timer | None = None
         self._sock: socket.socket | None = None
         self.expired = False
@@ -166,7 +173,9 @@ class _Deadline:
         self._sock = sock
         if self._seconds is None or self._timer is not None:
             return
-        self._timer = threading.Timer(self._seconds, self._expire)
+        left = (self._seconds if self._end is None
+                else max(0.1, self._end - time.monotonic()))
+        self._timer = threading.Timer(left, self._expire)
         self._timer.daemon = True
         self._timer.start()
 
@@ -286,6 +295,27 @@ class _PinnedSMTP_SSL(smtplib.SMTP_SSL):  # noqa: N801 - mirrors smtplib
 
 #: The most seconds one send may hold its worker, from connect to quit.
 SMTP_TOTAL_S = 60.0
+#: The same for a mail with more than :data:`SMTP_LARGE_FILES` bytes of files
+#: (task 7265). It stays under the 120 s of the Next proxy.
+SMTP_LARGE_TOTAL_S = 100.0
+SMTP_LARGE_FILES = 5_000_000
+#: The most seconds one socket step of such a send waits. A server can scan a
+#: large mail for longer than 30 s before it answers the end of the data.
+SMTP_LARGE_STEP_S = 90.0
+
+
+def _smtp_size_refusal(exc: smtplib.SMTPResponseException) -> bool:
+    """True when the mail server refused the SIZE of the mail (task 7265).
+
+    RFC 1870 answers 552, and RFC 3463 names 5.3.4 and 5.2.3. A 552 with any
+    other enhanced code is another refusal: 5.2.2 is a full mailbox, and Gmail
+    answers 552 5.7.0 for a file that it blocks."""
+    said = exc.smtp_error
+    words = said.decode("utf-8", "replace") if isinstance(said, bytes) else str(said)
+    enhanced = re.match(r"\s*([245]\.\d{1,3}\.\d{1,3})\b", words)
+    if enhanced:
+        return enhanced[1] in ("5.3.4", "5.2.3")
+    return exc.smtp_code == 552
 
 
 def _body_part(body_text: str, body_html: str | None) -> Any:
@@ -712,32 +742,38 @@ class IMAPProvider(BaseEmailProvider):
         if not smtp_host:
             raise ValueError("Missing SMTP configuration: smtp_host")
 
-        msg: Any
-        if attachments:
-            from email import encoders  # noqa: PLC0415
-            from email.mime.base import MIMEBase  # noqa: PLC0415
-            from email.mime.multipart import MIMEMultipart  # noqa: PLC0415
+        def _build() -> Any:
+            msg: Any
+            if attachments:
+                from email import encoders  # noqa: PLC0415
+                from email.mime.base import MIMEBase  # noqa: PLC0415
+                from email.mime.multipart import MIMEMultipart  # noqa: PLC0415
 
-            from .gmail import _attachment_part
-            msg = MIMEMultipart()
-            msg.attach(_body_part(body_text, body_html))
-            for att in attachments:
-                if att.get("calendar_method"):
-                    # CE-19b: an iTIP part names its type and method.
-                    part = MIMEBase("text", "calendar",
-                                    method=str(att["calendar_method"]), charset="utf-8")
-                    part.set_payload(att.get("content") or b"")
-                    encoders.encode_base64(part)
-                    part.add_header(
-                        "Content-Disposition", "attachment",
-                        filename=str(att.get("filename") or "attachment"))
-                else:
-                    # Task 4965: the one builder of an attachment part, so the
-                    # type stays and a name outside ASCII survives.
-                    part = _attachment_part(att)
-                msg.attach(part)
-        else:
-            msg = _body_part(body_text, body_html)
+                from .gmail import _attachment_part
+                msg = MIMEMultipart()
+                msg.attach(_body_part(body_text, body_html))
+                for att in attachments:
+                    if att.get("calendar_method"):
+                        # CE-19b: an iTIP part names its type and method.
+                        part = MIMEBase("text", "calendar",
+                                        method=str(att["calendar_method"]), charset="utf-8")
+                        part.set_payload(att.get("content") or b"")
+                        encoders.encode_base64(part)
+                        part.add_header(
+                            "Content-Disposition", "attachment",
+                            filename=str(att.get("filename") or "attachment"))
+                    else:
+                        # Task 4965: the one builder of an attachment part, so the
+                        # type stays and a name outside ASCII survives.
+                        part = _attachment_part(att)
+                    msg.attach(part)
+            else:
+                msg = _body_part(body_text, body_html)
+            return msg
+
+        # A thread, because 18 MB of files take a third of a second to encode
+        # and the event loop serves every member (task 7265).
+        msg = await mail_work(_build) if attachments else _build()
         msg["From"] = smtp_username
         msg["To"] = ", ".join(to)
         msg["Subject"] = subject
@@ -758,7 +794,12 @@ class IMAPProvider(BaseEmailProvider):
                 raise OSError(
                     f"{product_name()} will not send through {smtp_host}: {exc.reason}."
                 ) from None
-            deadline = _Deadline(SMTP_TOTAL_S)
+            file_bytes = sum(len(a.get("content") or b"") for a in attachments or [])
+            large = file_bytes > SMTP_LARGE_FILES
+            left = self.send_time_left(SMTP_LARGE_TOTAL_S if large else SMTP_TOTAL_S)
+            if left < SEND_MIN_S:
+                raise ProviderTooSlow
+            deadline = _Deadline(left, from_now=True)
             try:
                 if use_starttls and smtp_port == 587:
                     server: smtplib.SMTP = _PinnedSMTP(
@@ -774,7 +815,14 @@ class IMAPProvider(BaseEmailProvider):
                 # Cc from the headers, and a Bcc went nowhere.
                 envelope = [*to, *(cc or []), *(bcc or [])]
                 self.mail_started = True
-                refused = server.send_message(msg, to_addrs=envelope) or {}
+                if large:
+                    server.sock.settimeout(SMTP_LARGE_STEP_S)
+                try:
+                    refused = server.send_message(msg, to_addrs=envelope) or {}
+                except smtplib.SMTPResponseException as exc:
+                    if not _smtp_size_refusal(exc):
+                        raise
+                    raise ProviderMailTooLarge(file_bytes, None) from None
                 self.last_refused = frozenset(str(a).lower() for a in refused)
                 # The server has the mail now. A fault of the goodbye is no
                 # fault of the send, and an error here made a member send it
