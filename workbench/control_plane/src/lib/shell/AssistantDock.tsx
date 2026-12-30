@@ -195,7 +195,7 @@ import {
   type AssistantMode,
 } from "./assistant";
 import { surfaceOfTurn } from "./surface";
-import { chatFilesHref, isPinned, mergeFileEntry, sessionTitle } from "./chatHistory";
+import { chatFilesHref, isPinned, isQuietItemChat, mergeFileEntry, sessionTitle } from "./chatHistory";
 import { SessionPicker } from "./SessionPicker";
 import { buildTitle, pickBuildThread, visibleSessions } from "./buildThreads";
 import { ContinuedMark } from "./ContinuedMark";
@@ -339,10 +339,11 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
       }
       // The newest of the member's own private chats with the one agent. A
       // room or an archived chat is never chosen for them (`barMayJoin`).
-      // A build thread of a Studio app is never chosen here (STU-CF-R2).
+      // A build thread of a Studio app is never chosen here (STU-CF-R2), and
+      // neither is an item chat that the member did not write in (NDG-3).
       const buildIds = buildThreadIds();
       const last = getSessions()
-        .filter((s) => s.agentName === ASSISTANT_AGENT && !s.archivedAt && s.isOwner !== false && (s.participantCount ?? 0) <= 1 && !buildIds.has(s.id))
+        .filter((s) => s.agentName === ASSISTANT_AGENT && !s.archivedAt && s.isOwner !== false && (s.participantCount ?? 0) <= 1 && !buildIds.has(s.id) && !isQuietItemChat(s))
         .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))[0];
       if (last && barMayJoin(last, Date.now())) {
         setRestoredId(last.id);
@@ -801,6 +802,11 @@ function ChatTitle({ session, build }: { session: ChatSession | null; build?: st
     </AppHeading>
   );
 }
+
+/** A label of the chat's head row. It shows in a side panel of the default width (400 px), and hides below about 385 px. */
+const WIDE_ROW_LABEL = "hidden @[22.5rem]:inline";
+/** The same button with no label in the row: the padding of an icon button. */
+const NARROW_ROW_BUTTON = "@max-[22.5rem]:px-1.5 glass:@max-[22.5rem]:px-1.5";
 
 /**
  * The title as the chat switcher (owner, 2026-11-01): the chat's name with a
@@ -1481,8 +1487,10 @@ function AssistantSurface({ phone }: { phone: boolean }) {
       ) : null}
       {/* The header says what each control does (owner, 2026-11-01): the
           title switches chats, "New" starts one, Files shows this chat's
-          files, and the window controls sit apart, after a rule. */}
-      <header className="flex h-11 shrink-0 items-center gap-1 border-b border-border glass:border-transparent px-2">
+          files, and the window controls sit apart, after a rule. In a row
+          with no room, "New" and "Files" show only their icon: the title keeps
+          its room, and its arrow stays off the next button (task 7088). */}
+      <header className="@container flex h-11 shrink-0 items-center gap-1 border-b border-border glass:border-transparent px-2">
         {columnForm ? (
           // The full view lists the chats in a column: this shows or hides it.
           <Button
@@ -1507,13 +1515,13 @@ function AssistantSurface({ phone }: { phone: boolean }) {
           aria-label={chat.build ? "New build chat" : "New chat"}
           title={chat.build ? "Start another build chat for this app" : "Start a new chat"}
           data-chat-new=""
-          className={phoneTap}
+          className={phone ? phoneTap : NARROW_ROW_BUTTON}
           onClick={() => {
             setPickerOpen(false);
             openAssistant({ fresh: true });
           }}
         >
-          {phone ? null : "New"}
+          {phone ? null : <span className={WIDE_ROW_LABEL}>New</span>}
         </Button>
         {columnForm ? (
           <Button
@@ -1537,13 +1545,14 @@ function AssistantSurface({ phone }: { phone: boolean }) {
             size={phone ? "icon-sm" : "sm"}
             icon="Files"
             aria-label="Open this chat's files in Artifacts"
+            className={phone ? "" : NARROW_ROW_BUTTON}
             title="Files in this chat"
             onClick={() => {
               if (phone) closeAssistant();
               router.push(chatFilesHref(chat.activeId));
             }}
           >
-            {phone ? null : "Files"}
+            {phone ? null : <span className={WIDE_ROW_LABEL}>Files</span>}
           </Button>
         ) : null}
         {topicable && !phoneChrome ? (

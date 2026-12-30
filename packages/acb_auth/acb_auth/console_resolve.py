@@ -144,13 +144,14 @@ reading it as one is what F5 was. Fence:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, Literal
 
 from acb_common import get_logger, get_settings
 
@@ -167,7 +168,7 @@ from acb_common import get_logger, get_settings
 # answer its own first question.
 from acb_common.db import get_session_factory as _get_session_factory
 
-from acb_auth.org_aliases import console_org_aliases
+from acb_auth.org_aliases import console_org_aliases, console_slug_for_org
 
 _log = get_logger("acb_auth.console_resolve")
 
@@ -181,6 +182,7 @@ __all__ = [
     "SANDBOX_ADMIT_DOOR",
     "SANDBOX_RECORD_DOOR",
     "SEAT_WAITING",
+    "TICKET_REDEEM_DOOR",
     "TIER_WINDOWS_DOOR",
     "TRANSCRIBE_TIER",
     "WORKSPACE_CHOOSER_REQUIRED",
@@ -193,6 +195,8 @@ __all__ = [
     "ConsoleRouterUnavailable",
     "ConsoleSandboxUnavailable",
     "ConsoleSeatWriteUnavailable",
+    "ConsoleTicketUnavailable",
+    "DomainJoinResult",
     "ReconcileSummary",
     "ResolveDecision",
     "assign_seat_on_console",
@@ -205,11 +209,13 @@ __all__ = [
     "invalidate",
     "invite_member_on_console",
     "is_wired",
+    "join_by_domain_on_console",
     "provider_health_on_console",
     "provision_org_on_console",
     "read_order_on_console",
     "reconcile",
     "redeem_code_on_console",
+    "redeem_ticket_on_console",
     "release_seat_on_console",
     "remove_member_on_console",
     "rename_org_on_console",
@@ -497,7 +503,7 @@ def _new_http_client(timeout: float = _HTTP_TIMEOUT_SECONDS) -> Any:
 
 
 async def _post_resolve(
-    email: str, display_name: str
+    email: str, display_name: str, *, tenant_org_id: str | None = None
 ) -> tuple[int, dict[str, Any]]:
     """Present the deployment key and ask about one address.
 
@@ -505,7 +511,8 @@ async def _post_resolve(
     to. The org is the ANSWER, not the assertion — R11 at its strongest
     available reading, *"the caller makes no tenant claim at all"* — and the
     Console refuses a deployment key that names an ``org_slug`` with 400 rather
-    than ignoring it.
+    than ignoring it. With *tenant_org_id*, the org of the person row, the
+    header ``X-CC-Session-Org`` names it. It chooses nothing (task 7079).
     """
     settings = get_settings()
     base = settings.customer_console_url.strip().rstrip("/")
@@ -515,12 +522,13 @@ async def _post_resolve(
     if display_name:
         payload["display_name"] = display_name
 
+    named = await _person_org_headers(tenant_org_id)
     try:
         client = _new_http_client()
         async with client:
             response = await client.post(
                 f"{base}/registry/resolve",
-                headers={"Authorization": f"Bearer {key}"},
+                headers={"Authorization": f"Bearer {key}", **named},
                 json=payload,
             )
     except Exception as exc:
@@ -802,6 +810,11 @@ async def _post_deployment_door(
     headers = {"Authorization": f"Bearer {key}"}
     if extra_headers:
         headers.update(extra_headers)
+    # The person who acts: the body of a member door, or the member header of the
+    # sandbox door.
+    headers.update(await _session_org_headers(
+        payload.get("actor_email") or headers.get("X-CC-Member")
+    ))
 
     try:
         # The default timeout calls the factory with no argument, as before.
@@ -1051,7 +1064,8 @@ async def invite_member_on_console(
         async with client:
             response = await client.post(
                 f"{base}/registry/members",
-                headers={"Authorization": f"Bearer {key}"},
+                headers={"Authorization": f"Bearer {key}",
+                         **await _session_org_headers(actor_email)},
                 json=payload,
             )
     except Exception as exc:
@@ -1105,6 +1119,99 @@ async def remove_member_on_console(
         {"member_email": member_email, "actor_email": actor_email},
         unavailable=ConsoleMemberWriteUnavailable,
     )
+
+
+@dataclass(frozen=True)
+class DomainJoinResult:
+    """What the Console said about one join by domain (SGN-4b).
+
+    * ``added``: the Console now lists the person as ``invited``.
+    * ``already``: it listed the person before. ``status`` is the Console's
+      word for the row.
+      🔴 ``already`` with ``active`` is NOT a yes for a person who has no
+      tenant row. An admin can purge a person while the Console does not
+      answer, and the Console then still says ``active``. The caller must
+      refuse that person, or send them to an admin.
+    * ``refused``: a verdict. ``reason`` is one word: ``member_removed``,
+      ``member_suspended`` or ``org_locked``.
+    * ``unavailable``: no verdict, so the caller may try again. ``reason`` is
+      for a log line only.
+    """
+
+    outcome: Literal["added", "already", "refused", "unavailable"]
+    status: str = ""
+    reason: str = ""
+
+
+#: Each refusal of the join door: the HTTP status, and how its reason starts.
+#: Any other pair is not a verdict that this client knows. A 409 is about the
+#: person, and the Console owns the word after ``member_`` (§6(d)).
+_DOMAIN_JOIN_REFUSALS = {403: "org_locked", 409: "member_"}
+
+
+async def join_by_domain_on_console(
+    *,
+    organization_id: str | None,
+    organization_slug: str | None,
+    member_email: str | None,
+) -> DomainJoinResult:
+    """Tell the Console that a person joined a company by its domain (SGN-4b).
+
+    ``POST /registry/members/domain-join``, behind the capability
+    ``domain_join``. No live key holds it until the owner adds it by hand.
+
+    The two org values are the TENANT id and the TENANT slug. The Console slug
+    can differ (Aroh), so ``org_aliases.console_slug_for_org`` translates them.
+    🔴 The caller must take the org from its own list of companies and the
+    address from the session, never from request input (R11).
+
+    It allocates no seat and never calls :func:`resolve_for_signin`. It never
+    raises: an outage, an unwired box, a missing value, a key without the
+    capability and an answer that it cannot read are all ``unavailable``.
+    """
+    if not is_wired():
+        return DomainJoinResult("unavailable", reason="unwired")
+    address = (member_email or "").strip()
+    if not organization_id or not organization_slug or not address:
+        _log.error("domain_join.missing_value")
+        return DomainJoinResult("unavailable", reason="missing_value")
+    slug = console_slug_for_org(
+        organization_id=organization_id, tenant_slug=organization_slug
+    )
+    if slug is None:
+        _log.error("domain_join.no_console_slug", organization_id=organization_id)
+        return DomainJoinResult("unavailable", reason="no_console_slug")
+    try:
+        code, body = await _post_deployment_door(
+            "/registry/members/domain-join",
+            {"org_slug": slug, "member_email": address},
+            unavailable=ConsoleMemberWriteUnavailable,
+        )
+    except ConsoleMemberWriteUnavailable as exc:
+        _log.warning("domain_join.console_unavailable", error=str(exc))
+        return DomainJoinResult("unavailable", reason="no_answer")
+
+    outcome, status = body.get("outcome"), body.get("status")
+    if code == 200 and outcome in ("added", "already") and isinstance(status, str):
+        return DomainJoinResult(outcome, status=status)
+    detail = body.get("detail")
+    reason = detail.get("reason") if isinstance(detail, dict) else None
+    refusal = _DOMAIN_JOIN_REFUSALS.get(code)
+    if refusal and isinstance(reason, str) and reason.startswith(refusal):
+        return DomainJoinResult("refused", reason=reason)
+    if code == 404 and reason == "unknown_org":
+        # It can pass: a sign-up during a Console outage is mirrored later.
+        _log.warning("domain_join.unknown_org", organization_id=organization_id)
+        return DomainJoinResult("unavailable", reason="unknown_org")
+    # A key without the capability lands here too: a setting of this box, and
+    # never a fact about the person.
+    # Only a plain text goes to the log: a 422 list repeats the address.
+    _log.error(
+        "domain_join.console_answer_unread",
+        status_code=code,
+        detail=detail[:200] if isinstance(detail, str) else "",
+    )
+    return DomainJoinResult("unavailable", reason="unread_answer")
 
 
 async def rename_org_on_console(
@@ -1377,6 +1484,41 @@ async def sandbox_record_on_console(
     }
     return await _post_sandbox_door(
         SANDBOX_RECORD_DOOR, body, member=member, member_proven=member_proven
+    )
+
+
+# ── The ticket of an operator act (OPC-ID-6) ────────────────────────────────
+#
+# `operator_signin_and_record.md` §4.3. The one caller is
+# `gateway/routes/operator.py`.
+
+#: The Console door that uses a ticket one time. Capability ``door_redeem``.
+TICKET_REDEEM_DOOR = "/registry/tickets/redeem"
+
+
+class ConsoleTicketUnavailable(Exception):
+    """The Console said nothing about the ticket: the box is unwired, the network
+    failed, or the status was 5xx, 401, 408 or 429. A 403 is a verdict."""
+
+
+async def redeem_ticket_on_console(
+    *, ticket: str, org_slug: str, act: str, target: str, value: str
+) -> tuple[int, dict[str, Any]]:
+    """Use the ticket of ONE operator act, and say what this box is about to do.
+
+    A 200 holds ``record``, ``actor`` and ``actor_kind``. ⚠️ There is no retry:
+    a lost answer can have used the ticket, and a second call then says "used".
+
+    Raises:
+        ConsoleTicketUnavailable: there is no answer.
+    """
+    if not is_wired():
+        raise ConsoleTicketUnavailable("unwired")
+    return await _post_deployment_door(
+        TICKET_REDEEM_DOOR,
+        {"ticket": ticket, "org_slug": org_slug, "act": act,
+         "target": target, "value": value},
+        unavailable=ConsoleTicketUnavailable,
     )
 
 
@@ -2591,6 +2733,13 @@ async def _forget_all(email: str) -> None:
         _log.warning("console_resolve.forget_failed", error=str(exc)[:200])
 
 
+async def forget_signin_answer(email: str) -> None:
+    """Make the next sign-in of this person ask the Console (task 7084). Never raises."""
+    key = (email or "").lower().strip()
+    if key:
+        await _forget_all(key)
+
+
 # ── The decision ────────────────────────────────────────────────────────────
 
 def _admit(record: _Record, source: str) -> ResolveDecision:
@@ -2790,7 +2939,8 @@ async def resolve_for_signin(
         return _admit(cached, "cache-fresh")
 
     try:
-        status_code, body = await _post_resolve(key, display_name)
+        status_code, body = await _post_resolve(
+            key, display_name, tenant_org_id=tenant_org_id)
     except _Unreachable as exc:
         if cached is not None and _within(cached, ceiling):
             _log.warning(
@@ -3093,6 +3243,80 @@ def _attribution_headers(
     return headers
 
 
+#: The organization of the session, by its CONSOLE slug (task 7058). The Console
+#: compares it with its own answer, and never selects with it.
+SESSION_ORG_HEADER = "X-CC-Session-Org"
+
+#: One model call must not cost one read. A person who changes organization
+#: waits this long at most.
+_SESSION_ORG_TTL_SECONDS = 60.0
+
+#: A slow directory must not hold a chat turn. A memory search has 2 seconds in
+#: all, so this is shorter.
+_SESSION_ORG_TIMEOUT_SECONDS = 1.0
+
+_session_orgs: dict[str, tuple[float, str | None]] = {}
+
+
+def _console_slug(org_id: str, slug: str) -> str:
+    """The slug of the Console for one org of this box. The first org can have two."""
+    return next((c for c, t in console_org_aliases().items() if t == org_id), slug)
+
+
+async def _person_org_headers(org_id: str | None) -> dict[str, str]:
+    """The header that names the org of the person row at a sign-in (task 7079).
+
+    ``active_org_of`` cannot answer here, because the person can still be
+    ``invited``. With no answer it sends no header, and the Console refuses two
+    rows as before.
+    """
+    if not org_id:
+        return {}
+    try:
+        from acb_auth.access import org_slug_of
+
+        slug = await asyncio.wait_for(org_slug_of(org_id), _SESSION_ORG_TIMEOUT_SECONDS)
+    except Exception as exc:
+        _log.warning("console_resolve.person_org_unread", error=type(exc).__name__)
+        return {}
+    return {SESSION_ORG_HEADER: _console_slug(org_id, slug)} if slug else {}
+
+
+async def _session_org_headers(member: str | None) -> dict[str, str]:
+    """The header that names the organization where *member* works on THIS box.
+
+    🔴 **Read from our own directory, never from the request** (R11). The two
+    planes keep their own rows, so the Console compares.
+
+    With no answer it sends no header, and the Console decides alone, as it did
+    before. A directory that is down must not stop each AI call of the box.
+    """
+    key = (member or "").strip().lower()
+    if not key:
+        return {}
+    now = time.monotonic()
+    hit = _session_orgs.get(key)
+    if hit is None or hit[0] < now:
+        try:
+            from acb_auth.access import active_org_of
+
+            found = await asyncio.wait_for(
+                active_org_of(key), _SESSION_ORG_TIMEOUT_SECONDS
+            )
+        except Exception as exc:
+            _log.warning("console_resolve.session_org_unread", error=type(exc).__name__)
+            return {}
+        slug = None
+        if found is not None:
+            org_id, slug = found
+            slug = _console_slug(org_id, slug)
+        if len(_session_orgs) >= 10_000:
+            _session_orgs.clear()
+        hit = (now + _SESSION_ORG_TTL_SECONDS, slug)
+        _session_orgs[key] = hit
+    return {SESSION_ORG_HEADER: hit[1]} if hit[1] else {}
+
+
 def _require_proven_member_on_deployment(
     kind: str, member: str | None, member_proven: bool
 ) -> None:
@@ -3182,6 +3406,8 @@ async def chat_completion_on_console(
             member_proven=member_proven, run_ceiling=run_ceiling, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(_ROUTER_TIMEOUT_SECONDS)
@@ -3352,6 +3578,8 @@ async def decide_on_console(
             member_proven=member_proven, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(_DECIDE_TIMEOUT_SECONDS)
@@ -3427,6 +3655,8 @@ async def embeddings_on_console(
             member_proven=member_proven, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(timeout)
@@ -3519,6 +3749,8 @@ async def images_on_console(
             member_proven=member_proven, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(IMAGES_TIMEOUT_SECONDS)
@@ -3626,6 +3858,8 @@ async def transcribe_on_console(
             member_proven=member_proven, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(_TRANSCRIBE_TIMEOUT_SECONDS)
@@ -3685,6 +3919,8 @@ async def ai_allowed_on_console(
         member=member, agent=agent, module_slug=module_slug, run_id=None,
         member_proven=member_proven,
     ))
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
     try:
         async with _new_http_client(_AI_ALLOWED_TIMEOUT_SECONDS) as client:
             response = await client.post(f"{base}/v1/ai/allowed", headers=headers)
@@ -3777,6 +4013,8 @@ async def stream_completion_on_console(
             member_proven=member_proven, run_ceiling=run_ceiling, build_id=build_id,
         )
     )
+    if kind == "deployment":
+        headers.update(await _session_org_headers(member))
 
     try:
         client = _new_http_client(_ROUTER_TIMEOUT_SECONDS)

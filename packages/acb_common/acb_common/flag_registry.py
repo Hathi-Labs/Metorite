@@ -146,8 +146,8 @@ class FlagRegistry(BaseSettings):
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
     # the default. On, the chat tools `agent_places`, `start_agent`,
-    # `agent_sessions`, `stop_agent`, `stopped_agents` and `restart_agents` work in
-    # the member's own chat. Each start and each stop shows one card first. Off, no chat holds the tools, and
+    # `agent_sessions`, `stop_agent`, `stopped_agents`, `restart_agents` and
+    # `restart_silent_agent` work in the member's own chat. Each start and each stop shows one card first. Off, no chat holds the tools, and
     # their pack is hidden (`tool_packs.hidden_packs`). The one reader is
     # `acb_common.agent_chat_start_flag.agent_chat_start_on`. A SIGHUP reload
     # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
@@ -422,7 +422,8 @@ class FlagRegistry(BaseSettings):
     # `api_reconnect_orgs` (WS-54 FLOW-4, task 5243, 2026-12-27) lists the
     # organization ids whose reconnect of Zoho Books takes the organization
     # of the row with no pick sheet and keeps the grant of the row
-    # (`api_connections.md` §2.11), in the grammar of `crm_orgs`, or `*`.
+    # (`api_connections.md` §2.11), and whose chat gives an admin the link to
+    # connect again (FLOW-5, `integrations_console.md` §3.11.5), in the grammar of `crm_orgs`, or `*`.
     # Default empty means NO organization: each consent works as before. The
     # routes also need `api_connections_orgs`. The one reader is
     # `acb_common.api_connections_flag.api_reconnect_allowed`. A `*_ORGS`
@@ -1608,6 +1609,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_meetings_r8.py.
     crm_meetings_orgs: str = ""
 
+    # `crm_merge_app_links_orgs` (BRAIN-12a, task 6846, 2026-12-29) lists the
+    # organization ids where a merge of two CRM records also moves the links of
+    # the Studio apps to the kept record (`ai_studio_rows/BRAIN-12.md`), in the
+    # grammar of `crm_orgs`. Default empty means NO organization: the merge runs
+    # no statement on a Studio table. It needs `crm_merge_orgs` too. The Undo
+    # reads no flag. The one reader is `gateway.routes.crm.flags.app_links_allowed`.
+    # A `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A
+    # merge then writes records of the apps, so a flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_crm_merge_studio_links_r8.py.
+    crm_merge_app_links_orgs: str = ""
+
     # `crm_merge_orgs` (CRX rung 6b, task 6131, 2026-12-11) lists the
     # organization ids whose admins merge duplicate records (`crm_complete.md`
     # §12 6b), in the grammar of `crm_orgs`. Default empty means NO organization
@@ -2572,6 +2584,15 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_flip.py.
     integrations_catalog_orgs: str = ""
 
+    # `item_chat_orgs` (WS-59 NDG-3, task 7005, 2026-12-29) lists the
+    # organization ids whose My Day items open their own chat, or `*`
+    # (`proactive_reach.md` §19.1, D276). Empty, the default, is off, and
+    # `POST /shell/feed/open-chat` answers 404. The one reader is
+    # `gateway.routes.shell.item_chat.item_chat_allowed`. A SIGHUP reload
+    # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_item_chat_r8.py.
+    item_chat_orgs: str = ""
+
     knowledge_orgs: str = ""
 
     # ── Local connectors: the pairing (WS-LNK LNK-2, integrations_console.md §3.8.4) ──
@@ -2941,6 +2962,19 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fences: tests/unit/test_ops_listings.py,
     # tests/unit/test_ops_listings_r8.py.
     ops_apps_orgs: str = ""
+
+    # ── The company details for documents (OI-6a, task 7092) ────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, `GET` and `PUT /settings/document-details` answer 404,
+    # and Organisation shows no "Company details" tab. On, a holder of
+    # `admin:settings:manage` reads and changes the details that a quote prints:
+    # the addresses, the GSTINs, the bank and the terms. A flip on a box is gate
+    # `enforcement-flip`. A SIGHUP reload applies a change. The one reader is
+    # `gateway.document_details.details_allowed`. Spec:
+    # organization_identity.md §4a. Fences: tests/unit/test_org_document_details.py
+    # and tests/unit/test_org_document_details_r8.py.
+    org_document_details_orgs: str = ""
 
     # ── Outlook all-mail webhook (WS-17, task 1966) ─────────────────────────
     #
@@ -3361,7 +3395,8 @@ class FlagRegistry(BaseSettings):
     # Task 6836: STT_LIFECYCLE_ORGS lists the org ids whose meetings ask the
     # Console before they spend on speech-to-text. `*` lists every org. Empty,
     # the default, asks nothing. On, a recording needs a clear yes, and the
-    # browser captions stop only on a clear "closed". Reader:
+    # live captions of the browser and of the meeting bot stop only on a clear
+    # "closed". Reader:
     # `gateway.routes.notes.stt_gate.lifecycle_gate_on`. A SIGHUP reload applies
     # a change (docs/flag_reload.md). A flip is OWNER-GATE (`enforcement-flip`).
     # Fence: tests/unit/test_notes_stt_gate_r8.py. Spec: customer_console.md
@@ -4073,6 +4108,23 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_alignment_findings_r8.py.
     triage_verdict_orgs: str = ""
 
+    # ── Aroh Usage: which modules a member uses (USG-2, task 7035,
+    #    operator_usage_analytics.md §5.1 and §8) ────────────────────────────
+    #
+    # A comma list of TENANT organization ids, or `*` for each one. Never a
+    # slug. Empty means off, the default. On, the app shell records the module
+    # on the screen once a minute (`usage_minute`), and one job for each hour
+    # writes the daily totals (`usage_day`). The capture and the job both need
+    # JOB_QUEUE, because no prune runs without it. The rows hold ids, counts and keys of a closed list, and no tenant text. Off,
+    # no statement runs, and `POST /usage/presence` answers `{"on": false}`.
+    # The retention runs with the flag on and off. The one reader is
+    # `gateway.usage_presence.presence_allowed`, and only the gateway reads it.
+    # A SIGHUP reload applies a change (docs/flag_reload.md). 🔴 OWNER-ONLY on a
+    # box: it records named people, so the notice of §9 comes first. Task 7039
+    # is the dated flip task.
+    # Fences: tests/unit/test_usage_presence.py, tests/unit/test_usage_totals_r8.py.
+    usage_presence_orgs: str = ""
+
     # ── The off switch of the user tools (SBX-6a, agent_sandbox.md §12.7) ──
     #
     # A DENY list: the organization ids whose `tools` target is off, or `*`
@@ -4136,6 +4188,18 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_agent_map_wait_share_r8.py.
     wait_share_orgs: str = ""
 
+    # ── What waits on you, in the chat (WS-AP AP-10b, task 2227) ────────────
+    #
+    # `waiting_chat_orgs` lists the organization ids where `home_read` serves the
+    # view `waiting`, or `*` for each one. The view reads `GET /shell/waiting` as
+    # the member and writes nothing. It also needs `home_tools_orgs`, and the
+    # route needs `waiting_orgs`. Empty means off. The one reader is
+    # `acb_skills.home_tools.waiting_view_on`, and it fails closed. A SIGHUP
+    # applies a change at the next call.
+    #
+    # The owner approves the flip (D218). Fence: tests/unit/test_home_tools.py.
+    waiting_chat_orgs: str = ""
+
     # ── Waiting: what waits on you (WS-AP AP-1a) ────────────────────────────
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -4160,6 +4224,22 @@ class FlagRegistry(BaseSettings):
     whatsapp_assistant_orgs: str = ""
 
     whatsapp_assistant_writes_orgs: str = ""
+
+    # ── WhatsApp: a photo or a document from a member (FILES-5a, task 6803,
+    # whatsapp_assistant_channel.md §20.2) ──
+    #
+    # WHATSAPP_BOT_FILES_ORGS: a comma list of organization ids, or `*`. Empty
+    # is off, the default. On, a linked member of the org sends a photo or a
+    # document to the bot number, the gateway keeps it in the folder of that
+    # chat, and the run gets `read_attachment` and `analyze_image`. Off, the
+    # member gets one plain line and nothing is stored. It needs the org on
+    # WHATSAPP_ASSISTANT_ORGS, and WHATSAPP_ASSISTANT_NATIVE_UI. The one reader
+    # is `gateway.routes.whatsapp_channel.flags.files_enabled`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). The flip is owner-only, and
+    # only the owner flips it: it stores the files of real people and sends
+    # them to a model (`work_plan.md` §6 D4). Fences:
+    # tests/unit/test_wac_files.py and tests/unit/test_wac_files_r8.py.
+    whatsapp_bot_files_orgs: str = ""
 
     # ── WhatsApp bots: the org numbers (WS-WB WB-1a, whatsapp_bots.md §8) ──
     #
@@ -4240,6 +4320,16 @@ class FlagRegistry(BaseSettings):
     # (`work_plan.md` §6 D4). Fences: tests/unit/test_wa_reauth.py and
     # tests/unit/test_wa_reauth_r8.py.
     whatsapp_reauth_orgs: str = ""
+
+    # FO-62 (workflows_app.md section 16.6, task 4476): the orgs whose workflow
+    # step `http.request` calls only a host on the list of the org. An empty
+    # list refuses each host, so an admin fills the list before the flip. `*`
+    # is every org. While the flag lists any org, a call with no org is refused.
+    # Empty, the default, lets a step call any public host. The one reader is
+    # `gateway.routes.workflows.core.http_allowlist_on`. A flip is gate
+    # `enforcement-flip`, and a SIGHUP reload applies it. Fence:
+    # tests/unit/test_workflows_http_allow_list_r8.py.
+    workflow_http_allowlist_orgs: str = ""
 
     # STU-J3c-1 (ai_studio_rows/J3c.md): the orgs where a disable stops a
     # workflow run that is running. The engine starts no new node, and a
@@ -4362,6 +4452,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     integration_access_orgs
     link_connector_orgs
     integrations_catalog_orgs
+    item_chat_orgs
     maps_route_orgs
     mcp_mail_precedence_orgs
     mcp_oauth_own_client_orgs
@@ -4404,9 +4495,12 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     today_rule_orgs
     tool_search_orgs
     triage_verdict_orgs
+    usage_presence_orgs
     user_tool_share_orgs
+    waiting_chat_orgs
     whatsapp_assistant_orgs
     whatsapp_assistant_writes_orgs
+    whatsapp_bot_files_orgs
     whatsapp_bots_orgs
     whatsapp_channel_events_orgs
     whatsapp_forward_guard_orgs

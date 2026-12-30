@@ -588,12 +588,16 @@ async def _notify_me(
     db: Any, action: dict[str, Any], email: dict[str, str], message_id: str, *,
     user_email: str, account_id: str, rule_id: str,
 ) -> None:
-    """NOTIFY_ME: "Tell me on WhatsApp" (WS-59 RE-5, ``proactive_reach.md``
-    §11.4 item 1). Records one Reach request for the MAILBOX OWNER, never for
-    the sender. The action's ``label`` holds its one option, ``normal`` or
-    ``urgent``. The Reach loop decides when it goes. Raises when the owner,
-    the rule or the tenant is unknown, so History shows the issue."""
+    """NOTIFY_ME: "Notify me" (``proactive_reach.md`` §11.4 item 1 and §11.5).
+    It tells the MAILBOX OWNER, never the sender. The action's ``label`` holds
+    its one option. ``push`` plans a web push (``reach/mail_push.py``, task
+    6997). ``normal`` and ``urgent`` record a WhatsApp request (WS-59 RE-5),
+    and the Reach loop decides when it goes. Both follow one owner rule: a
+    shared mailbox tells nobody, because its ``user_id`` is only the member
+    who connected it (D-SM-3, task 7046). Raises when the owner, the rule or
+    the tenant is unknown, so History shows the issue."""
     from acb_common.db import current_tenant
+    from gateway.reach import mail_push
     from gateway.reach import requests as reach_requests
     from gateway.routes.shell.needs import _email_href
 
@@ -602,7 +606,13 @@ async def _notify_me(
         org = (await db.execute(text(
             "SELECT NULLIF(current_setting('app.tenant_id', true), '')"))).scalar()
     if not org or not user_email or not rule_id or not account_id:
-        raise RuntimeError("tell me on WhatsApp needs the mailbox owner and the rule")
+        raise RuntimeError("Notify me needs the mailbox owner and the rule")
+    if str(action.get("label") or "").strip().lower() == mail_push.LABEL:
+        await mail_push.plan(str(org), user_email, message_id=str(message_id),
+                             rule_id=str(rule_id))
+        return
+    if not await mail_push.own_mailbox(str(org), user_email, str(account_id)):
+        raise RuntimeError(mail_push.NOT_YOURS)
     # A request that Reach cannot deliver is not a silent success. History
     # shows the reason (review of RE-5, P1-4).
     available, linked = await reach_requests.reach_status(str(org), user_email)

@@ -85,6 +85,17 @@ EXCLUDED: dict[str, str] = {
         "owner money: the email insights spend model credits, and a change from "
         "off needs a named approver (task 6305)"
     ),
+    "MAPS_ROUTE_ORGS": (
+        "it sends map points to a hosted router, and Aroh has no MAPS_ORS_API_KEY: "
+        "it goes on when the key is on the box (task 7196)"
+    ),
+    **dict.fromkeys(
+        (
+            "AGENT_BOX_HEALTH_ORGS", "FOREMAN_MAP_ORGS", "FORGE_CLI_ORGS", "FORGE_ORGS",
+            "FORGE_PLACES_ORGS", "FORGE_PLAYBOOK_ORGS",
+        ),
+        "it is part of agent access, so it goes on with AGENT_ACCESS_ORGS (task 7195)",
+    ),
 }
 
 #: The TOOL_PACKS of Metorite production (evals/one_assistant_measure/prod_flags.json).

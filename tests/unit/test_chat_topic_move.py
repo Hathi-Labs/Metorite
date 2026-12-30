@@ -458,7 +458,7 @@ def _list_defaults() -> dict[str, Any]:
         "id": "s-1", "agent_name": "orchestrator", "title": "Q4", "last_preview": "",
         "message_count": 2, "created_at": at, "updated_at": at, "user_id": "ana@co2b.test",
         "visibility": "private", "participant_count": 0, "has_user_message": True,
-        "is_brief": False, "my_role": "owner", "archived_at": None,
+        "is_brief": False, "is_item": False, "my_role": "owner", "archived_at": None,
         "continued_from": None,
     }
 

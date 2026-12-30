@@ -166,6 +166,23 @@ function nodeOf(c) {
   return found;
 }
 
+/**
+ * The Node of a desktop entry: the name on the PATH that leads to this same Node, as in `nodeOf`, because an upgrade of
+ * Homebrew deletes the real one. With no such name that is safe, it is the Node that was given.
+ * @param {{platform:string,env:NodeJS.ProcessEnv,node:string}} o
+ */
+export function lastingNode({ platform, env, node }) {
+  const c = /** @type {Ctx} */ (/** @type {any} */ ({ platform, env, node }));
+  const name = platform === 'win32' ? 'node.exe' : 'node';
+  try {
+    const mine = fs.realpathSync.native(node);
+    const theirs = agentFolders();
+    return String(env.PATH || env.Path || '').split(path.delimiter)
+      .filter((d) => path.isAbsolute(d) && !/[\\/]fnm_multishells[\\/]/.test(d)).map((d) => path.join(d, name))
+      .find((p) => { try { return fs.realpathSync.native(p) === mine && !othersReach(c, theirs, p); } catch { return false; } }) || node;
+  } catch { return node; }
+}
+
 /** The environment of the unit: folders only. @param {Ctx} c */
 function envOf(c) {
   /** @type {[string,string][]} */ const out = [];
@@ -501,7 +518,7 @@ export function noteService({ exit = () => process.exit(0), start = procStart, a
   setInterval(look, LOOK_MS).unref();
 }
 
-const LINGER = 'When you log out, Linux ends the watcher and its agents. To keep them running after logout, run: loginctl enable-linger';
+export const LINGER = 'When you log out, Linux ends the watcher and its agents. To keep them running after logout, run: loginctl enable-linger';
 
 /** `foreman service install | uninstall | status`. @param {string[]} rest @param {(data:any,text:string)=>void} out @param {Parameters<typeof context>[0]} [o] */
 export function serviceCommand(rest, out, o = {}) {

@@ -2770,7 +2770,13 @@ def _unknown_tool_view(agents: list[Any], *, step: bool) -> list[Any]:
 
         from orchestrator._native_run_context import agent_with_providers
 
-        agents[0] = agent_with_providers(agents[0], [UnknownToolProvider(step=step)])
+        provider = UnknownToolProvider(step=step)
+        view = agent_with_providers(agents[0], [provider])
+        if provider.autoload is not None:
+            # Task 6983: FIRST, so it reads the run's live tool list. The view is a
+            # copy with a new list, so the agent of another run never changes.
+            view.middleware = [provider.autoload, *list(getattr(view, "middleware", None) or [])]
+        agents[0] = view
     except Exception as exc:  # the better text never costs the turn
         _log.warning("executor.unknown_tool_view_off", error_type=type(exc).__name__)
     return agents
@@ -7399,6 +7405,10 @@ async def _run_agent_inner(
     # belong to the organization (write_artifact). A delegated run is not:
     # its parent's chat may hold a member's data.
     _batch_thread = _minted_thread and not _parent_ctx.get("session_id")
+    # Task 6820: no person started this run or the run above it. A batch run
+    # binds a session of its own, so `batch_thread` of its delegated child
+    # reads False. This key goes down the whole chain.
+    _batch_chain = _batch_thread or _parent_ctx.get("batch_chain") is True
     # HRD-1b: the mode of the answer to an unknown tool name. A delegated run
     # (the same test as `sub_run` below) answers another model, and a run
     # with no chat answers no member. So each is a step (`unknown_tool`).
@@ -7427,7 +7437,8 @@ async def _run_agent_inner(
     _marked = await _chat_marked(
         {**dict(_parent_ctx), "session_id": _parent_ctx.get("session_id") or thread_id,
          "batch_thread": _batch_thread}, organization_id)
-    derive_artifact_context(no_egress=_no_egress, covered_chain=_cover, chat_marked=_marked)
+    derive_artifact_context(no_egress=_no_egress, covered_chain=_cover, chat_marked=_marked,
+                            batch_chain=_batch_chain)
     # WS-17 EM-G11f3: the batch twin of the mark in _run_sub_agent_streaming.
     await _mark_untrusted_session(agent_name, _parent_ctx)
     # WS-45 S4: a covered batch run has its own tier policy (below). Its
@@ -7759,6 +7770,7 @@ async def _run_agent_inner(
                 # H-227: True only when this executor minted the thread of a
                 # run with no chat and no parent (see `_batch_thread`).
                 batch_thread=_batch_thread,
+                batch_chain=_batch_chain,  # task 6820
                 # The blob-store partition every write-through must carry —
                 # keeping disk and store on the SAME tenant key (migration
                 # 136). A shared agent's tenant dir carries o:<org>.
@@ -8861,6 +8873,10 @@ async def run_agent_stream(
     from acb_skills.write_artifact import artifact_context as _ctx_now
 
     _batch_thread = not thread_id and not _ctx_now().get("session_id")
+    # Task 6820: as in `_run_agent_inner`. A stream that shows cards has a
+    # member who watches it, so a missing thread id never makes it a batch.
+    _batch_chain = ((_batch_thread and not shows_cards)
+                    or _ctx_now().get("batch_chain") is True)
     thread_id = thread_id or f"{agent_name}:{run_id}"
 
     settings = get_settings()
@@ -9054,7 +9070,8 @@ async def run_agent_stream(
         {**dict(_ctx_now()), "session_id": thread_id or run_id, "batch_thread": _batch_thread},
         organization_id)
     _derive_ctx(
-        no_egress=_stream_no_egress, covered_chain=_stream_cover, chat_marked=_stream_marked)
+        no_egress=_stream_no_egress, covered_chain=_stream_cover, chat_marked=_stream_marked,
+        batch_chain=_batch_chain)
     if _stream_no_egress:
         _remember_no_egress_run(run_id)
     # WS-67 OA-7c (§4.2.2): layer (a) of the tool packs. The read of the
@@ -9443,6 +9460,7 @@ async def run_agent_stream(
                 member_turns=_member_turns,  # WS-67 OA-1
                 **_inherited_constraints,  # WS-67 OA-4
                 batch_thread=_batch_thread,  # H-227
+                batch_chain=_batch_chain,  # task 6820
                 # The blob-store partition every write-through must carry —
                 # keeping disk and store on the SAME tenant key (migration
                 # 136). A shared agent's tenant dir carries o:<org>.
@@ -12483,7 +12501,31 @@ def _batch_result(response: Any, run_id: str, agent_name: str) -> dict[str, Any]
     steps = [t for t in (strip_placeholder_lines(x).strip()
                          for x in _step_texts(response)) if t]
     return {"answer": text, "run_id": run_id, "agent": agent_name, "result": text,
-            "steps": steps, "tool_calls": _tool_calls_of(response)}
+            "steps": steps, "tool_calls": _tool_calls_of(response),
+            "last_text": strip_placeholder_lines(_last_text(response)).strip()}
+
+
+#: What the framework writes as the answer when a run ends at its tool limit with no
+#: words of the model. A copy of a private name of ``agent_framework._tools``. Fence:
+#: ``test_a_run_that_ends_at_its_tool_limit_gives_silence``.
+_TOOL_LIMIT_TEXT = "Function invocation limit reached before a final answer could be produced."
+
+
+def _last_text(response: Any) -> str:
+    """The text of the LAST message, or ``""`` when the run ended on a tool call or
+    on no words. ``steps`` leaves an empty step out, so it cannot tell a working
+    note ("Let me look.") from the answer. A linked group gets this text only."""
+    messages = list(getattr(response, "messages", None) or [])
+    if not messages:
+        return ""
+    role = getattr(messages[-1], "role", "")
+    if str(getattr(role, "value", role) or "") != "assistant":
+        return ""
+    if any(getattr(c, "type", None) == "function_call"
+           for c in getattr(messages[-1], "contents", None) or []):
+        return ""
+    text = str(getattr(messages[-1], "text", "") or "")
+    return "" if text.strip() == _TOOL_LIMIT_TEXT else text
 
 
 def _tool_calls_of(response: Any) -> list[dict[str, Any]]:

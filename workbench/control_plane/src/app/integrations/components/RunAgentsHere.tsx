@@ -1,13 +1,14 @@
 "use client";
 
 /**
- * "Run agents on this machine" (FORGE-8d-1, task 6831). Spec:
+ * "Run agents on this machine" (FORGE-8d-1, task 6831, and FORGE-8f-2, task 7000). Spec:
  * `project-docs/specs/metorite_forge.md` §14.2, D1 to D14.
  *
- * - `RunAgentsHere`: the form, then the steps with the two tokens. It takes
+ * - `RunAgentsHere`: the form, then three steps with one code. It takes
  *   props only and reads no switch, so another page can mount it (CLD-2). The
  *   host opens it only when `runAgentsReady` says yes.
- * - `RunAgentsRow`: the entry of the "AI agents" page, with its dialog.
+ * - `RunAgentsRow`: the section of the "AI agents" page, with its dialog and the
+ *   commands to open, update and remove the program (FORGE-8g, task 7149).
  *
  * ⚠️ The two raw tokens live in the state of `RunAgentsHere`, which unmounts
  * when the dialog closes. They are in no URL, no storage, no log and no cached
@@ -18,51 +19,59 @@
 
 import { useCallback, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 
-import { ProjectPicker, type PickerLeadGroup } from "@/app/projects/components/ProjectPicker";
+import { ProjectPicker } from "@/app/projects/components/ProjectPicker";
 import { pathLabel, pickerNodes } from "@/app/projects/lib/pickerTree";
 import type { ProjectNode } from "@/app/projects/lib/tree";
 import Icon from "@/components/Icon";
 import Tabs from "@/components/Tabs";
 import Button from "@/components/ui/Button";
+import { CollapsibleSection } from "@/components/ui/Collapsible";
 import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 import { useToast } from "@/components/ui/Toast";
 import { productName } from "@/lib/brand";
 
-import { dayText, listMine } from "../lib/agents";
-import { MACHINE_OS_LABELS, MACHINE_OS_ORDER, type MachineOs } from "../lib/box";
+import { dayText, listMine, type AgentConnection } from "../lib/agents";
 import {
   DEFAULT_MACHINE_NAME,
   MACHINE_NAME_MAX,
   MACHINE_SEEN_WORDS,
+  OPEN_COMMAND,
   REMOVE_COMMAND,
+  SETUP_SYSTEMS,
+  STATUS_COMMAND,
   allowCommand,
   closedWords,
   freeName,
   installCommand,
+  leftWords,
   machineNameProblem,
-  machineSeen,
+  machineReady,
   makePair,
   runAgentsReady,
+  setupCode,
+  stepLeft,
+  systemOf,
   type Leftover,
   type MachinePair,
+  type SetupSystem,
+  type StepLeft,
 } from "../lib/runAgents";
-import { TokenField, useCopy, useTokenCloseGuard } from "./BoxConnect";
+import { useCopy, useTokenCloseGuard } from "./BoxConnect";
 import { BoxSeenStatus, useBoxSeen } from "./BoxSeen";
 
-export const RUN_AGENTS_TITLE = "Run agents on this machine";
-/** The question of the close. This dialog holds two tokens. */
-export const CLOSE_ASK_BOTH = "You will not see these tokens again. Close anyway?";
-const NO_PROJECT = "Each team project that you can see";
+export const RUN_AGENTS_TITLE = "Set up a machine";
+/** The question of the close. */
+export const CLOSE_ASK_CODE = "You will not see this code again. Close anyway?";
+const NO_PROJECT = "No project yet";
+const PROJECT_MISSING = "Choose the project that agents work on here.";
+const PROJECTS_NOT_READ = "Your projects did not load. Close this dialog and try again.";
 /** One empty tree, so a render does not seed the picker again. */
 const NO_ROOTS: readonly ProjectNode[] = [];
-const LEAD: readonly PickerLeadGroup[] = [
-  { key: "none", rows: [{ value: "", label: NO_PROJECT, icon: <Icon name="Layers" size={14} aria-hidden /> }] },
-];
 
 // ── The steps ──────────────────────────────────────────────────────────────
 
-function Command({ text, label }: { text: string; label: string }) {
+export function Command({ text, label }: { text: string; label: string }) {
   const copy = useCopy();
   return (
     <div className="flex items-center gap-2">
@@ -77,7 +86,7 @@ function Command({ text, label }: { text: string; label: string }) {
   );
 }
 
-function Step({ id, title, children }: { id: string; title: string; children?: ReactNode }) {
+export function Step({ id, title, children }: { id: string; title: string; children?: ReactNode }) {
   return (
     <li data-testid={`run-agents-step-${id}`} className="marker:text-muted-foreground">
       <div className="flex min-w-0 flex-col gap-1.5">
@@ -88,87 +97,124 @@ function Step({ id, title, children }: { id: string; title: string; children?: R
   );
 }
 
-const Note = ({ children }: { children: ReactNode }) => (
+export const Note = ({ children }: { children: ReactNode }) => (
   <span className="text-xs text-muted-foreground">{children}</span>
 );
 
-/** The two tokens with the steps. It draws only when both tokens exist (D7). */
+/** The one code, with one Copy. It holds both tokens, so the warnings say what it can do. */
+function CodeField({ code, stops, main, onCopied }: { code: string; stops: string; main: boolean; onCopied: () => void }) {
+  const copy = useCopy();
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-2">
+        <Input
+          readOnly
+          value={code}
+          aria-label="Setup code"
+          data-testid="run-agents-code"
+          autoComplete="off"
+          spellCheck={false}
+          onFocus={(e) => e.currentTarget.select()}
+          className="min-w-0 flex-1 font-mono"
+        />
+        <Button variant={main ? "primary" : "secondary"} size="sm" icon="Copy" onClick={() => copy(code, "Code", onCopied)} aria-label="Copy the setup code">
+          Copy
+        </Button>
+      </div>
+      <p className="flex items-start gap-1.5 text-xs text-warning">
+        <Icon name="TriangleAlert" size={14} className="mt-px shrink-0" />
+        <span>Copy it now. You cannot see it again. Do not paste it into a chat or a screenshot.</span>
+      </p>
+      <Note>Nothing shows on the machine while you paste. The code stops on {stops}.</Note>
+    </div>
+  );
+}
+
+const SYSTEM_NOTES: Record<SetupSystem, string> = {
+  windows: "Open PowerShell from the Start menu, and not as an administrator. Paste the line and press Enter.",
+  macos: "Open the Terminal app as yourself. Paste the line and press Enter.",
+  linux: "Open a terminal as yourself, and not as root. Paste the line and press Enter.",
+  server: "Sign in to the server first. Then paste the line and press Enter. Only root there? The command stops, and it shows how to make a user.",
+};
+
+/** The three steps with the one code. It draws only when both tokens exist (D7). */
 export function RunAgentsSteps({
   pair,
   projectId,
   onDone,
   holdRef,
+  initialSystem,
+  initialLeft = null,
 }: {
   pair: MachinePair;
-  projectId: string | null;
+  projectId: string;
   onDone: () => void;
-  /** True until BOTH tokens are copied, so a close asks first. */
+  /** True until the code is copied, so a close asks first. */
   holdRef?: MutableRefObject<boolean>;
+  /** For a render without a browser. */
+  initialSystem?: SetupSystem;
+  initialLeft?: StepLeft | null;
 }) {
-  const [os, setOs] = useState<MachineOs>("linux");
-  const copied = useRef(new Set<string>());
+  const [system, setSystem] = useState<SetupSystem>(
+    () => initialSystem ?? systemOf(typeof navigator === "undefined" ? "" : navigator.userAgent),
+  );
+  const copied = useRef(false);
+  // The machine called, and one step is left before an agent can start.
+  const [left, setLeft] = useState<StepLeft | null>(initialLeft);
   // D12: the poll gets the id of the runner row and never a token.
-  const seen = useBoxSeen(pair.runner.connection_id, false, machineSeen);
+  const ready = useCallback((row: AgentConnection) => machineReady(row, projectId), [projectId]);
+  const between = useCallback((row: AgentConnection | null) => setLeft(row ? stepLeft(row, projectId) : null), [projectId]);
+  const seen = useBoxSeen(pair.runner.connection_id, false, ready, between);
   useEffect(() => {
-    if (holdRef) holdRef.current = copied.current.size < 2;
+    if (holdRef) holdRef.current = !copied.current;
     return () => {
       if (holdRef) holdRef.current = false;
     };
   }, [holdRef]);
-  const took = (kind: string) => {
-    copied.current.add(kind);
-    if (holdRef && copied.current.size === 2) holdRef.current = false;
+  const took = () => {
+    copied.current = true;
+    if (holdRef) holdRef.current = false;
   };
-  const command = installCommand(os);
-  const picked = allowCommand(projectId).includes("<project id>") === false;
+  const command = installCommand(SETUP_SYSTEMS.find((s) => s.id === system)?.os ?? "linux");
+  const step = seen === "connected" ? null : left;
   return (
     <div data-testid="run-agents-steps" className="flex flex-col gap-4">
       <ol className="flex list-decimal flex-col gap-4 pl-5 text-sm text-foreground">
-        <Step id="tools" title={`On ${pair.agent.name}, install Node 20 or newer, Claude Code and git.`}>
-          <Note>Skip the ones that are there. Sign in to Claude Code one time.</Note>
-        </Step>
-        <Step id="install" title={`Run this command. It installs ${productName()} Foreman, the program that starts your agents.`}>
+        <Step id="run" title={`On ${pair.agent.name}, run this command.`}>
           <Tabs
             variant="segmented"
             chrome="inline"
-            tabs={MACHINE_OS_ORDER.map((o) => ({ id: o, label: MACHINE_OS_LABELS[o] }))}
-            activeTab={os}
-            onTabChange={(id) => setOs(id as MachineOs)}
+            tabs={SETUP_SYSTEMS.map((s) => ({ id: s.id, label: s.label }))}
+            activeTab={system}
+            onTabChange={(id) => setSystem(id as SetupSystem)}
           />
           {command ? <Command text={command} label="Copy the install command" /> : null}
           <Note>
-            {os === "windows" ? "Use PowerShell, and not as an administrator." : "Use a terminal as yourself, and not as root."}{" "}
-            If it says that the machine is signed in already, type n and press Enter.
+            {SYSTEM_NOTES[system]} The machine needs Node 20 or newer, git, and Claude Code that is signed in. If it says that
+            the machine is signed in already, type n and press Enter.
           </Note>
         </Step>
-        <Step id="agent-token" title="When it asks for the box token, paste this one.">
-          <TokenField issued={pair.agent} label="Box token" onCopied={() => took("agent")} />
-          <Note>Nothing shows while you paste. To give this token again later, run foreman connect.</Note>
+        <Step id="paste" title="When it asks for the setup code, paste this one.">
+          <CodeField code={setupCode(pair, projectId)} stops={dayText(pair.runner.expires_at)} main={seen !== "connected"} onCopied={took} />
         </Step>
-        <Step id="runner-token" title="When it asks for the runner token, paste this one.">
-          <TokenField issued={pair.runner} label="Runner token" onCopied={() => took("runner")} />
-          <Note>
-            To give this token again later, run foreman connect --runner. Both tokens stop on{" "}
-            {dayText(pair.runner.expires_at)}.
-          </Note>
-        </Step>
-        <Step id="allow" title="Choose a folder where agents may work. No agent starts before this step.">
-          <Command text={allowCommand(projectId)} label="Copy the folder command" />
-          <Note>
-            Put your folder and a short name in place of the examples.
-            {picked
-              ? null
-              : ` The project id is the long id with 4 dashes in the address of the project in ${productName()}.`}
-          </Note>
+        <Step id="folder" title="When it asks for a folder, give the folder of your project.">
+          <Note>Then say if agents may run commands there, such as tests. You choose both on the machine.</Note>
         </Step>
       </ol>
-      <BoxSeenStatus state={seen} words={MACHINE_SEEN_WORDS} />
-      <div className="flex flex-col gap-1.5 border-t border-border pt-4">
-        <span className="text-xs text-muted-foreground">To remove all of it from the machine later:</span>
-        <Command text={REMOVE_COMMAND} label="Copy the remove command" />
-      </div>
-      <div className="flex justify-end">
-        <Button variant="primary" size="sm" onClick={onDone}>
+      {/* One region that stays, so a screen reader hears each change. */}
+      <BoxSeenStatus state={seen} words={step ? leftWords(step) : MACHINE_SEEN_WORDS} />
+      {step === "folder" ? (
+        <div data-testid="run-agents-folder-left" className="flex flex-col gap-1.5">
+          <Command text={allowCommand(projectId)} label="Copy the folder command" />
+          <Note>Put your folder and a short name in place of the examples. If the machine does not know foreman, use the full command that the installer printed. Add --commands at the end if agents may run commands there, such as tests.</Note>
+        </div>
+      ) : null}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
+        <Note>
+          To remove it from the machine later, run <code className="font-mono">{REMOVE_COMMAND}</code> there.
+        </Note>
+        {/* One main button: Copy while the setup runs, and Done when the machine is ready. */}
+        <Button variant={seen === "connected" ? "primary" : "secondary"} size="sm" onClick={onDone}>
           Done
         </Button>
       </div>
@@ -179,7 +225,7 @@ export function RunAgentsSteps({
 // ── The project choice ─────────────────────────────────────────────────────
 
 /**
- * One optional project, with the picker of the Move dialog. It is drawn IN the
+ * The one project, with the picker of the Move dialog. It is drawn IN the
  * dialog: a panel outside it loses the caret of its search box to the focus trap.
  */
 export function ProjectChoice({
@@ -188,6 +234,7 @@ export function ProjectChoice({
   disabled,
   onChange,
   initialPicking = false,
+  missing = false,
 }: {
   /** `undefined` while the list loads, `null` when it did not load. */
   roots: readonly ProjectNode[] | null | undefined;
@@ -197,22 +244,23 @@ export function ProjectChoice({
   onChange: (id: string | null) => void;
   /** Starts with the picker open, for a render without a press. */
   initialPicking?: boolean;
+  /** The member pressed with no project. */
+  missing?: boolean;
 }) {
   const [picking, setPicking] = useState(initialPicking);
   const node = value ? pickerNodes(roots ?? NO_ROOTS).find((n) => n.id === value) : undefined;
   return (
     <div className="flex flex-col gap-1.5">
-      <span className="text-xs font-medium text-muted-foreground">Project (optional)</span>
+      <span className="text-xs font-medium text-muted-foreground">Project</span>
       {picking && roots && !disabled ? (
         // Enter in the search box picks a row. It never sends the form.
         <div onKeyDown={(e) => (e.key === "Enter" && e.target instanceof HTMLInputElement ? e.preventDefault() : undefined)}>
           <ProjectPicker
             roots={roots}
-            lead={LEAD}
             value={value ?? ""}
             autoFocus
             label="Project of the agents"
-            emptyTree="You have no project yet."
+            emptyTree="You have no project yet. Make one in Projects, then come back."
             listClass="max-h-48"
             onPick={(id) => {
               onChange(id || null);
@@ -245,12 +293,17 @@ export function ProjectChoice({
           )}
         </div>
       )}
-      <span className="text-xs text-muted-foreground">
+      {/* The key makes it a new element, so a screen reader says it after a press. */}
+      <span
+        key={missing ? "missing" : "note"}
+        role={missing ? "alert" : undefined}
+        className={`text-xs ${roots === null || missing ? "text-destructive" : "text-muted-foreground"}`}
+      >
         {roots === null
-          ? "Your projects did not load. You can go on, and the agents then see each team project that you can see."
-          : node
-            ? "The agents on this machine see this project and the projects in it, and no other."
-            : "Choose one, and the agents on this machine see that project and the projects in it, and no other."}
+          ? PROJECTS_NOT_READ
+          : missing
+            ? PROJECT_MISSING
+            : "Agents start on the tasks of this project. They also see the projects in it, and no other."}
       </span>
     </div>
   );
@@ -278,13 +331,15 @@ export function RunAgentsHere({
   const [projectId, setProjectId] = useState<string | null>(null);
   const [roots, setRoots] = useState<readonly ProjectNode[] | null | undefined>(undefined);
   const [blurred, setBlurred] = useState(false);
+  // The project turns red after a press only, not when the member leaves the name.
+  const [tried, setTried] = useState(false);
   // The project of the press that runs now. The form shows it, whatever the choice holds.
-  const [pressed, setPressed] = useState<{ projectId: string | null } | null>(null);
+  const [pressed, setPressed] = useState<{ projectId: string } | null>(null);
   const busy = pressed !== null;
   const [error, setError] = useState<string | null>(null);
   // The raw tokens. They live here only, and they go when this component unmounts.
   // The project beside them is the one that the agent token has.
-  const [made, setMade] = useState<{ pair: MachinePair; projectId: string | null } | null>(null);
+  const [made, setMade] = useState<{ pair: MachinePair; projectId: string } | null>(null);
   const left = useRef<readonly Leftover[]>([]);
   // The guard of a double press: a second one in the same tick sees it before the state paints.
   const pressing = useRef(false);
@@ -329,7 +384,8 @@ export function RunAgentsHere({
 
   async function submit(): Promise<void> {
     setBlurred(true);
-    if (problem || pressing.current) return;
+    setTried(true);
+    if (problem || !projectId || pressing.current) return;
     pressing.current = true;
     setName(shown);
     const asked = { projectId };
@@ -365,7 +421,7 @@ export function RunAgentsHere({
       }}
     >
       <p className="text-sm text-foreground">
-        Agents can start here when you press “Ask an agent”, also when your editor is closed.
+        Agents can start on this machine when you press “Ask an agent”, also when your editor is closed.
       </p>
       <label className="flex flex-col gap-1.5">
         <span className="text-xs font-medium text-muted-foreground">Name of the machine</span>
@@ -387,7 +443,13 @@ export function RunAgentsHere({
           {(blurred && problem) || "You choose the machine by this name when you ask an agent."}
         </span>
       </label>
-      <ProjectChoice roots={roots} value={pressed ? pressed.projectId : projectId} disabled={busy} onChange={setProjectId} />
+      <ProjectChoice
+        roots={roots}
+        value={pressed ? pressed.projectId : projectId}
+        disabled={busy}
+        onChange={setProjectId}
+        missing={tried && !projectId}
+      />
       {error ? (
         <p data-testid="run-agents-error" role="alert" className="text-xs text-destructive">
           {error}
@@ -398,7 +460,7 @@ export function RunAgentsHere({
           Cancel
         </Button>
         <Button variant="primary" size="sm" type="submit" loading={busy}>
-          {error ? "Try again" : "Set up this machine"}
+          {error ? "Try again" : "Set up the machine"}
         </Button>
       </div>
     </form>
@@ -407,8 +469,55 @@ export function RunAgentsHere({
 
 // ── The entry ──────────────────────────────────────────────────────────────
 
+const MANAGE_NOTES: Record<SetupSystem, string> = {
+  windows: "On that machine, open PowerShell from the Start menu. Paste one of these lines and press Enter.",
+  macos: "On that machine, open the Terminal app. Paste one of these lines and press Enter.",
+  linux: "On that machine, open a terminal. Paste one of these lines and press Enter.",
+  server: "Sign in to the server first. Then paste one of these lines and press Enter.",
+};
+
+/** The three commands of a machine that is set up (FORGE-8g). None holds a token or a name. */
+export function MachineCommands({ initialSystem }: { initialSystem?: SetupSystem }) {
+  const [system, setSystem] = useState<SetupSystem>(
+    () => initialSystem ?? systemOf(typeof navigator === "undefined" ? "" : navigator.userAgent),
+  );
+  const update = installCommand(SETUP_SYSTEMS.find((s) => s.id === system)?.os ?? "linux");
+  return (
+    <div data-testid="run-agents-manage" className="flex flex-col gap-4 pt-2">
+      <Tabs
+        variant="segmented"
+        chrome="inline"
+        tabs={SETUP_SYSTEMS.map((s) => ({ id: s.id, label: s.label }))}
+        activeTab={system}
+        onTabChange={(id) => setSystem(id as SetupSystem)}
+      />
+      <Note>{MANAGE_NOTES[system]}</Note>
+      <div className="flex flex-col gap-1.5">
+        <span className="text-xs font-medium text-foreground">{system === "server" ? "See its state" : "Open its screen"}</span>
+        <Command
+          text={system === "server" ? STATUS_COMMAND : OPEN_COMMAND}
+          label={system === "server" ? "Copy the state command" : "Copy the open command"}
+        />
+      </div>
+      {update ? (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xs font-medium text-foreground">Update it</span>
+          <Command text={update} label="Copy the update command" />
+          <Note>This is the install command. When it asks, press Enter to keep the sign-in.</Note>
+        </div>
+      ) : null}
+      <div className="flex flex-col gap-1.5">
+        <span className="text-xs font-medium text-foreground">Remove it</span>
+        <Command text={REMOVE_COMMAND} label="Copy the remove command" />
+        <Note>Then revoke the machine on this page, under My connected agents. Your projects on the machine stay.</Note>
+      </div>
+      <Note>If the terminal does not find foreman, use its full path. The last lines of the installer show it.</Note>
+    </div>
+  );
+}
+
 /**
- * The entry on the "AI agents" page. It draws nothing until each of the four
+ * The section on the "AI agents" page (FORGE-8g). It draws nothing until each of the four
  * switches says yes (D1), so the page stays as it was while one is off.
  * `initialReady` skips the probes, for a render without effects.
  */
@@ -416,16 +525,19 @@ export function RunAgentsRow({
   quickStart,
   onMade,
   initialReady,
+  initialMore = false,
 }: {
   /** `FORGE_ORGS`, as the list of the member says it. */
   quickStart: boolean;
   onMade: () => void;
   initialReady?: boolean;
+  /** Starts with the commands open, for a render without a press. */
+  initialMore?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [ready, setReady] = useState(initialReady ?? false);
   const close = useCallback(() => setOpen(false), []);
-  const guard = useTokenCloseGuard(close, CLOSE_ASK_BOTH);
+  const guard = useTokenCloseGuard(close, CLOSE_ASK_CODE);
   useEffect(() => {
     if (initialReady !== undefined) return;
     let live = true;
@@ -439,16 +551,48 @@ export function RunAgentsRow({
   // An open dialog stays: a switch that goes off must not take the tokens from the member.
   if (!ready && !open) return null;
   return (
-    <div
+    <section
+      aria-labelledby="agents-run-here-title"
       data-testid="agents-run-here"
-      className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4"
+      className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4 sm:p-5"
     >
-      <p className="min-w-0 flex-1 text-xs text-muted-foreground">
-        Your own computer or a server can run agents for you, also when your editor is closed.
-      </p>
-      <Button variant="secondary" size="sm" icon="Bot" onClick={() => setOpen(true)}>
-        {RUN_AGENTS_TITLE}
-      </Button>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex min-w-0 items-start gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+            <Icon name="Monitor" size={18} />
+          </div>
+          <div className="min-w-0">
+            <h2 id="agents-run-here-title" className="text-sm font-semibold text-foreground">
+              Run agents on your own machine
+            </h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Install {productName()} Foreman on your computer or on a server. It is a small program that starts an agent there
+              when you press “Ask an agent”, also when your editor is closed.
+            </p>
+          </div>
+        </div>
+        <Button variant="primary" size="sm" icon="Download" className="shrink-0 self-start" onClick={() => setOpen(true)}>
+          Set up a machine
+        </Button>
+      </div>
+      <dl className="grid gap-4 sm:grid-cols-2">
+        <div>
+          <dt className="text-xs font-semibold text-foreground">What the machine needs</dt>
+          <dd className="mt-1 text-xs text-muted-foreground">
+            Windows, macOS or Linux, with Node 20 or newer, git, and Claude Code that is signed in.
+            The install command tells you when one of these programs is missing.
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs font-semibold text-foreground">What you do</dt>
+          <dd className="mt-1 text-xs text-muted-foreground">
+            Run one command, paste one code, and choose the folder of your project.
+          </dd>
+        </div>
+      </dl>
+      <CollapsibleSection label="Open, update or remove it" defaultOpen={initialMore}>
+        <MachineCommands />
+      </CollapsibleSection>
       <Modal open={open} onClose={guard.request} title={RUN_AGENTS_TITLE} icon="Bot" size="lg">
         {/* Mounted only while open, so the tokens leave state on close. */}
         {open ? (
@@ -458,6 +602,6 @@ export function RunAgentsRow({
         ) : null}
       </Modal>
       {guard.dialog}
-    </div>
+    </section>
   );
 }

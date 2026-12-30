@@ -24,6 +24,10 @@ provider calls its app's own read, so each case seeds the app's own store:
   question text. No row for a task the addressee cannot open, no row that
   crosses two orgs, and no row for an answered, withdrawn or expired ask.
 
+* AP-10b, the chat view ``home_read("waiting")`` (``TestTheChatView``): the tool
+  sends the real route as the member of the run. Two members and two
+  organizations each read only their own rows.
+
 **Mutations this suite catches.** Commit first, and restore with
 ``git checkout -- <file>``.
 
@@ -702,3 +706,84 @@ class TestThePersonAsk:
         assert len(_ids(answer, "person_ask")) == 2
         assert "person_ask" in answer["capped"]
         assert "person_ask" in total["capped"]
+
+
+def _chat_app(users: dict[str, Any]) -> Any:
+    """The real ``/shell`` router, as the gateway serves the chat: the caller is the
+    member that ``X-User-Email`` names, and the server finds the tenant."""
+    from acb_auth import get_current_user
+    from acb_common.db import bind_tenant
+    from fastapi import FastAPI
+    from gateway.routes.shell import router
+
+    async def _caller(request: Request) -> Any:
+        user = users[request.headers["x-user-email"]]
+        bind_tenant(user.organization_id)
+        return user
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = _caller
+    return app
+
+
+class TestTheChatView:
+    """AP-10b (task 2227): ``home_read("waiting")`` on the real route."""
+
+    async def _read(self, email: str) -> dict[str, Any]:
+        from acb_skills import home_tools as ht
+
+        from tests.unit.test_home_tools import _run
+
+        with _run(user=email):
+            return await asyncio.wait_for(ht.home_read("waiting"), _WAIT)
+
+    @staticmethod
+    def _rows(got: dict[str, Any]) -> list[dict[str, Any]]:
+        return [json.loads(ln) for ln in got["block"].splitlines() if ln.startswith("{")]
+
+    async def test_each_member_and_each_org_reads_only_their_own_rows(self, w, monkeypatch):
+        """Item 6, with items 1 and 5. Mutation: send the address of another member
+        -> red."""
+        from acb_common import get_settings
+        from acb_skills import home_tools as ht
+
+        p = w.p
+        users = {ONE: w.one, TWO: w.two, BEE: w.bee}
+        app = _chat_app(users)
+        monkeypatch.setattr(get_settings(), "waiting_chat_orgs", "*", raising=False)
+        monkeypatch.setattr(ht, "_transport", lambda: httpx.ASGITransport(app=app))
+        d_one = _decision(p, p.org_a, w.task, ONE, "Newer, for one")
+        a_one = _person_ask(p, p.org_a, w.task, ONE, "Older, for one", older=True)
+        a_two = _person_ask(p, p.org_a, w.task, TWO, "Only for two")
+        # Org B holds a row for its own member, and one that names the address of member one.
+        a_bee = _person_ask(p, p.org_b, w.task_b, BEE, "Only for org B", asker=ONE)
+        _person_ask(p, p.org_b, w.task_b, ONE, "Org B, same address", asker=BEE)
+        async with _session(p):
+            one, two, bee = [await self._read(who) for who in (ONE, TWO, BEE)]
+        # The oldest wait is first, and each row names its decision id.
+        assert [(r["id"], r["decision_id"]) for r in self._rows(one)] == [
+            (f"person_ask:{a_one}", a_one), (f"decision:{d_one}", d_one)]
+        assert [r["id"] for r in self._rows(two)] == [f"person_ask:{a_two}"]
+        assert [r["id"] for r in self._rows(bee)] == [f"person_ask:{a_bee}"]
+        assert [r["title"] for r in self._rows(two)] == ["Only for two"]
+        assert "Org B" not in json.dumps(one) and "for one" not in json.dumps([two, bee])
+        assert one["failed_sources"] == two["failed_sources"] == bee["failed_sources"] == []
+
+    async def test_a_source_that_fails_reads_failed_in_the_chat(self, w, monkeypatch):
+        """Item 2, through the real providers."""
+        from acb_common import get_settings
+        from acb_skills import home_tools as ht
+        from gateway.routes import chat
+
+        async def _broken(_org: str, _me: str) -> None:
+            return None  # the read's own answer for a database error
+
+        app = _chat_app({ONE: w.one})
+        monkeypatch.setattr(chat, "_my_waiting_asks", _broken)
+        monkeypatch.setattr(get_settings(), "waiting_chat_orgs", "*", raising=False)
+        monkeypatch.setattr(ht, "_transport", lambda: httpx.ASGITransport(app=app))
+        async with _session(w.p):
+            got = await self._read(ONE)
+        assert got["count"] == 0 and got["failed_sources"] == ["chat_ask"]
+        assert ht.WAITS_NONE not in got["state"] and "did not load" in got["state"]

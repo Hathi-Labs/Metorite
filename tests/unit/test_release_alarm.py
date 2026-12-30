@@ -8,6 +8,7 @@ The job ``delivery`` of ``vps-health.yml`` named each lost release slot from
 
   1. A fault opens it. A new slot adds one comment. The same slot adds none.
   2. Only a proven recovery closes it. A crash or a silent box does not.
+  3. A lost slot is named also after the next slot shipped, one time (task 6943).
 """
 
 from __future__ import annotations
@@ -31,21 +32,27 @@ import json, os, subprocess, sys
 path = os.environ["FAKE_ISSUES"]
 db = json.load(open(path, encoding="utf-8"))
 a = sys.argv[1:]
+if os.environ.get("FAIL_ON") and os.environ["FAIL_ON"] in " ".join(a): sys.exit("HTTP 502")
 flag = lambda n: a[a.index(n) + 1]
+def row(i):
+    return {"body": i["texts"][0], "comments": [
+        {"body": t, "author": {"login": "stranger" if t.startswith("STRANGER") else "github-actions"}}
+        for t in i["texts"][1:]]}
+def cut(doc):
+    sys.stdout.write(subprocess.run(["jq", "-r", flag("--jq")], input=json.dumps(doc), text=True,
+                                    capture_output=True, check=True).stdout)
 assert a[0] == "label" or flag("--repo") == "o/r", a
 if a[:2] == ["label", "create"]:
     db["labels"].append(a[2])
 elif a[:2] == ["issue", "list"]:
-    assert flag("--label") == "release-stuck" and flag("--state") == "open"
-    hit = [i for i in db["issues"] if i["open"] and i["label"] == "release-stuck"]
-    if hit: print(hit[-1]["number"])
+    assert flag("--label") == "release-stuck"
+    hit = [i for i in db["issues"] if i["label"] == "release-stuck" and (i["open"] or flag("--state") == "all")]
+    if flag("--state") == "all":
+        assert flag("--json") == "body,comments"
+        cut([{**row(i), "comments": row(i)["comments"][:100]} for i in reversed(hit)])
+    elif hit: print(hit[-1]["number"])
 elif a[:2] == ["issue", "view"]:
-    i = db["issues"][int(a[2]) - 1]
-    row = {"body": i["texts"][0], "comments": [
-        {"body": t, "author": {"login": "stranger" if t.startswith("STRANGER") else "github-actions"}}
-        for t in i["texts"][1:]]}
-    sys.stdout.write(subprocess.run(["jq", "-r", flag("--jq")], input=json.dumps(row), text=True,
-                                    capture_output=True, check=True).stdout)
+    cut(row(db["issues"][int(a[2]) - 1]))
 elif a[:2] == ["issue", "edit"]:
     if flag("--add-assignee") == "nobody": sys.exit("not found")
     db["issues"][int(a[2]) - 1].setdefault("told", []).append(flag("--add-assignee"))
@@ -76,14 +83,14 @@ class _Repo:
         gh.chmod(0o755)
 
     def run(self, lines: str = "", clean: str = "", *, missing: bool = False,
-            to: str = "owner") -> list[dict]:
+            to: str = "owner", fail: str = "") -> list[dict]:
         alarm = self.tmp / "alarm.tsv"
         alarm.unlink(missing_ok=True)
         if not missing:
             alarm.write_text(lines, encoding="utf-8")
         env = {**os.environ, "PATH": f"{self.tmp / 'ghbin'}{os.pathsep}{os.environ['PATH']}",
                "FAKE_ISSUES": str(self.db), "GITHUB_REPOSITORY": "o/r", "RUN_URL": "https://run/1",
-               "ALARM_TO": to}
+               "ALARM_TO": to, "FAIL_ON": fail}
         p = subprocess.run([daily._BASH, str(SCRIPT), str(alarm), clean], env=env,
                            capture_output=True, text=True, encoding="utf-8", timeout=60)
         assert p.returncode == 0, p.stdout + p.stderr
@@ -169,6 +176,67 @@ def test_a_recovery_with_no_issue_writes_nothing(repo: _Repo) -> None:
     assert repo.run("", "true") == []
 
 
+# ── A lost slot that a later slot repaired (task 6943) ───────────────────────
+
+_PAST = _ONE.replace("\n", "\tpast\n")
+
+
+def test_a_past_slot_opens_an_issue_and_the_next_clean_run_closes_it(repo: _Repo) -> None:
+    issues = repo.run(_PAST, "true")
+    assert len(issues) == 1 and issues[0]["open"] and issues[0]["told"] == ["owner"]
+    text = issues[0]["texts"][0]
+    assert "The 2026-12-26 21:30 UTC release slot did not ship.\n" in text and "past" not in text
+    assert "Merged work waits" not in text, "a later slot can have shipped it"
+    assert "if main was red" in text and "RELEASE_HOLD=1" in text, "the other causes"
+    issues = repo.run(_PAST, "true")
+    assert len(issues) == 1 and not issues[0]["open"]
+    # The job names the slot for two days. The closed issue holds it.
+    assert repo.run(_PAST, "true") == issues
+
+
+@pytest.mark.parametrize("clean", ["", "true"])
+def test_a_slot_that_was_told_while_it_was_lost_is_not_told_again(repo: _Repo, clean: str) -> None:
+    repo.run(_ONE)
+    issues = repo.run(_PAST, clean)
+    assert len(issues) == 1 and issues[0]["open"] is (clean != "true")
+    assert "release slot did not ship" not in "".join(issues[0]["texts"][1:])
+
+
+def test_a_new_fault_does_not_repeat_the_past_slot_of_a_closed_issue(repo: _Repo) -> None:
+    repo.run(_PAST)
+    repo.run(_PAST, "true")
+    issues = repo.run(_PAST + _TWO)
+    assert [i["open"] for i in issues] == [False, True]
+    assert "12-27 05:30" in issues[1]["texts"][0] and "12-26 21:30" not in issues[1]["texts"][0]
+    assert "Merged work waits" in issues[1]["texts"][0]
+
+
+def test_a_failed_list_of_old_issues_does_not_stop_a_fault_of_now(repo: _Repo) -> None:
+    issues = repo.run(_PAST + _TWO, fail="--state all")
+    assert len(issues) == 1 and "12-27 05:30" in issues[0]["texts"][0]
+    assert "12-26 21:30" not in issues[0]["texts"][0] and "::warning::GitHub did not list" in repo.out
+    # The next run tells the past slot.
+    assert "12-26 21:30" in repo.run(_PAST + _TWO)[0]["texts"][1]
+
+
+def test_the_list_that_cuts_the_comments_does_not_hold_the_issue_open(repo: _Repo) -> None:
+    """`gh issue list` gives 100 comments of an issue, and `gh issue view` gives all."""
+    repo.run(_TWO)
+    db = json.loads(repo.db.read_text(encoding="utf-8"))
+    db["issues"][0]["texts"] += ["STRANGER hello"] * 100
+    repo.db.write_text(json.dumps(db), encoding="utf-8")
+    assert "12-26 21:30" in repo.run(_PAST)[0]["texts"][-1]
+    assert not repo.run(_PAST, "true")[0]["open"]
+
+
+def test_a_stranger_cannot_silence_a_past_slot(repo: _Repo) -> None:
+    repo.run(_TWO)
+    db = json.loads(repo.db.read_text(encoding="utf-8"))
+    db["issues"][0]["texts"].append("STRANGER <!-- release-alarm: slot 2026-12-26 21:30 -->")
+    repo.db.write_text(json.dumps(db), encoding="utf-8")
+    assert "12-26 21:30" in repo.run(_PAST)[0]["texts"][-1]
+
+
 # ── The job writes what the script reads ─────────────────────────────────────
 
 
@@ -244,3 +312,92 @@ def test_clean_needs_the_proof(tmp_path: Path, monkeypatch, serving: str | None,
     lines = alarm.read_text(encoding="utf-8").splitlines() if alarm.exists() else []
     assert [line.split()[0] for line in lines] == keys, out
     assert rc == (1 if keys else 0), out
+
+
+@daily.needs_bash
+@pytest.mark.parametrize(("now", "merged", "moves", "slots"), [
+    # The 13:30 slot of 12-22 shipped nothing, and the 21:30 slot shipped at 22:35.
+    ("2026-12-22 23:00", "2026-12-22 05:42", ["2026-12-22 22:35"], ["2026-12-22 13:30"]),
+    # `release` moved two times since. The line names the first move.
+    ("2026-12-23 07:00", "2026-12-22 05:42", ["2026-12-23 06:30", "2026-12-22 22:35"], ["2026-12-22 13:30"]),
+    # Two slots in a row were lost. Each one gets its line.
+    ("2026-12-23 07:00", "2026-12-22 05:42", ["2026-12-23 06:30"], ["2026-12-22 13:30", "2026-12-22 21:30"]),
+    # The slot shipped at the end of its window.
+    ("2026-12-22 23:00", "2026-12-22 05:42", ["2026-12-22 20:29"], []),
+    # Nothing was ready 6 h before the slot, and one minute more makes it ready.
+    ("2026-12-22 23:00", "2026-12-22 07:31", ["2026-12-22 22:35"], []),
+    ("2026-12-22 23:00", "2026-12-22 07:30", ["2026-12-22 22:35"], ["2026-12-22 13:30"]),
+    # GitHub left 26 h between two runs of the job.
+    ("2026-12-23 23:00", "2026-12-22 05:42", ["2026-12-22 22:35"], ["2026-12-22 13:30"]),
+    # Two days after the close it is old news.
+    ("2026-12-24 20:30", "2026-12-22 05:42", ["2026-12-22 22:35"], ["2026-12-22 13:30"]),
+    ("2026-12-24 20:31", "2026-12-22 05:42", ["2026-12-22 22:35"], []),
+])
+def test_a_lost_slot_is_named_after_the_next_slot_shipped(
+    tmp_path: Path, monkeypatch, now: str, merged: str, moves: list[str], slots: list[str],
+) -> None:
+    alarm, output = tmp_path / "alarm.tsv", tmp_path / "output"
+    monkeypatch.setenv("ALARM_FILE", str(alarm))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    log = [*((m, "base") for m in moves), ("2026-12-01 05:40", "before")]
+    rc, out, _ = daily._run_delivery_check(tmp_path, green="main", waiting=0, serving="release",
+                                           now=now, merged=merged, log=log)
+    assert rc == 0, "nothing waits now, so the run stays green: " + out
+    assert output.read_text(encoding="utf-8") == "clean=true\n"
+    rows = [x.split("\t") for x in alarm.read_text(encoding="utf-8").splitlines()] if alarm.exists() else []
+    assert [(r[0], r[2]) for r in rows] == [(f"slot {s}", "past") for s in slots], out
+    # `merged` holds for the commit before `base` too, so one commit waited.
+    assert all("left 1 commit(s) behind that merged 6 h or more before it." in r[1] and f"moved next at {moves[-1]} UTC" in r[1] for r in rows), rows
+
+
+@daily.needs_bash
+def test_a_slot_that_is_still_open_is_not_lost(tmp_path: Path, monkeypatch) -> None:
+    """The 13:30 slot closes at 20:30. Until then it can still ship."""
+    alarm = tmp_path / "alarm.tsv"
+    monkeypatch.setenv("ALARM_FILE", str(alarm))
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    rc, out, _ = daily._run_delivery_check(tmp_path, green="main", now="2026-12-22 20:29",
+                                           merged="2026-12-22 05:42", log=[("2026-12-01 05:40", "base")])
+    assert rc == 0 and not alarm.exists(), out
+
+
+@daily.needs_bash
+def test_the_slot_that_still_waits_gets_one_line_and_not_two(tmp_path: Path, monkeypatch) -> None:
+    alarm = tmp_path / "alarm.tsv"
+    monkeypatch.setenv("ALARM_FILE", str(alarm))
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    rc, out, _ = daily._run_delivery_check(tmp_path, green="main", now="2026-12-23 04:30",
+                                           merged="2026-12-22 05:42", log=[("2026-12-01 05:40", "base")])
+    assert rc == 1, out
+    rows = [x.split("\t") for x in alarm.read_text(encoding="utf-8").splitlines()]
+    assert [(r[0], r[2:]) for r in rows] == [("slot 2026-12-22 21:30", []), ("slot 2026-12-22 13:30", ["past"])]
+    assert "They still wait." in rows[1][1]
+
+
+@daily.needs_bash
+@pytest.mark.parametrize(("hold", "log", "said"), [
+    ("1", [("2026-12-22 22:35", "base"), ("2026-12-01 05:40", "before")], None),
+    ("", None, "GitHub did not give the log of release"),
+    # The log starts after the slot, or it names a commit that main does not hold.
+    ("", [("2026-12-22 22:35", "base")], "does not say what it held"),
+    ("", [("2026-12-22 22:35", "base"), ("2026-12-01 05:40", "f" * 40)], "does not say what it held"),
+])
+def test_a_past_slot_needs_the_log_and_no_hold(tmp_path: Path, monkeypatch, hold: str,
+                                               log: list | None, said: str | None) -> None:
+    alarm = tmp_path / "alarm.tsv"
+    monkeypatch.setenv("ALARM_FILE", str(alarm))
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    rc, out, _ = daily._run_delivery_check(tmp_path, green="main", waiting=0, serving="release", hold=hold,
+                                           now="2026-12-22 23:00", merged="2026-12-22 05:42", log=log)
+    assert rc == 0 and not alarm.exists(), out
+    assert ("::warning::" not in out) if said is None else said in out
+
+
+def test_the_past_check_reads_the_same_slots_and_close(tmp_path: Path) -> None:
+    """Move a slot or the close, and both parts of the job must move."""
+    run = next(s for s in _delivery()["steps"] if s.get("id") == "compare")["run"]
+    now_part, past_part = run.split("# ── 2b.")
+    loop = next(x.strip() for x in now_part.splitlines() if x.strip().startswith("for s in "))
+    assert loop in past_part
+    close = now_part.split("closed=$(( now - ")[1].split(" ")[0]
+    assert f"shut=$(( slot + {close} ))" in past_part

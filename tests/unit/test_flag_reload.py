@@ -328,6 +328,7 @@ _READERS = {
     "CRM_LEAD_POINTS_ORGS": ("gateway.routes.crm.flags", "lead_points_allowed"),
     "CRM_MAP_ORGS": ("gateway.routes.crm.flags", "map_allowed"),
     "CRM_MEETINGS_ORGS": ("gateway.routes.crm.flags", "meetings_allowed"),
+    "CRM_MERGE_APP_LINKS_ORGS": ("gateway.routes.crm.flags", "app_links_allowed"),
     "CRM_MERGE_ORGS": ("gateway.routes.crm.flags", "merge_allowed"),
     "CRM_MIRROR_JOURNEY_ORGS": ("gateway.routes.crm.flags", "mirror_journey_allowed"),
     "CRM_MODULES_ORGS": ("gateway.routes.crm.flags", "modules_allowed"),
@@ -377,6 +378,7 @@ _READERS = {
     "GRAPH_REVIEW_ORGS": ("gateway.kb_entities.graph", "review_allowed"),
     "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),
     "GRAPH_STUDIO_ORGS": ("gateway.kb_entities.graph", "studio_allowed"),
+    "ITEM_CHAT_ORGS": ("gateway.routes.shell.item_chat", "item_chat_allowed"),
     "MAPS_ORGS": ("acb_common.maps_flag", "maps_on"),
     "MAPS_PLACE_ORGS": ("acb_common.maps_flag", "place_on"),
     "MCP_URL_MASK_ONLY_ORGS": ("gateway.connections.mcp", "mcp_url_mask_only_listed"),
@@ -384,6 +386,7 @@ _READERS = {
     "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),
     "NOTES_AUTO_DISPATCH_ORGS": ("gateway.routes.notes.dispatch", "auto_dispatch_allowed"),
     "OPS_APPS_ORGS": ("gateway.routes.studio.flags", "ops_apps_allowed"),
+    "ORG_DOCUMENT_DETAILS_ORGS": ("gateway.document_details", "details_allowed"),
     "OWN_RECONNECT_ORGS": ("gateway.own_reconnect", "own_reconnect_on"),
     "PERM_READ_GRANT_ORGS": ("acb_skills.permission_policy", "read_grant_on"),
     "PLAIN_FLOW_ORGS": ("gateway.routes.projects.flags", "plain_flow_allowed"),
@@ -442,6 +445,8 @@ _READERS = {
     "TEAM_CHATS_REPLY_ORGS": ("gateway.team_channels.flags", "team_chats_reply_allowed"),
     "TEAM_CHATS_VOICE_ORGS": ("gateway.team_channels.flags", "team_chats_voice_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
+    "USAGE_PRESENCE_ORGS": ("gateway.usage_presence", "presence_allowed"),
+    "WAITING_CHAT_ORGS": ("acb_skills.home_tools", "waiting_view_on"),
     "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
     "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
     "WHATSAPP_CHANNEL_EVENTS_ORGS": (
@@ -454,6 +459,7 @@ _READERS = {
         "gateway.routes.whatsapp_channel.flags", "group_readback_on",
     ),
     "WHATSAPP_REAUTH_ORGS": ("gateway.routes.whatsapp.reauth", "reauth_enabled"),
+    "WORKFLOW_HTTP_ALLOWLIST_ORGS": ("gateway.routes.workflows.core", "http_allowlist_on"),
     "WORKFLOW_STOP_ORGS": ("gateway.routes.workflows.stop_flag", "stop_on"),
     "WORKFLOW_STUDIO_GATE_ORGS": ("gateway.routes.workflows.core", "author_gate_on"),
     "WORKFLOW_STUDIO_WRITE_ORGS": ("gateway.routes.workflows.core", "studio_write_on"),
@@ -473,6 +479,7 @@ _NEEDS = {
                                  "STUDIO_FOLDER_ORGS"),
     "CRM_COHORTS_ORGS": ("CRM_FUNNEL_ORGS",),
     "CRM_MAP_ORGS": ("CRM_PLACES_ORGS",),
+    "CRM_MERGE_APP_LINKS_ORGS": ("CRM_MERGE_ORGS", "CRM_RECYCLE_BIN_ORGS"),
     "CRM_MERGE_ORGS": ("CRM_RECYCLE_BIN_ORGS",),
     "CRM_RULE_FIELDS_ORGS": (
         "CRM_ANSWER_FIRST_ORGS", "CRM_CATALOGUE_ORGS", "CRM_QUESTIONS_ORGS",
@@ -536,6 +543,26 @@ def test_team_chats_off_orgs_reload_and_the_reader_follows(env, monkeypatch) -> 
     assert "TEAM_CHATS_OFF_ORGS" in fr.reload_flags().applied
     assert not team_chats_allowed("acme")
     assert team_chats_allowed("globex")
+
+
+def test_whatsapp_bot_files_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:
+    """FILES-5a. The reader needs the channel and the profile too, and those are
+    no per-org lists, so it is not in the table above."""
+    from gateway.routes.whatsapp_channel.flags import files_enabled
+
+    monkeypatch.setenv("WHATSAPP_ASSISTANT_ENABLED", "true")
+    monkeypatch.setenv("WHATSAPP_ASSISTANT_NATIVE_UI", "true")
+    monkeypatch.setenv("WHATSAPP_ASSISTANT_ORGS", "acme,initech")
+    monkeypatch.setenv("WHATSAPP_BOT_FILES_ORGS", "")
+    get_settings.cache_clear()
+    assert fr.reloadable("WHATSAPP_BOT_FILES_ORGS")
+    assert not files_enabled("acme")
+    env(**{**_START, "WHATSAPP_ASSISTANT_ORGS": "acme,initech",
+           "WHATSAPP_BOT_FILES_ORGS": "acme,globex"})
+    assert "WHATSAPP_BOT_FILES_ORGS" in fr.reload_flags().applied
+    assert files_enabled("acme")
+    assert not files_enabled("globex")   # off the list of the channel
+    assert not files_enabled("initech")  # off its own list
 
 
 def test_crm_saved_funnels_orgs_reload_and_the_reader_follows(env, monkeypatch) -> None:

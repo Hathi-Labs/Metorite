@@ -29,10 +29,8 @@
  * in" is then silence rather than an invented one.
  */
 
-import Link from "next/link";
-
-import Icon from "@/components/Icon";
 import { useAccess } from "@/components/AccessProvider";
+import NoticeBar from "@/components/NoticeBar";
 
 /** Whole days from now until `iso`, or null if it is absent or unparseable. */
 export function daysUntil(iso: string | null | undefined, now: Date): number | null {
@@ -58,9 +56,13 @@ export function bannerFor(
   status: string | null | undefined,
   trialEndsAt: string | null | undefined,
   now: Date,
+  trialNoticeHidden = false,
 ): BannerContent | null {
   switch (status) {
     case "trial": {
+      // Task 6959: this product is free now, so a trial deadline is not true.
+      // Only this state goes quiet. The states below always speak.
+      if (trialNoticeHidden) return null;
       const days = daysUntil(trialEndsAt, now);
       if (days === null) {
         // On trial, but the deadline never reached us. Say the state without
@@ -129,33 +131,15 @@ export default function AccountStateBanner() {
     access.organization?.registry_status,
     access.organization?.trial_ends_at,
     new Date(),
+    access.trial_notice_hidden === true,
   );
   if (!content) return null;
 
-  const warn = content.tone === "warn";
   return (
-    <div
-      role="status"
-      className={`flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 text-sm ${
-        warn
-          ? "border-destructive/20 bg-destructive/5 text-destructive"
-          : "border-border bg-secondary text-muted-foreground"
-      }`}
-    >
-      <Icon
-        name={warn ? "AlertTriangle" : "Info"}
-        size={15}
-        className="shrink-0"
-      />
-      <span className="min-w-0">{content.text}</span>
-      {content.cta && (
-        <Link
-          href="/settings/organization"
-          className="shrink-0 font-medium underline underline-offset-2 hover:opacity-80"
-        >
-          {content.cta}
-        </Link>
-      )}
-    </div>
+    <NoticeBar
+      tone={content.tone}
+      text={content.text}
+      cta={content.cta ? { label: content.cta, href: "/settings/organization" } : null}
+    />
   );
 }

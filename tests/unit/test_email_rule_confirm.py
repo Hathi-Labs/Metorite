@@ -791,3 +791,118 @@ async def test_h404_a_chat_webhook_takes_https_only(gw: Gateway, path: str) -> N
         out = await agents.create_rules_from_prompt(BOX, prompt="hook")
     assert out.startswith("Not saved.") and "https" in out, out
     assert gw.cards == [] and gw.saves == []
+
+
+# ── "Notify me" that cannot ring yet (task 6997) ─────────────────────────────
+
+
+def _channels(monkeypatch, **got: Any) -> None:
+    """The answer of ``/email/rules/notify-channels``, over the fake gateway."""
+    inner = agents._get
+
+    async def fake_get(path, params=None):
+        return got if path == "/email/rules/notify-channels" else await inner(path, params)
+
+    monkeypatch.setattr(agents, "_get", fake_get)
+
+
+@pytest.mark.parametrize(("label", "got", "word"), [
+    ("push", {"push_available": True, "push_device": False}, "turn on notifications"),
+    ("push", {"push_available": False, "push_device": False}, "not on for this organization"),
+    ("push", {"push_available": False, "own_mailbox": False}, "shared mailbox"),
+    ("normal", {"available": False, "own_mailbox": False}, "shared mailbox"),
+    ("push", {"push_device": True, "auto_run": False}, "do not run on new mail"),
+    ("normal", {"available": True, "linked": False}, "link WhatsApp"),
+    ("normal", {"available": False, "linked": False}, "WhatsApp messages are not on"),
+])
+async def test_a_notify_rule_with_no_channel_saves_nothing_and_says_why(
+        gw, monkeypatch, label, got, word) -> None:
+    _channels(monkeypatch, **got)
+    out = await agents.create_rule(BOX, name="Bank", from_pattern="bank",
+                                   action_type="NOTIFY_ME", label=label)
+    assert "was not created" in out and word in out
+    assert gw.saves == [] and gw.cards == []
+    out = await agents.update_rule(BOX, "r-lbl", add_action_type="NOTIFY_ME",
+                                   add_action_label=label)
+    assert "was not changed" in out and word in out
+    assert gw.patches == [] and gw.cards == []
+
+
+async def test_a_notify_rule_with_a_device_saves_after_the_card(gw, monkeypatch) -> None:
+    _channels(monkeypatch, push_available=True, push_device=True, linked=False)
+    await agents.create_rule(BOX, name="Bank", from_pattern="bank",
+                             action_type="NOTIFY_ME", label="push")
+    [(_, body)] = gw.saves
+    assert body["actions"] == [{"type": "NOTIFY_ME", "label": "push"}] and len(gw.cards) == 1
+
+
+# ── One-time rules (task 7002, email_app_master_plan.md §27.5) ──────────────
+
+
+async def test_a_one_time_rule_says_so_on_its_card_and_saves_it(gw: Gateway) -> None:
+    day = (agents.date.today() + agents.timedelta(days=9)).isoformat()
+    out = await agents.create_rule(
+        BOX, name="Bank", from_pattern="@bank.test", action_type="STAR",
+        one_time=True, expires_on=day)
+    [card], [(_, saved)] = gw.cards, gw.saves
+    assert "acts on the next email that matches, and then it turns off" in card["detail"]
+    assert day in card["detail"] and "acts on ONE email" in card["context"]
+    assert (saved["one_time"], saved["expires_on"]) == (True, day) and "turns off" in out
+
+    await agents.create_rule(BOX, name="All", from_pattern="@x.test", action_type="STAR")
+    assert "acts on each new email that matches." in gw.cards[-1]["detail"]
+    assert not {"one_time", "expires_on"} & set(gw.saves[-1][1])
+
+
+@pytest.mark.parametrize("bad", [
+    {"expires_on": "Friday"}, {"expires_on": "2020-01-01"},
+    {"one_time": True, "automated": False}])
+async def test_a_bad_one_time_rule_asks_nothing_and_saves_nothing(gw: Gateway, bad) -> None:
+    out = await agents.create_rule(BOX, name="B", from_pattern="x", action_type="STAR", **bad)
+    assert out.startswith("Not saved.") and gw.cards == [] and gw.saves == []
+
+
+@pytest.mark.parametrize(("change", "widens"), [
+    ({"one_time": False}, True), ({"expires_on": ""}, True),
+    ({"expires_on": "later"}, True), ({"expires_on": "sooner"}, False)])
+async def test_an_update_that_widens_a_one_time_rule_says_so(
+        gw: Gateway, monkeypatch, change, widens) -> None:
+    today = agents.date.today()
+    days = {"later": today + agents.timedelta(days=30), "sooner": today + agents.timedelta(days=2)}
+    change = {k: days[v].isoformat() if v in days else v for k, v in change.items()}
+    gw.rules[1].update(one_time=True, expires_at="2099-01-01T00:00:00+00:00",
+                       ends_on=(today + agents.timedelta(days=9)).isoformat())
+    seen: list[bool] = []
+    card = agents._inward_rule_card
+
+    async def spy(*a: Any, **kw: Any) -> Any:
+        seen.append(kw["widens"])
+        return await card(*a, **kw)
+    monkeypatch.setattr(agents, "_inward_rule_card", spy)
+    await agents.update_rule(BOX, "r-lbl", **change)
+    assert seen == [widens] and len(gw.cards) == 1
+    [(_, saved)] = gw.patches
+    for key, value in change.items():
+        assert saved[key] == (value or (None if key == "expires_on" else False))
+    # The gateway then keeps a rule off that finished while the card waited.
+    assert saved["enabled_was"] is True
+
+
+async def test_the_rule_list_and_the_batch_card_name_a_one_time_rule(gw: Gateway) -> None:
+    gw.rules[1].update(one_time=True, enabled=False, used_at="2026-12-28T10:00:00+00:00")
+    assert "auto/off/done" in (await agents.get_rules_and_settings(BOX)).replace("manual", "auto")
+    gw.specs = [{"name": "Bank", "actions": [{"type": "STAR"}], "one_time": True}]
+    await agents.create_rules_from_prompt(BOX, prompt="tell me when the bank replies")
+    assert "acts on ONE email" in gw.cards[-1]["context"]
+    assert gw.saves[-1][1]["rules"][0]["one_time"] is True
+
+
+@pytest.mark.parametrize("change", [{"one_time": False}, {"expires_on": ""}])
+async def test_the_outward_card_says_that_the_rule_stops_being_one_time(
+        gw: Gateway, change) -> None:
+    gw.rules[0].update(one_time=True, enabled=True, ends_on="2099-01-01")
+    await agents.update_rule(BOX, "r-fwd", **change)
+    [card] = gw.cards
+    words = ("acts on each new email that matches" if "one_time" in change
+             else "acts on the next email that matches")
+    assert words in card["context"].split("\n")[0]

@@ -812,6 +812,7 @@ import (`studio/csv_import.py`) and the CRM import both use them. MIR-3 extends 
   - **R8. The bin follows a merge.** A deal in the bin that names a merged company, lead or person comes back with the one that stayed. The Undo of the merge gives it back.
   - **R9. The Change history holds no name** and no title of a record, because an erase does not reach it.
   - **R10. The mode of the CRM** does not end the Undo. A Mirror CRM refuses it, and a Native CRM takes it again.
+  - **R11. The links of the Studio apps** move too, and the Undo gives them back. Dark behind `CRM_MERGE_APP_LINKS_ORGS` (`ai_studio_rows/BRAIN-12.md`, task 6846).
 - **Migration:** `741_crm_merges.sql`, one nullable column on `crm_deleted_records`.
 - **Fences:** `tests/unit/test_crm_merge_r8.py`, `crmMerge.test.ts`.
 - **Not built:** a merge of deals. "These are not the same", which hides a pair for good. The chat has no tool (class X).
@@ -1123,6 +1124,11 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10g. A quote, as a draft (CRX-3b) | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The tax rules |
 | 10h. Send a quote, and "I accept" | HIGH | not named yet | **Yes.** Mail to a customer, a public page |
 | 10i. Campaigns (CRM-M8) and scopes (CRM-M6) | HIGH | owned by `crm_conversational.md` | Scopes: the word of each org |
+| 10j. Quote templates and optional lines (task 7200) | HIGH, migration, R8 | `CRM_QUOTES_ORGS` | No |
+| 10k. Price lists (task 7201) | HIGH, R8 (money) | `CRM_PRICES_ORGS` | No |
+| 10l. Product variants (task 7202) | HIGH, R8 (money) | `CRM_PRICES_ORGS` | No |
+| 10m. Sales order and pro-forma (task 7203) | HIGH, migration, R8 | `CRM_QUOTES_ORGS` | No |
+| 10n. GST invoice and advance (CRX-3c, task 7204) | HIGH, migration, R8 (money) | not named yet | **Yes.** Each part that takes money |
 
 ### 10a. Stuck deals ask for action. STANDARD (CRM-M7, first part)
 - **Owner of the slice:** `crm_conversational.md` CRM-M7. It builds items 2 and 3 only: the p95 check of the provider, and the row "N deals wait too long" in My Day. The bell half of item 3 stays open for an owner decision.
@@ -1170,6 +1176,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **Owner question:** may the sales team see the chats of the company number on a deal? Safe default: no. A member sees their own chats only.
 
 ### 10f. Prices on products (CRX-3a). HIGH, R8
+- **Flip: `CRM_PRICES_ORGS=*` on production since 2026-12-29 04:11 UTC (task 6207).** A Mirror org reads prices and cannot write one.
 - **Status: 10f-1 BUILT 2026-12-12 (task 6199, branch `crm-prices`, dark, no migration). 10f-2 waits for C8b.** The owner split 10f in two on 2026-12-12, because no seam yet lets named people read one field.
 - **10f-1 (built).** The object `price` of the system package `crm`: product, amount, currency, valid from, valid to. It has no cost field and no `access` list, so each member who passes the CRM gates reads each price, as a product. `routes/crm/prices.py` holds four routes: the list of one product, a new price, a change, and the import of a price list. The flag is `CRM_PRICES_ORGS`, and the routes need `CRM_PRODUCTS_ORGS` too. The Products tab of the CRM shows while both are on. A price is a Studio record, so it needs no migration.
   - **The start-day rule.** A price has started when its start day is today or earlier, in UTC. A new price starts today or later (422 `price_in_past`). A change of a started price is 409 `price_started`, with no write. The member adds a new price in its place. The price of a day is the price with the latest start day on or before that day.
@@ -1189,16 +1196,19 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **Files:** `crm_objects.py`, `products.py`, a Products screen. **Fence:** `test_crm_product_owner.py`, `test_crm_prices_r8.py` (new).
 - **Owner question:** where is the price list today: Zoho Books, a spreadsheet, Drive or sent mail? Safe default: a person types the prices or uploads one Excel file. We connect nothing.
 
-### 10g. A quote, as a draft (CRX-3b). HIGH, migration, R8. After 10f-1
+### 10g. A quote, as a draft (CRX-3b). Task 7089. HIGH, migration, R8. After 10f-1 and OI-6
 - **Why:** This is step 4 of the plan page `project-docs/research/brand_and_proposals_2026-12/index.html`.
 - **A member can then:** press Make a quote on a deal, change the lines, and download a PDF marked DRAFT.
-- **Change:** `crm_quotes` and `crm_quote_lines`. Code takes each price from 10f and works out the tax and the total. The AI writes no number. A line with no price says "Needs a price", and the total waits. The page opens in the document editor (`artifact_management.md` AM-12), and the PDF comes from the one seam `gateway/pdf_render.py`.
+- **Change:** `crm_quotes` and `crm_quote_lines`. Code takes each price from 10f and works out the tax and the total. The AI writes no number. A line with no price says "Needs a price", and the total waits. The quote opens on the deal screen, and it does not wait for the document editor (D280). The PDF comes from the one seam `gateway/pdf_render.py`. Its base is the record layout (`ai_studio_rows/D13a.md`), which holds a logo and a table of lines today.
+- **Added on 2026-12-29 (D287).** Sections and notes between the lines. An invoice address and a delivery address. An expiry date, from the validity days of OI-6. The unit of each product.
+- **The format.** The company details of OI-6 (`organization_identity.md`) fill the page: the addresses, the GSTIN, the bank, the terms and the number series. The admin picks one of three fixed layouts and the columns. There is no template designer.
+- **One quote.** `crm_quotes` is the only quote of the product. The Studio template `quote_builder` stays a sample app. A mirrored Zoho quote stays read-only.
 - **Acceptance (R8):** a hand count of 20 quotes equals the code, to the paisa. A quote of one customer never reads a file of another. A changed price asks before the next version.
 - **Files:** a new `routes/crm/quotes.py`, `RecordSheet.tsx`. **Fence:** `test_crm_quotes_r8.py` (new).
-- **OWNER:** the accountant reads the GST rules once. **The part without it:** a quote with the tax line "Tax as applicable", and no tax sum.
+- **The tax (D280).** Code works out CGST and SGST, or IGST, from the place of supply. An admin confirms the tax settings, which Mira drafts from an uploaded old quotation. Code then works out that quotation again and shows each difference. An accountant can check the rules later, and that check blocks nothing. With no confirmed settings, the tax line says "Tax as applicable", with no tax sum.
 - **Owner question:** is a discount above 10% still the line that asks you? Safe default: yes (your answer of 2026-12-10).
 
-### 10h. Send a quote, and "I accept". HIGH. **OWNER**
+### 10h. Send a quote, and "I accept". Task 7090. HIGH. **OWNER**
 - It sends mail to a customer and opens a public page. Both stay with the owner (CLAUDE.md §3a rule 3).
 - **What exists for it:** the member's own mail draft, the public door (`gateway/public_door.py`) and the confirm card. **The part without the owner:** "Download" in 10g. The member sends the file from their own mail.
 - The slices get cut after the owner sees 10g.
@@ -1206,7 +1216,16 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 ### 10i. Campaigns and scopes
 - **CRM-M8** (task 1436) and **CRM-M6** (task 1434) keep their slices in `crm_conversational.md`. CRM-M6 goes before a company with more than one sales team. The nudges of WS-CH get their own cut in SLH-0 (task 2770).
 
-**Order.** 10a, 10b and 10c first, then 8a feeds 10d. 10f-1, then 10g. 10f-2 after C8b. **In parallel:** 10b with 10f, because they share no file.
+### 10j to 10n. From a quote to an invoice (D287)
+The plan is `project-docs/research/odoo_sales_2026-12.md`. Each task holds its acceptance. Each slice needs its own audit before the build.
+- **10j. Templates and optional lines.** A template holds lines and terms, and never a price. An optional line adds nothing to the total until a person chooses it.
+- **10k. Price lists.** Rules by product, quantity and dates. Code picks the price, and the quote line shows the rule. It extends the object `price` of 10f-1. There is no second price store.
+- **10l. Variants.** After 10k. A product with no options works as before.
+- **10m. Order and pro-forma.** One order record for the CRM and for OPM-11 (`operations_apps.md`). A confirmed order is locked. The pro-forma says that it is not a tax invoice.
+- **10n. Invoice.** The GST rules of `operations_apps.md` §9.1. The invoice takes off the advance. Online payment stays with the owner.
+- **A company on Odoo.** 10m and 10n refuse a new order or invoice until its switch (`crm_connectors.md` §9, ODO-3).
+
+**Order.** 10a, 10b and 10c first, then 8a feeds 10d. 10f-1, then 10g. 10f-2 after C8b. Then 10m, 10n and 10h. 10j to 10l come after 10g. **In parallel:** 10b with 10f, because they share no file.
 
 **Close of rung 10:** a new lead gets an owner. The member opens the best lead and makes a draft quote.
 

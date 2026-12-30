@@ -110,6 +110,7 @@ def _schema():
     eng = create_engine(_URL, future=True)
     with eng.begin() as conn:
         apply_ladder(conn)
+    eng.dispose()
 
 
 @pytest.fixture
@@ -122,7 +123,9 @@ def client(monkeypatch):
 
 @pytest.fixture
 def db():
-    return create_engine(_URL, future=True)
+    eng = create_engine(_URL, future=True)
+    yield eng
+    eng.dispose()
 
 
 @pytest.fixture
@@ -151,7 +154,7 @@ def org(client, box):
 
 def _move(client, slug, target, **kw):
     return client.post("/orgs/lifecycle", headers=OP,
-                       json={"org_slug": slug, "target": target, **kw})
+                       json={"org_slug": slug, "target": target, "reason": "test", **kw})
 
 
 def _provision(client, slug: str, label: str, **extra):
@@ -510,6 +513,20 @@ def _rows(db) -> dict[str, list[str]]:
     return out
 
 
+def _only_the_repeats(db, before: dict[str, list[str]], *, staff: int) -> None:
+    """Nothing moved since *before*, but for *staff* records that say so.
+
+    A repeat by a staff person writes its record with ``changed: false`` (task
+    7024). A repeat by a box writes none: its signup form is public.
+    """
+    was, now = dict(before), _rows(db)
+    new = set(now.pop("control_audit")) - set(was.pop("control_audit"))
+    assert now == was
+    assert len(new) == staff
+    for row in new:
+        assert "org.provision" in row and '""changed"": false' in row, row
+
+
 def _grants(db, slug: str) -> list[tuple[str, int, str, str]]:
     """Each seat grant of *slug*: plan, quantity, reason and the whole row as
     text. ``seat_grant`` is append-only, so two equal lists mean no write."""
@@ -549,7 +566,7 @@ class TestACreateWritesOnceOrRefuses:
     both = pytest.mark.parametrize("arm", ["operator", "deployment"], indirect=True)
 
     @both
-    def test_a_repeat_writes_nothing_and_says_so(self, arm, db):
+    def test_a_repeat_changes_nothing_and_says_so(self, arm, db, request):
         slug = f"once-{uuid.uuid4().hex[:8]}"
         first = arm(slug)
         assert first.status_code == 200, first.text
@@ -562,7 +579,8 @@ class TestACreateWritesOnceOrRefuses:
         assert again.json() == {
             "organization_id": first.json()["organization_id"],
             "slug": slug, "created": False}
-        assert _rows(db) == before
+        staff = request.node.callspec.params["arm"] == "operator"
+        _only_the_repeats(db, before, staff=int(staff))
 
     @both
     @pytest.mark.parametrize("state", ["cancelled", "deleted"])
@@ -677,12 +695,12 @@ class TestACreateWritesOnceOrRefuses:
             r = _provision(client, org, box, owner_email=who)
             assert r.status_code == 200, r.text
             assert r.json()["created"] is False
-        assert _rows(db) == before
+        _only_the_repeats(db, before, staff=2)
 
     @both
     @pytest.mark.parametrize("missing", [
         "org_placement", "org_membership", "seat_grant", "org_subscription", "provisioning_run"])
-    def test_a_half_made_org_is_completed(self, arm, db, missing):
+    def test_a_half_made_org_is_completed(self, arm, db, missing, request):
         slug = f"half-{uuid.uuid4().hex[:8]}"
         assert arm(slug).status_code == 200
         _org_sql(db, "DELETE FROM seat_assignment WHERE organization_id = :org", slug)
@@ -695,7 +713,9 @@ class TestACreateWritesOnceOrRefuses:
         assert _live_seat_emails(db, slug) == [f"o@{slug}.com"]
         before = _rows(db)
         assert arm(slug).status_code == 200
-        assert _rows(db) == before, "the resume left the org incomplete"
+        # A repeat that moves a row means that the resume left the org incomplete.
+        staff = request.node.callspec.params["arm"] == "operator"
+        _only_the_repeats(db, before, staff=int(staff))
 
     @both
     def test_a_full_pool_refuses_the_owner_as_the_seat_doors_do(self, arm, db, request):

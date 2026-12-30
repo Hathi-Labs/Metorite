@@ -42,6 +42,13 @@ box: ``POST /orgs/provision`` answers 404 before the row and works after it.
 So the row gives a person with the operator credential one more box to choose,
 and it gives nobody a credential. Gates 6 and 7 of ``customer_console.md`` §8
 stay as they are.
+
+**Each command leaves a record** in ``control_audit``, of the kind ``system``
+(task 7024), in the transaction of its write. The record holds the prefix and
+the label of a key, never the token or its hash. A ``register`` of a box that is
+there writes nothing, because each release runs it. :func:`main` records a mint
+and :func:`mint` does not: ``POST /apps/connection/connect`` calls :func:`mint`
+too, and it records its own act with the name of the person.
 """
 from __future__ import annotations
 
@@ -50,12 +57,16 @@ import sys
 from dataclasses import dataclass
 from typing import TextIO
 
+from acb_common.url_mask import mask_server_url
 from sqlalchemy.engine import Connection
 
 from customer_console import apps, store
+from customer_console.audit import Actor, changes, write_audit
 from customer_console.auth import (
     BILLING_PURCHASE_CAPABILITY,
     BILLING_READ_CAPABILITY,
+    DOMAIN_JOIN_CAPABILITY,
+    DOOR_REDEEM_CAPABILITY,
     MEMBER_ADMIN_CAPABILITY,
     PROVISION_CAPABILITY,
     RESOLVE_CAPABILITY,
@@ -91,6 +102,9 @@ KNOWN_CAPABILITIES: frozenset[str] = frozenset({
     BILLING_PURCHASE_CAPABILITY,
     # SBX-7a. The gateway's own sandbox meter key carries this one only (O-b).
     SANDBOX_METER_CAPABILITY,
+    # SGN-4b. Known, so the owner can grant it by hand. No set below holds it.
+    DOMAIN_JOIN_CAPABILITY,
+    DOOR_REDEEM_CAPABILITY,
 })
 
 #: The set the Aroh box needs, and no more (CP-APP): ``resolve`` at sign-in,
@@ -101,6 +115,13 @@ AROH_CAPABILITIES: tuple[str, ...] = (
     SEAT_ADMIN_CAPABILITY,
     SERVE_CAPABILITY,
 )
+
+
+#: The actor of each record of this tool. ``--created-by`` is a typed name with
+#: no proof, so it goes in the detail and never in the actor.
+_TOOL = "system:deployment-keys"
+#: The maker of a key when nobody typed ``--created-by``.
+_MAKER = "deployment_keys-cli"
 
 
 class KeyRefused(Exception):
@@ -197,7 +218,7 @@ def mint(
         prefix=minted.prefix,
         key_hash=minted.key_hash,
         label=label,
-        created_by=created_by or "deployment_keys-cli",
+        created_by=created_by or _MAKER,
         capabilities=list(capabilities),
     )
     return MintedDeploymentKey(
@@ -208,6 +229,18 @@ def mint(
         token=minted.token,
         capabilities=capabilities,
         created_deployment=created,
+    )
+
+
+def _record_new_box(conn: Connection, *, deployment_id: str, label: str, base_url: str) -> None:
+    write_audit(
+        conn,
+        None,
+        "deployment.register",
+        {"label": label, "base_url": mask_server_url(base_url)},
+        actor=Actor(_TOOL, "system"),
+        target_kind="deployment",
+        target_id=deployment_id,
     )
 
 
@@ -224,7 +257,8 @@ def register(conn: Connection, *, deployment_label: str, base_url: str) -> bool:
         raise KeyRefused("the base URL must start with https://")
     if store.deployment_by_label(conn, label=label) is not None:
         return False
-    store.insert_deployment(conn, label=label, base_url=url)
+    made = store.insert_deployment(conn, label=label, base_url=url)
+    _record_new_box(conn, deployment_id=made, label=label, base_url=url)
     return True
 
 
@@ -241,7 +275,17 @@ def grant(conn: Connection, *, prefix: str, capabilities: tuple[str, ...]) -> li
     )
     if result is None:
         raise KeyRefused(f"no live deployment key {prefix!r}")
-    return result
+    old, new = result
+    write_audit(
+        conn,
+        None,
+        "deployment_key.grant",
+        {"prefix": prefix, **changes({"capabilities": old}, {"capabilities": new})},
+        actor=Actor(_TOOL, "system"),
+        target_kind="deployment_key",
+        target_id=prefix,
+    )
+    return new
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -307,6 +351,28 @@ def main(
                     app=args.app,
                     label=args.label,
                     created_by=args.created_by,
+                )
+                if made.created_deployment:
+                    _record_new_box(
+                        conn, deployment_id=made.deployment_id,
+                        label=made.deployment_label, base_url=args.base_url,
+                    )
+                write_audit(
+                    conn,
+                    None,
+                    "deployment_key.mint",
+                    {
+                        "prefix": made.prefix,
+                        "label": args.label,
+                        "deployment": made.deployment_label,
+                        "deployment_id": made.deployment_id,
+                        "app": made.app,
+                        "capabilities": list(made.capabilities),
+                        "created_by": args.created_by or _MAKER,
+                    },
+                    actor=Actor(_TOOL, "system"),
+                    target_kind="deployment_key",
+                    target_id=made.prefix,
                 )
             else:
                 now = grant(conn, prefix=args.prefix, capabilities=caps)

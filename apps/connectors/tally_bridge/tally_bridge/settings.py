@@ -372,6 +372,34 @@ def build_link_url() -> str:
     return text.strip()
 
 
+def link_host(url: str) -> str:
+    """The host of *url* and nothing else: no scheme, userinfo, port, path or
+    query. "" when there is none. Each screen that names the server uses it.
+    The dot at the end of a full name goes: it names the same host."""
+    try:
+        return (urlsplit(url).hostname or "").rstrip(".")
+    except ValueError:
+        return ""
+
+
+def is_other_link_host(url: str) -> bool:
+    """True when the host of *url* is not the host of the shown brand, so the
+    person must check it before they give a code to anybody. It only warns.
+    It never blocks, because a test box uses another host.
+
+    The program holds no domain of ours (brief test 17). So the host of a brand
+    is a host that has the brand key as one of its labels. A build of that brand
+    also packs its exact host (``build_link_url``), and then that host wins."""
+    host = link_host(url)
+    if not host:
+        return False
+    key = brand.brand_key()
+    if key not in host.split("."):
+        return True
+    default = link_host(build_link_url())
+    return bool(default) and brand.build_brand_key() == key and host != default
+
+
 def _with_brand(settings: Settings) -> Settings:
     """*settings*, after the brand module keeps their ``BRAND`` value. An
     empty LINK_URL takes the default of the build (CONN-7c), so a fresh

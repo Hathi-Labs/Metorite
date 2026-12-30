@@ -154,7 +154,7 @@ def _last_lines(total: dict[str, Any]) -> None:
               f"{total['off_candidates']} candidate(s). No run reads them.")
     if faulted := total.get("faulted", 0):
         print(f"{faulted} mailbox(es) stopped on a database fault before the end. "
-              "Run this script again.")
+              "Look for the log line email.insights.choice_unread. Run this script again.")
     lost = total["no_text"] - total.get("off_no_text", 0)
     waiting = total["waiting_text"] - total.get("off_waiting_text", 0)
     if lost:

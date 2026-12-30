@@ -45,6 +45,7 @@ import mimetypes
 import os
 import stat as _stat_mod
 from collections import defaultdict
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -60,6 +61,7 @@ from acb_skills.agent_paths import is_hidden_or_secret_name as _is_hidden_or_sec
 from acb_skills.agent_paths import is_thread_package_rel
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response, StreamingResponse
+from gateway.file_headers import file_headers
 from pydantic import BaseModel
 
 _log = get_logger("gateway.workspace")
@@ -166,7 +168,9 @@ async def _mirror_gateway_write(
             instance=instance, organization_id=organization_id, provenance=prov,
         )
     except Exception as exc:
-        _log.warning("workspace.blob_mirror_failed", path=rel, error=str(exc)[:200])
+        from acb_memory.blob_store import log_fields
+
+        _log.warning("workspace.blob_mirror_failed", **log_fields(rel, exc))
 
 
 async def _faultin_from_store(
@@ -946,6 +950,29 @@ def _safe_upload(root: Path, folder: str, name: str, data: bytes) -> str:
             counter += 1
         except safe_open.UnsafePath as exc:
             raise HTTPException(status_code=400, detail="That folder is not a plain dir.") from exc
+
+
+def _publish_upload(root: Path, folder: str, name: str, data: bytes) -> str:
+    """:func:`_safe_upload` for a caller that can try again (FILES-5a).
+
+    A name of the row ``name``, ``name (1)``, ... that holds the same bytes is the
+    same save, so it is kept, as in ``chat_inputs._publish``, but with no last
+    name. The file comes through ``safe_open.publish_stream``: a crash leaves no
+    partial file.
+    """
+    from acb_skills import safe_open
+    from acb_skills.write_artifact import _holds_same
+
+    stem, ext = Path(name).stem, Path(name).suffix
+    counter = 0
+    while True:
+        rel = f"{folder}/{name if counter == 0 else f'{stem} ({counter}){ext}'}"
+        if safe_open.stat_file(root, rel) is None:
+            with contextlib.suppress(FileExistsError):  # taken since: compare it
+                return safe_open.publish_stream(root, [rel], lambda out: out.write(data))
+        if _holds_same(root, rel, data):
+            return rel
+        counter += 1
 
 
 # ---------------------------------------------------------------------------
@@ -2066,10 +2093,7 @@ async def get_workspace_file(
     return StreamingResponse(
         _safe_chunks(workspace, rel),
         media_type=media_type,
-        headers={
-            "Content-Disposition": f'inline; filename="{name}"',
-            "Content-Length": str(file_size),
-        },
+        headers={**file_headers(media_type, name), "Content-Length": str(file_size)},
     )
 
 
@@ -2327,6 +2351,119 @@ def _refuse_legacy_office(ext: str, data: bytes) -> None:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
+class UploadRefused(Exception):
+    """:func:`store_chat_upload` kept no file.
+
+    ``reason`` is ``thread``, ``kind``, ``too_large``, ``legacy``, ``unsafe`` or
+    ``not_stored``. ``detail`` is the sentence for a web upload, and it can hold
+    the file name, so no caller logs it.
+    """
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.detail = detail
+
+
+#: The HTTP status of each ``UploadRefused.reason``. A name outside it is 400.
+_UPLOAD_STATUS = {"too_large": 413, "not_stored": 500}
+
+
+def _upload_folder(workspace: Path, session_id: str, organization_id: str | None) -> str:
+    """The folder of an upload in this chat, or :class:`UploadRefused`.
+
+    The tenant dir is told from its PATH and the caller's own tenant, as
+    `_own_thread_slug` tells it, never from the `.cc-instance` marker that a
+    container could rewrite.
+    """
+    from acb_skills.agent_paths import tenant_instance, upload_dir_rel
+
+    tenant_key = (
+        tenant_instance(organization_id)
+        if _own_thread_slug(workspace, session_id, organization_id) is not None else ""
+    )
+    try:
+        return upload_dir_rel(tenant_key, session_id)
+    except ValueError as exc:
+        raise UploadRefused(
+            "thread",
+            "This chat cannot take an upload: its id is not a plain thread id.",
+        ) from exc
+
+
+def _upload_name(name: str) -> tuple[str, str]:
+    """The last part of *name* and its ending, or :class:`UploadRefused`."""
+    safe_name = Path(name or "untitled").name
+    ext = Path(safe_name).suffix.lower()
+    if ext not in _ALLOWED_EXTENSIONS:
+        raise UploadRefused(
+            "kind", f"Unsupported file type: {ext}. "
+                    f"Allowed: {', '.join(sorted(_ALLOWED_EXTENSIONS))}")
+    return safe_name, ext
+
+
+async def store_chat_upload(
+    workspace: Path, session_id: str, name: str, data: bytes, *,
+    organization_id: str | None, owner_email: str | None, reuse_same: bool = False,
+) -> FileEntry:
+    """Keep one file that a member adds to a chat. THE one write of it.
+
+    The upload route and the WhatsApp bot (FILES-5a) both call it, each after its
+    own access check. The folder is ``agent_paths.upload_dir_rel``. The workspace,
+    the tenant and the owner come from the caller's server-side identity.
+
+    *reuse_same* keeps a file of the same name with the same bytes, so a second
+    try of the bot adds none (:func:`_publish_upload`). The route never sets it.
+    It raises :class:`UploadRefused`, and never an HTTP error.
+    """
+    from acb_skills import safe_open
+    from acb_skills.attachment_text import AttachmentRefused, check_legacy_office
+
+    folder = _upload_folder(workspace, session_id, organization_id)
+    safe_name, ext = _upload_name(name)
+    if len(data) > _MAX_UPLOAD_BYTES:
+        raise UploadRefused(
+            "too_large", f"File '{safe_name}' too large "
+                         f"({len(data)} bytes). Max is {_MAX_UPLOAD_BYTES}.")
+    try:
+        check_legacy_office(data, ext)
+    except AttachmentRefused as exc:
+        raise UploadRefused("legacy", str(exc)) from None
+
+    try:
+        if reuse_same:
+            rel_path = await asyncio.to_thread(
+                _publish_upload, workspace, folder, safe_name, data)
+        else:
+            # Avoid overwrites: append (1), (2), etc. WS-43d (§7.5 rule B): the
+            # name is taken and written in one exclusive create, with no link.
+            rel_path = await asyncio.to_thread(
+                _safe_upload, workspace, folder, safe_name, data)
+    except HTTPException as exc:
+        raise UploadRefused("unsafe", str(exc.detail)) from exc
+    except safe_open.UnsafePath as exc:
+        raise UploadRefused("unsafe", "That folder is not a plain dir.") from exc
+    stat = await asyncio.to_thread(_safe_stat, workspace, rel_path)
+    if stat is None:
+        raise UploadRefused("not_stored", "The upload was not stored.")
+    # Write-through: a member's file (inputs/) is durable state too.
+    await _mirror_gateway_write(
+        workspace, rel_path, data, action="create", session_id=session_id,
+        organization_id=organization_id, owner_email=owner_email, via="upload",
+    )
+    # The folder and no name: a file name can tell what the file holds.
+    _log.info("workspace.file_uploaded", session_id=session_id, folder=folder,
+              size=stat.st_size)
+    return FileEntry(
+        path=rel_path,
+        name=rel_path.rsplit("/", 1)[-1],
+        size=stat.st_size,
+        modified_at=datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(),
+        mime_type=mimetypes.guess_type(safe_name)[0] or "application/octet-stream",
+        is_dir=False,
+    )
+
+
 @router.post("/workspace/{session_id}/upload")
 async def upload_files(
     session_id: str,
@@ -2344,8 +2481,6 @@ async def upload_files(
     workspace keeps ``inputs/``. The browser tells the agent the names and the
     paths in the next message.
     """
-    from acb_skills.agent_paths import upload_dir_rel
-
     await _refuse_unless_room(session_id, _user, send=True)
     workspace = await asyncio.get_event_loop().run_in_executor(
         None, _get_workspace_path, session_id, _user.email,
@@ -2360,85 +2495,20 @@ async def upload_files(
     _refuse_shared_clone_write(workspace)
 
     # The session id is the thread id, and the room check above admitted the
-    # caller to it. The rule is shared with the tool that reads the folder.
-    # The tenant dir is told from its PATH and the caller's own tenant, as
-    # `_own_thread_slug` tells it, never from the `.cc-instance` marker that
-    # a container could rewrite.
-    from acb_skills.agent_paths import tenant_instance
-
-    org = _user.organization_id
-    tenant_key = (
-        tenant_instance(org)
-        if _own_thread_slug(workspace, session_id, org) is not None else ""
-    )
-    try:
-        upload_rel = upload_dir_rel(tenant_key, session_id)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail="This chat cannot take an upload: its id is not a plain thread id.",
-        ) from exc
-
+    # caller to it. The thread and the ending are refused before any read.
     uploaded: list[FileEntry] = []
-    for f in files:
-        # Validate filename
-        safe_name = Path(f.filename or "untitled").name
-        ext = Path(safe_name).suffix.lower()
-        if ext not in _ALLOWED_EXTENSIONS:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unsupported file type: {ext}. "
-                       f"Allowed: {', '.join(sorted(_ALLOWED_EXTENSIONS))}",
-            )
-
-        # Read into memory (capped at _MAX_UPLOAD_BYTES)
-        content = await f.read()
-        if len(content) > _MAX_UPLOAD_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=f"File '{safe_name}' too large "
-                       f"({len(content)} bytes). Max is {_MAX_UPLOAD_BYTES}.",
-            )
-        _refuse_legacy_office(ext, content)
-
-        # Avoid overwrites: append (1), (2), etc. WS-43d (§7.5 rule B): the
-        # name is taken and written in one exclusive create, with no link.
-        rel_path = await asyncio.to_thread(
-            _safe_upload, workspace, upload_rel, safe_name, content,
-        )
-        dest_name = rel_path.rsplit("/", 1)[-1]
-
-        # Build response entry
-        stat = await asyncio.to_thread(_safe_stat, workspace, rel_path)
-        if stat is None:
-            raise HTTPException(status_code=500, detail="The upload was not stored.")
-        mime, _ = mimetypes.guess_type(safe_name)
-
-        # Write-through: a user upload (inputs/) is durable state too.
-        await _mirror_gateway_write(
-            workspace, rel_path, content, action="create", session_id=session_id,
-            organization_id=_user.organization_id,
-            owner_email=_user.email, via="upload",
-        )
-
-        uploaded.append(FileEntry(
-            path=rel_path,
-            name=dest_name,
-            size=stat.st_size,
-            modified_at=__import__("datetime").datetime.fromtimestamp(
-                stat.st_mtime, tz=__import__("datetime").timezone.utc
-            ).isoformat(),
-            mime_type=mime or "application/octet-stream",
-            is_dir=False,
-        ))
-
-        _log.info(
-            "workspace.file_uploaded",
-            session_id=session_id,
-            path=rel_path,
-            size=stat.st_size,
-        )
-
+    try:
+        _upload_folder(workspace, session_id, _user.organization_id)
+        for f in files:
+            name, _ext = _upload_name(f.filename or "untitled")
+            uploaded.append(await store_chat_upload(
+                workspace, session_id, name, await f.read(),
+                organization_id=_user.organization_id, owner_email=_user.email,
+            ))
+    except UploadRefused as exc:
+        raise HTTPException(
+            status_code=_UPLOAD_STATUS.get(exc.reason, 400), detail=exc.detail,
+        ) from exc
     return uploaded
 
 
@@ -3215,10 +3285,7 @@ async def get_artifact_file(
     return StreamingResponse(
         _safe_chunks(workspace, rel),
         media_type=media_type,
-        headers={
-            "Content-Disposition": f'inline; filename="{name}"',
-            "Content-Length": str(file_size),
-        },
+        headers={**file_headers(media_type, name), "Content-Length": str(file_size)},
     )
 
 

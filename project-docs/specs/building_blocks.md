@@ -48,6 +48,7 @@ Each block has one seam and one owner spec. A second implementation of a block i
 |---|---|---|---|---|
 | **Tenant and session** | Which company a row belongs to | `get_db()` and `tenant_session()` (V `acb_common/db.py`). `saas_multitenancy.md` (D15) | Every app | FORCE row level security on each new table. Fence `test_tenancy_boundary.py` (V) |
 | **Members, groups, grants** | Who inside the company may see a row | `normalize_grant_subject` and `EffectiveAccess.intersect` (V `acb_auth/permissions.py`). `tenancy_and_visibility.md` (D12) | Every app | Two axes, no third. Fence `test_grant_subject_grammar.py` (V) |
+| **Module use record** | Which module a member had open in a minute, and counts of a closed list of acts. Keys, ids and numbers only (D279) | `acb_common.usage_keys` for the keys, and the presence route of the gateway for the write (USG-2, not built yet) | The operator console | No second usage table and no second key list. A new module gets its key from its shell manifest. `operator_usage_analytics.md` owns it |
 | **Roles and reporting lines** | Who leads whom, and which role a member holds. Used only to route a nudge (D235.3), and a question of the company model to the holder of its area (D257.3) | A resolver over the record owner, `org_role`, `group:<slug>` and `people.manager_id` (V `acb_auth/access.py`, `74_gtd_people_editable_and_resumes.sql`). It extends the ladder of `waiting_on_me.md` §4.5 (AP-15, P 1875). `proactive_loop.md` LOOP-30 | Nudges, the waiting ladder | It opens no read, and it adds no third subject (D12). It gives no score for a person. Fence `test_grant_subject_grammar.py` (V), `test_nudge_route_r8.py` (P, LOOP-30) |
 | **Principals** | Who acts | The member is the only authority (D140.2). An agent or an install acts as a named member, cut down to its scopes (`ai_studio.md` B6, P 1413) | Mira, MCP agents, workflows, Studio apps, bots | No actor gets grants of its own. See D205.6 |
 | **Audience** | Who outside the member list may receive a thing | One vocabulary: `internal`, `customer-safe`, `public` (P 2725, KS-11) | Knowledge, Studio surfaces, bots, team channels | Audience narrows. It never widens D12 |
@@ -198,6 +199,12 @@ Each app declares its setup items (D196). The chat raises one missing item at a 
 | The one assistant and the one review list | Mira, and "Needs you" | D99, AP-Q11 |
 | The AI router and the meter | The Router routes and meters every model call | D90, CP-11 |
 | The audit | Every change leaves a change record | D164.5 |
+
+**One exception to the four acts, approved by the owner on 2026-12-27 (task
+6610).** A join by domain writes a member and asks nobody again. The owner of
+the company turned that rule on for the domain. The join writes the role
+`member` only. Slice SGN-4e will show each join to each admin, and it is not
+built yet. `signin_and_joining.md` §4.4 owns the exception.
 
 ---
 
@@ -419,4 +426,6 @@ The order is rung 1, 2, 4, 3, 6, then 5. Each rung ends in its demo on productio
 | 5 | 4168 | "Why did collections slow in October?" joins four sources, shows the evidence and says "consistent with" | `knowledge_graph.md` KG-24 to KG-28 |
 
 **D257.7 (2026-12-05).** ONT-1 of `company_model.md` takes the place of rung 3. It absorbs SEM-16, SEM-20 and SEM-21 only. The other rows of rung 3 stay, and they run beside ONT-1 and ONT-2. Its demo (task 4166) needs SEM-20 and SEM-21, so it waits on ONT-1. The six ONT rungs follow (epic task 5304). ONT-4 builds on the rows of rung 6.
+
+D281 (2026-12-29) moved the designs of ONT rung 3 and rung 4 ahead of the demos, and not their build rows.
 

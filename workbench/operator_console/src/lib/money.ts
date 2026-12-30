@@ -6,7 +6,7 @@
 // 🔴 **This file is the ONE place a money word is computed.** The owner could
 // not tell "Our cost" from what we charge, because six labels named the vendor
 // cost and "Margin" named four different numbers. Every page now asks this file,
-// and `GLOSSARY` in `glossary.ts` gives each word one meaning.
+// and `moneyWords.test.ts` keeps each word to one meaning.
 //
 // D94, in four rules:
 //   1. A FREE credit is not revenue. Its AI cost is "Given away".
@@ -14,12 +14,14 @@
 //      /pricing, and the explanation shows the dollar figure.
 //   3. "We charged" is the value of what the customer USED in the window:
 //      seats plus paid credits spent. Cash received is a different figure.
+//      Seats count only with a payment on record (Ishaan, 2026-12-28).
 //   4. An estimate is LABELLED, never hidden. Each figure carries `estimated`.
 //
 // ⚠️ **Pure functions only.** This app's suite has no React renderer, so the
 // arithmetic AND the sentences that explain it live here, where
 // `money.test.ts` can reach them.
 
+import type { OrgRow } from "./format";
 import type { OrgUsageRow } from "./usage";
 
 /** The saved credit price, as numbers. `null` until the owner saves one. */
@@ -46,6 +48,8 @@ export type DaysLeft = {
   /** Average credits a day over the burn window, or `null` if unknown. */
   perDay: number | null;
   state: "ok" | "owing" | "idle";
+  /** Below zero with the credit limit on: AI does not run. */
+  stopped?: boolean;
   how: string;
 };
 
@@ -134,7 +138,7 @@ export function priceFrom(
 export type MoneyInput = {
   row: OrgUsageRow;
   price: Price | null;
-  /** Seat revenue a month, in rupees (`mrr_paise / 100`). `null` if unknown. */
+  /** Seat revenue a month, in rupees, from `seatMoneyInr`. `null` if unknown. */
   seatsMonthlyInr: number | null;
   /** Seats bought, for the explanation only. */
   seatsBought: number | null;
@@ -145,7 +149,33 @@ export type MoneyInput = {
 };
 
 const NO_PRICE =
-  "Save the credit price on the Pricing page to see this in rupees.";
+  "Set the credit price on the AI page to see rupees.";
+
+/**
+ * What the seats of a customer earn a month, in rupees. `null` if unknown.
+ *
+ * 🔴 **An active customer is not a paying customer.** The Console sends seats x
+ * plan price for each active subscription. An operator can set a customer active
+ * with no payment, and that act saves no provider and no paid period. A payment
+ * (Razorpay, or a bank transfer that an operator records) saves both.
+ *
+ * ⚠️ **The end of the period is not a test.** The Console refuses a second
+ * activation while the first one is active, so the date of a customer who pays
+ * by bank each month stays in the past. They still pay.
+ *
+ * ⚠️ An order of ₹0 (a 100% code) saves the period with no provider, so it earns
+ * nothing here. After such an order, an earlier payment of the same customer is
+ * not visible in this row either.
+ */
+export function seatMoneyInr(org: Pick<OrgRow, "mrr_paise" | "provider" | "current_period_end">): number | null {
+  if (!Number.isFinite(org.mrr_paise)) return null;
+  return hasSeatPayment(org) ? org.mrr_paise / 100 : 0;
+}
+
+/** Does the Console hold a payment for the seats of this customer? */
+export function hasSeatPayment(org: Pick<OrgRow, "provider" | "current_period_end">): boolean {
+  return !!org.provider && !!org.current_period_end;
+}
 
 /** Every money figure for one customer over one window. */
 export function customerMoney(input: MoneyInput): CustomerMoney {
@@ -368,9 +398,12 @@ export function daysLeft(row: OrgUsageRow, now: Date): DaysLeft {
       days: 0,
       perDay,
       state: "owing",
+      ...(row.aiStopsAtZero ? { stopped: true } : {}),
       how:
         `The balance is ${formatCr(balance)} credits: below zero. ` +
-        "AI calls still go through, so every call adds to what they owe.",
+        (row.aiStopsAtZero
+          ? "AI stopped, and it runs again when somebody adds credits."
+          : "AI calls still go through, so every call adds to what they owe."),
     };
   }
   const days = row.runwayDays;

@@ -2,7 +2,8 @@
 
 **Status: ACTIVE for SGN-1 to SGN-8, 2026-12-27. SGN-9 is PROPOSED, and it
 waits for Q4 of §6.2.** Ishaan approved SGN-1 on task 6614. SGN-1 is
-built dark behind `SIGNIN_LANDING_ENABLED`, and no box has the flag on. The
+built behind `SIGNIN_LANDING_ENABLED`. The flag is on at Aroh production since
+2026-12-28 (task 6733, Ishaan's approval). Metorite has the flag off. A
 flip is an owner act, after the report of §4.8. Verified against code on
 2026-12-23, at `origin/main` `125d17f534`.
 
@@ -28,14 +29,27 @@ Ishaan approved the build of SGN-8 (task 6621) on 2026-12-27. It is built dark
 behind `OPERATOR_PROVISION_BOTH_PLANES`, and no box has the flag on. The checks
 on the Console provision are not behind the flag (§4.6).
 
+SGN-5 is built dark behind `SIGNUP_DOMAIN_CLAIM_ENABLED`, and no box has the
+flag on. §7 holds the order of the flips. The claim is the last act of the
+sign-up, in its own transaction, and only for a company that this request made.
+A claim that fails leaves the company and an error line. The operator create
+makes no claim. The operator types the address of the owner, and nobody proved
+it, so the proof `founder_address` would be false. The owner turns the join on
+in Settings. The tests are `tests/unit/test_signup_domain_r8.py` (R8),
+`tests/unit/test_signup_domain_route.py`, `cp/app/signup/domainJoin.test.tsx`
+and `cp/e2e/signup-domain.spec.ts`.
+
+SGN-5b (task 7232) makes the list of public mail domains wider, and it has no
+flag. An operator reads the claims that exist before the flip of SGN-5 (§3.7).
+
 **SGN-6 (task 6619) is ACTIVE and built, 2026-12-27.** Vijay approved it on
 2026-12-27 with 3A (Q3): 5 seats on both products. Ishaan chose 3A for Aroh on
 2026-12-23. SGN-6 has no flag, so each release that holds it gives 5 seats to a
 new company (§4.5).
 
 Vijay approved SGN-7 (task 6620) on 2026-12-27, on task 6610: question 3,
-"Approve all". It is built dark behind `SEAT_WAITING_ORGS`, and no box has the
-flag on. The flag does nothing until `SIGNIN_LANDING_ENABLED` is on.
+"Approve all". It is built behind `SEAT_WAITING_ORGS`. On Aroh production it
+is on since 2026-12-28, with the landing (task 6733). The flag does nothing until `SIGNIN_LANDING_ENABLED` is on.
 
 Ishaan asked for this plan on 2026-12-23 (task 6610), after a live Aroh
 customer could not get in (task 6592). A slice that depends on a question does
@@ -200,7 +214,7 @@ change.
 1. An operator opens the operator console and makes the customer: name, slug, the owner's address, the deployment. The seat field starts at 5.
 2. One act writes the Console org and the company in the app. The owner is an active member with the owner role, and holds a seat.
 3. The owner signs in, with a proof of the address. The landing is case 1.
-4. The owner turns on the join for the company domain in Settings. The operator can also set it in the create form (§6 question 1). Each colleague then signs in and gets case 6.
+4. The owner turns on the join for the company domain in Settings. The operator does not set it in the create form, because nobody proved the address that the operator types (SGN-5). Each colleague then signs in and gets case 6.
 5. **The operator makes no member.** The customer page shows who joined and who waits, read-only. It holds no "Assign seat to a person" and no "Make owner" (§6 question 4).
 
 An owner whose address already holds a row in another company cannot be the
@@ -230,8 +244,10 @@ owner of a new one before rung 5. The create act refuses it, and it says why.
 ### 3.7 A public mail domain
 
 - `gmail.com`, `outlook.com`, `yahoo.com` and each other free or disposable mail domain never claim a company, and never match one.
-- **One copied list**, `packages/acb_auth/acb_auth/public_mail_domains.txt`. SGN-3 copied it on 2026-12-27 from `microlinkhq/free-email-domains` (MIT). It holds 33,580 free and disposable domains. `acb_auth/public_mail.py` is the one reader, and each claim and each join uses it.
+- **One copied list**, `packages/acb_auth/acb_auth/public_mail_domains.txt`. It comes from two public lists: `microlinkhq/free-email-domains` (MIT, SGN-3) and `disposable-email-domains` (CC0, SGN-5b). It holds 36,506 free and disposable domains. `acb_auth/public_mail.py` is the one reader, and each claim and each join uses it.
 - **The live request queue keeps the short list of 25** (`_PUBLIC_MAIL_DOMAINS` in `access.py`). The wide list names some real companies, and no flag covers the queue. First an operator compares `organization.domain` of each company with the wide list. Then the queue can use the wide list too, and the short list goes. The CLAIM arm of the queue reads the wide list since SGN-4a, so a claim never takes such a domain.
+- **`ADDED` in the refresh script holds what the public lists lack.** SGN-5b (task 7232) added mail relays, private mail services, the subscriber domains of internet providers, and the country domains of 14 mail brands. A country domain counts only when its mail server is in a domain that the brand owns. A domain goes on the list when strangers can hold an address there, also when the provider uses it for its staff. A leak costs more than a refused switch. A domain that we know only as a staff domain stays out, such as `bsnl.co.in`. No list is complete, so a new gap goes into `ADDED`.
+- **A claim that exists on a new host of the list stops, and the settings screen does not say so.** So an operator reads the claims after each new copy, and withdraws the ones that the list refuses.
 - **The list has an age.** `tests/unit/test_public_mail_domains_age.py` warns when the copy is older than 180 days. It is a process fence, so an old list never stops a repair. `scripts/refresh_public_mail_domains.py` makes a new copy.
 - **The list is wide.** It holds some domains of real companies that also gave mail to the public. Such a company cannot turn the join on, and its people come by invite.
 - The match is on the exact domain. A subdomain does not match its parent.
@@ -380,7 +396,7 @@ and the gateway checks its signature.
 - **A customer of another server** gets the Console write only, and the answer says so. The tenant door of this console reaches one gateway.
 - **The sweep stays as the repair.** It shares one function with the door, `create_placed_org` (`auth/console_resolve.py`).
 - **Each deployment names the new act.** `organization_provision` is an opt-in act. Aroh names it in `GATEWAY_OPERATOR_ACTS` (`deploy/gcp/env/app.env.template:124`).
-- **The Console provision has its checks** (`customer_console/main.py`, `provision`). It refuses a `deleted` or `cancelled` org, and the owner seat passes `decide_assignment`. A repeat on a complete org writes nothing. An operator cannot add a second owner by a create. These rules are not behind the flag, so both products get them at the release.
+- **The Console provision has its checks** (`customer_console/main.py`, `provision`). It refuses a `deleted` or `cancelled` org, and the owner seat passes `decide_assignment`. A repeat on a complete org changes nothing. By an operator it leaves one record that says so (task 7024), and by a box it leaves none. An operator cannot add a second owner by a create. These rules are not behind the flag, so both products get them at the release.
 - **The customer page** shows who joined and who waits, from the billing registry. An owner reads as joined from the create, before the first sign-in.
 
 SGN-9 is not built. Its rule stays the plan:
@@ -418,7 +434,8 @@ waits for the person who decides (§7).
 `SEAT_WAITING_ORGS` go on together, or `SEAT_WAITING_ORGS` goes on first. Never
 turn `SIGNIN_LANDING_ENABLED` on alone. A member with no seat, in
 a full company, would then read a refusal that names the wrong cause. To turn
-them off, turn `SEAT_WAITING_ORGS` off last.
+them off, turn `SEAT_WAITING_ORGS` off last. The Aroh deploy refuses the
+landing alone: `AROH_SIGNIN_LANDING=on` needs `AROH_SEAT_WAITING=on` (task 6956).
 
 **No flip before the report is clean.** SGN-1 ships one read-only report,
 `scripts/signin_landing_report.py`. It lists these things:
@@ -559,7 +576,7 @@ names the effects of §4.8.
 |---|---|---|---|
 | `SIGNIN_LANDING_ENABLED` | Deployment, on the control plane and the gateway | The landing call on each sign-in, the proof of the address, and the `membership_state` screens | Ishaan for Aroh. The owner for Metorite |
 | `DOMAIN_JOIN_ORGS` | Per org, in `flag_registry.py` | The domain control in Settings, and case 6 | The same |
-| `SIGNUP_DOMAIN_CLAIM_ENABLED` | Deployment | The domain line on the new company form and on the operator create | The same |
+| `SIGNUP_DOMAIN_CLAIM_ENABLED` | Deployment, on the gateway only | The domain line on the new company form, and the claim at creation. ⚠️ **It goes on last.** The line promises a join, so SGN-4 is live, `SIGNIN_LANDING_ENABLED` is on and `DOMAIN_JOIN_ORGS` is `*`. The gateway checks the two flags. With one of them off, it offers no line and writes no claim, because no list of ids can hold a company that does not exist yet. No code checks SGN-4. ⚠️ **The seats go first too.** SGN-6 gives a new company 5 seats, so production serves SGN-6 and `SEAT_WAITING_ORGS` is `*` before this flip. Without them, a colleague with no free seat gets a plain refusal. No code checks that. ⚠️ **This flag makes risk 10 of §10 the default.** A second company on one domain claims it with no deliberate act, and the request queue of the first company then stops. The founder is not told, because the words would name another customer. Read risk 10 before the flip | The same |
 | `SEAT_WAITING_ORGS` | Per org, in `flag_registry.py` | The `seat-waiting` code, the waiting card and the admin's count | The same |
 | `OPERATOR_PROVISION_BOTH_PLANES` | Operator console | The create act calls the gateway door | Ishaan |
 
@@ -606,6 +623,7 @@ That person presses Join, and is in the company with no invite.
 | **SGN-3** | 6616 | An owner turns on "people at my domain can join" | HIGH | Q1, and the table class point of §6.2 | The table exists, with a unique domain only where the proof is `dns`. Only `acb_auth/access.py` names it. A session bound to org A cannot write a row of org B, and any session can read. The owner claims only the domain of the session address. A public domain is refused, from the one copied list, and a subdomain does not match. `_organization_for_email` reads the new table. Two orgs on a real database can each hold a `founder_address` claim on one domain | `tests/unit/test_organization_domain_r8.py` (new, R8), `tests/unit/test_organization_domain_source.py` (new, structural), `tests/unit/test_organization_domain_route.py`, `tests/unit/test_public_mail_domains.py`, `tests/unit/test_signin_requests.py`, `cp/app/settings/organization/whoCanJoin.test.tsx` | `DOMAIN_JOIN_ORGS` | 865: `organization_domain` |
 | **SGN-4** | 6617 | A person with that domain presses Join and is a member | HIGH | SGN-1, SGN-3, Q1, Q2, Q5. For the demo, the new key capability on the box | Case 6 holds for Google, Microsoft and the email code, by the proof mode of the company. The join screen lists each company with the join on, at most five. A press makes a member with the role `member`, through `provision_member`. The Console gets the join through its new door under the deployment key, with no stand-in actor, and the joiner gets a seat at that sign-in. An address that matches a suspended or removed row, with the plus tag off both sides, gets no join. The join screen shows the owner's address and the member count of each company. Join 11 in 24 hours becomes a request. Each admin gets one notice, and one audit row exists. The structural test finds no new member writer | `tests/unit/test_domain_join_r8.py` (new, R8, with mutation testing), `tests/unit/test_member_writers.py` (new, structural), `cp/lib/entraEmailVerified.test.ts`, and the fences of each slice below | `DOMAIN_JOIN_ORGS` | One column in 4c, and one in 4f |
 | **SGN-5** | 6618 | A new company offers its founder's domain at creation | STANDARD | SGN-3, Q1 | The new company form shows the domain line and its switch for a non-public address. Signup and the operator create pass the domain and the switch. Captures in both brands | `tests/unit/test_signup_provision_route.py`, `cp/app/signup/signup.test.ts` | `SIGNUP_DOMAIN_CLAIM_ENABLED` | None |
+| **SGN-5b** | 7232 | A founder at a public mail provider cannot open a company to strangers there | STANDARD | SGN-3 | BUILT. The list holds the relays, the private mail services, the subscriber domains, the brand domains and the throwaway domains of §3.7. A test names hosts of each kind. The refresh script refuses a half download | `tests/unit/test_public_mail_domains.py` | None | None |
 
 **SGN-4 in six slices.** One pull request was too large to review, so the audit
 of 2026-12-27 split the row. The "Done when" of the row binds the six together.
@@ -636,7 +654,7 @@ colleague. No operator act names a member.
 
 | Slice | Task | What a person gets | Tier | Needs | Done when | Fence (R7) | Flag | Migration |
 |---|---|---|---|---|---|---|---|---|
-| **SGN-8** | 6621 | The create act makes the company in the app at once | HIGH | None. SGN-8 built the door | One create writes the Console org and the tenant org, with the owner active as owner. A second create writes nothing. A `deleted` or `cancelled` org is refused. The owner seat passes `decide_assignment`. An owner with a row in another company is refused with a clear reason. The Aroh template names the new act. The customer page shows who joined and who waits | `tests/unit/test_operator_provision_both_planes_r8.py` (new, R8), `tests/unit/test_customer_console_lifecycle.py`, `workbench/operator_console/src/lib/provision.test.ts` | `OPERATOR_PROVISION_BOTH_PLANES` | None |
+| **SGN-8** | 6621 | The create act makes the company in the app at once | HIGH | None. SGN-8 built the door | One create writes the Console org and the tenant org, with the owner active as owner. A second create changes nothing: by an operator it writes one `org.provision` record with `changed: false`, and by a box it writes none. A `deleted` or `cancelled` org is refused. The owner seat passes `decide_assignment`. An owner with a row in another company is refused with a clear reason. The Aroh template names the new act. The customer page shows who joined and who waits | `tests/unit/test_operator_provision_both_planes_r8.py` (new, R8), `tests/unit/test_customer_console_lifecycle.py`, `workbench/operator_console/src/lib/provision.test.ts` | `OPERATOR_PROVISION_BOTH_PLANES` | None |
 | **SGN-9** | 6622 | No operator button makes a member | HIGH | The demo of SGN-8, Q4 | `member_add` joins `OPT_IN_ACTS`. No env template names `member_add` or `member_make_owner`. Assign seat writes a seat count only. The customer page holds no "Make owner" | `tests/unit/test_operator_door.py`, `tests/unit/test_operator_member_add.py`, `workbench/operator_console/src/lib/seatAssign.test.ts` | `GATEWAY_OPERATOR_ACTS` | None |
 
 ### Later rungs, one line each

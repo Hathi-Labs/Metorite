@@ -63,7 +63,7 @@ import sys
 import threading
 import weakref
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from acb_common import get_logger
@@ -1565,8 +1565,78 @@ def _hides_a_key_field(value: Any, depth: int = 0, hidden: bool = False) -> bool
     return any(_hides_a_key_field(v, depth + 1, hidden) for v in value.values())
 
 
+#: The last line of a view with a *head* (:func:`egress_call_view`). It has no
+#: colon, so the web card draws the view as one text, as for
+#: :data:`CALL_VIEW_END`.
+INPUT_VIEW_END = "End of the input."
+
+
+def _input_value(value: Any) -> str:
+    """One value of an input line. A plain text shows as it is. A text that
+    holds a character nobody sees, and each other value, shows as JSON."""
+    if isinstance(value, str) and value and _seen(value) == value:
+        return value
+    return _seen(_json(value), raw=False)
+
+
+def _input_rows(value: Mapping[str, Any], path: str, depth: int,
+                keys: list[tuple[str, str, str]], rest: list[str]) -> None:
+    """The rows of one mapping of the input: its key fields go into *keys*, as in
+    :func:`_split_call`, and each other field into *rest*, whole.
+
+    Each field of a nested mapping has a row of its own, with its path. So does
+    each field of an item of a list, as ``contacts[1].email``, and the first
+    item is 1. The rows of one item stay together. So a list of contacts shows
+    each recipient in the open, and nothing has to be refused for its place.
+    An input nested past 32 levels raises :class:`_Unshowable`."""
+    if depth > 32:
+        raise _Unshowable("too deep")
+    if any(not isinstance(name, str) for name in value):
+        raise _Unshowable("a key is not a string")
+    for name in sorted(value):
+        inner = value[name]
+        where = f"{path}.{_segment(name)}" if path else _segment(name)
+        low = name.lower()
+        if low in CALL_KEY_FIELDS:
+            keys.append((low, where, _destination(inner)))
+            continue
+        if low in CALL_ATTACHMENT_FIELDS:
+            keys.append((low, where, ", ".join(_attachment_names(inner))))
+        if isinstance(inner, Mapping) and inner:
+            _input_rows(inner, where, depth + 1, keys, rest)
+        elif isinstance(inner, list | tuple) and any(isinstance(v, Mapping) for v in inner):
+            for number, item in enumerate(inner, start=1):
+                if isinstance(item, Mapping) and item:
+                    rest.extend(_item_rows(item, f"{where}[{number}]", depth + 1))
+                else:
+                    rest.append(f"- {where}[{number}]: {_input_value(item)}")
+        else:
+            rest.append(f"- {where}: {_input_value(inner)}")
+
+
+def _item_rows(item: Mapping[str, Any], path: str, depth: int) -> list[str]:
+    """The rows of one item of a list, the key fields first."""
+    keys: list[tuple[str, str, str]] = []
+    rest: list[str] = []
+    _input_rows(item, path, depth, keys, rest)
+    return [*_key_rows(keys), *rest]
+
+
+def _key_rows(keys: list[tuple[str, str, str]]) -> list[str]:
+    return [f"- {where}: {_seen(text)}" for _leaf, where, text in sorted(keys, key=_key_rank)]
+
+
+def _input_lines(args: Mapping[str, Any]) -> list[str]:
+    """The input of a view with a *head*: one line for each field, and the key
+    fields first. Each line starts with a hyphen, so no field of the input can
+    read as a line of the head."""
+    lines = _item_rows(args, "", 0)
+    return ["Input:", *lines] if lines else ["Input: none"]
+
+
 def egress_call_view(tool: str, arguments: Mapping[str, Any] | None,
-                     limit: int) -> str | None:
+                     limit: int, *,
+                     head: Sequence[tuple[str, str]] | None = None) -> str | None:
     """What the member reads before they approve ONE egress call, or None.
 
     The tool name first. Then each recipient field, the subject and each
@@ -1585,9 +1655,23 @@ def egress_call_view(tool: str, arguments: Mapping[str, Any] | None,
     * None when the whole view does not fit in *limit*, when a key field
       sits too deep to show, or when a value or a key is not JSON.
 
+    Task 6820: *head* is for a card of a tool that every member reads
+    (``run_workflow``). It holds the label and the text of each first line, in
+    plain words, in place of the tool name. The arguments then show as the
+    input, one line for each field (:func:`_input_lines`). Each rule above
+    still holds, but a key field inside a list or a deep mapping has a line of
+    its own there, so its place refuses nothing.
+
     With None the caller asks no yes, parks nothing and runs nothing, and
     the call answers :data:`EGRESS_CALL_TOO_LONG_TEXT`."""
     args = dict(arguments or {})
+    if head is not None:
+        try:
+            view = "\n".join([*(f"{label}: {_seen(text)}" for label, text in head),
+                              *_input_lines(args), INPUT_VIEW_END])
+        except _Unshowable:
+            return None
+        return view if len(view) <= limit else None
     if _hides_a_key_field(args):
         return None
     keys: list[tuple[str, str, str]] = []
@@ -2677,6 +2761,8 @@ HELD_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
     "stop_agent": _pin("run_id"),
     # FORGE-10b (§14.2). It sends no text: only the ids of the runs on its card.
     "restart_agents": _pin("place"),
+    # FORGE-4c-2 (§14.2 K12). It sends no text: a run id and the machine on its card.
+    "restart_silent_agent": _pin("run_id place"),
     "assign": _pin("task_id assignees"),
     "comment": _pin("task_id body reply_to"),
     "complete": _pin("task_id include_subtasks"),
@@ -2969,7 +3055,8 @@ def is_held_card_write(item: Any) -> bool:
 #: (``acb_skills.late_approve``) and no stored call (``acb_skills.stored_call``)
 #: stands for the press. A held chat still keeps them. Fence:
 #: ``tests/unit/test_start_agent_tool.py``.
-PRESS_ONLY_TOOLS: frozenset[str] = frozenset({"start_agent", "stop_agent", "restart_agents"})
+PRESS_ONLY_TOOLS: frozenset[str] = frozenset({
+    "start_agent", "stop_agent", "restart_agents", "restart_silent_agent"})
 
 
 def is_card_write_tool(item: Any) -> bool:

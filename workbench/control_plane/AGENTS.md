@@ -28,9 +28,9 @@ gradients and the reference pictures.
    friendly name. See rule 7 for what to use instead.
 2. **Never `import … from "lucide-react"`.** Use `<Icon name="Plus" />`, which
    owns the default size, the class contract and the unknown-name fallback.
-   Only `lib/icons.tsx` may name the library. The same rule binds
-   `@phosphor-icons/react`, the pack of an Aroh build (AROH-10h). A new icon
-   name needs a row in `PHOSPHOR` there. Fence: `lib/iconPack.test.ts`.
+   Only `lib/icons.tsx` may name the library. Aroh and Metorite draw the same
+   pack, sizes and colour rules (task 7015). Ishaan, 2026-12-28: "can we use the
+   same icon packs Metorite uses on Aroh?" Fence: `lib/iconPack.test.ts`.
 3. **Never hand-roll a control.** `Button` / `Input` / `Select` / `Textarea` /
    `Badge` from `src/components/ui/`. The `--control-*` tokens carry the
    focus ring, the state layer and the label treatment, and no class string can
@@ -455,6 +455,10 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    pinned the defect in place. A fence that holds a bug still is worse than none.)*
    The studio proxy is not on that list. Its one non-JSON answer is the file of a record
    (STU-D13d), not a CSV. `app/api/studio/[[...path]]/route.test.ts` is its fence.
+   **A route that passes a body on wraps its headers in `fileHeaders` of `src/lib/fileHeaders.ts`**
+   (task 7262). A file comes from a member, a sender or a model, and an HTML or an SVG file opens as
+   a page on our origin. The guard adds `nosniff` and the `sandbox` policy. Never add
+   `allow-same-origin` to it. Fence: `src/lib/fileHeaders.test.ts`, which reads each `route.ts`.
 
    The same rule again, off the visual axis: **`src/lib/emailOtp.ts` is the one
    outbound-email seam** — `resendSender` (the transport, and the only place in
@@ -599,6 +603,11 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    sign-out clears it. "Where I left off" opens it, and never the Home. Read
    and write it through `lib/shell/lastRoute.ts`. Fence:
    `src/lib/shell/lastRoute.test.ts`.
+   **The shell records the module on the screen** (USG-2). `AppShell` calls
+   `lib/shell/usePresence.ts` once, and no app calls it.
+   `lib/shell/usageKey.ts` maps a path to a closed key, and it never sends a
+   slug. A new route root needs a row there. Fences:
+   `src/lib/shell/usageKey.test.ts` and `src/lib/shell/usePresence.test.ts`.
 10. **An app plugs into the shell. It never builds one.** *(D89, owner
    directive 2026-10-05.)* The owner said: "Future applications … should also
    follow the same UI/UX rules." The shell owns the top bar, the command bar,

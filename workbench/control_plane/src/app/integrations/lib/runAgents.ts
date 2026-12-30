@@ -19,7 +19,7 @@
 import { READ_SCOPE } from "@/app/connect/authorize/consent";
 import { brand, productName, type Brand } from "@/lib/brand";
 
-import { listMine, revoke, type AgentConnection } from "./agents";
+import { listMine, revoke, type AgentConnection, type AgentPlace } from "./agents";
 import {
   BOX_DAYS_DEFAULT,
   BOX_SIGNED_OUT,
@@ -90,6 +90,36 @@ export function allowCommand(projectId: string | null): string {
 }
 
 export const REMOVE_COMMAND = "foreman uninstall";
+/** The screen of the program, and its state on a server with no display. */
+export const OPEN_COMMAND = "foreman open";
+export const STATUS_COMMAND = "foreman watch --status";
+
+/** The tabs of the first step (FORGE-8f). A server is a Linux with other notes. */
+export type SetupSystem = "windows" | "macos" | "linux" | "server";
+export const SETUP_SYSTEMS: readonly { id: SetupSystem; label: string; os: MachineOs }[] = [
+  { id: "windows", label: "Windows", os: "windows" },
+  { id: "macos", label: "Mac", os: "macos" },
+  { id: "linux", label: "Linux", os: "linux" },
+  { id: "server", label: "Server", os: "linux" },
+];
+
+/** The tab that opens first: the system of this browser. The member can set up another machine. */
+export function systemOf(userAgent: string): SetupSystem {
+  if (/Windows/.test(userAgent)) return "windows";
+  if (/Mac OS X|Macintosh/.test(userAgent) && !/iPhone|iPad/.test(userAgent)) return "macos";
+  return "linux";
+}
+
+/**
+ * The one value to paste (F1): the agent token, the runner token and the project,
+ * with a dot between them. `readCode` of the program reads it.
+ *
+ * ⚠️ It holds two raw tokens. It goes in the field and the clipboard, and never
+ * in a command, a URL or a log.
+ */
+export function setupCode(pair: MachinePair, projectId: string): string {
+  return [pair.agent.token, pair.runner.token, projectId.toLowerCase()].join(".");
+}
 
 // ── The name (D3, D6) ──────────────────────────────────────────────────────
 
@@ -205,7 +235,7 @@ export const NOT_READ = `${productName()} could not read your list of agents, so
 export const NOT_ON = "This is not turned on for your organization.";
 export const TAKEN = "You have a machine with this name. Choose another name.";
 export const NAME_REFUSED = "This name is not allowed. Use a short name with normal letters, such as My laptop.";
-export const PROJECT_GONE = "You cannot see this project now. Choose another project, or none.";
+export const PROJECT_GONE = "You cannot see this project now. Choose another project.";
 export const FULL =
   "You reached the limit of connected agents and machines. Revoke one that you do not use, then try again.";
 export const NO_ANSWER = `The connection to ${productName()} dropped. ${LATER}`;
@@ -276,11 +306,17 @@ export function lostRows(rows: readonly AgentConnection[], left: Leftover, kind:
 const MINT_WINDOW_MS = 60_000;
 const MINT_SLACK_MS = 5_000;
 
+/** A time of the server, or `null`. One with no zone would read in the zone of this device. */
+export function serverStamp(at: string): number | null {
+  const t = /(?:Z|[+-]\d\d:?\d\d)$/.test(at) ? Date.parse(at) : NaN;
+  return Number.isNaN(t) ? null : t;
+}
+
 /** Was the row made at the time of the press? Both times are of the server. Unknown is no. */
 export function nearPress(row: AgentConnection, at: number | null): boolean {
-  // A time with no zone would read in the zone of this device.
-  if (at === null || !/(?:Z|[+-]\d\d:?\d\d)$/.test(row.created_at)) return false;
-  const made = Date.parse(row.created_at) - at;
+  const born = serverStamp(row.created_at);
+  if (at === null || born === null) return false;
+  const made = born - at;
   return made >= -MINT_SLACK_MS && made <= MINT_WINDOW_MS;
 }
 
@@ -392,10 +428,57 @@ export function machineSeen(row: AgentConnection): boolean {
   return row.place?.offer === true && row.place.starts === "now";
 }
 
+/** What an own machine said of itself. An absent key means "not known". */
+export type PlaceFacts = Pick<AgentPlace, "projects" | "agent_left">;
+
+/** The start needs exactly this project (`agent_run_starts.py`), so a parent project does not count. */
+function hasFolder(place: PlaceFacts | null | undefined, projectId: string): boolean {
+  return (place?.projects ?? []).some((id) => id.toLowerCase() === projectId.toLowerCase());
+}
+
+/** An agent can start for this project: the machine calls, a CLI there is signed in, and the project has a folder. */
+export function machineReady(row: AgentConnection, projectId: string): boolean {
+  return machineSeen(row) && hasFolder(row.place, projectId) && !row.place?.agent_left;
+}
+
+/** The one step that is left on a machine that calls. */
+export type StepLeft = "folder" | "signed_out" | "agent_missing";
+
+/** The folder comes first, as in the installer. A gateway that names no folders gives no answer, so this says none. */
+export function stepLeft(row: AgentConnection, projectId: string): StepLeft | null {
+  return machineSeen(row) && row.place ? placeStepLeft(row.place, projectId) : null;
+}
+
+/** The same rule for a place that starts now. The task card reads it too (FORGE-4c-2). */
+export function placeStepLeft(place: PlaceFacts, projectId: string): StepLeft | null {
+  if (!Array.isArray(place.projects)) return null;
+  if (!hasFolder(place, projectId)) return "folder";
+  const left = place.agent_left;
+  if (!left) return null;
+  return left === "signed_out" ? "signed_out" : "agent_missing";
+}
+
 export const MACHINE_SEEN_WORDS: Record<BoxSeenState | "note", string> = {
   waiting: "Waiting for the machine...",
-  connected: "Connected",
-  note: "Agents start on this machine only after the last step.",
+  connected: "Ready",
+  note: "Open a task and press “Ask an agent”.",
   timeout: "Still waiting. You can close this dialog. The machine shows in the list when it connects.",
   stopped: "The check stopped. You can close this dialog. The machine shows in the list when it connects.",
 };
+
+export const STEP_WORDS: Record<StepLeft, { step: string; after: string }> = {
+  folder: { step: "choose a folder on it", after: "you choose a folder on the machine" },
+  signed_out: { step: "sign in to Claude Code on it", after: "you sign in to Claude Code on the machine" },
+  agent_missing: { step: "install Claude Code on it and sign in", after: "you install Claude Code on the machine and sign in" },
+};
+
+/** The words while one step is left. The machine is there, so no text says that it did not connect. */
+export function leftWords(left: StepLeft): typeof MACHINE_SEEN_WORDS {
+  const ended = `This dialog does not check any more. Agents can start after ${STEP_WORDS[left].after}.`;
+  return {
+    ...MACHINE_SEEN_WORDS,
+    waiting: `The machine is connected. One step is left: ${STEP_WORDS[left].step}.`,
+    timeout: ended,
+    stopped: ended,
+  };
+}

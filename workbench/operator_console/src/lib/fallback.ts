@@ -55,10 +55,6 @@ export function orderedChain(job: TierJob): ChainStep[] {
   );
 }
 
-export function primaryOf(job: TierJob): string | null {
-  return orderedChain(job)[0]?.model ?? null;
-}
-
 /** Can this model do this job, as far as the catalog knows? */
 export function canServe(model: CatalogModel | undefined, task: string): boolean {
   if (!model) return false;
@@ -108,7 +104,7 @@ export function chainProblems(job: TierJob, ctx: ChainContext): Problem[] {
       bad.push({
         tone: "danger",
         label: "unknown model",
-        detail: `${s.model} is not in the catalog. The Router will refuse it.`,
+        detail: `${s.model} is not in the list of models.`,
       });
       continue;
     }
@@ -168,118 +164,10 @@ export function chainProblems(job: TierJob, ctx: ChainContext): Problem[] {
   return [...bad, ...fragile];
 }
 
-/** The single word for a chain's state, for a chip. */
-export function chainTone(problems: Problem[]): Tone {
-  if (problems.some((p) => p.tone === "danger")) return "danger";
-  if (problems.length > 0) return "warn";
-  return "ok";
-}
-
-export function chainLabel(job: TierJob, problems: Problem[]): string {
-  if (job.chain.length === 0) return "not set";
-  if (problems.some((p) => p.tone === "danger")) return "will fail";
-  if (problems.length > 0) return "no backup";
-  return `working, ${job.chain.length - 1} spare`;
-}
-
-// ── "What if this provider goes down?" ──────────────────────────────────────
-
-export type OutageOutcome = {
-  tier: string;
-  task: string;
-  /** What serves today. */
-  before: string | null;
-  /** What would serve during the outage. NULL means the job stops. */
-  after: string | null;
-  status: "unaffected" | "failover" | "down" | "already-broken";
-};
-
-/** Which step answers when a set of providers is unreachable.
- *
- * ⚠️ **A step is only counted if it could serve on a GOOD day.** Walking past
- * the outage to a step that has no key, or that cannot do the job, would report
- * a survival that will not happen — the most expensive kind of wrong answer
- * this screen can give, because it is read as a reason not to act. */
-export function servedDuring(
-  job: TierJob,
-  down: string[],
-  ctx: ChainContext,
-): string | null {
-  const byId = new Map(ctx.models.map((m) => [m.id, m]));
-  const armed = new Set(ctx.armed.map((p) => p.toLowerCase()));
-  const out = new Set(down.map((p) => p.toLowerCase()));
-  for (const s of orderedChain(job)) {
-    const p = providerOf(s.model).toLowerCase();
-    if (out.has(p)) continue;
-    if (!armed.has(p)) continue;
-    if (!canServe(byId.get(s.model), job.task)) continue;
-    return s.model;
-  }
-  return null;
-}
-
-export function outageReport(
-  tiers: Tier[],
-  down: string[],
-  ctx: ChainContext,
-): OutageOutcome[] {
-  const out: OutageOutcome[] = [];
-  for (const t of tiers) {
-    for (const job of t.jobs) {
-      if (job.chain.length === 0) continue;
-      const before = servedDuring(job, [], ctx);
-      const after = servedDuring(job, down, ctx);
-      // ⚠️ A job that is ALREADY broken must not be reported as an outage
-      // casualty. Blaming a provider for a chain that never worked sends
-      // someone to the wrong place.
-      const status: OutageOutcome["status"] =
-        before === null
-          ? "already-broken"
-          : after === null
-            ? "down"
-            : after === before
-              ? "unaffected"
-              : "failover";
-      out.push({ tier: t.slug, task: job.task, before, after, status });
-    }
-  }
-  return out;
-}
-
-/** The sentence above the outage list. */
-export function outageHeadline(
-  down: string[],
-  outcomes: OutageOutcome[],
-): { text: string; tone: Tone } {
-  if (down.length === 0) {
-    return {
-      text: "Pick a provider to see what would still work.",
-      tone: "neutral",
-    };
-  }
-  const stops = outcomes.filter((o) => o.status === "down").length;
-  const moves = outcomes.filter((o) => o.status === "failover").length;
-  const fine = outcomes.filter((o) => o.status === "unaffected").length;
-  const who = down.join(" and ");
-  if (stops === 0 && moves === 0) {
-    return {
-      text: `Nothing we sell uses ${who}. No customer would notice.`,
-      tone: "ok",
-    };
-  }
-  const parts: string[] = [];
-  if (stops > 0) parts.push(`${stops} would STOP`);
-  if (moves > 0) parts.push(`${moves} would move to a backup`);
-  if (fine > 0) parts.push(`${fine} unaffected`);
-  return {
-    text: `If ${who} went down: ${parts.join(", ")}.`,
-    tone: stops > 0 ? "danger" : "warn",
-  };
-}
-
 // ── The one instruction at the top of the tiers page ────────────────────────
 
-export type NextStep = { title: string; detail: string; tone: Tone };
+/** `tier` is the first tier that the step is about, so a link can open it. */
+export type NextStep = { title: string; tone: Tone; tier?: string };
 
 /** The ONE thing to do next, in plain words.
  *
@@ -297,39 +185,31 @@ export function tierNextStep(tiers: Tier[], ctx: ChainContext): NextStep {
   if (set.length === 0) {
     return {
       title: "Set up your first tier",
-      detail:
-        "A tier is a speed and quality setting a customer picks — Fast, " +
-        "Balanced or Powerful. Until one points at a model, every AI request " +
-        "fails.",
       tone: "danger",
     };
   }
 
+  const tiersOf = (rows: { job: TierJob }[]) => {
+    const n = new Set(rows.map((x) => x.job.tier)).size;
+    return `${n} ${n === 1 ? "tier" : "tiers"}`;
+  };
   const judged = set.map((j) => ({ job: j, problems: chainProblems(j, ctx) }));
   const broken = judged.filter((x) => x.problems.some((p) => p.tone === "danger"));
   if (broken.length > 0) {
-    const n = broken.length;
     return {
-      title: `Fix ${n} ${n === 1 ? "job that will fail" : "jobs that will fail"}`,
-      detail:
-        `${n === 1 ? "One job points" : "Some jobs point"} at a model we ` +
-        "cannot call — no key, or the model cannot do that work. The first " +
-        "customer request fails. " +
-        broken[0].problems[0].detail,
+      title: `Fix ${tiersOf(broken)}`,
       tone: "danger",
+      tier: broken[0].job.tier,
     };
   }
 
   const bare = judged.filter((x) => x.problems.length > 0);
   if (bare.length > 0) {
-    const n = bare.length;
     return {
-      title: `Add a backup to ${n} ${n === 1 ? "job" : "jobs"}`,
-      detail:
-        "These work today and have nowhere to go when the provider is down " +
-        "or busy. A backup from a DIFFERENT provider is the one that helps — " +
-        "the provider is the thing that goes down, not the model.",
+      // From a DIFFERENT vendor. The vendor is what goes down, not the model.
+      title: `Add a backup to ${tiersOf(bare)}`,
       tone: "warn",
+      tier: bare[0].job.tier,
     };
   }
 
@@ -346,97 +226,14 @@ export function tierNextStep(tiers: Tier[], ctx: ChainContext): NextStep {
   if (unbound.length > 0) {
     return {
       title: `${set.length} ${set.length === 1 ? "job" : "jobs"} set, ${unbound.length} ${unbound.length === 1 ? "tier" : "tiers"} still empty`,
-      detail:
-        "Everything that is set can serve customers, and each has somewhere " +
-        "to go if its first choice stops answering. The empty ones sell " +
-        `nothing until they point at a model: ${unbound
-          .map((t) => t.slug)
-          .join(", ")}.`,
       tone: "ok",
     };
   }
 
   return {
     title: "Every tier has a backup",
-    detail:
-      `${set.length} ${set.length === 1 ? "job" : "jobs"} can serve customers, ` +
-      "and each has somewhere to go if its first choice stops answering.",
     tone: "ok",
   };
-}
-
-/** Models that can do work no tier points at.
- *
- * 🔴 **Restored from a field the Console used to compute.** The old catalog
- * response carried an `unbound` list and this page lost it in the rebuild.
- * Deriving it here is better than reading it back: one source of truth, and it
- * stays correct when a tier changes without the Console being asked again.
- *
- * ⚠️ **Nothing here is BROKEN.** It is capacity we are not selling, which is a
- * calm fact and must be drawn as one. Rendering it at the same weight as a
- * chain that will fail is how a real alarm gets ignored. */
-export function unusedModels(tiers: Tier[], models: CatalogModel[]): string[] {
-  const used = new Set(
-    tiers.flatMap((t) => t.jobs).flatMap((j) => j.chain).map((s) => s.model),
-  );
-  return models
-    .filter((m) => m.declared && m.kinds.length > 0 && !used.has(m.id))
-    .map((m) => m.id)
-    .sort();
-}
-
-/** How many vendor chips the outage question can ask before it stops being a
- *  question.
- *
- * ⚠️ *Agent default.* Twelve fills about two lines at 1440px. Measured
- * 2026-09-19: the simulator drew 67 chips across ten rows, and a control that
- * needs ten rows of options is a list, not a question. */
-export const OUTAGE_VENDOR_HEAD = 12;
-
-/** The vendors an outage would actually hurt, worst first.
- *
- * 🔴 **Ranked by BLAST RADIUS, not alphabetically.** The question this control
- * asks is "what would we lose". Sorting by name puts a vendor that serves one
- * ghost tier above one that serves every chat band, so the first chips a
- * reader sees are the least interesting ones on the page.
- *
- * ⚠️ **A REGISTERED tier counts for more than a ghost, but a ghost still
- * counts.** An unregistered binding cannot be priced and still SERVES, so
- * dropping it from the count would understate a real outage. Registered jobs
- * are weighted above unregistered ones instead, which orders the list without
- * hiding anything.
- */
-export function vendorsByBlastRadius(
-  tiers: { registered?: boolean; jobs: { chain: { model: string }[] }[] }[],
-): { provider: string; jobs: number; registeredJobs: number }[] {
-  const seen = new Map<string, { jobs: number; registeredJobs: number }>();
-  for (const t of tiers) {
-    for (const j of t.jobs) {
-      // ⚠️ One count per (vendor, job), not per chain STEP. A vendor holding
-      // both the primary and the backup of one job can only take that job down
-      // once, and counting twice would rank it above a vendor that really does
-      // serve two.
-      const vendors = new Set(
-        j.chain.map((s) =>
-          s.model.includes("/") ? s.model.split("/")[0] : s.model,
-        ),
-      );
-      for (const v of vendors) {
-        const cur = seen.get(v) ?? { jobs: 0, registeredJobs: 0 };
-        cur.jobs += 1;
-        if (t.registered) cur.registeredJobs += 1;
-        seen.set(v, cur);
-      }
-    }
-  }
-  return [...seen.entries()]
-    .map(([provider, c]) => ({ provider, ...c }))
-    .sort(
-      (a, b) =>
-        b.registeredJobs - a.registeredJobs ||
-        b.jobs - a.jobs ||
-        a.provider.localeCompare(b.provider),
-    );
 }
 
 /** The models offered as the next step in a chain, grouped so the page's own
@@ -544,12 +341,3 @@ function cheapestOption(g: { options: BackupOption[] }): number {
   return priced.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...priced);
 }
 
-/** One option's label: the id, then what it costs us. */
-export function backupOptionLabel(o: BackupOption): string {
-  if (o.inputPer1M === null && o.outputPer1M === null) {
-    return `${o.model} — no price recorded`;
-  }
-  const inp = o.inputPer1M === null ? "—" : `$${o.inputPer1M}`;
-  const out = o.outputPer1M === null ? "—" : `$${o.outputPer1M}`;
-  return `${o.model} — ${inp} in / ${out} out per 1M`;
-}

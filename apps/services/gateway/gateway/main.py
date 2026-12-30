@@ -420,6 +420,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.team_chats_sweep_skipped", error=str(exc))
 
+    # FO-71b part 4: Mira answers a tag in a linked WhatsApp group. It reads
+    # TEAM_CHATS_REPLY_ORGS on each look, so a flip needs no restart.
+    try:
+        from gateway.routes.team_chats.tag_run import start_tags
+        await start_tags()
+    except Exception as exc:
+        _log.warning("gateway.team_chats_tags_skipped", error=str(exc))
+
     # WS-WB WB-5b: the consumer of the WhatsApp hand-over (whatsapp_bots.md
     # §14.3). Every 5 s it binds each org of WHATSAPP_BOTS_ORGS in turn. With
     # the flag empty, a pass reads nothing.
@@ -719,6 +727,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.member_action_prune_skipped", error=type(exc).__name__)
     try:
+        # The daily totals of module use, and their retention, register at import
+        # (USG-2, gateway/usage_totals.py). Dark: the seed needs
+        # USAGE_PRESENCE_ORGS. Its own try, as above.
+        from gateway import usage_totals as _usage_totals  # noqa: F401
+    except Exception as exc:
+        _log.warning("gateway.usage_totals_skipped", error=type(exc).__name__)
+    try:
         # The stub of `align.check` registers at import (WS-ALN ALN-1,
         # gateway/align/check.py). Its own try, for the reason above.
         from gateway.align import check as _align_check  # noqa: F401
@@ -991,6 +1006,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.routes.team_chats.sweep import stop_sweep as stop_team_chats_sweep
         await stop_team_chats_sweep()
+    except Exception:
+        pass
+
+    try:
+        from gateway.routes.team_chats.tag_run import stop_tags
+        await stop_tags()
     except Exception:
         pass
 
@@ -2721,6 +2742,16 @@ except Exception:  # pragma: no cover
     pass
 
 try:
+    # OI-6a — the company details that a quote prints, for an admin. Each route
+    # answers 404 while ORG_DOCUMENT_DETAILS_ORGS does not hold the org. A failed
+    # import gives the same 404, so test_org_document_details.py reads the mount.
+    from gateway.routes.document_details import router as _document_details_router
+
+    app.include_router(_document_details_router)
+except Exception as exc:  # pragma: no cover
+    _log.warning("gateway.document_details.mount_failed", error=type(exc).__name__)
+
+try:
     # CP-2g — the operator door: tenant-plane organization purge, called only
     # by the operator console's BFF. Ship-dark (503) until the owner sets
     # GATEWAY_OPERATOR_TOKEN on the box.
@@ -3266,6 +3297,13 @@ except Exception:  # pragma: no cover
 from gateway.routes.maps import router as _maps_router  # noqa: E402
 
 app.include_router(_maps_router)
+
+# USG-2 (task 7035): POST /usage/presence, the module that a member has on the
+# screen. Dark: `{"on": false}` while USAGE_PRESENCE_ORGS does not hold the
+# caller's org. The BFF `/api/usage/presence` is the one caller.
+from gateway.usage_presence import router as _usage_presence_router  # noqa: E402
+
+app.include_router(_usage_presence_router)
 
 # ---------- Health ----------
 

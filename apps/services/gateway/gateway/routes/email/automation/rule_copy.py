@@ -61,6 +61,10 @@ Five rules change what arrives:
    IMAP provider has no folder create, no move and no label write, so the
    rule could never do what it says there.
 
+7. A rule with a "Notify me" action is left out whole when the target is a
+   shared mailbox, as ``notify_not_own_mailbox`` (tasks 6997 and 7046). It could
+   never tell anybody there (``mail_push.own_mailbox``).
+
 The answer names each folder or label that Metorite has no record of in the
 target, in ``will_create`` (EM-S10, D-EM-60). The copy still copies the rule.
 When the mailbox does not have the name, the provider makes it on first use.
@@ -94,6 +98,7 @@ from acb_auth import UserContext, get_current_user
 from email_ingestion.providers.base import canonical_folder, local_folder_after_move
 from email_ingestion.providers.factory import build_provider
 from fastapi import Depends, HTTPException
+from gateway.routes.email.automation import rule_once
 from gateway.routes.email.automation.actions import SYSTEM_FOLDER_KEYS
 from gateway.routes.email.automation.rules import (
     _is_reply_rule,
@@ -115,12 +120,16 @@ RULE_COPY_COLUMNS: tuple[str, ...] = (
     "instructions", "enabled", "automated", "run_on_threads",
     "conditional_operator", "from_pattern", "to_pattern", "subject_pattern",
     "body_pattern", "category_filter_type", "category_filters", "system_type",
+    "one_time", "expires_at",
 )
 #: The columns of ``email_rules`` that the copy writes itself.
-RULE_COPY_WRITTEN: tuple[str, ...] = ("id", "account_id", "name")
+RULE_COPY_WRITTEN: tuple[str, ...] = ("id", "account_id", "name", "armed_at")
 #: The columns of ``email_rules`` that a copy never takes. The tenant default
 #: fills ``organization_id``, and ``now()`` fills the two timestamps.
-RULE_COPY_SKIPPED: tuple[str, ...] = ("organization_id", "created_at", "updated_at")
+#: A copy of a one-time rule is free: no mail used it (task 7002).
+RULE_COPY_SKIPPED: tuple[str, ...] = (
+    "organization_id", "created_at", "updated_at", "used_message_id", "used_at",
+    "claimed_by")
 
 #: The columns of ``email_actions`` that a copy takes from its source action.
 ACTION_COPY_COLUMNS: tuple[str, ...] = (
@@ -144,6 +153,7 @@ LEFT_OUT_REPLY_EXISTS = "reply_rule_exists"
 LEFT_OUT_FOLDER_NOT_IN_TARGET = "folder_not_in_target"
 LEFT_OUT_NOT_SUPPORTED_BY_TARGET = "not_supported_by_target"
 LEFT_OUT_ALREADY_IN_TARGET = "already_in_target"
+LEFT_OUT_NOTIFY_NOT_OWN = "notify_not_own_mailbox"
 
 #: The most names, and the longest name, that a request may send in
 #: ``skip_names``. A rule name is at most 200 characters.
@@ -168,9 +178,9 @@ _ACTION_COLS = ", ".join(ACTION_COPY_COLUMNS)
 #: One rule. The SELECT names the source mailbox and ``enabled`` again, so a
 #: rule that left or changed since the read is not copied.
 _COPY_RULE_SQL = f"""
-    INSERT INTO email_rules (id, account_id, name, {_RULE_COLS})
+    INSERT INTO email_rules (id, account_id, name, armed_at, {_RULE_COLS})
     SELECT CAST(:new_id AS uuid), CAST(:dst AS uuid), CAST(:name AS text),
-           {_RULE_COLS}
+           CASE WHEN one_time THEN now() END, {_RULE_COLS}
       FROM email_rules
      WHERE id = CAST(:src_rule AS uuid)
        AND account_id = CAST(:src AS uuid)
@@ -380,9 +390,10 @@ def _left_out_reason(
     refuses: Callable[[str], bool] = lambda _name: False,
     *, target_has_folders: bool = True,
     skip: frozenset[str] = frozenset(),
+    target_is_own: bool = True,
 ) -> str | None:
     """Why the copy leaves out this source rule, or ``None`` to copy it."""
-    if not rule["enabled"]:
+    if not rule["enabled"] or rule_once.has_ended(rule):
         return LEFT_OUT_DISABLED
     if forwards_to_own_address(rule, own):
         return LEFT_OUT_FORWARD_LOOP
@@ -390,6 +401,9 @@ def _left_out_reason(
         return LEFT_OUT_NOT_SUPPORTED_BY_TARGET
     if refuses_a_move(rule, refuses):
         return LEFT_OUT_FOLDER_NOT_IN_TARGET
+    if not target_is_own and any(
+            a.get("type") == "NOTIFY_ME" for a in rule.get("actions") or []):
+        return LEFT_OUT_NOTIFY_NOT_OWN
     if reply_held and _is_reply_rule(rule):
         return LEFT_OUT_REPLY_EXISTS
     if (rule["name"] or "").strip().lower() in skip:
@@ -453,6 +467,10 @@ async def copy_rules(
     renamed: list[RuleCopyRename] = []
     left_out: list[RuleCopyLeftOut] = []
     to_create: list[RuleCopyWillCreate] = []
+    from gateway.reach import mail_push
+
+    is_own = await mail_push.own_mailbox(
+        str(getattr(user, "organization_id", None) or ""), owner, dst)
     async with _tenant_session() as db:
         await _assert_account_owner(db, src, owner)
         await _assert_account_owner(db, dst, owner)
@@ -470,7 +488,8 @@ async def copy_rules(
         skip = frozenset(n.strip().lower() for n in req.skip_names)
         for rule in source_rules:
             reason = _left_out_reason(rule, own, reply_held, refuses,
-                                      target_has_folders=has_folders, skip=skip)
+                                      target_has_folders=has_folders, skip=skip,
+                                      target_is_own=is_own)
             if reason is not None:
                 left_out.append(RuleCopyLeftOut(name=rule["name"], reason=reason))
                 continue

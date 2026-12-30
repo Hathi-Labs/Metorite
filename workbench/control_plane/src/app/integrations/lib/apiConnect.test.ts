@@ -9,6 +9,9 @@ import {
   addApiLabel,
   apiDisconnectCopy,
   chatLaterLine,
+  connectAsk,
+  connectStep,
+  withoutConnect,
   apiReturn,
   connectErrorText,
   parseBooksStatus,
@@ -345,5 +348,34 @@ describe("Salesforce: the switch, the status and the form", () => {
     expect(apiDisconnectCopy({ provider: SALESFORCE_PROVIDER, label: "Salesforce" }).body).toContain(
       "at Salesforce",
     );
+  });
+});
+
+describe("the deep link (FLOW-5)", () => {
+  const ask = (q: string) => connectAsk(new URLSearchParams(q));
+
+  it("names an API that the console can sign in to, and nothing else", () => {
+    expect(ask("view=apis&connect=zoho_books")).toBe(BOOKS_PROVIDER);
+    expect(ask("view=apis&connect=salesforce")).toBe(SALESFORCE_PROVIDER);
+    for (const q of ["", "view=apis", "connect=", "connect=acme_erp", "connect=api:zoho_books", "connect=__proto__"]) {
+      expect(ask(q), q).toBeNull();
+    }
+  });
+
+  it("drops only its own key from the address", () => {
+    expect(withoutConnect("/integrations", new URLSearchParams("view=apis&connect=zoho_books&kind=apps"))).toBe(
+      "/integrations?view=apis&kind=apps",
+    );
+    expect(withoutConnect("/integrations", new URLSearchParams("connect=zoho_books"))).toBe("/integrations");
+  });
+
+  it("opens for a manager, asks an admin for each other member, and stays dark for a company with no API connections", () => {
+    const base = { accessLoading: false, canManage: true, status: {}, failed: false };
+    expect(connectStep(base)).toBe("open");
+    expect(connectStep({ ...base, accessLoading: true })).toBe("wait");
+    expect(connectStep({ ...base, status: undefined })).toBe("wait");
+    expect(connectStep({ ...base, status: undefined, failed: true })).toBe("failed");
+    expect(connectStep({ ...base, status: null })).toBe("nothing");
+    expect(connectStep({ ...base, canManage: false, status: undefined })).toBe("ask_admin");
   });
 });

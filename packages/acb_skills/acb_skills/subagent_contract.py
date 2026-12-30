@@ -168,7 +168,7 @@ MEMBER_TOOLS = frozenset({"ask_questions", "ask_user", "request_confirmation", "
 #: chat run. The tools refuse such a call too (``skill_projects.agent_starts``).
 MEMBER_CHAT_TOOLS = frozenset({
     "agent_places", "agent_sessions", "start_agent", "stop_agent",
-    "stopped_agents", "restart_agents",
+    "stopped_agents", "restart_agents", "restart_silent_agent",
 })
 
 #: Tools that draw a card, open a panel or move the member's page (OA-9c
@@ -260,6 +260,9 @@ class Job:
     #: job takes :data:`CHILD_LOOP_BUDGET_S`, and the headless runner binds
     #: its own value.
     loop_budget_s: float = field(default_factory=lambda: CHILD_LOOP_BUDGET_S)
+    #: FO-71b. The instructions of the child, from code of ours and never from
+    #: a model. None gives the worker its own.
+    instructions: str | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)

@@ -1568,10 +1568,10 @@ def shown_inputs(schema: Mapping[str, Any], *, images: bool = True,
 REPLACE_INPUT = "replace"
 
 #: STU-MCP S3b-2 (§6.9). The inputs and the outputs of ``studio_publish`` for a
-#: publish that migrates records. An answer holds the outputs only after such a call.
+#: publish that migrates records. An answer holds the outputs only after such a call. The keys of
+#: :data:`_OPENED_PARTS` are not here, because a plain publish names them too (SHARE-2c-2d).
 MIGRATE_KEYS = frozenset({"backup_id", "remove_objects", "state", "migrated",
-                          "record_problems", "problem_count", "stale_views", "stale_workflows",
-                          "revealed", "lowered", "chat_readers"})
+                          "record_problems", "problem_count", "stale_views", "stale_workflows"})
 
 #: BRAIN-9d and BRAIN-9c. The outputs of a publish and of a restore that name what other apps can
 #: read now, and what they can keep a copy of now.
@@ -4371,7 +4371,7 @@ EPIC_CHECK_KEYS: tuple[str, ...] = ("id", "text", "done", "evidence")
 #: The rules of a contract. Each is a copy of ``epic_contract.py`` of the
 #: gateway, and ``test_epic_contract_r8.py`` pins each pair equal.
 EPIC_RISK_TIERS: tuple[str, ...] = ("LOW", "STANDARD", "HIGH")
-EPIC_MIN_CHECKS = 3
+EPIC_MIN_CHECKS = 0
 EPIC_MAX_CHECKS = 7
 EPIC_MAX_CHECK_CHARS = 300
 EPIC_MAX_EVIDENCE_CHARS = 1000
@@ -4392,8 +4392,13 @@ NOT_EPIC_DETAIL = (
     "Make it an epic first: set its type to Epic, then save the contract."
 )
 EPIC_CHECK_COUNT_DETAIL = (
-    f"An epic contract needs {EPIC_MIN_CHECKS} to {EPIC_MAX_CHECKS} acceptance checks. "
-    f"Nothing changed. Send from {EPIC_MIN_CHECKS} to {EPIC_MAX_CHECKS} checks."
+    f"An epic contract takes at most {EPIC_MAX_CHECKS} acceptance checks. "
+    f"Nothing changed. Send {EPIC_MAX_CHECKS} checks or fewer."
+)
+EPIC_ACCEPTANCE_REQUIRED_DETAIL = (
+    "The epic contract has no acceptance list, and a save replaces the whole "
+    "contract. Nothing changed. Send acceptance with each check to keep, or an "
+    "empty list for no checks."
 )
 EPIC_DUPLICATE_CHECK_DETAIL = (
     "Two acceptance checks have the same id or the same text. Nothing changed. "
@@ -4405,9 +4410,9 @@ TEXT_NOT_EPIC = (
     " Make it an epic first: send type_id of the Epic type with update_task,"
     " then send epic_contract in a call of its own.")
 TEXT_EPIC_CHECK_COUNT = (
-    f"An epic contract needs {EPIC_MIN_CHECKS} to {EPIC_MAX_CHECKS} acceptance"
-    f" checks. Nothing changed. Send from {EPIC_MIN_CHECKS} to {EPIC_MAX_CHECKS}"
-    " checks in acceptance.")
+    f"An epic contract takes at most {EPIC_MAX_CHECKS} acceptance checks. Nothing"
+    f" changed. Send {EPIC_MAX_CHECKS} checks or fewer in acceptance.")
+TEXT_EPIC_ACCEPTANCE_REQUIRED = EPIC_ACCEPTANCE_REQUIRED_DETAIL
 TEXT_EPIC_DUPLICATE_CHECK = (
     "Two acceptance checks have the same id or the same text. Nothing changed."
     " Give each check its own text.")
@@ -4431,6 +4436,7 @@ TEXT_CREATE_CONTRACTS_OFF = (
 _EPIC_DETAILS: Mapping[tuple[int, str], str] = {
     (422, NOT_EPIC_DETAIL): TEXT_NOT_EPIC,
     (422, EPIC_CHECK_COUNT_DETAIL): TEXT_EPIC_CHECK_COUNT,
+    (422, EPIC_ACCEPTANCE_REQUIRED_DETAIL): TEXT_EPIC_ACCEPTANCE_REQUIRED,
     (422, EPIC_DUPLICATE_CHECK_DETAIL): TEXT_EPIC_DUPLICATE_CHECK,
     (404, EPIC_CONTRACTS_OFF_DETAIL): TEXT_EPIC_CONTRACTS_OFF,
 }
@@ -4534,7 +4540,8 @@ _EPIC_CONTRACT_INPUT: dict[str, Any] = {
             "type": "array", "minItems": EPIC_MIN_CHECKS, "maxItems": EPIC_MAX_CHECKS,
             "items": _EPIC_CHECK_INPUT,
             "description": f"{EPIC_MIN_CHECKS} to {EPIC_MAX_CHECKS} checks that a"
-                           " reviewer can tick."},
+                           " reviewer can tick. An empty list means no checks, and"
+                           " it removes the saved ones."},
         "out_of_scope": {"type": "string", "maxLength": EPIC_MAX_OUT_OF_SCOPE_CHARS,
                          "description": "What this epic does not do."},
         "risk_tier": {"type": "string", "enum": list(EPIC_RISK_TIERS),
@@ -5035,7 +5042,7 @@ GET_TASK = Tool(
         " description of each pull"
         " request, and short_id in the branch name, so that the pull request"
         " links itself to the task. epic_contract is the contract of an epic:"
-        " the outcome, 3 to 7 acceptance checks, what is out of scope, the risk"
+        " the outcome, 0 to 7 acceptance checks, what is out of scope, the risk"
         " tier, the appetite in credits and review hours, the workstream and the"
         " spec link. It is null for a task that is not an epic. work_stage holds"
         " the nine delivery stages (audit, build, verify, review, preview, ci,"
@@ -8813,7 +8820,7 @@ CREATE_TASK = Tool(
         " the work of a task that you hold, send idempotency_key as its short_id,"
         " a colon and the step, such as mt-ca6db440:2. With"
         " type_id of the Epic type, epic_contract sets the contract of the new"
-        " epic: 3 to 7 acceptance checks and the other parts. A contract on"
+        " epic: 0 to 7 acceptance checks and the other parts. A contract on"
         " another type is refused, and no task is made. Returns the"
         " task with its version." + _UNTRUSTED_NOTE
     ),
@@ -8996,7 +9003,7 @@ UPDATE_TASK = Tool(
         " Send parent_task_id in a call of"
         " its own. To move a task to another project, call preview_move_tasks"
         " and then move_tasks. epic_contract sets the contract of an epic: the"
-        " outcome, 3 to 7 acceptance checks, out_of_scope, risk_tier,"
+        " outcome, 0 to 7 acceptance checks, out_of_scope, risk_tier,"
         " appetite_credits, appetite_review_hours, workstream and spec_link. It"
         " replaces the whole contract, so read it with get_task and send each"
         " part that you keep. Only a task of the Epic type takes it. Send it in"
@@ -10650,7 +10657,8 @@ _STUDIO_PUBLISH_OUTPUT["properties"] |= {key: {
         "Each field that this version newly lets other Studio apps keep a copy of. With state"
         " prepared, that starts at the press. Tell the member about them."), strict=True)}
 
-# S3b-2. No one is required: an answer holds them only after a call with backup_id.
+# S3b-2. No one is required: an answer holds them only after a call with backup_id. The three keys of
+# `_OPENED_PARTS` come also after a plain publish that opened something (SHARE-2c-2d).
 _STUDIO_PUBLISH_OUTPUT["properties"] |= {
     "state": {"type": "string", "enum": ["running", "done", "refused", "prepared"]},
     "migrated": {"type": "array", "items": _object({
@@ -10728,15 +10736,26 @@ def _sync_rows(body: Mapping[str, Any], key: str, parts: tuple[str, ...]) -> lis
             if isinstance(row, list) and len(row) == len(parts)]
 
 
+#: What a publish opens of the sensitive fields: each key of ``sync``, with the parts of one row.
+_OPENED_PARTS: dict[str, tuple[str, ...]] = {
+    "revealed": ("object", "role", "field"),
+    "lowered": ("object", "field", "was", "now"),
+    "chat_readers": ("object", "role", "field"),
+}
+
+
+def _opened_out(body: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """Each list of :data:`_OPENED_PARTS` of a publish. It holds names only, and no value."""
+    return {key: _sync_rows(body, key, parts) for key, parts in _OPENED_PARTS.items()}
+
+
 def _migrate_out(state: str, body: Mapping[str, Any]) -> dict[str, Any]:
-    """The outputs of a publish with ``backup_id`` (:data:`MIGRATE_KEYS`)."""
+    """The outputs of a publish with ``backup_id``: :data:`MIGRATE_KEYS`, and what it opens."""
     moved = body.get("migrated")
     rows = _dicts(body.get("problems"))
     return {
         "state": state,
-        "revealed": _sync_rows(body, "revealed", ("object", "role", "field")),
-        "lowered": _sync_rows(body, "lowered", ("object", "field", "was", "now")),
-        "chat_readers": _sync_rows(body, "chat_readers", ("object", "role", "field")),
+        **_opened_out(body),
         "migrated": [{"object": shaped(name, _OBJECT_NAME_RE),
                       **{k: _whole(n.get(k)) or 0 for k in ("kept", "changed", "added", "removed")}}
                      for name, n in moved.items() if isinstance(n, dict)]
@@ -10869,6 +10888,8 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
                          for p in added if isinstance(p, list) and len(p) == 2]
         if isinstance(added, list) else [],
         **_exported_out(ctx, sync),
+        # SHARE-2c-2d. A plain publish that opens nothing has no key, as before.
+        **{key: rows for key, rows in _opened_out(out).items() if rows},
         **(_migrate_out("done", out) if move else {}),
     }
 
@@ -10883,10 +10904,8 @@ _MIGRATE_NOTE = (
     " when the member agrees that its records go. stale_views lists the saved views that name a"
     " table or a field that is gone, and stale_workflows lists the workflows that may no"
     " longer start, because of a table, a field or a value that goes or that they can no longer"
-    " read. An empty name is a workflow of another member. revealed names each sensitive field that a role can read now,"
-    " lowered each field that is less protected, and chat_readers each one that a role can now"
-    " read in the AI chat too. With state prepared, that starts at the"
-    " press. Tell the member about them. State prepared"
+    " read. An empty name is a workflow of another member. With state prepared, what revealed,"
+    " lowered and chat_readers name starts at the press. State prepared"
     " says that the organization or a group installed the app: the version waits, and nothing is"
     " live. Ask the member to open studio_url and to press Publish there. You cannot do it for"
     " them. When a record changes before the press, Studio refuses it, and nothing changes. Then"
@@ -10907,7 +10926,14 @@ STUDIO_PUBLISH = Tool(
         " compiled, so run npm run check of the Studio kit first. shared_people is the"
         " number of people who get the new version at once. installs_behind lists the"
         " organization and group installs that keep the old version until the owner"
-        " updates them in Studio. This tool installs and shares nothing.") + _UNTRUSTED_NOTE
+        " updates them in Studio. revealed names each sensitive field that a role can read"
+        " now, and the role * is each member who reaches the app. lowered names each field"
+        " that is less protected now. chat_readers names each one that a role can now read in"
+        " the AI chat too, and the role + is a member with more than one role. Tell the member"
+        " about each one. When this publish opened nothing, or the draft was live already,"
+        " they are absent or empty. A member with more than one role can read more than"
+        " revealed names."
+        " This tool installs and shares nothing.") + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.STUDIO_RELEASE,
     input_schema=_STUDIO_PUBLISH_INPUT,
@@ -18649,6 +18675,7 @@ __all__ = [
     "ENTITY_NAME_MIN",
     "ENTITY_NOTES",
     "ENTITY_REASONS",
+    "EPIC_ACCEPTANCE_REQUIRED_DETAIL",
     "EPIC_CHECK_COUNT_DETAIL",
     "EPIC_CHECK_KEYS",
     "EPIC_CONTRACTS_OFF_DETAIL",
@@ -18882,6 +18909,7 @@ __all__ = [
     "TEXT_DOOR_NOT_FOUND",
     "TEXT_DOOR_READ_CAP",
     "TEXT_ENTITY_OFF",
+    "TEXT_EPIC_ACCEPTANCE_REQUIRED",
     "TEXT_EPIC_CHECK_COUNT",
     "TEXT_EPIC_CONTRACTS_OFF",
     "TEXT_EPIC_CONTRACT_ALONE",

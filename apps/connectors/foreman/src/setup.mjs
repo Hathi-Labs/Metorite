@@ -8,22 +8,25 @@
  *   Linux and macOS  ~/.local/share/metorite-foreman/app
  *   Windows          %LOCALAPPDATA%\MetoriteForeman\app
  *
- * No token comes here. `foreman connect` runs as a child on the same terminal, and it asks for each one itself.
+ * No token comes here. `foreman connect --code` runs as a child on the same terminal, and it asks for the code itself.
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { readHidden } from './connect.mjs';
-import { APP_URL, connectionFile, connectionInfo, forgetConnection, hasRunner, runnerFile } from './connection.mjs';
+import { readHidden, readLine, Stopped } from './connect.mjs';
+import { COMMAND_FILE, INSTALL, connectionFile, connectionInfo, forgetConnection, hasRunner, savedOrganization, runnerFile } from './connection.mjs';
 import { runningCount } from './jobs.mjs';
 import { findProgram } from './resolve.mjs';
+import { LABEL_OK, WIRE } from './forge.mjs';
 import { inAgent, withoutTokens } from './safety.mjs';
-import { appStatus, stopScreen, uninstallApp } from './screen/desktop.mjs';
-import { serviceHome, serviceStatus, uninstallService } from './service.mjs';
-import { copies, homeDir, testOn } from './store.mjs';
+import { NAME, appStatus, hasScreen, installApp, stopScreen, uninstallApp } from './screen/desktop.mjs';
+import { memory } from './screen/offer.mjs';
+import { LINGER, lastingNode, serviceHome, serviceStatus, uninstallService } from './service.mjs';
+import { allowedFolders, bindings, commandFolders, copies, homeDir, readJson, testOn, writeJson } from './store.mjs';
 import { adminCheck } from './tree.mjs';
+import { isOff } from './watch.mjs';
 
 const MADE = 'Made by the installer of Metorite Foreman. To remove it, run: foreman uninstall';
 
@@ -31,7 +34,8 @@ const MADE = 'Made by the installer of Metorite Foreman. To remove it, run: fore
  * The world of one call. A test gives the parts, and it never reaches a service manager or the home of a person.
  * @param {{platform?:string,home?:string,env?:NodeJS.ProcessEnv,uid?:number,node?:string,program?:string,
  *   run?:(cmd:string,args:string[],o:any)=>any,find?:(name:string)=>string|null,ask?:(prompt:string)=>Promise<string>,
- *   say?:(text:string)=>void,stopScreen?:()=>Promise<boolean>,wait?:(ms:number)=>void}} o
+ *   line?:(prompt:string)=>Promise<string|null>,cwd?:string,
+ *   say?:(text:string)=>void,stopScreen?:()=>Promise<boolean>,startScreen?:(main:string)=>void,wait?:(ms:number)=>void}} o
  */
 function context(o) {
   if (!o.run && testOn()) throw new Error('A test must give its own command runner.');
@@ -54,8 +58,11 @@ function context(o) {
     run: o.run || spawnSync,
     find: o.find || ((n) => findProgram(n, env)),
     ask: o.ask || readHidden,
+    line: o.line || readLine,
+    cwd: o.cwd || process.cwd(),
     say: o.say || ((t) => console.log(t)),
     stopScreen: o.stopScreen || stopScreen,
+    startScreen: o.startScreen || ((/** @type {string} */ main) => { const p = spawn(process.execPath, [main, 'screen'], { detached: true, stdio: 'ignore', windowsHide: true, env: withoutTokens(env) }); p.on('error', () => {}); p.unref(); }),
   };
 }
 /** @typedef {ReturnType<typeof context>} Ctx */
@@ -88,7 +95,6 @@ function place(c, from) {
 
 /** The Node that installed Foreman can go away: Homebrew and nvm put the version in its path. */
 const NO_NODE = 'Foreman did not find Node. Install Node 20 or newer, open a new terminal, then run the install command again:';
-const INSTALL = { posix: `bash <(curl --proto '=https' -fsSL ${APP_URL}/foreman/install.sh)`, win: `irm ${APP_URL}/foreman/install.ps1 | iex` };
 
 /**
  * foreman.cmd. cmd.exe reads it in an old code page, so it holds plain ASCII: a folder of the person comes from a
@@ -132,6 +138,93 @@ exec "$node" ${q(main)} "$@"
   return c.win ? `& "${file}"` : /^[\w@%+=:,./-]+$/.test(file) ? file : q(file);
 }
 
+/** The folder that a person typed: with no quotes of a drag, and with `~` as their home. @param {Ctx} c @param {string} text */
+function typedFolder(c, text) {
+  const typed = text.trim();
+  const t = typed.replace(/^(["'])(.*)\1$/, '$2').trim();
+  const full = (/** @type {string} */ x) => path.resolve(c.cwd, /^~(?=$|[\\/])/.test(x) ? path.join(c.home, x.slice(1)) : x);
+  // A drag into the Terminal of a Mac gives "my\ app". A real folder with that name wins.
+  return c.win || t !== typed || fs.existsSync(full(t)) ? full(t) : full(t.replace(/\\(.)/g, '$1'));
+}
+
+/** The short name that Metorite shows: the one that the folder has, or a free one from the name of the folder. @param {string} folder */
+function freeLabel(folder) {
+  const has = bindings().find((b) => b.folder === realOr(folder));
+  if (has && has.organizationId === savedOrganization()) return has.label; // an order that waits names it
+  const used = new Set(bindings().map((b) => b.label));
+  const base = path.basename(folder).trim().slice(0, WIRE.FOLDER_LABEL_MAX - 4).trim();
+  const name = LABEL_OK(base) ? base : 'project';
+  let label = name;
+  for (let n = 2; used.has(label); n += 1) label = `${name} ${n}`;
+  return label;
+}
+
+const yes = (/** @type {string|null} */ t) => /^y(es)?$/i.test((t || '').trim());
+const TRIES = 3;
+
+/**
+ * Ask the folder and the command right, here on the machine (FORGE-8f). Metorite never chooses them.
+ * `allow` runs `foreman allow`, which checks the folder and says what is wrong.
+ * @param {Ctx} c @param {string} projectId @param {(args:string[])=>boolean} allow
+ */
+async function chooseFolder(c, projectId, allow) {
+  for (let n = 0; n < TRIES; n += 1) {
+    const text = await c.line('Which folder may agents work in? Give the folder of your project, such as ~/code/app. Press Enter to do this later: ');
+    if (text === null || !text.trim()) return;
+    // This prompt shows what a person types, and the folder goes into an argument. So a code goes no further.
+    if (/mbt_/i.test(text)) { c.say('That is a setup code and not a folder, and this terminal shows it now. Revoke this machine in Metorite, under Integrations, AI agents, and set it up again.'); return; }
+    const folder = typedFolder(c, text);
+    const answer = await c.line('May agents run commands there too, such as tests? If not, they can only edit files. Type y for yes, or press Enter for no: ');
+    if (answer === null) return;
+    // A binding keeps an old right to run commands, so a "no" takes it away first.
+    if (!yes(answer) && commandFolders().includes(realOr(folder)) && !allow([folder])) continue;
+    if (allow([folder, '--project', projectId, '--label', freeLabel(folder), ...(yes(answer) ? ['--commands'] : [])])) return;
+  }
+}
+
+/** On Linux, a logout ends the agents. Offer to change that, for this person alone. @param {Ctx} c */
+async function offerLinger(c) {
+  if (c.platform !== 'linux') return;
+  const loginctl = c.find('loginctl');
+  const me = c.env.USER || c.env.LOGNAME || '';
+  const run = (/** @type {string[]} */ args) => c.run(/** @type {string} */ (loginctl), args, { env: withoutTokens(c.env), encoding: 'utf8', shell: false, timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] });
+  if (!loginctl) return void c.say(LINGER);
+  const now = run(['show-user', String(c.uid), '--property=Linger']);
+  if (now && now.status === 0 && /^Linger=yes$/m.test(String(now.stdout))) return;
+  // The service is there now, so Ctrl+C at this last question is a no.
+  const answer = await c.line('When you log out, Linux ends the agents. Keep them running after you log out? Press Enter for yes, or type n for no: ')
+    .catch((e) => { if (e instanceof Stopped) return null; throw e; });
+  if (answer === null || !(yes(answer) || !answer.trim())) return void c.say(LINGER);
+  const r = run(['--no-ask-password', 'enable-linger', String(c.uid)]);
+  if (r && !r.error && r.status === 0) return void c.say('Agents now keep running after you log out.');
+  c.say(`This machine did not allow that. Ask an administrator to run: loginctl enable-linger ${/^[a-z_][\w.-]*$/i.test(me) ? me : '<your user name>'}`);
+}
+
+/**
+ * On a PC with a display, offer the Start menu and desktop entry (FORGE-8g). Returns the place of the entry, or null with no entry.
+ * The start at sign-in is not a part of it: the service starts the agents, and the entry opens the page.
+ * @param {Ctx} c
+ */
+async function offerEntry(c) {
+  const desktop = /** @type {any} */ ({
+    platform: c.platform, home: c.home, env: withoutTokens(c.env), node: lastingNode(c), foreman: path.join(c.app, 'foreman.mjs'),
+    run: (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {any} */ env) => c.run(cmd, args, { env, shell: false, windowsHide: true, stdio: 'ignore', timeout: 30000 }),
+  });
+  // An entry that is there is written again, because it can name the program or the Node of before.
+  const there = appStatus(desktop).entry;
+  if (!there) {
+    const kept = readJson(memory(), {}) || {};
+    if (kept.entry === 'no') return null;
+    const where = c.win ? 'the Start menu and the desktop' : c.platform === 'darwin' ? 'your Applications folder' : 'your applications menu';
+    const answer = await c.line(`Add ${NAME} to ${where}? Press Enter for yes, or type n for no: `)
+      .catch((e) => { if (e instanceof Stopped) return null; throw e; });
+    if (answer === null) return null;
+    if (!(yes(answer) || !answer.trim())) { writeJson(memory(), { ...kept, entry: 'no' }); return null; } // `foreman open` asks no second time
+  }
+  const at = c.win ? 'the Start menu' : c.platform === 'darwin' ? 'the Applications folder of your home folder' : 'your applications menu';
+  try { installApp({ ...desktop, part: 'entry', renew: there }); return at; } catch { c.say(`Foreman could not add ${NAME} to ${c.win ? 'the Start menu' : 'your applications'}. It works without that.`); return null; }
+}
+
 /**
  * Install or renew the Foreman. `from` holds the program that the installer checked.
  * @param {{from:string} & Parameters<typeof context>[0]} o
@@ -141,29 +234,63 @@ export async function install({ from, ...o }) {
   personOnly(c, 'install');
   for (const name of ['claude', 'git']) if (!c.find(name)) throw new Error(`Foreman needs "${name}", and it is not on the PATH of this terminal, so nothing was installed. Install it, open a new terminal, then run the command again.`);
   const before = fs.existsSync(c.app);
-  place(c, from);
-  const type = command(c);
+  // A screen that runs holds the old program in memory and would show the new page with old data.
+  const shown = await c.stopScreen();
+  let type = '';
+  try {
+    place(c, from);
+    type = command(c);
+    fs.writeFileSync(path.join(c.app, COMMAND_FILE), `${type}\n`); // the page shows this one, because the PATH can miss the folder
+  } finally { if (shown && fs.existsSync(c.app)) c.startScreen(path.join(c.app, 'foreman.mjs')); }
   c.say(`Metorite Foreman is in ${c.app}`);
 
   /** One command of the new program, on this terminal. A prompt and an error go to stderr, so a person sees them. */
-  const foreman = (args, lines = Infinity) => {
+  const child = (args) => {
     const r = c.run(c.node, [path.join(c.app, 'foreman.mjs'), ...args], { env: withoutTokens(c.env), encoding: 'utf8', shell: false, stdio: ['inherit', 'pipe', 'inherit'] });
-    if (!r || r.error || r.status !== 0) throw new Error('The installation is not complete. Do what the line above says, then run the install command again.');
-    const text = String(r.stdout || '').trim().split('\n').slice(0, lines).join('\n');
-    if (text) c.say(text);
+    return { ok: Boolean(r) && !r.error && r.status === 0, text: String((r && r.stdout) || '').trim() };
   };
+  const foreman = (args, show = (/** @type {string} */ t) => t) => {
+    const r = child(args);
+    if (!r.ok) throw new Error('The installation is not complete. Do what the line above says, then run the install command again.');
+    const text = show(r.text);
+    if (text) c.say(text);
+    return r.text;
+  };
+  const first = (/** @type {string} */ t) => t.split('\n')[0];
 
-  // The question is hidden too, because a person can paste a token here. The text of the answer is never used.
-  const keep = connectionInfo() !== null && ['', 'y', 'yes'].includes((await c.ask('This machine is signed in already. Press Enter to keep that sign-in, or type n and press Enter to give new tokens: ')).trim().toLowerCase());
-  if (!keep) foreman(['connect'], 1);
-  if (!keep || !hasRunner()) foreman(['connect', '--runner'], 1);
-  if (before) foreman(['service', 'uninstall'], 0); // a service that runs would keep the old program
-  foreman(['service', 'install']);
-  c.say(`
+  // The question is hidden too, because a person can paste a code here. The text of the answer is never used.
+  const keep = connectionInfo() !== null && ['', 'y', 'yes'].includes((await c.ask('This machine is signed in already. Press Enter to keep that sign-in, or type n and press Enter to give a new setup code: ')).trim().toLowerCase());
+  let projectId = null;
+  if (!keep) {
+    // The answer names the project of the code, and it holds no token.
+    const text = foreman(['connect', '--code'], first);
+    projectId = /^Project: ([0-9a-f-]{36})$/m.exec(text)?.[1] ?? null;
+  } else if (!hasRunner()) foreman(['connect', '--runner'], first);
+  // Before the service: a step of the service that fails must not lose the project of the code, and
+  // the service leaves the allowed folders out of its PATH (FORGE-8d-2), so it must know this one.
+  if (projectId !== null) await chooseFolder(c, projectId, (args) => {
+    const r = child(['allow', ...args]);
+    if (r.ok && r.text && args.includes('--project')) c.say(r.text);
+    return r.ok;
+  });
+  if (before) foreman(['service', 'uninstall'], () => ''); // a service that runs would keep the old program
+  foreman(['service', 'install'], (t) => t.split('\n').filter((l) => l !== LINGER).join('\n'));
+  await offerLinger(c);
+  const screen = hasScreen(c.env, c.platform);
+  const entry = screen && await offerEntry(c);
+  const org = savedOrganization();
+  const allowed = allowedFolders();
+  // An older sign-in names no organization. Then each folder counts, as in `foreman watch --status`.
+  const bound = bindings().some((b) => allowed.includes(b.folder) && (org === null || b.organizationId === org) && (projectId === null || b.projectId === projectId));
+  const show = screen ? `To see your agents and machines, ${entry ? `open "${NAME}" from ${entry}, or ` : ''}run: ${type} open\n` : '';
+  c.say(bound ? `
+Metorite Foreman is installed${isOff() ? `, and it starts no agent, because watching is off. To turn it on, run: ${type} watch --on` : ', and agents can start on this machine. In Metorite, open a task and press "Ask an agent".'}
+${show}To allow one more folder, run: ${type} allow "<folder>" --project <project id> --label "<short name>"
+To remove Foreman later, run: ${type} uninstall` : `
 Metorite Foreman is installed. One step is left: choose a folder where agents may work. Run:
-  ${type} allow "<folder>" --project <project id> --label "<short name>"
-The project id is the long id with 4 dashes in the address of the project in Metorite. Add --commands if agents may run commands there.
-To remove Foreman later, run: ${type} uninstall`);
+  ${type} allow "<folder>" --project ${projectId ?? '<project id>'} --label "<short name>"
+${projectId ? '' : 'The project id is the long id with 4 dashes in the address of the project in Metorite. '}Add --commands if agents may run commands there.
+${show}To remove Foreman later, run: ${type} uninstall`);
   return { app: c.app, command: type };
 }
 
@@ -233,6 +360,6 @@ export async function uninstallCommand(out, o = {}) {
 
 /** True for a Foreman that the install command put here. `foreman update` cannot renew it. */
 export function fromInstaller() {
-  const c = context({ run: spawnSync });
-  try { return fs.realpathSync.native(c.app) === c.program; } catch { return false; }
+  // The Node of this process can be gone after an upgrade, and the page asks this at each read. So it takes no real path of it.
+  try { const c = context({ run: spawnSync, node: process.execPath }); return fs.realpathSync.native(c.app) === c.program; } catch { return false; }
 }

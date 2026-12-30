@@ -14,15 +14,23 @@ FORGE-1 (task 5930, epic 5929) built the local jobs. FORGE-W2 (task 5945) built 
 
 ## Install it
 
-Run one command in your own terminal, as an ordinary user.
+In Metorite, open **Integrations**, then **AI agents**, and press **Set up a machine**. It gives you the command and the setup code.
+
+Run the command in your own terminal, as an ordinary user.
 
 - Linux and macOS: `bash <(curl --proto '=https' -fsSL https://app.metorite.com/foreman/install.sh)`
 - Windows, in PowerShell: `irm https://app.metorite.com/foreman/install.ps1 | iex`
 
 1. The command downloads Foreman and checks it. A file that is not complete installs nothing.
-2. It asks for two tokens at hidden prompts: first the token of the agents, then the runner token.
-3. It starts `foreman watch`, now and at each sign-in.
-4. Then allow one folder. The command prints the line for it.
+2. It asks for the setup code from Metorite at a hidden prompt. The code holds both tokens and your project. Two separate tokens work too: paste the token of the agents, then the runner token.
+3. It asks for the folder where agents may work, and if they may run commands there. Press Enter for no. Without a folder, the command prints the line that allows one later.
+4. It starts `foreman watch`, now and at each sign-in.
+5. On Linux, it offers to keep the agents after you log out.
+6. On a PC with a display, it offers to add **Metorite Foreman** to the Start menu and the desktop. Press Enter for yes. It keeps a no, so it asks one time. To add it later, run `foreman app install`. That command also starts the page at each sign-in. On a server it does not ask.
+
+To see your agents and machines, open **Metorite Foreman** from the Start menu or your applications, or run `foreman open`.
+
+On a server that has root only, the command installs nothing. It prints the steps that make an ordinary user.
 
 - To update Foreman, run the same command again. Press Enter to keep your sign-in.
 - To remove it, run `foreman uninstall`. It removes the service, the desktop entries, both tokens and the program. Your copies of projects, your settings and the records of jobs stay.
@@ -61,6 +69,7 @@ Each command accepts `--json`.
 | `foreman tell <id> <text>` | Sends a follow-up turn into the same conversation. |
 | `foreman stop <id>` or `--all` | Ends the job and all of its processes. |
 | `foreman connect` | Signs this machine in to Metorite. It asks for the token at a hidden prompt. |
+| `foreman connect --code` | Saves both tokens of the setup code. It asks at one hidden prompt, and it saves both or none. The installer uses it. |
 | `foreman connect --runner` | Saves the runner token of this machine. It asks at a hidden prompt. `foreman watch` then uses the sync. |
 | `foreman disconnect` | Deletes both saved tokens. |
 | `foreman watch [--once] [--agent <id>] [--folder <path>]` | Starts an agent here when you press **Ask an agent** and pick this machine. |
@@ -314,7 +323,7 @@ That is more than this slice needs, so the table uses each CLI's own headless mo
 
 On a PC with a display, `foreman` opens one page in your default browser. On a server, `foreman` prints the help, and `foreman watch` is the program. `foreman --help` and `foreman -h` print the help on any machine.
 
-The window opens on **Machines**. It has three tabs: **Machines**, **Accounts** and **This PC**. Accounts is the private add-on tab, and it shows only when an add-on gives it. **This PC** holds the link to Metorite, the allowed folders, the start at sign-in and the jobs of this PC. A link at the top right, "Open the map in Metorite", opens the map in Metorite.
+The window opens on **Machines**. It has three tabs: **Machines**, **Accounts** and **This PC**. Accounts is the private add-on tab, and it shows only when an add-on gives it. **This PC** holds the link to Metorite, the Claude account, the version, the allowed folders and the agents of this PC. It also holds the commands to update and to remove the program. A link at the top right, "See all agents in Metorite", opens the map in Metorite.
 
 | Command | What it does |
 |---|---|
@@ -326,11 +335,18 @@ The window opens on **Machines**. It has three tabs: **Machines**, **Accounts** 
 | `foreman addon add <folder>`, `remove <id>`, `list` | Loads a tab and its routes into the screen. |
 | `foreman update --from <folder or .tgz>` | Installs a new Foreman over this one. Later runs need no argument. A Foreman of the install command refuses it: run that command again. |
 
+### Set up this machine (FORGE-8g)
+
+While a step is left, the page shows a list of four steps. They are Claude Code, the link to Metorite, a folder, and the start of new agents. The first open step shows its one command with a **Copy** button. The list goes when all steps are done. It comes back when Metorite does not accept the machine any more, for example after a person revoked it.
+
+- The screen changes nothing on this machine. A person types each command. Another program that reaches the page can then not allow a folder or a command.
+- The rules are in `src/screen/steps.mjs`.
+
 ### The Machines view (FORGE-W12)
 
-- **The top line** says where the orchestrator is ("metorite-78 on This PC leads 2 sessions"). It also says how many sessions ask you ("1 asks you"). The **Answer** button opens that task in Metorite.
+- **The top line** says where the orchestrator is ("metorite-78 on This PC leads 2 agents"). It also says how many agents wait for you ("1 agent waits for your answer"). The **Answer** button opens that task in Metorite.
 - **One group for each machine** shows its name and kind (`your PC`, `cloud server`, `home server`). It shows the Claude account, the use of the week, the free memory and the room for more jobs. **This PC** is the machine of this Foreman, and it is first.
-- **One row for each session** shows its name, its role and `#number`. The task title is a link to the task in Metorite. The state is in words: Working, Waits on CI, Asks you, Done or Stopped at the limit. The row also says "Leads N sessions, on A and B" and "Led by X on Y". The view draws no line and no graph.
+- **One row for each session** shows its name, its role and `#number`. The task title is a link to the task in Metorite. The state is in words: Working, Waits on CI, Asks you, Done or Stopped at the limit. The row also says "Leads N agents, on A and B" and "Led by X on Y". The view draws no line and no graph.
 - Sessions group by the machine name, so one shared server is one group. Two machines with the same name read as one group, because the map holds no machine id.
 - A session of this PC with no task shows as one quiet line. The line comes from the jobs of Foreman itself.
 - **The data** is ONE read: `GET /foreman/map` on the host of the sync, with the token of this machine. Foreman reads it at most once in 15 seconds. The page shows the last good answer with "Updated N min ago". After 2 minutes the list reads as old.

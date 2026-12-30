@@ -42,7 +42,7 @@ import Modal from "@/components/ui/Modal";
 import ThemeToggle, { ThemeToggleMenuItem } from "@/components/ThemeToggle";
 import { useAccess } from "@/components/AccessProvider";
 import { ProductMark } from "@/components/ProductMark";
-import { productName } from "@/lib/brand";
+import { productName, supportMail } from "@/lib/brand";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { BrandMark, useOrgBranding } from "@/components/OrgBrandLockup";
 import { categoricalAccent } from "@/lib/categorical";
@@ -697,7 +697,7 @@ export function AccountFoot({
   const usage = useMyUsageEnabled();
   // WS-OB GD-5a: "Take the tour", only while GUIDE_ORGS holds the org.
   const tour = useGuideAllowed();
-  // HLP-1: the Help group, only while My Day draws the Get started card.
+  // HLP-1: "Get started" in Help, only while My Day draws the card.
   const getStarted = useGetStartedOffered();
   const router = useRouter();
   // With the switcher off, the session names the account. Access answers
@@ -859,6 +859,23 @@ const ACTIONS: Record<Extract<AccountMenuItem, { kind: "action" }>["id"], (go: (
   "get-started": (go) => openGetStarted(go),
 };
 
+/**
+ * HLP-1: "Contact us", with the address in sight. A browser with no mail
+ * program does nothing on a `mailto:`. So the menu stays open on the press,
+ * and the member can read the address and copy it.
+ */
+function ContactText({ mail }: { mail: string }) {
+  return (
+    <>
+      <Icon name="Mail" size={16} className="shrink-0" />
+      <span className="min-w-0 flex-1">
+        <span className="block">Contact us</span>
+        <span className="block truncate text-[11px]">{mail}</span>
+      </span>
+    </>
+  );
+}
+
 /** One rhythm for every row of the menu, a link or a button. */
 const ROW = "w-full gap-3 px-3 py-2 text-[13px]";
 
@@ -908,9 +925,9 @@ export function AccountFootMenu({
   agents?: boolean;
   /** True adds the "Your usage" row to You (ORG-USAGE-3a). `AccountFoot` reads the own read. */
   usage?: boolean;
-  /** True adds "Take the tour" to Settings (WS-OB GD-5a). `AccountFoot` reads the guide's switch. */
+  /** True adds "Take the tour" to Help, or to Settings with no Help group (WS-OB GD-5a). `AccountFoot` reads the guide's switch. */
   tour?: boolean;
-  /** True adds Help with "Get started" (HLP-1). `AccountFoot` reads the card's flag. */
+  /** True adds "Get started" to Help (HLP-1). `AccountFoot` reads the card's flag. */
   getStarted?: boolean;
   /**
    * Moves the page: the app router's `push`, which `AccountFoot` passes. Absent
@@ -954,7 +971,7 @@ export function AccountFootMenu({
     }
   };
 
-  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, usage, tour, getStarted });
+  const groups = accountMenu(sections, { layout, switcher: accounts.enabled, others: others.length, pages, assistant, agents, usage, tour, getStarted, contact: supportMail() });
 
   const row = (item: AccountMenuItem) => {
     switch (item.kind) {
@@ -1065,6 +1082,12 @@ export function AccountFootMenu({
             <Icon name={item.icon} size={16} className="shrink-0" />
             {item.label}
           </Button>
+        );
+      case "contact":
+        return (
+          <a href={`mailto:${item.mail}`} className={`flex items-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground tech-transition ${ROW}`}>
+            <ContactText mail={item.mail} />
+          </a>
         );
       case "sign-out":
         return (
@@ -1397,6 +1420,12 @@ export function DrawerAccountFoot({
           <Icon name={TAKE_TOUR_ITEM.icon} size={16} className="shrink-0" />
           {TAKE_TOUR_ITEM.label}
         </button>
+      )}
+      {/* HLP-1: a mail to the support address of the brand. */}
+      {you && supportMail() && (
+        <a href={`mailto:${supportMail()}`} className={row}>
+          <ContactText mail={supportMail()} />
+        </a>
       )}
       {children}
       <button type="button" onClick={() => void signOutAll()} className={row}>

@@ -83,7 +83,9 @@ mid-meeting:
   The worker streams only while the Note Taker setting asks for it (task 4126).
   Before it opens the stream, and each `LIVE_RECHECK_SECONDS`, it asks
   `GET /notes/meetings/{id}/live/wanted`. `never` opens no stream. `always`
-  streams the whole call. `auto` streams while the copilot is on.
+  streams the whole call. `auto` streams while the copilot is on. With
+  the gateway flag `STT_LIFECYCLE_ORGS` on, a good answer for a suspended or closed
+  organization is `false` too. `customer_console.md` §6A.10d holds the limits.
 
   A failed check keeps the stream, with one warning for each call. When the
   token endpoint refuses, the worker logs one warning for each cause. It then
@@ -116,7 +118,7 @@ brought the stack up), and the deploy workflow builds and starts it, generates
 MEETING_BOT_ENABLED=1                                  # opt out with 0
 MEETING_BOT_URL=http://127.0.0.1:8095                  # gateway → worker
 NOTES_BOT_PROVIDER=selfhosted
-NOTES_LIVE_CALLBACK_BASE=http://host.docker.internal:8080   # worker → gateway
+NOTES_LIVE_CALLBACK_BASE=https://api.metorite.com      # worker → gateway (GATEWAY_PUBLIC_URL)
 ```
 
 The worker publishes on host **8095** because the gateway itself owns 8080, and

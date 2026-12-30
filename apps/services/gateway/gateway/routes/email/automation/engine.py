@@ -14,6 +14,7 @@ from acb_common.linear_text import sub_closed
 from acb_skills.untrusted import UntrustedFrame
 from fastapi import HTTPException
 from gateway import decide_features
+from gateway.routes.email.automation import rule_once
 from gateway.routes.email.automation.identity import (
     own_addresses,
     resolve_org_domains,
@@ -1348,6 +1349,29 @@ def _patterns_included_rule(
 # block, so no pooled session sits `idle in transaction` across the model.
 
 
+def tells_only(rule: dict[str, Any]) -> bool:
+    """True when every action of *rule* only tells the mailbox owner (task 6997).
+
+    Such a rule never competes. The one-rule mode picks ONE rule for a mail, and
+    a conversation status replaces each other match. A "Notify me" rule would
+    then lose to "Receipt", to a learned sender or to the thread status, and the
+    member would hear nothing. So it has a match of its own (:func:`ask_tells`),
+    and it runs beside the rule that wins.
+
+    A conversation-status rule never counts, also with no other action: it
+    holds the status of the thread."""
+    actions = rule.get("actions") or []
+    return (bool(actions) and all(a.get("type") == "NOTIFY_ME" for a in actions)
+            and not _is_conversation_status_rule(rule))
+
+
+def runs_beside(rule: dict[str, Any]) -> bool:
+    """True for a rule that has a match of its own: one that only tells, and a
+    one-time rule (task 7002). The member waits for one mail, so it must not
+    lose that mail to "Receipt" or to the status of the conversation."""
+    return tells_only(rule) or rule_once.is_once(rule)
+
+
 @dataclass(frozen=True)
 class MatchRead:
     """What the READ step of the rule match saw (WS-17 EM-T4a-2 PR-B1).
@@ -1360,6 +1384,10 @@ class MatchRead:
     for the sort of the multi-rule mode. The lists are never changed.
     ``bound_blank`` is True for a live job, whose write takes the mail out of
     its select. Only then does a blank answer count (:data:`BLANK_RULE_TRIES`).
+    ``has_tells`` is True when the mailbox has an enabled :func:`runs_beside`
+    rule that this read left out.
+    ``acting`` is True when the caller applies the matches, so a one-time rule
+    takes only mail that arrived after it was armed.
     """
 
     account_id: str
@@ -1373,12 +1401,14 @@ class MatchRead:
     history: list[dict[str, Any]] = field(default_factory=list)
     member: str | None = None
     bound_blank: bool = False
+    has_tells: bool = False
+    acting: bool = False
 
 
 async def read_rule_match(
     db: Any, account_id: str, email: dict[str, str],
     *, multi_rule: bool = False, message_id: str | None = None,
-    bound_blank: bool = False,
+    bound_blank: bool = False, tells: bool = False, acting: bool = False,
 ) -> MatchRead:
     """The READ step of the rule match (WS-17 EM-T4a-2 PR-B1). It takes
     ``db``, opens no block and asks no model.
@@ -1391,13 +1421,26 @@ async def read_rule_match(
     the read, and the guidance loads only after the pattern short-circuit.
     ``message_id`` reaches the ``decide`` shadow log and the blank count.
     ``bound_blank`` goes on the read unchanged (:class:`MatchRead`).
+
+    Task 6997: the read holds the rules that act on the mail. With ``tells``
+    it holds the :func:`runs_beside` rules, and no other rule. A rule after its
+    end date is in no read (task 7002).
     """
+    enabled = [r for r in await _load_rules(db, account_id)
+               if r["enabled"] and not rule_once.has_ended(r)]
+    rules = [r for r in enabled if runs_beside(r) == tells]
+    has_tells = not tells and len(rules) < len(enabled)
+    if tells and acting and any(rule_once.is_once(r) for r in rules):
+        received = await rule_once.floor_of(db, message_id)
+        rules = [r for r in rules
+                 if not rule_once.is_once(r) or rule_once.takes(r, received)]
+
     def _read(**facts: Any) -> MatchRead:
         return MatchRead(account_id=account_id, email=email,
                          multi_rule=multi_rule, message_id=message_id,
-                         bound_blank=bound_blank, **facts)
+                         bound_blank=bound_blank, has_tells=has_tells,
+                         acting=acting, **facts)
 
-    rules = [r for r in await _load_rules(db, account_id) if r["enabled"]]
     if not rules:
         return _read()
 
@@ -1571,9 +1614,46 @@ async def ask_rule_match(read: MatchRead) -> list[dict[str, Any]]:
     return matches
 
 
+async def read_tells(db: Any, read: MatchRead) -> MatchRead | None:
+    """The READ step of the :func:`runs_beside` rules for the mail of *read*, or
+    None when the mailbox has none. Every rule that fits counts, in each mode."""
+    if not read.has_tells:
+        return None
+    return await read_rule_match(
+        db, read.account_id, read.email, multi_rule=True,
+        message_id=read.message_id, bound_blank=read.bound_blank, tells=True,
+        acting=read.acting)
+
+
+#: The ``suppressed`` value of a rule that runs beside, when the AI gave no
+#: answer about it and another rule already files the mail.
+UNANSWERED = "unanswered"
+
+
+async def ask_tells(read: MatchRead | None, *, filed: bool = False) -> list[dict[str, Any]]:
+    """The ASK step of the :func:`runs_beside` rules. It takes NO ``db``. With
+    only a literal condition, or with no such rule, it asks no model.
+
+    *filed* says that the mail has its place already. With no answer from the
+    model, a notification must not hold that work back. Then each asked rule
+    comes back suppressed, so History says why it did not run. When nothing
+    files the mail, the outage passes up and a later run asks again."""
+    if read is None:
+        return []
+    try:
+        return await ask_rule_match(read)
+    except LLMUnavailable:
+        if not filed:
+            raise
+        return [*read.decided, *(
+            {"rule": rule, "reason": "", "suppressed": UNANSWERED}
+            for rule in read.ask_rules)]
+
+
 async def _match_email_to_rule(
     db: Any, account_id: str, email: dict[str, str],
     *, message_id: str | None = None,
+    tells: bool = True,
 ) -> dict[str, Any] | None:
     """Return the first matching rule + reason, or None.
 
@@ -1585,10 +1665,15 @@ async def _match_email_to_rule(
     and :func:`ask_rule_match` on the ONE ``db`` of its caller, so it holds
     that session across the ask. It stays for the request paths (item 8).
     The rules job and the Reply Zero backfill run the two steps themselves.
+
+    With ``tells``, a mail that no other rule fits gives the first
+    :func:`runs_beside` rule that fits. A preview names it.
     """
     read = await read_rule_match(
         db, account_id, email, multi_rule=False, message_id=message_id)
     matches = await ask_rule_match(read)
+    if tells and not matches:
+        matches = await ask_tells(await read_tells(db, read))
     return matches[0] if matches else None
 
 
@@ -1658,13 +1743,19 @@ async def classify_matches(
         matches = await _match_email_to_rules_multi(
             db, account_id, email, message_id=message_id)
     else:
-        m = await _match_email_to_rule(db, account_id, email, message_id=message_id)
+        m = await _match_email_to_rule(
+            db, account_id, email, message_id=message_id, tells=False)
         matches = [m] if m else []
     if not resolve:
         return matches
+    # ``has_tells`` True: this path did not keep the read of the match, so ask.
+    tells = await ask_tells(await read_tells(db, MatchRead(
+        account_id=account_id, email=email, message_id=message_id, has_tells=True,
+        acting=True)),
+        filed=bool(matches))
     resolved = await resolve_conversation_status_matches(
         db, account_id, message_row, matches, provider=provider, first=first)
-    return resolved or []
+    return [*(resolved or []), *tells]
 
 
 # ── The split form of classify_matches (WS-17 EM-T4a-2 PR-B1) ───────────────
@@ -1691,6 +1782,8 @@ class ClassifyRead:
     first: Any = None
     resolve: bool = True
     conversation: bool = False
+    #: The read of the :func:`runs_beside` rules, or None (task 6997).
+    tells: MatchRead | None = None
 
 
 async def read_classification(
@@ -1727,13 +1820,14 @@ async def read_classification(
     match = await read_rule_match(
         db, account_id, email, multi_rule=multi_rule,
         message_id=str(row_id) if row_id is not None else None,
-        bound_blank=resolve)
+        bound_blank=resolve, acting=resolve)
     conversation = bool(
         resolve and thread_id
         and decide_features.mode_for("email.thread_status") != "on"
         and await _thread_is_conversation(db, account_id, thread_id))
     return ClassifyRead(match=match, first=first, resolve=resolve,
-                        conversation=conversation)
+                        conversation=conversation,
+                        tells=await read_tells(db, match))
 
 
 async def resolve_classification(

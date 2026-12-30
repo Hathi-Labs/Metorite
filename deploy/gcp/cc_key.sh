@@ -90,6 +90,17 @@ case "${signup:-off}" in
   off) CC_KEY_CAPS="${CC_KEY_CAPS:-$CC_KEY_BASE_CAPS}" ;;
   *) fail "aroh-self-signup must be on or off" ;;
 esac
+# `door_redeem` (OPC-ID-6, task 6975) lets the gateway use the ticket of an
+# operator act. The key has it ONLY while aroh-operator-ticket is not off, so a
+# release never widens the key by itself. check-key counts a key with an unasked
+# door_redeem as absent, as it does for provision.
+ticket="$(md_key instance/attributes/aroh-operator-ticket)" || exit 1
+case "${ticket:-off}" in
+  report|require) CC_KEY_CAPS="$CC_KEY_CAPS,door_redeem" ;;
+  # Any other word gives nothing. A stop here would drop the AI arm of the box,
+  # and render_env.sh already stops the release for a wrong word.
+  *) ;;
+esac
 label="$(deployment_label)" || exit 1
 key_org="$(md_key instance/attributes/aroh-cc-key-org)" || exit 1
 case "${key_org:-none}" in
@@ -117,7 +128,7 @@ api_url="$(val API_URL "$AROH_ETC/stack.conf")"
 tool() {
   # shellcheck disable=SC2016  # $1, $2 and the names expand in the acb shell
   as_acb timeout -k 10 300 bash -c '. "$2"
-    export_names "$1/apps/services/customer_console/.env" CUSTOMER_CONSOLE_DATABASE_URL PGSSLROOTCERT
+    export_names "$1/apps/services/customer_console/.env" CUSTOMER_CONSOLE_DATABASE_URL PGSSLROOTCERT CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS
     export_names "$1/.env" PGHOST PGPORT PGUSER PGPASSWORD PGSSLMODE PGSSLROOTCERT POSTGRES_DB
     export PGCONNECT_TIMEOUT=10
     app="$1"; shift 2

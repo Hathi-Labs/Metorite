@@ -676,6 +676,24 @@ def test_a_busy_smoke_says_so(box, monkeypatch, capsys):
     assert "SMOKE NOT RUN" in capsys.readouterr().err
 
 
+def test_a_skipped_smoke_is_never_a_pass(box, monkeypatch, capsys):
+    """Task 6936: the flip printed "the smoke passed" when no model turn ran."""
+    monkeypatch.setattr(ff, "run_smoke", lambda app: ff.SMOKE_SKIPPED)
+    (box.app / "deploy").mkdir()
+    (box.app / "deploy/smoke_chat.sh").write_text("exit 0\n")
+    box.root.write_text(box.root.read_text() + "SMOKE_CHAT_TURN=1\n")
+    box.reload_line("flags.reloaded applied=['TOOL_PACKS_ORGS']")
+    assert flip("TOOL_PACKS_ORGS", "--add", ORG2, "--task", "1") == 4
+    got = capsys.readouterr()
+    assert "SMOKE SKIPPED: no model turn ran" in got.err and "SMOKE FAILED" not in got.err
+    assert "the smoke passed" not in got.out
+
+
+def test_the_skip_code_is_the_one_of_the_turn_module():
+    src = (Path(ff.__file__).with_name("smoke_chat_turn.py")).read_text(encoding="utf-8")
+    assert f"\nSKIPPED = {ff.SMOKE_SKIPPED}\n" in src
+
+
 def test_the_flip_writes_the_lock_holder_line(box):
     box.reload_line("flags.reloaded applied=['TOOL_PACKS_ORGS']")
     assert flip("TOOL_PACKS_ORGS", "--add", ORG2, "--task", "4086", "--no-smoke") == 0
@@ -803,6 +821,15 @@ def test_star_passes_the_signup_guard_while_signup_is_off(box, key):
 def test_org_ids_pass_the_signup_guard_while_signup_is_on(box):
     box.root.write_text(box.root.read_text() + "SELF_SERVE_SIGNUP_ENABLED=true\n")
     ff.check_star(box.app, "COMPUTE_RUN_ORGS", [ORG1])
+
+
+def test_each_probe_names_a_real_reader_of_a_real_flag():
+    from acb_common import flag_registry as fr
+
+    assert "WORKFLOW_HTTP_ALLOWLIST_ORGS" in ff.READER_PROBES  # FO-62a (task 4476)
+    assert {k.lower() for k in ff.READER_PROBES} <= set(fr.FlagRegistry.model_fields)
+    for mod, fn, _ in ff.READER_PROBES.values():
+        assert callable(getattr(importlib.import_module(mod), fn)), (mod, fn)
 
 
 def test_the_proof_asks_the_reader_and_fails_when_the_listed_org_is_off(monkeypatch, tmp_path):

@@ -32,6 +32,10 @@
  * also carries the Box badge, the expiry colour, the new-address mark and
  * Rotate, Rotate now and Revoke. `BoxConnect.tsx` draws those parts.
  *
+ * A machine that runs agents has two box tokens, and the member sees one row
+ * for it (FORGE-8d-3, `MachinePair.tsx`). The rules are in
+ * `../lib/machinePair.ts`. The list of part 3 keeps two rows.
+ *
  * The connect card also holds the entry "Run agents on this machine"
  * (FORGE-8d-1, `RunAgentsHere.tsx`), only while four switches are on.
  *
@@ -61,16 +65,41 @@ import { RunAgentsRow } from "./RunAgentsHere";
 import WaitingRequests from "./WaitingRequests";
 import { AGENT_SETUP_TEXT } from "../lib/agentSetupText";
 import { BoxBadges, BoxTokenModal, ConnectBoxButton, NewAddressMark, RevokeAllBoxes } from "./BoxConnect";
+import { NewTokensDialog, PairTokens } from "./MachinePair";
 
 import {
   ROTATE_NOW_TIP,
   ROTATE_TIP,
   isBox,
   lastUsedLabel,
-  rotateBoxToken,
   showRevokeAll,
   type IssuedBoxToken,
 } from "../lib/box";
+import {
+  ROTATE_BOTH_NOW_TIP,
+  ROTATE_BOTH_TIP,
+  TOKEN_LABEL,
+  freeLock,
+  idsOf,
+  listItems,
+  lostWords,
+  machineName,
+  machinePairs,
+  machineRevokeCopy,
+  machineRow,
+  retryRunner,
+  rotateOne,
+  revokePair,
+  rotatePair,
+  runnerAlone,
+  takeLock,
+  tokenRevokeCopy,
+  twinNote,
+  type MachineRows,
+  type NewTokens,
+  type RevokeResult,
+  type TokenKind,
+} from "../lib/machinePair";
 import {
   AGENT_ACCESS_KEY,
   AGENT_CAN,
@@ -120,7 +149,7 @@ function useCopy(): (text: string, what: string) => void {
 
 // ── 1. The connect card ────────────────────────────────────────────────────
 
-function ConnectCard({ onBoxMade, quickStart }: { onBoxMade: () => void; quickStart: boolean }) {
+function ConnectCard({ onBoxMade }: { onBoxMade: () => void }) {
   const copy = useCopy();
   const { access } = useAccess();
   const clients = useMemo(() => agentClients(access.organization?.slug), [access.organization?.slug]);
@@ -209,7 +238,6 @@ function ConnectCard({ onBoxMade, quickStart }: { onBoxMade: () => void; quickSt
         </div>
       </div>
 
-      <RunAgentsRow quickStart={quickStart} onMade={onBoxMade} />
       <div
         data-testid="agents-box-connect"
         className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4"
@@ -364,7 +392,11 @@ export function AgentRow({
   onChanged,
   onRotate,
   rotatingId,
+  rotateOff = false,
+  pair,
+  onRevokeToken,
 }: {
+  /** With `pair`, the row that stands for the machine (`machineRow`). Its id is of the box token. */
   row: AgentConnection;
   showMember: boolean;
   /** The id whose rotation runs. Its Rotate buttons stay off until it ends. */
@@ -374,6 +406,12 @@ export function AgentRow({
   onChanged?: (row: AgentConnection) => void;
   /** Own box rows only: the gateway rotates the member's own box and no other. */
   onRotate?: (row: AgentConnection, now: boolean) => void;
+  /** Another rotation runs, so this one waits. Two results would want one dialog. */
+  rotateOff?: boolean;
+  /** FORGE-8d-3: the two tokens of a machine. Rotate and Revoke are then of both. */
+  pair?: MachineRows;
+  /** The Revoke of one of the two. */
+  onRevokeToken?: (row: AgentConnection, kind: TokenKind) => void;
 }) {
   const host = agentHost(row);
   const claim = agentClaim(row);
@@ -442,11 +480,11 @@ export function AgentRow({
               variant="secondary"
               size="sm"
               icon="RefreshCw"
-              title={ROTATE_TIP}
+              title={pair ? ROTATE_BOTH_TIP : ROTATE_TIP}
               onClick={() => onRotate(row, false)}
               loading={rotatingNow}
-              disabled={rotatingNow}
-              aria-label={`Rotate the token of ${host}`}
+              disabled={rotatingNow || rotateOff}
+              aria-label={`Rotate ${pair ? "both tokens" : "the token"} of ${host}`}
             >
               Rotate
             </Button>
@@ -454,10 +492,10 @@ export function AgentRow({
               variant="secondary"
               size="sm"
               icon="RefreshCw"
-              title={ROTATE_NOW_TIP}
+              title={pair ? ROTATE_BOTH_NOW_TIP : ROTATE_NOW_TIP}
               onClick={() => onRotate(row, true)}
-              disabled={rotatingNow}
-              aria-label={`Rotate the token of ${host} now`}
+              disabled={rotatingNow || rotateOff}
+              aria-label={`Rotate ${pair ? "both tokens" : "the token"} of ${host} now`}
             >
               Rotate now
             </Button>
@@ -484,11 +522,25 @@ export function AgentRow({
           }}
         />
       ) : null}
+      {pair && onRevokeToken ? <PairTokens pair={pair} onRevoke={onRevokeToken} /> : null}
     </li>
   );
 }
 
-function AgentList({
+/** What a row of a machine does. Absent on the list of the organization. */
+export interface PairActs {
+  pairs: readonly MachineRows[];
+  gone: ReadonlySet<string>;
+  /** P13: a runner token of a machine, with no pair. */
+  alone: (row: AgentConnection) => boolean;
+  onRevoke: (pair: MachineRows) => void;
+  onRotate: (pair: MachineRows, now: boolean) => void;
+  onRevokeToken: (row: AgentConnection, kind: TokenKind) => void;
+}
+
+const NONE: ReadonlySet<string> = new Set();
+
+export function AgentList({
   title,
   testId,
   rows,
@@ -502,6 +554,7 @@ function AgentList({
   onRotate,
   rotatingId,
   headerAction,
+  machines,
 }: {
   title: string;
   testId: string;
@@ -516,6 +569,7 @@ function AgentList({
   onRotate?: (row: AgentConnection, now: boolean) => void;
   rotatingId?: string | null;
   headerAction?: ReactNode;
+  machines?: PairActs;
 }) {
   const headingId = `${testId}-title`;
   return (
@@ -536,17 +590,33 @@ function AgentList({
         <EmptyState icon="Bot" message={empty.message} hint={empty.hint} />
       ) : (
         <ul className="flex flex-col gap-2">
-          {rows.map((row) => (
-            <AgentRow
-              key={row.id}
-              row={row}
-              showMember={showMember}
-              onRevoke={onRevoke}
-              onChanged={onChanged}
-              onRotate={onRotate}
-              rotatingId={rotatingId}
-            />
-          ))}
+          {listItems(rows, machines?.pairs ?? [], machines?.gone ?? NONE).map((item) =>
+            "pair" in item ? (
+              <AgentRow
+                key={item.pair.agent.id}
+                row={machineRow(item.pair)}
+                pair={item.pair}
+                showMember={showMember}
+                onRevoke={() => machines!.onRevoke(item.pair)}
+                // P3: no `onChanged`, so no "Change access". The gateway refuses the id of a box.
+                onRotate={(_, now) => machines!.onRotate(item.pair, now)}
+                rotatingId={rotatingId}
+                rotateOff={!!rotatingId}
+                onRevokeToken={machines!.onRevokeToken}
+              />
+            ) : (
+              <AgentRow
+                key={item.row.id}
+                row={item.row}
+                showMember={showMember}
+                onRevoke={onRevoke}
+                onChanged={onChanged}
+                onRotate={onRotate}
+                rotatingId={rotatingId}
+                rotateOff={!!rotatingId && machines?.alone(item.row) === true}
+              />
+            ),
+          )}
         </ul>
       )}
     </section>
@@ -561,10 +631,17 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
   const org = useCachedResource(canManageOrg ? ORG_AGENTS_KEY : null, listOrg);
   // Ids revoked here. Their rows go at once, before the lists read again.
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
-  const [asking, setAsking] = useState<{ row: AgentConnection; admin: boolean } | null>(null);
+  // `kind` names one token of a machine (FORGE-8d-3). Absent: a row as before.
+  const [asking, setAsking] = useState<{ row: AgentConnection; admin: boolean; kind?: TokenKind } | null>(null);
   const [busy, setBusy] = useState(false);
   // Rotate now kills the old token at once, so it asks first.
   const [rotating, setRotating] = useState<AgentConnection | null>(null);
+  // FORGE-8d-3: the same questions for both tokens of a machine. `last` is the
+  // answer of the press before, so the next press goes on with the token left.
+  const [rotatingPair, setRotatingPair] = useState<MachineRows | null>(null);
+  const [askingPair, setAskingPair] = useState<{ pair: MachineRows; last: RevokeResult | null } | null>(null);
+  // The new tokens of a machine. They live in this state until the dialog closes.
+  const [newTokens, setNewTokens] = useState<NewTokens | null>(null);
   // The new token of a rotation. It lives in this state until the dialog closes.
   const [issued, setIssued] = useState<IssuedBoxToken | null>(null);
   // Whether the token of the panel came from Rotate now. The panel words follow it.
@@ -574,28 +651,52 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
   // the token that the first one made.
   const [rotatingId, setRotatingId] = useState<string | null>(null);
   const rotateLock = useRef<Set<string>>(new Set());
+  // The ids whose last rotation got no answer (P10). The next rotation of one
+  // stops the token on the machine, so its dialog must not say "24 hours".
+  const lostIds = useRef<Set<string>>(new Set());
 
   const off = mine.data === null;
   const changeAccess = mine.data?.changeAccess === true;
   const cloudPlaces = mine.data?.cloudPlaces;
   const copyText = useCopy();
-  const copy = asking ? revokeCopy(asking.row, asking.admin) : null;
+  const copy = asking ? (asking.kind ? tokenRevokeCopy(asking.kind) : revokeCopy(asking.row, asking.admin)) : null;
+  // Off with `FORGE_ORGS`: then there is no pair, and each row is as before.
+  const quickStart = mine.data?.quickStart === true;
+  const pairs = useMemo(() => machinePairs(mine.data?.connections ?? [], quickStart), [mine.data?.connections, quickStart]);
+  const pairCopy = machineRevokeCopy(askingPair?.last?.half === true);
 
   async function rotate(row: AgentConnection, now: boolean): Promise<void> {
     if (rotateLock.current.has(row.id)) return;
+    // P13: the Foreman takes this token with its own command, never with the box script.
+    const alone = runnerAlone(row, pairs, quickStart);
+    // Its dialog is the one of a pair, and it holds the tokens of one rotation.
+    if (alone && rotateLock.current.size > 0) return;
     rotateLock.current.add(row.id);
     setRotatingId(row.id);
     setBusy(true);
-    let result: Awaited<ReturnType<typeof rotateBoxToken>>;
+    let rotated: Awaited<ReturnType<typeof rotateOne>>;
     try {
-      result = await rotateBoxToken(row.id, { now });
+      rotated = await rotateOne(row.id, now, lostIds.current);
     } finally {
       rotateLock.current.delete(row.id);
       setRotatingId(null);
       setBusy(false);
       setRotating(null);
     }
-    if (result.ok) {
+    const { out: outcome, late } = rotated;
+    const { result } = outcome;
+    if (result.ok && alone) {
+      setNewTokens({
+        name: agentHost(row),
+        now,
+        agent: null,
+        runner: result.value,
+        ids: null,
+        trouble: null,
+        late: late ? ["runner"] : [],
+      });
+      invalidate(AGENTS_KEY_PREFIX);
+    } else if (result.ok) {
       setIssuedNow(now);
       setIssued(result.value);
       invalidate(AGENTS_KEY_PREFIX);
@@ -603,9 +704,83 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
       toast.show({
         key: `agents:rotate:${row.id}`,
         variant: "error",
-        title: "The token was not rotated",
+        title: alone && outcome.lost ? "No new token came" : "The token was not rotated",
+        description: alone && outcome.lost ? lostWords("runner", now, "A new Rotate") : result.message,
+      });
+    }
+  }
+
+  /** Rotate both tokens of a machine. The lock holds both ids, so no other rotation of one runs beside it. */
+  async function rotateBoth(pair: MachineRows, now: boolean): Promise<void> {
+    const ids = Object.values(idsOf(pair));
+    if (rotateLock.current.size > 0 || !takeLock(rotateLock.current, ids)) return;
+    setRotatingId(pair.agent.id);
+    setBusy(true);
+    let result: Awaited<ReturnType<typeof rotatePair>>;
+    try {
+      result = await rotatePair(pair, now, lostIds.current);
+    } finally {
+      freeLock(rotateLock.current, ids);
+      setRotatingId(null);
+      setBusy(false);
+      setRotatingPair(null);
+    }
+    // A failed read or a list that changed is news too, so the list reads again on each end.
+    invalidate(AGENTS_KEY_PREFIX);
+    if (result.ok) {
+      setNewTokens(result.tokens);
+    } else {
+      toast.show({
+        key: `agents:rotate:${pair.agent.id}`,
+        variant: "error",
+        title: "No new token came",
         description: result.message,
       });
+    }
+  }
+
+  /** "Try again" in the dialog of the new tokens: the runner token only. */
+  async function retryRotate(held: NewTokens): Promise<NewTokens> {
+    const ids = held.ids ? Object.values(held.ids) : [];
+    if (!takeLock(rotateLock.current, ids)) return held;
+    try {
+      return await retryRunner(held, lostIds.current);
+    } finally {
+      freeLock(rotateLock.current, ids);
+      invalidate(AGENTS_KEY_PREFIX);
+    }
+  }
+
+  function askRotateBoth(pair: MachineRows, now: boolean): void {
+    if (now) setRotatingPair(pair);
+    else void rotateBoth(pair, false);
+  }
+
+  /** Revoke both tokens of a machine. The dialog stays open until both are off, and it says what is left. */
+  async function confirmRevokePair(): Promise<void> {
+    if (!askingPair) return;
+    const { pair } = askingPair;
+    const ids = Object.values(idsOf(pair));
+    if (!takeLock(rotateLock.current, ids)) return;
+    setBusy(true);
+    try {
+      const last = await revokePair(idsOf(pair), askingPair.last);
+      setGone((prev) => new Set([...prev, ...last.off]));
+      invalidate(AGENTS_KEY_PREFIX);
+      if (last.done) {
+        setAskingPair(null);
+        toast.show({
+          key: `agents:revoke:${pair.agent.id}`,
+          variant: "success",
+          title: "Machine revoked",
+          description: `${machineName(pair)}. Both tokens are off.`,
+        });
+      } else {
+        setAskingPair({ pair, last });
+      }
+    } finally {
+      freeLock(rotateLock.current, ids);
+      setBusy(false);
     }
   }
 
@@ -616,7 +791,7 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
 
   async function confirmRevoke(): Promise<void> {
     if (!asking) return;
-    const { row, admin } = asking;
+    const { row, admin, kind } = asking;
     setBusy(true);
     try {
       const outcome = await revoke(row.id, admin);
@@ -625,7 +800,11 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
       toast.show({
         key: `agents:revoke:${row.id}`,
         variant: "success",
-        title: outcome === "revoked" ? "Agent revoked" : "That agent was already disconnected",
+        title: kind
+          ? `${TOKEN_LABEL[kind]} revoked`
+          : outcome === "revoked"
+            ? "Agent revoked"
+            : "That agent was already disconnected",
         description: agentHost(row),
       });
       invalidate(AGENTS_KEY_PREFIX);
@@ -633,7 +812,7 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
       toast.show({
         key: `agents:revoke:${row.id}`,
         variant: "error",
-        title: "The agent was not revoked",
+        title: kind ? `The ${TOKEN_LABEL[kind].toLowerCase()} was not revoked` : "The agent was not revoked",
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -663,7 +842,11 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
   return (
     <div data-testid="agents-view" className="flex flex-1 flex-col gap-6 overflow-y-auto p-4 sm:p-6">
       {off ? null : (
-        <ConnectCard onBoxMade={() => invalidate(AGENTS_KEY_PREFIX)} quickStart={mine.data?.quickStart === true} />
+        <ConnectCard onBoxMade={() => invalidate(AGENTS_KEY_PREFIX)} />
+      )}
+
+      {off ? null : (
+        <RunAgentsRow quickStart={mine.data?.quickStart === true} onMade={() => invalidate(AGENTS_KEY_PREFIX)} />
       )}
 
       {off ? null : <DeleteSwitchCard />}
@@ -684,6 +867,14 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
         onChanged={changeAccess ? changed : undefined}
         onRotate={askRotate}
         rotatingId={rotatingId}
+        machines={{
+          pairs,
+          gone,
+          alone: (row) => runnerAlone(row, pairs, quickStart),
+          onRevoke: (pair) => setAskingPair({ pair, last: null }),
+          onRotate: askRotateBoth,
+          onRevokeToken: (row, kind) => setAsking({ row, admin: false, kind }),
+        }}
       />
 
       {cloudPlaces ? <ClaudeCloudPlace places={cloudPlaces} onCopy={copyText} /> : null}
@@ -719,6 +910,7 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
       {off ? null : <WaitingRequests />}
 
       <BoxTokenModal issued={issued} onClose={() => setIssued(null)} now={issuedNow} />
+      <NewTokensDialog tokens={newTokens} onClose={() => setNewTokens(null)} onRetry={retryRotate} />
 
       <ConfirmDialog
         open={rotating !== null}
@@ -734,10 +926,43 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
       />
 
       <ConfirmDialog
+        open={rotatingPair !== null}
+        title="Rotate now?"
+        subject={rotatingPair ? machineName(rotatingPair) : null}
+        body="Both old tokens stop at once. No agent starts on this machine until you give it both new tokens."
+        confirmLabel="Rotate now"
+        confirmVariant="destructive"
+        icon="RefreshCw"
+        busy={busy}
+        onConfirm={() => (rotatingPair ? void rotateBoth(rotatingPair, true) : undefined)}
+        onCancel={() => (busy ? undefined : setRotatingPair(null))}
+      />
+
+      <ConfirmDialog
+        open={askingPair !== null}
+        title={pairCopy.title}
+        subject={askingPair ? machineName(askingPair.pair) : null}
+        body={pairCopy.body}
+        confirmLabel={askingPair?.last ? "Try again" : "Revoke"}
+        confirmVariant="destructive"
+        icon="Unplug"
+        busy={busy}
+        onConfirm={() => void confirmRevokePair()}
+        onCancel={() => (busy ? undefined : setAskingPair(null))}
+      >
+        {askingPair?.last?.message ? (
+          <p data-testid="pair-revoke-trouble" role="alert" className="text-xs text-destructive">
+            {askingPair.last.message}
+          </p>
+        ) : null}
+      </ConfirmDialog>
+
+      <ConfirmDialog
         open={asking !== null}
         title={copy?.title ?? ""}
         subject={asking ? agentHost(asking.row) : null}
         body={copy?.body ?? ""}
+        note={asking?.admin ? twinNote(asking.row, shownRows(org.data, gone), quickStart) : null}
         confirmLabel="Revoke"
         confirmVariant="destructive"
         icon="Unplug"
