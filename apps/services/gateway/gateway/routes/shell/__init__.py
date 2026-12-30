@@ -7,7 +7,8 @@ it, `needs` adds the needs feed (§7.2), `feed` adds My Day's feed
 `feed_measure` adds the measure read of `decide` (§10.9 item 10). `item_chat`
 adds the door to the one chat of an item (`proactive_reach.md` §19.1). `open_item`
 adds the door of a link in a Reach message (§9.4). `manifest`
-adds the resolved shell manifest (`package_host.md` §5.2). `setup` adds the setup steps of the member (`onboarding.md` §7.1). `waiting` adds the
+adds the resolved shell manifest (`package_host.md` §5.2). `setup` adds the setup steps of the member (`onboarding.md` §7.1)
+and the setup list of the company (`personalization.md` §18.15). `waiting` adds the
 read seam of "Waiting" (`waiting_on_me.md` §7.3). `package_host.shell_layout`
 adds the org default of the layout (`package_host.md` §9.1). Importing `intent`,
 `manifest`, `needs`, `feed`, `prefs`, `state`, `feed_measure` and `waiting` is

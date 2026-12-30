@@ -56,6 +56,7 @@ from tests.unit.test_chat_write_under_rls import (  # noqa: F401
     _ALICE,
     _CAROL,
     _user,
+    async_app_db,
     graph_as_app,
     members,
 )
@@ -379,6 +380,7 @@ def test_the_refusal_still_guards_a_clone_root(disk) -> None:
 
 
 @_DB_GATE
+@pytest.mark.usefixtures("async_app_db")
 def test_a_personal_agent_session_can_still_be_changed(graph_as_app, disk, roots, workspace_client):  # noqa: F811
     a = graph_as_app.org_a
     sid = _seed_session(graph_as_app, a, _ALICE, None, agent=_P)

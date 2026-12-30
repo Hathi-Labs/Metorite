@@ -40,7 +40,8 @@ import { CLAUDE_CODE_URL } from "./agentReach";
 import type { AgentRun } from "./agentRuns";
 import { agentRunsApi } from "./api";
 import { ADD_PLACE_HREF } from "./askAgent";
-import { cloudPrompt, handOff, stopNote } from "./cloudHandoff";
+import { cloudPrompt,
+  waitingPrompt, handOff, stopNote } from "./cloudHandoff";
 
 const TASK = "11111111-2222-4333-8444-555555555555";
 const ORG = "99999999-2222-4333-8444-555555555555";
@@ -254,5 +255,15 @@ describe("the Stop dialog", () => {
     expect(stopNote({ agent_host_kind: "server" }, "Claude Code", true, true)).toBeNull();
     expect(stopNote({ agent_host_kind: null }, "Claude Code", true, true)).toBeNull();
     expect(stopNote(cloud, "Claude Code", true, false)).toBeNull();
+  });
+});
+
+describe("the prompt of a request that waits (task 7309)", () => {
+  it("names the task and the session, and holds no text of another person", () => {
+    const text = waitingPrompt({ id: "t-1", number: 42, org: "o-1" }, "r-9", "https://app.test");
+    expect(text).toContain("task #42");
+    expect(text).toContain('claim_task with task_id "t-1"');
+    expect(text).toContain('get_agent_run with run_id "r-9"');
+    expect(text).toContain("https://app.test/projects?task=t-1");
   });
 });

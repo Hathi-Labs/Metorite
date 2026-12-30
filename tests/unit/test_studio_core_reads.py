@@ -21,7 +21,9 @@ from acb_common.env_guard import PLATFORM_ENV_NAMES
 from acb_common.studio_manifest import OutsideReads, outside_reads, parse_uses
 from acb_skills import studio_tools as st
 from gateway.routes.agent_apps import args_schema
+from gateway.routes.crm.core import ContactModel, DealModel, LeadModel, OrganizationModel
 from gateway.routes.crm.core import ListResponse as CrmListResponse
+from gateway.routes.projects.core import TaskModel
 from gateway.routes.projects.tasks import TaskListResponse
 from gateway.routes.studio import actions, door_op, invoke, skills
 
@@ -309,3 +311,49 @@ def test_the_page_holds_the_same_ten_reads():
     listed = re.search(r"CORE_READS: readonly string\[\] = \[(.*?)\];", src, re.DOTALL)
     assert listed is not None
     assert sorted(re.findall(r'"([^"]+)"', listed.group(1))) == sorted(EXPECTED)
+
+
+# ── BRAIN-8b-2: the columns of a table view ──
+
+
+#: The columns that the model of the answer does not name. ``attach_status_category``
+#: writes the one here on each row of the task list.
+_STAMPED = {"projects.list_tasks": {"status_category"}}
+_MODELS = {"crm.list_leads": LeadModel, "crm.list_deals": DealModel, "crm.list_contacts": ContactModel,
+           "crm.list_organizations": OrganizationModel, "projects.list_tasks": TaskModel}
+
+
+def test_each_list_and_no_get_names_its_columns():
+    assert set(m.STUDIO_LIST_COLUMNS) == {u for u in EXPECTED if ".list_" in u} == set(_MODELS)
+
+
+@pytest.mark.parametrize("uses", sorted(_MODELS))
+def test_each_column_is_in_the_answer_and_none_is_private(uses):
+    """Mutation: add ``custom`` or ``company_id`` to a list."""
+    keys = {key for key, _, _ in m.STUDIO_LIST_COLUMNS[uses]}
+    assert keys - _STAMPED.get(uses, set()) <= set(_MODELS[uses].model_fields)
+    assert not {k for k in keys if k == "id" or k.endswith("_id") or "custom" in k or k == "description"}
+
+
+def test_the_page_holds_the_same_columns():
+    """``CORE_COLUMNS`` of ``coreColumns.ts`` is the twin of ``STUDIO_LIST_COLUMNS``: the
+    keys, the labels, the kinds and the order."""
+    src = (ROOT / "workbench/control_plane/src/lib/studio/coreColumns.ts").read_text(encoding="utf-8")
+    body = re.search(r"CORE_COLUMNS: [^=]+= \{\n(.*?)\n\};", src, re.DOTALL)
+    assert body is not None
+    page = {uses: tuple(re.findall(r'\["([^"]+)", "([^"]+)", "([^"]+)"\]', cols))
+            for uses, cols in re.findall(r'"([a-z]+\.[a-z_]+)": \[\n(.*?)\n  \]', body.group(1), re.DOTALL)}
+    assert page == dict(m.STUDIO_LIST_COLUMNS)
+
+
+@pytest.mark.parametrize("columns", [
+    (("name", "Deal", "text"), ("name", "Deal", "text")), (("name", "", "text"),),
+    (("name", "Deal", "json"),), (("Name!", "Deal", "text"),)])
+def test_a_bad_column_never_imports(columns):
+    with pytest.raises(ValueError, match="Studio column"):
+        base.Route("GET", "/x", "t", "A", studio_op="list_x", studio_title="X", studio_columns=columns)
+
+
+def test_columns_need_a_studio_read():
+    with pytest.raises(ValueError, match="studio_op"):
+        base.Route("GET", "/x", "t", "A", studio_columns=(("name", "Deal", "text"),))

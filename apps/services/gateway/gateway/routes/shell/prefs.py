@@ -253,10 +253,11 @@ SETUP_MAX_SKIPPED = 20
 
 
 def setup_step_ids() -> frozenset[str]:
-    """The ids of the setup steps: the rows of ``setup_status.REGISTRY``."""
-    from gateway.setup_status import REGISTRY
+    """The ids of the setup steps of a member: the ``start`` rows of
+    ``setup_status.REGISTRY``. A company row has its own store (SH-12)."""
+    from gateway.setup_status import START, rows_of
 
-    return frozenset(s.id for s in REGISTRY)
+    return frozenset(s.id for s in rows_of(START))
 
 
 def _setup_time(key: str, value: Any) -> str | None:

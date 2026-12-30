@@ -290,6 +290,8 @@ def test_r8_whatsapp_follows_the_owner_rule_of_the_push(mail, monkeypatch, share
     from gateway.reach import requests
 
     monkeypatch.setattr(requests, "reach_status", AsyncMock(return_value=(True, True)))
+    # The yes of WN-1. A yes does not open a shared mailbox.
+    monkeypatch.setattr(requests, "may_nudge", AsyncMock(return_value=True))
     monkeypatch.setattr(runner, "_rules_job_mailbox", AsyncMock(
         return_value=SimpleNamespace(provider=AsyncMock(), keep=AsyncMock())))
     _rule_row(mail, "Tell me", "NOTIFY_ME", "urgent")
