@@ -1533,7 +1533,7 @@ WN-2 waits on WN-1, WN-3 waits on WN-2, and WN-8 waits on WB-3 (task 2654). A
 fence with the word "new" is advisory until its slice builds it.
 
 **As built (WN-6, task 7157, dark behind `WHATSAPP_TEAM_INVITE_ORGS`).** Migration
-896 adds `whatsapp_invited_at` and `whatsapp_invited_by` to `app_user`.
+907 adds `whatsapp_invited_at` and `whatsapp_invited_by` to `app_user`.
 
 - **Two ways in.** The Members page, and the chat tools `whatsapp_team` and
   `invite_to_whatsapp`. The chat shows one card, and it sends exactly the list of
