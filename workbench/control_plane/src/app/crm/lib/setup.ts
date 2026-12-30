@@ -243,6 +243,22 @@ export const COUNT_LABELS: ReadonlyArray<readonly [string, string]> = [
   ["module_records", "Other Zoho records"],
 ];
 
+/** One of each kind, in a sentence. The labels above name many. */
+const ONE: Record<string, string> = {
+  leads: "lead",
+  contacts: "contact",
+  organizations: "company",
+  deals: "deal",
+  quotes: "quote",
+  activities: "activity",
+  module_records: "other Zoho record",
+};
+
+/** The kind of a count in a sentence: "1 quote", "2 quotes". */
+export function countNoun(line: { key: string; label: string; count: number }): string {
+  return (line.count === 1 && ONE[line.key]) || line.label.toLowerCase();
+}
+
 export const SALESFORCE_KEY = "salesforce_records";
 
 /**
