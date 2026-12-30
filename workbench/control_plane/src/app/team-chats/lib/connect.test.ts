@@ -12,6 +12,7 @@ import {
   cancelWhatsApp,
   connectWhatsApp,
   disconnectWhatsApp,
+  setWhatsAppTeam,
   linkWhatsAppGroup,
   readWhatsApp,
   readWhatsAppGroups,
@@ -23,6 +24,7 @@ import {
   NO_READER_LINE,
   POLL_MS,
   RISK_WORDS,
+  TEAM_WORDS,
   entryLabel,
   entryShows,
   groupSize,
@@ -33,6 +35,7 @@ import {
   mayStart,
   pickNotice,
   polls,
+  riskWords,
   qrChanged,
   screenOf,
   stateLine,
@@ -40,6 +43,7 @@ import {
   stateTone,
   allReaders,
   stayingReaders,
+  teamLine,
 } from "./connect";
 import { ERROR_CODES, errorWords } from "./words";
 
@@ -139,6 +143,18 @@ describe("the words", () => {
     }
   });
 
+  it("say what the number does for the team, and only where the company can turn it on (WN-10)", () => {
+    expect(riskWords(null)).toEqual(RISK_WORDS);
+    expect(riskWords(status())).toEqual(RISK_WORDS);
+    expect(riskWords(status({ team: false })).at(-1)).toContain("only after you turn it on");
+    const all = TEAM_WORDS.join(" ");
+    for (const part of ["WhatsApp can block a number", "linked their phone and said yes", "never writes to a customer"]) {
+      expect(all).toContain(part);
+    }
+    expect(teamLine(false)).toMatch(/^Off\./);
+    expect(teamLine(true)).toContain("My Profile");
+  });
+
   it("say when messages may be missing, and the last message", () => {
     expect(holeLine({ from: at(11, 5), to: at(11, 5) }, NOW)).toMatch(/^Messages may be missing at 11 Dec, .+\.$/);
     expect(holeLine({ from: at(11, 5), to: at(11, 6, 30) }, NOW)).toMatch(
@@ -192,6 +208,8 @@ describe("the requests", () => {
     await unlinkWhatsAppGroup("1@g.us");
     answer = () => json(status());
     await disconnectWhatsApp();
+    await setWhatsAppTeam(true);
+    await setWhatsAppTeam(false);
     expect(calls.map((c) => `${c.init.method ?? "GET"} ${c.url}`)).toEqual([
       "GET /api/team-chats/whatsapp",
       "POST /api/team-chats/whatsapp/connect",
@@ -200,7 +218,11 @@ describe("the requests", () => {
       "POST /api/team-chats/whatsapp/link",
       "POST /api/team-chats/whatsapp/unlink",
       "POST /api/team-chats/whatsapp/disconnect",
+      "POST /api/team-chats/whatsapp/team",
+      "POST /api/team-chats/whatsapp/team",
     ]);
+    expect(JSON.parse(String(calls[7].init.body))).toEqual({ on: true, risk_read: true });
+    expect(JSON.parse(String(calls[8].init.body))).toEqual({ on: false });
     expect(JSON.parse(String(calls[1].init.body))).toEqual({ risk_read: true });
     expect(JSON.parse(String(calls[5].init.body))).toEqual({ group_id: "1@g.us" });
     expect(calls.every((c) => c.init.cache === "no-store")).toBe(true);

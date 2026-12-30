@@ -1316,6 +1316,11 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "that credential, and it goes only to the browser of the admin who scans it. No agent "
         "pairs a number (team_chats.md section 7.12.6).",
     ),
+    "POST /api/team-chats/whatsapp/team": (
+        "member-only",
+        "An admin reads that WhatsApp can block the number, ticks it, and lets the number "
+        "write to the team. No agent makes that choice (team_chats.md section 7.12.8).",
+    ),
     # ── Notes ──
     "GET /api/notes/meetings/{}/audio": (
         "download",
