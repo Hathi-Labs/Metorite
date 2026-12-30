@@ -371,18 +371,25 @@ describe("the files of an export (FILES-6b, team_chats.md §7.15.9)", () => {
   });
 
   it("shows the count to the eye, and speaks a quarter at a time", () => {
-    const html = renderToStaticMarkup(<Files run={{ done: 25, total: 80, waiting: false }} ended={null} />);
+    const html = renderToStaticMarkup(<Files run={{ done: 25, total: 80, waiting: false }} ended={null} heard />);
     expect(html).toContain("Files: 25 of 80");
     const status = html.slice(html.indexOf('role="status"'));
     expect(status).toContain("Files: 20 of 80");
     expect(status).not.toContain("Files: 25 of 80");
     expect(html).toContain("Keep this window open.");
     expect(html).not.toContain("Waiting to try again.");
-    expect(renderToStaticMarkup(<Files run={{ done: 25, total: 80, waiting: true }} ended={null} />)).toContain("Waiting to try again.");
+    expect(renderToStaticMarkup(<Files run={{ done: 25, total: 80, waiting: true }} ended={null} heard />)).toContain("Waiting to try again.");
+  });
+
+  it("the spoken region stands empty first, so a screen reader hears the start", () => {
+    const run = { done: 0, total: 80, waiting: false };
+    expect(renderToStaticMarkup(<Files run={run} ended={null} heard={false} />)).toMatch(/<div role="status"[^>]*><\/div>/);
+    expect(renderToStaticMarkup(<Files run={null} ended={["1 file came in."]} heard={false} />)).toMatch(/<div role="status"[^>]*><\/div>/);
+    expect(read("FileDialog.tsx")).toContain("<LiveFiles run={run} ended={ended} />");
   });
 
   it("speaks the end from the same region", () => {
-    const html = renderToStaticMarkup(<Files run={null} ended={["2 files came in.", "You stopped it."]} />);
+    const html = renderToStaticMarkup(<Files run={null} ended={["2 files came in.", "You stopped it."]} heard />);
     expect(html).toMatch(/role="status"[^>]*><p[^>]*>2 files came in\.<\/p><p[^>]*>You stopped it\.<\/p>/);
   });
 

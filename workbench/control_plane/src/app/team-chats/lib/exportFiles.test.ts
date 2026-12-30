@@ -112,7 +112,7 @@ describe("which file belongs to which message", () => {
   it("sends no file when two entries have the name, or two messages want it", async () => {
     const two = await go({ "a/x.jpg": "1", "b/x.jpg": "2" }, wants("x.jpg"));
     expect([two.sent.length, two.end.gone]).toEqual([0, 1]);
-    expect(two.lines).toEqual(["No photos or files came in.", "2 other files are here already, or have no clear place in a message."]);
+    expect(two.lines).toEqual(["No photos or files came in.", "2 other files are here already, or we cannot match them to a message that we keep."]);
     const both = await go({ "x.jpg": "1" }, wants("x.jpg", "x.jpg"));
     expect([both.sent.length, both.end.gone]).toEqual([0, 2]);
   });
@@ -154,11 +154,11 @@ describe("one file at a time", () => {
 
   it("one bad file does not stop the run", async () => {
     const { end, lines } = await go(three, list, (name) => (name === "b.jpg" ? "too_large" : name === "a.jpg" ? "no_file" : null));
-    expect([end.sent, end.large, end.gone, end.cause]).toEqual([1, 1, 1, null]);
+    expect([end.sent, end.large, end.refused, end.cause]).toEqual([1, 1, 1, null]);
     expect(lines).toEqual([
       "1 file came in.",
       "1 file is over 16 MB, so we left it out.",
-      "1 other file is here already, or has no clear place in a message.",
+      "The server did not take 1 file. Bring in the same file again to check.",
     ]);
   });
 
@@ -167,7 +167,7 @@ describe("one file at a time", () => {
     ["daily_cap", "Your company added many files today. 2 files are left. Bring in the same file again tomorrow."],
     ["signed_out", "You are signed out. 2 files are left. Sign in, and bring in the same file again."],
     ["not_allowed", "Only an admin can do this. 2 files are left. Ask an admin in your company."],
-    ["no_chat", "You cannot read this group any more. 2 files are left. Ask an admin to add you to it."],
+    ["no_chat", "You cannot open this group any more. 2 files are left. Ask an admin in your company."],
     ["off", "Team chats is not on for your company now. 2 files are left."],
   ])("%s ends the run at once, with its cause", async (code, line) => {
     const { sent, lines, waits } = await go(three, list, (name) => (name === "b.jpg" ? code : null));
@@ -175,28 +175,64 @@ describe("one file at a time", () => {
     expect(lines).toEqual(["1 file came in.", line]);
   });
 
-  it("store_failed gets two more tries, and then ends the run", async () => {
-    const { sent, end } = await go(three, list, () => "store_failed");
-    expect([sent.length, end.cause]).toEqual([3, "store_failed"]);
+  it("store_failed gets two more tries, and two such files in a row end the run", async () => {
+    const { sent, end, lines } = await go(three, list, () => "store_failed");
+    expect([sent.length, end.cause]).toEqual([6, "store_failed"]);
+    expect(lines).toEqual(["No photos or files came in.", "We could not save the next file. 3 files are left. Bring in the same file again later."]);
     expect((await go(three, list, (_, n) => (n < 3 ? "store_failed" : null))).end.sent).toBe(3);
+  });
+
+  it.each(["no_answer", "store_failed"])("one file with only %s goes aside, and the next ones come in", async (code) => {
+    const { sent, end, lines, waits } = await go(three, list, (name) => (name === "a.jpg" ? code : null));
+    const tries = code === "no_answer" ? LOST_TRIES : 3;
+    expect(sent.map((s) => s.name)).toEqual([...Array<string>(tries).fill("a.jpg"), "b.jpg", "c.jpg"]);
+    expect(waits).toHaveLength(tries - 1);
+    expect([end.sent, end.aside, end.others, end.cause]).toEqual([2, 1, 0, null]);
+    expect(lines).toEqual(["2 files came in.", "We could not finish 1 file. Bring in the same file again to try it once more."]);
+  });
+
+  it("two files aside that do not follow each other do not end the run, and the next wait is short again", async () => {
+    const { end, lines, waits } = await go(three, list, (name) => (name === "b.jpg" ? null : "no_answer"));
+    expect([end.sent, end.aside, end.cause]).toEqual([1, 2, null]);
+    expect(waits[LOST_TRIES - 1]).toBe(2000);
+    expect(lines.at(-1)).toBe("We could not finish 2 files. Bring in the same file again to try them once more.");
+  });
+
+  it("a file aside counts as left when another cause ends the run", async () => {
+    const { lines } = await go(three, list, (name) => (name === "a.jpg" ? "no_answer" : name === "b.jpg" ? null : "org_full"));
+    expect(lines).toEqual([
+      "1 file came in.",
+      "There is no more room for the files of your company. 2 files are left. Ask support for more room.",
+    ]);
   });
 
   it("a lost answer tries again, and a later no_file says that the file came in", async () => {
     const { end, lines } = await go({ "a.jpg": "a" }, wants("a.jpg"), (_, n) => (n === 1 ? "no_answer" : "no_file"));
-    expect([end.sent, end.gone, lines]).toEqual([1, 0, ["1 file came in."]]);
+    expect([end.sent, end.refused, lines]).toEqual([1, 0, ["1 file came in."]]);
   });
 
-  it("ends when no answer comes for a long time", async () => {
+  it("ends when two files in a row get no answer", async () => {
     const { sent, lines } = await go(three, list, () => "no_answer");
-    expect(sent).toHaveLength(LOST_TRIES);
+    expect(sent).toHaveLength(2 * LOST_TRIES);
     expect(lines).toEqual(["No photos or files came in.", "We got no answer. 3 files are left. Bring in the same file again later."]);
     expect((await go(three, list, () => "offline")).end.cause).toBe("offline");
   });
 
-  it("20 refusals in a row end the run, because the list is old", async () => {
+  it("20 refusals in a row end the run, and no line says that the files are here", async () => {
     const many = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`${i}.jpg`, "x"]));
-    const { sent, end } = await go(many, wants(...Object.keys(many)), () => "no_file");
+    const { sent, end, lines } = await go(many, wants(...Object.keys(many)), () => "no_file");
     expect([sent.length, end.cause]).toEqual([20, "not_wanted"]);
+    expect(lines).toEqual([
+      "No photos or files came in.",
+      "The server did not take these files. 30 files are left. Bring in the same file again to check.",
+    ]);
+  });
+
+  it("the flag goes off with fewer than 20 left: no line says that the files are here", async () => {
+    const { end, lines } = await go(three, list, (name) => (name === "a.jpg" ? null : "no_file"));
+    expect([end.sent, end.refused, end.others, end.cause]).toEqual([1, 2, 0, null]);
+    expect(lines).toEqual(["1 file came in.", "The server did not take 2 files. Bring in the same file again to check."]);
+    expect(lines.join()).not.toMatch(/here already/);
   });
 });
 
@@ -240,14 +276,14 @@ describe("Stop, and a closed window", () => {
 });
 
 describe("the words at the end", () => {
-  const none: RunEnd = { total: 0, sent: 0, large: 0, missing: 0, gone: 0, others: 0, more: false, cause: null };
+  const none: RunEnd = { total: 0, sent: 0, large: 0, missing: 0, gone: 0, refused: 0, aside: 0, others: 0, more: false, cause: null };
 
   it("counts what the server did not ask for, and does not say why", async () => {
     const { lines } = await go({ "a.jpg": "a", "b.jpg": "b", "s.webp": "s", "v.opus": "v", "c.vcf": "c" }, wants("a.jpg"));
-    expect(lines).toEqual(["1 file came in.", "1 other file is here already, or has no clear place in a message."]);
+    expect(lines).toEqual(["1 file came in.", "1 other file is here already, or we cannot match it to a message that we keep."]);
     expect((await go({ "a.jpg": "a" }, [])).lines).toEqual([
       "No new photos or files came in.",
-      "1 other file is here already, or has no clear place in a message.",
+      "1 other file is here already, or we cannot match it to a message that we keep.",
     ]);
   });
 
@@ -256,13 +292,12 @@ describe("the words at the end", () => {
     expect(lines).toEqual(["1 file came in.", "More files wait. Bring in the same file again tomorrow."]);
   });
 
-  it("never says that a file could not be placed", () => {
+  it("names both reasons of a file that nobody asked for", () => {
     const all = endLines({ ...none, total: 2009, sent: 1200, large: 3, missing: 2, gone: 4, others: 5 }).join("\n");
     expect(all).toBe(
       "1,200 files came in.\n3 files are over 16 MB, so we left them out.\n" +
-        "2 files are not in the zip, or we could not open them.\n5 other files are here already, or have no clear place in a message.",
+        "2 files are not in the zip, or we could not open them.\n5 other files are here already, or we cannot match them to a message that we keep.",
     );
-    expect(all).not.toMatch(/could not (?:be )?place|not placed/i);
   });
 
   it("speaks a few times only", () => {

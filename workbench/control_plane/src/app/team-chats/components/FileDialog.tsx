@@ -349,7 +349,7 @@ export default function FileDialog({
                   ) : null}
                 </div>
               </div>
-              {run || ended ? <Files run={run} ended={ended} /> : null}
+              {run || ended ? <LiveFiles run={run} ended={ended} /> : null}
               {adding ? <Notice text={groupNotice(result.readers, me, filesOn)} /> : null}
             </div>
           ) : null}
@@ -416,8 +416,20 @@ const LOST: ReadonlySet<string> = new Set(["signed_out", "not_allowed", "no_chat
 
 // ── The files of the zip (FILES-6b) ─────────────────────────────────────────
 
-/** The count while the files go, and then what came in. */
-export function Files({ run, ended }: { run: RunStep | null; ended: string[] | null }) {
+/** A screen reader hears a change of a region that is on the page already. So the region mounts empty. */
+const REGION_FIRST_MS = 100;
+
+function LiveFiles(props: { run: RunStep | null; ended: string[] | null }) {
+  const [heard, setHeard] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setHeard(true), REGION_FIRST_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return <Files {...props} heard={heard} />;
+}
+
+/** The count while the files go, and then what came in. `heard` is false while the spoken region is still empty. */
+export function Files({ run, ended, heard }: { run: RunStep | null; ended: string[] | null; heard: boolean }) {
   return (
     <div className="flex flex-col gap-1.5">
       {run ? (
@@ -437,8 +449,8 @@ export function Files({ run, ended }: { run: RunStep | null; ended: string[] | n
       ) : null}
       {/* One region for the start, the quarters and the end. It does not speak for each file. */}
       <div role="status" className="flex flex-col gap-1">
-        {run ? <span className="sr-only">{spokenCount(run)}</span> : null}
-        {run === null
+        {run && heard ? <span className="sr-only">{spokenCount(run)}</span> : null}
+        {run === null && heard
           ? ended?.map((line, i) => (
               <p key={line} className={i === 0 ? "text-sm text-foreground" : "text-xs text-muted-foreground"}>
                 {line}

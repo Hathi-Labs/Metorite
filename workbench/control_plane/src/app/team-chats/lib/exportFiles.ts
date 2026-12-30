@@ -11,8 +11,8 @@
  *
  * The end lines say only what the page knows. It knows what it sent and what
  * the server refused. It does NOT know why the server left a name out of its
- * list. So it never says that such a file could not be placed: it can be here
- * already.
+ * list: the file can be here already, or its message can be too old. So the line
+ * names both.
  */
 
 import { withoutBidi } from "@/lib/bidi";
@@ -128,8 +128,12 @@ export interface RunEnd {
   large: number;
   /** Not in the zip, or not readable in it. */
   missing: number;
-  /** The server wants them no more, or two entries have the name. */
+  /** Two entries of the zip, or two messages, have the name. */
   gone: number;
+  /** The server asked for them, and then did not take them. */
+  refused: number;
+  /** Each try failed, so the run went on without them. They are left. */
+  aside: number;
   /** The files of the zip that nobody asked for, and the ones of `gone`. */
   others: number;
   /** The server has more wanted names than one list holds. */
@@ -146,10 +150,12 @@ export interface RunStep {
 
 const FIRST_WAIT_MS = 2_000;
 const LONGEST_WAIT_MS = 60_000;
-/** Tries of one file with no answer, about 3 minutes, before the run ends. */
+/** Tries of one file with no answer, about 3 minutes, before the run puts it aside. */
 export const LOST_TRIES = 8;
 /** `store_failed` gets two more tries. Each one counts in the cap of the day. */
 const STORE_TRIES = 3;
+/** So many files put aside in a row end the run: then it is not the file. */
+const ASIDE_IN_A_ROW = 2;
 /** So many refusals in a row say that the list is old. */
 const GONE_IN_A_ROW = 20;
 
@@ -181,7 +187,9 @@ export interface RunOptions {
   wait?: (ms: number, signal: AbortSignal) => Promise<void>;
 }
 
-type Outcome = "sent" | "large" | "missing" | "gone";
+type Outcome = "sent" | "large" | "missing" | "gone" | "refused";
+/** What the last try of a file that the run puts aside said. */
+type Failed = { failed: Cause };
 
 /**
  * Send the wanted files, one at a time. It never throws. After an abort of
@@ -190,11 +198,13 @@ type Outcome = "sent" | "large" | "missing" | "gone";
 export async function sendFiles(o: RunOptions): Promise<RunEnd> {
   const { open, wanted, signal, wait = pause } = o;
   const total = wanted.length;
-  const at: Record<Outcome, number> = { sent: 0, large: 0, missing: 0, gone: 0 };
+  const at: Record<Outcome, number> = { sent: 0, large: 0, missing: 0, gone: 0, refused: 0 };
   let done = 0;
   /** The entries of the zip that a count names already. */
   let named = 0;
-  let inARow = 0;
+  let aside = 0;
+  let refusedInARow = 0;
+  let asideInARow = 0;
   let waitMs = FIRST_WAIT_MS;
   const step = (waiting: boolean) => {
     if (!signal.aborted) o.onStep({ done, total, waiting });
@@ -204,7 +214,7 @@ export async function sendFiles(o: RunOptions): Promise<RunEnd> {
   for (const w of wanted) asked.set(nameKey(w.name), (asked.get(nameKey(w.name)) ?? 0) + 1);
 
   /** One file, until the server decides. A cause ends the whole run. */
-  async function one(messageId: string, name: string, bytes: Uint8Array): Promise<Outcome | { cause: Cause }> {
+  async function one(messageId: string, name: string, bytes: Uint8Array): Promise<Outcome | { cause: Cause } | Failed> {
     let lost = 0;
     let noAnswer = false;
     let failed = 0;
@@ -218,18 +228,18 @@ export async function sendFiles(o: RunOptions): Promise<RunEnd> {
         if (signal.aborted) return { cause: "stopped" };
         const { code } = asTeamChatError(err);
         // A try with no answer can have worked. The message then wants no file.
-        if (code === "no_file") return noAnswer ? "sent" : "gone";
+        if (code === "no_file") return noAnswer ? "sent" : "refused";
         if (code === "too_large") return "large";
         if (ENDS.has(code)) return { cause: code as Cause };
         if (code === "store_failed") {
           failed += 1;
-          if (failed === STORE_TRIES) return { cause: "store_failed" };
+          if (failed === STORE_TRIES) return { failed: "store_failed" };
         } else if (BUSY.has(code)) {
           lost = 0;
         } else {
           noAnswer = true;
           lost += 1;
-          if (lost === LOST_TRIES) return { cause: code === "offline" ? "offline" : "no_answer" };
+          if (lost === LOST_TRIES) return { failed: code === "offline" ? "offline" : "no_answer" };
         }
       }
       step(true);
@@ -245,7 +255,7 @@ export async function sendFiles(o: RunOptions): Promise<RunEnd> {
       if (signal.aborted) return "stopped";
       const key = nameKey(name);
       const entry = open.files.get(key);
-      let outcome: Outcome | { cause: Cause };
+      let outcome: Outcome;
       if (entry === undefined) outcome = "missing";
       else if (entry === null || (asked.get(key) ?? 0) > 1) outcome = "gone";
       else {
@@ -254,15 +264,27 @@ export async function sendFiles(o: RunOptions): Promise<RunEnd> {
         // The server refuses an empty file, and no try helps.
         else if (bytes.length === 0) outcome = "missing";
         else {
-          outcome = await one(message_id, name, bytes);
-          inARow = outcome === "gone" ? inARow + 1 : 0;
+          const end = await one(message_id, name, bytes);
+          if (typeof end === "object" && "cause" in end) return end.cause;
+          if (typeof end === "object") {
+            // One bad file must not stop the rest. Two in a row are not about a file.
+            aside += 1;
+            asideInARow += 1;
+            if (asideInARow === ASIDE_IN_A_ROW) return end.failed;
+            named += 1;
+            done += 1;
+            waitMs = FIRST_WAIT_MS;
+            continue;
+          }
+          outcome = end;
+          asideInARow = 0;
+          refusedInARow = outcome === "refused" ? refusedInARow + 1 : 0;
         }
-        if (typeof outcome === "object") return outcome.cause;
-        if (outcome !== "gone") named += 1;
+        named += 1;
       }
       at[outcome] += 1;
       done += 1;
-      if (inARow === GONE_IN_A_ROW) return "not_wanted";
+      if (refusedInARow === GONE_IN_A_ROW) return "not_wanted";
     }
     return null;
   }
@@ -273,13 +295,15 @@ export async function sendFiles(o: RunOptions): Promise<RunEnd> {
   } catch (err) {
     cause = signal.aborted ? "stopped" : err instanceof ZipGone ? "zip_gone" : "no_answer";
   }
-  return { ...at, total, more: o.more, cause, others: open.count - named };
+  return { ...at, aside, total, more: o.more, cause, others: open.count - named };
 }
 
 // ── The words ───────────────────────────────────────────────────────────────
 
 const files = (n: number) => `${n.toLocaleString()} ${n === 1 ? "file" : "files"}`;
 const are = (n: number) => (n === 1 ? "is" : "are");
+
+const CHECK_AGAIN = "Bring in the same file again to check.";
 
 /** What happened, and what to do. The count of the files that are left stands between them. */
 const CAUSES: Readonly<Record<Cause, readonly [what: string, next: string]>> = {
@@ -291,9 +315,9 @@ const CAUSES: Readonly<Record<Cause, readonly [what: string, next: string]>> = {
   offline: ["The connection dropped.", "Check your internet, and bring in the same file again."],
   signed_out: ["You are signed out.", "Sign in, and bring in the same file again."],
   not_allowed: ["Only an admin can do this.", "Ask an admin in your company."],
-  no_chat: ["You cannot read this group any more.", "Ask an admin to add you to it."],
+  no_chat: ["You cannot open this group any more.", "Ask an admin in your company."],
   off: ["Team chats is not on for your company now.", ""],
-  not_wanted: ["The group does not need these files any more.", "Bring in the same file again to check."],
+  not_wanted: ["The server did not take these files.", CHECK_AGAIN],
   zip_gone: ["We cannot read the zip any more.", "Choose the file again to add the rest."],
 };
 
@@ -323,19 +347,29 @@ export function endLines(end: RunEnd): string[] {
   if (end.missing > 0) {
     out.push(`${files(end.missing)} ${are(end.missing)} not in the zip, or we could not open ${end.missing === 1 ? "it" : "them"}.`);
   }
-  // While files wait, the rest of the zip can be theirs. So only the refused ones count then.
+  // The server gives no reason: a flag that went off looks the same as a file that is here.
+  if (end.refused > 0 && end.cause !== "not_wanted") {
+    out.push(`The server did not take ${files(end.refused)}.${end.cause === null ? ` ${CHECK_AGAIN}` : ""}`);
+  }
+  // While files are left or wait, the rest of the zip can be theirs. So only the double names count then.
   const others = end.cause !== null || end.more ? end.gone : end.others;
   if (others > 0) {
     out.push(
       `${others.toLocaleString()} other ${others === 1 ? "file is" : "files are"} here already, or ` +
-        `${others === 1 ? "has" : "have"} no clear place in a message.`,
+        `we cannot match ${others === 1 ? "it" : "them"} to a message that we keep.`,
     );
   }
   if (end.cause !== null) {
     const [what, next] = CAUSES[end.cause];
-    const left = end.total - end.sent - end.large - end.missing - end.gone;
+    const said = end.sent + end.large + end.missing + end.gone + (end.cause === "not_wanted" ? 0 : end.refused);
+    const left = end.total - said;
     out.push([what, left > 0 ? `${files(left)} ${are(left)} left.` : "", next].filter(Boolean).join(" "));
-  } else if (end.more) {
+    return out;
+  }
+  if (end.aside > 0) {
+    out.push(`We could not finish ${files(end.aside)}. Bring in the same file again to try ${end.aside === 1 ? "it" : "them"} once more.`);
+  }
+  if (end.more) {
     out.push("More files wait. Bring in the same file again tomorrow.");
   }
   return out;
