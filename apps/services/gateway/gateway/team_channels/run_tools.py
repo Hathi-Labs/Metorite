@@ -237,6 +237,9 @@ class ChannelRun:
     pin: ChannelPin
     history: tuple[str, ...] = ()
     asker: str | None = None
+    #: The address that named *asker*, as (kind, address). The send check reads its
+    #: member again. Only :func:`open_tag_run` sets it.
+    asked_as: tuple[str, str] | None = None
     #: The claim of ``answers.claim`` for the one answer of this run in a linked
     #: WhatsApp group. Only ``routes/team_chats/answer.py`` sets it.
     answer: str | None = None
@@ -326,7 +329,7 @@ async def open_tag_run(db: Any, channel_id: Any, address_kind: str,
     run = await open_channel_run(db, channel.id, member)
     if run is None or run.scope.paused:
         return None
-    tagged = dataclasses.replace(run, asker=member)
+    tagged = dataclasses.replace(run, asker=member, asked_as=(address_kind, stored))
     tagged.write_tools = bind_write_tools(tagged)
     return tagged
 
