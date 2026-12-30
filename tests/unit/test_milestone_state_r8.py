@@ -47,6 +47,15 @@ Run::
   ``test_the_reads_are_two_for_any_number_of_milestones``.
 * M14. ``tasks.py`` ``get_task``: no test of the flag ->
   ``test_the_task_read_gives_the_state_of_the_plan_read``.
+* M15. ``R`` ``_state_of``: the row "Late" after the row "At risk" ->
+  ``test_the_first_row_that_fits_wins``.
+* M16. ``R`` ``_today``: always UTC -> ``test_the_day_is_the_day_of_the_space``.
+* M17. ``R`` ``_DESCENDANTS_CTE``: walk through an archived task ->
+  ``test_an_archived_task_takes_its_branch_out_of_both_reads``.
+* M18. ``C`` ``assert_epic_has_no_parent``: the plain text ->
+  ``test_a_person_reads_each_refusal_in_the_word_of_the_flag``.
+* M19. ``C`` ``type_wire``: ``label`` is ``name`` ->
+  ``test_each_read_of_a_type_has_its_label``.
 """
 
 from __future__ import annotations
