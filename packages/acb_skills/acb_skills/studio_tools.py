@@ -104,6 +104,7 @@ from acb_common.card_body import (
     one_line,
 )
 from acb_common.door_values import KEY_RE, compact_json, door_value
+from acb_common.gateway_path import gateway_path
 from acb_common.paging import bounds, first_names, page_line, paged
 from acb_common.secret_shapes import JWT_SHAPE, KEY_SHAPES, PRIVATE_KEY_SHAPE
 from acb_common.settings import internal_auth_headers
@@ -2171,7 +2172,7 @@ async def _send(method: str, path: str, body: Any, act: str = "", miss: str = ""
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.request(
-                method, f"{_gateway_url()}{path}", headers=headers, json=body)
+                method, f"{_gateway_url()}{gateway_path(path)}", headers=headers, json=body)
     except httpx.HTTPError as exc:
         raise _Refused(
             miss if miss

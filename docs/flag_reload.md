@@ -1177,6 +1177,16 @@ Its one reader is `gateway.routes.crm.flags.meetings_allowed`. Each request asks
 it, so a reload applies a change. The read changes nothing, so the flip is
 `enforcement-flip`.
 
+`CRM_MERGE_APP_LINKS_ORGS` lets a merge of two CRM records also move the links of the
+Studio apps (`ai_studio_rows/BRAIN-12.md`, slice 12a). For each listed org, a relation
+of an app record that names the record that goes then names the one that stays. `*`
+lists every org, and the default is empty. Empty reads and writes no table of an app. An
+org needs a place on `CRM_MERGE_ORGS` too. A flip back changes no record, and an Undo
+still gives the links back.
+
+Its one reader is `gateway.routes.crm.flags.app_links_allowed`. Each request asks it, so
+a reload applies a change. The flip is `enforcement-flip`.
+
 `CRM_MERGE_ORGS` lets a CRM admin find and merge duplicate records
 (`crm_complete.md` §12, slice 6b). For each listed org, CRM settings shows
 Duplicates. `*` lists every org, and the default is empty. Empty answers 404 on the
@@ -3477,14 +3487,15 @@ OWNER-GATE (`enforcement-flip`), after the owner preview.
 sends to the bot number, for each listed org (`whatsapp_assistant_channel.md`
 §20.2, FILES-5a). It needs the org on `WHATSAPP_ASSISTANT_ORGS`, and it needs
 `WHATSAPP_ASSISTANT_NATIVE_UI`. On, the gateway keeps the file in the folder of
-that chat, and the run can open it. Off, the member gets one plain line, and
-nothing is stored. The files of before stay in their chats. `*` lists every org,
-and the default is empty.
+that chat, and the run can open it. A voice note becomes text through the speech
+service of the org, and the org pays (§20.3, FILES-5b). No audio stays. Off, the
+member gets one plain line, and nothing is stored. The files of before stay in
+their chats. `*` lists every org, and the default is empty.
 
 Its one reader is `gateway.routes.whatsapp_channel.flags.files_enabled`. The run
 asks it again before the fetch, so a reload applies at once. Any value other
 than empty is OWNER-ONLY (`work_plan.md` §6 D4), because the store holds the
-files of real people. Turn on `IMAGE_ANALYSIS_ORGS` for the org too, or Mira
+files of real people, and a speech service gets their voice. Turn on `IMAGE_ANALYSIS_ORGS` for the org too, or Mira
 reads the text in a photo and cannot see the picture.
 
 `WHATSAPP_REAUTH_ORGS` stops the calls of a WhatsApp number whose token Meta

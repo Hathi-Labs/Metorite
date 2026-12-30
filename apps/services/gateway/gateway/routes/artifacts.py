@@ -29,6 +29,7 @@ from acb_auth import UserContext, get_current_user, require_feature_router
 from acb_memory import artifacts as registry
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
+from gateway.file_headers import may_run, type_guard
 
 router = APIRouter(
     prefix="/artifacts",
@@ -99,13 +100,6 @@ def _header_name(name: str) -> str:
     and no character that a Latin-1 header cannot hold."""
     plain = "".join(c for c in name if c not in _HEADER_UNSAFE)
     return plain.encode("ascii", "replace").decode("ascii") or "file"
-
-
-#: A type that a browser runs. This route sends it as a download: the bytes
-#: come from a member or a model, and they must not run on our own origin.
-_ACTIVE_TYPES = frozenset({
-    "text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml",
-})
 
 
 def _served(path: str) -> bool:
@@ -200,12 +194,14 @@ async def get_artifact_content(
         return await preview_response(format_, data, PurePosixPath(name).suffix)
     mime, _ = mimetypes.guess_type(name)
     media_type = mime or "application/octet-stream"
-    how = "attachment" if media_type in _ACTIVE_TYPES else "inline"
+    # A type that a browser runs goes out as a download: the bytes come from a
+    # member or a model, and they must not run on our own origin.
+    how = "attachment" if may_run(media_type) else "inline"
     return Response(
         content=data,
         media_type=media_type,
         headers={
             "Content-Disposition": f'{how}; filename="{_header_name(name)}"',
-            "X-Content-Type-Options": "nosniff",
+            **type_guard(media_type),
         },
     )
