@@ -829,6 +829,7 @@ from tests.unit.test_chat_write_under_rls import (  # noqa: E402,F401 — fixtur
     _BOB,
     _CAROL,
     _user,
+    async_app_db,
     graph_as_app,
     members,
 )
@@ -980,6 +981,7 @@ def test_an_old_flat_document_opens_for_the_thread_that_wrote_it_only(
 
 
 @_DB_GATE
+@pytest.mark.usefixtures("async_app_db")
 def test_an_old_flat_upload_opens_for_its_thread_only(graph_as_app, disk) -> None:  # noqa: F811
     """An upload from before H-229 lies in the flat ``inputs/``, with the row
     that the old route wrote. Bob cannot read, list or promote it."""
