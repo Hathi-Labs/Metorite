@@ -61,6 +61,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+from acb_common.gateway_path import gateway_path, path_id
 from acb_common.paging import page_line, paged, prefix_limit, prefix_page
 from acb_common.priority import (
     CELL_FLAGS,
@@ -199,7 +200,7 @@ async def _request(method: str, path: str, **kwargs: Any) -> Any:
     headers = {**(kwargs.pop("headers", None) or {}), **_headers()}
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.request(
-            method, f"{_gateway_url()}{path}", headers=headers, **kwargs
+            method, f"{_gateway_url()}{gateway_path(path)}", headers=headers, **kwargs
         )
     if resp.status_code >= 400:
         detail = ""
@@ -315,17 +316,17 @@ async def _my_task(item_id: str) -> dict[str, Any]:
     sees it, with no overlay, so a member would read their own task back with
     their disposition, context and block missing (`lens.ts::lensGetItem`).
     """
-    return await _request("GET", f"{_MY_CAPTURE}/{item_id}")
+    return await _request("GET", f"{_MY_CAPTURE}/{path_id(item_id)}")
 
 
 async def _patch_task(item_id: str, body: dict[str, Any]) -> Any:
     """Shared facts about the WORK."""
-    return await _request("PATCH", f"{_TASKS}/{item_id}", json=body)
+    return await _request("PATCH", f"{_TASKS}/{path_id(item_id)}", json=body)
 
 
 async def _patch_personal(item_id: str, body: dict[str, Any]) -> Any:
     """My practice — the overlay. Nobody else's view of the task moves."""
-    return await _request("PATCH", f"{_TASKS}/{item_id}/personal", json=body)
+    return await _request("PATCH", f"{_TASKS}/{path_id(item_id)}/personal", json=body)
 
 
 async def _my_project_ids() -> set[str]:
@@ -356,7 +357,7 @@ async def _lanes(item_id: str) -> list[dict[str, Any]]:
     it answered 404 for a board task the member reaches only by assignment,
     and every status tool failed on it (D79).
     """
-    res = await _request("GET", _MY_LANES.format(id=item_id))
+    res = await _request("GET", _MY_LANES.format(id=path_id(item_id)))
     lanes = [
         {"id": str(r.get("id") or ""), "name": str(r.get("name") or ""),
          "category": str(r.get("category") or ""),
@@ -919,7 +920,7 @@ async def my_tasks_clarify(item_id: str) -> str:
     Args:
         item_id: The item's full UUID (from my_tasks_list).
     """
-    p = await _request("POST", f"/tasks/items/{item_id}/clarify")
+    p = await _request("POST", f"/tasks/items/{path_id(item_id)}/clarify")
     return json.dumps(p, indent=1)
 
 
@@ -956,7 +957,7 @@ async def my_tasks_suggest_title(item_id: str, title: str = "") -> str:
     """
     params = {"title": title.strip()} if title.strip() else None
     p = await _request(
-        "POST", f"/tasks/items/{item_id}/suggest-title", params=params) or {}
+        "POST", f"/tasks/items/{path_id(item_id)}/suggest-title", params=params) or {}
     suggested = str(p.get("suggested_title") or "").strip()
     if not suggested:
         # The route also sends this when the member's AI clarify setting is off
@@ -979,7 +980,7 @@ async def my_tasks_enrich(item_id: str) -> str:
     Args:
         item_id: The task's full UUID (find it with find_tasks).
     """
-    p = await _request("POST", f"/tasks/items/{item_id}/enrich") or {}
+    p = await _request("POST", f"/tasks/items/{path_id(item_id)}/enrich") or {}
     fields = p.get("fields") if isinstance(p, dict) else None
     fields = fields if isinstance(fields, dict) else {}
     lines = [f"• {k}: {_data(fields[k])}" for k in _ENRICH_FIELDS
@@ -1792,7 +1793,7 @@ async def my_tasks_organize(
         who = (assignee_email or assignee_name).strip()
         if stop := await _join_gate(project_id, item_id, who):
             return stop
-    item = await _request("POST", f"{_MY_CAPTURE}/{item_id}/organize", json=body)
+    item = await _request("POST", f"{_MY_CAPTURE}/{path_id(item_id)}/organize", json=body)
     mine = await _my_project_ids()
     # Before the status write, which reads the item again.
     joined = _joined_line(item)
@@ -2021,7 +2022,7 @@ async def my_tasks_complete(item_id: str, undo: bool = False) -> str:
     """
     before: dict[str, Any] = {}
     if not undo:
-        await _request("POST", f"{_TASKS}/{item_id}/complete")
+        await _request("POST", f"{_TASKS}/{path_id(item_id)}/complete")
     else:
         # D79 rule 6: ONE reopen rule, and it lives in the gateway. An open
         # disposition on a closed task makes `reopen_if_closed` move it to the
@@ -2145,7 +2146,7 @@ async def my_tasks_detail(item_id: str, comments_offset: int = 0) -> str:
         # offset the hint names.
         start = max(0, int(comments_offset or 0)) // _COMMENTS_PAGE * _COMMENTS_PAGE
         timeline = await _request(
-            "GET", f"{_TASKS}/{item_id}/timeline",
+            "GET", f"{_TASKS}/{path_id(item_id)}/timeline",
             params={"kind": "comments", "page_size": _COMMENTS_PAGE,
                     "page": start // _COMMENTS_PAGE + 1})
         comments = _rows(timeline)
@@ -2158,7 +2159,7 @@ async def my_tasks_detail(item_id: str, comments_offset: int = 0) -> str:
                          param="comments_offset")
         if more:
             lines.append(f"  comments: {more}")
-        attachments = _rows(await _request("GET", f"{_TASKS}/{item_id}/attachments"))
+        attachments = _rows(await _request("GET", f"{_TASKS}/{path_id(item_id)}/attachments"))
         if attachments:
             lines.append(f"  attachments: {len(attachments)}")
     except Exception:
@@ -2245,12 +2246,12 @@ async def my_tasks_delegate(
         }
         if due_at:
             body["due_at"] = due_at
-        answer = await _request("POST", f"{_MY_CAPTURE}/{item_id}/organize", json=body)
+        answer = await _request("POST", f"{_MY_CAPTURE}/{path_id(item_id)}/organize", json=body)
     else:
         # `lens.ts::lensDelegateItem`: the assignee (shared), the deadline
         # (shared), then my overlay. `delegated_at` is not optional — a chase
         # with no age cannot be scanned (migration 188's CHECK).
-        answer = await _request("PUT", f"{_TASKS}/{item_id}/assignees",
+        answer = await _request("PUT", f"{_TASKS}/{path_id(item_id)}/assignees",
                                 json={"assignees": [who]})
         if due_at:
             await _patch_task(item_id, {"due_at": due_at})
@@ -2283,11 +2284,11 @@ async def _join_gate(project_id: str, item_id: str, who: str) -> str:
     try:
         # The board's read, not mine: a person can hand over a task that is not
         # theirs yet.
-        task = await _request("GET", f"{_TASKS}/{item_id}") or {}
+        task = await _request("GET", f"{_TASKS}/{path_id(item_id)}") or {}
         pid = project_id or str(task.get("project_id") or "")
         if not pid:
             return ""
-        view = await _request("GET", f"{_NODES}/{pid}/audience", params={"people": who})
+        view = await _request("GET", f"{_NODES}/{path_id(pid)}/audience", params={"people": who})
     except _GatewayError as exc:
         if exc.status == 404:  # They do not see it. The write decides.
             return ""
@@ -2297,7 +2298,7 @@ async def _join_gate(project_id: str, item_id: str, who: str) -> str:
         return ""
     if view.get("may_add") is False:
         return f"Not in this project: {joins}. {view.get('refused') or ''} Nothing was changed."
-    node = await _request("GET", f"{_NODES}/{pid}") or {}
+    node = await _request("GET", f"{_NODES}/{path_id(pid)}") or {}
     return await _card(
         "Add this person to the project?",
         f"{_data(joins)} joins the project {_data(node.get('name'))} with the task "
@@ -2361,7 +2362,7 @@ async def my_tasks_add_subtasks(item_id: str, titles: str) -> str:
     # gateway reads the actor off the session and the parent through
     # `load_visible_task`. That gate is the only authorization, and the body
     # carries no identity and no project (R5).
-    path = _MY_STEPS.format(id=item_id)
+    path = _MY_STEPS.format(id=path_id(item_id))
     created: list[str] = []
     for n in range(0, len(ts), _BATCH_SIZE):
         try:
@@ -2381,7 +2382,7 @@ async def my_tasks_add_subtasks(item_id: str, titles: str) -> str:
     parent: dict[str, Any] | None = None
     step: dict[str, Any] | None = None
     with contextlib.suppress(Exception):
-        parent = await _request("GET", f"{_TASKS}/{item_id}")
+        parent = await _request("GET", f"{_TASKS}/{path_id(item_id)}")
     if created:
         with contextlib.suppress(Exception):
             step = await _my_task(created[0])
@@ -2430,7 +2431,7 @@ async def my_tasks_archive(item_id: str, restore: bool = False) -> str:
         item_id: The item's full UUID.
         restore: True brings an archived task back.
     """
-    await _request("POST", f"{_TASKS}/{item_id}/{'unarchive' if restore else 'archive'}")
+    await _request("POST", f"{_TASKS}/{path_id(item_id)}/{'unarchive' if restore else 'archive'}")
     item = await _my_task(item_id)
     return ("Restored → " if restore else "Archived → ") + await _show(item)
 
@@ -3121,8 +3122,8 @@ async def _send_connection_act(cid: str, action: str) -> Any:
     """The one write request of an act, or None when the route answered 404."""
     try:
         if action == "sync":
-            return await _request("POST", f"/tasks/calendar/connections/{cid}/sync") or {}
-        return await _request("PATCH", f"/tasks/calendar/connections/{cid}",
+            return await _request("POST", f"/tasks/calendar/connections/{path_id(cid)}/sync") or {}
+        return await _request("PATCH", f"/tasks/calendar/connections/{path_id(cid)}",
                               json={"push_tasks": action == "show_tasks"}) or {}
     except _GatewayError as exc:
         if exc.status == 404:

@@ -282,30 +282,39 @@ def wav_seconds(audio: bytes) -> float:
 # ── The cap ──────────────────────────────────────────────────────────────────
 
 
-async def _take_a_slot(org: str, member: str) -> None:
-    """Count one clip of the member, or 429 past :data:`CLIPS_PER_HOUR`.
+async def count_this_hour(org: str, member: str, *, kind: str = "clips",
+                          limit: int = CLIPS_PER_HOUR) -> int | None:
+    """Count one act of the member. None, or the seconds to wait past *limit*.
 
-    The counter lives in the tenant Redis wrapper, bound to the session's
-    org. Its window starts at the first clip. A counter that lost its expiry
-    gets one again. A store that does not answer refuses the clip (502),
-    because the cap guards spend.
+    The counter lives in the tenant Redis wrapper, bound to *org*. Its window
+    starts at the first act. A counter that lost its expiry gets one again.
+    Each *kind* counts apart: the mic is ``clips``, and a voice note to Mira
+    is ``whatsapp_notes`` (``whatsapp_channel/voice.py``). It raises when the
+    store does not answer, and the caller must then refuse, because the cap
+    guards spend.
     """
     from acb_common import tenant_redis
 
-    over: int | None = None
+    client = tenant_redis.get_tenant_redis()
+    with tenant_redis.organization_scope(org):
+        counter = tenant_redis.key(CAP_NAMESPACE, kind, member.lower())
+        count = int(await client.incr(counter))
+        if count == 1:
+            await client.expire(counter, CAP_WINDOW_S)
+        if count <= limit:
+            return None
+        left = int(await client.ttl(counter))
+        if left < 0:
+            await client.expire(counter, CAP_WINDOW_S)
+            left = CAP_WINDOW_S
+        return max(left, 1)
+
+
+async def _take_a_slot(org: str, member: str) -> None:
+    """Count one clip of the member, or 429 past :data:`CLIPS_PER_HOUR`. A
+    store that does not answer refuses the clip (502)."""
     try:
-        client = tenant_redis.get_tenant_redis()
-        with tenant_redis.organization_scope(org):
-            counter = tenant_redis.key(CAP_NAMESPACE, "clips", member.lower())
-            count = int(await client.incr(counter))
-            if count == 1:
-                await client.expire(counter, CAP_WINDOW_S)
-            if count > CLIPS_PER_HOUR:
-                left = int(await client.ttl(counter))
-                if left < 0:
-                    await client.expire(counter, CAP_WINDOW_S)
-                    left = CAP_WINDOW_S
-                over = max(left, 1)
+        over = await count_this_hour(org, member)
     except Exception as exc:
         _log.warning("chat.transcribe_cap_unavailable", error=type(exc).__name__)
         raise _refuse(502, "no_answer", NO_ANSWER) from None
@@ -321,7 +330,7 @@ async def _take_a_slot(org: str, member: str) -> None:
 # ── The voice language (VLANG-2 and VLANG-3, tasks 4554 and 4555) ───────────
 
 
-async def _voice_language(org: str, member: str) -> str:
+async def voice_language(org: str, member: str) -> str:
     """The member's own ``apps.chat.voice_language``, or ``auto``.
 
     🔴 **The value comes from the member's profile on the server, never from
@@ -409,7 +418,7 @@ async def transcribe(
         raise _refuse(413, "too_long", TOO_LONG)
 
     await _take_a_slot(org, member)
-    hint = await _voice_language(org, member)
+    hint = await voice_language(org, member)
 
     from acb_auth.console_resolve import ConsoleRouterUnavailable, transcribe_on_console
 

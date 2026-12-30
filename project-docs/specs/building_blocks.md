@@ -185,7 +185,7 @@ A company writes pages, links folders and sets an audience on a page. Each proje
 
 ### 4.8 The setup coach
 
-Each app declares its setup items (D196). The chat raises one missing item at a time, inside one budget (D-PZ-13). A fix runs in the chat with a preview and Undo. A score per app follows in phase B (P 951).
+Each app declares its setup items (D196). The chat raises one missing item at a time, inside one budget (D-PZ-13). A fix runs in the chat with a preview and Undo. A score per app follows in phase B (P 951). Organisation → Setup lists the items of the whole company by department, and each item can be snoozed (D282, `personalization.md` §18.15).
 
 ### 4.9 What a company cannot change
 
@@ -199,6 +199,12 @@ Each app declares its setup items (D196). The chat raises one missing item at a 
 | The one assistant and the one review list | Mira, and "Needs you" | D99, AP-Q11 |
 | The AI router and the meter | The Router routes and meters every model call | D90, CP-11 |
 | The audit | Every change leaves a change record | D164.5 |
+
+**One exception to the four acts, approved by the owner on 2026-12-27 (task
+6610).** A join by domain writes a member and asks nobody again. The owner of
+the company turned that rule on for the domain. The join writes the role
+`member` only. Slice SGN-4e will show each join to each admin, and it is not
+built yet. `signin_and_joining.md` §4.4 owns the exception.
 
 ---
 

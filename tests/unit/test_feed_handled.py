@@ -604,7 +604,7 @@ class TestTheReadsStayInStep:
         from action_broker import broker
 
         assert broker.DECIDED_STATUSES == ("approved", "applied", "rejected")
-        assert broker.READ_DECIDED_MAX == 15
+        assert broker.READ_DECIDED_MAX == 500
 
     def test_no_handled_read_opens_a_session_or_writes_sql(self):
         for fn in (shell._tasks_handled, shell._email_handled, shell._approvals_handled):
@@ -659,12 +659,12 @@ class TestReadDecided:
 
     def test_it_reads_the_decided_statuses_since_the_instant_bounded(self, broker_db):
         broker_db["rows"] = [{"id": "pa-1"}]
-        assert self._bound_call(NOW, 500) == [{"id": "pa-1"}]
+        assert self._bound_call(NOW, 9000) == [{"id": "pa-1"}]
         sql, params = broker_db["log"][0]
         assert "WHERE status IN ('approved', 'applied', 'rejected')" in sql
         assert "AND reviewed_at >= :since" in sql
         assert sql.endswith("ORDER BY reviewed_at DESC, id LIMIT :limit")
-        assert params == {"since": NOW, "limit": 15}
+        assert params == {"since": NOW, "limit": 500}
         assert broker_db["tenants"] == [ORG]
 
     def test_it_raises_when_the_database_fails(self, broker_db):

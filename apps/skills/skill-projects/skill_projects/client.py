@@ -30,6 +30,7 @@ from typing import Any
 from uuid import UUID
 
 import httpx
+from acb_common.gateway_path import gateway_path
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
     DETAIL_MAX,
@@ -341,7 +342,7 @@ async def request(
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.request(
             method.upper(),
-            f"{gateway_url()}{path}",
+            f"{gateway_url()}{gateway_path(path)}",
             headers=sent,
             **kwargs,
         )
