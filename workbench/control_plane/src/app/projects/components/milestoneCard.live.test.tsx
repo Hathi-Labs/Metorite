@@ -698,3 +698,45 @@ describe("a failed first read of a milestone", () => {
     expect(miniDocument.body.textContent).not.toContain("Could not read this milestone");
   });
 });
+
+describe("a milestone card draws its late parts together", () => {
+  const hidden = () => field_("[data-card-body]").hasAttribute("hidden");
+  const field_ = (selector: string) => miniDocument.querySelectorAll(selector)[0]!;
+  // The agent routes are off, so the agent block answers at once.
+  const agentOff = () => vi.stubGlobal("fetch", async () => new Response("{}", { status: 404 }));
+
+  it("waits for the contract, then draws once", async () => {
+    agentOff();
+    server.holdRead = "A";
+    await show(row("A"));
+    expect(hidden()).toBe(true);
+    expect(has('[aria-label="Loading the milestone"]')).toBe(true);
+    await act(async () => server.releaseRead!());
+    await settle();
+    expect(hidden()).toBe(false);
+    expect(has('[aria-label="Loading the milestone"]')).toBe(false);
+  });
+
+  it("does not hide again for a later read", async () => {
+    agentOff();
+    await show(row("A"));
+    server.holdRead = "A";
+    await show(row("A", { updated_at: "A-2" }));
+    expect(hidden()).toBe(false);
+  });
+
+  it("shows the card when the read of the task fails", async () => {
+    agentOff();
+    server.types = [{ id: "epic-type", name: "Epic", is_epic: true }];
+    server.failTask = true;
+    await show(row("A"));
+    expect(hidden()).toBe(false);
+  });
+
+  it("never hides a task with the flag off", async () => {
+    server.rollup = { slices: { done: 0, total: 0 } };
+    server.types = [];
+    await show(row("P", { type_id: "plain-type" }));
+    expect(hidden()).toBe(false);
+  });
+});
