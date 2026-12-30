@@ -2366,7 +2366,7 @@ Verify:
 
 ## 21. Ready places (FORGE-READY, task 7330)
 
-**Status (2026-12-30): READY-1a is built, dark behind `FORGE_READY_ORGS`.** The server holds the rule, and Metorite holds the state of each slice. The Foreman does not send the two keys yet (READY-1b). The owner asked for it in chat on 2026-12-30. The words are the owner's:
+**Status (2026-12-30): READY-1a is built, dark behind `FORGE_READY_ORGS`.** The server holds the rule, and Metorite holds the state of each slice. READY-1b is built: the Foreman sends the two keys. ⚠️ Merge READY-1b only after READY-1a is on production (§21.4). The owner asked for it in chat on 2026-12-30. The words are the owner's:
 
 ```text
 "We should only show the agent sessions that are actually live and running, or
@@ -2453,8 +2453,10 @@ Each row of `agents` in the sync (§4.2) gets two optional keys.
 - **`takes_tasks` is `false` on each row** when the program runs as an administrator, because it then refuses each order (`adminOf`).
 - **`blocked` is worked out at each sync.** The other values of a row are read again each 5 minutes.
 - **`room`:** the Foreman runs its maximum of jobs, or its free memory is under the reserve (`fullMachine`).
-- **`account`:** the last ended job of this CLI on this machine hit a limit. The block ends at the reset time that the CLI named, and with no reset time after 15 minutes. A later job that ended well ends it at once.
+- **`account`:** the last ended job of this CLI on this machine hit a limit. The block ends at the reset time that the CLI named, and with no reset time after 15 minutes. A later job that ended well ends it at once. A job that a person stopped, or that failed for another cause, says nothing of the account. A reset time before the start of the job, or more than 8 days after its end, counts as no time.
 - **`sign_in`:** the CLI has a status command, and it gave no clear answer. A CLI with no status command sends `signed_in` `unknown` and no `blocked`. It sends `takes_tasks` `true` only after its proof of task 7331, so `unknown` alone does not block it.
+- **More than one holds.** The one word is the first step of a person: `sign_in`, then `account`, then `room`.
+- **The machine agrees with its report.** One function (`blockedOf`) gives the word and checks each order. An order that arrives while its CLI is blocked waits, as an order for a full machine does. It starts no job, and it gets no refusal.
 - **An unknown word** in `blocked` is a 422, as for each closed word of the wire.
 - **The store.** Both keys go into the `agents` column of `agent_box_health`. No migration.
 - **Known limits.** The Foreman cannot read a limit from each kind of session. Then it sends no `blocked`, and the job ends with its own result. A folder that is no git project holds one job at a time, and the report does not say that it is busy. The order then waits, as today.
@@ -2555,7 +2557,7 @@ Each slice is of rung 2, and its flag is `FORGE_READY_ORGS`. The build is AGENT-
 | Slice (task) | What | Tier | Depends on | Checks |
 |---|---|---|---|---|
 | READY-1a (7330) | The server: `agent_place_ready.py`, the two keys of the report, the list, the press, the restart, the take and the flag | HIGH | none | Y1 to Y8, Y13, Y14 |
-| READY-1b (7330) | The Foreman sends `takes_tasks` and `blocked` | HIGH | READY-1a on production | Y9 |
+| READY-1b (7330) | The Foreman sends `takes_tasks` and `blocked`. Built, not merged | HIGH | READY-1a on production | Y9 |
 | READY-1c (7330) | The picker, the "Ask an agent" dialog and the card after the press | HIGH, with the owner preview | READY-1a, FORGE-4c-3 (task 7050) | Y10, Y11 |
 | READY-1d (7330) | The two chat tools | HIGH | READY-1a, FORGE-4c-3 (task 7050) | Y12 |
 | READY-2 (7331) | Each other CLI can take a task, with a proof run | HIGH | READY-1b | In the task |
@@ -2580,7 +2582,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 | Y6 | With the flag off, the list, the press and the take are as before, also for a report with the two new keys | `tests/unit/test_agent_place.py` and `tests/unit/test_forge_ready_r8.py` |
 | Y7 | No decision of `agent_place_ready.py` reads the key of a CLI | `tests/unit/test_agent_place_ready.py`, a structural case |
 | Y8 | A connection of another member, a connection of another organization and an unknown id give one and the same refusal | `tests/unit/test_forge_ready_r8.py` |
-| Y9 | The Foreman sends `true` only for an adapter with `mcp: true`, and `blocked` as §21.3 says | A test of the Foreman |
+| Y9 | The Foreman sends `true` only for an adapter with `mcp: true`, and `blocked` as §21.3 says | `apps/connectors/foreman/test/ready.test.mjs` and `forge.test.mjs`. The server model reads a real body in `tests/unit/test_foreman_wire.py` |
 | Y10 | The picker has no button for a place that is not ready. With no ready place there is no Start | A vitest of the picker and the dialog |
 | Y11 | The card of a start on a machine that went away offers another ready place | A vitest of the card |
 | Y12 | The two chat tools say the same sentence as the picker | `tests/unit/test_start_agent_tool.py`, extended |
@@ -2591,7 +2593,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 1. `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`.
 2. READY-1a: `uv run pytest tests/unit/test_agent_place_ready.py tests/unit/test_forge_ready_r8.py tests/unit/test_agent_place.py tests/unit/test_foreman_wire.py tests/unit/test_foreman_sync_r8.py tests/unit/test_forge_starts_r8.py tests/unit/test_forge_silent_r8.py tests/unit/test_agent_connections_r8.py -q -rs`. No test may skip.
-3. READY-1b: `npm test` in `apps/connectors/foreman`.
+3. READY-1b: `npm test` in `apps/connectors/foreman`, then `uv run pytest tests/unit/test_foreman_wire.py -q`.
 4. READY-1c: the named vitest files in `workbench/control_plane`, then the visual review.
 5. READY-1d: `uv run pytest tests/unit/test_start_agent_tool.py tests/unit/test_start_agent_tool_r8.py -q -rs`.
 
@@ -2599,6 +2601,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 ## Changelog
 
+- 2026-12-30. READY-1b (task 7330) is built: the Foreman sends `takes_tasks` and `blocked`, and it holds an order of a blocked CLI (§21.3). It merges only after READY-1a is on production.
 - 2026-12-30. READY-1a (task 7330) is built and dark: the server half of §21. §21.7 holds three points that the build settled.
 - 2026-12-30. FORGE-READY (task 7330): §21, one readiness rule for the list, the press and the take. It ends the state `waits` of §19.1 behind the flag `FORGE_READY_ORGS`. No code.
 - 2026-12-28. FORGE-4c-2 (task 6139): §14.2 holds the card and the chat tool of K12. FORGE-10d (task 6939): the agent block finds a claimed run. FORGE-4c-1, FORGE-10c and CLI-4a read merged. The review of FORGE-4c-2 added the 24 hours, the ready machine and the way of the saved answer. It also set the text of the machine row and the pill.

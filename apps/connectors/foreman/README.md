@@ -237,6 +237,8 @@ With a runner token, `foreman watch` sends one report each minute, and the start
 - `foreman watch --off` starts nothing, and a stop from Metorite still arrives.
 - A folder that is no git project holds one job. An order for a busy folder, or for a machine with no room, waits and starts later. You do not press again.
 - Foreman looks every 5 minutes which agents are here and signed in.
+- Each report says for each agent if it can take a task here. It also says why the agent cannot start one more job now: `sign_in`, `account` or `room`. An order for such an agent waits.
+- `account` means that the last job of the agent hit a limit. The agent is free again at the reset time that it named, or after 15 minutes. To free it sooner, run one job with `foreman start`. A job that ends well frees it at once.
 - `foreman watch --status` shows the state of the sync and of the folders. `forge/forge.log` holds its lines, with no token.
 - With `remoteControl` on, **Open session** in Metorite reaches a job of the sync. The first token of this machine sends the link, after the agent claimed the task. A run that ends in its first minute can show no link.
 - A stop from Metorite closes the session too. A stop during the start of a session can take about 50 seconds.
@@ -263,7 +265,7 @@ The supervisor starts the agent with an argument list and never with a shell. It
 
 - `job.json`: the state.
 - `out.log`: the readable text of the agent. It stops at `maxLogBytes`.
-- `result.json`: the short result, with the final text, the session id, an error, a limit and a question.
+- `result.json`: the short result, with the final text, the session id, an error, a limit with its reset time and a question.
 
 `foreman stop` writes a stop request file for the current turn of the job, in every state that has no final status. The supervisor of that turn sees it and ends its own child tree, with `taskkill /T /F` on Windows and the process group on Linux. A supervisor that wakes late still finds its request.
 

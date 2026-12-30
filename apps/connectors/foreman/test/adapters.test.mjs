@@ -20,6 +20,18 @@ test('claude parser reads init, text, question, limit and result lines', () => {
   assert.equal(p('{"type":"stream_event"}'), null);
 });
 
+test('claude parser keeps the reset time of a limit, and a warning is no limit', () => {
+  const p = (info) => by('claude').parse(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: info }));
+  const at = Date.UTC(2026, 11, 30, 15);
+  for (const v of [at / 1000, at, new Date(at).toISOString()]) assert.equal(p({ status: 'rejected', resetsAt: v }).limitReset, at, String(v));
+  for (const v of [undefined, null, 0, -5, 'soon', {}, [at], true, 1e300]) {
+    const ev = p({ status: 'rejected', resetsAt: v });
+    assert.match(ev.limit, /rejected/);
+    assert.ok(!('limitReset' in ev), String(v));
+  }
+  for (const status of ['allowed', 'allowed_warning']) assert.equal(p({ status, resetsAt: at / 1000 }), null, status);
+});
+
 test('codex parser reads the events of the vendor page', () => {
   const p = by('codex').parse;
   assert.equal(p('{"type":"thread.started","thread_id":"t1"}').sessionId, 't1');

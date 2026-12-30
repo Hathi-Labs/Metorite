@@ -1,0 +1,209 @@
+// READY-1b (task 7330, metorite_forge.md §21.3, check Y9): `takes_tasks` and
+// `blocked` of each CLI in the report, and the check of an order that agrees
+// with them. Fake programs and a sandbox home. No live call. The path from the
+// output of a CLI to the report is in forge.test.mjs, and the server model reads
+// a real body in tests/unit/test_foreman_wire.py.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ADAPTERS, takesTasks } from '../src/adapters.mjs';
+import { BLOCKED, WIRE, bodyOf, checkStart, handleStart, journalFile, newForeman } from '../src/forge.mjs';
+import { NO_RESET_MS, RESET_MAX_MS, fullAccounts } from '../src/limits.mjs';
+import { WIN, sandbox } from './helpers.mjs';
+
+const PROJECT = '0aaaaaaa-2222-4333-8444-555555555555';
+const NOW = Date.UTC(2026, 11, 30, 12);
+const MIN = 60 * 1000;
+const cli = (agent, signed_in = 'yes') => ({ agent, version: '1.2.3', signed_in, proof: 'live' });
+const order = (over = {}) => ({ start_id: crypto.randomUUID(), run_id: crypto.randomUUID(), task_id: crypto.randomUUID(), project_id: PROJECT, agent: 'claude', folder: 'Work', kind: 'work', ...over });
+
+/** One fake machine: a sandbox home, much free memory, and an ordinary user. */
+const machine = (name, body) => test(name, { timeout: 60000 }, async () => {
+  const sb = sandbox();
+  const saved = { ...process.env };
+  Object.assign(process.env, sb.env, { FOREMAN_TEST_FREE_MB: '999999' });
+  let clock = NOW;
+  const w = {
+    ...sb, lines: [],
+    at: (ms) => { clock = ms; },
+    make: (o = {}) => newForeman({ machine: 'a'.repeat(32), folders: [{ label: 'Work', projectId: PROJECT, path: sb.work }], agents: [cli('claude')], accounts: null, now: () => clock, sys: WIN ? { run: () => ({ status: 0, stdout: 'False' }) } : { uid: 1000 }, say: (t) => w.lines.push(t), ...o }),
+    /** The record of an ended job, as its supervisor writes it. `endedAt` is `ago` milliseconds before NOW. */
+    job(status, { agent = 'claude', ago = 0, limit = null, reset = undefined, ran = 10 * MIN } = {}) {
+      const id = crypto.randomBytes(4).toString('hex');
+      const dir = path.join(sb.home, 'jobs', id);
+      fs.mkdirSync(dir, { recursive: true });
+      const start = new Date(NOW - ago - ran).toISOString();
+      fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify({ id, agent, folder: sb.work, status, turn: 1, startedAt: start, turnStartedAt: start, ...(status === 'running' ? {} : { endedAt: new Date(NOW - ago).toISOString() }) }));
+      if (status === 'running') fs.writeFileSync(path.join(dir, 'heartbeat.1'), '{}');
+      else fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ status, limit, limitReset: reset }));
+    },
+    forget: () => fs.rmSync(path.join(sb.home, 'jobs'), { recursive: true, force: true }),
+    /** The word of a CLI in a report of a new Foreman, so each one is also a restart. */
+    word: (row = cli('claude')) => bodyOf(w.make({ agents: [row] }), []).agents[0].blocked,
+  };
+  try { await body(w); } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+    sb.cleanup();
+  }
+});
+
+// ---- takes_tasks ----
+
+machine('each CLI of the report says if it takes a task, and only the ability of its adapter says it', (w) => {
+  fs.writeFileSync(path.join(w.home, 'agents.json'), JSON.stringify({ agents: { claude2: { program: 'x', args: [], mcp: true } } }));
+  const made = { ...ADAPTERS.find((a) => a.id === 'gemini'), id: 'made-up', mcp: true };
+  const claude = /** @type {any} */ (ADAPTERS.find((a) => a.id === 'claude'));
+  ADAPTERS.push(made, { ...made, id: 'no-start', start: null });
+  const said = () => Object.fromEntries(bodyOf(w.make({ agents: ['claude', 'codex', 'gemini', 'made-up', 'no-start', 'claude2', 'gone'].map((k) => cli(k)) }), []).agents.map((a) => [a.agent, a.takes_tasks]));
+  try {
+    assert.deepEqual(said(), { claude: true, codex: false, gemini: false, 'made-up': true, 'no-start': false, claude2: false, gone: false });
+    claude.mcp = false;
+    assert.equal(said().claude, false, 'the name of a CLI says nothing');
+  } finally { claude.mcp = true; ADAPTERS.splice(-2); }
+  assert.deepEqual(ADAPTERS.filter(takesTasks).map((a) => a.id), ADAPTERS.filter((a) => a.mcp).map((a) => a.id));
+});
+
+machine('the row of a ready CLI has its four keys and `takes_tasks`, and no `blocked`', (w) => {
+  assert.deepEqual(bodyOf(w.make(), []).agents, [{ agent: 'claude', version: '1.2.3', signed_in: 'yes', proof: 'live', takes_tasks: true }]);
+  const many = Array.from({ length: 9 }, (_, i) => cli(`cli${i}`));
+  assert.equal(bodyOf(w.make({ agents: many }), []).agents.length, WIRE.AGENTS_MAX);
+});
+
+machine('for an administrator, no CLI takes a task, and the log says it once', (w) => {
+  const f = w.make({ sys: { platform: 'linux', uid: 0 }, agents: [cli('claude'), cli('codex')] });
+  for (let i = 0; i < 3; i++) assert.deepEqual(bodyOf(f, []).agents.map((a) => a.takes_tasks), [false, false]);
+  assert.equal(w.lines.filter((l) => /No job starts here/.test(l)).length, 1);
+});
+
+// ---- blocked: account ----
+
+machine('a limit blocks its CLI until the reset time, and no other CLI', (w) => {
+  w.job('failed', { limit: 'x', reset: NOW + 3 * 3600 * 1000 });
+  assert.equal(w.word(), 'account');
+  assert.equal(w.word(cli('codex')), undefined);
+  w.at(NOW + 3 * 3600 * 1000 - 1);
+  assert.equal(w.word(), 'account');
+  w.at(NOW + 3 * 3600 * 1000);
+  assert.equal(w.word(), undefined);
+});
+
+machine('a limit with no reset time, or with a strange one, blocks for 15 minutes', (w) => {
+  for (const reset of [undefined, null, 0, -1, 7, 'soon', {}, [NOW + 60 * MIN], true, NOW - 11 * MIN, NOW + RESET_MAX_MS + 1, 1e300]) {
+    w.forget();
+    w.job('failed', { limit: 'x', reset });
+    w.at(NOW + NO_RESET_MS - 1);
+    assert.equal(w.word(), 'account', JSON.stringify(reset));
+    w.at(NOW + NO_RESET_MS);
+    assert.equal(w.word(), undefined, JSON.stringify(reset));
+  }
+  // A reset between the start and the end of the job has passed, so nothing blocks.
+  w.forget(); w.at(NOW);
+  w.job('failed', { limit: 'x', reset: NOW - MIN });
+  assert.equal(w.word(), undefined);
+});
+
+machine('a later good end ends the block at once, and a job that says nothing of the account does not', (w) => {
+  w.job('done', { ago: 20 * MIN });
+  w.job('failed', { ago: 5 * MIN, limit: 'x', reset: NOW + 60 * MIN });
+  assert.equal(w.word(), 'account', 'an earlier good end changes nothing');
+  w.job('stopped', { ago: 3 * MIN, limit: 'x' });
+  w.job('failed', { ago: 2 * MIN });
+  assert.equal(w.word(), 'account');
+  w.job('done', { agent: 'codex', ago: MIN });
+  assert.equal(w.word(), 'account', 'a good end of another CLI');
+  w.job('done', { ago: MIN });
+  assert.equal(w.word(), undefined);
+  w.job('done', { ago: 0, limit: 'a warning of a job that ended well' });
+  assert.equal(w.word(), undefined);
+});
+
+machine('a clock that went back blocks nothing for longer than the limit', (w) => {
+  w.job('failed', { limit: 'x' });
+  w.at(NOW - 30 * 24 * 3600 * 1000);
+  assert.equal(fullAccounts(NOW - 30 * 24 * 3600 * 1000).size, 0);
+  assert.equal(w.word(), undefined);
+});
+
+// ---- blocked: sign_in and room ----
+
+machine('only a CLI with a status command that gave no clear answer reads `sign_in`', (w) => {
+  assert.equal(w.word(cli('claude', 'unknown')), 'sign_in');
+  assert.equal(w.word(cli('codex', 'unknown')), 'sign_in');
+  assert.equal(w.word(cli('gemini', 'unknown')), undefined, 'it has no status command');
+  assert.equal(w.word(cli('gone', 'unknown')), undefined);
+  assert.equal(w.word(cli('claude', 'no')), undefined, 'signed_in says it');
+});
+
+machine('a machine with no memory, or with its maximum of jobs, reads `room` on each CLI', (w) => {
+  const both = () => bodyOf(w.make({ agents: [cli('claude'), cli('gemini', 'unknown')] }), []).agents.map((a) => a.blocked);
+  process.env.FOREMAN_TEST_FREE_MB = '1';
+  assert.deepEqual(both(), ['room', 'room']);
+  process.env.FOREMAN_TEST_FREE_MB = '999999';
+  assert.deepEqual(both(), [undefined, undefined]);
+  fs.writeFileSync(path.join(w.home, 'settings.json'), JSON.stringify({ maxRunning: 1 }));
+  w.job('running');
+  assert.deepEqual(both(), ['room', 'room']);
+});
+
+machine('the one word is the first step of a person: sign_in, then account, then room', (w) => {
+  process.env.FOREMAN_TEST_FREE_MB = '1';
+  w.job('failed', { limit: 'x' });
+  assert.equal(w.word(cli('claude', 'unknown')), 'sign_in');
+  assert.equal(w.word(), 'account');
+  w.forget();
+  assert.equal(w.word(), 'room');
+  assert.deepEqual([...BLOCKED].sort(), ['account', 'room', 'sign_in']);
+});
+
+// ---- The machine agrees with its report ----
+
+machine('an order of a blocked CLI waits: no job, no journal file and no refusal', async (w) => {
+  const cases = {
+    account: { make: () => w.job('failed', { limit: 'x', reset: NOW + 60 * MIN }), row: cli('claude') },
+    sign_in: { make: () => {}, row: cli('claude', 'unknown') },
+    room: { make: () => { process.env.FOREMAN_TEST_FREE_MB = '1'; }, row: cli('claude') },
+  };
+  assert.deepEqual(Object.keys(cases).sort(), [...BLOCKED].sort());
+  for (const [word, c] of Object.entries(cases)) {
+    w.forget();
+    c.make();
+    const f = w.make({ agents: [c.row] });
+    const before = fs.existsSync(path.join(w.home, 'jobs')) ? fs.readdirSync(path.join(w.home, 'jobs')).length : 0;
+    assert.equal(bodyOf(f, []).agents[0].blocked, word);
+    const o = order();
+    assert.deepEqual(checkStart(f, o), { why: word });
+    assert.equal(await handleStart(f, o), 'held');
+    assert.ok(!fs.existsSync(journalFile(o.start_id)), word);
+    assert.equal(fs.existsSync(path.join(w.home, 'jobs')) ? fs.readdirSync(path.join(w.home, 'jobs')).length : 0, before, word);
+    process.env.FOREMAN_TEST_FREE_MB = '999999';
+  }
+  w.forget();
+  assert.ok('folder' in checkStart(w.make(), order()), 'with no block, the order may start');
+});
+
+test('the check for an administrator runs once when its answer is sure, and at each sync when it could not run', async () => {
+  const { cycle } = await import('../src/forge.mjs');
+  const sb = sandbox();
+  const saved = { ...process.env };
+  Object.assign(process.env, sb.env, { FOREMAN_TEST_FREE_MB: '999999' });
+  try {
+    for (const [answer, runs, takes] of [[{ status: 0, stdout: 'False' }, 1, true], [{ status: 0, stdout: 'True' }, 1, false], [{ status: 1, stdout: '' }, 3, false]]) {
+      let n = 0;
+      const bodies = [];
+      const lines = [];
+      const f = newForeman({ machine: 'a'.repeat(32), folders: [], agents: [cli('claude')], accounts: null, token: () => 't', say: (t) => lines.push(t),
+        sys: { platform: 'win32', env: {}, run: () => { n += 1; return answer; } }, syncer: () => ({ sync: async (b) => { bodies.push(b); return { start: [], stop: [], wait_s: 60 }; } }) });
+      for (let i = 0; i < 3; i++) await cycle(f);
+      assert.equal(n, runs, JSON.stringify(answer));
+      assert.deepEqual(bodies.map((b) => b.agents[0].takes_tasks), [takes, takes, takes]);
+      assert.equal(lines.filter((l) => /No job starts here/.test(l)).length, takes ? 0 : 1);
+    }
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+    sb.cleanup();
+  }
+});

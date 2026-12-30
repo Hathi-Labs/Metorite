@@ -3,6 +3,7 @@
 // test can look for a token there. It writes its pid, and the pid of a
 // grandchild, to FAKE_PIDS/<pid>.json. FAKE_FORGE_MODE picks the behaviour:
 //   quick    : it ends at once with a result
+//   limit    : it ends at a limit, with the reset time of FAKE_RESET (a JSON value)
 //   stubborn : it and its grandchild ignore SIGTERM, and they run on
 //   polite   : it ends at SIGTERM, and its grandchild ignores SIGTERM
 //   (none)   : it runs on, and SIGTERM ends it
@@ -22,6 +23,11 @@ process.stdin.on('end', () => {
   if (process.env.FAKE_RECORD) fs.appendFileSync(process.env.FAKE_RECORD, JSON.stringify({ argv: a, env: process.env, prompt, cwd: process.cwd() }) + '\n');
   out({ type: 'system', subtype: 'init', session_id: 'sess-forge' });
   if (mode === 'quick') { out({ type: 'result', is_error: false, result: 'done', session_id: 'sess-forge' }); process.exit(0); }
+  if (mode === 'limit') {
+    out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', ...(process.env.FAKE_RESET ? { resetsAt: JSON.parse(process.env.FAKE_RESET) } : {}) } });
+    out({ type: 'result', is_error: true, result: 'Usage limit reached', session_id: 'sess-forge' });
+    process.exit(1);
+  }
   let grandchild = null;
   if (mode === 'stubborn' || mode === 'polite') {
     grandchild = cp.spawn(process.execPath, ['-e', "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { stdio: 'ignore' }).pid;
