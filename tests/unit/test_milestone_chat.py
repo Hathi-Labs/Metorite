@@ -36,6 +36,7 @@ pytest.importorskip("agent_framework", reason="agent framework not installed")
 
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant
+from acb_common.plan_view_flag import plan_view_on
 from acb_skills import egress, tool_packs
 from orchestrator import _tool_injection as inj
 from orchestrator import executor
@@ -199,6 +200,20 @@ def test_the_flag_off_gives_the_same_tools_and_the_same_texts(org, monkeypatch) 
     assert agent._instructions() is agent.INSTRUCTIONS
     assert "into_project_id" not in json.dumps(
         [t.parameters() for t in agent._agent_tools() if t.name == "propose_plan"])
+
+
+@pytest.mark.parametrize(("listed", "tenant", "opens"), [
+    ("", ORG_ON, False), (" , ", ORG_ON, False), (ORG_OFF, ORG_ON, False),
+    (ORG_ON.upper(), ORG_ON, True), ("*", ORG_ON, True), ("*", None, False), (ORG_ON, None, False),
+])
+def test_an_empty_list_and_a_run_with_no_tenant_open_nothing(
+    org, monkeypatch, listed, tenant, opens,
+) -> None:
+    """The default is OFF. Mutation: an empty list returns True."""
+    monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", listed)
+    if tenant:
+        org(tenant)
+    assert plan_view_on() is opens
 
 
 def test_an_org_with_the_flag_off_gets_nothing_from_the_org_before_it(org, monkeypatch) -> None:

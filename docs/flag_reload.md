@@ -2383,12 +2383,16 @@ change, and the flip stays OWNER-GATE (`enforcement-flip`).
 `POST /projects/plan/undo` takes that save back, and
 `GET /projects/nodes/{project_id}/plan` reads the plan. `*` lists every org, and
 the default is empty. Its one reader is
+`acb_common.plan_view_flag.plan_view_on`. The routes ask it through
 `gateway.routes.projects.flags.plan_view_allowed`. While the list does not hold
 the org, each of the three routes answers 404. The flag also sets the word that a
 person reads (EM-6). On, the server says "Milestone" for the system type "Epic",
 in the `label` of the type and in each refusal, and a milestone read carries its
-state. Off, `label` equals `name` and each text says "epic". A reload applies a
-change, and the flip stays OWNER-GATE (`enforcement-flip`, EM-10).
+state. Off, `label` equals `name` and each text says "epic". The chat reads the
+same flag (EM-5). On, `propose_plan` and `get_plan` take a project, and the card
+of a plan is a form. Off, each tool and each text is the one of before. The
+checks and the outcome of a milestone also need `EPIC_CONTRACT_ORGS`. A reload
+applies a change, and the flip stays OWNER-GATE (`enforcement-flip`, EM-10).
 
 `PROJECT_EDIT_CARD_ORGS` turns on the card of a new task that the member
 edits (`projects_ai_chat.md` §32, EAC-1). For each listed org, the card of

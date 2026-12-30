@@ -40,6 +40,8 @@ describe("the form", () => {
     expect(f.facts.get("a")).toBe("Asha · due 2027-02-10");
     for (const bad of [
       null, {}, { ...EVENT, kind: "create_task" }, { ...EVENT, milestones: "x" }, { ...EVENT, tasks: [{ key: "", title: "x", fixed: false, facts: "" }] },
+      // A row that does not say if it exists: the card must not offer a field for it.
+      { ...EVENT, tasks: [{ key: "c", title: "x", facts: "" }] },
       { ...EVENT, milestones: [{ ...EVENT.milestones[0], date: "tomorrow" }] },
       { ...EVENT, milestones: [{ ...EVENT.milestones[0], checks: [1] }] },
     ]) expect(planEditFromEvent(bad)).toBeNull();
