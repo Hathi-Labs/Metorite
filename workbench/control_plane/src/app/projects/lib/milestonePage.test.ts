@@ -378,6 +378,17 @@ describe("Undo of a removal", () => {
 });
 
 
+describe("one rule for a late answer", () => {
+  const read = (...file: string[]) =>
+    readFileSync(join(__dirname, "..", ...file), "utf-8").replace(/\r/g, "");
+
+  it("is the guard of the page, and the guard of the card", () => {
+    expect(read("page.tsx")).toContain("setOpenTask(onlyOpen(fresh))");
+    expect(read("components", "useRereadOnPlan.ts")).toContain("useShownTask(taskId)");
+    expect(read("components", "TaskBody.tsx")).toContain("onChanged(fresh);\n    if (!shownTask(id)) return;");
+  });
+});
+
 describe("one of each, for the Plan tab and the card", () => {
   const read = (file: string) =>
     readFileSync(join(__dirname, "..", "components", file), "utf-8").replace(/\r/g, "");

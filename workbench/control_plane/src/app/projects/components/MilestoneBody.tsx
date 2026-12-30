@@ -538,7 +538,7 @@ function MilestoneDate({
       const payload = { due_at: text ? dueInstantForDay(text) : null };
       try {
         const fresh = await projectsApi.patchTask(task.id, payload);
-        if (page.shown(task.id)) onChanged(fresh);
+        onChanged(fresh);
         taskUndo.edited(task, payload, fresh, {
           label: `edited ${task.title}`,
           receipt: "Saved",

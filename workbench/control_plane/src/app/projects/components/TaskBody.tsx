@@ -798,8 +798,9 @@ export function TaskBody({
       projectsApi.task(id),
       loadStreams(id, allEvents),
     ]);
-    // The card shows another task now, or it is closed. A late answer must
-    // not put this one back.
+    // The row of the board takes each answer. The page keeps a late one out of
+    // the open card (`onlyOpen`), and this card keeps it out of its own state.
+    onChanged(fresh);
     if (!shownTask(id)) return;
     // Only a milestone needs a fresh roll-up here. Each other card keeps its
     // own, so nothing changes while the flag is off.
@@ -811,7 +812,6 @@ export function TaskBody({
       setComments(got.comments);
       setEvents(got.events);
     }
-    onChanged(fresh);
   }
 
   // WS-39 EM-3 — a plan write or its undo changed tasks around this one. Read

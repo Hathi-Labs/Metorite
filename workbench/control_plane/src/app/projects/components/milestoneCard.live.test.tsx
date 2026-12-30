@@ -12,6 +12,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { onlyOpen } from "./useRereadOnPlan";
 import { TaskBody } from "./TaskBody";
 
 interface Held {
@@ -137,11 +138,16 @@ const contract = (id: string) => ({
 const settle = () => act(() => new Promise<void>((done) => setTimeout(done, 5)));
 const puts = () => server.puts as Held[];
 
-const changed = vi.fn();
+// The host of the card, as `page.tsx` holds it: `setOpenTask(onlyOpen(fresh))`.
+let open: { id: string } | null = null;
+const changed = vi.fn((fresh: { id: string }) => {
+  open = onlyOpen(fresh)(open);
+});
 let root: Root | null = null;
 let box: MiniElement;
 
 async function show(task: ReturnType<typeof row>) {
+  open = task;
   await act(async () => {
     root!.render(
       createElement(TaskBody, {
@@ -157,6 +163,7 @@ async function show(task: ReturnType<typeof row>) {
 async function close() {
   await act(async () => root!.unmount());
   root = null;
+  open = null;
   await settle();
 }
 
@@ -257,7 +264,9 @@ describe("a switch of task during a save", () => {
     await show(row("B"));
     changed.mockClear();
     await puts()[0].answer();
-    expect(changed.mock.calls.map(([t]) => t.id)).not.toContain("A");
+    // The row of A on the board still learns the change.
+    expect(changed.mock.calls.map(([t]) => t.id)).toContain("A");
+    expect(open?.id).toBe("B");
     expect(field("Outcome").value).toBe("Outcome of B");
   });
 
@@ -303,7 +312,8 @@ describe("a close during a save", () => {
     expect(puts()[1].id).toBe("A");
     expect(puts()[1].body.epic_contract.outcome).toBe("one two");
     await puts()[1].answer();
-    expect(changed).not.toHaveBeenCalled();
+    expect(changed.mock.calls.map(([t]) => t.id)).toContain("A");
+    expect(open).toBeNull();
   });
 
   it("saves text that no blur sent", async () => {

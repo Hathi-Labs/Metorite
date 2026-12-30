@@ -7,6 +7,8 @@
  */
 import { useEffect, useRef } from "react";
 
+import { useShownTask } from "./useShownTask";
+
 export function useRereadOnPlan<T>(
   reread: number,
   taskId: string,
@@ -15,27 +17,21 @@ export function useRereadOnPlan<T>(
   onError: (message: string) => void,
 ): void {
   const readAt = useRef(reread);
-  const live = useRef<() => void>(() => {});
+  const shown = useShownTask(taskId);
   useEffect(() => {
     if (readAt.current === reread) return;
     readAt.current = reread;
-    let current = true;
-    live.current = () => {
-      current = false;
-    };
     void load(taskId).then(
       (fresh) => {
-        if (current) onRead(fresh);
+        if (shown(taskId)) onRead(fresh);
       },
       (err: Error) => {
-        if (current) onError(String(err.message));
+        if (shown(taskId)) onError(String(err.message));
       },
     );
     // Only a new `reread` asks. The other values are the ones of that moment.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reread]);
-  // Another task, or no card: the answer in flight is nobody's.
-  useEffect(() => () => live.current(), [taskId]);
 }
 
 /** The state update of a card read: only the card that is still open takes it. */
