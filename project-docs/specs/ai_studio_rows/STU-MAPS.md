@@ -8,7 +8,7 @@ Verified against code at `b29e18ae20` (`origin/main`), 2026-12-12. That head hol
 
 **Status (2026-12-29): on Aroh, the routes of MAPS-2 follow the key (task 7196, D270). Ishaan decided: "yes, turn on agent access and map route access". The render writes `MAPS_ROUTE_ORGS=*` only when the secret `maps-ors-api-key` holds a good key.**
 
-The Aroh key is not there yet. Done-when 11 and 13 come before it (`deploy/gcp/README.md` §7b). Metorite keeps its own flip.
+The Aroh key is not there yet. Done-when 11 and 13 come before it (`deploy/gcp/MAP_ROUTES.md`). Metorite keeps its own flip.
 
 **Status (2026-12-22): MAPS-3a, a place name in the chat, is on `main` (PR 4759, task 6251). It is dark behind `MAPS_PLACE_ORGS` ("Built (MAPS-3a)"). MAPS-3b, a place in a screen, is BUILT on the branch `maps-3b` (task 6452), dark behind the same flag ("Built (MAPS-3b)").**
 

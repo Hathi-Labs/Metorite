@@ -1,3 +1,6 @@
+# Task 7196: the plain name of the Google project in a gcloud command, not a key. It stood after
+# a secret name that ends in "api-key". A later commit removed it. The PR scan reads each commit.
+5dba7cd8141d52667f4d7770239a76c08051e528:deploy/gcp/README.md:generic-api-key:745
 # A test value of the WhatsApp group trial (task 4484): the hex digits 0 to f, twice.
 # A later commit replaced it. The PR scan reads each commit, so the old one stays here.
 44996e000b0d864e192f81d32f70c011e821fa6f:apps/services/wa_group_trial/config_test.go:generic-api-key:13

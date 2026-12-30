@@ -1,6 +1,6 @@
 """Task 7196 (D270): on Aroh, the map routes are on only while their key is there.
 
-Runbook: ``deploy/gcp/README.md`` §7b. The render tests run the REAL
+Runbook: ``deploy/gcp/MAP_ROUTES.md``. The render tests run the REAL
 ``render_env.sh`` on the fake VM of ``test_aroh_github_app.py`` (fake ``curl``,
 ``sudo`` and ``psql``). Nothing reaches Google or openrouteservice. They fence
 (R7):
@@ -275,9 +275,8 @@ def test_no_script_gives_a_role_on_a_secret() -> None:
 
 
 def test_the_runbook_puts_the_privacy_line_and_the_live_route_before_the_key() -> None:
-    text = _read(GCP / "README.md")
-    assert f"| `{SID}` | operator, optional |" in text
-    part = text[text.index("## 7b. The map routes"):text.index("\n## 8. ")]
+    part = _read(GCP / "MAP_ROUTES.md")
+    assert f"| `{SID}` | operator, optional |" in part
     steps = [part.index(s) for s in (
         "publish the line in the Aroh privacy notice", "tests/live/live_maps_route.py",
         f"gcloud secrets versions add {NAME}", "Release a NEW commit that holds task 7196")]

@@ -2093,7 +2093,7 @@ privacy notice names the processor first.
 The key of the router, `MAPS_ORS_API_KEY`, is not a per-org list. It goes to the
 box through the secrets drop (`app-env`), and a change needs a restart. On Aroh,
 do not flip this flag by hand. The render writes `*` when Secret Manager holds a good
-key, and else an empty list (`deploy/gcp/README.md` §7b).
+key, and else an empty list (`deploy/gcp/MAP_ROUTES.md`).
 
 `MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
 (`chat_connected_systems.md` §3.6, CSY-11). For each listed org, the servers
