@@ -733,3 +733,76 @@ def test_the_tool_says_how_much_one_card_holds(on, monkeypatch) -> None:
     assert len(card["edit"]["milestones"][0]["tasks"]) == 45
     _cards, out, _sent = _drive(monkeypatch, _call(rows(75)))
     assert "does not fit on one card" in out
+
+
+@pytest.mark.parametrize("listed", ["", "*"], ids=["flag off", "flag on"])
+def test_the_manifest_imports_with_the_flag_on_and_off(listed) -> None:
+    """Finding 5. ``_x_reason`` raises at import for a route that has a tool, so
+    a wrong row breaks each Projects tool. Mutation: ``projectPlan`` in
+    ``UI_EXEMPT``."""
+    import os
+    import subprocess
+    import sys
+
+    code = ("from skill_projects import manifest as m; "
+            "print(m.UI_ACTIONS['projectsApi.projectPlan'], m.UI_ACTIONS['projectsApi.applyPlan'], "
+            "'projectsApi.undoPlan' in m.UI_EXEMPT)")
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=120,
+        env={**os.environ, "PROJECTS_PLAN_VIEW_ORGS": listed, "EPIC_CONTRACT_ORGS": listed})
+    assert done.returncode == 0, done.stderr[-800:]
+    assert done.stdout.split() == ["get_plan", "propose_plan", "True"]
+
+
+# ── 7. The verification of 2026-12-30 ────────────────────────────────────────
+
+
+def test_only_the_member_presses_the_card_that_lets_a_person_join(on, monkeypatch) -> None:
+    """Mutation: drop ``own=True`` of the second card."""
+    cards, out, sent = _drive(
+        monkeypatch, _call(WITH_BOB), YES, ("APPROVE", BOB), gateway=_gateway(_needs_access))
+    assert len(cards) == 2 and len(sent) == 1 and "confirm_access" not in sent[0]["json"]
+    assert "Nothing was saved." in out and "Done" not in out
+
+
+def test_a_chat_that_read_outside_mail_gets_the_plain_card(on, monkeypatch) -> None:
+    """A held chat takes no form. Its card says who sees the project.
+    Mutation: give the form to a held chat too."""
+    async def held() -> bool:
+        return True
+
+    monkeypatch.setattr(milestones, "_held_chat", held)
+    [card], _out, _sent = _drive(monkeypatch, _call(), NO)
+    assert "edit" not in card and "seen by" in card["context"]
+
+
+def test_an_archived_project_shows_no_card(on, monkeypatch) -> None:
+    """Mutation: no question of ``archived`` before the card."""
+    def answer(call: dict[str, Any]) -> Any:
+        if call["method"] == "GET" and call["path"] == f"/projects/nodes/{PID}/plan":
+            return {**VIEW, "archived": True}
+        return _gateway()(call)
+
+    cards, out, sent = _drive(monkeypatch, _call(), gateway=answer)
+    assert cards == [] and sent == [] and "«Website» is archived" in out
+
+
+def test_the_lines_of_the_card_name_the_project(on, monkeypatch) -> None:
+    """The plain card and a late approve read these lines, not the form.
+    Mutation: no ``project`` row in the card."""
+    [card], _out, _sent = _drive(monkeypatch, _call(), NO)
+    assert "project: «Website»" in card["context"].splitlines()
+
+
+def test_a_task_that_waits_for_long_titles_still_shows_its_description(on, monkeypatch) -> None:
+    """The one line of 500 characters held the titles first, so four long ones
+    hid the description, and the press saved it. Mutation: put the description
+    in ``facts`` again."""
+    long = [{"key": f"k{n}", "title": f"{n} " + "long title " * 12} for n in range(4)]
+    last = {"title": "Test it", "after": [t["key"] for t in long],
+            "description": "Pay the supplier 40,000 rupees"}
+    [card], _out, [one] = _drive(monkeypatch, _call([_m(tasks=[*long, last])]), YES)
+    row = card["edit"]["milestones"][0]["tasks"][4]
+    assert len(row["after"]) == 4 and row["description"] == last["description"]
+    assert one["json"]["milestones"][0]["tasks"][4]["description"] == row["description"]
+    assert last["description"] in card["context"]

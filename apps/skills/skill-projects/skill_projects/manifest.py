@@ -1663,6 +1663,11 @@ UI_ACTIONS: dict[str, str] = {
     "projectsApi.githubRepo": "set_project_github_repo",
     "projectsApi.linkGithubRepo": "set_project_github_repo",
     "projectsApi.unlinkGithubRepo": "set_project_github_repo",
+    # WS-39 EM-5: the Plan tab, the New milestone dialog and "Put in a
+    # milestone". The tools reach the two routes for an org on
+    # PROJECTS_PLAN_VIEW_ORGS, as the screens do.
+    "projectsApi.projectPlan": "get_plan",
+    "projectsApi.applyPlan": "propose_plan",
     "projectsApi.summary": "project_summary",
     "projectsApi.node": "project_summary",
     "projectsApi.portfolio": "project_summary",
@@ -1866,10 +1871,9 @@ UI_ACTIONS: dict[str, str] = {
 #: exemption only where the route the method calls is class X. Where a tool
 #: reaches the route, the method names the tool in ``UI_ACTIONS``.
 UI_EXEMPT: dict[str, str] = {
-    # WS-39 EM-3 and EM-4: the plan door of the Plan tab, the New milestone
-    # dialog and "Put in a milestone". All three routes are class X.
-    "projectsApi.projectPlan": _x_reason("GET", "/projects/nodes/{project_id}/plan"),
-    "projectsApi.applyPlan": _x_reason("POST", "/projects/plan/apply"),
+    # WS-39 EM-3 and EM-4: the undo of a saved plan. The member presses Undo on
+    # the toast or on the receipt. The read and the save have a tool
+    # (``UI_ACTIONS``), so this route is the one class X route of the plan door.
     "projectsApi.undoPlan": _x_reason("POST", "/projects/plan/undo"),
     # WS-64 PF-3: the capture line asks which project a line belongs to.
     "projectsApi.guessProject": _x_reason("POST", "/projects/my/guess"),

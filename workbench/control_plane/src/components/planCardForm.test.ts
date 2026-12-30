@@ -58,7 +58,7 @@ describe("the plan card", () => {
   it("names the project that it writes to, in text and before the plan", () => {
     const html = draw();
     const text = html.replace(/<[^>]+>/g, "|");
-    expect(text).toMatch(/In the project \|+Website\|/);
+    expect(text).toMatch(/\|In \|+Website\|/);
     expect(html.indexOf("data-plan-project")).toBeLessThan(html.indexOf("data-plan-milestone"));
     expect(html.indexOf("data-plan-project")).toBeGreaterThan(html.indexOf(PLAN_CARD_TITLE));
     expect(html).not.toContain('data-card-field="project"');

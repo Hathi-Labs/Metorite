@@ -14,6 +14,8 @@
  * - The owner, the dates and the whole description of a task show under its title,
  *   read-only. A long description folds, and "Show all" opens it.
  * - Enter in a task adds the next row. It never presses the card.
+ * - After a remove, the focus goes to the row that took its place, else to the row
+ *   before it, else to the add button. It never falls to the page.
  *
  * Fences: `src/lib/planEditCard.test.ts` and `src/components/planCardForm.test.ts`.
  */
@@ -56,6 +58,22 @@ export function usePlanCardEdits(
 const DESCRIPTION_CAP = 88;
 const LABEL = "text-[11px] font-medium text-muted-foreground";
 
+/**
+ * The control under the focus leaves with its row. *targets* finds the controls
+ * that can take the focus after the draw. The returned function names the index
+ * that leaves.
+ */
+function useFocusAfterRemove(targets: () => (HTMLElement | null)[]) {
+  const gone = useRef<number | null>(null);
+  useEffect(() => {
+    if (gone.current === null) return;
+    const list = targets();
+    list[Math.min(gone.current, list.length - 1)]?.focus();
+    gone.current = null;
+  });
+  return (index: number) => { gone.current = index; };
+}
+
 interface ListProps {
   label: string;
   /** What one row is, for the names of its controls: "Task", "Check". */
@@ -81,8 +99,14 @@ function RowList({ label, noun, add, rows, onText, onRemove, onAdd, disabled, fu
     box.current?.querySelector<HTMLInputElement>("li:last-child input")?.focus();
   }, [rows.length]);
   const more = () => { grew.current = true; onAdd(); };
+  const group = useRef<HTMLDivElement>(null);
+  const focusAfterRemove = useFocusAfterRemove(() => {
+    const found = (what: string) => Array.from(group.current?.querySelectorAll<HTMLElement>(what) ?? []);
+    const rowButtons = found("[data-plan-remove]");
+    return rowButtons.length ? rowButtons : found(":scope > button");
+  });
   return (
-    <div className="space-y-1" role="group" aria-labelledby={id}>
+    <div ref={group} className="space-y-1" role="group" aria-labelledby={id}>
       <span id={id} className={LABEL}>{label}</span>
       <ul ref={box} className="space-y-1">
         {rows.map((row, i) => (
@@ -119,7 +143,8 @@ function RowList({ label, noun, add, rows, onText, onRemove, onAdd, disabled, fu
               size="icon-sm"
               icon="X"
               aria-label={`Remove ${noun.toLowerCase()} ${i + 1}`}
-              onClick={() => onRemove(i)}
+              onClick={() => { focusAfterRemove(i); onRemove(i); }}
+              data-plan-remove=""
               disabled={disabled}
             />
           </li>
@@ -159,10 +184,14 @@ export default function PlanCardForm({ form, edits, onChange, disabled = false }
     />
   );
   const many = edits.milestones.length > 1;
+  const box = useRef<HTMLDivElement>(null);
+  // The first control of each milestone: its name, or the control of a milestone that exists.
+  const focusAfterRemove = useFocusAfterRemove(() =>
+    Array.from(box.current?.querySelectorAll("[data-plan-milestone]") ?? [], (m) => m.querySelector<HTMLElement>("input, button")));
   return (
-    <div className="space-y-4" data-plan-edit-card="" data-plan-edit-state={samePlan(form.values, edits) ? "original" : "edited"}>
+    <div ref={box} className="space-y-4" data-plan-edit-card="" data-plan-edit-state={samePlan(form.values, edits) ? "original" : "edited"}>
       <p className="break-words text-xs text-muted-foreground" data-plan-project="">
-        In the project <span className="font-medium text-foreground">{form.project}</span>
+        In <span className="font-medium text-foreground">{form.project}</span>
       </p>
       {edits.milestones.map((m, n) => {
         const field = (name: string) => `${id}-${n}-${name}`;
@@ -188,7 +217,7 @@ export default function PlanCardForm({ form, edits, onChange, disabled = false }
                   size="icon-sm"
                   icon="X"
                   aria-label={`Remove milestone ${n + 1} and its tasks from the plan`}
-                  onClick={() => onChange({ ...edits, milestones: without(edits.milestones, n) })}
+                  onClick={() => { focusAfterRemove(n); onChange({ ...edits, milestones: without(edits.milestones, n) }); }}
                   disabled={disabled}
                 />
               )}

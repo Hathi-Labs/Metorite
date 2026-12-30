@@ -53,6 +53,7 @@ from tests.unit.test_milestone_chat import NO, YES, _edit, _fenced
 from tests.unit.test_projects_plan_apply_r8 import (
     _add,
     _all,
+    _exec,
     _place,
     _session,
     _state,
@@ -299,7 +300,8 @@ async def test_r8_a_second_milestone_with_the_same_name_is_offered_the_first(w, 
         _cards, out = await chat(w.alice, _plan(at.id, BOOKING))
         assert _state(w) == before
         mid = str(_by_title(w, at.id)["Online booking works"].id)
-        assert f"milestone_id: {mid}" in out
+        # In the sentence, and not on a line of its own (review finding 1).
+        assert f"send milestone_id {mid} with the tasks" in out
         add = [{"milestone_id": mid, "tasks": [{"title": "One more"}]}]
         _cards, out = await chat(w.alice, _plan(at.id, add), YES)
         assert str(_by_title(w, at.id)["One more"].parent_task_id) == mid
@@ -323,3 +325,17 @@ async def test_r8_the_flag_off_keeps_the_tool_of_before_and_the_door_shut(
         assert _state(w) == before and "Done" not in out
 
 
+async def test_r8_a_goal_never_reaches_the_card(w, chat) -> None:
+    """The type of the task and ``is_goal`` come from the real routes. The door
+    refuses it too, and only after the press."""
+    async with _session(w) as call:
+        at = await _place(call, w)
+        goal = await _add(call, w.alice, at.id, "Grow the business")
+        _exec(w, "INSERT INTO pm_task_types (project_id, name, organization_id, is_goal)"
+                 " VALUES (CAST(:s AS uuid), 'Goal', :o, true)",
+              s=at.space, o=w.alice.organization_id)
+        _exec(w, "UPDATE pm_tasks SET type_id = (SELECT id FROM pm_task_types"
+                 " WHERE project_id = CAST(:s AS uuid) AND is_goal) WHERE id = CAST(:t AS uuid)",
+              s=at.space, t=goal)
+        _cards, out = await chat(w.alice, _plan(at.id, [{"name": "M", "tasks": [{"task_id": goal}]}]))
+        assert "«Grow the business» is a Goal" in out

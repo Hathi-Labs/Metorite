@@ -130,6 +130,20 @@ const press = async (page: Page) => {
   return (await answers(page))[0];
 };
 
+test.describe("the plan card of Mira on a phone with touch", () => {
+  test.describe.configure({ timeout: 120_000 });
+  test.use({ hasTouch: true, isMobile: true });
+
+  // The touch size is that of the shared Button (`pointer-coarse`, 40 px).
+  test("each row button has the shared touch size", async ({ page }) => {
+    await open(page, 390, true);
+    for (const b of await page.locator("[data-plan-edit-card] button[aria-label^='Remove']").all()) {
+      const box = (await b.boundingBox())!;
+      expect(Math.min(box.width, box.height), (await b.getAttribute("aria-label"))!).toBeGreaterThanOrEqual(40);
+    }
+  });
+});
+
 test.describe("the plan card of Mira", () => {
   test.describe.configure({ timeout: 120_000 });
 
@@ -165,7 +179,11 @@ test.describe("the plan card of Mira", () => {
 
   test("the card says where it writes, shows a whole description, and follows a removed row", async ({ page }) => {
     await open(page);
-    await expect(page.getByText("In the project Website")).toBeVisible();
+    await expect(page.locator("[data-plan-project]")).toHaveText("In Website");
+    await expect(page.locator("[data-plan-project]")).toBeVisible();
+    // Under the title, and above the plan.
+    const y = async (what: string) => (await page.locator(what).first().boundingBox())!.y;
+    expect(await y("[data-plan-project]")).toBeLessThan(await y("[data-plan-milestone]"));
     // The description folds, and Show all opens each word of it.
     await page.getByRole("button", { name: "Show all" }).click();
     await expect(page.getByRole("button", { name: "Show less" })).toBeVisible();
@@ -193,6 +211,21 @@ test.describe("the plan card of Mira", () => {
     const [call] = await page.evaluate(() => window.__planCalls);
     expect(JSON.parse(call.body)).toEqual({ plan_id: PLAN });
     await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
+  });
+
+  test("a remove never drops the focus", async ({ page }) => {
+    await open(page);
+    const now = () => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent ?? document.activeElement?.tagName);
+    const first = page.getByRole("group", { name: "Milestone 1" });
+    // The last row of two, then the only row of a list.
+    await first.getByRole("button", { name: "Remove task 2" }).press("Enter");
+    await expect.poll(now).toBe("Remove task 1");
+    await first.getByRole("button", { name: "Remove task 1" }).press("Enter");
+    await expect.poll(now).toBe("Add a task");
+    // The milestone before the last one, so the next one takes its place.
+    await page.getByRole("button", { name: "Remove milestone 1 and its tasks from the plan" }).press("Enter");
+    await expect(page.locator("[data-plan-milestone]")).toHaveCount(1);
+    await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest("[data-plan-milestone]"))).toBe(true);
   });
 
   test("an empty name holds Create all, with the reason beside it", async ({ page }) => {

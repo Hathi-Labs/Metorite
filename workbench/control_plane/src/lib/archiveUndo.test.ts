@@ -9,7 +9,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
+import { projectsApi, projectsKey } from "@/app/projects/lib/api";
+import { undoToast } from "@/app/projects/lib/planView";
 import ConfirmationReceipts from "@/components/ConfirmationReceipts";
+import { isFresh, peek, put } from "@/lib/dataCache";
 import {
   STALE_MESSAGE,
   archiveUndoEntry,
@@ -170,7 +173,10 @@ describe("browserArchiveIo", () => {
     win.addEventListener("cc-projects-changed", (e) => heard.push((e as CustomEvent).detail.eventId));
     vi.stubGlobal("window", win);
     try {
-      const io = (status: number) => browserArchiveIo((async () => new Response('{"left":[]}', { status })) as unknown as typeof fetch);
+      const io = (status: number) => {
+        vi.stubGlobal("fetch", async () => new Response('{"left":[]}', { status }));
+        return browserArchiveIo();
+      };
       expect(await runArchiveUndo(io(409), { kind: "plan", id: TID, version: "" })).toBe("failed");
       expect(heard).toEqual([]);
       expect(await runArchiveUndo(io(200), { kind: "plan", id: TID, version: "" })).toBe("done");
@@ -261,16 +267,54 @@ describe("the Undo of a plan card", () => {
   // Mutation: send the plan to the unarchive route → red.
   it("posts the plan id to the one undo route", async () => {
     const fetchFn = vi.fn(async () => new Response(JSON.stringify({ left: [] }), { status: 200 }));
-    expect(await runArchiveUndo(browserArchiveIo(fetchFn as unknown as typeof fetch), PLAN)).toBe("done");
+    vi.stubGlobal("fetch", fetchFn);
+    try {
+      expect(await runArchiveUndo(browserArchiveIo(), PLAN)).toBe("done");
+    } finally {
+      vi.unstubAllGlobals();
+    }
     expect(fetchFn).toHaveBeenCalledWith("/api/projects/plan/undo", expect.objectContaining({
       method: "POST", body: JSON.stringify({ plan_id: TID }),
     }));
   });
 
+  // The join with EM-3. Mutation: a second fetch of the route in this file, or a second text → red.
+  it("is the one client and the one text of the Projects screens", async () => {
+    const answer = { left: [{ id: TID, title: "Test it", reason: "changed", message: "Somebody changed it after the plan." }], hidden: 2 };
+    const client = vi.spyOn(projectsApi, "undoPlan").mockResolvedValue(answer as never);
+    const heard: [ArchiveUndoState, string | undefined][] = [];
+    try {
+      await archiveUndoEntry(browserArchiveIo(), PLAN, "x", (s, said) => heard.push([s, said])).undo();
+      expect(client).toHaveBeenCalledWith(TID);
+    } finally {
+      client.mockRestore();
+    }
+    const said = undoToast(answer as never).title;
+    expect(heard).toEqual([["busy", undefined], ["partly", said]]);
+    const lines = run([{ type: "undoOffered", requestId: RID, undo: PLAN }, { type: "undoState", key: RID, state: "partly", said }], approved).receipts.map(receiptText);
+    expect(lines[0]).toBe(`${card.detail}. ${said}`);
+    expect(said).toContain("Test it: Somebody changed it after the plan.");
+  });
+
+  // Mutation: undo with no drop of the cache → an open screen paints the old plan → red.
+  it("drops each cached Projects read", async () => {
+    vi.stubGlobal("fetch", async () => new Response('{"left":[]}', { status: 200 }));
+    const key = projectsKey("nodes/n1/plan");
+    const fresh = () => { const e = peek(key); return !!e && isFresh(e, Date.now()); };
+    put(key, { on: true });
+    try {
+      expect(fresh()).toBe(true);
+      await runArchiveUndo(browserArchiveIo(), PLAN);
+      expect(fresh()).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   // Mutation: read each 409 as "try again" → an expired plan offers Undo for ever → red.
   it("says when work stays, when it is too late, and when to try again", async () => {
     const fails = (status: number, error?: string) => io(async () => {
-      throw Object.assign(new Error("no"), { status, body: { detail: { error } } });
+      throw Object.assign(new Error("no"), { status, detail: { error } });
     });
     const left = await runArchiveUndo(io(async () => ({ left: [{ id: TID }] })), PLAN);
     expect(left).toBe("partly");
@@ -278,8 +322,7 @@ describe("the Undo of a plan card", () => {
     expect(await runArchiveUndo(fails(404), PLAN)).toBe("refused");
     expect(await runArchiveUndo(fails(409), PLAN)).toBe("failed");
     expect(await runArchiveUndo(fails(503), PLAN)).toBe("failed");
-    expect(archiveUndoText("partly", "Plan for Website", "plan")).toContain("stays in the project");
-    expect(archiveUndoText("done", "Plan for Website", "plan")).toBe("Undone · Plan for Website");
+    expect(archiveUndoText("done", "Plan for Website", "plan")).toBe("Plan for Website. Undone.");
     expect(archiveUndoText("done", "Launch", "task")).toBe("Restored · Launch");
   });
 });

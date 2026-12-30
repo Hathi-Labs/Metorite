@@ -25,6 +25,8 @@
  */
 
 import { STALE_MESSAGE, isStale } from "@/app/projects/lib/taskUndo";
+import { projectsApi } from "@/app/projects/lib/api";
+import { type PlanUndoAnswer, planUndoLeft, planUndoWords } from "@/lib/planUndo";
 import { PROJECTS_CHANGED_EVENT } from "@/lib/projectsEvents";
 import type { UndoEntry } from "@/lib/undo";
 
@@ -75,7 +77,7 @@ export function archiveUndoFromEvent(
 export interface ArchiveIo {
   /** POST the unarchive route of the row, with `If-Match`. Throws `{status}`. */
   unarchive: (kind: "task" | "project", id: string, ifMatch: string) => Promise<unknown>;
-  /** POST the undo of a saved plan. Throws `{status, body}`. */
+  /** The undo of a saved plan, by `projectsApi.undoPlan`. Throws `{status, detail}`. */
   undoPlan: (id: string) => Promise<unknown>;
 }
 
@@ -91,10 +93,12 @@ const statusOf = (err: unknown): number | null => {
  * network fault, and the member may try again. A 409 is a lock that another
  * write held (`core.transient_as_409`): the route wrote nothing. "refused" is
  * any other 4xx (the row is gone, or the member cannot see it now), and Undo
- * stops.
+ * stops. *say* gets the words of the server's answer for a plan.
  */
-export async function runArchiveUndo(io: ArchiveIo, undo: ArchiveUndo): Promise<ArchiveUndoState> {
-  if (undo.kind === "plan") return runPlanUndo(io, undo.id);
+export async function runArchiveUndo(
+  io: ArchiveIo, undo: ArchiveUndo, say: (said: string) => void = () => undefined,
+): Promise<ArchiveUndoState> {
+  if (undo.kind === "plan") return runPlanUndo(io, undo.id, say);
   try {
     await io.unarchive(undo.kind, undo.id, undo.version);
     return "done";
@@ -112,13 +116,14 @@ export async function runArchiveUndo(io: ArchiveIo, undo: ArchiveUndo): Promise<
  * with `undo_expired` (24 hours) and each other 4xx stop the Undo. Any other 409
  * is a lock, and the member may try again.
  */
-async function runPlanUndo(io: ArchiveIo, id: string): Promise<ArchiveUndoState> {
+async function runPlanUndo(io: ArchiveIo, id: string, say: (said: string) => void): Promise<ArchiveUndoState> {
   try {
-    const answer = (await io.undoPlan(id)) as { left?: unknown } | null;
-    return Array.isArray(answer?.left) && answer.left.length > 0 ? "partly" : "done";
+    const answer = (await io.undoPlan(id)) as PlanUndoAnswer | null;
+    say(planUndoWords(answer));
+    return planUndoLeft(answer) ? "partly" : "done";
   } catch (err) {
     const status = statusOf(err);
-    const detail = (err as { body?: { detail?: { error?: unknown } } } | null)?.body?.detail;
+    const detail = (err as { detail?: { error?: unknown } } | null)?.detail;
     if (status === 409 && detail?.error !== PLAN_UNDO_EXPIRED) return "failed";
     return status !== null && status >= 400 && status < 500 ? "refused" : "failed";
   }
@@ -137,16 +142,18 @@ export function archiveUndoEntry(
   io: ArchiveIo,
   undo: ArchiveUndo,
   label: string,
-  onState: (state: ArchiveUndoState) => void,
+  onState: (state: ArchiveUndoState, said?: string) => void,
 ): UndoEntry {
   let spent = false;
   let inFlight: Promise<void> | null = null;
   const run = async () => {
     if (spent) return;
     onState("busy");
-    const state = await runArchiveUndo(io, undo);
+    let said = "";
+    const state = await runArchiveUndo(io, undo, (text) => { said = text; });
     if (state !== "failed") spent = true;
-    onState(state);
+    if (said) onState(state, said);
+    else onState(state);
   };
   return {
     label,
@@ -181,26 +188,20 @@ export function browserArchiveIo(fetchFn: typeof fetch = fetch): ArchiveIo {
       return res.json().catch(() => null);
     },
     async undoPlan(id) {
-      const res = await fetchFn("/api/projects/plan/undo", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ plan_id: id }),
-      });
-      const body = await res.json().catch(() => null);
-      if (!res.ok) throw Object.assign(new Error(`undo plan ${res.status}`), { status: res.status, body });
+      // The client of the Projects screens. It drops each cached Projects read.
+      const answer = await projectsApi.undoPlan(id);
       // The plan left the project, so an open Projects screen reads again.
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent(PROJECTS_CHANGED_EVENT, { detail: { eventId: `undo-plan-${id}` } }));
       }
-      return body;
+      return answer;
     },
   };
 }
 
 /** The words of an archive receipt after its Undo, or null to keep the line. */
-export function archiveUndoText(state: ArchiveUndoState | undefined, label: string, kind: ArchiveKind = "task"): string | null {
-  if (kind === "plan") return planUndoText(state, label);
+export function archiveUndoText(state: ArchiveUndoState | undefined, label: string, kind: ArchiveKind = "task", said = ""): string | null {
+  if (kind === "plan") return planUndoText(state, label, said);
   switch (state) {
     case "busy":
       return `Restoring… ${label}`;
@@ -218,14 +219,13 @@ export function archiveUndoText(state: ArchiveUndoState | undefined, label: stri
 }
 
 /** The words of a plan receipt after its Undo, or null to keep the line. */
-function planUndoText(state: ArchiveUndoState | undefined, label: string): string | null {
+function planUndoText(state: ArchiveUndoState | undefined, label: string, said: string): string | null {
   switch (state) {
     case "busy":
       return `Undoing… ${label}`;
     case "done":
-      return `Undone · ${label}`;
     case "partly":
-      return `Undone · ${label}. Work that somebody changed stays in the project.`;
+      return `${label}. ${said || planUndoWords(null)}`;
     case "refused":
       return `Approved · ${label}. It is too late to undo it, or you cannot open it now. Change the tasks by hand.`;
     case "failed":

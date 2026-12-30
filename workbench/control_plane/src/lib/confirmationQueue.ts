@@ -488,7 +488,7 @@ export interface ConfirmationReceipt {
   undo?: boolean;
   /** WT-6a: the archive that this approved card made, and where its Undo is
    *  (`lib/archiveUndo.ts`). Only the server's `confirmation_undo` sets it. */
-  archive?: ArchiveUndo & { state: ArchiveUndoState };
+  archive?: ArchiveUndo & { state: ArchiveUndoState; said?: string };
   /** SBX-3b: the result of each row of a held sandbox card. Only the server's
    *  `confirmation_row_results` sets it. */
   rowResults?: readonly RowResult[];
@@ -581,7 +581,7 @@ export function collapsedReceipts(receipts: readonly ConfirmationReceipt[]): Con
 
 function receiptHead(r: ConfirmationReceipt): string {
   // WT-6a: an archive line says what its Undo did.
-  const undone = r.archive ? archiveUndoText(r.archive.state, r.label, r.archive.kind) : null;
+  const undone = r.archive ? archiveUndoText(r.archive.state, r.label, r.archive.kind, r.archive.said) : null;
   if (undone) return undone;
   // Task 5642: an email card says what became of the Send, never "Approved".
   if (r.card) return cardActText(r.card, r.label);
@@ -707,7 +707,7 @@ export type ConfirmationAction =
   /** WT-6a: the server's `confirmation_undo` for an approved archive card. */
   | { type: "undoOffered"; requestId: string; undo: ArchiveUndo }
   /** WT-6a: where the Undo of an archive line is now. */
-  | { type: "undoState"; key: string; state: ArchiveUndoState }
+  | { type: "undoState"; key: string; state: ArchiveUndoState; said?: string }
   | { type: "answered"; key: string }
   /** Task 3827: the tool refused the approved card because the object changed
    *  after it. `confirmation_not_done` carries the card's `request_id`, so the
@@ -1006,7 +1006,7 @@ export function confirmationReducer(
       return {
         ...state,
         receipts: settleReceipt(state.receipts, action.key, (r) =>
-          r.archive ? { ...r, archive: { ...r.archive, state: action.state } } : r),
+          r.archive ? { ...r, archive: { ...r.archive, state: action.state, ...(action.said ? { said: action.said } : {}) } } : r),
       };
     case "answered":
       // The server took the answer. Its `confirmation_resolved` follows, and
