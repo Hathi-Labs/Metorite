@@ -4,7 +4,8 @@ One router. `search` declares it and serves tier 1, `intent` adds tier 2 to
 it, `needs` adds the needs feed (§7.2), `feed` adds My Day's feed
 (`my_day_feed.md` §14.1a), `prefs` adds My Day's feed preferences
 (`my_day_feed.md` §13.3), `state` adds the card state write (§6.8), and
-`feed_measure` adds the measure read of `decide` (§10.9 item 10). `manifest`
+`feed_measure` adds the measure read of `decide` (§10.9 item 10). `item_chat`
+adds the door to the one chat of an item (`proactive_reach.md` §19.1). `manifest`
 adds the resolved shell manifest (`package_host.md` §5.2). `setup` adds the setup steps of the member (`onboarding.md` §7.1)
 and the setup list of the company (`personalization.md` §18.15). `waiting` adds the
 read seam of "Waiting" (`waiting_on_me.md` §7.3). `package_host.shell_layout`
@@ -22,6 +23,9 @@ from gateway.routes.shell import (  # noqa: F401  (registers /shell/feed/decide-
     feed_measure as _feed_measure,
 )
 from gateway.routes.shell import intent as _intent  # noqa: F401  (registers /shell/intent)
+from gateway.routes.shell import (  # noqa: F401  (registers /shell/feed/open-chat)
+    item_chat as _item_chat,
+)
 from gateway.routes.shell import manifest as _manifest  # noqa: F401  (registers /shell/manifest)
 from gateway.routes.shell import needs as _needs  # noqa: F401  (registers /shell/needs)
 from gateway.routes.shell import prefs as _prefs  # noqa: F401  (registers /shell/feed/prefs)
