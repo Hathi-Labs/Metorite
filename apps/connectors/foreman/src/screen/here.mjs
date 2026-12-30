@@ -31,8 +31,10 @@ export function mergeJobs(sessions, jobs) {
   const take = (test) => { for (const s of free) if (test(s)) { free.delete(s); return s; } return null; };
   /** @type {Map<any,any>} */ const at = new Map();
   const left = jobs.filter((j) => {
-    const s = j.task && take((x) => (taskOf(x.taskUrl) === j.task || (j.number !== null && x.number === j.number)));
-    if (s) at.set(s, { ...s, ...(j.tone === 'bad' ? { state: j.state, tone: j.tone } : {}), _job: true }); // only this PC sees a job that hangs
+    const same = (x) => taskOf(x.taskUrl) === j.task || (j.number !== null && x.number === j.number);
+    const s = j.task && (take((x) => same(x) && !x._asks) || take(same));
+    // Only this PC sees a job that hangs. A question stays on the row, because a person must answer it.
+    if (s) at.set(s, { ...s, ...(j.tone === 'bad' && !s._asks ? { state: j.state, tone: j.tone } : {}), _job: true });
     return !s;
   });
   const alone = left.filter((j) => {

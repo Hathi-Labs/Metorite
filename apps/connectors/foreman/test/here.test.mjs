@@ -40,10 +40,18 @@ test('a paired row keeps the name and the team of the session, and says when the
   assert.deepEqual([h.title, h.state, h.tone], ['Listed', 'Does not answer', 'bad']);
 });
 
+test('a job that hangs never hides a question', () => {
+  const asks = listed('q', { state: 'Asks you', tone: 'ask', _asks: true });
+  const hangs = job('a', { task: T1, status: 'not answering' });
+  const [one] = mergeJobs([asks], [hangs]);
+  assert.deepEqual([one.state, one.tone, one._asks, one._job], ['Asks you', 'ask', true, true]);
+  assert.deepEqual(mergeJobs([asks, listed('s')], [hangs]).map((x) => x.state), ['Asks you', 'Does not answer'], 'the hang goes to the session with no question');
+});
+
 test('the tray says the count of the page', () => {
   const s = (o) => ({ watcher: { on: true }, metorite: { connected: true }, setup: [], running: 1, machines: { status: 'ok', view: { top: { asks: 0 }, groups: [{ here: true, hidden: 5, sessions: [listed('s'), listed('t', { state: 'Done' })] }] } }, ...o });
-  assert.equal(trayOf(s({})).line, '6 agents work here');
-  assert.equal(trayOf(s({ machines: { status: 'error', view: null } })).line, '1 agent works here');
+  assert.equal(trayOf(s({})).line, '6 agents are on this PC');
+  assert.equal(trayOf(s({ machines: { status: 'error', view: null } })).line, '1 agent is on this PC');
 });
 
 test('a session that ended or that asks never hides a job', () => {

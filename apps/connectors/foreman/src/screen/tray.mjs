@@ -19,7 +19,7 @@ export function trayOf(s) {
   const view = s.machines && ['ok', 'old'].includes(s.machines.status) ? s.machines.view : null; // a question in an old list still waits
   const here = view && view.groups.find((g) => g.here);
   const n = here ? here.sessions.filter((x) => x.state !== 'Done').length + here.hidden : running; // the count of the page
-  const works = n === 0 ? 'No agent works here now' : n === 1 ? '1 agent works here' : `${n} agents work here`;
+  const works = n === 0 ? 'No agent works here now' : n === 1 ? '1 agent is on this PC' : `${n} agents are on this PC`;
   if (s.metorite.connected && s.watcher.refused) return say('problem', 'Metorite does not accept this PC now');
   const open = s.setup.find((x) => !x.done);
   if (open && open.id !== 'watch') return say('ask', `Finish the set-up: ${open.title}`);
