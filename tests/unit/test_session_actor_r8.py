@@ -756,8 +756,11 @@ async def _job_operator_org_purge(live, mp, seen) -> None:
     """The real purge opens the session. The callback stops it before a delete."""
     m = _operator_stubs(live, mp)
     mp.setattr(m, "plan_org_teardown", _peek(seen, stop=True))
+    # The scope of the request, as `TenantScopeMiddleware` opens and ends it.
+    scope = shared.clear_tenant()
     with pytest.raises(m.HTTPException, match="rolled back"):
         await m.purge_organization("acme", confirm="acme")
+    shared.release_tenant(scope)
 
 
 GITHUB = ("system:github", "", "automation", "github")

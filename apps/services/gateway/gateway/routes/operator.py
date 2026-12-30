@@ -121,7 +121,7 @@ from acb_common.provisioning import (
     provision_local_organization,
 )
 from fastapi import APIRouter, Header, HTTPException
-from gateway.db import acting_as
+from gateway.db import acting_as, bind_actor
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes.admin._common import (
     find_member,
@@ -480,10 +480,11 @@ async def purge_organization(
 
     from acb_auth.offboard import purge_tenant_organization
 
+    # LOG-2: for the rest of this request. The middleware ends it with the scope.
+    bind_actor(_SESSION_ACTOR, via="")
     try:
-        async with acting_as(_SESSION_ACTOR):
-            receipt = await purge_tenant_organization(
-                slug=slug, before_delete=plan_org_teardown)
+        receipt = await purge_tenant_organization(
+            slug=slug, before_delete=plan_org_teardown)
     except HTTPException:
         # The 409 of the mailbox cap. The purge rolled back and deleted
         # nothing, and the operator must hear the count, not a 502.
