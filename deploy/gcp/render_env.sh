@@ -440,11 +440,12 @@ case "${trial_ends_on:-none}" in none) trial_ends_on="" ;; esac
 # Console and of the console app. No key, `off` or `none` renders a blank, and
 # both programs read a blank as they read a missing line: the staff secret is
 # the door. A bad value stops the render, and infra.sh refuses it before that.
-operator_setting() {  # KEY REGEX
+operator_setting() {  # KEY REGEX [REGEX]
   local v
   v="$(md_key "instance/attributes/$1")" || exit 1
   [ "$v" != none ] || v=""
-  [ -z "$v" ] || [[ "$v" =~ $2 ]] || fail "$1 holds a value that is not allowed"
+  # LC_ALL=C: in another locale, a range such as a-z can take an accented letter.
+  [ -z "$v" ] || ( LC_ALL=C; [[ "$v" =~ $2 ]] && [[ "$v" =~ ${3:-.} ]] ) || fail "$1 holds a value that is not allowed"
   printf '%s' "$v"
 }
 operator_domain='[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+'
@@ -456,13 +457,76 @@ operator_admission="$(operator_setting aroh-operator-admission-mode '^(directory
 operator_hd="$(operator_setting aroh-operator-google-hd "^$operator_domain\$")" || exit 1
 operator_domains="$(operator_setting aroh-operator-staff-domains "^$operator_domain(;$operator_domain)*\$")" || exit 1
 operator_domains="${operator_domains//;/,}"
-operator_first_admin="$(operator_setting aroh-operator-bootstrap-email '^[a-z0-9._%+-]+@[a-z0-9.-]+$')" || exit 1
+# The passkey sign-in (OPC-PK-2c, task 7294). infra.sh has the same patterns, and
+# the Console accepts each value that they accept (operator_mail.py).
+operator_label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+operator_host="$operator_label(\.$operator_label)+"
+operator_address="^[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)*@$operator_host\$"
+operator_first_admin="$(operator_setting aroh-operator-bootstrap-email "$operator_address" '^[^@]{1,64}@.{1,253}$')" || exit 1
+operator_passkey="$(operator_setting aroh-operator-passkey-signin '^(on|off)$')" || exit 1
+operator_brand="$(operator_setting aroh-operator-signin-brand-name '^[A-Za-z0-9]([A-Za-z0-9 ._&-]{0,62}[A-Za-z0-9.])?$')" || exit 1
+operator_transport="$(operator_setting aroh-operator-mail-transport '^(resend|smtp)$')" || exit 1
+operator_mail_from="$(operator_setting aroh-operator-mail-from "$operator_address" '^[^@]{1,64}@.{1,253}$')" || exit 1
+operator_smtp_host="$(operator_setting aroh-operator-mail-smtp-host "^(localhost|$operator_host)\$" '^.{1,253}$')" || exit 1
+operator_smtp_port="$(operator_setting aroh-operator-mail-smtp-port \
+  '^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$')" || exit 1
 if [ "$operator_fallback" = on ]; then operator_fallback=1; else operator_fallback=""; fi
 if [ "$operator_identity" = on ]; then operator_identity=1; else operator_identity=""; fi
+# The passkey sign-in comes first, because it needs no Google part. ⚠️ Read
+# operator_passkey_signin.md §13.2 before a flip. With a part missing it stays
+# off, and one line names each part and no value. The check of the named sign-in
+# below then runs as before, and the staff secret is the door.
+operator_mail_key=""
+if [ "$operator_passkey" = on ]; then
+  # operator_secret ID: load it. HTTP 400, 403 or 404 means that it is missing.
+  # Any other answer is a failed read, and not a missing secret. It reads 3 times,
+  # and then it stops the render: a release then keeps the live release.
+  operator_secret() {
+    local http try
+    for try in 1 2 3; do
+      [ "$try" = 1 ] || sleep 1
+      : > "$err_file"
+      unset "cache[$1]"
+      load "$1" 1
+      [ -z "${cache[$1]}" ] || return 0
+      http="$(cat "$err_file")"
+      case "$http" in 400|403|404) return 0 ;; esac
+    done
+    fail "Secret Manager gave no clear answer for $prefix-$1 (HTTP ${http:-none}). Run it again."
+  }
+  operator_lacks=""
+  [ "$operator_identity" = 1 ] || operator_lacks="$operator_lacks, the named sign-in on"
+  [ "$operator_fallback" = 1 ] || operator_lacks="$operator_lacks, the passphrase fallback on"
+  [ "$operator_admission" = registry ] || operator_lacks="$operator_lacks, the admission mode registry"
+  [ -n "$operator_brand" ] || operator_lacks="$operator_lacks, the brand name"
+  [ -n "$operator_mail_from" ] || operator_lacks="$operator_lacks, the sender address"
+  case "$operator_transport" in
+    resend)
+      operator_secret resend-api-key
+      operator_mail_key="${cache[resend-api-key]}"
+      [ -n "$operator_mail_key" ] || operator_lacks="$operator_lacks, the secret $prefix-resend-api-key" ;;
+    smtp)
+      [ -n "$operator_smtp_host" ] || operator_lacks="$operator_lacks, the SMTP host"
+      [ -n "$operator_smtp_port" ] || operator_lacks="$operator_lacks, the SMTP port" ;;
+    *) operator_lacks="$operator_lacks, the mail transport" ;;
+  esac
+  # The Console refuses a shorter one (CODE_SECRET_MIN_CHARS).
+  operator_secret operator-code-secret
+  [ "${#cache[operator-code-secret]}" -ge 32 ] || operator_lacks="$operator_lacks, the secret $prefix-operator-code-secret with 32 characters or more"
+  if [ -n "$operator_lacks" ]; then
+    operator_passkey=""
+    operator_mail_key=""
+    note "!! aroh-operator-passkey-signin is on, but it needs: ${operator_lacks#, }. The passkey sign-in stays off."
+  elif [ -z "$operator_first_admin" ]; then
+    note "the passkey sign-in is on with no first admin: nobody can start an empty staff list"
+  fi
+else
+  operator_passkey=""
+fi
 # The lock-out fence, for a metadata key that a person wrote by hand. With a
 # part missing, the named sign-in admits nobody. So it stays off, and the staff
 # secret opens the console as before. OPC-ID-8 (task 6978) changes this check.
-if [ "$operator_identity" = 1 ]; then
+if [ "$operator_identity" = 1 ] && [ "$operator_passkey" != on ]; then
   if [ "$operator_token_source" != google ] || [ "$operator_provider" != google ] \
      || [ -z "$operator_hd" ] || [ -z "$operator_domains" ] || [ "$operator_fallback" != 1 ]; then
     operator_identity=""
@@ -726,6 +790,13 @@ declare -A var=(
   [OPERATOR_GOOGLE_HD]="${operator_hd:-}"
   [OPERATOR_STAFF_DOMAINS]="${operator_domains:-}"
   [OPERATOR_BOOTSTRAP_EMAIL]="${operator_first_admin:-}"
+  [OPERATOR_PASSKEY_SIGNIN]="${operator_passkey:-}"
+  [OPERATOR_SIGNIN_BRAND_NAME]="${operator_brand:-}"
+  [OPERATOR_MAIL_TRANSPORT]="${operator_transport:-}"
+  [OPERATOR_MAIL_FROM]="${operator_mail_from:-}"
+  [OPERATOR_MAIL_SMTP_HOST]="${operator_smtp_host:-}"
+  [OPERATOR_MAIL_SMTP_PORT]="${operator_smtp_port:-}"
+  [OPERATOR_MAIL_RESEND_KEY]="${operator_mail_key:-}"
   [OPERATOR_SUPER_ADMIN]="${operator_super_admin:-}"
   [OPERATOR_CUSTOMER_SCOPE]="${operator_customer_scope:-}"
   [OPERATOR_TICKET]="${operator_ticket:-off}"
