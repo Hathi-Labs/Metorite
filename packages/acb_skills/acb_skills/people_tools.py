@@ -111,6 +111,7 @@ from typing import Any, Literal
 import httpx
 from acb_common.brand import branded
 from acb_common.card_body import CardWontFit, card_body, one_line
+from acb_common.gateway_path import gateway_path
 from acb_common.paging import paged
 from acb_common.settings import internal_auth_headers
 
@@ -528,7 +529,8 @@ async def _get(path: str, params: dict[str, Any] | None = None, *,
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.request(
-                "GET", f"{_gateway_url()}{path}", headers=headers, params=params or None)
+                "GET", f"{_gateway_url()}{gateway_path(path)}", headers=headers,
+                params=params or None)
     except httpx.HTTPError as exc:
         raise _Refused(_UNREACHED.format(kind=type(exc).__name__)) from None
     try:
@@ -551,7 +553,8 @@ async def _post(path: str, member: str) -> _Reply:
     headers = _as_member(member)
     try:
         async with httpx.AsyncClient(timeout=SEND_TIMEOUT_S) as client:
-            resp = await client.request("POST", f"{_gateway_url()}{path}", headers=headers)
+            resp = await client.request(
+                "POST", f"{_gateway_url()}{gateway_path(path)}", headers=headers)
     except (httpx.ConnectError, httpx.ConnectTimeout):
         raise _Refused(_SEND_UNREACHED) from None
     except httpx.HTTPError:
@@ -1154,7 +1157,7 @@ async def _send(method: str, path: str, body: Any = None, act: str = "") -> _Rep
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.request(
-                method, f"{_gateway_url()}{path}", headers=headers, json=body)
+                method, f"{_gateway_url()}{gateway_path(path)}", headers=headers, json=body)
     except httpx.HTTPError as exc:
         raise _Refused(_W_MAYBE.format(act=act) if act
                        else _W_UNREACHED.format(kind=type(exc).__name__)) from None

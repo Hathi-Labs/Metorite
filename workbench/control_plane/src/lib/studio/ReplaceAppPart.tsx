@@ -16,7 +16,7 @@ import ShowMore from "@/components/ui/ShowMore";
 import { AnswerResult, CheckResult } from "./uploadParts";
 import { day, type DataBackup } from "./dataBackups";
 import {
-  REPLACE_WORDS, backsUpFirst, backupLines, backupZip, checkReplace, makeBackup, needsMigration, newName, newPartLines,
+  REPLACE_WORDS, backsUpFirst, backupLines, backupZip, checkReplace, editedLines, makeBackup, needsMigration, newName, newPartLines,
   readDataRight, replaceDraft, sameFolder, zipFileName, type DataRight, type ReplaceApp, type ReplaceChanges, type ShapeChange,
 } from "./folderReplace";
 import type { FolderCheck, UploadRefusal } from "./folderUpload";
@@ -171,7 +171,7 @@ function Shapes({ lead, items }: { lead: string; items: ShapeChange[] }) {
 
 /** What the press changes: the files of the draft, then the data of the live app. */
 export function ChangeList({ changes, renamed, right }: { changes: ReplaceChanges; renamed: string | null; right: DataRight }) {
-  const parts = newPartLines(changes);
+  const parts = [...newPartLines(changes), ...editedLines(changes)];
   return (
     <div className="flex flex-col gap-3" data-replace-changes="">
       <ShowMore>

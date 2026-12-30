@@ -39,6 +39,7 @@ from typing import Any
 from urllib.parse import quote
 
 from acb_common.brand import branded
+from acb_common.gateway_path import path_id
 
 # ── The run's artifact context (H-201, projects_ai_chat.md §21.16) ──────────
 #
@@ -1419,13 +1420,13 @@ async def _notify(
         async with httpx.AsyncClient(timeout=5) as client:
             # Register workspace root on the session (idempotent PATCH)
             await client.patch(
-                f"{gateway_url}/agent/workspace/{session_id}",
+                f"{gateway_url}/agent/workspace/{path_id(session_id)}",
                 json={"workspace_path": workspace_root},
                 headers=headers,
             )
             # Emit to gateway subscriber queues
             await client.post(
-                f"{gateway_url}/agent/workspace/{session_id}/events",
+                f"{gateway_url}/agent/workspace/{path_id(session_id)}/events",
                 json={
                     "name": "artifact_created",
                     "path": artifact["path"],

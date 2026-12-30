@@ -11,6 +11,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { GATEWAY_URL, gatewayFetch, gatewayHeaders, requireIdentity } from "@/lib/gateway";
 import { SESSION_ID } from "@/lib/chatDecisions";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 export const dynamic = "force-dynamic";
 
@@ -32,7 +33,7 @@ export async function GET(req: NextRequest): Promise<Response> {
     );
     return new Response(await res.text(), {
       status: res.status,
-      headers: { "Content-Type": res.headers.get("content-type") ?? "application/json" },
+      headers: fileHeaders({ "Content-Type": res.headers.get("content-type") ?? "application/json" }),
     });
   } catch {
     return NextResponse.json({ detail: "chat_decisions_unavailable" }, { status: 502 });

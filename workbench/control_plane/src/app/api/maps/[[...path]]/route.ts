@@ -43,6 +43,7 @@ import { PLACE_WORDS, placeRequestOf } from "@/lib/maps/place";
 import { validTile } from "@/lib/maps/requests";
 import { ROUTE_WORDS, routeRequestOf } from "@/lib/maps/route";
 import { BOUNDARY_NAMES } from "@/lib/maps/types";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 export const dynamic = "force-dynamic";
 
@@ -109,7 +110,7 @@ export async function GET(
   }
   // A 304 has no body: the browser keeps its own copy of the tile.
   if (res.status === 304) return new NextResponse(null, { status: 304, headers });
-  return new NextResponse(await res.arrayBuffer(), { status: res.status, headers });
+  return new NextResponse(await res.arrayBuffer(), { status: res.status, headers: fileHeaders(headers) });
 }
 
 /** The largest body of a route (MAPS-2 D6) and of a place. 25 points need about 1 KiB, and 200 characters less. */
@@ -178,5 +179,5 @@ export async function POST(
     const value = res.headers.get(header);
     if (value) headers.set(header, value);
   }
-  return new NextResponse(await res.text(), { status: res.status, headers });
+  return new NextResponse(await res.text(), { status: res.status, headers: fileHeaders(headers) });
 }

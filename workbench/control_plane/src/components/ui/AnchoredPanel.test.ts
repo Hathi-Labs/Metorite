@@ -231,6 +231,8 @@ describe("containFocus (task 4909)", () => {
       // FORGE-STEER (task 6527): a link and two buttons. `SheetButton` passes the prop on.
       "app/projects/components/AgentOpenSession.tsx",
       "app/projects/components/SheetButton.tsx",
+      // OI-6a (task 7092): the state and the currency of the company details, in a form that a keyboard fills in.
+      "app/settings/organization/CompanyDetailsTab.tsx",
       // PLN-5a (task 1284): the tier list of a seat row. Focus goes in, and Escape gives it back.
       "app/settings/organization/SeatsTab.tsx",
       // BRAIN-5d-2 (task 6774): "Fixed value" of the list is the one way back, so Tab must reach it.

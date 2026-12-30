@@ -75,7 +75,7 @@ export function PromoteToast() {
     if ("failed" in notice) {
       toast.dismiss(notice.key);
     } else if ("kept" in notice) {
-      toast.show({ key: notice.key, title: KEPT_WORDS });
+      toast.show({ key: notice.key, title: notice.title ?? KEPT_WORDS });
     } else {
       const { taskId } = notice;
       toast.show({
