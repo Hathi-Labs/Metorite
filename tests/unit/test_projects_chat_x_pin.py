@@ -169,11 +169,6 @@ PENDING_TOOL: dict[str, str] = {
     # FORGE-9 (task 5962) adds its chat twin. FORGE-9 deletes these lines.
     "POST /projects/tasks/{task_id}/starts": "FORGE-9",
     "GET /projects/tasks/{task_id}/starts": "FORGE-9",
-    # WS-39 EM-2 (task 7174) ships the plan door dark, and EM-5 (task 7177)
-    # gives it to the plan card of propose_plan. EM-5 deletes these lines.
-    "POST /projects/plan/apply": "EM-5",
-    "POST /projects/plan/undo": "EM-5",
-    "GET /projects/nodes/{project_id}/plan": "EM-5",
     # SW-121c (task 5039) built the chat tools of the stand-in record of
     # SW-121a, so its four routes are class A and C, and their lines left here.
     # SF-5b (task 4385) built the tool of the verdict read of SF-4d, so the
@@ -184,7 +179,7 @@ PENDING_TOOL: dict[str, str] = {
 SLICES: frozenset[str] = frozenset()
 
 #: The slices that may own a route of :data:`PENDING_TOOL`.
-TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10", "FORGE-9", "EM-5"})
+TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10", "FORGE-9"})
 
 
 def _class_x() -> dict[str, str]:

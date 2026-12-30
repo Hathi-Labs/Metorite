@@ -1052,6 +1052,9 @@ CONFIRMATION_ANSWERS: frozenset[str] = frozenset(
 CONFIRMATION_UNDO = "confirmation_undo"
 #: The kinds of row that a receipt can restore, each with its unarchive route.
 UNDO_KINDS: frozenset[str] = frozenset({"task", "project"})
+#: EM-5: a saved plan of Projects. Its undo is ``POST /projects/plan/undo``
+#: with the plan id, and that route checks the later changes, so it has no version.
+UNDO_PLAN = "plan"
 _UUID_RE = _re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -1064,6 +1067,8 @@ def undo_value(kind: str, row_id: str, version: str | None) -> dict[str, Any] | 
     ``If-Match``, so a missing one gives None too. Any other value gives None,
     so no line offers an Undo that cannot work."""
     rid = str(row_id or "").strip().lower()
+    if kind == UNDO_PLAN:
+        return {"kind": kind, "id": rid} if _UUID_RE.fullmatch(rid) else None
     if kind not in UNDO_KINDS or not _UUID_RE.fullmatch(rid):
         return None
     stamp = str(version or "").strip()
@@ -3333,6 +3338,25 @@ def task_edit_card_channel_open() -> bool:
         return False
 
 
+def plan_card_channel_open() -> bool:
+    """True when this run can show the plan card that the member EDITS
+    (``project_management_app.md`` §13.10.7, EM-5): ``PROJECTS_PLAN_VIEW_ORGS``
+    names the run's organization (``plan_view_flag.plan_view_on``), a card
+    channel is open, and the run is not of WhatsApp. The tool checks a held
+    chat itself. A fault reads False."""
+    try:
+        from acb_common.plan_view_flag import plan_view_on
+
+        return plan_view_on() and confirmation_channel_open() and not _whatsapp_run()
+    except Exception:
+        return False
+
+
+def _is_plan_form(form: Any) -> bool:
+    """True for the form of a plan card (``plan_edit_card``, EM-5)."""
+    return isinstance(form, dict) and form.get("kind") == "plan"
+
+
 def _task_edit_form(edit: dict | None, rows: list[dict] | None, reply: dict | None,
                     with_answer: bool, request_id: str | None,
                     member: str) -> dict | None:
@@ -3347,6 +3371,12 @@ def _task_edit_form(edit: dict | None, rows: list[dict] | None, reply: dict | No
         return None
     if rows is not None or reply is not None or with_answer or request_id is not None:
         raise ValueError("an edit form goes on a plain card only")
+    if _is_plan_form(edit):
+        from acb_skills.plan_edit_card import clean_plan_form
+
+        plan = clean_plan_form(edit)
+        shows = run_member_address(member) is not None and plan_card_channel_open()
+        return plan if shows else None
     from acb_skills.task_card import clean_task_edit_form
 
     form = clean_task_edit_form(edit)
@@ -3425,7 +3455,7 @@ async def request_confirmation(
     earlier: dict | None = None,
     timeout_s: float | None = None,
     plan: dict | None = None,
-) -> bool | frozenset[str] | ReplyAnswer | RowsAnswer | TaskEdit | _Revised | None:
+) -> bool | frozenset[str] | ReplyAnswer | RowsAnswer | TaskEdit | PlanEdit | _Revised | None:
     """Emit a HITL confirmation card and BLOCK until the user approves/rejects.
 
     Renders a ``ConfirmationCard`` inline in the chat with Approve / Reject
@@ -3493,6 +3523,9 @@ async def request_confirmation(
             any other shape is a REJECT. With ``PROJECT_EDIT_CARD_ORGS`` off,
             in a WhatsApp run, with no channel and with no ``responder``, the
             form is dropped, and the card is the card of before.
+            EM-5: a form of the kind ``plan`` (``plan_edit_card``) draws a
+            plan of milestones. Its flag is ``PROJECTS_PLAN_VIEW_ORGS``, and an
+            edited answer is a ``plan_edit_card.PlanEdit``.
         earlier: task 3978 (§18.13.1), a plain card only: ``{"earlier":
             line, "earlier_effect": sentence}`` (:func:`clean_earlier`). The
             card's Reject then asks "Keep the earlier draft, or delete it?"
@@ -3677,7 +3710,7 @@ async def request_confirmation(
     #: asked (PZ-32), so the outcome is not the member's own no.
     _other_member: list[bool] = []
     #: EAC-1: the member's edited values of an edit card.
-    _edited: list[TaskEdit] = []
+    _edited: list[TaskEdit | PlanEdit] = []
 
     #: CO-17: the gateway's session member who answered the card.
     _responded: list[str] = []
@@ -3716,13 +3749,16 @@ async def request_confirmation(
                                         _card_thread.get(rid, "")))
             return "APPROVE", None
         if _edit is not None and said.upper() != "APPROVE":
+            from acb_skills.plan_edit_card import parse_plan_answer
             from acb_skills.task_card import parse_task_edit_answer
 
             # EAC-1: the one parser of the `edit` key. Any other shape, a
             # `reply` or `rows` answer too, is no answer. The responder is
             # the gateway's session member, never a field of the answer.
-            edited = parse_task_edit_answer(str(result.get("answer", "")),
-                                            str(result.get("responder") or ""))
+            # EM-5: a plan card has its own strict parser, which reads the form.
+            _raw, _by = str(result.get("answer", "")), str(result.get("responder") or "")
+            edited = (parse_plan_answer(_raw, _by, _edit) if _is_plan_form(_edit)
+                      else parse_task_edit_answer(_raw, _by))
             if edited is None:
                 return "REJECT", None
             _edited.append(edited)
@@ -3756,7 +3792,7 @@ async def request_confirmation(
 
     async def _block_on(
         _fut, _rid, _pending, _publish, _baseline=None,
-    ) -> bool | frozenset[str] | ReplyAnswer | RowsAnswer | TaskEdit | _Revised | None:
+    ) -> bool | frozenset[str] | ReplyAnswer | RowsAnswer | TaskEdit | PlanEdit | _Revised | None:
         """Park on the answer, then say on the stream that the card is closed.
 
         A model can call card-gated tools in parallel, so one stream can carry

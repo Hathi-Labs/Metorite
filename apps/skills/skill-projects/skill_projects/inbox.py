@@ -22,6 +22,7 @@ from typing import Any
 from acb_common.paging import bounds, page_line
 
 from skill_projects.client import GatewayRefusal, data, get, patch, post, uuid_of
+from skill_projects.milestone_word import milestone_words
 from skill_projects.priority import (
     Removed,
     level_note,
@@ -958,7 +959,7 @@ def _verdict_line(row: dict[str, Any]) -> str:
     if suggested.get("project_id"):
         parts.append(f"suggested project {suggested.get('project_id')}")
     if suggested.get("epic_id"):
-        parts.append(f"suggested epic {suggested.get('epic_id')}")
+        parts.append(milestone_words("suggested epic ") + str(suggested.get('epic_id')))
     if suggested.get("rung") is not None:
         parts.append(f"suggested rung {suggested.get('rung')}")
     return "- " + " · ".join(parts)

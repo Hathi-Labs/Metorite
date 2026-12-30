@@ -21,6 +21,7 @@ from __future__ import annotations
 import functools
 
 from acb_common import get_settings
+from acb_common.plan_view_flag import plan_view_on
 
 
 @functools.lru_cache(maxsize=16)
@@ -88,11 +89,9 @@ def plan_view_allowed(organization_id: str | None) -> bool:
     with no SQL. EM-6: it also sets the word of ``core.type_label``, and a
     milestone carries its state only while it is on. The org comes from the
     session, never from request input (R5). A flip on a box is gate
-    ``enforcement-flip`` (EM-10)."""
-    if not organization_id:
-        return False
-    listed = _parse_orgs(str(getattr(get_settings(), "projects_plan_view_orgs", "") or ""))
-    return "*" in listed or str(organization_id).strip().lower() in listed
+    ``enforcement-flip`` (EM-10). EM-5: the read is
+    ``acb_common.plan_view_flag.plan_view_on``, so the chat reads the same one."""
+    return bool(organization_id) and plan_view_on(organization_id)
 
 
 def project_members_allowed(organization_id: str | None) -> bool:

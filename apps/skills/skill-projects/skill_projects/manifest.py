@@ -901,6 +901,15 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
     },
     # ── plans and reports ────────────────────────────────────────────────
     ("POST", "/projects/plan/preview"): {"rows": "propose_plan.tasks"},
+    # WS-39 EM-5: the wide propose_plan, for an org on PROJECTS_PLAN_VIEW_ORGS.
+    ("POST", "/projects/plan/apply"): {
+        "project_id": "propose_plan.into_project_id",
+        "milestones": "propose_plan.milestones",
+        "tasks": "propose_plan.tasks",
+        # The key of one press, and the people that the second card names.
+        "idempotency_key": "propose_plan",
+        "confirm_access": "propose_plan",
+    },
     ("POST", "/projects/reports"): {"payload": "report_save.name"},
     ("PATCH", "/projects/reports/{report_id}"): {"payload": "report_save.report_id"},
     ("POST", "/projects/reports/preview"): {"payload": "render_report.template"},

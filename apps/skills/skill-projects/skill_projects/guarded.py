@@ -1743,7 +1743,7 @@ async def delete_type(project_id: str, type_name: str) -> str:
     if _org_wide(row):
         return _shared_entry_text(row, "delete")
     if row.get("is_system"):
-        return f"{data(row.get('name'))} is a system type and cannot be deleted."
+        return f"{data(type_word(row))} is a system type and cannot be deleted."
     kid = uuid_of(str(row.get("id")), "type_id")
     # HRD-9a: the type is the space's, so the card names the space and N.
     space = await _space_of(pid, node)
@@ -1754,14 +1754,14 @@ async def delete_type(project_id: str, type_name: str) -> str:
     if not await _confirm(
         title="Delete this task type?",
         detail=_with_line(
-            f"{data(row.get('name'))} in {space.words}", shared_vocab_line("types", space),
+            f"{data(type_word(row))} in {space.words}", shared_vocab_line("types", space),
         ),
-        context=_guard_card(impact, {"type": data(row.get("name"))}),
+        context=_guard_card(impact, {"type": data(type_word(row))}),
     ):
         return _not_confirmed()
     result = (await delete(f"/projects/types/{kid}")) or {}
     return (
-        f"Deleted type {data(row.get('name'))}; {_plural(int(result.get('tasks_untyped') or 0), 'task')} "
+        f"Deleted type {data(type_word(row))}; {_plural(int(result.get('tasks_untyped') or 0), 'task')} "
         f"now untyped.\n  type_id: {kid}"
     )
 

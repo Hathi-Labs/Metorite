@@ -5734,6 +5734,15 @@ _PACK_OWNER_FILTERS: dict[str, Callable[..., Awaitable[tuple[list[Any], list[str
 _PACK_OWNER_TOOLS: dict[str, tuple[Any, Any, dict[str, list[Any]]]] = {}
 
 
+def _pack_tools_key(slug: str, source: Any) -> str:
+    """The key of the built tools of pack *slug*. EM-5: an owner whose tools of
+    a pack differ by the bound tenant names the variant (``_pack_variant``), so
+    no org ever holds the tools that were built for another one."""
+    variant = getattr(source, "_pack_variant", None)
+    tag = str(variant(slug) or "") if callable(variant) else ""
+    return f"{slug}#{tag}" if tag else slug
+
+
 def _owner_pack_tools(slug: str, owner: str, source: Any) -> list[Any]:
     """The tools of pack *slug* from *source* (``tool_packs.owner_tools``),
     built once for each owner module (:data:`_PACK_OWNER_TOOLS`)."""
@@ -5750,9 +5759,10 @@ def _owner_pack_tools(slug: str, owner: str, source: Any) -> list[Any]:
         if entry is None or entry[0] is not source or entry[1] is not builder:
             entry = (source, builder, {})
             _PACK_OWNER_TOOLS[owner] = entry
-        if slug not in entry[2]:
-            entry[2][slug] = tool_packs.owner_tools(slug, source)
-        return list(entry[2][slug])
+        key = _pack_tools_key(slug, source)
+        if key not in entry[2]:
+            entry[2][key] = tool_packs.owner_tools(slug, source)
+        return list(entry[2][key])
 
 
 def measure_pack(slug: str) -> int | None:
@@ -5791,7 +5801,7 @@ def _cached_pack_tools(slug: str, owner: str, source: Any = None) -> list[Any] |
     entry = _PACK_OWNER_TOOLS.get(owner)
     if entry is None or entry[0] is not source or entry[1] is not getattr(source, "_agent_tools", None):
         return None
-    built = entry[2].get(slug)
+    built = entry[2].get(_pack_tools_key(slug, source))
     return list(built) if built is not None else None
 
 

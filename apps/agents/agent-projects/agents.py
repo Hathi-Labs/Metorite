@@ -49,6 +49,54 @@ INSTRUCTIONS = (
 
 AGENT_NAME = "projects-assistant"
 
+#: WS-39 EM-5: the lines of ``instructions.md`` that change for an org on
+#: ``PROJECTS_PLAN_VIEW_ORGS``, as ``(old, new)``. The rules of a milestone are
+#: ``tool_packs.MILESTONE_RULES``, the one copy.
+_MILESTONE_SWAPS: tuple[tuple[str, str], ...] = (
+    (
+        """6. `propose_plan` always makes a NEW project. To add tasks to a project
+   that exists, never propose a plan with its name. Instead, call
+   `create_tasks` with its `full_id`. A plan named like its parent is
+   refused.
+""",
+        """6. With no `into_project_id`, `propose_plan` makes a NEW project. For a
+   project that exists, send its `full_id` as `into_project_id`. Never
+   propose a plan with the name of the project. A plan with a milestone takes
+   no `phase`. The next section holds the rules of a milestone.
+""",
+    ),
+    (
+        "Call `get_plan` with the full_id of the goal, epic or\nproject.",
+        "Call `get_plan` with the full_id of the goal, milestone\nor task.",
+    ),
+)
+
+
+def _milestones_on() -> bool:
+    """The plan flag for the tenant of this run (EM-5). It fails closed."""
+    from acb_common.plan_view_flag import plan_view_on
+
+    return plan_view_on()
+
+
+def _instructions() -> str:
+    """:data:`INSTRUCTIONS`, or its text with the milestones for an org on the
+    plan flag."""
+    if not _milestones_on():
+        return INSTRUCTIONS
+    from acb_skills.tool_packs import MILESTONE_RULES
+
+    out = INSTRUCTIONS
+    for old, new in _MILESTONE_SWAPS:
+        out = out.replace(old, new)
+    return f"{out.rstrip()}\n\n## Milestones\n\n{branded(MILESTONE_RULES)}"
+
+
+def _pack_variant(slug: str) -> str:
+    """The variant of the tools of pack *slug* for the tenant of this run. The
+    cache of ``orchestrator._tool_injection`` keys on it."""
+    return "milestones" if slug == "projects-plan" and _milestones_on() else ""
+
 _TOOLS: list[Any] = []
 try:
     import skill_projects
@@ -185,8 +233,11 @@ def _strict_tool_class() -> Any:
 def _agent_tool(fn: Any) -> Any:
     """*fn* as this agent registers it: refusals as text, strict arguments."""
     from agent_framework import FunctionTool
+    from skill_projects.milestones import for_this_org
     from skill_projects.refusals import refusals_as_text
 
+    # EM-5: the wide propose_plan and get_plan, for an org on the plan flag.
+    fn = for_this_org(fn)
     wrapped = refusals_as_text(fn)
     name = fn.__name__
     description = fn.__doc__ or ""
@@ -305,7 +356,7 @@ def build_agents() -> list[Any]:
     )
     agent = Agent(
         client=client,
-        instructions=INSTRUCTIONS,
+        instructions=_instructions(),
         name=AGENT_NAME,
         description=(
             "Projects assistant — reads the Projects app as the member "

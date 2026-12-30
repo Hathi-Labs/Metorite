@@ -3098,7 +3098,29 @@ def _passes_card_write_tests(
         from acb_skills.tool_annotations import CARD_WRITE_PARAMS
 
         return CARD_WRITE_PARAMS.get(name) == allowed
-    return _tool_params(item) == allowed
+    return _tool_params(item) == (_wide_pin(name) or allowed)
+
+
+#: WS-39 EM-5: the pinned parameters of the wide ``propose_plan``
+#: (``skill_projects.milestones``). An org on ``PROJECTS_PLAN_VIEW_ORGS`` holds
+#: that tool in place of the tool of before, so its pin replaces the one of
+#: :data:`HELD_CARD_WRITE_TOOLS`. The same three tests hold it. It shows its
+#: plan on one card, it writes only the project that the card names, and a new
+#: person needs a second card. Fence: ``tests/unit/test_milestone_chat.py``.
+WIDE_CARD_WRITE_TOOLS: Mapping[str, frozenset[str]] = {
+    "propose_plan": _pin(
+        "name tasks parent_project_id description risks into_project_id milestones"),
+}
+
+
+def _wide_pin(name: str) -> frozenset[str] | None:
+    """The wide pin of *name* for the bound tenant, or None. Only a name of
+    :data:`WIDE_CARD_WRITE_TOOLS` reads the flag, and a fault reads as off."""
+    if name not in WIDE_CARD_WRITE_TOOLS:
+        return None
+    from acb_common.plan_view_flag import plan_view_on
+
+    return WIDE_CARD_WRITE_TOOLS[name] if plan_view_on() else None
 
 
 def _held_write_pin(name: str) -> frozenset[str] | None:
