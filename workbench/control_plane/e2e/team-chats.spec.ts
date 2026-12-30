@@ -833,14 +833,17 @@ test.describe("the files of an export", () => {
     door: (n: number) => Promise<string | null> | string | null;
     /** The body of each import. */
     texts: Buffer[];
+    /** What the import waits on before its answer. */
+    hold: Promise<void> | null;
   }
 
   async function start(page: Page, files: number, on = true): Promise<Run> {
-    const run: Run = { world: await openTeamChats(page), tries: [], texts: [], door: () => null };
+    const run: Run = { world: await openTeamChats(page), tries: [], texts: [], door: () => null, hold: null };
     const flag = on ? { files_on: true } : {};
     run.world.list = { status: 200, body: { chats: [CHAT], can_manage: true, ...flag } };
-    await page.route(`**/api/team-chats/${ID}/import`, (route) => {
+    await page.route(`**/api/team-chats/${ID}/import`, async (route) => {
       run.texts.push(route.request().postDataBuffer()!);
+      await run.hold;
       const counts = { added: 2, skipped: 0, too_old: 0, first_at: null, last_at: null };
       return route.fulfill({ json: { counts, ...(on ? { files: wanted(files), files_more: false } : {}) } });
     });
@@ -859,14 +862,25 @@ test.describe("the files of an export", () => {
     return run;
   }
 
-  async function bringIn(page: Page, files: number) {
+  /** Pick a zip with the chat and *files* photos. */
+  async function pickZip(page: Page, files: number) {
     const { zipSync } = await import("fflate");
     const inside: Record<string, Uint8Array> = { "_chat.txt": new TextEncoder().encode("the text of the chat") };
     for (let i = 0; i < files; i += 1) inside[`IMG-${i}.jpg`] = PHOTO;
     await page.locator('input[type="file"]').setInputFiles({
       name: "WhatsApp Chat with Dispatch.zip", mimeType: "application/zip", buffer: Buffer.from(zipSync(inside)),
     });
+  }
+  async function bringIn(page: Page, files: number) {
+    await pickZip(page, files);
     await page.getByRole("button", { name: "Bring in", exact: true }).click();
+  }
+
+  /** Go to another page of the app with no new load, as a link does. */
+  async function leave(page: Page) {
+    await page.evaluate(() => (window as unknown as { next: { router: { push: (to: string) => void } } }).next.router.push("/settings/appearance"));
+    await expect(page).toHaveURL(/settings\/appearance/, { timeout: 60_000 });
+    await expect(page.getByRole("dialog", { name: /Bring in a newer file/ })).toHaveCount(0);
   }
 
   test("each file goes to its message, one at a time, and the end says how many", async ({ page }) => {
@@ -882,7 +896,7 @@ test.describe("the files of an export", () => {
     };
     await bringIn(page, 4);
     await expect(dialog.getByText("3 files came in.")).toBeVisible({ timeout: 30_000 });
-    await expect(dialog.getByText("1 other file is here already, or has no clear place in a message.")).toBeVisible();
+    await expect(dialog.getByText("1 other file is here already, or we cannot match it to a message that we keep.")).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Done" })).toBeFocused();
     await expect(dialog.getByRole("button", { name: "Stop" })).toHaveCount(0);
 
@@ -940,6 +954,83 @@ test.describe("the files of an export", () => {
     await expect(dialog).toBeHidden();
     await page.waitForTimeout(3_000);
     expect(run.tries).toHaveLength(before);
+  });
+
+  test("a person who leaves the page while the zip opens sends nothing", async ({ page }) => {
+    const run = await start(page, 3);
+    // The browser gives no byte of a file before the test says so.
+    await page.evaluate(() => {
+      const w = window as unknown as { giveBytes: () => void; asked: boolean };
+      const gate = new Promise<void>((resolve) => (w.giveBytes = resolve));
+      const real = Blob.prototype.arrayBuffer;
+      Blob.prototype.arrayBuffer = async function () {
+        w.asked = true;
+        await gate;
+        return real.call(this);
+      };
+    });
+    await bringIn(page, 3);
+    await expect.poll(() => page.evaluate(() => (window as unknown as { asked: boolean }).asked)).toBe(true);
+    await leave(page);
+    await page.evaluate(() => (window as unknown as { giveBytes: () => void }).giveBytes());
+    await page.waitForTimeout(1_500);
+    expect([run.texts.length, run.tries.length]).toEqual([0, 0]);
+  });
+
+  test("a person who leaves the page during the import sends no file", async ({ page }) => {
+    const run = await start(page, 3);
+    let answer = () => {};
+    run.hold = new Promise((resolve) => (answer = resolve));
+    await bringIn(page, 3);
+    await expect.poll(() => run.texts.length).toBe(1);
+    await leave(page);
+    const answered = page.waitForResponse((r) => r.url().endsWith(`/${ID}/import`));
+    answer();
+    await answered;
+    await page.waitForTimeout(1_500);
+    expect(run.tries).toEqual([]);
+  });
+
+  test("Add a group brings its files too, with the notice in view", async ({ page }) => {
+    const run = await start(page, 3);
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+    await page.route("**/api/team-chats", (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      run.texts.push(route.request().postDataBuffer()!);
+      const counts = { added: 2, skipped: 0, too_old: 0, first_at: null, last_at: null };
+      return route.fulfill({ status: 201, json: { chat: CHAT, counts, files: wanted(3), files_more: false } });
+    });
+    let go = () => {};
+    run.door = (n) => (n < 3 ? null : new Promise((resolve) => (go = () => resolve(null))));
+    await page.getByRole("button", { name: "Add a group" }).first().click();
+    await pickZip(page, 3);
+    const add = page.getByRole("dialog", { name: "Add a group" });
+    await add.getByRole("button", { name: "Add group" }).click();
+    await expect(add.getByText("Files: 2 of 3").first()).toBeVisible();
+    await expect(add.getByText(/^Our AI, Mira, reads this group/)).toBeVisible();
+    go();
+    await expect(add.getByText("3 files came in.")).toBeVisible();
+    expect(run.tries.map((t) => t.path)).toEqual(wanted(3).map((w) => `/api/team-chats/${ID}/files/${w.message_id}`));
+    expect(run.texts).toHaveLength(1);
+    expect(run.texts[0].includes("PK\u0003\u0004")).toBe(false);
+  });
+
+  test("an admin who does not read the group hears why no photo came", async ({ page }) => {
+    const run = await start(page, 3);
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+    await page.route(`**/api/team-chats/${ID}/import`, (route) =>
+      route.fulfill({ json: { counts: { added: 2, skipped: 0, too_old: 0, first_at: null, last_at: null } } }),
+    );
+    run.world.list = { status: 200, body: { chats: [{ ...CHAT, can_read: false }], can_manage: true, files_on: true } };
+    await page.goto(`/team-chats/${ID}`);
+    await act(page, "Bring in a newer file");
+    await bringIn(page, 3);
+    const dialog = page.getByRole("dialog", { name: /Bring in a newer file/ });
+    await expect(
+      dialog.getByText("The photos and files did not come in, because you are not on the list of people who can read this group."),
+    ).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Done" })).toBeVisible();
+    expect(run.tries).toEqual([]);
   });
 
   test("a lost session ends the run, and the page says so", async ({ page }) => {
