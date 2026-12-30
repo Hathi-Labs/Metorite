@@ -2838,6 +2838,10 @@ the flag also opens the restore route, the Restore button of the page and
 `studio_restore_data`. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+With `STUDIO_DATA_MIGRATE_ORGS` on, a plain publish also takes a safe change of a
+published field (STU-MCP S3h): a new label, added options, and required to
+optional. A system package never takes one.
+
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
 action makes a PDF of one record and puts it in a `file` field of that record.
@@ -3469,14 +3473,15 @@ OWNER-GATE (`enforcement-flip`), after the owner preview.
 sends to the bot number, for each listed org (`whatsapp_assistant_channel.md`
 §20.2, FILES-5a). It needs the org on `WHATSAPP_ASSISTANT_ORGS`, and it needs
 `WHATSAPP_ASSISTANT_NATIVE_UI`. On, the gateway keeps the file in the folder of
-that chat, and the run can open it. Off, the member gets one plain line, and
-nothing is stored. The files of before stay in their chats. `*` lists every org,
-and the default is empty.
+that chat, and the run can open it. A voice note becomes text through the speech
+service of the org, and the org pays (§20.3, FILES-5b). No audio stays. Off, the
+member gets one plain line, and nothing is stored. The files of before stay in
+their chats. `*` lists every org, and the default is empty.
 
 Its one reader is `gateway.routes.whatsapp_channel.flags.files_enabled`. The run
 asks it again before the fetch, so a reload applies at once. Any value other
 than empty is OWNER-ONLY (`work_plan.md` §6 D4), because the store holds the
-files of real people. Turn on `IMAGE_ANALYSIS_ORGS` for the org too, or Mira
+files of real people, and a speech service gets their voice. Turn on `IMAGE_ANALYSIS_ORGS` for the org too, or Mira
 reads the text in a photo and cannot see the picture.
 
 `WHATSAPP_REAUTH_ORGS` stops the calls of a WhatsApp number whose token Meta

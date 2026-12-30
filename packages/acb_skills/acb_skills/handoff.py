@@ -173,6 +173,17 @@ def _typed_now() -> str:
     return typed_words()
 
 
+def _spoken_now() -> str:
+    """The words of the member's voice note of THIS turn, or ``""`` (FILES-5b,
+    ``assistant_profile.MEMBER_SPOKEN``). They are no paste, so neither
+    :func:`_typed` nor the paste frame reads them."""
+    try:
+        from acb_common.assistant_profile import spoken_words
+    except ImportError:  # pragma: no cover
+        return ""
+    return spoken_words()
+
+
 def _paste_frame_on() -> bool:
     """``CHAT_PASTE_FRAME_ORGS`` for the bound tenant (HRD-14b). Fails closed."""
     try:
@@ -235,7 +246,9 @@ def member_turns(
     list: its own payload is a task that a model wrote, so it is never the
     member's words. A top-level run reads the user messages of the history
     in *payload*, then *typed*, the member's typed words of this turn
-    (default: :func:`_typed_now`). It never reads ``payload["message"]``,
+    (default: :func:`_typed_now`). Before the default it puts the words of the
+    member's voice note of this turn (:func:`_spoken_now`), which are its message
+    and are not typed. It never reads ``payload["message"]``,
     because the server rewrites it on a Continue turn. It skips each turn
     that :data:`FOREIGN_TURNS` names, because another person wrote it
     (WB-45), and *typed* too when the mark names the turn of this run
@@ -258,11 +271,14 @@ def member_turns(
             text = _outside_block(_typed(_text(message.get("content"))), framed)
             if text.strip():
                 turns.append(text)
-    current = ("" if message_is_foreign(payload)
-               else _outside_block(_typed_now() if typed is None else _typed(typed), framed))
-    # The browser can send the current message as the last history item too.
-    if current.strip() and (not turns or turns[-1].strip() != current.strip()):
-        turns.append(current)
+    now: list[str] = []
+    if not message_is_foreign(payload):
+        now = [_spoken_now() if typed is None else "",
+               _outside_block(_typed_now() if typed is None else _typed(typed), framed)]
+    for current in now:
+        # The browser can send the current message as the last history item too.
+        if current.strip() and (not turns or turns[-1].strip() != current.strip()):
+            turns.append(current)
     kept = [_clip(t, TURN_CHARS) for t in turns[-MAX_TURNS:]]
     while kept and sum(len(t) for t in kept) > TOTAL_CHARS:
         kept.pop(0)

@@ -563,7 +563,7 @@ def test_the_audit_row_of_a_viewer_names_the_installed_version(world: SimpleName
 
 
 def test_project_keeps_the_fields_and_the_rules_of_the_installed_version() -> None:
-    """V6. A publish only adds fields to the rows. The view of a viewer keeps
+    """V6. A publish adds fields to the rows. The view of a viewer keeps
     the fields and the rules that the installed version declares."""
     shown = _app().project(_object("visit"))
     assert [f.key for f in shown.fields] == ["site"] and shown.constraints == ()
