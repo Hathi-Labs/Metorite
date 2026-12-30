@@ -195,7 +195,7 @@ import {
   type AssistantMode,
 } from "./assistant";
 import { surfaceOfTurn } from "./surface";
-import { chatFilesHref, isPinned, mergeFileEntry, sessionTitle } from "./chatHistory";
+import { chatFilesHref, isPinned, isQuietItemChat, mergeFileEntry, sessionTitle } from "./chatHistory";
 import { SessionPicker } from "./SessionPicker";
 import { buildTitle, pickBuildThread, visibleSessions } from "./buildThreads";
 import { ContinuedMark } from "./ContinuedMark";
@@ -339,10 +339,11 @@ function useAssistantChat(open: boolean, surface: { phone: boolean; chatFirst: b
       }
       // The newest of the member's own private chats with the one agent. A
       // room or an archived chat is never chosen for them (`barMayJoin`).
-      // A build thread of a Studio app is never chosen here (STU-CF-R2).
+      // A build thread of a Studio app is never chosen here (STU-CF-R2), and
+      // neither is an item chat that the member did not write in (NDG-3).
       const buildIds = buildThreadIds();
       const last = getSessions()
-        .filter((s) => s.agentName === ASSISTANT_AGENT && !s.archivedAt && s.isOwner !== false && (s.participantCount ?? 0) <= 1 && !buildIds.has(s.id))
+        .filter((s) => s.agentName === ASSISTANT_AGENT && !s.archivedAt && s.isOwner !== false && (s.participantCount ?? 0) <= 1 && !buildIds.has(s.id) && !isQuietItemChat(s))
         .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))[0];
       if (last && barMayJoin(last, Date.now())) {
         setRestoredId(last.id);

@@ -603,11 +603,23 @@ export async function loadFeedPrefs(): Promise<FeedPrefs | null> {
  * save failed, and the caller keeps the old value.
  */
 export async function saveFeedPref(key: string, value: unknown): Promise<FeedPrefs | null> {
+  return putPrefs({ key, value });
+}
+
+/**
+ * Save one change of one item of the `setup` pref (SH-12a). The server merges
+ * it, so a save of this tab never replaces a choice of another tab.
+ */
+export async function saveSetupChange(change: unknown): Promise<FeedPrefs | null> {
+  return putPrefs({ key: "setup", change });
+}
+
+async function putPrefs(body: unknown): Promise<FeedPrefs | null> {
   try {
     const res = await fetch(PREFS_URL, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ key, value }),
+      body: JSON.stringify(body),
     });
     if (!res.ok) return null;
     const data: unknown = await res.json();

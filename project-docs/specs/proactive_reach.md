@@ -1065,17 +1065,38 @@ chat are two doors to it. One store holds the state: the My Day feed and
   makes a second chat.
 - **An archived chat, or a chat over 75 % of its context, does not reopen.** A
   new chat carries a summary, by `chat_organization.md` §7.1. The link moves to
-  the new chat.
+  the new chat. NDG-3 carries the **stored** summary and makes no model call.
+  With no stored summary, the new chat holds the finding and the link to the old
+  chat. A chat that is held for outside text gives no summary.
 - **Code writes the first message** from the finding, as a reminder does
   (`calendar_events_reminders.md` §5.7). It makes no model call. It fences text
-  from outside as data.
+  from outside as data. The chat of an email, a CRM or a Studio card starts
+  held, because its title can hold the words of a stranger (`one_assistant_context.md` §9).
 - **The server reads the item again as the member** on each open. A lost grant
   opens nothing.
 - **An act closes the item on each surface.** An act in the chat uses the same
   route as the act on the card. When the source closes the item, the chat gets
-  one line that says why.
-- **A batch of several items opens My Day**, not a chat.
-- A chat that the member never wrote in stays out of the chat list.
+  one line that says who closed it. NDG-3 writes the line at the next open, and
+  only from the Handled read of the app (`Provider.handled`). Today My Tasks and
+  Approvals have that proof. With no proof, the route writes nothing.
+- **A batch of several items opens My Day**, not a chat. The batch ids start
+  with `calendar:`, `crm:digest:`, `crm:questions:`, `crm:waiting:`,
+  `machines:idle:`, `org:usage:` or `questions:`.
+- **A reminder keeps its own link** (`/chat?reminder=<id>`), because
+  `calendar_events_reminders.md` §5.7 owns that chat.
+- A chat that the member never wrote in stays out of the chat list. The server
+  marks it with `isItemChat`.
+
+**As built (NDG-3, task 7005, dark).** `POST /shell/feed/open-chat` is in
+`routes/shell/item_chat.py`, and `ITEM_CHAT_ORGS` opens it. Migration 881 adds
+the link. The route finds the item with the providers of the feed. Each source
+gives 15 rows, so a read that finds no item runs again with a cap of 500. No
+screen calls the route yet. NDG-4 and NDG-5 do.
+
+**Effects of the hold.** An email, a CRM or a Studio item chat starts held. So it
+never gives its summary to the next chat, and the limits of a held chat apply from
+the first message. The chat of a task or an approval does not
+start held. Its title can come from an email too, and the marks fence it.
 
 ### 19.2 A new chat shows what still waits (NDG-1, NDG-2)
 
@@ -1178,7 +1199,7 @@ The order is D276.2: step 1, then step 2, then `account_at_risk` (LOOP-29).
 | **NDG-1** | The empty state of a new chat lists at most 3 open items. **BUILT, dark** (2026-12-29) | — | STANDARD | Metorite 7003 |
 | **NDG-2** | "Ask again" on a question that passed 7 days | WAIT-1 (1550) | STANDARD | Metorite 7004 |
 | **NDG step 1 demo** | A question from an old chat shows in a new chat, and one tap opens it | WAIT-1 (1550), AP-10b (2227), NDG-1, NDG-2 | — | Metorite 7009 |
-| **NDG-3** | The link from an item to its chat, the open route, and the first message by code | — | HIGH | Metorite 7005 |
+| **NDG-3** | The link from an item to its chat, the open route, and the first message by code | — | HIGH | Metorite 7005. Built, dark |
 | **NDG-4** | "Open chat" on each "Needs you" card | NDG-3 | STANDARD | Metorite 7006 |
 | **NDG-5** | Web push for each interrupt card. One item opens its chat | NDG-3 | HIGH | Metorite 7007 |
 | **NDG-6** (= BUD-5) | The pause, its three ways in, and the batch after it | RE-1 | STANDARD | Metorite 7008 |

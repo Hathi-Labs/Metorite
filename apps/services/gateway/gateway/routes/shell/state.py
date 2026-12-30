@@ -679,7 +679,10 @@ _SWEEP_SQL = (
     f"DELETE FROM my_day_card_state WHERE organization_id = {_BOUND_ORG} "
     f"AND updated_at < now() - interval '{SWEEP_AFTER_DAYS} days' "
     "AND (state IN ('seen', 'later') "
-    "OR (state = 'snoozed' AND snooze_on_change = false AND snoozed_until < now()))"
+    "OR (state = 'snoozed' AND snooze_on_change = false AND snoozed_until < now())) "
+    # NDG-3 (proactive_reach.md §19.1): the link to the chat of the item lives
+    # on the row. The foreign key clears it when the chat goes.
+    "AND chat_session_id IS NULL"
 )
 
 
@@ -723,6 +726,74 @@ async def _claim_rows(db: Any, member: str, items: list[StateItem]) -> set[str]:
         values.append(f"({_BOUND_ORG}, :member, :s{n}, :k{n}, 'seen')")
     result = await db.execute(text(_CLAIM_SQL.format(values=", ".join(values))), params)
     return {str(r[0]) for r in result}
+
+
+# ── The link from an item to its chat (NDG-3, proactive_reach.md §19.1) ─────
+#
+# ``chat_session_id`` is not in :data:`COLUMNS`: no state write names it, so an
+# act on the card never clears the link. These functions take the SYNC session
+# of ``acb_graph``, because the open route makes the chat and writes the link
+# in one transaction, and the chat code is sync.
+
+_LINK_SQL = (
+    "SELECT chat_session_id FROM my_day_card_state "
+    f"WHERE organization_id = {_BOUND_ORG} AND member_email = :member "
+    "AND signal_id = :signal_id"
+)
+#: Only the link. An open never changes the state of an old row, and it leaves
+#: ``updated_at``, the time of the last act of the member.
+_SET_LINK_SQL = (
+    "UPDATE my_day_card_state SET chat_session_id = :chat "
+    f"WHERE organization_id = {_BOUND_ORG} AND member_email = :member "
+    "AND signal_id = :signal_id"
+)
+
+
+async def member_day(user: UserContext) -> Day:
+    """The zone and the day hours of the member, on a session of its own."""
+    if user.has_permission("feature:tasks"):
+        return await _hours(user, None)
+    async with _tenant_session() as db:
+        return await _hours(user, db)
+
+
+def chat_link(s: Any, member: str, signal_id: str) -> str | None:
+    """The chat of the item, or None. *s* is a bound sync session."""
+    from sqlalchemy import text
+
+    row = s.execute(text(_LINK_SQL), {"member": member, "signal_id": signal_id}).first()
+    return None if row is None else row[0]
+
+
+def lock_item(s: Any, member: str, item: StateItem, now: datetime,
+              day: Day) -> tuple[str | None, bool]:
+    """Lock the row of one item, and make it as ``seen`` when there is none.
+
+    Answers its chat link, and whether this call made the row. The claim comes
+    first, so of two opens of a new item the second waits for the first and
+    then reads its link. An old row keeps its state."""
+    from sqlalchemy import text
+
+    params = {"member": member, "s0": item.signal_id, "k0": item.kind}
+    values = f"({_BOUND_ORG}, :member, :s0, :k0, 'seen')"
+    made = s.execute(text(_CLAIM_SQL.format(values=values)), params).first() is not None
+    if made:
+        new = next_row(None, item, now, day)
+        assert new is not None  # a first sighting always writes
+        s.execute(text(_UPSERT_SQL), {"member": member, "signal_id": item.signal_id,
+                                      **{c: new[c] for c in COLUMNS}})
+        return None, True
+    row = s.execute(text(_LINK_SQL + " FOR UPDATE"),
+                    {"member": member, "signal_id": item.signal_id}).first()
+    return (None if row is None else row[0]), False
+
+
+def set_chat_link(s: Any, member: str, signal_id: str, chat: str) -> None:
+    """Point the item at *chat*, in the transaction that :func:`lock_item`
+    opened. *chat* is an id that the server made in that transaction."""
+    from sqlalchemy import text
+
+    s.execute(text(_SET_LINK_SQL), {"member": member, "signal_id": signal_id, "chat": chat})
 
 
 def settings_day(settings: Any) -> Day:

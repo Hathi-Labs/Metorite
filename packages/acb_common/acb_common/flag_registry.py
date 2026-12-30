@@ -2573,6 +2573,15 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_flip.py.
     integrations_catalog_orgs: str = ""
 
+    # `item_chat_orgs` (WS-59 NDG-3, task 7005, 2026-12-29) lists the
+    # organization ids whose My Day items open their own chat, or `*`
+    # (`proactive_reach.md` §19.1, D276). Empty, the default, is off, and
+    # `POST /shell/feed/open-chat` answers 404. The one reader is
+    # `gateway.routes.shell.item_chat.item_chat_allowed`. A SIGHUP reload
+    # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_item_chat_r8.py.
+    item_chat_orgs: str = ""
+
     knowledge_orgs: str = ""
 
     # ── Local connectors: the pairing (WS-LNK LNK-2, integrations_console.md §3.8.4) ──
@@ -4446,6 +4455,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     integration_access_orgs
     link_connector_orgs
     integrations_catalog_orgs
+    item_chat_orgs
     maps_route_orgs
     mcp_mail_precedence_orgs
     mcp_oauth_own_client_orgs
