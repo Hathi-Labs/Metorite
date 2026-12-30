@@ -129,3 +129,14 @@ class TestTheRows:
             kept = await _rows(
                 call, w.alice, at.id, top_level="true", milestone_children="true")
             assert set(kept) == {"Opening day", "Loose"}
+
+
+def test_a_saved_view_keeps_the_milestone_axis() -> None:
+    """``milestone`` is a legal value for the columns and for the lanes."""
+    from gateway.routes.projects.filters import normalise_view_config
+
+    cols = normalise_view_config({"group_by": "milestone", "sub_group_by": "assignee"})
+    lanes = normalise_view_config({"group_by": "status", "sub_group_by": "milestone"})
+
+    assert (cols["group_by"], cols["sub_group_by"]) == ("milestone", "assignee")
+    assert lanes["sub_group_by"] == "milestone"
