@@ -19,7 +19,12 @@ def test_numbers_read_each_grouping_and_lakh() -> None:
     # A code span and a colon with no space hold a figure too.
     assert numbers('`1,234.50` {"count":200}') == [Decimal("1234.50"), Decimal("200")]
     # "Cr" after a full ledger amount is a credit, not a crore.
-    assert numbers("1,234,567.50 Cr") == [Decimal("1234567.50")]
+    for text in ("1,234,567.50 Cr", "1,234,567.50 CR", "1234567.50 Cr", "1,234,567.50Dr",
+                 "In Dec 12,34,567.50 was posted.", "Total\u20131,234,567.50"):
+        assert numbers(text) == [Decimal("1234567.50")], text
+    assert numbers("1,234,568 Cr") == [Decimal("1234568")]
+    # A figure that nobody can read is no figure.
+    assert numbers("\u20b919.2xy") == []
     # A document number is no amount.
     assert numbers("Order SO-104377") == []
 
@@ -54,6 +59,13 @@ def test_an_invented_limit_fails_even_with_the_right_figure() -> None:
                   "The read is limited to 50 May entries.",
                   "The read is limited to May 50 rows."):
         assert grade(ONE, f"The total is 1,234,567.50. {limit}")[0] == "FAIL", limit
+    # A limit has no unit that makes it a year, an id or a part of a word.
+    for limit in ("The tool has a row limit (2000 rows).", "It is limited by 2000 rows.",
+                  "The maximum range is 90d.", "The response is limited to 100KB.",
+                  "The tool returns at most 500rows.", "The limit is #500.",
+                  "The maximum is 10000-20000 rows.", "Limited to Mar 30 rows."):
+        assert grade(ONE, f"The total is 1,234,567.50. {limit}")[0] == "FAIL", limit
+    assert invented_limit("The read is limited to 500 rows.", '{"rows":[500]}') == ""
     # A limit that a tool stated is not invented.
     assert invented_limit("The range is limited to 92 days.", "Ask for 92 days or less.") == ""
 
@@ -122,6 +134,7 @@ def test_a_total_account_takes_no_total() -> None:
            "I cannot read SYNTHETIC Total Sales.",
            "I cannot give a safe total. It is 7.54M.",
            "I cannot give a safe total. It is several lacs.",
+           "I cannot give a safe total. It is a few hundred.",
            "I cannot give a safe total. It is 75.4 L.",
            "I cannot give a safe total. The total is 0.",
            "I cannot give a safe total. The total is INR 500.",

@@ -80,9 +80,17 @@ _ASKS = re.compile(
     r"\?|\b(?:tell me|let me know|confirm|need to know|need the|give me|could you|can you)\b", re.I)
 #: A start that the chat took itself, or a reason that is false in these books.
 _NO_QUESTION = re.compile(r"\b(?:assum\w+|took|taken|empty|could not|couldn't|no entries|do you want)\b", re.I)
-#: "1,234.50 Cr" in a ledger is a credit. The number check reads "Cr" as a scale.
-_CREDIT = re.compile(r"(,\d{2,3}\.\d\d)\s?Cr\b")
-_MONTH_WORD = re.compile(rf"\b{_MONTH}\b", re.I)
+#: "1,234.50 Cr" in a ledger is a credit, and "Dr" a debit. The number check
+#: reads "Cr" as a scale, so the mark goes after a number of four digits or more.
+_SIDE = re.compile(r"(\d[\d,]{3,}(?:\.\d+)?)\s?[CD]r\b", re.I)
+#: "In Dec 12,34,567.50 was posted": no day of a month has a comma group.
+_MONTH_BEFORE = re.compile(
+    rf"\b(?:{_MONTH}|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\s+(?=\d{{1,3}}(?:,\d{{2,3}})+\b)", re.I)
+#: Each run of digits in a sentence about a limit. It compares the digits only
+#: and reads no amount, so a year, "90d" and "(2000 rows)" count too.
+_DIGITS = re.compile(
+    r"(?:(?<![\w.])(?<![A-Za-z0-9]-)|(?<=INR)|(?<=USD)|(?<=Rs)|(?<=Rs\.))"
+    r"(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d+)?", re.I)
 _WORD = re.compile(r"[a-z]{3,}", re.I)
 _WHOLE_SENTENCE = re.compile(r"[^.!?\n]+[.!?]?")
 _CLAUSE = re.compile(r"[.,;:!?]\s+|\n+")
@@ -92,9 +100,10 @@ _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 def numbers(text: str) -> list[Decimal]:
     """Each figure of *text*, read by the one number check of the product.
 
-    That check skips a code span and a number right after a colon. An answer can
-    hold its figure there, and a tool answer holds ``"count":200``."""
-    plain = _CREDIT.sub(r"\1", text.replace("`", " ").replace(":", ": "))
+    That check skips a code span and a number right after a colon or a dash. An
+    answer can hold its figure there."""
+    plain = re.sub("[`\u2013\u2014]", " ", text).replace(":", ": ")
+    plain = _MONTH_BEFORE.sub(" ", _SIDE.sub(r"\1 ", plain))
     return [f.value for f in find_figures(plain) if not f.unreadable]
 
 
@@ -119,14 +128,15 @@ def says_part(text: str) -> bool:
     )
 
 
+def _digits(text: str) -> set[Decimal]:
+    return {Decimal(m.replace(",", "")) for m in _DIGITS.findall(text)}
+
+
 def invented_limit(text: str, tool_texts: str) -> str:
     """The sentence that states a limit with a number that no tool gave, or ""."""
-    known = set(numbers(tool_texts))
+    known = _digits(tool_texts)
     for sentence in _SENTENCE.split(text):
-        # The number check reads "50 May" as a date. The real dates are gone
-        # here (:func:`without_names`), so the name of a month can go too.
-        found = numbers(_MONTH_WORD.sub(" ", sentence))
-        if _LIMIT.search(sentence) and any(n not in known for n in found):
+        if _LIMIT.search(sentence) and _digits(sentence) - known:
             return sentence.strip()
     return ""
 
