@@ -117,6 +117,11 @@ world('U17 one bad thing in the download drops all of it', async (w) => {
   assert.ok(!fs.existsSync(path.join(w.base, 'evil.mjs')) && !fs.existsSync(path.join(w.root, 'evil.mjs')));
   assert.deepEqual(w.state().refused, [], 'a failed download never refuses the version');
   w.put('app/foreman-app.exe', 'old');
+  w.offer({ engine: { ...PROGRAM, 'foreman-app.exe': 'x' } });
+  w.at += 2 * DAY;
+  w.paths();
+  assert.equal((await w.look()).why, 'bad_files', 'the engine names the app, and the real app could hide it');
+  assert.deepEqual(w.paths(), [PATHS.file, PATHS.sig, PATHS.engine]);
   w.offer({ app: Buffer.from([0x4d, 0x5a, 0xff, 0x01]) });
   w.at += 2 * DAY;
   assert.equal((await w.look()).why, 'bad_files');
