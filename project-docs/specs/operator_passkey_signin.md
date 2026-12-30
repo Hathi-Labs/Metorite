@@ -15,6 +15,8 @@ dark. Routes 3 to 6 and migration 053 exist, and no page calls them yet.
 dark too. Routes 7 to 9 and the rescue act exist. A deactivation and a
 reactivation remove each passkey, also with the setting off. It needs no migration.
 
+`operator_identity_and_access.md` §6.1 holds the rule of the door (task 7109).
+
 **OPC-PK-2b-i: BUILT, 2026-12-29** (task 7081, branch `oppasskey`). It is dark.
 The sign-in pages call routes 1 to 6. The Account list and the reset are
 OPC-PK-2b-ii (§14).
