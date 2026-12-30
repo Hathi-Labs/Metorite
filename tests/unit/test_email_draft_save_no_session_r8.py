@@ -452,7 +452,7 @@ async def test_r8_a_save_that_takes_too_long_stores_nothing(w, name) -> None:
     turns: list[asyncio.Lock] = []
 
     async def _hangs(_kw: Any) -> None:
-        turns.extend(drafting._SAVE_TURNS.values())
+        turns.extend(t for t in drafting._SAVE_TURNS.values() if t.locked())
         await asyncio.sleep(30)
 
     w.sender.during = _hangs
