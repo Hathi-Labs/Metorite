@@ -10,6 +10,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { proxyToGateway } from "@/lib/gateway";
+import { refuseUnsafePath } from "@/lib/gatewayPath";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +19,8 @@ export async function DELETE(
   { params }: { params: Promise<{ linkId: string }> },
 ): Promise<Response> {
   const { linkId } = await params;
+  const refused = refuseUnsafePath([linkId]);
+  if (refused) return refused;
   try {
     return await proxyToGateway(`/me/whatsapp-link/${encodeURIComponent(linkId)}`, { method: "DELETE" });
   } catch {
