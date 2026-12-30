@@ -254,6 +254,7 @@ class _Counts:
         self.seen_auth: list[str | None] = []
         self.calls = 0
         self.park_auth: list[str | None] = []
+        self.park_stop: list[str | None] = []
         self.park_paths: list[str] = []
         self.order: list[str] = []
         outer = self
@@ -273,6 +274,7 @@ class _Counts:
             def do_POST(self) -> None:
                 outer.order.append("POST")
                 outer.park_auth.append(self.headers.get("Authorization"))
+                outer.park_stop.append(self.headers.get("X-Gateway-Stop"))
                 outer.park_paths.append(self.path)
                 if park is None:
                     self.send_error(501)
@@ -481,6 +483,7 @@ class TestTheDrainScript:
         assert fake.order == ["POST", "GET", "GET", "POST"]
         assert fake.park_paths == ["/internal/drain/park", "/internal/drain/cut"]
         assert set(fake.park_auth) == {"Bearer tok-123"}, "each sends the internal token"
+        assert fake.park_stop == ["1", "1"], "each says that it is the stop step"
         assert "gateway-drain: parked 2 run(s) that wait on a person" in out.stdout
         assert "every run ended" in out.stdout
 
@@ -539,6 +542,8 @@ class _Task:
 
 
 AUTH = {"Authorization": "Bearer tok-123"}
+#: What the stop step sends: the token and its own header.
+STOP = {**AUTH, "X-Gateway-Stop": "1"}
 
 
 @pytest.fixture
@@ -685,8 +690,16 @@ class TestTheDrainRoute:
         bad = client.post("/internal/drain/park", headers={"Authorization": "Bearer nope"})
         assert bad.status_code == 401
 
+    def test_the_park_route_takes_only_the_stop_step(self, client) -> None:
+        """It takes the token and the header of the stop step, in that order."""
+        assert client.post("/internal/drain/park", headers=AUTH).status_code == 404
+        assert client.post("/internal/drain/park",
+                           headers={**AUTH, "X-Gateway-Stop": "0"}).status_code == 404
+        assert client.post("/internal/drain/park",
+                           headers={"X-Gateway-Stop": "1"}).status_code == 401
+
     def test_with_nothing_to_park_the_route_answers_zero(self, client) -> None:
-        r = client.post("/internal/drain/park", headers=AUTH)
+        r = client.post("/internal/drain/park", headers=STOP)
         assert r.status_code == 200
         assert r.json() == {"tried": 0, "parked": 0}
 
@@ -713,7 +726,7 @@ class TestTheDrainRoute:
 
         monkeypatch.setattr(pending_ask, "park_at_stop", _park_at_stop)
         r = client.post("/internal/drain/park?organization_id=org-x&org=org-x",
-                        headers=AUTH, json={"organization_id": "org-x", "member": "a@b.c"})
+                        headers=STOP, json={"organization_id": "org-x", "member": "a@b.c"})
         assert r.status_code == 200 and r.json() == {"tried": 0, "parked": 0}
         assert seen == [((), {})], "the route passes nothing from the request"
 
@@ -775,7 +788,7 @@ def test_only_aroh_tells_the_console(monkeypatch, brand: str, told: bool) -> Non
 
     monkeypatch.setattr(console_resolve, "serving_stops_on_console", _tell)
     monkeypatch.setattr(brand_mod, "current_brand", lambda: type("B", (), {"key": brand}))
-    assert asyncio.run(drain_cut("1")) == {"told": told}
+    assert asyncio.run(drain_cut()) == {"told": told}
     assert len(calls) == int(told)
 
 

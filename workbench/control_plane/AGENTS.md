@@ -455,6 +455,10 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    pinned the defect in place. A fence that holds a bug still is worse than none.)*
    The studio proxy is not on that list. Its one non-JSON answer is the file of a record
    (STU-D13d), not a CSV. `app/api/studio/[[...path]]/route.test.ts` is its fence.
+   **A route that passes a body on wraps its headers in `fileHeaders` of `src/lib/fileHeaders.ts`**
+   (task 7262). A file comes from a member, a sender or a model, and an HTML or an SVG file opens as
+   a page on our origin. The guard adds `nosniff` and the `sandbox` policy. Never add
+   `allow-same-origin` to it. Fence: `src/lib/fileHeaders.test.ts`, which reads each `route.ts`.
 
    The same rule again, off the visual axis: **`src/lib/emailOtp.ts` is the one
    outbound-email seam** — `resendSender` (the transport, and the only place in

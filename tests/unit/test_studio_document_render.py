@@ -121,9 +121,10 @@ WEBP = b"RIFF\x00\x00\x00\x00WEBPVP8 " + b"\x00" * 16
 MANIFEST: dict[str, Any] = {
     "studio": 1, "id": "invoices", "name": "Invoices", "purpose": "Bill the work.",
     "objects": [{"name": "invoice", "fields": [
-        {"key": "title", "type": "text"}, {"key": "pdf", "type": "file"},
+        {"key": "title", "type": "text", "label": "Title"}, {"key": "pdf", "type": "file"},
         {"key": "other", "type": "file"}, {"key": "photos", "type": "file", "many": True},
-        {"key": "amount", "type": "money"}, {"key": "customer", "type": "relation", "to": "customer"},
+        {"key": "amount", "type": "money", "label": "Amount"},
+        {"key": "customer", "type": "relation", "to": "customer"},
         {"key": "note", "type": "text"}]},
                 {"name": "customer", "fields": [{"key": "name", "type": "text"}]}],
     "actions": [{"id": "slip", "uses": "object:invoice.render"},
@@ -937,7 +938,8 @@ LINE_HEADS = ["Item", "Qty", "Price"]
 
 
 def _line_entry(fields: tuple[FieldSpec, ...] = LINE_FIELDS, **kw: Any) -> dict[str, Any]:
-    entry = {"name": "line", "fields": [{"key": f.key, "type": f.type} for f in fields]}
+    entry = {"name": "line", "fields": [
+        {"key": f.key, "type": f.type, **({"label": f.label} if f.label else {})} for f in fields]}
     return {**entry, **kw}
 
 

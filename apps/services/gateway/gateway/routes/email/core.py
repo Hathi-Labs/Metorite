@@ -1212,7 +1212,7 @@ def _safe_json(content: str) -> Any | None:
 
 
 #: The names of the email model calls on the usage report (AI-call
-#: attribution, 2026-10-10). A call binds ``agent=email.<feature>``. The five
+#: attribution, 2026-10-10). A call binds ``agent=email.<feature>``. The six
 #: ``decide`` features of ``gateway.decide_features.FEATURES`` keep their
 #: names. Spec: ``customer_console.md`` §4.3a. Fence:
 #: ``tests/unit/test_usage_attribution.py::TestEveryEmailCallNamesItsFeature``.
@@ -1220,7 +1220,7 @@ EMAIL_AI_FEATURES: frozenset[str] = frozenset({
     "rule_match", "thread_status", "cold_check", "sender_pin", "draft",
     "compose_assist", "draft_consult", "reply_memory", "voice_profile",
     "digest", "template_fill", "rules_generate", "insights_screen",
-    "insights_extract",
+    "insights_extract", "notify",
 })
 
 

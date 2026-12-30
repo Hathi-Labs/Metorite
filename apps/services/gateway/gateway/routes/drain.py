@@ -54,7 +54,8 @@ running chat run, so the stop waits for the save. A run of another org, and a
 card that opens after the call, take the path above. Flags off, nothing
 parks, and the route answers ``{"tried": 0, "parked": 0}``.
 
-All counts are of this process only. Internal token only. Caddy answers
+All counts are of this process only. Each route takes the internal token, and
+each POST also takes the header of the stop step. Caddy answers
 ``/internal/*`` with 404 on every public host, so the one caller is the box.
 No route here reads a tenant or a member from the request (R5): each park
 uses the org of its own run.
@@ -167,7 +168,18 @@ async def drain() -> dict[str, int]:
     }
 
 
-@router.post("/drain/park", dependencies=[Depends(require_internal_auth)])
+async def require_stop_step(
+    stop_step: Annotated[str | None, Header(alias="X-Gateway-Stop")] = None,
+) -> None:
+    """Only the stop step: the header that ``gateway-drain.sh`` sends, else 404."""
+    if stop_step != "1":
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+@router.post(
+    "/drain/park",
+    dependencies=[Depends(require_internal_auth), Depends(require_stop_step)],
+)
 async def drain_park() -> dict[str, int]:
     """Park each run of this process that waits on a person (RESUME-5).
 
@@ -182,21 +194,18 @@ async def drain_park() -> dict[str, int]:
     return await park_at_stop()
 
 
-@router.post("/drain/cut", dependencies=[Depends(require_internal_auth)])
-async def drain_cut(
-    stop_step: Annotated[str | None, Header(alias="X-Gateway-Stop")] = None,
-) -> dict[str, bool]:
+@router.post(
+    "/drain/cut",
+    dependencies=[Depends(require_internal_auth), Depends(require_stop_step)],
+)
+async def drain_cut() -> dict[str, bool]:
     """The last call of the stop step: the stop signal comes next (task 7069).
 
     It tells the Console, so an AI answer that this stop cuts costs the customer
-    nothing. Aroh only, because only Aroh bills a cut answer.
-
-    It takes the internal token and the header that ``gateway-drain.sh`` sends."""
+    nothing. Aroh only, because only Aroh bills a cut answer."""
     from acb_auth.console_resolve import serving_stops_on_console
     from acb_common.brand import current_brand
 
-    if stop_step != "1":
-        raise HTTPException(status_code=404, detail="Not Found")
     if current_brand().key != "aroh":
         return {"told": False}
     told = await serving_stops_on_console()

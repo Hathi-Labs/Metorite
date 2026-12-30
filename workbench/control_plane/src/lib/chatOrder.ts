@@ -26,7 +26,8 @@
  *    settled error card or notice stays above a new row that comes after its
  *    predecessor, unless that row is the reply of the card's own turn
  *    (`turnReplyId`, task 4207). No other local row moves a new row down.
- * 4. **The content of a row only grows** (`growRow`), as the poll did.
+ * 4. **The content of a row only grows** (`growRow`), as the poll did. A voice
+ *    note is the exception: the server's words win (`voiceTurn.ts`).
  *
  * Pure. Callers: the recovery poll and the re-attach in
  * `hooks/useAgentChat.ts`, and the history load in `components/AgentChat.tsx`.
@@ -37,6 +38,7 @@
 
 import type { ChatMessage } from "@/lib/chatStore";
 import { CHAT_SYNC_REFUSAL_ID } from "@/lib/chatTurnFailure";
+import { voiceTurnOf } from "@/lib/voiceTurn";
 
 export interface ServerMergeOptions {
   /** One row of the same id from the chat and the server. The default takes
@@ -157,11 +159,17 @@ export function growRow(local: ChatMessage, rm: ChatMessage): ChatMessage {
       streaming: false,
     };
   }
+  // The server wrote the words of a voice note in the place of "Voice note"
+  // (§20.3). They can be shorter, so the length says nothing here. A read that
+  // is a beat behind has no event yet, and it never takes the words away.
+  const heard = voiceTurnOf(rm);
+  if (!heard && voiceTurnOf(local)) return local;
   // Custom events count: the run-boundary fold persists generative_ui and
   // artifact cards that this client may never have seen (dropped SSE).
   // Authorship arriving for the first time is news too: an optimistic local
   // turn has no author until the server stamps one.
   const grew =
+    (heard && rm.content !== local.content) ||
     rm.content.length > local.content.length ||
     (rm.toolEvents?.length ?? 0) > (local.toolEvents?.length ?? 0) ||
     (rm.reasoningBlocks?.length ?? 0) > (local.reasoningBlocks?.length ?? 0) ||
@@ -177,8 +185,8 @@ export function growRow(local: ChatMessage, rm: ChatMessage): ChatMessage {
     ...local,
     ...rm,
     // The text must not shrink because the server row is a beat behind. A
-    // redacted row is the exception: its notice always wins.
-    content: rm.redacted || rm.content.length >= local.content.length ? rm.content : local.content,
+    // redacted row is the exception: its notice always wins. So is a voice note.
+    content: rm.redacted || heard || rm.content.length >= local.content.length ? rm.content : local.content,
     toolEvents: richer(rm.toolEvents, local.toolEvents),
     customEvents: richer(rm.customEvents, local.customEvents),
     reasoningBlocks: richer(rm.reasoningBlocks, local.reasoningBlocks),

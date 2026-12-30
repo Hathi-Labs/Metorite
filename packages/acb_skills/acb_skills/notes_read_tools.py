@@ -70,6 +70,7 @@ from urllib.parse import quote
 
 import httpx
 from acb_common.card_body import one_line
+from acb_common.gateway_path import gateway_path
 from acb_common.paging import page_line, paged
 from acb_common.settings import internal_auth_headers
 
@@ -197,7 +198,8 @@ async def _get(path: str, params: dict[str, Any] | None = None) -> _Reply:
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.request(
-                "GET", f"{_gateway_url()}{path}", headers=headers, params=params or None)
+                "GET", f"{_gateway_url()}{gateway_path(path)}", headers=headers,
+                params=params or None)
     except httpx.HTTPError as exc:
         raise _Refused(_UNREACHED.format(kind=type(exc).__name__)) from None
     try:
