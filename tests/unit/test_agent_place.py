@@ -527,3 +527,26 @@ def test_only_the_one_module_writes_the_cloud_place_table() -> None:
              and write.search(p.read_text(encoding="utf-8", errors="replace"))]
     assert found == ["agent_cloud_places.py"]
 
+
+
+class TestTheComputersOfASignIn:
+    """Task 7328: one sign-in is not one computer, so the runs name them."""
+
+    def test_one_entry_for_each_machine_by_lower_case_text_newest_first(self):
+        got = ap.computers_of([
+            ap.RunUse("Ingenuity", "computer", ago(days=2), live=0),
+            ap.RunUse("aroh-dev-1", "server", ago(minutes=1), live=6),
+            ap.RunUse("ingenuity", "computer", ago(hours=1), live=1),
+        ])
+        assert got == [
+            {"name": "aroh-dev-1", "last_used_at": ago(minutes=1).isoformat(), "sessions": 6},
+            {"name": "ingenuity", "last_used_at": ago(hours=1).isoformat(), "sessions": 1},
+        ]
+
+    def test_the_runs_with_no_machine_name_are_one_entry_with_none(self):
+        got = ap.computers_of([ap.RunUse(None, None, ago(days=1)),
+                               ap.RunUse(" \x00 ", None, ago(days=3), live=2)])
+        assert got == [{"name": None, "last_used_at": ago(days=1).isoformat(), "sessions": 2}]
+
+    def test_no_run_gives_no_computer(self):
+        assert ap.computers_of([]) == []

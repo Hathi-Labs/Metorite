@@ -515,7 +515,7 @@ export function MachineCommands({ initialSystem }: { initialSystem?: SetupSystem
       <div className="flex flex-col gap-1.5">
         <span className="text-xs font-medium text-foreground">Remove it</span>
         <Command text={REMOVE_COMMAND} label="Copy the remove command" />
-        <Note>Then revoke the machine on this page, under My connected agents. Your projects on the machine stay.</Note>
+        <Note>Then disconnect the machine on this page, under Connected computers. Your projects on the machine stay.</Note>
       </div>
       <Note>If the terminal does not find foreman, use its full path. The last lines of the installer show it.</Note>
     </div>

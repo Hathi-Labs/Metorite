@@ -47,6 +47,10 @@ WRITE_SCOPE = "projects:write"
 #: old reads ``cancelled`` (``agent_run_starts.ORDER_TTL_HOURS``).
 FOREMAN_GONE = timedelta(hours=24)
 
+#: Task 7328. A run with agent activity in this window is a session that works
+#: now. The task card calls a run idle after the same 5 minutes.
+LIVE_WINDOW = timedelta(minutes=5)
+
 NOW, WHEN_OPEN, OFFLINE = "now", "when_open", "offline"
 
 #: CLD-3a (§19.1). The state of a place where the member sends the prompt.
@@ -98,6 +102,8 @@ class RunUse:
     host: str | None
     kind: str | None
     newest: datetime
+    #: Task 7328: the sessions of those runs that work now.
+    live: int = 0
 
 
 @dataclass(frozen=True)
@@ -164,6 +170,22 @@ def day_text(moment: datetime, *, year: bool = False) -> str:
     moment = _utc(moment)
     base = f"{moment.day} {_MONTHS[moment.month - 1]}"
     return f"{base} {moment.year}" if year else base
+
+
+def computers_of(uses: Sequence[RunUse]) -> list[dict[str, Any]]:
+    """Task 7328. The computers of one sign-in, newest first, from its runs.
+
+    One entry for each machine name, by lower-case text, and one with ``name``
+    None for the runs that named none. A name is the claim of an agent: a
+    screen prints it, and no route picks anything by it.
+    """
+    found: dict[str | None, dict[str, Any]] = {}
+    for use in sorted(uses, key=lambda u: _utc(u.newest), reverse=True):
+        host = _plain(use.host) or None
+        entry = found.setdefault(host.lower() if host else None, {
+            "name": host, "last_used_at": _utc(use.newest).isoformat(), "sessions": 0})
+        entry["sessions"] += use.live
+    return list(found.values())
 
 
 def agent_name_of(client_name: str) -> str:

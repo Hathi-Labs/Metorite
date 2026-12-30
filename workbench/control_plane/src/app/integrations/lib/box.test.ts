@@ -100,9 +100,8 @@ describe("the row", () => {
     expect(isBox({ credential: "box" })).toBe(true);
     expect(isBox({ credential: "oauth" })).toBe(false);
     expect(isBox({})).toBe(false);
-    expect(lastUsedLabel({ credential: "box" })).toBe("Last used");
-    expect(lastUsedLabel({ credential: "oauth" })).toBe("Last token refresh");
-    expect(lastUsedLabel({})).toBe("Last token refresh");
+    // Task 7328: one plain word for both. No screen says "token refresh".
+    expect(lastUsedLabel()).toBe("Last used");
   });
 
   it("colours the expiry: quiet, amber from 14 days, red from 3", () => {

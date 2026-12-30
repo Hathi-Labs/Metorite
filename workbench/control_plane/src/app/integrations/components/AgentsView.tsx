@@ -8,7 +8,10 @@
  *
  * 1. **Connect an AI agent.** The MCP address with a copy button, one tab per
  *    client of §17.1, and what an agent can and cannot do.
- * 2. **My connected agents.** The member's own live connections, with Revoke.
+ * 2. **Connected computers** (task 7328). The member's own live connections,
+ *    one row for each computer that used them, with Disconnect. The sign-ins
+ *    that nobody used for 14 days fold into one line with Remove all
+ *    (`ConnectedComputers.tsx`, rules in `../lib/computers.ts`).
  *    Above the list, the member's own switch "Let my AI agents delete tasks"
  *    (EA-6h, EA3-51). It is on by default since EA-6i: the gateway answers
  *    on for a member who has not chosen. The gateway checks it on each delete.
@@ -26,10 +29,9 @@
  * part 2 and sits after it, so it moves nothing above it.
  *
  * Each row headlines the VERIFIED host and shows the claimed name second, as
- * the consent page does (§10.5). `last_used_at` is stamped on a token issue
- * or refresh only, so the row calls it "Last token refresh". A box token
- * (EA-19d, §10.9) is stamped on use, so its row says "Last used". A box row
- * also carries the Box badge, the expiry colour, the new-address mark and
+ * the consent page does (§10.5). An editor sign-in is stamped when it renews
+ * its access, and a box token (EA-19d, §10.9) on each use. Both rows say
+ * "Last used" (task 7328). A box row also carries the Box badge, the expiry colour, the new-address mark and
  * Rotate, Rotate now and Revoke. `BoxConnect.tsx` draws those parts.
  *
  * A machine that runs agents has two box tokens, and the member sees one row
@@ -61,6 +63,7 @@ import { useCachedResource } from "@/lib/useCachedResource";
 import AgentKitDownload from "./AgentKitDownload";
 import AgentAccessPanel from "./AgentAccessPanel";
 import ClaudeCloudPlace from "./ClaudeCloudPlace";
+import ConnectedComputers, { type ItemView } from "./ConnectedComputers";
 import { RunAgentsRow } from "./RunAgentsHere";
 import WaitingRequests from "./WaitingRequests";
 import { AGENT_SETUP_TEXT } from "../lib/agentSetupText";
@@ -75,6 +78,15 @@ import {
   showRevokeAll,
   type IssuedBoxToken,
 } from "../lib/box";
+import {
+  NO_USE,
+  disconnectNote,
+  lastUse,
+  removeAllCopy,
+  removeTrouble,
+  removeUnused,
+  signIns,
+} from "../lib/computers";
 import {
   ROTATE_BOTH_NOW_TIP,
   ROTATE_BOTH_TIP,
@@ -95,6 +107,7 @@ import {
   takeLock,
   tokenRevokeCopy,
   twinNote,
+  type ListItem,
   type MachineRows,
   type NewTokens,
   type RevokeResult,
@@ -395,7 +408,10 @@ export function AgentRow({
   rotateOff = false,
   pair,
   onRevokeToken,
+  removeWord = "Revoke",
 }: {
+  /** The button that ends the sign-in. The member's own list says Disconnect or Remove. */
+  removeWord?: "Revoke" | "Disconnect" | "Remove";
   /** With `pair`, the row that stands for the machine (`machineRow`). Its id is of the box token. */
   row: AgentConnection;
   showMember: boolean;
@@ -456,7 +472,7 @@ export function AgentRow({
         </div>
         <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 sm:grid-cols-3">
           <Fact label="Connected" value={dayText(row.created_at)} />
-          <Fact label={lastUsedLabel(row)} value={dayText(row.last_used_at)} />
+          <Fact label={lastUsedLabel()} value={lastUse(row) ? dayText(lastUse(row)) : NO_USE} />
           <Fact label="Expires" value={dayText(row.expires_at)} />
         </dl>
       </div>
@@ -507,9 +523,9 @@ export function AgentRow({
           size="sm"
           icon="Unplug"
           onClick={() => onRevoke(row)}
-          aria-label={`Revoke ${host}${showMember ? ` of ${row.member_email}` : ""}`}
+          aria-label={`${removeWord} ${host}${showMember ? ` of ${row.member_email}` : ""}`}
         >
-          Revoke
+          {removeWord}
         </Button>
       </div>
       </div>
@@ -540,6 +556,49 @@ export interface PairActs {
 }
 
 const NONE: ReadonlySet<string> = new Set();
+
+/** What each line of a list can do. */
+interface LineActs {
+  showMember: boolean;
+  onRevoke: (row: AgentConnection) => void;
+  onChanged?: (row: AgentConnection) => void;
+  onRotate?: (row: AgentConnection, now: boolean) => void;
+  rotatingId?: string | null;
+  machines?: PairActs;
+  removeWord?: "Revoke" | "Disconnect" | "Remove";
+}
+
+/** One line of a list: a machine with its two tokens, or one connection. */
+function agentLine(item: ListItem, acts: LineActs): ReactNode {
+  const { showMember, onRevoke, onChanged, onRotate, rotatingId, machines, removeWord } = acts;
+  return "pair" in item ? (
+    <AgentRow
+      key={item.pair.agent.id}
+      row={machineRow(item.pair)}
+      pair={item.pair}
+      showMember={showMember}
+      removeWord={removeWord}
+      onRevoke={() => machines!.onRevoke(item.pair)}
+      // P3: no `onChanged`, so no "Change access". The gateway refuses the id of a box.
+      onRotate={(_, now) => machines!.onRotate(item.pair, now)}
+      rotatingId={rotatingId}
+      rotateOff={!!rotatingId}
+      onRevokeToken={machines!.onRevokeToken}
+    />
+  ) : (
+    <AgentRow
+      key={item.row.id}
+      row={item.row}
+      showMember={showMember}
+      removeWord={removeWord}
+      onRevoke={onRevoke}
+      onChanged={onChanged}
+      onRotate={onRotate}
+      rotatingId={rotatingId}
+      rotateOff={!!rotatingId && machines?.alone(item.row) === true}
+    />
+  );
+}
 
 export function AgentList({
   title,
@@ -592,31 +651,7 @@ export function AgentList({
       ) : (
         <ul className="flex flex-col gap-2">
           {listItems(rows, machines?.pairs ?? [], machines?.gone ?? NONE).map((item) =>
-            "pair" in item ? (
-              <AgentRow
-                key={item.pair.agent.id}
-                row={machineRow(item.pair)}
-                pair={item.pair}
-                showMember={showMember}
-                onRevoke={() => machines!.onRevoke(item.pair)}
-                // P3: no `onChanged`, so no "Change access". The gateway refuses the id of a box.
-                onRotate={(_, now) => machines!.onRotate(item.pair, now)}
-                rotatingId={rotatingId}
-                rotateOff={!!rotatingId}
-                onRevokeToken={machines!.onRevokeToken}
-              />
-            ) : (
-              <AgentRow
-                key={item.row.id}
-                row={item.row}
-                showMember={showMember}
-                onRevoke={onRevoke}
-                onChanged={onChanged}
-                onRotate={onRotate}
-                rotatingId={rotatingId}
-                rotateOff={!!rotatingId && machines?.alone(item.row) === true}
-              />
-            ),
+            agentLine(item, { showMember, onRevoke, onChanged, onRotate, rotatingId, machines }),
           )}
         </ul>
       )}
@@ -633,14 +668,26 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
   // Ids revoked here. Their rows go at once, before the lists read again.
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
   // `kind` names one token of a machine (FORGE-8d-3). Absent: a row as before.
-  const [asking, setAsking] = useState<{ row: AgentConnection; admin: boolean; kind?: TokenKind } | null>(null);
+  const [asking, setAsking] = useState<{
+    row: AgentConnection;
+    admin: boolean;
+    kind?: TokenKind;
+    /** Task 7328: the other computers that lose access. */
+    note?: string | null;
+  } | null>(null);
+  // Task 7328: "Remove all" of the unused sign-ins, with what went wrong last time.
+  const [removing, setRemoving] = useState<{ rows: AgentConnection[]; trouble: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
   // Rotate now kills the old token at once, so it asks first.
   const [rotating, setRotating] = useState<AgentConnection | null>(null);
   // FORGE-8d-3: the same questions for both tokens of a machine. `last` is the
   // answer of the press before, so the next press goes on with the token left.
   const [rotatingPair, setRotatingPair] = useState<MachineRows | null>(null);
-  const [askingPair, setAskingPair] = useState<{ pair: MachineRows; last: RevokeResult | null } | null>(null);
+  const [askingPair, setAskingPair] = useState<{
+    pair: MachineRows;
+    last: RevokeResult | null;
+    note?: string | null;
+  } | null>(null);
   // The new tokens of a machine. They live in this state until the dialog closes.
   const [newTokens, setNewTokens] = useState<NewTokens | null>(null);
   // The new token of a rotation. It lives in this state until the dialog closes.
@@ -773,11 +820,11 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
         toast.show({
           key: `agents:revoke:${pair.agent.id}`,
           variant: "success",
-          title: "Machine revoked",
+          title: "Machine disconnected",
           description: `${machineName(pair)}. Both tokens are off.`,
         });
       } else {
-        setAskingPair({ pair, last });
+        setAskingPair({ ...askingPair, last });
       }
     } finally {
       freeLock(rotateLock.current, ids);
@@ -788,6 +835,34 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
   function askRotate(row: AgentConnection, now: boolean): void {
     if (now) setRotating(row);
     else void rotate(row, false);
+  }
+
+  async function confirmRemoveAll(): Promise<void> {
+    if (!removing) return;
+    const ids = removing.rows.map((row) => row.id);
+    // A rotation of one of these would want its old token.
+    if (!takeLock(rotateLock.current, ids)) return;
+    setBusy(true);
+    try {
+      const result = await removeUnused(removing.rows);
+      setGone((prev) => new Set([...prev, ...result.off]));
+      invalidate(AGENTS_KEY_PREFIX);
+      const trouble = removeTrouble(result);
+      if (result.unread || result.failed.length > 0) {
+        setRemoving({ rows: result.unread ? removing.rows : result.failed, trouble });
+      } else {
+        setRemoving(null);
+        toast.show({
+          key: "agents:remove-unused",
+          variant: "success",
+          title: `${signIns(result.off.length)} removed`,
+          description: trouble ?? undefined,
+        });
+      }
+    } finally {
+      freeLock(rotateLock.current, ids);
+      setBusy(false);
+    }
   }
 
   async function confirmRevoke(): Promise<void> {
@@ -803,9 +878,11 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
         variant: "success",
         title: kind
           ? `${TOKEN_LABEL[kind]} revoked`
-          : outcome === "revoked"
-            ? "Agent revoked"
-            : "That agent was already disconnected",
+          : outcome !== "revoked"
+            ? "That agent was already disconnected"
+            : admin
+              ? "Agent revoked"
+              : "Sign-in disconnected",
         description: agentHost(row),
       });
       invalidate(AGENTS_KEY_PREFIX);
@@ -813,7 +890,11 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
       toast.show({
         key: `agents:revoke:${row.id}`,
         variant: "error",
-        title: kind ? `The ${TOKEN_LABEL[kind].toLowerCase()} was not revoked` : "The agent was not revoked",
+        title: kind
+          ? `The ${TOKEN_LABEL[kind].toLowerCase()} was not revoked`
+          : admin
+            ? "The agent was not revoked"
+            : "The sign-in was not disconnected",
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -840,6 +921,27 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
     invalidate(AGENTS_KEY_PREFIX);
   }
 
+  /** A line of the member's own list (task 7328). */
+  function ownLine(item: ListItem, view: ItemView): ReactNode {
+    const note = disconnectNote(item, view.from);
+    return agentLine(item, {
+      showMember: false,
+      removeWord: view.removeWord,
+      onRevoke: (row) => setAsking({ row, admin: false, note }),
+      onChanged: changeAccess ? changed : undefined,
+      onRotate: askRotate,
+      rotatingId,
+      machines: {
+        pairs,
+        gone,
+        alone: (row) => runnerAlone(row, pairs, quickStart),
+        onRevoke: (pair) => setAskingPair({ pair, last: null, note }),
+        onRotate: askRotateBoth,
+        onRevokeToken: (row, kind) => setAsking({ row, admin: false, kind, note }),
+      },
+    });
+  }
+
   return (
     <div data-testid="agents-view" className="flex flex-1 flex-col gap-6 overflow-y-auto p-4 sm:p-6">
       {off ? null : (
@@ -852,30 +954,14 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
 
       {off ? null : <DeleteSwitchCard />}
 
-      <AgentList
-        title="My connected agents"
+      <ConnectedComputers
         testId="agents-mine"
-        rows={shownRows(mine.data?.connections, gone)}
+        items={listItems(shownRows(mine.data?.connections, gone), pairs, gone)}
         loading={mine.loading}
         error={mine.error}
         off={off}
-        showMember={false}
-        empty={{
-          message: "You have not connected an agent yet.",
-          hint: "Use the steps above to connect one.",
-        }}
-        onRevoke={(row) => setAsking({ row, admin: false })}
-        onChanged={changeAccess ? changed : undefined}
-        onRotate={askRotate}
-        rotatingId={rotatingId}
-        machines={{
-          pairs,
-          gone,
-          alone: (row) => runnerAlone(row, pairs, quickStart),
-          onRevoke: (pair) => setAskingPair({ pair, last: null }),
-          onRotate: askRotateBoth,
-          onRevokeToken: (row, kind) => setAsking({ row, admin: false, kind }),
-        }}
+        renderItem={ownLine}
+        onRemoveAll={(rows) => setRemoving({ rows, trouble: null })}
       />
 
       {cloudPlaces ? <ClaudeCloudPlace places={cloudPlaces} onCopy={copyText} /> : null}
@@ -944,7 +1030,8 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
         title={pairCopy.title}
         subject={askingPair ? machineName(askingPair.pair) : null}
         body={pairCopy.body}
-        confirmLabel={askingPair?.last ? "Try again" : "Revoke"}
+        note={askingPair?.note}
+        confirmLabel={askingPair?.last ? "Try again" : "Disconnect"}
         confirmVariant="destructive"
         icon="Unplug"
         busy={busy}
@@ -959,12 +1046,30 @@ export default function AgentsView({ canManageOrg }: { canManageOrg: boolean }) 
       </ConfirmDialog>
 
       <ConfirmDialog
+        open={removing !== null}
+        title={removing ? removeAllCopy(removing.rows.length).title : ""}
+        body={removing ? removeAllCopy(removing.rows.length).body : ""}
+        confirmLabel={removing?.trouble ? "Try again" : "Remove all"}
+        confirmVariant="destructive"
+        icon="Trash2"
+        busy={busy}
+        onConfirm={() => void confirmRemoveAll()}
+        onCancel={() => (busy ? undefined : setRemoving(null))}
+      >
+        {removing?.trouble ? (
+          <p data-testid="remove-all-trouble" role="alert" className="text-xs text-destructive">
+            {removing.trouble}
+          </p>
+        ) : null}
+      </ConfirmDialog>
+
+      <ConfirmDialog
         open={asking !== null}
         title={copy?.title ?? ""}
         subject={asking ? agentHost(asking.row) : null}
         body={copy?.body ?? ""}
-        note={asking?.admin ? twinNote(asking.row, shownRows(org.data, gone), quickStart) : null}
-        confirmLabel="Revoke"
+        note={asking?.admin ? twinNote(asking.row, shownRows(org.data, gone), quickStart) : (asking?.note ?? null)}
+        confirmLabel={asking && !asking.admin && !asking.kind ? "Disconnect" : "Revoke"}
         confirmVariant="destructive"
         icon="Unplug"
         busy={busy}
