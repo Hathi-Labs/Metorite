@@ -119,7 +119,7 @@ test.describe("from a link to the home screen (WN-9, an iPhone)", () => {
         // WhatsApp opens each link in a new tab.
         const tab = visit === 1 ? page : await context.newPage();
         await stub(tab, []);
-        await tab.goto(`/open?item=${KEY}`);
+        await tab.goto(`/open?item=${DIGEST}`);
         await tab.waitForURL(atItem);
         if (visit === 3) {
           await expect(tab.getByText(offer)).toBeVisible({ timeout: 10_000 });
@@ -139,13 +139,13 @@ test.describe("from a link to the home screen (WN-9, an iPhone)", () => {
 
     test("the sign-in says it too, because a member can stop there", async ({ page }) => {
       await stub(page, []);
-      await page.goto(`/signin?callbackUrl=${encodeURIComponent(`/open?item=${KEY}&org=${ACTIVE_ORG}`)}`);
+      await page.goto(`/signin?callbackUrl=${encodeURIComponent(`/open?item=${DIGEST}&org=${ACTIVE_ORG}`)}`);
       await expect(page.getByText("Tap the menu of this window, then Open in Safari.")).toBeVisible({ timeout: 10_000 });
     });
 
     test("the first visit says how to open Safari", async ({ page }) => {
       await stub(page, []);
-      await page.goto(`/open?item=${KEY}`);
+      await page.goto(`/open?item=${DIGEST}`);
       await page.waitForURL(atItem);
       await expect(page.getByText("Tap the menu of this window, then Open in Safari.")).toBeVisible({ timeout: 10_000 });
       if (process.env.UX_OUT) await page.screenshot({ path: `${process.env.UX_OUT}/browser-390.png` });
