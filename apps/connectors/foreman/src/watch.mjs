@@ -188,6 +188,12 @@ const offFile = () => path.join(watchDir(), 'off');
 const statusFile = () => path.join(watchDir(), 'status.json');
 const logFile = () => path.join(watchDir(), 'watch.log');
 export const isOff = () => fs.existsSync(offFile());
+/** Quit in the app turned new agents off, and not the person. The app takes that back when it opens again. */
+export const quitPaused = () => { try { return fs.readFileSync(offFile(), 'utf8') === 'quit'; } catch { return false; } };
+/** Start no new agent here. Jobs that run go on. @param {''|'quit'} [by] */
+export function turnOff(by = '') { writeFileAtomic(offFile(), by); log(by ? 'Watching is off, because the app was closed with Quit.' : 'Watching is off.'); }
+/** Take new agents again. */
+export function turnOn() { try { fs.unlinkSync(offFile()); } catch { /* it was on */ } forgetSpent(); log('Watching is on.'); }
 
 /** Add one line to the log. It holds no token and no text of a run. The log keeps at most two files. */
 export function log(text) {
@@ -592,8 +598,8 @@ function report() {
 export async function watchCommand(values, rest, out) {
   if (rest.length) throw new Error('foreman watch takes no other words. Run: foreman help');
   if (values.status) { const r = report(); out(r.out, r.text); return 0; }
-  if (values.off) { writeFileAtomic(offFile(), ''); log('Watching is off.'); out({ on: false }, 'Watching is off. No new agent starts here. Jobs that run go on. Run: foreman stop --all'); return 0; }
-  if (values.on) { try { fs.unlinkSync(offFile()); } catch { /* it was on */ } forgetSpent(); log('Watching is on.'); out({ on: true }, 'Watching is on. Run: foreman watch'); return 0; }
+  if (values.off) { turnOff(); out({ on: false }, 'Watching is off. No new agent starts here. Jobs that run go on. Run: foreman stop --all'); return 0; }
+  if (values.on) { turnOn(); out({ on: true }, 'Watching is on. Run: foreman watch'); return 0; }
   // With a runner token, each order names its agent and its folder. A given one is then a limit.
   const limit = { agent: values.agent ? agentFor(values.agent) : null, folder: values.folder !== undefined ? folderFor(values.folder) : null };
   const say = (t) => { const line = log(t); if (!values.json && !values.once) console.log(line); };

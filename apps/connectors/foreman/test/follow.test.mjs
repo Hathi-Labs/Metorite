@@ -1,0 +1,97 @@
+// FORGE-APP (task 7337): the line between the Foreman app and this program, and the words of the tray.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { FOREMAN, sandbox, until } from './helpers.mjs';
+import { TRAYS, trayOf } from '../src/screen/tray.mjs';
+
+const base = {
+  metorite: { connected: true }, watcher: { on: true, refused: null }, running: 0, setup: [{ id: 'watch', title: 'New agents can start here', done: true }],
+  machines: { status: 'ok', view: { top: { asks: 0, asksText: 'No agent waits for your answer' } } },
+};
+const ask = { status: 'ok', view: { top: { asks: 1, asksText: '1 agent waits for your answer' } } };
+
+test('the tray: a problem goes first, then a question, then a pause', () => {
+  const t = (x) => { const r = trayOf({ ...base, ...x }); assert.ok(TRAYS.includes(r.tray)); return [r.tray, r.line]; };
+  const off = { on: false, refused: null };
+  const watchOpen = [{ id: 'watch', title: 'x', done: false }];
+  assert.deepEqual(t({}), ['ready', 'No agent works here now']);
+  assert.deepEqual(t({ running: 1 }), ['ready', '1 agent works here']);
+  assert.deepEqual(t({ running: 3 }), ['ready', '3 agents work here']);
+  assert.deepEqual(t({ machines: ask }), ['ask', '1 agent waits for your answer']);
+  assert.deepEqual(t({ machines: { ...ask, status: 'old' } })[0], 'ready', 'an old list asks for nothing');
+  assert.deepEqual(t({ watcher: off, setup: watchOpen, running: 2 }), ['paused', 'Paused. 2 agents work here']);
+  assert.deepEqual(t({ watcher: off, setup: watchOpen, machines: ask })[0], 'ask');
+  assert.deepEqual(t({ setup: watchOpen })[0], 'problem');
+  assert.deepEqual(t({ setup: [{ id: 'folder', title: 'Agents have a folder', done: false }] }), ['ask', 'Finish the set-up: Agents have a folder']);
+  assert.deepEqual(t({ watcher: { on: true, refused: 'revoked' }, machines: ask })[0], 'problem');
+  assert.equal(t({ metorite: { connected: false }, setup: [{ id: 'metorite', title: 'Connect', done: false }] })[0], 'ask', 'a new PC has no fault');
+});
+
+const freePort = () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = /** @type {any} */ (s.address()); s.close(() => resolve(port)); }); });
+
+/** Start `foreman follow` as the app does, and read its lines. */
+function app(sb, port) {
+  const env = { ...sb.env, FOREMAN_SCREEN_PORT: String(port) };
+  const ch = spawn(process.execPath, [FOREMAN, 'follow'], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const lines = []; let rest = ''; let err = '';
+  ch.stdout.on('data', (d) => { rest += d; const p = rest.split('\n'); rest = /** @type {string} */ (p.pop()); for (const l of p) lines.push(JSON.parse(l)); });
+  ch.stderr.on('data', (d) => { err += d; });
+  const gone = new Promise((r) => ch.on('exit', r));
+  return { ch, lines, env, gone, send: (w) => ch.stdin.write(`${w}\n`), tray: () => lines.filter((l) => l.type === 'tray').at(-1), err: () => err };
+}
+
+test('the app starts it: a tray line, an address that works one time, pause, resume and quit', { timeout: 120000 }, async () => {
+  const sb = sandbox();
+  const port = await freePort();
+  const off = path.join(sb.home, 'watch', 'off');
+  const a = app(sb, port);
+  try {
+    await until(() => a.tray(), 20000);
+    assert.equal(a.tray().tray, 'ask');
+    assert.match(a.tray().line, /^Finish the set-up/);
+    a.send('open');
+    await until(() => a.lines.some((l) => l.type === 'open'), 30000);
+    const { url } = a.lines.find((l) => l.type === 'open');
+    assert.match(url, new RegExp(`^http://127\\.0\\.0\\.1:${port}/\\?c=[A-Za-z0-9_-]+$`));
+    const get = () => new Promise((r) => { http.get(url, { agent: false }, (res) => { res.resume(); r(res.statusCode); }); });
+    assert.equal(await get(), 302);
+    assert.equal(await get(), 403, 'the code works one time');
+    const secret = JSON.parse(fs.readFileSync(path.join(sb.home, 'screen.json'), 'utf8')).secret;
+    assert.ok(!JSON.stringify(a.lines).includes(secret), 'the app never gets the secret');
+
+    a.send('pause'); await until(() => a.tray().paused === true, 30000);
+    assert.equal(fs.readFileSync(off, 'utf8'), '');
+    a.send('resume'); await until(() => a.tray().paused === false, 30000);
+    assert.equal(fs.existsSync(off), false);
+    a.send('nonsense');
+    a.send('quit'); assert.equal(await a.gone, 0, a.err());
+    assert.equal(fs.readFileSync(off, 'utf8'), 'quit', 'no new agent starts until the app opens again');
+
+    const b = app(sb, port);
+    await until(() => b.tray(), 20000);
+    assert.equal(fs.existsSync(off), false, 'the app opened again');
+    b.ch.stdin.end(); assert.equal(await b.gone, 0);
+    assert.equal(fs.existsSync(off), false, 'a crash of the app pauses nothing');
+
+    sb.run(['watch', '--off']);
+    const c = app(sb, port);
+    await until(() => c.tray(), 20000);
+    assert.equal(c.tray().paused, true, 'a pause that a person chose stays');
+    c.send('quit'); await c.gone;
+    assert.equal(fs.readFileSync(off, 'utf8'), '');
+  } finally { a.ch.kill(); sb.run(['screen', '--stop'], { env: { FOREMAN_SCREEN_PORT: String(port) } }); sb.cleanup(); }
+});
+
+test('the tray question needs the cookie of a visit', { timeout: 60000 }, async () => {
+  const { startScreen } = await import('../src/screen/server.mjs');
+  const s = await startScreen({ port: 0, addons: [] });
+  try {
+    const status = await new Promise((r) => { http.get({ host: '127.0.0.1', port: s.port, path: '/api/tray', agent: false, headers: { host: `127.0.0.1:${s.port}` } }, (res) => { res.resume(); r(res.statusCode); }); });
+    assert.equal(status, 403);
+  } finally { await s.close(); }
+});

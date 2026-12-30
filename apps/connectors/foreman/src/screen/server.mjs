@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { HOST, PORT, refusal, url } from './guard.mjs';
 import { loadAddons } from './addons.mjs';
 import { screenState } from './state.mjs';
+import { trayOf } from './tray.mjs';
 import { maskDeep } from './words.mjs';
 import { createFeed, defaultMapReader } from './machines.mjs';
 import { connectionInfo } from '../connection.mjs';
@@ -101,10 +102,12 @@ export async function startScreen(o = {}) {
         return send(res, 403, 'text/plain; charset=utf-8', 'Open the screen with: foreman open');
       }
       if (method === 'GET' && FILES[u.pathname]) return send(res, 200, FILES[u.pathname][1], web(FILES[u.pathname][0]));
-      if (method === 'GET' && u.pathname === '/api/state') {
-        const st = await screenState(addons);
+      if (method === 'GET' && (u.pathname === '/api/state' || u.pathname === '/api/tray')) {
+        const quiet = u.pathname === '/api/tray';
+        const st = await screenState(addons, { quiet });
         const c = connectionInfo();
         const machines = feed.snapshot(c ? { machine: c.machine, email: c.email, stamp: c.stamp } : null, { account: st.account, maxRunning: st.maxRunning, running: st.running, noTask: st.noTask });
+        if (quiet) return sendJson(res, 200, maskDeep(trayOf({ ...st, machines })));
         // ONE pass masks each address in each string of the final object.
         return sendJson(res, 200, maskDeep({ ...st, machines, problems: loaded.problems }));
       }
@@ -172,4 +175,36 @@ export function launchCode(f, ms = 3000) {
     r.on('error', () => resolve(null));
     r.end();
   });
+}
+
+/**
+ * One GET of the own screen, for `foreman follow`. Loopback only, and no redirect is followed.
+ * @param {string} path @param {Record<string,string>} headers @returns {Promise<{status:number,headers:http.IncomingHttpHeaders,text:string}|null>}
+ */
+function look(path, headers, ms) {
+  return new Promise((resolve) => {
+    const r = http.get({ host: HOST, port: PORT, path, agent: false, timeout: ms, headers: { host: `${HOST}:${PORT}`, ...headers } }, (res) => {
+      let t = '';
+      res.on('data', (d) => { if (t.length < MAX_BODY) t += d; });
+      res.on('end', () => resolve({ status: res.statusCode || 0, headers: res.headers, text: t }));
+      res.on('error', () => resolve(null));
+    });
+    r.on('timeout', () => { resolve(null); r.destroy(); });
+    r.on('error', () => resolve(null));
+  });
+}
+
+/** Use a one-time code. Returns the cookie of the visit, or null. @param {string} code */
+export async function visit(code) {
+  const r = await look(`/?c=${encodeURIComponent(code)}`, {}, 5000);
+  const c = r && r.status === 302 ? String(r.headers['set-cookie'] || '').split(';')[0] : '';
+  return c.startsWith(`${COOKIE}=`) ? c : null;
+}
+
+/** What the tray shows. Null with no answer. The account check of Claude Code can take 15 seconds. @param {string} cookie */
+export async function readTray(cookie) {
+  const r = await look('/api/tray', { cookie }, 25000);
+  if (!r) return null;
+  let json = null; try { json = JSON.parse(r.text); } catch { /* a refusal is plain text */ }
+  return { status: r.status, json };
 }

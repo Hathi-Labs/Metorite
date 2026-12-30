@@ -1,0 +1,24 @@
+[package]
+name = "metorite-foreman"
+version = "0.1.0"
+description = "The window and the tray icon of the Metorite Foreman"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+# The Foreman is a Node program. This app shows its screen, and it holds no rule of it (metorite_forge.md §21).
+[dependencies]
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+
+[build-dependencies]
+tauri-build = "2"
+
+[profile.release]
+lto = true
+opt-level = "s"
+strip = true
