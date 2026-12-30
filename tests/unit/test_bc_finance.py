@@ -135,6 +135,9 @@ async def test_more_than_20_accounts_are_refused(fake):
 @pytest.mark.parametrize("tool,args", [
     ("bc_gl_entries", {"accounts": [" "]}),
     ("bc_gl_entries", {"accounts": [""]}),
+    ("bc_gl_entries", {"accounts": []}),
+    ("bc_gl_entries", {"document_no": "SI-1", "from_date": "", "to_date": ""}),
+    ("bc_sales_documents", {"type": "order", "number": "SO-1", "from_date": " "}),
     ("bc_balance_at_date", {"date": "2026-06-30", "account": ""}),
     ("bc_totals", {"type": "sales_order", "party": ""}),
     ("bc_totals", {"type": "sales_order", "party": " "}),
@@ -284,6 +287,19 @@ async def test_a_list_tool_past_its_limit_says_limit_and_a_hint(fake):
     body = _ok(await _call(_server(fake.url), "bc_customers", {"company": TRADING, "limit": 2}))
     assert body["cut_by"] == "limit" and body["kept"] == 2
     assert "next_after" not in body and "narrower query" in body["hint"]
+
+
+async def test_a_party_number_with_spaces_finds_its_entries(fake):
+    server = _server(fake.url)
+    plain = _ok(await _call(server, "bc_customer_ledger", {**SPRING, "customer": "C00010"}))
+    spaced = _ok(await _call(server, "bc_customer_ledger", {**SPRING, "customer": " C00010 "}))
+    assert plain["rows"] and spaced["rows"] == plain["rows"]
+
+
+async def test_the_lists_say_that_their_figures_are_of_now(fake):
+    """These answers hold no date, so the description must say it."""
+    tools = {t.name: t.description for t in await _server(fake.url).list_tools()}
+    assert all(" now" in tools[n] for n in ("bc_customers", "bc_vendors", "bc_items"))
 
 
 async def test_a_blank_query_is_refused(fake):

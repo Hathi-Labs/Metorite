@@ -321,6 +321,7 @@ def _dates(
     start: str | None, end: str | None, settings: Any, document: str | None
 ) -> tuple[date, date] | None:
     """The range, or None for a call that names one document and no dates."""
+    start, end = _named(start), _named(end)
     if document and not start and not end:
         return None
     if not start or not end:
@@ -331,6 +332,9 @@ def _dates(
 def _account_list(accounts: list[str] | None) -> list[str]:
     """The account numbers of a call, each one once."""
     # BC compares a code with no regard to case, so "ab1" and "AB1" are one.
+    if accounts is not None and not accounts:
+        # An empty list from an earlier step must not mean "all accounts".
+        raise Refusal(BLANK)
     held: dict[str, str] = {}
     for given in accounts or []:
         number = _named(given)
@@ -471,7 +475,7 @@ def _register_lists(mcp: FastMCP, client: BcClient, settings: Any, companies: Co
 
         return await guarded(settings, tool, work)
 
-    @mcp.tool(name="bc_customers", description="Customers: balance due, credit limit.", annotations=READ_ONLY)
+    @mcp.tool(name="bc_customers", description="Customers: balance due now, credit limit.", annotations=READ_ONLY)
     async def bc_customers(
         company: Company = None, query: Query = None, limit: Limit = LIST_DEFAULT
     ) -> CallToolResult:
@@ -492,7 +496,7 @@ def _register_lists(mcp: FastMCP, client: BcClient, settings: Any, companies: Co
             limit,
         )
 
-    @mcp.tool(name="bc_vendors", description="Vendors: what we owe.", annotations=READ_ONLY)
+    @mcp.tool(name="bc_vendors", description="Vendors: what we owe now.", annotations=READ_ONLY)
     async def bc_vendors(
         company: Company = None, query: Query = None, limit: Limit = LIST_DEFAULT
     ) -> CallToolResult:
@@ -512,7 +516,7 @@ def _register_lists(mcp: FastMCP, client: BcClient, settings: Any, companies: Co
             limit,
         )
 
-    @mcp.tool(name="bc_items", description="Items: stock, price, cost.", annotations=READ_ONLY)
+    @mcp.tool(name="bc_items", description="Items: stock now, price, cost.", annotations=READ_ONLY)
     async def bc_items(
         company: Company = None, query: Query = None, limit: Limit = LIST_DEFAULT
     ) -> CallToolResult:
@@ -664,7 +668,7 @@ def _register_ledgers(mcp: FastMCP, client: BcClient, settings: Any, companies: 
                 raise Refusal("Name the number of the customer or the vendor.")
             name = pick_company(settings, company)
             parts = [
-                q.eq(who_field, who),
+                q.eq(who_field, who.strip()),
                 q.ge("Posting_Date", first),
                 q.le("Posting_Date", last),
             ]

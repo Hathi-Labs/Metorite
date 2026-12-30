@@ -1934,7 +1934,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 
 - Each schema says `additionalProperties: false`. Metorite then refuses an input name that the schema does not have, and the program refuses it too. Without that line, both drop the name in silence.
 - A text input with nothing in it is refused. A blank `company` and an empty `query` count as not given.
-- An empty list in `accounts` counts as not given. `bc_gl_entries` then reads all accounts, and `bc_totals` refuses it for `gl`.
+- An empty list in `accounts` is refused too.
 - Metorite refuses the call before the program sees it. The model then gets a short error with no input name, and it must read the schema again. Only a direct call gets the list of right names.
 - Fence: `test_a_wrong_input_name_is_refused_and_never_widens_a_read` and `test_a_blank_input_never_means_all`.
 
