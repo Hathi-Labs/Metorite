@@ -10,6 +10,8 @@ export type Member = {
   invited_by?: string;
   joined_at?: string;
   last_login_at?: string;
+  /** `domain` for a person who joined by the mail domain (SGN-4e). An older gateway leaves it out. */
+  joined_by?: string;
 };
 
 /**

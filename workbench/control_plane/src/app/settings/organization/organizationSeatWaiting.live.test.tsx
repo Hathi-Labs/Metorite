@@ -11,6 +11,7 @@
  *     hold the members back".
  * M5. `|| !waitingSettled` dropped from the seat rows: "holds the seat rows".
  * M6. The limit of the hold dropped: "ends the hold".
+ * M7. `byDomain` set to false on `MemberRow`: "marks a person who joined by domain" (SGN-4e).
  */
 import { miniDocument } from "@/lib/testing/miniDom";
 
@@ -52,10 +53,15 @@ const member = (email: string, display_name: string, status = "active") => ({
 const ROSTER = [member("admin@example.com", "Ada Admin"), member("dana@example.com", "Dana Lee", "invited")];
 const DANA = { count: 1, people: [{ email: "Dana@example.com", waiting_since: "2026-12-27T09:00:00Z" }] };
 
+const JOINED = [
+  { ...member("joe@example.com", "Joe In"), joined_by: "domain" },
+  { ...member("kim@example.com", "Kim Waits", "invited"), joined_by: "domain" },
+];
+
 let root: Root;
 let waitingReads: number;
 /** `waiting` answers the read of who waits. The seat plane answers the 403 of most admins. */
-async function open(waiting: () => Promise<Response>, query = "", seats?: object) {
+async function open(waiting: () => Promise<Response>, query = "", seats?: object, more: object[] = []) {
   h.query = query;
   waitingReads = 0;
   vi.stubGlobal("fetch", async (url: string) => {
@@ -64,7 +70,7 @@ async function open(waiting: () => Promise<Response>, query = "", seats?: object
       return waiting();
     }
     if (url.startsWith("/api/admin/members/requests") || url === "/api/admin/roles") return Response.json([]);
-    if (url.startsWith("/api/admin/members")) return Response.json(ROSTER);
+    if (url.startsWith("/api/admin/members")) return Response.json([...ROSTER, ...more]);
     if (seats && url === "/api/org/seats") return Response.json(seats);
     return Response.json({ detail: "no" }, { status: 403 });
   });
@@ -92,6 +98,20 @@ it("marks the row of the member, with the time from which they wait", async () =
   expect(words()).toContain(`waits for a seat since ${day}`);
   expect(words()).not.toContain("never signed in");
   expect(words().match(/waits for a seat/g)).toHaveLength(1);
+});
+
+it("marks a person who joined by domain, and nobody else (SGN-4e)", async () => {
+  await open(async () => Response.json({ count: 0, people: [] }), "", undefined, JOINED);
+  expect(words().match(/Joined by domain/g)).toHaveLength(2);
+  // Nobody invited Kim, and Kim did sign in. Dana still waits for a first sign-in.
+  expect(words().match(/not in yet/g)).toHaveLength(1);
+  expect(words().match(/never signed in/g)).toHaveLength(1);
+});
+
+it("draws no mark with a gateway that sends none", async () => {
+  await open(async () => Response.json({ count: 0, people: [] }));
+  expect(words()).toContain("Dana Lee");
+  expect(words()).not.toContain("Joined by domain");
 });
 
 it("gives the count to the tab and the notice to the Seat assignments tab", async () => {

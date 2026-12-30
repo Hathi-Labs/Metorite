@@ -1449,7 +1449,9 @@ needs `crm.value_groups` in `DECIDE_FEATURE_MODES`, and the org in the list of
 "Who can join" on Settings, and the join of SGN-4 can list the company. `*`
 lists every org, and the default is empty. Empty means that
 `/admin/organization/domain-join` answers 404. A claim that is on then opens
-the company to nobody. The one reader is `acb_common.domain_join_flag`.
+the company to nobody. The one reader is `acb_common.domain_join_flag`. For a
+listed org, each owner and admin also gets one "Needs you" row for each join
+(SGN-4e). Empty gives no row, and the mark in the Members list stays.
 
 A reload applies a change to `DOMAIN_JOIN_ORGS`. Turn `SIGNIN_LANDING_ENABLED`
 on first, because the claim trusts the address of the session. SGN-4 must be

@@ -407,6 +407,9 @@ def _cases() -> list[tuple[str, str, dict]]:
         ("domain_join._COMPANY_SQL", D._COMPANY_SQL, {"org": ORG}),
         ("domain_join._UNFINISHED_SQL", D._UNFINISHED_SQL,
          {"org": ORG, "email": WHO, "by": "domain", "days": 7}),
+        # The notice of a join to the admins (SGN-4e).
+        ("domain_join._LATELY_JOINED_SQL", D._LATELY_JOINED_SQL,
+         {"org": ORG, "by": "domain", "days": 7, "limit": 16}),
     ]
 
 

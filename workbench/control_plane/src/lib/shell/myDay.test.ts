@@ -160,6 +160,20 @@ describe("Needs you", () => {
     expect(groupNeeds(items.map(({ id, kind }) => row(id, kind))).map((g) => g.label)).toEqual(["New from a form"]);
   });
 
+  // SGN-4e. Mutation: drop the filter of `shownNeeds`, and seven joins hide the work of today.
+  it("groups the joins by domain, and shows three of them before Show all", () => {
+    const joins = Array.from({ length: 10 }, (_, i) => row(`member_joined:${i}`, "member_joined"));
+    const items = [...joins, row("t1", "due_today")];
+    const { groups, hidden } = shownNeeds(items, false);
+    expect(groups.map((g) => [g.label, g.items.length])).toEqual([["Joined by domain", 3], ["Due today", 1]]);
+    expect(hidden).toBe(7);
+    expect(shownNeeds(items, true).groups[0].items).toHaveLength(10);
+    expect(appIcon("organization")).toBe("Building2");
+    expect(failedLines({ member_joins: "failed" })).toEqual([
+      "Organisation did not answer, so its news of who joined may be missing.",
+    ]);
+  });
+
   it("keeps the server's order inside a group, and drops an empty group", () => {
     const items = [row("o2", "overdue"), row("o1", "overdue"), row("n1", "notification")];
     const groups = groupNeeds(items);

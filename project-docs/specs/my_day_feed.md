@@ -413,6 +413,7 @@ sets the group. A ticket that adds a kind adds its row in the same PR.
 | `record_late` | Needs you |
 | `digest_ready` | For your information (WS-53 CRM-Q28) |
 | `usage_week` | For your information (ORG-USAGE-4a) |
+| `member_joined` | Needs you (SGN-4e, `signin_and_joining.md` §4.4a) |
 | `crm_open_questions` | Needs you while a money question is open, else For your information (WS-53 CRM-Q32, specified 2026-10-17) |
 
 MD-3c added the last eleven rows (§5.9 item 3). Fence:
@@ -801,6 +802,7 @@ needs kind still starts above it.
 | `colleague_out` | 26 |
 | `digest_ready` | 24, added by WS-53 CRM-Q28 |
 | `usage_week` | 23, added by ORG-USAGE-4a (`launch_surface.md` §12.8) |
+| `member_joined` | 56, added by SGN-4e. It ties with `server_down`, as in the needs order |
 | `crm_open_questions` | 22, added by WS-53 CRM-Q32 (specified 2026-10-17) |
 
 The examples of §4.5 stay true. An overdue task that falls on my absence is
@@ -828,6 +830,7 @@ These rows join the table of §4.3 and `feed_rank.group`.
 | `record_late` | Needs you |
 | `digest_ready` | For your information (WS-53 CRM-Q28) |
 | `usage_week` | For your information (ORG-USAGE-4a) |
+| `member_joined` | Needs you (SGN-4e, `signin_and_joining.md` §4.4a) |
 | `crm_open_questions` | Needs you while a money question is open, else For your information (WS-53 CRM-Q32, specified 2026-10-17) |
 
 #### 4. The state facts
@@ -857,6 +860,7 @@ note is a change of the task. The fence covers every kind of `BASE`
 | `colleague_out` | None. The id is the day, so a dismiss holds for that day |
 | `digest_ready` | None. The id is the week, so a dismiss holds for that week (WS-53 CRM-Q28) |
 | `usage_week` | None. The id is the Monday of last week, so a dismiss holds for that week (ORG-USAGE-4a) |
+| `member_joined` | None. The id is the member row, so a dismiss holds for good (SGN-4e) |
 | `crm_open_questions` | None. The id is the UTC date of `new_at`, so a dismiss holds for that day (WS-53 CRM-Q32) |
 
 Two names are not allowed:
@@ -895,6 +899,7 @@ Two names are not allowed:
 | `idle_work` | Idle work |
 | `record_late` | Late |
 | `usage_week` | Weekly usage (ORG-USAGE-4a) |
+| `member_joined` | Joined by domain (SGN-4e) |
 
 #### 7. The budget, and the rule for the flip
 

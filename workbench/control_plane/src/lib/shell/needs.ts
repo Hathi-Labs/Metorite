@@ -23,7 +23,7 @@ import { PROJECTS_CACHE, notificationsApi } from "@/app/projects/lib/api";
 import { type CompletionStore, type DoneRow, markDoneFromHome } from "@/app/tasks/lib/completeFromHome";
 import { cacheKey } from "@/lib/dataCache";
 
-export type NeedsApp = "tasks" | "approvals" | "projects" | "email" | "calendar" | "integrations" | "studio" | "crm";
+export type NeedsApp = "tasks" | "approvals" | "projects" | "email" | "calendar" | "integrations" | "studio" | "crm" | "organization";
 export type NeedsKind =
   | "overdue"
   | "timer_soon"
@@ -32,6 +32,7 @@ export type NeedsKind =
   | "connection_broken"
   | "connection_attention"
   | "server_down"
+  | "member_joined"
   | "due_today"
   | "notification"
   | "form_record"
@@ -161,6 +162,9 @@ export const NEEDS_APP_HREF: Readonly<Record<NeedsApp, string>> = {
   studio: "/studio",
   // CRM-FORMS S8: a form row opens its record in CRM, and its count sits on the CRM row.
   crm: "/crm",
+  // SGN-4e: a person who joined by the mail domain, for an admin. The row opens the page of the person.
+  // No source maps to this app in `NEEDS_SOURCE_APP`, so no row of the sidebar counts it.
+  organization: "/settings/organization",
 };
 
 /**
@@ -292,6 +296,10 @@ export const KIND_ORDER: readonly NeedsKind[] = [
   // counts it, so this line ships in the same change as the server kind. Its source `mcp_health` stays
   // out of `NEEDS_SOURCE_APP`, for the reason of `studio_connections` above.
   "server_down",
+  // SGN-4e (`needs.py` `KIND_ORDER`): a person joined the company by its mail domain, for each owner and
+  // admin. The bell drops an unknown kind while the badge counts it, so this line ships in the same change
+  // as the server kind. Its source `member_joins` stays out of `NEEDS_SOURCE_APP`.
+  "member_joined",
   "due_today",
   "notification",
   // CRM-FORMS S8 (`needs.py` `KIND_ORDER`): a lead, contact or deal that holds an open form task of

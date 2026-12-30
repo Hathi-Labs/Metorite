@@ -158,6 +158,9 @@ class MemberEntry(BaseModel):
     invited_by: str = ""
     joined_at: str = ""
     last_login_at: str = ""
+    #: ``domain`` for a person who joined by the mail domain, with no admin
+    #: (SGN-4e). Empty for each other way. A fact of the row, so it reads no flag.
+    joined_by: str = ""
 
 
 class WaitingPerson(BaseModel):
@@ -216,7 +219,7 @@ async def list_members(
         org_id = await get_org_id(db, admin)
         sql = (
             "SELECT u.id::text AS id, u.email, u.display_name, u.avatar_url, "
-            "       u.status, u.invited_by, u.joined_at, u.last_login_at, "
+            "       u.status, u.invited_by, u.joined_at, u.last_login_at, u.joined_by, "
             "       COALESCE("
             "         (SELECT array_agg(r.slug ORDER BY r.rank)"
             "            FROM user_role ur JOIN org_role r ON r.id = ur.role_id"
@@ -239,6 +242,7 @@ async def list_members(
             invited_by=r["invited_by"] or "",
             joined_at=_iso(r["joined_at"]),
             last_login_at=_iso(r["last_login_at"]),
+            joined_by=r.get("joined_by") or "",
         )
         for r in rows
     ]

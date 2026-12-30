@@ -99,6 +99,8 @@ describe("the one map from a source to its app's row", () => {
       studio: "/studio",
       // CRM-FORMS S8: a form row counts on the CRM row.
       crm: "/crm",
+      // SGN-4e: a join by the mail domain opens Organisation. No source maps to it.
+      organization: "/settings/organization",
     });
   });
 

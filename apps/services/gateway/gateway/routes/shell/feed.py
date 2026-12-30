@@ -1811,6 +1811,13 @@ def _server_down_line(_facts: dict[str, Any]) -> str:
     return "An MCP server stopped answering the chat. Open it and run Test."
 
 
+def _member_joined_line(facts: dict[str, Any]) -> str:
+    """The why line of ``member_joined`` (SGN-4e). Each line is fixed: the
+    address is the title of the card."""
+    why = needs.MEMBER_JOINED_WHY
+    return why.get(str(facts.get("member_state") or ""), why["active"])
+
+
 def _idle_work_line(facts: dict[str, Any]) -> str:
     """The why line of ``idle_work`` (IDLE-6d). A code template over two
     counts: never a word that a box wrote."""
@@ -1907,6 +1914,8 @@ _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
                              lambda f, _tz, _today: _attention_line(f)),
     # CSY-12: an MCP server that stopped answering the chat.
     "server_down": ("server_down", lambda f, _tz, _today: _server_down_line(f)),
+    # SGN-4e: a person joined the company by its mail domain, for an admin.
+    "member_joined": ("member_joined", lambda f, _tz, _today: _member_joined_line(f)),
     # IDLE-6d: the idle work of the machines that the member may see.
     "idle_work": ("idle_work", lambda f, _tz, _today: _idle_work_line(f)),
     # BRAIN-11: a late Studio record that waits on the member. Its key counts

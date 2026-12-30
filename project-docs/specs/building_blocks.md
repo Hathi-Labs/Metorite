@@ -203,8 +203,8 @@ Each app declares its setup items (D196). The chat raises one missing item at a 
 **One exception to the four acts, approved by the owner on 2026-12-27 (task
 6610).** A join by domain writes a member and asks nobody again. The owner of
 the company turned that rule on for the domain. The join writes the role
-`member` only. SGN-4c built that write. Slice SGN-4e will show each join to each
-admin, and it is not built yet. `signin_and_joining.md` §4.4 owns the exception.
+`member` only. SGN-4c built that write, and SGN-4e shows each join to each
+admin. `signin_and_joining.md` §4.4 and §4.4a own the exception.
 
 ---
 

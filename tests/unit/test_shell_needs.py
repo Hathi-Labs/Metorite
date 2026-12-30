@@ -357,6 +357,7 @@ class TestTheFeatureGate:
                                       "studio_connections": "absent", "mcp_health": "absent",
                                       "whatsapp_numbers": "absent",
                                       "own_mailboxes": "absent", "own_calendars": "absent",
+                                      "member_joins": "absent",
                                       "crm_forms": "absent"}}
         assert fakes.calls == []
 
@@ -582,6 +583,7 @@ class TestTheAnswer:
                                      "studio_connections": "absent", "mcp_health": "absent",
                                      "whatsapp_numbers": "absent",
                                      "own_mailboxes": "absent", "own_calendars": "absent",
+                                     "member_joins": "absent",
                                      "crm_forms": "absent"}
 
 
@@ -863,6 +865,8 @@ class TestAFailingAppIsLeftOut:
         # OB-16a: the two own-account sources are absent while OWN_RECONNECT_ORGS is off.
         assert answer["sources"].pop("own_mailboxes") == "absent"
         assert answer["sources"].pop("own_calendars") == "absent"
+        # SGN-4e: `member_joins` is absent without the right to remove a member.
+        assert answer["sources"].pop("member_joins") == "absent"
         # CRM-FORMS S8: `crm_forms` is absent for a member without `feature:crm`.
         assert answer["sources"].pop("crm_forms") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
@@ -882,6 +886,8 @@ class TestAFailingAppIsLeftOut:
         # OB-16a: this member holds no `feature:tasks`. They hold `feature:email`, and no
         # run starts here, so `own_mailboxes` reads `failed`, as `email` does.
         assert answer["sources"].pop("own_calendars") == "absent"
+        # SGN-4e: `member_joins` is absent without the right to remove a member.
+        assert answer["sources"].pop("member_joins") == "absent"
         assert set(answer["sources"].values()) == {"failed"}
         assert fakes.calls == []
 
@@ -1796,7 +1802,7 @@ class TestTheConnectionAskSource:
         assert order.index("mcp_health") == order.index("whatsapp_numbers") - 1
         # OB-16a: the member's own accounts sit between `whatsapp_numbers` and `studio`.
         assert order[order.index("whatsapp_numbers") + 1:order.index("studio")] == [
-            "own_mailboxes", "own_calendars"]
+            "own_mailboxes", "own_calendars", "member_joins"]
         assert order[-1] == "approvals"
 
 

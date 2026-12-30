@@ -1272,6 +1272,8 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   connection_attention: "Connection needs you",
   // CSY-12: an MCP server that stopped answering the chat. No card holds it yet.
   server_down: "Server not answering",
+  // SGN-4e: a person joined the company by its mail domain, for an admin.
+  member_joined: "Joined by domain",
   // IDLE-6d: the work that the machines I may see would do when idle.
   idle_work: "Idle work",
   // BRAIN-11: a Studio record that is past its due time and waits on me.

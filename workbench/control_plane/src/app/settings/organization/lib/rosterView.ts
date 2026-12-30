@@ -45,6 +45,17 @@ export function rowsFor(
   return members.filter((m) => m.status === filter);
 }
 
+/** The mark of a person who joined by the mail domain, with no admin (SGN-4e). */
+export const JOINED_BY_DOMAIN_LABEL = "Joined by domain";
+
+/**
+ * True for a person who joined by the mail domain. An older gateway sends no
+ * `joined_by`, and a value that this build does not know is no join by domain.
+ */
+export function joinedByDomain(member: Pick<Member, "joined_by">): boolean {
+  return member.joined_by === "domain";
+}
+
 /** The line under an empty filter. A removed list that is empty is good news,
  *  so it must not read like a roster that failed to load. */
 export function emptyLine(filter: string): string {

@@ -136,6 +136,9 @@ REACH_CLASS: dict[str, str] = {
     # CSY-12 (chat_connected_systems.md §3.6): an MCP server that stopped
     # answering the chat. The item stays in the bell: no mail and no push.
     "server_down": "none",
+    # SGN-4e (signin_and_joining.md §3.2): a person joined by the mail domain.
+    # The item stays in the app: no mail and no push.
+    "member_joined": "none",
     # ORG-USAGE-4a (launch_surface.md §12.8): the weekly usage totals of the
     # org, for an admin. The card stays in My Day: no brief, no mail, no push.
     "usage_week": "none",
@@ -157,8 +160,9 @@ NOT_ON_WHATSAPP = frozenset({"reminder_due", "reminder_check", "reminder_unconfi
 #: record (BRAIN-11), whose title is text of an app of the company. The class
 #: ``none`` alone does not do it, because the brief takes a card by its group.
 #: The Reconnect card of an own account (OB-16a) stays in the app too: its title
-#: holds the address of the account.
-OFF_WHATSAPP = NOT_ON_WHATSAPP | {"record_late", "connection_attention"}
+#: holds the address of the account. So does the card of a join by the mail domain
+#: (SGN-4e): its title is the address of the person.
+OFF_WHATSAPP = NOT_ON_WHATSAPP | {"record_late", "connection_attention", "member_joined"}
 
 #: The notification reasons that interrupt. A comment or a change does not.
 INTERRUPTING_NOTIFICATIONS = frozenset({"assigned", "mention"})

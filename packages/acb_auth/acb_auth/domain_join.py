@@ -1,11 +1,13 @@
 """The join of a person by the mail domain of a company: the rules (SGN-4c).
 
 Spec: ``project-docs/specs/signin_and_joining.md`` §4.4 (task 6946). Dark behind
-``SIGNIN_LANDING_ENABLED`` and ``DOMAIN_JOIN_ORGS``. Two callers use it:
+``SIGNIN_LANDING_ENABLED`` and ``DOMAIN_JOIN_ORGS``. Three callers use it:
 
 * ``gateway/routes/signin_join.py``, the press on **Join**;
 * ``acb_auth.landing``, which finishes a join that the Customer Console did not
-  hear (:func:`finish_join`).
+  hear (:func:`finish_join`);
+* ``gateway/routes/shell/needs.py``, the notice of each join to the admins of the
+  company (:func:`lately_joined`, SGN-4e).
 
 It writes NO row of the tenant plane. ``provision_member`` in the gateway is the
 one writer of the member (``tests/unit/test_member_writers.py``).
@@ -14,7 +16,8 @@ one writer of the member (``tests/unit/test_member_writers.py``).
 The org comes from the list of ``access.companies_open_to_domain``, or from the
 member row. Neither comes from a request (R5, contract R11).
 
-Fence: ``tests/unit/test_domain_join_r8.py`` (R8).
+Fences: ``tests/unit/test_domain_join_r8.py`` (R8) and
+``tests/unit/test_domain_join_notice_r8.py`` (R8, the notice).
 """
 from __future__ import annotations
 
@@ -33,11 +36,13 @@ __all__ = [
     "FINISH_DAYS",
     "JOINED_BY_DOMAIN",
     "JOINS_A_DAY",
+    "NOTICE_DAYS",
     "barred_from_company",
     "console_knows_company",
     "finish_join",
     "joinable_address",
     "joins_today",
+    "lately_joined",
     "tell_console",
 ]
 
@@ -53,6 +58,10 @@ JOINS_A_DAY = 10
 #: it, only an admin helps, with an invite. So a broken join does not call the
 #: Console for ever, and an old row never gets a new life.
 FINISH_DAYS = 7
+
+#: How long an admin reads the notice of a join (SGN-4e). No column says who read
+#: it, so an age ends it. The mark in the Members list has no end.
+NOTICE_DAYS = 7
 
 #: A local part in visible ASCII. The Console refuses a character that nobody
 #: can see. This is stricter: a letter of another script can look like the one
@@ -132,6 +141,22 @@ _UNFINISHED_SQL = """
        AND created_at > now() - make_interval(days => :days)
 """
 
+#: The joins that the admins of this company read as a notice. A person whom an
+#: admin suspended or removed is out, and so is one whom an admin invited since:
+#: each is an answer of an admin. The purge deletes the row. The filter starts
+#: with the two columns of ``app_user_org_status_idx``.
+_LATELY_JOINED_SQL = """
+    SELECT id::text AS id, email, status, created_at
+      FROM app_user
+     WHERE organization_id = CAST(:org AS uuid)
+       AND status IN ('active', 'invited')
+       AND joined_by = :by
+       AND invited_by IS NULL
+       AND created_at > now() - make_interval(days => :days)
+     ORDER BY created_at DESC, id
+     LIMIT :limit
+"""
+
 
 async def barred_from_company(session: Any, org_id: str, email: str) -> str | None:
     """``suspended``, ``removed`` or ``denied`` when an admin took this mailbox out."""
@@ -155,6 +180,22 @@ async def joins_today(session: Any, org_id: str) -> int:
     row = await session.execute(
         text(_JOINS_TODAY_SQL), {"org": org_id, "by": JOINED_BY_DOMAIN})
     return int(row.scalar() or 0)
+
+
+async def lately_joined(org_id: str, *, limit: int) -> list[dict[str, Any]]:
+    """Who joined *org_id* by the mail domain in :data:`NOTICE_DAYS`, newest first.
+
+    Each row holds ``id``, ``email``, ``status`` and ``created_at``, the time of the
+    press. The address is personal data, so the caller proves an admin of the org
+    first, and never logs it. *org_id* is the org of the session. It reads no flag,
+    and it raises when the database fails.
+    """
+    from sqlalchemy import text
+
+    async with tenant_session(org_id) as session:
+        rows = await session.execute(text(_LATELY_JOINED_SQL), {
+            "org": org_id, "by": JOINED_BY_DOMAIN, "days": NOTICE_DAYS, "limit": limit})
+        return [dict(r) for r in rows.mappings().all()]
 
 
 async def _company(session: Any, org_id: str) -> tuple[str, bool]:

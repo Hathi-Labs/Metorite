@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ROSTER_URL,
   emptyLine,
+  joinedByDomain,
   plainText,
   purgeAlternative,
   removeCopy,
@@ -22,6 +23,14 @@ const ROWS = [
   member("cy@acme.test", "suspended"),
   member("dee@acme.test", "removed"),
 ];
+
+describe("the mark of a join by domain (SGN-4e)", () => {
+  it("marks `domain` only, and no row of an older gateway", () => {
+    expect(joinedByDomain({ joined_by: "domain" })).toBe(true);
+    for (const joined_by of ["", "Domain", "directory", undefined]) expect(joinedByDomain({ joined_by })).toBe(false);
+    expect(joinedByDomain(ROWS[0])).toBe(false);
+  });
+});
 
 describe("the roster read", () => {
   it("asks for the removed rows in the same request", () => {

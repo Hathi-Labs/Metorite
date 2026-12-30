@@ -258,15 +258,21 @@ KIND_ORDER = {
     # answering the chat, for the admin who connected it. It comes right after
     # the connection rows, the oldest first, and it is not a yielding kind.
     "server_down": 9,
-    "due_today": 10, "notification": 11,
+    # SGN-4e (signin_and_joining.md §3.2): a person joined the company by its
+    # mail domain, for each owner and admin. Nobody approves a join, so it comes
+    # before the admin's own work of the day, the newest first. It does not
+    # yield, or a busy admin never reads it. The client shows three of them
+    # before "Show all" (`myDay.ts` `JOINS_SHOWN`).
+    "member_joined": 10,
+    "due_today": 11, "notification": 12,
     # CRM-FORMS S8 (crm_conversational.md "S8 build notes"): a lead, contact
     # or deal that holds an open form task of the member. It comes after
     # `notification` and before `needs_reply`, the newest first.
-    "form_record": 12,
-    "needs_reply": 13,
+    "form_record": 13,
+    "needs_reply": 14,
     # WS-66 RM-2b (calendar_events_reminders.md §5.6): a reminder that Metorite
     # stopped checking is the last of the needs kinds.
-    "reminder_unconfirmed": 14}
+    "reminder_unconfirmed": 15}
 #: The kinds that take only the room the member's own rows leave inside the
 #: limit. An admin's approvals and connection asks must never push out their
 #: own work.
@@ -282,7 +288,8 @@ NEWEST_FIRST = {"overdue": False, "approval": False, "due_today": False,
                 "reminder_unconfirmed": False, "provider_alert": True,
                 "connection_ask": False, "timer_soon": False,
                 "connection_broken": False, "form_record": True,
-                "connection_attention": False, "server_down": False}
+                "connection_attention": False, "server_down": False,
+                "member_joined": True}
 
 Item = dict[str, Any]
 Act = dict[str, Any]
@@ -2108,6 +2115,79 @@ async def _own_calendars(user: UserContext) -> Found:
     return _own_reconnect_found("calendar", await dead_calendars(org, me))
 
 
+# ── A person who joined by the mail domain (SGN-4e) ─────────────────────────
+#
+# signin_and_joining.md §3.2 item 5, task 6948. Nobody approves a join, so each
+# owner and admin gets ONE row for each one, kind `member_joined`. The gate is
+# the right to remove a member (`admin:members:manage`), because a manager holds
+# `admin:members:read` too. The feature is only the one that `register` demands:
+# each owner and admin holds `feature:chat`.
+#
+# The id is `member_joined:<member row id>`, and `at` is the time of the press, so
+# each read gives the same row. The row holds the proved address and never the name,
+# which the person chose. It opens the page of the person, where Remove is.
+#
+# **How a row ends.** The needs view has no dismiss of its own, so the row ends at
+# `domain_join.NOTICE_DAYS`, or on the next read after an admin suspends, removes,
+# purges or invites the person. Each row is also a feed signal, so My Day has a
+# card with Dismiss and Snooze (`my_day_card_state`), as OB-16a has. A dismiss
+# keeps the row in the bell (`state.py`), and it never comes back on My Day.
+#
+# `DOMAIN_JOIN_ORGS` gates it inside (SourceAbsent), before any SQL. The mark on
+# the Members list is a fact of the row, so it stays with the flag off.
+# `domain_join.lately_joined` reads under its own `tenant_session(org)`, so this
+# file writes no SQL. The org comes from the session (R5). Its Reach class is
+# `none`, and `OFF_WHATSAPP` holds the kind, because the title is an address. The
+# client `NEEDS_SOURCE_APP` does not map the source, so it changes no count.
+# ⚠️ Never log a row: it holds the address.
+# Fences: `test_domain_join_notice.py` and `test_domain_join_notice_r8.py` (R8).
+
+MEMBER_JOINED_KINDS = frozenset({"member_joined"})
+#: The right of the Remove act (``routes/admin/members.remove_member``).
+REMOVE_RIGHT = "admin:members:manage"
+#: Seconds that the feed may keep an answer that holds a join. A removal bumps
+#: no version of the cache.
+JOINED_EDGE_S = 60
+#: What the row and the card say, by the status of the member row. ``invited`` is
+#: a person with no free seat, or one whose join the Customer Console did not hear.
+MEMBER_JOINED_WHY = {
+    "active": "Nobody approved this join.",
+    "invited": "Not in yet. Nobody approved this join.",
+}
+
+
+def member_href(email: str) -> str:
+    """The page of one member, with the access and the danger zone."""
+    return "/settings/members/" + quote(email, safe="")
+
+
+async def _member_joins(user: UserContext) -> Found:
+    from acb_auth.domain_join import lately_joined
+    from acb_common.domain_join_flag import domain_join_allowed
+
+    org = str(getattr(user, "organization_id", None) or "")
+    if not domain_join_allowed(org):
+        raise SourceAbsent("DOMAIN_JOIN_ORGS does not hold the org")
+    rows = await lately_joined(org, limit=per_app() + 1)
+    items: list[Item] = []
+    signals: dict[str, Signal] = {}
+    for row in rows:
+        email, state, at = str(row["email"]), str(row["status"]), _iso(row["created_at"])
+        signal = Signal(
+            signal_id=f"member_joined:{row['id']}", app="organization", kind="member_joined",
+            entity={"type": "member", "id": str(row["id"]), "label": email},
+            title=email, facts={"member_state": state}, href=member_href(email),
+            acts=(link("open_member", "Open member", member_href(email)),), at=at)
+        signals[signal.signal_id] = signal
+        items.append(_item(
+            id=signal.signal_id, app=signal.app, kind=signal.kind, title=email,
+            detail=MEMBER_JOINED_WHY[state], href=signal.href, at=at))
+    shown = _sort(items)[:per_app()]
+    return Found(shown, len(items), capped=len(items) > per_app(),
+                 signals=lambda: [signals[i["id"]] for i in shown],
+                 next_edge=_iso(_now() + timedelta(seconds=JOINED_EDGE_S)) if items else None)
+
+
 # ── CRM: a new record from a web form (CRM-FORMS S8) ────────────────────────
 #
 # crm_conversational.md "S8 build notes", navigation_shell.md §7.2 amendment.
@@ -2357,6 +2437,11 @@ register(Provider("own_mailboxes", ("email",), _own_mailboxes,
                   CONNECTION_ATTENTION_KINDS, app="email"))
 register(Provider("own_calendars", ("tasks",), _own_calendars,
                   CONNECTION_ATTENTION_KINDS, app="calendar"))
+# SGN-4e: the joins by the mail domain register right after the member's own
+# accounts, for a person who can remove a member. The flag lives inside
+# (SourceAbsent).
+register(Provider("member_joins", ("chat",), _member_joins, MEMBER_JOINED_KINDS,
+                  admin=True, permission=REMOVE_RIGHT, app="organization"))
 # WS-STU J2b-4a: Studio registers before the reminders, so approvals stays last and the reminders stay beside it. The
 # flags live inside. STU-B6c-3b: the right `studio:publish` chooses the app and
 # skill rows inside the run (`hash_permission`), so a member with no right

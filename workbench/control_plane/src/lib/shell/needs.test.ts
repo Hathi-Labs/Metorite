@@ -128,11 +128,11 @@ describe("readFeed", () => {
   });
 
   it("puts the timers that end soon, then the approvals, right after the overdue rows", () => {
-    expect(KIND_ORDER.slice(3, 14)).toEqual([
+    expect(KIND_ORDER.slice(3, 15)).toEqual([
       "overdue", "timer_soon", "approval", "connection_ask", "connection_broken", "connection_attention",
-      "server_down", "due_today", "notification", "form_record", "needs_reply",
+      "server_down", "member_joined", "due_today", "notification", "form_record", "needs_reply",
     ]);
-    expect(KIND_ORDER[13]).toBe("needs_reply");
+    expect(KIND_ORDER[14]).toBe("needs_reply");
   });
 
   // CRM-FORMS S8. Mutation: take `form_record` out of KIND_ORDER, and `isItem` drops the row while the bell
@@ -181,6 +181,25 @@ describe("readFeed", () => {
     expect(feed.items).toEqual([down]);
     expect(KIND_ORDER.indexOf("server_down")).toBe(KIND_ORDER.indexOf("connection_attention") + 1);
     expect(Object.hasOwn(NEEDS_SOURCE_APP, "mcp_health")).toBe(false);
+    expect(countsByApp(feed, feed.items, false)).toEqual({});
+  });
+
+  // SGN-4e. Mutation: take `member_joined` out of KIND_ORDER, and `isItem` drops the row while the bell badge
+  // still counts it. The server sorts it after `server_down` (`needs.py`).
+  it("keeps a row of a person who joined by domain, before the work of today, and counts it on no app", () => {
+    const joined = item({
+      id: "member_joined:u-1", app: "organization", kind: "member_joined", title: "arjun@acme.example",
+      detail: "Nobody approved this join.",
+      href: "/settings/members/arjun%40acme.example", act: null, act_ref: null,
+    });
+    const feed = readFeed({
+      count: 1, total: 1, items: [joined], sources: { member_joins: "ok" } as NeedsFeed["sources"],
+      totals: { member_joins: 1 } as NeedsFeed["totals"],
+    });
+    expect(feed.items).toEqual([joined]);
+    expect(feed.total).toBe(feed.items.length);
+    expect(KIND_ORDER.indexOf("member_joined")).toBe(KIND_ORDER.indexOf("server_down") + 1);
+    expect(NEEDS_APP_HREF.organization).toBe("/settings/organization");
     expect(countsByApp(feed, feed.items, false)).toEqual({});
   });
 

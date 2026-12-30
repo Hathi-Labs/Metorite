@@ -44,6 +44,7 @@
  * danger acts are not on this page: see `MemberDangerZone.tsx`.
  */
 
+import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Icon from "@/components/Icon";
 import { useSearchParams } from "next/navigation";
@@ -57,8 +58,10 @@ import { usePhoneBar } from "@/lib/shell/phoneBarEvent";
 import { ShellJob } from "@/lib/shell/doJob";
 import { rowActions } from "./lib/selfGuard";
 import {
+  JOINED_BY_DOMAIN_LABEL,
   ROSTER_URL,
   emptyLine,
+  joinedByDomain,
   rowsFor,
   splitRoster,
 } from "./lib/rosterView";
@@ -736,10 +739,15 @@ function MemberRow({
   setStatus: (email: string, status: Member["status"]) => Promise<void>;
 }) {
   const actions = rowActions(viewerEmail, member);
+  const byDomain = joinedByDomain(member);
+  // Nobody invited a person who joined by domain, and that person did sign in.
+  const joinsStill = byDomain && member.status === "invited";
 
   return (
     <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3 sm:p-4">
-      <div className="min-w-0 flex-1">
+      {/* The mark is wide. On a phone the name then has its own line, or the
+          mark cuts the address of the person whom the admin must judge. */}
+      <div className={`min-w-0 flex-1${byDomain ? " basis-full sm:basis-0" : ""}`}>
         <Link
           href={`/settings/members/${encodeURIComponent(member.email)}`}
           className="truncate text-sm font-medium text-foreground hover:text-primary tech-transition"
@@ -766,6 +774,11 @@ function MemberRow({
             </span>
           ))
         )}
+        {byDomain && (
+          <Badge tone="info" size="sm" title="They pressed Join with an address of the company mail domain.">
+            {JOINED_BY_DOMAIN_LABEL}
+          </Badge>
+        )}
       </div>
 
       <div className="flex items-center gap-1.5">
@@ -783,13 +796,15 @@ function MemberRow({
           title={
             waitsForSeat
               ? "They signed in, and no seat on their plan was free."
+              : joinsStill
+              ? "They pressed Join, and they are not in yet."
               : member.status === "invited"
               ? "Their row exists but is not active — they still see the same dead-end screen as a stranger. Activate them."
               : undefined
           }
         >
           {/* "never signed in" is not true of a person who waits. */}
-          {waitsForSeat ? "waits for a seat" : STATUS_LABELS[member.status]}
+          {waitsForSeat ? "waits for a seat" : joinsStill ? "not in yet" : STATUS_LABELS[member.status]}
           {/* Its own line: on one line it pushes the name out of a phone row. */}
           {waitsForSeat && waitsSince ? (
             <>

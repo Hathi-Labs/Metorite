@@ -86,6 +86,9 @@ SOURCE_APPS: frozenset[str] = frozenset({
     # OB-16a (task 1357): the Reconnect card of an own mailbox or calendar,
     # `own_account:<app>:<id>`. Only the chat brief shows it (`classes.OFF_WHATSAPP`).
     "own_account",
+    # SGN-4e (task 6948): the card of a join by the mail domain,
+    # `member_joined:<member row id>`. Only the chat brief shows it.
+    "member_joined",
     AUDIT, REACH})
 
 

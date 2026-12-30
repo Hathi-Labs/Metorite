@@ -31,6 +31,11 @@ SGN-4b and SGN-5. No screen and no workbench route calls it before SGN-4d. §4.4
 holds what it built. The tests are `tests/unit/test_domain_join_r8.py` (R8),
 `tests/unit/test_domain_join_route.py` and `tests/unit/test_member_writers.py`.
 
+SGN-4e, the notice of each join to the admins, is BUILT and dark behind
+`DOMAIN_JOIN_ORGS` (task 6948, 2026-12-30, no migration). It builds on SGN-4c.
+§4.4a holds what it built. The tests are `tests/unit/test_domain_join_notice_r8.py`
+(R8) and `tests/unit/test_domain_join_notice.py`.
+
 Ishaan approved the build of SGN-8 (task 6621) on 2026-12-27. It is built dark
 behind `OPERATOR_PROVISION_BOTH_PLANES`, and no box has the flag on. The checks
 on the Console provision are not behind the flag (§4.6).
@@ -178,7 +183,7 @@ A founder with `priya@gmail.com` gets the same flow with no domain line.
 2. The landing is case 6. He sees one screen: "You have an @acmelabs.com address", with **Join Acme Labs**, its owner's address and its member count. When signup is open, "Create a new company" is below it.
 3. He presses **Join Acme Labs**. Nobody invited him, and nobody approves him.
 4. He becomes a member with the **member** role, never admin or owner. He takes a seat, and the company opens.
-5. Each owner and admin gets one notice: "Arjun joined by the company domain." The Members list marks the row "Joined by domain". An admin can remove him there.
+5. Each owner and admin gets one row under "Joined by domain" in "Needs you". It names the address `arjun@acmelabs.com`, because he chose the name himself. The row opens his page, and the danger zone there holds Remove. The Members list marks him "Joined by domain" (§4.4a).
 
 **Why one press.** Notion asks the person in the same way. The press also
 stops one early claimer from taking each later colleague with no choice
@@ -328,7 +333,7 @@ each request on the row only.
 - **Who may claim.** An owner claims only the domain of the address that the owner signed in with. The server takes it from the session, never from a field. A public domain is refused. The routes are GET and PUT `/admin/organization/domain-join`. They read the owner role from the database, so a wildcard permission opens nothing.
 - **Off closes the company.** The switch turns off each domain of the company, not only the domain of the owner who presses it. So a later owner can close what an owner who left had opened. The proof of a claim stays.
 - **Withdraw deletes each claim of the company** (SGN-4a). The route is DELETE `/admin/organization/domain-join`, with no body, for the same owner. One audit row for each domain, `org.domain_join_withdrawn`, lands in the transaction of the delete. A second withdraw changes nothing, and it is a success. The old column does not change, so a company with that column keeps its queue.
-- **Settings → Organisation** gets one control: "Who can join", with the domain and the switch. "Remove domain" is there while the company holds a claim, and a confirm step says what changes. The list of people who joined by domain comes with the join, in SGN-4.
+- **Settings → Organisation** gets one control: "Who can join", with the domain and the switch. "Remove domain" is there while the company holds a claim, and a confirm step says what changes. The Members list marks each person who joined by domain (SGN-4e).
 - **The answer does not tell a stranger which domains are customers.** The join screen shows only after a proof of an address at that domain. `POST /signin/resolve` accepts only the internal bearer (§4.3).
 
 ### 4.3 The proof of an address
@@ -404,6 +409,19 @@ and the gateway checks its signature.
 - **A sign-in finishes a join that the Console did not hear** (§10 risk 9). The landing calls the door once for each sign-in, for an `invited` row that a join wrote. It stops after 7 days. It stops too when a flag or the switch is off, or when an admin took the mailbox out.
 - **The fence of the writers** is `tests/unit/test_member_writers.py`. It names each SQL writer of a member and each caller of `provision_member`.
 - **A rule that an admin set.** `building_blocks.md` §4.9 says a member write always asks. Here the owner of the company set a standing rule, and the join carries it out with the lowest role. §6 question 5 asks the owner of Metorite to record that exception.
+
+### 4.4a The notice of each join (SGN-4e)
+
+- **One source**, `member_joins`, in `routes/shell/needs.py`. The kind is `member_joined`, and the id is `member_joined:<id of the member row>`. `acb_auth.domain_join.lately_joined` is the one read. It names the company, and it runs in the tenant session of that company.
+- **Who gets it.** A person who can remove a member: the right `admin:members:manage`. Each owner and each admin holds it. A manager holds `admin:members:read` only, so a manager gets no row.
+- **What it says.** The title is the proved address, never the name that the person chose. The detail says that nobody approved the join. For an `invited` person it first says "Not in yet". That person has no free seat, or the Console did not hear the join.
+- **How a row ends.** An admin suspends, removes, purges or invites the person, or the join is 7 days old (`NOTICE_DAYS`). "Needs you" has no dismiss of its own, and no column says who read a row. So an age is the simplest honest end. The mark in the Members list has no end.
+- **My Day** also has a card for the row, with Dismiss and Snooze. A dismissed card never comes back. The bell keeps the row until it ends, as for each other source.
+- **The place.** The row comes before the work that is due today, the newest first. It does not yield to other rows, so a busy admin sees it. The client shows three before "Show all". The source gives 15 rows at most, and the Members list holds each one.
+- **The mark reads `app_user.joined_by`.** `GET /admin/members` returns it. A gateway that does not send it gives no mark.
+- **With the flag off for a company**, the source reads `absent` and sends no SQL. The mark stays on a person who joined before, because it is a fact about that person. A company that nobody joined by domain has no mark at all.
+- **Remove works on both planes.** It sets `removed` in the company database and in the Console, and it releases the seat. A removed person who presses Join again reads "ask your admin". So does a person whom an admin deleted permanently, while the Console holds a row of that person.
+- **The address stays in the app.** The Reach class is `none`, and WhatsApp never gets the card. No log line holds the address.
 
 ### 4.5 Seats
 
@@ -666,7 +684,7 @@ of 2026-12-27 split the row. The "Done when" of the row binds the six together.
 | **SGN-4b** | 6945 | The Console door for a join by domain | HIGH | SGN-3 | Built, dark, in review (pull request 5235) | `tests/unit/test_console_domain_join_r8.py` (new, R8), `tests/unit/test_console_domain_join.py` (new) | None |
 | **SGN-4c** | 6946 | The join on the server, with the limit of 10 in 24 hours. A sign-in finishes a join that the Console did not hear | HIGH | SGN-4a, SGN-4b | BUILT, dark | `tests/unit/test_domain_join_r8.py` (new, R8), `tests/unit/test_domain_join_route.py` (new), `tests/unit/test_member_writers.py` (new) | 892: `app_user.joined_by` |
 | **SGN-4d** | 6947 | Case 6 and the join screen, and the proof claim in the session token (§4.3) | HIGH | SGN-4c | Next | `cp/lib/signinClaims.test.ts` | None |
-| **SGN-4e** | 6948 | Each admin sees each join. It is one "Needs you" provider through `register()` in `routes/shell/needs.py`, with one stable id for each join. The bell needs a task, so it cannot carry this, and no notification table is added | STANDARD | SGN-4c | Not started | Named when it is built | None |
+| **SGN-4e** | 6948 | Each admin sees each join. It is one "Needs you" provider through `register()` in `routes/shell/needs.py`, with one stable id for each join. The bell needs a task, so it cannot carry this, and no notification table is added | STANDARD | SGN-4c | BUILT, dark | `tests/unit/test_domain_join_notice_r8.py` (new, R8), `tests/unit/test_domain_join_notice.py` (new), `cp/lib/shell/needs.test.ts`, `cp/lib/shell/myDay.test.ts`, `cp/app/settings/organization/organizationSeatWaiting.live.test.tsx` | None |
 | **SGN-4f** | 6949 | The `directory` proof mode | HIGH | SGN-4d | Not started. The demo of rung 1 does not need it | `cp/lib/entraEmailVerified.test.ts` | One: the proof mode |
 
 ### Rung 2: five seats, and the sixth person waits with a clear card

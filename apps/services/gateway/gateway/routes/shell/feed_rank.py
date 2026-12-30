@@ -103,6 +103,9 @@ BASE: dict[str, int] = {
     # no feed signal, so no card holds it today. It ties at 56 too, and the
     # stable sort keeps the order of KIND_ORDER.
     "server_down": 56,
+    # SGN-4e: a person joined by the mail domain. It sits after `server_down` and
+    # before `due_today`, as in KIND_ORDER, and it ties at 56.
+    "member_joined": 56,
     "due_today": 55,
     "notification": 51,
     # CRM-FORMS S8: a record that holds an open form task of the member. It
@@ -324,7 +327,7 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
                 "deal_close_passed", "agent_asks", "decision", "agent_questions",
                 "provider_alert", "connection_ask", "idle_work", "timer_soon",
                 "connection_broken", "form_record", "connection_attention",
-                "server_down", "record_late"):
+                "server_down", "record_late", "member_joined"):
         # A due date is a day, so no hour moves a due task into Now (RX-5).
         # AO-2: an AI vendor alert waits on an admin of the operator org.
         # WS-STU I8b-1b: a connection ask waits on an admin of the org.
@@ -336,6 +339,7 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
         # LCJ-5: a connection that needs an admin waits on an admin of the org.
         # OB-16a: the member's own mailbox or calendar waits on the member.
         # BRAIN-11: a late Studio record waits on the member that it names.
+        # SGN-4e: a join by the mail domain waits on a look of an admin.
         return "needs_you"
     if kind in ("unblocked", "followup_offer"):
         # PW-1: the offer is work that Mira can prepare, so it is ready.

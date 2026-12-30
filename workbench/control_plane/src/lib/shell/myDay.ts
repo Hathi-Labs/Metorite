@@ -133,6 +133,7 @@ export const KIND_LABELS: Readonly<Record<NeedsKind, string>> = {
   connection_broken: "Connection broken",
   connection_attention: "Connection needs you",
   server_down: "Not answering",
+  member_joined: "Joined by domain",
   due_today: "Due today",
   notification: "From your projects",
   form_record: "New from a form",
@@ -213,6 +214,12 @@ const FIRED_FIRST: readonly NeedsKind[] = ["reminder_due", "reminder_check"];
 export const REMINDERS_SHOWN = 3;
 
 /**
+ * Rows of a join by the mail domain shown before "Show all" (SGN-4e). They sort before the work
+ * that is due today, so the first day of a company with the join on must not fill the list.
+ */
+export const JOINS_SHOWN = 3;
+
+/**
  * The kind order, with the member's preset's first kind moved to the front
  * (NS-7, §8.1: the Sales manager reads replies first). A kind the feed does
  * not carry changes nothing.
@@ -262,11 +269,13 @@ export function shownNeeds(
   const sorted = order.flatMap((kind) => items.filter((i) => i.kind === kind));
   let approvals = 0;
   let reminders = 0;
+  let joins = 0;
   const shown = expanded
     ? sorted
     : sorted
         .filter((i) => i.kind !== "approval" || ++approvals <= APPROVALS_SHOWN)
         .filter((i) => !isReminderKind(i.kind) || ++reminders <= REMINDERS_SHOWN)
+        .filter((i) => i.kind !== "member_joined" || ++joins <= JOINS_SHOWN)
         .slice(0, limit);
   return { groups: groupNeeds(shown, first), hidden: items.length - shown.length };
 }
@@ -298,6 +307,8 @@ export const APP_NAMES: Readonly<Record<NeedsApp, string>> = {
   studio: "Studio",
   // CRM-FORMS S8: a record that holds an open form task.
   crm: "CRM",
+  // SGN-4e: a person who joined by the mail domain.
+  organization: "Organisation",
 };
 
 const APP_HREFS: Readonly<Record<NeedsApp, string>> = {
@@ -309,6 +320,7 @@ const APP_HREFS: Readonly<Record<NeedsApp, string>> = {
   integrations: "/integrations",
   studio: "/studio",
   crm: "/crm",
+  organization: "/settings/organization",
 };
 
 /** A row's icon: its app's own icon from the manifest, never a second list. */
@@ -322,9 +334,11 @@ export function appIcon(app: NeedsApp): string {
  * feed's `calendar` source. The server keys `sources` this way, so
  * `reminders` is not `calendar` (`NEEDS_SOURCE_APP` maps it to its app).
  * `providers` is the AI vendor alert of the operator's admins (AO-2). It has
- * no app of the client, so it has its own name below.
+ * no app of the client, so it has its own name below. `member_joins` is the
+ * joins by the mail domain, for an admin (SGN-4e). No row of the sidebar counts
+ * it, so it is not in `NEEDS_SOURCE_APP`, and a silent source must still say so.
  */
-export type FailedSource = NeedsSource | "calendar" | "providers";
+export type FailedSource = NeedsSource | "calendar" | "providers" | "member_joins";
 
 /** What a source's silence can hide, in the member's words. Keyed by source. */
 const MISSING: Readonly<Record<FailedSource, string>> = {
@@ -337,6 +351,7 @@ const MISSING: Readonly<Record<FailedSource, string>> = {
   providers: "AI vendor alerts",
   integrations: "connection asks",
   crm_forms: "form records",
+  member_joins: "news of who joined",
 };
 
 /** True when the key is a source this card knows how to word. */
@@ -350,6 +365,7 @@ export function isFailedSource(source: string): source is FailedSource {
  */
 function sourceName(source: FailedSource): string {
   if (source === "providers") return "AI providers";
+  if (source === "member_joins") return APP_NAMES.organization;
   return APP_NAMES[source === "calendar" ? "calendar" : NEEDS_SOURCE_APP[source]];
 }
 

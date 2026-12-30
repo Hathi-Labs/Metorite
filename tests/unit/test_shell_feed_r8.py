@@ -88,7 +88,8 @@ SOURCES = {"tasks": "ok", "projects": "ok", "email": "ok", "reminders": "absent"
            "studio_timers": "absent", "crm_forms": "absent", "providers": "absent",
            "approvals": "absent", "calendar": "ok",
            "integrations": "absent", "studio_connections": "absent", "mcp_health": "absent",
-           "whatsapp_numbers": "absent", "own_mailboxes": "absent", "own_calendars": "absent"}
+           "whatsapp_numbers": "absent", "own_mailboxes": "absent", "own_calendars": "absent",
+           "member_joins": "absent"}
 
 
 def _member(email: str) -> UserContext:
@@ -269,7 +270,8 @@ class TestTheFeedOnARealDatabase:
         assert set(alone["sources"]) == {"tasks", "projects", "email", "studio", "reminders",
                                       "studio_timers", "crm_forms", "approvals", "providers",
                                       "integrations", "studio_connections", "mcp_health",
-                                      "whatsapp_numbers", "own_mailboxes", "own_calendars"}
+                                      "whatsapp_numbers", "own_mailboxes", "own_calendars",
+                                      "member_joins"}
 
 
 def _in_org(email: str, org: str) -> UserContext:
