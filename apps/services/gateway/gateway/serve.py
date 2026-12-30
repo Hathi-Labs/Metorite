@@ -17,6 +17,11 @@ from loopback. So one process holds both sockets, and each request keeps its pee
 * An address that is wide, public or not an address is refused with an error line.
   Then the gateway serves 127.0.0.1 only. So the door fails, and production stays up.
 
+🔴 A bind is no proof of a listener. The startup of the app takes 9 to 16 s between
+the bind and ``listen()``. Another process can take the port in that time, and uvloop
+reports no error then. So ``_Server`` reads each socket after the startup. With no
+listener on 127.0.0.1 the process ends, and systemd starts it again.
+
 ⚠️ The address comes from ``ExecStart``, which root owns. Never read it from the
 environment: the gateway can write ``.env``, so an injected agent could open the port.
 
@@ -36,6 +41,11 @@ from uvicorn.main import STARTUP_FAILURE
 
 LOOPBACK = "127.0.0.1"
 
+#: The private networks of RFC 1918, and loopback. ``is_private`` of Python is wider:
+#: it also takes ``0.0.0.0/8`` and the documentation and benchmark networks.
+ALLOWED = tuple(ipaddress.IPv4Network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"))
+
 #: ``uvicorn`` configures this logger, so the lines land in the journal.
 _log = logging.getLogger("uvicorn.error")
 
@@ -43,15 +53,12 @@ _log = logging.getLogger("uvicorn.error")
 def why_refused(address: str) -> str | None:
     """Why the gateway must not listen on *address*, or None when it may.
 
-    Only one exact private IPv4 address passes. ``0.0.0.0`` is each interface, and
-    Python also calls it private, so it has its own check."""
+    Only one exact IPv4 address of ``ALLOWED`` passes."""
     try:
         ip = ipaddress.IPv4Address(address)
     except ValueError:
         return "not one IPv4 address"
-    if ip in ipaddress.ip_network("0.0.0.0/8"):
-        return "it means each interface"
-    if ip.is_multicast or ip.is_reserved or ip.is_link_local or not ip.is_private:
+    if not any(ip in net for net in ALLOWED):
         return "not a private address"
     if str(ip) == LOOPBACK:
         return "the gateway listens there already"
@@ -90,9 +97,41 @@ def open_sockets(port: int, also: str | None) -> list[socket.socket]:
         except OSError as exc:
             reason = str(exc)
     if reason is not None:
-        _log.error("gateway.serve: no socket on %r (%s). Serving %s only.",
-                   also, reason, LOOPBACK)
+        _no_second(also, reason)
     return socks
+
+
+def _no_second(address: str, reason: str) -> None:
+    _log.error("gateway.serve: no socket on %r (%s). Serving %s only.",
+               address, reason, LOOPBACK)
+
+
+class _Server(uvicorn.Server):
+    """``uvicorn.Server`` that proves its listeners after the startup of the app."""
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        socks = sockets or []
+        # uvloop closes the descriptor of a socket whose listen() fails, and the number
+        # can then name another file. A copy keeps the same socket readable.
+        copies = [s.dup() for s in socks]
+        try:
+            await super().startup(sockets=sockets)
+            dead = [s for s, copy in zip(socks, copies, strict=True)
+                    if not copy.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)]
+            names = [c.getsockname() for s, c in zip(socks, copies, strict=True) if s in dead]
+        finally:
+            for copy in copies:
+                copy.close()
+        for sock in dead:
+            sock.detach()  # so the shutdown never closes a descriptor of another file
+        for address, port in names:
+            if address != LOOPBACK:
+                _no_second(address, "another process took the port")
+                continue
+            # The same end as plain uvicorn at a port that is taken.
+            _log.error("gateway.serve: another process took %s:%s", address, port)
+            await self.lifespan.shutdown()
+            sys.exit(STARTUP_FAILURE)
 
 
 def main(argv: list[str] | None = None, app: Any = "gateway.main:app") -> None:
@@ -107,6 +146,9 @@ def main(argv: list[str] | None = None, app: Any = "gateway.main:app") -> None:
     config = uvicorn.Config(
         app, host=LOOPBACK, port=args.port,
         timeout_graceful_shutdown=args.timeout_graceful_shutdown,
+        # The uvicorn default, but fixed: FORWARDED_ALLOW_IPS=* in .env would let the
+        # sandbox box forge its address.
+        forwarded_allow_ips=LOOPBACK,
     )
     try:
         socks = open_sockets(args.port, args.also)
@@ -115,7 +157,7 @@ def main(argv: list[str] | None = None, app: Any = "gateway.main:app") -> None:
         sys.exit(STARTUP_FAILURE)
     _log.info("gateway.serve: sockets on %s",
               ", ".join(":".join(map(str, s.getsockname())) for s in socks))
-    server = uvicorn.Server(config)
+    server = _Server(config)
     server.run(sockets=socks)
     if not server.started:
         sys.exit(STARTUP_FAILURE)

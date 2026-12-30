@@ -33,7 +33,7 @@ DEPLOY = REPO / "deploy"
 linux = pytest.mark.skipif(sys.platform != "linux", reason="127.0.0.2 and IP_FREEBIND are Linux")
 
 PROBE = '''
-import asyncio, json
+import asyncio, contextlib, os
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
@@ -50,7 +50,12 @@ async def stream(request: Request):
             await asyncio.sleep(0.05)
     return StreamingResponse(body())
 
-app = Starlette(routes=[Route("/who", who), Route("/stream", stream)])
+@contextlib.asynccontextmanager
+async def lifespan(app):
+    await asyncio.sleep(float(os.environ.get("BIND_PROBE_START_S", "0")))
+    yield
+
+app = Starlette(lifespan=lifespan, routes=[Route("/who", who), Route("/stream", stream)])
 '''
 
 
@@ -61,7 +66,7 @@ def _free_port() -> int:
 
 
 class _Server:
-    def __init__(self, tmp: Path, *args: str) -> None:
+    def __init__(self, tmp: Path, *args: str, **env: str) -> None:
         (tmp / "bind_probe.py").write_text(PROBE, encoding="utf-8")
         self.port = _free_port()
         self.log = tmp / "server.log"
@@ -70,7 +75,7 @@ class _Server:
             self.proc = subprocess.Popen(
                 [sys.executable, "-c", code, "--port", str(self.port), *args],
                 cwd=tmp, stdout=out, stderr=out,
-                env={**os.environ, "PYTHONPATH": str(tmp)})
+                env={**os.environ, "PYTHONPATH": str(tmp), **env})
 
     def text(self) -> str:
         return self.log.read_text(encoding="utf-8", errors="replace")
@@ -95,6 +100,12 @@ class _Server:
                 time.sleep(0.1)
         raise AssertionError(f"the server did not start: {self.text()}")
 
+    def wait_for(self, words: str) -> None:
+        end = time.monotonic() + 60
+        while words not in self.text():
+            assert self.proc.poll() is None and time.monotonic() < end, self.text()
+            time.sleep(0.02)
+
     def listens_on(self) -> set[str]:
         """The IPv4 addresses in LISTEN state on the port, from the kernel."""
         found = set()
@@ -110,8 +121,8 @@ class _Server:
 def start(tmp_path):
     running: list[_Server] = []
 
-    def _start(*args: str) -> _Server:
-        s = _Server(tmp_path, *args)
+    def _start(*args: str, **env: str) -> _Server:
+        s = _Server(tmp_path, *args, **env)
         running.append(s)
         return s
 
@@ -171,10 +182,47 @@ def test_a_taken_loopback_port_ends_the_process_with_an_error(start) -> None:
     assert first.get()["peer"] == "127.0.0.1"
 
 
+def _rival(address: str, port: int) -> socket.socket:
+    """Another process that listens on a port which the launcher holds bound."""
+    rival = socket.socket()
+    rival.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    rival.bind((address, port))
+    rival.listen()
+    return rival
+
+
+@linux
+@pytest.mark.parametrize("address", ["127.0.0.1", "0.0.0.0"])
+def test_a_port_that_is_taken_during_the_startup_ends_the_process(start, address) -> None:
+    """🔴 uvloop reports no error here. Without the check the process stays up with no
+    listener, and systemd never starts it again."""
+    s = start(BIND_PROBE_START_S="3")
+    s.wait_for("gateway.serve: sockets on")
+    with _rival(address, s.port):
+        assert s.proc.wait(timeout=60) == serve.STARTUP_FAILURE
+    assert "another process took 127.0.0.1" in s.text()
+    assert "Application shutdown complete" in s.text()
+
+
+@linux
+def test_a_second_address_that_is_taken_during_the_startup_leaves_loopback(start) -> None:
+    s = start("--also", "127.0.0.3", BIND_PROBE_START_S="3")
+    s.wait_for("gateway.serve: sockets on")
+    with _rival("127.0.0.3", s.port):
+        s.ready()
+        assert s.get()["peer"] == "127.0.0.1"
+        errors = [ln for ln in s.text().splitlines() if "no socket on" in ln]
+        assert len(errors) == 1 and "127.0.0.3" in errors[0], s.text()
+        s.proc.send_signal(signal.SIGTERM)
+        s.proc.wait(timeout=20)
+        assert "Application shutdown complete" in s.text() and "Traceback" not in s.text()
+
+
 @pytest.mark.parametrize("address,ok", [
     ("10.77.0.1", True), ("192.168.1.5", True), ("172.17.0.1", True), ("127.0.0.3", True),
     ("0.0.0.0", False), ("0.1.2.3", False), ("255.255.255.255", False), ("127.0.0.1", False),
     ("169.254.169.254", False), ("224.0.0.1", False), ("100.64.0.1", False),
+    ("192.0.2.1", False), ("198.18.0.1", False), ("172.32.0.1", False), ("010.77.0.1", False),
     ("187.127.172.200", False), ("::", False), ("::1", False), ("fd00::1", False),
     ("10.77.0.0/24", False), ("10.77.0.1 ", False), ("localhost", False), ("", False),
 ])
@@ -217,11 +265,10 @@ def test_a_stop_with_an_open_stream_ends_inside_the_bound(start) -> None:
 
 
 @linux
-def test_a_request_on_the_second_socket_keeps_its_peer(start, monkeypatch) -> None:
+def test_a_request_on_the_second_socket_keeps_its_peer(start) -> None:
     """🔴 The launcher holds the socket itself, so the peer is the sandbox box and
-    not this box. uvicorn trusts X-Forwarded-For from 127.0.0.1 only."""
-    monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
-    s = start("--also", "127.0.0.3").ready()
+    not this box. X-Forwarded-For counts from 127.0.0.1 only, and .env cannot widen it."""
+    s = start("--also", "127.0.0.3", FORWARDED_ALLOW_IPS="*").ready()
     assert s.listens_on() == {"127.0.0.1", "127.0.0.3"}
     got = s.get("127.0.0.3", source="127.0.0.2", **{"X-Forwarded-For": "9.9.9.9"})
     assert got["peer"] == "127.0.0.2"
@@ -252,15 +299,22 @@ OPEN_TODAY = {
 WAY_BACK = "hostinger/rollback/acb-gateway-90-bind-open.conf"
 
 
+def _gateway_starts(unit: str) -> list[str]:
+    """The lines of *unit* that start the gateway. systemd joins a line that ends with
+    a backslash to the next one, and it takes spaces around the equals sign."""
+    joined = re.sub(r"\\\n\s*", " ", unit)
+    return [ln.strip() for ln in joined.splitlines()
+            if re.match(r"\s*ExecStart\s*=", ln)
+            and re.search(r"gateway\.main|gateway\.serve|start_gateway", ln)]
+
+
 def _starts() -> dict[str, list[str]]:
     """Each line that starts the gateway app, by unit file under deploy/."""
     out: dict[str, list[str]] = {}
     for f in [*DEPLOY.rglob("*.service"), *DEPLOY.rglob("*.conf")]:
         if not f.is_file():
             continue
-        lines = [ln.strip() for ln in f.read_text(encoding="utf-8").splitlines()]
-        hits = [ln for ln in lines if ln.startswith("ExecStart=")
-                and re.search(r"gateway\.main:app|gateway\.serve", ln)]
+        hits = _gateway_starts(f.read_text(encoding="utf-8"))
         if hits:
             out[f.relative_to(DEPLOY).as_posix()] = hits
     return out
@@ -295,6 +349,17 @@ def test_no_new_unit_file_opens_the_port() -> None:
 ])
 def test_the_unit_fence_can_fail(line, closed) -> None:
     assert _closed(line) is closed
+
+
+@pytest.mark.parametrize("unit", [
+    "ExecStart=/v/bin/uvicorn \\\n  gateway.main:app --host 0.0.0.0",
+    "ExecStart = /v/bin/uvicorn gateway.main:app --host 0.0.0.0",
+    "ExecStart=/v/bin/uvicorn gateway.main:app --host 127.0.0.1 \\\n --host 0.0.0.0",
+    "ExecStart=/bin/bash /opt/acb/app/scripts/start_gateway.sh",
+])
+def test_the_unit_fence_reads_each_form_of_a_start_line(unit) -> None:
+    (line,) = _gateway_starts("[Service]\n" + unit + "\n")
+    assert not _closed(line)
 
 
 def test_the_way_back_is_the_start_line_of_today_and_no_deploy_installs_it() -> None:

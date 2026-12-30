@@ -2482,7 +2482,7 @@ both products.
 |---|---|---|---|
 | BH-9a | The bot calls the public API host. The deploy writes `NOTES_LIVE_CALLBACK_BASE` and `NOTES_LIVE_TOKEN_URL` from `GATEWAY_PUBLIC_URL`, and only an https address passes | AGENT-SAFE | Built, PR 4972 (`82f6d6417d`), live on 2026-12-29 |
 | BH-9b1 | The launcher, its fence and the way back. No unit uses it | AGENT-SAFE | Built 2026-12-30 |
-| BH-9b2 | Aroh: a drop-in in `deploy/gcp/units/acb-gateway.service.d/` with plain uvicorn on 127.0.0.1 | §3a `deploy-write`, and a yes from the Aroh team | Open. First read on that box that no sandbox door and no meeting bot use the gateway |
+| BH-9b2 | Aroh: a drop-in in `deploy/gcp/units/acb-gateway.service.d/` with plain uvicorn on 127.0.0.1 | §3a `deploy-write`, and a yes from the Aroh team | Open. First read on that box that no sandbox door and no meeting bot use the gateway. The file name sorts after `50-hardening.conf`, and an empty `ExecStart=` comes first. Else the old line wins, or systemd refuses the unit |
 | BH-9b3 | Metorite: both unit files start the launcher. The `SSH_HOST:8080` check of `deploy.yml` goes | §3a `deploy-write` | Open. After BH-9b2 and the reads below |
 | BH-9b4 | The `extra_hosts` line of the bot in `infra/docker-compose.yml`, its comment and its test go | AGENT-SAFE | Open. After BH-9b3 is proven |
 
@@ -2507,10 +2507,13 @@ rule for port 8080 on `wg-sbx` was made by hand, and it stays.
    on 127.0.0.1.
 3. A wide, public or wrong address, and an address that is taken, give one
    error line. The gateway then serves 127.0.0.1 only.
-4. A request on the second socket keeps its real peer, and its proxy headers
+4. A process that takes 127.0.0.1:8080 during the startup of the app ends the
+   gateway with exit code 3, so systemd starts it again. When it takes the
+   second address, the gateway writes one error line and serves 127.0.0.1.
+5. A request on the second socket keeps its real peer, and its proxy headers
    change nothing.
-5. A stop with an open stream ends inside the drain bound.
-6. No unit file starts the launcher.
+6. A stop with an open stream ends inside the drain bound.
+7. No unit file starts the launcher.
 
 **Acceptance of BH-9b2 and BH-9b3, on the box.**
 
