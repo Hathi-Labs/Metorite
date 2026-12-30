@@ -349,9 +349,14 @@ async def compute_load(db: Any, email: str | None) -> dict[str, Any]:
     work is theirs now. So the test is on the PAIR: the tree is sealed AND
     the row's assignee is the tree's owner. `IS DISTINCT FROM` keeps a row
     whose project has no personal owner.
+
+    **Work of a done or a stopped project does not count** (task 7122,
+    ``project_management_app.md`` §9.8.5a), as on the person's work list.
     """
     if not (email or "").strip():
         return {"open_tasks": 0, "estimated_hours": 0.0, "unestimated": 0}
+    from gateway.routes.projects.core import SESSION_ORG, on_lists_clause
+
     row = (await db.execute(
         text(
             """SELECT count(*)                                   AS open_tasks,
@@ -369,7 +374,8 @@ async def compute_load(db: Any, email: str | None) -> dict[str, Any]:
                   AND s.category NOT IN ('done', 'cancelled')
                   AND (p.sealed_at IS NULL
                        OR lower(a.assignee) IS DISTINCT FROM
-                          lower(p.personal_owner))"""
+                          lower(p.personal_owner))
+                  AND """ + on_lists_clause("t", org=SESSION_ORG)
         ),
         {"who": email.strip().lower()},
     )).fetchone()
