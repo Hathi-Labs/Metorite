@@ -28,6 +28,7 @@ import {
   DELETE_LEFT,
   DELETE_UNSURE,
   deleteQuote,
+  OPEN_FIELD_FIRST,
   QUOTES_EMPTY,
   QUOTES_FAILED,
   rowLine,
@@ -36,7 +37,7 @@ import {
   sumText,
   type QuoteRow,
 } from "../lib/quotes";
-import { moveFocus } from "../lib/quotePlace";
+import { moveFocus, openGate, type Gate } from "../lib/quotePlace";
 import type { QuoteFormState } from "../lib/quoteStore";
 import type { DealQuotes } from "../lib/useDealQuotes";
 
@@ -62,6 +63,7 @@ export default function RecordQuotes({ quotes, currency }: {
     setBusy(true);
     try {
       await deleteQuote(asked.id);
+      store.forget(asked.id);
       toast.show({ key, variant: "success", title: `Quote deleted: version ${version}` });
     } catch (error) {
       const status = error instanceof CrmError ? error.status : 0;
@@ -84,9 +86,11 @@ export default function RecordQuotes({ quotes, currency }: {
         making={state.making}
         makingText={state.makingText}
         takeBack={store.takeBack}
-        onMake={() => void store.make(currency)}
-        onAgain={() => void store.makeAgain()}
-        onOpen={(id) => void store.open(id)}
+        opening={state.opening}
+        ready={state.ready}
+        onMake={(gate) => void store.make(currency, gate)}
+        onAgain={(gate) => void store.makeAgain(gate)}
+        onOpen={(id, gate) => void store.open(id, gate)}
         onDelete={setAsked}
         onRetry={refresh}
       />
@@ -118,6 +122,8 @@ export function RecordQuotesView({
   failed = false,
   making = "idle",
   makingText = "",
+  opening = null,
+  ready = null,
   takeBack,
   onMake,
   onAgain,
@@ -131,9 +137,11 @@ export function RecordQuotesView({
   makingText?: string;
   /** The quote that the member comes back from, once. Its row takes the focus. */
   takeBack?: () => string | null;
-  onMake: () => void;
-  onAgain: () => void;
-  onOpen: (id: string) => void;
+  opening?: QuoteFormState["opening"];
+  ready?: QuoteFormState["ready"];
+  onMake: (gate: Gate) => void;
+  onAgain: (gate: Gate) => void;
+  onOpen: (id: string, gate: Gate) => void;
   onDelete: (row: QuoteRow) => void;
   onRetry: () => void;
 }) {
@@ -152,7 +160,7 @@ export function RecordQuotesView({
         <h3 className="text-[10px] uppercase tracking-wide text-muted-foreground">Quotes</h3>
         {/* After a lost answer, only "Try again" stays. A new press could make a second quote. */}
         {making !== "unsure" ? (
-          <Button variant="ghost" size="sm" icon="Plus" data-quotes-make="" loading={making === "running"} onClick={onMake}>
+          <Button variant="ghost" size="sm" icon="Plus" data-quotes-make="" loading={making === "running"} onClick={() => onMake(openGate(box.current))}>
             Make a quote
           </Button>
         ) : null}
@@ -161,12 +169,23 @@ export function RecordQuotesView({
         <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 text-xs text-destructive">
           <span className="min-w-0 break-words">{makingText}</span>
           {making === "unsure" ? (
-            <Button variant="secondary" size="sm" onClick={onAgain}>
+            <Button variant="secondary" size="sm" onClick={() => onAgain(openGate(box.current))}>
               Try again
             </Button>
           ) : null}
         </div>
       ) : null}
+      {/* It is always there, so a screen reader hears the words that come into it. */}
+      <div className={`flex flex-wrap items-center gap-2 text-xs ${ready ? "mb-2" : ""}`}>
+        <p role="status" className={`min-w-0 break-words ${ready?.failed ? "text-destructive" : "text-foreground"}`}>
+          {ready ? ready.failed ?? `Quote ${ready.version} is ready.${ready.form ? ` ${OPEN_FIELD_FIRST}` : ""}` : null}
+        </p>
+        {ready ? (
+          <Button variant="secondary" size="sm" aria-busy={opening === ready.id || undefined} onClick={() => onOpen(ready.id, openGate(box.current))}>
+            {opening === ready.id ? "Opening…" : ready.failed ? "Try again" : "Open it"}
+          </Button>
+        ) : null}
+      </div>
       {failed ? (
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <span>{QUOTES_FAILED}</span>
@@ -188,18 +207,24 @@ export function RecordQuotesView({
                 layout="flex flex-col items-stretch"
                 className="-ml-1 min-w-0 flex-1 gap-0.5 px-1 py-1 text-left"
                 data-quote-row={row.id}
-                onClick={() => onOpen(row.id)}
+                aria-busy={opening === row.id || undefined}
+                onClick={() => onOpen(row.id, openGate(box.current))}
               >
                 <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
                   <span className="text-xs text-foreground">Version {row.version}</span>
                   <Badge tone={STATE_TONES[row.state]} size="xs">
                     {STATE_WORDS[row.state]}
                   </Badge>
+                  {ready?.made && ready.id === row.id ? (
+                    <Badge tone="primary" size="xs">
+                      New
+                    </Badge>
+                  ) : null}
                   {row.subtotal !== null ? (
                     <span className="ml-auto text-xs tabular-nums text-foreground">{sumText(row.subtotal, row.currency)}</span>
                   ) : null}
                 </span>
-                <span className="block text-[11px] text-muted-foreground">{rowLine(row)}</span>
+                <span className="block text-[11px] text-muted-foreground">{opening === row.id ? "Opening…" : rowLine(row)}</span>
               </Button>
               <Button
                 variant="ghost"

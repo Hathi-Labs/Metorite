@@ -6,9 +6,14 @@
  * it, or on nothing (the page, or a box around the target). A moved focus sends the next digit into
  * the wrong field, and a save then writes it.
  *
+
+ * The same rule holds for a quote that opens in the place of the Overview (`openGate`).
+ *
  * Each move of the form goes through this file. Fence: the source test in
  * `components/recordQuotes.live.test.tsx`, which finds a `.focus(` or a scroll in the other files.
  */
+
+import { RECORD_PAGE_ATTR } from "./recordNav";
 
 /** The row of Save and its mark. A focus in it waits for the answer. */
 const HOME = "[data-quote-home]";
@@ -19,6 +24,28 @@ const FIELD = 'input, textarea, select, [role="combobox"], [aria-haspopup]';
 export function mayMove(target: Element, from: Element | null = null): boolean {
   const on = document.activeElement;
   return on === null || on === from || on === target || on.contains(target) || on.closest(HOME) !== null;
+}
+
+/** An open edit of the card. Its text goes away when a quote takes the place of the Overview. */
+const EDITORS = "input, textarea, [data-crm-editing]";
+const TICKS = ["checkbox", "radio", "hidden"];
+
+/** Why a quote does not open now. `form`: the card has an open edit. `away`: the member is somewhere else. */
+export type Gate = () => "open" | "form" | "away";
+
+/**
+ * Ask it as the member presses a control of *list*, the quotes on the Overview, and call the result
+ * when the answer is there. Another tab and another deal take the list off the page.
+ */
+export function openGate(list: Element | null): Gate {
+  const from = document.activeElement;
+  return () => {
+    if (!list?.isConnected) return "away";
+    const card = list.closest(`[${RECORD_PAGE_ATTR}]`);
+    const edits = [...(card?.querySelectorAll<HTMLInputElement>(EDITORS) ?? [])];
+    if (edits.some((e) => !list.contains(e) && !TICKS.includes(e.type))) return "form";
+    return mayMove(list, from) ? "open" : "away";
+  };
 }
 
 /** Move the focus after an answer, by the rule. `stay` keeps the view. False: nothing moved. */

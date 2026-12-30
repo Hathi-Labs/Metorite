@@ -199,6 +199,8 @@ export const FULL = `A quote has at most ${MAX_LINES} lines. Remove one to add a
 export const MAKE_UNSURE =
   "The server did not answer, so your quote may be there already. Try again. That never makes a second quote.";
 export const MAKE_FAILED = "The quote was not made. Try again.";
+/** An open edit on the card would go away with the Overview. */
+export const OPEN_FIELD_FIRST = "Save or cancel your change on this card first. Then open the quote.";
 export const OPEN_FAILED = "Could not open this quote. Try again.";
 export const DELETE_LEFT = "This browser moved to another account, so nothing was deleted. Reload the page.";
 export const DELETE_UNSURE = "The server did not answer. The list shows if the quote is still there.";

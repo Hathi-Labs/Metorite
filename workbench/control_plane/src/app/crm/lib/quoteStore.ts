@@ -30,6 +30,7 @@ import { accountHasLeft } from "@/lib/accountLeave";
 import { failureWords } from "@/lib/failureWords";
 
 import { CrmError, TRY_AGAIN } from "./api";
+import type { Gate } from "./quotePlace";
 import * as api from "./quotes";
 import {
   discountBp,
@@ -79,7 +80,14 @@ export type QuoteFormState = {
   /** The press of "Make a quote". `unsure`: no clear answer came, so "Try again" sends it again. */
   making: "idle" | "running" | "unsure" | "refused";
   makingText: string;
-  /** The quote that opens now, or that did not open. */
+  /** The quote that the list opens now. The list stays until the answer is there. */
+  opening: string | null;
+  /**
+   * A quote that waits in the list, because the member went on to something else (`openGate`).
+   * `made`: it is new. `failed`: the words, when the read of it failed.
+   */
+  ready: { id: string; version: number | null; made: boolean; form: boolean; failed: string | null } | null;
+  /** The quote in the place of the Overview, or the one that did not open there. */
   openId: string | null;
   openFailed: string | null;
   /** The quote as the gateway holds it, as this page last read it. */
@@ -125,6 +133,8 @@ export const BAD_DISCOUNT = "Write a percentage from 0 to 100, with at most two 
 export const FIRST: QuoteFormState = {
   making: "idle",
   makingText: "",
+  opening: null,
+  ready: null,
   openId: null,
   openFailed: null,
   saved: null,
@@ -264,10 +274,13 @@ export type QuoteStore = {
    * A press of "Make a quote". It opens the new quote. A press while one runs does nothing, and
    * a press after no clear answer sends the same press again.
    */
-  make: (currency: string) => Promise<void>;
+  make: (currency: string, gate?: Gate) => Promise<void>;
   /** The same press again, after no clear answer. */
-  makeAgain: () => Promise<void>;
-  open: (id: string) => Promise<void>;
+  makeAgain: (gate?: Gate) => Promise<void>;
+  /** Read a quote and open it. *gate* says at the answer if the member still waits for it. */
+  open: (id: string, gate?: Gate) => Promise<void>;
+  /** The quote is gone, so the list offers it no more. */
+  forget: (id: string) => void;
   /** Back to the list. The caller asked about unsaved lines first. */
   close: () => void;
   /** The quote that the member just closed, once. The list gives its row the focus. */
@@ -318,10 +331,11 @@ export function createQuoteStore(dealId: string): QuoteStore {
     unanswered = [];
     // A press with no clear answer stays, so the list still offers "Try again".
     const waits = press === null ? {} : { making: state.making, makingText: state.makingText };
-    set({ ...FIRST, ...waits, openId: quote.id, saved: quote, draft: draftOf(quote) });
+    const ready = state.ready?.id === quote.id ? null : state.ready;
+    set({ ...FIRST, ...waits, ready, openId: quote.id, saved: quote, draft: draftOf(quote) });
   };
 
-  const send = async () => {
+  const send = async (gate: Gate = () => "open") => {
     if (press === null || state.making === "running") return;
     if (accountHasLeft()) return set({ making: "refused", makingText: MAKE_LEFT });
     const at = form;
@@ -329,8 +343,9 @@ export function createQuoteStore(dealId: string): QuoteStore {
     try {
       const quote = await api.makeQuote(dealId, press);
       press = null;
-      if (form === at) show(quote);
-      else set({ making: "idle" });
+      const may = form === at ? gate() : "away";
+      if (may === "open") show(quote);
+      else set({ making: "idle", ready: { id: quote.id, version: quote.version, made: true, form: may === "form", failed: null } });
     } catch (error) {
       // A refusal below 500 ends the press. After anything else, the quote can be there.
       const answered = isClear(error) && error.status !== 408;
@@ -485,30 +500,43 @@ export function createQuoteStore(dealId: string): QuoteStore {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    make: async (currency) => {
+    make: async (currency, gate) => {
       if (state.making === "running") return;
       if (state.making !== "unsure" || press === null) {
         press = api.newPress(currency);
         doubt = false;
       }
-      await send();
+      await send(gate);
     },
     makeAgain: send,
-    open: async (id) => {
+    forget: (id) => {
+      if (state.ready?.id === id) set({ ready: null });
+    },
+    open: async (id, gate = () => "open") => {
+      if (state.opening === id) return;
       const at = ++form;
-      set({ ...FIRST, making: state.making, makingText: state.makingText, openId: id });
+      // An editor that failed to load reads again in its place. The list stays until the answer.
+      set({ ...FIRST, making: state.making, makingText: state.makingText, ready: state.ready, opening: id, openId: state.openId });
+      const wait = (version: number | null, failed: string | null, form: boolean) =>
+        set({ opening: null, ready: { id, version, made: state.ready?.id === id && state.ready.made, form, failed } });
       try {
         const quote = await api.readQuote(id);
-        if (form === at) show(quote);
+        if (form !== at) return;
+        const may = gate();
+        if (may === "open") show(quote);
+        else wait(quote.version, null, may === "form");
       } catch (error) {
-        if (form === at) set({ openFailed: failureWords(error, api.OPEN_FAILED) });
+        if (form !== at) return;
+        const words = failureWords(error, api.OPEN_FAILED);
+        if (gate() === "open") set({ opening: null, openId: id, openFailed: words });
+        else wait(null, words, false);
       }
     },
     close: () => {
       form++;
       closed = state.openId;
       unanswered = [];
-      set({ ...FIRST, making: state.making, makingText: state.makingText });
+      set({ ...FIRST, making: state.making, makingText: state.makingText, ready: state.ready });
       changed();
     },
     takeBack: () => {

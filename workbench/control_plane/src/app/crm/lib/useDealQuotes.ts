@@ -37,7 +37,7 @@ export type DealQuotes = {
 };
 
 /** The member works in a quote, or a press waits for its answer. */
-const inUse = (state: QuoteFormState) => state.openId !== null || state.making === "running" || state.making === "unsure";
+const inUse = (state: QuoteFormState) => state.openId !== null || state.opening !== null || state.making === "running" || state.making === "unsure";
 
 export function useDealQuotes(recordId: string, on: boolean): DealQuotes | null {
   const { access } = useAccess();

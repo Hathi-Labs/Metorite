@@ -35,9 +35,10 @@ import { UndoProvider } from "@/components/UndoProvider";
 import { leaveAccount, mayLeaveAccount, onAccountAsk, resetAccountLeft, stayInAccount } from "@/lib/accountLeave";
 import { invalidate } from "@/lib/dataCache";
 import { mayLeaveQuote, releaseQuote } from "../lib/quoteGuard";
-import { DELETE_LEFT, FULL, MAKE_UNSURE, SAVE_FOR_SUMS, type Quote } from "../lib/quotes";
+import { DELETE_LEFT, FULL, MAKE_UNSURE, OPEN_FIELD_FIRST, SAVE_FOR_SUMS, type Quote } from "../lib/quotes";
 import { MAKE_LEFT, NO_RIGHT, SAVE_UNSURE } from "../lib/quoteStore";
 import { useQuotesFlag } from "../lib/useCrmMode";
+import { CONNECTION_DROPPED } from "@/lib/failureWords";
 import type { RecordTab } from "../lib/urlState";
 import { useDealQuotes } from "../lib/useDealQuotes";
 import QuoteEditor from "./QuoteEditor";
@@ -92,7 +93,8 @@ function Card({ on }: { on: boolean }) {
 function otherRead(url: string): unknown {
   if (/\/tasks$/.test(url)) return { available: true, rows: [], has_more: false };
   if (/\/journey/.test(url)) return { lead: null, deal: null, items: [] };
-  if (/\/fields\/|\/tags/.test(url)) return [];
+  if (/\/tags/.test(url)) return { tags: [] };
+  if (/\/fields\//.test(url)) return [];
   return undefined;
 }
 function Host({ on = true }: { on?: boolean }) {
@@ -110,6 +112,8 @@ function FlagHost() {
   return createElement(Host, { on: useQuotesFlag() });
 }
 let mode: Reply;
+/** Safari gives a pressed button no focus, so the page has it. */
+let safari = false;
 /** The next answers wait for this. */
 let held: Promise<void> | null = null;
 let said: ReturnType<typeof vi.spyOn>;
@@ -168,6 +172,7 @@ beforeEach(() => {
   mode = { status: 200, body: { mode: "native", quotes: true } };
   answer = true;
   said = vi.spyOn(console, "error");
+  safari = false;
   confirm = vi.fn(() => answer);
   (window as unknown as { confirm: unknown }).confirm = confirm;
   const Watch = class { observe() {} disconnect() {} };
@@ -728,6 +733,142 @@ it("the card of these tests has each prop that the page gives it", () => {
   walk(file);
   expect(cards).toHaveLength(1);
   expect(Object.keys(cardProps(true, "overview", () => {})).sort()).toEqual(cards[0].sort());
+});
+
+const EDIT_NAME = () => miniDocument.querySelectorAll("button").find((b) => b.textContent === "Showroom")!;
+const OK: Reply = { status: 201, body: quote({ id: "q2", version: 2 }) };
+/** Press Make a quote, or the row of a quote, and hold the answer. The result lets it come. */
+async function pressAndWait(what: "make" | "open", ...replies: Reply[]) {
+  full = true;
+  list = [quote()];
+  await draw();
+  let go = () => {};
+  held = new Promise((done) => (go = done));
+  script.push(...replies);
+  const control = what === "make" ? button("Make a quote")! : miniDocument.querySelector('[data-quote-row="q1"]')!;
+  await act(async () => (safari ? control.dispatchEvent(new MiniEvent("click")) : control.press()));
+  await settle();
+  return async () => {
+    held = null;
+    if (what === "make") list = [quote({ id: "q2", version: 2 }), quote()];
+    await act(async () => go());
+    await settle(30);
+  };
+}
+const status = () => miniDocument.querySelectorAll('[role="status"]').map((e) => e.textContent).join("|");
+
+it.each<["make" | "open", string, Reply, string]>([
+  ["make", "200", OK, "Quote 2 is ready."],
+  ["make", "lost answer", new TypeError("Failed to fetch"), MAKE_UNSURE],
+  ["make", "409", { status: 409, body: { detail: { code: "mirror_mode_quote", message: "Zoho owns this CRM.", field: null } } }, "Zoho owns this CRM."],
+  ["open", "200", { status: 200, body: quote() }, "Quote 1 is ready."],
+  ["open", "lost answer", new TypeError("Failed to fetch"), CONNECTION_DROPPED],
+])("a late answer to %s (%s) leaves the field and the text of a member who types", async (what, _, reply, words) => {
+  const come = await pressAndWait(what, reply);
+  await act(async () => EDIT_NAME().press());
+  await type("Name", "Showroom two");
+  const name = field("Name");
+  name.focus();
+  await come();
+  expect([count("data-quote-editor"), field("Name") === name, name.value, miniDocument.activeElement === name]).toEqual([0, true, "Showroom two", true]);
+  expect(text()).toContain(words);
+  await press("Cancel");
+
+  if (words.startsWith("Quote")) {
+    expect(status()).toContain(words);
+    expect(text().includes("New")).toBe(what === "make");
+    script.push({ status: 200, body: what === "make" ? (OK as { body: unknown }).body : quote() });
+    await press("Open it");
+    expect(count("data-quote-editor")).toBe(1);
+    await press("All quotes");
+    expect(text()).not.toContain("is ready.");
+  }
+});
+
+it.each(["make", "open"] as const)("a late answer to %s leaves an open tag box, and a dirty field with no focus", async (what) => {
+  const come = await pressAndWait(what, what === "make" ? OK : { status: 200, body: quote() });
+  await act(async () => EDIT_NAME().press());
+  await type("Name", "Showroom two");
+  await press("Add a tag");
+  const tag = miniDocument.querySelectorAll("input").find((i) => i.getAttribute("aria-label") === "Find or name a tag")!;
+  tag.focus();
+  await act(async () => tag.enter("Fai"));
+  await come();
+  expect([count("data-quote-editor"), field("Name").value, tag.value, miniDocument.activeElement === tag]).toEqual([0, "Showroom two", "Fai", true]);
+  // The press of "Open it" with the open field says why nothing opens, and the text stays.
+  miniDocument.activeElement.blur();
+  script.push({ status: 200, body: quote({ id: what === "make" ? "q2" : "q1", version: what === "make" ? 2 : 1 }) });
+  let go = () => {};
+  held = new Promise((done) => (go = done));
+  await press("Open it");
+  // The button does not turn off while it reads, so the keyboard keeps its place.
+  const busy = miniDocument.querySelectorAll("button").find((b) => b.textContent === "Opening…" && b.getAttribute("aria-busy") === "true")!;
+  expect([miniDocument.activeElement === busy, busy.disabled]).toEqual([true, false]);
+  held = null;
+  await act(async () => go());
+  await settle(30);
+  expect([count("data-quote-editor"), field("Name").value]).toEqual([0, "Showroom two"]);
+  expect(status()).toContain(OPEN_FIELD_FIRST);
+  expect(miniDocument.activeElement.textContent).toBe("Open it");
+});
+
+it.each(["make", "open"] as const)("the answer to %s opens the quote while the focus waits", async (what) => {
+  const come = await pressAndWait(what, what === "make" ? OK : { status: 200, body: quote() });
+  expect(count("data-quote-editor")).toBe(0);
+  await come();
+  expect(count("data-quote-editor")).toBe(1);
+  expect(miniDocument.activeElement.hasAttribute("data-quote-title")).toBe(true);
+});
+
+it.each([["make", false], ["open", false], ["make", true], ["open", true]] as const)("the answer to %s opens nothing on another tab, or on the next deal (Safari: %s)", async (what, noFocus) => {
+  safari = noFocus;
+  let come = await pressAndWait(what, what === "make" ? OK : { status: 200, body: quote() });
+  await press("Timeline");
+  miniDocument.activeElement.blur();
+  await come();
+  await press("Overview");
+  expect(count("data-quote-editor")).toBe(0);
+  expect(status()).toContain("is ready.");
+  await act(async () => root.unmount());
+  invalidate("crm:");
+  come = await pressAndWait(what, what === "make" ? OK : { status: 200, body: quote() });
+  await nextDeal();
+  await come();
+  expect([count("data-quote-editor"), count("data-record-quotes")]).toEqual([0, 1]);
+  expect(text()).not.toContain("is ready.");
+});
+
+it("a focus outside the card keeps a new quote in the list, and a delete takes the offer away", async () => {
+  const come = await pressAndWait("make", OK);
+  const filter = miniDocument.createElement("input");
+  miniDocument.body.appendChild(filter);
+  filter.focus();
+  await come();
+  expect([count("data-quote-editor"), miniDocument.activeElement === filter]).toEqual([0, true]);
+  expect(status()).toContain("Quote 2 is ready.");
+  expect(status()).not.toContain(OPEN_FIELD_FIRST);
+  miniDocument.body.removeChild(filter);
+  await press("Delete version 2");
+  list = [quote()];
+  script.push({ status: 204, body: null });
+  await press("Delete quote");
+  expect(status()).not.toContain("is ready.");
+});
+
+it("an open edit with no text box keeps a quote closed, and a tick box does not", async () => {
+  for (const [tag, name, value, opens] of [["div", "data-crm-editing", "", 0], ["input", "type", "checkbox", 1]] as const) {
+    const come = await pressAndWait("open", { status: 200, body: quote() });
+    const edit = miniDocument.createElement(tag);
+    edit.setAttribute(name, value);
+    miniDocument.querySelector("[data-crm-record-page]")!.appendChild(edit);
+    await come();
+    expect([tag, count("data-quote-editor")]).toEqual([tag, opens]);
+    await act(async () => root.unmount());
+    invalidate("crm:");
+  }
+  await draw();
+  // The edit of a custom field can hold a picker only, so it carries the mark.
+  expect(readFileSync(join(__dirname, "FieldsPanel.tsx"), "utf-8")).toMatch(/\) : editing \? \(\s*<div\s*\/\/[^\n]*\n\s*data-crm-editing=""/);
 });
 
 it("draws the touch, and an open quote hides it with the tags on the Overview only", async () => {
