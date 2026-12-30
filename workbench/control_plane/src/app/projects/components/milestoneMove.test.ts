@@ -13,6 +13,10 @@ const fake = vi.hoisted(() => ({
   apply: vi.fn(),
   patch: vi.fn(),
   entries: [] as unknown[],
+  task: vi.fn(),
+  move: vi.fn(),
+  undoPlan: vi.fn(),
+  undoEntry: vi.fn(async (_entry: unknown) => {}),
 }));
 
 vi.mock("react", async (original) => ({
@@ -23,14 +27,21 @@ vi.mock("@/components/ui/Toast", () => ({
   useToast: () => ({ show: (t: { title?: string }) => fake.toasts.push(t) }),
 }));
 vi.mock("@/components/UndoProvider", () => ({
-  useUndo: () => ({ record: (entry: unknown) => fake.entries.push(entry), undoEntry: async () => {} }),
+  useUndo: () => ({ record: (entry: unknown) => fake.entries.push(entry), undoEntry: fake.undoEntry }),
 }));
 vi.mock("./usePlanRead", () => ({ usePlanRead: () => ({ data: null }) }));
 vi.mock("../lib/api", async (original) => {
   const real = await original<typeof import("../lib/api")>();
   return {
     ...real,
-    projectsApi: { ...real.projectsApi, applyPlan: fake.apply, patchTask: fake.patch },
+    projectsApi: {
+      ...real.projectsApi,
+      applyPlan: fake.apply,
+      patchTask: fake.patch,
+      task: fake.task,
+      moveUnder: fake.move,
+      undoPlan: fake.undoPlan,
+    },
   };
 });
 
@@ -44,6 +55,7 @@ describe("a refused drag between milestone groups", () => {
   beforeEach(() => {
     fake.toasts.length = 0;
     fake.apply.mockReset();
+    fake.task.mockResolvedValue({ status_id: "s0", parent_task_id: null, updated_at: "u0" });
   });
 
   it("says why, reads the rows again and reports no move", async () => {
@@ -68,7 +80,7 @@ describe("one drag that changes the milestone and the status", () => {
   });
 
   it("gives one message and one step for Ctrl+Z", async () => {
-    fake.apply.mockResolvedValue({ plan_id: "pl", moved: [{}], unchanged: [], hidden: 0 });
+    fake.apply.mockResolvedValue({ plan_id: "pl", moved: [{ id: "t1", moved_from: null }], unchanged: [], hidden: 0 });
     fake.patch.mockResolvedValue({ updated_at: "2026-12-31T00:00:00+00:00" });
     const move = mount(() => useMilestoneMove(read, vi.fn(), vi.fn(async () => {}), vi.fn())).now();
 
@@ -84,5 +96,93 @@ describe("one drag that changes the milestone and the status", () => {
 
     await expect(move(card, "m1", { status_id: "s1" })).resolves.toBe(false);
     expect(fake.patch).not.toHaveBeenCalled();
+  });
+});
+
+describe("the Undo of a drag, through the hook", () => {
+  type Toasted = { title?: string; action?: { onClick: () => void } };
+  const entry = () => fake.entries[0] as { undo: () => Promise<void> };
+
+  beforeEach(() => {
+    fake.toasts.length = 0;
+    fake.entries.length = 0;
+    fake.apply.mockReset();
+    fake.patch.mockReset();
+    fake.move.mockReset();
+    fake.undoEntry.mockReset();
+    fake.apply.mockResolvedValue({
+      plan_id: "pl",
+      moved: [{ id: "t1", moved_from: { id: "m9", title: "Inspection" } }],
+      unchanged: [],
+      hidden: 0,
+    });
+    fake.patch.mockResolvedValue({ updated_at: "u1" });
+    fake.move.mockResolvedValue({ updated_at: "u2" });
+    // The task is in M9. The card on screen says that it is in none.
+    fake.task.mockResolvedValue({ status_id: "s2", parent_task_id: "m9", updated_at: "u0" });
+  });
+
+  it("puts back the milestone that the plan door names, and the old status", async () => {
+    const move = mount(() => useMilestoneMove(read, vi.fn(), vi.fn(async () => {}), vi.fn())).now();
+    await move(card, "m1", { status_id: "s1" });
+    fake.task.mockResolvedValue({ status_id: "s1", parent_task_id: "m1", updated_at: "u1" });
+
+    await entry().undo();
+    expect(fake.patch).toHaveBeenLastCalledWith("t1", { status_id: "s2" }, expect.anything());
+    expect(fake.move).toHaveBeenCalledWith("t1", "m9", expect.anything());
+  });
+
+  it("offers Undo again after a fault", async () => {
+    fake.undoEntry.mockRejectedValue(new Error("Nothing was undone. Failed to fetch"));
+    const move = mount(() => useMilestoneMove(read, vi.fn(), vi.fn(async () => {}), vi.fn())).now();
+    await move(card, "m1", { status_id: "s1" });
+
+    (fake.toasts[0] as Toasted).action!.onClick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const after = fake.toasts[1] as Toasted;
+    expect(after.title).toBe("Nothing was undone. Failed to fetch");
+    expect(after.action).toBeDefined();
+  });
+});
+
+describe("Ctrl+Shift+Z after the Undo of a drag, through the hook", () => {
+  type Entry = { undo: () => Promise<void>; redo: () => Promise<void> };
+  const row = { status_id: "s0", parent_task_id: null, updated_at: "u0" };
+
+  async function undone() {
+    fake.toasts.length = 0;
+    fake.entries.length = 0;
+    fake.apply.mockReset();
+    fake.apply.mockResolvedValue({
+      plan_id: "pl",
+      moved: [{ id: "t1", moved_from: null }],
+      unchanged: [],
+      hidden: 0,
+    });
+    fake.undoPlan.mockResolvedValue({ left: [], hidden: 0 });
+    fake.task.mockResolvedValue(row);
+    const move = mount(() => useMilestoneMove(read, vi.fn(), vi.fn(async () => {}), vi.fn())).now();
+    await move(card, "m1");
+    const step = fake.entries[0] as Entry;
+    await step.undo();
+    return step;
+  }
+
+  it("sends the drop again with a new key", async () => {
+    const step = await undone();
+    await step.redo();
+    expect(fake.apply).toHaveBeenCalledTimes(2);
+    const keys = fake.apply.mock.calls.map((call) => call[0].idempotency_key);
+    expect(keys[1]).not.toBe(keys[0]);
+  });
+
+  it("writes nothing when somebody wrote on the task", async () => {
+    const step = await undone();
+    fake.task.mockResolvedValue({ ...row, parent_task_id: "m9", updated_at: "u7" });
+    await step.redo();
+    expect(fake.apply).toHaveBeenCalledTimes(1);
+    expect(fake.toasts.at(-1)?.title).toBe(
+      "Somebody changed “Paint” after the Undo, so it was not done again.",
+    );
   });
 });

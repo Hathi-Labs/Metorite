@@ -1105,7 +1105,8 @@ export function TimelineView({
                       : undefined
                   }
                   onOpen={milestoneView.open}
-                  partial={groupBy === "milestone" && milestoneView.more}
+                  // The timeline has its own read, with its own cap.
+                  partial={groupBy === "milestone" && truncated}
                   key={`band-${row.band.key}`}
                   band={row.band}
                   collapsed={row.collapsed}
@@ -1620,6 +1621,7 @@ function BandHeading({
             folded={collapsed}
             onToggle={onToggle}
             onOpen={onOpen}
+            more={Boolean(partial)}
           />
         </span>
       ) : (

@@ -1733,7 +1733,11 @@ UI_ACTIONS: dict[str, str] = {
     "projectsApi.previewMove": "move_task",
     "projectsApi.moveTasks": "move_task",
     # WS-39 EM-7: the drag to "No milestone" and the Undo of a milestone drag.
-    # move_task does both: parent_task_id takes a task id, or "none".
+    # PLANNED for the chat: EM-8 (Metorite task 7181). move_task reaches this
+    # route and puts a task under a parent. It can NOT clear a parent today, and
+    # EM-7 gives no chat tool a new act. The row names move_task because the
+    # fence has no other shape: UI_PLANNED and UI_EXEMPT take class X routes
+    # only.
     "projectsApi.moveUnder": "move_task",
     "projectsApi.mergeTasks": "merge_tasks",
     "projectsApi.bulkEdit": "bulk_update",

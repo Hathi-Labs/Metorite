@@ -80,6 +80,7 @@ export function MilestoneGroupTitle({
   onToggle,
   onOpen,
   withDate = true,
+  more,
 }: {
   head: MilestoneHead;
   count: number;
@@ -88,9 +89,12 @@ export function MilestoneGroupTitle({
   onToggle?: () => void;
   onOpen: (id: string) => void;
   withDate?: boolean;
+  /** A canvas with its own read says here whether its rows are short. */
+  more?: boolean;
 }) {
   // More can load: the count is of the loaded rows, and says so with "+".
-  const { more } = useMilestoneView();
+  const view = useMilestoneView();
+  const short = more ?? view.more;
   return (
     <span className="flex min-w-0 items-center gap-2" data-milestone-group={head.title}>
       {onToggle ? (
@@ -117,13 +121,13 @@ export function MilestoneGroupTitle({
       <span
         className="shrink-0 font-normal tabular-nums text-muted-foreground"
         title={
-          more
+          short
             ? `${count} loaded in ${head.title}. More tasks can load.`
             : `${count} task${count === 1 ? "" : "s"} in ${head.title}`
         }
       >
         {count}
-        {more ? "+" : ""}
+        {short ? "+" : ""}
       </span>
     </span>
   );

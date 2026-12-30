@@ -13,6 +13,7 @@ import { HIDDEN_MILESTONE, drawsAsRow } from "../lib/milestoneGroups";
 import { MilestoneGroupTitle } from "./MilestoneHeading";
 import { MilestoneViewProvider, type MilestoneView } from "./milestoneView";
 import { TaskBoard } from "./TaskBoard";
+import { TimelineView } from "./TimelineView";
 
 const STATUS = {
   id: "s1",
@@ -137,5 +138,44 @@ describe("the count of a milestone column while more tasks can load", () => {
     expect(board("milestone", "m", "none", true)).toContain(">1+<");
     expect(board("milestone", "m", "none")).not.toContain(">1+<");
     expect(board("status", "s1", "none", true)).not.toContain(">1+<");
+  });
+});
+
+// The timeline draws its own read, with its own cap. The page's "more" is about
+// other rows.
+describe("the count of a milestone band in the timeline", () => {
+  const head = {
+    id: "m", title: "Handover", due_at: null, state: null, closed: false, project_id: "p1",
+  };
+  const draw = (pageMore: boolean, truncated: boolean) =>
+    renderToStaticMarkup(
+      createElement(
+        MilestoneViewProvider,
+        { value: { ...view, heads: [head] as never, ids: new Set(["m"]), more: pageMore } },
+        createElement(TimelineView, {
+          tasks: [card],
+          links: [],
+          undated: 0,
+          truncated,
+          today: "2026-08-15",
+          shownFields: [],
+          onSelect: () => {},
+          onMove: () => {},
+          onLink: () => {},
+          onRefuse: () => {},
+          groupBy: "milestone",
+          groups: [{ key: "m", label: "Handover", tasks: [card] }],
+        } as never),
+      ),
+    );
+
+  it("has no + when the timeline read is whole, also if the list has more", () => {
+    expect(draw(true, false)).toContain("1 task in Handover");
+    expect(draw(true, false)).not.toContain("1+");
+  });
+
+  it("says that the number is short when the timeline read is cut", () => {
+    expect(draw(false, true)).toContain("1 loaded in Handover. More tasks can load.");
+    expect(draw(false, true)).toContain("1+");
   });
 });

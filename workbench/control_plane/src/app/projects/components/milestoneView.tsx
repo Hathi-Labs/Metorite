@@ -16,7 +16,13 @@ import { useUndo } from "@/components/UndoProvider";
 import { type TaskRow, type TaskTypeRow, projectsApi } from "../lib/api";
 import { optimisticDrop } from "../lib/board";
 import { type CascadeLane, completionAsk } from "../lib/cascadeAsk";
-import { type DropIo, type DropPlan, type DropResult, dropIntoMilestone } from "../lib/milestoneDrop";
+import {
+  type DropIo,
+  type DropPlan,
+  type DropResult,
+  type UndoAnswer,
+  dropIntoMilestone,
+} from "../lib/milestoneDrop";
 import { UNSET } from "../lib/grouping";
 import { type MilestoneHead, milestoneKey, optimisticMilestone, planHeads } from "../lib/milestoneGroups";
 import { movedText, undoToast } from "../lib/planView";
@@ -148,9 +154,12 @@ export function useMilestoneMove(
       const shape = JSON.stringify(body);
       const result = await projectsApi.applyPlan({ ...body, idempotency_key: heldKey(shape) });
       answeredPlan();
+      const mine = result.moved.find((m) => m.id === task.id);
       return {
         plan_id: result.plan_id,
         text: result.replayed ? replayText(target.title) : movedText(result, target.title),
+        from: mine?.moved_from?.id ?? null,
+        moved: result.moved.some((m) => m.id === task.id),
       };
     },
     undoPlan: async (planId) => {
@@ -177,18 +186,21 @@ export function useMilestoneMove(
       return;
     }
     let applied = true;
+    let redo: UndoAnswer["redo"];
     const entry = {
       label: `moved ${task.title}`,
+      // A fault throws: the step stays on the stack, and the member tries again.
       undo: async () => {
         if (!applied || !undo) return;
         const answer = await undo();
         applied = !answer.done;
+        redo = answer.redo;
         toast.show({ key, variant: answer.variant, title: answer.title });
         changed();
       },
       redo: async () => {
-        if (applied) return;
-        const again = await dropIntoMilestone(plan, io);
+        if (applied || !redo) return;
+        const again = await redo();
         undo = again.undo;
         applied = again.moved;
         toast.show({ key, ...again.message });
@@ -196,17 +208,15 @@ export function useMilestoneMove(
       },
     };
     undoApi.record(entry);
-    toast.show({
-      key,
-      ...result.message,
-      action: {
-        label: "Undo",
-        onClick: () =>
-          void undoApi
-            .undoEntry(entry)
-            .catch((err: Error) => void toast.show({ variant: "error", title: err.message })),
-      },
-    });
+    /** The toast's Undo. After a fault it is offered again. */
+    const action = {
+      label: "Undo",
+      onClick: (): void =>
+        void undoApi.undoEntry(entry).catch((err: Error) => {
+          toast.show({ key, variant: "error", title: err.message, action });
+        }),
+    };
+    toast.show({ key, ...result.message, action });
   };
 
   return async (task, target, patch = null) => {
@@ -236,6 +246,8 @@ export function useMilestoneMove(
       patch: patch && Object.keys(patch).length ? patch : null,
       includeSubtasks: open && extras ? await extras.ask(open, task.title) : undefined,
       statusName: (id) => statuses.find((s) => s.id === id)?.name ?? null,
+      titleOf: (id) => read.heads.find((h) => h.id === id)?.title ?? null,
+      projectOf: (id) => read.heads.find((h) => h.id === id)?.project_id ?? null,
     };
     setTasks((current) =>
       optimisticDrop(optimisticMilestone(current, task.id, head), task.id, patch),
