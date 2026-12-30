@@ -8,7 +8,7 @@ import type { PickedFile, Row, StudioDataDoor } from "@cc/ui/blocks";
 import {
   MAX_FILES, NO_VIEWER, afterPlan, allows, askedCode, boxOf, changeDone, changePlan, changedSince, clearBox, createdId, distinct, draftOf, draftProblems, earlyText, editFormOf, editProblems,
   engineerChoices, fitBoxes, followUpOf, followersOf, goneText, linesOf, movedOn, nameOf, newKey, newVisit, noBoxes, savePlan, searched, sentBefore, settle, settledBoxes,
-  staleNotice, startPanel, takes, todayOf, typedIn, viewerEmail, visitFormOf, visitRowOf, waitsForVisit, withLostFile,
+  newsOf, ownText, staleNotice, startPanel, takes, todayOf, typedIn, viewerEmail, visitFormOf, visitRowOf, waitsForVisit, withLostFile,
   type Action, type Author, type BoxId, type Boxes, type Checked, type Draft, type EditForm, type Notice, type Plan, type Sent, type Settled, type VisitForm, type VisitRow,
 } from "./data";
 import { VisitEditor } from "./editor";
@@ -559,7 +559,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     return lostFile;
   };
 
-  interface Write extends Omit<Checked, "before"> {
+  interface Write extends Omit<Checked, "before" | "me"> {
     /** The visit as the page read it, or null for a new one. */
     before: VisitForm | null;
     done: Notice;
@@ -601,7 +601,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const fresh = read.form;
     const again = sentBefore(sent.current.get(id) ?? [], w.plan);
     const ends = settleOpen(id, fresh, state === "unsure" ? w.plan : null);
-    const end = staleNotice({ ...w, before }, state, ends, fresh, again);
+    const end = staleNotice({ ...w, before, me: myEmail }, state, ends, fresh, again);
     const lostFile = showAfter(fresh, id, at, !end.held && (!!w.draft || end.keep));
     if (openRun.current === at) {
       setTried(null);
@@ -744,7 +744,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (!form) return;
     const action: Action = row.status === "planned" ? "go" : "arrive";
     if (form.status !== row.status || form.startsAt !== row.startsAt || form.engineer !== row.engineer || !allows(form, action)) {
-      setNotice({ tone: "error", title: [nameOf(form), "changed. Check it, then try again."].join(" "), text: "Somebody else changed this visit. Nothing is saved." });
+      setNotice({ tone: "error", title: [nameOf(form), "changed. Check it, then try again."].join(" "), text: [ownText(newsOf(row.lineCount, form, myEmail), null, form) || "Somebody else changed this visit.", "Nothing is saved."].join(" ") });
       return;
     }
     send(form, draftOf(noBoxes(), action, form), noBoxes(), true);

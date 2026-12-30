@@ -104,6 +104,7 @@ export interface Photo {
   label: string;
   item: string;
   by: string;
+  byEmail: string;
   at: string;
 }
 
@@ -201,7 +202,7 @@ function readingOf(row: RawRow): Reading {
 }
 
 function photoOf(row: RawRow): Photo {
-  return { id: str(row.id), position: whole(row.position), file: linkOf(row.photo), label: str(row.label), item: linkOf(row.item), by: str(row.author), at: sameTime(row.added_at) };
+  return { id: str(row.id), position: whole(row.position), file: linkOf(row.photo), label: str(row.label), item: linkOf(row.item), by: str(row.author), byEmail: str(row.author_email), at: sameTime(row.added_at) };
 }
 
 export function linesOf(rows: readonly RawRow[]): Line[] {
@@ -1009,8 +1010,9 @@ export function whoseChange(plan: Plan, fresh: SurveyForm): Whose {
 }
 
 /** What the line of a plan did, in words, after "Your earlier change is stored:". */
-export function lineText(plan: Plan): string {
-  const line = lineIn(plan);
+export const lineText = (plan: Plan): string => lineWords(lineIn(plan));
+
+function lineWords(line: Line): string {
   const note = line.note.replace(/\.$/, "");
   if (line.kind === "plan changed" || line.kind === "planned again") {
     return [line.day ? `the new day is ${dayText(line.day)}` : "", line.surveyorName ? `the surveyor is ${line.surveyorName}` : ""].filter(Boolean).join(" and ") || "the plan";
@@ -1021,6 +1023,33 @@ export function lineText(plan: Plan): string {
   return { planned: "it is planned", "details changed": "the details", "taken back": "it left the review", "sent back": "it is sent back", accepted: "it is accepted",
     "problem solved": "the problem is solved", "problem opened": "the problem is open again", cancelled: "it is cancelled" }[line.kind];
 }
+
+/** Who changed a survey after the page read it. `own`: the lines of this member, the oldest first. `others`: somebody else has a line too, or the page cannot read each new line. */
+export interface News {
+  own: Line[];
+  others: boolean;
+}
+
+/** The lines that came after the `count` lines of the page. A page that was loaded again does not know its writes of before, so only the email on a line tells whose it is. */
+export function newsOf(count: number, fresh: SurveyForm, me: string): News {
+  const all = fresh.lines.filter((l) => l.position > count);
+  const own = all.filter((l) => !!me && l.authorEmail.toLowerCase() === me).reverse();
+  return { own, others: own.length < all.length || all.length < lineCount(fresh) - count };
+}
+
+/** The own change of the member that a page did not know, with what it holds, or "" when there is none. `before`: the survey as the page read it, or null when it read a row only. */
+export function ownText({ own, others }: News, before: SurveyForm | null, fresh: SurveyForm, me: string): string {
+  if (!own.length) return "";
+  const added = <T extends { id: string; byEmail: string }>(old: readonly T[], now: readonly T[]) => now.filter((x) => x.byEmail.toLowerCase() === me && !old.some((o) => o.id === x.id));
+  // The history names each answer, each correction and each row that went out. A new measurement and a new photo stand in their own rows only.
+  const holds = !before ? [] : [
+    ...added(before.readings, fresh.readings).map((r) => `${r.label} ${sizeText(r)}`), ...own.flatMap((l) => (WORK_KINDS.includes(l.kind) ? l.before.split("\n") : [])),
+    ...added(before.photos, fresh.photos).map((p) => (p.label ? `photo ${p.label}` : "a photo")),
+  ].filter(Boolean).map((t) => cut(t, 80));
+  return words(`You changed this survey after this page read it, and that change is stored: ${names(own.map(lineWords))}.`, holds.length ? `It holds: ${names(holds, 6)}.` : "",
+    others ? "Somebody else changed it too." : "");
+}
+const WORK_KINDS: readonly LineKind[] = ["started", "work saved", "finished"];
 
 export interface Sent {
   plan: Plan;
@@ -1127,6 +1156,8 @@ export interface Checked {
   draft?: Draft;
   /** All boxes of the page at the click. A change has them, and an edit has none. */
   boxes?: Boxes;
+  /** The email of the member at the page. */
+  me: string;
 }
 
 export interface Stale {
@@ -1146,9 +1177,10 @@ const NO_EDIT = "It takes no edit now, so your typed edits are not kept.";
 
 /**
  * A save takes the place of the change of another member, so the page names what both changed, with their value. `mine`: the
- * earlier changes of this member that are stored. They are no news, so the page compares with the survey after them.
+ * earlier changes of this member that are stored. They are no news, so the page compares with the survey after them. `news`:
+ * the page never blames somebody else for a change of this member that it did not know.
  */
-export function workMoved(read: SurveyForm, work: Work, fresh: SurveyForm, mine: readonly Sent[] = []): string {
+export function workMoved(read: SurveyForm, work: Work, fresh: SurveyForm, mine: readonly Sent[] = [], news: News = { own: [], others: true }): string {
   const before = mine.reduce((v, one) => afterPlan(v, one.plan), read);
   // A row that `mine` added has no id of the store in `before`, so its words or its file find it.
   const both = <T extends { id: string }>(ids: readonly string[], old: readonly T[], now: readonly T[], text: (x: T) => string, twin: (a: T, b: T) => boolean = () => false): string[] => ids.flatMap((id) => {
@@ -1167,7 +1199,10 @@ export function workMoved(read: SurveyForm, work: Work, fresh: SurveyForm, mine:
     ...both([...Object.keys(work.fixes), ...work.drops], before.readings, fresh.readings, (r) => `${r.label}, now ${sizeText(r)}`),
     ...both([...Object.keys(work.photoFixes), ...work.photoDrops], before.photos, fresh.photos, (p) => `a photo, now ${[p.label, fresh.checks.find((c) => c.id === p.item)?.label].filter(Boolean).join(", ") || "with no words"}`, (a, b) => a.file === b.file),
   ];
-  return all.length ? `Somebody else also changed this: ${names(all, 10)}. Yours takes the place of theirs when you save.${takes(fresh, "work") ? " Press Undo to keep theirs." : ""}` : "";
+  if (!all.length) return "";
+  const undo = takes(fresh, "work");
+  return news.own.length ? `${news.others ? "You or somebody else" : "You"} also changed this: ${names(all, 10)}. What is on this page takes its place when you save.${undo ? " Press Undo to keep the stored one." : ""}`
+    : `Somebody else also changed this: ${names(all, 10)}. Yours takes the place of theirs when you save.${undo ? " Press Undo to keep theirs." : ""}`;
 }
 
 /** What went out and is stored, and the member took it out of the page before the answer came. And a sent photo that is gone again. */
@@ -1206,7 +1241,10 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
     : hidden ? `Look in the history for this change: ${hidden}.` : typed ? KEPT : ends.mine.length ? "It does not go out twice." : "";
   const open = ends.own === "absent" || ends.absent.length > 0;
   const already = draft && AFTER[draft.action] === fresh.status && fresh.status !== w.before.status ? "It has this status already." : "";
+  const news = newsOf(lineCount(w.before), fresh, w.me);
+  const own = ownText(news, w.before, fresh, w.me);
   const why = earlyText({ mine: ends.mine, other: draft ? [] : ends.other })
+    || (own && !ends.unknown.length && ends.own !== "unknown" ? words(own, open ? "The page does not find your last change yet." : "This press saved nothing.", draft && typed ? "Look at it first, so you do not save the same thing twice." : "") : "")
     || (draft && (state === "refused" || ends.own === "other" || ends.other.length) ? "Another change came first. Your change is not saved."
       : open ? `Somebody else changed this survey, and the page does not find your ${ends.own === "absent" ? "change yet." : `earlier change yet: ${lineText(ends.absent[0].plan)}.`}`
         : ends.unknown.length || ends.own === "unknown" ? SHOWN_NOW
@@ -1216,7 +1254,7 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
     title: ends.own === "absent" ? `${w.what} may not be saved`
       // "Try again" would ask for a second change where one is stored.
       : ends.mine.length ? `Check ${name}` : `${name} changed. Check it, then try again.`,
-    text: words(why, already || now, keptText, workMoved(w.before, left.work, fresh, ends.mine), apart, gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
+    text: words(why, already || now, keptText, workMoved(w.before, left.work, fresh, ends.mine, ends.mine.length ? undefined : news), apart, gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
   } };
 }
 

@@ -18,6 +18,7 @@ export interface TestKit {
 }
 
 const NOW = typedTime("2026-12-23T10:00")!;
+const ME = "asha@example.in";
 const TODAY = "2026-12-23";
 const START = isoTime(typedTime("2026-12-23T11:00")!);
 const BY = { name: "Asha Kulkarni", email: "Asha@Example.in", now: NOW };
@@ -194,7 +195,7 @@ export default function tests({ test, expect }: TestKit): void {
     const removed: typeof landed = { ...landed, photos: [], lineCount: landed.lineCount + 1 };
     const say = (b: Boxes, fresh: typeof landed) => {
       const next = draftOf(b, "finish", v);
-      return staleNotice({ plan: changePlan(v, next, BY)!, what: "x", before: v, draft: next, boxes: b }, "before", settle([sent], fresh, null), fresh, false).notice.text ?? "";
+      return staleNotice({ plan: changePlan(v, next, BY)!, what: "x", before: v, me: ME, draft: next, boxes: b }, "before", settle([sent], fresh, null), fresh, false).notice.text ?? "";
     };
     const more = boxes({ report: { work: "Half and more", added: [a, { key: "b", id: "file-2", name: "b.png" }] } });
     const rest = settledBoxes(more, v, removed, settle([sent], removed, null).clear);
@@ -229,7 +230,7 @@ export default function tests({ test, expect }: TestKit): void {
     const landed = { ...afterPlan(v, sent.plan) };
     const more = boxes({ report: { work: "Half and more" } });
     const draft = draftOf(more, "finish", v);
-    const w = { plan: changePlan(v, draft, BY)!, what: "x", before: v, draft, boxes: more };
+    const w = { plan: changePlan(v, draft, BY)!, what: "x", before: v, me: ME, draft, boxes: more };
     const text = staleNotice(w, "before", settle([sent], landed, null), landed, false).notice.text ?? "";
     expect([text.includes("Your earlier change is stored"), text.includes("Somebody else")]).toEqual([true, false]);
     const theirs = { ...landed, workDone: "Theirs", lineCount: landed.lineCount + 1 };
@@ -241,7 +242,7 @@ export default function tests({ test, expect }: TestKit): void {
     const missed = visit({ status: "missed", why: "x" });
     const draft = draftOf(boxes({ plan: { when: "2026-12-24T09:00" } }), "plan", missed);
     const fresh = visit({ status: "planned", line_count: 2, starts_at: isoTime(typedTime("2026-12-25T15:00")!) });
-    const w = { plan: changePlan(missed, draft, BY)!, what: "x", before: missed, draft, boxes: boxes({ plan: { when: "2026-12-24T09:00" } }) };
+    const w = { plan: changePlan(missed, draft, BY)!, what: "x", before: missed, me: ME, draft, boxes: boxes({ plan: { when: "2026-12-24T09:00" } }) };
     const text = staleNotice(w, "refused", settle([], fresh, null), fresh, false).notice.text ?? "";
     expect([text.includes("25 Dec 2026, 15:00"), text.includes("already")]).toEqual([true, false]);
   });
@@ -256,9 +257,9 @@ export default function tests({ test, expect }: TestKit): void {
     const v = visit();
     const plan = planOf(v, "go")!;
     const landed = visitFormOf(record({ status: "on the way", line_count: 2 }), linesOf([line(1), { id: "l2", ...lineIn(plan) }]));
-    const other = visitFormOf(record({ status: "cancelled", why: "Fixed", line_count: 2 }), linesOf([line(1), line(2, { kind: "cancelled", status: "cancelled", note: "Fixed" })]));
+    const other = visitFormOf(record({ status: "cancelled", why: "Fixed", line_count: 2 }), linesOf([line(1), line(2, { kind: "cancelled", status: "cancelled", note: "Fixed", author_email: "ben@example.in" })]));
     expect([whoseChange(plan, landed), whoseChange(plan, other), whoseChange(plan, v)]).toEqual(["mine", "other", "absent"]);
-    const w = { plan, what: "The change to V-7K3QD, Lotus Packaging", before: v, draft: draftOf(noBoxes(), "go", v), boxes: noBoxes() };
+    const w = { plan, what: "The change to V-7K3QD, Lotus Packaging", before: v, me: ME, draft: draftOf(noBoxes(), "go", v), boxes: noBoxes() };
     const say = (fresh: VisitForm, state: "before" | "unsure" | "refused", just: Plan | null = plan) => staleNotice(w, state, settle([{ plan, draft: w.draft }], fresh, just), fresh, false);
     expect([say(landed, "unsure").held, say(landed, "unsure").notice.title]).toEqual([true, "Your change to V-7K3QD, Lotus Packaging is stored"]);
     expect(say(other, "unsure").notice).toEqual({ tone: "error", title: "V-7K3QD, Lotus Packaging changed. Check it, then try again.", text: "Another change came first. Your change is not saved. The status is Cancelled." });
@@ -270,10 +271,31 @@ export default function tests({ test, expect }: TestKit): void {
     const b = boxes({ report: { work: "Mine" } });
     const fresh = onSite({ work_done: "Theirs", line_count: 2 });
     const draft = draftOf(b, "finish", v);
-    const w = { plan: changePlan(v, draft, BY)!, what: "x", before: v, draft, boxes: b };
+    const w = { plan: changePlan(v, draft, BY)!, what: "x", before: v, me: ME, draft, boxes: b };
     const end = staleNotice(w, "before", settle([], fresh, null), fresh, false);
     expect(end.notice.text).toBe("Somebody else changed this visit after you opened it. Nothing is saved. The status is On site. What you typed is still here. Somebody else also changed this part of the report: What was done. Your words take the place of theirs when you save.");
     expect(settledBoxes(b, v, fresh, []).report.work).toBe("Mine");
+  });
+
+  // The fault of task 6940. The save of before a reload landed, and the page knows nothing of it. Mutation: read `own` as empty.
+  test("an own save that the page did not know is named as the change of the member, with what is stored", () => {
+    const v = onSite();
+    const b = boxes({ report: { work: "New belt" } });
+    const draft = draftOf(b, "draft", v);
+    const plan = changePlan(v, draft, BY)!;
+    const said = (fresh: VisitForm, me = ME) => staleNotice({ plan, what: "x", before: v, me, draft, boxes: b }, "before", settle([], fresh, null), fresh, false).notice.text ?? "";
+    const ben = { name: "Ben", email: "ben@example.in", now: NOW };
+    const half = boxes({ report: { work: "Half." } });
+    const mine = afterPlan(v, planOf(v, "draft", half)!);
+    const own = "You changed this visit after this page read it, and that change is stored: the draft of the report. It holds: What was done: Half. This press saved nothing. Look at it first";
+    expect([said(mine).startsWith(own), said(mine).includes("You also changed this part of the report: What was done."), said(mine).includes("Somebody else")]).toEqual([true, true, false]);
+    const theirs = afterPlan(v, planOf(v, "draft", half, ben)!);
+    expect([said(theirs).startsWith("Somebody else changed this visit after you opened it. Nothing is saved."), said(theirs).includes("You ")]).toEqual([true, false]);
+    expect(said(mine, "").startsWith("Somebody else changed this visit")).toBe(true);
+    const two = said(afterPlan(mine, planOf(mine, "draft", boxes({ report: { parts: "Belt" } }), ben)!));
+    expect([two.startsWith("You changed this visit"), two.includes("Somebody else changed it too."), two.includes("It holds")]).toEqual([true, true, false]);
+    // An edit of the details has no line, so the page does not say whose it is.
+    expect(said({ ...v, phone: "1" }).startsWith("The details of this visit changed after you opened it, by you in another place or by somebody else. Nothing is saved.")).toBe(true);
   });
 
   test("the page sees each change of another member, and knows the words of a refusal", () => {
