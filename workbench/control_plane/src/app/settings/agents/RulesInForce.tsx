@@ -9,9 +9,19 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import Badge from "@/components/ui/Badge";
+import MarkdownImage from "@/components/MarkdownImage";
 import { MARKDOWN_COMPONENTS } from "@/components/markdownComponents";
+import { markdownUrlTransform } from "@/lib/markdownMedia";
 
 import { ruleFrom, withoutTitle, type EffectiveRules } from "./guidance";
+
+/** A rule is text of a member. So a remote picture loads only on a click, as in each other renderer. */
+const COMPONENTS = {
+  ...MARKDOWN_COMPONENTS,
+  img: ({ src, alt, title }: { src?: string | Blob; alt?: string; title?: string }) => (
+    <MarkdownImage src={src} alt={alt} title={title} className="my-1 max-h-48 max-w-full rounded border border-border/50 object-contain" />
+  ),
+};
 
 export function RulesInForce({ rules, product }: { rules: EffectiveRules; product: string }) {
   const { blocks, dropped } = rules;
@@ -36,8 +46,8 @@ export function RulesInForce({ rules, product }: { rules: EffectiveRules; produc
             <div className="break-words text-xs text-foreground">
               <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
-                components={MARKDOWN_COMPONENTS}
-                disallowedElements={["img"]}
+                components={COMPONENTS}
+                urlTransform={markdownUrlTransform}
               >
                 {b.level === "default" ? withoutTitle(b.body) : b.body}
               </ReactMarkdown>
