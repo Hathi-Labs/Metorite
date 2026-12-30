@@ -630,7 +630,7 @@ the task or the project. §3.8a owns the change log, which stays for one year af
 
 | Part | Today | Missing |
 |---|---|---|
-| Project history | `create_node`, `patch_node`, `move_node`, convert, archive and the Share routes write project rows to `pm_activities` | No route lists them. The task timeline reads rows of one task only |
+| Project history | `create_node`, `patch_node`, `move_node`, convert, archive and the Share routes write project rows to `pm_activities` | LOG-1 lists them behind its flag (2026-12-30). Before it, no route did |
 | A delete | `pm_activities` goes with its task or project (`ON DELETE CASCADE`). `delete_node` (`tree.py`) and `delete_task_in` (`tasks.py`) write no row | Who deleted it, and what it held |
 | The tombstone | `pm_task_tombstones` keeps the task id, the number and the time | `deleted_by` is always empty. Migration 168 reads `app.actor`, and nothing sets it |
 | Tags | `bulk.py` and the rename, merge and delete of `tags.py` change `pm_tasks.tags` with no row | Each changed task |
@@ -747,7 +747,7 @@ After LOG-2, migration 168 fills `pm_task_tombstones.deleted_by` for new deletes
 
 All three are reads, so no write contract exists. A call of an outside agent or of a dispatched run gets 404 on the two lookup routes. The one reader of the table is `routes/projects/change_log.py` (new).
 
-**The chat twin.** `project_history` (LOG-1) and `find_deleted_work` (LOG-6) are class A tools with a row in `acb_common/app_manifests/projects.py`. The routes decide who may read. Both are class X at the MCP door, because nobody asked for them there. Names and text go to the model as `untrusted_text`.
+**The chat twin.** `project_history` (LOG-1) and `find_deleted_work` (LOG-6) are class A tools with a row in `acb_common/app_manifests/projects.py`. The routes decide who may read. Neither is open at the MCP door (`off_door`), because nobody asked for them there. Names and text go to the model as `untrusted_text`.
 
 **The flags.** `PROJECTS_HISTORY_ORGS` opens step 1. `PROJECTS_DELETED_LOOKUP_ORGS` opens the lookup. Both are empty by default, and both reload with no restart. The project flag of the router still applies.
 
