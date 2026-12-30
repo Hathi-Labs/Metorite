@@ -377,6 +377,7 @@ _READERS = {
     "GRAPH_REVIEW_ORGS": ("gateway.kb_entities.graph", "review_allowed"),
     "GRAPH_SEARCH_ORGS": ("gateway.kb_entities.graph", "search_allowed"),
     "GRAPH_STUDIO_ORGS": ("gateway.kb_entities.graph", "studio_allowed"),
+    "ITEM_CHAT_ORGS": ("gateway.routes.shell.item_chat", "item_chat_allowed"),
     "MAPS_ORGS": ("acb_common.maps_flag", "maps_on"),
     "MAPS_PLACE_ORGS": ("acb_common.maps_flag", "place_on"),
     "MCP_URL_MASK_ONLY_ORGS": ("gateway.connections.mcp", "mcp_url_mask_only_listed"),
@@ -443,6 +444,7 @@ _READERS = {
     "TEAM_CHATS_VOICE_ORGS": ("gateway.team_channels.flags", "team_chats_voice_allowed"),
     "TRIAGE_VERDICT_ORGS": ("gateway.routes.projects.flags", "triage_verdict_allowed"),
     "USAGE_PRESENCE_ORGS": ("gateway.usage_presence", "presence_allowed"),
+    "WAITING_CHAT_ORGS": ("acb_skills.home_tools", "waiting_view_on"),
     "WAIT_SHARE_ORGS": ("gateway.wait_share_flag", "wait_share_allowed"),
     "WHATSAPP_BOTS_ORGS": ("gateway.routes.whatsapp.org_events", "bots_enabled"),
     "WHATSAPP_CHANNEL_EVENTS_ORGS": (
@@ -455,6 +457,7 @@ _READERS = {
         "gateway.routes.whatsapp_channel.flags", "group_readback_on",
     ),
     "WHATSAPP_REAUTH_ORGS": ("gateway.routes.whatsapp.reauth", "reauth_enabled"),
+    "WORKFLOW_HTTP_ALLOWLIST_ORGS": ("gateway.routes.workflows.core", "http_allowlist_on"),
     "WORKFLOW_STOP_ORGS": ("gateway.routes.workflows.stop_flag", "stop_on"),
     "WORKFLOW_STUDIO_GATE_ORGS": ("gateway.routes.workflows.core", "author_gate_on"),
     "WORKFLOW_STUDIO_WRITE_ORGS": ("gateway.routes.workflows.core", "studio_write_on"),

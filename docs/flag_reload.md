@@ -1919,6 +1919,12 @@ Its one reader is `gateway.routes.admin._common.integration_access_allowed`.
 Each request asks it, so a reload applies at once. The flip waits for the
 owner preview, and it stays OWNER-GATE (`enforcement-flip`).
 
+`ITEM_CHAT_ORGS` opens the one chat of a My Day item
+(`proactive_reach.md` §19.1, NDG-3). Empty, the default, is off, and
+`POST /shell/feed/open-chat` answers 404. Its one reader is
+`gateway.routes.shell.item_chat.item_chat_allowed`. A reload applies a change.
+The flip stays OWNER-GATE (`enforcement-flip`).
+
 `LINK_CONNECTOR_ORGS` opens the pairing of a local connector
 (`integrations_console.md` §3.8.4, LNK-2). Off for an org, the approve form of
 the console answers 404 for its admins. With the list empty, the two public
@@ -3401,6 +3407,16 @@ an explicit org entry opens an org. The one reader is
 `gateway.studio.packages_store.tool_share_open`. A reload applies a change.
 The flip is OWNER-ONLY (gate SBX-G7).
 
+`WAITING_CHAT_ORGS` lets `home_read` serve the view `waiting` in the chat of each
+listed org (`waiting_on_me.md` §8, AP-10b, task 2227). The view reads what waits
+on the member, and it writes nothing. `*` lists every org, and the default is
+empty. It also needs `HOME_TOOLS_ORGS`. The route needs `WAITING_ORGS`, and
+without it the view says that waits are not on.
+
+Its one reader is
+`acb_skills.home_tools.waiting_view_on`, and a reload applies at the next call.
+The owner approves the flip (D218).
+
 `WAITING_ORGS` opens `GET /shell/waiting` and `GET /shell/waiting/count`
 (`waiting_on_me.md` §7.3). Its one reader is
 `gateway.routes.shell.waiting.waiting_allowed`. A reload applies a change. The
@@ -3444,6 +3460,15 @@ Its one reader is `gateway.routes.whatsapp.reauth.reauth_enabled`, and only the
 gateway reads it, so the env file of the edge does not need it. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`), after the owner
 preview of WA-C4b.
+
+`WORKFLOW_HTTP_ALLOWLIST_ORGS` restricts the workflow step `http.request` to the
+allowed hosts of the org (`workflows_app.md` §16.6, FO-62, task 4476). For each
+listed org, a call to a host off the list fails with a reason. An empty list
+refuses each host, so an admin fills the list before the flip. `*` lists every
+org, and the default is empty. Empty lets a step call any public host. While the
+flag lists any org, a call with no org is refused. Its one reader is
+`gateway.routes.workflows.core.http_allowlist_on`, and each call asks it. A
+reload applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `WORKFLOW_STOP_ORGS` lets a disable stop a workflow run that is running
 (`ai_studio_rows/J3c.md`, slice J3c-1). For each listed org, the engine starts

@@ -61,6 +61,12 @@ export interface ChatSession {
    */
   isBrief?: boolean;
   /**
+   * WS-59 NDG-3: the chat of a My Day item (`proactive_reach.md` §19.1). The
+   * server sends the key only for such a chat. The lists leave the chat out
+   * until the member writes in it (`isQuietItemChat`).
+   */
+  isItemChat?: boolean;
+  /**
    * D99 (migration 254): when the member archived the chat, or null. An
    * archived chat stays, and the assistant lists it under "Archived".
    */
@@ -1171,6 +1177,7 @@ export async function fetchAndMergeSessionsFromDb(): Promise<ChatSession[]> {
       participantCount?: number;
       hasUserMessage?: boolean;
       isBrief?: boolean;
+      isItemChat?: boolean;
       archivedAt?: string | null;
       continuedFrom?: ChatSession["continuedFrom"];
       pinnedAt?: string | null;
@@ -1201,6 +1208,7 @@ export async function fetchAndMergeSessionsFromDb(): Promise<ChatSession[]> {
       if (r.hasUserMessage !== undefined) s.hasUserMessage = s.hasUserMessage || r.hasUserMessage;
       // Task 3564: the server alone knows the brief mark, so its answer wins.
       if (r.isBrief !== undefined) s.isBrief = r.isBrief;
+      if (r.isItemChat !== undefined) s.isItemChat = r.isItemChat;
       // D99: an archive and a name made on another device reach this one.
       // The server keeps both, so its answer wins here. The name only with
       // the chat bar on: off, the merge keeps every local title, as before.
@@ -1250,6 +1258,7 @@ export async function fetchAndMergeSessionsFromDb(): Promise<ChatSession[]> {
           participantCount: r.participantCount,
           hasUserMessage: r.hasUserMessage,
           isBrief: r.isBrief,
+          isItemChat: r.isItemChat,
           archivedAt: r.archivedAt ?? null,
           continuedFrom: r.continuedFrom ?? null,
           pinnedAt: r.pinnedAt ?? null,

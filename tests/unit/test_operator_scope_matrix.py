@@ -40,6 +40,7 @@ _NAMES_A_CUSTOMER = re.compile(
 GLOBAL_WITH_A_SLUG = {
     ("POST", "/orgs/provision"): "it makes the customer, so no customer exists yet",
     ("PATCH", "/operators/{operator_id}/scope"): "only a super admin, who holds all customers",
+    ("POST", "/registry/members/domain-join"): "only a box asks, and it refuses each operator",
     ("POST", "/orgs/clean-start"): "an act for the whole fleet, with a list of customers",
 }
 
@@ -50,6 +51,7 @@ OWN_REFUSAL = {
     ("POST", "/registry/orgs"): "400: only a box asks",
     ("POST", "/registry/providers/health"): "400: only a box asks",
     ("POST", "/registry/serving/stops"): "400: only a box asks",
+    ("POST", "/registry/members/domain-join"): "403: only a box asks",
 }
 
 _LIMITED = {"list", "total", "global"}
