@@ -1,0 +1,127 @@
+// ── What a pasted slice can set (task 7378, GHSA-c8x8-7fp4-3x9w) ───────────
+//
+// A copy from a ProseMirror editor writes `data-pm-slice` into the HTML. Its
+// context names wrapper nodes and their attributes, and a paste builds those
+// nodes without the paste rules of the schema. Anybody can write that HTML.
+//
+// prosemirror-view 1.42.3 checks those attributes, but only an attribute that
+// declares a `validate`. No extension here or in Tiptap declares one. So this
+// file gives each attribute of each built schema a type rule, by name.
+// `pasteGuard.test.ts` fails when a new attribute has no rule.
+//
+// ⚠️ A rule checks the TYPE and never the meaning. A rule that refuses a value
+// of a stored page would open that page as empty, because Tiptap drops content
+// that fails. So each rule takes null, and a text rule takes each plain value
+// (Tiptap reads `alt="2024"` as the number 2024).
+//
+// Pure: no DOM at import.
+
+import { Extension } from "@tiptap/core";
+import type { Schema, Slice } from "@tiptap/pm/model";
+import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
+
+type Rule = (value: unknown) => void;
+
+const rule = (kind: string, ok: (v: unknown) => boolean): Rule => (value) => {
+  if (value === undefined || value === null || ok(value)) return;
+  throw new RangeError(`Expected ${kind}`);
+};
+
+const text = rule("a text value", (v) => ["string", "number", "boolean"].includes(typeof v));
+const num = rule("a number", (v) => typeof v === "number" || (typeof v === "string" && /^-?\d+$/.test(v)));
+const flag = rule("a yes or no value", (v) => typeof v === "boolean" || v === "true" || v === "false" || v === "");
+const widths = rule("a list of widths", (v) =>
+  Array.isArray(v) && v.every((w) => w === null || typeof w === "number"));
+
+/** The rule of each attribute name of the editors of this app. */
+export const ATTRIBUTE_RULES: Record<string, Rule> = {
+  align: text, alt: text, background: text, backgroundColor: text, bullet: text, class: text,
+  color: text, date: text, delimiter: text, fontFamily: text, fontSize: text, height: text,
+  href: text, label: text, language: text, lineHeight: text, marker: text, order: text,
+  raw: text, rel: text, src: text, target: text, text, textAlign: text, title: text,
+  tone: text, type: text, width: text,
+  colspan: num, level: num, rowspan: num, start: num,
+  checked: flag, loose: flag, open: flag,
+  colwidth: widths,
+};
+
+type Checked = { checkAttrs: (values: unknown) => void };
+
+/** `checkAttrs` is what a paste and `fromJSON` call. The types leave it out. */
+export const checked = (type: unknown): Checked => type as Checked;
+
+/** Give each attribute of this schema its rule. */
+export function guardSchema(schema: Schema): void {
+  for (const type of [...Object.values(schema.nodes), ...Object.values(schema.marks)]) {
+    const attrs = (type as unknown as { attrs?: Record<string, { validate?: Rule }> }).attrs ?? {};
+    for (const [name, attr] of Object.entries(attrs)) {
+      if (Object.hasOwn(ATTRIBUTE_RULES, name)) attr.validate = ATTRIBUTE_RULES[name];
+    }
+  }
+  // A copy of a node with only default attributes writes `null` for them in the
+  // context. ProseMirror 1.42.3 reads `null[name]` when a rule exists, fails,
+  // and drops the wrapper. So a copy from our own list would lose its list.
+  for (const type of Object.values(schema.nodes).map(checked)) {
+    const check = type.checkAttrs.bind(type);
+    type.checkAttrs = (values) => check(values ?? {});
+  }
+}
+
+/**
+ * True when the insert leaves a document that the schema accepts. A refused
+ * wrapper can leave a half-built slice, and the insert of it throws inside
+ * prosemirror-transform, or it makes a document that no rule allows.
+ */
+function fits(state: EditorState, insert: (tr: Transaction) => Transaction): boolean {
+  const valid = (doc: EditorState["doc"]) => {
+    try { doc.check(); return true; } catch { return false; }
+  };
+  try {
+    const next = insert(state.tr).doc;
+    return valid(next) || !valid(state.doc);
+  } catch {
+    return false;
+  }
+}
+
+/** `null` is the one context that makes ProseMirror itself throw. */
+const NULL_CONTEXT = /(data-pm-slice=(["'])\d+ \d+(?: -\d+)?) null\2/g;
+
+export const pasteGuardKey = new PluginKey("pasteGuard");
+
+export function pasteGuardPlugin(): Plugin {
+  return new Plugin({
+    key: pasteGuardKey,
+    props: {
+      transformPastedHTML: (html: string) => html.replace(NULL_CONTEXT, "$1 []$2"),
+      // A refused paste falls back to the plain text, or does nothing.
+      handlePaste: (view, event, slice: Slice) => {
+        if (fits(view.state, (tr) => tr.replaceSelection(slice))) return false;
+        const plain = event?.clipboardData?.getData("text/plain");
+        // `pasteText` comes back here with an empty event, so it cannot loop.
+        if (plain) view.pasteText(plain);
+        return true;
+      },
+      handleDrop: (view, event, slice: Slice) => {
+        const at = view.posAtCoords({ left: event.clientX, top: event.clientY });
+        return at ? !fits(view.state, (tr) => tr.replaceRange(at.pos, at.pos, slice)) : false;
+      },
+    },
+  });
+}
+
+/**
+ * The one extension that each editor of this app adds. Its priority is the
+ * lowest, so each handler of a table, a link or an upload goes first, and this
+ * one sees only the insert that ProseMirror itself would make.
+ */
+export const PasteGuard = Extension.create({
+  name: "pasteGuard",
+  priority: 1,
+  onBeforeCreate() {
+    guardSchema(this.editor.schema);
+  },
+  addProseMirrorPlugins() {
+    return [pasteGuardPlugin()];
+  },
+});

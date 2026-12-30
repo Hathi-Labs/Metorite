@@ -63,6 +63,7 @@ import { personChipId } from "./people";
 import { storedFormExtensions, type StoredFormViews } from "./storedForms";
 import { withHtmlTable } from "./htmlTable";
 import { withAlign } from "./textAlign";
+import { PasteGuard } from "@/lib/editor/pasteGuard";
 
 export { escapeLineStart, markdownDestination } from "./inline";
 
@@ -897,6 +898,8 @@ export function knowledgeExtensions(opts: KnowledgeSchemaOptions = {}): AnyExten
     Entities,
     // KB-2p: after the raw HTML nodes, so each exact shape wins (`storedForms.ts`).
     ...storedFormExtensions(views),
+    // Task 7378: a pasted slice sets no attribute of a wrong type.
+    PasteGuard,
   ];
   if (opts.placeholder) {
     list.push(
