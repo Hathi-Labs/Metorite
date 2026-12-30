@@ -244,6 +244,21 @@ async def tell_me(org: str, member: str, *, source: str, title: str,
     return None if row is None else str(row[0])
 
 
+_HREF_OF_SQL = (
+    "SELECT r.href FROM reach_requests r "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND r.member_email = :m "
+    "AND r.id::text = :id"
+)
+
+
+async def href_of(org: str, member: str, signal_id: str) -> str | None:
+    """The link that a request recorded, for its own member only (WN-4)."""
+    async with tenant_session(org) as db:
+        return (await db.execute(text(_HREF_OF_SQL), {
+            "m": member.strip().lower(),
+            "id": signal_id.removeprefix(SIGNAL_PREFIX)})).scalar()
+
+
 async def reach_status(org: str | None, member: str | None) -> tuple[bool, bool]:
     """``(available, linked)`` of "Tell me on WhatsApp" for *member* in *org*.
 

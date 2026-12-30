@@ -14,7 +14,7 @@
 
 > **Dated 2026-12-27, the months count from the day of the choice (EM-T6g part A, task 6929, and task 6934).** Merged 2026-12-27 (PR 5220). No flag of its own and no migration. An import that is not finished reads down to the start that the member chose, also after a long pause (§10.4.7, D-EM-83, owner answer `61e5f429`). It amends D-EM-10.
 
-> **Dated 2026-12-27, two settings saves of a mailbox keep both changes (task 6954, §13.9.4a, D-EM-87).** BUILT, NOT MERGED, on branch `miq-6954-settings-saves`. No flag and no migration. Each save names the settings that it changes.
+> **Dated 2026-12-27, two settings saves of a mailbox keep both changes (task 6954, §13.9.4a, D-EM-87).** MERGED (#5253). The follow-up of task 7197 is BUILT, NOT MERGED, on branch `miq-7197-settings-order`. No flag and no migration. Each save names the settings that it changes.
 
 > **Dated 2026-12-27, a pause of more than 180 days loses no new mail (EM-T6i, task 6937).** BUILT, NOT MERGED, on branch `miq-6937-long-pause`. No flag and no migration. After a pause, the sweep goes back to the last good sync, 730 days at most (§10.4.7, D-EM-86). Mail that is older than the window starts no rule. A Stop of an extend keeps the held mail in the window (§14.4.5b).
 
@@ -20266,7 +20266,8 @@ week?", and the answer names the same rows and the same sum.
 
 #### 13.9.4a The settings saves of a mailbox (task 6954, D-EM-87)
 
-**Status.** BUILT, NOT MERGED, on branch `miq-6954-settings-saves` (2026-12-27). No flag and no migration.
+**Status.** MERGED (#5253, task 6954). The follow-up of task 7197 is BUILT, NOT MERGED, on branch
+`miq-7197-settings-order`. No flag and no migration.
 
 **The fault.** `PUT /email/assistant/settings` stores the whole body, and each client sends back the
 body that it read. So two saves at the same time can undo each other.
@@ -20291,6 +20292,8 @@ body that it read. So two saves at the same time can undo each other.
 - The page takes from an answer only the named settings and the read-only fields that follow them.
 - The page uses an answer only for the mailbox that it came from. No queue holds a save.
 - After a refused save, the page reads the settings again, and shows the value of the server.
+- That read waits for the earlier saves of the same setting, which the server can still write (task 7197).
+- A save of the digest dialog takes the same order as a save of the tab (task 7197).
 - For an error with no status or a 5xx, the page says "We could not confirm the change. Load the page again."
 - A form that stays open names again what it could not confirm. A generated writing style counts as stored.
 - A chat tool never says "not changed" after a 5xx or a lost answer.
