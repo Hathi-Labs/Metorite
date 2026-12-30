@@ -303,7 +303,7 @@ These are the rows of the board before D118. Each row keeps its ID, so a spec th
 | WS-60 | Artifacts: one library | 🟢 open | `specs/artifact_management.md` | now in WS-CHAT |
 | WS-61 | Knowledge | 🟢 open | `specs/knowledge_base.md` · `specs/knowledge_curation.md` | now in WS-KB |
 | WS-62 | Chat first | 🟢 open | `specs/chat_first_surface.md` | now in WS-CHAT. CF-4b (D-CF-8): the starter pills become action prompts from the feed, built 2026-11-03 |
-| WS-63 | Personalization | 🟢 open | `specs/personalization.md` | now in WS-CHAT · §15 (D142, 2026-10-30) adds PZ-33 to PZ-36 · PZ-33a and PZ-35 built (dark) 2026-11-01, PZ-33b (the summary job) built (dark) 2026-11-02, and its round 4 adds the ONE typed mark (D-PZ-37, migration 337). PZ-34 (the briefing at the start of a chat) built (dark) 2026-11-04, behind `ASSISTANT_BRIEFING_ORGS`, and the owner decided its two defaults as D-PZ-38. PZ-36 is not built |
+| WS-63 | Personalization | 🟢 open | `specs/personalization.md` | now in WS-CHAT · §15 (D142, 2026-10-30) adds PZ-33 to PZ-36 · PZ-33a and PZ-35 built (dark) 2026-11-01, PZ-33b (the summary job) built (dark) 2026-11-02, and its round 4 adds the ONE typed mark (D-PZ-37, migration 337). PZ-34 (the briefing at the start of a chat) built (dark) 2026-11-04, behind `ASSISTANT_BRIEFING_ORGS`, and the owner decided its two defaults as D-PZ-38. PZ-36 is not built · D282 |
 | WS-64 | One Projects app | 🟢 open | `specs/one_projects_app.md` | now in WS-PT |
 | WS-65 | Shared mailbox | 🟢 open | `specs/shared_mailbox.md` | now in WS-EM |
 | WS-66 | Reminders and web push | 🟢 open | `specs/calendar_events_reminders.md` §5 | now in WS-CAL |
@@ -7406,7 +7406,7 @@ D272 (2026-12-12, owner, in chat, recorded on task 6218). Owning spec: **`specs/
 2. **One device for each org.** The service holds one linked device for each org that connects. Each device belongs to one org, and its messages reach that org only (R5, R8).
 3. **A new per-org flag.** `TEAM_CHATS_CONNECT_ORGS` gates the button and the routes. It ships empty and goes to `*` after the release, on the words above. The flip is an owner act (§6 D4), and the owner asked for `*` with no pilot: "turn it on for all customers". The lawyer review of the notice (task 6166) does not hold the flip.
 4. **The risk stays plain.** This is not the official WhatsApp connection, and WhatsApp can block a number that uses it. The page says so before the first scan, and it asks for a company number in normal use for one to two weeks.
-5. **What stays.** D271: only the people named on a group's list read it. The service listens only, and it sends nothing. The tag and the answer in a group (FO-71b) stay for Hathi Labs only, under TR4 and TR8, until the owner decides again. The lawyer review of the notice (task 6166) stays open.
+5. **What stays.** D271: only the people named on a group's list read it. The service listens only, and it sends nothing. **D286 (2026-12-29) replaces this sentence for a message to a linked member of the same company.** The tag and the answer in a group (FO-71b) stay for Hathi Labs only, under TR4 and TR8, until the owner decides again. The lawyer review of the notice (task 6166) stays open.
 
 Fence: `tests/unit/test_wa_connect_r8.py` (R8, two orgs). **Re-check this number at merge.**
 
@@ -7583,6 +7583,24 @@ D279 (2026-12-28, Ishaan, in chat, recorded on task 7032). Owning spec: **`specs
 
 Fence: spec §11 names the test of each rule, and each rule is advisory until its slice builds. **Re-check this number at merge.** On 2026-12-28 the branch of task 7027 held D278.
 
+### D286 — The linked WhatsApp number of a company also sends to its own team. It replaces D272.5 for members only (DECIDED, owner, 2026-12-29)
+
+D286 (2026-12-29, owner, in chat, recorded on task 7171). Owning spec: **`specs/team_chats.md`** §7.12.8. Reach stays the one sender (`specs/proactive_reach.md`).
+
+```text
+"we are using WhatsApp meow, right, for the internal WhatsApp messages, so let's just stick to that. That will be the primary mechanism for messaging others."
+```
+
+1. **What it replaces.** D272.5 says "The service listens only, and it sends nothing". That sentence ends for one case: a message to an active member of the same company. The member linked the phone to this number, and a nudge also needs the member's yes.
+2. **What stays.** The rest of D272 and all of D271 stay. A customer, an unknown number and a group get nothing on this path. The risk of D272.4 stays: WhatsApp can block the number.
+3. **The member writes first.** The number never opens a chat with a stranger.
+4. **A narrow exception to D241.14 ("No private chat").** Two kinds of direct message enter Metorite: a valid link message, and a text of a linked member to the assistant. The service drops each other direct message, with no store and no log of its text.
+5. **What a message shows.** It shows the sender and a one-line reason. The member can hide both (task 7153).
+6. **No Meta fee on this path.** So the question who pays Meta for the number of a company is not open for this path.
+7. **It ships dark.** This decision allows no flag flip and no live send. Each one is an owner act (§6 D4).
+
+Fence: `apps/services/wa_group_trial/direct_test.go`, and `tests/unit/test_wa_direct_r8.py` (planned, R8, two orgs). **Re-check this number at merge.** On 2026-12-29 other open branches held D281 to D285.
+
 ### D280 — Quotes come before the document editor, and an upload fills the knowledge base after one permission. It amends the order of 2026-12-10 and D-KB-4 (DECIDED, owner, 2026-12-29)
 
 Asked and answered in chat on 2026-12-29. Task 6034. Owning specs: `specs/company_context.md` §16.5, `specs/crm_complete.md` §16 (10g) and `specs/organization_identity.md` §4a.
@@ -7608,6 +7626,41 @@ Owning spec: **`specs/company_model.md`** §9, §11.1 and §11.2. Tasks 5325 (ON
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D281 entries merge. The order in item 2 is advisory, because the board links hold it. **Re-check this number at merge.**
 
+### D282 — Company setup: one list by department in Organisation, one card on My Day, a snooze for each item, and the nudge goes to the person who can do it. It amends D196 and D110 (DECIDED, owner, 2026-12-29)
+
+The owner asked for this in chat on 2026-12-29 and left the design to us ("I'll leave this to you to brainstorm"). Owning spec: `specs/personalization.md` §18.15. Board: epic 940.
+
+1. **One registry.** Each item is a row of `gateway.setup_status`. An app adds rows and never a list of its own.
+2. **Three places.** Organisation → Setup shows all items by department. My Day shows one at a time. The chat names a gap when it blocks an answer. A company item never goes out as a push or a WhatsApp message.
+3. **The act decides who.** A person who cannot do the fix never gets the nudge. v1 asks the admins. The area holder comes with the company model.
+4. **Snooze** for 1 week, 1 month or 3 months, or "We do not use this". For an org item, the choice of one admin counts for the company, and the list shows who chose it.
+5. **What cannot be set up now is hidden.** The list grows with each connector.
+6. **Amends** D-SH-4, D-SH-6 and D-SH-8 of D196, and D-PZ-13 of D110. §18.15 f holds each change.
+
+**Fence.** §18.15 g names the test of each slice. Each rule is advisory until its slice builds. **Re-check this number at merge.**
+
+### D283 — A section of the Company map shows in its own app too: one definition, one component, two places. It amends D262.6 (DECIDED, owner, 2026-12-29)
+
+The owner proposed it in chat on 2026-12-29 and accepted the shape ("go ahead with your recommendations"). Owning spec: `specs/proactive_agent.md` §13.10.
+
+1. **The app shows its section with detail. The Company map shows all sections and their joins.**
+2. **One read, one component and one access rule** serve both places.
+3. **Production and After-sales have their own measures.** Rupees a year stays the measure of the money sections.
+4. **A section lives in an app, never in a Center** (D49). A new app is designed with its section.
+5. **First slice:** the Sales section inside the CRM (MAP-10). The production and after-sales sections wait for their apps.
+
+**Fence.** MAP-10 adds the source test of point 2. The other points are advisory. **Re-check this number at merge.**
+
+### D284 — Mira offers to draft the document that the moment needs: a quote, a proposal, a price request, an order or an invoice. It extends D262 (DECIDED, owner, 2026-12-29)
+
+The owner asked for it in chat on 2026-12-29. Owning spec: `specs/proactive_agent.md` §13.11. Tasks 7124 to 7127.
+
+1. **Mira asks first.** "Shall I draft it?" goes to the one person who owns the deal, the part or the customer. A person sends each document (D262).
+2. **One list of document types.** The app that owns a document adds its row. No app builds its own offer.
+3. **Code decides that a document is due**, from an event or from a finding of the company model. A model writes only the words.
+4. **The quote comes first.** It waits for task 7089 and not for the company model. The RFQ and the purchase order wait for their app and for ONT-4d.
+
+**Fence.** Advisory until PW-4 builds `test_document_offers.py`. **Re-check this number at merge.**
 ### D287 — Quotes and invoices move from Odoo to Metorite, one step at a time (DECIDED, owner, 2026-12-29)
 
 Asked and answered in chat on 2026-12-29. Task 7188. Plan: `research/odoo_sales_2026-12.md`. Owning specs: `specs/crm_complete.md` §16 and `specs/crm_connectors.md` §9.

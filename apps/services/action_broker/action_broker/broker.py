@@ -392,10 +392,10 @@ def list_pending() -> list[dict[str, Any]]:
 
 
 #: The most rows :func:`read_pending` returns.
-READ_PENDING_MAX = 50
+READ_PENDING_MAX = 500
 
 
-def read_pending(limit: int = READ_PENDING_MAX) -> list[dict[str, Any]]:
+def read_pending(limit: int = 50) -> list[dict[str, Any]]:
     """The bound tenant's pending queue, the longest wait first, ``limit`` rows.
 
     The sibling of :func:`list_pending` for a reader that must tell "empty"
@@ -430,10 +430,10 @@ def read_pending(limit: int = READ_PENDING_MAX) -> list[dict[str, Any]]:
 #: unknown (AP-BUG-4). A person must look, so nothing was handled.
 DECIDED_STATUSES: tuple[str, ...] = ("approved", "applied", "rejected")
 #: The most rows :func:`read_decided` returns.
-READ_DECIDED_MAX = 15
+READ_DECIDED_MAX = 500
 
 
-def read_decided(since: datetime, limit: int = READ_DECIDED_MAX) -> list[dict[str, Any]]:
+def read_decided(since: datetime, limit: int = 15) -> list[dict[str, Any]]:
     """The bound tenant's actions decided at or after ``since``, the newest first.
 
     The sibling of :func:`read_pending` for the shell's Handled group

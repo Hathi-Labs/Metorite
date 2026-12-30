@@ -204,7 +204,14 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 
 from gateway.kb_entities import visibility
 from gateway.retrieval import find, turn_vector
-from gateway.retrieval.sources import REGISTRY, Hit, agent_closed, email_meaning_on, holds
+from gateway.retrieval.sources import (
+    REGISTRY,
+    Hit,
+    agent_closed,
+    email_meaning_on,
+    holds,
+    studio_meaning_on,
+)
 
 logger = logging.getLogger(__name__)
 #: The house logger, so the KR-ZERO lines reach the journal. They hold no word
@@ -711,14 +718,16 @@ async def _ask_each(
     return found, skipped, knowledge_hits
 
 
-def _meaning_keys(order: list[str], hybrid: bool) -> list[str]:
+def _meaning_keys(user: UserContext, order: list[str], hybrid: bool) -> list[str]:
     """The sources of *order* that ask for the query's vector (KR-ZERO).
 
     Knowledge asks when ``KNOWLEDGE_EMBED`` names the org (*hybrid*). Email
-    asks when ``EMAIL_SEMANTIC_SEARCH_ENABLED`` is on. The member holds each
-    app of *order* already.
+    asks when ``EMAIL_SEMANTIC_SEARCH_ENABLED`` is on. Studio asks when
+    ``STUDIO_SEARCH_MEANING_ORGS`` names the org (BRAIN-10c). The member holds
+    each app of *order* already.
     """
-    wanted = {"knowledge": hybrid, "email": "email" in order and email_meaning_on()}
+    wanted = {"knowledge": hybrid, "email": "email" in order and email_meaning_on(),
+              "studio": "studio" in order and studio_meaning_on(user)}
     return [key for key in order if wanted.get(key)]
 
 
@@ -804,8 +813,9 @@ async def _ask_meaning_of(
 
     async def read() -> list[Hit]:
         async with slot:
+            timed = {"budget_s": until - loop.time()} if source.timed else {}
             return list(await source.find(
-                user, words, ask, hybrid=True, vector=vector, **options))
+                user, words, ask, hybrid=True, vector=vector, **timed, **options))
 
     fault: str | None = None
     hits: list[Hit] | None = None
@@ -858,7 +868,7 @@ def _with_meaning(
     """*found* with the hits by meaning (task 6027). Pure.
 
     Knowledge gives one list that holds its word hits too, so it takes the
-    place of them. Email gives its vector hits alone, so the two lists fuse by
+    place of them. Email and Studio give their vector hits alone, so the two lists fuse by
     the rank sum of KG-3b. A source whose word ask gave no answer stays out.
     """
     from gateway.kb_index.query import rrf_scores
@@ -1862,7 +1872,7 @@ async def company_search(
     began = loop.time()
     deadline = began + TOTAL_BUDGET_S
     # KG-8: an outside agent's words are never embedded, so it asks no meaning.
-    meaning_keys = _meaning_keys(order, hybrid) if recency and not agent else []
+    meaning_keys = _meaning_keys(user, order, hybrid) if recency and not agent else []
     # KB-9a: `knowledge_hits` is the hits Knowledge answered, before
     # `after` filters them. None when the route did not ask Knowledge,
     # or Knowledge failed.
