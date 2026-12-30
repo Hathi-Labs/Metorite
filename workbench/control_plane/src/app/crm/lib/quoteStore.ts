@@ -111,6 +111,10 @@ export const GONE =
 export const ACCOUNT_LEFT =
   "Not saved. This browser moved to another account. Copy what you need, then reload the page.";
 export const MAKE_LEFT = "This browser moved to another account, so no quote can be made here. Reload the page.";
+/** After a lost answer, the server refused the same press. */
+export const MAKE_DOUBT = "Your first press may have made a quote. Look in the list, or try again.";
+export const PRODUCT_GONE = "This product is not in your Products now. Remove this line, or add another product.";
+export const PRODUCT_GONE_TODAY = "This product is not in your Products now, so it has no price of today. Press Cancel to keep the old price, or remove this line.";
 export const OTHER_QUOTE = "Not saved. This form belongs to another quote. Copy what you need, then open the quote again.";
 export const LINE_IS_NEW =
   "Not saved yet. Your last save landed without the line that you put back. That line now gets the price of today. Save again to add it.";
@@ -324,14 +328,13 @@ export function createQuoteStore(dealId: string): QuoteStore {
       else set({ making: "idle" });
     } catch (error) {
       // A refusal below 500 ends the press. After anything else, the quote can be there.
+      const answered = isClear(error) && error.status !== 408;
       const refused = error instanceof CrmError && error.status < 500 && error.status !== 408 && (!doubt || madeNothing(error));
-      const words = refused || isClear(error) ? failureWords(error, api.MAKE_FAILED) : "";
+      // One sentence only: "it was not made" and "it may be there" do not stand together.
+      const words = !answered ? api.MAKE_UNSURE : refused || !doubt ? failureWords(error, api.MAKE_FAILED) : MAKE_DOUBT;
       if (refused) press = null;
-      else doubt = true;
-      set({
-        making: refused ? "refused" : "unsure",
-        makingText: refused ? words : [words, api.MAKE_UNSURE].filter(Boolean).join(" "),
-      });
+      else if (!answered) doubt = true;
+      set({ making: refused ? "refused" : "unsure", makingText: words });
     } finally {
       changed();
     }
@@ -456,7 +459,13 @@ export function createQuoteStore(dealId: string): QuoteStore {
       if (error.status === 403) throw refuse("blocked", NO_RIGHT);
       if (error.status === 404) throw refuse("blocked", GONE);
       const words = failureWords(error, SAVE_FAILED);
-      if (error.status === 422 && error.field) throw invalid(placeOf(error.field, draft), words);
+      if (error.status === 422 && error.field) {
+        const place = placeOf(error.field, draft);
+        // The words of the gateway name an id, which no member knows.
+        if (error.code !== "product_not_found" && error.code !== "product_invalid") throw invalid(place, words);
+        const line = draft.lines.find((l) => place === `${l.key}.line`);
+        throw invalid(place, line?.id && line.today ? PRODUCT_GONE_TODAY : PRODUCT_GONE);
+      }
       const again = error.status >= 500 || error.status === 408 || error.status === 429;
       throw refuse(again ? "fault" : "blocked", words === TRY_AGAIN ? SAVE_FAILED : `Not saved. ${words}`);
     }

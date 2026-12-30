@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { leaveAccount, resetAccountLeft } from "@/lib/accountLeave";
 
-import { BAD_DISCOUNT, createQuoteStore, FIX_PLACE, GONE, isDirty, LINE_IS_NEW, MAKE_LEFT, NO_DATE, NO_RIGHT, OTHER_QUOTE, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT } from "./quoteStore";
+import { BAD_DISCOUNT, createQuoteStore, FIX_PLACE, GONE, isDirty, LINE_IS_NEW, MAKE_DOUBT, MAKE_LEFT, NO_DATE, NO_RIGHT, OTHER_QUOTE, PRODUCT_GONE, PRODUCT_GONE_TODAY, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT } from "./quoteStore";
 import { MAKE_UNSURE, MAX_LINES, type ItemLine, type Quote } from "./quotes";
 import type { CatalogProduct } from "./prices";
 
@@ -466,6 +466,57 @@ it("a removed line that comes back after a lost save goes in as a new line", asy
   expect(lines(sent.length - 1)[0]).toEqual({ kind: "item", product_id: "p-a", qty: "1", discount_bp: 0, use_today_price: false });
 });
 
+it("a lost save counts as not saved, also when the member types the old value back", async () => {
+  const store = await opened();
+  store.setLine(keys(store)[0], { qty: "7" });
+  script.push(LOST());
+  await failed(store.save());
+  store.setLine(keys(store)[0], { qty: "1" });
+  // The gateway can hold 7 now, so the form is not known to be saved.
+  expect(isDirty(store.get())).toBe(true);
+});
+
+it("does not take another save of the same member for the lost one", async () => {
+  const store = await opened();
+  store.setLine(keys(store)[0], { qty: "7" });
+  script.push(LOST());
+  await failed(store.save());
+  // Their other tab saved 9, so the 7 of this page is in no version.
+  script.push(refusal(409, "quote_changed", "x"), json(200, quote({ updated_at: "T8", lines: [item("a", { qty: "9" }), item("b")] })));
+  await failed(store.save());
+  expect(store.get().conflict).toMatchObject({ mine: true });
+  expect(store.get().draft!.lines[0].qty).toBe("7");
+});
+
+it("asks for today's price once, and keeps a press that came during the save", async () => {
+  const store = await opened();
+  const [a, b] = keys(store);
+  store.setLine(a, { today: true });
+  let go = () => {};
+  hold = new Promise((r) => (go = r));
+  script.push(json(200, quote({ updated_at: "T2" })));
+  const run = store.save();
+  store.setLine(b, { today: true });
+  go();
+  await run;
+  expect(store.get().draft!.lines.map((l) => l.today)).toEqual([false, true]);
+});
+
+it.each(["product_not_found", "product_invalid"])("says %s in words of the screen, at the line", async (why) => {
+  const store = await opened();
+  const [a] = keys(store);
+  const no = () => refusal(422, why, "No product of your organization has this id.", "lines.0.product_id");
+  store.setLine(a, { today: true });
+  script.push(no());
+  await failed(store.save());
+  expect(store.get().errors).toEqual({ [`${a}.line`]: PRODUCT_GONE_TODAY });
+  const added = store.addItem(PRODUCT)!;
+  store.setLine(a, { today: false });
+  script.push(refusal(422, why, "x", "lines.2.product_id"));
+  await failed(store.save());
+  expect(store.get().errors).toEqual({ [`${added}.line`]: PRODUCT_GONE });
+});
+
 it("never sends the form of one quote to another", async () => {
   const store = await opened();
   store.setLine(keys(store)[0], { qty: "7" });
@@ -487,7 +538,8 @@ describe("a press with no clear answer", () => {
     script.push(LOST(), status === 409 ? refusal(409, "mirror_mode_quote", "Zoho owns this CRM.") : json(status, { detail: "no" }), json(200, quote()));
     await store.make("INR");
     await store.makeAgain();
-    expect(store.get().making).toBe("unsure");
+    // One sentence, and none that says "it was not made".
+    expect([store.get().making, store.get().makingText]).toEqual(["unsure", status === 408 ? MAKE_UNSURE : MAKE_DOUBT]);
     // Also a press of "Make a quote" sends the same key.
     await store.make("INR");
     expect(sent.map((s) => s.body!.idem_key)).toEqual(Array(3).fill(sent[0].body!.idem_key));
@@ -499,7 +551,7 @@ describe("a press with no clear answer", () => {
     script.push(json(408, {}), json(200, quote()));
     await store.make("INR");
     expect(store.get().making).toBe("unsure");
-    expect(store.get().makingText).toContain(MAKE_UNSURE);
+    expect(store.get().makingText).toBe(MAKE_UNSURE);
     await store.makeAgain();
     expect(sent[1].body).toEqual(sent[0].body);
   });

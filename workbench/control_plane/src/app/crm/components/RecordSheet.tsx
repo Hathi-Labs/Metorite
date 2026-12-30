@@ -496,7 +496,11 @@ export function RecordPage({
   // tell the sheet's own dialog from a dialog over it.
   return (
     <CallTap.Provider value={(phone) => setPendingCall({ id: String(record.id), phone })}>
-    <div className="flex min-h-0 flex-1 flex-col" {...{ [RECORD_PAGE_ATTR]: "" }}>
+    {/* In a low window an open quote gets one scroller, from the stage row down, so its fields have room. */}
+    <div
+      className={`flex min-h-0 flex-1 flex-col ${shown === "overview" && quoteOpen ? "short:overflow-y-auto short:[&>*]:shrink-0" : ""}`}
+      {...{ [RECORD_PAGE_ATTR]: "" }}
+    >
       <RecordTouch key={String(record.id)} record={record} />
       {/* The summary header (CRM-X4 item 1). It wraps in a narrow card. */}
       <div className="@container flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-4 py-3">

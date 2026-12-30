@@ -7,7 +7,7 @@
  */
 import { MiniEvent, miniDocument } from "@/lib/testing/miniDom";
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -259,6 +259,48 @@ it("lets the member choose after a 409, and takes the choice back", async () => 
   expect(text()).not.toContain("Somebody else changed this quote");
 });
 
+it("takes today's price back with Cancel", async () => {
+  await openQuote();
+  await press("Use today's price for Kite printer");
+  expect(text()).toContain("Unsaved");
+  await press("Do not use today's price for Kite printer");
+  expect(text()).not.toContain("Today's price comes in when you save.");
+  expect(text()).not.toContain("Unsaved");
+});
+
+it("keeps the focus in the save bar after a save, and says the result", async () => {
+  await openQuote();
+  const mark = () => miniDocument.querySelector("[data-save-mark]")!;
+  await type("Quantity of Kite printer, in NOS", "4");
+  script.push({ status: 200, body: quote({ updated_at: "T2", lines: [{ ...LINE, qty: "4" }, NOTE] }) });
+  await press("Save quote");
+  expect(miniDocument.activeElement).toBe(mark());
+  expect(mark().querySelector('[role="status"]')!.textContent).toBe("Saved ✓");
+  // "Keep what I typed" goes away with its box.
+  await type("Quantity of Kite printer, in NOS", "5");
+  const theirs = quote({ updated_by: "ravi@example.com", updated_at: "T3" });
+  script.push({ status: 409, body: { detail: { code: "quote_changed", message: "x", field: null } } }, { status: 200, body: theirs });
+  await press("Save quote");
+  expect(miniDocument.activeElement.getAttribute("data-quote-conflict")).toBe("");
+  script.push({ status: 200, body: quote({ updated_at: "T4", lines: [{ ...LINE, qty: "5" }, NOTE] }) });
+  await press("Keep what I typed and save");
+  expect(miniDocument.activeElement).toBe(mark());
+  expect(mark().querySelector('[role="status"]')!.textContent).toBe("Saved ✓");
+});
+
+it("in a low window the form and its save bar share one scroller", () => {
+  const read = (name: string) => readFileSync(join(__dirname, name), "utf-8");
+  expect(read("../../globals.css")).toContain("@custom-variant short (@media (max-height: 640px));");
+  expect(read("RecordSheet.tsx")).toContain('shown === "overview" && quoteOpen ? "short:overflow-y-auto short:[&>*]:shrink-0"');
+  const editor = read("QuoteEditor.tsx");
+  expect(editor).toContain("flex min-h-0 flex-1 flex-col short:flex-none");
+  expect(editor).toContain("overflow-y-auto px-4 py-3 short:flex-none short:overflow-visible");
+  expect(editor).toContain("pb-askbar shrink-0 short:pb-3!");
+  // 24 px at each density. A rem gives 21 px at compact.
+  expect(editor).toContain('const ACT = "min-h-[24px]');
+  expect(editor.match(/className=\{ACT\}/g)).toHaveLength(2);
+});
+
 it("moves a line with the keys, keeps the focus on it, and says it", async () => {
   await openQuote();
   await press("Move Kite printer down");
@@ -438,6 +480,22 @@ it("each act that ends the account asks first", () => {
   expect(acts.filter((l) => !l.includes("if (mayLeaveAccount())")).map((l) => l.trim())).toEqual(["if (others.length === 0) await signOutAll();"]);
   expect(src).toMatch(/const signOut = async \(\) => \{\s*if \(!mayLeaveAccount\(\)\) return;/);
   expect(src).toMatch(/const pick = async [^]{0,200}if \(!mayLeaveAccount\(\)\) return;/);
+});
+
+it("each caller of a sign-out or an account change asks first, or has no app page behind it", () => {
+  const src = join(__dirname, "../../..");
+  // A whole page of its own: no deal is open there, so nothing can hold text.
+  const OWN_PAGE = ["app/signup/SignUpForm.tsx", "app/signup/SignupOffActs.tsx", "components/onboarding/accountActs.ts",
+    "components/onboarding/MembershipStateScreen.tsx", "components/onboarding/NoMembership.tsx", "components/OrgLinkGate.tsx"];
+  const callers = readdirSync(src, { recursive: true, encoding: "utf-8" })
+    .map((f) => f.replaceAll("\\", "/"))
+    .filter((f) => /\.tsx?$/.test(f) && !f.includes(".test.") && f !== "lib/accountSwitch.ts")
+    .filter((f) => /import\s*\{[^}]*\b(?:signOut|signOutAll|signOutThis|addAccount|trySwitch|switchTo)\b[^}]*\}\s*from\s*"(?:next-auth\/react|@\/lib\/accountSwitch)"/.test(readFileSync(join(src, f), "utf-8")));
+  expect(callers.filter((f) => !OWN_PAGE.includes(f)).sort()).toEqual(["components/AccountSwitcher.tsx", "components/Sidebar.tsx"]);
+  // The old foot of the sidebar: the question comes before the device is forgotten.
+  const foot = readFileSync(join(src, "components/Sidebar.tsx"), "utf-8");
+  expect([...foot.matchAll(/\bsignOut\(/g)]).toHaveLength(1);
+  expect(foot).toMatch(/if \(!mayLeaveAccount\(\)\) return;\s*clearOutbox\(\);[^\n]*\s*void forgetThisDevice\(\)\.then\(\(\) => signOut\(\{ callbackUrl: "\/signin" \}\)\)\.catch\(stayInAccount\);/);
 });
 
 it("each account act that fails brings the question back", () => {

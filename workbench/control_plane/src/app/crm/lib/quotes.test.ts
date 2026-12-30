@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { INDIA_STATE_CODES, INDIA_STATES } from "./places";
 import { dayText, discountBp, discountText, newPress, quoteCurrency, rowLine, STATE_OPTIONS, sumText } from "./quotes";
@@ -29,6 +29,20 @@ describe("a press of Make a quote", () => {
     expect(newPress("INR", new Date(2027, 2, 11, 0, 1)).quote_date).toBe("2027-03-11");
     expect(Object.keys(a).sort()).toEqual(["currency", "idem_key", "quote_date"]);
   });
+
+  // The runner can be in UTC, where the local day and the UTC day never differ. So the test sets the zone.
+  it.each([["Asia/Kolkata", new Date(Date.UTC(2027, 2, 10, 18, 31)), "2027-03-11"], ["America/Los_Angeles", new Date(Date.UTC(2027, 2, 11, 7, 59)), "2027-03-10"]])(
+    "takes the day of the member and not the UTC day, in %s",
+    (zone, now, day) => {
+      vi.stubEnv("TZ", zone);
+      try {
+        expect(now.toISOString().slice(0, 10)).not.toBe(day);
+        expect(newPress("INR", now).quote_date).toBe(day);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("takes the currency of the deal, or INR", () => {
     expect(quoteCurrency({ currency: " usd " })).toBe("USD");

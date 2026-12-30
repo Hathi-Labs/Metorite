@@ -1072,6 +1072,11 @@ html[data-brand="aroh"].light .rf-frame {
    variant after the bare utility. */
 @custom-variant glass (&:where([data-look="glass"], [data-look="glass"] *));
 
+/* A low window: a phone in landscape, or a laptop at 200% zoom. A form with a pinned
+   save bar has no room for its fields there, so the bar scrolls with the form
+   (`QuoteEditor.tsx`, CRX 10g-2). */
+@custom-variant short (@media (max-height: 640px));
+
 /* "Touch" means a phone or a small tablet: a finger is the only pointer AND
    the window is narrower than a laptop's. Tailwind's own `pointer-coarse` is
    `(pointer: coarse)`. A Windows laptop with a touch screen can report

@@ -8,7 +8,8 @@
  * each line and the subtotal of the gateway then show.
  *
  * It draws the store of `lib/quoteStore.ts`, whose rules apply here. It stands in the place of the
- * Overview, with the save bar under its own scroller. So Save is never a long scroll away.
+ * Overview, with the save bar under its own scroller. So Save is never a long scroll away. In a
+ * low window (`short:`) that bar leaves no room, so it scrolls with the form (`RecordSheet.tsx`).
  *
  * ⚠️ It never works out a sum. While the form is not saved, each old sum reads "Was ₹…" and the
  * totals say that a save updates them.
@@ -66,6 +67,9 @@ const REFUSED = "aria-invalid:border-destructive glass:aria-invalid:border-destr
 const HEAD = "text-[10px] uppercase tracking-wide text-muted-foreground";
 const LABEL = "text-[11px] text-muted-foreground";
 
+/** A small act in a line of words. 24 px is the least target size, and a rem gives 21 at compact density. */
+const ACT = "min-h-[24px] text-[11px] underline";
+
 /** A control of one line, for the focus after a move, an add or a remove. */
 const spot = (key: string, part: "text" | "up" | "down" | "remove") => `[data-spot="${key}-${part}"]`;
 
@@ -100,7 +104,7 @@ export default function QuoteEditor({ quotes }: { quotes: DealQuotes }) {
     </Button>
   );
   return (
-    <div ref={box} data-quote-editor="" className="flex min-h-0 flex-1 flex-col">
+    <div ref={box} data-quote-editor="" className="flex min-h-0 flex-1 flex-col short:flex-none">
       {state.saved && state.draft ? (
         <QuoteForm store={store} state={state} saved={state.saved} draft={state.draft} dirty={dirty} back={back} />
       ) : (
@@ -146,9 +150,20 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
     focusNext.current = null;
   }, [draft.lines]);
   const conflictBox = useRef<HTMLDivElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const fromBox = useRef(false);
+  /**
+   * Save turns off while it runs, and a button that turns off drops the focus to the page. So the
+   * focus goes to the mark beside it, as its own buttons do (`SaveMark.tsx`). Its live region says
+   * the result.
+   */
+  const focusMark = () => bar.current?.querySelector<HTMLElement>("[data-save-mark]")?.focus();
   const { conflict, errors } = state;
   useEffect(() => {
     if (conflict) conflictBox.current?.focus();
+    // "Keep what I typed" goes away with its box.
+    else if (fromBox.current) focusMark();
+    fromBox.current = false;
   }, [conflict]);
 
   // The Undo of this form goes away with it: it never changes a quote off the screen.
@@ -204,7 +219,7 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
 
   return (
     <>
-      <div ref={box} className="@container min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-3">
+      <div ref={box} className="@container min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-3 short:flex-none short:overflow-visible">
         <p className="sr-only" role="status">
           {said}
         </p>
@@ -312,15 +327,16 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
         <PartyFields side="ship_to" title="Delivery address" draft={draft} errors={errors} store={store} />
       </div>
 
-      {/* `pb-askbar` keeps Save above the floating Ask bar, as the footer of the form editor does. */}
-      <div className="pb-askbar shrink-0 border-t border-border bg-background px-4 py-3 glass:bg-card">
+      {/* `pb-askbar` keeps Save above the floating Ask bar, as the footer of the form editor does. In a
+          low window the page scroller gets that room from `askBarClearance.ts`. */}
+      <div ref={bar} className="pb-askbar shrink-0 short:pb-3! border-t border-border bg-background px-4 py-3 glass:bg-card">
         {conflict ? (
           <div
             ref={conflictBox}
             tabIndex={-1}
             role="alert"
             data-quote-conflict=""
-            className="flex max-h-[45dvh] flex-col gap-3 overflow-y-auto rounded-lg border border-warning/40 bg-warning/10 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex max-h-[45dvh] flex-col gap-3 overflow-y-auto short:max-h-none rounded-lg border border-warning/40 bg-warning/10 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <div className="flex items-start gap-2 text-xs text-foreground">
               <Icon name="AlertTriangle" size={14} className="mt-0.5 shrink-0 text-warning" />
@@ -340,7 +356,13 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" onClick={() => void action.run({ write: store.keepMine })}>
+              <Button
+                size="sm"
+                onClick={() => {
+                  fromBox.current = true;
+                  void action.run({ write: store.keepMine });
+                }}
+              >
                 Keep what I typed and save
               </Button>
               <Button
@@ -357,7 +379,13 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <Button disabled={!dirty || state.saving} onClick={save}>
+            <Button
+              disabled={!dirty || state.saving}
+              onClick={() => {
+                save();
+                focusMark();
+              }}
+            >
               Save quote
             </Button>
             <SaveMark action={markOf(state, action, save)} className="w-auto min-w-0" />
@@ -555,12 +583,12 @@ function PriceLine({ line, item, currency, name, onToday }: {
       {line.today ? (
         <span className="flex flex-wrap items-center gap-x-2">
           <span className="text-foreground">Today&apos;s price comes in when you save.</span>
-          <Button variant="text" size="none" className="min-h-6 text-[11px] underline" aria-label={`Do not use today's price for ${name}`} onClick={() => onToday(false)}>
+          <Button variant="text" size="none" className={ACT} aria-label={`Do not use today's price for ${name}`} onClick={() => onToday(false)}>
             Cancel
           </Button>
         </span>
       ) : (
-        <Button variant="text" size="none" className="min-h-6 text-[11px] underline" aria-label={`Use today's price for ${name}`} onClick={() => onToday(true)}>
+        <Button variant="text" size="none" className={ACT} aria-label={`Use today's price for ${name}`} onClick={() => onToday(true)}>
           Use today&apos;s price
         </Button>
       )}

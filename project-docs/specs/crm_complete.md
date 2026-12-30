@@ -1257,7 +1257,9 @@ A printed or sent version never gives its number again. Today, a new quote takes
 - **A failed read of the mode.** An open quote, or a new one with no clear answer, stays on the screen while that read fails or says no. The server still checks each write.
 - **A removed line has an Undo. A delete of a quote asks first,** because no route brings the quote back.
 - **The way out.** `lib/quoteGuard.ts` asks once before a move away from the deal. `useLeaveGuard` asks for a link and a reload, and `onAccountAsk` asks before a change of account. An act that fails calls `stayInAccount`, and the form asks again. After the account changed, no quote of that page can be made, saved or deleted (`accountHasLeft`).
-- **⚠️ The limit of the guard.** The Back button of the browser asks nothing, as on each form with `useLeaveGuard`. A command of the command bar that opens another app asks nothing too. Both drop the unsaved lines.
+- **⚠️ The limit of the guard.** The Back button of the browser asks nothing, as on each form with `useLeaveGuard`. A command of the command bar that opens another app asks nothing too. Both drop the unsaved lines. When a member loses the right to the CRM during an edit, the page closes and the typed lines go. That rule of the page is older than this form.
+- **A low window.** At a height of 640 px or less (`short:` in `globals.css`), the stage row, the tabs, the form and the save bar share one scroller. So a phone in landscape and a laptop at 200% zoom show the fields. A higher window keeps the save bar in its place.
+- **The focus after a save** goes to the mark beside Save, whose live region says the result. Save is off then, and a button that is off drops the focus.
 - **The product search reads the SKU only,** as the catalog does, and the box says so.
 - **The chat.** The list and the new quote are planned rows for 10g-4 (task 7297). A change and a delete of a quote have no chat tool.
 - **Fences:** `lib/quotes.test.ts` (no arithmetic on a sum), `lib/quoteStore.test.ts`, `lib/quoteGuard.test.ts`, `components/recordQuotes.live.test.tsx` and `test_crm_quotes_r8.py`.
