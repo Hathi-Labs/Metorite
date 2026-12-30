@@ -26,6 +26,7 @@ from gateway.routes.workflows import (
     crud,
     record_condition,
     record_loss,
+    record_queue,
     record_write,
     triggers,
 )
@@ -167,6 +168,12 @@ def _skips(v: Any, wid: str) -> list[Any]:  # noqa: F811
     return base._all(v, "SELECT error, trigger_payload AS payload FROM workflow_runs WHERE "
                         "workflow_id = CAST(:wid AS uuid) AND started_by = 'scheduler' "
                         "ORDER BY started_at", wid=wid)
+
+
+def _waiting(v: Any, wid: str) -> list[Any]:  # noqa: F811
+    """The changes that wait for a free place (BRAIN-5f-3b)."""
+    return base._all(v, "SELECT * FROM workflow_runs WHERE workflow_id = CAST(:wid AS uuid) "
+                        "AND status = 'queued' ORDER BY change_id", wid=wid)
 
 
 def _user(email: str, org: str) -> Any:
@@ -637,10 +644,10 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
         for rec in recs[5:]:
             wrote = _write(v, app, "request", {"state": "Shut"}, rec)
             _emit(v, app, "request", wrote)
-            lost.append({"source": "studio", "event_type": UPDATED, "package_id": app[0],
-                         "record_id": rec, "change_id": wrote[2], "not_started": "full"})
-        assert [(s.error, s.payload) for s in _skips(v, wid)] == [
-            (record_write.CAP_REASON, x) for x in lost]
+            lost.append((app[0], rec, wrote[2]))
+        assert [(str(r.package_id), str(r.record_id), r.change_id)
+                for r in _waiting(v, wid)] == lost
+        assert _skips(v, wid) == []
 
     def test_a_match_that_meets_the_cap_at_the_gate_names_the_change(self, v, monkeypatch):  # noqa: F811
         """Two events at one time can pass the door together. The gate then ends the run,
@@ -651,10 +658,10 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
         for rec in recs[:5]:
             _save(v, app, "request", {"state": "Shut"}, rec)
 
-        async def not_yet(*_a: Any) -> None:
-            return None
+        async def not_yet(*_a: Any) -> bool:
+            return False
 
-        monkeypatch.setattr(triggers, "cap_reason", not_yet)
+        monkeypatch.setattr(record_queue, "no_place", not_yet)
         wrote = _write(v, app, "request", {"state": "Shut"}, recs[5])
         _emit(v, app, "request", wrote)
         assert _open(v, wid) == 5 and _skips(v, wid) == []
@@ -683,9 +690,11 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
                     rec = _write(v, app, "request", {"state": "Open"})[1]
                     changes.append(_write(v, app, "request", {"state": "Shut"}, rec))
                     _emit(v, app, "request", changes[-1])
-            got = _skips(v, wid)
-            assert [s.error for s in got] == [reason] * 2
-            assert [s.payload["change_id"] for s in got] == [x[2] for x in changes]
+            # BRAIN-5f-3b: a rush waits, and a match over the limit of 5a never does.
+            got = [(s.error, s.payload["change_id"]) for s in _skips(v, wid)]
+            waits = [r.change_id for r in _waiting(v, wid)]
+            ids = [x[2] for x in changes]
+            assert (got, waits) == (([(reason, x) for x in ids], []) if name else ([], ids))
             _sql(v, "DELETE FROM workflow_triggers WHERE workflow_id = CAST(:wid AS uuid)", wid=wid)
 
     # ── The write ───────────────────────────────────────────────────────
@@ -909,7 +918,7 @@ class TestTheConditionOfARecordTriggerOnARealDatabase:
         for n in range(6):
             _save(v, app, "request", {"need": f"{n}"}, rec)
             _save(v, app, "request", {"need": marker}, rec)
-        assert [s.error for s in _skips(v, wid)] == [record_write.CAP_REASON]
+        assert _skips(v, wid) == [] and len(_waiting(v, wid)) == 1
         held = values.TestTheValuesOfTheRecordOnARealDatabase()._holds(v, marker)
         assert held and all(t.startswith("studio_") or t == "workflow_triggers" for t in held), held
         assert marker not in "".join(capfd.readouterr()) + caplog.text

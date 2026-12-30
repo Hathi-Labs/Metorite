@@ -453,7 +453,11 @@ def _spy_tools(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         called.append(action)
         return {"ok": True}
 
+    async def _http(args: dict, actor: str, *, organization_id: str | None) -> dict:
+        return await _tool("http.request", args, actor)
+
     monkeypatch.setattr(service, "execute_tool", _tool)
+    monkeypatch.setattr(service, "http_request", _http)
     return called
 
 

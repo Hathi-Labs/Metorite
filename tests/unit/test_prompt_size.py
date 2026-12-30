@@ -67,3 +67,8 @@ def test_a_very_deep_value_never_raises():
     for _ in range(100_000):
         deep = [deep]
     assert estimate_prompt_tokens(_user("hi"), deep) >= 1
+
+
+def test_the_bill_of_a_picture_takes_the_low_end():
+    part = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+    assert estimate_prompt_tokens(_user([part] * 4), picture=260) == 1 + 4 * 260
