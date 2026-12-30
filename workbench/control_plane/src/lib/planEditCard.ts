@@ -160,6 +160,12 @@ export function samePlan(a: PlanEdits, b: PlanEdits): boolean {
   return JSON.stringify(cleanPlan(a)) === JSON.stringify(cleanPlan(b));
 }
 
+/**
+ * One text for a compare with no case. The server uses `casefold`, which reads
+ * "ß" as "ss", and `toLowerCase` alone does not. Each two texts that `casefold`
+ * reads as one are one here too, so the card refuses first.
+ */
+const folded = (text: string): string => text.toLowerCase().toUpperCase();
 const chars = (text: string): number => Array.from(text).length;
 const rowsOf = (p: PlanEdits): PlanTaskEdit[] => [...p.milestones.flatMap((m) => m.tasks), ...p.tasks];
 
@@ -173,7 +179,7 @@ export function planProblem(form: PlanEditForm, edits: PlanEdits): string {
     if (!isPlanDate(m.date)) return `Give a date in the years ${DATE_MIN.slice(0, 4)} to ${DATE_MAX.slice(0, 4)}, or clear it.`;
     if (chars(m.outcome) > OUTCOME_MAX) return `An outcome has at most ${OUTCOME_MAX} characters.`;
     if (m.checks.length > MAX_CHECKS) return `A milestone holds at most ${MAX_CHECKS} checks.`;
-    if (new Set(m.checks.map((c) => c.toLowerCase())).size < m.checks.length) return "Two checks say the same. Change one, or remove it.";
+    if (new Set(m.checks.map(folded)).size < m.checks.length) return "Two checks say the same. Change one, or remove it.";
     if (m.checks.some((c) => chars(c) > CHECK_MAX)) return `A check has at most ${CHECK_MAX} characters.`;
   }
   const rows = rowsOf(plan);

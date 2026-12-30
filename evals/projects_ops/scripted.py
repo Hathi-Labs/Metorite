@@ -345,7 +345,7 @@ def _po30(ds: Dataset) -> list[Step]:
                                      "Test a booking"),
             (ds.today + timedelta(days=40)).isoformat())])),
         ("text", "Online booking works has 3 tasks. "
-                 f"[Open the plan](/projects?project={launch})"),
+                 f"[Open the plan](/projects?project={launch}&view=plan)"),
     ]
 
 
@@ -367,7 +367,7 @@ def _po32(ds: Dataset) -> list[Step]:
             "The launch party happens", ("Pick the room", "Invite the guests",
                                          "Order the food"))])),
         ("text", "The milestone «The launch party happens» has 3 tasks. "
-                 f"[Open the plan](/projects?project={launch})"),
+                 f"[Open the plan](/projects?project={launch}&view=plan)"),
     ]
 
 
@@ -379,7 +379,7 @@ def _po33(ds: Dataset) -> list[Step]:
             "name": "Event day is ready",
             "tasks": [{"task_id": ds.task(n).id} for n in ds_mod.EVENT_TASKS]}])),
         ("text", "«Event day is ready» has 3 tasks. "
-                 f"[Open the plan](/projects?project={launch})"),
+                 f"[Open the plan](/projects?project={launch}&view=plan)"),
     ]
 
 

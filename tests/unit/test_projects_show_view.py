@@ -66,7 +66,7 @@ async def test_a_mode_and_a_grouping_dispatch_and_read_only_the_node(monkeypatch
     ]
     assert [c["path"] for c in calls] == [f"/projects/nodes/{UUID}"]
     assert all(c["method"] == "GET" for c in calls)
-    assert f"link: /projects?project={UUID}" in out
+    assert f"link: /projects?project={UUID}\n" in out
 
 
 @pytest.mark.parametrize("on", [True, False])
@@ -79,6 +79,7 @@ async def test_the_plan_view_opens_only_where_the_flag_is_on(monkeypatch, on) ->
     if on:
         assert sent == [("projects.show_view", {"project_id": UUID, "mode": "plan"})]
         assert "the plan" in out
+        assert f"link: /projects?project={UUID}&view=plan\n" in out
     else:
         assert out == "The Plan view is not on for this organization. Use another mode."
         assert sent == [] and calls == []

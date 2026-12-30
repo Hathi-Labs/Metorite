@@ -12,6 +12,9 @@ import {
   type PlanEditForm, type PlanEdits,
 } from "@/lib/planEditCard";
 
+/** One text to `casefold` of Python. `test_plan_edit_card.py` reads this list. */
+const CASEFOLD_PAIRS = [["It books", "it BOOKS"], ["Straße", "STRASSE"], ["Straße", "STRAẞE"], ["K5 is met", "k5 is met"], ["ﬁnal", "FINAL"], ["Οδός", "ΟΔΌΣ"]];
+
 const own = { owner: "", after: [] as string[], description: "" };
 const EVENT = {
   kind: "plan",
@@ -100,6 +103,11 @@ describe("the problems, before the press", () => {
     // The door takes the years 1900 to 2999. Mutation: check the shape of the date only → red.
     for (const date of ["1899-12-31", "3000-01-01"]) expect(says((e) => { e.milestones[0].date = date; })).toContain("1900 to 2999");
     expect(says((e) => { e.milestones[0].checks = ["It books", "it BOOKS "]; })).toContain("same");
+    // The pairs that `casefold` of the server reads as one. `test_plan_edit_card.py` holds the same list.
+    // Mutation: compare with `toLowerCase` alone → red.
+    for (const [a, b] of CASEFOLD_PAIRS) {
+      expect(says((e) => { e.milestones[0].checks = [a, b]; }), `${a} ${b}`).toContain("same");
+    }
   });
 });
 

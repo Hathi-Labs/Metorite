@@ -362,7 +362,7 @@ def test_the_card_folds_by_milestone_and_the_press_sends_the_plan_once(on, monke
     assert one["json"]["milestones"][0]["tasks"][1] == {
         "key": "task-2", "title": "Test it", "after": ["task-1"]}
     assert "confirm_access" not in one["json"]
-    assert out.startswith("Done.") and f"/projects?project={PID}" in out
+    assert out.startswith("Done.") and f"  link: /projects?project={PID}&view=plan\n" in out
 
 
 def test_an_edit_of_the_card_is_what_the_door_gets(on, monkeypatch) -> None:
@@ -756,6 +756,22 @@ def test_the_manifest_imports_with_the_flag_on_and_off(listed) -> None:
     assert done.stdout.split() == [str(bool(listed)), "get_plan", "propose_plan", "True"]
 
 
+@pytest.mark.parametrize(("listed", "tenant", "opens"), [
+    ("", ORG_ON, False), (ORG_OFF, ORG_ON, False), (ORG_ON.upper(), ORG_ON, True),
+    ("*", ORG_ON, True), ("*", None, False), (ORG_ON, None, False),
+], ids=["empty", "another org", "upper case", "star", "star with no tenant", "no tenant"])
+def test_the_contract_flag_opens_nothing_for_a_run_with_no_tenant(
+    org, monkeypatch, listed, tenant, opens,
+) -> None:
+    """Mutation: ``*`` answers True before the reader asks for the org."""
+    from acb_common.epic_contract_flag import epic_contracts_on
+
+    monkeypatch.setattr(get_settings(), "epic_contract_orgs", listed)
+    if tenant:
+        org(tenant)
+    assert epic_contracts_on() is opens
+
+
 # ── 7. The verification of 2026-12-30 ────────────────────────────────────────
 
 
@@ -808,3 +824,12 @@ def test_a_task_that_waits_for_long_titles_still_shows_its_description(on, monke
     assert len(row["after"]) == 4 and row["description"] == last["description"]
     assert one["json"]["milestones"][0]["tasks"][4]["description"] == row["description"]
     assert last["description"] in card["context"]
+
+
+def test_the_card_holds_the_whole_facts_of_a_task_or_no_form(on, monkeypatch) -> None:
+    """The member approves the facts too. Mutation: cut ``facts`` in ``_form``."""
+    fits, long = "p" * 480 + "END", "p" * 600 + "END"
+    [card], _out, _sent = _drive(monkeypatch, _call([], [{"title": "Do it", "phase": fits}]), NO)
+    assert card["edit"]["tasks"][0]["facts"] == f"phase {fits}"
+    [card], _out, _sent = _drive(monkeypatch, _call([], [{"title": "Do it", "phase": long}]), NO)
+    assert "edit" not in card and long in card["context"]

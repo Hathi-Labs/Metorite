@@ -205,7 +205,9 @@ async def show_view(
         said.append("no lanes" if lane == "none" else f"in lanes by {lane}")
     sent = await _dispatch("projects.show_view", args)
     label = f"{data(node.get('name'))}, {'; '.join(said)}"
-    return _result(label, f"/projects?project={pid}", sent) + f"\n  project_id: {pid}"
+    # The page reads ``view=plan`` from the link (`useProjectLink.ts`), and no other mode.
+    link = f"/projects?project={pid}" + ("&view=plan" if canvas == "plan" else "")
+    return _result(label, link, sent) + f"\n  project_id: {pid}"
 
 
 __all__ = ["CANVASES", "open_in_app", "show_view"]

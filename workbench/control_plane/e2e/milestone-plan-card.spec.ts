@@ -67,7 +67,7 @@ async function open(page: Page, width = 1440, light = false) {
           send({ type: "custom", name: "confirmation_resolved", value: { request_id: req, approved: true } });
           send({ type: "custom", name: "confirmation_undo", value: { request_id: req, kind: "plan", id: plan } });
           send({ type: "tool_result", id: "t-1", content: "Done." });
-          send({ type: "delta", messageId: "m-1", content: "Done. Online booking works has 2 tasks. [Open the plan](/projects?project=11111111-2222-4333-8444-555555555555)" });
+          send({ type: "delta", messageId: "m-1", content: "Done. Online booking works has 2 tasks. [Open the plan](/projects?project=11111111-2222-4333-8444-555555555555&view=plan)" });
         }
         return json({ ok: true });
       }
@@ -205,7 +205,7 @@ test.describe("the plan card of Mira", () => {
   test("a card that nobody changed sends the plain APPROVE, and Undo calls the plan door once", async ({ page }) => {
     await open(page);
     expect(await press(page)).toBe("APPROVE");
-    await expect(page.getByRole("link", { name: "Open the plan" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Open the plan" })).toHaveAttribute("href", /[?]project=[0-9a-f-]+&view=plan$/);
     await page.getByRole("button", { name: "Undo" }).click();
     await expect.poll(() => page.evaluate(() => window.__planCalls.length)).toBe(1);
     const [call] = await page.evaluate(() => window.__planCalls);

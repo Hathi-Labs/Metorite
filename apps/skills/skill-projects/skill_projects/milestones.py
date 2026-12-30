@@ -705,7 +705,7 @@ def _receipt(answer: dict[str, Any], project: str, pid: str, undo: bool) -> str:
         "Done. " + " ".join(said),
         "Say this in one or two short sentences, with a link named Open the plan."
         + (" The card offers Undo for 24 hours." if undo else ""),
-        f"  link: /projects?project={pid}",
+        f"  link: /projects?project={pid}&view=plan",
         f"  plan_id: {answer.get('plan_id')}",
         *ids,
     ])

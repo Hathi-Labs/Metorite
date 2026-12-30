@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import copy
 import json
+import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -106,6 +108,19 @@ def test_an_answer_that_the_card_did_not_offer_is_no_answer(change: Any) -> None
     edit = _sent()
     change(edit)
     assert _read(edit) is None
+
+
+def test_the_parser_refuses_each_pair_of_checks_that_the_card_refuses() -> None:
+    """The list is in the test of the card, which says "same" for each pair
+    before the press. Mutation: ``lower`` for ``casefold``."""
+    src = (Path(__file__).parents[2]
+           / "workbench/control_plane/src/lib/planEditCard.test.ts").read_text(encoding="utf-8")
+    pairs = json.loads(re.search(r"const CASEFOLD_PAIRS = (.*);", src)[1])
+    assert ["Straße", "STRASSE"] in pairs
+    for pair in pairs:
+        edit = _sent()
+        edit["milestones"][0]["checks"] = pair
+        assert _read(edit) is None, pair
 
 
 def test_a_plan_with_no_work_is_no_answer() -> None:

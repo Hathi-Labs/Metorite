@@ -14,10 +14,13 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
 import { describe, expect, it } from "vitest";
 import { unfenced } from "@/lib/fencedText";
 
-import {
+import ProjectToolCards, {
   listLabel,
   VIEW_TOOLS,
   LEGACY_CANCELLED,
@@ -89,6 +92,22 @@ describe("classifyActionResult", () => {
     expect(classifyActionResult(named, "done", "propose_plan")).toBe("refused");
     const lost = `unknown: row 1 the plan for «Website» may or may not be saved.\nstopped: the connection broke twice.\nCall get_plan with project_id ${id} before you try again.`;
     expect(classifyActionResult(lost, "done", "propose_plan")).toBe("partial");
+  });
+
+  // The member reads this card. Mutation: drop `MAYBE_WRITES` → "Plan created — stopped part way" → red.
+  it("says that a plan may have been created, and keeps the line for the model off the card", () => {
+    const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const draw = (result: string) =>
+      renderToStaticMarkup(createElement(ProjectToolCards, {
+        toolEvents: [{ id: "t-1", name: "propose_plan", status: "done", result } as never],
+      }));
+    const lost = draw(`unknown: row 1 the plan for «Website» may or may not be saved.\nstopped: the connection broke twice.\nCall get_plan with project_id ${id} before you try again.`);
+    expect(lost).toContain("The plan may have been created");
+    expect(lost).toContain("Open the plan to check before you try again.");
+    for (const word of ["Plan created", "stopped", "get_plan", "project_id", id]) expect(lost).not.toContain(word);
+    // A plan that stopped with work made keeps its own heading.
+    const part = draw(`Created project «Steps».\n  project_id: ${id}\nstopped: task 5 of 7 was refused.`);
+    expect(part).toContain("Plan created — stopped part way");
   });
 
   it("keeps a server refusal muted when the stream marks it failed", () => {

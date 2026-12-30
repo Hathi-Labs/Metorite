@@ -858,6 +858,18 @@ export function receiptIdOf(result: string): string {
 }
 
 /**
+ * The writes of this card whose receipt can say "may or may not be saved"
+ * (an `unknown:` line and no id). The result text then speaks to the MODEL, so
+ * the member reads the two texts here (EM-5, as `BatchKind.maybe` does).
+ */
+const MAYBE_WRITES: Readonly<Record<string, { heading: string; next: string }>> = {
+  propose_plan: {
+    heading: "The plan may have been created",
+    next: "The connection broke. Open the plan to check before you try again.",
+  },
+};
+
+/**
  * The receipt for a class B or class C write. Four states, each with its own
  * tone from the theme's tokens (`toneFor`): done (success, or warning for a
  * guarded act), refused by the tool in prose (muted), cancelled at the card
@@ -886,8 +898,9 @@ function ActionResultCard({ event: e }: { event: ToolEvent }) {
   }, [outcome, e.id]);
   const rowId = rowIdOf(result);
   const openTask = useOpenTask();
+  const maybe = outcome === "partial" && !receiptIdOf(result) ? MAYBE_WRITES[e.name] : undefined;
   // HRD-7: a card outcome shows its head only. Its next step is for the model.
-  const detail = forPeopleFenced(memberLineOf(result));
+  const detail = maybe ? maybe.next : forPeopleFenced(memberLineOf(result));
   const tone = toneFor(outcome, e.name);
   const icon =
     outcome === "failed"
@@ -902,7 +915,9 @@ function ActionResultCard({ event: e }: { event: ToolEvent }) {
   const heading =
     outcome === "failed"
       ? `${meta.label} — failed`
-      : outcome === "partial"
+      : maybe
+        ? maybe.heading
+        : outcome === "partial"
         ? `${meta.label} — stopped part way`
         : outcome === "cancelled"
         ? "Cancelled"
