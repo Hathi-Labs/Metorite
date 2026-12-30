@@ -19,7 +19,7 @@ export function JoinInsteadLine({ companies }: { companies: OpenCompany[] }) {
   if (companies.length === 0) return null;
   return (
     <div data-join-instead="" className="mt-4 text-center text-xs text-muted-foreground">
-      <p className="[overflow-wrap:anywhere]">
+      <p className="text-balance [overflow-wrap:anywhere]">
         {companies.length === 1 ? companies[0].name : `${companies.length} companies here`}{" "}
         {companies.length === 1 ? "lets" : "let"} people with your address join.
       </p>

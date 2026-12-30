@@ -76,7 +76,7 @@ export function SignInAgainLine({ email }: { email: string }) {
   const { leaving, error, again } = useAccountActs(email);
   return (
     <div data-sign-in-again="" className="mx-auto mb-4 mt-4 max-w-md text-center text-sm text-muted-foreground">
-      <p>
+      <p className="text-balance">
         Your company may be open to people with your address. To check that, sign in again.
       </p>
       <Button variant="text" loading={leaving !== null} disabled={leaving !== null} onClick={again} className="mt-1 font-medium text-primary">
@@ -202,13 +202,13 @@ export function JoinCompanyView({ state, email, signupOpen, on }: { state: JoinS
   }
 
   const head = (
-    <span ref={heading} tabIndex={-1} className="[overflow-wrap:anywhere]">
+    <span ref={heading} tabIndex={-1} className="block text-balance [overflow-wrap:anywhere]">
       {title}
     </span>
   );
   const lead = (
     <>
-      <span className="block [overflow-wrap:anywhere]">{next}</span>
+      <span className="block text-balance [overflow-wrap:anywhere]">{next}</span>
       <span className="block">
         You signed in as <span className="break-words font-medium text-foreground">{email}</span>.
       </span>
@@ -222,9 +222,11 @@ export function JoinCompanyView({ state, email, signupOpen, on }: { state: JoinS
       <ErrorLine>{account.error}</ErrorLine>
       <div className="mt-4 flex flex-wrap items-center justify-center gap-x-6 gap-y-2">
         {create && (
-          <Button variant="text" href="/signup" disabled={off}>
-            Create a new company
-          </Button>
+          <div className="basis-full text-center">
+            <Button variant="text" href="/signup" disabled={off}>
+              Create a new company
+            </Button>
+          </div>
         )}
         <Button variant="text" loading={account.leaving === "switch"} disabled={off} onClick={account.another}>
           Use another address

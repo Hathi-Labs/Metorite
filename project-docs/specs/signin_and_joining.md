@@ -14,8 +14,8 @@ SGN-2 (task 6615) needs no answer. It ships dark behind the same flag.
 answer. SGN-3 (task 6616) is the first slice that uses them.
 
 SGN-3 is merged (pull request 5226), dark behind `DOMAIN_JOIN_ORGS`, with
-migration 865, and no box has the flag on. §4.2 holds what it built. Nobody can join by a domain before
-SGN-4d-2, which draws the join screen. §7 holds what must be true before the flip.
+migration 865, and no box has the flag on. §4.2 holds what it built. §7 holds
+what must be true before the flip.
 
 **SGN-4 is seven slices, SGN-4a to SGN-4f** (tasks 6944 to 6949 and 7269, the table in §8).
 SGN-4a, the withdraw of a claim and the honest join list, is BUILT and dark
@@ -33,11 +33,15 @@ holds what it built. The tests are `tests/unit/test_domain_join_r8.py` (R8),
 
 SGN-4d-1 is BUILT and dark behind the same two flags (task 7269, 2026-12-29). It
 adds the list of the join screen and the proof in the session token. It has no
-migration and no screen. Two workbench routes call the gateway, and no component
-calls them before SGN-4d-2 (task 6947). ⚠️ The proof claim needs
+migration and no screen. ⚠️ The proof claim needs
 `SIGNIN_LANDING_ENABLED` only, so Aroh production writes it at its next release.
 The tests are `tests/unit/test_domain_join_r8.py` (R8), `cp/lib/signinJoin.test.ts`
 and `cp/lib/signinClaims.test.ts`.
+
+SGN-4d-2, the join screen, is BUILT and dark behind the same two flags (task 6947,
+2026-12-30). It has no migration. §3.2 holds what it draws. The tests are
+`cp/lib/joinCompany.test.ts`, `cp/components/onboarding/joinCompany.test.tsx`,
+`cp/app/signup/joinInstead.test.tsx` and `cp/e2e/join-company.spec.ts`.
 
 Ishaan approved the build of SGN-8 (task 6621) on 2026-12-27. It is built dark
 behind `OPERATOR_PROVISION_BOTH_PLANES`, and no box has the flag on. The checks
@@ -184,6 +188,17 @@ A founder with `priya@gmail.com` gets the same flow with no domain line.
 3. He presses **Join Acme Labs**. Nobody invited him, and nobody approves him.
 4. He becomes a member with the **member** role, never admin or owner. He takes a seat, and the company opens.
 5. Each owner and admin gets one notice: "Arjun joined by the company domain." The Members list marks the row "Joined by domain". An admin can remove him there.
+
+**What the join screen does** (SGN-4d-2). `AccessGate` draws it only when
+`/auth/me` says `membership_state: none`. With the landing off that field is null,
+so no request goes out and the screen of today draws at once.
+
+- **It reads the list once, when it opens.** It reads again only after a press. While the answer waits, it draws nothing for 300 ms, and then one line. It never draws the no-company screen first.
+- **`none` and `off` give the no-company screen**, unchanged. `sign-in-again` gives the same screen with one more line (§4.3).
+- **A fault has its own screen.** It says that we could not check, and it offers **Try again**. It offers no new company. After a second fault it also offers **Continue without this check**, which opens the no-company screen. A fault that stays must not lock a person out of the screen of today. `/signup` also opens by its address.
+- **Each word of a press has its own text and one main act.** A press after a lost answer ends well, because the gateway answers with the row that the first press wrote. After `open`, the screen reads `/auth/me` again, and the company opens in the same session.
+- **The sign-up form has one line, "Join instead"**, for a person whom a company lets in. It stands under the main act. A fault draws no line, and it stops no sign-up.
+- ⚠️ **The app reads the access again every two minutes.** After `seat-waiting` or `try-again` the person holds an invited row. So the invited screen of §3.5 can take the place of the word.
 
 **Why one press.** Notion asks the person in the same way. The press also
 stops one early claimer from taking each later colleague with no choice
@@ -365,7 +380,7 @@ and the gateway checks its signature.
 - `allowDangerousEmailAccountLinking` stays unset.
 - **The proof at the Join press.** `POST /signin/join` takes the same proof as the landing call, and it checks it again. The session token keeps only the address and the provider today. So SGN-4d-1 writes a proof claim into the signed token, only at a completed sign-in and only with the landing on. A server route of the workbench reads that claim, and the browser sends the chosen company only. A session with no claim reads "Sign in again".
 - **The proof claim** holds the provider, `email_verified`, `xms_edov` and the time of the proof. It covers the address of the token, or it is absent. A Microsoft profile can hold no `email`, and then the token takes `user.email`, which the claims do not cover. The session answer of Auth.js never holds the proof. The token must stay in one cookie. So the `jwt` callback drops the photo that the Microsoft provider puts in it, on each call and with the landing on or off. A session that is still in chunks reads "Sign in again" at the join. No code refuses an old proof. An age limit is an open decision of the owner.
-- **A session with no proof keeps the no-company screen**, and it gets one more line, "Sign in again". Such a session is older than the release, or its sign-in had the landing off. SGN-4d-2 draws the line. ⚠️ The workbench does not know `DOMAIN_JOIN_ORGS`, and it asks nothing with no proof. So the answer `sign-in-again` says nothing about the state of that flag.
+- **A session with no proof keeps the no-company screen**, and it gets one more line, "Sign in again". Such a session is older than the release, or its sign-in had the landing off. The workbench does not know `DOMAIN_JOIN_ORGS`. So for the list only, it asks the gateway with empty claims when the session has an address and no proof (SGN-4d-2). With the join off, the 404 gives `off`, and no line shows. With the join on, the gateway answers `sign-in-again` and names nobody. The press on Join still sends nothing without a proof. ⚠️ A session in chunks has no address here, so it reads the line also with the join off.
 - Rung 4 stores the provider's own id (`sub`, or `tid` with `oid`) for each person, and refuses an address that arrives under a new id.
 
 ### 4.4 The member write
@@ -627,10 +642,11 @@ SGN-4e are live first too, because the switch promises a join. No code checks th
 So the person who flips the flag checks it. A session that opened before the
 landing flip holds no such proof, so wait for the old sessions to end.
 
-Two more conditions hold for the flip of `DOMAIN_JOIN_ORGS`.
+Three more conditions hold for the flip of `DOMAIN_JOIN_ORGS`.
 
 - **The owner decided on the age of a proof** (§4.3). Today a proof is good for as long as the session.
-- **The Console runs the release of SGN-4d-1 first.** An older Console has no `POST /registry/resolve/check`, so each list of companies would be a 503.
+- **The Console runs the release of SGN-4d-1 first.** An older Console has no `POST /registry/resolve/check`, so each list of companies would be a 503. A person whom a company lets in would then read the fault screen, and never the list.
+- **The workbench runs the release of SGN-4d-2.** An older one draws no join screen, and the switch in Settings would promise a join that nobody can press.
 
 The seat default of SGN-6 is a setting, not a flag. `GATEWAY_OPERATOR_ACTS`
 exists and holds the hand doors of SGN-9.
@@ -679,7 +695,7 @@ of 2026-12-27 split the row. The audit of 2026-12-29 split SGN-4d in two. The
 | **SGN-4b** | 6945 | The Console door for a join by domain | HIGH | SGN-3 | BUILT, dark (pull request 5235, in main as `3c175676a0`) | `tests/unit/test_console_domain_join_r8.py` (new, R8), `tests/unit/test_console_domain_join.py` (new) | None |
 | **SGN-4c** | 6946 | The join on the server, with the limit of 10 in 24 hours. A sign-in finishes a join that the Console did not hear | HIGH | SGN-4a, SGN-4b | BUILT, dark | `tests/unit/test_domain_join_r8.py` (new, R8), `tests/unit/test_domain_join_route.py` (new), `tests/unit/test_member_writers.py` (new) | 886: `app_user.joined_by` |
 | **SGN-4d-1** | 7269 | The list of case 6, the proof claim in the session token (§4.3), and the two workbench routes. No screen. **Done when:** the list names at most five companies to a person with a proof and with no company on either plane. The route takes no seat and writes nothing. The sign-in dependency can still file the access request of a stranger. Each fault is a 503. The proof covers the address of the token, and no sign-in stops because of it. The browser sends the company only | HIGH | SGN-4c | BUILT, dark | `tests/unit/test_domain_join_r8.py` (R8), `tests/unit/test_domain_join_route.py`, `tests/unit/test_customer_console_resolve.py` (R8), `cp/lib/signinClaims.test.ts`, `cp/lib/signinJoin.test.ts` (new) | None |
-| **SGN-4d-2** | 6947 | The join screen, in both brands, and the line for a session with no proof. It adds a row to `chat_parity.py` for each of the two calls | HIGH | SGN-4d-1 | Next | Named when it is built | None |
+| **SGN-4d-2** | 6947 | The join screen, in both brands, the line for a session with no proof, and one line on the sign-up form. It adds a row to `chat_parity.py` for each of the two calls | HIGH | SGN-4d-1 | BUILT, dark | `cp/lib/joinCompany.test.ts` (new), `cp/components/onboarding/joinCompany.test.tsx` (new), `cp/app/signup/joinInstead.test.tsx` (new), `cp/e2e/join-company.spec.ts` (new), `cp/lib/signinJoin.test.ts`, `tests/unit/test_domain_join_route.py`, `tests/unit/test_chat_parity.py` | None |
 | **SGN-4e** | 6948 | Each admin sees each join. It is one "Needs you" provider through `register()` in `routes/shell/needs.py`, with one stable id for each join. The bell needs a task, so it cannot carry this, and no notification table is added | STANDARD | SGN-4c | Not started | Named when it is built | None |
 | **SGN-4f** | 6949 | The `directory` proof mode | HIGH | SGN-4d-2 | Not started. The demo of rung 1 does not need it | `cp/lib/entraEmailVerified.test.ts` | One: the proof mode |
 
