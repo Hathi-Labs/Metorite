@@ -11755,6 +11755,8 @@ base64 of all files of one request must stay under the cut, for each provider.
 10. **The pick limit (C13).** Each composer refuses a pick that makes the files of one mail pass
     7,500,000 bytes, with a reason, as `importFlow.ts:39-45` does. The base64 of 7,500,000 bytes
     stays under the cut of the proxy. The reason is "Files can be 7.5 MB in all, at most."
+    **Amended 2026-12-30 (task 7265):** the limit is 18,000,000 bytes, and the words say "18 MB".
+    "As built, task 7265" below holds the reason and the fences.
 11. **The flush (C11).** A pending save runs at once on a close, on a switch to another mail and on
     an unmount, in each of the three composers.
 12. **The wait (C11).** For a Gmail draft that holds a file, the composer waits 10 seconds after
@@ -11910,6 +11912,34 @@ found a P0 or a P1. This round closes the four items below.
 3. A 413 from Google raises `GmailMailTooLarge(size, None)`. Its text says that the provider
    refused the size. It names no limit that did not apply (review note 3).
 4. Three facts need a live mailbox, so EM-G10 checks 17 to 19 hold them (review note 1).
+
+**As built, task 7265 (2026-12-30): 18 MB of files in one mail.** One limit holds for each provider.
+
+- **The number.** `FILES_MAX_BYTES` is 18,000,000. Base64 in lines makes it a mail of about 24.6 MB.
+  Google and Outlook.com name 25 MB for a mail, and Exchange Online sends 35 MB by default.
+  A mail server of a company can take less. The words, the tooltip and the check read one constant.
+- **The time.** `PUT drafts`, `POST send` and `POST drafts/send` get 120 seconds in the Next proxy.
+  One Gmail call that moves files waits 90 seconds, and its draft send waits 40. A large SMTP send has 100 seconds in all.
+- **No second send.** A send must not start after the proxy gave up. A send, a draft
+  send and a forward have 112 seconds from the request, and the provider gets only the time that is left (`send_by`). A signed
+  draft has 60 seconds for its write. After that, the member reads that the mail was not sent.
+- **A slow save.** `PUT drafts` ends after 100 seconds. It holds a database connection until
+  then, and task 7266 owns that.
+- **The load.** `mail_work` builds and reads two mails with files at once in the process.
+- **A pasted file.** `MAX_REFERENCED_BYTES` has the same 18,000,000 bytes, and one test compares
+  both. The gateway counts picked and pasted files of one request together. Workspace files stay out.
+  **Known limit:** files that the draft already holds do not count. The provider then refuses a mail
+  that is too large, with plain words.
+- **The proxies.** The app host sets no body limit in `deploy/`. The Next proxy takes 100 MB.
+- **Outlook.** A save uses an upload session from 3 MB, as before. `POST /email/send` put the files
+  in one JSON body, which Graph refuses over about 4 MB. Over 2,900,000 bytes, that send
+  now makes a draft, adds the files and sends it.
+- **A size refusal.** Graph and SMTP now raise `ProviderMailTooLarge` too, so the member reads "This
+  mail is too large to send." The composer and the draft keep the files.
+- **The autosave.** No autosave sends a file from the browser. **Known limit:** a Gmail update
+  replaces the whole draft, so the gateway still reads the files from Google and sends them back.
+- **Fences:** `tests/unit/test_email_18mb_mail.py`, `draftAutosave.test.ts` (`email-pick-limit` and
+  `email-autosave-no-files`) and `postTimeout.test.ts`.
 
 **As built, EM-G3c-2 (2026-10-05, branch `email-g3c2-composer`).** The build follows items 10 to
 14. It changes the UI only: no gateway file, no migration, no flag and no SQL text. The build found

@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import smtplib
 import ssl
+import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -14,6 +15,7 @@ from typing import Any, Literal
 
 from acb_auth import UserContext, get_current_user
 from acb_common import member_actions
+from email_ingestion.providers.base import ProviderTooSlow
 from fastapi import BackgroundTasks, Depends, HTTPException
 from gateway.routes.email import act_features
 from gateway.routes.email.core import (
@@ -42,6 +44,28 @@ MAIL_SERVER_REFUSED_PREFIX = "The mail server did not send this mail. "
 SEND_UNCONFIRMED = (
     "We could not confirm that it was sent. Look in Sent before you send it again."
 )
+
+
+#: The most seconds of one send, from the request to the answer (task 7265).
+#: The Next proxy gives up at 120 s, and the member then reads a failure. A
+#: mail that goes after that goes twice, because the member sends it again.
+SEND_MAX_S = 112.0
+#: A send does not start at the provider with less time than this.
+SEND_START_MIN_S = 15.0
+SEND_TOO_SLOW = (
+    "This took too long, so the mail was not sent. Try again.")
+
+
+@contextmanager
+def _sent_in_time(provider: Any, send_by: float) -> Iterator[None]:
+    """Give the provider the end of its time, or answer 504 with nothing sent."""
+    provider.send_by = send_by
+    try:
+        if send_by - time.monotonic() < SEND_START_MIN_S:
+            raise ProviderTooSlow
+        yield
+    except ProviderTooSlow:
+        raise HTTPException(status_code=504, detail=SEND_TOO_SLOW) from None
 
 
 @contextmanager
@@ -336,6 +360,7 @@ async def send_email(
     sign-in of the provider too (EM-T8a, D-EM-19, MB-6). A local id becomes
     the provider id here, so a chat reply threads (MB-5).
     """
+    send_by = time.monotonic() + SEND_MAX_S
     owner = user.email or "anonymous"
     # Task 6226: the sent-mail mark, first, before any read, the provider
     # sign-in and the provider call, so the window of a late press is short.
@@ -406,7 +431,9 @@ async def send_email(
             attachments = (attachments or []) + artifact_atts
         if mail_ids:
             attachments = (attachments or []) + await owned_attachment_files(
-                user, mail_ids)
+                user, mail_ids,
+                held=sum(len(a["content"]) for a in attachments or [])
+                - sum(len(a.get("content") or b"") for a in artifact_atts or []))
         # H-392: each Metorite file resolves again as the member, and it
         # goes only while its bytes are the bytes that the card named.
         if req.metorite_files:
@@ -448,10 +475,14 @@ async def send_email(
         # it needs.
         # A mail that Gmail cannot take answers 413 (EM-G3c-1 item 7).
         # ``drafting`` imports this module, so the mapper comes in here.
+        # Outlook sends large files through a draft, so a file can fail there
+        # (task 7265).
         from gateway.routes.email.automation.drafting import (
+            _file_not_attached,
             _mail_too_large,
         )
-        with _mail_too_large(), _mail_server_refused(provider):
+        with (_mail_too_large(), _file_not_attached(),
+              _mail_server_refused(provider), _sent_in_time(provider, send_by)):
             msg_id = await provider.send_message(
                 to=req.to,
                 subject=req.subject,
