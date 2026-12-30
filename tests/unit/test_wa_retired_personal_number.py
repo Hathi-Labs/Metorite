@@ -16,7 +16,7 @@ import pytest
 from acb_auth import UserContext, get_current_user
 from acb_auth.access import build_access
 from acb_auth.roles import UserRole
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from gateway.routes.whatsapp import core
 from gateway.routes.whatsapp.automation import outbound, transcription
@@ -135,15 +135,12 @@ def test_a_voice_note_refuses_in_the_same_words(client: TestClient, db: _DB) -> 
     assert db.writes() == []
 
 
-async def test_the_two_background_paths_refuse_and_write_nothing(db: _DB) -> None:
+async def test_an_approved_broadcast_refuses_and_writes_nothing(db: _DB) -> None:
     proposal = SimpleNamespace(payload={"account_id": ACC, "text": "hi",
                                         "targets": [{"wa_chat_id": "x", "chat_id": CHAT}]})
     # The approver reads the words, and never "It may have run" (task 6760).
     assert await outbound._wa_broadcast_handler(proposal) == {
         "ok": False, "error": WORDS, "sent": 0, "failed": 1, "total": 1}
-    with pytest.raises(HTTPException) as refused:
-        await transcription.transcribe_pending(ACC)
-    assert (refused.value.status_code, refused.value.detail) == (409, WORDS)
     assert db.writes() == []
 
 
@@ -167,13 +164,6 @@ def test_the_factory_builds_no_driver_for_it() -> None:
     assert factory.retired_reason("cloud_api") is None and factory.retired_reason(None) is None
     for word in ("whatsmeow", "bridge", "provider"):
         assert word not in WORDS
-
-
-def test_the_sweep_takes_cloud_api_rows_only() -> None:
-    """The SQL runs on Postgres in tests/unit/test_wa_event_pipeline_r8.py."""
-    from gateway.routes.whatsapp.scheduler import LIVE_ACCOUNTS_SQL
-
-    assert "provider = 'cloud_api'" in LIVE_ACCOUNTS_SQL
 
 
 # ── The routes are gone ─────────────────────────────────────────────────────

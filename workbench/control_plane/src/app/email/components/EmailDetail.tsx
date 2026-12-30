@@ -1211,7 +1211,7 @@ export function EmailDetail({ email }: EmailDetailProps) {
 
 
   /** Read picked files into base64 and append them to the reply's attachments.
-   *  A pick that makes the files pass 7.5 MB is refused whole (EM-G3c-2 item 10).
+   *  A pick that makes the files pass the limit is refused whole (EM-G3c-2 item 10).
    *  The limit counts the picks that are being read too (EM-G3c-3 item 5). */
   const addReplyFiles = async (files: FileList | File[] | null) => {
     if (!files || files.length === 0) return;

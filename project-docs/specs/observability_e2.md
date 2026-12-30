@@ -883,7 +883,7 @@ the run boundary from the run's own completions.
 ⚠️ **Citation, honestly:** `work_plan.md` §6 enumerates force-push/history
 rewrite, credential rotation, the enforcement flips (`ACTION_BROKER_ENFORCE`,
 `AGENT_PERMISSION_MODE`, `MEM0_ENABLED`, `GRAPHITI_ENABLED`,
-`WHATSAPP_ENRICHMENT`, `SKILLS_FAIL_CLOSED`, `SKILLS_INDEX_ONLY`), the
+`SKILLS_FAIL_CLOSED`, `SKILLS_INDEX_ONLY`), the
 bot-account/Meta items, live-DB one-offs, and any deploy that changes auth
 behaviour — **it does not name the observability flags below.** They are gated
 by the same principle (a prod credential/env action with a cost, privacy, or

@@ -130,7 +130,7 @@ def box(monkeypatch):
     monkeypatch.setattr(console_resolve, "_new_http_client", console.client)
     monkeypatch.setattr(tenant_redis, "get_tenant_redis", lambda **_: redis)
     # VLANG-2: the profile read gives ``auto`` here. No case below opens a database.
-    monkeypatch.setattr(ct, "_voice_language", _language("auto"))
+    monkeypatch.setattr(ct, "voice_language", _language("auto"))
     try:
         yield console, redis
     finally:
@@ -602,7 +602,7 @@ def test_the_hint_comes_from_the_members_profile_and_reaches_the_console(box, mo
     Mutation: drop ``language=hint`` from the Console call -> red."""
     console, _ = box
     read = _language("hi-IN")
-    monkeypatch.setattr(ct, "_voice_language", read)
+    monkeypatch.setattr(ct, "voice_language", read)
     assert _post(_client()).status_code == 200
     assert LANG_HI in console.requests[0].content.decode("latin-1")
     assert read.seen == [(ORG, ME)]
@@ -613,7 +613,7 @@ def test_a_client_field_never_sets_the_hint(box, monkeypatch) -> None:
 
     Mutation: read ``language`` from the form -> the Console gets ta-IN -> red."""
     console, _ = box
-    monkeypatch.setattr(ct, "_voice_language", _language("auto"))
+    monkeypatch.setattr(ct, "voice_language", _language("auto"))
     files = {"file": ("clip.wav", wav_clip(3), "audio/wav")}
     res = _client().post("/chat/transcribe", files=files, data={"language": "ta-IN"})
     assert res.status_code == 200
@@ -632,7 +632,7 @@ def test_a_profile_fault_gives_auto(monkeypatch) -> None:
         raise ConnectionError("no database")
 
     monkeypatch.setattr(gdb, "tenant_session", _boom, raising=False)
-    assert asyncio.run(ct._voice_language(ORG, ME)) == "auto"
+    assert asyncio.run(ct.voice_language(ORG, ME)) == "auto"
 
 
 def test_the_clip_line_has_the_codes_and_no_text(box, monkeypatch) -> None:
@@ -643,7 +643,7 @@ def test_the_clip_line_has_the_codes_and_no_text(box, monkeypatch) -> None:
     from structlog.testing import capture_logs
 
     console, _ = box
-    monkeypatch.setattr(ct, "_voice_language", _language("hinglish"))
+    monkeypatch.setattr(ct, "voice_language", _language("hinglish"))
     console.body = {"text": "kal ki meeting 3 baje hai", "language": "hi-IN", "vendor": "sarvam"}
     with capture_logs() as logs:
         assert _post(_client()).status_code == 200

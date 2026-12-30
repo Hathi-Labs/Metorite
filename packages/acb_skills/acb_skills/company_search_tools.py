@@ -100,6 +100,7 @@ from typing import Any
 
 import httpx
 from acb_common import edge_vocabulary
+from acb_common.gateway_path import gateway_path
 from acb_common.settings import internal_auth_headers
 
 from acb_skills.memory_tools import run_member_address
@@ -366,7 +367,7 @@ async def _get(path: str, params: dict[str, Any]) -> Any:
     headers = _headers()
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.request(
-            "GET", f"{_gateway_url()}{path}", headers=headers,
+            "GET", f"{_gateway_url()}{gateway_path(path)}", headers=headers,
             params={k: v for k, v in params.items() if v is not None},
         )
     status = int(resp.status_code)

@@ -361,16 +361,6 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.whatsapp_hooks_skipped", error=str(exc))
 
-    # Start the WhatsApp enrichment loop (group summaries + voice transcription).
-    # These are LLM/STT passes, so it is cost-gated OFF unless WHATSAPP_ENRICHMENT
-    # is set; the on-demand routes work regardless.
-    try:
-        from gateway.routes.whatsapp.scheduler import start_whatsapp_enrichment
-        started = await start_whatsapp_enrichment()
-        _log.info("gateway.whatsapp_enrichment", started=started)
-    except Exception as exc:
-        _log.warning("gateway.whatsapp_enrichment_skipped", error=str(exc))
-
     # Nightly auto roll-over of incomplete calendar time-blocks: each user's
     # overdue blocks are packed into their local today once the day rolls over
     # (routes/tasks/calendar.py). Fixes the "fell behind → stale plan" failure.
@@ -1213,13 +1203,6 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
-    # Stop the WhatsApp enrichment loop
-    try:
-        from gateway.routes.whatsapp.scheduler import stop_whatsapp_enrichment
-        await stop_whatsapp_enrichment()
-    except Exception:
-        pass
-
     # Stop the inbound Customer Console bootstrap. Unconditional, like every
     # other supervised loop here: a flag-gated loop that never started is still
     # stopped, so the shutdown path never has to know why it is absent.
@@ -1244,8 +1227,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         pass
 
-    # Stop the ingestion event-bus consumer. Called UNCONDITIONALLY — like
-    # stop_whatsapp_enrichment above, it is a no-op when the flag kept the loop
+    # Stop the ingestion event-bus consumer. Called UNCONDITIONALLY:
+    # it is a no-op when the flag kept the loop
     # from ever starting, and a flag read at shutdown could differ from the one
     # at startup and leak the task.
     try:

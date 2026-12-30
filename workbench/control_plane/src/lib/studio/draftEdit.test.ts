@@ -17,7 +17,7 @@ import { describe, expect, it } from "vitest";
 
 import { checkDraft } from "./draftProblems";
 import {
-  SAFE_TYPES, rulesNaming, commitText, addField, addObject, addView, isLiveField, laneField, linksTo, nameFrom, objectCut, objectsFor, publishEffect,
+  SAFE_TYPES, rulesNaming, commitText, draftNote, liveFieldNote, addField, addObject, addView, isLiveField, laneField, linksTo, nameFrom, objectCut, objectsFor, publishEffect,
   removeField, removeObject, removeView, renameObject, updateField, updateView, viewUses,
 } from "./draftEdit";
 
@@ -216,6 +216,14 @@ describe("what a publish does", () => {
   it("knows a live field", () => {
     expect(isLiveField(live, "visit", "title")).toBe(true);
     expect(isLiveField(live, "visit", "status")).toBe(false);
+  });
+
+  // Mutation: drop the branch of `edits` in `liveFieldNote`. This turns red.
+  it("tells what a publish does with a change of a live field", () => {
+    expect(liveFieldNote(false)).toContain("Publish is refused");
+    expect(liveFieldNote(true)).toContain("Publish takes a new label, added options");
+    expect(draftNote(false)).toContain("publish is refused");
+    expect(draftNote(true)).not.toContain("refused");
   });
 
   it("tells the true effect of a delete", () => {

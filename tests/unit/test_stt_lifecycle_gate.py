@@ -40,7 +40,7 @@ ASKERS = {
 
 #: Functions that reach a spender through a caller that asked already.
 ASKED_BY_THE_CALLER = {
-    (_VOICE, "transcribe_message"): "the button and transcribe_pending ask first",
+    (_VOICE, "transcribe_message"): "transcribe_voice_note asks first",
     (_VOICE, "_transcribe_in_session"): "transcribe_voice_note asks first",
 }
 #: The live captions. The bot route takes no meeting, so it cannot ask by itself. The
@@ -177,10 +177,5 @@ def test_the_fence_sees_a_second_function_and_a_new_name():
     ask = "    await _refuse_a_closed_org(message_id, user)\n"
     assert voice.count(ask) == 1 and "transcribe_voice_note" not in _bare_functions(voice)
     assert "transcribe_voice_note" in _bare_functions(voice.replace(ask, ""))
-    # The loop passes only because it asks before each note (slice 1b).
-    ask = "            access = await stt_access()\n        if access is not"
-    assert voice.count(ask) == 1 and "transcribe_pending" not in _bare_functions(voice)
-    assert "transcribe_pending" in _bare_functions(
-        voice.replace(ask, "            access = None\n        if access is not"))
     with pytest.raises(AssertionError, match="another name"):
         _bare_functions("from acb_stt import resolve_stt_provider as r\n")

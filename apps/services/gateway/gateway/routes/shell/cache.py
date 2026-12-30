@@ -83,11 +83,14 @@ COUNTDOWN_TTL_S = 60
 #: The why keys that count down (§8.4 item 3). BRAIN-11: ``record_late`` too. No
 #: ``pm.*`` event says that somebody closed a Studio record, so the short life is
 #: what takes its card away.
-COUNTDOWN_WHY_KEYS = frozenset({"starts_in", "record_late"})
+#: WN-5: ``email_notify`` too. No event says that the member read the mail.
+COUNTDOWN_WHY_KEYS = frozenset({"starts_in", "record_late", "email_notify"})
 #: A folded kind that adds a countdown clause to the why line of its card
 #: ("Its block starts in 20 min."). Item 3 names only the why keys, and a
 #: folded ``block_soon`` counts down too.
-COUNTDOWN_FOLDED = frozenset({"block_soon"})
+#: WN-5: ``email_notify`` too, because its clause must go when the member read
+#: the mail, also while ``needs_reply`` leads the card.
+COUNTDOWN_FOLDED = frozenset({"block_soon", "email_notify"})
 #: Seconds the read waits for Redis. Past it, the read runs the providers.
 READ_TIMEOUT_S = 0.25
 #: Seconds the store waits for Redis. Past it, the answer is served unstored.
@@ -147,7 +150,9 @@ def features_hash(user: Any) -> str:
     it too (STU-B6c-3b). While ``EMAIL_APPROVAL_ASK_ORGS`` lists it,
     ``approval=1`` joins it too (APR-4, ``approval_ask.approval_ask_on``).
     While ``org_usage`` is listed, the ``MEMBER_USAGE_ORGS`` gate of the
-    member's org joins it too (ORG-USAGE-4a)."""
+    member's org joins it too (ORG-USAGE-4a). While ``email_notify`` is listed
+    and ``email.notify`` is ``on`` for the bound org, ``notify=1`` joins it too
+    (WN-5)."""
     from acb_auth.permissions import FEATURES
     from gateway.routes.shell import needs
     from gateway.routes.shell.intent import ADMIN_PERMISSION
@@ -184,6 +189,16 @@ def features_hash(user: Any) -> str:
 
         allowed = member_usage_allowed(getattr(user, "organization_id", None))
         held.append(f"usage_org={int(allowed)}")
+    if "email_notify" in listed:
+        # WN-5: the `decide` mode gates the source per org, so a flip of
+        # DECIDE_FEATURE_MODES or DECIDE_FEATURE_ORGS misses at once. It reads
+        # the same function as the provider. Only for an org that is `on`, so
+        # the key of every other org keeps its bytes.
+        from gateway import decide_features
+        from gateway.routes.email.automation.notify_flag import FEATURE
+
+        if decide_features.mode_for(FEATURE) == "on":
+            held.append("notify=1")
     from gateway.routes.shell.state import learn_allowed
 
     if learn_allowed(getattr(user, "organization_id", None)):

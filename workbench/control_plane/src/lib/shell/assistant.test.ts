@@ -1216,8 +1216,10 @@ describe("the starter pills come from the feed (WS-62 CF-4, chat_first_surface.m
 
   it("the feed comes through the key My Day reads, so the chat adds no second fetch and no route", () => {
     const src = chat();
-    const hook = "useCachedResource<FeedAnswer>(starterFeedWanted ? feedKey() : null, () => fetchFeed()";
-    expect(src).toContain(hook);
+    // NDG-1: the starter pills and the open items share this ONE hook.
+    const hook = /useCachedResource<FeedAnswer>\(\s*starterFeedWanted \|\| newItemsFeedWanted \? feedKey\(\) : null,\s*\(\) => fetchFeed\(\)/;
+    expect(src).toMatch(hook);
+    expect(src.match(/useCachedResource<FeedAnswer>/g)).toHaveLength(1);
     // The same key and the same fetcher as My Day's `useFeed` (AGENTS.md rule 9).
     expect(read("lib/shell/FeedCard.tsx")).toContain(
       "useCachedResource<FeedAnswer>(enabled ? feedKey() : null, () => fetchFeed())",

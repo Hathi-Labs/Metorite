@@ -56,6 +56,7 @@ from urllib.parse import quote
 import httpx
 from acb_common import get_logger
 from acb_common.brand import branded
+from acb_common.gateway_path import gateway_path
 from acb_common.settings import internal_auth_headers
 
 from acb_skills.company_search_tools import _gateway_url
@@ -209,7 +210,7 @@ async def _send(
     try:
         async with httpx.AsyncClient(base_url=_gateway_url(), transport=_transport(),
                                      timeout=timeout) as client:
-            resp = await client.request(method, path, headers=headers, json=body)
+            resp = await client.request(method, gateway_path(path), headers=headers, json=body)
     except Exception as exc:
         _log.warning("chat_pin_tool.request_failed", error=type(exc).__name__)
         return 0, None
@@ -239,7 +240,7 @@ async def _send_bytes(path: str, member: str, most: int) -> tuple[int, Any]:
             asyncio.timeout(BYTES_TOTAL_S),
             httpx.AsyncClient(base_url=_gateway_url(), transport=_transport(),
                               timeout=httpx.Timeout(TIMEOUT_S, read=BYTES_FIRST_S)) as client,
-            client.stream("GET", path, headers=headers) as resp,
+            client.stream("GET", gateway_path(path), headers=headers) as resp,
         ):
             status = int(resp.status_code)
             if status != 200:
