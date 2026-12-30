@@ -145,7 +145,7 @@ fn above(plan: &serde_json::Value) -> Option<String> {
     Some(format!("Agents can still work there{commands}, because this folder is in the list:\n{up}"))
 }
 
-/// The folders of the list inside this one. They stay in the list.
+/// The folders of the list inside this one, with their right.
 fn inside(plan: &serde_json::Value) -> Option<String> {
     let all = plan["inside"].as_array().filter(|a| !a.is_empty())?;
     let mut lines: Vec<String> = all
@@ -156,7 +156,12 @@ fn inside(plan: &serde_json::Value) -> Option<String> {
     if all.len() > 5 {
         lines.push(format!("and {} more", all.len() - 5));
     }
-    Some(format!("Agents can still work in these folders inside it. To stop that, take each one away:\n{}", lines.join("\n")))
+    Some(lines.join("\n"))
+}
+
+/// They stay in the list when this folder goes.
+fn left(plan: &serde_json::Value) -> Option<String> {
+    inside(plan).map(|t| format!("Agents can still work in these folders inside it. To stop that, take each one away:\n{t}"))
 }
 
 fn folder(w: &WebviewWindow, place: &Place) -> End {
@@ -171,11 +176,12 @@ fn folder(w: &WebviewWindow, place: &Place) -> End {
         return End::Failed(UNREAD.into());
     };
     let now = if plan["commands"] == true { "\n\nNow, agents may also run commands there." } else { "" };
+    let own = inside(&plan).map_or(String::new(), |t| format!("\n\nThese folders inside it are in the list too, and each one keeps its own right:\n{t}"));
     let r = dialog(
         w,
         MessageLevel::Info,
         "Let agents work in this folder?",
-        &format!("Folder: {real}\nProject in Metorite: {name}\nName of the folder in Metorite: {label}\n\nAgents that start from this project can work in this folder.{now}"),
+        &format!("Folder: {real}\nProject in Metorite: {name}\nName of the folder in Metorite: {label}\n\nAgents that start from this project can work in this folder.{now}{own}"),
         MessageButtons::YesNoCancelCustom(NO.into(), FILES.into(), COMMANDS.into()),
     );
     let Some(right) = right(&r) else { return End::No };
@@ -193,11 +199,11 @@ fn folder_remove(w: &WebviewWindow, place: &Place) -> End {
     let up = above(&plan);
     if plan["listed"] != true {
         let why = up.map_or("Agents cannot work in this folder itself.".into(), |t| format!("{t}\n\nTo stop that, take that folder away."));
-        let more = inside(&plan).map_or(String::new(), |t| format!("\n\n{t}"));
+        let more = left(&plan).map_or(String::new(), |t| format!("\n\n{t}"));
         return End::Failed(format!("This folder is not in the list, so nothing changed:\n{real}\n\n{why}{more}"));
     }
     let first = up.unwrap_or("No new agent works in this folder. An agent that works there now goes on to its end.".into());
-    let after = [Some(first), inside(&plan)].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+    let after = [Some(first), left(&plan)].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
     if !agree(w, "Take this folder away from agents?", &format!("Folder: {real}\n\n{after}\n\nYour files stay."), "Take it away") {
         return End::No;
     }
@@ -205,7 +211,7 @@ fn folder_remove(w: &WebviewWindow, place: &Place) -> End {
 }
 
 fn resume(w: &WebviewWindow, s: &App) -> End {
-    if !agree(w, "Take new agents?", "New agents can start on this PC again, when a person asks for one in Metorite.", "Take new agents") {
+    if !agree(w, "Take new agents?", "New agents can start on this PC again, when a person asks for one in Metorite. A request that waits there can start now.", "Take new agents") {
         return End::No;
     }
     if s.engine.say("resume") {

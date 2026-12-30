@@ -20,10 +20,21 @@ import { Suspense, useEffect, useState } from "react";
 import { AppTopBar } from "@/components/AppTopBar";
 import { EmptyState } from "@/components/EmptyState";
 
+import { rememberNudgeVisit, storageOf } from "@/lib/shell/installPrompt";
+
 import { openItem, readLink } from "./lib/openItem";
 
 /** The account can fail to load. After this time the page offers a retry. */
 const STUCK_MS = 20_000;
+
+/** One visit for each load of the page, also when React runs an effect twice. */
+let counted = false;
+
+function countVisit() {
+  if (counted) return;
+  counted = true;
+  rememberNudgeVisit(storageOf("localStorage"));
+}
 
 type View = "opening" | "gone" | "retry";
 
@@ -68,6 +79,7 @@ function OpenItem() {
     let alive = true;
     void openItem(item).then((got) => {
       if (!alive) return;
+      if (got.kind !== "retry") countVisit();
       if (got.kind === "go") router.replace(got.href);
       else setView(got.kind);
     });

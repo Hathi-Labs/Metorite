@@ -113,6 +113,7 @@ at('a folder that comes out of the list says which folders inside it stay', asyn
   const off = (...o) => f.run(['disallow', ...o, '--json', '--', code], { env: PERSON }).json;
   const inside = [{ folder: shop, commands: true }, { folder: site, commands: false }];
   assert.deepEqual(off('--plan'), { folder: code, listed: true, above: null, inside });
+  assert.deepEqual((await plan(f, code)).json.inside, inside, 'the question to allow it names them too');
   assert.deepEqual(off('--exact').inside, inside);
   assert.equal(commandsAllowed(shop), true);
 });

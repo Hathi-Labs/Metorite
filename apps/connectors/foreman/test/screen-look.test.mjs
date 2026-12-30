@@ -26,7 +26,7 @@ test('the page changes nothing itself: a button only asks the app, by one word o
 test('a button rests for 3 seconds after its press, also when the page draws it again', () => {
   const code = web('screen.js').replace(/\r\n/g, '\n').match(/const IN_APP = [\s\S]*?function asker[\s\S]*?\n}\n/)[0];
   let now = 1000; const timers = []; const location = {};
-  const asker = new Function('navigator', 'el', 'location', 'setTimeout', 'Date', `${code}; return asker;`)({ userAgent: 'MetoriteForeman' }, () => ({ dataset: {}, disabled: false }), location, (f, ms) => timers.push([f, ms]), { now: () => now });
+  const asker = new Function('navigator', 'el', 'location', 'setTimeout', 'performance', `${code}; return asker;`)({ userAgent: 'MetoriteForeman' }, () => ({ dataset: {}, disabled: false }), location, (f, ms) => timers.push([f, ms]), { now: () => now });
   const first = asker('folder', 'x');
   assert.equal(first.disabled, false);
   first.onclick();
@@ -40,8 +40,10 @@ test('a button rests for 3 seconds after its press, also when the page draws it 
 });
 
 test('the server of the page takes a POST at one route of its own, and it starts Claude Code only', () => {
-  const own = fs.readFileSync(new URL('../src/screen/server.mjs', import.meta.url), 'utf8').match(/method === 'POST' && u\.pathname === '[^']+'/g);
-  assert.deepEqual(own, ["method === 'POST' && u.pathname === '/api/launch'"]);
+  const own = fs.readFileSync(new URL('../src/screen/server.mjs', import.meta.url), 'utf8');
+  assert.deepEqual(own.match(/method === 'POST' && u\.pathname === '[^']+'/g), ["method === 'POST' && u.pathname === '/api/launch'"]);
+  // The route above, the two words of the add-on route, and the call to our own server. One more POST is a new route.
+  assert.equal(own.match(/['"`]POST['"`]/g)?.length, 4);
 });
 
 test('each colour of the page is a token, and light holds each token of dark', () => {
