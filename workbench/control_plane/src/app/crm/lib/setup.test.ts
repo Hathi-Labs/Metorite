@@ -40,6 +40,13 @@ describe("the setup hub's words", () => {
     ]);
   });
 
+  it("shows the quotes after the deals, and only when there is one", () => {
+    const lines = countLines({ deals: 3, quotes: 2 });
+    expect(lines).toHaveLength(7);
+    expect(lines[4]).toEqual({ key: "quotes", label: "Quotes", count: 2 });
+    expect(countLines({ deals: 3, quotes: 0 })).toEqual(countLines({ deals: 3 }));
+  });
+
   it("lands on the first-open choice once the start over leaves no mode", () => {
     const base = { loading: false, settingsMode: null, isAdmin: true } as const;
     expect(firstOpen({ ...base, connection: null })).toBe("native-only");

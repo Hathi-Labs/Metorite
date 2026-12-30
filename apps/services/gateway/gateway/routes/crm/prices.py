@@ -59,7 +59,7 @@ import asyncio
 import json
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -174,10 +174,20 @@ class PriceChange(BaseModel):
     valid_to: date | None = None
 
 
+#: The most errors that one 422 names, and the most characters of a key in one.
+MAX_ERRORS = 100
+MAX_LOC = 100
+
+
 async def _read_body[Body: BaseModel](request: Request, model: type[Body], *,
-                                      most: int = MAX_BODY_BYTES) -> Body:
+                                      most: int = MAX_BODY_BYTES,
+                                      check: Callable[[Any], None] | None = None) -> Body:
     """The body, read after the gates. More than *most* bytes is 413. Not JSON, or
-    not the shape of *model*, is 422 in the shape of FastAPI, with no input."""
+    not the shape of *model*, is 422 in the shape of FastAPI, with no input.
+
+    *check* sees the document before the model does. It refuses one that is too wide,
+    because the model makes one error for each bad item. An answer names at most
+    :data:`MAX_ERRORS` of them."""
     raw = await request.body()
     if len(raw) > most:
         raise HTTPException(status_code=413, detail="The body is too large.")
@@ -186,10 +196,16 @@ async def _read_body[Body: BaseModel](request: Request, model: type[Body], *,
     except (ValueError, RecursionError):
         raise RequestValidationError([{"type": "json_invalid", "loc": ("body",),
                                        "msg": "The body is not JSON."}]) from None
+    if check is not None:
+        check(doc)
     try:
         return model.model_validate(doc)
     except ValidationError as exc:
-        raise RequestValidationError(exc.errors(include_input=False, include_url=False)) from None
+        found = exc.errors(include_input=False, include_url=False)[:MAX_ERRORS]
+        # The place of an unknown key is the key itself, and it can be the whole body.
+        raise RequestValidationError([{**e, "loc": tuple(
+            x[:MAX_LOC] if isinstance(x, str) else x for x in e["loc"])} for e in found],
+        ) from None
 
 
 def _refused(status: int, code: str, message: str, field: str | None = None) -> HTTPException:

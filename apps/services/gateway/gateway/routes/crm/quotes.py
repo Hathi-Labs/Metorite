@@ -47,7 +47,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
@@ -56,12 +56,14 @@ from typing import Any, Literal
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
 from fastapi import Depends, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from gateway.document_details import FieldSpec, clean_field
 from gateway.routes.crm import flags, prices, quote_money
 from gateway.routes.crm.access import ADMIN_PERMISSION
 from gateway.routes.crm.core import (
     CRM_QUOTES,
     DEALS,
+    QUOTE_HAS_DEAL,
     _tenant_session,
     actor,
     assert_writable,
@@ -83,6 +85,8 @@ _GATES = [Depends(flags.require_crm_quotes)]
 #: The most lines of a quote, and the most quotes of a deal.
 MAX_LINES = 100
 MAX_QUOTES = 50
+#: The most keys of one object of a body. The widest legal one has 8.
+MAX_KEYS = 30
 #: The largest JSON body, in bytes. 100 long notes in an Indian script fit.
 MAX_BODY_BYTES = 512 * 1024
 #: The largest discount that each member may give, in basis points: 10%.
@@ -177,12 +181,32 @@ class QuoteSave(BaseModel):
 # ── The checks, with no session ─────────────────────────────────────────────
 
 
+def _check_shape(doc: Any) -> None:
+    """Refuse a body that is too wide, before the model reads it. The model makes one
+    error for each bad line and for each unknown key, so a body of 512 KB could hold
+    the event loop for seconds and give an answer of many megabytes."""
+    if not isinstance(doc, dict):
+        return
+    lines = doc.get("lines")
+    held = lines if isinstance(lines, list) else []
+    if len(held) > MAX_LINES:
+        raise _refused(422, "too_many_lines", f"A quote has at most {MAX_LINES} lines.", "lines")
+    for at, part in (((), doc), (("bill_to",), doc.get("bill_to")),
+                     (("ship_to",), doc.get("ship_to")),
+                     *((("lines", n), x) for n, x in enumerate(held))):
+        if isinstance(part, dict) and len(part) > MAX_KEYS:
+            raise RequestValidationError([{
+                "type": "too_many_keys", "loc": at,
+                "msg": f"An object of a quote has at most {MAX_KEYS} keys."}])
+
+
 @dataclass(frozen=True)
 class _Line:
-    """One line as the table holds it. ``qty`` is thousandths."""
+    """One line as the table holds it. ``qty`` is thousandths. A read for the sums only
+    leaves out ``id`` and each other key with a default."""
 
-    id: str
     kind: str
+    id: str = ""
     product_id: str | None = None
     sku: str | None = None
     name: str | None = None
@@ -226,7 +250,7 @@ def _checked_line(line: LineIn, at: str, *, admin: bool) -> _Line:
             words = "Write the text of this line."
         if words is not None:
             raise _refused(422, "line_text", words, f"{at}.text")
-        return _Line(ident, line.kind, text=said)
+        return _Line(line.kind, ident, text=said)
     if line.text is not None:
         raise _refused(422, "line_item_text", "A product line has no text. Add a note.",
                        f"{at}.text")
@@ -235,13 +259,11 @@ def _checked_line(line: LineIn, at: str, *, admin: bool) -> _Line:
         raise _refused(422, "qty_invalid", QTY_TEXT, f"{at}.qty")
     if line.discount_bp > FREE_DISCOUNT_BP and not admin:
         raise _refused(422, "discount_needs_approval", DISCOUNT_TEXT, f"{at}.discount_bp")
-    return _Line(ident, "item", qty=qty, discount_bp=line.discount_bp,
+    return _Line("item", ident, qty=qty, discount_bp=line.discount_bp,
                  product_id=str(line.product_id) if line.product_id else None)
 
 
 def _checked_lines(lines: Sequence[LineIn], *, admin: bool) -> list[_Line]:
-    if len(lines) > MAX_LINES:
-        raise _refused(422, "too_many_lines", f"A quote has at most {MAX_LINES} lines.", "lines")
     return [_checked_line(x, f"lines.{n}", admin=admin) for n, x in enumerate(lines)]
 
 
@@ -259,19 +281,31 @@ def _check_size(lines: Iterable[_Line]) -> None:
 _MINE = "organization_id = CAST(:org AS uuid)"
 _LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
 
-#: One statement for a quote and its lines, so no save lands between the two.
-_READ_SQL = (
-    "SELECT q.id, q.deal_id, q.version, q.replaces_id, q.currency, q.quote_date, "
-    "q.valid_until, q.bill_to, q.ship_to, q.created_by, q.updated_by, q.created_at, "
-    "q.updated_at, COALESCE((SELECT jsonb_agg(jsonb_build_object("
-    "'id', l.id, 'kind', l.kind, 'product_id', l.product_id, 'sku', l.sku, 'name', l.name, "
-    "'hsn_sac', l.hsn_sac, 'unit', l.unit, 'text', l.text, "
-    "'qty', CAST(l.qty * 1000 AS bigint), 'price_minor', l.price_minor, "
-    "'price_id', l.price_id, 'price_day', l.price_day, 'discount_bp', l.discount_bp) "
-    "ORDER BY l.position) FROM crm_quote_lines l WHERE l.organization_id = q.organization_id "
-    "AND l.quote_id = q.id), '[]'::jsonb) AS lines "
-    "FROM crm_quotes q WHERE q.organization_id = CAST(:org AS uuid) AND "
-)
+#: What a sum needs of an item, and the rest of a line.
+_SUM_KEYS = ("'kind', l.kind, 'qty', CAST(l.qty * 1000 AS bigint), "
+             "'price_minor', l.price_minor, 'discount_bp', l.discount_bp")
+_LINE_KEYS = (_SUM_KEYS + ", 'id', l.id, 'product_id', l.product_id, 'sku', l.sku, "
+              "'name', l.name, 'hsn_sac', l.hsn_sac, 'unit', l.unit, 'text', l.text, "
+              "'price_id', l.price_id, 'price_day', l.price_day")
+
+
+def _select(fields: str, keys: str, only: str = "") -> str:
+    """One statement for a quote and its lines, so no save lands between the two."""
+    return (
+        "SELECT q.id, q.deal_id, q.version, q.replaces_id, q.currency, q.quote_date, "
+        f"q.valid_until, {fields}q.created_by, q.updated_by, q.created_at, q.updated_at, "
+        f"COALESCE((SELECT jsonb_agg(jsonb_build_object({keys}) ORDER BY l.position) "
+        "FROM crm_quote_lines l WHERE l.organization_id = q.organization_id "
+        f"AND l.quote_id = q.id{only}), '[]'::jsonb) AS lines "
+        "FROM crm_quotes q WHERE q.organization_id = CAST(:org AS uuid) AND ")
+
+
+_ITEMS = " AND l.kind = 'item'"
+_READ_SQL = _select("q.bill_to, q.ship_to, ", _LINE_KEYS)
+#: The list of a deal: the sums, with no text of a line and no address.
+_LIST_SQL = _select("", _SUM_KEYS, _ITEMS)
+#: ``quotes.csv`` of "Download a copy": the sums and the addresses.
+_COPY_SQL = _select("q.bill_to, q.ship_to, ", _SUM_KEYS, _ITEMS)
 _INSERT_SQL = (
     "INSERT INTO crm_quotes (organization_id, deal_id, idem_key, version, currency, "
     "quote_date, valid_until, bill_to, ship_to, created_by, updated_by) VALUES "
@@ -453,7 +487,6 @@ def quote_out(row: Any, *, lines: bool = True) -> dict[str, Any]:
     stored = _stored(row)
     items = [x for x in stored if x.kind == "item"]
     sums = quote_money.add_up([x.item() for x in items])
-    amounts = {x.id: n for x, n in zip(items, sums.lines, strict=True)}
     out: dict[str, Any] = {
         "id": str(row.id), "deal_id": str(row.deal_id), "version": row.version,
         "replaces_id": wire(row.replaces_id), "currency": row.currency,
@@ -466,8 +499,55 @@ def quote_out(row: Any, *, lines: bool = True) -> dict[str, Any]:
         for key in ("bill_to", "ship_to"):
             held = from_jsonb(getattr(row, key)) or {}
             out[key] = {k: held.get(k, "") for k in _PARTY}
+        amounts = {x.id: n for x, n in zip(items, sums.lines, strict=True)}
         out["lines"] = [_line_out(x, amounts.get(x.id)) for x in stored]
     return out
+
+
+# ── "Download a copy" ───────────────────────────────────────────────────────
+
+_QUOTE_KEYS = ("id", "deal_id", "version", "replaces_id", "currency", "quote_date",
+               "valid_until", "state", "subtotal", "created_by", "created_at",
+               "updated_by", "updated_at")
+_COPY_LINE_KEYS = ("id", "kind", "product_id", "sku", "name", "hsn_sac", "unit", "text",
+                   "qty", "discount_bp", "price", "price_id", "price_day", "amount")
+COPY_QUOTES = (*_QUOTE_KEYS, *(f"{p}_{k}" for p in ("bill_to", "ship_to") for k in _PARTY))
+COPY_LINES = ("quote_id", "position", "currency", *_COPY_LINE_KEYS)
+#: Quotes read at a time. 25 quotes hold at most 2,500 lines.
+COPY_PAGE = 25
+
+
+async def copy_pages(
+    db: Any, org: str, *, lines: bool,
+) -> AsyncIterator[list[list[Any]]]:
+    """The rows of :data:`COPY_QUOTES`, or with *lines* of :data:`COPY_LINES`, for the ZIP
+    of ``export.py``. A quote is there only when its deal is in the CRM now, as on each
+    route (``core.QUOTE_HAS_DEAL``). Each sum comes from :func:`quote_out`."""
+    after: str | None = None
+    while True:
+        rows = (await db.execute(text(
+            (_READ_SQL if lines else _COPY_SQL) + QUOTE_HAS_DEAL
+            + ("" if after is None else " AND q.id > CAST(:after AS uuid)")
+            + " ORDER BY q.id LIMIT :n"),
+            {"org": org, "n": COPY_PAGE, **({} if after is None else {"after": after})},
+        )).fetchall()
+        if not rows:
+            return
+        page: list[list[Any]] = []
+        for row in rows:
+            if lines:
+                out = quote_out(row)
+                page.extend([out["id"], n, out["currency"], *(x.get(k) for k in _COPY_LINE_KEYS)]
+                            for n, x in enumerate(out["lines"]))
+                continue
+            out = quote_out(row, lines=False)
+            parties = [from_jsonb(p) or {} for p in (row.bill_to, row.ship_to)]
+            page.append([*(out[k] for k in _QUOTE_KEYS),
+                         *(p.get(k, "") for p in parties for k in _PARTY)])
+        yield page
+        if len(rows) < COPY_PAGE:
+            return
+        after = str(rows[-1].id)
 
 
 # ── The routes ──────────────────────────────────────────────────────────────
@@ -485,7 +565,7 @@ async def list_quotes(
     async with _tenant_session() as db:
         deal = await require_row(db, DEALS.table, deal_id, DEALS.label)
         rows = (await db.execute(text(
-            _READ_SQL + "q.deal_id = CAST(:deal AS uuid) ORDER BY q.version DESC"),
+            _LIST_SQL + "q.deal_id = CAST(:deal AS uuid) ORDER BY q.version DESC"),
             {"org": _org(), "deal": str(deal.id)})).fetchall()
     return {"quotes": [quote_out(r, lines=False) for r in rows]}
 
@@ -497,7 +577,8 @@ async def create_quote(
 ) -> dict[str, Any]:
     """Make a quote on a deal. A key that made a quote of this deal already gives that
     quote as it is now, with 200 and no write."""
-    body = await prices._read_body(request, QuoteIn, most=MAX_BODY_BYTES)
+    body = await prices._read_body(request, QuoteIn, most=MAX_BODY_BYTES,
+                                   check=_check_shape)
     currency = prices._currency(body.currency)
     day = body.quote_date or prices._today()
     _check_days(day, body.valid_until)
@@ -553,7 +634,8 @@ async def save_quote(
     quote_id: str, request: Request, user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Save the whole quote. The body replaces each line, in its order."""
-    body = await prices._read_body(request, QuoteSave, most=MAX_BODY_BYTES)
+    body = await prices._read_body(request, QuoteSave, most=MAX_BODY_BYTES,
+                                   check=_check_shape)
     _check_days(body.quote_date, body.valid_until)
     bill, ship = _party(body.bill_to, "bill_to"), _party(body.ship_to, "ship_to")
     checked = _checked_lines(body.lines, admin=_is_admin(user))

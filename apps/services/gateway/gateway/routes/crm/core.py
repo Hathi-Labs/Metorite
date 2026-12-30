@@ -4296,9 +4296,27 @@ _SALESFORCE_COUNT_SQL = (
 )
 
 
+#: CRX 10g-1 (task 7089): the quotes ``q`` whose deal is in the CRM now. A quote of a
+#: deal in the Recycle bin is 404 on each route, so no count and no copy shows it. The
+#: deal itself is in neither while it is in the bin.
+QUOTE_HAS_DEAL = ("EXISTS (SELECT 1 FROM crm_deals d WHERE d.organization_id = "
+                  "q.organization_id AND d.id = q.deal_id)")
+
+_QUOTES_COUNT_SQL = ("SELECT count(*) FROM crm_quotes q WHERE q.organization_id = "
+                     f"CAST(:o AS uuid) AND {QUOTE_HAS_DEAL}")
+
+
+async def count_quotes(db: Any, organization_id: str) -> int:
+    """The quotes that the start over deletes and that "Download a copy" holds. It reads
+    no flag: an org that went off ``CRM_QUOTES_ORGS`` still has its quotes."""
+    return int((await db.execute(
+        text(_QUOTES_COUNT_SQL), {"o": str(organization_id)})).scalar() or 0)
+
+
 async def count_records(db: Any, organization_id: str) -> dict[str, int]:
     """The records of the org, by key of :data:`RECORD_COUNT_TABLES`. A row of
-    the Salesforce mirror is not a record of the CRM (:data:`_COUNT_KEEP`)."""
+    the Salesforce mirror is not a record of the CRM (:data:`_COUNT_KEEP`).
+    ``quotes`` is there only when the org has one (CRX 10g-1)."""
     counts: dict[str, int] = {}
     for key, table in RECORD_COUNT_TABLES:
         keep = _COUNT_KEEP.get(table)
@@ -4307,6 +4325,9 @@ async def count_records(db: Any, organization_id: str) -> dict[str, int]:
                  + (f" AND {keep}" if keep else "")),
             {"o": str(organization_id)},
         )).scalar() or 0)
+    quotes = await count_quotes(db, organization_id)
+    if quotes:
+        counts["quotes"] = quotes
     return counts
 
 

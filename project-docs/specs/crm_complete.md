@@ -1213,10 +1213,19 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 |---|---|---|---|---|
 | 10g-1 | 7089 | The store, the routes and the money rule. No screen | HIGH, migration, R8 | ◐ built 2026-12-30 on branch `crm-quotes-631522fc`, dark |
 | 10g-2 | 7295 | Quotes on the deal screen | HIGH, R8 | 🔴 |
-| 10g-3 | 7296 | The PDF marked DRAFT. It needs OI-6a | HIGH, R8 | 🔴 |
+| 10g-3 | 7296 | The PDF marked DRAFT. It needs OI-6a. It adds `issued_at`, so a printed version never gives its number again (see below) | HIGH, R8 | 🔴 |
 | 10g-4 | 7297 | The chat makes and reads a quote | HIGH, R8 | 🔴 |
-| 10g-5 | 7298 | The next version, a duplicate, and a changed price that asks | HIGH, R8 | 🔴 |
+| 10g-5 | 7298 | The next version, a duplicate, and a changed price that asks. A change of an issued version makes the next version | HIGH, R8 | 🔴 |
 | 10g-6 | 7299 | The tax sums. Blocked by OI-6b (task 7251). It needs its own audit | HIGH, R8 | 🔴 |
+
+#### The number of a printed or sent version
+A printed or sent version never gives its number again. Today, a new quote takes the highest version of the deal and adds 1. So a deleted newest quote gives its number again. That is safe now, because 10g-1 prints nothing.
+- **10g-3** adds the nullable column `crm_quotes.issued_at` with its own migration. The route that gives the PDF sets it, with the row of the quote locked, and before it gives the first byte. After that, `DELETE /crm/quotes/{id}` is 409 `quote_issued`. The row stays, so its number stays taken.
+- **10g-5** makes a save of an issued version 409 `quote_issued`. The member makes the next version, and the old one stays as it was.
+- **10h** sets `issued_at` before the mail goes out.
+- **Fence:** each of these slices adds its case to `test_crm_quotes_r8.py`: print or send, delete, then a new quote.
+- A deal that goes for good takes its issued quotes too. No later quote can have that deal.
+- 10g-1 has no such column, because no code of 10g-1 can set it.
 
 #### The money contract of a quote
 - Money is a whole number of minor units. A quantity has up to three decimals. No float is in the code. The API sends each amount as a decimal text.
@@ -1231,6 +1240,9 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 - **The deal owns the quote.** Each route reads the deal first. A quote of a deal in the Recycle bin is 404, and a restore of the deal brings it back. A deal that goes for good takes its quotes: each path that calls `tags.forget` also calls `quotes.forget`.
 - **No key to a record.** `deal_id` has no foreign key, as a tag has none. The table holds no total and no detail of the seller.
 - **The flag.** `CRM_QUOTES_ORGS` needs `CRM_PRODUCTS_ORGS` and `CRM_PRICES_ORGS` too. `GET /crm/mode` says `quotes` for a Native org that has all three.
+- **The day of a quote.** With no `quote_date` in the body, the server takes the day in UTC, as for a price. From 00:00 to 05:30 in India that is the day before. So 10g-2 always sends the local day of the member.
+- **A copy before the start over.** The start over deletes the quotes. "Download a copy" then holds `quotes.csv` and `quote_lines.csv`, and the counts of the start over show the quotes. Both leave out a quote of a deal in the Recycle bin. An org with no quote gets the ZIP and the counts of before.
+- **A very wide body.** More than 100 lines, or more than 30 keys in one object, is 422 before the model reads it. One answer names at most 100 errors.
 - **For 10g-2:** the validity days of OI-6a fill `valid_until` on the screen, and the member can change it.
 
 **Verify with** the scratch databases up (`scripts/dev_db.sh`). A skip is not a pass.
@@ -1244,11 +1256,13 @@ Each default is in the code, or in the plan of its slice. Question 4 blocks the 
 4. **Which organizations get the flag?** D280 says all. D287 says one owner of the quotes for each company, and ODO-3 is not built. Default: named organizations only, and none that still quotes in Odoo.
 5. **A Mirror organization.** Default: no quotes (409 `mirror_mode_quote`). This narrows D280.
 6. **The bank details on a draft.** Each CRM member can then download them. Default: print them, as OI-6a plans.
+7. **A contact who asks to be erased.** The name and the address of the buyer stay on a quote after the contact is erased. Default: they stay, as on a printed quote. The delete of the quote or of the deal removes them.
 
 ### 10h. Send a quote, and "I accept". Task 7090. HIGH. **OWNER**
 - It sends mail to a customer and opens a public page. Both stay with the owner (CLAUDE.md §3a rule 3).
 - **What exists for it:** the member's own mail draft, the public door (`gateway/public_door.py`) and the confirm card. **The part without the owner:** "Download" in 10g. The member sends the file from their own mail.
 - The slices get cut after the owner sees 10g.
+- A sent version never gives its number again. "The number of a printed or sent version" in 10g holds the rule.
 
 ### 10i. Campaigns and scopes
 - **CRM-M8** (task 1436) and **CRM-M6** (task 1434) keep their slices in `crm_conversational.md`. CRM-M6 goes before a company with more than one sales team. The nudges of WS-CH get their own cut in SLH-0 (task 2770).

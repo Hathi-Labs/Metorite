@@ -15,6 +15,7 @@ rehearsal, through the real ``/crm`` router, with two organizations:
 6. A deal in the bin, a restore, a delete for good, a merge of its company.
 7. Two saves, two creates and one key twice.
 8. The discount rule, a Mirror org, and the bounds.
+9. "Download a copy" and the counts of the start over hold the quotes.
 
 Without ``TENANT_LADDER_DATABASE_URL`` every test here SKIPS, and the run reads green.
 A skip is not a pass.
@@ -24,8 +25,11 @@ A skip is not a pass.
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import subprocess
 import uuid
+import zipfile
 from collections.abc import Mapping
 from datetime import date, timedelta
 from pathlib import Path
@@ -426,6 +430,40 @@ async def test_r8_a_bad_body_is_422_and_writes_nothing(qs, app_engine) -> None:
     assert kept["lines"][0]["text"] == "a b"
 
 
+async def test_r8_a_very_wide_body_gives_a_small_answer(qs, app_engine) -> None:
+    """The model makes one error for each bad item, so a wide body is refused before it.
+    Mutations: no check of the shape; no cap of the errors; the whole key in an answer."""
+    member, deal = _member(qs.org_a), _make(qs, qs.org_a, "crm_deals")
+    made = await _quote(qs, qs.org_a, deal)
+    wide = {f"k{n}": 1 for n in range(40_000)}
+    line = {"kind": "note", "text": "x"}
+    for method, path, body in (
+            ("POST", f"/crm/deals/{deal}/quotes", _new()),
+            ("PUT", f"/crm/quotes/{made['id']}", _save(made, lines=[]))):
+        r = await _call(qs, member, method, path, {**body, "lines": [1] * 200_000})
+        assert (r.status_code, r.json()["detail"]["code"]) == (422, "too_many_lines")
+        assert len(r.content) < 1_000
+        for more, at in (({**wide, **body}, []), ({**body, "bill_to": wide}, ["bill_to"]),
+                         ({**body, "lines": [line, wide]}, ["lines", 1])):
+            r = await _call(qs, member, method, path, more)
+            assert r.status_code == 422 and len(r.content) < 1_000
+            assert [(e["type"], e["loc"]) for e in r.json()["detail"]] == [("too_many_keys", at)]
+        # Below both bounds: at most 100 errors, and no key comes back whole.
+        r = await _call(qs, member, method, path, {
+            **body, "lines": [{f"{n}{'k' * 100}": 1 for n in range(25)}] * 100})
+        assert (r.status_code, len(r.json()["detail"])) == (422, 100)
+        assert len(r.content) < 40_000
+        r = await _call(qs, member, method, path, {**body, "k" * 400_000: 1})
+        assert r.status_code == 422 and len(r.content) < 1_000
+    # The price routes read a body with the same function.
+    r = await _call(qs, member, "POST", "/crm/prices", {f"k{n}": 1 for n in range(1_000)})
+    assert (r.status_code, len(r.json()["detail"])) == (422, 100)
+    r = await _call(qs, member, "POST", "/crm/prices", {"bogus": 1})
+    assert {(e["type"], tuple(e["loc"])) for e in r.json()["detail"]} >= {
+        ("extra_forbidden", ("bogus",)), ("missing", ("product_id",))}
+    assert len(_stored(qs, qs.org_a)) == 1
+
+
 # ── 5. No quote crosses an org or a deal ────────────────────────────────────
 
 
@@ -565,6 +603,108 @@ async def _zoho_deletes(p: Any, org: str, deal: str, monkeypatch: Any) -> None:
     assert (report.zoho_deletes.applied, report.errors) == ({"Deals": 1}, [])
 
 
+async def test_r8_a_delete_waits_for_a_create_and_takes_its_quote(
+        qs, app_engine, monkeypatch) -> None:
+    """The create holds the deal, and the delete with no bin waits for it. The quote is
+    there only after the wait. Mutation: ``quotes.forget`` above the DELETE."""
+    from gateway.routes.crm import quotes
+
+    monkeypatch.setattr(get_settings(), "crm_recycle_bin_orgs", "", raising=False)
+    deal, real = _make(qs, qs.org_a, "crm_deals"), quotes._put_lines
+    holds, go = asyncio.Event(), asyncio.Event()
+
+    async def slow(*args: Any) -> None:
+        await real(*args)
+        holds.set()
+        await go.wait()
+
+    monkeypatch.setattr(quotes, "_put_lines", slow)
+
+    async def late() -> Any:
+        """Let the create go on when the delete waits for a lock."""
+        try:
+            await asyncio.wait_for(holds.wait(), 30)
+            for _ in range(100):
+                if _scalar(qs, "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = "
+                               "'Lock' AND datname = current_database() "
+                               "AND query LIKE 'DELETE FROM crm_deals%'"):
+                    return True
+                await asyncio.sleep(0.1)
+            return False
+        finally:
+            go.set()
+
+    waited, (made, gone) = await asyncio.gather(late(), _together(qs, _admin(qs.org_a), [
+        ("POST", f"/crm/deals/{deal}/quotes", _new({"kind": "note", "text": "x"})),
+        ("DELETE", f"/crm/deals/{deal}", None)], after=holds))
+    assert waited, "the delete never waited for the create"
+    assert (made.status_code, gone.status_code) == (201, 200), (made.text, gone.text)
+    assert _stored(qs, qs.org_a) == []
+
+
+async def _files(p: Any, user: Any) -> dict[str, list[dict[str, str]]]:
+    r = await _call(p, user, "GET", "/crm/export/all.zip")
+    assert r.status_code == 200, r.text
+    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+        return {n: list(csv.DictReader(io.StringIO(z.read(n).decode("utf-8-sig"))))
+                for n in z.namelist()}
+
+
+async def test_r8_the_download_and_the_counts_hold_the_quotes(
+        qs, app_engine, monkeypatch) -> None:
+    """The start over deletes the quotes, so the copy before it holds them. Mutations: a
+    ZIP with no quote; a quote of a deal in the bin; a count that asks the flag."""
+    from gateway.routes.crm import quotes
+
+    admin, member = _admin(qs.org_a), _member(qs.org_a)
+    base = await _files(qs, admin)
+    assert not [n for n in base if "quote" in n]
+    assert "quotes" not in (await _ok(qs, admin, "GET", "/crm/settings/counts"))["counts"]
+    deal, binned = (_make(qs, qs.org_a, "crm_deals") for _ in range(2))
+    product = await _product(qs, qs.org_a, "1250.50")
+    bare = await _product(qs, qs.org_a, None)
+    first = await _quote(
+        qs, qs.org_a, deal, _item(product, "3", 750), {"kind": "note", "text": "=1+1"},
+        bill_to={**BUYER, "name": "=HYPERLINK(1)"})
+    waits = await _quote(qs, qs.org_a, deal, _item(product), _item(bare))
+    hidden = await _quote(qs, qs.org_a, binned, {"kind": "note", "text": "In the bin"})
+    await _quote(qs, qs.org_b, _make(qs, qs.org_b, "crm_deals"), {"kind": "note", "text": "B-org"})
+    await _ok(qs, admin, "DELETE", f"/crm/deals/{binned}")
+    monkeypatch.setattr(quotes, "COPY_PAGE", 1)
+    for flag in ("*", ""):
+        # Off the flag too: the rows are there, and the start over takes them.
+        monkeypatch.setattr(get_settings(), "crm_quotes_orgs", flag, raising=False)
+        got = await _files(qs, admin)
+        assert set(got) == {*base, "quotes.csv", "quote_lines.csv"}
+        assert "In the bin" not in str(got) and "B-org" not in str(got)
+        assert hidden["id"] not in str(got) and "idem_key" not in got["quotes.csv"][0]
+        heads = {q["id"]: q for q in got["quotes.csv"]}
+        assert set(heads) == {first["id"], waits["id"]}
+        assert (heads[first["id"]]["subtotal"], heads[first["id"]]["state"]) == (
+            "3470.14", "priced")
+        assert (heads[waits["id"]]["subtotal"], heads[waits["id"]]["state"]) == (
+            "", "needs_price")
+        assert heads[first["id"]]["bill_to_name"] == "'=HYPERLINK(1)"
+        assert heads[first["id"]]["bill_to_state_code"] == "MH"
+        lines = [x for x in got["quote_lines.csv"] if x["quote_id"] == first["id"]]
+        assert [(x["position"], x["qty"], x["price"], x["discount_bp"], x["amount"], x["text"])
+                for x in lines] == [("0", "3", "1250.50", "750", "3470.14", ""),
+                                    ("1", "", "", "", "", "'=1+1")]
+        assert len(got["quote_lines.csv"]) == 4
+        counted = await _ok(qs, admin, "GET", "/crm/settings/counts")
+        assert counted["counts"]["quotes"] == 2
+        assert counted["total"] == sum(counted["counts"].values())
+        for path in ("/crm/export/all.zip", "/crm/settings/counts"):
+            assert (await _call(qs, member, "GET", path)).status_code == 403
+
+
+def test_the_list_reads_no_text_and_no_address() -> None:
+    from gateway.routes.crm import quotes
+
+    for word in ("l.text", "l.name", "bill_to", "ship_to"):
+        assert word not in quotes._LIST_SQL and word in quotes._READ_SQL
+
+
 async def test_r8_a_merge_or_a_delete_of_the_company_and_the_person_keeps_the_quote(
         qs, app_engine) -> None:
     """A deal has no merge. Its company and its person do, and the quote belongs to the
@@ -612,8 +752,10 @@ async def test_r8_a_forget_of_another_kind_removes_no_quote(qs, app_engine) -> N
 # ── 7. Two at the same time ─────────────────────────────────────────────────
 
 
-async def _together(p: Any, user: Any, calls: list[tuple[str, str, Any]]) -> list[Any]:
-    """The *calls* of one user at the same time, through the real router."""
+async def _together(p: Any, user: Any, calls: list[tuple[str, str, Any]], *,
+                    after: asyncio.Event | None = None) -> list[Any]:
+    """The *calls* of one user at the same time, through the real router. With *after*,
+    each call but the first one waits for it."""
     import httpx
     from acb_auth import get_current_user
     from acb_common.db import bind_tenant, clear_tenant, release_tenant
@@ -631,7 +773,12 @@ async def _together(p: Any, user: Any, calls: list[tuple[str, str, Any]]) -> lis
         async with tenant_engine_scope(_app_dsn(p)):
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://crm.test") as c:
-                return list(await asyncio.gather(*(c.request(m, u, json=b) for m, u, b in calls)))
+                async def one(n: int, method: str, path: str, body: Any) -> Any:
+                    if n and after is not None:
+                        await asyncio.wait_for(after.wait(), 30)
+                    return await c.request(method, path, json=body)
+
+                return list(await asyncio.gather(*(one(n, *x) for n, x in enumerate(calls))))
     finally:
         release_tenant(scope)
 

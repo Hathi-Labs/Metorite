@@ -249,12 +249,19 @@ export const SALESFORCE_KEY = "salesforce_records";
  * One line for each entity. A Salesforce copy adds one more line at the end.
  * It shows only when `salesforce` is above zero, so the dialog of an org with
  * no copy is as it was. The hub passes no `salesforce` and gets no line.
+ * The quotes (CRX 10g-1) come after the deals, and only when there is one.
  */
 export function countLines(
   counts: Record<string, number> | null | undefined,
   salesforce = 0,
 ): { key: string; label: string; count: number }[] {
-  const lines = COUNT_LABELS.map(([key, label]) => ({ key, label, count: counts?.[key] ?? 0 }));
+  const quotes = counts?.quotes ?? 0;
+  const lines = COUNT_LABELS.flatMap(([key, label]) => {
+    const line = { key, label, count: counts?.[key] ?? 0 };
+    return key === "deals" && quotes > 0
+      ? [line, { key: "quotes", label: "Quotes", count: quotes }]
+      : [line];
+  });
   return salesforce > 0
     ? [...lines, { key: SALESFORCE_KEY, label: "Salesforce records (the copy)", count: salesforce }]
     : lines;
