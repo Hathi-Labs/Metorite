@@ -41,7 +41,6 @@ import {
   type ContractEdit,
   type ContractSnapshot,
   type MilestoneRollup,
-  MAX_CHECKS,
   MAX_CHECK_CHARS,
   MAX_EVIDENCE_CHARS,
   MAX_OUTCOME_CHARS,
@@ -51,11 +50,10 @@ import {
   canMarkDone,
   checksText,
   isMilestoneRollup,
-  progressText,
   rememberMilestoneType,
   saveEdit,
 } from "../lib/milestonePage";
-import { shortDate } from "../lib/outlook";
+import { MAX_CHECKS, milestoneDay, progressText } from "../lib/planView";
 import { dueDayOf, dueInstantForDay } from "../lib/quickAdd";
 import type { SubtaskRow } from "../lib/relations";
 import { FieldCell } from "./FieldCell";
@@ -557,7 +555,7 @@ function MilestoneDate({
 
   if (page.readOnly) {
     return (
-      <span className={day ? "" : "text-muted-foreground"}>{day ? shortDate(day) : "No date"}</span>
+      <span className={day ? "" : "text-muted-foreground"}>{day ? milestoneDay(day) : "No date"}</span>
     );
   }
   return (

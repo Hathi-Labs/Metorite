@@ -9,9 +9,9 @@ import Icon from "@/components/Icon";
 import { BADGE_SHAPE } from "@/components/ui/Badge";
 import { MILESTONE_STATES, milestoneStateAccent } from "@/lib/statusAccent";
 
-import type { MilestoneStateRead } from "../lib/milestonePage";
+import type { MilestoneState } from "../lib/api";
 
-export function MilestoneStateChip({ state }: { state: MilestoneStateRead | null }) {
+export function MilestoneStateChip({ state }: { state: MilestoneState | null }) {
   if (!state) return null;
   const accent = milestoneStateAccent(state.code);
   const icon = Object.hasOwn(MILESTONE_STATES, state.code)
@@ -34,7 +34,7 @@ export function MilestoneStateLine({
   state,
   className = "",
 }: {
-  state: MilestoneStateRead | null;
+  state: MilestoneState | null;
   className?: string;
 }) {
   if (!state?.line) return null;

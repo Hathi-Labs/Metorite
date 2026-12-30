@@ -113,6 +113,7 @@ import {
 } from "./MilestoneBody";
 import { useShownTask } from "./useShownTask";
 import { isMilestoneRollup, knownMilestoneType, rememberMilestoneType } from "../lib/milestonePage";
+import { flagFromTypes } from "../lib/planView";
 import { RemindMeModal } from "@/components/RemindMeModal";
 import { useTaskUndo } from "./useTaskUndo";
 import { useTaskTab } from "./useTaskTab";
@@ -1050,12 +1051,14 @@ export function TaskBody({
   // SP-8b — the page of a milestone, in this card. Null for each other task,
   // and for each task while PROJECTS_PLAN_VIEW_ORGS is off.
   const newType = taskTypes.find((type) => type.id === task.type_id);
-  const milestone = useMilestonePage({
+  const milestonePage = useMilestonePage({
     task,
     rollup,
     setRollup,
     shown: shownTask,
-    typeIsEpic: Boolean(newType?.is_epic),
+    // The server labels its top-level type "Milestone" only while the flag
+    // holds the org, so a card outside /projects needs no probe.
+    typeIsEpic: Boolean(newType?.is_epic) && (milestones || flagFromTypes(taskTypes) === true),
     category: currentStatus?.category,
     reload,
     onChanged,
@@ -1064,8 +1067,8 @@ export function TaskBody({
   });
 
   // The read of a task of a milestone type still runs: keep its place.
-  const reserved = !milestone && rollupPending && knownMilestoneType(task.type_id);
-  const asMilestone = milestone !== null || reserved;
+  const reserved = !milestonePage && rollupPending && knownMilestoneType(task.type_id);
+  const asMilestone = milestonePage !== null || reserved;
 
   // ORC-3 — what each tab holds. `tabCount` draws nothing for none.
   const tabCounts: Record<TaskTab, number> = {
@@ -1115,7 +1118,7 @@ export function TaskBody({
         {/* ORC-3 — above the tabs, on each tab: what waits on the member,
             then the Add row. Nothing that waits on the member hides behind
             a tab (D181, `specs/one_record_card.md` §3.3). */}
-        {milestone ? <MilestoneSummary key={task.id} page={milestone} /> : null}
+        {milestonePage ? <MilestoneSummary key={task.id} page={milestonePage} /> : null}
         {reserved ? <MilestonePlaceholder rows={3} /> : null}
         <div className="px-3 py-3">
           {/* WS-MCP SW-23 — the Check of the task, read only. It draws
@@ -1161,14 +1164,14 @@ export function TaskBody({
             className="flex flex-wrap items-center gap-1"
           >
             {/* SP-8b — an archived milestone has no field to add into. */}
-            {milestone?.readOnly && !milestone.checking ? null : (
+            {milestonePage?.readOnly && !milestonePage.checking ? null : (
               <Button
                 variant="secondary"
                 size="sm"
                 icon="ListPlus"
-                disabled={busy || reserved || Boolean(milestone?.checking)}
+                disabled={busy || reserved || Boolean(milestonePage?.checking)}
                 onClick={() =>
-                  milestone
+                  milestonePage
                     ? reach("overview", null, subtaskBox)
                     : reach("related", "links", subtaskBox)
                 }
@@ -1266,10 +1269,10 @@ export function TaskBody({
             must win. */}
         <div role="tabpanel" aria-label={TASK_TAB_LABEL.overview} hidden={tab !== "overview"}>
           <div className={SECTION_COLUMN}>
-            {milestone ? (
+            {milestonePage ? (
               <MilestoneSections
                 key={task.id}
-                page={milestone}
+                page={milestonePage}
                 statuses={statuses}
                 onOpenTask={onOpenTask}
                 addBox={subtaskBox}

@@ -14,7 +14,9 @@
 /** One acceptance check, as the server keeps it. */
 import { failureWords } from "@/lib/failureWords";
 
+import type { MilestoneState } from "./api";
 import type { EpicRollup } from "./epicRollup";
+import { isResolved } from "./relations";
 
 export interface ContractCheck {
   id: string;
@@ -52,14 +54,6 @@ export interface ContractBody {
   };
 }
 
-/** The state of a milestone, computed by the gateway (§13.10.8). */
-export interface MilestoneStateRead {
-  code: "met" | "no_tasks" | "ready_to_check" | "late" | "at_risk" | "on_track";
-  word: string;
-  line: string | null;
-}
-
-export const MAX_CHECKS = 7;
 export const MAX_OUTCOME_CHARS = 500;
 export const MAX_CHECK_CHARS = 300;
 export const MAX_EVIDENCE_CHARS = 1000;
@@ -70,7 +64,7 @@ export const MAX_OUT_OF_SCOPE_CHARS = 2000;
 export interface MilestoneRollup {
   slices: { done: number; total: number };
   hidden: number;
-  state: MilestoneStateRead | null;
+  state: MilestoneState | null;
   estimate_mins?: EpicRollup["estimate_mins"];
   waits?: EpicRollup["waits"];
 }
@@ -106,16 +100,6 @@ export function knownMilestoneType(typeId: string | null | undefined): boolean {
 
 // ── The words ───────────────────────────────────────────────────────────────
 
-/** "2 of 3 tasks done and 2 that you cannot see". The numbers are the server's. */
-export function progressText(m: Pick<MilestoneRollup, "slices" | "hidden">): string {
-  const { done, total } = m.slices;
-  const parts = [
-    total === 0 ? "No tasks" : `${done} of ${total} ${total === 1 ? "task" : "tasks"} done`,
-  ];
-  if (m.hidden > 0) parts.push(`and ${m.hidden} that you cannot see`);
-  return parts.join(" ");
-}
-
 /** "1 of 3 checks passed", or null when there is no check. */
 export function checksText(checks: readonly Pick<ContractCheck, "done">[]): string | null {
   if (checks.length === 0) return null;
@@ -129,11 +113,11 @@ export function checksText(checks: readonly Pick<ContractCheck, "done">[]): stri
  * (§13.10.8 rule 4).
  */
 export function canMarkDone(
-  state: MilestoneStateRead | null,
+  state: MilestoneState | null,
   category: string | null | undefined,
   readOnly: boolean,
 ): boolean {
-  return !readOnly && state?.code === "met" && category !== "done" && category !== "cancelled";
+  return !readOnly && state?.code === "met" && !isResolved(category);
 }
 
 // ── The save ────────────────────────────────────────────────────────────────

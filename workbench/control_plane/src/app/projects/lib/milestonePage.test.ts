@@ -2,6 +2,7 @@
  * WS-39 SP-8b, `project_management_app.md` §13.10.4: the page of a milestone.
  * Above all, the form loses nothing, and a 412 keeps the text of the member.
  */
+import { dueInstantForDay } from "./quickAdd";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -16,16 +17,15 @@ import {
   GONE_TEXT,
   STALE_TEXT,
   STALE_TICK,
-  MAX_CHECKS,
   canMarkDone,
   checksText,
   contractBody,
   isMilestoneRollup,
-  progressText,
   saveEdit,
   conflictOf,
   NOT_READ_TEXT,
 } from "./milestonePage";
+import { MAX_CHECKS, milestoneDay } from "./planView";
 
 /** A contract with every part filled, as the chat can write it. */
 const FULL: MilestoneContract = {
@@ -222,11 +222,11 @@ describe("the gate", () => {
   it("keeps each part of the old card behind the null answer of the hook", () => {
     const body = readFileSync(join(__dirname, "..", "components", "TaskBody.tsx"), "utf-8")
       .replace(/\r/g, "");
-    expect(body).toContain("{milestone ? <MilestoneSummary");
-    expect(body).toMatch(/\{milestone \? \(\s+<MilestoneSections/);
-    // Off, `milestone` is null: the old words, fields and rows draw.
+    expect(body).toContain("{milestonePage ? <MilestoneSummary");
+    expect(body).toMatch(/\{milestonePage \? \(\s+<MilestoneSections/);
+    // Off, `milestonePage` is null: the old words, fields and rows draw.
     // `asMilestone` is the milestone, or the place kept for one.
-    expect(body).toContain("const asMilestone = milestone !== null || reserved;");
+    expect(body).toContain("const asMilestone = milestonePage !== null || reserved;");
     expect(body).toContain('asMilestone ? "Task" : "Subtask"');
     expect(body).toContain('asMilestone ? "Related" : "Subtasks & related"');
     expect(body).toContain("hideSubtasks={asMilestone}");
@@ -247,14 +247,6 @@ describe("the gate", () => {
 });
 
 describe("the words", () => {
-  it("counts the tasks that the server counted, and the hidden ones", () => {
-    expect(progressText({ slices: { done: 2, total: 3 }, hidden: 0 })).toBe("2 of 3 tasks done");
-    expect(progressText({ slices: { done: 2, total: 3 }, hidden: 2 })).toBe(
-      "2 of 3 tasks done and 2 that you cannot see",
-    );
-    expect(progressText({ slices: { done: 0, total: 0 }, hidden: 0 })).toBe("No tasks");
-  });
-
   it("counts the checks, and says nothing with none", () => {
     expect(checksText(FULL.acceptance)).toBe("1 of 2 checks passed");
     expect(checksText([])).toBeNull();
@@ -385,3 +377,24 @@ describe("Undo of a removal", () => {
   });
 });
 
+
+describe("one of each, for the Plan tab and the card", () => {
+  const read = (file: string) =>
+    readFileSync(join(__dirname, "..", "components", file), "utf-8").replace(/\r/g, "");
+
+  it.each(["PlanCanvas.tsx", "MilestoneBody.tsx"])("%s draws the shared state and day", (file) => {
+    const code = read(file);
+    expect(code).toContain("<MilestoneStateChip");
+    expect(code).toContain("<MilestoneStateLine");
+    expect(code).toContain("milestoneDay(");
+    expect(code).toContain("progressText(");
+    expect(code).not.toContain("data-state=");
+  });
+
+  it("words the day that the member picked, with the year when it is not this one", () => {
+    const year = new Date().getFullYear();
+    expect(milestoneDay(dueInstantForDay(`${year}-01-15`))).toBe("15 Jan");
+    expect(milestoneDay(dueInstantForDay(`${year + 1}-09-03`))).toBe(`3 Sep ${year + 1}`);
+    expect(milestoneDay(`${year}-12-31`)).toBe("31 Dec");
+  });
+});
