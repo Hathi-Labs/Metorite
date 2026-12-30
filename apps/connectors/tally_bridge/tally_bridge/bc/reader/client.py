@@ -12,7 +12,9 @@ connection, and no call waits on the pool of another call.
   The reader tries again only when more than the wait and 6 s stay in the
   deadline.
 - **Paging.** ``$top=<cap + 1>`` and ``Prefer: odata.maxpagesize=100``. The
-  reader follows ``@odata.nextLink`` for 10 pages at most. A link must keep
+  reader follows ``@odata.nextLink`` for 10 pages at most. ``api_scan``, the
+  read of ``bc_totals`` and ``bc_document_lines``, has no ``$top``. It asks for
+  500 rows a page and follows 100 pages at most. A link must keep
   the scheme, the host and the port, and point to the resource of page 1.
   The reader compares the paths that httpx sends, decoded once, with ASCII
   letters in lower case. Only the query may change. A link with a raw ``\\``
@@ -31,7 +33,8 @@ import json
 import logging
 import random
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -71,6 +74,10 @@ RETRY_STATUSES = frozenset({429, 502, 503, 504})
 #: §3.8.15.2 "Paging".
 PAGE_SIZE = 100
 MAX_PAGES = 10
+#: The page limit of ``api_scan`` only: 50,000 rows. The larger page keeps the
+#: number of round trips small, because the deadline of a call does not grow.
+SCAN_PAGE_SIZE = 500
+SCAN_MAX_PAGES = 100
 #: §3.8.15.4 "The first connect".
 COMPANY_SELECT = "id,name,displayName,systemVersion"
 #: §3.8.15.6 "The health": one read of ``companies`` with ``$top=1``, with the
@@ -97,10 +104,22 @@ class BcSettings(Protocol):
 
 @dataclass(frozen=True)
 class Page:
-    """At most ``cap`` rows. ``more`` is true when BC holds more."""
+    """At most ``cap`` rows. ``more`` is true when BC holds more. ``next_row``
+    is the first row past the cap, when the reader saw it."""
 
     rows: list[dict[str, Any]]
     more: bool
+    next_row: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class Scan:
+    """The end of an ``api_scan``. ``complete`` is true only when BC sent its
+    last page. Else ``cut_by`` is ``pages`` or ``time``."""
+
+    rows_read: int
+    complete: bool
+    cut_by: str | None = None
 
 
 @dataclass(frozen=True)
@@ -216,6 +235,51 @@ class BcClient:
             return await self._rows(path, filter, select, orderby, cap, deadline, service=None)
 
         return await self._within_deadline(work, budget_s)
+
+    async def api_scan(
+        self,
+        company_id: str,
+        entity: str,
+        each: Callable[[list[dict[str, Any]]], None],
+        *,
+        child_of: tuple[str, str] | None = None,
+        filter: str | None = None,
+        select: str | None = None,
+        budget_s: float | None = None,
+    ) -> Scan:
+        """Read ALL rows of an API v2.0 entity, and give each page to *each*.
+
+        With *child_of* ``(parent entity, parent id)``, it reads the rows of
+        *entity* under that one parent. A deadline that passes after the first
+        page gives ``complete`` false. Before the first page it is
+        ``BcTimeout``. Any other error goes up, so a part never looks whole."""
+        pages = rows_read = 0
+
+        async def work(deadline: float) -> bool:
+            nonlocal pages, rows_read
+            instance = self._settings.bc_instance
+            if child_of is None:
+                path = q.api_path(instance, company_id, entity)
+            else:
+                path = q.api_child_path(instance, company_id, *child_of, entity)
+            has_next = False
+            query = q.query_string(filter=filter, select=select)
+            async with aclosing(
+                self._pages(path, query, deadline, None, SCAN_MAX_PAGES, SCAN_PAGE_SIZE)
+            ) as found:
+                async for value, has_next in found:  # noqa: B007
+                    each(value)
+                    pages += 1
+                    rows_read += len(value)
+            return has_next
+
+        try:
+            cut = await self._within_deadline(work, budget_s)
+        except BcTimeout:
+            if not pages:
+                raise
+            return Scan(rows_read, False, "time")
+        return Scan(rows_read, not cut, "pages" if cut else None)
 
     async def odata_rows(
         self,
@@ -387,34 +451,41 @@ class BcClient:
         service: str | None = None,
     ) -> Page:
         cap = int(cap or self._settings.max_rows)
-        base = self._settings.bc_url.rstrip("/")
-        url = (
-            base
-            + path
-            + "?"
-            + q.query_string(filter=filter, select=select, orderby=orderby, top=cap + 1)
-        )
+        query = q.query_string(filter=filter, select=select, orderby=orderby, top=cap + 1)
         rows: list[dict[str, Any]] = []
         more = False
-        first = url
-        # The canonical form of each URL that this read has read already.
-        read: set[tuple[bytes, tuple[tuple[str, str], ...]]] = {canonical_url(first)}
-        async with self._client() as client:
-            for page_no in range(1, MAX_PAGES + 1):
-                answer = await self._get(client, url, deadline, service)
-                value, next_link = _page(answer, path)
+        async with aclosing(
+            self._pages(path, query, deadline, service, MAX_PAGES, PAGE_SIZE)
+        ) as found:
+            async for value, more in found:  # noqa: B007
                 rows.extend(value)
                 if len(rows) > cap:
-                    more = True
-                    break
-                if not next_link:
-                    break
-                if page_no == MAX_PAGES:
-                    more = True
-                    break
+                    return Page(rows[:cap], True, rows[cap])
+        return Page(rows, more)
+
+    async def _pages(
+        self,
+        path: str,
+        query: str,
+        deadline: float,
+        service: str | None,
+        max_pages: int,
+        page_size: int,
+    ) -> AsyncGenerator[tuple[list[dict[str, Any]], bool], None]:
+        """The rows of each page, and whether BC named a next page. It ends
+        after the last page or after *max_pages*."""
+        first = url = self._settings.bc_url.rstrip("/") + path + "?" + query
+        # The canonical form of each URL that this read has read already.
+        read: set[tuple[bytes, tuple[tuple[str, str], ...]]] = {canonical_url(first)}
+        async with self._client(page_size) as client:
+            for page_no in range(1, max_pages + 1):
+                answer = await self._get(client, url, deadline, service)
+                value, next_link = _page(answer, path)
+                yield value, bool(next_link)
+                if not next_link or page_no == max_pages:
+                    return
                 url = self._same_place(first, url, next_link, read)
                 read.add(canonical_url(url))
-        return Page(rows[:cap], more)
 
     def _same_place(
         self,
@@ -467,7 +538,7 @@ class BcClient:
 
     # -- one GET, with the retries ----------------------------------------
 
-    def _client(self) -> httpx.AsyncClient:
+    def _client(self, page_size: int = PAGE_SIZE) -> httpx.AsyncClient:
         s = self._settings
         host = urlsplit(s.bc_url).hostname or ""
         # One read of the credential for this client: a read that began before
@@ -489,7 +560,7 @@ class BcClient:
             trust_env=False,
             # A redirect never carries the sign-in to another place.
             follow_redirects=False,
-            headers={"Accept": "application/json", "Prefer": f"odata.maxpagesize={PAGE_SIZE}"},
+            headers={"Accept": "application/json", "Prefer": f"odata.maxpagesize={page_size}"},
         )
 
     async def _get(

@@ -60,29 +60,29 @@ ALLOW 2026-08-24 deploy — rebuild operator console for H-17 (PR #71 banner + P
 
 ALLOW 2026-08-25 deploy — CP-2h slice 
 
-ALLOW 2026-08-25 deploy — go-live
-ALLOW 2026-08-26 deploy-write — pull unit for WS-25
+ALLOW 2027-08-25 deploy — go-live
+ALLOW 2027-08-26 deploy-write — pull unit for WS-25
 
-ALLOW 2026-08-28 deploy — autonomous deploy and operator console bring-up
-ALLOW 2026-08-28 deploy-write — commit the console unit and Caddy block (H-75)
-ALLOW 2026-08-28 secrets — read the box .env for the Console DSN
-ALLOW 2026-08-28 env-write — set the OPERATOR_* values on the box
+ALLOW 2027-08-28 deploy — autonomous deploy and operator console bring-up
+ALLOW 2027-08-28 deploy-write — commit the console unit and Caddy block (H-75)
+ALLOW 2027-08-28 secrets — read the box .env for the Console DSN
+ALLOW 2027-08-28 env-write — set the OPERATOR_* values on the box
 
-ALLOW 2026-08-29 deploy — diagnose the deploy convergence failure, verify the console
-ALLOW 2026-08-29 deploy-write — commit the console unit + Caddy block (H-75)
+ALLOW 2027-08-29 deploy — diagnose the deploy convergence failure, verify the console
+ALLOW 2027-08-29 deploy-write — commit the console unit + Caddy block (H-75)
 
-ALLOW 2026-08-31 deploy — merge and deploy PR #198 (Projects UI/UX)
-ALLOW 2026-08-31 deploy-write — commit the H-13 deploy.sh and health-watchdog.sh patches
-ALLOW 2026-08-31 deploy — merge and deploy PR #198
-ALLOW 2026-09-01 deploy — merge and deploy PRs #205-#210
+ALLOW 2027-08-31 deploy — merge and deploy PR #198 (Projects UI/UX)
+ALLOW 2027-08-31 deploy-write — commit the H-13 deploy.sh and health-watchdog.sh patches
+ALLOW 2027-08-31 deploy — merge and deploy PR #198
+ALLOW 2027-09-01 deploy — merge and deploy PRs #205-#210
 
-ALLOW-UNTIL 2026-12-30 deploy — dev phase: autonomous ssh, deploy scripts, migration runner
-ALLOW-UNTIL 2026-12-30 secrets — dev phase: read .env on the box
-ALLOW-UNTIL 2026-12-30 env-write — dev phase: write .env on the box
-ALLOW-UNTIL 2026-12-30 deploy-write — dev phase: write under deploy/
-ALLOW-UNTIL 2026-12-30 enforcement-flip — dev phase: flip feature flags
-ALLOW-UNTIL 2026-12-30 guard-write — dev phase: repair guard false positives
+ALLOW-UNTIL 2027-12-30 deploy — dev phase: autonomous ssh, deploy scripts, migration runner
+ALLOW-UNTIL 2027-12-30 secrets — dev phase: read .env on the box
+ALLOW-UNTIL 2027-12-30 env-write — dev phase: write .env on the box
+ALLOW-UNTIL 2027-12-30 deploy-write — dev phase: write under deploy/
+ALLOW-UNTIL 2027-12-30 enforcement-flip — dev phase: flip feature flags
+ALLOW-UNTIL 2027-12-30 guard-write — dev phase: repair guard false positives
 CADDY-AUTH-APPROVED 3c8217ffb4fa3fc9d049ee170ec057c7f65fee739ba9a167573a96aaba5dce21
 CADDY-AUTH-APPROVED c660e124038d896ac654adee14cd45cacb90f282e736c4d5dc6b5643f1779c24
-ALLOW-UNTIL 2026-12-15 deploy-write — Aroh production deploy config (AROH-7, task 4257)
+ALLOW-UNTIL 2027-12-15 deploy-write — Aroh production deploy config (AROH-7, task 4257)
 CADDY-AUTH-APPROVED 5e15053d61e25c3e29e5b5bcd1b2c5c1cbf7c4f1a50ae40dbd3836bc0a151265

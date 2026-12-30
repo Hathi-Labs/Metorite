@@ -51,6 +51,7 @@ from typing import Any
 
 from gateway import decide_features
 from gateway.routes.email.automation.identity import SELF_ADDRESSES_SQL
+from gateway.routes.email.automation.replyzero import _draft_sql
 from gateway.routes.email.core import _log, _savepoint
 from sqlalchemy import text
 
@@ -301,8 +302,8 @@ def _free_reason(row: Any, email: Mapping[str, str]) -> str | None:
 
 #: The stored facts of one mail (``insights_job._SKIP_CASE`` is the precedent).
 #: ``newer`` says that the thread holds a later message, for example the answer
-#: of the owner. The thread rows count in each folder, as in
-#: ``replyzero.build_thread_context``.
+#: of the owner. A draft is no message of the thread (``replyzero._draft_sql``),
+#: as in ``replyzero.build_thread_context``.
 #:
 #: ``newsletter``: the owner put the sender on the unsubscribed or the archived
 #: list. Or the mail has a link to unsubscribe, with four limits. ⚠️ The
@@ -328,7 +329,8 @@ _STORED_SQL = (
     "EXISTS (SELECT 1 FROM email_cold_senders c WHERE c.account_id = em.account_id "
     "AND LOWER(c.from_email) = :sender AND c.status = 'AI_LABELED_COLD') AS cold, "
     "EXISTS (SELECT 1 FROM email_messages later WHERE later.account_id = em.account_id "
-    "AND later.thread_id = em.thread_id AND later.received_at > em.received_at) AS newer "
+    "AND later.thread_id = em.thread_id AND later.received_at > em.received_at "
+    f"AND NOT {_draft_sql('later')}) AS newer "
     "FROM email_messages em "
     "WHERE em.id = CAST(:mid AS uuid) AND em.account_id = CAST(:aid AS uuid)"
 )
