@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { isInside, overlaps, realFolder, requireAllowed } from './safety.mjs';
+import { HIDDEN, isInside, overlaps, realFolder, requireAllowed } from './safety.mjs';
 import { readHolder } from './tree.mjs';
 
 /** A number that a test sets to shorten a wait. Only with FOREMAN_TEST=1. @param {string} name */
@@ -234,7 +234,7 @@ export function allowFolder(folder, { commands = false } = {}) {
  */
 export function allowedAround(real) {
   const list = allowedFolders(); const may = commandFolders();
-  const say = (/** @type {string} */ f) => ({ folder: f, commands: may.includes(f) });
+  const say = (/** @type {string} */ f) => ({ folder: f.replace(HIDDEN, '?'), commands: may.includes(f) }); // a person reads it
   const at = copyAt(real)?.repo ?? real;
   const up = list.filter((a) => a !== real && isInside(a, at)).sort((a, b) => b.length - a.length)[0];
   return { above: up === undefined ? null : say(up), inside: list.filter((a) => a !== real && isInside(real, a)).map(say) };
