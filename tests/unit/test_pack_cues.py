@@ -98,7 +98,7 @@ WHEN = {
     "studio-art": "Load to make or remove an icon, a banner or a picture of a Studio app.",
     # WS-STU BRAIN-4a (task 6662): the one-tool pack of the saved versions, of the studio owner.
     "studio-history": (
-        "Load to list or restore the saved versions or the data backups of a Studio app."),
+        "Load to list or restore the saved versions or the data backups of a Studio app, or to back up its data."),
     # WS-STU SHARE-3a-3b (task 6701): the one-tool pack of the people of an app, of the same owner.
     "studio-people": "Load to see who can use a Studio app, or to share or unshare it with people.",
     # TOF-3a F12c: the small pack of the repair of a skill, of the studio owner.

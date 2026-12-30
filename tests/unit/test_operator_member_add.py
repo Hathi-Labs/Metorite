@@ -399,7 +399,7 @@ def test_every_door_route_names_a_known_act():
 
     src = Path(op.__file__).read_text(encoding="utf-8")
     named = re.findall(r'_require_operator_token\(x_operator_token, "([a-z_]+)"\)', src)
-    assert len(named) == 9 and set(named) == op.OPERATOR_ACTS
+    assert len(named) == 10 and set(named) == op.OPERATOR_ACTS
 
 
 # ── The hidden-conflict test of provision_member (task 6348, fix round) ─────
