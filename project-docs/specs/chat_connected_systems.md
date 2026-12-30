@@ -843,13 +843,20 @@ for a period with the first or the last day of a year. They take the balances
 inside one year, and the entries of the edge days. They give the true total in
 both cases.
 
-**Four limits of the guide (task 7311).**
+When one year has no safe total, the chat gives no sum over the years.
+
+**The first day of the year.** No tool gives it. The chat names the day that it took
+beside the total. A balance that goes much nearer to zero is a sign of a new year,
+and the chat then asks the member.
+
+**Limits of the guide (task 7311).**
 
 - **The text of a closing entry can be any text, and no field marks it.** The chat
   never trusts the text or the amount alone. "Closing stock" is a real entry of a
   cost account, for example.
   - When the texts clearly name the closing entries, the day must also end at zero.
-    The chat then leaves all of them out.
+    No other entry on the side of the closing may have an empty document type. The
+    chat then leaves all of them out.
   - Else the guide looks at the entries of the last day that are on the other side
     from the balance of the day before. It leaves one out only when each sign
     agrees. The day ends at zero, the entry has no document type, and its document
@@ -878,7 +885,8 @@ both cases.
   gives no total.
 
 Measure also how many entries a busy account has on one day. One answer holds at
-most 200 rows, so a busier day gives "no safe total".
+most 200 rows and 20,000 bytes, which is about 100 entries. A busier first or last
+day of a year gives "no safe total".
 
 **To add a tool to the guide,** add a sentence with its tools to `KIND_GUIDES`.
 The fence fails on a name that the connector program does not have.

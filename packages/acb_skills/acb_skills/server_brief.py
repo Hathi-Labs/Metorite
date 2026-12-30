@@ -161,6 +161,13 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
          "Read account_type in that answer first. When it is Heading, or starts with Begin, the "
          "account is only a title in the list. It has no total in any period, also when its "
          "balance is 0. Say so, give no number for it, and offer the accounts below it."),
+        (("bc_balance_at_date",),
+         "For an income, expense or equity account, two balances alone give no safe total when the "
+         "period holds the first or the last day of a financial year. When you do not know the "
+         "first day of the financial year, say beside the total which day you took, and that the "
+         "total is wrong when the year starts on another day. When the balance of an income or "
+         "expense account goes much nearer to zero from the first date to the last, a new year can "
+         "have started between them: ask for the first day of the financial year."),
         (("bc_gl_entries", "bc_balance_at_date"),
          "An income or expense account, such as sales, goes back to zero at the end of each "
          "financial year, and the result goes to an equity account, such as retained earnings. "
@@ -168,21 +175,22 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
          "holds the first or the last day of a financial year is a special case. Another account, such as a bank, a "
          "customer, a vendor or a stock account, has no special case: use the two balances. "
          "When you cannot tell which one an account is, take the special case. "
-         "In the special case, do NOT subtract the balance of the day before the period. First read "
-         "account_type from bc_balance_at_date, also for a period of one day. When it is not "
-         "Posting, or it is empty, say that you have no safe total for this account in this "
-         "period, because only a Posting account has entries of its own. Then offer "
-         "the totals of the Posting accounts that can belong to it, from bc_balance_at_date with "
-         "no account. No tool says which accounts a total adds up, so say that you chose them by "
+         "In the special case, first read account_type from bc_balance_at_date, also for a period "
+         "of one day. When it is not Posting, or it is empty, say that you have no safe total for "
+         "this account in this period, because only a Posting account has entries of its own. Then "
+         "offer to do the steps below for the Posting accounts that can belong to it. Find their "
+         "numbers with bc_balance_at_date and no account. A balance in that list is not the total "
+         "of a period. No tool says which accounts a total adds up, so say that you chose them by "
          "number and name. When more is true, that list is a part: say so, and ask for the "
          "account numbers. When it is Posting, do these steps: "
          "(1) Cut the period into one part for each financial year. "
-         "(2) In each part, read bc_gl_entries for the account on its first day, and add the "
-         "debits minus the credits. A part of one day is then complete. "
-         "(3) Else add the balance of the last day of the part minus the balance of its first "
-         "day. "
-         "(4) When the part ends on the last day of the financial year, stop step 3 one day "
-         "before, and add the entries of that last day as in step 2. "
+         "(2) For a part that starts on the first day of a financial year, read bc_gl_entries for "
+         "the account on that day, and add the debits minus the credits. Then add the balance of "
+         "the last day of the part minus the balance of its first day. "
+         "(3) For a part that starts on another day, take the balance of the last day of the part "
+         "minus the balance of the day before the part. "
+         "(4) When the part ends on the last day of the financial year, stop step 2 or 3 one day "
+         "before, and add the entries of that last day. "
          "(5) Give the total of each year, and then their sum when the member asks for one "
          "total. When one year has no safe total, say so, and give no sum. "
          "For an equity account, add all entries of a day, also a closing entry, because it is a "
@@ -208,8 +216,7 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
          "(e) The entries on the other side are together less than half of the balance: keep "
          "them, and say that the total can include a closing entry. "
          "(f) Else say that you have no safe total. "
-         "When more is true for one day, say that you have no safe total. When you do not know "
-         "the first day of the financial year, say which day you took."),
+         "When more is true for one day, say that you have no safe total."),
         (("bc_gl_entries", "bc_balance_at_date"),
          "Use bc_gl_entries to see single entries. Never add them up when more is true."),
         (("bc_sales_documents", "bc_vendor_documents"),
@@ -220,7 +227,9 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
          "bc_customers and bc_vendors give the number of a party from its name."),
         (("bc_sales_documents", "bc_balance_at_date"),
          "A list of documents that is a part has no total. The sales G/L account gives the "
-         "POSTED sales of the period, not the orders. Say which of the two you give."),
+         "POSTED sales of the period, not the orders. Say which of the two you give. More than "
+         "one account can hold sales or purchases. Name the number and the name of each account "
+         "that you used, and say that other accounts can be missing."),
     ),
     KIND_TALLY: (
         (("ledger_statement",),
