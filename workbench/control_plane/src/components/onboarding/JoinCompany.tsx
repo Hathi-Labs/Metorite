@@ -266,12 +266,7 @@ export function JoinCompany({
 }) {
   const [state, setState] = useState<JoinState>(FIRST_STATE);
   const signupOpen = useSignupOpen();
-  // The newest `onOpen`, for an act that started before the last render.
-  const open = useRef(onOpen);
-  useEffect(() => {
-    open.current = onOpen;
-  });
-  const [on] = useState(() => joinActs((patch) => setState((s) => ({ ...s, ...patch })), () => open.current()));
+  const [on] = useState(() => joinActs((patch) => setState((s) => ({ ...s, ...patch }))));
   // One read when the screen opens. Strict Mode runs the effect two times, and
   // `joinActs` runs one act at a time, so the second one sends nothing.
   useEffect(() => {
@@ -280,5 +275,5 @@ export function JoinCompany({
 
   if (state.view.at === "wait") return <JoinWait />;
   if (state.view.at === "none") return noCompany(state.view.signInAgain ? <SignInAgainLine email={email} /> : null);
-  return <JoinCompanyView state={state} email={email} signupOpen={offersSignup(signupOpen)} on={on} />;
+  return <JoinCompanyView state={state} email={email} signupOpen={offersSignup(signupOpen)} on={{ ...on, press: (company) => void on.press(company, onOpen) }} />;
 }

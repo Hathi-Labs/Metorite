@@ -90,11 +90,8 @@ export const READING = "list";
  * The acts of the screen. One runs at a time, so a double press sends one
  * request. Nothing here repeats by itself: each read and each press has a person
  * behind it, but for the one read when the screen opens.
- *
- * `openCompany` reads the access of the person again. When it finds the company,
- * `AccessGate` draws the app and this screen is gone.
  */
-export function joinActs(show: (patch: Partial<JoinState>) => void, openCompany: () => Promise<void>) {
+export function joinActs(show: (patch: Partial<JoinState>) => void) {
   let running = false;
   let faults = 0;
   const once = async (busy: string, act: () => Promise<Partial<JoinState>>) => {
@@ -117,8 +114,12 @@ export function joinActs(show: (patch: Partial<JoinState>) => void, openCompany:
         }
         return { view: { at: "none", signInAgain: said.answer === "sign-in-again" } };
       }),
-    /** Press Join. A second press after a lost answer ends well (`signin_join.py`). */
-    press: (company: OpenCompany) =>
+    /**
+     * Press Join. A second press after a lost answer ends well (`signin_join.py`).
+     * `openCompany` reads the access of the person again. When it finds the
+     * company, `AccessGate` draws the app and this screen is gone.
+     */
+    press: (company: OpenCompany, openCompany: () => Promise<void>) =>
       once(company.id, async () => {
         const word = await pressJoin(company.id);
         // A read that failed leaves the word `open` on the screen, with an act.

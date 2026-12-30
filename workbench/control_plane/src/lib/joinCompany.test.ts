@@ -81,10 +81,11 @@ describe("the press", () => {
 function screen(openCompany: () => Promise<void> = async () => {}) {
   let state: JoinState = FIRST_STATE;
   const seen: JoinState[] = [];
-  const on = joinActs((patch) => {
+  const acts = joinActs((patch) => {
     state = { ...state, ...patch };
     seen.push(state);
-  }, openCompany);
+  });
+  const on = { ...acts, press: (company: typeof ACME) => acts.press(company, openCompany) };
   return { on, seen, now: () => state };
 }
 
@@ -101,7 +102,7 @@ describe("the acts", () => {
   });
 
   it("a double press sends one request, also for two companies", async () => {
-    let answer = (_: Response) => {};
+    let answer: (r: Response) => void = () => {};
     net.mockImplementation(() => new Promise<Response>((r) => { answer = r; }));
     const s = screen();
     const first = s.on.press(ACME);
