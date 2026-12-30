@@ -61,6 +61,7 @@ from acb_skills.agent_paths import is_hidden_or_secret_name as _is_hidden_or_sec
 from acb_skills.agent_paths import is_thread_package_rel
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response, StreamingResponse
+from gateway.file_headers import file_headers
 from pydantic import BaseModel
 
 _log = get_logger("gateway.workspace")
@@ -2092,10 +2093,7 @@ async def get_workspace_file(
     return StreamingResponse(
         _safe_chunks(workspace, rel),
         media_type=media_type,
-        headers={
-            "Content-Disposition": f'inline; filename="{name}"',
-            "Content-Length": str(file_size),
-        },
+        headers={**file_headers(media_type, name), "Content-Length": str(file_size)},
     )
 
 
@@ -3287,10 +3285,7 @@ async def get_artifact_file(
     return StreamingResponse(
         _safe_chunks(workspace, rel),
         media_type=media_type,
-        headers={
-            "Content-Disposition": f'inline; filename="{name}"',
-            "Content-Length": str(file_size),
-        },
+        headers={**file_headers(media_type, name), "Content-Length": str(file_size)},
     )
 
 

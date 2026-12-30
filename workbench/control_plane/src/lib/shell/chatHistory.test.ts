@@ -79,6 +79,22 @@ describe("the two lists", () => {
     expect(splitSessions(sessions, "", "empty").open.map((s) => s.id)).toContain("empty");
   });
 
+  it("drops the chat of an item until the member writes in it (NDG-3)", () => {
+    const quiet = { isItemChat: true, hasUserMessage: false, isOwner: true, messageCount: 1 };
+    const ids = (over: Partial<ChatSession>, keep: string | null = null) => {
+      const { open, archived } = splitSessions([chat("item", { ...quiet, ...over })], "", keep);
+      return [...open, ...archived].map((s) => s.id);
+    };
+    expect(ids({})).toEqual([]);
+    expect(ids({}, "item")).toEqual(["item"]); // the chat on screen
+    expect(ids({ hasUserMessage: true })).toEqual(["item"]);
+    expect(ids({ hasUserMessage: undefined })).toEqual(["item"]); // an old server
+    expect(ids({ isItemChat: undefined })).toEqual(["item"]);
+    expect(ids({ isOwner: false })).toEqual(["item"]); // shared with this viewer
+    expect(ids({ pinnedAt: ago(MIN) })).toEqual(["item"]);
+    expect(ids({ archivedAt: ago(MIN) })).toEqual(["item"]);
+  });
+
   it("keeps a chat of any agent, so an old specialist chat still opens", () => {
     expect(splitSessions([chat("s", { agentName: "projects-assistant" })]).open).toHaveLength(1);
   });

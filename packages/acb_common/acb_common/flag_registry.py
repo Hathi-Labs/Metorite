@@ -1609,6 +1609,17 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_meetings_r8.py.
     crm_meetings_orgs: str = ""
 
+    # `crm_merge_app_links_orgs` (BRAIN-12a, task 6846, 2026-12-29) lists the
+    # organization ids where a merge of two CRM records also moves the links of
+    # the Studio apps to the kept record (`ai_studio_rows/BRAIN-12.md`), in the
+    # grammar of `crm_orgs`. Default empty means NO organization: the merge runs
+    # no statement on a Studio table. It needs `crm_merge_orgs` too. The Undo
+    # reads no flag. The one reader is `gateway.routes.crm.flags.app_links_allowed`.
+    # A `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A
+    # merge then writes records of the apps, so a flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_crm_merge_studio_links_r8.py.
+    crm_merge_app_links_orgs: str = ""
+
     # `crm_merge_orgs` (CRX rung 6b, task 6131, 2026-12-11) lists the
     # organization ids whose admins merge duplicate records (`crm_complete.md`
     # §12 6b), in the grammar of `crm_orgs`. Default empty means NO organization
@@ -2573,6 +2584,15 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_flag_flip.py.
     integrations_catalog_orgs: str = ""
 
+    # `item_chat_orgs` (WS-59 NDG-3, task 7005, 2026-12-29) lists the
+    # organization ids whose My Day items open their own chat, or `*`
+    # (`proactive_reach.md` §19.1, D276). Empty, the default, is off, and
+    # `POST /shell/feed/open-chat` answers 404. The one reader is
+    # `gateway.routes.shell.item_chat.item_chat_allowed`. A SIGHUP reload
+    # applies a change. A flip is OWNER-GATE (`enforcement-flip`).
+    # Fence: tests/unit/test_item_chat_r8.py.
+    item_chat_orgs: str = ""
+
     knowledge_orgs: str = ""
 
     # ── Local connectors: the pairing (WS-LNK LNK-2, integrations_console.md §3.8.4) ──
@@ -2942,6 +2962,19 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`. Fences: tests/unit/test_ops_listings.py,
     # tests/unit/test_ops_listings_r8.py.
     ops_apps_orgs: str = ""
+
+    # ── The company details for documents (OI-6a, task 7092) ────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, `GET` and `PUT /settings/document-details` answer 404,
+    # and Organisation shows no "Company details" tab. On, a holder of
+    # `admin:settings:manage` reads and changes the details that a quote prints:
+    # the addresses, the GSTINs, the bank and the terms. A flip on a box is gate
+    # `enforcement-flip`. A SIGHUP reload applies a change. The one reader is
+    # `gateway.document_details.details_allowed`. Spec:
+    # organization_identity.md §4a. Fences: tests/unit/test_org_document_details.py
+    # and tests/unit/test_org_document_details_r8.py.
+    org_document_details_orgs: str = ""
 
     # ── Outlook all-mail webhook (WS-17, task 1966) ─────────────────────────
     #
@@ -4446,6 +4479,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     integration_access_orgs
     link_connector_orgs
     integrations_catalog_orgs
+    item_chat_orgs
     maps_route_orgs
     mcp_mail_precedence_orgs
     mcp_oauth_own_client_orgs

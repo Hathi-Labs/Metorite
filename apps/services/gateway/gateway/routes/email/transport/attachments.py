@@ -48,6 +48,7 @@ from email_ingestion.providers.base import ProviderFileRefused, ProviderSignInUn
 from fastapi import Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from gateway.db import TenantUnbound
+from gateway.file_headers import one_type, type_guard
 from gateway.pdf_render import attachment_disposition
 from gateway.routes.email.core import (
     ATTACHMENT_CACHE_TTL_SECS,
@@ -64,6 +65,9 @@ from pydantic import BaseModel
 from sqlalchemy import text
 
 MAX_PROXY_IMAGE_BYTES = 15 * 1024 * 1024  # 15 MB
+#: A picture from a foreign server loads nothing and runs nothing in a tab.
+#: The styles inside an SVG stay, so it looks as the sender drew it.
+_PICTURE_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
 
 #: How many binary Redis calls run at once in this process. The binary pool
 #: of ``tenant_redis`` holds ``BINARY_POOL_MAX_CONNECTIONS`` and raises when it
@@ -153,7 +157,12 @@ async def image_proxy(
             else:
                 raise HTTPException(status_code=400, detail="Too many redirects")
             resp.raise_for_status()
-            content_type = resp.headers.get("content-type", "")
+            # Task 7262. The sender of the mail picks this server and its header.
+            # "image/png, text/html" is HTML to a browser, so only ONE clean
+            # image type passes, and an SVG runs nothing when a tab opens it.
+            # A server that sends the same type twice still passes.
+            sent = {one_type(part) for part in resp.headers.get("content-type", "").split(",")}
+            content_type = (sent.pop() if len(sent) == 1 else None) or ""
             if not content_type.startswith("image/"):
                 raise HTTPException(status_code=415, detail="Not an image")
             content = resp.content
@@ -165,6 +174,8 @@ async def image_proxy(
                 headers={
                     "Content-Length": str(len(content)),
                     "Cache-Control": "private, max-age=3600",
+                    "X-Content-Type-Options": "nosniff",
+                    "Content-Security-Policy": _PICTURE_POLICY,
                 },
             )
     except HTTPException:
@@ -544,6 +555,7 @@ async def download_attachment(
             # the line breaks, and it carries a name outside Latin-1, which
             # answered 500 before task 6029.
             "Content-Disposition": attachment_disposition(name),
+            **type_guard(media_type),
             "Content-Length": str(len(got.content)),
             "X-Cache": "HIT" if got.cached else "MISS",
         },
