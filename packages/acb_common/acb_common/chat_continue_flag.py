@@ -16,6 +16,10 @@ one reader. ``CHAT_MOVE_OFFER_ORGS`` (CO-19b) turns on the offer line of a
 new request, and ``move_offer_allowed`` is its one reader.
 
 The org comes from the session or the run, never from request input (R5).
+``NEW_CHAT_ITEMS_ORGS`` (``proactive_reach.md`` §19.2, NDG-1) shows the open
+items of My Day in the empty state of a new chat, and
+``new_chat_items_allowed`` is its one reader.
+
 A fault reads as off.
 """
 
@@ -63,3 +67,12 @@ def move_offer_allowed(organization_id: str | None) -> bool:
     move.
     """
     return _listed(organization_id, "chat_move_offer_orgs")
+
+
+def new_chat_items_allowed(organization_id: str | None) -> bool:
+    """True when ``NEW_CHAT_ITEMS_ORGS`` holds the org, or holds ``*``. Default OFF.
+
+    NDG-1 (``proactive_reach.md`` §19.2): the empty state of a new chat lists
+    the open items of the "Needs you" group of My Day.
+    """
+    return _listed(organization_id, "new_chat_items_orgs")

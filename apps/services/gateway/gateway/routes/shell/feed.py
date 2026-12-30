@@ -97,6 +97,8 @@ import json
 import logging
 import math
 import re
+import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
@@ -109,7 +111,6 @@ from acb_common.priority import task_cell
 from fastapi import Depends, HTTPException, Request, Response
 from gateway.routes.shell import cache, feed_rank, feed_why, handled, needs, state
 from gateway.routes.shell.needs import (
-    PER_APP,
     Found,
     Provider,
     Signal,
@@ -117,6 +118,7 @@ from gateway.routes.shell.needs import (
     _iso,
     day_href,
     link,
+    per_app,
     register,
     task_entity,
     task_href,
@@ -223,8 +225,8 @@ async def _calendar(user: UserContext) -> Found:
                 expires_at=_iso(tomorrow0),
             ))
     signals.extend(_overlaps(rows, level, now, tz))
-    return Found([], 0, capped=len(signals) > PER_APP,
-                 signals=lambda: signals[:PER_APP], zone=zone,
+    return Found([], 0, capped=len(signals) > per_app(),
+                 signals=lambda: signals[:per_app()], zone=zone,
                  next_edge=_next_block_edge(blocks, now))
 
 
@@ -516,7 +518,7 @@ async def _tasks_followups(user: UserContext) -> Found:
     )
 
     now = needs._now()  # the feed's one clock (needs._now)
-    size = PER_APP + 1  # one row more than the cap, so the cap is known
+    size = per_app() + 1  # one row more than the cap, so the cap is known
     quiet = await my_quiet_tasks(user, limit=size, now=now)
     zone = quiet.get("timezone")
     tz = state.zone_of(zone)
@@ -542,8 +544,8 @@ async def _tasks_followups(user: UserContext) -> Found:
     signals += [s for s in (_absent_signal(t, away, tz) for t in ahead.get("rows") or []) if s]
     signals.sort(key=_followup_order)
     full = any(len(r.get("rows") or []) >= size for r in (quiet, unblocked, ahead))
-    return Found([], 0, capped=full or len(signals) > PER_APP,
-                 signals=lambda: signals[:PER_APP], zone=zone)
+    return Found([], 0, capped=full or len(signals) > per_app(),
+                 signals=lambda: signals[:per_app()], zone=zone)
 
 
 # The gate (§5.9 item 11): the lens reads need `feature:projects`. Gated, so
@@ -658,7 +660,7 @@ async def _email_followups(user: UserContext) -> Found:
     from gateway.routes.email.transport.accounts import feed_mailboxes
 
     now = needs._now()  # the feed's one clock (needs._now)
-    size = PER_APP + 1  # one row more than the cap, so the cap is known
+    size = per_app() + 1  # one row more than the cap, so the cap is known
     # A thread older than the follow-up job's ceiling is left alone, as the
     # job leaves it (`followups._FOLLOW_UP_MAX_AGE_DAYS`).
     after = now - timedelta(days=_FOLLOW_UP_MAX_AGE_DAYS)
@@ -721,8 +723,8 @@ async def _email_followups(user: UserContext) -> Found:
     signals.sort(key=_followup_order)
     # The offer leads, so the cap of the source never cuts it.
     found = ([offer] if offer else []) + signals
-    return Found([], 0, capped=full or failed > 0 or len(found) > PER_APP,
-                 signals=lambda: found[:PER_APP])
+    return Found([], 0, capped=full or failed > 0 or len(found) > per_app(),
+                 signals=lambda: found[:per_app()])
 
 
 # The gate (§5.9 item 12): the mail reads need `feature:email`, and the
@@ -731,6 +733,110 @@ async def _email_followups(user: UserContext) -> Found:
 # `email` app's, and no Handled read: a closed thread is the needs source's.
 register(Provider("email_followups", ("email",), _email_followups, MAIL_FOLLOWUP_KINDS,
                   needs=False, gated=True, app="email"))
+
+
+# ── The mails that I must know about (WN-5 PR 2, email_app_master_plan.md §28.9) ─
+#
+# The source `email_notify` gives the kind `email_notify`: a mail in my OWN
+# mailbox that the notice question answered with `now` or `brief`. The read is
+# the email app's own (`automation/notify_card.open_notices`), one statement in
+# one tenant session. The signal keys on the thread, exactly as a needs-reply
+# row does, with the same `message_id` and `waiting_since`. So the two fold
+# into ONE card, `needs_reply` leads it, and a dismiss of one holds for both.
+#
+# Two gates, and both are dark. `MY_DAY_PROVIDERS` must list `email_notify`,
+# and the `decide` feature `email.notify` must be `on` for the org. In `off`
+# and in `shadow` the source is `absent`, before any session or statement.
+# The class of the kind is in `reach/classes.py`, so Reach alone decides the
+# time and the channel. This file sends nothing.
+
+#: The kinds of the source.
+MAIL_NOTICE_KINDS = frozenset({"email_notify"})
+#: What each reason says to the member, by the key of ``notify_flag.REASONS``.
+#: Fixed words: no text of the mail and no text of a model goes in. Short,
+#: because a folded reason comes last in a row of one line.
+NOTICE_REASON_WORDS: dict[str, str] = {
+    "someone_waits": "Someone waits.",
+    "deadline": "A deadline is near.",
+    "money": "Money is at risk.",
+    "unhappy_customer": "A customer is unhappy.",
+    "approval": "It needs your approval.",
+    "meeting_changed": "A meeting changed.",
+    "account_security": "An account is at risk.",
+}
+
+
+#: The most characters of the sender in the title of a notice.
+NOTICE_WHO_CHARS = 40
+#: Each double quote of a sender or a subject becomes a single one, so the text
+#: of a stranger cannot end its own quotation.
+_ONE_QUOTE = str.maketrans(dict.fromkeys("\"\u201c\u201d\u201e\u201f\uff02", "'"))
+
+
+def _quotable(value: Any) -> str:
+    """A text of the mail on one line, with no double quote in it. A control
+    character and an invisible format character go too, because one of them can
+    draw the rest of the line in reverse. The two joiners stay: emoji and many
+    Indian scripts need them."""
+    line = " ".join(str(value or "").split())
+    return "".join(
+        c for c in line
+        if c in "\u200c\u200d" or unicodedata.category(c) not in ("Cc", "Cf")
+    ).translate(_ONE_QUOTE)
+
+
+def _notice_title(who: Any, subject: str) -> str:
+    """``Mail from {who}: "{subject}"``, or ``Mail: "{subject}"``.
+
+    The subject is the text of a stranger. ``reach/plan.line`` gives the title
+    as the line of the brief, and a tap on that line in the chat sends it as the
+    member's own message. So the title says that it quotes a mail."""
+    sender = _quotable(who)
+    if len(sender) > NOTICE_WHO_CHARS:
+        sender = sender[:NOTICE_WHO_CHARS - 1].rstrip() + "\u2026"
+    quoted = _quotable(subject).strip() or "(no subject)"
+    return f'Mail from {sender}: "{quoted}"' if sender else f'Mail: "{quoted}"'
+
+
+def _notice_signal(row: dict[str, Any], max_age: timedelta) -> Signal:
+    """``email_notify``, from one row of ``notify_card.open_notices``."""
+    account_id, message_id = str(row["account_id"]), str(row["message_id"])
+    thread_id = str(row["thread_id"])
+    subject = str(row.get("subject") or "").strip() or "(no subject)"
+    href = needs._email_href(message_id, account_id)
+    came = _iso(row["received_at"])
+    ends = min(t for t in (_instant(row["received_at"]), _instant(row.get("asked_at"))) if t)
+    return Signal(
+        signal_id=f"email:{account_id}:{thread_id}", app="email", kind="email_notify",
+        entity={"type": "thread", "id": thread_id, "label": subject},
+        title=_notice_title(row.get("who"), subject),
+        facts={"who": str(row.get("who") or "").strip() or None, "waiting_since": came,
+               "account": account_id, "message_id": message_id,
+               "notify": row["answer"], "notify_reason": row["reason"]},
+        href=href, acts=(link("open-thread", "Open thread", href),), at=came,
+        expires_at=_iso(ends + max_age),
+    )
+
+
+async def _email_notify(user: UserContext) -> Found:
+    from gateway import decide_features
+    from gateway.routes.email.automation.notify_flag import FEATURE
+
+    if decide_features.mode_for(FEATURE) != "on":
+        raise needs.SourceAbsent("email.notify is not on for the org")
+    from gateway.routes.email.automation import notify_card
+
+    # The feed's one clock, and one row more than the cap, so the cap is known.
+    cap = per_app()
+    rows = await notify_card.open_notices(user, cap + 1, now=needs._now())
+    signals = [_notice_signal(row, notify_card.MAX_AGE) for row in rows[:cap]]
+    return Found([], 0, capped=len(rows) > cap, signals=lambda: signals)
+
+
+register(Provider("email_notify", ("email",), _email_notify, MAIL_NOTICE_KINDS,
+                  needs=False, gated=True, app="email"))
+
+
 # ── The CRM kinds (§5.9 item 13, MD-3e, feed only, gated) ───────────────────
 #
 # The source `crm`: `crm_followup_due`, `deal_quiet` and `deal_close_passed`.
@@ -943,7 +1049,7 @@ async def _crm(user: UserContext) -> Found:
 
     await _crm_gate(user)
     now = needs._now()  # the feed's one clock (needs._now)
-    size = PER_APP + 1  # one row more than the cap, so the cap is known
+    size = per_app() + 1  # one row more than the cap, so the cap is known
     # The CRM app's own read: the zone and the three reads in ONE session.
     rows = await my_day_rows(user, now=now, limit=size)
     zone, today = rows["zone"], rows["today"]
@@ -961,8 +1067,8 @@ async def _crm(user: UserContext) -> Found:
         signals.append(_questions_signal(rows["questions"]))
     signals.sort(key=lambda s: _crm_order(s, today, tz))
     full = any(len(part) >= size for part in (due, quiet, passed))
-    return Found([], 0, capped=full or len(signals) > PER_APP,
-                 signals=lambda: signals[:PER_APP], zone=zone)
+    return Found([], 0, capped=full or len(signals) > per_app(),
+                 signals=lambda: signals[:per_app()], zone=zone)
 
 
 # The gate (§5.9 item 13): `feature:crm`. Gated, so it runs only while
@@ -1096,7 +1202,7 @@ async def _chat(user: UserContext) -> Found:
             expires_at=_iso(row.get("latest_expires_at") or row.get("expires_at")),
         ))
     return Found([], 0, capped=len(threads) > CHAT_THREADS,
-                 signals=lambda: signals[:PER_APP])
+                 signals=lambda: signals[:per_app()])
 
 
 # The gates (§5.9 item 14). Each is gated, so it runs only while
@@ -1356,9 +1462,11 @@ def _usage_week_signal(company: dict[str, Any], start: date, end: date,
 
     members, used = int(company.get("members") or 0), int(company.get("used") or 0)
     credits = company.get("credits")
-    # The exact value, credits x 10, with no cut. Only the why line rounds,
+    # The exact value, credits x the price, with no cut. Only the why line rounds,
     # as the tab does (``usage.usage_rupees_text``).
-    rupees = None if credits is None else str(Decimal(str(credits)) * usage.RUPEES_PER_CREDIT)
+    rate = usage.rate_of(company)
+    priced = credits is not None and rate is not None
+    rupees = str(Decimal(str(credits)) * rate) if priced else None
     noun = "member" if members == 1 else "members"
     title = f"{used} of {members} {noun} used the app last week"
     href = _usage_href(start, end)
@@ -1368,7 +1476,9 @@ def _usage_week_signal(company: dict[str, Any], start: date, end: date,
         entity={"type": "usage_week", "id": start.isoformat(), "label": title}, title=title,
         facts={"start": start.isoformat(), "end": end.isoformat(), "members": members,
                "used": used, "questions": int(company.get("questions") or 0),
-               "credits": None if credits is None else str(credits), "rupees": rupees},
+               "credits": None if credits is None else str(credits), "rupees": rupees,
+               **({"inr_per_credit": company["inr_per_credit"]}
+                  if "inr_per_credit" in company else {})},
         href=href, acts=(link("open-usage", "Open Usage", href),),
         at=_iso(monday), expires_at=_iso(monday + timedelta(days=1)),
     )
@@ -1505,7 +1615,7 @@ async def _knowledge(user: UserContext) -> Found:
         raise needs.SourceAbsent("Knowledge does not name the org")
     found = await my_day.read(
         user, gaps_on=kb_flags.knowledge_gaps_allowed(user.organization_id),
-        limit=PER_APP + 1,
+        limit=per_app() + 1,
         sources_on=kb_flags.knowledge_sources_allowed(user.organization_id),
     )
     # The order before the cut of PER_APP: source failures (the connector's
@@ -1514,8 +1624,8 @@ async def _knowledge(user: UserContext) -> Found:
                + [_page_signal(r, "doc_needs_review") for r in found.review]
                + [_gap_signal(r) for r in found.gaps]
                + [_page_signal(r, "doc_shared_with_me") for r in found.shared])
-    return Found([], 0, capped=len(signals) > PER_APP,
-                 signals=lambda: signals[:PER_APP])
+    return Found([], 0, capped=len(signals) > per_app(),
+                 signals=lambda: signals[:per_app()])
 
 
 # The gate (§9): `feature:knowledge` holds the source. The rest is in
@@ -1623,6 +1733,19 @@ def _reply_line(facts: dict[str, Any], at: Any, tz: ZoneInfo,
     return "asked", asked
 
 
+def _notice_reason(facts: dict[str, Any]) -> str:
+    """The fixed sentence of the stored reason. A key that is not in the list
+    gives a plain sentence, never the key itself."""
+    return NOTICE_REASON_WORDS.get(str(facts.get("notify_reason") or ""),
+                                   "This mail may need you soon.")
+
+
+def _notice_line(facts: dict[str, Any], at: Any, tz: ZoneInfo, today: date) -> str:
+    """The why line of ``email_notify`` (WN-5): the reason, then the time. It
+    holds no text of the mail. The title names the sender."""
+    return f"{_notice_reason(facts)} It came {_when(at, tz, today)} at {_clock(at, tz)}."
+
+
 def why(kind: str, facts: dict[str, Any], at: Any, now: datetime, tz: ZoneInfo,
         today: date) -> tuple[str, str]:
     """``(why_key, why)``: the template of a kind, filled from ``facts``."""
@@ -1649,6 +1772,8 @@ def why(kind: str, facts: dict[str, Any], at: Any, now: datetime, tz: ZoneInfo,
         return "timer_ends", f"Its timer ends {_when(at, tz, today)} at {_clock(at, tz)}."
     if kind == "needs_reply":
         return _reply_line(facts, at, tz, today)
+    if kind == "email_notify":
+        return "email_notify", _notice_line(facts, at, tz, today)
     if kind == "block_soon":
         return "starts_in", (f"Starts in {_duration(facts.get('minutes'))}, "
                              f"at {_clock(facts.get('block_start'), tz)}.")
@@ -1856,8 +1981,9 @@ def _usage_week_line(facts: dict[str, Any]) -> str:
         credits = None
     if credits is None or not credits.is_finite():
         return f"{asked} \u00b7 {week}. No credit total from billing."
-    return (f"{usage.usage_credits_text(credits)} credits "
-            f"({usage.usage_rupees_text(credits)}) \u00b7 {asked} \u00b7 {week}.")
+    rate = usage.rate_of(facts)
+    value = "" if rate is None else f" ({usage.usage_rupees_text(credits, rate)})"
+    return f"{usage.usage_credits_text(credits)} credits{value} \u00b7 {asked} \u00b7 {week}."
 
 
 def _review_line(facts: dict[str, Any], tz: ZoneInfo, today: date) -> str:
@@ -2075,7 +2201,16 @@ def _folded_clause(kind: str, facts: dict[str, Any], tz: ZoneInfo, today: date) 
         return _colleague_line(facts)
     if kind == "decision":
         return _decision_line(facts, tz, today, folded=True)
+    if kind == "email_notify":
+        return _notice_reason(facts)
     return ""
+
+
+def _repeats_approval(why_key: str, folded: Signal) -> bool:
+    """True when a card that leads with "Asks for your approval." (APR-3) folds
+    a notice with the same reason (WN-5). One card says it one time."""
+    return (why_key == "approval_asked" and folded.kind == "email_notify"
+            and folded.facts.get("notify_reason") == "approval")
 
 
 # ── The fold (§4.5) and the card (§14.1a) ───────────────────────────────────
@@ -2197,7 +2332,8 @@ def build_cards(signals: list[Signal], now: datetime, tz: ZoneInfo,
         clauses = [line]
         clauses += [c for c in (_folded_clause(s.kind, s.facts, tz, today) for s in rest
                                 if not (main.kind == "decision"
-                                        and s.facts.get("notification") == "decision")) if c]
+                                        and s.facts.get("notification") == "decision")
+                                and not _repeats_approval(why_key, s)) if c]
         if main.kind != "block_overlap" and facts.get("overlaps"):
             clauses.append(f"Its block overlaps {_names(facts['overlaps'])}.")
         card: dict[str, Any] = {"signal_id": key, "app": main.app}
@@ -2310,17 +2446,21 @@ async def _reminder_band(user: UserContext, signals: list[Signal],
         return empty, False
 
 
-async def feed_cards(user: UserContext, now: datetime | None = None, *,
-                     read: bool = False) -> FeedRun:
-    """``needs_run``, then ``build_cards``, then ``apply_state``: the cards
-    of one member, unordered. The read (:func:`feed_answer`) and the My Day
-    pass both call it, so there is no second compute path (§10.9 item 1).
+@dataclass(frozen=True)
+class Gathered:
+    """What the providers found for one member, before the fold and the join."""
 
-    ``now`` is the pass's clock. None takes the feed's one clock after the
-    providers ran, as the read always did. ``read=True`` adds what only the
-    read needs: the needs view, taken before the feed-only providers, and
-    the Handled reads, beside the state join.
-    """
+    signals: list[Signal]
+    found: dict[str, Found]
+    sources: dict[str, str]
+    capped: list[str]
+    needs_view: dict[str, Any] | None = None
+
+
+async def _gather(user: UserContext, *, slots: int, read: bool = False) -> Gathered:
+    """Run each provider the member holds: the needs providers, then the
+    feed-only ones. :func:`feed_cards` and :func:`read_item` both call it, so
+    an item opens by the same reads that show it on My Day."""
     # The needs providers first, in today's order and on today's budget.
     run = await needs.needs_run(user)
     # The needs view, at the needs route's own default limit, whatever the
@@ -2329,12 +2469,10 @@ async def feed_cards(user: UserContext, now: datetime | None = None, *,
     # Then the feed-only providers, on a budget of their own: two at a time,
     # each with its own limit from its start, under one ceiling (MD-3b).
     # MY_DAY_PROVIDERS picks the gated ones (`needs.feed_only_providers`).
-    # The loop's pass takes one slot, so the loop alone cannot fill the pool.
     extra = await needs.run_providers(
         user, needs.feed_only_providers(), budget_s=FEED_BUDGET_S,
         timeout_s=FEED_PROVIDER_TIMEOUT_S, event=needs.FEED_EVENT,
-        slots=FEED_CONCURRENCY if read else FEED_PASS_CONCURRENCY,
-        ceiling_s=FEED_TOTAL_S)
+        slots=slots, ceiling_s=FEED_TOTAL_S)
 
     sources = {**run.sources, **extra.sources}
     capped = [*run.capped, *extra.capped]
@@ -2346,16 +2484,78 @@ async def feed_cards(user: UserContext, now: datetime | None = None, *,
         try:
             # Each signal is tagged with its source id (MD-3c, §5.9 item 1).
             signals.extend(dataclasses.replace(s, source=s.source or key)
-                           for s in answer.signals()[:PER_APP])
+                           for s in answer.signals()[:per_app()])
         except Exception as exc:
             # The rows stay in the needs view. Only the feed loses them.
             logger.warning("shell.feed signals failed",
                            extra={"provider": key, "error": type(exc).__name__})
             sources[key] = "failed"
+    return Gathered(signals, found, sources, capped, needs_view)
+
+
+def _zone(found: dict[str, Found]) -> ZoneInfo:
+    return state.zone_of(next((a.zone for a in found.values() if a.zone), None))
+
+
+@dataclass(frozen=True)
+class ItemRead:
+    """One item, read again as the member (NDG-3). ``card`` is None when no
+    source gives the item now. ``failed`` says that a source did not answer,
+    and ``capped`` that a source holds more rows than were read. A missing card
+    then proves nothing."""
+
+    card: dict[str, Any] | None
+    failed: bool
+    capped: bool = False
+
+
+async def read_item(user: UserContext, signal_id: str, now: datetime) -> ItemRead:
+    """The card of ``signal_id`` as this member may see it NOW, or no card.
+
+    It runs the providers of the feed, so a grant that the member lost gives
+    no card. It joins no state: a card that the member snoozed or dismissed
+    is still open in its app, and a tap on its push opens it. A source stops at
+    ``PER_APP`` rows, and not each one says that it was cut, so a read that
+    finds no card runs again with the wide cap (``needs.item_lookup``)."""
+
+    async def once() -> ItemRead:
+        got = await _gather(user, slots=FEED_CONCURRENCY)
+        tz = _zone(got.found)
+        cards = build_cards(got.signals, now, tz, now.astimezone(tz).date())
+        card = next((c for c in cards if c["signal_id"] == signal_id
+                     and not state.expired(c, now)), None)
+        # A source can cut its rows and still know its total, as Email does,
+        # so a full source counts as cut too.
+        full = max(Counter(s.source for s in got.signals).values(), default=0) >= per_app()
+        return ItemRead(card, any(v == "failed" for v in got.sources.values()),
+                        bool(got.capped) or full)
+
+    first = await once()
+    if first.card is not None:
+        return first
+    with needs.item_lookup():
+        return await once()
+
+
+async def feed_cards(user: UserContext, now: datetime | None = None, *,
+                     read: bool = False) -> FeedRun:
+    """``needs_run``, then ``build_cards``, then ``apply_state``: the cards
+    of one member, unordered. The read (:func:`feed_answer`) and the My Day
+    pass both call it, so there is no second compute path (§10.9 item 1).
+
+    ``now`` is the pass's clock. None takes the feed's one clock after the
+    providers ran, as the read always did. ``read=True`` adds what only the
+    read needs: the needs view, taken before the feed-only providers, and
+    the Handled reads, beside the state join.
+    """
+    # The loop's pass takes one slot, so the loop alone cannot fill the pool.
+    got = await _gather(user, slots=FEED_CONCURRENCY if read else FEED_PASS_CONCURRENCY,
+                        read=read)
+    signals, found, sources, capped = got.signals, got.found, got.sources, got.capped
 
     if now is None:
         now = needs._now()  # the feed's one clock (needs._now)
-    tz = state.zone_of(next((a.zone for a in found.values() if a.zone), None))
+    tz = _zone(found)
     today = now.astimezone(tz).date()
     # The state join: after the fold, before the order (§6.8 item 7). The
     # Handled reads run at the same time, inside the join's own budget
@@ -2373,7 +2573,7 @@ async def feed_cards(user: UserContext, now: datetime | None = None, *,
     else:
         joined = await state.apply_state(user, cards, now)
     return FeedRun(joined.cards, joined, signals, found, sources, capped, now, tz,
-                   needs_view, closed, band, band_ok)
+                   got.needs_view, closed, band, band_ok)
 
 
 async def feed_answer(user: UserContext, size: int) -> cache.Computed:

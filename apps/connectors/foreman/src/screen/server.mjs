@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * The local server of the screen. Loopback only, one fixed address, guarded on each call (guard.mjs).
- * It serves three static files, one JSON state, and the routes of add-ons (addons.mjs).
+ * It serves four static files, one JSON state, and the routes of add-ons (addons.mjs).
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -23,7 +23,7 @@ const cookieOf = (req) => { const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([A-Za-z0
 const same = (a, b) => { const x = Buffer.from(String(a)); const y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
 
 const web = (n) => fs.readFileSync(fileURLToPath(new URL(`./web/${n}`, import.meta.url)));
-const FILES = { '/': ['index.html', 'text/html; charset=utf-8'], '/screen.css': ['screen.css', 'text/css; charset=utf-8'], '/screen.js': ['screen.js', 'text/javascript; charset=utf-8'] };
+const FILES = { '/': ['index.html', 'text/html; charset=utf-8'], '/screen.css': ['screen.css', 'text/css; charset=utf-8'], '/screen.js': ['screen.js', 'text/javascript; charset=utf-8'], '/icon.svg': ['icon.svg', 'image/svg+xml'] };
 const HEAD = {
   'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'SAMEORIGIN',
   'content-security-policy': "default-src 'self'; img-src 'self' data:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'",
@@ -131,36 +131,44 @@ export async function startScreen(o = {}) {
   return { server, port, newCode, close };
 }
 
-/** Does a Foreman screen answer at this address? One loopback call, with a time limit. */
-export function screenAnswers(port = PORT) {
+// Each call has its own connection (`agent: false`). A busy screen closes a reused one, and that reads as "no screen".
+
+/** Does a Foreman screen answer at this address? One loopback call. Null when something is there and gives no answer in time. @returns {Promise<boolean|null>} */
+export function screenAnswers(port = PORT, ms = 1500) {
   return new Promise((resolve) => {
-    const r = http.get({ host: HOST, port, path: '/api/health', timeout: 1500, headers: { host: `${HOST}:${port}` } }, (res) => {
+    const r = http.get({ host: HOST, port, path: '/api/health', agent: false, timeout: ms, headers: { host: `${HOST}:${port}` } }, (res) => {
       let t = '';
       res.on('data', (d) => { if (t.length < 1024) t += d; });
       res.on('end', () => { try { resolve(JSON.parse(t).foreman === true); } catch { resolve(false); } });
     });
-    r.on('timeout', () => { r.destroy(); resolve(false); });
+    r.on('timeout', () => { resolve(null); r.destroy(); });
     r.on('error', () => resolve(false));
   });
 }
 
-/** The running screen of THIS person, from screen.json: the pid and the secret. Null when none runs or the file lies. */
-export async function ownScreen(port = PORT) {
+/** What screen.json says, when its pid lives. The pid can be another program: only an answer to the secret proves the screen. */
+export function savedScreen(port = PORT) {
   const f = readJson(screenFile(), null);
   if (!f || !Number.isInteger(f.pid) || f.pid <= 1 || typeof f.secret !== 'string' || f.port !== port) return null;
   try { process.kill(f.pid, 0); } catch (e) { if (!e || /** @type {any} */ (e).code !== 'EPERM') return null; }
-  return (await screenAnswers(port)) ? f : null;
+  return f;
 }
 
-/** Ask the own screen for a code that opens the page one time. */
-export function launchCode(f) {
+/** The running screen of THIS person: the pid and the secret. Null when none runs, when it is busy, or when the file lies. */
+export async function ownScreen(port = PORT) {
+  const f = savedScreen(port);
+  return f && (await screenAnswers(port)) ? f : null;
+}
+
+/** Ask the own screen for a code that opens the page one time. Null when it refuses, and undefined with no answer in time. */
+export function launchCode(f, ms = 3000) {
   return new Promise((resolve) => {
     const o = `http://${HOST}:${f.port}`;
-    const r = http.request({ host: HOST, port: f.port, path: '/api/launch', method: 'POST', timeout: 3000, headers: { host: `${HOST}:${f.port}`, origin: o, 'content-type': 'application/json', 'x-foreman-secret': f.secret, 'content-length': 0 } }, (res) => {
+    const r = http.request({ host: HOST, port: f.port, path: '/api/launch', agent: false, method: 'POST', timeout: ms, headers: { host: `${HOST}:${f.port}`, origin: o, 'content-type': 'application/json', 'x-foreman-secret': f.secret, 'content-length': 0 } }, (res) => {
       let t = ''; res.on('data', (d) => { if (t.length < 1024) t += d; });
       res.on('end', () => { try { const c = JSON.parse(t).code; resolve(typeof c === 'string' ? c : null); } catch { resolve(null); } });
     });
-    r.on('timeout', () => { r.destroy(); resolve(null); });
+    r.on('timeout', () => { resolve(undefined); r.destroy(); });
     r.on('error', () => resolve(null));
     r.end();
   });

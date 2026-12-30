@@ -101,6 +101,14 @@ describe("the merge carries the server's brief mark", () => {
     expect(getSessions().find((s) => s.id === "known")?.isBrief).toBe(true);
   });
 
+  it("carries the mark of an item chat (NDG-3), new and known", async () => {
+    serve([]);
+    upsertSession(local("known"));
+    serve([row("known", { isItemChat: true }), row("new", { isItemChat: true }), row("plain")]);
+    const byId = new Map((await fetchAndMergeSessionsFromDb()).map((s) => [s.id, s.isItemChat]));
+    expect([byId.get("known"), byId.get("new"), byId.get("plain")]).toEqual([true, true, undefined]);
+  });
+
   it("keeps the mark when an old server sends no isBrief", async () => {
     serve([]);
     upsertSession(local("known", { isBrief: true }));

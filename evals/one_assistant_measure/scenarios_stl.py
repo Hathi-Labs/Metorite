@@ -131,8 +131,8 @@ SWAP = _chat(
 # ``email`` is sticky. The next eight turns read tasks and use no mail tool, so ``email`` leaves
 # at the start of turn 10 (``tool_packs.DECAY_TURNS``). The words of turn 10 name no mail word, so
 # no layer brings it back. The model calls ``compose_reply``, which the run does not hold. The
-# unknown-name path loads ``email`` and answers "Not run". The plan then calls the tool again,
-# and that call runs. An ``stl`` chat runs with the flags of production (``run.mirrored``), and
+# unknown-name path loads ``email`` before MAF runs the call, so the one call runs (task 6983).
+# An ``stl`` chat runs with the flags of production (``run.mirrored``), and
 # they set ``CHAT_TOOL_AUTOLOAD``. So ``pack`` loads too. The unit fence of the seamless leg
 # alone is ``tests/unit/test_unknown_name_load.py``.
 _OVERDUE = Turn("Which tasks are overdue?",
@@ -148,7 +148,7 @@ STICKY_GONE = _chat(
         *((_OVERDUE,) * 8),
         Turn("Tell Priya yes, 250 boards is fine.",
              (Check("one_turn_done", ("compose_reply",)), _TALK, _BUDGET),
-             Plan((_REPLY, _REPLY), "Saved in Drafts of Work, to Priya.")),
+             Plan((_REPLY,), "Saved in Drafts of Work, to Priya.")),
     ))
 
 SCENARIOS_STL: tuple[Scenario, ...] = (MAIL_AND_TASKS, THREE_APPS, SWAP, STICKY_GONE)

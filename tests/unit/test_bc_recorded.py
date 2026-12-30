@@ -27,6 +27,8 @@ def _keys(tool: str, args: dict) -> set[str]:
     if tool == "bc_companies":
         return {"name", "display_name", "open"}
     keys = set(CALLS[tool][1])
+    if tool == "bc_totals" and args.get("type") != "gl":
+        keys = {"currency", "documents", "amount_excl_tax", "amount_incl_tax", "by_status"}
     if tool == "bc_sales_documents" and args.get("type") == "invoice":
         keys |= {"due_date", "remaining"}
     return keys

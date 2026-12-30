@@ -651,7 +651,7 @@ After a save the page adopts the answer. So the facts carry the new hash, and th
 
 **What a delete does.** A delete changes the draft only. It also removes what names the item. These are the actions and views of an object, the page cells of a view, and the name of a field in the views. A relation field that links to an object blocks the delete of that object.
 
-At publish, `sync_objects` refuses a published object or field that the manifest no longer holds. The answer is 409 `objects_out_of_sync` with "A published object cannot go yet". It refuses a change of type, required flag, options or label of a published field too. The live app and its records stay as they are. The dialog says this for a live item. For an item never published, it says that the item only leaves the draft.
+At publish, `sync_objects` refuses a published object or field that the manifest no longer holds. The answer is 409 `objects_out_of_sync` with "A published object cannot go yet". It refuses a change of type, required flag, options or label of a published field too, less the safe changes of S3h (§6.9). The live app and its records stay as they are. The dialog says this for a live item. For an item never published, it says that the item only leaves the draft.
 
 **Reuse of the Workshop (G3c).** The Monaco editor, its theme and its save key are now `components/CodeEditor.tsx`. The Workshop page uses it too. The mark of an unsaved buffer is `components/UnsavedMark.tsx`, in both. The leave guard is the one of the skill form.
 
@@ -1057,7 +1057,7 @@ No tool shares an app, and no tool installs one for other people for the first t
 
 #### The slices
 
-Each slice is one rung of the ladder (D211), and its demo is a call of a real outside agent on the local stack. S0 to S3g, S2b and S5 are AGENT-SAFE. The `TOOL_PACKS` line of S5 is OWNER-GATE. S3 passed a second `spec-auditor` round on 2026-12-23, and this text holds its edits. S4 and the two flag flips are OWNER-GATE.
+Each slice is one rung of the ladder (D211), and its demo is a call of a real outside agent on the local stack. S0 to S3h, S2b and S5 are AGENT-SAFE. The `TOOL_PACKS` line of S5 is OWNER-GATE. S3 passed a second `spec-auditor` round on 2026-12-23, and this text holds its edits. S4 and the two flag flips are OWNER-GATE.
 
 | Slice | Task | What it does | Tier | Needs | Fence (R7) |
 |---|---|---|---|---|---|
@@ -1075,6 +1075,7 @@ Each slice is one rung of the ladder (D211), and its demo is a call of a real ou
 | S3f | 6864 | BUILT 2026-12-26, dark behind `STUDIO_DATA_MIGRATE_ORGS`. A restore names each role that reads a sensitive field again, before the press, in the answer and in the audit row. The version that comes back names each stored level | HIGH, who sees a sensitive field | S3d | `tests/unit/test_studio_data_restore_r8.py`: `test_r8_a_restore_says_who_reads_a_sensitive_field_again` (R8). The flip of the flag waits for this slice |
 | S3g | 6869 | BUILT 2026-12-26, dark behind `STUDIO_DATA_MIGRATE_ORGS`. A migration names a workflow whose start condition reads a field, a type or an option that goes | STANDARD | S3f | `tests/unit/test_studio_data_prepared_r8.py`: `test_r8_a_start_condition_that_no_record_can_meet_is_stale` (R8) |
 | S4 | 6510 | The owner preview with a real Claude Code on the local stack | None | S3c | Advisory. The owner approves it on task 6502 |
+| S3h | 6531 | BUILT, dark. A published field takes a new label, an added option, and required to optional, with no migration. Dark behind `STUDIO_DATA_MIGRATE_ORGS` | HIGH, it changes a live table definition | S2b | `tests/unit/test_studio_field_edits_r8.py` (new, R8): each safe change lands with each record as it was, and each other change is refused as today |
 | S5 | 6734 | BUILT 2026-12-26, dark until the owner adds the `TOOL_PACKS` line of `studio-history`. Mira's own tool for the Backups sheet: `studio_backups` in the dark pack `studio-history` | HIGH for the restore, it changes records | S3f | `tests/unit/test_studio_backup_tool.py` and its R8 twin `tests/unit/test_studio_backup_tool_r8.py`: nothing changes before the member approves the card |
 
 #### The flags
@@ -1083,7 +1084,7 @@ Each flag is a list of org ids, and each is empty by default. The owner flips th
 
 - **`STUDIO_MCP_PUBLISH_ORGS`** opens S1 and S2. Its one reader is `agent_oauth.studio_publish_allowed`, which also needs `studio_folder_allowed`.
 - **`STUDIO_DATA_HANDOVER_ORGS`** opens S3a. Its one reader is `agent_oauth.studio_handover_allowed`, which also needs `studio_publish_allowed`. It changes no record.
-- **`STUDIO_DATA_MIGRATE_ORGS`** opens S3b to S3d. Its one reader is `agent_oauth.studio_migrate_allowed`, which also needs `studio_handover_allowed`. No org gets it before S3c is merged, so no migration runs without a restore.
+- **`STUDIO_DATA_MIGRATE_ORGS`** opens S3b to S3d, and the safe change of a published field (S3h). Its one reader is `agent_oauth.studio_migrate_allowed`, which also needs `studio_handover_allowed`. No org gets it before S3c is merged, so no migration runs without a restore.
 
 With a flag off, the edge leaves its tools out of `tools/list`, and the route answers 404 to a signed agent. The page keeps the behaviour of today.
 
@@ -1314,6 +1315,41 @@ The limit is 50 MB of record text for one migration, and a process runs one migr
 - Two exports at one time make one job. A sixth unused backup replaces the oldest one.
 - A backup past its 30 days goes with the daily loop, and a delete of the app removes its backups.
 - The pages of the export give each record once, at most 500 records and 1 MB for a page.
+
+#### S3h: a safe change of a published field (task 6531)
+
+**Why.** A publish refuses each change of a published field. So a member cannot rename a label or add an option without a backup and a migration, although no record changes. The task comes from the architecture review of 2026-12-23.
+
+**What is on main already.** S3b, S3c and S2b carry each change that touches records. Such a change is a new type, an option that goes, optional to required, a new `to`, or a field that goes. They back up first, name each record that does not fit, and restore. S3h adds no second path for these.
+
+**The safe changes.** The sync writes these three in place, and it rewrites no record:
+
+1. **The label**: a new one, a changed one or none.
+2. **The options of a `select` or `multiSelect` field**: each stored option stays. The new list may add options and change the order.
+3. **Required to optional.**
+
+A field with one safe change and one other change is `field_changed`, and nothing of it lands. The task also names a longer maximum length. No field has one, because the store caps each text type for all apps. The `max` of a rating stays `field_changed`.
+
+**The rules:**
+
+1. **One reader, one writer.** `objects_store` holds one function that says if a change is safe. `_plan_fields`, `data_changes` and the writer call it. `set_field_options` (CRX-1a) uses the same writer. The writer takes the org lock and the lock of the object row. Then it compares again with the stored field. The edits run in the SAVEPOINT of `_apply_sync`, after pass 1 of the rules and before pass 2. So a new rule can read the edited field.
+2. **The writer keeps the rest.** It writes the label, the options and `required` over the stored spec. The type, `hot`, the stored level and each other part stay.
+3. **The caller asks for it.** `sync_objects`, `data_changes` and `_plan_sync` take `edits`, which is false by default. Only the publish path of a Studio app (`_land`, `_with_move` and `_replace_changes`) sends it. The sync of a system package (`packages_store._sync_system`) never does. After a roll back of the code, an older release would refuse the longer options. The CRM would then answer 503.
+4. **The flag is `STUDIO_DATA_MIGRATE_ORGS`.** Its reader is `flags.data_migrate_allowed`. S3h adds no flag. An option that was added goes away only through a migration, so the two belong together. With the flag off, each answer is the one of today.
+5. **An older installed version keeps its label.** The org and the groups can stay on an older version (S3d). `InstalledApp.project` takes the label of a field from the installed version. That is the text that they agreed to. The options and `required` come from the store, because a record of now can hold a new option or no value. So a plain publish loosens `required` for those members too, as a rule of the store does. The card of a workflow write takes its labels from the installed version too, also for a line.
+6. **A ledger takes a safe change.** An `append_only` table takes no shape change, but a safe change touches no record. A restore keeps the rows of a ledger. So `fit_to_rows` gives each field of a kept ledger the label, the options and `required` of its row. It does the same for the level. The restore sync sends no `edits`.
+7. **The way back.** No route rolls back without a restore. A member reverts the draft to an older revision and publishes it. The label then changes back in place. An option that it lacks, and optional to required, are `field_changed`, and the migration of S3b carries them.
+8. **The answers.** `sync.fields_edited` holds one row for each part that changed: the object, the field and `label`, `options` or `required`. It is absent when it is empty. The audit row names the same, and no value, also when a publish changes nothing else. `studio_publish` of the MCP (its output schema is closed) and `_published` of the tools of Mira pass each row on. `data.edited` of the folder check lists the same before a replace, and the zip panel names each one.
+9. **With a migration,** `_land` works out the list before `_start_move`, because `reshape` writes the whole new field first. So the answer, the prepared answer and the audit row name the same changes.
+10. **A sensitive field.** `move_guard` stays as it is. A new option on such a field beside a migration is refused, so the member publishes the safe change first.
+11. **The words of the page.** The note on a live field in Studio says which changes need a move of the data. It uses the new words only when the answer of the package says that the org may change fields.
+
+**Fences (R7):**
+
+- `tests/unit/test_studio_field_edits_r8.py` (new, R8). Each safe change lands, and the records, the history and the hot rows equal those of before. Each other change, alone or with a safe one, is `field_changed`. With the flag off, each safe change is refused as today. Org A changes no field of org B. An install of an older version keeps its label and accepts a record with a new option. A sync that sends no `edits`, as the one of a system package, refuses a changed label. A stored level stays, and so does `hot`. A new formula on a field that turns optional lands in the same publish, and so does a new state with its option. A ledger with a safe change restores an older backup, and the undo of that restore works. A publish with only an edit writes its audit row. A migration names its safe changes.
+- `tests/unit/test_studio_field_edits.py` (new): only the publish path of `routes/studio/packages.py` sends `edits`, and the card of a workflow shows the label of the installed version.
+- `tests/unit/test_studio_field_edits_r8.py` proves the chain for a type change too: backup, migrate, publish and restore, with the records equal at the end.
+- `tests/unit/test_mcp_edge_studio_publish.py`: the MCP gives the same list as the page. The test of `_published` proves the same for Mira, and a vitest proves the zip panel and the note on a live field.
 
 #### Out of scope
 
@@ -2068,8 +2104,8 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-1a** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-23, task 6550) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1a.md) |
 | **SHARE-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1b.md) |
 | **SHARE-1c** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
-| **SHARE-1c-1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-1.md) |
-| **SHARE-1c-2** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-2.md) |
+| **SHARE-1c-1** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-29, task 6696) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-1.md) |
+| **SHARE-1c-2** | 🔨 Part a BUILT, dark (2026-12-30, task 6697). Part b open (task 7287) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-2.md) |
 | **SHARE-1c-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3.md) |
 | **SHARE-1d** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |
 | **SHARE-1e** | 🔨 BUILT, no flag (2026-12-27, PR 4850) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1e.md) |
@@ -2086,7 +2122,7 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-3a-1** | 🔨 BUILT, no flag (2026-12-24) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-1.md) |
 | **SHARE-3a-2** | open, two parts (task 6700) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2.md) |
 | **SHARE-3a-2a** | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-26, task 6861) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2a.md) |
-| **SHARE-3a-2b** | open (task 6862) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2b.md) |
+| **SHARE-3a-2b** | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-28, task 6862) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2b.md) |
 | **SHARE-3a-3** | 🔨 BUILT, the chat tool dark (2026-12-25, task 6701) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-3.md) |
 | **SHARE-3b** | open, two parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b.md) |
 | **SHARE-3b-1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b-1.md) |
@@ -2391,7 +2427,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-2b** | 🔨 BUILT, dark behind `STUDIO_RECORD_SUMS_ORGS` (2026-12-23, task 6558) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-2b.md) |
 | **BRAIN-3** | 🔨 BUILT, dark behind `STUDIO_CHAT_RENDER_ORGS` (2026-12-23, task 6535) | HIGH | AGENT-SAFE. After BRAIN-2 | [row](ai_studio_rows/BRAIN-3.md) |
 | **BRAIN-4** | open (acts 1 and 2 built, dark) | HIGH | AGENT-SAFE. One PR for each act | [row](ai_studio_rows/BRAIN-4.md) |
-| **BRAIN-5** | open (5a to 5f-3a and 5g-1 to 5g-3 built, dark, 2026-12-27, task 6884) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
+| **BRAIN-5** | open (5a to 5f-3b and 5g-1 to 5g-3 built, dark, 2026-12-28, task 6848) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-5.md) |
 | **BRAIN-6** | 🔨 BUILT, dark behind `STUDIO_SEARCH_DEFAULT_ORGS` (2026-12-23, task 6539) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-6.md) |
 | **BRAIN-7** | open | HIGH | AGENT-SAFE, flip OWNER-GATE. Part 2 after ONT-3e | [row](ai_studio_rows/BRAIN-7.md) |
 | **BRAIN-8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/BRAIN-8.md) |
@@ -2406,8 +2442,9 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-9e** | 🔨 BUILT (2026-12-26, task 6872) | STD | AGENT-SAFE. After BRAIN-9f, before the flip | [row](ai_studio_rows/BRAIN-9e.md) |
 | **BRAIN-9f** | 🔨 BUILT (2026-12-26, task 6885) | STD | AGENT-SAFE. After BRAIN-9c, before the flip | [row](ai_studio_rows/BRAIN-9f.md) |
 | **BRAIN-9g** | 🔨 BUILT (2026-12-28, task 6942) | HIGH | AGENT-SAFE. After BRAIN-9e, before the flip | [row](ai_studio_rows/BRAIN-9g.md) |
-| **BRAIN-10** | open, 10a and 10b BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS` (2026-12-27, task 6772) | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
+| **BRAIN-10** | BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS` (2026-12-28, task 6773) | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
 | **BRAIN-11** | 🔨 BUILT, dark (2026-12-26, task 6597) | HIGH | AGENT-SAFE, flip OWNER-GATE. After E9c-1 | [row](ai_studio_rows/BRAIN-11.md) |
+| **BRAIN-12** | open, 12a BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-29, task 6846) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-12.md) |
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
 
@@ -2869,7 +2906,7 @@ Today each viewer of a shared app would see every record, and the store holds no
 - **One place.** The store applies the rule in its one reader and its one writer, and `viewer` becomes a required input. So the door, chat, search and workflows inherit it, and none can skip it.
 - **A residual risk.** RLS stays org-only, so a row rule is an app-level check. The one-reader fence and an R8 suite hold it.
 - **`person` has query ops (C8a).** A person field may be hot, and it takes eq, ne, in and is_empty. It takes no sort and no group.
-- **The state (2026-11-11).** C8a built the grammar and the one reader and writer, dark. SHARE-1a built the role map of an install and the direct writes of a member (2026-12-23), dark behind `STUDIO_APP_ROLES_ORGS`. SHARE-1b and SHARE-1c build the rest of C8b. C8c, C8d and C8e bind search, workflows and the MCP door (§14).
+- **The state (2026-11-11).** C8a built the grammar and the one reader and writer, dark. SHARE-1a built the role map of an install and the direct writes of a member (2026-12-23), dark behind `STUDIO_APP_ROLES_ORGS`. SHARE-1c-1 built the ask and the spend of a member (2026-12-29), dark behind the same flag. SHARE-1b and SHARE-1c build the rest of C8b. C8c, C8d and C8e bind search, workflows and the MCP door (§14).
 
 **Field sensitivity (C9).** A field takes a `sensitivity`.
 

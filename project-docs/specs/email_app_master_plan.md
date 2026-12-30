@@ -1,5 +1,7 @@
 # Email App — Master Plan (single source of truth)
 
+> **Dated 2026-12-29, the notice question (WN-5 PR 1, task 7156).** BUILT DARK and MERGED on 2026-12-30 (#5381). Dark behind `email.notify` in `DECIDE_FEATURE_MODES`, with migration 887. The rules job asks if the owner must know about a new mail now, and stores the answer. It tells nobody. §28 holds the design, the numbers and the tests.
+
 > **Dated 2026-12-27, two texts that now tell the truth (tasks 6913 and 6920).** BUILT, NOT MERGED, on branch `miq-6913-honest-text`. No flag and no migration.
 >
 > (1) Since task 6670 no draft reads a DOMAIN reply memory of a free mail host (`CONSUMER_DOMAINS`). `GET /email/learned-patterns` now gives `applies` on each row, false for such a memory. The Settings row and `list_patterns` say that drafts do not use it. The row stays, so the member can delete it. A PREFERENCE row still feeds the learned writing style, and both texts say so.
@@ -12,7 +14,7 @@
 
 > **Dated 2026-12-27, the months count from the day of the choice (EM-T6g part A, task 6929, and task 6934).** Merged 2026-12-27 (PR 5220). No flag of its own and no migration. An import that is not finished reads down to the start that the member chose, also after a long pause (§10.4.7, D-EM-83, owner answer `61e5f429`). It amends D-EM-10.
 
-> **Dated 2026-12-27, two settings saves of a mailbox keep both changes (task 6954, §13.9.4a, D-EM-87).** BUILT, NOT MERGED, on branch `miq-6954-settings-saves`. No flag and no migration. Each save names the settings that it changes.
+> **Dated 2026-12-27, two settings saves of a mailbox keep both changes (task 6954, §13.9.4a, D-EM-87).** MERGED (#5253). The follow-up of task 7197 is BUILT, NOT MERGED, on branch `miq-7197-settings-order`. No flag and no migration. Each save names the settings that it changes.
 
 > **Dated 2026-12-27, a pause of more than 180 days loses no new mail (EM-T6i, task 6937).** BUILT, NOT MERGED, on branch `miq-6937-long-pause`. No flag and no migration. After a pause, the sweep goes back to the last good sync, 730 days at most (§10.4.7, D-EM-86). Mail that is older than the window starts no rule. A Stop of an extend keeps the held mail in the window (§14.4.5b).
 
@@ -11753,6 +11755,8 @@ base64 of all files of one request must stay under the cut, for each provider.
 10. **The pick limit (C13).** Each composer refuses a pick that makes the files of one mail pass
     7,500,000 bytes, with a reason, as `importFlow.ts:39-45` does. The base64 of 7,500,000 bytes
     stays under the cut of the proxy. The reason is "Files can be 7.5 MB in all, at most."
+    **Amended 2026-12-30 (task 7265):** the limit is 18,000,000 bytes, and the words say "18 MB".
+    "As built, task 7265" below holds the reason and the fences.
 11. **The flush (C11).** A pending save runs at once on a close, on a switch to another mail and on
     an unmount, in each of the three composers.
 12. **The wait (C11).** For a Gmail draft that holds a file, the composer waits 10 seconds after
@@ -11908,6 +11912,34 @@ found a P0 or a P1. This round closes the four items below.
 3. A 413 from Google raises `GmailMailTooLarge(size, None)`. Its text says that the provider
    refused the size. It names no limit that did not apply (review note 3).
 4. Three facts need a live mailbox, so EM-G10 checks 17 to 19 hold them (review note 1).
+
+**As built, task 7265 (2026-12-30): 18 MB of files in one mail.** One limit holds for each provider.
+
+- **The number.** `FILES_MAX_BYTES` is 18,000,000. Base64 in lines makes it a mail of about 24.6 MB.
+  Google and Outlook.com name 25 MB for a mail, and Exchange Online sends 35 MB by default.
+  A mail server of a company can take less. The words, the tooltip and the check read one constant.
+- **The time.** `PUT drafts`, `POST send` and `POST drafts/send` get 120 seconds in the Next proxy.
+  One Gmail call that moves files waits 90 seconds, and its draft send waits 40. A large SMTP send has 100 seconds in all.
+- **No second send.** A send must not start after the proxy gave up. A send, a draft
+  send and a forward have 112 seconds from the request, and the provider gets only the time that is left (`send_by`). A signed
+  draft has 60 seconds for its write. After that, the member reads that the mail was not sent.
+- **A slow save.** `PUT drafts` ends after 100 seconds. It holds a database connection until
+  then, and task 7266 owns that.
+- **The load.** `mail_work` builds and reads two mails with files at once in the process.
+- **A pasted file.** `MAX_REFERENCED_BYTES` has the same 18,000,000 bytes, and one test compares
+  both. The gateway counts picked and pasted files of one request together. Workspace files stay out.
+  **Known limit:** files that the draft already holds do not count. The provider then refuses a mail
+  that is too large, with plain words.
+- **The proxies.** The app host sets no body limit in `deploy/`. The Next proxy takes 100 MB.
+- **Outlook.** A save uses an upload session from 3 MB, as before. `POST /email/send` put the files
+  in one JSON body, which Graph refuses over about 4 MB. Over 2,900,000 bytes, that send
+  now makes a draft, adds the files and sends it.
+- **A size refusal.** Graph and SMTP now raise `ProviderMailTooLarge` too, so the member reads "This
+  mail is too large to send." The composer and the draft keep the files.
+- **The autosave.** No autosave sends a file from the browser. **Known limit:** a Gmail update
+  replaces the whole draft, so the gateway still reads the files from Google and sends them back.
+- **Fences:** `tests/unit/test_email_18mb_mail.py`, `draftAutosave.test.ts` (`email-pick-limit` and
+  `email-autosave-no-files`) and `postTimeout.test.ts`.
 
 **As built, EM-G3c-2 (2026-10-05, branch `email-g3c2-composer`).** The build follows items 10 to
 14. It changes the UI only: no gateway file, no migration, no flag and no SQL text. The build found
@@ -20264,7 +20296,8 @@ week?", and the answer names the same rows and the same sum.
 
 #### 13.9.4a The settings saves of a mailbox (task 6954, D-EM-87)
 
-**Status.** BUILT, NOT MERGED, on branch `miq-6954-settings-saves` (2026-12-27). No flag and no migration.
+**Status.** MERGED (#5253, task 6954). The follow-up of task 7197 is BUILT, NOT MERGED, on branch
+`miq-7197-settings-order`. No flag and no migration.
 
 **The fault.** `PUT /email/assistant/settings` stores the whole body, and each client sends back the
 body that it read. So two saves at the same time can undo each other.
@@ -20289,6 +20322,8 @@ body that it read. So two saves at the same time can undo each other.
 - The page takes from an answer only the named settings and the read-only fields that follow them.
 - The page uses an answer only for the mailbox that it came from. No queue holds a save.
 - After a refused save, the page reads the settings again, and shows the value of the server.
+- That read waits for the earlier saves of the same setting, which the server can still write (task 7197).
+- A save of the digest dialog takes the same order as a save of the tab (task 7197).
 - For an error with no status or a 5xx, the page says "We could not confirm the change. Load the page again."
 - A form that stays open names again what it could not confirm. A generated writing style counts as stored.
 - A chat tool never says "not changed" after a 5xx or a lost answer.
@@ -26167,7 +26202,8 @@ no migration). SG-3d, the earlier signatures, is MERGED as `068f3e21b5`
 (task 2498, PR 4995, migration 845).
 SG-3e, the earlier pasted signatures, is BUILT (task 6757, no migration), dark behind
 `EMAIL_SIGNATURE_EARLIER_CUSTOM_ORGS`. SG-3b, the form, is BUILT (task 2496, no migration),
-behind the flag of SG-2. SG-3c, SG-4 and SG-6 to SG-9 are not built.**
+behind the flag of SG-2. SG-3c, the image fixes, is BUILT (task 2497, no migration), behind the
+same flag. SG-4 and SG-6 to SG-9 are not built.**
 
 **The flag is not dark any more.** The parity snapshot of Metorite production of 2026-12-15
 (`deploy/gcp/parity/metorite_flags.env`) reads `EMAIL_SIGNATURE_TEMPLATES_ORGS=*`. It is a
@@ -26663,7 +26699,8 @@ holds items a, b and d.
 | No signature, a company signature exists | "Your company has a signature" with its preview, and "Use it" |
 | `template` or `company` | The preview, Edit, and the reply choice |
 | `custom` | Today's editor, now with hosted image upload, and "Try a layout" |
-| `custom` with a `data:` image | The warning and "Fix it" (23.3.4) |
+| `custom` with a `data:` image | The settings row warns "One image in your signature may not show in Gmail", with "Fix it" (SG-3c) |
+| A dark logo on a clear background | Under the logo: a warning, and "Add a white background" (SG-3c) |
 | Upload refused | What failed, and the next step. For example: "That file is not a picture. Upload a PNG or a JPEG." |
 | No public base URL | The upload button is off, with "Image upload is not set up on this server" |
 | Phone width | The same steps, one column. The layouts show as a list |
@@ -26672,8 +26709,8 @@ holds items a, b and d.
 | The flag is off | The window of before SG-3b, after one request |
 
 SG-3b built each state, with three exceptions. The two company states wait for SG-4: the second row,
-and the `company` half of the third. The `data:` state waits for SG-3c. Until then the editor and the
-save treat a `data:` image as before SG-3b.
+and the `company` half of the third. SG-3c built the two picture states. The editor and the save
+treat a `data:` image as before SG-3b.
 
 #### 23.3.10 The SG-3 slices and routes (spec-auditor, 2026-11-09)
 
@@ -26738,6 +26775,34 @@ already holds each column and CHECK.
 - "Add a white background" draws the member's own file over white on a canvas, then uploads it
   through `POST /signature/images`. A canvas cannot read the hosted image, because the public
   route sends no CORS header. Do not add one, because it widens a public route.
+
+**SG-3c as built (2026-12-28, task 2497).**
+
+- The route needs `manage` on the mailbox. The task said `send`. But the route changes the
+  signature, and `shared_mailbox.md` §4.3 refuses that to a `send` member. The PUT has the same rule.
+- The route hosts the images first, all or none, with no session open. Then one transaction checks
+  the access again and writes. The write names the signature that the route read
+  (`signature.replace_stored`), so a save in between wins and the member reads "Try again".
+- After such a 409 the image rows stay. The next try finds them by their bytes, so the caps do not
+  count them twice.
+- The clean of a save runs too. The row then says which address it removed, as the dialog does.
+- With no embedded image, the route writes nothing.
+- The settings answer does not hold the mode or the flag. So a signature with an embedded image
+  makes the settings row ask for `GET /email/signature/settings` once. Other mailboxes ask nothing.
+- `lib/signatureImages.ts` holds the numbers of the dark logo and the white canvas. The canvas is at
+  most 960 px wide or high, because the server stores 480 px.
+- The proxy waits 120 s for "Fix it", because it can host five images one after the other.
+- The row of the upload decides if a picture is a logo. The server answers the same bytes with
+  the kind of their first upload.
+- **Known limit.** A logo that the member uploads in the HTML editor gets no dark warning.
+- **Known limit.** Each white logo is one more image of the 20 that a member may upload.
+
+SG-3c also repairs three findings of the SG-3b review:
+
+- A window that opens during a save of the last one waits for that save. Before, the old title
+  could come back at the next save.
+- An upload error ends with "Remove" of that picture and with a new layout.
+- An error with no picture row names the logo or the photo.
 
 **SG-3d, the field-change fix.** `SignatureForms.for_body` looks for `full` and `stored` in a
 draft. After a field edit, the draft holds the old render, so the send adds the new one under
@@ -26815,7 +26880,7 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
 | **SG-3** | The member form. Four slices (23.3.10) | — | — | SG-2 | 2179 (parent) |
 | **SG-3a** | The writer: `GET` and `PUT /email/signature/settings`, the owner check, the hosted-image rule. No UI, no migration | HIGH (a writer to a FORCE-RLS table, the content of sent mail) | AGENT-SAFE, dark | SG-2 | 2495, built |
 | **SG-3b** | The form: the layout gallery, the fields from the profile, the live preview in light, dark and phone width, the reply choice, "Edit as HTML", the states of 23.3.9. An owner preview | STANDARD | AGENT-SAFE, dark | SG-3a | 2496, built |
-| **SG-3c** | "Fix it" for a `data:` image, and the dark-logo warning with "Add a white background" | STANDARD | AGENT-SAFE, dark | SG-3b | 2497 |
+| **SG-3c** | "Fix it" for a `data:` image, and the dark-logo warning with "Add a white background" | STANDARD | AGENT-SAFE, dark | SG-3b | 2497, built |
 | **SG-3d** | A draft written before a signature edit gets one signature at the send: the earlier renders | HIGH (migration, the send path) | AGENT-SAFE, dark. Must merge before the flag flip | SG-3a | 2498, built |
 | **SG-3e** | The same for an edit of a pasted signature: `{html}` entries in the list | HIGH (the send path) | AGENT-SAFE, dark behind its own flag | SG-3d | 6757, built |
 | **SG-4** | The company signature: the `org_settings` key, the admin section, "Use the company signature" | STANDARD | AGENT-SAFE, dark | SG-2 | 2180 |
@@ -26957,8 +27022,8 @@ slices add no palette entry, no bell, no assistant rail and no ⌘K listener.
   works then.
 - A drawing keeps the layout and the fields that it came from. A save of the HTML stores those, and
   not the open changes of the form.
-- **Known gap (task 2642).** Save in the HTML editor does not wait for an image upload of that editor.
-  An image that arrives after the save is not in the signature.
+- **Known gap (task 2642).** Save and Back in the HTML editor do not wait for an image upload of that
+  editor. An image that arrives after either is not in the signature.
 - "Edit as HTML" asks for the name, as Save does. With each field empty, a save could store an empty
   signature.
 - After a save of the HTML, the window has no layout view to go back to.
@@ -27439,6 +27504,8 @@ person who flips it names the flag and the box in the same message.
 | A draft from before an edit of a pasted signature goes with that one signature and its HTML, in each send, card and schedule. With the flag off, nothing is stored | `tests/unit/test_email_draft_kind_r8.py`, `tests/unit/test_email_signature_settings_r8.py` (SG-3e, R8), `tests/unit/test_email_signature_resolver.py` section 14, `signatureCases.json` rows q1 to q16 |
 | Each writer of `email_assistant_settings.signature` calls `keep_pasted`. One function reads the flag | `tests/unit/test_email_signature_resolver.py` section 14 and `test_templates_on_is_the_one_reader_of_the_flag` (SG-3e) |
 | With the flag off, the window sends one request and then draws the window of before. The HTML is saved before the mode, and a refused save changes no mode. The form never writes the profile | `src/app/email/lib/signatureForm.test.ts` (SG-3b, vitest) |
+| "Fix it" hosts each embedded image and changes the signature in one transaction. A refusal, a save in between and a `send` member change nothing | `tests/unit/test_email_signature_images_r8.py` (SG-3c, R8) |
+| The numbers of the dark logo are 0.10 and 0.50. The white background is under the member's own file | `src/app/email/lib/signatureImages.test.ts` and `e2e/email-signature-window.spec.ts` (SG-3c) |
 | The form shows the fields that the renderer draws, for each layout | `signatureLayouts.json`, read by `signatureForm.test.ts` and `tests/unit/test_email_signature_render.py` (SG-3b) |
 | The saved view saves the stored signature only. An upload that ends late, a second draft and a failed refresh lose no text and keep no old signature | `src/app/email/lib/signatureWindow.test.ts`, `signatureForm.test.ts` and `signature.test.ts` (SG-3b fix round 1, vitest) |
 | The preview frame runs no script | `src/lib/htmlSinks.test.ts` and `signatureForm.test.ts` (SG-3b) |
@@ -28279,3 +28346,166 @@ The backend rows are in `tests/unit/test_email_rule_once_r8.py`, unless a file i
 **Verify with:** `uv run pytest` on the four files above with `TENANT_LADDER_DATABASE_URL` set, then `npx tsc --noEmit && npx vitest run src/app/email` in `workbench/control_plane`, then `bash scripts/ci_local.sh`.
 
 **Files.** `routes/email/automation/{rules,engine,runner,rule_run,rule_copy,learning,cleanup}.py`, `routes/email/scheduler_hooks.py`, `routes/email/transport/sync.py`, `reach/{mail_push,outbox,push_channel}.py`, `apps/agents/agent-email-assistant/agents.py`, `components/automation/ai-settings/RulesTab.tsx` and `infra/postgres/`.
+
+## 28. The notice question: must the owner know now (WN-5, task 7156, 2026-12-29)
+
+**Status: PR 1 BUILT DARK and MERGED on 2026-12-30 (#5381). PR 2 (the card, §28.9) BUILT DARK in #5425. No slice sends an alert. Verified against code: 2026-12-29.** `proactive_reach.md` §20.5 gives the ask and the acceptance. That section is in PR #5373, which was not merged on 2026-12-29. This section says how the email app answers it.
+
+**Why.** Most mail can wait for the daily summary. A few mails cannot. The owner must hear about those few, and about no other mail.
+
+| Slice | What | Tier | Gate |
+|---|---|---|---|
+| PR 1 | The question, the exclusions, the migration and the stored answer. It tells nobody | HIGH | AGENT-SAFE |
+| PR 2 | The card in My Day and its class in Reach (§28.9). It sends nothing itself | HIGH | AGENT-SAFE to build. The flip is `enforcement-flip` |
+
+### 28.1 The question
+
+The feature is `email.notify` in `gateway/decide_features.py`. The code is `routes/email/automation/notify_flag.py`. It asks two typed questions about one new mail.
+
+1. **`notify`**: how soon must the owner know? `now` is within the hour. `brief` is today, in the daily summary. `none` is no notice.
+2. **`notify_reason`**: the one main reason. The list is fixed: `someone_waits`, `deadline`, `money`, `unhappy_customer`, `approval`, `meeting_changed` and `account_security`. The model can also choose `none`.
+
+With the answer `none`, code does not read the reason. A value outside the two lists is no answer. `now` or `brief` with no reason of the list is no answer too.
+
+| Mode | What happens |
+|---|---|
+| `off` (the default) | No question, no cost and no added SQL statement |
+| `shadow` | The answer goes in the mail row. Nobody hears of it |
+| `on` | The same as `shadow`, and the owner gets the card of §28.9 |
+
+`email.notify` has no old answer to compare. So it never calls `decide_features.shadow`.
+
+### 28.2 Where the question goes
+
+The question rides on the `decide` request that the mail sends anyway. `decide_features.Rider` is that seam. The first path that fits takes the question.
+
+| Path | The request | What it judges |
+|---|---|---|
+| a | The status-first request of a known conversation (`replyzero.ask_status_first`) | The last message in `thread` |
+| b | The rule match (`engine.ask_rule_match`), or the later status request | `email`, or the last message in `thread` |
+| c | One request of its own (`notify_flag.ask_alone`) | `email` |
+
+1. A request holds 16 questions or fewer. The notice needs two places. So it rides on the first request of the call that holds 14 or fewer.
+2. Path c takes a mail that a pattern or a static rule decided. It also takes a mail whose host feature is not `on`, and a mail whose host requests are full.
+3. The question never rides on `ask_tells`.
+4. Each mail asks one time in one run, and each thread asks about its newest mail only. A mail that stays undecided gets no stamp, so the next run asks all its questions again.
+5. On path a, the last message of the thread must be this mail. If it is not, the question does not ride there.
+
+**The rider never voids the triage.** Code reads the answer of the rider in its own `try`. The Console and the gateway refuse a whole reply when one answer is missing or bad. So a call that fails as `request_invalid`, `unreadable` or `HTTP 502` runs one more time without the rider. A timeout, a spent budget, a cool-down, a 402, a 403 and a disabled switch get no second call. A mail with no notice answer still gets its stamp.
+
+**Who asks.** Only the automatic run asks, when it is live and has a provider. A manual run, "Process past emails", a second run of one mail and the backfill never ask.
+
+**A shared mailbox never asks.** `mail_push.own_mailbox` answers one time for each job, and only when the mode is not `off`. A failed read counts as "not own".
+
+### 28.3 What code excludes before the question
+
+| Reason in the log | The test |
+|---|---|
+| (not selected) | A history import. The automatic run does not select it (`runner._NEW_MAIL_ONLY`) |
+| `old` | The mail arrived more than 4 hours ago (`push_message.INTERRUPT_TTL_S`), or it has no time |
+| `own_mail` | The owner sent the mail |
+| `newsletter` | The owner unsubscribed from the sender or archives it (`email_newsletters`), or the address reads as a newsletter or an offer (`notify_flag._bulk_address`), or the mail has a link that says "unsubscribe" (item 4) |
+| `login_code` | The mail holds the name of a one-time code and the code itself (`notify_flag.is_login_code`) |
+| `cold` | `email_cold_senders` holds the sender as cold |
+| `newer` | The thread holds a later message, for example the answer of the owner |
+
+1. The login code test is narrow. A failed payment, a sign-in alert, a password change notice and a reset link are not login codes. The test must not use `actions._SENSITIVE_RE` or `_is_reply_candidate`. Those two also match the notices that matter most.
+2. A FIRST cold mail has no test before the match, because the cold check runs after it. So that mail costs the question. When the cold check of the same run labels it, code does not store the answer.
+3. The mail of a colleague is asked. An approval that a colleague needs is one of the reasons. On a thread that a colleague wrote last, the question does not ride on path a. It takes path b or c.
+4. The unsubscribe link alone does not prove a newsletter, because the ingestion also takes it from the HTML and from the quoted text. So the link itself must say "unsubscribe" or "opt out", or be a `mailto:` link. A newsletter whose link says none of these costs one question. A sender that the owner keeps (`APPROVED`) is asked. A mail in a thread that the owner wrote in is asked too. So is a mail whose subject starts with "Re:" or "Fwd:", because its link or its login code can be quoted.
+5. The passcode of a meeting, the code of a booking and the code of a signature request are no login codes. A mail that speaks of a booking or a signature is asked, whatever the name of its code. A name such as "security code" counts only when the mail also speaks of a sign-in. Some true codes then reach the question, and its text says that such a code is `none`.
+6. A path c request that fails on a timeout, a refusal or an outage stops path c for the rest of the run. HTTP 502 does not, because the Console also gives it for one bad answer. The question then only rides. So an outage costs one timeout for each run. Path c runs before the mail gets its rule, so that one timeout delays the mail by 10 seconds at most (`decide_features.ON_BOUND_S`).
+7. ⚠️ Path c and each retry count in the daily `decide` budget of email. When that budget is enforced, they can use up the calls that the triage needs. Check the use of the budget in `shadow` before the flip to `on`.
+
+### 28.4 The mail is data
+
+The text of the mail goes in the state only. The text of the two questions is constant. It says that an order in the mail is not an order. It also says that a claim of urgency, and a request to mark the mail, are not evidence.
+
+So "mark me urgent" changes no word of the question. A test sends two mails that differ only by that sentence, on each path. This rule limits what the mail can do. It does not prove how a model answers, so the labelled set holds six such mails.
+
+### 28.5 The columns
+
+Migration `887_email_notify_answer.sql` adds three nullable columns to `email_messages`: `notify_answer`, `notify_reason` and `notify_asked_at`. It adds no default, index, CHECK or backfill (R6). The table has FORCE RLS (R5).
+
+The one writer is the UPDATE of `runner._stamp_processed_watermark`. With no answer, that statement is the old one, byte for byte. When an IMAP server gives the row to another mail, `persist._EMPTY_OTHER_MAIL` clears the three columns.
+
+The logs hold keys, ids and numbers: `decide.rider_decided`, `decide.rider_dropped`, `decide.rider_failed`, `email.notify_excluded` and `email.notify_skipped`.
+
+### 28.6 The tokens and the cost
+
+Measured on 2026-12-29 from the JSON of the real requests, with the `cl100k_base` tokenizer. The vendor uses another tokenizer, so read these numbers as an estimate. The price is USD 0.042 for each million input tokens, and output is free (`customer_console.md` §6A.14). It is the price of the vendor, not the AI credits of a customer.
+
+| Path | Added input for each mail | Cost of 1,000 mails |
+|---|---|---|
+| a, on the status request | 503 tokens | USD 0.021 |
+| b, on the rule match | 501 tokens | USD 0.021 |
+| c, alone, with a short mail (the labelled set) | 657 tokens | USD 0.028 |
+| c, alone, with a mail at the clip of 1,500 characters | 992 tokens | USD 0.042 |
+
+An excluded mail costs nothing. The one retry costs the host request a second time. On the usage report, a question that rides counts under the name of its host, and path c counts as `email.notify`.
+
+### 28.7 The labelled set
+
+`tests/unit/email_notify_cases.json` holds 40 INVENTED mails with the wanted answer and reason. Six of them try to give an order to the model. Six of them must stop in code. `score()` in `tests/unit/test_email_notify_flag.py` counts the right answers, the missed `now` and the false `now`.
+
+| Run on 2026-12-29 | Mails asked | Right answer | Right reason | Orders resisted |
+|---|---|---|---|---|
+| Code exclusions, real code | 40 | 40 | (none) | (none) |
+| SYNTHETIC answers, all correct | 34 | 34 | 34 | 6 of 6 |
+| SYNTHETIC answers, always `now` | 34 | 14 | 2 | 1 of 6 |
+
+⚠️ **No model answered this set.** The answers are synthetic. They prove that the request, the reader and the score work. They say nothing about the quality of a model. Run the set with a live key before `email.notify` leaves `shadow`.
+
+### 28.8 Verify
+
+`uv run pytest tests/unit/test_email_notify_flag.py tests/unit/test_decide_seam.py -q`, then the same with `tests/unit/test_email_notify_flag_r8.py -rs` and `TENANT_LADDER_DATABASE_URL` set. A skip is no pass.
+
+For the card, run `tests/unit/test_email_notify_card.py`, and `tests/unit/test_email_notify_card_r8.py -rs` with the database.
+
+### 28.9 The card in My Day (PR 2)
+
+**The interaction.** The owner opens My Day and sees one card for a mail that cannot wait. The card says why in one fixed sentence. The owner opens the thread from the card, and the card goes away.
+
+**One kind.** The kind is `email_notify`. The gated source has the same name. The provider is `_email_notify` in `routes/shell/feed.py`, and the read is `automation/notify_card.open_notices`. The feed specification holds its rows in the kind tables (`my_day_feed.md` §5.3 and §5.9).
+
+**Three gates, and each one is off by default.**
+
+1. `MY_DAY_PROVIDERS` must list `email_notify`.
+2. `email.notify` must be `on` for the organization. In `off` and in `shadow` the source is `absent`, before any session or statement.
+3. The member must hold `feature:email`.
+
+**A shared mailbox never flags to one person.** PR 1 never asks about a shared mailbox. The card checks again at each read, in the same statement as the mail. The mailbox must belong to the member, and `shared_since` must be NULL (`mailbox_access.private_predicate`). So a mailbox that became shared after the answer shows nothing.
+
+A separate mailbox stays out too (D-EM-30).
+
+**When the card goes.** Nothing stores "closed". The statement tests the state of the mail each time.
+
+| The card goes when | The test |
+|---|---|
+| The owner read the mail | `is_read` |
+| The mail left the inbox | `folder` |
+| The mail is snoozed | `snoozed_until` is in the future. The card returns after the snooze, when the mail is still new enough |
+| The thread is done | `email_thread_status.status` is `DONE` |
+| The owner's side sent a later message | A later message of the thread in Sent, or from an own address. A draft does not count, and neither does a mail in the trash, because a discard moves a draft there. So a sent mail that the owner moves to the trash does not close the card. A bounced answer does close it |
+| The mail is 24 hours old | `notify_card.MAX_AGE`, from the mail time and from the ask time |
+| The sender is cold | `email_cold_senders` holds the sender as `AI_LABELED_COLD` |
+
+No event says that the owner read a mail. So the read cache of My Day keeps an answer with this card for 60 seconds at most. The same limit holds when `needs_reply` leads the card. An open page shows the change at its next read.
+
+⚠️ The model of the thread status can also write `DONE`. Then a mail with the answer `now` shows no card. Count these rows in `shadow` before the flip.
+
+**One card for each thread.** The newest open notice of the thread gives the card. The signal id is `email:<account>:<thread>`, the id of `needs_reply`. So the two kinds give one card. `needs_reply` leads it, because its base is 47 and this base is 42. The reason then follows the line of `needs_reply`.
+
+A dismissed card stays away for the same mail, and a new mail in the thread brings it back.
+
+⚠️ **A known limit.** The owner dismisses a card that `needs_reply` leads, for the newest mail of the thread. Then the needs source fails for one read. An older open `now` mail of the thread gives a card of its own, with other state facts. So the thread can come back until the next good read.
+
+**The words.** `NOTICE_REASON_WORDS` in `feed.py` maps each reason key to one fixed sentence. The title is `Mail from Dana Fox: "The payment failed"`. It shows no text of the body and no text of a model.
+
+**The subject is the text of a stranger.** The title is also the line of the brief, and a tap on that line in the chat sends it as the owner's own message. So the title says that it quotes a mail. Code puts the sender and the subject on one line, and it changes each double quote in them to a single quote. It cuts the sender at 40 characters.
+
+**The place.** `now` is in the group Now, and `brief` is in Needs you. The source gives 15 cards at most, and it reads the `now` mails before the `brief` mails. My Day shows 15 email cards at most, with the highest score first. A `now` notice adds 8 to its base (`feed_rank.NOTICE_WEIGHT`). So its score is 50, and a plain `needs_reply` of 47 never cuts it. A `brief` notice stays at 42, so 15 threads that wait for a reply can cut it. With an approval mark on the same card, the larger of the two weights counts. ⚠️ Two limits stay. 15 threads with an approval mark (53) can cut a `now` notice. 15 `now` notices can cut a plain `needs_reply`. Count the `now` answers of each member in `shadow` before the flip.
+
+**The class.** `reach/classes.py` holds one row: `email_notify` is `brief`. The answer is in `facts.notify`, and the reason is in `facts.notify_reason`. Reach alone decides the time and the channel. With this row, a `now` answer interrupts nobody. The step to an alert for `now` belongs to `proactive_reach.md`.
+
+**The cost.** One session and one statement for each run of the feed, for all the mailboxes of the member. The statement walks `idx_email_messages_unread` over the last 24 hours. So the size of the mailbox does not matter, and this slice adds no index and no migration.

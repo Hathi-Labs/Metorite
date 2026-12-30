@@ -62,6 +62,7 @@ from gateway.routes.projects.authority import (
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
     COMPLETED_CATEGORY,
+    FINISHED_STATES,
     LIFECYCLE_FIELDS,
     NODE_KINDS,
     PROJECT_SOURCES,
@@ -89,6 +90,8 @@ from gateway.routes.projects.core import (
     load_visible_project,
     node_kind,
     node_level,
+    on_lists_clause,
+    open_tasks_leaving,
     org_groups,
     personal_tree_owner,
     reader_day_start,
@@ -947,6 +950,10 @@ def portfolio_counts_sql(visibility_clause: str) -> str:
     ``due_next_7d``: open work due from the reader's today to six days later.
     It is the rule of ``analytics.load_sql``, with the same ``:day_start``.
     The new column changes no other number.
+    The Home reads ``overdue_live`` and ``due_next_7d``. They leave out the work
+    of a finished project (task 7122, §9.8.5a). ``overdue`` is the report of a
+    space, equal to :func:`get_node_summary`, so it keeps that work.
+    Binds ``:vis_org``.
     """
     return (
         "SELECT t.project_id, s.category, count(*) AS n,"
@@ -956,10 +963,17 @@ def portfolio_counts_sql(visibility_clause: str) -> str:
         "           AND s.category <> ALL(CAST(:closed AS text[]))"
         "       ) AS overdue,"
         "       count(*) FILTER ("
+        "         WHERE t.due_at IS NOT NULL"
+        f"           AND {overdue_sql()}"
+        "           AND s.category <> ALL(CAST(:closed AS text[]))"
+        f"           AND {on_lists_clause('t')}"
+        "       ) AS overdue_live,"
+        "       count(*) FILTER ("
         f"         WHERE {not_overdue_sql()}"
         "           AND t.due_at < CAST(:day_start AS timestamptz)"
         "                          + interval '7 days'"
         "           AND s.category <> ALL(CAST(:closed AS text[]))"
+        f"           AND {on_lists_clause('t')}"
         "       ) AS due_next_7d"
         "  FROM pm_tasks t"
         "  JOIN pm_task_statuses s ON s.id = t.status_id"
@@ -1034,7 +1048,7 @@ def fold_project_rows(
         })
         category = str(row.category or "todo")
         entry["tasks"] += int(row.n)
-        entry["overdue"] += int(row.overdue or 0)
+        entry["overdue"] += int(getattr(row, "overdue_live", row.overdue) or 0)
         entry["due_next_7d"] += int(getattr(row, "due_next_7d", 0) or 0)
         entry["by_category"][category] = (
             entry["by_category"].get(category, 0) + int(row.n)
@@ -1173,7 +1187,7 @@ def home_totals(
         pid = str(row.project_id)
         if pid not in space_of and pid not in project_of:
             continue
-        overdue += int(row.overdue or 0)
+        overdue += int(getattr(row, "overdue_live", row.overdue) or 0)
         due += int(getattr(row, "due_next_7d", 0) or 0)
     active = sum(1 for r in project_rows if r.get("status") == "active")
     return {"projects_active": active, "overdue": overdue, "due_next_7d": due}
@@ -1256,10 +1270,12 @@ async def get_portfolio_summary(
         totals[category] = totals.get(category, 0) + int(row.n)
         overdue_total += int(row.overdue or 0)
         entry = per_space.setdefault(
-            space_id, {"tasks": 0, "overdue": 0, "by_category": {}},
+            space_id, {"tasks": 0, "overdue": 0, "overdue_live": 0, "by_category": {}},
         )
         entry["tasks"] += int(row.n)
         entry["overdue"] += int(row.overdue or 0)
+        # The tile of the Home (task 7122). ``overdue`` is the report.
+        entry["overdue_live"] += int(getattr(row, "overdue_live", row.overdue) or 0)
         entry["by_category"][category] = (
             entry["by_category"].get(category, 0) + int(row.n)
         )
@@ -1291,7 +1307,8 @@ async def get_portfolio_summary(
                 **{
                     k: per_space.get(str(root.id), {}).get(k, v)
                     for k, v in (
-                        ("tasks", 0), ("overdue", 0), ("by_category", {}),
+                        ("tasks", 0), ("overdue", 0), ("overdue_live", 0),
+                        ("by_category", {}),
                     )
                 },
             }
@@ -1834,6 +1851,13 @@ async def patch_node(
             # Task 3852 — every node echo carries the flag. Additive (R6).
             await attach_parent_hidden(db, vis, [unchanged])
             return unchanged
+        # §9.8.5: the count is read before the write, because the write takes
+        # these tasks off the lists.
+        leaving = (
+            await open_tasks_leaving(db, vis, project_id)
+            if values.get("status") in FINISHED_STATES
+            and values["status"] != before.status else None
+        )
         after = await update_row(db, "pm_projects", project_id, values)
         if "lead" in values and after.lead != before.lead:
             await grant_lead(db, user, after)
@@ -1850,6 +1874,12 @@ async def patch_node(
         result = row_to_dict(after, ProjectModel)
         # Task 3852 — every node echo carries the flag. Additive (R6).
         await attach_parent_hidden(db, vis, [result])
+        if leaving is not None:
+            # Additive (R6). The client says the count, and Undo sends the
+            # previous state back.
+            result["finished"] = {
+                "open_tasks": leaving, "previous_status": before.status,
+            }
 
     await emit("pm.project.updated", {"project_id": project_id})
     return result

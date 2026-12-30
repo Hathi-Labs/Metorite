@@ -1,4 +1,4 @@
-"""SGN-3 (task 6616): the one copied list of public mail domains.
+"""SGN-3 and SGN-5b (tasks 6616 and 7232): the one copied list of public mail domains.
 
 Spec: ``project-docs/specs/signin_and_joining.md`` §3.7. Code:
 ``acb_auth/public_mail.py``. ``test_public_mail_domains_age.py`` holds the age.
@@ -6,6 +6,7 @@ Hermetic.
 """
 from __future__ import annotations
 
+import ast
 import json
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from acb_common import get_settings
 from acb_common.domain_join_flag import domain_join_orgs
 
 ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts/refresh_public_mail_domains.py"
 DATA = ROOT / "packages/acb_auth/acb_auth/public_mail_domains.txt"
 
 #: The list of ``access.py`` before SGN-3, and the guard of the live queue.
@@ -35,6 +37,40 @@ def test_the_list_holds_the_old_list_and_the_list_of_the_email_app() -> None:
 
     assert not (BEFORE | CONSUMER_DOMAINS) - PUBLIC_MAIL_DOMAINS
     assert {"outlook.in", "yahoo.in", "mailinator.com", "10minutemail.com"} <= PUBLIC_MAIL_DOMAINS
+
+
+def test_the_mail_hosts_that_somebody_checked_stay_on_the_list() -> None:
+    """A founder at one of these would offer the company to each stranger there (SGN-5b)."""
+    named = {"mailbox.org", "pobox.com", "vsnl.com", "privaterelay.appleid.com"}
+    relays = {"private.icloud.com", "relay.firefox.com", "anonaddy.me", "simplelogin.co",
+              "passmail.net", "duck.com"}
+    brands = {"hotmail.cl", "live.fi", "outlook.mx", "aol.in", "yandex.com.tr", "gmx.eu",
+              "fastmail.nz", "zohomail.jp", "hushmail.me"}
+    regional = {"mtnl.net.in", "airtelmail.in", "hinet.net", "telkomsa.net", "emirates.net.ae"}
+    throwaway = {"mailinator.com", "10minutemail.ga", "discard.ml", "1-tm.com"}
+    assert not (named | relays | brands | regional | throwaway) - PUBLIC_MAIL_DOMAINS
+
+
+def test_the_file_holds_each_host_that_the_script_adds() -> None:
+    """Each host of ``ADDED`` is in the file, so a new one there needs a new copy."""
+    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+    value = next(n.value for n in tree.body if isinstance(n, ast.Assign)
+                 and getattr(n.targets[0], "id", "") == "ADDED")
+    added = value.func.value.value.split()  # type: ignore[attr-defined]
+    assert len(added) == len(set(added)) > 100
+    assert not set(added) - PUBLIC_MAIL_DOMAINS
+    line = next(ln for ln in DATA.read_text(encoding="utf-8").splitlines()
+                if ln.startswith("# Added by Metorite: "))
+    assert line.split(": ", 1)[1].split() == sorted(added)
+
+
+def test_a_host_that_only_staff_use_stays_out() -> None:
+    assert not {"bsnl.co.in", "mtnl.in"} & PUBLIC_MAIL_DOMAINS
+
+
+def test_a_company_with_the_name_of_a_mail_brand_stays_out() -> None:
+    """GMX Bolivia sells pipes. Its name is not a proof of the mail brand GMX."""
+    assert not {"gmx.com.bo", "gmx.az", "gmx.mx"} & PUBLIC_MAIL_DOMAINS
 
 
 async def test_the_live_queue_keeps_its_own_short_guard(monkeypatch) -> None:
@@ -83,11 +119,14 @@ async def test_a_claim_reads_the_wide_list(monkeypatch, join_on) -> None:
 def test_the_head_names_the_source_the_licence_and_the_date() -> None:
     head = [ln for ln in DATA.read_text(encoding="utf-8").splitlines()[:12] if ln.startswith("#")]
     text = "\n".join(head)
-    for part in ("microlinkhq/free-email-domains", "# Licence: MIT", "# Copied: ", "# Commit: "):
+    for part in ("microlinkhq/free-email-domains", "# Licence: MIT", "# Copied: ",
+                 "disposable-email-domains/disposable-email-domains", "# Licence: CC0"):
         assert part in text
     notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
-    commit = next(ln for ln in head if ln.startswith("# Commit: ")).split(": ", 1)[1]
-    assert "## free-email-domains (MIT)" in notices and commit in notices
+    commits = [ln.split(": ", 1)[1] for ln in head if ln.startswith("# Commit: ")]
+    assert len(commits) == 2 and all(commit in notices for commit in commits)
+    assert "## free-email-domains (MIT)" in notices
+    assert "## disposable-email-domains (CC0)" in notices
     assert "Permission is hereby granted, free of charge" in notices
 
 
@@ -139,12 +178,33 @@ def test_the_wheel_ships_the_file() -> None:
     assert ignored.returncode == 1, "git ignores the file, so hatch leaves it out"
 
 
-def test_the_refresh_script_refuses_a_file_that_is_not_the_list(tmp_path) -> None:
-    source = tmp_path / "domains.json"
-    source.write_text(json.dumps(["gmail.com"]), encoding="utf-8")
+@pytest.mark.parametrize("short", ["free", "disposable"])
+def test_the_refresh_script_refuses_a_file_that_is_not_the_list(tmp_path, short) -> None:
+    free = ["gmail.com", *(f"f{n}.example" for n in range(10_000))]
+    gone = ["mailinator.com", *(f"d{n}.example" for n in range(5_000))]
+    free, gone = (["gmail.com"], gone) if short == "free" else (free, ["mailinator.com"])
+    (tmp_path / "free.json").write_text(json.dumps(free), encoding="utf-8")
+    (tmp_path / "gone.conf").write_text("\n".join(gone), encoding="utf-8")
     before = DATA.read_bytes()
     done = subprocess.run(
-        [sys.executable, "-I", str(ROOT / "scripts/refresh_public_mail_domains.py"),
-         str(source), "a" * 40], capture_output=True, text=True, encoding="utf-8", check=False)
+        [sys.executable, "-I", str(SCRIPT), str(tmp_path / "free.json"), "a" * 40,
+         str(tmp_path / "gone.conf"), "b" * 40],
+        capture_output=True, text=True, encoding="utf-8", check=False)
     assert done.returncode != 0 and "not the list" in done.stderr
+    assert ("gmail.com" if short == "free" else "mailinator.com") in done.stderr
+    assert DATA.read_bytes() == before
+
+
+def test_the_refresh_script_refuses_a_half_download(tmp_path) -> None:
+    """A cut file is still a valid list, and it passes the smallest size."""
+    today = sorted(PUBLIC_MAIL_DOMAINS)
+    (tmp_path / "free.json").write_text(json.dumps(["gmail.com", *today[::2]]), encoding="utf-8")
+    (tmp_path / "gone.conf").write_text(
+        "\n".join(["mailinator.com", *today[::2]]), encoding="utf-8")
+    before = DATA.read_bytes()
+    done = subprocess.run(
+        [sys.executable, "-I", str(SCRIPT), str(tmp_path / "free.json"), "a" * 40,
+         str(tmp_path / "gone.conf"), "b" * 40],
+        capture_output=True, text=True, encoding="utf-8", check=False)
+    assert done.returncode != 0 and "hosts of today are gone" in done.stderr
     assert DATA.read_bytes() == before

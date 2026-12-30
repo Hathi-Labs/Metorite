@@ -378,8 +378,8 @@ H2_CONVERTED_PACKAGES: tuple[str, ...] = (
 #: zero — these are service-identity entry points (Meta webhook / the Go
 #: bridge's shared-secret pushes: `system:internal` and signature-authed
 #: callers bind NO tenant, so `tenant_session()` there would 500 every inbound
-#: batch). The background consumers (post-sync hooks, the broadcast handler, and
-#: the enrichment loop since task 566 S3) bind their tenant.
+#: batch). The background consumers (post-sync hooks and the broadcast handler)
+#: bind their tenant.
 #:
 #: WS-20 WA-C1 (2026-10-06) took the two post-sync hooks off the list:
 #: `intent.py` and `replyzero.py` open `_tenant_session()`, and the Meta
@@ -534,7 +534,8 @@ H2_WHATSAPP_EXEMPT_SITES: dict[str, int] = {
 #: (-1). Four reads of the tenant catalog are discovery sites (-4). The number
 #: is gone: ``H2_OPEN_SITES`` names each site, so a new one cannot take the
 #: place of an old one. S5 (2026-12-25) removed the four of routes/notes,
-#: S4 the two of routes/workflows, and S3 the four of the WhatsApp enrichment loop.
+#: S4 the two of routes/workflows, and S3 the four of the WhatsApp
+#: enrichment loop. Task 6787 deleted that loop (2026-12-30).
 H2_OPEN_SITES: dict[tuple[str, str], str] = {
     ("apps/services/gateway/gateway/routes/crm/sync_zoho.py", "_run_cycle_locked"):
         "the old Zoho engine. No loop and no route starts it. CRM-Z11 deletes it",

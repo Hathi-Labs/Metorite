@@ -38,6 +38,7 @@ from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -1477,6 +1478,176 @@ class TestTheStudioApprovalSource:
         order = [p.source for p in shell.needs_providers()]
         assert order[-1] == "approvals"
         assert order.index("studio") < order.index("reminders")
+
+
+class TestTheApiConnectionBell:
+    """FLOW-6 (task 5245, integrations_console.md §3.11.5): one item for each
+    API connection that reads ``reconnect`` or ``more_access``, for a holder
+    of ``integrations:manage``. The R8 twin is ``test_flow6_*`` in
+    ``test_api_connect_r8.py``.
+
+    Mutations, each killed here: drop either flag gate (the flag test), put a
+    date in the item (the repeat test), take the state out of the id (the
+    new-state test), take the Studio flags for this part (the first test)."""
+
+    @staticmethod
+    def _holder(*, manage: bool = True) -> UserContext:
+        right = {"integrations:manage"} if manage else set()
+        return UserContext(
+            email=ME, role=UserRole.EMPLOYEE, organization_id=ORG,
+            access=EffectiveAccess(role_granted=frozenset({"feature:integrations"} | right)))
+
+    @staticmethod
+    def _on(monkeypatch, rows: list, *, apis: str = "*", reconnect: str = "*") -> list:
+        from acb_common import get_settings
+        from gateway.routes import api_connections
+
+        calls: list = []
+
+        async def attention_rows(org: str) -> list:
+            calls.append(org)
+            return list(rows)
+
+        monkeypatch.setattr(get_settings(), "api_connections_orgs", apis, raising=False)
+        monkeypatch.setattr(get_settings(), "api_reconnect_orgs", reconnect, raising=False)
+        monkeypatch.setattr(api_connections, "attention_rows", attention_rows)
+        return calls
+
+    @staticmethod
+    def _row(name: str, label: str, state: str, *reasons: str) -> object:
+        from gateway.routes.api_connections import AttentionRow
+
+        return AttentionRow(name, label, state, reasons)
+
+    @staticmethod
+    def _mine(answer: dict) -> list[dict]:
+        return [i for i in answer["items"] if i["kind"] == "connection_attention"]
+
+    def test_one_item_for_each_connection_with_its_need_and_the_deep_link(
+            self, fakes, monkeypatch):
+        calls = self._on(monkeypatch, [
+            self._row("acme_erp", "acme_erp", "reconnect", "connection_error"),
+            self._row("salesforce", "Salesforce", "reconnect", "token_refused"),
+            self._row("zoho_books", "Zoho Books", "more_access", "missing_scope")])
+        answer = run(self._holder())
+        assert answer["sources"]["integrations"] == "ok"
+        assert answer["totals"]["integrations"] == 3
+        assert [(r["id"], r["title"], r["detail"], r["href"]) for r in self._mine(answer)] == [
+            ("integrations:api:acme_erp:reconnect", "Connect acme_erp again",
+             "It does not work now.", "/integrations?view=connections"),
+            ("integrations:api:salesforce:reconnect", "Connect Salesforce again",
+             "It needs a new sign-in.", "/integrations?view=apis&connect=salesforce"),
+            ("integrations:api:zoho_books:more_access", "Give Zoho Books more access",
+             "Some of its actions need more access.",
+             "/integrations?view=apis&connect=zoho_books")]
+        assert calls == [ORG]
+
+    def test_the_same_state_gives_the_same_item_and_a_new_state_replaces_it(
+            self, fakes, monkeypatch):
+        self._on(monkeypatch, [self._row("zoho_books", "Zoho Books", "reconnect",
+                                         "token_refused")])
+        [first], [second] = self._mine(run(self._holder())), self._mine(run(self._holder()))
+        assert first == second and first["at"] is None
+        self._on(monkeypatch, [self._row("zoho_books", "Zoho Books", "more_access",
+                                         "missing_scope")])
+        [other] = self._mine(run(self._holder()))
+        assert other["id"] != first["id"]
+        self._on(monkeypatch, [])
+        assert self._mine(run(self._holder())) == []
+
+    def test_a_member_without_the_right_gets_no_item_and_no_read(self, fakes, monkeypatch):
+        calls = self._on(monkeypatch, [self._row("zoho_books", "Zoho Books", "reconnect")])
+        assert self._mine(run(self._holder(manage=False))) == [] and calls == []
+
+    @pytest.mark.parametrize("off", ["apis", "reconnect"])
+    def test_with_a_flag_off_there_is_no_item_and_no_read(self, fakes, monkeypatch, off):
+        calls = self._on(monkeypatch, [self._row("zoho_books", "Zoho Books", "reconnect")],
+                         **{off: ""})
+        answer = run(self._holder())
+        assert answer["sources"]["integrations"] == "absent" and calls == []
+
+    def test_the_words_are_of_the_state_of_the_title(self, fakes, monkeypatch):
+        """A failed row that also lacks a scope reads "does not work", and not
+        "need more access" under the title "Connect again"."""
+        self._on(monkeypatch, [self._row("zoho_books", "Zoho Books", "reconnect",
+                                         "connection_error", "missing_scope")])
+        [item] = self._mine(run(self._holder()))
+        assert (item["title"], item["detail"]) == (
+            "Connect Zoho Books again", "It does not work now.")
+
+    def test_every_reason_of_the_two_states_has_words(self):
+        """A new reason code needs a sentence, or it reads "does not work"."""
+        from gateway.connections.api import connect
+        from gateway.routes.shell import needs as shell
+
+        asks = {r for r, s in connect._STATE_OF.items()
+                if s in (connect.ATTENTION_RECONNECT, connect.ATTENTION_MORE_ACCESS)}
+        assert asks - set(shell._API_NEED) == {"template_unavailable", "connection_error"}
+
+
+class TestOnePartOfTheIntegrationsBellFails:
+    """FLOW-6b (task 7255): a part that raises leaves the rows of the others.
+
+    Mutations, each killed here: catch nothing (the first test), give an empty
+    ``ok`` when no row is left (the second), drop ``broke`` from ``capped`` (the
+    first), put the text of the error in the log (the first)."""
+
+    PARTS: ClassVar[dict[str, str]] = {
+        "asks": "_connection_asks", "links": "_link_attention", "apis": "_api_attention"}
+
+    @classmethod
+    def _parts(cls, monkeypatch, **found: object) -> None:
+        for part, name in cls.PARTS.items():
+            value = found[part]
+
+            async def read(user, value=value):
+                if isinstance(value, Exception):
+                    raise value
+                return value
+
+            monkeypatch.setattr(shell, name, read)
+
+    @staticmethod
+    def _item(part: str) -> dict:
+        return shell._item(id=f"integrations:{part}:x", app="integrations",
+                           kind="connection_attention", title=part, detail="d",
+                           href="/integrations", at=None)
+
+    def _found(self, part: str, *, rows: bool = True) -> object:
+        items = [self._item(part)] if rows else []
+        return shell.Found(items, len(items), capped=False) if part == "asks" else items
+
+    @pytest.mark.parametrize("bad", ["asks", "links", "apis"])
+    def test_the_rows_of_the_other_two_parts_stay(self, fakes, monkeypatch, caplog, bad):
+        self._parts(monkeypatch, **{p: RuntimeError("secret text") if p == bad
+                                    else self._found(p) for p in self.PARTS})
+        answer = run(TestTheApiConnectionBell._holder())
+        mine = {i["id"] for i in answer["items"] if i["app"] == "integrations"}
+        assert mine == {f"integrations:{p}:x" for p in self.PARTS if p != bad}
+        assert answer["sources"]["integrations"] == "ok"
+        assert answer["totals"]["integrations"] == 2
+        assert "integrations" in answer["capped"], "the count is a floor"
+        [line] = [r.getMessage() for r in caplog.records if "part failed" in r.getMessage()]
+        assert f"part={bad} error=RuntimeError" in line and "secret" not in line
+
+    @pytest.mark.parametrize("bad", ["asks", "links", "apis"])
+    @pytest.mark.parametrize("rest", ["empty", "dark"])
+    def test_no_row_left_reads_failed_and_never_an_empty_ok(self, fakes, monkeypatch, bad, rest):
+        def other(part: str) -> object:
+            if rest == "empty":
+                return self._found(part, rows=False)
+            return shell.SourceAbsent("dark") if part == "asks" else None
+
+        self._parts(monkeypatch, **{p: RuntimeError("x") if p == bad else other(p)
+                                    for p in self.PARTS})
+        answer = run(TestTheApiConnectionBell._holder())
+        assert answer["sources"]["integrations"] == "failed"
+
+    def test_three_parts_with_no_row_and_no_error_read_ok(self, fakes, monkeypatch):
+        self._parts(monkeypatch, **{p: self._found(p, rows=False) for p in self.PARTS})
+        answer = run(TestTheApiConnectionBell._holder())
+        assert answer["sources"]["integrations"] == "ok"
+        assert "integrations" not in answer["capped"]
 
 
 class TestTheConnectionAskSource:

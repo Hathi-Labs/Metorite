@@ -13,17 +13,18 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readHidden, readLine, Stopped } from './connect.mjs';
-import { APP_URL, connectionFile, connectionInfo, forgetConnection, hasRunner, savedOrganization, runnerFile } from './connection.mjs';
+import { COMMAND_FILE, INSTALL, connectionFile, connectionInfo, forgetConnection, hasRunner, savedOrganization, runnerFile } from './connection.mjs';
 import { runningCount } from './jobs.mjs';
 import { findProgram } from './resolve.mjs';
 import { LABEL_OK, WIRE } from './forge.mjs';
 import { inAgent, withoutTokens } from './safety.mjs';
-import { appStatus, stopScreen, uninstallApp } from './screen/desktop.mjs';
-import { LINGER, serviceHome, serviceStatus, uninstallService } from './service.mjs';
-import { allowedFolders, bindings, commandFolders, copies, homeDir, testOn } from './store.mjs';
+import { NAME, appStatus, hasScreen, installApp, staysText, stopScreen, uninstallApp } from './screen/desktop.mjs';
+import { memory } from './screen/offer.mjs';
+import { LINGER, lastingNode, serviceHome, serviceStatus, uninstallService } from './service.mjs';
+import { allowedFolders, bindings, commandFolders, copies, homeDir, readJson, testOn, writeJson } from './store.mjs';
 import { adminCheck } from './tree.mjs';
 import { isOff } from './watch.mjs';
 
@@ -34,7 +35,7 @@ const MADE = 'Made by the installer of Metorite Foreman. To remove it, run: fore
  * @param {{platform?:string,home?:string,env?:NodeJS.ProcessEnv,uid?:number,node?:string,program?:string,
  *   run?:(cmd:string,args:string[],o:any)=>any,find?:(name:string)=>string|null,ask?:(prompt:string)=>Promise<string>,
  *   line?:(prompt:string)=>Promise<string|null>,cwd?:string,
- *   say?:(text:string)=>void,stopScreen?:()=>Promise<boolean>,wait?:(ms:number)=>void}} o
+ *   say?:(text:string)=>void,stopScreen?:()=>Promise<boolean|null>,startScreen?:(main:string)=>void,wait?:(ms:number)=>void}} o
  */
 function context(o) {
   if (!o.run && testOn()) throw new Error('A test must give its own command runner.');
@@ -61,6 +62,7 @@ function context(o) {
     cwd: o.cwd || process.cwd(),
     say: o.say || ((t) => console.log(t)),
     stopScreen: o.stopScreen || stopScreen,
+    startScreen: o.startScreen || ((/** @type {string} */ main) => { const p = spawn(process.execPath, [main, 'screen'], { detached: true, stdio: 'ignore', windowsHide: true, env: withoutTokens(env) }); p.on('error', () => {}); p.unref(); }),
   };
 }
 /** @typedef {ReturnType<typeof context>} Ctx */
@@ -93,7 +95,6 @@ function place(c, from) {
 
 /** The Node that installed Foreman can go away: Homebrew and nvm put the version in its path. */
 const NO_NODE = 'Foreman did not find Node. Install Node 20 or newer, open a new terminal, then run the install command again:';
-const INSTALL = { posix: `bash <(curl --proto '=https' -fsSL ${APP_URL}/foreman/install.sh)`, win: `irm ${APP_URL}/foreman/install.ps1 | iex` };
 
 /**
  * foreman.cmd. cmd.exe reads it in an old code page, so it holds plain ASCII: a folder of the person comes from a
@@ -200,6 +201,31 @@ async function offerLinger(c) {
 }
 
 /**
+ * On a PC with a display, offer the Start menu and desktop entry (FORGE-8g). Returns the place of the entry, or null with no entry.
+ * The start at sign-in is not a part of it: the service starts the agents, and the entry opens the page.
+ * @param {Ctx} c
+ */
+async function offerEntry(c) {
+  const desktop = /** @type {any} */ ({
+    platform: c.platform, home: c.home, env: withoutTokens(c.env), node: lastingNode(c), foreman: path.join(c.app, 'foreman.mjs'),
+    run: (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {any} */ env) => c.run(cmd, args, { env, shell: false, windowsHide: true, stdio: 'ignore', timeout: 30000 }),
+  });
+  // An entry that is there is written again, because it can name the program or the Node of before.
+  const there = appStatus(desktop).entry;
+  if (!there) {
+    const kept = readJson(memory(), {}) || {};
+    if (kept.entry === 'no') return null;
+    const where = c.win ? 'the Start menu and the desktop' : c.platform === 'darwin' ? 'your Applications folder' : 'your applications menu';
+    const answer = await c.line(`Add ${NAME} to ${where}? Press Enter for yes, or type n for no: `)
+      .catch((e) => { if (e instanceof Stopped) return null; throw e; });
+    if (answer === null) return null;
+    if (!(yes(answer) || !answer.trim())) { writeJson(memory(), { ...kept, entry: 'no' }); return null; } // `foreman open` asks no second time
+  }
+  const at = c.win ? 'the Start menu' : c.platform === 'darwin' ? 'the Applications folder of your home folder' : 'your applications menu';
+  try { installApp({ ...desktop, part: 'entry', renew: there }); return at; } catch { c.say(`Foreman could not add ${NAME} to ${c.win ? 'the Start menu' : 'your applications'}. It works without that.`); return null; }
+}
+
+/**
  * Install or renew the Foreman. `from` holds the program that the installer checked.
  * @param {{from:string} & Parameters<typeof context>[0]} o
  */
@@ -208,8 +234,14 @@ export async function install({ from, ...o }) {
   personOnly(c, 'install');
   for (const name of ['claude', 'git']) if (!c.find(name)) throw new Error(`Foreman needs "${name}", and it is not on the PATH of this terminal, so nothing was installed. Install it, open a new terminal, then run the command again.`);
   const before = fs.existsSync(c.app);
-  place(c, from);
-  const type = command(c);
+  // A screen that runs holds the old program in memory and would show the new page with old data.
+  const shown = await c.stopScreen();
+  let type = '';
+  try {
+    place(c, from);
+    type = command(c);
+    fs.writeFileSync(path.join(c.app, COMMAND_FILE), `${type}\n`); // the page shows this one, because the PATH can miss the folder
+  } finally { if (shown && fs.existsSync(c.app)) c.startScreen(path.join(c.app, 'foreman.mjs')); }
   c.say(`Metorite Foreman is in ${c.app}`);
 
   /** One command of the new program, on this terminal. A prompt and an error go to stderr, so a person sees them. */
@@ -244,18 +276,22 @@ export async function install({ from, ...o }) {
   if (before) foreman(['service', 'uninstall'], () => ''); // a service that runs would keep the old program
   foreman(['service', 'install'], (t) => t.split('\n').filter((l) => l !== LINGER).join('\n'));
   await offerLinger(c);
+  const screen = hasScreen(c.env, c.platform);
+  const entry = screen && await offerEntry(c);
   const org = savedOrganization();
   const allowed = allowedFolders();
   // An older sign-in names no organization. Then each folder counts, as in `foreman watch --status`.
   const bound = bindings().some((b) => allowed.includes(b.folder) && (org === null || b.organizationId === org) && (projectId === null || b.projectId === projectId));
+  const show = screen ? `To see your agents and machines, ${entry ? `open "${NAME}" from ${entry}, or ` : ''}run: ${type} open\n` : '';
   c.say(bound ? `
 Metorite Foreman is installed${isOff() ? `, and it starts no agent, because watching is off. To turn it on, run: ${type} watch --on` : ', and agents can start on this machine. In Metorite, open a task and press "Ask an agent".'}
-To allow one more folder, run: ${type} allow "<folder>" --project <project id> --label "<short name>"
+${show}To allow one more folder, run: ${type} allow "<folder>" --project <project id> --label "<short name>"
 To remove Foreman later, run: ${type} uninstall` : `
 Metorite Foreman is installed. One step is left: choose a folder where agents may work. Run:
   ${type} allow "<folder>" --project ${projectId ?? '<project id>'} --label "<short name>"
 ${projectId ? '' : 'The project id is the long id with 4 dashes in the address of the project in Metorite. '}Add --commands if agents may run commands there.
-To remove Foreman later, run: ${type} uninstall`);
+${show}To remove Foreman later, run: ${type} uninstall`);
+  if (shown === null) c.say(staysText(type)); // last, so that no question scrolls it away
   return { app: c.app, command: type };
 }
 
@@ -292,7 +328,7 @@ export async function uninstall(o = {}) {
   const service = uninstallService(o).there;
   busy = working();
   if (busy) throw new Error(`An agent started a moment ago, so Foreman removed only the service. Wait for the agent, or run foreman stop --all. Then run this command again.${where(busy)}`);
-  await c.stopScreen();
+  const screenStays = await c.stopScreen() === null;
   const desktop = /** @type {any} */ ({ platform: c.platform, home: c.home, env: c.env });
   const entries = uninstallApp(desktop).removed.length;
   const left = appStatus(desktop).files;
@@ -305,7 +341,7 @@ export async function uninstall(o = {}) {
   const elsewhere = path.resolve(c.program) !== realOr(c.app);
   for (const d of [`${c.app}.new`, `${c.app}.old`, c.app]) drop(d);
   for (const d of [path.join(c.base, 'bin'), c.base]) { try { fs.rmdirSync(d); } catch { /* it holds something else, or it is gone */ } }
-  return { removed: { service, entries, tokens: had, program }, copies: kept, state, tokensLeftIn: others.filter((d) => inHome(d, tokens, 0) > 0), program: elsewhere ? c.program : null };
+  return { removed: { service, entries, tokens: had, program }, copies: kept, state, screenStays, tokensLeftIn: others.filter((d) => inHome(d, tokens, 0) > 0), program: elsewhere ? c.program : null };
 }
 
 /** @param {(data:any,text:string)=>void} out @param {Parameters<typeof context>[0]} [o] */
@@ -315,6 +351,7 @@ export async function uninstallCommand(out, o = {}) {
   out(r, [
     gone.length ? `Removed from this machine: ${gone.join(', ')}.` : 'Nothing of Metorite Foreman was set up here.',
     ...(r.removed.tokens ? ['To end a token itself, revoke it in Metorite, under Integrations, AI agents.'] : [`No token was in ${r.state}. If you installed with another FOREMAN_HOME, delete connection.json and connection-runner.json in that folder.`]),
+    ...(r.screenStays ? ['The Foreman screen gives no answer, so Foreman could not stop it. If it still runs, it ends when you restart this computer.'] : []),
     ...r.tokensLeftIn.map((d) => `A token stays in another Foreman home: ${d}. Delete connection.json and connection-runner.json there if you do not need it.`),
     ...(r.program ? [`This Foreman did not come from the install command, so its own program stays in ${r.program}. If npm installed it, run: npm uninstall -g metorite-foreman`] : []),
     ...(r.copies.length ? [`These copies of projects stay:\n${r.copies.join('\n')}`] : []),
@@ -325,6 +362,6 @@ export async function uninstallCommand(out, o = {}) {
 
 /** True for a Foreman that the install command put here. `foreman update` cannot renew it. */
 export function fromInstaller() {
-  const c = context({ run: spawnSync });
-  try { return fs.realpathSync.native(c.app) === c.program; } catch { return false; }
+  // The Node of this process can be gone after an upgrade, and the page asks this at each read. So it takes no real path of it.
+  try { const c = context({ run: spawnSync, node: process.execPath }); return fs.realpathSync.native(c.app) === c.program; } catch { return false; }
 }

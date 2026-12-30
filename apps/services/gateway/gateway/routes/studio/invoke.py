@@ -58,7 +58,8 @@ package declares. The route registers on the router of ``actions.py``, as
    a proof, an ``ask=1`` or a ``preview=1`` (G4) too, before the body.
    SHARE-1a opens one case, while ``STUDIO_APP_ROLES_ORGS`` holds the org: a
    DIRECT create, update or delete of an object that a role of the member
-   writes. Each other call of a viewer keeps ``read_only``.
+   writes. SHARE-1c-1: it runs the ask and the spend of such a write too. Each
+   other call of a viewer keeps ``read_only``.
 7. The body. Only a call that an open or a direct executor runs, or that
    asks for a card, reads the body. So a non-owner and a refused action read
    no byte. The resend of an approved request reads no byte either. No session
@@ -548,6 +549,8 @@ from acb_common.studio_access import (
 )
 from acb_common.studio_fields import (
     CORE_CRM_TARGETS,
+    DEFAULT_RATING_MAX,
+    DEFAULT_RATING_MIN,
     NAME_PATTERN,
     FieldError,
     FieldSpec,
@@ -557,6 +560,7 @@ from acb_common.studio_fields import (
     title_key_of,
 )
 from acb_common.studio_flags import (
+    app_roles_on,
     chat_render_on,
     connection_gate_on,
     live_preview_on,
@@ -1057,6 +1061,20 @@ VERSION_STAMP = "app_version"
 ACCESS_CHANGED_TEXT = (
     "The access rules of this app changed after it was installed. "
     "Ask the owner of the app to update it, then try again.")
+#: SHARE-1c-1. The one text of a write that the roles of a member do not give, when a
+#: chat sends it. The code is :data:`ACCESS_DENIED`. It names no role, key or object, so
+#: each cause looks the same. At most 160 characters, because the chat tools cut there.
+#: They also say that nothing was saved, so no text here does.
+NO_ACCESS_TEXT = (
+    "Your access to this app does not allow this change. The owner of the app can help.")
+#: SHARE-1c-1. The two options of an object (OPM-1a) for the same chat. No access is at
+#: fault, so neither says so. The text of the store names a module, and it can name a
+#: parent that a roll-up writes. These name nothing.
+#: Each is at most 90 characters, because the place of a line can stand before it.
+APPEND_ONLY_TEXT = (
+    "These records are append-only. Add a new record that corrects the old one.")
+WRITER_ONLY_TEXT = (
+    "Another part of this app writes these records. Use the app itself for this change.")
 #: SHARE-1a. The one text of a viewer's body that names a field or an object
 #: which the installed version does not declare. It echoes no name.
 NOT_INSTALLED_TEXT = (
@@ -1375,7 +1393,8 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
     *viewer* (J2a) runs no class B or C action, whatever the proof, and a
     preview does not change that. SHARE-1a: with *writes* (a role of the viewer
     writes the object), a *direct* call that is no *preview* runs a write of
-    :data:`DIRECT_EXECUTORS`.
+    :data:`DIRECT_EXECUTORS`. SHARE-1c-1: a *delegated* call asks or spends such a
+    write, and a call that is neither gets :data:`APPROVAL_REQUIRED`.
     For a *preview* (G4), each class B or C action passes: an object write
     runs and rolls back, and each other source gets a simulated result.
     SHARE-2c: an object write and a logic module need a *direct* call too. A
@@ -1414,8 +1433,9 @@ def refusal_for(ref: UsesRef, cls: str | None, direct: bool = False,
     if core_write and cls == "B" and ref.source == "manifest" and not preview:
         return None if delegated and not direct else APPROVAL_REQUIRED
     if cls in ("B", "C") and viewer:
-        mine = writes and direct and not preview and (ref.source, ref.op) in DIRECT_EXECUTORS
-        return None if mine else READ_ONLY
+        if not writes or preview or (ref.source, ref.op) not in DIRECT_EXECUTORS:
+            return READ_ONLY
+        return None if direct or delegated else APPROVAL_REQUIRED
     if cls in ("B", "C"):
         key = (ref.source, ref.op)
         if preview and ref.source != "object":
@@ -2500,7 +2520,7 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     *org*, the member reads the INSTALLED version through
     ``package_host/viewer.py``, and the declarations are those of that
     version. A viewer runs no class B or C action (``read_only``), but for the
-    direct write that a role gives (SHARE-1a, :func:`refusal_for`). A draft, a
+    object write that a role gives (SHARE-1a, :func:`refusal_for`). A draft, a
     paused, an archived and an expired install raise the same 404, at each run.
 
     J3a: a paused package of *member* refuses each action with
@@ -2756,6 +2776,23 @@ def _set_write_error(out: _Outcome, exc: Exception, line: _Line | None = None) -
     return True
 
 
+def _chat_write_error(out: _Outcome, exc: Exception, line: _Line | None = None) -> bool:
+    """SHARE-1c-1. :func:`_set_write_error` for a write that a chat asks or spends for a
+    viewer. Each refusal of the roles gives :data:`NO_ACCESS_TEXT`: the text of the store
+    can name a key, an object or a parent. ⚠️ An append-only object and an object of a
+    logic module come first, because they are subclasses of ``AccessDenied`` and no role
+    opens them. Each other error keeps its own answer."""
+    option = (APPEND_ONLY_TEXT if isinstance(exc, objects_store.AppendOnly) else
+              WRITER_ONLY_TEXT if isinstance(exc, objects_store.WriterOnly) else None)
+    if option is not None:
+        out.fail = _refused(ACCESS_DENIED, _at(line, option))
+        return True
+    if isinstance(exc, (objects_store.AccessDenied, objects_store.ParentDenied)):
+        out.fail = _refused(ACCESS_DENIED, NO_ACCESS_TEXT)
+        return True
+    return _set_write_error(out, exc, line)
+
+
 def _uuid_or_none(value: str) -> str | None:
     """*value* as a canonical UUID, or None. An audit row names a record by
     its id only, so a text that is not a UUID never reaches the row."""
@@ -2870,6 +2907,14 @@ async def _hide_newer(db: Any, package: _App, out: _Outcome, exc: Exception) -> 
 _TICKED = re.compile(r"`([^`]+)`")
 
 
+def _record_write(op: str, obj: objects_store.StudioObject, body: dict[str, Any],
+                  data: Any) -> objects_store.Write:
+    """The write of the record of a save. *data* is the record data of *body* without
+    its lines (:func:`_split_lines`), and ``lines`` names the keys that it lost."""
+    return objects_store.Write(op=op, object_id=obj.id, record_id=body.get("id"), data=data,
+                               lines=tuple(sorted(set(body.get("data") or {}) - set(data or {}))))
+
+
 async def _line_writes(db: Any, package: _App,
                        lines: list[_Line]) -> list[objects_store.Write] | None:
     """The writes of *lines*, each linked to the record write at place 0. None
@@ -2954,10 +2999,14 @@ async def _do_object_write(db: Any, member: str, package: _App,
     :func:`_run_spend` and :func:`_render_store` (BRAIN-3), for the request that
     each one spent.
 
-    SHARE-1a: *package* is an ``InstalledApp`` for a direct write of a viewer
-    whose role writes the object. Only :func:`_run_object_write` passes one,
+    SHARE-1a: *package* is an ``InstalledApp`` for a write of a viewer whose role
+    writes the object. :func:`_run_object_write` and :func:`_run_spend` pass one,
     with the *org* of the session. Then the installed version binds the body and
-    the answer (:func:`_not_installed`, ``project_record``)."""
+    the answer (:func:`_not_installed`, ``project_record``).
+
+    SHARE-1c-1: with *via* too, it is the spend of a viewer. The roles are tested
+    first (``objects_store.check_write_access``), and :func:`_chat_write_error`
+    gives each refusal of them one text."""
     op = str(ref.op)
     body = _write_input(op, raw)
     if body is None:
@@ -2982,15 +3031,18 @@ async def _do_object_write(db: Any, member: str, package: _App,
     if line_writes is None:
         out.object_missing = True
         return
-    write = objects_store.Write(op=op, object_id=obj.id, record_id=body.get("id"), data=data,
-                                lines=tuple(sorted(set(body.get("data") or {}) - set(data or {}))))
+    write = _record_write(op, obj, body, data)
     # C8a: the viewer comes from the session, in this session, so a spend
     # resolves it again at its own time.
     viewer = _row_viewer(member, package, org, out.surface)
     # C4a-1: a direct write names no via, so its call stays as it was. A
     # delegated write names its request (``agent``), and a workflow node its run.
     how: dict[str, Any] = {} if via is None else {"via": via}
+    of_chat = via is not None and isinstance(package, _viewer.InstalledApp)
     try:
+        if of_chat:
+            await objects_store.check_write_access(
+                db, package_id=package.id, writes=[write, *line_writes], viewer=viewer)
         # D22c-1 fix round 3: the history row of the record's write, for its run.
         # STU-FILE Q9: the counts of the files that the write claimed and released.
         with (objects_store.collect_change_ids() as change_ids,
@@ -3007,7 +3059,7 @@ async def _do_object_write(db: Any, member: str, package: _App,
         batch = exc if isinstance(exc, objects_store.BatchError) else None
         cause = exc if batch is None else batch.cause
         line = lines[batch.index - 1] if batch and 0 < batch.index <= len(lines) else None
-        if not _set_write_error(out, cause, line):
+        if not (_chat_write_error if of_chat else _set_write_error)(out, cause, line):
             raise
         await _hide_newer(db, package, out, cause)
         return
@@ -3286,7 +3338,7 @@ def _door_call(pid: str, action: str, uses: str | None, body: Any,
     }
 
 
-async def _record_unmoved(db: Any, member: str, package: packages_store.Package,
+async def _record_unmoved(db: Any, org: str, member: str, package: _App,
                           ref: UsesRef, call: Mapping[str, Any], out: _Outcome) -> bool:
     """STU-FILE (verifier P2-A). The card of a write that names a file field
     showed which files stay and which go, as the record was at the ask. A
@@ -3301,7 +3353,10 @@ async def _record_unmoved(db: Any, member: str, package: packages_store.Package,
 
     ⚠️ Review P2-1. ``StoreBusy`` is a subclass of ``ObjectStoreError``, so it
     comes first. A busy store did not compare the stamp, so the spend refuses
-    with 503 and writes nothing. The request stays approved."""
+    with 503 and writes nothing. The request stays approved.
+
+    SHARE-1c-1: the locks read as the viewer of the install, with the *org* of the
+    session. A changed access gives 409 ``app_changed``."""
     stamps = _stamps(call.get("if_match"))
     body = call.get("body")
     if not stamps or not isinstance(body, dict) or not isinstance(body.get("id"), str):
@@ -3314,7 +3369,7 @@ async def _record_unmoved(db: Any, member: str, package: packages_store.Package,
         lines = [] if isinstance(split, _Fail) else split[1]
         if RECORD_STAMP in stamps:
             await objects_store.lock_record(db, obj.id, body["id"], package_id=package.id,
-                                            viewer=_row_viewer(member),
+                                            viewer=_row_viewer(member, package, org),
                                             updated_at=datetime.fromisoformat(stamps[RECORD_STAMP]))
         for line in lines:
             lid = _uuid_or_none(str(line.id))
@@ -3323,10 +3378,13 @@ async def _record_unmoved(db: Any, member: str, package: packages_store.Package,
             child = await objects_store.get_object_by_name(db, line.to, package_id=package.id)
             if child is not None:
                 await objects_store.lock_record(db, child.id, lid, package_id=package.id,
-                                                viewer=_row_viewer(member),
+                                                viewer=_row_viewer(member, package, org),
                                                 updated_at=datetime.fromisoformat(stamps[lid]))
     except objects_store.StoreBusy:
         out.fail = _busy()
+        return False
+    except AccessChanged:
+        out.fail = _access_changed()
         return False
     except objects_store.RecordChanged:
         out.fail = _Fail("refused", RECORD_CHANGED, HTTPException(status_code=409, detail={
@@ -3379,10 +3437,11 @@ def _ask_digest(call: Mapping[str, Any], binding: str) -> str:
     return store.call_digest(call, binding)
 
 
-async def _open_or_find(db: Any, *, org: str, member: str, package: packages_store.Package,
+async def _open_or_find(db: Any, *, org: str, member: str, package: _App,
                         ref: UsesRef, call: dict[str, Any], binding: str,
                         out: _Outcome,
                         files: _AskFiles | None = None,
+                        fields: Mapping[str, Any] | None = None,
                         title: str = "", class_line: str = "") -> app_requests.Opened:
     """The open request of this exact change, or a new one. ONE lock and ONE
     read, then at most one ``open_request``, so the cost does not grow with
@@ -3391,11 +3450,14 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
     STU-FILE Q3 (slice 9, task 5777): *files* are the files of the write
     (:func:`_ask_files`). The title gets the server words of
     :func:`_files_line`, and ``card.files`` gets one entry for each file, with
-    no id. Neither part is in the digest. BRAIN-3: a render sends its own *title*, and
+    no id. Neither part is in the digest. Task 6775: *fields* are the types, the
+    names and the blanks of :func:`_ask_fields`. An open card with other types is
+    not found again, so the member gets a card in the right units. BRAIN-3: a render sends its own *title*, and
     a render that replaces a file its own *class_line*."""
     digest = _ask_digest(call, binding)
     found = await app_requests.open_studio_request(
-        db, org=org, member=member, app=REQUEST_APP, binding=binding, digest=digest)
+        db, org=org, member=member, app=REQUEST_APP, binding=binding, digest=digest,
+        **({"types": app_requests.clean_fields(fields)["types"]} if fields is not None else {}))
     if found is not None:
         return found
     return await app_requests.open_request(
@@ -3406,7 +3468,7 @@ async def _open_or_find(db: Any, *, org: str, member: str, package: packages_sto
             files.staged if files else [],
             sum(1 for e in (files.entries if files else []) if e["change"] == FILE_REMOVE))))),
         app_name=_package_name(package),
-        files=files.entries if files else None,
+        files=files.entries if files else None, fields=fields,
         **({"class_line": class_line} if class_line else {}))
 
 
@@ -3494,20 +3556,23 @@ RECORD_MOVED_TEXT = "This record changed after the card was made, so ask for the
 TOO_MANY_CARD_FILES = "This change names too many files for one card. Change fewer files at a time."
 
 
-async def _record_before(db: Any, member: str, package: packages_store.Package, obj: Any,
+async def _record_before(db: Any, org: str, member: str, package: _App, obj: Any,
                          rid: Any) -> tuple[Mapping[str, Any], str | None] | _Fail:
     """STU-FILE Q3. The value of the record that an update names, and the stamp
     of that read (verifier P2-A), or ``({}, None)`` for a create or a record
     that is not there. A busy store is a refusal (verifier P3-2): with no read,
     a held file would read as ``unknown``, and the words "will be refused"
-    would be false."""
+    would be false. SHARE-1c-1: a changed access of a viewer is a refusal too."""
     if not isinstance(rid, str) or _uuid_or_none(rid) is None:
         return {}, None
     try:
         rec = await objects_store.get_record(db, obj.id, rid, package_id=package.id,
-                                             viewer=_row_viewer(member, surface=SURFACE_CHAT))
+                                             viewer=_row_viewer(member, package, org,
+                                                                surface=SURFACE_CHAT))
     except objects_store.StoreBusy:
         return _busy()
+    except AccessChanged:
+        return _access_changed()
     except objects_store.ObjectStoreError:
         return {}, None
     if rec is None:
@@ -3550,7 +3615,7 @@ class _FilePlace:
         return [f for f in self.obj.fields if f.type == "file" and f.key in self.data]
 
 
-async def _file_places(db: Any, package: packages_store.Package, obj: Any,
+async def _file_places(db: Any, package: _App, obj: Any,
                        body: Mapping[str, Any], lines: list[_Line]) -> list[_FilePlace]:
     """Review P2-2. Each record of the write that names a ``file`` field: the
     record of *body*, then each of its *lines*, in the order of the save. One
@@ -3582,7 +3647,26 @@ async def _file_places(db: Any, package: packages_store.Package, obj: Any,
     return [place for place in found if place.fields]
 
 
-async def _place_files(db: Any, member: str, package: packages_store.Package,
+async def _names_of_removed(db: Any, package: _App, obj: Any, rid: str | None,
+                            gone: list[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    """The name of each file of *gone*, as ``(field key, file id)``, that the record *rid*
+    holds. SHARE-1c-1: for a viewer, only an upload has a name here, and only while the
+    installed version declares a ``get`` (:func:`_file_names`). The name of a PDF that
+    the app made can hold a title that the roles hide."""
+    if not gone:
+        return {}
+    if not isinstance(package, _viewer.InstalledApp):
+        return await files_store.held_names(db, package_id=package.id, object_id=obj.id,
+                                            record_id=str(rid), wanted=gone)
+    if _get_action(package.manifest, obj.name) is None:
+        return {}
+    shown = {f.id: f.name for f in await files_store.shown_files(
+        db, package_id=package.id, object_id=obj.id,
+        wanted=[(str(rid), key, fid) for key, fid in gone]) if f.upload}
+    return {(key, fid): shown[fid] for key, fid in gone if fid in shown}
+
+
+async def _place_files(db: Any, org: str, member: str, package: _App,
                        place: _FilePlace) -> _AskFiles:
     """The files of one record of an asked write (:func:`_ask_files`)."""
     new = {f.key: _canon_file_ids(place.data[f.key]) for f in place.fields}
@@ -3593,7 +3677,7 @@ async def _place_files(db: Any, member: str, package: packages_store.Package,
                 place.line, objects_store.TOO_MANY_FILES_TEXT.format(
                     key=key, n=objects_store.MAX_FILES_PER_FIELD)),
                 field=key if place.line is None else place.line.key))
-    read = await _record_before(db, member, package, place.obj, place.rid)
+    read = await _record_before(db, org, member, package, place.obj, place.rid)
     if isinstance(read, _Fail):
         return _AskFiles([], [], refusal=read)
     before, stamp = read
@@ -3603,15 +3687,14 @@ async def _place_files(db: Any, member: str, package: packages_store.Package,
                                          wanted=wanted)) if wanted else []
     names = {(f.field_key, f.id): f.name for f in staged}
     gone = [(k, fid) for k, ids in old.items() for fid in ids if fid not in new[k]]
-    gone_names = (await files_store.held_names(db, package_id=package.id, object_id=place.obj.id,
-                                               record_id=str(place.rid), wanted=gone)) if gone else {}
+    gone_names = await _names_of_removed(db, package, place.obj, place.rid, gone)
     where = {} if place.line is None else {"list": place.line.key, "line": place.line.place}
     entries = [{**entry, **where} for key in new
                for entry in _field_entries(key, new[key], old[key], names, gone_names)]
     return _AskFiles(staged, entries, stamp)
 
 
-async def _ask_files(db: Any, member: str, package: packages_store.Package, obj: Any,
+async def _ask_files(db: Any, org: str, member: str, package: _App, obj: Any,
                      body: Mapping[str, Any], lines: list[_Line]) -> _AskFiles:
     """STU-FILE Q3, the card. For each ``file`` field that the write of *body*
     names, one entry for each file: ``add`` with the name of a staged upload of
@@ -3635,7 +3718,7 @@ async def _ask_files(db: Any, member: str, package: packages_store.Package, obj:
     stamp: str | None = None
     line_stamps: dict[str, str] = {}
     for place in places:
-        got = await _place_files(db, member, package, place)
+        got = await _place_files(db, org, member, package, place)
         if got.refusal is not None:
             return got
         staged += got.staged
@@ -3648,14 +3731,191 @@ async def _ask_files(db: Any, member: str, package: packages_store.Package, obj:
         return _AskFiles([], [], refusal=_refused(FIELD_INVALID, TOO_MANY_CARD_FILES))
     if places[0].line is not None:
         # Only the lines name a file. The record of the save still gets its stamp.
-        read = await _record_before(db, member, package, obj, body.get("id"))
+        read = await _record_before(db, org, member, package, obj, body.get("id"))
         if isinstance(read, _Fail):
             return _AskFiles([], [], refusal=read)
         stamp = read[1]
     return _AskFiles(staged, entries, _stamp_text(stamp, line_stamps))
 
 
-async def _ask_mark(db: Any, package: packages_store.Package, obj: Any,
+#: Task 6775. The sentence of a spend whose object has other field types than the card showed.
+FIELDS_MOVED_TEXT = (
+    "The fields of this app changed after the card was made, so ask for the change again.")
+#: Task 6775. The most links of one value that get names (``MAX_BULLETS`` of the card draws no
+#: more), and the most names of one card. A call can repeat one id some 700 times.
+MAX_CARD_LINKS = 50
+MAX_CARD_LINK_NAMES = 200
+
+
+async def _field_places(db: Any, package: _App, obj: Any,
+                        split: tuple[Any, list[_Line]]) -> list[_FilePlace]:
+    """Task 6775. The record of an asked write, then each of its lines, with
+    the stored object of each one. One read for each line object. A line of an
+    object that the package does not hold adds nothing: the write is refused."""
+    data, lines = split
+    found = [_FilePlace(obj, data, None)] if isinstance(data, Mapping) else []
+    children: dict[str, Any] = {}
+    for line in lines:
+        if line.to not in children:
+            try:
+                children[line.to] = await objects_store.get_object_by_name(
+                    db, line.to, package_id=package.id)
+            except objects_store.ObjectStoreError:
+                children[line.to] = None
+        if children[line.to] is not None:
+            found.append(_FilePlace(children[line.to], line.data, line.id, line))
+    return found
+
+
+def _place_types(places: list[_FilePlace]) -> list[dict[str, Any]]:
+    """Task 6775. The type of each field that the write names, in the order of
+    the stored object, and once for each lines field. The words come from the
+    stored object. A key that the object does not hold gives no entry."""
+    out: list[dict[str, Any]] = []
+    named: dict[str | None, tuple[Any, set[str]]] = {}
+    for place in places:
+        key = None if place.line is None else place.line.key
+        named.setdefault(key, (place.obj, set()))[1].update(place.data)
+    for key, (obj, keys) in named.items():
+        for f in obj.fields:
+            if f.key not in keys:
+                continue
+            entry: dict[str, Any] = {"field": f.key, "type": f.type}
+            if key is not None:
+                entry["list"] = key
+            if f.type == "rating":
+                entry |= {"min": DEFAULT_RATING_MIN if f.min is None else f.min,
+                          "max": DEFAULT_RATING_MAX if f.max is None else f.max}
+            out.append(entry)
+    return out
+
+
+async def _ask_fields(db: Any, org: str, member: str, package: _App, obj: Any,
+                      body: Mapping[str, Any],
+                      split: tuple[Any, list[_Line]]) -> dict[str, Any] | None:
+    """Task 6775. What the card says of the fields of the write, or None for a
+    delete. The store keeps a percent in basis points and a duration in seconds,
+    and the call holds the stored number. So the card needs the type to show
+    the unit.
+
+    ``types`` come from the stored object (:func:`_place_types`). ``names`` hold
+    the name of each linked record of the same app, read as *member* through the
+    one reader of names (:func:`_relation_names`), and no id. A core record (a
+    deal, a task, a person or a project) gets no name: its reader opens a session
+    of its own, and this one is open. ``blanks`` name each blank text that the
+    store reads as no change in an update (``drop_unsaveable_blanks``)."""
+    places = await _field_places(db, package, obj, split)
+    if not places:
+        return None
+    viewer = _row_viewer(member, package, org, SURFACE_CHAT)
+    names: list[dict[str, Any]] = []
+    left = MAX_CARD_LINK_NAMES
+    blanks: list[dict[str, Any]] = []
+    for place in places:
+        where = _place_of(place)
+        # The record of an update has its id in the body. A changed line has its own.
+        if (body.get("id") if place.line is None else place.line.id) is not None:
+            kept = drop_unsaveable_blanks(place.obj.fields, place.data)
+            blanks += [{"field": k, **where} for k in place.data
+                       if k not in kept and app_requests.is_field_key(k)]
+    for place_obj, group in _by_object(places):
+        titles = await _titles_by_target(db, package, place_obj, group, viewer)
+        for place in group if titles else ():
+            for f in place_obj.fields:
+                ids = _link_ids(place.data.get(f.key)) if f.type == "relation" else []
+                if len(ids) > min(left, MAX_CARD_LINKS):
+                    continue  # the card then says how many records it links
+                shown = [_link_name(rid, titles.get(str(f.to), {})) for rid in ids]
+                if any(shown):
+                    left -= len(ids)
+                    names.append({"field": f.key, **_place_of(place), "names": shown})
+    return {"types": _place_types(places), "names": names, "blanks": blanks}
+
+
+async def _titles_by_target(db: Any, package: _App, obj: Any,
+                            group: list[_FilePlace],
+                            viewer: Viewer) -> dict[str, dict[str, str | None]]:
+    """Task 6775. The names of the linked records of *group*, for each target object.
+    :func:`_relation_names` keys a name by the id only. So a vendor field that holds
+    the id of a customer would show the name of the customer, and the card would say
+    what is not true. One call for each target, with the cells of its fields only."""
+    keys: dict[str, set[str]] = {}
+    for f in obj.fields:
+        if f.type == "relation" and f.lines is None:
+            keys.setdefault(str(f.to), set()).add(f.key)
+    out: dict[str, dict[str, str | None]] = {}
+    for target, held in keys.items():
+        cells = [SimpleNamespace(data={k: v for k, v in p.data.items() if k in held})
+                 for p in group]
+        if any(c.data for c in cells):
+            out[target] = await _relation_names(db, package, obj, cells, viewer) or {}
+    return out
+
+
+def _place_of(place: _FilePlace) -> dict[str, Any]:
+    """The lines field and the place of a line, as a card names them."""
+    return {} if place.line is None else {"list": place.line.key, "line": place.line.place}
+
+
+def _by_object(places: list[_FilePlace]) -> list[tuple[Any, list[_FilePlace]]]:
+    """The *places* by their object, so one read names the links of all the
+    lines of one object."""
+    found: dict[str, tuple[Any, list[_FilePlace]]] = {}
+    for place in places:
+        found.setdefault(str(place.obj.id), (place.obj, []))[1].append(place)
+    return list(found.values())
+
+
+def _link_ids(value: Any) -> list[str]:
+    """The ids of a relation value, in its order, or none for another shape."""
+    items = value if isinstance(value, list) else [value]
+    ids = [v.get("id") if isinstance(v, dict) and set(v) == {"id"} else None for v in items]
+    return [i for i in ids if isinstance(i, str)] if all(isinstance(i, str) for i in ids) else []
+
+
+def _link_name(rid: str, titles: Mapping[str, str | None]) -> str | None:
+    """The name of the record *rid*, or None. A record with no title, or with a
+    sensitive one, is named by its id, and the card shows no id."""
+    title = titles.get(rid)
+    return None if title is None or _uuid_or_none(title) == _uuid_or_none(rid) else title
+
+
+async def _types_unmoved(db: Any, package: _App, ref: UsesRef,
+                         card: Any, call: Mapping[str, Any], out: _Outcome) -> bool:
+    """Task 6775. True when the fields of the write have the types that the card
+    showed. An object can go and come back with the same name, and a publish that
+    moves the data (``data_publish``) changes a type in place. "10" is then another
+    amount than the one that the member approved, so the spend gives 409
+    ``record_changed`` and writes nothing. A card with no types (older than this
+    task) passes, as before.
+
+    ⚠️ It takes the locks of the write BEFORE it reads the types, in the one lock
+    order (``lock_package``). Without them, a publish could commit another type
+    while the write waits for the org lock. A busy store gives 503, and the
+    request stays approved."""
+    shown = app_requests.card_types(card)
+    body = call.get("body")
+    if shown is None or not isinstance(body, dict):
+        return True
+    try:
+        await objects_store.lock_package(db, package.id)
+    except objects_store.StoreBusy:
+        out.fail = _busy()
+        return False
+    obj = await objects_store.get_object_by_name(db, str(ref.object), package_id=package.id)
+    if obj is None:
+        return True  # the write itself gives the answer of a missing object
+    split = _split_lines(str(ref.op), obj, body)
+    now = [] if isinstance(split, _Fail) else _place_types(
+        await _field_places(db, package, obj, split))
+    if app_requests.clean_fields({"types": now})["types"] == shown:
+        return True
+    out.fail = _Fail("refused", RECORD_CHANGED, HTTPException(status_code=409, detail={
+        "code": RECORD_CHANGED, "message": FIELDS_MOVED_TEXT}))
+    return False
+
+
+async def _ask_mark(db: Any, package: _App, obj: Any,
                     split: tuple[Any, list[_Line]] | None) -> _Fail | None:
     """SHARE-2c. The refusal of an asked write that holds the mark of a restricted
     value, from the check of the store (``objects_store.refuse_mark``). The write
@@ -3674,6 +3934,34 @@ async def _ask_mark(db: Any, package: packages_store.Package, obj: Any,
             return _refused(FIELD_INVALID, _at(line, exc.message),
                             field=exc.field if line is None else line.key)
     return None
+
+
+async def _ask_access(db: Any, org: str, member: str, package: _App, op: str, obj: Any,
+                      body: dict[str, Any], split: tuple[Any, list[_Line]],
+                      out: _Outcome) -> bool:
+    """SHARE-1c-1. True when *member* may ask for this write. The owner always may, and
+    the door runs no statement for it. For a viewer the store tests the roles
+    (``objects_store.check_write_access``), and it runs no part of the write. So no card
+    opens for a write that the roles refuse, and the answer tells the chat no value, no
+    key and no parent. A test that no right answers waits for the spend."""
+    if not isinstance(package, _viewer.InstalledApp):
+        return True
+    data, lines = split
+    line_writes = await _line_writes(db, package, lines)
+    if line_writes is None:
+        out.object_missing = True
+        return False
+    try:
+        await objects_store.check_write_access(
+            db, package_id=package.id, writes=[_record_write(op, obj, body, data), *line_writes],
+            viewer=_row_viewer(member, package, org))
+    except Exception as exc:
+        # A bad id comes as a BatchError, as in :func:`_do_object_write`.
+        if not _chat_write_error(
+                out, exc.cause if isinstance(exc, objects_store.BatchError) else exc):
+            raise
+        return False
+    return True
 
 
 def _ask_refused(exc: HTTPException) -> _Fail:
@@ -3700,14 +3988,19 @@ def _wrote(out: _Outcome) -> bool:
     return out.record is not None or out.deleted is not None
 
 
-async def _run_ask(db: Any, org: str, member: str, package: packages_store.Package,
+async def _run_ask(db: Any, org: str, member: str, package: _App,
                    ref: UsesRef, raw: bytes, out: _Outcome) -> None:
     """Open the card of a delegated write, in the session of the second check,
     and run nothing. A body of the wrong keys, or an object that the package
     does not hold, opens no card. The audit row commits with the request.
     F10b-2a: the declared ``set`` joins the data first, so the lines check,
     the stored call and its digest all see the ``set`` values. A key conflict
-    opens no card."""
+    opens no card.
+
+    SHARE-1c-1: *package* is an ``InstalledApp`` for a viewer whose role writes the
+    object. Then the installed version binds the body (:func:`_installed_save`), and
+    :func:`_ask_access` tests the roles. ⚠️ It comes before :func:`_ask_mark`, because
+    that refusal names a key."""
     merged = _with_set(str(ref.op), raw, out)
     body = None if merged is None else _write_input(str(ref.op), merged)
     obj = None
@@ -3717,23 +4010,28 @@ async def _run_ask(db: Any, org: str, member: str, package: packages_store.Packa
                 db, str(ref.object), package_id=package.id)
         except objects_store.ObjectStoreError:
             obj = None
-    split = None if body is None or obj is None else _split_lines(str(ref.op), obj, body)
+    if obj is not None and not _installed_object(package, obj.name):
+        obj = None
+    split = None if body is None or obj is None else _installed_save(
+        package, str(ref.op), obj, body)
     if merged is None:
         pass  # _with_set set the refusal of the key conflict.
     elif body is None:
         out.fail = _refused(BAD_INPUT, BAD_WRITE_INPUT)
     elif obj is None:
         out.object_missing = True
-    elif isinstance(split, _Fail):
+    elif split is None or isinstance(split, _Fail):
         # C13: a list of lines that the resend would refuse opens no card.
         out.fail = split
+    elif not await _ask_access(db, org, member, package, str(ref.op), obj, body, split, out):
+        pass  # _ask_access set the refusal.
     elif (marked := await _ask_mark(db, package, obj, split)) is not None:
         out.fail = marked
     else:
         binding = store.studio_binding(member, REQUEST_APP, package.id)
         try:
             # STU-FILE Q3: the card names the staged files that the write claims.
-            files = await _ask_files(db, member, package, obj, body, split[1])
+            files = await _ask_files(db, org, member, package, obj, body, split[1])
             if files.refusal is not None:
                 out.fail = files.refusal
             else:
@@ -3741,7 +4039,8 @@ async def _run_ask(db: Any, org: str, member: str, package: packages_store.Packa
                 call = _door_call(package.id, out.action, out.uses, body, if_match=files.stamp)
                 out.asked = await _open_or_find(db, org=org, member=member, package=package,
                                                 ref=ref, call=call, binding=binding, out=out,
-                                                files=files)
+                                                files=files, fields=await _ask_fields(
+                                                    db, org, member, package, obj, body, split))
         except HTTPException as exc:
             # Each refusal of the store comes before its first write.
             out.fail = _ask_refused(exc)
@@ -3765,7 +4064,7 @@ def _closes_request(out: _Outcome) -> bool:
     return out.missing or out.object_missing
 
 
-async def _run_spend(db: Any, org: str, member: str, package: packages_store.Package,
+async def _run_spend(db: Any, org: str, member: str, package: _App,
                      ref: UsesRef, request_id: str, out: _Outcome) -> None:
     """Run the STORED call of an approved request, in ONE session *db*.
 
@@ -3777,7 +4076,11 @@ async def _run_spend(db: Any, org: str, member: str, package: packages_store.Pac
 
     F10b-2a: the stored body holds the declared ``set`` from the ask, so the
     spend merges nothing again. A later change of the manifest ``set`` does
-    not change the stored call."""
+    not change the stored call.
+
+    ⚠️ SHARE-1c-1: each step takes the *org* of the session. Without it, the viewer of
+    an install carries no installed access, and an open object then takes a write of a
+    member with no ``+editor``."""
     out.request_id = _uuid_or_none(request_id)
     binding = store.studio_binding(member, REQUEST_APP, package.id)
     stored = await app_requests.read_request(db, org=org, member=member, request_id=request_id)
@@ -3793,7 +4096,11 @@ async def _run_spend(db: Any, org: str, member: str, package: packages_store.Pac
             if spent is None:
                 raise _Undo
             # Verifier P2-A: a record that moved after the ask writes nothing.
-            if not await _record_unmoved(db, member, package, ref, spent.call, out):
+            if not await _record_unmoved(db, org, member, package, ref, spent.call, out):
+                raise _Undo
+            # Task 6775: a field with another type than the card showed writes nothing.
+            if not await _types_unmoved(db, package, ref, (stored or {}).get("card"),
+                                        spent.call, out):
                 raise _Undo
             # C4a-1: the history names an agent. A delegated call is the contract
             # of an agent: the chat tools are the senders of ``ask=1``, and a Save
@@ -3801,7 +4108,7 @@ async def _run_spend(db: Any, org: str, member: str, package: packages_store.Pac
             # spend matched to its stored row.
             await _do_object_write(db, member, package, ref,
                                    store.body_bytes(spent.call.get("body")), out,
-                                   via=(AGENT_VIA, str(out.request_id)))
+                                   via=(AGENT_VIA, str(out.request_id)), org=org)
             if not _wrote(out):
                 raise _Undo
     except _Undo:
@@ -3820,6 +4127,33 @@ async def _run_spend(db: Any, org: str, member: str, package: packages_store.Pac
     await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
                               detail=_audit_detail(out))
     out.audited = True
+
+
+async def _close_lost(db: Any, user: UserContext, package: _App, ref: UsesRef | None,
+                      request_id: str | None, out: _Outcome) -> None:
+    """SHARE-1c-1. Close the approved request of a viewer whose role went, in the session
+    of the check that answered ``read_only``. So a role that comes back runs no old
+    approval, and the next ask opens a new card.
+
+    The member still sees the app here, because a 404 leaves :func:`_check` as an error.
+    ⚠️ The request must match first: this app, this action and the stored call, by the
+    test of :func:`_test_spend`. So the id of another app, of another action or of a core
+    write closes nothing. A run with no person present, an outside agent and an org off
+    ``STUDIO_APP_ROLES_ORGS`` close nothing, and they run no statement."""
+    org = str(user.organization_id or "")
+    if (request_id is None or out.refusal != READ_ONLY or ref is None
+            or (ref.source, ref.op) not in DELEGATED_EXECUTORS
+            or not isinstance(package, _viewer.InstalledApp) or not app_roles_on(org)
+            or user.agent is not None or no_person_present()):
+        return
+    member = str(user.email)
+    asked, approved = await _test_spend(db, org, member, package, request_id, out)
+    if approved and await app_requests.close_unrun(
+            db, org=org, member=member, request_id=asked.request_id, code=READ_ONLY):
+        out.request_id = _uuid_or_none(request_id)
+        await record_app_audit_in(db, app_id=package.id, user_email=member, kind="action",
+                                  detail=_audit_detail(out))
+        out.audited = True
 
 
 # ── The core writes: a CRM deal and a project task (BRAIN-8c) ──────────────
@@ -4142,6 +4476,9 @@ class WorkflowWritePlan:
     #: BRAIN-5b. The published version of the app that the plan read. The card
     #: of a record change binds it. It never enters :attr:`digest`.
     version: int | None = None
+    #: STU-MCP S3h. The installed version of a member who does not own the app, for the
+    #: labels of the card. None for the owner. It never enters :attr:`digest`.
+    installed: _viewer.InstalledApp | None = None
 
 
 def _verb_refusal(op: str, record_id: Any) -> str | None:
@@ -4223,7 +4560,7 @@ async def workflow_files(db: Any, *, member: str, package_id: str, obj: Any, dat
     body = {"data": data, **({"id": record_id} if record_id is not None else {})}
     split = _split_lines("create" if record_id is None else "update", obj, body)
     asked = split if isinstance(split, _Fail) else await _ask_files(
-        db, member, package, obj, body, split[1])
+        db, str(current_tenant() or ""), member, package, obj, body, split[1])
     fail = asked if isinstance(asked, _Fail) else asked.refusal
     if fail is not None:
         return [], str(fail.reason), _refused_field(_Outcome(action="", fail=fail))
@@ -4286,7 +4623,8 @@ async def plan_workflow_write(db: Any, *, member: str, package_id: Any, action: 
         digest=workflow_write_digest(package_id=pid, action=str(action), uses=uses,
                                      record_id=record_id, data=data),
         data=data, title=title, title_hidden=hidden,
-        record_gone=gone, version=_running_version(package))
+        record_gone=gone, version=_running_version(package),
+        installed=package if isinstance(package, _viewer.InstalledApp) else None)
 
 
 def _running_version(package: _App) -> int | None:
@@ -4972,13 +5310,19 @@ async def _run_live(request: Request, user: UserContext, pid: str, action: str,
 
 
 async def _run_viewer_write(db: Any, member: str, package: _App, ref: UsesRef, raw: bytes,
-                            out: _Outcome, org: str, *, open_: bool) -> None:
+                            out: _Outcome, org: str, *, mode: str, request_id: str | None,
+                            open_: bool) -> None:
     """A write that the second check left to a viewer (SHARE-1a). *open_* is True
     for a direct write with a writer slot, and the check passed it only when a
-    role of the viewer writes the object. A preview, an ask and a spend of a
-    viewer stop here (J2a), whatever the class says."""
+    role of the viewer writes the object. SHARE-1c-1: an ask and a spend passed the
+    same check, and they run as those of the owner, with the roles. A preview of a
+    viewer stops here (J2a), whatever the class says."""
     if open_:
         await _run_object_write(db, member, package, ref, raw, out, org)
+    elif mode == "ask":
+        await _run_ask(db, org, member, package, ref, raw, out)
+    elif mode == "spend" and request_id is not None:
+        await _run_spend(db, org, member, package, ref, request_id, out)
     else:
         out.refusal = READ_ONLY
 
@@ -4996,6 +5340,42 @@ async def _run_read(db: Any, member: str, package: _App, ref: UsesRef, raw: byte
         await run(db, package, ref, raw, out, _row_viewer(member, package, org, out.surface))
     except AccessChanged:
         out.fail = _access_changed()
+
+
+def _stop_outside(user: UserContext, ref: UsesRef | None, out: _Outcome) -> None:
+    """SHARE-1c-1. An outside agent of a member who does not own the app writes no record
+    of it, so the check that opened the write, or named the approval, says ``read_only``.
+    It asks for no card and it spends none."""
+    if (out.viewer and user.agent is not None and ref is not None
+            and (ref.source, ref.op) in DELEGATED_EXECUTORS
+            and out.refusal in (None, APPROVAL_REQUIRED)):
+        out.refusal = READ_ONLY
+
+
+def _wants_reader_slot(mode: str, viewer: bool, first_export: str | None) -> bool:
+    """J2a: a read of a viewer takes a reader slot, and so does a door op of a viewer
+    (B2b-2b). A read of the owner takes none. BRAIN-9a: a read of another app takes one
+    for the owner too. SHARE-1c-1: the ask of a viewer takes one."""
+    if mode == "ask":
+        return viewer
+    return mode in ("read", DOOR_OP_MODE) and (viewer or first_export is not None)
+
+
+async def _hold_package(db: Any, pid: str, mode: str, out: _Outcome) -> bool:
+    """SHARE-1c-1. Take the locks of the write before the second check of a spend of a
+    viewer, in the one lock order (``lock_package``). A publish takes the same org lock, so
+    none comes between the check and the write. ⚠️ ``set_role_map`` takes the lock of the
+    installs, and a change of a group takes none. So a role that goes after the second check
+    does not stop this one write, as for a direct write. A busy store gives 503, and the
+    request stays approved. Each other call takes no lock here."""
+    if mode != "spend" or not out.viewer:
+        return True
+    try:
+        await objects_store.lock_package(db, pid)
+    except objects_store.StoreBusy:
+        out.fail = _busy()
+        return False
+    return True
 
 
 def _export_refusal(user: UserContext, ref: UsesRef | None) -> str | None:
@@ -5064,7 +5444,8 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
     A direct write takes its writer slot BEFORE the session (B2c-1), and the
     same session holds the write and its audit row. A spend does the same, and
     it reads no byte of the body (B2c-2a). An ask opens its card in the
-    session of the check. A preview write takes a slot too, because it runs
+    session of the check. SHARE-1c-1: a viewer asks and spends here too, and a spend
+    of a viewer takes the locks of the write before the check. A preview write takes a slot too, because it runs
     the write and holds the org lock until its SAVEPOINT rolls back (G4).
 
     A door op (B2b-2b, *door*) closes the session of the second check first,
@@ -5093,20 +5474,20 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
     out.core_names = _collects_core_names(mode, org)
     out.sums = mode == "read" and record_sums_on(org)
     out.file_names = mode == "read" and flags.file_upload_allowed(org)
-    # J2a: a read of a viewer takes a reader slot, and so does a door op of a
-    # viewer (B2b-2b). A read of the owner takes none. BRAIN-9a: a read of another
-    # app takes one for the owner too.
-    reads = mode in ("read", DOOR_OP_MODE) and (out.viewer or first_export is not None)
+    reads = _wants_reader_slot(mode, out.viewer, first_export)
     with _writer_slot(org, wants) as admitted, _reader_slot(org, reads) as read_admitted:
         if _not_admitted(out, wants and not admitted, reads and not read_admitted):
             return
         async with _tenant_session() as db:
+            if not await _hold_package(db, pid, mode, out):
+                return
             package, ref = await _check(db, member, pid, action, out, direct, delegated,
                                         preview, org=org, may_use=user.has_permission)
-            if out.refusal is not None or ref is None or _click_drifted(out, ref):
-                return
-            if _view_refused(package, action, raw, out):
-                # E3-2a: the view check on the manifest of THIS check and the body.
+            _stop_outside(user, ref, out)
+            await _close_lost(db, user, package, ref, request_id, out)
+            # E3-2a: _view_refused is the view check on the manifest of THIS check and the body.
+            if (out.refusal is not None or ref is None or _click_drifted(out, ref)
+                    or _view_refused(package, action, raw, out)):
                 return
             if mode == DOOR_OP_MODE:
                 door = _held_door_op(ref, out, first_uses, first_cls, door)
@@ -5120,6 +5501,7 @@ async def _run_executor(request: Request, user: UserContext, pid: str, action: s
             elif (ref.source, ref.op) in DIRECT_EXECUTORS:
                 if not isinstance(package, packages_store.Package):
                     await _run_viewer_write(db, member, package, ref, raw, out, org,
+                                            mode=mode, request_id=request_id,
                                             open_=mode == "direct" and direct and admitted)
                     return
                 if mode == "preview" and admitted:
@@ -5678,8 +6060,8 @@ async def _render_steps(request: Request, member: str, org: str, pid: str, actio
 
 @dataclasses.dataclass(frozen=True)
 class _AskedRender:
-    """The approved request of one render: its id, its binding, the digest of
-    its stored call, and the call."""
+    """The approved request of one render, or of one object write (SHARE-1c-1):
+    its id, its binding, the digest of its stored call, and the call."""
 
     request_id: str
     binding: str
@@ -5756,13 +6138,12 @@ async def _why_unspent(db: Any, org: str, member: str, asked: _AskedRender) -> _
         binding=asked.binding, digest=asked.digest))
 
 
-async def _approved_render(db: Any, org: str, member: str, package: packages_store.Package,
-                           request_id: str, out: _Outcome) -> _AskedRender | None:
-    """Session A of a spend. The stored call of *request_id*, when the member
-    can spend it now, else None with the refusal in *out*. The test is the one
-    spend statement in a SAVEPOINT that always rolls back. So no child process
-    starts for a request that waits, was declined, expired or ran, and the
-    request stays approved until session B spends it."""
+async def _test_spend(db: Any, org: str, member: str, package: _App, request_id: str,
+                      out: _Outcome) -> tuple[_AskedRender, bool]:
+    """The request *request_id* as this action of this app would spend it, and True when
+    the member can spend it now. The test is the one spend statement in a SAVEPOINT that
+    always rolls back, so the request stays approved. The binding holds the app, and the
+    digest holds the action, its ``uses`` and the stored call."""
     binding = store.studio_binding(member, REQUEST_APP, package.id)
     stored = await app_requests.read_request(db, org=org, member=member, request_id=request_id)
     call = (stored or {}).get("call") or {}
@@ -5776,7 +6157,17 @@ async def _approved_render(db: Any, org: str, member: str, package: packages_sto
             raise _Undo
     except _Undo:
         pass
-    if spent is None:
+    return asked, spent is not None
+
+
+async def _approved_render(db: Any, org: str, member: str, package: packages_store.Package,
+                           request_id: str, out: _Outcome) -> _AskedRender | None:
+    """Session A of a spend. The stored call of *request_id*, when the member
+    can spend it now (:func:`_test_spend`), else None with the refusal in *out*. So no
+    child process starts for a request that waits, was declined, expired or ran, and
+    the request stays approved until session B spends it."""
+    asked, approved = await _test_spend(db, org, member, package, request_id, out)
+    if not approved:
         out.fail = await _why_unspent(db, org, member, asked)
         return None
     return asked
@@ -6359,9 +6750,11 @@ async def invoke_action(
             package, ref = await _check(db, user.email, pid, action, out, direct, delegated,
                                         preview, org=user.organization_id,
                                         may_use=user.has_permission)
+            _stop_outside(user, ref, out)
+            await _close_lost(db, user, package, ref, request_id, out)
         # Fix round 2: where an ask works (the org flag, an object write, a person
         # present), the text of approval_required names the step: ask=1.
-        out.can_ask = (allowed and ref is not None and not out.viewer
+        out.can_ask = (allowed and ref is not None
                        and (ref.source, ref.op) in DELEGATED_EXECUTORS
                        and not no_person_present())
         # STU-L1e: after the first check, so another org got the one 404 and a

@@ -40,16 +40,17 @@ ASKERS = {
 
 #: Functions that reach a spender through a caller that asked already.
 ASKED_BY_THE_CALLER = {
-    (_VOICE, "transcribe_message"): "the button asks first. transcribe_pending does not: see NOT_YET",
+    (_VOICE, "transcribe_message"): "transcribe_voice_note asks first",
     (_VOICE, "_transcribe_in_session"): "transcribe_voice_note asks first",
 }
-#: The seam of the live captions. live_token asks, and bot_live_token stands in NOT_YET.
+#: The live captions. The bot route takes no meeting, so it cannot ask by itself. The
+#: worker asks read_live_wanted first, and a failed question still streams (§6A.10d).
 ASKED_BY_THE_CALLER[(f"{_GW}/notes/live.py", "_issue_live_token")] = (
-    "live_token asks first. bot_live_token does not: see NOT_YET")
+    "live_token asks first. For the bot, see bot_live_token")
+ASKED_BY_THE_CALLER[(f"{_GW}/notes/live.py", "bot_live_token")] = (
+    "the worker asks read_live_wanted first. Fence: test_notes_stt_gate_r8.py")
 #: Functions that spend and do not ask yet. Remove a row when its slice lands.
 NOT_YET = {
-    (_VOICE, "transcribe_pending"): "slice 1b: the loop. WHATSAPP_ENRICHMENT stays off until then",
-    (f"{_GW}/notes/live.py", "bot_live_token"): "slice 3: the captions of the meeting bot",
     (f"{_GW}/whatsapp_channel/readback.py", "transcribe"):
         "no app code calls it yet. It asks when it gets a caller and a payer",
 }

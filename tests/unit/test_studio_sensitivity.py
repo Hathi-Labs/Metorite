@@ -185,6 +185,9 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("studio/data_restore.py", "follow_ledgers"): ["none"],
     ("routes/studio/files.py", "_may_upload"): ["none"],
     ("routes/studio/files.py", "_read"): ["none"],
+    # SHARE-1c-1: it asks for the right only, and no value of it leaves the store.
+    ("routes/studio/invoke.py", "_ask_access"): ["none"],
+    ("routes/studio/invoke.py", "_ask_fields"): ["SURFACE_CHAT"],
     ("routes/studio/invoke.py", "_check"): ["none"],
     ("routes/studio/invoke.py", "_do_object_write"): ["out.surface"],
     ("routes/studio/invoke.py", "_plan_title"): ["none"],
@@ -211,6 +214,7 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     **{("studio/ops_opening_load.py", f): ["none"] for f in ("_create", "_load", "_opened", "_read", "check_listed")},
     ("packages/acb_common/acb_common/studio_sensitivity.py", "_needs"): ["surface"],
     ("studio/search.py", "search_records"): ["SURFACE_SEARCH"],
+    ("studio/search_meaning.py", "_spots"): ["SURFACE_SEARCH"],
     ("studio/timer_bell.py", "bell_rows"): ["none", "none"],
 }
 #: The places that may name the surface `app`.
