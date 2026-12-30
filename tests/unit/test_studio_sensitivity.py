@@ -212,6 +212,7 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     **{("studio/ops_opening_load.py", f): ["none"] for f in ("_create", "_load", "_opened", "_read", "check_listed")},
     ("packages/acb_common/acb_common/studio_sensitivity.py", "_needs"): ["surface"],
     ("studio/search.py", "search_records"): ["SURFACE_SEARCH"],
+    ("studio/search_meaning.py", "_spots"): ["SURFACE_SEARCH"],
     ("studio/timer_bell.py", "bell_rows"): ["none", "none"],
 }
 #: The places that may name the surface `app`.

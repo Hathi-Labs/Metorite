@@ -295,8 +295,9 @@ every word goes straight to pass 3.
 - The route starts one embed at 0 s, and every source shares it
   (`EMBED_BUDGET_S`). The same org keeps the vector of the same words for 10
   minutes in the process (`turn_vector.RECENT_S`).
-- Email and Knowledge are asked two times: once for the word hits, and once
-  by meaning. The word ask never waits for the embed. The wait holds no slot
+- Email, Knowledge and Studio are asked two times: once for the word hits, and
+  once by meaning. Studio asks only for an org of `STUDIO_SEARCH_MEANING_ORGS`
+  (`ai_studio_rows/BRAIN-10.md`). The word ask never waits for the embed. The wait holds no slot
   of `FIND_SESSIONS` and no session.
 - The vector reads hold at most 2 of the 4 slots (`MEANING_SESSIONS`). So a
   slow vector read never holds the word hits of another member.
