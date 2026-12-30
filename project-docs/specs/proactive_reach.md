@@ -159,7 +159,7 @@ and the scale plan for all of them.
 | The change bus | In-process only | `ingestion/event_hooks.py` |
 | WhatsApp sends | Replies only. No template send, no window check, no proactive path | `routes/whatsapp_channel/bot_run.py:1652` |
 | Template primitive | `send_template` exists in the provider, and nothing in the bot calls it | `whatsapp_ingestion/providers/cloud_api.py:114` |
-| Opt-in | `whatsapp_member_links.opted_in_at` exists. No code reads or writes it | `infra/postgres/235_whatsapp_member_links.sql` |
+| Opt-in | ✅ WN-1 reads and writes `whatsapp_member_links.opted_in_at` and `stopped_at` (§20.3) | `reach/consent.py`, `infra/postgres/888_whatsapp_member_links_stopped_at.sql` |
 | Notify seam | None. The bell, the feed, the activity stream and the email digest are separate | — |
 | Quiet hours | None. `day_start_hour`, `day_end_hour` and `work_schedule` can serve | `gateway/work_schedule.py` |
 | Web push | Built (PN-1, 2026-10-25, dark): migration 306, `gateway/push/`, `public/sw.js`. Its first sender is RE-9b | `chat_run_continuity.md` §S7, `calendar_events_reminders.md` §5.6 |
@@ -463,8 +463,8 @@ row's organization. Otherwise it skips.
 records the time in `stopped_at`. "START" records a new yes. §20.3 holds the
 rule, the two ways to say yes and Meta's own text. WN-1 builds it.
 
-**The 24-hour window.** The adapter reads `last_inbound_at` of the link. The
-inbound path must start to write it (RE-2). Then:
+**The 24-hour window.** The adapter reads the time of the newest message of the
+member in `whatsapp_bot_messages` (`reach/whatsapp.py`). Then:
 
 | Window | Regime | Cost |
 |---|---|---|
@@ -953,9 +953,9 @@ summary. It is the number that tells us whether the balance of §1 holds.
   channel, the cap, the brief on or off, the day-end note on or off. A null
   reads as the defaults of §6.1. Expand only (R6). D177 adds two keys:
   `paused_until` (the pause, §19.4) and `pop` (on or off, §19.3).
-- **`whatsapp_member_links`**: the inbound path starts to write
-  `last_inbound_at`. WN-1 starts to write `opted_in_at`, and adds a nullable
-  column `stopped_at` (§20.3). Expand only.
+- **`whatsapp_member_links`**: WN-1 writes `opted_in_at`, and migration 888
+  adds the nullable column `stopped_at` (§20.3). Expand only. The window needs
+  no `last_inbound_at`, because `whatsapp_bot_messages` holds the time.
 - **The mutes and corrections** stay in `user_settings.my_day_prefs`. Reach
   adds no second preference store for them.
 - **Settings → Notifications**, one pane in the Personal Center. Three
@@ -1370,6 +1370,10 @@ earlier. A null is a no.
 - **A link is not a yes.** The member links the phone to chat with the bot. A
   yes to nudges is a second act.
 - **A new link starts with no yes.**
+- **A later yes brings no backlog.** With no yes, the loop closes each interrupt
+  and each rule request in the log. My Day still shows them.
+- **A STOP closes the older requests.** A request that the member made before the
+  STOP does not go, because the STOP itself opens the 24-hour window.
 
 **The ways to say it.**
 
@@ -1469,7 +1473,7 @@ Each slice ships dark. The full acceptance list of a slice is on its task.
 | Slice | What | Files | Tier | Accepted when | Fence | Task |
 |---|---|---|---|---|---|---|
 | **WN-0** | This section | This spec | LOW | The docs fences pass | The docs fences | 7151 |
-| **WN-1** | Consent, STOP and START, the app route, and then `REACH_ORGS=*` | `reach/`, `routes/whatsapp_channel/`, one migration that only expands | HIGH | A member with no yes, or with a later stop, gets no nudge. The member's own act still works. With the values of production, the merge sends nothing | `test_reach_consent_r8.py` (new) | 7152 |
+| **WN-1** | Consent, STOP and START, the app route, and then `REACH_ORGS=*` | `reach/`, `routes/whatsapp_channel/`, one migration that only expands | HIGH | A member with no yes, or with a later stop, gets no nudge. The member's own act still works. With the values of production, the merge sends nothing | `test_reach_consent_r8.py`, `test_reach_consent.py` | 7152 |
 | **WN-2** | The settings of §20.4, server half, and the route that removes the member's own phone link | `reach/`, the member routes, `routes/whatsapp_channel/link.py` | HIGH | Reach reads each setting at the plan and at the send. A member removes their own link only, and a removed link gets no nudge. An item that the member already saw sends nothing | R8 with two orgs (new) | 7153 |
 | **WN-3** | Settings → Notifications, and the chat tools | `workbench/control_plane`, `acb_skills`, `chat_parity.py` | STANDARD | Each setting works in the pane. Each one but the phone link works in the chat too (§20.4). The owner approves the preview | `test_chat_parity.py` | 7154 |
 | **WN-4** | The link opens the exact item in the right company. "Remind me later" and "Fewer like this" work | `reach/`, `routes/whatsapp_channel/` | HIGH | An email, a task and an approval open at the item, also for a member of two companies. The link holds no token | New, with the slice | 7155 |
