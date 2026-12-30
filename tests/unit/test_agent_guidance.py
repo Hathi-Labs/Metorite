@@ -271,8 +271,9 @@ def test_flag_off_is_404_for_each_route(monkeypatch: pytest.MonkeyPatch) -> None
         client.get("/agent-guidance/history").status_code,
         client.get(f"/agent-guidance/tasks/{tid}").status_code,
         client.get(f"/agent-guidance/refs?project_ids={tid}").status_code,
+        client.get("/agent-guidance/effective").status_code,
     ]
-    assert answers == [404] * 4
+    assert answers == [404] * 5
     # On, a body of 8,001 characters is 422 before any session opens.
     monkeypatch.setattr(get_settings(), "agent_guidance_orgs", org)
     too_long = client.post("/agent-guidance", json={"project_id": None, "body": "x" * 8001})
@@ -304,12 +305,13 @@ def test_a_member_without_projects_is_refused(monkeypatch: pytest.MonkeyPatch) -
             client.get("/agent-guidance/history").status_code,
             client.get(f"/agent-guidance/tasks/{tid}").status_code,
             client.get(f"/agent-guidance/refs?project_ids={tid}").status_code,
+            client.get("/agent-guidance/effective").status_code,
         ]
 
     monkeypatch.setattr(get_settings(), "agent_guidance_orgs", org)
-    assert _answers() == [403] * 4
+    assert _answers() == [403] * 5
     monkeypatch.setattr(get_settings(), "agent_guidance_orgs", "")
-    assert _answers() == [404] * 4
+    assert _answers() == [404] * 5
 
 def test_the_flag_is_owner_only_in_env_guard() -> None:
     """R7 (SW-31a verify, P2): ``AGENT_GUIDANCE_ORGS`` stays in the owner-only set."""

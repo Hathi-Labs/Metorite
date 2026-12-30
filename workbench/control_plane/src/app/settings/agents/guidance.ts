@@ -1,10 +1,10 @@
 /**
- * Settings → Agents → Guidance, as pure decisions (WS-MCP SW-31b).
+ * Settings → Rules for AI agents, as pure decisions (WS-MCP SW-31b, task 7329).
  *
  * Spec: `project-docs/specs/agent_coordination.md` SW-31. The gateway owns
  * the store and every rule (`gateway/routes/agent_guidance.py`, SW-31a). This
- * file only turns its answers into what the screen shows: the scope list, the
- * counter, the one-line summary of a version, the reason a member cannot
+ * file only turns its answers into what the screen shows: the list of places,
+ * the rules that apply in one place, the examples, the counter, the one-line summary of a version, the reason a member cannot
  * save, and the words of a failed save. The page draws them, and
  * `guidance.test.ts` holds them.
  *
@@ -25,10 +25,79 @@ export const ORG_WRITE_CAPABILITY = "admin:settings:manage";
 /** The value of the org level in the scope picker. A project id is a UUID. */
 export const ORG_SCOPE = "org";
 
-/** One sentence of help: how the guidance reaches an agent. */
-export const HOW_IT_REACHES =
-  "An agent that works a task reads the guidance of its project, its space and the whole organization. " +
-  "The nearest block wins, and guidance never changes which tools an agent calls.";
+/** What a rule does, in one sentence. */
+export const WHAT_A_RULE_IS =
+  "A rule is a short instruction that AI agents read before they work on a task, " +
+  "such as \u201cAsk me before you email a customer\u201d.";
+
+/**
+ * Who reads the rules. The assistant in chat reads them only where the server
+ * says so (`mira` of the effective read), and only about one task.
+ */
+export function whoReads(assistant: string, assistantReads: boolean): string {
+  const agents = "The AI agents that you connect read the rules when they take a task.";
+  const chat = assistantReads ? ` ${assistant} in chat reads them too, when your chat is about one task.` : "";
+  return `${agents}${chat} A rule does not give an agent more access.`;
+}
+
+/** Starting points, in plain words. A click copies one into the box. */
+export const RULE_EXAMPLES: readonly string[] = [
+  "Ask me before you send an email or a message to anyone outside the company.",
+  "Write in plain, short sentences. Explain any word that a customer may not know.",
+  "Write dates like 30 December 2026, and name the currency with every amount.",
+  "When you finish a task, add a short note: what you did and what is left.",
+  "If a task is not clear, ask on the task before you start.",
+  "For code changes: run the tests before you say the work is done.",
+];
+
+/** The box after a click on an example. It adds a new line, and saves nothing. */
+export function addExample(body: string, example: string): string {
+  const start = body.trimEnd();
+  return start ? `${start}\n- ${example}` : `- ${example}`;
+}
+
+/** One rule that applies in a place, as the effective read sends it. */
+export interface RuleBlock {
+  id: string;
+  level: "project" | "space" | "company" | "default";
+  source: { hidden?: boolean; name?: string | null };
+  body: string;
+}
+
+/** The rules of one place, nearest first (`GET /agent-guidance/effective`). */
+export interface EffectiveRules {
+  blocks: RuleBlock[];
+  dropped: number;
+  mira: boolean;
+}
+
+/** Where a rule comes from, in the words of the screen. */
+export function ruleFrom(block: RuleBlock, product: string): string {
+  if (block.level === "default") return `Built into ${product}`;
+  if (block.level === "company") return "Whole company";
+  const kind = block.level === "space" ? "Space" : "Project";
+  if (block.source.hidden) return `A ${kind.toLowerCase()} that you cannot see`;
+  return block.source.name ? `${kind}: ${block.source.name}` : kind;
+}
+
+/** The body of the built-in rules without its own page title. */
+export function withoutTitle(body: string): string {
+  return body.replace(/^\s*#\s+[^\n]*\n+/, "");
+}
+
+export function effectiveReadOf(status: number, body: unknown): EffectiveRules {
+  const b = (body ?? {}) as Partial<EffectiveRules>;
+  if (status >= 200 && status < 300 && Array.isArray(b.blocks)) {
+    return { blocks: b.blocks, dropped: Number(b.dropped) || 0, mira: b.mira === true };
+  }
+  if (status === 404) throw new Error("This project is gone, or you cannot see it now.");
+  throw new Error("Could not load the rules. The connection dropped or the server is busy.");
+}
+
+/** The cache key of the rules of one place. */
+export function effectiveKey(projectId: string | null): string {
+  return projectId ? `agent-guidance/effective?project_id=${projectId}` : "agent-guidance/effective";
+}
 
 export interface ScopeOption {
   /** `ORG_SCOPE` for the whole organization, else the project id. */
@@ -69,7 +138,7 @@ export interface NodeFacts {
  */
 export function scopeOptions(tree: ProjectTree | null | undefined): ScopeOption[] {
   const out: ScopeOption[] = [
-    { value: ORG_SCOPE, label: "Whole organization", depth: 0, projectId: null, archived: false },
+    { value: ORG_SCOPE, label: "Whole company", depth: 0, projectId: null, archived: false },
   ];
   for (const node of tree?.nodes ?? []) {
     out.push({
@@ -129,14 +198,14 @@ export function writeRefusal(a: {
   if (a.projectId === null) {
     return a.canManageOrg
       ? null
-      : "Only an organization admin can change the guidance of the whole organization.";
+      : "Only an admin can change the rules for the whole company.";
   }
   if (!a.node) return a.nodeFailed ? "Could not check who can change this project. Try again." : null;
   if (a.node.archived_at || a.node.status === "archived") {
-    return "This project is archived, so its guidance cannot change.";
+    return "This project is archived, so its rules cannot change.";
   }
   if (a.node.can_write_grants === false) {
-    return "Only the project lead or a project admin can change the guidance of this project.";
+    return "Only the project lead or a project admin can change the rules of this project.";
   }
   return null;
 }
@@ -153,18 +222,18 @@ export function isTurnedOff(status: number, detail: unknown): boolean {
 export function saveFailure(status: number, detail: unknown, length = 0): string {
   const said = typeof detail === "string" && detail.trim() ? detail.trim() : "";
   if (isTurnedOff(status, detail)) {
-    return "Agent guidance is not turned on for this organization, so the text was not saved.";
+    return "Rules for AI agents are not turned on for your company, so the text was not saved.";
   }
-  if (status === 403) return said || "You cannot change the guidance of this scope.";
+  if (status === 403) return said || "You cannot change these rules.";
   if (status === 404) return "This project is gone, or you cannot see it now. The text was not saved.";
-  if (status === 409) return said || "The guidance could not be saved. Try again.";
+  if (status === 409) return said || "The rule could not be saved. Try again.";
   if (status === 422) {
     if (said) return said;
     return length > GUIDANCE_MAX
-      ? `The guidance is longer than ${GUIDANCE_MAX.toLocaleString("en-US")} characters. Make it shorter, then save.`
+      ? `The text is longer than ${GUIDANCE_MAX.toLocaleString("en-US")} characters. Make it shorter, then save.`
       : "The server did not accept this text. Remove any unusual characters, then save.";
   }
-  return "Could not save the guidance. The connection dropped or the server is busy. Try again.";
+  return "Could not save the rule. The connection dropped or the server is busy. Try again.";
 }
 
 /**
@@ -179,8 +248,8 @@ export function historyReadOf(status: number, body: unknown): GuidanceRead {
   }
   if (isTurnedOff(status, b.detail)) return { kind: "off" };
   if (status === 404) throw new Error("This project is gone, or you cannot see it now.");
-  if (status === 403) throw new Error("You cannot open agent guidance. It needs access to Projects.");
-  throw new Error("Could not load the guidance. The connection dropped or the server is busy.");
+  if (status === 403) throw new Error("You cannot open these rules. It needs access to Projects.");
+  throw new Error("Could not load the rules. The connection dropped or the server is busy.");
 }
 
 // ── The editor, as one reducer ──────────────────────────────────────────────

@@ -10,7 +10,7 @@ task gets the blocks that apply, **nearest first**: the task's project, each
 parent up to the space, then the org. The server does not merge the text. The
 nearest block wins on a conflict, and the instructions of the MCP edge say so.
 
-Four routes, all dark behind ``AGENT_GUIDANCE_ORGS`` (404 while the org is
+Five routes, all dark behind ``AGENT_GUIDANCE_ORGS`` (404 while the org is
 not listed). The router checks the flag first, then ``feature:projects``
 (``require_feature_router("projects")``, as the Projects router does):
 
@@ -23,6 +23,10 @@ not listed). The router checks the flag first, then ``feature:projects``
   This is the route of the MCP edge (``get_task_context`` and ``claim_task``).
   Its body is :func:`read_task_guidance`, the ONE reader. The chat calls the
   same function for the task in focus (MEM-11, behind ``CHAT_GUIDANCE_ORGS``).
+* ``GET /agent-guidance/effective`` — the blocks of a task in one project, or
+  of no project (``project_id`` absent), for the Settings screen "Rules for AI
+  agents" (task 7329). :func:`read_place_guidance`, the same walk as the task
+  read. ``mira`` says if the chat reads the rules for this org.
 * ``GET /agent-guidance/refs`` — for ``my_work``: the id and version of the
   nearest block for each of up to 25 projects (``project_ids``, one comma
   list). No body. A project that the caller cannot see gets null, the same
@@ -330,14 +334,14 @@ def cut_to_answer(blocks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], i
     return kept, len(blocks) - len(kept)
 
 
-async def blocks_for_project(db: Any, vis: Any, project_id: str) -> tuple[list[dict[str, Any]], int]:
+async def blocks_for_project(
+    db: Any, vis: Any, project_id: str | None,
+) -> tuple[list[dict[str, Any]], int]:
     """The blocks that apply to a task in *project_id*, nearest first, and the
-    number dropped by the cap of the answer."""
-    chain = (await project_chains(db, [project_id])).get(project_id, [])
+    number dropped by the cap of the answer. ``None`` is no project: the org
+    block and the default."""
+    chain = (await project_chains(db, [project_id])).get(project_id, []) if project_id else []
     ids = [str(r.id) for r in chain]
-    if not ids:
-        floor = default_block(current_tenant())
-        return cut_to_answer([floor] if floor else [])
     seen = await _visible_ids(db, vis, ids)
     latest = await _latest(db, ids)
     blocks: list[dict[str, Any]] = []
@@ -392,6 +396,36 @@ async def read_task_guidance(db: Any, user: UserContext, task_id: str) -> dict[s
     task = await load_visible_task(db, vis, task_id)
     blocks, dropped = await blocks_for_project(db, vis, str(task.project_id))
     return {"blocks": blocks, "dropped": dropped}
+
+
+async def read_place_guidance(
+    db: Any, user: UserContext, project_id: str | None,
+) -> dict[str, Any]:
+    """:func:`read_task_guidance` for a place with no task (task 7329).
+
+    It gives what an agent gets on a task in *project_id*, or, with ``None``,
+    what the whole organization sends to each task. The same walk
+    (:func:`blocks_for_project`), so the order, the hidden sources and the cap
+    are the same. A project that the member cannot see raises the 404 of
+    ``load_visible_project``. Fence: ``tests/unit/test_agent_guidance_r8.py``.
+    """
+    vis = await resolve_visibility(db, user)
+    if project_id is not None:
+        await load_visible_project(db, vis, project_id)
+    blocks, dropped = await blocks_for_project(db, vis, project_id)
+    return {"blocks": blocks, "dropped": dropped}
+
+
+def chat_reads_rules(organization_id: str | None) -> bool:
+    """True when Mira gets the rules of a task in this org.
+
+    The three switches of ``orchestrator.chat_guidance``: the guidance, the
+    chat read, and the task in focus (``CHAT_FOCUS_ORGS``). The screen says
+    that Mira reads the rules only when this is True."""
+    from acb_skills.chat_focus import focus_on
+
+    return (guidance_allowed(organization_id) and chat_guidance_allowed(organization_id)
+            and focus_on(organization_id))
 
 
 # ── The routes ──────────────────────────────────────────────────────────────
@@ -496,6 +530,20 @@ async def task_guidance(
     tid = _uuid_or_404(task_id, "Task")
     async with _tenant_session() as db:
         return await read_task_guidance(db, user, tid)
+
+
+@router.get("/effective")
+async def effective_guidance(
+    project_id: str | None = Query(default=None),
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The rules that an agent gets in one place, nearest first. No
+    ``project_id`` is the whole organization. 404 for a project the caller
+    cannot see."""
+    pid = _uuid_or_404(project_id, "Project") if project_id else None
+    async with _tenant_session() as db:
+        answer = await read_place_guidance(db, user, pid)
+    return {**answer, "mira": chat_reads_rules(getattr(user, "organization_id", None))}
 
 
 @router.get("/refs")
