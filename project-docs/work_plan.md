@@ -7643,6 +7643,16 @@ The owner asked for it in chat on 2026-12-29. Owning spec: `specs/proactive_agen
 4. **The quote comes first.** It waits for task 7089 and not for the company model. The RFQ and the purchase order wait for their app and for ONT-4d.
 
 **Fence.** Advisory until PW-4 builds `test_document_offers.py`. **Re-check this number at merge.**
+### D287 — Quotes and invoices move from Odoo to Metorite, one step at a time (DECIDED, owner, 2026-12-29)
+
+Asked and answered in chat on 2026-12-29. Task 7188. Plan: `research/odoo_sales_2026-12.md`. Owning specs: `specs/crm_complete.md` §16 and `specs/crm_connectors.md` §9.
+
+1. **The split is approved.** Build the path from quote to invoice. Hold commissions, service contracts, milestone billing and credit limits for later. Leave out the web shop, marketplaces, loyalty, gift cards, rental and combos.
+2. **Odoo is a system to leave, as Zoho CRM is.** Quotes move as soon as they pass the test. Orders and invoices move on 1 April 2027. Until then, Odoo keeps them.
+3. **One owner for each company.** Odoo and Metorite never both make quotes or invoices.
+4. **Not decided.** The accounts, the GST returns, the e-invoice number and the stock. `specs/operations_apps.md` still says no statutory accounting and no filing.
+
+**Fence.** Advisory until ODO-3 builds the switch and its test. `tests/unit/test_decision_ids.py` fails when two D287 entries merge. **Re-check this number at merge.**
 
 ## 4. Single-owner registry (who owns duplicated work)
 

@@ -5848,6 +5848,24 @@ class PackRun:
         return tuple(slug for slug in self._spare(incoming, settled=True)
                      if self.flight.get(slug, 0) > 0)
 
+    @contextlib.contextmanager
+    def expects(self, slugs: Iterable[str]) -> Iterator[None]:
+        """Task 6983. Hold the packs *slugs* in the run during a load that comes
+        just before their calls start. Each reads as a pack with a call in flight
+        (:func:`pack_tool_runs`), so :meth:`spare` never gives it. The marks go
+        at the end, and the calls then make their own."""
+        packs = {str(slug) for slug in slugs if slug}
+        fresh = packs - self.ran
+        self.ran.update(packs)
+        for slug in packs:
+            self.flight[slug] = self.flight.get(slug, 0) + 1
+        try:
+            yield
+        finally:
+            for slug in packs:
+                self.flight[slug] = max(self.flight.get(slug, 0) - 1, 0)
+            self.ran.difference_update(fresh)
+
     def can_leave(self, slug: str) -> bool:
         """True when pack *slug* of :meth:`spare` may still leave, after an
         await. Orders 1 to 3 keep the test of :attr:`ran`: a tool that started
