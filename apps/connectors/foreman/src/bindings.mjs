@@ -6,7 +6,7 @@
  */
 import path from 'node:path';
 import { redact, savedOrganization, savedProject } from './connection.mjs';
-import { realFolder } from './safety.mjs';
+import { HIDDEN, realFolder } from './safety.mjs';
 import { allowFolder, allowedFolders, bindings, clearOfForeman, commandFolders, ownProject, sameFolder, saveBindings, withLock } from './store.mjs';
 import { uuid } from './watch.mjs';
 import { LABEL_OK, WIRE } from './forge.mjs';
@@ -44,7 +44,7 @@ export function oneProject(folder) {
 /** The real path, for a question to the person. A name with a hidden character or a line break could change the words around it. @param {string} folder */
 export function folderToShow(folder) {
   const real = realFolder(folder);
-  if (/[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}]|\p{Zs}{3}/u.test(real)) throw new Error('The path of that folder holds a hidden character or a row of spaces, so Foreman cannot show it to you safely. Nothing changed. Give the folder another name.');
+  if (real.search(HIDDEN) >= 0) throw new Error('The path of that folder holds a hidden character or a row of spaces, so Foreman cannot show it to you safely. Nothing changed. Give the folder another name.');
   return real;
 }
 

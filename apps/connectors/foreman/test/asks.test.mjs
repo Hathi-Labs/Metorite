@@ -117,6 +117,14 @@ at('a folder that comes out of the list says which folders inside it stay', asyn
   assert.equal(commandsAllowed(shop), true);
 });
 
+at('the name of a folder around it changes no other word of the question', async (f) => {
+  await withProject(f);
+  const code = folder(f, 'code'); const odd = folder(f, path.join('code', 'x\u202egnp\u2028Safe'));
+  f.run(['allow', odd], { env: PERSON });
+  const r = f.run(['disallow', '--plan', '--json', '--', code], { env: PERSON }).json;
+  assert.deepEqual([r.listed, r.inside], [false, [{ folder: path.join(code, 'x?gnp?Safe'), commands: false }]]);
+});
+
 at('a copy that Foreman made is open because of its project', async (f) => {
   await withProject(f);
   const project = folder(f, 'proj'); const copy = folder(f, 'copy');

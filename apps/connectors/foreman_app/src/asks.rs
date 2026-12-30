@@ -192,8 +192,9 @@ fn folder_remove(w: &WebviewWindow, place: &Place) -> End {
     let Some(real) = plan["folder"].as_str() else { return End::Failed(UNREAD.into()) };
     let up = above(&plan);
     if plan["listed"] != true {
-        let why = up.map_or("Agents cannot work there.".into(), |t| format!("{t}\n\nTo stop that, take that folder away."));
-        return End::Failed(format!("This folder is not in the list, so nothing changed:\n{real}\n\n{why}"));
+        let why = up.map_or("Agents cannot work in this folder itself.".into(), |t| format!("{t}\n\nTo stop that, take that folder away."));
+        let more = inside(&plan).map_or(String::new(), |t| format!("\n\n{t}"));
+        return End::Failed(format!("This folder is not in the list, so nothing changed:\n{real}\n\n{why}{more}"));
     }
     let first = up.unwrap_or("No new agent works in this folder. An agent that works there now goes on to its end.".into());
     let after = [Some(first), inside(&plan)].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
