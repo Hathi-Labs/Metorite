@@ -103,10 +103,11 @@ DEADLINE_S = 20.0
 MAX_CHILDREN = 3
 MAX_PER_ORG = 1
 #: How long a call waits for a slot, and how many calls of one company wait.
-SLOT_WAIT_S = 6.0
+SLOT_WAIT_S = 15.0
 MAX_WAITERS_PER_ORG = 4
 _SLOT_POLL_S = 0.05
-#: The checks of one save or publish, and the time in which a new one can start.
+#: The most checks of one save or publish, and their time with each wait. The proxy of
+#: the page gives up at 60 s.
 MAX_ROUNDS = 8
 REPLAY_S = 45.0
 #: The bytes of one answer: a manifest, and the paths of the files.
@@ -201,9 +202,7 @@ async def replay[T](call: Callable[[], Awaitable[T]], org: str | None) -> T:
                 return await call()
             except NeedsCheck as need:
                 job = need.job
-            if time.monotonic() >= ends:
-                break
-            outcomes[job.key] = await _run(job, org)
+            outcomes[job.key] = await _run(job, org, ends)
         _log.warning("studio.app_check_rounds", org=org)
         raise CheckStopped("timeout")
     finally:
@@ -294,14 +293,14 @@ class _Held:
 _SLOTS = _Slots()
 
 
-async def _take_slot(org: str | None) -> _Held:
+async def _take_slot(org: str | None, until: float) -> _Held:
     if not org:
         _log.error("studio.app_check_no_tenant")  # a gap in the plumbing, never a guess
         raise CheckStopped("unavailable")
     number = _SLOTS.enter(org)
     if number is None:
         raise CheckStopped("busy")
-    ends = time.monotonic() + SLOT_WAIT_S
+    ends = min(until, time.monotonic() + SLOT_WAIT_S)
     try:
         while (held := _SLOTS.take(number)) is None:
             if time.monotonic() >= ends:
@@ -362,28 +361,34 @@ def _outcome(job: Job, answer: _Answer, code: int | None) -> dict[str, Any] | st
     return item
 
 
-def _child(job: Job, held: _Held, running: Any) -> dict[str, Any] | str:
+def _child(job: Job, held: _Held, running: Any, until: float) -> dict[str, Any] | str:
     """Run the child of *job*. It blocks, so it runs on :data:`_POOL`."""
     attachment_ocr._note_unconfined()
     answer: Any = _Answer()
+    limit = max(0.0, min(DEADLINE_S, until - time.monotonic()))
     got = attachment_ocr._run_blocking(
-        _argv(job.step), job.payload, DEADLINE_S, held, running, answer)  # type: ignore[arg-type]
+        _argv(job.step), job.payload, limit, held, running, answer)  # type: ignore[arg-type]
     if isinstance(got, str):
         return "unavailable"
-    return _outcome(job, answer, getattr(running._proc, "returncode", None))
+    code = getattr(running._proc, "returncode", None)
+    found = _outcome(job, answer, code)
+    if found == "crash":  # no text of the child, because it can hold a part of the app
+        _log.warning("studio.app_check_child", step=job.step, code=code,
+                     answer_bytes=len(answer.raw), flooded=answer.flooded)
+    return found
 
 
-async def _run(job: Job, org: str | None) -> dict[str, Any]:
+async def _run(job: Job, org: str | None, until: float) -> dict[str, Any]:
     """The outcome of *job* in a child, after a slot. One log line, with no content."""
     started = time.monotonic()
     waited: float | None = None
     result = "cancelled"
     try:
-        held = await _take_slot(org)
+        held = await _take_slot(org, until)
         waited = time.monotonic() - started
         running = attachment_ocr._Running()
         work = asyncio.get_running_loop().run_in_executor(
-            _POOL, _child, job, held, running)
+            _POOL, _child, job, held, running, until)
         try:
             found = await asyncio.shield(work)
         except asyncio.CancelledError:

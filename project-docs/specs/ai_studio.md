@@ -3029,8 +3029,8 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | Memory and CPU time of one check | 512 MiB and 12 s, on Linux |
 | Deadline of one check | 20 s, and then the gateway kills the child |
 | Checks at the same time | 1 for each organization, and 3 for the box |
-| Wait for a slot | 6 s, with at most 4 waiting checks for each organization |
-| All checks of one save or publish | 45 s. No new check starts after it |
+| Wait for a slot | 15 s, with at most 4 waiting checks for each organization |
+| All checks of one save or publish | 45 s, with each wait for a slot |
 | One write | 5 s of wait for a lock, and 30 s for a statement |
 
 1. A small app stays in the gateway process, in a thread pool of the Studio checks only.

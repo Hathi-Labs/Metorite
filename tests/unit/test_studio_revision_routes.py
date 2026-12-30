@@ -124,7 +124,11 @@ def w(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def _audit(**kw: Any) -> None:
         world.log.append(("audit", kw))
 
+    async def _no_bounds(_db: Any) -> None:
+        """STU-ISO-1. The fake session takes no statement."""
+
     monkeypatch.setattr(packages, "_tenant_session", _session)
+    monkeypatch.setattr(store, "bound_writes", _no_bounds)
     monkeypatch.setattr(store, "get_package", _get_package)
     monkeypatch.setattr(store, "list_revisions", _list)
     monkeypatch.setattr(store, "get_revision", _get)

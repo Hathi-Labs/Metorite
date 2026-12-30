@@ -103,7 +103,6 @@ from acb_common.card_body import (
     is_cut,
     one_line,
 )
-from acb_common.db import current_tenant
 from acb_common.door_values import KEY_RE, compact_json, door_value
 from acb_common.gateway_path import gateway_path
 from acb_common.paging import bounds, first_names, page_line, paged
@@ -4993,8 +4992,7 @@ async def _structure_problem(manifest: dict[str, Any],
     (``studio_child``). No session is open here."""
     targets = held_targets(stored) if held is None else held
     try:
-        errors = await studio_child.replay(
-            lambda: studio_child.structure(manifest, catalog, targets), current_tenant())
+        errors = await studio_child.apart(studio_child.structure)(manifest, catalog, targets)
     except studio_child.CheckStopped as exc:
         return _refusal(str(exc), status=exc.status, code=exc.code)
     return _route_422(_errors(errors)) if errors else None

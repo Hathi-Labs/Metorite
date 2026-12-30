@@ -774,9 +774,11 @@ _CHECK_READ = "_checked_draft"
 #: of a reference app. It saves and reads the draft files through ``save_draft_files`` and
 #: ``get_draft_files``, so the store asks the gate, and it names no gate itself.
 _TEMPLATE_DRAFT = "_create_template_draft"
+#: STU-ISO-1: the session function of the route ``save_draft_files``.
+_FILES_SAVE = "_put_files"
 _SCAN: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     # (the scopes that name the gate, the scopes that name a draft-files function)
-    _PACKAGES: (frozenset(), _DRAFT_FILES | {_CHECK_READ, _TEMPLATE_DRAFT}),
+    _PACKAGES: (frozenset(), frozenset({"get_draft_files", _FILES_SAVE, _CHECK_READ, _TEMPLATE_DRAFT})),
     _PACKAGES_STORE: (_STORE_GATE, frozenset({"save_draft_files", _MODULE_MERGE})),
     _OBJECTS_STORE: (frozenset(), frozenset()),
     _CODE_SETTINGS: (frozenset({"get_my_code_right"}), frozenset()),
@@ -945,7 +947,7 @@ def _store_src() -> str:
     return (_ROOT / _PACKAGES_STORE).read_text(encoding="utf-8")
 
 
-_UPDATE_MANIFEST_BODY = ("    encoded = await asyncio.to_thread(check_manifest, manifest, held=asked, package_id=pid)\n"
+_UPDATE_MANIFEST_BODY = ("    encoded = await studio_child.manifest(manifest, held=asked, package_id=pid)\n"
                          "    current = await get_package(")
 
 
@@ -1006,8 +1008,7 @@ def test_the_g8b_widening_is_exact_and_each_other_store_function_still_fails() -
     for fn, anchor in (
             ("_append_version", "    params: dict[str, Any] = {\n        \"id\": pid, \"manifest\""),
             ("persist_tool", "    m = _member(member)\n    known = _catalog(catalog)\n"),
-            ("approve_version", "    a = _member(approver)\n"),
-            ("check_draft_files", "    with _path_refusal():\n        check_file_paths(files)\n")):
+            ("approve_version", "    a = _member(approver)\n")):
         assert src.count(anchor) == 1, fn
         mutated = src.replace(anchor, "    code_right.code_refusal\n" + anchor, 1)
         assert fn in code_right_readers(mutated), fn

@@ -585,7 +585,6 @@ from gateway.studio import packages_admin_list as admin_list
 from gateway.studio import packages_store as store
 from gateway.studio import screen_imports as screen_import_check
 from gateway.studio.access import members_holding_studio
-from sqlalchemy.exc import DBAPIError
 
 __all__ = ["ADMIN_RIGHT", "COUNTS_CHANGED", "DELETE_BUDGET_SECONDS", "DRAFT_CHANGED",
            "FILES_UNNAMED", "MAX_BODY_BYTES", "MAX_DELETE_BODY_BYTES", "MAX_PACKAGES_PER_MEMBER", "MAX_PROBLEMS",
@@ -906,7 +905,7 @@ async def write_session() -> AsyncIterator[Any]:
         async with _tenant_session() as db:
             await store.bound_writes(db)
             yield db
-    except DBAPIError as exc:
+    except Exception as exc:
         if not store.past_bound(exc):
             raise
         raise HTTPException(
@@ -2619,7 +2618,9 @@ async def _land(db: Any, user: UserContext, pid: str, version: store.PackageVers
     await _keep_install(db, user, pid, version, origin)
     await _move_installs(db, user, pid, version, moves)
     rows = await objects_store.list_objects(db, pid)
-    answer = {"version": _version_out(version), "objects": [_object_out(o) for o in rows],
+    # 3,000 fields take 0.1 s, so a thread writes them (STU-ISO-1).
+    listed = await asyncio.to_thread(lambda: [_object_out(o) for o in rows])
+    answer = {"version": _version_out(version), "objects": listed,
               "sync": {**_sync_out(result), **await _newly_given(
                   db, user, pid, live_version, version, behind, levels)},
               **({"created": True, **await _reach_out(db, user, pid, version.version)}
@@ -3394,8 +3395,9 @@ async def revert_draft_revision(
             "errors": [{"path": "?based_on", "message": NO_BASED_ON}]})
     expected = _based_on(based_on, "?based_on")
     files_expected = _based_on(files_based_on, "?files_based_on")
+    held = await _studio_held(user)
     package, revision = await _reverted(user, pid, number, expected, files_expected,
-                                        await _studio_held(user))
+                                        held)
     await record_app_audit_bound(
         app_id=pid, user_email=user.email, kind="action",
         detail={"op": "package.revert", "restores": number, "revision": revision.seq,

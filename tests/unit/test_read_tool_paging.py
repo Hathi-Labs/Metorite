@@ -309,9 +309,9 @@ ALLOWED: dict[str, str] = {
         "Text, not rows: one action id cut to 80 characters, as the 422 of the skill route quotes it.",
     "packages/acb_skills/acb_skills/studio_tools.py::_object_names::names[:RECORD_ACTIONS_LINE_MAX]":
         "No row is lost: the text keeps the count, and ends with 'and N more' for the names it cuts (STU-BETA-2).",
-    "packages/acb_skills/acb_skills/studio_tools.py::with_record_actions::name[:48 - len(tail)]":
+    "packages/acb_skills/acb_skills/studio_record_actions.py::with_record_actions::name[:48 - len(tail)]":
         "Text, not rows: one object name cut so that the action id fits the 48-character limit of the manifest (STU-BETA-2).",
-    "packages/acb_skills/acb_skills/studio_tools.py::with_record_actions::base[:48 - len(str(n))]":
+    "packages/acb_skills/acb_skills/studio_record_actions.py::with_record_actions::base[:48 - len(str(n))]":
         "Text, not rows: one action id cut so that it fits the limit with its number (STU-BETA-2).",
     "packages/acb_skills/acb_skills/studio_tools.py::_delete_rows::tables[:MAX_DELETE_CARD_TABLES]":
         "No row is lost: the delete card names ten tables, counts the other tables in 'and N more "

@@ -2826,6 +2826,11 @@ def _canonical(value: Any) -> Any:
     return value
 
 
+def _sorted_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                      default=repr)
+
+
 def manifest_hash(manifest: Any) -> str:
     """The SHA-256 of the canonical JSON of *manifest*: sorted keys, no space,
     each zero float as ``0.0``, UTF-8. Pure, and it never raises (STU-G1c).
@@ -2853,8 +2858,9 @@ def manifest_hash(manifest: Any) -> str:
     (``packages_store._same_pictures``)."""
     if isinstance(manifest, dict) and ("logo" in manifest or "assets" in manifest):
         manifest = {k: v for k, v in manifest.items() if k not in ("logo", "assets")}
-    text = json.dumps(_canonical(manifest), sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False, default=repr)
+    text = _sorted_json(manifest)
+    if "-0.0" in text:  # only then can a zero have a sign, and the walk is slow (STU-ISO-1)
+        text = _sorted_json(_canonical(manifest))
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 

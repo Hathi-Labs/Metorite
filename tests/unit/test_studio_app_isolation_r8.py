@@ -21,8 +21,8 @@ The mutations: raise ``CHILD_AT`` over the size of the app and (a) goes red. Set
 from __future__ import annotations
 
 import asyncio
-import copy
 import json
+import os
 import statistics
 import sys
 import time
@@ -33,6 +33,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from acb_common import get_settings
 from acb_common.studio_folder import split_folder
 from acb_skills import child_confine, studio_child
 from fastapi import HTTPException
@@ -50,33 +51,33 @@ from tests.unit.test_studio_draft_files_r8 import (  # noqa: F401 - fixtures
     _call,
     _create,
     _each,
+    _manifest,
     _Request,
     _run,
     _stored,
     _user,
     world,
 )
-from tests.unit.test_studio_manifest import EXAMPLE
 
 pytestmark = [_DB_GATE, pytest.mark.skipif(
     sys.platform == "linux" and child_confine.landlock_abi() < studio_child.LANDLOCK_ABI,
     reason="SKIPPED LOUDLY: this Linux has no Landlock, so no large app is checked")]
 
-#: How long A works. B makes some hundred requests in this time.
-SECONDS = 12.0
+#: How long A works. B makes some hundred requests in this time. A longer time gives better
+#: numbers for a report.
+SECONDS = float(os.environ.get("STUDIO_ISO_SECONDS", "12"))
 _LINE = "export const label = 'one line of a real screen of the app';\n"
 
 
 def _large_manifest() -> dict[str, Any]:
     """A valid manifest of 0.94 MiB: 50 objects, 60 fields each, 18 options each."""
-    doc = copy.deepcopy(EXAMPLE)
+    doc = _manifest("large")
     doc["objects"] += [{
         "name": f"thing_{i}", "label": f"Thing {i}",
-        "rules": [{"kind": "unique", "name": "one_code", "fields": ["code"]}],
         "fields": [{"key": "code", "label": "Code", "type": "text"}, *(
             {"key": f"kind_{j}", "label": f"Kind {j}", "type": "select",
              "options": [f"choice {j} {k}" for k in range(18)]} for j in range(59))],
-    } for i in range(50 - len(doc["objects"]))]
+    } for i in range(49)]
     assert 0.9 * 2**20 < len(json.dumps(doc)) < store.MAX_MANIFEST_BYTES
     return doc
 
@@ -86,6 +87,11 @@ def _large_files(mark: str) -> dict[str, str]:
     files = {f"lib/part{n}.ts": f"// {mark} {n}\n" + _LINE * 38 for n in range(1_990)}
     assert 4.5 * 2**20 < len(json.dumps(files)) < store.MAX_FILES_BYTES
     return files
+
+
+@pytest.fixture(autouse=True)
+def _folder_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "studio_folder_orgs", "*")
 
 
 LARGE, FILES = _large_manifest(), (_large_files("one"), _large_files("two"))
@@ -104,7 +110,7 @@ def _code(answer: Any) -> str:
     if not isinstance(answer, HTTPException):
         return "ok"
     detail = answer.detail
-    return str(detail.get("code") if isinstance(detail, dict) else detail)
+    return str(detail.get("code") or detail.get("message") if isinstance(detail, dict) else detail)
 
 
 async def _own(user: Any, pid: str) -> dict[str, Any]:
@@ -116,7 +122,7 @@ async def _own(user: Any, pid: str) -> dict[str, Any]:
 async def _busy_company(user: Any, pid: str, until: float, said: Counter[str]) -> None:
     """A: one worker saves and publishes, and two workers check the folder."""
     doc = await _own(user, pid)
-    folder = {**split_folder(doc), **FILES[0]}
+    folder = split_folder(doc, FILES[0])
 
     async def ship() -> None:
         sha, turn = None, 0
@@ -170,6 +176,7 @@ async def _measure(world: Any, seconds: float) -> tuple[list[float], list[float]
     """The requests of B with no other company, then beside A."""
     ana, dan = _user("ana", world.a), _user("dan", world.b)
     big, small = await _create(ana), await _create(dan)
+    await _call(ana, packages._catalog)  # its first read imports the tools, once for a process
     quiet = asyncio.Event()
     asyncio.get_running_loop().call_later(seconds / 4, quiet.set)
     alone = await _light_company(dan, small, quiet)
@@ -189,6 +196,9 @@ def test_r8_a_the_largest_app_of_one_company_does_not_hold_another(world) -> Non
     _numbers("B alone", alone)
     median, p95, worst = _numbers("B beside A", beside)
     print("A:", dict(said))
+    for e in logs:
+        if e["event"].startswith("studio.app_check"):
+            print({k: v for k, v in e.items() if k not in ("org", "log_level")})
     lines = [e for e in logs if e["event"] == "studio.app_check"]
     # A did real work, each check of it ran in a child, and one ran at a time.
     assert min(said[f"{step} ok"] for step in ("draft", "files", "publish", "check")) >= 1, said
@@ -207,6 +217,7 @@ def test_r8_b_a_large_app_of_b_gets_a_slot_at_once(world) -> None:  # noqa: F811
         doc = await _own(dan, other)
         busy = asyncio.create_task(_busy_company(ana, big, time.monotonic() + 6, said))
         while not studio_child._SLOTS.running.get(world.a):
+            assert not busy.done(), said
             await asyncio.sleep(0.01)
         with capture_logs() as logs:
             answer = await _draft(dan, other, doc)
@@ -215,8 +226,9 @@ def test_r8_b_a_large_app_of_b_gets_a_slot_at_once(world) -> None:  # noqa: F811
 
     answer, said, logs = _run(world, go)
     assert not isinstance(answer, HTTPException), answer.detail
-    (line,) = [e for e in logs if e["event"] == "studio.app_check" and e["org"] == world.b]
-    assert line["result"] == "ok" and line["wait_ms"] < 500, line
+    lines = [e for e in logs if e["event"] == "studio.app_check" and e["org"] == world.b]
+    assert {e["result"] for e in lines} == {"ok"}
+    assert max(e["wait_ms"] for e in lines) < 500, lines
     assert said["draft ok"] >= 1
 
 

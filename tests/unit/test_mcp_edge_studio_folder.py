@@ -484,7 +484,7 @@ async def test_a_check_writes_nothing(edge):
 
 def test_the_check_routes_write_nothing():
     """Rule 1, the gateway half. The two check routes and their code-right
-    read call no store write. ``check_folder`` opens a session only to read
+    read call no store write. ``_checked_folder`` opens a session only to read
     the code right (review P2b)."""
     from gateway.routes.studio import packages
     from gateway.studio import packages_store
@@ -492,10 +492,11 @@ def test_the_check_routes_write_nothing():
     writes = ("save_draft_tree", "create_package", "update_manifest", "save_draft_files",
               "publish_version", "_create_checked")
     for fn in (packages.check_draft_tree, packages.check_folder, packages._code_problems,
+               packages._checked_tree, packages._checked_folder,
                packages_store.tree_code_refusal):
         src = inspect.getsource(fn)
         assert not any(f"{name}(" in src for name in writes), fn.__name__
-    folder_src = inspect.getsource(packages.check_folder)
+    folder_src = inspect.getsource(packages._checked_folder)
     assert folder_src.count("_tenant_session()") == 1
     assert "if not problems and files:" in folder_src
 

@@ -617,6 +617,10 @@ def _read_blocking(stdout: Any, stream: _Stream) -> None:
             return
 
 
+#: The time between the end of the stdout of a child and its own end.
+_END_GRACE_S = 1.0
+
+
 def _run_blocking(
     argv: list[str], data: bytes | Path, timeout: float, held: _Held, running: _Running,
     stream: _Stream,
@@ -652,6 +656,10 @@ def _run_blocking(
         feeder.start()
         try:
             _read_blocking(proc.stdout, stream)
+            # The pipe closes before the child is gone. A kill in between would
+            # turn a clean end into a crash (STU-ISO-1), so the end gets a moment.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=_END_GRACE_S)
         finally:
             timer.cancel()
             if proc.poll() is None:
