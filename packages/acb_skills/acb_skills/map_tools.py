@@ -78,6 +78,7 @@ from typing import Any
 
 import httpx
 from acb_common import get_logger
+from acb_common.gateway_path import gateway_path
 
 from acb_skills.ask_tools import clip_words
 from acb_skills.hidden_text import strip_hidden
@@ -901,7 +902,7 @@ async def _post_maps(path: str, body: dict[str, Any], *, event: str, timeout: fl
     try:
         headers = crm_tools._headers()
         async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.request("POST", f"{crm_tools._gateway_url()}{path}",
+            resp = await client.request("POST", f"{crm_tools._gateway_url()}{gateway_path(path)}",
                                         headers=headers, json=body)
     except crm_tools._Refused as exc:
         _log.info(event, code="shared_room")

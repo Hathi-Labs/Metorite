@@ -424,7 +424,7 @@ class TestThePageCap:
         answers inside the wait of read_email_attachment, with 5 s left for
         the query, Redis and the reply."""
         src = (REPO / "apps/agents/agent-email-assistant/agents.py").read_text(encoding="utf-8")
-        found = re.search(r'/email/attachments/\{aid\}/text", timeout=([0-9.]+)', src)
+        found = re.search(r'/email/attachments/\{path_id\(aid\)\}/text", timeout=([0-9.]+)', src)
         assert found, "read_email_attachment no longer names its wait for the text route"
         wait = float(found.group(1))
         assert wait - 5 >= route.TEXT_ROUTE_BUDGET_S, (route.TEXT_ROUTE_BUDGET_S, wait)

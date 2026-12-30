@@ -534,7 +534,7 @@ def test_r8_the_table_holds_no_text_and_the_migration_runs_twice(w) -> None:
     assert columns == {
         "organization_id": "uuid", "object_id": "uuid", "record_id": "uuid", "field_key": "text",
         "content_md5": "text", "embedding": "vector", "embedded_at": "timestamptz",
-        "failures": "int2", "failed_at": "timestamptz"}
+        "failures": "int2", "failed_at": "timestamptz", "bits": "bit"}  # 885, computed from the vector
     assert tuple(rls) == (True, True)
     assert _keys(w) == ALL
 

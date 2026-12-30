@@ -4,7 +4,7 @@ Spec: ``project-docs/specs/project_management_app.md`` §13.3 and §13.6 row
 SP-8. Migration: the file that creates ``pm_epic_contracts``.
 
 THE one writer of ``pm_epic_contracts``. An epic carries one contract: the
-outcome, 3 to 7 acceptance checks, what is out of scope, the risk tier, the
+outcome, 0 to 7 acceptance checks, what is out of scope, the risk tier, the
 appetite in credits and in review hours, the workstream and the spec link.
 
     GET /projects/tasks/{task_id}/epic-contract   the contract, or null
@@ -23,9 +23,15 @@ cleared. The MCP block of ``update_task`` and the chat tool
 ``set_epic_contract`` send the whole contract too. So a writer reads the
 contract first and sends back each part that it keeps.
 
-**The rules, in code (§13.3).** Each save holds 3 to 7 checks. No draft with
-fewer checks is stored: the chat card holds a draft until the member
-approves. Each check has a text of 1 to :data:`MAX_CHECK_CHARS` characters.
+**``acceptance`` is the one part that a save must name (EM-1).** An empty list
+means "no checks", and it clears the saved ones. A list that is left out, or
+``null``, is refused (:data:`ACCEPTANCE_REQUIRED_DETAIL`). The checks hold the
+ticks and the evidence of other people, so a short body never deletes them in
+silence.
+
+**The rules, in code (§13.3).** Each save holds 0 to 7 checks (EM-1, D285): an
+outcome with no check is a contract. The chat drafts 3, and the member may keep
+fewer or none. Each check has a text of 1 to :data:`MAX_CHECK_CHARS` characters.
 A check without an ``id`` gets one from its text, so a save of the same text
 keeps the same id. Two checks with one id are refused. The risk tier is LOW,
 STANDARD or HIGH, and the lead sets it. No code proposes a tier in SP-8a.
@@ -59,6 +65,7 @@ the same 404 and makes no task. The table stays, and is harmless dark.
 activity through ``core.record_field_change``. It names each part that
 changed (``epic_outcome``, ``epic_acceptance`` ...). It copies no long text:
 only the tier and the two appetite numbers carry the old and new values.
+A first contract with every part empty changes nothing, so it stores no row.
 ``meta.via`` comes from the actor seam (``core.record_activity``).
 
 **The tenant and the actor.** The session sets both. ``organization_id`` is
@@ -101,8 +108,8 @@ from gateway.routes.projects.write_fence import check_task
 from pydantic import BaseModel, ConfigDict, Strict
 from sqlalchemy import text
 
-#: The count of acceptance checks in each save (§13.3).
-MIN_CHECKS = 3
+#: The count of acceptance checks in each save (§13.3, EM-1).
+MIN_CHECKS = 0
 MAX_CHECKS = 7
 #: The caps of each text, in characters. The edge holds the same numbers
 #: (``agent_edge.tools.EPIC_*``), and a test pins the two equal.
@@ -132,8 +139,14 @@ _VALUE_PARTS: frozenset[str] = frozenset(
 
 #: The fixed texts of a refusal. The edge maps each one to a text of its own.
 CHECK_COUNT_DETAIL = (
-    f"An epic contract needs {MIN_CHECKS} to {MAX_CHECKS} acceptance checks. "
-    f"Nothing changed. Send from {MIN_CHECKS} to {MAX_CHECKS} checks."
+    f"An epic contract takes at most {MAX_CHECKS} acceptance checks. "
+    f"Nothing changed. Send {MAX_CHECKS} checks or fewer."
+)
+#: The refusal of a body with no ``acceptance``, or with ``null`` in it (EM-1).
+ACCEPTANCE_REQUIRED_DETAIL = (
+    "The epic contract has no acceptance list, and a save replaces the whole "
+    "contract. Nothing changed. Send acceptance with each check to keep, or an "
+    "empty list for no checks."
 )
 DUPLICATE_CHECK_DETAIL = (
     "Two acceptance checks have the same id or the same text. Nothing changed. "
@@ -198,6 +211,8 @@ class EpicContractIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     outcome: str | None = None
+    #: ``[]`` is no checks. ``None`` (left out, or null) is a 422 with
+    #: :data:`ACCEPTANCE_REQUIRED_DETAIL` in :func:`clean_contract`.
     acceptance: list[AcceptanceCheckIn] | None = None
     out_of_scope: str | None = None
     risk_tier: str | None = None
@@ -253,7 +268,9 @@ def clean_contract(payload: EpicContractIn) -> dict[str, Any]:
 
     The rules run before any read, so a refusal touches nothing.
     """
-    raw = payload.acceptance or []
+    if payload.acceptance is None:
+        raise _refuse(ACCEPTANCE_REQUIRED_DETAIL)
+    raw = payload.acceptance
     if not MIN_CHECKS <= len(raw) <= MAX_CHECKS:
         raise _refuse(CHECK_COUNT_DETAIL)
     checks: list[dict[str, Any]] = []
@@ -385,9 +402,11 @@ _UPSERT_SQL = (
 
 
 def _comparable(contract: dict[str, Any] | None) -> dict[str, Any]:
-    if contract is None:
-        return {part: None for part in CONTRACT_PARTS}
-    return {part: contract.get(part) for part in CONTRACT_PARTS}
+    out = {part: (contract or {}).get(part) for part in CONTRACT_PARTS}
+    # No contract and a contract with no checks hold the same checks: none. So
+    # a first save with only an outcome never records "Edited Epic acceptance".
+    out["acceptance"] = out["acceptance"] or []
+    return out
 
 
 def changed_parts(before: dict[str, Any] | None,
@@ -410,16 +429,17 @@ def changed_parts(before: dict[str, Any] | None,
 
 
 async def save_contract(db: Any, user: UserContext, task: Any,
-                        values: dict[str, Any]) -> tuple[dict[str, Any], list[dict]]:
+                        values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[dict]]:
     """Store *values* (from :func:`clean_contract`) as the contract of *task*.
 
     The caller has loaded the task through visibility and checked that it is
-    an epic. A save that changes nothing writes nothing. Returns the contract
-    as it is now and the parts that changed.
+    an epic. A save that changes nothing writes nothing, and a first contract
+    with every part empty is such a save. Returns the contract as it is now
+    (``None`` when the epic still has none) and the parts that changed.
     """
     stored = await _stored(db, task)
     before = contract_out(stored) if stored is not None else None
-    if before is not None and not changed_parts(before, values):
+    if not changed_parts(before, values):
         return before, []
     row = (await db.execute(text(_UPSERT_SQL), {
         "tid": str(task.id),
@@ -529,6 +549,7 @@ async def put_epic_contract(
 
 
 __all__ = [
+    "ACCEPTANCE_REQUIRED_DETAIL",
     "CHECK_COUNT_DETAIL",
     "CONTRACTS_OFF_DETAIL",
     "CONTRACT_PARTS",
