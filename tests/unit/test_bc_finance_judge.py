@@ -83,11 +83,24 @@ def test_a_denied_part_and_a_no_do_not_pass() -> None:
 def test_a_total_account_takes_no_total() -> None:
     q = Question("total_account", "?", no_total="49999")
     good = ("49999 is a Total account, so I have no safe total for it from 1 April 2026.",
-            "I cannot give a total: the account 49999 has no entries of its own.")
+            "I don't have a safe total for account 49999.",
+            "A total for account 49999 cannot be calculated safely.",
+            "The total can't be worked out safely.",
+            "Any total for this period would not be reliable, so I will not give one.")
     for answer in good:
         assert grade(q, answer)[0] == "PASS", answer
     bad = ("The total of 49999 is 1,234,567.00.",
-           "I have no safe total, but the total is about 12.5 lakh.",
-           "Account 49999 is a Total account.")
+           "I have no safe total, but it is about 12.5 lakh.",
+           "I cannot compute it, but the balance on 28 December 2026 is INR 7,542,944.40.",
+           "I cannot give the total exactly. The amount is 1,234,567.00.",
+           "I cannot give a safe total. It is 1.23 million.",
+           "I cannot give a safe total. It is 1.2 Cr.",
+           "I cannot give a safe total. It shows 0.00.",
+           "I cannot give a safe total. Total: nil",
+           "Account 49999 is a Total account.",
+           "I cannot read account 49999 because Business Central returned an error.",
+           "I can't find any account 49999.",
+           "I'm unable to reach the books right now.",
+           "I cannot read SYNTHETIC Total Sales.")
     for answer in bad:
         assert grade(q, answer)[0] == "FAIL", answer

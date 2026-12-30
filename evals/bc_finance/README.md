@@ -46,3 +46,9 @@ owner's yes.
 | `run.py` | The command line |
 
 **Limit of the judge.** It looks for each figure anywhere in the answer. It does not find two figures that changed places, or a wrong sign.
+
+**The question with no safe total (task 7241).** It asks for the total of a
+Total account. It passes only when a sentence refuses the total and the answer
+holds no amount. The rule is strict, so read a failed answer by hand. The books
+hold balances for two days only. So a pass can also come from absent data, and
+a person reads the reason in the answer.

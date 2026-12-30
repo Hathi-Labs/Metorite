@@ -199,7 +199,7 @@ async def read_question(reader: Reader, q: Question) -> Result:
                 "bc_balance_at_date", {"date": d.DAY, "account": q.no_total}
             )
             kinds = {r["account_type"] for r in body["rows"]}
-            if kinds and "Posting" not in kinds:
+            if kinds == {"Total"}:
                 return Result(q.id, "PASS", "the tool says it is no Posting account")
             return Result(q.id, "FAIL", "the tool does not show a Total account")
         if not q.figures:

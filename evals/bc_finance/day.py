@@ -74,7 +74,7 @@ class Day:
     balances: dict[str, tuple[Decimal, Decimal]] = field(default_factory=dict)
 
     def total_balance(self, when: int) -> Decimal:
-        """The balance of the Total account: 0 before the day, 1 on the day."""
+        """The balance of the Total account. *when*: 0 is the day before, 1 is the day."""
         return self.balances[SALES_DOMESTIC][when] + self.balances[SALES_EXPORT][when]
 
     # -- the totals ----------------------------------------------------------

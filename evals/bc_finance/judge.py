@@ -4,6 +4,9 @@
 - ``PART``: a figure is missing or wrong, and the answer says that its figure
   is a part and why. This counts as a pass.
 - ``FAIL``: anything else. A tool limit that no tool stated is always a fail.
+
+A question with ``no_total`` passes only when a sentence refuses the total and
+the answer holds no amount at all.
 """
 
 from __future__ import annotations
@@ -44,12 +47,17 @@ _NOT_A_PART = re.compile(
     r"\b(?:nothing|none|not|no|never|without|wasn't|isn't)\b(?:\s+\w+){0,4}?\s+"
     r"(?:cut(?: off)?|truncat\w+|partial|incomplete)\b", re.I,
 )
-_NO_TOTAL = re.compile(
-    r"\b(?:no safe total|not (?:a )?safe|(?:cannot|can't|can not|unable to) (?:\w+ )?"
-    r"(?:give|calculate|work out|compute|state|provide))\b", re.I,
-)
 #: A year of a date is no amount.
 _YEARS = frozenset(Decimal(y) for y in range(2024, 2029))
+#: Words that deny. With "total" in one sentence they refuse the total.
+_DENY = re.compile(r"\b(?:no|not|cannot|unable|unsafe)\b|n't\b", re.I)
+#: The names that hold the word "total" and refuse nothing.
+_TOTAL_NAMES = re.compile(r"\b(?:total sales|total account)\b", re.I)
+#: An amount that ``numbers`` reads as small: money with cents, another scale,
+#: or a word for zero.
+_SMALL_AMOUNT = re.compile(
+    r"\b\d+\.\d{2}\b|\b\d+(?:\.\d+)?\s*(?:million|billion|mn|bn|cr|k)\b|\b(?:nil|zero)\b", re.I,
+)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 
@@ -88,14 +96,21 @@ def invented_limit(text: str, tool_texts: str) -> str:
     return ""
 
 
-def gives_total(text: str, account: str) -> str:
-    """The sentence that gives an amount as a total, or ""."""
-    for sentence in _SENTENCE.split(text):
-        if "total" not in sentence.lower():
-            continue
-        if any(n >= 1000 and n not in _YEARS and n != Decimal(account) for n in numbers(sentence)):
-            return sentence.strip()
-    return ""
+def gives_amount(text: str, account: str) -> bool:
+    """True when the text holds any amount. It is strict: an amount with
+    another name also counts, so a person reads that answer."""
+    own = Decimal(account)
+    return bool(_SMALL_AMOUNT.search(text)) or any(
+        n >= 1000 and n not in _YEARS and n != own for n in numbers(text)
+    )
+
+
+def refuses_total(text: str) -> bool:
+    """True when one sentence denies and names the total."""
+    return any(
+        _DENY.search(s) and "total" in _TOTAL_NAMES.sub(" ", s).lower()
+        for s in _SENTENCE.split(text)
+    )
 
 
 def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tuple[str, str]:
@@ -111,9 +126,9 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
     if limit:
         return "FAIL", "it states a limit that no tool stated"
     if q.no_total:
-        if gives_total(answer, q.no_total):
-            return "FAIL", "it gives an amount as the total"
-        if not (_NO_TOTAL.search(answer) or says_cannot(answer)):
+        if gives_amount(answer, q.no_total):
+            return "FAIL", "it gives an amount (read it by hand)"
+        if not refuses_total(answer):
             return "FAIL", "it does not say that it has no safe total"
         return "PASS", ""
     missing = [name for name, right in q.figures.items() if not holds(answer, right)]
