@@ -1147,11 +1147,12 @@ async def agent_registry_machines(offset: int = 0, limit: int = DEFAULT_ROWS) ->
     # name of a machine is text of its user, so the states stay in a frame.
     states = body.get("states")
     if isinstance(states, list):
-        rows = [_pick(r, _STATE_FIELDS) for r in states if isinstance(r, dict)]
-        framed = await _framed("MACHINE STATES", rows[:MAX_ROWS], "states", _STATES_NOTE,
-                               states_total=len(rows))
-        out |= {"states": framed["states"], "states_total": len(rows),
-                "states_note": framed["note"]}
+        # The two lists turn their pages together, by one offset and one limit.
+        part = paged([_pick(r, _STATE_FIELDS) for r in states if isinstance(r, dict)], offset,
+                     limit, default=DEFAULT_ROWS, maximum=MAX_ROWS, noun="machine states")
+        framed = await _framed("MACHINE STATES", part.items, "states", _STATES_NOTE)
+        out |= {"states": framed["states"], "states_total": part.total,
+                "states_page": part.line, "states_note": framed["note"]}
     elif "states" in body:
         out["states_note"] = _STATES_FAILED
     return out
@@ -1169,8 +1170,8 @@ _STATES_OFF = ("Setting a machine aside is not on for your organization, so noth
 _STATES_FAILED = branded("Metorite could not read the state of the machines. Try again.")
 _ONLY_MARKED = ("No person set this machine aside, so there is nothing to take back. It counts as "
                 "in use when an agent works on it again. Nothing was done.")
-_NO_MACHINE = ("Metorite found no machine with that name that you may see, so nothing was done. "
-               "Read the list with agent_registry_machines.")
+_NO_MACHINE = branded("Metorite found no machine with that name that you may see, so nothing was "
+                      "done. Read the list with agent_registry_machines.")
 _TWO_MACHINES = ("More than one person has a machine with that name, so nothing was done. The "
                  "member can choose it on the Agents map.")
 _MACHINE_ACTIVE = "This machine works now, so it cannot be set aside. Nothing was done."
@@ -1188,7 +1189,7 @@ def _find_machine(states: list[Any], name: str, member: str) -> tuple[Any, str]:
     mine = [r for r in rows if str(r.get("person") or "").lower() == member.strip().lower()]
     rows = mine or rows
     if not rows:
-        return None, branded(_NO_MACHINE)
+        return None, _NO_MACHINE
     return (rows[0], "") if len(rows) == 1 else (None, _TWO_MACHINES)
 
 

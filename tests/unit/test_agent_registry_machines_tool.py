@@ -199,6 +199,19 @@ async def test_the_states_say_which_machines_are_down(gw: Gateway, marks: list[i
     assert marks, "a read with states marks the chat"
 
 
+async def test_a_long_list_of_states_turns_its_pages(gw: Gateway) -> None:
+    """No machine is lost without a word. Mutation: page the states from 0."""
+    gw.body = {**gw.body, "machines": [], "states": [_state(f"box-{i:02}", "down")
+                                                     for i in range(30)]}
+    with _run():
+        first = await ar.agent_registry_machines()
+        rest = await ar.agent_registry_machines(offset=25)
+    assert first["states_total"] == rest["states_total"] == 30
+    assert "offset=25" in first["states_page"]
+    seen = [r["host"] for out in (first, rest) for r in _rows({"machines": out["states"]})]
+    assert seen == [f"box-{i:02}" for i in range(30)]
+
+
 async def test_with_no_states_the_answer_is_as_before(gw: Gateway) -> None:
     """``AGENT_MACHINE_STATE_ORGS`` off: the route sends no such key."""
     with _run():
