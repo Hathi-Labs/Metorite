@@ -1,5 +1,5 @@
 -- ============================================================================
--- 893_crm_quotes.sql — the quotes of a deal (CRX rung 10g-1, task 7089, epic 2732).
+-- 905_crm_quotes.sql — the quotes of a deal (CRX rung 10g-1, task 7089, epic 2732).
 --
 -- What:
 --   1. `crm_quotes`: one quote of one deal, with its version, its currency, its
