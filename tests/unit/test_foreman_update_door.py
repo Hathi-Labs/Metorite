@@ -71,6 +71,15 @@ def test_off_by_default_and_owner_names() -> None:
     assert {"FOREMAN_UPDATE_ON", "FOREMAN_DIST_DIR"} <= set(env_guard.PLATFORM_ENV_NAMES)
 
 
+def test_the_example_env_file_loads(monkeypatch) -> None:
+    """A person copies it to ``.env``. An empty flag stops each service at its
+    start, because an empty text is no legal value of a flag."""
+    for name in ("FOREMAN_UPDATE_ON", "FOREMAN_DIST_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings(_env_file=REPO / ".env.example")
+    assert settings.foreman_update_on is False and settings.foreman_dist_dir == ""
+
+
 @pytest.mark.parametrize("path", PATHS)
 async def test_each_file_leaves_byte_for_byte_with_no_sign_in(dist, path) -> None:
     _, body, kind = FILES[path]

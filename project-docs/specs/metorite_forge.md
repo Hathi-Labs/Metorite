@@ -2467,6 +2467,7 @@ Two limits that we accept:
 - **U8.** Each route gives one fixed file name of the folder `FOREMAN_DIST_DIR`. No part of a request picks a file. A link, a folder, a missing file and a file over the cap of U5 answer 404.
 - **U9.** The answer of a good sync holds `latest`, the version of the update file in that folder. A bad update file gives no `latest`, and it never costs an order. The gateway cannot send a `latest`. The old Foremans ignore the new key.
 - **U10.** The report of a Foreman gets no new key, because an old gateway refuses an unknown key with 422.
+- **U10a.** A release replaces the files in this order: the engine and the app, then the signature, then the update file. Each one goes under a temporary name first, and a rename puts it in place. A machine that reads during a release can see two versions together. Its check then fails, and it changes nothing. That never refuses the version for ever. The machine tries again after a wait that grows, and not at each sync. APP-5 builds the first part, and APP-4c the second.
 - **U11.** `FOREMAN_UPDATE_ON` is off by default. Then each route answers 404, and no answer holds `latest`. The flip is an owner act (`work_plan.md` §6). It waits for the keys of APP-5.
 
 ### 21.6 One repository
