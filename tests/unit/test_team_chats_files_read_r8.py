@@ -73,6 +73,7 @@ from tests.unit.test_team_chats_routes_r8 import (  # noqa: F401 - the fixtures 
     ns,
     world,
 )
+from tests.unit.test_team_chats_save_tool import _files as _on_disk
 
 PDF, JPG = intake.PDF, intake.JPG
 MISSING = str(uuid.uuid4())
@@ -729,9 +730,7 @@ def saves(wa, gateway, tmp_path, monkeypatch) -> Any:  # noqa: F811 - the fixtur
             return await tc.save_team_chat_files("\n".join(links))
 
     def on_disk(org: str | None = None) -> dict[str, bytes]:
-        top = root(org or wa.a)
-        return {p.relative_to(top).as_posix(): p.read_bytes()
-                for p in sorted((top / "inputs").rglob("*")) if p.is_file()}
+        return _on_disk(root(org or wa.a), "inputs")
 
     wa.ask, wa.on_disk, wa.gateway = ask, on_disk, gateway
     wa.folder = lambda sid: f"inputs/{thread_slug(sid)}"

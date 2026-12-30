@@ -3744,8 +3744,10 @@ PACKS: dict[str, Pack] = {
     # Team chats is a preview.
     "team-chats": Pack(
         slug="team-chats",
+        # No word "team" here: with it, six tools tie with team_capacity for "team",
+        # and the tool search drops that one (test_tool_search_index.py).
         when=("Load for what people said, promised, asked or decided in a WhatsApp group or "
-              "team chat, or for the daily summary of the groups."),
+              "chat, or for the daily summary of the groups."),
         rules=_TEAM_CHATS_RULES,
         references=(_TEAM_CHAT_LINK,),
         words=_TEAM_CHATS_WORDS,

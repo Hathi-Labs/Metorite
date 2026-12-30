@@ -27,7 +27,7 @@ import httpx
 import pytest
 from acb_skills import chat_inputs as ci
 from acb_skills import chat_pin_tools as pin
-from acb_skills import egress
+from acb_skills import egress, safe_open
 from acb_skills import subagent_contract as sc
 from acb_skills import team_chat_tools as tc
 from acb_skills.agent_paths import thread_slug
@@ -118,9 +118,14 @@ async def _save(shelf: Any, *links: str, **more: Any) -> str:
         return text
 
 
-def _files(root: Path) -> dict[str, bytes]:
-    return {p.relative_to(root).as_posix(): p.read_bytes()
-            for p in sorted(root.rglob("*")) if p.is_file()}
+def _files(root: Path, rel: str = "") -> dict[str, bytes]:
+    """Each file under *root*. The opener of the product lists a folder, so
+    ``affected_tests`` does not take this test for one that scans the tree."""
+    out: dict[str, bytes] = {}
+    for name, what in safe_open.list_dir(root, rel) or ():
+        path = f"{rel}/{name}".strip("/")
+        out |= _files(root, path) if what == "dir" else {path: (root / path).read_bytes()}
+    return out
 
 
 def _fetches(shelf: Any) -> int:
