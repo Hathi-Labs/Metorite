@@ -1488,7 +1488,8 @@ _PROJECTS_CYCLES_WORDS = (
 )
 
 #: WS-39 LOG-1. "Who made this project?", also with the name of the project
-#: between: "who created the Launch project?". A reference pattern, because a
+#: between or after it: "who created the Launch project?", "who created the
+#: project Launch?". After it, a name starts with a capital letter. A reference pattern, because a
 #: word list cannot hold a name. The two lookaheads keep it out of a question
 #: about a thing IN a project ("who created the task in the Launch project?")
 #: and about a thing OF a project ("who created the project report?").
@@ -1497,7 +1498,7 @@ _PROJECT_HISTORY_REF = re.compile(
     r"(?i)\bwho\s+(?:has\s+)?(?:created|made|archived|renamed|changed|moved)\s+(?:the|this|that|our|my)\s+"
     r"(?:(?!(?:in|on|of|for|from|to|at|with|by|and|or|about|under|tasks?|deals?|pages?|files?|apps?"
     r"|status(?:es)?|leads?|notes?|comments?|reports?|tags?|fields?|types?|views?|events?)\b)[\w'&-]+\s+){0,4}"
-    r"project\b(?=\s*(?:$|[?.!,]|(?:and|last|this|yesterday|today|before|when|recently"
+    r"project\b(?:\s+(?-i:[A-Z0-9])[\w'&-]*){0,4}(?=\s*(?:$|[?.!,]|(?:and|last|this|yesterday|today|before|when|recently"
     r"|(?:name|lead|state|status|description)(?!\s+(?:reports?|pages?|sets?)))\b))"
 )
 
