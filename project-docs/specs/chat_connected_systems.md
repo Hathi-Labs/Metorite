@@ -845,14 +845,17 @@ both cases.
 
 **Four limits of the guide (task 7311).**
 
-- **The text of a closing entry can be any text, and no field marks it.** When the
-  texts name the closing entries, the chat leaves all of them out. Else the
-  guide looks at the entries of the last day that are on the other side from the
-  balance of the day before. It leaves one out only when each sign agrees. The
-  day ends at zero, the entry has no document type, and its document number is
-  its own. The chat then shows the entry, because it can also be a reversal.
-  Small entries on that side stay in the total, with a warning. Each other case
-  gives no total.
+- **The text of a closing entry can be any text, and no field marks it.** The chat
+  never trusts the text or the amount alone. "Closing stock" is a real entry of a
+  cost account, for example.
+  - When the texts clearly name the closing entries, the day must also end at zero.
+    The chat then leaves all of them out.
+  - Else the guide looks at the entries of the last day that are on the other side
+    from the balance of the day before. It leaves one out only when each sign
+    agrees. The day ends at zero, the entry has no document type, and its document
+    number is its own. The chat shows the entry, because it can also be a reversal.
+  - Small entries on that side stay in the total, with a warning. Each other case
+    gives no total.
 - **An equity account keeps its closing entry.** The result of the year is a real
   change of that account.
 - **A Heading or a Begin-Total account is a title in the list.** It has no total in

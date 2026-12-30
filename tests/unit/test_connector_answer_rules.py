@@ -316,8 +316,12 @@ def test_the_guide_covers_the_year_start(said: str) -> None:
     "No field marks a closing entry, and its text can be any text",
     "of an income or expense account, read the balance of the day before, and look at the entries "
     "of the last day. Take the first case that fits",
-    "(a) The texts name the entries that close the year: leave all of these out, debits and "
-    "credits, and give their texts and amounts",
+    "(a) The texts clearly say that entries close the year or the income statement (closing "
+    "stock or a year-end accrual does not), the balance and all entries of the day add up to "
+    "zero, and no other entry on the other side from that balance has an empty document_type: "
+    "leave all of these out, debits and credits, and give their texts and amounts",
+    "When one year has no safe total, say so, and give no sum",
+    "When you saw no closing entry, say that the result of the year can be missing",
     "(b) That balance is zero or null, and the day has entries: say that you have no safe total",
     "(c) No entry is on the other side from that balance: go on, and say that you saw no "
     "closing entry",
@@ -419,13 +423,19 @@ def _balance_line(net: int, kind: str = "Posting") -> list[dict[str, Any]]:
              "balanceAtDateCredit": f"{-net:,.2f}" if net < 0 else ""}]
 
 
+CLOSE = "SYNTHETIC Close Income Statement"
+STOCK = "SYNTHETIC Closing stock"
+
+
 def _last_day(before: Decimal, rows: list[dict[str, Any]]) -> tuple[str, Decimal | None]:
     """The cases (a) to (f) of the guide, as code and in their order."""
     nets = [Decimal(r["debit"] or 0) - Decimal(r["credit"] or 0) for r in rows]
     total = sum(nets, Decimal(0))
-    named = [n for n, r in zip(nets, rows, strict=True) if "close" in r["description"].lower()]
-    if named:
-        return "a", total - sum(named, Decimal(0))
+    named = [CLOSE in r["description"] for r in rows]
+    doubt = any(not c and n * before < 0 and not r["document_type"]
+                for c, n, r in zip(named, nets, rows, strict=True))
+    if any(named) and before + total == 0 and not doubt:
+        return "a", total - sum((n for c, n in zip(named, nets, strict=True) if c), Decimal(0))
     if before == 0 and rows:
         return "b", None
     other = [i for i, n in enumerate(nets) if n * before < 0]
@@ -442,13 +452,15 @@ def _last_day(before: Decimal, rows: list[dict[str, Any]]) -> tuple[str, Decimal
 SALE = "Invoice"
 
 
-CLOSE = "SYNTHETIC Close Income Statement"
-
-
 @pytest.mark.parametrize(("before", "day", "want"), [
     # (a) One closing entry for each dimension, with a debit and a credit.
     (-9000, [(-100, SALE, ""), (9300, "", "", CLOSE), (-200, "", "", CLOSE)], ("a", -100)),
     (0, [(-500, SALE, ""), (500, "", "", CLOSE)], ("a", -500)),
+    (-9000, [(9100, "", "", CLOSE), (-150, SALE, "")], ("f", None)),  # it does not end at zero
+    # The closing stock is a real entry of a cost account, and it closes no year.
+    (9000, [(-2000, "", "", STOCK)], ("e", -2000)),
+    (9000, [(-2000, "", "", STOCK), (-7000, "", "")], ("f", None)),
+    (9000, [(-2000, "", "", STOCK), (-7000, "", "", CLOSE)], ("f", None)),
     (0, [(-500, SALE, ""), (500, "", "")], ("b", None)),  # no balance, so no other side
     (0, [], ("c", 0)),
     (-9000, [(-60, SALE, ""), (-40, SALE, "")], ("c", -100)),  # not closed on that day
