@@ -611,7 +611,8 @@ def test_par14_the_profile_deletes_are_covered_by_profile_delete() -> None:
         assert cp.COVERED[key] == ("profile_delete", f"DELETE {gateway}"), key
         assert key not in cp.DEBT, key
         assert r.reaches("profile_delete", "DELETE", gateway), key
-    assert cp.DEBT_CEILING["settings"] == 0
+    # OI-6a (task 7092) then added the read and the save of the company details (0 to 2).
+    assert cp.DEBT_CEILING["settings"] == 2
 
 
 def test_i8b2_the_ask_and_the_withdraw_are_covered_by_their_chat_tool() -> None:
@@ -833,9 +834,10 @@ def test_par13b_the_member_only_rows_are_exempt(monkeypatch: pytest.MonkeyPatch)
         assert cp.EXEMPT[key][0] == "member-only" and key not in cp.DEBT, key
         assert key not in cp.COVERED, key
         assert cp.app_of(key.split(" ", 1)[1]) == app, key
-    # PAR-14 (task 5117) then paid the five profile deletes, so settings is 0.
+    # PAR-14 (task 5117) then paid the five profile deletes, so settings was 0.
+    # OI-6a (task 7092) then added the two company details rows, so settings is 2.
     # FO-70d (task 6492) deleted the two call actions, so whatsapp is 3.
-    assert (cp.DEBT_CEILING["settings"], cp.DEBT_CEILING["whatsapp"]) == (0, 3)
+    assert (cp.DEBT_CEILING["settings"], cp.DEBT_CEILING["whatsapp"]) == (2, 3)
     kinds = {k: v for k, v in cp.EXEMPT_KINDS.items() if k != "member-only"}
     monkeypatch.setattr(cp, "EXEMPT_KINDS", kinds)
     assert bad_exemptions(_tables()) == [
