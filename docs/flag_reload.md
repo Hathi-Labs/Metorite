@@ -2299,6 +2299,18 @@ Its one reader is `gateway.routes.studio.flags.ops_apps_allowed`. Each route
 asks it on each call. A reload applies a change. A name in the list spends
 nothing, so the flip is `enforcement-flip`.
 
+`ORG_DOCUMENT_DETAILS_ORGS` turns on the company details form of each listed
+org (`organization_identity.md` §4a, OI-6a, task 7092). A holder of
+`admin:settings:manage` then sees the tab "Company details" of Organisation. The
+form holds the addresses, the GSTINs, the bank and the terms that a quote
+prints. `*` lists every org, and the default is empty. Empty:
+`/settings/document-details` answers 404, and the tab does not draw. The saved
+details stay when the flag goes off.
+
+Its one reader is `gateway.document_details.details_allowed`, on the org of the
+session. A reload applies a change. The flip is `enforcement-flip`, after the
+owner preview.
+
 `OWN_RECONNECT_ORGS` shows a row on My Day and in the bell for each own mailbox
 or calendar that needs a new sign-in (`onboarding.md` §12.5, OB-16a, task 1357).
 The row goes to the member who owns the account, and it opens the screen with
