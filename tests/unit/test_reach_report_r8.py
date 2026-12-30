@@ -21,7 +21,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from fastapi import HTTPException
-from gateway.reach import outbox, report
+from gateway.reach import consent, outbox, report
 from gateway.reach.item_link import item_key
 from gateway.routes import operator
 from sqlalchemy import text
@@ -123,7 +123,15 @@ def test_the_statement_names_the_company_beside_rls(promoted, seeded):  # noqa: 
         c.execute(text("SELECT set_config('app.tenant_id', :o, true)"), {"o": p.org_b})
         rows = c.execute(text(report._REPORT_SQL), {
             "lo": day - timedelta(hours=1), "hi": day + timedelta(hours=1)}).mappings().all()
+        c.execute(text(
+            "INSERT INTO whatsapp_member_links (organization_id, member_email, wa_id, status, "
+            "stopped_at) VALUES (CAST(:o AS uuid), 'other@a.test', :w, 'active', :t)"),
+            {"o": p.org_a, "w": str(uuid.uuid4().int)[:12], "t": day})
+        noes = c.execute(text(consent._NO_DAYS_SQL), {
+            "org": p.org_b, "lo": day - timedelta(hours=1), "hi": day + timedelta(hours=1),
+            "tz": "Asia/Kolkata"}).all()
     assert [r["sent"] for r in rows] == [1]
+    assert noes == []
 
 
 async def test_the_members_who_said_no(promoted, seeded):  # noqa: F811
@@ -140,8 +148,11 @@ async def test_the_members_who_said_no(promoted, seeded):  # noqa: F811
                  "s": status, "t": at, "y": yes})
 
     _nudge(p, ME, late)
+    # Each member proves one rule, so no link hides the loss of another.
     link(ME, late, yes=late + timedelta(hours=1))  # a later yes keeps the count
-    link(ME.upper(), late, status="revoked")  # the same member, an old phone
+    link("gone@a.test", late, status="revoked")  # a removed link keeps its no
+    link("two@a.test", late)
+    link("TWO@a.test", late, status="revoked")  # the same member, an old phone
     link(OTHER, late - timedelta(minutes=9), status="revoked")  # an earlier no, an old phone
     link(OTHER, late + timedelta(minutes=2))  # the next day, with no message
     link(ME, late, org=p.org_a)  # the other company
@@ -150,9 +161,9 @@ async def test_the_members_who_said_no(promoted, seeded):  # noqa: F811
         before = await report.nudge_days(p.org_b, 7, now=late - timedelta(days=1))
         first = await report.nudge_days(p.org_b, 1, now=late)
     assert [(r["day"].isoformat(), r["sent"], r["returned"], r["stopped"]) for r in got] == [
-        ("2026-07-05", 1, None, 1), ("2026-07-06", 0, None, 1)]
+        ("2026-07-05", 1, None, 3), ("2026-07-06", 0, None, 1)]
     assert before == []
-    assert [r["stopped"] for r in first] == [1]  # the later no of OTHER is outside
+    assert [r["stopped"] for r in first] == [3]  # the later no of OTHER is outside
 
 
 async def test_a_tap_marks_the_message_of_its_member_once(promoted, seeded):  # noqa: F811
