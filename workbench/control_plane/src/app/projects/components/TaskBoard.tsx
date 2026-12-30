@@ -548,7 +548,7 @@ export function TaskBoard({
     const refused = dropRefusal(groupBy, laneKey === null ? null : subBy, dragging ?? undefined);
     const target = milestoneTarget(colKey, laneKey);
     if (refused || target === null || !dragging) return refused;
-    return milestoneDropRefusal(dragging, target, milestoneView.ids);
+    return milestoneDropRefusal(dragging, target, milestoneView.ids, milestoneView.heads);
   };
 
   /** The milestone group a target stands for, or null on another axis. */
@@ -1199,7 +1199,8 @@ export function TaskBoard({
           </p>
         ) : null}
         <TaskMeta chips={visibleChips(task, shownFields, undefined, tagHues, typeHues)} />
-        {groupBy !== "milestone" && subBy !== "milestone" && task.milestone?.id ? (
+        {/* With no provider there is nothing to open, so there is no chip. */}
+        {milestoneView.on && groupBy !== "milestone" && subBy !== "milestone" && task.milestone?.id ? (
           <MilestoneCardChip
             id={task.milestone.id}
             title={task.milestone.title ?? "Milestone"}

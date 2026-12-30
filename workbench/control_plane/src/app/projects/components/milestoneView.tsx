@@ -9,6 +9,7 @@
  */
 import { createContext, useContext, useMemo } from "react";
 
+import { Button } from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 
 import { type TaskRow, type TaskTypeRow, projectsApi } from "../lib/api";
@@ -25,6 +26,9 @@ export interface MilestoneRead {
   ids: ReadonlySet<string>;
   /** True for a task that is a milestone itself. */
   isMilestone: (task: TaskRow) => boolean;
+  /** Why the Plan read gave no milestones, or null. */
+  error: string | null;
+  retry: () => void;
 }
 
 export interface MilestoneView extends MilestoneRead {
@@ -36,7 +40,14 @@ export interface MilestoneView extends MilestoneRead {
   move: (task: TaskRow, target: string) => Promise<boolean>;
 }
 
-const NONE: MilestoneRead = { on: false, heads: [], ids: new Set(), isMilestone: () => false };
+const NONE: MilestoneRead = {
+  on: false,
+  heads: [],
+  ids: new Set(),
+  isMilestone: () => false,
+  error: null,
+  retry: () => {},
+};
 
 const Context = createContext<MilestoneView>({
   ...NONE,
@@ -58,12 +69,38 @@ export function useMilestoneRead(
 ): MilestoneRead {
   const read = usePlanRead(on ? nodeId : null);
   const milestones = read.data?.on ? read.data.plan.milestones : null;
+  // A failed refresh over a held answer keeps the answer, so it says nothing.
+  const error = milestones ? null : read.error ? String(read.error) : null;
+  const { refresh } = read;
   return useMemo(() => {
     if (!on) return NONE;
     const heads = planHeads(milestones ?? []);
     const ids = new Set(heads.map((h) => h.id));
-    return { on, heads, ids, isMilestone: (task) => ids.has(task.id) || isEpicTask(task, taskTypes) };
-  }, [on, milestones, taskTypes]);
+    return {
+      on,
+      heads,
+      ids,
+      isMilestone: (task) => ids.has(task.id) || isEpicTask(task, taskTypes),
+      error,
+      retry: () => void refresh(),
+    };
+  }, [on, milestones, taskTypes, error, refresh]);
+}
+
+/** Why the headers have no date and no state, and the way to read again. */
+export function MilestoneReadError({ error, onRetry }: { error: string; onRetry: () => void }) {
+  return (
+    <div
+      className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-2 text-sm text-muted-foreground"
+      role="alert"
+      data-milestones-unread=""
+    >
+      <p>Could not read the milestones. {error}</p>
+      <Button size="sm" variant="secondary" icon="RefreshCw" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
+  );
 }
 
 /**

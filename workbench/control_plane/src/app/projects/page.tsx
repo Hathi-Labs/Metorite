@@ -145,11 +145,11 @@ import { NewMenu } from "./components/NewMenu";
 import { PlanCanvas } from "./components/PlanCanvas";
 import {
   type MilestoneView,
+  MilestoneReadError,
   MilestoneViewProvider,
   useMilestoneMove,
   useMilestoneRead,
 } from "./components/milestoneView";
-import { withoutMilestones } from "./lib/milestoneGroups";
 import { PutInMilestoneDialog, type PutTask } from "./components/PutInMilestoneDialog";
 import { openAssistant } from "@/lib/shell/assistant";
 import { WORK_STYLE_LABEL } from "./lib/projectMenu";
@@ -267,8 +267,8 @@ import {
   type planDrop,
 } from "./lib/board";
 import {
-  appendTasks, boardReadParams, columnReadFilter, columnSizes, nextBoardPage, nextTaskPage,
-  type StatusCounts,
+  appendTasks, boardReadParams, columnReadFilter, columnSizes, countsOf, heldInColumn, nextBoardPage,
+  nextTaskPage, type StatusCounts,
 } from "./lib/paging";
 import {
   type CalendarLayout,
@@ -1146,13 +1146,6 @@ const MODE_OPTIONS: readonly ModeOption<ViewMode>[] = VIEW_MODES.map((entry) => 
 }));
 
 /** #918. The lane sizes of a task-list answer, or null when it sent none. */
-function countsOf(res: {
-  status_counts?: Record<string, number> | null;
-  status_categories?: Record<string, string | null> | null;
-}): StatusCounts | null {
-  return res.status_counts ? { counts: res.status_counts, categories: res.status_categories ?? {} } : null;
-}
-
 function ProjectsWorkspace() {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -2944,6 +2937,7 @@ function ProjectsWorkspace() {
         rows: TaskRow[];
         status_counts?: Record<string, number> | null;
         status_categories?: Record<string, string | null> | null;
+        milestone_status_counts?: Record<string, number> | null;
       }>(tasksKey);
       if (heldStatuses) setStatuses(heldStatuses.data.rows);
       if (heldTasks) {
@@ -3069,13 +3063,15 @@ function ProjectsWorkspace() {
    * the lane's own read follows on with no gap (`paging.columnReadFilter`).
    * A column that one filter cannot name reads the board's next page.
    */
-  const loadMoreInColumn = useCallback(async (columnKey: string, held: number) => {
+  const loadMoreInColumn = useCallback(async (columnKey: string) => {
     if (!selected || loadingColumn) return;
     const filter = columnReadFilter(axis, columnKey, statuses, statusCounts);
     if (!filter) { void loadMoreTasks(); return; }
     setLoadingColumn(columnKey);
     setError(null);
     try {
+      // The raw rows of the lane, not the cards: see `heldInColumn`.
+      const held = heldInColumn(tasks, columnKey, (t) => currentAxisKey(t, axis, statuses));
       const params = { ...taskParamsFor(selected), ...filter, page: nextTaskPage(held) };
       const gen = readGen.current;
       const res = await read(projectsKey("tasks", params), () => projectsApi.tasks(params));
@@ -3101,13 +3097,8 @@ function ProjectsWorkspace() {
 
   /** #918. The true size of each column, or null for another grouping. */
   const columnTotals = useMemo(
-    () =>
-      // The server counts the milestones, and the Board draws no card for one.
-      withoutMilestones(
-        columnSizes(axis, statuses, statusCounts),
-        tasks.filter(milestoneRead.isMilestone).map((t) => currentAxisKey(t, axis, statuses)),
-      ),
-    [axis, statuses, statusCounts, tasks, milestoneRead],
+    () => columnSizes(axis, statuses, statusCounts),
+    [axis, statuses, statusCounts],
   );
 
   // WS-27ae — export the filter that is on screen, with the columns it shows.
@@ -5741,6 +5732,17 @@ function ProjectsWorkspace() {
     open: (id) => void openTaskById(id),
     move: moveToMilestone,
   };
+  /** My tasks has no milestone headers, only the chip of a card. */
+  const myTasksMilestones: MilestoneView = {
+    ...milestoneRead,
+    on: planOn,
+    heads: [],
+    ids: new Set(),
+    isMilestone: () => false,
+    error: null,
+    open: (id) => void openTaskById(id, true),
+    move: moveToMilestone,
+  };
   /** The picked tasks, from the rows on screen, for "Put in a milestone". */
   const putInMilestone = (ids: readonly string[], from?: ReturnTo) => {
     const wanted = new Set(ids);
@@ -5891,6 +5893,8 @@ function ProjectsWorkspace() {
 
   const workArea = isMyTasksApp(app) ? (
     // WS-64 OP-11 — My tasks, the roll-up space: a project's canvases over mine.
+    // WS-39 EM-7: the chip of a card opens its milestone here too.
+    <MilestoneViewProvider value={myTasksMilestones}>
     <MyTasksSpace
       view={myTasks}
       onView={setMyTasks}
@@ -5914,6 +5918,7 @@ function ProjectsWorkspace() {
       onReport={(href) => router.push(href)}
       version={myTasksVersion}
     />
+    </MilestoneViewProvider>
   ) : isMyWorkId(app) ? (
     // WS-64 OP-2 — a My work view: the task store's views, mounted once.
     <MyWorkHost
@@ -6325,6 +6330,10 @@ function ProjectsWorkspace() {
       <div className="min-h-0 flex-1 overflow-auto">
         <LayoutBoundary key={canvasKey} layout={canvasLabel}>
           <MilestoneViewProvider value={milestoneView}>
+          {milestoneRead.error && !overview && !planCanvas && !agentsCanvas
+            && (mode === "timeline" || axis === "milestone" || shownLanes === "milestone") ? (
+            <MilestoneReadError error={milestoneRead.error} onRetry={milestoneRead.retry} />
+          ) : null}
           {!selected && membersOn && tree.data ? (
             <div className="mx-auto flex max-w-sm flex-col items-center gap-3 p-10 text-center">
               <h2 className="text-base font-semibold text-foreground">{NO_PROJECT_TITLE}</h2>
@@ -6474,7 +6483,7 @@ function ProjectsWorkspace() {
           personLabels={personLabels}
               columnTotals={columnTotals}
               loadingColumn={loadingColumn}
-              onLoadColumn={(key, held) => void loadMoreInColumn(key, held)}
+              onLoadColumn={(key) => void loadMoreInColumn(key)}
               phone={compactChrome && isMobile}
               groups={groups}
               groupBy={axis}

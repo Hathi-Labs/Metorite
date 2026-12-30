@@ -1896,6 +1896,8 @@ export interface MilestoneFact {
   title?: string;
   /** A milestone that the reader cannot see. It has no id and no title. */
   hidden?: boolean;
+  /** An archived milestone. No id and no title: it has no group and no chip. */
+  archived?: boolean;
   /** True when the milestone is the parent of the task. */
   direct: boolean;
 }
@@ -3005,6 +3007,7 @@ export const projectsApi = {
       total: number;
       status_counts?: Record<string, number> | null;
       status_categories?: Record<string, string | null> | null;
+      milestone_status_counts?: Record<string, number> | null;
     }>(`tasks?${qs.toString()}`);
   },
 
@@ -3235,7 +3238,6 @@ export const projectsApi = {
   undoPlan: (planId: string) =>
     call<PlanUndoResult>("plan/undo", { method: "POST", body: JSON.stringify({ plan_id: planId }) }),
 
-  /** The one add seam. A finished project is said in one message (§9.8.5). */
   /** WS-39 EM-7: a task leaves its milestone and goes to the top level. */
   takeOutOfMilestone: (taskId: string) =>
     call<TaskRow>(`tasks/${taskId}/move`, {
@@ -3243,6 +3245,7 @@ export const projectsApi = {
       body: JSON.stringify({ parent_task_id: null }),
     }),
 
+  /** The one add seam. A finished project is said in one message (§9.8.5). */
   createTask: (payload: Record<string, unknown>) =>
     call<TaskRow>("tasks", { method: "POST", body: JSON.stringify(payload) })
       .then(announceFinishedHome),

@@ -15,7 +15,9 @@ import type { MilestoneHead } from "../lib/milestoneGroups";
 import { planDay } from "./PlanCanvas";
 
 /** "3 Feb", or "No date". */
-export function milestoneDate(head: Pick<MilestoneHead, "due_at">): string {
+export function milestoneDate(head: Pick<MilestoneHead, "due_at" | "stray">): string | null {
+  // A head from a row alone: nobody read its date, so "No date" would be false.
+  if (head.stray) return null;
   return head.due_at ? planDay(head.due_at) : "No date";
 }
 
@@ -105,7 +107,7 @@ export function MilestoneGroupTitle({
       ) : null}
       <MilestoneDiamond head={head} />
       <MilestoneName head={head} onOpen={onOpen} className="font-semibold text-foreground" />
-      {withDate ? (
+      {withDate && milestoneDate(head) ? (
         <span className="shrink-0 font-normal text-muted-foreground">{milestoneDate(head)}</span>
       ) : null}
       <MilestoneStateChip head={head} />
@@ -129,7 +131,9 @@ export function MilestoneColumnLine({
 }) {
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1" data-milestone-group={head.title}>
-      <span className="shrink-0 text-xs text-muted-foreground">{milestoneDate(head)}</span>
+      {milestoneDate(head) ? (
+        <span className="shrink-0 text-xs text-muted-foreground">{milestoneDate(head)}</span>
+      ) : null}
       <MilestoneStateChip head={head} />
       <ControlLink
         href={taskDeepLink({ id: head.id })}

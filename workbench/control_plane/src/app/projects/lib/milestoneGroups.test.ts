@@ -26,7 +26,6 @@ import {
   milestoneDropRefusal,
   optimisticMilestone,
   planHeads,
-  withoutMilestones,
 } from "./milestoneGroups";
 import { quickAddPrefill } from "./quickAdd";
 import { columnCountTitle, subtaskReadParams, subtaskSections, visibleTasks } from "./subtaskView";
@@ -231,14 +230,6 @@ describe("the parent line", () => {
     expect(
       crumbRepeatsHeader("milestone", task("a", { milestone: { hidden: true, direct: true } })),
     ).toBe(false);
-  });
-});
-
-describe("the board counts", () => {
-  it("takes the loaded milestones out of the count of their lane", () => {
-    const totals = new Map([["s1", 3], ["s2", 1]]);
-    expect([...withoutMilestones(totals, ["s1", null, "s9"])!]).toEqual([["s1", 2], ["s2", 1]]);
-    expect(withoutMilestones(null, ["s1"])).toBeNull();
   });
 });
 

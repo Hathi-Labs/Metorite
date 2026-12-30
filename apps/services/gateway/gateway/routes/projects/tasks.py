@@ -190,7 +190,7 @@ from gateway.routes.projects.landing import (
     record_drops,
     resolve_field_map,
 )
-from gateway.routes.projects.milestone_rows import attach_milestone
+from gateway.routes.projects.milestone_rows import attach_milestone, milestone_status_counts
 from gateway.routes.projects.mine import attach_my_overlay, check_scope, keeps_finished, mine_scope
 from gateway.routes.projects.notifications import (
     deliverable,
@@ -664,6 +664,9 @@ class TaskListResponse(ListResponse):
     status_counts: dict[str, int] | None = None
     #: status id -> its stage, for the lanes in ``status_counts``.
     status_categories: dict[str, str | None] | None = None
+    #: WS-39 EM-7: status id -> the milestones in ``status_counts``, which the
+    #: Board draws no card for. None while the plan view is off.
+    milestone_status_counts: dict[str, int] | None = None
 
 
 #: WS-39 SP-3a (`project_management_app.md` §13.6 row SP-3a). The values of
@@ -1097,6 +1100,7 @@ async def list_tasks(
             await attach_type_name(db, vis, page_rows)
         counts: dict[str, int] | None = None
         categories: dict[str, str | None] | None = None
+        milestones: dict[str, int] | None = None
         if with_status_counts:
             # #918. The SAME `where` and params as the row query, so the
             # visibility clause and the tenant binding are the same.
@@ -1113,9 +1117,14 @@ async def list_tasks(
                 if r[0] is not None
             }
             categories = await status_categories_of(db, vis, list(counts))
+            milestones = await milestone_status_counts(
+                db, vis, walk_cte=walk_cte, walk_join=walk_join, where=where,
+                params=params,
+            )
         return TaskListResponse(
             rows=page_rows, total=int(total),
             status_counts=counts, status_categories=categories,
+            milestone_status_counts=milestones,
         )
 
 

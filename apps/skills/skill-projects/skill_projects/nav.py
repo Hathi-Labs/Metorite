@@ -144,7 +144,7 @@ async def show_view(
     sub_group_by puts the board in lanes by a second axis, or none. Use
     save_view when the member wants the view kept. The result carries a
     link for a member who is not on the Projects page."""
-    from skill_projects.inbox import GROUP_BY, _view_filters
+    from skill_projects.inbox import _view_filters, axis_refusal
 
     headers()
     pid = uuid_of(project_id, "project_id")
@@ -152,11 +152,11 @@ async def show_view(
     if canvas and canvas not in CANVASES:
         return f"mode is one of {', '.join(CANVASES)}."
     axis = str(group_by or "").strip().lower()
-    if axis and axis not in GROUP_BY:
-        return f"group_by is one of {', '.join(GROUP_BY)}."
     lane = str(sub_group_by or "").strip().lower()
-    if lane and lane not in GROUP_BY:
-        return f"sub_group_by is one of {', '.join(GROUP_BY)}."
+    for name, value in (("group_by", axis), ("sub_group_by", lane)):
+        refused = axis_refusal(name, value) if value else None
+        if refused:
+            return refused
     if lane and lane != "none" and lane == axis:
         return "sub_group_by must differ from group_by. A board cannot lane by its own columns."
     asked_filters = bool(str(filters or "").strip())

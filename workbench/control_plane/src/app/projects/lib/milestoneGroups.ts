@@ -24,6 +24,8 @@ export interface MilestoneHead {
   closed: boolean;
   /** Null when the Plan read did not give it. Then quick add stays in place. */
   project_id: string | null;
+  /** Named by a row only. The Plan read gave no date and no state for it. */
+  stray?: boolean;
 }
 
 type Row = Pick<TaskRow, "id" | "parent_task_id" | "milestone">;
@@ -44,6 +46,8 @@ export function planHeads(milestones: readonly PlanMilestone[]): MilestoneHead[]
 /** The group key of one task: a milestone id, the hidden group, or `UNSET`. */
 export function milestoneKey(task: Row, ids: ReadonlySet<string>): string {
   const fact = task.milestone;
+  // An archived milestone has no group: its open work shows under no milestone.
+  if (fact?.archived) return UNSET;
   if (fact) return fact.hidden || !fact.id ? HIDDEN_MILESTONE : fact.id;
   // A row just written, before the next read: its parent can be a milestone.
   const parent = task.parent_task_id;
@@ -69,6 +73,7 @@ function strayHeads(tasks: readonly TaskRow[], known: ReadonlySet<string>): Mile
       state: null,
       closed: false,
       project_id: null,
+      stray: true,
     });
   }
   return [...out.values()];
@@ -124,18 +129,35 @@ export function milestoneGroups(
 /**
  * Why a drag of *task* to the group *target* is refused, or null.
  *
- * A move inside the same group is a reorder, and it is always allowed.
+ * A move inside the same group is a reorder, and it is always allowed. *heads*
+ * are the milestones of the Plan read: with them, a target that the read does
+ * not hold, or one of another project, is refused on the target.
  */
 export function milestoneDropRefusal(
   task: TaskRow,
   target: string,
   ids: ReadonlySet<string>,
+  heads?: readonly MilestoneHead[],
 ): string | null {
-  if (milestoneKey(task, ids) === target) return null;
+  const from = milestoneKey(task, ids);
+  if (from === target) return null;
+  // No Undo could put it back, so it does not leave by a drag.
+  if (from === HIDDEN_MILESTONE) {
+    return "This task is in a milestone that you cannot see, so you cannot move it.";
+  }
   if (target === HIDDEN_MILESTONE) return "You cannot see that milestone, so you cannot add to it.";
   // The same rule and words as "Put in a milestone".
-  if (!task.parent_task_id || isDirectMilestoneChild(task, ids)) return null;
-  return eligibleTasks([task], ids).left[0]?.reason ?? null;
+  if (task.parent_task_id && !isDirectMilestoneChild(task, ids)) {
+    const reason = eligibleTasks([task], ids).left[0]?.reason;
+    if (reason) return reason;
+  }
+  if (!heads || target === UNSET) return null;
+  const head = heads.find((h) => h.id === target);
+  if (!head || head.stray) return "The app did not read this milestone. Try again, then move the task.";
+  if (head.project_id && head.project_id !== task.project_id) {
+    return "This milestone is in another project. Move the task to that project first.";
+  }
+  return null;
 }
 
 /** The row as it reads right after a move, before the next read lands. */
@@ -154,22 +176,6 @@ export function optimisticMilestone<T extends TaskRow>(
         } as T)
       : task,
   );
-}
-
-/**
- * The column sizes of the server count the milestones too. The Board draws no
- * card for one, so each milestone that is loaded leaves the count of its lane.
- */
-export function withoutMilestones(
-  totals: ReadonlyMap<string, number> | null,
-  laneKeys: readonly (string | null)[],
-): ReadonlyMap<string, number> | null {
-  if (!totals) return totals;
-  const out = new Map(totals);
-  for (const key of laneKeys) {
-    if (key && out.has(key)) out.set(key, Math.max(0, (out.get(key) as number) - 1));
-  }
-  return out;
 }
 
 export interface LineLabel {

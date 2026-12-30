@@ -20,6 +20,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from acb_common.paging import bounds, page_line
+from acb_common.plan_view_flag import plan_view_on
 
 from skill_projects.client import GatewayRefusal, data, get, patch, post, uuid_of
 from skill_projects.priority import (
@@ -622,6 +623,18 @@ async def _filter_value(key: str, text: str) -> str:
     return text
 
 
+def axis_refusal(name: str, axis: str) -> str | None:
+    """Why a view cannot take *axis*, or None. With the plan view off, the page
+    draws no milestone groups, so the chat must not say that it did (EM-7)."""
+    offered = GROUP_BY
+    if not plan_view_on():
+        if axis == "milestone":
+            return ("Grouping by milestone is not on for this organization. "
+                    f"Use another {name}.")
+        offered = tuple(a for a in GROUP_BY if a != "milestone")
+    return None if axis in offered else f"{name} is one of {', '.join(offered)}."
+
+
 def _view_config(
     filters: dict[str, Any] | None, group_by: str, subtasks: str, current: dict[str, Any]
 ) -> dict[str, Any] | str:
@@ -635,8 +648,9 @@ def _view_config(
         config["filters"] = filters
     axis = str(group_by or "").strip().lower()
     if axis:
-        if axis not in GROUP_BY:
-            return f"group_by is one of {', '.join(GROUP_BY)}."
+        refused = axis_refusal("group_by", axis)
+        if refused:
+            return refused
         config["group_by"] = axis
         if config.get("sub_group_by") == axis:
             config.pop("sub_group_by")

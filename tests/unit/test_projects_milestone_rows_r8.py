@@ -140,3 +140,62 @@ def test_a_saved_view_keeps_the_milestone_axis() -> None:
 
     assert (cols["group_by"], cols["sub_group_by"]) == ("milestone", "assignee")
     assert lanes["sub_group_by"] == "milestone"
+
+
+@_DB_GATE
+class TestTheRepairs:
+    async def test_an_archived_milestone_keeps_its_open_work_on_screen(self, w):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            old = await _seed(call, w, at)
+            live = (await _ok(call, w.alice, at.id, milestones=[{"name": "Next"}]))
+            live_id = live["milestones"][0]["id"]
+            _exec(w, "UPDATE pm_tasks SET archived_at = now()"
+                     " WHERE id = CAST(:t AS uuid)", t=old)
+            rows = await _rows(call, w.alice, at.id)
+            assert rows["Task a"]["milestone"] == {"archived": True, "direct": True}
+            assert rows["Deep"]["milestone"] == {"archived": True, "direct": False}
+            kept = await _rows(
+                call, w.alice, at.id, top_level="true", milestone_children="true")
+            assert {"Task a", "Task b"} <= set(kept)
+
+            # Into a live milestone, through the plan door.
+            await _ok(call, w.alice, at.id, milestones=[{
+                "milestone_id": live_id,
+                "tasks": [{"task_id": rows["Task a"]["id"]}]}])
+            # Out to the top level, through the move door.
+            moved = await call(w.alice, "POST", f"/tasks/{rows['Task b']['id']}/move",
+                               {"parent_task_id": None})
+            assert moved.status_code == 200, moved.text
+            after = await _rows(call, w.alice, at.id)
+            assert after["Task a"]["milestone"]["id"] == live_id
+            assert after["Task b"]["milestone"] is None
+
+    async def test_the_lane_counts_name_their_milestones(self, w, monkeypatch):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            await _seed(call, w, at)
+
+            async def counts() -> dict:
+                got = await call(
+                    w.alice, "GET",
+                    f"/tasks?project_id={at.id}&include_subtree=true"
+                    "&with_status_counts=true&page_size=1")
+                assert got.status_code == 200, got.text
+                return got.json()
+
+            body = await counts()
+            # One milestone, on a page that does not hold it.
+            assert sum(body["milestone_status_counts"].values()) == 1
+            assert sum(body["status_counts"].values()) > 1
+            monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", "")
+            assert (await counts())["milestone_status_counts"] is None
+
+
+def test_the_sql_reads_no_name_that_the_reader_cannot_see() -> None:
+    """The database gives the id and the title only behind the visibility test."""
+    from gateway.routes.projects import milestone_rows
+
+    assert "CASE WHEN ({visible}) AND t.archived_at IS NULL THEN t.title END" \
+        in milestone_rows._SQL
+    assert "t.id, t.title" not in milestone_rows._SQL
