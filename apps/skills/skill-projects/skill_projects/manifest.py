@@ -1655,6 +1655,7 @@ UI_ACTIONS: dict[str, str] = {
     "projectsApi.githubRepo": "set_project_github_repo",
     "projectsApi.linkGithubRepo": "set_project_github_repo",
     "projectsApi.unlinkGithubRepo": "set_project_github_repo",
+    "projectsApi.history": "project_history",
     "projectsApi.summary": "project_summary",
     "projectsApi.node": "project_summary",
     "projectsApi.portfolio": "project_summary",
