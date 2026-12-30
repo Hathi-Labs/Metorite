@@ -45,7 +45,7 @@ Here `deals` is a declared action that uses `crm.list_deals`.
 
 ## Done when
 
-1. A table on each of the five core lists passes with 1 to 12 known columns. An unknown column, a repeated column, an empty list and a get are refused.
+1. A table on each of the five core lists passes with one or more known columns. An unknown column, a repeated column, an empty list and a get are refused.
 2. With a core source, the check refuses each of these: `object`, `source.object`, `source.args`, `fields`, `row_actions`, `actions`, `submit`, `emphasis`, `cover`, `card`, `sort`, `group_by`, another block, a bulk page and a counted rail row.
 3. The column lists of the server and the page are equal. Each key is in the model that the list answers.
 4. `studio_check` does not say that the view names no object.

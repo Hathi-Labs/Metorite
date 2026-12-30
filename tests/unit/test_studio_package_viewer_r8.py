@@ -2292,7 +2292,9 @@ def test_r8_an_editor_never_saves_in_an_app_that_reads_the_core(rworld, monkeypa
     read out opens no write, because an old tab can hold what the old version read.
     The same app with no such read in any version saves."""
     w = rworld
-    core = {"id": "deal", "uses": "crm.get_deal"}
+    core = {"id": "deals", "uses": "crm.list_deals"}
+    # BRAIN-8b-2: the read comes with a table view of it, and an upgrade drops the two.
+    table = {"id": "deals", "block": "table", "source": {"action": "deals"}, "columns": ["name"]}
     for flag in ("studio_door_ops_orgs", "studio_core_reads_orgs"):
         monkeypatch.setattr(get_settings(), flag, "*")
 
@@ -2311,7 +2313,7 @@ def test_r8_an_editor_never_saves_in_an_app_that_reads_the_core(rworld, monkeypa
     async def go() -> list[tuple[list[tuple[int, Any]], int]]:
         await _map(w, w.app, {"+editor": [ANA]})
         out = [await saves()]
-        await _publish_v2(w, lambda doc: doc["actions"].append(core))
+        await _publish_v2(w, lambda doc: (doc["actions"].append(core), doc.setdefault("views", []).append(table)))
         out.append(await saves())
         await _publish_v2(w, lambda doc: None)
         out.append(await saves())
