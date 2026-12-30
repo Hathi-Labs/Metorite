@@ -183,6 +183,9 @@ class BridgeMCP(FastMCP):
     def __init__(self, limiter: CallLimiter, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._limiter = limiter
+        # An input that the schema does not name any more, for each tool. A
+        # saved call can still send it, and it still filters.
+        self.old_inputs: dict[str, set[str]] = {}
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
         start = time.monotonic()
@@ -214,7 +217,17 @@ class BridgeMCP(FastMCP):
         finally:
             calllog.record(name, arguments, code, (time.monotonic() - start) * 1000, rows)
 
+    def _check_names(self, name: str, arguments: dict[str, Any]) -> None:
+        tool = self._tool_manager.get_tool(name)
+        if tool is None or tool.parameters.get("additionalProperties") is not False:
+            return
+        known = tool.parameters.get("properties", {})
+        if set(arguments) - set(known) - self.old_inputs.get(name, set()):
+            # The wrong name is not in the text: it can hold any character.
+            raise InputError(f"An input name is wrong. The inputs are: {', '.join(known)}.")
+
     async def _checked_call(self, name: str, arguments: dict[str, Any]) -> Any:
+        self._check_names(name, arguments)
         try:
             return await super().call_tool(name, arguments)
         except ToolError as exc:
@@ -248,12 +261,16 @@ def _row_count(result: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def compact_schemas(mcp: FastMCP) -> None:
+def compact_schemas(mcp: FastMCP, strict: bool = False) -> None:
     """Keep the tools/list answer small (brief section 6.4 rule 8).
 
     Pydantic adds a ``title`` to each input and wraps an optional input in
     ``anyOf`` with null. Neither tells the agent anything. An optional input
-    keeps its default of null and stays out of ``required``.
+    keeps its default of null and stays out of ``required``. With *strict*
+    each default goes too, because ``required`` already says which inputs are
+    optional. And the schema then says that no other input exists, so a wrong
+    input name is refused, here and in Metorite. Without it the name is
+    dropped, and a read of one customer becomes a read of all.
     """
     for tool in mcp._tool_manager.list_tools():
         schema = tool.parameters
@@ -262,4 +279,9 @@ def compact_schemas(mcp: FastMCP) -> None:
             prop.pop("title", None)
             kinds = prop.pop("anyOf", None)
             if kinds:
-                prop["type"] = next(k["type"] for k in kinds if k.get("type") != "null")
+                # A list input keeps its ``items`` too.
+                prop.update(next(k for k in kinds if k.get("type") != "null"))
+            if strict:
+                prop.pop("default", None)
+        if strict and schema.get("properties"):
+            schema["additionalProperties"] = False

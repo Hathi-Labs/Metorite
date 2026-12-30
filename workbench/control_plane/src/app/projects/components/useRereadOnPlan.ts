@@ -19,6 +19,8 @@ export function useRereadOnPlan<T>(
   useEffect(() => {
     if (readAt.current === reread) return;
     readAt.current = reread;
+    // A newer read wins. The one before it is late from now on.
+    live.current();
     let current = true;
     live.current = () => {
       current = false;

@@ -31,6 +31,8 @@ Run::
 * C2. ``tools.py``: ``check_input`` drops a null of a null-typed input. ``test_null_clears_the_planning_fields``.
 * C3. ``tools.py``: the create ``_write`` loses ``details``. ``test_an_epic_with_a_parent_names_the_rule``.
 * C4. ``core.py``: the Epic detail changes. ``test_the_epic_detail_is_the_one_of_the_gateway``.
+* C11. EM-6: the create or the update ``_write`` maps the "epic" text alone.
+  ``test_each_door_maps_the_refusal_of_both_words``.
 * C5. ``tools.py``: ``_body_of`` drops ``answer.retry_after`` on a 429. ``test_a_burst_past_the_limit_holds_retry_after_and_a_wait_clears_it``.
 * C6. ``mcp.py``: no ``Retry-After`` header. The same test.
 * C7. ``gateway_client.py``: ``_retry_after`` returns None. ``test_a_busy_answer_passes_on_its_retry_after``.
@@ -240,6 +242,24 @@ class TestAnEpicOnARealDatabase:
         sub = await _mcp(live, "write", "create_task", {
             "project_id": live.team, "title": "plain subtask", "parent_task_id": parent})
         assert sub["isError"] is False, sub
+
+    @pytest.mark.parametrize("flag", ["", "*"])
+    async def test_each_door_maps_the_refusal_of_both_words(self, live, monkeypatch, flag):
+        """EM-6: with the plan flag on, the gateway refuses with "A Milestone
+        cannot have a parent task". The agent reads the same text of the edge."""
+        monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", flag)
+        epic = self._epic(live)
+        parent = live.task(live.team, live.s.todo, "a parent of both words")
+        refused = await _mcp(live, "write", "create_task", {
+            "project_id": live.team, "title": "never made",
+            "type_id": epic, "parent_task_id": parent})
+        assert _text(refused) == tools.TEXT_EPIC_PARENT
+        sub = await _mcp(live, "write", "create_task", {
+            "project_id": live.team, "title": "a plain one", "parent_task_id": parent})
+        task = sub["structuredContent"]["task"]
+        typed = await _mcp(live, "write", "update_task", {
+            "task_id": task["id"], "expected_version": task["version"], "type_id": epic})
+        assert _text(typed) == tools.TEXT_EPIC_TYPE_HAS_PARENT
 
     async def test_a_move_of_an_epic_under_a_parent_says_the_rule(self, live):
         epic = self._epic(live)

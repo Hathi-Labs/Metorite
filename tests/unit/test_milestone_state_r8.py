@@ -68,10 +68,22 @@ Run::
   ``test_a_claim_warns_in_the_word_of_the_flag``.
 * M25. ``E/tools.py`` ``_SUBTASKS_WARNING_RE``: "epic" alone ->
   ``test_the_edge_reads_the_claim_warning_in_both_forms``.
+* M26. ``export.py``: ``r.name`` -> ``test_both_exports_hold_the_word``.
+* M27. ``activities.py``: no ``word_type_changes`` ->
+  ``test_the_timeline_says_the_word_and_the_row_keeps_the_name``.
+* M28. ``C`` ``word_type_changes``: each "Epic" takes the word, whatever its
+  id -> the same test.
+* M29. ``templates.py`` ``_apply_types``: no test of ``is_system_label`` ->
+  ``test_a_template_makes_no_second_type_with_the_word``.
+* M30. ``templates.py`` ``_apply_tasks``: no test of ``as_system`` -> the same.
+* M31. ``import_writer.py`` ``_types_by_root``: no ``type_label`` ->
+  ``test_an_import_makes_no_second_type_with_the_word``.
 """
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import logging
 import uuid
@@ -901,3 +913,190 @@ class TestTheWord:
                 assert back.status_code == 200, back.text
             finally:
                 _exec(w, "DELETE FROM pm_task_types WHERE id = CAST(:i AS uuid)", i=shared)
+
+
+def _words(w: Any, space: str) -> list[str]:
+    """The stored names of the types of *space* that a person can read as an
+    epic or as a milestone."""
+    return sorted(r.name for r in _all(
+        w, "SELECT name FROM pm_task_types WHERE project_id = CAST(:s AS uuid)"
+           " AND lower(name) IN ('epic', 'milestone')", s=space))
+
+
+def _typed(w: Any, project: str) -> dict[str, str | None]:
+    """The stored type name of each task of *project*, by title."""
+    return {r.title: r.name for r in _all(
+        w, "SELECT t.title, ty.name FROM pm_tasks t"
+           " LEFT JOIN pm_task_types ty ON ty.id = t.type_id"
+           " WHERE t.project_id = CAST(:p AS uuid)", p=project)}
+
+
+@_DB_GATE
+class TestTheOtherReads:
+    async def test_both_exports_hold_the_word(self, w, monkeypatch):
+        from openpyxl import load_workbook
+
+        async with _session(w) as call:
+            at = await _place(call, w)
+            team = (await call(w.alice, "POST", f"/nodes/{at.id}/types",
+                               {"name": "Initiative", "is_epic": True})).json()["id"]
+            await _add(call, w.alice, at.id, "System", type_id=_type(w, at.space, "Epic"))
+            await _add(call, w.alice, at.id, "Team", type_id=team)
+            await _add(call, w.alice, at.id, "Plain")
+            for flag, word in (("", "Epic"), (w.org_b, "Epic"), (w.org_a, "Milestone")):
+                monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", flag)
+                query = f"?project_id={at.id}&shown_fields=type"
+                got = await call(w.alice, "GET", f"/export/tasks.csv{query}")
+                assert got.status_code == 200, got.text
+                table = list(csv.reader(io.StringIO(got.content.decode("utf-8-sig"))))
+                assert table[0][1:] == ["Title", "Type"]
+                wanted = {"System": word, "Team": "Initiative", "Plain": ""}
+                assert {r[1]: r[2] for r in table[1:]} == wanted
+                got = await call(w.alice, "GET", f"/export/tasks.xlsx{query}")
+                assert got.status_code == 200, got.text
+                sheet = load_workbook(io.BytesIO(got.content)).active
+                cells = [[c.value for c in row] for row in sheet.iter_rows()]
+                assert {r[1]: r[2] or "" for r in cells[1:]} == wanted
+
+    async def test_the_timeline_says_the_word_and_the_row_keeps_the_name(self, w, monkeypatch):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            epic, bug = _type(w, at.space, "Epic"), _type(w, at.space, "Bug")
+            # A team's own type that a team named "Epic", in a space with no seed.
+            far = await _place(call, w)
+            _exec(w, "UPDATE pm_task_types SET is_system = false WHERE id = CAST(:i AS uuid)",
+                  i=_type(w, far.space, "Epic"))
+            own, far_bug = _type(w, far.space, "Epic"), _type(w, far.space, "Bug")
+            stored = {}
+            for flag in ("", w.org_a):
+                monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", flag)
+                task = await _add(call, w.alice, at.id, "Typed", type_id=bug)
+                mine = await _add(call, w.alice, far.id, "Own", type_id=far_bug)
+                for one, to in ((task, epic), (task, bug), (mine, own)):
+                    put = await call(w.alice, "PATCH", f"/tasks/{one}", {"type_id": to})
+                    assert put.status_code == 200, put.text
+                stored[task] = mine
+
+            async def read(task: str) -> list[tuple[Any, Any]]:
+                got = await call(w.alice, "GET", f"/tasks/{task}/timeline?kind=events")
+                assert got.status_code == 200, got.text
+                return [(c["old_label"], c["new_label"]) for r in got.json()["rows"]
+                        for c in (r.get("meta") or {}).get("changes") or []
+                        if c.get("field") == "type_id"]
+
+            # A row of each flag reads right with the flag on, and with it off again.
+            for flag, word in ((w.org_a, "Milestone"), ("", "Epic"), (w.org_b, "Epic")):
+                monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", flag)
+                for task, mine in stored.items():
+                    assert await read(task) == [(word, "Bug"), ("Bug", word)]
+                    assert await read(mine) == [("Bug", "Epic")]
+            for task in stored:
+                kept = [r.meta for r in _all(
+                    w, "SELECT meta FROM pm_activities WHERE task_id = CAST(:t AS uuid)"
+                       " AND type = 'field_change'", t=task)]
+                assert len(kept) == 2 and "Milestone" not in json.dumps(kept)
+
+    async def test_a_template_makes_no_second_type_with_the_word(self, w, monkeypatch):
+        from tests.unit.test_pm_templates_r8 import _payload, _store, _task
+
+        monkeypatch.setattr(get_settings(), "projects_templates_orgs", "*")
+        shape = _payload(
+            tasks=[_task("Launch", [_task("Below", type="Milestone"), _task("Fix", type="Bug")],
+                         type="Milestone"), _task("Old top", type="Epic")],
+            types=[{"name": n, "icon": None, "color": None, "is_epic": n == "Epic",
+                    "is_goal": False} for n in ("Milestone", "Epic", "Bug")])
+        tid = _store(SimpleNamespace(admin_engine=w.eng), w.org_a, w.alice.email, f"T {uuid.uuid4().hex[:8]}", shape)
+
+        async def apply(space: str) -> dict[str, Any]:
+            made = await call(w.alice, "POST", f"/templates/{tid}/apply", {
+                "idempotency_key": uuid.uuid4().hex, "parent_project_id": space})
+            assert made.status_code == 201, made.text
+            return made.json()
+
+        async with _session(w) as call:
+            for flag in ("", w.org_b):
+                monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", flag)
+                at = await _place(call, w)
+                made = await apply(at.space)
+                assert _words(w, at.space) == ["Epic", "Milestone"]
+                assert (made["created"]["types"], made["types_left_out"]) == (1, 0)
+                assert _typed(w, made["project"]["id"]) == {
+                    "Launch": "Milestone", "Below": "Milestone", "Fix": "Bug", "Old top": "Epic"}
+            monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", w.org_a)
+            # The space above has a team type of that name, and it stays in use.
+            again = await apply(at.space)
+            assert (again["created"]["types"], again["types_left_out"]) == (0, 0)
+            assert _typed(w, again["project"]["id"])["Below"] == "Milestone"
+            new = await _place(call, w)
+            made = await apply(new.space)
+            assert _words(w, new.space) == ["Epic"]
+            assert made["created"] == {**made["created"], "types": 0, "tasks": 4}
+            assert made["types_left_out"] == 1
+            assert _typed(w, made["project"]["id"]) == {
+                "Launch": "Epic", "Below": None, "Fix": "Bug", "Old top": "Epic"}
+
+    async def test_an_import_makes_no_second_type_with_the_word(self, w, monkeypatch, tmp_path):
+        from gateway.db import tenant_session
+        from gateway.routes.projects import import_writer, imports
+        from gateway.routes.projects.core import resolve_visibility_for
+        from gateway.routes.projects.importer import clickup
+        from gateway.routes.projects.importer.plan import ImportMapping, Target, build_plan
+
+        from tests.unit.test_projects_import_routes import FIXTURE
+
+        monkeypatch.setenv(imports.IMPORT_DIR_ENV, str(tmp_path))
+        table = list(csv.DictReader(io.StringIO(FIXTURE.read_text(encoding="utf-8-sig"))))
+
+        async def run(space: str) -> dict[str, Any]:
+            """What the plan and the apply routes do, for a file of three tasks."""
+            tag = uuid.uuid4().hex[:8]
+            rows = []
+            for name, parent, kind in (("Launch", None, "Milestone"), ("Below", "Launch", "milestone"),
+                                       ("Fix", "Launch", "Bug")):
+                rows.append({**table[0], "Task ID": f"{tag}{name}", "Task Name": name,
+                             "Task Type": kind, "Subtasks IDs": "null",
+                             "Parent ID": f"{tag}{parent}" if parent else "null"})
+            out = io.StringIO()
+            sheet = csv.DictWriter(out, fieldnames=list(table[0]))
+            sheet.writeheader()
+            sheet.writerows(rows)
+            raw = out.getvalue().encode("utf-8")
+            mapping = ImportMapping(target=Target(kind="existing", project_id=space))
+            bundle = clickup.parse([("tasks.csv", raw)])
+            run_id, lease = str(uuid.uuid4()), str(uuid.uuid4())
+            async with tenant_session(w.org_a) as db:
+                vis = await resolve_visibility_for(db, w.alice.email)
+                plan = build_plan(bundle, mapping, **await imports._facts(
+                    db, bundle, mapping, vis, w.org_a))
+                assert plan["ready"], plan["errors"]
+                await db.execute(text(imports.INSERT_RUN_SQL), {
+                    "id": run_id, "org": w.org_a, "who": w.alice.email, "source": "clickup",
+                    "files": json.dumps(imports._store(w.org_a, run_id, [("tasks.csv", raw)])),
+                    "mapping": mapping.model_dump_json(), "plan": json.dumps(plan, default=str)})
+                assert (await db.execute(text(imports.START_SQL), {
+                    "org": w.org_a, "id": run_id, "lease": lease})).fetchone()
+            await import_writer.apply_run(w.org_a, run_id, lease)
+            made = {r.title: r.name for r in _all(
+                w, "SELECT t.title, ty.name FROM pm_tasks t"
+                   " LEFT JOIN pm_task_types ty ON ty.id = t.type_id"
+                   " WHERE t.root_project_id = CAST(:s AS uuid)"
+                   " ORDER BY t.created_at", s=space)}
+            report = _all(w, "SELECT report FROM pm_import_runs WHERE id = CAST(:i AS uuid)",
+                          i=run_id)[0].report
+            return {"types": made, "demoted": report["epic_demoted"]}
+
+        async with _session(w) as call:
+            for flag in ("", w.org_b):
+                monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", flag)
+                old = await _place(call, w)
+                assert await run(old.space) == {"demoted": 0, "types": {
+                    "Launch": "Milestone", "Below": "Milestone", "Fix": "Bug"}}
+                assert _words(w, old.space) == ["Epic", "Milestone"]
+            monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", w.org_a)
+            new = await _place(call, w)
+            assert await run(new.space) == {"demoted": 1, "types": {
+                "Launch": "Epic", "Below": None, "Fix": "Bug"}}
+            assert _words(w, new.space) == ["Epic"]
+            # A space that has a team type of that name keeps it in use.
+            _exec(w, "DELETE FROM pm_tasks WHERE root_project_id = CAST(:s AS uuid)", s=old.space)
+            assert (await run(old.space))["types"]["Below"] == "Milestone"

@@ -103,8 +103,9 @@ def test_a_broken_runner_on_main_leaves_a_line(box):
     late = [old.strftime("%Y-%m-%dT%H:%M:%SZ"), "2999-01-01T00:00:00Z", "reaper"]
     with (box.STATE / "runs.tsv").open("a", encoding="utf-8") as f:  # it started before, and it ends after this start
         f.write("\t".join([*late, "real", "ok", "a"]) + "\n")
+        f.write("\t".join(["2999-01-01T00:00:00Z"] * 2 + ["reaper", "dry", "ok", "a"]) + "\n")  # a dry run by hand
     assert box.main(["run", "reaper"]) == 1
-    assert [(r[2], r[4].split(":")[0]) for r in box.runs()][2:] == [("reaper", "exit 1")]
+    assert [(r[2], r[4].split(":")[0]) for r in box.runs()][3:] == [("reaper", "exit 1")]
 
 
 def test_one_copy_of_a_job_runs_at_a_time(box, monkeypatch):

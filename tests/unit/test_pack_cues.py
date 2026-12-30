@@ -98,7 +98,7 @@ WHEN = {
     "studio-art": "Load to make or remove an icon, a banner or a picture of a Studio app.",
     # WS-STU BRAIN-4a (task 6662): the one-tool pack of the saved versions, of the studio owner.
     "studio-history": (
-        "Load to list or restore the saved versions or the data backups of a Studio app."),
+        "Load to list or restore the saved versions or the data backups of a Studio app, or to back up its data."),
     # WS-STU SHARE-3a-3b (task 6701): the one-tool pack of the people of an app, of the same owner.
     "studio-people": "Load to see who can use a Studio app, or to share or unshare it with people.",
     # TOF-3a F12c: the small pack of the repair of a skill, of the studio owner.
@@ -139,7 +139,7 @@ WHEN = {
     # TC-3b (task 6037): the team-chats pack of the same owner.
     "team-chats": (
         "Load for what people said, promised, asked or decided in a WhatsApp group or "
-        "team chat, or for the daily summary of the groups."),
+        "chat, or for the daily summary of the groups."),
     # PAR-11 part a (task 4012): the dark chat-threads pack of the same owner.
     # PAR-11 part b (task 4013): and who is in a chat.
     "chat-threads": (

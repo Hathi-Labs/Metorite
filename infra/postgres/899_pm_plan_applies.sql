@@ -1,5 +1,5 @@
 -- ============================================================================
--- 888_pm_plan_applies.sql — the record of each plan that the plan door saved
+-- 899_pm_plan_applies.sql — the record of each plan that the plan door saved
 -- (WS-39 EM-2, Metorite task 7174, epic 7172).
 --
 -- What: one new table, `pm_plan_applies`.

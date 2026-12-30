@@ -100,6 +100,7 @@ from gateway.routes.projects.core import (
     task_rows,
     task_visibility_clause,
     triage_exclusion_clause,
+    type_label,
 )
 from gateway.routes.projects.custom_fields import load_definitions
 from gateway.routes.projects.filters import (
@@ -285,9 +286,10 @@ SELECT id, name FROM pm_task_statuses WHERE id = ANY(CAST(:ids AS uuid[]))
 
 #: WS-27bh. The same shape as the statuses read above, and for the same reason:
 #: the row carries `type_id`, and a spreadsheet cell holding a uuid is not a
-#: fact anybody can use.
+#: fact anybody can use. A person reads the file, so the cell holds the word of
+#: ``core.type_label`` (EM-6), and that needs ``is_system``.
 _TYPE_NAMES_SQL = """
-SELECT id, name FROM pm_task_types WHERE id = ANY(CAST(:ids AS uuid[]))
+SELECT id, name, is_system FROM pm_task_types WHERE id = ANY(CAST(:ids AS uuid[]))
 """
 
 
@@ -484,7 +486,7 @@ async def export_tasks_csv(
             })
             if type_ids:
                 types = {
-                    str(r.id): r.name for r in (await db.execute(
+                    str(r.id): type_label(r, vis.organization_id) for r in (await db.execute(
                         text(_TYPE_NAMES_SQL), {"ids": type_ids},
                     )).fetchall()
                 }

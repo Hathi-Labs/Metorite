@@ -2405,6 +2405,16 @@ writes one line to `~/.local/state/metorite/maint/runs.tsv`.
 worktrees and branches belong to `sweep.py`. So the timer starts the reaper
 with `--no-worktrees`.
 
+**A missed run shows.** `stalled.py` reports each day, for its machine, the
+work that stopped and each job with no good run in its time. It uses the finder
+of IDLE-0 (§7b.11), and each row names the next step: continue, merge, or ask
+the owner. It adds at most one comment a day to task 7194. A source that it
+cannot read is a row, and it is news only from its second day. Commits of a
+worktree or a local branch show when no remote and no PR head has them. The
+report stops its reads before its time limit, so it always gets out. An
+unread pushed branch is an `UNKNOWN` line of the finder, and the Machines
+counts include it. Fence: `tests/unit/test_stalled.py`.
+
 **The never rules.** A timer never removes these things. When a tool cannot
 tell, it keeps the thing.
 

@@ -483,6 +483,18 @@ describe("round 3 — a late card read", () => {
     await settle();
     expect(t.onRead).toHaveBeenCalledWith("fresh a");
   });
+  it("drops the read that a newer one replaces", async () => {
+    const answers: ((v: string) => void)[] = [];
+    const load = () => new Promise<string>((resolve) => { answers.push(resolve); });
+    const onRead = vi.fn();
+    let reread = 0;
+    const hook = mount(() => useRereadOnPlan(reread, "a", load, onRead, () => {}));
+    for (reread of [1, 2]) hook.render();
+    answers[1]("newer");
+    answers[0]("older");
+    await settle();
+    expect(onRead.mock.calls).toEqual([["newer"]]);
+  });
   it("drops it after the card closed", async () => {
     const t = start();
     t.hook.unmount();
@@ -584,6 +596,36 @@ describe("round 3 — the rows of an archived project", () => {
     expect(html).toContain("Paint");
     expect(html).not.toContain("Shelved");
     expect(html).not.toContain("data-more-tasks");
+  });
+});
+
+describe("round 4 — a cut list in an archived project", () => {
+  const paint = { id: "t", title: "Paint", status_id: "s", due_at: null, archived_at: null };
+  const shelved = { ...paint, id: "u", title: "Shelved", archived_at: "2026-01-01" };
+  const cut = async (archived: boolean, rows: object[]) => {
+    fake.resources = { "plan-tasks": { data: { total: 130, rows } }, "plan-lanes": { data: { rows: [] } } };
+    return (await markup(drawTree(archived, [milestone]))).replace(/<!-- -->/g, "");
+  };
+  it("claims no total, because the next pages can hold archived tasks", async () => {
+    const html = await cut(true, [paint, shelved]);
+    expect(html).toContain("There can be more tasks. Open the milestone to see them.");
+    expect(html).not.toContain(" of 129");
+  });
+  it("does not say No tasks when a full page is archived", async () => {
+    const html = await cut(true, [shelved]);
+    expect(html).not.toContain("No tasks.");
+    expect(html).toContain("data-more-tasks");
+  });
+  it("keeps the total on a live project", async () => {
+    expect(await cut(false, [paint])).toContain("Showing 1 of 130 tasks.");
+  });
+});
+
+describe("round 4 — the focus after New milestone from these", () => {
+  it("returns to the row when the second dialog closes", () => {
+    const page = read("app/projects/page.tsx");
+    expect(page).toContain("setNewMilestone({ projectId, initial, from: putFrom.current });");
+    expect(page).toContain("if (newMilestone.from) returnFocus(newMilestone.from);");
   });
 });
 

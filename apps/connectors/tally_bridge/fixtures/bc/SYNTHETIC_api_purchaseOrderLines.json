@@ -1,0 +1,8 @@
+{
+  "@odata.context": "SYNTHETIC hand-written, not recorded",
+  "company_id": "1b2c3d4e-0001-4a5b-8c6d-000000000001",
+  "value": [
+    {"id": "00000000-0015-4000-8000-000000020000", "documentId": "00000000-0005-4000-8000-000000000001", "sequence": 20000, "lineType": "Account", "lineObjectNumber": "40100", "description": "SYNTHETIC freight", "quantity": 5, "unitOfMeasureCode": "", "directUnitCost": 40, "discountAmount": 0, "invoiceDiscountAllocation": 0, "amountExcludingTax": 200, "taxCode": "GST18", "taxPercent": 18, "totalTaxAmount": 36, "amountIncludingTax": 236, "netAmount": 200, "netAmountIncludingTax": 236},
+    {"id": "00000000-0015-4000-8000-000000010000", "documentId": "00000000-0005-4000-8000-000000000001", "sequence": 10000, "lineType": "Item", "lineObjectNumber": "1000", "description": "SYNTHETIC Desk", "quantity": 7.5, "unitOfMeasureCode": "PCS", "directUnitCost": 40, "discountAmount": 0, "invoiceDiscountAllocation": 0, "amountExcludingTax": 300, "taxCode": "GST18", "taxPercent": 18, "totalTaxAmount": 54, "amountIncludingTax": 354, "netAmount": 300, "netAmountIncludingTax": 354}
+  ]
+}
