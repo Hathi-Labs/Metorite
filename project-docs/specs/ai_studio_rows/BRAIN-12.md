@@ -80,7 +80,11 @@ There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out
 
 **The trace that lasts.** The bin holds a merge for 30 days, and an app record can live for years.
 
-Migration 900 adds `crm_merged_ids`. The columns are `organization_id`, `entity`, `gone_id`, `kept_id` and `merged_at`, the time of the merge. The primary key is `(organization_id, entity, gone_id)`. `entity` is `leads`, `contacts` or `organizations`. A second index is on `(organization_id, entity, kept_id)`. `organization_id` has ON DELETE CASCADE. The ids have no foreign key. The table has FORCE row security, and it holds no name and no other value. The migration only expands (R6).
+Migration 900 adds `crm_merged_ids`. The columns are `organization_id`, `entity`, `gone_id`, `kept_id` and `merged_at`, the time of the merge. The primary key is `(organization_id, entity, gone_id)`. `entity` is `leads`, `contacts` or `organizations`. A second index is on `(organization_id, entity, kept_id)`.
+
+`organization_id` has ON DELETE CASCADE. The ids have no foreign key.
+
+The table has FORCE row security, and it holds no name and no other value. The migration only expands (R6).
 
 - **One writer.** `recycle.clean_up` deletes the old rows of the bin and writes the pairs in ONE statement. It does so for each organization, also one off the flag, so a later flip finds the trace. A `kept` that is no UUID gives no pair and no error. For two rows of one id, the newest merge wins, by `DISTINCT ON` and by `merged_at` in the conflict. A pair never stops the delete of personal data.
 - **One sweep.** After that commit, `clean_up` opens a second session. It removes each pair whose kept record is not live, is not in the bin, and has no pair of its own. So an erase for good, a delete with no bin and the Undo of an import leave no pair after the next cleanups. A failure of the sweep does not undo the cleanup. A chain goes in one day for each merge.
@@ -90,18 +94,18 @@ Migration 900 adds `crm_merged_ids`. The columns are `organization_id`, `entity`
 
 **Done when (12b)**
 
-1. An append-only record that names the merged record shows the name of the kept one. This holds in a `get`, a `list`, the groups of an aggregate and a late card. A test on a real database is red before the change.
+1. An append-only record of the merged one shows the name of the kept one. This holds in a `get`, a `list`, the groups of an aggregate and a late card. A test on a real database is red before the change.
 2. The stored record and its history do not change.
 3. After the Undo, the link shows its own name.
-4. A member with no right to the kept record gets the same empty answer as for a missing id. The same holds for a member of another organization. An agent with no CRM scope, a member with no CRM feature and a sandbox run no read of the bin.
+4. A member with no right to the kept record gets the same empty answer as for a missing id. The same holds for a member of another organization. An agent with no CRM scope runs no read of the bin. A member with no CRM feature and a sandbox run none too.
 5. A chain of two merges shows the name of the last record. Two old ids that end at one kept record both show its name.
-6. After the cleanup of a merge that is 31 days old, the name still shows, and a save still follows the merge. Before the cleanup on that day, both hold too. An Undo of that merge still gives 409.
-7. An erase of the merge leaves no pair. After a pair exists, an erase for good of the kept record leaves no pair after the next cleanup. The same holds for its delete with no bin. A kept record that waits in the bin keeps the pair, and its restore gives the name again. In a chain, the pair stays while the next merge is there.
+6. The cleanup removes a merge that is 31 days old. The name still shows, and a save still follows the merge. Before the cleanup on that day, both hold too. An Undo of that merge still gives 409.
+7. An erase of the merge leaves no pair. An erase for good of the kept record removes the pair at the next cleanup. The same holds for its delete with no bin. A kept record that waits in the bin keeps the pair, and its restore gives the name again. In a chain, the pair stays while the next merge is there.
 8. Off the flag, the door runs the same statements as before. This holds for an organization off the list while another one is on it. No new session opens.
 9. The table has forced row security, and `generated/04_policies.sql` carries it. The start over and the purge remove its rows, and their tests hold the table.
 10. A cleanup that runs twice gives one pair, and a second merge of the same id keeps the newest one.
 11. A timeout or an error in the second or the third read keeps the names of the first read.
-12. A bin row with a `kept` that is no UUID, and two rows with one id, do not stop the cleanup. A sweep that fails does not bring a row of the bin back.
+12. A `kept` that is no UUID does not stop the cleanup. Two rows with one id do not stop it. A sweep that fails does not bring a row of the bin back.
 13. The door holds no pool connection of its own during the three reads.
 
 **Limits that stay (12b)**
