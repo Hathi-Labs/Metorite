@@ -1936,7 +1936,7 @@ Each tool is read only (`READ_ONLY`), and has the prefix `bc_`. Each tool but `b
 - A text input with nothing in it is refused. A blank `company` and an empty `query` count as not given.
 - An empty list in `accounts` is refused too.
 - Metorite refuses the call before the program sees it. The model then gets a short error with no input name, and it must read the schema again. Only a direct call gets the list of right names.
-- Fence: `test_a_wrong_input_name_is_refused_and_never_widens_a_read` and `test_a_blank_input_never_means_all`.
+- Fence: `test_a_wrong_input_name_is_refused_and_never_widens_a_read`, `test_metorite_refuses_a_name_that_the_schema_does_not_have` and `test_a_blank_input_never_means_all`.
 
 **GST and TDS (BC-FIX R1).** The API v2.0 pages of Microsoft for the six line types, read on 2026-12-29, hold `taxCode`, `taxPercent`, `totalTaxAmount` and `amountIncludingTax`. They hold no field for GST (CGST, SGST, IGST), TDS or TCS. The document pages hold none either.
 

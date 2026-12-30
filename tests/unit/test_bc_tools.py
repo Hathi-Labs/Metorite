@@ -189,6 +189,7 @@ async def test_metorite_shows_the_tools_directly(fake):
     model then reads 80 characters of each description. The count is the one
     of the orchestrator. It puts the connector name before each tool name, so
     the test uses the longest name that Metorite accepts."""
+    pytest.importorskip("agent_framework", reason=NO_MAF)
     from agent_framework import FunctionTool
     from orchestrator._maf_mcp import (
         DIRECT_TOOLS_MAX,
@@ -214,32 +215,51 @@ async def test_metorite_shows_the_tools_directly(fake):
         assert len(t.description) <= INDEX_LINE_CHARS or t.name == "bc_totals", t.name
 
 
-@pytest.mark.parametrize("tool,wrong", [
+#: The Windows job installs the connector alone. The Metorite half of a check
+#: then skips there, and the connector half still runs.
+NO_MAF = "agent_framework is part of Metorite, not of the connector"
+
+WRONG_NAMES = [
     ("bc_totals", {"customer": "C00010"}), ("bc_gl_entries", {"account_no": "20100"}),
     ("bc_sales_documents", {"party": "C00010"}),
-])
-async def test_a_wrong_input_name_is_refused_and_never_widens_a_read(fake, tool, wrong):
-    """The bridge and the client of Metorite both drop an unknown input when
-    the schema allows it. A total of one customer would be the total of all."""
-    from agent_framework._tools import _validate_arguments_against_schema
+]
 
-    server = _server(fake.url)
+
+def _wrong_call(tool: str, wrong: dict) -> dict:
     args = {"company": TRADING, "from_date": "2026-04-01", "to_date": "2026-06-30", **wrong}
     if tool != "bc_gl_entries":
         args["type"] = "sales_order" if tool == "bc_totals" else "order"
-    text = _err(await _call(server, tool, args))
-    assert text.startswith("An input name is wrong. The inputs are: ") and "from_date" in text
-    assert fake.seen == []
+    return args
+
+
+async def _metorite_refuses(server, tool: str, args: dict) -> None:
+    """The check that the agent framework of Metorite makes before a call."""
+    pytest.importorskip("agent_framework", reason=NO_MAF)
+    from agent_framework._tools import _validate_arguments_against_schema
+
     schema = {t.name: t.inputSchema for t in await server.list_tools()}[tool]
     with pytest.raises(TypeError, match="Unexpected argument"):
         _validate_arguments_against_schema(arguments=args, schema=schema, tool_name=tool)
 
 
+@pytest.mark.parametrize("tool,wrong", WRONG_NAMES)
+async def test_a_wrong_input_name_is_refused_and_never_widens_a_read(fake, tool, wrong):
+    """The bridge dropped an unknown input before. A total of one customer
+    would be the total of all."""
+    text = _err(await _call(_server(fake.url), tool, _wrong_call(tool, wrong)))
+    assert text.startswith("An input name is wrong. The inputs are: ") and "from_date" in text
+    assert fake.seen == []
+
+
+@pytest.mark.parametrize("tool,wrong", [*WRONG_NAMES, ("bc_gl_entries", {"account": "13100"})])
+async def test_metorite_refuses_a_name_that_the_schema_does_not_have(fake, tool, wrong):
+    """Metorite drops an unknown input in silence when the schema allows it."""
+    await _metorite_refuses(_server(fake.url), tool, _wrong_call(tool, wrong))
+
+
 async def test_the_old_account_input_still_filters(fake):
     """A call saved against version 0.1 sends ``account``. A run that holds
     the old schema forwards it. It must filter, and never widen the read."""
-    from agent_framework._tools import _validate_arguments_against_schema
-
     server = _server(fake.url)
     args = {"company": TRADING, "from_date": "2026-04-01", "to_date": "2026-06-30"}
     old = _ok(await _call(server, "bc_gl_entries", {**args, "account": "13100"}))
@@ -253,13 +273,9 @@ async def test_the_old_account_input_still_filters(fake):
     assert _err(await _call(server, "bc_gl_entries", {**args, "account": ""})) == bc_server.BLANK
     assert "is wrong" in _err(await _call(server, "bc_totals", {**args, "type": "gl", "account": "1"}))
     assert len(fake.seen) == seen
-    # A new run sees the new schema, and Metorite refuses the old name there.
+    # A new run sees the new schema, which does not name it.
     schema = {t.name: t.inputSchema for t in await server.list_tools()}["bc_gl_entries"]
     assert "account" not in schema["properties"]
-    with pytest.raises(TypeError, match="Unexpected argument"):
-        _validate_arguments_against_schema(
-            arguments={**args, "account": "13100"}, schema=schema, tool_name="bc_gl_entries"
-        )
 
 
 async def test_each_schema_names_all_its_inputs(fake):
