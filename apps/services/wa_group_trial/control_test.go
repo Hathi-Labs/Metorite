@@ -29,11 +29,17 @@ type controlBench struct {
 
 func newControlBench(t *testing.T, d *door, maxDevices int) *controlBench {
 	t.Helper()
-	f := newTestFleet(t, d.URL, maxDevices)
-	ctl := &control{keys: testKeys(t), fleet: f.fleet, log: f.log, now: time.Now}
-	server := httptest.NewServer(ctl)
-	t.Cleanup(server.Close)
-	return &controlBench{testFleet: f, server: server, ctl: ctl, keys: testKeys(t)}
+	b := &controlBench{testFleet: newTestFleet(t, d.URL, maxDevices), keys: testKeys(t)}
+	b.serve(t)
+	return b
+}
+
+// serve opens the control address of the fleet.
+func (c *controlBench) serve(t *testing.T) {
+	t.Helper()
+	c.ctl = &control{keys: c.keys, fleet: c.fleet, log: c.log, now: time.Now}
+	c.server = httptest.NewServer(c.ctl)
+	t.Cleanup(c.server.Close)
 }
 
 type reply struct {

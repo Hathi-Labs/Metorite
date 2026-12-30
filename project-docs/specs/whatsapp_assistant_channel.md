@@ -22,7 +22,7 @@
 
 **FO-71b part 4 is built (2026-12-24, tasks 6752 and 6769)**: the run of a tag, and the rule for a verified phone that moved, with migration 878. It is dark behind the same flag. **The flag stays off until the owner turns it on for the first group.**
 
-**FO-71b part 5 is built (2026-12-24, task 6753)**: the page where an admin turns the answers on and picks what Mira may share, with migration 879. It is dark behind the same flag.
+**FO-71b part 5 is built (2026-12-24, task 6753)**: the page where an admin turns the answers on and picks what Mira may share, with migration 894. It is dark behind the same flag.
 
 **The FO-76 half of FO-71b part 6 is built (2026-12-24, task 5109)**: a request for a task waits on a card of the asker. It has no migration, and it is dark behind the same flag.
 
@@ -2274,7 +2274,8 @@ different email in the same run still asks for its own code.
 
 > - D241.11 amends CH-TEAM-4 items 4 and 5. The bot keeps the messages of a bound group as channel events, for a period that the admin sets.
 > - D241.15 adds one internal trial of an unofficial client, as a transport into this seam, for the team of Hathi Labs only. It reuses nothing of the retired whatsmeow bridge.
-> - D272 (2026-12-12) lets an admin of every org connect a number from the app, to keep the messages of picked groups (`team_chats.md` §7.12). That link only listens. A post and a tag answer on that transport stay for Hathi Labs only.
+> - D272 (2026-12-12) lets an admin of every org connect a number from the app, to keep the messages of picked groups (`team_chats.md` §7.12). In a group, that link only listens. A post and a tag answer on that transport stay for Hathi Labs only.
+> - D286 (2026-12-29) lets that number also write to its own team: the nudges of Reach, and basic answers to a linked member (`team_chats.md` §7.12.8). It adds no post to a group.
 > - An "Amended by D241" line under the done-whens of CH-TEAM-1, CH-TEAM-2, CH-TEAM-4 and CH-TEAM-6 names each change.
 
 > `front_office_apps.md` §2.7 holds the rules and their tests. FO-43 rewrites this section, and it brings §19.2 fact 6 up to date.
@@ -3448,7 +3449,7 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 
 **How part 5 stores it** (task 6753).
 
-- `team_channel_policies.answers_on_at` (migration 879) is the time that an admin turned the answers on and confirmed the notice. NULL is off. A policy row alone never means on.
+- `team_channel_policies.answers_on_at` (migration 894) is the time that an admin turned the answers on and confirmed the notice. NULL is off. A policy row alone never means on.
 - `team_channels/answer_settings.answers_on` is the one reader. It is true only while the group has an open link that is not newer than the turn-on. For a linked group, the run open, the second read before the send and the claim of the send all ask it.
 - Off removes the policy row, and so does an unlink. A kept row would lock its team, and it would share the old choices again after a new notice. A pause is the way to stop for a short time, because it keeps the settings.
 - Off and a pause always work. Every other save needs the settings that the admin saw. If another admin changed them, the save answers 409.
