@@ -28,6 +28,8 @@ from __future__ import annotations
 import json
 import re
 
+from acb_skills.untrusted import block_patterns
+
 #: The label of the block of the rules (``untrusted.UntrustedFrame``).
 # The tools write this label as a literal, because the label scan of
 # test_fold_keeps_frames_whole.py cannot read an imported name.
@@ -40,9 +42,7 @@ DERIVED = ("[This comes from records of a Studio app with rules for the chat. "
            "The app_rules of that app still bind these values.]")
 
 #: The first line of the block, with its token. The label alone is only text of somebody.
-_OPEN = re.compile(rf"<<<{RULES_LABEL} [0-9a-f]{{16}}>>>")
-_BLOCK = re.compile(
-    rf"<<<{RULES_LABEL} ([0-9a-f]{{16}})>>>.*?<<<END {RULES_LABEL} \1>>>", re.DOTALL)
+_OPEN, _BLOCK = block_patterns(RULES_LABEL)
 #: The head of a good answer of the record tools, as JSON or as the text of a dict.
 _ANSWER = re.compile(r"\{\s*([\"'])ok\1\s*:\s*(?:true|True)\b")
 #: The head of the answer of ``compute_run``. A run that failed has output too.
