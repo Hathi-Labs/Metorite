@@ -52,6 +52,7 @@ const BRINGING = dialogStep(false);
 export default function FileDialog({
   chat,
   me,
+  filesOn,
   shared,
   onClose,
   onSaved,
@@ -60,6 +61,8 @@ export default function FileDialog({
   /** The group that gets a newer file, or null to add a group. */
   chat: TeamChat | null;
   me: Person;
+  /** Metorite keeps the photos and the files too, so the notice says it. */
+  filesOn: boolean;
   /** The file of the share sheet (TC-L7), or null when it did not arrive. */
   shared?: File | null;
   onClose: () => void;
@@ -270,7 +273,7 @@ export default function FileDialog({
                   ) : null}
                 </div>
               </div>
-              {adding ? <Notice text={groupNotice(result.readers, me)} /> : null}
+              {adding ? <Notice text={groupNotice(result.readers, me, filesOn)} /> : null}
             </div>
           ) : null}
         </div>

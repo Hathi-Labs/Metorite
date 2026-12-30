@@ -206,6 +206,7 @@ export default function TeamChats() {
     [readList],
   );
   const canManage = list.data?.on === true && list.data.canManage;
+  const filesOn = list.data?.on === true && list.data.filesOn;
   const me = useMe(access.email, canManage);
   const whatsapp = useWhatsApp(canManage);
   const late = useLate(list.loading);
@@ -386,6 +387,7 @@ export default function TeamChats() {
         <FileDialog
           chat={dialog.act === "file" ? dialog.chat : null}
           me={me}
+          filesOn={filesOn}
           shared={dialog.shared}
           onClose={close}
           onSaved={(added, isNew) => {
@@ -399,6 +401,7 @@ export default function TeamChats() {
       {dialog?.act === "whatsapp" ? (
         <WhatsAppDialog
           me={me}
+          filesOn={filesOn}
           chats={chats}
           first={whatsapp.status}
           onClose={close}

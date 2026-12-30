@@ -15,7 +15,7 @@ import { FileLoader } from "../lib/files";
 import { CREDITS_LINE } from "../lib/words";
 import MessageFile, { type FileWorld } from "./MessageFile";
 import PeoplePicker, { keepEnter } from "./PeoplePicker";
-import { PickForm, RiskStep, StateBlock } from "./WhatsAppDialog";
+import { Groups, PickForm, RiskStep, StateBlock } from "./WhatsAppDialog";
 import { Hit } from "./SearchResults";
 import { Item } from "./WhatHappened";
 
@@ -275,12 +275,40 @@ describe("Connect WhatsApp (team_chats.md §7.12.6)", () => {
   });
 });
 
+describe("the words of the files (team_chats.md §7.15.9)", () => {
+  const line = (on: boolean) => renderToStaticMarkup(<Groups filesOn={on} onPick={() => {}} />);
+
+  it("the line of Unlink says what it deletes, on the flag only", () => {
+    const today = "Unlink stops new messages. The messages that are here stay until you remove the group.";
+    expect(line(false)).toContain(`<p class="text-xs text-muted-foreground">${today}</p>`);
+    expect(line(true)).toContain(
+      `${today} The photos and files that the number brought to the group are deleted. The ones from an exported ` +
+        "file stay. Copies of files that a person saved stay with that person.</p>",
+    );
+  });
+
+  it("each notice and each question gets the flag of the list", () => {
+    const page = read("TeamChats.tsx");
+    expect(page).toContain("const filesOn = list.data?.on === true && list.data.filesOn;");
+    for (const dialog of ["FileDialog", "WhatsAppDialog"]) {
+      expect(page).toMatch(new RegExp(`<${dialog}\\b[^>]*?filesOn=\\{filesOn\\}`));
+    }
+    expect(read("FileDialog.tsx")).toContain("groupNotice(result.readers, me, filesOn)");
+    const wa = read("WhatsAppDialog.tsx");
+    expect(wa).toMatch(/<PickForm\b[^>]*?filesOn=\{filesOn\}/);
+    expect(wa).toContain("<Groups filesOn={filesOn}");
+    expect(wa).toContain("pickNotice(allReaders(stay, people), me, filesOn)");
+    expect(wa).toMatch(/<ConfirmDialog[\s\S]*body=\{disconnectWords\(filesOn\)\}/);
+  });
+});
+
 describe("the pick form of a WhatsApp group (TC-WA-3)", () => {
   it("shows the short line, no notice, and a Link group that is off, with no reader", () => {
     const html = renderToStaticMarkup(
       <PickForm
         group={{ id: "g1@g.us", title: "Dispatch team", size: 4, linked: false, file_channel_id: null }}
         me={{ email: "asha@x.test", name: "Asha Rao" }}
+        filesOn={false}
         chats={[]}
         onBack={() => {}}
         onLinked={() => {}}
@@ -298,6 +326,7 @@ describe("the pick form of a WhatsApp group (TC-WA-3)", () => {
       <PickForm
         group={{ id: "g1@g.us", title: "Dispatch team", size: 4, linked: false, file_channel_id: null, kept_channel_id: "c1" }}
         me={{ email: "asha@x.test", name: "Asha Rao" }}
+        filesOn={false}
         chats={chats}
         onBack={() => {}}
         onLinked={() => {}}

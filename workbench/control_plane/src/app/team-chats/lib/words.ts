@@ -202,11 +202,17 @@ export function whatIsKept(
   return `${messageCount(chat.message_count)}, ${dateRange(chat.first_at, chat.last_at, now)}.`;
 }
 
-/** The notice for the group (`team_chats.md` §8). */
-export function groupNotice(people: readonly Person[], admin: Person): string {
+/**
+ * The notice for the group (`team_chats.md` §8). `filesOn` says that Metorite
+ * keeps the photos and the files too, so the notice says it. The chat tool
+ * `link_whatsapp_group` holds a copy, and a test keeps the two equal.
+ */
+export function groupNotice(people: readonly Person[], admin: Person, filesOn: boolean): string {
   return (
     "Our AI, Mira, reads this group for the company. " +
-    `These people can look it up: ${joinNames(people.map(nameOf))}. ` +
+    (filesOn
+      ? `We keep the messages, the photos and the files. These people can look them up: ${joinNames(people.map(nameOf))}. `
+      : `These people can look it up: ${joinNames(people.map(nameOf))}. `) +
     `Ask ${nameOf(admin)} if you have a question.`
   );
 }
@@ -248,6 +254,17 @@ export function isShorter(next: Keep, now: Keep): boolean {
  * remove of the messages of one person (TC-L3) needs it too when it gets a button.
  */
 export const COPIES_STAY = "Copies of files that a person saved stay with that person.";
+
+/** What a Disconnect does to the files of each group (§7.15.4, D275 point 2). */
+export const FILES_GO =
+  "The photos and files that the number brought in are deleted. The ones from an exported file stay.";
+
+/**
+ * What an unlink does to the files. It names the group, because the files of the
+ * other groups stay. The card of `unlink_whatsapp_group` holds a copy of it.
+ */
+export const GROUP_FILES_GO =
+  "The photos and files that the number brought to the group are deleted. The ones from an exported file stay.";
 
 /**
  * What a new time erases: "This erases the messages before 11 Nov. It cannot

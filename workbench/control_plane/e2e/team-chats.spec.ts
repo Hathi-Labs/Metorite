@@ -469,6 +469,61 @@ test.describe("a WhatsApp group that goes on", () => {
   });
 });
 
+/** The words of the files (FILES-6b, §7.15.9, task 6840), on the flag and off it. */
+test.describe("the words on the photos and files", () => {
+  test.setTimeout(90_000);
+
+  for (const on of [false, true]) {
+    test(`the notice, Unlink and Disconnect ${on ? "name the files" : "say what they say today"}`, async ({ page }, info) => {
+      const world = await openTeamChats(page);
+      if (on) world.list = { status: 200, body: { chats: [CHAT], can_manage: true, files_on: true } };
+      await page.route("**/api/team-chats/whatsapp", (route) =>
+        route.fulfill({
+          json: {
+            state: "connected", name: "Shop front", last_message_at: null, risk_read: true,
+            holes: { count: 0, oldest_from: null, shown: [] },
+          },
+        }),
+      );
+      await page.route("**/api/team-chats/whatsapp/groups", (route) =>
+        route.fulfill({
+          json: { groups: [{ id: "g1@g.us", title: "Dispatch", size: 6, linked: true, file_channel_id: null }] },
+        }),
+      );
+      await page.reload();
+
+      await page.getByRole("button", { name: "Add a group" }).first().click();
+      await pickFile(page);
+      const add = page.getByRole("dialog");
+      await add.getByRole("button", { name: "Add group" }).click();
+      await expect(add.getByText(on ? "We keep the messages, the photos and the files. These people can look them up:" : "These people can look it up:")).toBeVisible();
+      await page.screenshot({ path: info.outputPath("notice.png") });
+      await add.getByRole("button", { name: "Done" }).click();
+
+      await page.getByRole("button", { name: /WhatsApp/ }).first().click();
+      await expect(page.getByText(/^Unlink stops new messages\./)).toHaveText(
+        "Unlink stops new messages. The messages that are here stay until you remove the group." +
+          (on
+            ? " The photos and files that the number brought to the group are deleted. The ones from an exported file stay. " +
+              "Copies of files that a person saved stay with that person."
+            : ""),
+      );
+      await page.screenshot({ path: info.outputPath("unlink.png") });
+      await page.getByRole("button", { name: "Disconnect" }).click();
+      await expect(page.getByText(/^The number stops bringing in new messages\./)).toHaveText(
+        "The number stops bringing in new messages. The messages that are here stay. " +
+          (on
+            ? "The photos and files that the number brought in are deleted. The ones from an exported file stay. " +
+              "Copies of files that a person saved stay with that person. "
+            : "") +
+          "You can connect again later.",
+      );
+      await page.screenshot({ path: info.outputPath("disconnect.png") });
+      expect(world.sent.map((s) => `${s.method} ${s.path}`)).toEqual(["POST "]);
+    });
+  }
+});
+
 /** The photos and files in the messages (FILES-4a, §7.15.8, task 6748). */
 test.describe("the files of a group", () => {
   test.setTimeout(90_000);

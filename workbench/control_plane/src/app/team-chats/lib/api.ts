@@ -112,7 +112,13 @@ export interface Insight {
 /** The list, or the words of an answer that shows no group at all. */
 export type ChatList =
   | { on: false; code: string; words: string }
-  | { on: true; chats: TeamChat[]; canManage: boolean };
+  | {
+      on: true;
+      chats: TeamChat[];
+      canManage: boolean;
+      /** Metorite keeps the photos and the files of the groups (§7.15.9). For an admin only. */
+      filesOn: boolean;
+    };
 
 /** The key of the list in the read cache. */
 export const LIST_KEY = "/api/team-chats";
@@ -193,7 +199,7 @@ export function newestFirst(chats: readonly TeamChat[]): TeamChat[] {
 
 /** The groups that I see, newest first. */
 export async function listTeamChats(): Promise<ChatList> {
-  let body: { chats?: TeamChat[]; can_manage?: boolean };
+  let body: { chats?: TeamChat[]; can_manage?: boolean; files_on?: boolean };
   try {
     body = (await send(() => fetch("/api/team-chats", { cache: "no-store" }))) as typeof body;
   } catch (err) {
@@ -205,7 +211,12 @@ export async function listTeamChats(): Promise<ChatList> {
     }
     throw err;
   }
-  return { on: true, chats: newestFirst(body.chats ?? []), canManage: body.can_manage === true };
+  return {
+    on: true,
+    chats: newestFirst(body.chats ?? []),
+    canManage: body.can_manage === true,
+    filesOn: body.files_on === true,
+  };
 }
 
 /** A place in a group. With none, the page holds the newest messages. */

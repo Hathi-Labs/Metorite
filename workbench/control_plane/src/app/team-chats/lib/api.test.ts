@@ -140,7 +140,9 @@ describe("the list", () => {
     answer = () => json({ detail: { code: "not_found", message: "x" } }, 404);
     expect(await listTeamChats()).toEqual({ on: false, code: "off", words: errorWords("off") });
     answer = () => json({ chats: [chat({})], can_manage: true });
-    expect(await listTeamChats()).toMatchObject({ on: true, canManage: true });
+    expect(await listTeamChats()).toMatchObject({ on: true, canManage: true, filesOn: false });
+    answer = () => json({ chats: [], can_manage: true, files_on: true });
+    expect(await listTeamChats()).toMatchObject({ canManage: true, filesOn: true });
   });
 
   it("an answer that says no takes the place of the list, so no group stays on the screen", async () => {
