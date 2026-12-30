@@ -1,8 +1,4 @@
-import { mkdirSync } from "node:fs";
-
 import { expect, test, type Page } from "@playwright/test";
-
-import { accentProperties } from "./visual/harness";
 
 /**
  * Task 6980 — the question block of a task on a phone, 390 px wide.
@@ -18,12 +14,11 @@ import { accentProperties } from "./visual/harness";
  * 2. No part of the task detail runs past the screen, in light and in dark.
  * 3. A short choice keeps the height of the touch button.
  *
- * Run it by name. `TASK_QUESTION_OUT=<folder>` also writes the captures:
+ * Run it by name:
  *
  *     npx playwright test e2e/task-question-phone.spec.ts --project=chromium
  */
 
-const OUT = process.env.TASK_QUESTION_OUT;
 const ME = "you@example.com";
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
 
@@ -152,11 +147,6 @@ test.describe("a question on a phone (task 6980)", () => {
         await page.evaluate((light) => document.documentElement.classList.toggle("light", light), mode === "light");
         const boxes = await choiceBoxes(page);
         expect(boxes.map((b) => b.label)).toEqual(LABELS);
-        if (OUT && !multi) {
-          mkdirSync(OUT, { recursive: true });
-          await page.locator("[data-elicitation-plain]").scrollIntoViewIfNeeded();
-          await page.screenshot({ path: `${OUT}/question-390-${mode}.png` });
-        }
         for (const b of boxes) {
           expect.soft(b.pastCard, `${mode}: "${b.label}" past the card`).toBeLessThanOrEqual(1);
           expect.soft(b.inkPastPill, `${mode}: "${b.label}" past its pill`).toBeLessThanOrEqual(1);
@@ -176,22 +166,7 @@ test.describe("a question on a phone (task 6980)", () => {
       for (const mode of ["light", "dark"] as const) {
         await page.evaluate((light) => document.documentElement.classList.toggle("light", light), mode === "light");
         expect.soft(await pastScreen(page), `${mode}, Details open`).toEqual([]);
-        if (!OUT || multi) continue;
-        await details.scrollIntoViewIfNeeded();
-        await page.screenshot({ path: `${OUT}/details-390-${mode}.png` });
-        await description.evaluate((el) => el.scrollIntoView({ block: "center" }));
-        await page.screenshot({ path: `${OUT}/description-390-${mode}.png` });
       }
-
-      if (!OUT || multi) return;
-      const shoot = async (name: string, vars: Record<string, string>) => {
-        await page.evaluate((v) => Object.entries(v).forEach(([k, x]) => document.documentElement.style.setProperty(k, x)), vars);
-        await page.locator("[data-elicitation-plain]").evaluate((el) => el.scrollIntoView({ block: "center" }));
-        await page.screenshot({ path: `${OUT}/question-390-${name}.png` });
-        await page.evaluate((v) => Object.keys(v).forEach((k) => document.documentElement.style.removeProperty(k)), vars);
-      };
-      await shoot("compact", { "--ui-scale": "0.875" });
-      await shoot("accent", accentProperties("#9333ea"));
     });
   }
 });
