@@ -58,7 +58,7 @@ export function returnTarget(place: ReturnTo, root: Pick<RowNode, "querySelector
  * moves away takes the focus with it. It stops as soon as the member puts the
  * focus somewhere else.
  */
-export function returnFocus(place: ReturnTo, doc: Document = document, forMs = 4000, everyMs = 100): void {
+export function returnFocus(place: ReturnTo, doc: Document = document, forMs = 15000, everyMs = 100): void {
   if (!place.ids.length) return;
   let given: Element | null = null;
   let left = forMs;

@@ -56,14 +56,14 @@ export async function readPlanFlag(read: () => Promise<unknown>): Promise<boolea
 
 /**
  * The flag, as the types of a project tell it. The gateway sends the label
- * "Milestone" for the built-in type "Epic" while the flag holds the org
+ * "Milestone" for the built-in top-level type while the flag holds the org
  * (`core.type_label`). `null` means these types do not tell.
  */
 export function flagFromTypes(
-  types: readonly { name: string; label?: string | null; is_system?: boolean | null }[],
+  types: readonly { name: string; label?: string | null; is_system?: boolean | null; is_epic?: boolean | null }[],
 ): boolean | null {
-  const epic = types.find((t) => t.is_system && t.name === "Epic");
-  return epic?.label ? epic.label !== epic.name : null;
+  const built = types.find((t) => t.is_system && t.is_epic);
+  return built?.label ? built.label !== built.name : null;
 }
 
 /**

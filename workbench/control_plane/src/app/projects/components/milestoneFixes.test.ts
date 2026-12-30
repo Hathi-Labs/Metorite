@@ -433,7 +433,7 @@ describe("G — the focus goes back to the row", () => {
 });
 
 describe("H — the flag costs no failed request", () => {
-  const types = (label: string) => ({ rows: [{ name: "Epic", label, is_system: true }] });
+  const types = (label: string) => ({ rows: [{ name: "Epic", label, is_system: true, is_epic: true }] });
   it("reads the label of the built-in type", () => {
     expect(flagFromTypes(types("Milestone").rows)).toBe(true);
     expect(flagFromTypes(types("Epic").rows)).toBe(false);
