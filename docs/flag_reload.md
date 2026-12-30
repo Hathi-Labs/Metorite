@@ -2302,6 +2302,15 @@ read asks it. The read cache keys on the flag, so a flip misses at once. A
 reload applies a change. The flip is `enforcement-flip`, and it waits for the
 owner preview (D218).
 
+`NEW_CHAT_ITEMS_ORGS` turns on the open items in a new chat
+(`proactive_reach.md` §19.2, NDG-1). For each listed org, a new chat shows the
+count and at most 3 items of the "Needs you" group of My Day. It calls no model.
+
+`*` lists every org, and the default is empty. Its one reader is
+`acb_common.chat_continue_flag.new_chat_items_allowed`, and it fails closed.
+`GET /auth/me/shell` asks it at each call, so a reload applies at once. A flip
+stays OWNER-GATE (`enforcement-flip`).
+
 `NOTES_AUTO_DISPATCH_ORGS` turns on the background dispatch of Notes action
 items for each listed org (`note_taker_app.md`, task 4778 slice B2). After
 notes generation, the confident drafts of a meeting dispatch in the org of

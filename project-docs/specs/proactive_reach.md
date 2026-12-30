@@ -27,6 +27,10 @@ because it lives in the orchestrator's tool manifests (§11.4).
 with one chat of its own, and My Day is its home. A member can pause Reach. §19
 holds it, with the slices NDG-1 to NDG-6.
 
+**NDG-1 is BUILT, dark, 2026-12-29** (Metorite 7003, branch
+`mt-dbf8eefb-ndg-1`). The empty state of a new chat lists the open items of
+"Needs you" (§19.2). `NEW_CHAT_ITEMS_ORGS` is empty, so no member sees it.
+
 **WhatsApp nudges, 2026-12-29 (owner ask, epic 7150).** §20 holds the consent
 rule, the settings, the email question and the slices WN-1 to WN-9. ⚠️ Reach
 sends nothing on WhatsApp in production now. Production sets `REACH_ORGS=*`, and
@@ -1141,6 +1145,22 @@ start held. Its title can come from an email too, and the marks fence it.
   (`STALE_CHAT_MS`). The open items do not live in a chat, so none is lost.
 - The empty state of a new chat shows the count and at most 3 items of "Needs
   you". It reads `GET /shell/feed`. A tap opens the chat of the item.
+- **As built (NDG-1).** Only the one assistant draws the list, in the full view
+  and in the dock. A room draws none. The first chat of a day on a phone holds
+  the day's brief, so it draws none. The rows are the cards of the group
+  `needs_you`, so a card of "Now" is not in the list. A chat question carries
+  the link of its chat. Fence: `lib/shell/newChatItems.test.tsx`.
+- **The order (2026-12-29).** In this list, a chat question comes before each
+  other card. Inside each part, the order of the feed stays. My Day and
+  `feed_rank` do not change.
+- **One thing at a time (2026-12-29).** While the "Want me to get to know you?"
+  offer draws, the list does not draw. While the list draws, the "Try asking"
+  pills do not draw, because they repeat its items. The pills also wait until
+  the reads of the offer and of the feed end.
+- **Fresh (2026-12-29).** The dock stays mounted while it is closed. So the list
+  reads the feed again when the dock opens, and when the window gets the focus.
+- **No cut (2026-12-29).** With the flag on, the empty state never cuts its
+  top. When it is taller than its box, it starts at the top and scrolls.
 - The list goes away at the first message. **Nothing shows near the text box in
   a chat that has a message.** An element that appears there can cause a send
   that the member did not see.
@@ -1215,7 +1235,7 @@ The order is D276.2: step 1, then step 2, then `account_at_risk` (LOOP-29).
 
 | Slice | What | Depends on | Tier | Task |
 |---|---|---|---|---|
-| **NDG-1** | The empty state of a new chat lists at most 3 open items | — | STANDARD | Metorite 7003 |
+| **NDG-1** | The empty state of a new chat lists at most 3 open items. **BUILT, dark** (2026-12-29) | — | STANDARD | Metorite 7003 |
 | **NDG-2** | "Ask again" on a question that passed 7 days | WAIT-1 (1550) | STANDARD | Metorite 7004 |
 | **NDG step 1 demo** | A question from an old chat shows in a new chat, and one tap opens it | WAIT-1 (1550), AP-10b (2227), NDG-1, NDG-2 | — | Metorite 7009 |
 | **NDG-3** | The link from an item to its chat, the open route, and the first message by code | — | HIGH | Metorite 7005. Built, dark |
