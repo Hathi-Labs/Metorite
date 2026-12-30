@@ -1,0 +1,44 @@
+// @ts-check
+/**
+ * The agents of this PC as ONE list (FORGE-APP, task 7338). Metorite names the sessions, and Foreman knows its own
+ * running jobs. Nothing gives both the same id, so a job and a session pair by their task, and each one pairs one time.
+ * This file is pure: it uses no file and no network.
+ */
+import { appTaskUrl } from '../connection.mjs';
+
+const STATES = { starting: ['Starts now', 'ok'], 'not answering': ['Does not answer', 'bad'] };
+const taskOf = (url) => /[?&]task=([0-9a-f-]{36})$/.exec(url || '')?.[1] ?? null;
+
+/** One running job as a row of the list. Its keys are the keys of a session of `buildView`. @param {any} j a job of the screen state */
+export function jobRow(j) {
+  const task = j.task ? String(j.task).toLowerCase() : null;
+  const number = task && /^\d{1,9}$/.test(task) ? Number(task) : null;
+  const [state, tone] = STATES[j.status] || ['Working', 'ok'];
+  return {
+    id: `job-${j.id}`, task, title: j.name || j.agent || 'Agent', name: !task ? 'No task' : number !== null ? `Task ${number}` : 'Task in Metorite', number,
+    role: null, orchestrator: false, person: null, taskUrl: appTaskUrl(task), state, tone, age: j.startedText || null, leads: null, ledBy: null, folder: j.folder || '',
+  };
+}
+
+/**
+ * Every job stays in the list, and it hides no more than itself.
+ * First a job pairs with a session of the same task, and the session tells more. A session with no task at all can be a job
+ * that Metorite holds as quiet. Such a job takes that place with its own words, so it does not count two times.
+ * @param {any[]} sessions @param {any[]} jobs rows of `jobRow`
+ */
+export function mergeJobs(sessions, jobs) {
+  const free = new Set(sessions.filter((s) => s.state !== 'Done'));
+  const take = (test) => { for (const s of free) if (test(s)) { free.delete(s); return s; } return null; };
+  /** @type {Map<any,any>} */ const at = new Map();
+  const left = jobs.filter((j) => {
+    const s = j.task && take((x) => (taskOf(x.taskUrl) === j.task || (j.number !== null && x.number === j.number)));
+    if (s) at.set(s, { ...s, _job: true });
+    return !s;
+  });
+  const alone = left.filter((j) => {
+    const s = j.task && take((x) => !x.taskUrl && x.number === null && !x._asks);
+    if (s) at.set(s, { ...s, ...j, id: s.id, _job: true });
+    return !s;
+  });
+  return [...sessions.map((s) => at.get(s) || s), ...alone.map((j) => ({ ...j, _job: true, _asks: false, _last: 0 }))];
+}

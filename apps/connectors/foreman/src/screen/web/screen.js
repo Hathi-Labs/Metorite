@@ -40,20 +40,12 @@ const listOf = (s) => (['ok', 'old'].includes(s.machines.status) && s.machines.v
 /** How many more agents a machine takes. Null when nobody knows. */
 const roomOf = (g) => { const m = /^Room for (\d+)/.exec((g && g.room) || ''); return m ? Number(m[1]) : g && g.room ? 0 : null; }; // the words of buildView
 const live = (g) => g.sessions.filter((x) => x.state !== 'Done');
-const jobTile = (j) => ({ id: `job-${j.id}`, title: j.name || j.agent || 'Agent', who: j.task ? `Task ${/^\d+$/.test(j.task) ? j.task : 'in Metorite'}` : 'No task', state: 'Working', tone: 'ok', age: j.startedText || '', url: null, more: j.folder || '' });
-/** The running jobs that the list of Metorite does not hold: a job with no task, or one that did not report yet. */
-function unlisted(s) {
-  const v = listOf(s); const g = v && v.groups.find((x) => x.here);
-  const has = (j) => Boolean(g && j.task) && g.sessions.some((x) => String(x.number) === String(j.task) || (x.taskUrl || '').includes(`task=${j.task}`));
-  return s.jobs.filter((j) => j.status === 'running' && !has(j));
-}
-/** The agents of this PC. Metorite knows the tasks, and Foreman adds the jobs that Metorite does not list. */
+/** The agents of this PC. Foreman put its own running jobs in the list already (`here.mjs`), also when Metorite gives no list. */
 function agentsHere(s) {
   const v = listOf(s); const g = v && v.groups.find((x) => x.here);
-  const jobs = unlisted(s).map(jobTile);
-  if (!g) return jobs;
-  return [...live(g).map((x) => ({ id: x.id, title: x.title || x.name, who: x.name, state: x.state, tone: x.tone, age: x.age, url: x.taskUrl, more: [x.role, x.leads, x.ledBy].filter(Boolean).join('. ') })), ...jobs];
+  return (g ? live(g) : s.here).map((x) => ({ id: x.id, title: x.title || x.name, who: x.name, state: x.state, tone: x.tone, age: x.age, url: x.taskUrl, more: x.folder || [x.role, x.leads, x.ledBy].filter(Boolean).join('. ') }));
 }
+const hiddenHere = (s) => { const v = listOf(s); const g = v && v.groups.find((x) => x.here); return g ? g.hidden : 0; };
 /** The set-up counts as open while a step is left. A pause that the person chose is no open step. */
 const openSteps = (s) => s.setup.filter((x) => !x.done && !(x.id === 'watch' && !s.watcher.on));
 /** This PC worked before, and one thing broke. That is a problem, and not a first set-up. */
@@ -64,7 +56,7 @@ const roomHere = (s) => { const v = listOf(s); const n = roomOf(v && v.groups.fi
 function headline(s, agents) {
   const left = openSteps(s);
   const asks = agents.filter((a) => a.tone === 'ask').length;
-  const works = agents.length - asks;
+  const all = agents.length + hiddenHere(s); const works = all - asks;
   if (s.metorite.connected && s.watcher.refused) return ['Metorite does not accept this PC now', 'No new agent can start.'];
   if (left.length && broke(s)) return [left[0].id !== 'claude' ? 'Foreman does not look for new work' : s.account.found ? 'Claude Code is signed out' : 'Claude Code is not on this PC', 'No new agent can start. This is how to go on:'];
   if (left.length) return ['Set up this PC', `${count(left.length, 'step is', 'steps are')} left. Then agents can work here.`];
@@ -73,7 +65,7 @@ function headline(s, agents) {
   if (asks) return [`${count(asks, 'agent needs', 'agents need')} you`, `${works ? `${count(works, 'more is', 'more are')} on this PC. ` : ''}${free}`];
   if (!agents.length && s.machines.status === 'error') return ['Foreman cannot see your agents now', s.machines.message];
   if (!agents.length) return ['No agent works on this PC now', s.watcher.on && limitText(s) ? limitText(s) : s.watcher.on ? 'Open a task in Metorite and press "Ask an agent".' : 'New agents are paused.'];
-  return [`${count(agents.length, 'agent is', 'agents are')} on this PC`, free];
+  return [`${count(all, 'agent is', 'agents are')} on this PC`, free];
 }
 
 /** What is left before an agent can start here. Only the first open step shows how, so there is one thing to do. */
@@ -127,8 +119,8 @@ function renderHome(s) {
 }
 
 /** One mark for each agent and each free place, at most 12, and the count beside them. */
-function mini(g, more = []) {
-  const all = [...live(g), ...more]; const room = roomOf(g); const n = all.length + g.hidden;
+function mini(g) {
+  const all = live(g); const room = roomOf(g); const n = all.length + g.hidden;
   const m = el('span', 'mini');
   for (const x of all.slice(0, 12)) m.append(el('i', TONE[x.tone] || ''));
   for (let i = 0; i < Math.min(room || 0, 12 - Math.min(12, all.length)); i += 1) m.append(el('i', 'free'));
@@ -141,8 +133,7 @@ function renderMachines(s) {
   const ml = $('maplink'); const url = s.metorite.connected && safe(m.mapUrl); ml.hidden = !url; if (url) ml.href = url;
   foot.hidden = true; note.hidden = true; groups.replaceChildren();
   if (!v) { $('msub').textContent = m.status === 'notyet' ? `${m.message} You do not need to do anything.` : m.message; return; }
-  const own = unlisted(s).map(jobTile);
-  $('msub').textContent = [v.top.lead, own.length && !v.groups.some((g) => g.sessions.length) ? `${count(own.length, 'agent is', 'agents are')} on this PC` : v.top.asksText].filter(Boolean).join('. ') + '.';
+  $('msub').textContent = [v.top.lead, v.top.asksText].filter(Boolean).join('. ') + '.';
   const old = m.status === 'old';
   if (old || m.updated) { note.hidden = false; note.textContent = old ? `${m.message} ${m.updated}` : m.updated; note.className = old ? 'warn' : 'muted small'; }
   if (machine === null && v.groups[0]) machine = v.groups[0].key;
@@ -150,8 +141,7 @@ function renderMachines(s) {
     const on = machine === g.key; const a = g.account;
     const name = el('button', 'open', g.name); name.type = 'button'; name.setAttribute('aria-expanded', String(on)); name.dataset.key = `machine-${g.key}`;
     name.onclick = () => { machine = on ? '' : g.key; keep(() => renderMachines(window.__state)); };
-    const more = g.here ? own : [];
-    const d = row(name, [g.kind && g.kind[0].toUpperCase() + g.kind.slice(1), g.offline, g.room, g.memory].filter(Boolean).join('. '), mini(g, more)); if (old) d.classList.add('old');
+    const d = row(name, [g.kind && g.kind[0].toUpperCase() + g.kind.slice(1), g.offline, g.room, g.memory].filter(Boolean).join('. '), mini(g)); if (old) d.classList.add('old');
     if (on) {
       const list = el('div', 'sess');
       const who = [a.name, a.plan, a.state].filter(Boolean).join(', ');
@@ -161,9 +151,7 @@ function renderMachines(s) {
         const below = [r.title ? r.name : '', r.role, r.person, r.leads, r.ledBy].filter(Boolean).join(', ');
         list.append(put(el('div'), put(el('div'), (r.taskUrl && link(text, r.taskUrl)) || el('span', null, text), below ? el('p', 'muted small', below) : null), el('span', `state small num ${TONE[r.tone] || ''}`, [r.state, r.age].filter(Boolean).join(', '))));
       }
-      for (const x of more) list.append(put(el('div'), put(el('div'), el('span', null, x.title), el('p', 'muted small', x.who)), el('span', 'state small num', [x.state, x.age].filter(Boolean).join(', '))));
       if (g.hidden) list.append(el('p', 'muted small', `${count(g.hidden, 'more agent is', 'more agents are')} not shown. Metorite shows all of them.`));
-      if (g.noTask && !more.length) list.append(el('p', 'muted small', `${g.noTask}.`));
       if (list.children.length) d.append(list);
     }
     groups.append(d);
@@ -221,7 +209,7 @@ const OWN = ['home', 'machines', 'settings'];
 
 function render(s) {
   const watcher = { ...s.watcher, lastLookSeconds: 0 };
-  part('home', [s.setup, s.machines, s.metorite, watcher, s.account, s.jobs, s.maxRunning, s.running], () => renderHome(s));
+  part('home', [s.setup, s.machines, s.metorite, watcher, s.account, s.here, s.maxRunning, s.running], () => renderHome(s));
   part('machines', [s.machines, s.metorite.connected], () => renderMachines(s));
   part('settings', [s.metorite, watcher, s.account, s.jobs, s.maxRunning, s.folders, s.program, s.version], () => renderSettings(s));
   const asks = agentsHere(s).filter((a) => a.tone === 'ask').length;

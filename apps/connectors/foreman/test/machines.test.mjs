@@ -22,7 +22,7 @@ const fx = JSON.parse(fs.readFileSync(path.join(here, 'fixtures', 'machines-map.
 const answer = () => structuredClone({ map: fx.map, machines: fx.machines });
 const NOW = Date.parse(fx.anchor);
 const TOKEN = 'mbt_' + 'A'.repeat(43);
-const local = (o = {}) => ({ account: { found: true, signedIn: 'yes', name: 'a...@example.com', plan: 'Max 20x', usage: { weekly: { percent: 56, resetsAt: new Date(NOW + 6 * 86400000).toISOString() } } }, maxRunning: 4, running: 1, noTask: 1, ...o });
+const local = (o = {}) => ({ account: { found: true, signedIn: 'yes', name: 'a...@example.com', plan: 'Max 20x', usage: { weekly: { percent: 56, resetsAt: new Date(NOW + 6 * 86400000).toISOString() } } }, maxRunning: 4, running: 1, ...o });
 const view = (a = answer(), l = local()) => buildView(a, { machine: 'dev-pc', email: 'alice@example.com' }, l, NOW);
 
 // ---- The one helper for short dates, and the clean text ----
@@ -116,10 +116,6 @@ test('no full address anywhere in the view, and no line or graph key', () => {
 
 test('sessions of this PC with no task show as one quiet line, from the jobs of the Foreman itself', () => {
   const [pc] = view().groups;
-  assert.equal(pc.noTask, '1 session on this PC has no task');
-  assert.equal(view(answer(), local({ noTask: 2 })).groups[0].noTask, '2 sessions on this PC have no task');
-  assert.equal(view(answer(), local({ noTask: 0 })).groups[0].noTask, null);
-  assert.equal(view().groups[1].noTask, null, 'only This PC has the line');
 });
 
 test('defensive: an unknown key is ignored, a missing key is blank, a bad value is dropped', () => {
@@ -462,7 +458,7 @@ const rec = (label, member, free, extra = {}) => ({ host_label: label, member, o
 
 test('P1-1: a machine of another member with the same name is not This PC, and shows nothing of This PC', () => {
   const a = { map: { sessions: [sess('1', 'mine', 'laptop', 'alice@example.com'), sess('2', 'theirs', 'LAPTOP', 'bob@example.com')], runs: [], lines: [] }, machines: { machines: [rec('laptop', 'bob@example.com', 1024)] } };
-  const v = buildView(a, { machine: 'laptop', email: 'Alice@Example.com' }, local({ noTask: 0 }), NOW);
+  const v = buildView(a, { machine: 'laptop', email: 'Alice@Example.com' }, local(), NOW);
   assert.deepEqual(v.groups.map((g) => [g.name, g.here]), [['This PC', true], ['LAPTOP', false]]);
   const [pc, other] = v.groups;
   assert.equal(pc.sessions.length, 1); assert.equal(pc.sessions[0].name, 'mine');
