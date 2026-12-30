@@ -517,17 +517,20 @@ _THE_USAGE_REPORT_CALLER = "apps/services/gateway/gateway/routes/admin/usage.py"
 #: ⚠️ **The EIGHTEENTH entry — the voice notes of a WhatsApp group, TC-8b,
 #: task 6464, 2026-12-22 — and the argument.**
 #:
-#: ``gateway/routes/team_chats/voice.py`` sends the audio of ONE voice note to the
-#: Console's metered transcribe door and stores the text (``team_chats.md``
-#: §7.11). It **allocates no seat** and never touches ``resolve_for_signin``.
+#: ``gateway/voice_words.py`` sends the audio of ONE voice note to the Console's
+#: metered transcribe door (``team_chats.md`` §7.11). FILES-5b (task 6804) split
+#: it out of ``routes/team_chats/voice.py``, and a note that a member sends to
+#: Mira uses it too (``whatsapp_assistant_channel.md`` §20.3). It **allocates no
+#: seat** and never touches ``resolve_for_signin``.
 #:
 #: **Why it had to be added.** The org pays for the call, and the Console is
 #: the one meter. A direct call of a speech vendor would bill nothing.
 #:
 #: 📌 The member is the payer of the group, read from the import or the link
-#: row (``team_channels/payer.py``), never from the signed body (R11). The
-#: entry is NARROWED by ``test_the_group_voice_notes_touch_only_the_transcribe_client``.
-_THE_GROUP_VOICE_CALLER = "apps/services/gateway/gateway/routes/team_chats/voice.py"
+#: row (``team_channels/payer.py``), or the member of the link of the phone. It
+#: never comes from the message (R11). The entry is NARROWED by
+#: ``test_the_voice_notes_touch_only_the_transcribe_client``.
+_THE_VOICE_NOTE_CALLER = "apps/services/gateway/gateway/voice_words.py"
 #: ⚠️ **The NINETEENTH entry — the landing decision, SGN-1, task 6614,
 #: 2026-12-23 — and the argument.**
 #:
@@ -587,7 +590,7 @@ _ALLOWED_CALLERS = (
     _THE_PROVIDER_ALERT_CALLER,
     _THE_SANDBOX_METER_CALLER,
     _THE_USAGE_REPORT_CALLER,
-    _THE_GROUP_VOICE_CALLER,
+    _THE_VOICE_NOTE_CALLER,
     _THE_SPEECH_GATE_CALLER,
     _THE_LANDING_CALLER,
     _THE_OPERATOR_DOOR_CALLER,
@@ -769,11 +772,11 @@ def test_the_voice_route_touches_only_the_transcribe_client() -> None:
     )
 
 
-def test_the_group_voice_notes_touch_only_the_transcribe_client() -> None:
-    """``routes/team_chats/voice.py`` is on the list for TWO names (TC-8b): the
-    transcribe client and the wiring question that it asks before it wants any
-    audio."""
-    used, imported = _console_resolve_names(_tree(_REPO / _THE_GROUP_VOICE_CALLER))
+def test_the_voice_notes_touch_only_the_transcribe_client() -> None:
+    """``gateway/voice_words.py`` is on the list for TWO names (TC-8b, FILES-5b):
+    the transcribe client and the wiring question that a caller asks before it
+    wants any audio."""
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_VOICE_NOTE_CALLER))
     assert (used | imported) == {"transcribe_on_console", "router_is_wired"}
 
 

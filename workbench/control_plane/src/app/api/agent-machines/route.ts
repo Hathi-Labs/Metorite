@@ -12,6 +12,7 @@
  */
 import { NextResponse } from "next/server";
 import { GATEWAY_URL, gatewayHeaders, gatewayFetch, requireIdentity } from "@/lib/gateway";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 export const dynamic = "force-dynamic";
 
@@ -31,7 +32,7 @@ export async function GET() {
     if (body.byteLength === 0) return new NextResponse(null, { status: res.status });
     return new NextResponse(body, {
       status: res.status,
-      headers: { "Content-Type": res.headers.get("content-type") ?? "application/json" },
+      headers: fileHeaders({ "Content-Type": res.headers.get("content-type") ?? "application/json" }),
     });
   } catch {
     // A fixed line: the error text can hold the address of the gateway.

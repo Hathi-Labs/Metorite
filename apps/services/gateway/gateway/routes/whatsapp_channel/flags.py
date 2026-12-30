@@ -106,7 +106,8 @@ def forward_guard_on(organization_id: str | None) -> bool:
 
 
 def files_enabled(organization_id: str | None) -> bool:
-    """True when Mira reads a file that a member of the org sends (FILES-5a).
+    """True when Mira reads a file, or hears a voice note, that a member of the
+    org sends (FILES-5a and FILES-5b).
 
     ``WHATSAPP_BOT_FILES_ORGS``, default empty. The org needs the channel
     (:func:`org_allowed`) and the profile (:func:`native_ui_enabled`) too,

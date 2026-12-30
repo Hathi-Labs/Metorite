@@ -122,7 +122,7 @@ The member's default steps: `connect_email`, `ask_assistant`, `know_me` and
 ## 6. The Get started card
 
 **Where.** The top of My Day, above the feed. It is the "one card that lists
-the open setup items" of `personalization.md` §12.5. It is not a second card.
+the open setup items" of `personalization.md` §12.5. It is not a second card. The card `setup_next` of D282 comes only after this one has no open step (`personalization.md` §18.15).
 
 **What it shows.**
 
@@ -143,8 +143,10 @@ then it goes away for good.
 draws while the brand has a support address ("Contact us") or while My Day
 draws the card ("Get started"). "Take the tour" is in it then, and under
 Settings else. "Get started" shows only while My Day draws the card. The
-card clears `hidden_at` itself, because it is the one writer of the `setup`
-key. The phone menu is one list, so its rows have no Help heading. With no
+card clears `hidden_at` itself. Each change of the `setup` key goes through the
+one-item write of SH-12a, which the My Day card `setup_next` uses too
+(`personalization.md` §18.15 e). The phone menu is one list, so its rows have
+no Help heading. With no
 open step, the card says "You're set up".
 
 With an open step, the list shows, even after the member read that line once.
