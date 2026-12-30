@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { sandbox, until } from './helpers.mjs';
+import { PERSON } from './forge-helpers.mjs';
 import { refusal } from '../src/screen/guard.mjs';
 import { setupSteps } from '../src/screen/steps.mjs';
 import { launchCode, startScreen } from '../src/screen/server.mjs';
@@ -172,7 +173,7 @@ test('the seam: an add-on gives a tab, routes and account fields, and each route
 });
 
 test('an add-on of the list loads from its folder, and a broken one is named', { timeout: 60000 }, async () => {
-  const sb = sandbox();
+  const sb = sandbox({ extraEnv: PERSON }); // an agent may not add one
   const dir = path.join(sb.root, 'addon');
   fs.mkdirSync(dir);
   fs.writeFileSync(path.join(dir, 'index.mjs'), "export default { id: 'demo', title: 'Demo', tab: '/tab', routes: { 'GET /tab': () => ({ body: 'x' }) } };\n");
