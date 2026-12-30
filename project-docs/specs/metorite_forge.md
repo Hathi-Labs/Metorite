@@ -2429,13 +2429,17 @@ One pure function holds conditions 1 to 4. It is in the new module `gateway/agen
 | `foreman_old` | "The Metorite program on aroh-dev-1 is old." | "Update it there." |
 | `no_folder` | "aroh-dev-1 has no folder for this project." | "Choose a folder on it." |
 | `agent_missing` | "No coding tool on aroh-dev-1 can take a task." | "Install one that can, and sign in." |
+| `agent_missing`, when the start names a CLI and another CLI there takes tasks | "Codex on aroh-dev-1 cannot take a task." | "Start it with another tool, or use another machine." |
 | `signed_out` | "Codex is signed out on aroh-dev-1." | "Sign in to Codex there." |
 | `sign_in` | "The sign-in of Codex on aroh-dev-1 is not clear." | "Sign in to Codex there." |
 | `account` | "The account of Codex on aroh-dev-1 is at its limit." | "Wait for the reset, or use another machine." |
 | `room` | "aroh-dev-1 is full." | "Wait until an agent there is done, or use another machine." |
 | `not_a_place` | "Metorite cannot start an agent in this sign-in." | "Pick a machine that is ready." |
 | `not_your_machine` | "You have no login on this machine." | "Pick a machine that is ready." |
+| `not_checked` | "Metorite cannot check aroh-dev-1 now." | "Try again in a minute." |
 | `archived` | The text of the 409 for an archived project, as today | None |
+
+**`not_checked` is of the list only.** The list gives it when its read of the machines fails, so the page still answers and no place is ready. The function of the rule never gives it. So no press answers with it, and no waiting order stores it.
 
 The name of a CLI in a sentence comes from a small table of display names. A CLI that the table does not hold shows its key (§7 rule 5). The table changes no decision.
 
@@ -2477,6 +2481,7 @@ With the flag on, the state `waits` and the words "Waits until you open it" do n
 | A machine that fails the rule | `false`, with its code | `not_ready`, or `asleep` for the code `offline` | The sentence of its code | In the folded line |
 | A box token of a machine that never ran the Foreman | `false`, `no_foreman` | `not_ready` | The sentence of its code | In the folded line |
 | The agent token of a machine whose Foreman is silent for 24 hours, when it stands for the machine (§11.4) | `false`, `offline` | `asleep` | The sentence of its code, with the last sync of the Foreman | In the folded line |
+| The agent token of a machine that has another row, `same_as` (§11.4) | `false`, `not_a_place` | `not_ready` | The sentence of its code | Nowhere, `offer` is false |
 | An editor sign-in | `false`, `not_a_place` | `not_ready` | The sentence of its code | Nowhere |
 | A Claude cloud place | No key | `hand_off`, no change | No change | In the list. The member sends the prompt there, so Metorite delegates nothing |
 
@@ -2529,7 +2534,7 @@ With the flag on, each `place` gets two keys. §21.5 names the values of the oth
 
 **How READY-1a built three points that this section left open.**
 
-- **The press asks the function of the list** (`agent_places.make_places`) for the own connections, in its own transaction. So an agent token that stands for a gone Foreman reads `offline` in both places.
+- **The press asks the function of the list** (`agent_places.make_places`) for the own connections, in its own transaction. So an agent token that stands for a gone Foreman reads `offline` in both places. The token of a machine that has another row reads `not_a_place` in both, because that machine is set up.
 - **An archived project keeps its 409 of today**, a plain text with no code. The list gives the code `archived` with the same text. The chat reads that text (`tool_refusals.py`).
 - **"Start again" with a CLI that is not ready** makes an order that names no CLI. The rule proved that another CLI is ready, and the take picks it.
 

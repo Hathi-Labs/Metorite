@@ -269,7 +269,8 @@ def _one_row_per_machine(
     needs it. A token that two live machines share gets none.
 
     FORGE-READY. A token that stands for a gone Foreman gets ``_gone``, the last
-    sync of that Foreman. The list and the press read it (§21.5).
+    sync of that Foreman. A token whose machine has another row gets
+    ``_covered``. The list and the press read both (§21.5).
     """
     boxes = [d for d in drafts if d["box"] and d["offer"] and not d["seat"]]
     taken: dict[str, set[str]] = {}
@@ -290,7 +291,7 @@ def _one_row_per_machine(
                 twins = [d for d in twins if d["id"] not in stands]
         # Another token of a machine whose row is known goes too: one row.
         for d in twins:
-            d["offer"] = False
+            d["offer"], d["_covered"] = False, True
             taken.setdefault(d["id"], set()).update(stands)
     for d in drafts:
         if len(stands := taken.get(d["id"], set())) == 1:
@@ -298,22 +299,26 @@ def _one_row_per_machine(
 
 
 def _left_of(
-    draft: Mapping[str, Any], seat: SeatUse | None, target: rule.Target,
+    draft: Mapping[str, Any], seat: SeatUse | None, target: rule.Target, checked: bool,
 ) -> dict[str, str | None] | None:
     """FORGE-READY (§21.5). Why no agent can start at *draft* now, or ``None``.
-    A token that stands for a gone Foreman reads as that machine."""
+    A token that stands for a gone Foreman reads as that machine. The token of a
+    machine that has another row is no place of its own. With *checked* false,
+    nobody knows if a box with no seat runs a Foreman."""
     gone = draft["_gone"]
+    alone = draft["box"] and gone is None and not draft["_covered"]
     machine = rule.Machine(
-        starts=draft["box"], foreman=gone is not None, silent=True,
+        starts=alone or gone is not None, foreman=gone is not None, silent=True,
     ) if seat is None else rule.Machine(
         silent=seat.silent, clis=seat.clis, projects=seat.projects)
     verdict = rule.place_ready(machine, target.projects, target.wanted)
-    code = rule.ARCHIVED if target.archived else verdict.code
+    code = rule.ARCHIVED if target.archived else (
+        rule.NOT_CHECKED if seat is None and alone and not checked else verdict.code)
     if code is None:
         return None
     since = gone if seat is None else seat.seen
     return rule.words(code, draft["name"], cli=verdict.about,
-                      since=day_text(since) if since else None)
+                      since=day_text(since) if since else None, other=verdict.other)
 
 
 def _ready_fields(draft: Mapping[str, Any], grouped: bool) -> dict[str, Any]:
@@ -336,6 +341,7 @@ def make_places(
     grouped: bool = False,
     seats: Mapping[str, SeatUse] | None = None,
     ready: rule.Target | None = None,
+    checked: bool = True,
 ) -> dict[str, dict[str, Any]]:
     """The ``place`` of each row, by connection id (spec §11.4).
 
@@ -353,7 +359,8 @@ def make_places(
 
     *ready* (FORGE-READY, ``FORGE_READY_ORGS``) is the work that a start is
     for. Each place then has ``ready`` and, when that is false, ``left``. The
-    words of ``starts_text`` and ``state`` follow it (§21.5).
+    words of ``starts_text`` and ``state`` follow it (§21.5). *checked* is false
+    when a read of the machines failed. Only *ready* reads it.
     """
     now = _utc(now)
     drafts: list[dict[str, Any]] = []
@@ -394,12 +401,12 @@ def make_places(
             "box": is_box, "seat": seat is not None, "same_as": None,
             "_projects": list(seat.projects) if seat else None,
             "_agent_left": seat.agent_left if seat else None,
-            "_gone": None, "_left": None,
+            "_gone": None, "_covered": False, "_left": None,
         })
     _one_row_per_machine(drafts, seats, now)
     if ready is not None:
         for d in drafts:
-            d["_left"] = _left_of(d, seats[d["id"]] if d["seat"] else None, ready)
+            d["_left"] = _left_of(d, seats[d["id"]] if d["seat"] else None, ready, checked)
     # Two rows with one name: only the newer one is offered. FORGE-READY: a
     # ready one goes before a newer one that is not. Off, no row has `_left`.
     seen: dict[str, dict[str, Any]] = {}
