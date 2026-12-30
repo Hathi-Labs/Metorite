@@ -685,6 +685,17 @@ run, the chat list, the files of a chat, a mail attachment from a chat and
 `query_history` ask it on each call, so a reload applies a change. The flip stays
 OWNER-GATE (`enforcement-flip`), after the owner preview.
 
+`CHAT_RESULT_SHRINK_ORGS` shrinks a large tool answer in the stored chat after
+its turn ends (task 7228). The chat keeps the start of the answer and a handle, and
+`read_tool_result` reads the rest for 4 hours. A restart of the gateway ends
+the handles, and the model then calls the tool again. It acts only with
+`MAF_NATIVE_SESSIONS` on. One `native_session.results_shrunk` line holds the count.
+
+`*` lists every org, and the default is empty. Empty saves each answer whole.
+Its one reader is `acb_skills.tool_result_spill.shrink_org_allowed`, on the
+run's org. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `CHAT_RESUME_ORGS` turns on the stored call of a card
 (`chat_run_continuity.md` §4.12.4 item 1, RESUME-1a). For each listed org, the
 row of a plain confirmation card of a listed write keeps the call that the
@@ -1200,8 +1211,9 @@ it, so a reload applies a change. The read changes nothing, so the flip is
 Studio apps (`ai_studio_rows/BRAIN-12.md`, slice 12a). For each listed org, a relation
 of an app record that names the record that goes then names the one that stays. `*`
 lists every org, and the default is empty. Empty reads and writes no table of an app. An
-org needs a place on `CRM_MERGE_ORGS` too. A flip back changes no record, and an Undo
-still gives the links back.
+org needs a place on `CRM_MERGE_ORGS` too. A save of an app record that still names the
+merged record then saves the one that stayed (slice 12d). A flip back changes no record,
+and an Undo still gives the links back.
 
 Its one reader is `gateway.routes.crm.flags.app_links_allowed`. Each request asks it, so
 a reload applies a change. The flip is `enforcement-flip`.
@@ -2146,6 +2158,18 @@ start. So set the same value in the env file of both units, reload
 `acb-gateway`, and restart `acb-agent-edge`. The flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`MCP_LINK_LAZY_ORGS` attaches a `link` server from memory (task 7228). A `link`
+server is a program on a customer's machine. The first attach is live, and the
+process keeps its answers for 12 hours. A later turn sends nothing to the
+program until the model calls one of its tools. That call connects first and
+reads the live list, before the permission gate. A tool with another schema or
+other hints does not run, and the program then attaches live for 1 hour. One `mcp.link_wake` line names the server, the result and the ms.
+
+`*` lists every org, and the default is empty. Empty keeps the live attach of
+each turn. Its one reader is `orchestrator._maf_mcp.link_lazy_org_allowed`, on
+the run's org. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`).
+
 `MCP_LIST_CACHE_ORGS` keeps the `tools/list` answer of each MCP server of a
 chat in the memory of the process for 300 s (task 6410). The first load of a
 later run of the same org and the same server config takes it, so the connect
@@ -2314,6 +2338,15 @@ read asks it. The read cache keys on the flag, so a flip misses at once. A
 reload applies a change. The flip is `enforcement-flip`, and it waits for the
 owner preview (D218).
 
+`NEW_CHAT_ITEMS_ORGS` turns on the open items in a new chat
+(`proactive_reach.md` §19.2, NDG-1). For each listed org, a new chat shows the
+count and at most 3 items of the "Needs you" group of My Day. It calls no model.
+
+`*` lists every org, and the default is empty. Its one reader is
+`acb_common.chat_continue_flag.new_chat_items_allowed`, and it fails closed.
+`GET /auth/me/shell` asks it at each call, so a reload applies at once. A flip
+stays OWNER-GATE (`enforcement-flip`).
+
 `NOTES_AUTO_DISPATCH_ORGS` turns on the background dispatch of Notes action
 items for each listed org (`note_taker_app.md`, task 4778 slice B2). After
 notes generation, the confident drafts of a meeting dispatch in the org of
@@ -2446,6 +2479,12 @@ flip is owner-only, because it opens a surface with no sign-in to the internet.
 
 `GET /f/embed.js` (CRM-FORMS S6) reads no flag. It serves a static script and
 binds no org.
+
+`REACH_LINK_ORGS` puts the link of each item in a Reach message
+(`proactive_reach.md` §9.4, WN-4). Empty, the default, keeps the text of before.
+Its one reader is `gateway.reach.flags.links_allowed`. The loop asks it for each
+message, so a reload applies at once. The flip stays OWNER-GATE
+(`enforcement-flip`).
 
 `SALESFORCE_HEALTH_ORGS` turns on the hourly health check of the Salesforce
 store (`email_app_master_plan.md` §24.2c, DIG-6d, task 5257). For each listed

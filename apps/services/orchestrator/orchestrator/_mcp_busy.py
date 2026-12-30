@@ -14,6 +14,8 @@ the SDK never sees the 429 of a ``tools/call``:
 1. A READ waits and goes again, at most :data:`READ_TRIES` requests in
    :data:`CALL_S` seconds. The wait follows ``Retry-After``.
 2. A WRITE goes out one time. Its 429 is an answer, so nothing sends it again.
+   A call of a generic tool is a write, until the gate classes its operation as
+   a read (:meth:`Pace.note_read`, task 7321).
 3. When the tries end, the SDK gets a JSON-RPC error, so the session and the
    other calls live. The gate reads it (:meth:`Pace.failure`).
 
@@ -22,8 +24,10 @@ and one at a time for a server that answered 429. Such a server also gets
 :data:`SPACE_S` seconds between two requests. The process remembers it for
 :data:`KEEP_S` seconds, so the next turn starts slowly too.
 
-:meth:`Pace.slot` also waits for a busy server BEFORE the call starts, so a
-write has all of its 30 seconds. No request holds a lock while it runs, so a
+:meth:`Pace.slot` also waits for a busy server BEFORE the call starts. So the
+timer of a write starts at most :data:`WRITE_WAIT_S` seconds before its request.
+The ``describe_operation`` call of the gate takes no place. It gets the wait and
+the new tries of a read. No request holds a lock while it runs, so a
 server that never answers one call does not stop the next one.
 
 ⚠️ The error that this module writes holds a random mark of the run. A server
@@ -47,6 +51,8 @@ from typing import Any
 from acb_common import get_logger, get_settings
 from acb_common.outside_failures import OutsideFailure, retry_after_seconds
 
+from orchestrator.mcp_op_class import op_id_of
+
 _log = get_logger(__name__)
 
 #: The calls of one run to one server at the same time.
@@ -62,8 +68,9 @@ FIRST_WAIT_S = 2.0
 #: ``REQUEST_TIMEOUT_S`` (30) of ``_maf_mcp``, so the last request has time.
 CALL_S = 24.0
 #: The most seconds that a WRITE waits after its timer started. A write that
-#: waits longer does not go out, because a late start can cut its answer off.
-WRITE_WAIT_S = 2.0
+#: waits longer does not go out, because a late start can cut its answer off. It
+#: is above :data:`FIRST_WAIT_S`, the wait after a 429 with no ``Retry-After``.
+WRITE_WAIT_S = 4.0
 #: The seconds of waits after a 429 that one run gives to one server.
 RUN_WAIT_S = 60.0
 #: How long the process remembers that a server answered 429.
@@ -94,8 +101,9 @@ async def _sleep(seconds: float) -> None:
     await asyncio.sleep(seconds)
 
 
-def _tool_call(request: Any) -> tuple[str, Any] | None:
-    """The tool name and the JSON-RPC id of a ``tools/call``, or None."""
+def _tool_call(request: Any) -> tuple[str, Any, Any] | None:
+    """The tool name, the JSON-RPC id and the arguments of a ``tools/call``, or
+    None."""
     if getattr(request, "method", "") != "POST":
         return None
     try:
@@ -106,7 +114,7 @@ def _tool_call(request: Any) -> tuple[str, Any] | None:
         return None
     params = body.get("params")
     name = params.get("name") if isinstance(params, dict) else None
-    return (name, body["id"]) if isinstance(name, str) else None
+    return (name, body["id"], params.get("arguments")) if isinstance(name, str) else None
 
 
 class _NotSent(Exception):
@@ -128,11 +136,25 @@ class Pace:
         self._next_at = 0.0
         self._waited = 0.0
         self._mark = secrets.token_hex(12)
+        self._read_ops: set[str] = set()
 
     @property
     def busy(self) -> bool:
         """The server answered 429 in this run, or in the last :data:`KEEP_S`."""
         return self._saw_busy or _BUSY.get(self.key, 0.0) > _now()
+
+    def note_read(self, tool: str, arguments: Any) -> None:
+        """The gate classed THIS operation of a generic tool as a read (task
+        6229). The same answer of the server lets the call run with no card."""
+        op = op_id_of(tool, arguments)
+        if op is not None:
+            self._read_ops.add(op)
+
+    def _only_reads(self, name: str, arguments: Any) -> bool:
+        try:
+            return self._reads(name) is True or op_id_of(name, arguments) in self._read_ops
+        except Exception:  # an unknown tool can write
+            return False
 
     def _note_busy(self) -> None:
         self._saw_busy = True
@@ -199,11 +221,8 @@ class Pace:
         call = _tool_call(request)
         if call is None:
             return await inner(request, *args, **kwargs)
-        name, rid = call
-        try:
-            read = self._reads(name) is True
-        except Exception:  # an unknown tool can write
-            read = False
+        name, rid, arguments = call
+        read = self._only_reads(name, arguments)
         started = _now()
         end, sent, asked = started + CALL_S, 0, None
         while True:

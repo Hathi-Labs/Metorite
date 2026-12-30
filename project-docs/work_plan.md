@@ -7672,6 +7672,25 @@ Asked and answered in chat on 2026-12-29. Task 7188. Plan: `research/odoo_sales_
 
 **Fence.** Advisory until ODO-3 builds the switch and its test. `tests/unit/test_decision_ids.py` fails when two D287 entries merge. **Re-check this number at merge.**
 
+### D288 — Every change to a project or a task is saved for one year, and it survives a delete (DECIDED, owner, 2026-12-29)
+
+Asked and approved in chat on 2026-12-29. Task 7162. Owning spec: `specs/project_management_app.md` §3.8a.
+
+```text
+"we should log who created the project, made changes to the project, etc., as well as the individual tasks in the project"
+"This log has to be saved somewhere for us to later debug how projets/tasks was saved"
+"approve the change log plan"
+```
+
+1. **The database saves it.** Triggers write who, when, through what, and the values before and after. So an import, a background job and a direct fix are saved too.
+2. **One year.** Each entry stays for one year, with the text of a deleted task. Then a daily job deletes it.
+3. **Admins look up deleted shared work.** An admin of the organization finds a deleted project or task of a shared project, and who deleted it.
+4. **Private work stays hidden from admins.** The log saves private tasks too. No admin and no other member ever sees them. Only a person who runs the database can.
+
+**What does not change.** `pm_activities` stays the one feed that members read. D63 and D-OP-15 stand. The log restores nothing. D64.5 stands: no staff role and no page of the Operator Console reads the log. Point 4 covers a person with the database login only.
+
+**Fence.** §3.8a.12 names the test of each slice, and each one is advisory until its slice builds. `tests/unit/test_decision_ids.py` fails when two D288 entries merge. **Re-check this number at merge.** On 2026-12-29 the open pull requests held D281 to D287 (5358, 5345, 5385, 5391 and 5388).
+
 ## 4. Single-owner registry (who owns duplicated work)
 
 

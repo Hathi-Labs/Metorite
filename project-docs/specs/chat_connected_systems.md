@@ -511,9 +511,13 @@ then call it". The chat needs that recipe.
   - A write goes out one time. After a 429 its text says that it may have been
     done. A read is a tool that `_call_only_reads` shows as a read, so a tool
     with no hint and no read-only key counts as a write.
-  - A call waits for a busy server before it starts, so a write has all of its
-    30 seconds. A write that must wait more than 2 seconds after its start does
-    not go out, and its text says so.
+  - A call of a generic tool (`call_operation`) counts as a write too. When the
+    gate classed its operation as a read (`mcp_op_class`), it counts as a read.
+    The gate asks for that class only after an untrusted answer. The
+    `describe_operation` call of the gate takes no place in the limit.
+  - A call waits for a busy server before it starts. A write that must wait more
+    than 4 seconds after its start does not go out, and its text says so. So a
+    write has at least 26 of its 30 seconds.
   - When the tries end, that one call gets the `busy` text. The session and the
     other calls of the turn live on.
   - A `link` row has no pace. The fence is `tests/unit/test_mcp_call_pace.py`.

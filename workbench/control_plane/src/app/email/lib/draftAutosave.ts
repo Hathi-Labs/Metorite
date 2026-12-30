@@ -15,20 +15,27 @@ import type { EmailAccount } from "./types";
 /**
  * The most bytes of files that one mail may carry from the composer.
  *
- * The composer sends each file as base64, which is 4/3 of its bytes, so
- * 7,500,000 bytes make a request of about 10,000,000 bytes. The Next proxy
- * takes 100 MB (`experimental.proxyClientMaxBodySize`, task 3811). The limit
- * was set under the older 10 MB of that proxy, and it stays: a save or a send
- * has 30 seconds, and a Gmail draft sends each of its files again. The limit
- * holds for each provider, Outlook too.
+ * One limit for each provider (task 7265). Google and Outlook.com name 25 MB
+ * for a mail, and Exchange Online takes 35 MB by default. In the mail, each
+ * file is base64 in lines of 76 characters, about 1.37 times its bytes. So
+ * 18,000,000 bytes make a mail of about 24.6 MB, which each of them takes. A
+ * mail server of a company can have a lower limit. It then refuses the mail,
+ * and the composer shows the reason and keeps the files.
+ *
+ * The Next proxy takes 100 MB (`experimental.proxyClientMaxBodySize`, task
+ * 3811), and it gives a save and a send with files 120 seconds
+ * (`api/email/[...path]/postTimeout.ts`).
  *
  * A workspace artifact is not in the count: the gateway reads its bytes, so
  * they never pass through the proxy.
  */
-export const FILES_MAX_BYTES = 7_500_000;
+export const FILES_MAX_BYTES = 18_000_000;
+
+/** The limit as the member reads it. */
+export const FILES_MAX_LABEL = `${FILES_MAX_BYTES / 1_000_000} MB`;
 
 /** The reason that a composer gives when it refuses a pick. */
-export const FILES_TOO_LARGE = "Files can be 7.5 MB in all, at most.";
+export const FILES_TOO_LARGE = `Files can be ${FILES_MAX_LABEL} in all, at most.`;
 
 /** The bytes that a base64 text with no `data:` prefix decodes to. */
 export function base64Bytes(b64: string): number {

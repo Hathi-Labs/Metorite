@@ -175,11 +175,13 @@ async def test_flag_off_one_429_loses_the_other_reads(monkeypatch, clock, attach
     session on a 429, so read §3.5 again."""
     monkeypatch.setattr(get_settings(), "mcp_call_pace_orgs", "", raising=False)
     monkeypatch.setattr(_maf_mcp, "REQUEST_TIMEOUT_S", 1)
-    server = _Server(clock, room=2, hold_s=0.2)
+    server = _Server(clock, hold_s=0.2)
+    server.refuse["read"] = 1
     async with attach(server) as run:
         assert _maf_mcp._pace_of(run.tool) is None
         answers = await _all(*(run.call("read", str(i)) for i in range(6)))
-    assert any(isinstance(a, BaseException) or is_refusal(a) for a in answers)
+    # The server refused ONE read. The other five are lost too.
+    assert [a for a in answers if "row " in str(a)] == []
 
 
 def test_the_flag_is_empty_by_default_and_reads_the_org(monkeypatch):
@@ -330,7 +332,7 @@ async def test_a_write_is_never_sent_twice(clock, attach):
 async def test_a_write_beside_a_busy_read(clock, attach):
     """The write starts, and then the read gets a 429. A short wait: the write
     goes out one time. A long wait: it does not go out, and the text says so."""
-    for retry_after, sent in (("1", 1), ("10", 0)):
+    for retry_after, sent in (("1", 1), (None, 1), ("10", 0)):
         server = _Server(clock, retry_after=retry_after)
         server.refuse["read"] = 1
         async with attach(server, connection_id=f"conn-{retry_after}") as run:
@@ -338,6 +340,34 @@ async def test_a_write_beside_a_busy_read(clock, attach):
         assert "row a" in read
         assert [n for n, _q, _t in server.calls].count("write") == sent
         assert ("row w" if sent else "sent no request") in write
+
+
+# ── A generic tool (task 7321) ──────────────────────────────────────────────
+
+
+def _request(name: str, op: Any) -> httpx.Request:
+    return httpx.Request("POST", "https://x.example/mcp", content=json.dumps({
+        "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": {"name": name, "arguments": {"operation_id": op}}}).encode())
+
+
+async def test_a_generic_tool_goes_again_only_for_an_operation_that_reads(clock):
+    """Mutation: note the tool and not the operation, and the write goes out
+    more than one time."""
+    pace = _mcp_busy.Pace("odoo", "c", lambda _n: False)
+    pace.note_read("call_operation", {"operation_id": "listInvoices"})
+    sent: list[bytes] = []
+
+    async def _inner(request: Any, **_kw: Any) -> httpx.Response:
+        sent.append(request.content)
+        return httpx.Response(429, headers={"retry-after": "1"})
+
+    for name, op, count in (("call_operation", "listInvoices", _mcp_busy.READ_TRIES),
+                            ("call_operation", "createInvoice", 1), ("call_operation", None, 1),
+                            ("other_tool", "listInvoices", 1)):
+        sent.clear()
+        await pace.send(_inner, _request(name, op))
+        assert len(sent) == count, (name, op)
 
 
 # ── The edges ───────────────────────────────────────────────────────────────
