@@ -1220,8 +1220,9 @@ No Projects agent exists to hand a task to.
   one card. delete_project_update deletes one, on one card.
 - The health of an update is the member's word: on track, at risk or off
   track. Ask the member when the words do not say it.
-- The contract of an epic is set_epic_contract: the outcome, 3 to 7 checks,
-  the scope, the risk tier and the appetite. Draft the outcome and the checks.
+- The contract of an epic is set_epic_contract: the outcome, 0 to 7 checks,
+  the scope, the risk tier and the appetite. Draft the outcome and 3 checks.
+  The member may keep fewer or none.
   It replaces the saved contract, so read the task first and send each part
   to keep.
 - agent_questions lists the questions that agents put and that wait on the
@@ -2448,11 +2449,13 @@ _STUDIO_APPS_WORDS = (
 )
 
 #: Task 6794: a test word and "workflow" in one sentence, in either order, at most ten words
-#: apart. ⚠️ The pattern leans towards a load. A wrong load costs only tokens. A miss can reach a
-#: real run, because the run then holds only the older ``run_workflow``, which asks for no card. So
-#: a name, a quote or a joining word can stand between, and "test the email rule in the workflow"
-#: loads too. A bare "flow" is weaker: it needs "the", "my" or the like before, and no noun after it.
-#: Each part is bounded and possessive, so the time is linear. Fence: ``test_pack_requests.py``.
+#: apart. ⚠️ The pattern leans towards a load. A wrong load costs tokens, and at the cap it can push
+#: out an old sticky pack (:func:`_choose`, rule 4). A miss costs more: the run then holds only the
+#: older ``run_workflow``, which has no safe test. It asks the member before a real run (task 6820),
+#: so a miss starts nothing by itself, but the member gets no test. So a name, a quote or a joining
+#: word can stand between, and "test the email rule in the workflow" loads too. A bare "flow"
+#: is weaker: it needs "the", "my" or the like before, and no noun after it. Each part is bounded
+#: and possessive, so the time is linear. Fence: ``test_pack_requests.py``.
 _TEST_WORD = (r"\b(?:re[\s-]?)?(?:test(?:s|ed|ing)?|try(?:ing)?|safe(?:ly|[\s-]+mode)|dry[\s-]+runs?"
               r"|simulat(?:e|es|ed|ing|ion)|trials?)\b")
 _TEST_SPACE = r"(?:(?![.!?](?:\s|$))[^\w\n]){1,20}+"

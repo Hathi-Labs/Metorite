@@ -403,6 +403,9 @@ async def test_no_record_tool_runs_a_core_write(tool, uses) -> None:
 
 @pytest.mark.parametrize("door,words,again", [
     ((409, "record_changed"), "Moved.", "no request_id"),
+    ((422, "access_denied"), "Moved.", "no request_id"),
+    # SHARE-1c-1: ``app_changed`` has a row for a record write. A PDF keeps the door's words.
+    ((409, "app_changed"), "Moved.", "no request_id"),
     ((429, "render_failed"), "Moved.", "the approval stays"),
     ((503, "render_failed"), "Moved.", "the approval stays"),
     ((423, "package_paused"), "Moved.", "the approval stays"),

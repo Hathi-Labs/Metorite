@@ -4371,7 +4371,7 @@ EPIC_CHECK_KEYS: tuple[str, ...] = ("id", "text", "done", "evidence")
 #: The rules of a contract. Each is a copy of ``epic_contract.py`` of the
 #: gateway, and ``test_epic_contract_r8.py`` pins each pair equal.
 EPIC_RISK_TIERS: tuple[str, ...] = ("LOW", "STANDARD", "HIGH")
-EPIC_MIN_CHECKS = 3
+EPIC_MIN_CHECKS = 0
 EPIC_MAX_CHECKS = 7
 EPIC_MAX_CHECK_CHARS = 300
 EPIC_MAX_EVIDENCE_CHARS = 1000
@@ -4392,8 +4392,13 @@ NOT_EPIC_DETAIL = (
     "Make it an epic first: set its type to Epic, then save the contract."
 )
 EPIC_CHECK_COUNT_DETAIL = (
-    f"An epic contract needs {EPIC_MIN_CHECKS} to {EPIC_MAX_CHECKS} acceptance checks. "
-    f"Nothing changed. Send from {EPIC_MIN_CHECKS} to {EPIC_MAX_CHECKS} checks."
+    f"An epic contract takes at most {EPIC_MAX_CHECKS} acceptance checks. "
+    f"Nothing changed. Send {EPIC_MAX_CHECKS} checks or fewer."
+)
+EPIC_ACCEPTANCE_REQUIRED_DETAIL = (
+    "The epic contract has no acceptance list, and a save replaces the whole "
+    "contract. Nothing changed. Send acceptance with each check to keep, or an "
+    "empty list for no checks."
 )
 EPIC_DUPLICATE_CHECK_DETAIL = (
     "Two acceptance checks have the same id or the same text. Nothing changed. "
@@ -4405,9 +4410,9 @@ TEXT_NOT_EPIC = (
     " Make it an epic first: send type_id of the Epic type with update_task,"
     " then send epic_contract in a call of its own.")
 TEXT_EPIC_CHECK_COUNT = (
-    f"An epic contract needs {EPIC_MIN_CHECKS} to {EPIC_MAX_CHECKS} acceptance"
-    f" checks. Nothing changed. Send from {EPIC_MIN_CHECKS} to {EPIC_MAX_CHECKS}"
-    " checks in acceptance.")
+    f"An epic contract takes at most {EPIC_MAX_CHECKS} acceptance checks. Nothing"
+    f" changed. Send {EPIC_MAX_CHECKS} checks or fewer in acceptance.")
+TEXT_EPIC_ACCEPTANCE_REQUIRED = EPIC_ACCEPTANCE_REQUIRED_DETAIL
 TEXT_EPIC_DUPLICATE_CHECK = (
     "Two acceptance checks have the same id or the same text. Nothing changed."
     " Give each check its own text.")
@@ -4431,6 +4436,7 @@ TEXT_CREATE_CONTRACTS_OFF = (
 _EPIC_DETAILS: Mapping[tuple[int, str], str] = {
     (422, NOT_EPIC_DETAIL): TEXT_NOT_EPIC,
     (422, EPIC_CHECK_COUNT_DETAIL): TEXT_EPIC_CHECK_COUNT,
+    (422, EPIC_ACCEPTANCE_REQUIRED_DETAIL): TEXT_EPIC_ACCEPTANCE_REQUIRED,
     (422, EPIC_DUPLICATE_CHECK_DETAIL): TEXT_EPIC_DUPLICATE_CHECK,
     (404, EPIC_CONTRACTS_OFF_DETAIL): TEXT_EPIC_CONTRACTS_OFF,
 }
@@ -4534,7 +4540,8 @@ _EPIC_CONTRACT_INPUT: dict[str, Any] = {
             "type": "array", "minItems": EPIC_MIN_CHECKS, "maxItems": EPIC_MAX_CHECKS,
             "items": _EPIC_CHECK_INPUT,
             "description": f"{EPIC_MIN_CHECKS} to {EPIC_MAX_CHECKS} checks that a"
-                           " reviewer can tick."},
+                           " reviewer can tick. An empty list means no checks, and"
+                           " it removes the saved ones."},
         "out_of_scope": {"type": "string", "maxLength": EPIC_MAX_OUT_OF_SCOPE_CHARS,
                          "description": "What this epic does not do."},
         "risk_tier": {"type": "string", "enum": list(EPIC_RISK_TIERS),
@@ -5035,7 +5042,7 @@ GET_TASK = Tool(
         " description of each pull"
         " request, and short_id in the branch name, so that the pull request"
         " links itself to the task. epic_contract is the contract of an epic:"
-        " the outcome, 3 to 7 acceptance checks, what is out of scope, the risk"
+        " the outcome, 0 to 7 acceptance checks, what is out of scope, the risk"
         " tier, the appetite in credits and review hours, the workstream and the"
         " spec link. It is null for a task that is not an epic. work_stage holds"
         " the nine delivery stages (audit, build, verify, review, preview, ci,"
@@ -8813,7 +8820,7 @@ CREATE_TASK = Tool(
         " the work of a task that you hold, send idempotency_key as its short_id,"
         " a colon and the step, such as mt-ca6db440:2. With"
         " type_id of the Epic type, epic_contract sets the contract of the new"
-        " epic: 3 to 7 acceptance checks and the other parts. A contract on"
+        " epic: 0 to 7 acceptance checks and the other parts. A contract on"
         " another type is refused, and no task is made. Returns the"
         " task with its version." + _UNTRUSTED_NOTE
     ),
@@ -8996,7 +9003,7 @@ UPDATE_TASK = Tool(
         " Send parent_task_id in a call of"
         " its own. To move a task to another project, call preview_move_tasks"
         " and then move_tasks. epic_contract sets the contract of an epic: the"
-        " outcome, 3 to 7 acceptance checks, out_of_scope, risk_tier,"
+        " outcome, 0 to 7 acceptance checks, out_of_scope, risk_tier,"
         " appetite_credits, appetite_review_hours, workstream and spec_link. It"
         " replaces the whole contract, so read it with get_task and send each"
         " part that you keep. Only a task of the Epic type takes it. Send it in"
@@ -18728,6 +18735,7 @@ __all__ = [
     "ENTITY_NAME_MIN",
     "ENTITY_NOTES",
     "ENTITY_REASONS",
+    "EPIC_ACCEPTANCE_REQUIRED_DETAIL",
     "EPIC_CHECK_COUNT_DETAIL",
     "EPIC_CHECK_KEYS",
     "EPIC_CONTRACTS_OFF_DETAIL",
@@ -18961,6 +18969,7 @@ __all__ = [
     "TEXT_DOOR_NOT_FOUND",
     "TEXT_DOOR_READ_CAP",
     "TEXT_ENTITY_OFF",
+    "TEXT_EPIC_ACCEPTANCE_REQUIRED",
     "TEXT_EPIC_CHECK_COUNT",
     "TEXT_EPIC_CONTRACTS_OFF",
     "TEXT_EPIC_CONTRACT_ALONE",

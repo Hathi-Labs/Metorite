@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The plain body and the plain answer of /v2/direct-mode",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "on"
+  ],
+  "properties": {
+    "on": {
+      "type": "boolean"
+    }
+  }
+}

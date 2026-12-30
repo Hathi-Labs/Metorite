@@ -353,6 +353,12 @@ export interface SelectButtonProps {
   describedBy?: string;
   /** WS-53 CRM-C4p. The value of a form field is refused. */
   invalid?: boolean;
+  /**
+   * OI-6a (task 7092). The accessible name also says the chosen value, such as
+   * "State: Maharashtra". Without it, a screen reader hears "State" alone,
+   * because the name replaces the words on the button.
+   */
+  nameHasValue?: boolean;
 }
 
 /**
@@ -383,6 +389,7 @@ export function SelectButton({
   id,
   describedBy,
   invalid = false,
+  nameHasValue = false,
 }: SelectButtonProps) {
   const [{ open, query }, dispatch] = useReducer(selectPanelReducer, {
     open: autoOpen,
@@ -415,6 +422,7 @@ export function SelectButton({
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
 
   const current = options.find((o) => o.value === value);
+  const said = current?.label ?? prompt;
 
   // ⚠️ Dismiss through the shared walker, never `root.contains(target)`. A
   // control that renders elsewhere in the DOM is, by containment, OUTSIDE the
@@ -476,7 +484,7 @@ export function SelectButton({
         type="button"
         aria-describedby={describedBy}
         aria-invalid={invalid || undefined}
-        aria-label={prefix ? `${prefix} ${current?.label ?? prompt ?? label}` : label}
+        aria-label={prefix ? `${prefix} ${said ?? label}` : nameHasValue && said ? `${label}: ${said}` : label}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
