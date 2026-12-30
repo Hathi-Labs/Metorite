@@ -496,8 +496,21 @@ def test_a_commit_less_than_24_hours_old_stays(fake):
 
 def test_a_recent_local_ref_move_counts_as_new(fake):
     _merged_branch(fake)
-    _touch(fake.common / "logs" / "refs" / "heads" / "old", NOW - 1 * H)
+    log = fake.common / "logs" / "refs" / "heads" / "old"
+    log.parent.mkdir(parents=True, exist_ok=True)
+
+    def moved(*ages_h):
+        log.write_text("".join(f"{'0' * 40} {'c' * 40} A <a@b.c> {int(NOW - h * H)} +0530\tcommit: x > 9 +0000\n" for h in ages_h),
+                       encoding="utf-8")
+        return verdict(dry(fake)[1], "local", "old")
+
+    assert moved(90, 1).why == "a commit less than 24 h old"
+    # `git gc` writes each reflog again, so the file is new and its last entry is old.
+    assert moved(90, 48).remove
+    log.write_text("not a reflog\n", encoding="utf-8")
     assert verdict(dry(fake)[1], "local", "old").why == "a commit less than 24 h old"
+    log.write_text("", encoding="utf-8")
+    assert verdict(dry(fake)[1], "local", "old").remove
 
 
 def test_a_pr_changed_less_than_24_hours_ago_stays(fake):

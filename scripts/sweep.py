@@ -599,6 +599,19 @@ def _mtime(p: Path) -> float:
         return 0.0
 
 
+def reflog_time(p: Path) -> float:
+    """The time of the last entry of the reflog of a branch. `git gc` writes each reflog again, so the
+    time of the file says nothing. No file, or an empty one: 0. An entry that it cannot read: now."""
+    try:
+        lines = p.read_bytes().splitlines()
+    except FileNotFoundError:
+        return 0.0
+    except OSError:
+        return math.inf
+    m = re.search(rb"> (\d+) [+-]\d{4}(\t|$)", lines[-1]) if lines else None
+    return float(m[1]) if m else math.inf if lines else 0.0
+
+
 def last_activity(path: str, gitdir: Path, cutoff: float) -> float | None:
     """The newest file time of a worktree. None when it cannot tell.
 
@@ -765,7 +778,7 @@ def plan_branches(facts: Facts, held: set[str]) -> list[Verdict]:
     logs = Path(facts.common_dir) / "logs" / "refs" / "heads"
     for name, sha, when in list_refs("refs/heads/", facts.here) or []:
         # The reflog time catches a local move (reset, rebase) that keeps an old commit.
-        out.append(classify_branch("local", name, sha, max(when, _mtime(logs / name)), facts, held))
+        out.append(classify_branch("local", name, sha, max(when, reflog_time(logs / name)), facts, held))
     for name, sha, when in list_refs("refs/remotes/origin/", facts.here) or []:
         if name != "HEAD":
             out.append(classify_branch("remote", name, sha, when, facts, held))
