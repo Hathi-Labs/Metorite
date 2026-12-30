@@ -40,6 +40,7 @@ from typing import Any
 
 from acb_common import get_logger
 from acb_skills import voice_note
+from gateway import voice_words
 from gateway.db import tenant_session
 from gateway.jobs import daily_cap
 from gateway.team_channels import ingest, payer, wa_link
@@ -56,12 +57,6 @@ AGENT = "team_chats.voice"
 MODULE = "chat"
 
 
-def _wired() -> bool:
-    from acb_auth.console_resolve import router_is_wired
-
-    return router_is_wired()
-
-
 async def asked(db: Any, org: str, channel_id: str,
                 notes: Iterable[tuple[str, str, str | None]]) -> list[str]:
     """The ids of *notes* whose audio the gateway wants, in their order. Empty
@@ -76,7 +71,7 @@ async def asked(db: Any, org: str, channel_id: str,
     batch use is asked for by neither.
     """
     notes = list(notes)
-    if not notes or not team_chats_voice_allowed(org) or not _wired():
+    if not notes or not team_chats_voice_allowed(org) or not voice_words.wired():
         return []
     rows = await ingest.voice_wanted(db, channel_id, SOURCE, [key for key, _, _ in notes])
     for key, sender_id, phone in notes:
@@ -102,26 +97,10 @@ async def _channel(db: Any, org: str, body: dict[str, Any]) -> str | None:
 
 
 async def _transcribe(member: str, wav: bytes) -> tuple[str, str]:
-    """The end state of the note and its words. Each fault is ``failed``."""
-    from acb_auth.console_resolve import transcribe_on_console
-    from acb_common import job_member_scope
-
-    try:
-        with job_member_scope(member, app=MODULE, agent=AGENT):
-            status, answer = await transcribe_on_console(
-                wav, filename="note.wav", content_type="audio/wav", member=member,
-                member_proven=True, agent=AGENT, module_slug=MODULE)
-    except Exception as exc:  # the type only: a text of the error can hold a word
-        _log.warning("team_chats.voice_call_failed", error=type(exc).__name__)
-        return "failed", ""
-    if status == 402:
-        return "no_credits", ""
-    text = answer.get("text") if status == 200 else None
-    if not isinstance(text, str):
-        _log.warning("team_chats.voice_call_refused", status=status)
-        return "failed", ""
-    words = ingest.clean_text(text, ingest.MAX_BODY).strip()
-    return ("done", words) if words else ("empty", "")
+    """The end state of the note and its words (``gateway.voice_words``). Each
+    fault is ``failed``, also a box with no speech model."""
+    state, words = await voice_words.words_of(wav, member=member, agent=AGENT, module=MODULE)
+    return ("failed" if state == "no_model" else state), words
 
 
 async def _decoded(body: dict[str, Any]) -> voice_note.Wav:
@@ -152,7 +131,7 @@ async def take(org: str, body: dict[str, Any]) -> tuple[str, dict[str, int]]:
         if "too_long" in body:
             await ingest.move_voice(db, cid, SOURCE, key, was=None, to="too_long")
             return "too_long", {}
-    if not _wired():
+    if not voice_words.wired():
         return "no_speech_service", {}
 
     try:
