@@ -1220,8 +1220,9 @@ No Projects agent exists to hand a task to.
   one card. delete_project_update deletes one, on one card.
 - The health of an update is the member's word: on track, at risk or off
   track. Ask the member when the words do not say it.
-- The contract of an epic is set_epic_contract: the outcome, 3 to 7 checks,
-  the scope, the risk tier and the appetite. Draft the outcome and the checks.
+- The contract of an epic is set_epic_contract: the outcome, 0 to 7 checks,
+  the scope, the risk tier and the appetite. Draft the outcome and 3 checks.
+  The member may keep fewer or none.
   It replaces the saved contract, so read the task first and send each part
   to keep.
 - agent_questions lists the questions that agents put and that wait on the

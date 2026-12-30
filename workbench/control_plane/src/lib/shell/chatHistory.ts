@@ -262,9 +262,27 @@ export interface SessionLists {
 }
 
 /**
+ * True for the chat of a My Day item that nobody wrote in (WS-59 NDG-3,
+ * `proactive_reach.md` §19.1). A tap on a nudge makes such a chat, so the
+ * lists leave it out. My Day still opens it. A pin or an archive is an act of
+ * the member, so that chat shows. A shared chat shows to the other people.
+ */
+export function isQuietItemChat(
+  s: Pick<ChatSession, "isItemChat" | "hasUserMessage" | "isOwner" | "pinnedAt" | "archivedAt">,
+): boolean {
+  return (
+    s.isItemChat === true &&
+    s.hasUserMessage === false &&
+    s.isOwner === true &&
+    !s.archivedAt &&
+    !isPinned(s)
+  );
+}
+
+/**
  * The picker's two lists, each newest first, after the search. An empty chat
  * is dropped unless it is `keepId`, the chat on screen, because a list of
- * "New chat" rows hides the real ones.
+ * "New chat" rows hides the real ones. A quiet item chat is dropped too.
  */
 export function splitSessions(
   sessions: readonly ChatSession[],
@@ -272,7 +290,7 @@ export function splitSessions(
   keepId: string | null = null,
 ): SessionLists {
   const shown = sessions
-    .filter((s) => s.messageCount > 0 || s.id === keepId)
+    .filter((s) => s.id === keepId || (s.messageCount > 0 && !isQuietItemChat(s)))
     .filter((s) => matchesQuery(s, query))
     .slice()
     .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
