@@ -420,6 +420,7 @@ from tests.unit.test_chat_write_under_rls import (  # noqa: E402,F401 — fixtur
     _BOB,
     _CAROL,
     _user,
+    async_app_db,
     graph_as_app,
     members,
 )
@@ -500,6 +501,7 @@ def test_another_member_cannot_list_or_read_a_threads_output_folder(graph_as_app
 
 
 @_DB_GATE
+@pytest.mark.usefixtures("async_app_db")
 def test_a_member_cannot_change_another_members_skill_through_the_routes(
     graph_as_app, disk, monkeypatch,  # noqa: F811
 ) -> None:
