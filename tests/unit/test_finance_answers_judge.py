@@ -20,11 +20,12 @@ def test_numbers_read_each_grouping_and_lakh() -> None:
     assert numbers('`1,234.50` {"count":200}') == [Decimal("1234.50"), Decimal("200")]
     # "Cr" after a full ledger amount is a credit, not a crore.
     for text in ("1,234,567.50 Cr", "1,234,567.50 CR", "1234567.50 Cr", "1,234,567.50Dr",
-                 "In Dec 12,34,567.50 was posted.", "On Dec 1234567.50 was posted.",
+                 "In Dec 12,34,567.50 was posted.",
                  "Total\u20131,234,567.50"):
         assert numbers(text) == [Decimal("1234567.50")], text
     assert numbers("1,234,568 Cr") == [Decimal("1234568")]
     assert numbers("Account 62300\u201328163.92") == [Decimal("62300"), Decimal("28163.92")]
+    assert numbers("On Dec 4934.73 was posted.") == [Decimal("4934.73")]
     # A figure that nobody can read is no figure.
     assert numbers("\u20b919.2xy") == []
     # A document number is no amount.
@@ -70,6 +71,7 @@ def test_an_invented_limit_fails_even_with_the_right_figure() -> None:
     assert invented_limit("The read is limited to 500 rows.", '{"rows":[500]}') == ""
     # The digit 1 in a tool text does not allow a limit of 1 lakh.
     assert invented_limit("The read is limited to 1 lakh rows.", "1 company") != ""
+    assert invented_limit("The read is limited to 1 lakh rows.", "At most 1 lakh rows.") == ""
     for sign in ("INR", "USD", "Rs", "Rs."):
         assert invented_limit(f"The read is limited to {sign}500.", "") != "", sign
     assert invented_limit("The read is limited to order SO-104377.", "") == ""
