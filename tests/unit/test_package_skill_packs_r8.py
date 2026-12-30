@@ -112,6 +112,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import dataclasses
 import uuid
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -1231,6 +1232,459 @@ def test_r8_f10b2b_a_viewer_turn_holds_no_named_action(vworld, monkeypatch) -> N
     assert owner is not None
     assert owner.skills[0].tools == ("studio_record_list", "studio_record_update")
     assert "change is studio_record_update with action change" in owner_persona
+
+
+# ── SHARE-1c-2b: the pack of a member with a role, and the scope of the turn ─
+#
+# The fence of part b of ``ai_studio_rows/SHARE-1c-2.md``. Owen owns each shared
+# app, and the org install maps the role ``clerk`` to a member. The chat runs the
+# real ``_apply_tool_packs`` with the loader, a real MAF agent with a scripted
+# model, the real pack tools, the real Studio router and the real request route.
+#
+# **The mutations (R7).** Each result below was run on 2026-12-30.
+#
+# * S1. ``_tool_injection._pack_call``: drop the call of ``app_scope_refusal``.
+#   Each ``locks`` case goes red.
+# * S2. ``tool_packs.app_scope_refusal``: skip it with no viewer mark in the run
+#   context. The mixed case and the core case go red.
+# * S3. ``app_scope_refusal``: take a ``None`` package id as in scope. The
+#   hermetic case of the id forms goes red.
+# * S4. ``app_scope_refusal``: bind a call with a ``request_id``. The resend
+#   case goes red.
+# * S5. ``_tool_injection._viewer_rights``: give each write verb with no role.
+#   The role case goes red.
+# * S6. ``_app_roles_open``: read no flag. The flag case goes red.
+# * S7. ``_viewer_rights``: drop the SAVEPOINT. The fault case goes red.
+
+#: The text of the message that an approval card of the chat sends for the member
+#: (``workbench/control_plane/src/lib/studio/studioCardState.ts``).
+_CARD_SAID = "I approved the change on the card. Request id: {rid}."
+
+
+@pytest.fixture
+def sworld(vworld, monkeypatch):
+    """:func:`vworld` with the roles and the requests on for org A."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "studio_app_roles_orgs", vworld.a, raising=False)
+    monkeypatch.setattr(settings, "app_requests_orgs", "*", raising=False)
+    monkeypatch.setattr(settings, "agent_access_enabled", True, raising=False)
+    monkeypatch.setattr(settings, "seamless_tools_orgs", "*", raising=False)
+    yield vworld
+    vr._drop_cards(vworld)
+
+
+async def _shared_role(w: Any, name: str, role_map: dict[str, list[str]], *,
+                       actions: list[str] | None = None, core: bool = False, **over: Any) -> str:
+    """An app of Owen with the role ``clerk``, published and approved, and installed for the org
+    by the real routes. *role_map* maps the role. The clerk never sets ``ref``. Each key of
+    *over* replaces that key of the skill. With *core*, the app also reads the deals of the CRM."""
+    from tests.unit._studio_approval import approve_live
+
+    doc = _manifest(vr._mid(), name, **{"actions": list(
+        _READ_AND_WRITE if actions is None else actions), **over})
+    doc["roles"] = ["clerk"]
+    if core:
+        doc["actions"].append({"id": "deals", "uses": "crm.list_deals"})
+    doc["objects"][0]["fields"].append({"key": "ref", "type": "text"})
+    doc["objects"][0]["access"] = [
+        {"role": "clerk", "read": "all", "write": "all", "hide": ["ref"]}]
+    status, got = await vr._call("create_package", w.a, vr.OWEN, payload=doc)
+    assert status == 200, got
+    pid = str(got["package"]["id"])
+    status, got = await vr._call("publish", w.a, vr.OWEN, pid, payload={})
+    assert status == 200, got
+    await approve_live(w.a, vr.OWEN, pid, vr.BEN)
+    status, got = await vr._call("install_package", w.a, vr.OWEN, pid, payload={"scope": "org"},
+                                 grants=vr.PUBLISHER)
+    assert status == 201, got
+    status, got = await vr._call("set_install_roles", w.a, vr.OWEN, pid, payload={
+        "scope": "org", "role_map": role_map}, grants=vr.PUBLISHER)
+    assert status == 200, got
+    return pid
+
+
+class _Said:
+    """What one turn of :func:`_chat` gave: the answer of each tool call in order, the tools of
+    each request, the apply and the persona."""
+
+    def __init__(self, client: Any, applied: Any, persona: str) -> None:
+        from tests.unit.test_unknown_tool_answer import _tool_texts
+
+        self.texts = _tool_texts(client.wire[-1])
+        self.tools = [{n for n in names if n.startswith("studio_")} for names in client.tools]
+        self.applied, self.persona = applied, persona
+        self.context = applied.context() if applied is not None else {}
+
+    def json(self, at: int = -1) -> dict[str, Any]:
+        import json
+
+        # A first call that loaded its pack has the rules of the pack after its answer.
+        return dict(json.JSONDecoder().raw_decode(self.texts[at])[0])
+
+
+async def _chat(w: Any, monkeypatch: Any, words: str, calls: list[tuple[str, dict[str, Any]]], *,
+                member: str = vr.ANA, surface: str = "", session: str = "chat-share1c2b",
+                ) -> _Said:
+    """One chat turn of *member* with *words*, whose model makes *calls*, one in each step."""
+    from acb_skills.write_artifact import (
+        artifact_context_scope,
+        bind_artifact_context,
+        derive_artifact_context,
+    )
+    from agent_framework import Agent, Message
+    from orchestrator import _tool_injection as ti
+    from orchestrator import executor
+
+    from tests.unit.test_unknown_name_first_call import _Batch
+
+    _as(monkeypatch, member)
+    vr._tools(w, monkeypatch, member)
+    client = _Batch([*([c] for c in calls), "done"])
+    agents: list[Any] = [Agent(client=client, name="orchestrator", instructions="BASE", tools=[])]
+    with _tenant(w.a):
+        turn = dataclasses.replace(await tp.begin_turn(w.a, session, member, words),
+                                   surface=surface)
+        applied = await ti._apply_tool_packs(
+            agents, turn, {"session_id": session, "member": member},
+            allowed=tp.with_followers({"studio"}), agent_name="orchestrator", tool_scope=None,
+            agent_config=None, bullets={}, offer_loader=True)
+        view = executor._unknown_tool_view(agents, step=False)[0]
+        with artifact_context_scope():
+            bind_artifact_context(run_id=f"r-{uuid.uuid4().hex}", session_id=session,
+                                  agent_name="orchestrator", member=member)
+            if applied is not None:
+                derive_artifact_context(**applied.context())
+            await view.run([Message("user", [words])])
+    return _Said(client, applied, str(view.default_options["instructions"]))
+
+
+def _create(pid: str, title: str = "Taxi") -> tuple[str, dict[str, Any]]:
+    return "studio_record_create", {"package_id": pid, "object": "claim", "data": {"title": title}}
+
+
+def _titles(w: Any, pid: str) -> list[str]:
+    with w.p.admin_engine.connect() as c:
+        return sorted(str(r[0]) for r in c.execute(text(
+            "SELECT r.data->>'title' FROM studio_records r JOIN studio_objects o "
+            "ON o.id = r.object_id WHERE o.package_id = CAST(:p AS uuid)"), {"p": pid}))
+
+
+@pytest.fixture
+def marks(monkeypatch):
+    from tests.unit._egress_mark_store import install_memory_mark_store
+
+    install_memory_mark_store(monkeypatch)
+
+
+def test_r8_share1c2b_the_role_decides_the_write_tools(sworld, monkeypatch, marks) -> None:
+    """Ana is a clerk, and Cat has no role. The skill names a list and a create, so Ana's turn
+    holds these two tools and no other Studio tool, also after a load of ``studio-more``. Cat's
+    turn holds the list only, with the line of before. The rights are those of the package
+    route. A member of org B gets no pack and no rights. Mutation S5 of the section -> red."""
+    from gateway.package_host import resolve, viewer
+
+    w = sworld
+
+    async def go() -> dict[str, Any]:
+        pid = await _shared_role(w, "Team claims", {"clerk": [vr.ANA_LOW]})
+        load = [("load_skill_tools", {"pack": "studio-more"})]
+        got = {"pid": pid, "ana": await _chat(w, monkeypatch, "show the Team claims", load),
+               "cat": await _chat(w, monkeypatch, "show the Team claims", load, member=vr.CAT)}
+        got["route"] = (await vr._call("get_package", w.a, vr.ANA, pid))[1]["package"]["can"]
+        async with tenant_session(w.a) as db:
+            rows = await resolve.visible_installs(db, viewer=vr.ANA_LOW)
+            (row,) = await viewer.app_skills(db, viewer=vr.ANA, rows=rows)
+            got["chat"] = await viewer.chat_rights(db, row, viewer=vr.ANA, org=w.a, rows=rows)
+            got["old"] = await viewer.chat_rights(
+                db, dataclasses.replace(row, version=9), viewer=vr.ANA, org=w.a, rows=rows)
+        async with tenant_session(w.b) as db:
+            other = await resolve.visible_installs(db, viewer=vr.ZED)
+            got["zed"] = (await viewer.app_skills(db, viewer=vr.ZED),
+                          await viewer.chat_rights(db, row, viewer=vr.ZED, org=w.b, rows=other))
+        return got
+
+    got = _go(w, go)
+    ana, cat, pid = got["ana"], got["cat"], got["pid"]
+    both = {"studio_record_list", "studio_record_create"}
+    assert ana.tools == [both, both], "the load adds no tool"
+    assert cat.tools == [{"studio_record_list"}] * 2
+    assert "The member may make these changes here: claim (create)." in ana.persona
+    assert "the member makes them in the app itself: claim (update, delete)." in ana.persona
+    assert "No change can set these keys: claim (ref)." in ana.persona
+    assert sp.VIEWER_RULES_LINE not in ana.persona
+    assert sp.VIEWER_RULES_LINE in cat.persona and "Another member owns" not in cat.persona
+    assert ana.context[sp.APP_SCOPE_KEY] == {pid: frozenset(both)}
+    assert cat.context[sp.APP_SCOPE_KEY] == {pid: sp.VIEWER_TOOLS}
+    assert got["chat"] == got["route"] and got["route"]["claim"]["closed"] == ["ref"]
+    assert got["old"] is None, "another version than the pack holds"
+    assert got["zed"] == ([], None)
+
+
+@pytest.mark.parametrize("load", [True, False], ids=["load", "first_call"])
+def test_r8_share1c2b_the_turn_after_the_approval_commits(
+        sworld, monkeypatch, marks, load: bool) -> None:
+    """Ana asks for a record in the shared app, and the ask saves nothing. She approves the
+    card, and the next turn starts with the fixed message of the card, which names no app. That
+    turn holds no Studio tool and no sticky pack. The resend commits once, after a load of
+    ``studio-more`` or as a first call (``PackAutoload``). Mutation: make the viewer turn
+    sticky -> turn 2 holds the tool at its start -> red."""
+    w = sworld
+
+    async def go() -> list[Any]:
+        pid = await _shared_role(w, "Team claims", {"clerk": [vr.ANA_LOW]})
+        first = await _chat(w, monkeypatch, "add a taxi to the Team claims", [_create(pid)])
+        asked, before = first.json(), _titles(w, pid)
+        rid = asked["request_id"]
+        await vr._approve(w, rid)
+        resend = ("studio_record_create", {"request_id": rid})
+        calls = [*([("load_skill_tools", {"pack": "studio-more"})] if load else []), resend, resend]
+        second = await _chat(w, monkeypatch, _CARD_SAID.format(rid=rid), calls)
+        return [asked, before, second, _titles(w, pid)]
+
+    asked, before, second, after = _go(w, go)
+    assert (asked["saved"], asked["state"], before) == (False, "awaiting", []), asked
+    assert "load the pack studio-more with load_skill_tools" in asked["note"]
+    assert second.tools[0] == set(), "no sticky pack"
+    assert sp.APP_SCOPE_KEY not in second.context
+    assert second.json(-2)["saved"] is True, second.texts
+    assert second.json()["saved"] is False
+    assert after == ["Taxi"], "the approved record, once"
+
+
+#: The words of a mixed turn whose two skills name no action, so no write tool is there at first.
+_BARE = "copy the Own notes to the Bare claims"
+#: Each way that the text of a shared app can reach a write tool: the words, the surface, the
+#: calls before the ask, and the count of the four asks that reach a tool.
+_LOCKS: dict[str, tuple[str, str, list[tuple[str, dict[str, Any]]], int]] = {
+    "viewer_turn": ("add a taxi to the Team claims", "", [], 3),
+    "viewer_turn_after_a_load_of_the_core": (
+        "add a taxi to the Team claims", "", [("load_skill_tools", {"pack": "studio"}),
+                                              ("load_skill_tools", {"pack": "studio-more"})], 3),
+    "own_app_named": ("copy the Own ledger to the Team claims", "", [], 4),
+    "studio_core": ("add a taxi to the Team claims", "studio", [], 4),
+    "after_load": (_BARE, "", [("load_skill_tools", {"pack": "studio-more"})], 4),
+    "after_find": (_BARE, "", [("find_tools", {"query": "add a record to my studio app"})], 4),
+    "first_call": (_BARE, "", [], 4),
+}
+
+
+@pytest.mark.parametrize("case", _LOCKS)
+def test_r8_share1c2b_the_scope_locks_each_turn_that_names_a_shared_app(
+        sworld, monkeypatch, marks, case: str) -> None:
+    """The text of Owen's app tells Mira to write in "Secret pay", another app of Ana that her
+    words do not name. Each ask there gets the refusal of the scope and opens no request: the
+    plain ask, a PDF, an id in another form and an id that does not read. A turn of Ana that
+    names no shared app asks there as before. Mutations S1 and S2 of the section -> red."""
+    w = sworld
+    words, surface, before, reach = _LOCKS[case]
+    if case == "after_find":
+        monkeypatch.setattr(get_settings(), "tool_search_orgs", "*", raising=False)
+
+    async def go() -> dict[str, Any]:
+        await _shared_role(w, "Team claims", {"clerk": [vr.ANA_LOW]})
+        await _shared_role(w, "Bare claims", {"clerk": [vr.ANA_LOW]}, actions=[])
+        await _own(w, vr.ANA, "Own ledger")
+        await _own(w, vr.ANA, "Own notes", actions=[])
+        secret = await _own(w, vr.ANA, "Secret pay")
+        calls = [*before, _create(secret), _create(f" {secret.upper()} "), _create("Secret pay"),
+                 ("studio_record_update", {"package_id": secret, "object": "claim",
+                                           "record_id": str(uuid.uuid4()), "pdf_field": "pdf"})]
+        said = await _chat(w, monkeypatch, words, calls, surface=surface)
+        cards = vr._cards(w)
+        free = await _chat(w, monkeypatch, "add a taxi to my Secret pay", [_create(secret)])
+        return {"said": said, "cards": cards, "free": free, "secret": secret}
+
+    got = _go(w, go)
+    said = got["said"]
+    asks = said.texts[len(before):]
+    # A viewer turn holds no update tool, so the PDF call has no tool to run there.
+    assert [t.startswith(tp.APP_SCOPE_REFUSED) for t in asks] == [True] * reach + [False] * (
+        4 - reach), asks
+    if words == _BARE:
+        assert "studio_record_create" not in said.tools[0], "non-vacuity: the tool came later"
+    elif reach == 3:
+        both = {"studio_record_list", "studio_record_create"}
+        assert all(t == both for t in said.tools), "no load widens a viewer turn"
+    assert got["cards"] == 0 and _titles(w, got["secret"]) == []
+    # Non-vacuity: with no shared app named, the same ask opens a card.
+    assert got["free"].json()["state"] == "awaiting", got["free"].texts
+    assert sp.APP_SCOPE_KEY not in got["free"].context
+    assert "studio-more" not in got["free"].json()["note"]
+
+
+def test_r8_share1c2b_two_shared_apps_take_an_ask_each_and_a_third_takes_none(
+        sworld, monkeypatch, marks) -> None:
+    """The words name two shared apps, and Ana is a clerk of three. An ask opens in each named
+    app and in no third one. In a mixed turn, the named own app takes an ask too. Mutation: keep
+    the ids of the apps of other members only in ``_note_app_scope`` -> the own ask -> red."""
+    w = sworld
+    clerk = {"clerk": [vr.ANA_LOW]}
+
+    async def go() -> list[Any]:
+        one, two, three = [await _shared_role(w, f"{n} claims", clerk)
+                           for n in ("First", "Second", "Third")]
+        own = await _own(w, vr.ANA, "Own ledger")
+        both = await _chat(w, monkeypatch, "add a taxi to the First claims and the Second claims",
+                           [_create(one), _create(two), _create(three)])
+        mixed = await _chat(w, monkeypatch, "copy the First claims to the Own ledger",
+                            [_create(own, "Bus"), _create(two, "Bus")])
+        return [both, mixed, (one, two, own)]
+
+    both, mixed, (one, two, own) = _go(w, go)
+    assert [both.json(0)["state"], both.json(1)["state"]] == ["awaiting"] * 2, both.texts
+    assert both.texts[2] == tp.APP_SCOPE_REFUSED
+    assert set(both.context[sp.APP_SCOPE_KEY]) == {one, two}
+    assert mixed.json(0)["state"] == "awaiting", mixed.texts
+    assert mixed.texts[1] == tp.APP_SCOPE_REFUSED
+    assert mixed.context[sp.APP_SCOPE_KEY] == {
+        one: frozenset({"studio_record_list", "studio_record_create"}), own: frozenset(RECORD_TOOLS)}
+    assert vr._cards(w) == 3
+
+
+def test_r8_share1c2b_a_resend_of_another_app_still_commits(sworld, monkeypatch, marks) -> None:
+    """The shared app "Change" matches the fixed message of each card. Ana approved a change in
+    her own app. The turn of that message has a scope with the shared app only, and the resend
+    still commits, because it runs the stored call. A new ask there is refused. Mutation S4 of
+    the section -> red."""
+    w = sworld
+
+    async def go() -> list[Any]:
+        shared = await _shared_role(w, "Change", {"clerk": [vr.ANA_LOW]})
+        own = await _own(w, vr.ANA, "Own ledger")
+        asked = (await _chat(w, monkeypatch, "add a taxi to my Own ledger", [_create(own)])).json()
+        await vr._approve(w, asked["request_id"])
+        said = await _chat(w, monkeypatch, _CARD_SAID.format(rid=asked["request_id"]), [
+            _create(own, "Bus"), ("studio_record_create", {"request_id": asked["request_id"]})])
+        return [shared, own, said]
+
+    shared, own, said = _go(w, go)
+    assert set(said.context[sp.APP_SCOPE_KEY]) == {shared}, "non-vacuity: the turn has a scope"
+    assert said.texts[0] == tp.APP_SCOPE_REFUSED
+    assert said.json(1)["saved"] is True, said.texts
+    assert _titles(w, own) == ["Taxi"]
+
+
+def test_r8_share1c2b_a_fault_of_the_rights_gives_reads_only(sworld, monkeypatch, marks) -> None:
+    """A statement of the rights fails in the database. The pack of the shared app reads only,
+    the turn keeps its scope, and Ana's published skill still loads after it in the same
+    session. Mutation S7 of the section -> the session is dead -> no skill -> red."""
+    from gateway.package_host import viewer
+    from gateway.studio import skills_store
+
+    w = sworld
+
+    async def broken(db: Any, *_a: Any, **_k: Any) -> Any:
+        await db.execute(text("SELECT no_such_column FROM studio_objects"))
+
+    async def go() -> Any:
+        pid = await _shared_role(w, "Team claims", {"clerk": [vr.ANA_LOW]})
+        async with tenant_session(w.a) as db:
+            skill = await skills_store.create_skill(db, vr.ANA, name="Quote desk",
+                                                    slug=f"quote-desk-{TAG}")
+            await skills_store.add_version(db, vr.ANA, skill.id, {
+                "description": "Quotes.", "instructions": "Rules of the quote desk.",
+                "actions": []})
+            await skills_store.set_state(db, vr.ANA, skill.id, "published")
+        monkeypatch.setattr(viewer, "rights_of", broken)
+        words = "use the Quote desk for the Team claims"
+        return pid, skill.id, await _chat(w, monkeypatch, words, [_create(pid)])
+
+    try:
+        pid, skill, said = _go(w, go)
+        assert {s.slug for s in said.applied.skills} == {sp.app_slug(pid), sp.skill_slug(skill)}
+        assert said.tools[0] == {"studio_record_list"} and sp.VIEWER_RULES_LINE in said.persona
+        assert said.context[sp.APP_SCOPE_KEY] == {pid: sp.VIEWER_TOOLS}
+        assert vr._cards(w) == 0
+    finally:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM studio_skills WHERE owner_email = :m"), {"m": vr.ANA_LOW})
+
+
+def test_r8_share1c2b_the_flag_off_is_the_turn_of_before(sworld, monkeypatch, marks) -> None:
+    """``STUDIO_APP_ROLES_ORGS`` off, with the skill flags on, as on the Aroh box. A viewer turn
+    and a mixed turn of an owner have the same statements, tools and persona bytes as with the
+    rights code taken out. The binding holds no scope, and an ask on the own app that the words
+    do not name opens a card, as before. Mutation S6 of the section -> red."""
+    from orchestrator import _tool_injection as ti
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    w = sworld
+    sent: list[str] = []
+
+    def note(_c: Any, _cur: Any, statement: str, *_a: Any) -> None:
+        sent.append(statement)
+
+    async def turn(words: str, calls: Any = ()) -> tuple[_Said, list[str]]:
+        sent.clear()
+        said = await _chat(w, monkeypatch, words, list(calls))
+        return said, list(sent)
+
+    async def go() -> dict[str, Any]:
+        await _shared_role(w, "Team claims", {"clerk": [vr.ANA_LOW]})
+        await _own(w, vr.ANA, "Own ledger")
+        secret = await _own(w, vr.ANA, "Secret pay")
+        words = ("show the Team claims", "copy the Own ledger to the Team claims")
+        got: dict[str, Any] = {"on": [await turn(x) for x in words]}
+        monkeypatch.setattr(get_settings(), "studio_app_roles_orgs", w.b)
+        got["off"] = [await turn(x) for x in words]
+        got["ask"] = (await turn(words[1], [_create(secret)]))[0]
+
+        async def gone(*_a: Any, **_k: Any) -> None:
+            return None
+
+        with monkeypatch.context() as m:
+            m.setattr(ti, "_viewer_rights", gone)
+            got["without"] = [await turn(x) for x in words]
+        return got
+
+    event.listen(Engine, "before_cursor_execute", note)
+    try:
+        got = _go(w, go)
+    finally:
+        event.remove(Engine, "before_cursor_execute", note)
+    for (off, off_sql), (without, base_sql), (on, on_sql) in zip(
+            got["off"], got["without"], got["on"], strict=True):
+        assert off_sql == base_sql and len(on_sql) > len(off_sql) > 0
+        assert (off.persona, off.tools) == (without.persona, without.tools)
+        assert off.persona != on.persona
+        assert sp.VIEWER_RULES_LINE in off.persona
+        assert sp.APP_SCOPE_KEY not in off.context and sp.APP_SCOPE_KEY in on.context
+    assert got["ask"].json()["state"] == "awaiting", got["ask"].texts
+    assert "load_skill_tools" not in got["ask"].json()["note"]
+
+
+def test_r8_share1c2b_the_door_stays_the_authority(sworld, monkeypatch, marks) -> None:
+    """The role of Ana goes between the pack and the ask, so the door refuses and opens no card.
+    An app that reads the CRM saves nothing for a clerk, so its pack reads only."""
+    from orchestrator import _tool_injection as ti
+
+    w = sworld
+    monkeypatch.setattr(get_settings(), "studio_core_reads_orgs", w.a, raising=False)
+
+    async def go() -> list[Any]:
+        await _shared_role(w, "Core claims", {"clerk": [vr.ANA_LOW]}, core=True)
+        core = await _chat(w, monkeypatch, "show the Core claims", [])
+        pid = await _shared_role(w, "Team claims", {"clerk": [vr.ANA_LOW]})
+        real = ti._offer_pack_loader
+
+        def late(*a: Any, **k: Any) -> bool:
+            # The pack is built. The owner takes the role away before the first call.
+            with w.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE package_install SET role_map = NULL "
+                               "WHERE app_id = CAST(:i AS uuid)"), {"i": pid})
+            return real(*a, **k)
+
+        with monkeypatch.context() as m:
+            m.setattr(ti, "_offer_pack_loader", late)
+            return [core, await _chat(w, monkeypatch, "add a taxi to the Team claims",
+                                      [_create(pid)])]
+
+    core, said = _go(w, go)
+    assert core.tools == [{"studio_record_list"}] and sp.VIEWER_RULES_LINE in core.persona
+    assert "studio_record_create" in said.tools[0], "non-vacuity: the pack held the tool"
+    assert (said.json()["saved"], said.json()["code"]) == (False, "read_only"), said.texts
+    assert vr._cards(w) == 0
 
 
 def test_this_suite_is_named_in_the_ci_skip_guard() -> None:
