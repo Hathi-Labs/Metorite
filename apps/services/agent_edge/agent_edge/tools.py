@@ -11813,10 +11813,11 @@ def skipped_slice_note(written: Any) -> str | None:
 
 
 #: The fixed SW-63 sentence at the start of a claim ``warning``. It ends at a
-#: space or at the end of the text (SW-107 matches it so on main).
+#: space or at the end of the text (SW-107 matches it so on main). EM-6: the
+#: gateway says "milestone" where ``PROJECTS_PLAN_VIEW_ORGS`` is on.
 _SUBTASKS_WARNING_RE = re.compile(
     r"This task has [0-9]{1,9} open subtasks\. Claim the slice, not"
-    r" the epic\.(?= |$)")
+    r" the (?:epic|milestone)\.(?= |$)")
 
 _CLAIM_INPUT: dict[str, Any] = {
     "type": "object",

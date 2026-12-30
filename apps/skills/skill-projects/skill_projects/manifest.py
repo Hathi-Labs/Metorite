@@ -1855,6 +1855,11 @@ UI_ACTIONS: dict[str, str] = {
 #: exemption only where the route the method calls is class X. Where a tool
 #: reaches the route, the method names the tool in ``UI_ACTIONS``.
 UI_EXEMPT: dict[str, str] = {
+    # WS-39 EM-3 and EM-4: the plan door of the Plan tab, the New milestone
+    # dialog and "Put in a milestone". All three routes are class X.
+    "projectsApi.projectPlan": _x_reason("GET", "/projects/nodes/{project_id}/plan"),
+    "projectsApi.applyPlan": _x_reason("POST", "/projects/plan/apply"),
+    "projectsApi.undoPlan": _x_reason("POST", "/projects/plan/undo"),
     # WS-64 PF-3: the capture line asks which project a line belongs to.
     "projectsApi.guessProject": _x_reason("POST", "/projects/my/guess"),
     # WS-64 PJM-3: the switch of the sidebar. A view state, and no permission.

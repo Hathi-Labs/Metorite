@@ -230,6 +230,8 @@ describe("containFocus (task 4909)", () => {
       "app/crm/components/forms/PlacePicker.tsx",
       // FORGE-STEER (task 6527): a link and two buttons. `SheetButton` passes the prop on.
       "app/projects/components/AgentOpenSession.tsx",
+      // EM-3 (task 7175): the New menu has three rows. Tab, the arrows, Enter and Escape were checked.
+      "app/projects/components/NewMenu.tsx",
       "app/projects/components/SheetButton.tsx",
       // OI-6a (task 7092): the state and the currency of the company details, in a form that a keyboard fills in.
       "app/settings/organization/CompanyDetailsTab.tsx",

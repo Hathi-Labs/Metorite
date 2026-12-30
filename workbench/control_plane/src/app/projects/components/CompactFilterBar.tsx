@@ -24,6 +24,8 @@ import ScrollStrip from "@/components/ScrollStrip";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 
+import { milestoneWord } from "@/lib/memberWords";
+import { useMilestoneFlag } from "@/lib/planFlag";
 import { activeChips, foldedAgentText } from "../lib/compactChrome";
 import { AGENT_STRIP, type AgentFocus, type AgentSummary, type HoldFocus } from "../lib/agentRuns";
 import type { ViewMode } from "../lib/commands";
@@ -86,6 +88,7 @@ export function CompactFilterBar(props: CompactFilterBarProps) {
     onFromIssues,
     viewOnly = false,
   } = props;
+  const word = milestoneWord(useMilestoneFlag());
 
   const [draft, setDraft] = useState(filters.q);
   useEffect(() => setDraft(filters.q), [filters.q]);
@@ -100,7 +103,7 @@ export function CompactFilterBar(props: CompactFilterBarProps) {
     filters,
     waitingOnMe,
     agentWork,
-    epic: epic ? { id: epic, label: epics.find((o) => o.value === epic)?.label ?? "Epic" } : undefined,
+    epic: epic ? { id: epic, label: epics.find((o) => o.value === epic)?.label ?? word.Noun } : undefined,
     holdFocus,
     fromIssues: Boolean(onFromIssues) && fromIssues,
     me,

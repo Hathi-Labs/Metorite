@@ -56,6 +56,18 @@ Run::
   ``test_a_person_reads_each_refusal_in_the_word_of_the_flag``.
 * M19. ``C`` ``type_wire``: ``label`` is ``name`` ->
   ``test_each_read_of_a_type_has_its_label``.
+* M20. ``R`` ``_day_of``: ``local_date`` of the raw instant ->
+  ``test_a_date_at_the_end_of_the_calendar_is_no_error``.
+* M21. ``R`` ``_day_after``: no test of the last instant -> the same test.
+* M22. ``filters.py``: only the stored name ->
+  ``test_the_filter_takes_the_word_and_the_stored_name``.
+* M23. ``admin.py``: no ``_refuse_system_label`` in the create, or in the
+  rename -> ``test_no_second_type_takes_the_word``.
+* M24. ``admin.py``, ``plan_analysis.py`` or ``tasks.py``: the plain text ->
+  ``test_a_person_reads_each_refusal_in_the_word_of_the_flag`` or
+  ``test_a_claim_warns_in_the_word_of_the_flag``.
+* M25. ``E/tools.py`` ``_SUBTASKS_WARNING_RE``: "epic" alone ->
+  ``test_the_edge_reads_the_claim_warning_in_both_forms``.
 """
 
 from __future__ import annotations
@@ -74,7 +86,7 @@ pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
 from acb_common import get_settings
 from agent_edge import tools
-from gateway.routes.projects import core, plan_apply, rollup
+from gateway.routes.projects import admin, core, plan_analysis, plan_apply, rollup, tasks
 from gateway.routes.projects import epic_contract as ec
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
@@ -126,6 +138,23 @@ REFUSALS = {
         "Milestone contracts are not on for this organization."),
 }
 GOAL = ("Only an Epic can have a Goal.", "Only a Milestone can have a Goal.")
+BOTH = ("A task type cannot be a Goal and an Epic.",
+        "A task type cannot be a Goal and a Milestone.")
+RENAME = ("'Epic' is a system type and cannot be renamed; the hierarchy rule keys off it.",
+          "'Milestone' is a system type and cannot be renamed; the hierarchy rule keys off it.")
+STAYS = (
+    "'Epic' is a system type and stays the top level; the hierarchy rule keys off it.",
+    "'Milestone' is a system type and stays the top level; the hierarchy rule keys off it.")
+DELETE = ("'Epic' is a system type and cannot be deleted.",
+          "'Milestone' is a system type and cannot be deleted.")
+CAP = ("This tree has more than 1 tasks. Plan a smaller epic.",
+       "This tree has more than 1 tasks. Plan a smaller milestone.")
+OPEN = ("This task has 1 open subtasks. Claim the slice, not the epic.",
+        "This task has 1 open subtasks. Claim the slice, not the milestone.")
+SKIP = ("The plan has a higher ready slice in this epic: task 7. This claim skips it."
+        " Claim again with skip_reason to say why.",
+        "The plan has a higher ready slice in this milestone: task 7. This claim skips it."
+        " Claim again with skip_reason to say why.")
 LINKS = ("1 epic links to this Goal, so unlink them first.",
          "1 milestone links to this Goal, so unlink them first.")
 
@@ -182,6 +211,13 @@ def test_the_edge_maps_both_forms(monkeypatch) -> None:
         for (status, detail), said in wanted.items():
             assert details[(status, detail)] == said
             assert details[(status, REFUSALS[detail][1])] == said
+
+
+def test_the_edge_reads_the_claim_warning_in_both_forms() -> None:
+    for text_, skip in zip(OPEN, SKIP, strict=True):
+        assert tools._SUBTASKS_WARNING_RE.match(text_).group(0) == text_
+        assert tools._SUBTASKS_WARNING_RE.match(f"{text_} {skip}").group(0) == text_
+    assert tools._SUBTASKS_WARNING_RE.match(OPEN[0].replace("epic", "secret")) is None
 
 
 # ── R8 ──────────────────────────────────────────────────────────────────────
@@ -513,6 +549,46 @@ class TestTheDay:
             assert (await _states(call, w.alice, at.id))["M"] == ("on_track", None)
 
 
+    @pytest.mark.parametrize("zone", ["Asia/Kolkata", "America/New_York", "UTC"])
+    async def test_a_date_at_the_end_of_the_calendar_is_no_error(self, w, zone):
+        """The task routes store each year from 1 to 9999."""
+        first, last = "0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z"
+        # The driver writes this one as ``infinity``, and *first* as ``-infinity``.
+        never = "9999-12-31T23:59:59.999999Z"
+        async with _session(w) as call:
+            at = await _place(call, w)
+            _exec(w, "UPDATE pm_projects SET timezone = :z WHERE id = CAST(:s AS uuid)",
+                  z=zone, s=at.space)
+            made = {}
+            for name, due, task_due in (
+                ("Last milestone", last, None), ("First milestone", first, None),
+                ("Last task", "2027-02-10T12:00:00Z", last),
+                ("First task", "2027-02-10T12:00:00Z", first),
+                ("Both last", "9999-12-31T00:00:00Z", last),
+                ("Never", never, never), ("Task never", "2027-02-10T12:00:00Z", never),
+            ):
+                m, ids = await _make(call, w, at, name, None, {"Far work": None})
+                made[name] = m
+                sent = {m: due, **({ids["Far work"]: task_due} if task_due else {})}
+                for task, value in sent.items():
+                    put = await call(w.alice, "PATCH", f"/tasks/{task}", {"due_at": value})
+                    assert put.status_code == 200, put.text
+            states = await _states(call, w.alice, at.id)
+            assert states == {
+                "Last milestone": ("on_track", None),
+                "First milestone": ("late", "The date was 1 Jan, and 1 task is still open."),
+                "Last task": (
+                    "at_risk", "Far work is due on 31 Dec, after the milestone date."),
+                "First task": ("on_track", None), "Both last": ("on_track", None),
+                "Never": ("on_track", None),
+                "Task never": (
+                    "at_risk", "Far work is due on 31 Dec, after the milestone date.")}
+            for name, m in made.items():
+                one = await call(w.alice, "GET", f"/tasks/{m}")
+                assert one.status_code == 200, one.text
+                assert one.json()["rollup"]["state"]["code"] == states[name][0]
+
+
 @_DB_GATE
 class TestWhatTheReaderCannotSee:
     async def _hide(self, call: Any, w: Any, *tasks: str) -> None:
@@ -713,6 +789,19 @@ class TestTheWord:
                 ("PUT", put, {"epic_contract": {"outcome": "X"}}, 422,
                  REFUSALS[ec.ACCEPTANCE_REQUIRED_DETAIL]),
             ]
+            initiative = (await call(w.alice, "POST", f"/nodes/{at.id}/types",
+                                     {"name": "Initiative", "is_epic": True})).json()["id"]
+            types = f"/nodes/{at.id}/types"
+            cases += [
+                ("POST", types, {"name": "New", "is_goal": True, "is_epic": True}, 422, BOTH),
+                ("PATCH", f"/types/{goal_type}", {"is_epic": True}, 422, BOTH),
+                ("PATCH", f"/types/{initiative}", {"is_goal": True}, 422, BOTH),
+                ("PATCH", f"/types/{epic}", {"name": "Phase"}, 409, RENAME),
+                ("PATCH", f"/types/{epic}", {"is_epic": False}, 409, STAYS),
+                ("DELETE", f"/types/{epic}", None, 409, DELETE),
+                ("GET", f"/plan/analysis?root_task_id={plain}", None, 422, CAP),
+            ]
+            monkeypatch.setattr(plan_analysis, "MAX_PLAN_TASKS", 1)
             off = [("GET", put, None, 404, REFUSALS[ec.CONTRACTS_OFF_DETAIL]),
                    (*new(type_id=epic, epic_contract=contract), 404,
                     REFUSALS[ec.CONTRACTS_OFF_DETAIL])]
@@ -725,4 +814,90 @@ class TestTheWord:
                         assert (no.status_code, no.json()["detail"]) == (status, texts[form]), (
                             flag, method, path)
 
+    async def test_a_claim_warns_in_the_word_of_the_flag(self, w, monkeypatch):
+        async def skipped(*_a: Any, **_k: Any) -> dict[str, Any]:
+            return {"task_id": str(uuid.uuid4()), "number": 7}
 
+        monkeypatch.setattr(get_settings(), "my_work_plan_order_orgs", "*")
+        monkeypatch.setattr(tasks, "skipped_slice", skipped)
+        async with _session(w) as call:
+            at = await _place(call, w)
+            for flag, form in (("", 0), (w.org_b, 0), (w.org_a, 1)):
+                monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", flag)
+                top = await _add(call, w.alice, at.id, "Top")
+                await _add(call, w.alice, at.id, "Below", parent_task_id=top)
+                got = await call(w.alice, "POST", f"/tasks/{top}/claim", {})
+                assert got.status_code == 200, got.text
+                assert got.json()["warning"] == f"{OPEN[form]} {SKIP[form]}"
+
+    async def test_the_filter_takes_the_word_and_the_stored_name(self, w, monkeypatch):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            settings = get_settings()
+            monkeypatch.setattr(settings, "projects_plan_view_orgs", "")
+            # A team type that had the name before the flag came on.
+            old = await call(w.alice, "POST", f"/nodes/{at.id}/types", {"name": "Milestone"})
+            assert old.status_code == 201, old.text
+            await _add(call, w.alice, at.id, "System", type_id=_type(w, at.space, "Epic"))
+            await _add(call, w.alice, at.id, "Team", type_id=old.json()["id"])
+            await _add(call, w.alice, at.id, "Bug", type_id=_type(w, at.space, "Bug"))
+            await _add(call, w.alice, at.id, "None")
+
+            async def found(name: str) -> list[str]:
+                got = await call(w.alice, "GET", f"/tasks?project_id={at.id}&type_name={name}")
+                assert got.status_code == 200, got.text
+                return sorted(r["title"] for r in got.json()["rows"])
+
+            for flag, both in (("", ["Team"]), (w.org_b, ["Team"]), (w.org_a, ["System", "Team"])):
+                monkeypatch.setattr(settings, "projects_plan_view_orgs", flag)
+                for name in ("Milestone", "milestone", "%20MILESTONE%20"):
+                    assert await found(name) == both, (flag, name)
+                assert await found("Epic") == await found("epic") == ["System"]
+                assert await found("Bug") == ["Bug"]
+                assert await found("Mile") == []
+
+    async def test_no_second_type_takes_the_word(self, w, monkeypatch):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            settings, types = get_settings(), f"/nodes/{at.id}/types"
+            # The permission of a shared type is not the subject here.
+            for gate in ("require_org_vocabulary_write", "require_org_vocabulary_edit"):
+                monkeypatch.setattr(admin, gate, lambda *_a: None)
+            monkeypatch.setattr(settings, "projects_plan_view_orgs", w.org_b)
+            old = await call(w.alice, "POST", types, {"name": "Milestone"})
+            assert old.status_code == 201, old.text
+            old_id, bug = old.json()["id"], _type(w, at.space, "Bug")
+            shared = str(uuid.uuid4())
+            _exec(w, "INSERT INTO pm_task_types (id, organization_id, name)"
+                     " VALUES (CAST(:i AS uuid), CAST(:o AS uuid), 'Shared one')",
+                  i=shared, o=w.org_a)
+            try:
+                monkeypatch.setattr(settings, "projects_plan_view_orgs", w.org_a)
+                for method, path, body in (
+                    ("POST", types, {"name": "milestone"}),
+                    ("POST", types, {"name": " Milestone "}),
+                    ("POST", types, {"name": "milestone", "scope": "org"}),
+                    ("PATCH", f"/types/{bug}", {"name": "milestone"}),
+                    ("PATCH", f"/types/{shared}", {"name": "milestone"}),
+                ):
+                    no = await call(w.alice, method, path, body)
+                    said = body["name"].strip()
+                    assert (no.status_code, no.json()["detail"]) == (
+                        409, f"'{said}' is the name of a built-in task type. Pick another name.",
+                    ), (method, path, body)
+                # The old one stays usable: a save, a task and a new name.
+                kept = await call(w.alice, "PATCH", f"/types/{old_id}",
+                                  {"name": "Milestone", "color": "blue"})
+                assert (kept.status_code, kept.json()["color"]) == (200, "blue"), kept.text
+                await _add(call, w.alice, at.id, "Still typed", type_id=old_id)
+                moved = await call(w.alice, "PATCH", f"/types/{old_id}", {"name": "Phase"})
+                assert (moved.status_code, moved.json()["name"]) == (200, "Phase"), moved.text
+                back = await call(w.alice, "PATCH", f"/types/{old_id}", {"name": "Milestone"})
+                assert back.status_code == 409, back.text
+                assert (await call(w.alice, "POST", types, {"name": "Milestones"})
+                        ).status_code == 201
+                monkeypatch.setattr(settings, "projects_plan_view_orgs", "")
+                back = await call(w.alice, "PATCH", f"/types/{old_id}", {"name": "Milestone"})
+                assert back.status_code == 200, back.text
+            finally:
+                _exec(w, "DELETE FROM pm_task_types WHERE id = CAST(:i AS uuid)", i=shared)

@@ -126,6 +126,7 @@ import {
   threadComments,
 } from "../lib/activityStream";
 import { typeRefusal, typeSelectOptions } from "../lib/taskEpic";
+import { useMilestoneFlag } from "@/lib/planFlag";
 import { type EpicRollup, rollupLine } from "../lib/epicRollup";
 import { parseAssignees, withAssignee, withoutAssignee } from "../lib/assignees";
 import { insertMention, notDeliveredNotice } from "../lib/notifications";
@@ -134,6 +135,9 @@ export interface TaskBodyProps {
   task: TaskRow;
   statuses: StatusRow[];
   onChanged: (task: TaskRow) => void;
+  /** WS-39 EM-3. A new number asks the card to read the task and its related
+   *  tasks again, after a plan write or its undo. */
+  reread?: number;
   /** SW-121e3. Nobody can answer the open question of the run. Optional. */
   onRunGone?: (taskId: string, gone: boolean) => void;
   /** FORGE-10c. The agent of the run stopped before it finished, for the panel's pill. */
@@ -352,6 +356,7 @@ export function TaskBody({
   task,
   statuses,
   onChanged,
+  reread = 0,
   onRunGone,
   onRunStopped,
   onRunSilent,
@@ -529,6 +534,7 @@ export function TaskBody({
     (value: EpicRollup | null) => setRollupOf({ id: task.id, value }),
     [task.id],
   );
+  const milestones = useMilestoneFlag();
   // SP-6 — the types of THIS task's project, read here so the host (the
   // Projects panel or My Tasks' detail) need not pass them. A failed read
   // leaves the list empty: the control then offers "No type" only.
@@ -806,6 +812,25 @@ export function TaskBody({
     onChanged(fresh);
   }
 
+  // WS-39 EM-3 — a plan write or its undo changed tasks around this one. Read
+  // the task, its roll-up and its related tasks again. The body stays mounted,
+  // so a half-typed comment stays.
+  const readAt = useRef(reread);
+  useEffect(() => {
+    if (readAt.current === reread) return;
+    readAt.current = reread;
+    setRelationsKey((k) => k + 1);
+    void projectsApi
+      .task(task.id)
+      .then((fresh) => {
+        setRollup(fresh.rollup ?? null);
+        onChanged(fresh);
+      })
+      .catch((err: Error) => setError(String(err.message)));
+    // Only a new `reread` asks. `task` and `onChanged` are the current ones.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reread]);
+
   /** The two streams again, and not the task: an agent write (EA-12c). */
   async function reloadStreams() {
     const got = await loadStreams(task.id, allEvents);
@@ -889,7 +914,7 @@ export function TaskBody({
   /** SP-6 — set the type through the same save path as the other fields. */
   async function changeType(next: string) {
     const type = taskTypes.find((t) => t.id === next);
-    const refusal = typeRefusal(task, type);
+    const refusal = typeRefusal(task, type, milestones);
     if (refusal) {
       setError(refusal);
       return;
@@ -1393,7 +1418,7 @@ export function TaskBody({
                     value={task.type_id ?? ""}
                     disabled={busy || typesFor !== task.project_id}
                     onChange={(next) => void changeType(next)}
-                    options={typeSelectOptions(taskTypes, task)}
+                    options={typeSelectOptions(taskTypes, task, milestones)}
                   />
                 </FieldCell>
 

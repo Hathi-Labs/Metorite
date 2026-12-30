@@ -177,7 +177,7 @@ export interface MovePlan {
     string,
     { task_id: string; task_number?: number | null; value: unknown }[]
   >;
-  types: MoveMapRow<{ id: string; name?: string | null }>[];
+  types: MoveMapRow<{ id: string; name?: string | null; label?: string | null }>[];
   tags: { carried: string[]; unregistered: string[] };
   /**
    * D-PM-38 (S5) — the descendants a move WITH its subtasks would take, at
@@ -1872,12 +1872,90 @@ export interface TaskTypeRow {
   /** See `TagRow.owner_hidden` (task 6484). */
   owner_hidden?: boolean;
   name: string;
+  /** EM-6: the word a person reads. `name` stays the stored one. */
+  label?: string | null;
   icon?: string | null;
   color?: string | null;
   is_default?: boolean | null;
   is_system?: boolean | null;
   /** A top-level type (migration 168). Epic carries it and keeps it. */
   is_epic?: boolean | null;
+}
+
+// ── WS-39 EM-2 and EM-6: the plan of a project (§13.10.5, §13.10.8) ─────────
+
+/** The state of a milestone, computed by the gateway. Show `word` and `line`. */
+export interface MilestoneState {
+  code: "met" | "no_tasks" | "ready_to_check" | "late" | "at_risk" | "on_track";
+  word: string;
+  line: string | null;
+}
+
+export interface PlanTaskRef {
+  id: string;
+  task_number: number | null;
+  title: string;
+  project_id: string;
+  project_name: string | null;
+  due_at: string | null;
+  status: string | null;
+  category: string | null;
+  updated_at: string;
+}
+
+export interface PlanMilestone extends PlanTaskRef {
+  outcome: string | null;
+  slices: { done: number; total: number };
+  estimate_mins: { done: number; total: number };
+  /** Tasks below it that the reader cannot see. */
+  hidden: number;
+  state: MilestoneState | null;
+}
+
+export interface PlanRead {
+  project_id: string;
+  archived: boolean;
+  milestones: PlanMilestone[];
+  milestones_total: number;
+  milestones_hidden: number;
+  /** Top-level tasks in no milestone, 50 at a time. */
+  tasks: PlanTaskRef[];
+  tasks_total: number;
+  tasks_hidden: number;
+  next_cursor: string | null;
+}
+
+export interface PlanApplyBody {
+  project_id: string;
+  idempotency_key: string;
+  confirm_access?: string[];
+  milestones: {
+    milestone_id?: string;
+    name?: string;
+    date?: string;
+    outcome?: string;
+    checks?: string[];
+    tasks?: ({ task_id: string } | { key: string; title: string })[];
+  }[];
+}
+
+export interface PlanApplyResult {
+  plan_id: string;
+  project_id: string;
+  replayed: boolean;
+  milestones: { id: string; title: string; task_number: number | null; made: boolean }[];
+  tasks: { id: string; title: string }[];
+  moved: { id: string; title: string; moved_from: { id: string; title: string } | null }[];
+  unchanged: { id: string; title: string }[];
+  hidden: number;
+}
+
+export interface PlanUndoResult {
+  plan_id: string;
+  left: { id: string; title: string | null; reason: string; message: string }[];
+  restored: { id: string; title: string }[];
+  archived: { id: string; title: string }[];
+  hidden: number;
 }
 
 /** One row of `GET /projects/tasks/{id}/subtree` (D-OP-10). */
@@ -3137,6 +3215,14 @@ export const projectsApi = {
     start_date?: string;
     due_at?: string;
   }) => call<TaskRow>("my/tasks", { method: "POST", body: JSON.stringify(payload) }),
+
+  // ── WS-39 EM-2: the plan door. 404 while PROJECTS_PLAN_VIEW_ORGS is off. ──
+  projectPlan: (projectId: string, cursor?: string | null) =>
+    call<PlanRead>(`nodes/${projectId}/plan${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
+  applyPlan: (body: PlanApplyBody) =>
+    call<PlanApplyResult>("plan/apply", { method: "POST", body: JSON.stringify(body) }),
+  undoPlan: (planId: string) =>
+    call<PlanUndoResult>("plan/undo", { method: "POST", body: JSON.stringify({ plan_id: planId }) }),
 
   /** The one add seam. A finished project is said in one message (§9.8.5). */
   createTask: (payload: Record<string, unknown>) =>
