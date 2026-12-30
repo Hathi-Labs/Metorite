@@ -42,7 +42,7 @@ export class UpdateRefused extends Error {
 
 /** @typedef {{platform: string, path: string, size: number, sha256: string}} UpdateFile */
 /**
- * A verified update file. `why` is null when this machine may take it. The version and the date are always there, because
+ * A verified update file. `why` is null when this machine may take it, and else there is no file to take. The version and the date are always there, because
  * the machine saves the highest version and the newest date that it verified, also of an update that it cannot take.
  * @typedef {{why: null|'same'|'refused_version'|'old_node', version: string, date: string, files: UpdateFile[]}} Offer
  */
@@ -84,7 +84,7 @@ export function checkUpdate(manifest, signature, { keys, current, floor = null, 
   if (floor && compareVersions(offer.version, floor) < 0) throw new UpdateRefused('replay');
   const have = Number(/^v?(\d+)\./.exec(String(node))?.[1]);
   const why = compareVersions(offer.version, current) === 0 ? 'same' : refused.includes(offer.version) ? 'refused_version' : have >= offer.node ? null : 'old_node'; // no number is no Node
-  return { why, version: offer.version, date: offer.date, files: offer.files.filter((f) => f.platform === 'any' || f.platform === platform) };
+  return { why, version: offer.version, date: offer.date, files: why ? [] : offer.files.filter((f) => f.platform === 'any' || f.platform === platform) };
 }
 
 /** @param {Buffer} manifest @returns {{version: string, date: string, node: number, files: UpdateFile[]}} */
@@ -129,7 +129,7 @@ function readManifest(manifest) {
  */
 export function checkFiles(offer, got) {
   const bad = () => new UpdateRefused('bad_files');
-  if (got.size !== offer.files.length) throw bad();
+  if (offer.why !== null || got.size !== offer.files.length) throw bad();
   for (const f of offer.files) {
     const bytes = got.get(f.path);
     if (!bytes || bytes.length !== f.size || crypto.createHash('sha256').update(bytes).digest('hex') !== f.sha256) throw bad();

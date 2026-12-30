@@ -25,7 +25,7 @@ test('no key is pinned, so updates are off. A bad key refuses the whole list', (
 });
 
 test('a key that lets anyone sign refuses the whole list, and no key refuses each file', () => {
-  const low = ['00'.repeat(32), `01${'00'.repeat(31)}`, `ec${'ff'.repeat(30)}7f`, '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05', 'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a'];
+  const low = ['00'.repeat(32), `01${'00'.repeat(31)}`, ...['ec', 'ed', 'ee'].map((b) => `${b}${'ff'.repeat(30)}7f`), '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05', 'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a'];
   for (const k of low) for (const sign of [0, 0x80]) { const b = Buffer.from(k, 'hex'); b[31] |= sign; refuses('bad_key', () => readKeys([main.hex, b.toString('hex')]), k); }
   for (const none of [null, undefined, []]) refuses('bad_key', () => check(body(), { keys: none }));
 });
@@ -73,6 +73,8 @@ test('a program that needs a newer Node waits', () => {
 test('a verified file gives its version and date also when this machine cannot take it, so an older one never comes back', () => {
   const seen = [check(body({ version: '0.3.0', node: 99 })), check(body({ version: '0.3.0' }), { refused: ['0.3.0'] }), check(body({ version: '0.3.0' }), { current: '0.3.0' })];
   for (const o of seen) {
+    assert.deepEqual(o.files, [], 'there is nothing to download');
+    refuses('bad_files', () => checkFiles({ ...o, files: check(body()).files }, new Map(Object.entries(PROGRAM))), 'a caller that forgets `why` stops here');
     assert.deepEqual([o.version, o.date], ['0.3.0', '2027-01-05T10:00:00Z']);
     refuses('replay', () => check(body(), { floor: o.version }));
   }
@@ -90,7 +92,7 @@ test('no file lands outside the program folder', () => {
   refuses('bad_manifest', () => check(withFile({ path: 'src/a.mjs', platform: 'win32-x64' })), 'one platform may not replace a common file');
   refuses('bad_manifest', () => check(body({ files: [{ ...entry('src/a.mjs', Buffer.from('b')), platform: 'win32-x64' }, ...body().files] })), 'in any order');
   const both = (...more) => refuses('bad_manifest', () => check(body({ files: [...body().files, ...more.map(([p, platform]) => entry(p, Buffer.from('b'), platform))] })), JSON.stringify(more));
-  both(['src/a.mjs/b']); both(['src']); both(['SRC']); both(['package.json/x']); both(['foreman.mjs/x', 'win32-x64']); both(['lib', 'win32-x64'], ['lib/b']); both(['lib/b/c', 'linux-x64'], ['lib', 'linux-x64']);
+  both(['src/a.mjs/b']); both(['src']); both(['SRC']); both(['lib'], ['LIB/b']); both(['package.json/x']); both(['foreman.mjs/x', 'win32-x64']); both(['lib', 'win32-x64'], ['lib/b']); both(['lib/b/c', 'linux-x64'], ['lib', 'linux-x64']);
   assert.ok(check(body({ files: [...body().files, entry('lib', Buffer.from('b'), 'win32-x64'), entry('lib/b', Buffer.from('b'), 'linux-x64')] })), 'two platforms never meet');
   for (const o of [{ size: -1 }, { size: 1.5 }, { size: '1' }, { size: 2 ** 40 }, { sha256: 'x' }, { sha256: 'A'.repeat(64) }, { platform: 'win32' }, { platform: 'all' }, { platform: undefined }]) refuses('bad_manifest', () => check(withFile(o)), JSON.stringify(o));
 });
