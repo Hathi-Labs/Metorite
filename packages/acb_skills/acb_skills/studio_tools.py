@@ -7722,6 +7722,10 @@ _ASKED_NOTE = (
     f"In a channel with no card, the member answers in {APPROVE_WHERE}. When the member "
     "says that they answered, call the same tool again with only the request_id. Until a "
     "call says saved, never say that the change is saved.")
+#: SHARE-1c-2b. A turn with a scope leaves no pack behind (F10b-3), and the message of the
+#: card names no app. So the next turn can lack the tool of the resend.
+_ASKED_LOAD = (" When you do not hold that tool in the next turn, load the pack studio-more with "
+               "load_skill_tools first.")
 _ASKED_APPROVED_NOTE = (
     "The member approved this change, and it is not saved yet. Call the same tool again with "
     "only the request_id to save it. Until a call says saved, never say that the change is "
@@ -7942,7 +7946,17 @@ def _asked(reply: _Reply) -> dict[str, Any]:
         return _not_saved(_WRITE_SHAPE, reply)
     return _result(False, [], [], saved=False, status=202, state=state, request_id=rid,
                    expires_at=_tag(data.get("expires_at"), 40),
-                   note=_ASKED_APPROVED_NOTE if state == "approved" else _ASKED_NOTE)
+                   note=_ASKED_APPROVED_NOTE if state == "approved"
+                   else _ASKED_NOTE + (_ASKED_LOAD if _scoped_turn() else ""))
+
+
+def _scoped_turn() -> bool:
+    """SHARE-1c-2b. True when the run binding holds the scope of a turn that names an app of
+    another member (``skill_packs.APP_SCOPE_KEY``)."""
+    from acb_skills.skill_packs import APP_SCOPE_KEY
+    from acb_skills.write_artifact import artifact_context
+
+    return (artifact_context() or {}).get(APP_SCOPE_KEY) is not None
 
 
 def _resent(reply: _Reply, verb: str, rid: str) -> dict[str, Any]:
