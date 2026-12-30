@@ -95,7 +95,11 @@ def test_r8_b_an_app_of_3_mib_saves_publishes_reverts_and_rolls_back(world) -> N
             one = await store.publish_version(db, ana.email, pid, "First.", catalog={},
                                               files_expected_hash=first["draft_files_sha256"],
                                               studio_held=True)
-        await _put(ana, pid, APP, based_on=first["draft_files_sha256"])
+        small = await _put(ana, pid, APP, based_on=first["draft_files_sha256"])
+        async with tenant_session(world.a) as db:
+            await store.publish_version(db, ana.email, pid, "Second.", catalog={},
+                                        files_expected_hash=small["draft_files_sha256"],
+                                        studio_held=True)
         async with tenant_session(world.a) as db:
             back = await store.revert_to_revision(db, ana.email, pid, 2, author=who,
                                                   studio_held=True)
@@ -115,7 +119,8 @@ def test_r8_b_an_app_of_3_mib_saves_publishes_reverts_and_rolls_back(world) -> N
         kept = c.execute(text("SELECT version, files FROM app_versions "
                               "WHERE app_id = CAST(:i AS uuid) ORDER BY version"),
                          {"i": pid}).all()
-    assert [r[0] for r in kept] == [1, 2] and all(r[1] == BIG for r in kept)
+    assert [r[0] for r in kept] == [1, 2, 3]
+    assert kept[0][1] == BIG and kept[1][1] == APP and kept[2][1] == BIG
 
 
 @pytest.mark.parametrize(("name", "sql"), [
