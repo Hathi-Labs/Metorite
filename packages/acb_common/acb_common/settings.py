@@ -2088,8 +2088,8 @@ class Settings(FlagRegistry):
     # voice-note transcript) into wa_message_embeddings (pgvector) and blend
     # cosine similarity with the full-text rank on the hybrid=true path of
     # /whatsapp/search. OFF by default: lexical FTS is complete on its own and
-    # embedding history costs tokens + a background sweep. Turn on once migration
-    # 111 has run. Reuses email_embedding_model/dim (one embedder for the app).
+    # embedding history costs tokens. ⚠️ Leave it off: nothing writes embeddings since
+    # task 6787 deleted the background job, so each search would pay for no gain. Reuses email_embedding_model/dim (one embedder for the app).
     whatsapp_semantic_search_enabled: bool = False
 
     # ── The WhatsApp assistant channel (WS-47 WAC-1, 2026-10-09) ────────────

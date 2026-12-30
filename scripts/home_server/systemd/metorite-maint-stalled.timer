@@ -1,0 +1,12 @@
+# Daily: report the work that stopped on this machine (task 7225). One comment a day at most,
+# and only when something changed. 10:30 UTC is 2.5 hours after the sweep.
+[Unit]
+Description=Metorite maintenance: the stalled report, daily
+
+[Timer]
+OnCalendar=*-*-* 10:30:00 UTC
+Persistent=true
+Unit=metorite-maint@stalled.service
+
+[Install]
+WantedBy=timers.target

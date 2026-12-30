@@ -133,7 +133,7 @@ def test_each_statement_that_writes_a_field_row_is_known() -> None:
     assert writes == {
         "_DEFINE_SQL", "_ADD_FIELD_SQL",  # a new field has no vector
         "_SET_HOT_SQL", "_ORDER_FIELDS_SQL",  # no level
-        "_SET_SPEC_SQL",  # set_field_level, and set_field_options, which keeps the level
+        "_SET_SPEC_SQL",  # set_field_level, and _write_edit, which keeps the level
         "_CHANGE_FIELD_SQL", "_REMOVE_FIELD_SQL",  # a migration, after lift_records
         "_CLEAR_FIELDS_SQL", "_BACK_FIELDS_SQL",  # a restore, after _LIFT_SQL
     }

@@ -24,7 +24,7 @@
  * Pure: no React, no DOM and no fetch. The network is `MoveIo`.
  */
 
-import { CLOSING_CATEGORIES, STATUS_CATEGORIES } from "@/lib/statusCategory";
+import { NOT_FINISHED } from "@/lib/statusCategory";
 import type { UndoEntry } from "@/lib/undo";
 
 import type { CycleRow } from "./api";
@@ -93,11 +93,6 @@ export function cycleDates(row: Pick<CycleRow, "starts_on" | "ends_on">): string
 
 // ── The backlog read ────────────────────────────────────────────────────────
 
-/** Every stage that does not close a task. Triage stays out on the server. */
-export const OPEN_CATEGORIES: readonly string[] = STATUS_CATEGORIES.filter(
-  (category) => !CLOSING_CATEGORIES.has(category),
-);
-
 /** One page of the backlog. The server caps a page at 100. */
 export const BACKLOG_PAGE = 100;
 
@@ -114,7 +109,7 @@ export function backlogQuery(nodeId: string, page = 1): Record<string, string | 
     project_id: nodeId,
     include_subtree: true,
     cycle: "none",
-    status_category: OPEN_CATEGORIES.join(","),
+    status_category: NOT_FINISHED,
     top_level: true,
     sort: "importance",
     direction: "desc",

@@ -11,7 +11,7 @@ It knows nothing of MCP, the transport or the setup page. It imports only
 - ``errors``: one error class for each code of §3.8.15.2.
 """
 
-from tally_bridge.bc.reader.client import BcClient, Detected, Page
+from tally_bridge.bc.reader.client import BcClient, Detected, Page, Scan
 from tally_bridge.bc.reader.errors import (
     CODES,
     BcAuth,
@@ -43,4 +43,5 @@ __all__ = [
     "BcUnreadable",
     "Detected",
     "Page",
+    "Scan",
 ]

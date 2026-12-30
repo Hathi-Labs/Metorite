@@ -16,6 +16,7 @@
  * on WhatsApp, follow it.
  */
 
+import { SectionCard } from "@/components/ui/SectionCard";
 import { useEffect, useState } from "react";
 
 import { SelectButton } from "@/components/ui/SelectButton";
@@ -114,13 +115,7 @@ export function OrgNumberFormat() {
 export function MyNumberFormat() {
   const { settings, error, busy, saved, run } = useNumberSettings();
   return (
-    <section>
-      <div className="mb-3">
-        <h2 className="text-sm font-semibold text-foreground">Number format</h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          How charts and the AI write large numbers for you.
-        </p>
-      </div>
+    <SectionCard title="Number format" description="How charts and the AI write large numbers for you.">
       <SelectButton
         label="My number format"
         value={settings ? memberChoice(settings) : USE_ORG}
@@ -131,6 +126,6 @@ export function MyNumberFormat() {
         onChange={(next) => void run(() => saveMyNumberSystem(memberValue(next)))}
       />
       <Status error={error} saved={saved} />
-    </section>
+    </SectionCard>
   );
 }

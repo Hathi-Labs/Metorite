@@ -1,6 +1,6 @@
 """The switches of Reach (WS-59 RE-1a, ``proactive_reach.md``).
 
-This module is the ONE reader of the seven ``REACH_*`` settings, and of
+This module is the ONE reader of the eight ``REACH_*`` settings, and of
 ``DUE_PUSH_ORGS``.
 
 * ``REACH_ENABLED`` — the switch of the loop and the routes, default OFF.
@@ -8,6 +8,8 @@ This module is the ONE reader of the seven ``REACH_*`` settings, and of
   (WN-1). Empty allows none. ``REACH_MEMBERS`` still names each person.
 * ``REACH_MEMBERS`` — the demo allowlist of member emails. Empty allows
   nobody, and there is no ``*``.
+* ``REACH_LINK_ORGS`` — the organization ids whose messages link each item
+  (WN-4, §9.4), or ``*`` for each org. Empty keeps the text without them.
 * ``REACH_DAILY_CAP`` — the most interrupts for one member in one local day.
 * ``REACH_BRIEF_TEMPLATE`` — an approved Meta template for a brief outside
   the 24-hour window. Empty sends no template.
@@ -85,6 +87,22 @@ def member_allowed(organization_id: str | None, email: str | None) -> bool:
     if not org_allowed(organization_id) or not email:
         return False
     return email.strip().lower() in members()
+
+
+def links_allowed(organization_id: str | None) -> bool:
+    """True when ``REACH_LINK_ORGS`` holds the org, or holds ``*``. Default OFF
+    (WN-4). It changes the text of a message only. ``REACH_ORGS`` still decides
+    who gets one."""
+    if not organization_id:
+        return False
+    listed = _parse(str(getattr(get_settings(), "reach_link_orgs", "") or ""))
+    return "*" in listed or str(organization_id).strip().lower() in listed
+
+
+def link_org(organization_id: str) -> str:
+    """The org that ``plan`` writes in the link of each item, or an empty
+    string, which keeps the message without those links."""
+    return organization_id if links_allowed(organization_id) else ""
 
 
 def daily_cap() -> int:
