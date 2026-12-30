@@ -63,7 +63,7 @@ not write a second copy of that seam. A bare test file name is under
    - Fences: `test_attachment_ocr.py` (`TestTheConfinement`), `test_attachment_ocr_allow_list.py` and `test_web_reader_confine.py`.
 4b. studio_child.py -- the ONE gate of each heavy check of a Studio app (STU-ISO-1, `ai_studio.md` §19.10). `studio_checks.py` holds the checks, and `studio_child_worker.py` is the child.
    - It uses the spawn of `attachment_ocr._run_blocking` and the confinement of item 4a, with ABI 1. The worker loads its modules through empty stub packages, so `import acb_skills` never runs there. ⚠️ Keep `studio_checks.py` and its imports free of `acb_skills`, of a database and of settings.
-   - A small check runs in a thread here. A large check needs `replay`, `apart` or `in_session` around the session. With none it stops with `app_check_unavailable`.
+   - A small check runs in a thread here, and one company has at most 2 of the 4 threads. ⚠️ Nothing can stop a thread, so its work must stay linear in the size of the app. Give new work on an app to `studio_child.small`, and time it with the worst input under `CHILD_AT`. A large check needs `replay`, `apart` or `in_session` around the session. With none it stops with `app_check_unavailable`.
    - The organization is the bound tenant (R5). ⚠️ Only a clean end of the child with the hash of the whole input is an answer. A new step needs a branch in `_run` of the worker and a gate here.
    - Fences: `test_studio_child.py`, `test_studio_checks_off_the_loop.py` and `test_studio_app_isolation_r8.py` (R8).
 5. write_artifact.py -- the `write_artifact` tool, which surfaces created files in the UI.

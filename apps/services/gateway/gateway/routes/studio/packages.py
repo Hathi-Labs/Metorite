@@ -1826,9 +1826,21 @@ def _encodable(value: Any) -> Any:
     return value
 
 
+def _shown(problems: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The first problems of a folder, and one more line when the list goes on. The join
+    places a bounded number of them (``studio_folder.MAX_PLACED``), so the count is a
+    least number."""
+    more = len(problems) - MAX_PROBLEMS
+    if more <= 0:
+        return problems
+    return [*problems[:MAX_PROBLEMS], {
+        "file": None, "line": None, "path": "$", "message":
+        f"At least {more} more problems are not in this list. Repair these first, then check again."}]
+
+
 def _folder_refused(problems: list[dict[str, Any]]) -> HTTPException:
     return HTTPException(status_code=422, detail=_encodable({
-        "message": FOLDER_NOT_VALID, "errors": problems[:MAX_PROBLEMS]}))
+        "message": FOLDER_NOT_VALID, "errors": _shown(problems)}))
 
 
 @router.get("/packages/{package_id}/tree")
@@ -1874,7 +1886,11 @@ class _Unplaced(Exception):
 
     async def placed(self) -> HTTPException:
         """The 422 of :func:`_folder_refused`."""
-        return _folder_refused(await asyncio.to_thread(place_errors, *self.args_of_place))
+        try:
+            problems = await studio_child.small(lambda: place_errors(*self.args_of_place))
+        except studio_child.CheckStopped as exc:
+            return _check_stopped(exc)
+        return _folder_refused(problems)
 
 
 @contextlib.contextmanager
@@ -2010,6 +2026,14 @@ async def _import_problems(files: Mapping[str, str], *, code_first: bool,
                                       code_first=code_first, maps=maps)
 
 
+@checks_apart
+async def _view_problems(folder: Mapping[str, str],
+                         manifest: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The record views that name no object, each with its place (STU-MCP S3e)."""
+    bare = (await studio_child.small(lambda: unbound_views(manifest)))[:MAX_PROBLEMS]
+    return await studio_child.small(lambda: place_errors(folder, bare, manifest)) if bare else []
+
+
 async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
                      record: Mapping[str, Any], files: Mapping[str, str], *,
                      manifest: Mapping[str, Any] | None, code_first: bool, maps: bool = False) -> dict[str, Any]:
@@ -2032,12 +2056,9 @@ async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
     import is refused.
     STU-MCP S3e: a record view that names no object is a problem here, and a save takes it."""
     if manifest is not None:
-        bare = (await asyncio.to_thread(unbound_views, manifest))[:MAX_PROBLEMS]
-        if bare:
-            problems = [*problems,
-                        *await asyncio.to_thread(place_errors, folder, bare, manifest)]
-        problems = [*problems, *await _import_problems(files, code_first=code_first, maps=maps)]
-    return _encodable({"ok": not problems, "problems": problems[:MAX_PROBLEMS],
+        problems = [*problems, *await _view_problems(folder, manifest),
+                    *await _import_problems(files, code_first=code_first, maps=maps)]
+    return _encodable({"ok": not problems, "problems": _shown(problems),
                        "other_paths": other_paths(folder), "record_actions": dict(record)})
 
 

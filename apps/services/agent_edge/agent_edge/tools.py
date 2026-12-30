@@ -10088,7 +10088,7 @@ STUDIO_WRITE_TIMEOUT_S = 22.0
 #: The codes of ``acb_skills.studio_child``: the check of a large app gave no answer.
 #: None of them says that the folder is wrong, and nothing was saved.
 _CHECK_STOPS: Mapping[str, str] = {
-    "app_check_busy": "Studio checks other large apps now. Nothing was saved.",
+    "app_check_busy": "Studio checks other apps now. Nothing was saved.",
     "app_check_timeout": (
         "The check of this app did not end in time. Nothing was saved. If it stops again,"
         " make the app smaller."),

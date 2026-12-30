@@ -44,6 +44,7 @@ from acb_common.studio_sensitivity import (
     raw_opened,
     with_levels,
 )
+from acb_skills import studio_child
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
@@ -569,6 +570,8 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
     the org, then the backup. *seen* is the live version that the owner read the opened fields
     of (:func:`_restore_opens`). An install that changes between the read and the press can add a line to the answer."""
     pid, via = backup.package_id, _agent_via(user) or None
+    # STU-ISO-1. The checks after the copy of the data must not start the copy again.
+    studio_child.keep_thread()
     known, held = await _catalog(user), await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():

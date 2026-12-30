@@ -1333,9 +1333,14 @@ def _type_message(loc: list[Any], val: Any) -> tuple[str, int]:
     )
 
 
+#: STU-ISO-1. The most shape errors that one check reads. A list of 32,000 empty fields
+#: gives two errors for each field, and no person reads so many.
+MAX_SHAPE_ERRORS = 2_000
+
+
 def _structure_errors(exc: ValidationError, skip: set[str]) -> list[ManifestError]:
     out: list[ManifestError] = []
-    for e in exc.errors():
+    for e in exc.errors()[:MAX_SHAPE_ERRORS]:
         # STU-I9a: an item of `connections` is a union. The tag of a branch is
         # not part of the path, and the text branch adds no second error.
         loc = [x for x in e["loc"] if x != "ConnectionNeed"]

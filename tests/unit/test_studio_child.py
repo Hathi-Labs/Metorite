@@ -8,11 +8,14 @@ b. **A hostile child.** The worker runs with another ``_run``. It takes too much
 c. **The slots.** One company never holds the slot of another one, and the total is hard.
 d. **The replay.** A check runs with the session closed, and a draft that changed in
    between is checked again.
+e. **The small checks.** A bad small app costs no more than a good one, and one company
+   never holds each thread. The wait has no session open.
 
 The mutations: let ``_outcome`` take an answer with another hash, and
 ``test_a_lie_is_no_answer`` goes red. Drop the share from ``_Slots.take``, and
 ``test_a_company_at_its_share_never_holds_another_one`` goes red. Run the child in ``_gate``
 in place of the ``NeedsCheck``, and ``test_a_check_runs_with_the_session_closed`` goes red.
+Each test of (e) names its own.
 """
 from __future__ import annotations
 
@@ -20,14 +23,17 @@ import ast
 import asyncio
 import contextlib
 import json
+import os
 import sys
 import textwrap
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from acb_common import studio_folder
 from acb_common.db import bind_tenant, release_tenant
 from acb_common.studio_folder import FolderRefused, split_folder
 from acb_skills import attachment_ocr, child_confine, studio_checks, studio_tools
@@ -35,7 +41,7 @@ from acb_skills import studio_child as sc
 from acb_skills import studio_child_worker as worker
 from agent_edge import tools as edge_tools
 from fastapi import HTTPException
-from gateway.routes.studio import packages
+from gateway.routes.studio import backups, packages
 from gateway.studio import screen_imports
 from structlog.testing import capture_logs
 
@@ -287,6 +293,15 @@ async def test_the_child_has_no_file_no_network_and_no_secret(
     names, loaded = json.loads(said.message)
     assert loaded == []
     assert not [n for n in names if "KEY" in n or "URL" in n or "SECRET" in n or "TOKEN" in n]
+
+
+@needs_limits
+async def test_the_child_runs_under_the_priority_of_the_gateway(
+        each_large, monkeypatch, tmp_path) -> None:
+    """Mutation: ``os.nice(0)`` in the worker."""
+    _hostile(monkeypatch, tmp_path, 'return [[str(os.getpriority(os.PRIO_PROCESS, 0)), ""]]')
+    (said,) = await sc.replay(lambda: sc.structure(_manifest(), None, frozenset()), ORG)
+    assert int(said.path) == min(os.getpriority(os.PRIO_PROCESS, 0) + 5, 19)
 
 
 def test_the_two_sides_agree() -> None:
@@ -544,3 +559,182 @@ def test_each_stop_says_that_nothing_was_saved() -> None:
     for why, (code, status, text) in sc._STOPS.items():
         assert code.startswith("app_check_") and status in (422, 503), why
         assert "nothing was saved" in text and len(text.split(". ")) >= 2, why
+
+
+# --- e. the small checks ------------------------------------------------------
+
+
+def _bad_keys(count: int) -> dict[str, str]:
+    """A folder with one object that has *count* unknown keys, each on a line of its own."""
+    return {
+        "app.json": json.dumps({"studio": 1, "id": "visits", "name": "Visits", "purpose": "P.",
+                                "order": {"objects": ["visit"]}}),
+        "data/visit.json": json.dumps(
+            {"name": "visit", **{f"k{n:04}": 1 for n in range(count)}}, indent=0)}
+
+
+def test_a_small_folder_of_9000_bad_keys_ends_at_once(monkeypatch) -> None:
+    """It took 58 s before (the verifier, 2026-12-31), in one of the threads of all
+    companies. Mutations: drop the cache of ``studio_folder._Texts.line``, or the cap in
+    ``_placed``."""
+    folder, scans, real = _bad_keys(9_000), [], studio_folder._scan
+    assert not sc.needs_child(sum(map(len, folder.values()))), "it is a small app"
+    monkeypatch.setattr(studio_folder, "_scan", lambda text: (scans.append(1), real(text))[1])
+    # The CPU time of this thread, so a busy box does not move it.
+    before = time.thread_time()
+    _doc, _files, problems, _record = studio_checks.join_checked(folder)
+    assert time.thread_time() - before < 1.0
+    assert len(scans) == 1, "one scan for the one file, not one for each problem"
+    assert len(problems) == studio_folder.MAX_PLACED
+    assert [(p["file"], p["line"]) for p in problems[:2]] == [("data/visit.json", 3),
+                                                             ("data/visit.json", 4)]
+    assert problems[-1]["line"] == studio_folder.MAX_PLACED + 2
+
+
+def test_a_long_list_of_problems_says_that_it_goes_on() -> None:
+    """Mutation: answer ``problems[:MAX_PROBLEMS]`` alone."""
+    *_rest, problems, _record = studio_checks.join_checked(_bad_keys(40))
+    shown = packages._folder_refused(problems).detail["errors"]
+    assert shown[:-1] == problems[:packages.MAX_PROBLEMS] and len(problems) == 40
+    assert shown[-1]["message"].startswith("At least 15 more problems")
+    assert packages._shown(problems[:packages.MAX_PROBLEMS]) == problems[:packages.MAX_PROBLEMS]
+
+
+@needs_child
+async def test_a_large_app_with_many_bad_fields_gets_its_problems() -> None:
+    """3,000 bad fields in six files. Before, the placing took each CPU second of the child,
+    and the answer was ``app_check_too_long``. Mutation: drop the cache of ``_Texts.line``
+    and the cap in ``_placed``. Only Linux has the CPU limit, so only Linux
+    goes red."""
+    doc = _manifest(objects=[{"name": f"o{i}", "label": f"O {i}", "fields": [
+        {"key": f"f{j}", "label": f"F {j}", "type": "nope", "options": list("abcdefghijkl")}
+        for j in range(500)]} for i in range(6)])
+    folder = split_folder(doc, FILES)
+    assert sc.needs_child(len(json.dumps(doc)))
+    _doc, _files, problems, _record = await sc.replay(lambda: sc.join(folder), ORG)
+    assert len(problems) == studio_folder.MAX_PLACED
+    assert {p["file"] for p in problems} <= folder.keys() and all(p["line"] for p in problems)
+
+
+@pytest.fixture
+def held_small(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """Company A holds its share of the threads. ``set`` lets its checks end."""
+    monkeypatch.setattr(sc, "_SMALL_SLOTS", sc._Slots(
+        sc.SMALL_CHECKS, sc.SMALL_PER_ORG, sc.SMALL_WAITERS_PER_ORG))
+    go = threading.Event()
+    yield go
+    go.set()
+
+
+async def _fill(go: threading.Event, calls: int) -> list[asyncio.Task[Any]]:
+    """*calls* checks of company A that wait for *go*, each in a request of its own."""
+    tasks = [asyncio.create_task(sc.replay(lambda: sc.small(lambda: go.wait(60)), ORG))
+             for _ in range(calls)]
+    await asyncio.sleep(0.2)
+    return tasks
+
+
+async def _as(org: str, call: Any) -> Any:
+    token = bind_tenant(org)
+    try:
+        return await call()
+    finally:
+        release_tenant(token)
+
+
+async def test_the_small_checks_of_one_company_leave_a_thread(held_small) -> None:
+    """Company A sends more checks than there are threads. Company B passes. Mutation:
+    ``SMALL_PER_ORG = SMALL_CHECKS``, and B waits until the 20 s stop it."""
+    mine = await _fill(held_small, sc.SMALL_CHECKS + 2)
+    assert sc._SMALL_SLOTS.running == {ORG: sc.SMALL_PER_ORG} and sc.SMALL_PER_ORG == 2
+    doc = _manifest()
+    async with asyncio.timeout(20):  # it catches a hang only
+        said = await asyncio.create_task(
+            _as(OTHER, lambda: sc.replay(lambda: sc.manifest(doc), OTHER)))
+    assert json.loads(said) == doc
+    assert not any(t.done() for t in mine), "company A still held its share"
+    held_small.set()
+    await asyncio.gather(*mine)
+    assert sc._SMALL_SLOTS.running == {} and sc._SMALL_SLOTS._waiting == {}
+
+
+async def test_a_small_save_waits_with_its_session_closed(held_small) -> None:
+    """And then it keeps its thread, so it starts again one time. Mutation: wait in
+    ``small`` in place of the ``NeedsTurn``."""
+    mine = await _fill(held_small, sc.SMALL_PER_ORG)
+    open_now, starts = 0, 0
+
+    @sc.apart
+    async def save() -> str:
+        nonlocal open_now, starts
+        starts, open_now = starts + 1, open_now + 1
+        try:
+            await sc.manifest(_manifest())
+            return (await sc.files(FILES))[1]
+        finally:
+            open_now -= 1
+
+    task = asyncio.create_task(save())
+    await asyncio.sleep(0.3)
+    assert (starts, open_now) == (1, 0), "the save holds its session while it waits"
+    held_small.set()
+    assert await task == studio_checks.check_draft_files(FILES)[1]
+    await asyncio.gather(*mine)
+    assert starts == 2 and sc._SMALL_SLOTS.running == {}
+
+
+async def test_a_call_with_costly_work_never_repeats_it_to_wait(held_small) -> None:
+    """The restore copies the data and then checks. Mutation: drop ``keep_thread`` from
+    ``backups._restore``, or its ``raise``."""
+    mine = await _fill(held_small, sc.SMALL_PER_ORG)
+    copies = 0
+
+    @sc.apart
+    async def restore() -> str:
+        nonlocal copies
+        sc.keep_thread()
+        copies += 1
+        return await sc.manifest(_manifest())
+
+    task = asyncio.create_task(restore())
+    await asyncio.sleep(0.2)
+    assert copies == 0
+    held_small.set()
+    await task
+    await asyncio.gather(*mine)
+    assert copies == 1 and sc._SMALL_SLOTS.running == {}
+    source = ast.parse(Path(backups.__file__).read_text(encoding="utf-8"))
+    (fn,) = [n for n in source.body if getattr(n, "name", "") == "_restore"]
+    first = next(n for n in ast.walk(ast.Module(fn.body, [])) if isinstance(n, ast.Await))
+    kept = [n.lineno for n in ast.walk(fn) if getattr(n, "attr", "") == "keep_thread"]
+    assert kept and kept[0] < first.lineno, "the restore asks for its thread first"
+
+
+async def test_a_cancelled_small_check_keeps_its_slot_until_its_thread_ends(held_small) -> None:
+    """Mutation: give the slot back when the call ends."""
+    mine = await _fill(held_small, sc.SMALL_PER_ORG)
+    for task in mine:
+        task.cancel()
+    await asyncio.gather(*mine, return_exceptions=True)
+    assert sc._SMALL_SLOTS.running == {ORG: sc.SMALL_PER_ORG}
+    held_small.set()
+    async with asyncio.timeout(20):
+        while sc._SMALL_SLOTS.running:
+            await asyncio.sleep(0.01)
+
+
+async def test_a_flood_of_small_checks_is_busy_and_logged(held_small, monkeypatch) -> None:
+    monkeypatch.setattr(sc, "SLOT_WAIT_S", 0.2)
+    mine = await _fill(held_small, sc.SMALL_PER_ORG)
+
+    @packages.checks_apart
+    async def save() -> str:
+        return await sc.manifest(_manifest())
+
+    with capture_logs() as logs, pytest.raises(HTTPException) as refused:
+        await save()
+    assert (refused.value.status_code, refused.value.detail["code"]) == (503, "app_check_busy")
+    (line,) = [e for e in logs if e["event"] == "studio.app_check"]
+    assert (line["org"], line["step"], line["result"]) == (ORG, "small", "busy")
+    held_small.set()
+    await asyncio.gather(*mine)

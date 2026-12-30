@@ -3033,7 +3033,9 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 
 | Limit | Value |
 |---|---|
-| An app is large | More than 128 KiB of manifest, or more than 1 MiB of files, or the same weight of both |
+| An app is large | More than 128 KiB of manifest, or more than 1 MiB of files, or the same weight of both. For the import check of the screens, more than 256 KiB of files |
+| Small checks at the same time | 4 threads for each process, and at most 2 of them for one organization. A small check waits at most 15 s, and at most 50 of them wait for each organization |
+| Problems of one folder | The join places the first 500. A route shows 25, and one more line that says how many more there are |
 | Memory and CPU time of one check | 320 MiB and 12 s, on Linux. The largest legal app needs at most 128 MiB |
 | Deadline of one check | 20 s, and then the gateway kills the child |
 | Checks at the same time | 1 for each organization, and 3 for each process. On production the orchestrator runs in the gateway process, so 3 is the total |
@@ -3041,8 +3043,8 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | All checks of one save or publish | 45 s, with each wait for a slot |
 | One write | 5 s of wait for a lock, and 30 s for a statement |
 
-1. A small app stays in the gateway process, in a thread pool of the Studio checks only.
-2. No database session is open while a check waits or runs. The store stops at the check and closes its session. Then the child runs, and the store starts again. It compares the revision of the draft again under the row lock.
+1. A small app stays in the gateway process, in a thread pool of the Studio checks only. The time of a bad small app is linear in its size: at most 0.3 s on Linux for the worst input found. A thread has no deadline, because nothing can stop it.
+2. No database session is open while a large check waits or runs, or while a small check waits for a thread. The store stops at the check and closes its session. Then the child runs, and the store starts again. It compares the revision of the draft again under the row lock.
 3. The outcome belongs to the hash of the whole input. So a draft that changed in between is checked again.
 4. The organization comes from the session, never from the request.
 5. Each refusal saves nothing, and nothing tries again by itself.
@@ -3051,7 +3053,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 
 | Code | Status | When |
 |---|---|---|
-| `app_check_busy` | 503 | The organization has its share of the slots, or the box is full |
+| `app_check_busy` | 503 | The organization has its share of the slots or of the threads, or the box is full |
 | `app_check_timeout` | 503 | A check, or all checks of a save, ran past the deadline |
 | `app_check_stopped` | 503 | The child ended with no answer |
 | `app_check_unavailable` | 503 | The child cannot start, or it cannot confine itself |

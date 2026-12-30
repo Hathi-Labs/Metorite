@@ -7,7 +7,9 @@ with each request of each other company. So a check of a LARGE app runs in a chi
 process, and the size decides (:func:`needs_child`):
 
 * **Small** (:data:`CHILD_AT` of weight or less): the check runs in a thread of
-  :data:`_SMALL`, as before. An ordinary save starts no process.
+  :data:`_SMALL`. An ordinary save starts no process. A company has at most
+  :data:`SMALL_PER_ORG` of the :data:`SMALL_CHECKS` threads, so the small apps of one
+  company leave a thread for each other one.
 * **Large**: one confined child, ``studio_child_worker.py``, checks one app for one
   step and then ends.
 
@@ -32,6 +34,11 @@ again. It then finds the outcome under the hash of the SAME bytes. A draft that
 changed in between has another hash, so the old outcome never counts for it. Each
 function that owns a session has :func:`apart`. A large check with no
 :func:`replay` around it stops with ``app_check_unavailable``.
+
+**A small check waits with no session open too.** With no thread free for its company,
+the gate raises :class:`NeedsTurn`. The session closes, :func:`replay` waits for a
+thread, and the second call keeps that thread for all of its small checks. A thread has
+no deadline, because nothing can stop it. The size limit bounds its work.
 
 **The slots.** At most :data:`MAX_CHILDREN` children run in the process, and at most
 :data:`MAX_PER_ORG` for one company. So the children of all companies hold at most
@@ -58,7 +65,7 @@ import sys
 import threading
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -73,26 +80,32 @@ from acb_skills import attachment_ocr, studio_checks
 __all__ = [
     "CheckStopped",
     "NeedsCheck",
+    "NeedsTurn",
     "apart",
     "diff",
     "files",
     "imports",
     "in_session",
     "join",
+    "keep_thread",
     "manifest",
     "publishable",
     "replay",
+    "small",
     "structure",
     "tool_files",
 ]
 
 _log = get_logger("acb_skills.studio_child")
 
-#: The weight above which a check runs in a child. A byte of a manifest costs about
-#: eight times a byte of a source file, so 128 KiB of manifest or 1 MiB of source is
-#: the limit. Such a check takes about as long as the start of a child (0.16 s).
+#: The weight above which a check runs in a child: 128 KiB of manifest, 1 MiB of source,
+#: or 256 KiB of source for the import check. A child starts in 0.16 s. Measured on Linux
+#: (EPYC 7B13, 2026-12-31) with the worst input that I found under the limit: at most 0.3 s
+#: for a manifest, 0.1 s for the files and 0.25 s for the imports. Before the placing of
+#: the problems was linear, 107 KB with 9,000 bad keys took 58 s.
 CHILD_AT = 1024 * 1024
 MANIFEST_WEIGHT = 8
+IMPORT_WEIGHT = 4
 #: The address space of one child on Linux. The largest legal app needs 96 to 128 MiB.
 MEMORY_BYTES = 320 * 1024 * 1024
 #: The CPU seconds of one child on Linux.
@@ -105,6 +118,11 @@ MAX_PER_ORG = 1
 #: How long a call waits for a slot, and how many calls of one company wait.
 SLOT_WAIT_S = 15.0
 MAX_WAITERS_PER_ORG = 4
+#: The threads of the small checks of the process, those of one company, and its calls
+#: that wait for one.
+SMALL_CHECKS = 4
+SMALL_PER_ORG = 2
+SMALL_WAITERS_PER_ORG = 50
 _SLOT_POLL_S = 0.05
 #: The most checks of one save or publish, and their time with each wait. The proxy of
 #: the page gives up at 60 s.
@@ -122,13 +140,13 @@ _WORKER = Path(__file__).resolve().with_name("studio_child_worker.py")
 _POOL = ThreadPoolExecutor(max_workers=MAX_CHILDREN, thread_name_prefix="studio-child")
 #: The threads of the small checks, so that no Studio check takes a thread of the
 #: default pool from the other routes.
-_SMALL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="studio-check")
+_SMALL = ThreadPoolExecutor(max_workers=SMALL_CHECKS, thread_name_prefix="studio-check")
 
 #: The answer for each end of a check that says nothing about the app: the code, the
 #: status and the sentence. The two 422 are the two ends that the app itself causes.
 _STOPS: dict[str, tuple[str, int, str]] = {
     "busy": ("app_check_busy", 503,
-             "Studio checks other large apps now, so nothing was saved. "
+             "Studio checks other apps now, so nothing was saved. "
              "Try again in a minute."),
     "timeout": ("app_check_timeout", 503,
                 "The check of this app did not end in time, so nothing was saved. Try again in a "
@@ -179,8 +197,16 @@ class NeedsCheck(BaseException):
         self.job = job
 
 
+class NeedsTurn(BaseException):
+    """A small check that finds no free thread. As for :class:`NeedsCheck`, the session
+    closes, and :func:`replay` waits outside of it."""
+
+
 # --- the replay ---------------------------------------------------------------
 
+#: The thread that :func:`replay` holds for the small checks of the call.
+_TURN: contextvars.ContextVar[_Held | None] = contextvars.ContextVar(
+    "studio_check_turn", default=None)
 _LEDGER: contextvars.ContextVar[dict[str, dict[str, Any]] | None] = contextvars.ContextVar(
     "studio_check_outcomes", default=None)
 
@@ -199,7 +225,7 @@ async def replay[T](call: Callable[[], Awaitable[T]], org: str | None) -> T:
     try:
         for _ in range(MAX_ROUNDS):
             try:
-                return await call()
+                return await _with_turn(call, org, ends)
             except NeedsCheck as need:
                 job = need.job
             outcomes[job.key] = await _run(job, org, ends)
@@ -207,6 +233,21 @@ async def replay[T](call: Callable[[], Awaitable[T]], org: str | None) -> T:
         raise CheckStopped("timeout")
     finally:
         _LEDGER.reset(token)
+
+
+async def _with_turn[T](call: Callable[[], Awaitable[T]], org: str | None, ends: float) -> T:
+    """*call*, and once more with a thread of its own when it found none free."""
+    try:
+        return await call()
+    except NeedsTurn:
+        pass
+    held = await _small_slot(org, ends)
+    token = _TURN.set(held)
+    try:
+        return await call()
+    finally:
+        _TURN.reset(token)
+        held.release_after(held.work)
 
 
 def apart[**P, T](fn: Callable[P, Awaitable[T]]) -> Callable[P, Awaitable[T]]:
@@ -234,10 +275,13 @@ async def in_session[T](org: str, write: Callable[[Any], Awaitable[T]]) -> T:
 
 
 class _Slots:
-    """The children that run and the calls that wait, for the whole process. A lock
-    and no event loop holds them, so a second loop starts no more children."""
+    """The checks that run and the calls that wait, for the whole process: the children,
+    or the threads of the small checks. A lock and no event loop holds them, so a second
+    loop starts no more of them."""
 
-    def __init__(self) -> None:
+    def __init__(self, total: int = MAX_CHILDREN, share: int = MAX_PER_ORG,
+                 waiters: int = MAX_WAITERS_PER_ORG) -> None:
+        self._total, self._share, self._waiters = total, share, waiters
         self._lock = threading.Lock()
         self._numbers = itertools.count()
         self._waiting: dict[int, str] = {}
@@ -246,7 +290,7 @@ class _Slots:
     def enter(self, org: str) -> int | None:
         """A place in the queue, or None when enough calls of *org* wait."""
         with self._lock:
-            if sum(1 for o in self._waiting.values() if o == org) >= MAX_WAITERS_PER_ORG:
+            if sum(1 for o in self._waiting.values() if o == org) >= self._waiters:
                 return None
             number = next(self._numbers)
             self._waiting[number] = org
@@ -257,8 +301,8 @@ class _Slots:
         with self._lock:
             org = self._waiting[number]
             first = next((n for n, o in self._waiting.items()
-                          if self.running.get(o, 0) < MAX_PER_ORG), None)
-            if first != number or sum(self.running.values()) >= MAX_CHILDREN:
+                          if self.running.get(o, 0) < self._share), None)
+            if first != number or sum(self.running.values()) >= self._total:
                 return None
             del self._waiting[number]
             self.running[org] = self.running.get(org, 0) + 1
@@ -283,6 +327,15 @@ class _Held:
 
     def __init__(self, slots: _Slots, org: str) -> None:
         self._slots, self._org, self._held = slots, org, True
+        #: The last work of a small slot, which can go on after a cancel.
+        self.work: Future[Any] | None = None
+
+    def release_after(self, work: Future[Any] | None) -> None:
+        """Give the slot back when the thread of *work* is free."""
+        if work is None:
+            self.release()
+        else:
+            work.add_done_callback(lambda _done: self.release())
 
     def release(self) -> None:
         if self._held:
@@ -291,24 +344,52 @@ class _Held:
 
 
 _SLOTS = _Slots()
+_SMALL_SLOTS = _Slots(SMALL_CHECKS, SMALL_PER_ORG, SMALL_WAITERS_PER_ORG)
 
 
 async def _take_slot(org: str | None, until: float) -> _Held:
     if not org:
         _log.error("studio.app_check_no_tenant")  # a gap in the plumbing, never a guess
         raise CheckStopped("unavailable")
-    number = _SLOTS.enter(org)
+    return await _wait_for(_SLOTS, org, until)
+
+
+async def _small_slot(org: str | None, until: float) -> _Held:
+    """A thread for the small checks of *org*. Callers with no tenant share one share."""
+    began = time.monotonic()
+    try:
+        return await _wait_for(_SMALL_SLOTS, org or "", until)
+    except CheckStopped as exc:
+        ms = round(1000 * (time.monotonic() - began))
+        _log.warning("studio.app_check", org=org, step="small", ms=ms, wait_ms=ms, bytes=0,
+                     result=exc.why)
+        raise
+
+
+def _free_small_slot(org: str | None) -> _Held | None:
+    """The same with no wait, or None."""
+    number = _SMALL_SLOTS.enter(org or "")
+    if number is None:
+        return None
+    try:
+        return _SMALL_SLOTS.take(number)
+    finally:
+        _SMALL_SLOTS.leave(number)
+
+
+async def _wait_for(slots: _Slots, org: str, until: float) -> _Held:
+    number = slots.enter(org)
     if number is None:
         raise CheckStopped("busy")
     ends = min(until, time.monotonic() + SLOT_WAIT_S)
     try:
-        while (held := _SLOTS.take(number)) is None:
+        while (held := slots.take(number)) is None:
             if time.monotonic() >= ends:
                 raise CheckStopped("busy")
             await asyncio.sleep(_SLOT_POLL_S)
         return held
     finally:
-        _SLOTS.leave(number)
+        slots.leave(number)
 
 
 # --- the child ----------------------------------------------------------------
@@ -444,18 +525,41 @@ def _refused(item: Mapping[str, Any]) -> Exception:
     return CheckStopped("crash")
 
 
-async def _gate[T](build: Callable[[], Job | None], small: Callable[[], T],
+def keep_thread() -> None:
+    """The first line of a call that does costly work before its last small check. The
+    replay then holds a thread for it from the start, so the call never starts again
+    after that work to wait for one."""
+    if _LEDGER.get() is not None and _TURN.get() is None:
+        raise NeedsTurn
+
+
+async def small[T](work: Callable[[], T]) -> T:
+    """The answer of *work*, a check of bounded size, in a thread of the company."""
+    held = _TURN.get()
+    if held is not None:  # the thread is of this call, and the replay gives it back
+        held.work = _SMALL.submit(work)
+        return await asyncio.wrap_future(held.work)
+    held = _free_small_slot(current_tenant())
+    if held is None:
+        if _LEDGER.get() is not None:
+            raise NeedsTurn
+        held = await _small_slot(current_tenant(), time.monotonic() + SLOT_WAIT_S)
+    done = _SMALL.submit(work)
+    held.release_after(done)
+    return await asyncio.wrap_future(done)
+
+
+async def _gate[T](build: Callable[[], Job | None], check: Callable[[], T],
                    read: Callable[[Any], T]) -> T:
     """The one path of each gate. *build* gives the job of a large app, or None, and
-    then *small* runs in the same thread. *read* turns the answer of a child into the
-    answer of *small*."""
+    then *check* runs in the same thread. *read* turns the answer of a child into the
+    answer of *check*."""
 
     def first() -> tuple[Job | None, Any]:
         job = build()
-        return job, small() if job is None else None
+        return job, check() if job is None else None
 
-    loop = asyncio.get_running_loop()
-    job, found = await loop.run_in_executor(_SMALL, first)
+    job, found = await small(first)
     if job is None:
         return found
     outcomes = _LEDGER.get()
@@ -468,7 +572,7 @@ async def _gate[T](build: Callable[[], Job | None], small: Callable[[], T],
         raise NeedsCheck(job)
     if "refused" in item:
         raise _refused(item["refused"])
-    return await loop.run_in_executor(_SMALL, read, item["ok"])
+    return await small(lambda: read(item["ok"]))
 
 
 def _targets(held: Collection[tuple[str, str, str]]) -> list[list[str]]:
@@ -606,7 +710,7 @@ async def imports(doc: Mapping[str, str], check: Callable[..., list[dict[str, An
 
     def build() -> Job | None:
         raw = _raw(dict(doc))
-        if not needs_child(0, len(raw)):
+        if not needs_child(0, IMPORT_WEIGHT * len(raw)):
             return None
         return _job("imports", {"code_first": code_first, "maps": maps}, raw)
 
