@@ -34,11 +34,13 @@ from fastapi import HTTPException
 from gateway.routes.projects import due_day, limit_pause
 from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
+    EPIC_TYPE_NAME,
     is_system_label,
     task_visibility_clause,
     wire,
 )
 from gateway.routes.projects.due_day import overdue_sql
+from gateway.routes.projects.milestone_rows import TOP_OR_IN_MILESTONE
 from sqlalchemy import text
 
 #: `pm_task_statuses.category`. Mirrored from the CHECK the migrations leave in
@@ -292,6 +294,7 @@ def build_task_filters(
     watching: bool = False,
     viewer: str | None = None,
     top_level: bool = False,
+    milestone_children: bool = False,
     has_parent: bool | None = None,
     is_epic: bool | None = None,
     assigned: bool | None = None,
@@ -327,7 +330,13 @@ def build_task_filters(
         # SQL: a client that dropped subtasks after `LIMIT` would draw short
         # pages. It is not in `VIEW_FILTER_KEYS`, because the view stores the
         # `subtasks` mode and the client turns that mode into this flag.
-        clauses.append("t.parent_task_id IS NULL")
+        # WS-39 EM-7: with `milestone_children`, a task of a milestone stays.
+        # The route passes it only while the plan view is on for the org.
+        if milestone_children:
+            clauses.append(TOP_OR_IN_MILESTONE)
+            params["milestone_type"] = EPIC_TYPE_NAME
+        else:
+            clauses.append("t.parent_task_id IS NULL")
 
     if status_id:
         clauses.append("t.status_id = CAST(:status_id AS uuid)")
@@ -614,7 +623,10 @@ VIEW_FILTER_KEYS: frozenset[str] = frozenset({
 #: client draws the lanes from ``agent_state``, and a drop between two agent
 #: lanes writes nothing, because a person does not set a run state.
 GROUP_BY: tuple[str, ...] = (
-    "status", "category", "assignee", "project", "importance", "tag", "agent", "none",
+    "status", "category", "assignee", "project", "importance", "tag", "agent",
+    # WS-39 EM-7. The value stays valid with the flag off, so a saved view
+    # does not lose its choice. The client then draws its default axis.
+    "milestone", "none",
 )
 
 #: WS-27x — the field keys a view's `shown_fields` may name. Mirrors the

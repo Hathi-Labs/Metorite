@@ -190,6 +190,7 @@ from gateway.routes.projects.landing import (
     record_drops,
     resolve_field_map,
 )
+from gateway.routes.projects.milestone_rows import attach_milestone
 from gateway.routes.projects.mine import attach_my_overlay, check_scope, keeps_finished, mine_scope
 from gateway.routes.projects.notifications import (
     deliverable,
@@ -878,6 +879,7 @@ async def list_tasks(
     # rows AND the total leave subtasks out. Applied in SQL for the reason
     # every filter is: paging happens there.
     top_level: bool = False,
+    milestone_children: bool = False,
     # WS-55 EA-14a. Only tasks that no open agent run holds. A run whose lease
     # ended does not hold. It is NOT in `build_task_filters`, so a saved view
     # cannot pin it: who holds a task changes by the hour.
@@ -1022,6 +1024,8 @@ async def list_tasks(
                 importance_gte=importance_gte, q=q, tags=tags, tags_all=tags_all,
                 include_archived=include_archived, archived_only=archived_only,
                 watching=watching, top_level=top_level, has_parent=has_parent,
+                milestone_children=(
+                    milestone_children and plan_view_allowed(vis.organization_id)),
                 is_epic=is_epic, assigned=assigned, updated_before=updated_before,
                 updated_after=updated_after, created_after=created_after,
                 title_prefix=title_prefix, type_id=type_id, type_name=type_name,
@@ -1077,6 +1081,8 @@ async def list_tasks(
             await attach_relation_counts(db, page_rows, vis)
             # D-PM-38 — "↳ Parent" on every flat row, under the reader's grants.
             await attach_parent_context(db, vis, page_rows)
+            # WS-39 EM-7: the milestone of each row, only while the flag is on.
+            await attach_milestone(db, vis, page_rows)
             # WS-64 OP-8 — the app hides Delete where this is false.
             await attach_can_delete(db, user, page_rows, kind="task")
         # #834 — the stage of each row's status. A subproject may keep its own

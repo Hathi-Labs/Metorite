@@ -112,6 +112,7 @@ from gateway.routes.projects.filters import (
     normalise_view_config,
     split_csv,
 )
+from gateway.routes.projects.flags import plan_view_allowed
 from gateway.routes.projects.mine import check_scope, keeps_finished, mine_scope
 from gateway.routes.tasks.priority import task_level_label
 from sqlalchemy import text
@@ -324,6 +325,7 @@ async def export_tasks_csv(
     watching: bool = False,
     # D-PM-38. A view with subtasks hidden exports what it shows.
     top_level: bool = False,
+    milestone_children: bool = False,
     # MCP-G19a. Parity with the list: an export of an audit set holds the
     # same rows the audit read counted.
     has_parent: bool | None = None,
@@ -418,6 +420,8 @@ async def export_tasks_csv(
             archived_only=archived_only,
             watching=watching, viewer=actor(user) if watching else None,
             top_level=top_level,
+            milestone_children=(
+                milestone_children and plan_view_allowed(vis.organization_id)),
             has_parent=has_parent, is_epic=is_epic, assigned=assigned,
             updated_before=updated_before, updated_after=updated_after,
             created_after=created_after, title_prefix=title_prefix,

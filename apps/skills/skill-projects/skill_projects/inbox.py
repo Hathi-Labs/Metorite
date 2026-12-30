@@ -65,7 +65,8 @@ VIEW_TYPES = ("list", "board")
 #: gateway code, so ``tests/unit/test_projects_project_fields.py`` holds these
 #: copies equal to the route's (WS-46 P7).
 # WS-55 EA-13e: `agent` groups by the agent state of a row (EA3-43), as the board does.
-GROUP_BY = ("status", "category", "assignee", "project", "importance", "tag", "agent", "none")
+GROUP_BY = ("status", "category", "assignee", "project", "importance", "tag", "agent",
+            "milestone", "none")
 SUBTASK_MODES = ("nested", "separate", "hidden")
 #: The status categories a view may filter on: the route's
 #: ``filters.STATUS_CATEGORIES``, held equal by the same test.
@@ -715,7 +716,7 @@ async def save_view(
     (one person), unassigned, overdue, watching, archived (true or false) and
     tags (comma-separated), for example {"overdue": true, "assignee": "Priya"}.
     A changed view takes the new filters as a whole. group_by is status,
-    category, assignee, project, importance, tag or none. subtasks is
+    category, assignee, project, importance, tag, milestone or none. subtasks is
     nested, separate or hidden. The app opens the view with the same filters.
     The card names the project. delete_view is the guarded undo."""
     pid, node = await _node(project_id)

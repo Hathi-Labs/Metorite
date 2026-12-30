@@ -1,0 +1,131 @@
+"""WS-39 EM-7: the milestone of each task row, and Hidden subtasks (R8).
+
+Spec: ``project-docs/specs/project_management_app.md`` §13.10.6. The code is
+``gateway/routes/projects/milestone_rows.py``. The fixtures are the ones of the
+plan door (``test_projects_plan_apply_r8.py``): real Postgres, the RLS
+promotion, a NON-privileged role and two organizations.
+
+Run::
+
+    export TENANT_LADDER_DATABASE_URL=postgresql+psycopg://acb:acb@127.0.0.1:<port>/<db>
+    uv run pytest tests/unit/test_projects_milestone_rows_r8.py -v -rs
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
+
+from acb_common import get_settings
+
+from tests.unit.test_projects_plan_apply_r8 import (
+    _DB_GATE,
+    _add,
+    _exec,
+    _ok,
+    _place,
+    _session,
+    _t,
+    w,
+    world,
+)
+
+__all__ = ["w", "world"]
+
+
+async def _rows(call: Any, user: Any, project: str, **params: str) -> dict[str, dict]:
+    query = "&".join(f"{k}={v}" for k, v in {
+        "project_id": project, "include_subtree": "true", **params}.items())
+    got = await call(user, "GET", f"/tasks?{query}")
+    assert got.status_code == 200, got.text
+    return {r["title"]: r for r in got.json()["rows"]}
+
+
+async def _seed(call: Any, w: Any, at: Any) -> str:
+    """One milestone with two tasks, a subtask below one, and loose work."""
+    got = await _ok(call, w.alice, at.id, milestones=[{
+        "name": "Opening day", "date": "2027-03-01",
+        "tasks": [_t("a", due="2027-02-10"), _t("b")],
+    }])
+    milestone = got["milestones"][0]["id"]
+    ids = {t["key"]: t["id"] for t in got["tasks"]}
+    sub = await _add(call, w.alice, at.id, "Deep", parent_task_id=ids["a"])
+    await _add(call, w.alice, at.id, "Deeper", parent_task_id=sub)
+    loose = await _add(call, w.alice, at.id, "Loose")
+    await _add(call, w.alice, at.id, "Under loose", parent_task_id=loose)
+    return milestone
+
+
+@_DB_GATE
+class TestTheRows:
+    async def test_each_row_names_its_nearest_milestone(self, w):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            milestone = await _seed(call, w, at)
+            rows = await _rows(call, w.alice, at.id)
+            direct = {"id": milestone, "title": "Opening day", "direct": True}
+            below = {**direct, "direct": False}
+            assert rows["Task a"]["milestone"] == direct
+            assert rows["Task b"]["milestone"] == direct
+            assert rows["Deep"]["milestone"] == below
+            assert rows["Deeper"]["milestone"] == below
+            assert rows["Opening day"]["milestone"] is None
+            assert rows["Loose"]["milestone"] is None
+            assert rows["Under loose"]["milestone"] is None
+            # The grandchild resolves with no other row of the answer.
+            [only] = (await _rows(call, w.alice, at.id, q="Deeper")).values()
+            assert only["milestone"] == below
+
+    async def test_hidden_subtasks_keep_the_tasks_of_a_milestone(self, w):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            await _seed(call, w, at)
+            plain = await _rows(call, w.alice, at.id, top_level="true")
+            assert set(plain) == {"Opening day", "Loose"}
+            kept = await _rows(
+                call, w.alice, at.id, top_level="true", milestone_children="true")
+            assert set(kept) == {"Opening day", "Loose", "Task a", "Task b"}
+
+    async def test_the_calendar_reads_it_too(self, w):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            milestone = await _seed(call, w, at)
+            got = await call(w.alice, "GET",
+                             f"/calendar?project_id={at.id}&include_subtree=true"
+                             "&from=2027-02-01&to=2027-03-31&include_undated=true")
+            assert got.status_code == 200, got.text
+            rows = {r["title"]: r for r in got.json()["rows"] + got.json()["unscheduled"]}
+            assert rows["Task a"]["milestone"]["id"] == milestone
+            assert rows["Task b"]["milestone"]["id"] == milestone
+
+    async def test_a_milestone_the_reader_cannot_see_gives_no_name(self, w):
+        async with _session(w) as call:
+            closed = await _place(call, w, closed=True)
+            got = await _ok(call, w.alice, closed.id, milestones=[{"name": "Secret plan"}])
+            secret = got["milestones"][0]["id"]
+            open_ = await _place(call, w)
+            child = await _add(call, w.alice, open_.id, "Seen work")
+            _exec(w, "UPDATE pm_tasks SET parent_task_id = CAST(:p AS uuid)"
+                     " WHERE id = CAST(:t AS uuid)", p=secret, t=child)
+            rows = await _rows(call, w.bob, open_.id)
+            assert rows["Seen work"]["milestone"] == {"hidden": True, "direct": True}
+            assert "Secret plan" not in str(rows)
+            # It still shows with Hidden: its parent is a milestone.
+            kept = await _rows(
+                call, w.bob, open_.id, top_level="true", milestone_children="true")
+            assert "Seen work" in kept
+
+    async def test_with_the_flag_off_nothing_changes(self, w, monkeypatch):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            await _seed(call, w, at)
+            monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", "")
+            rows = await _rows(call, w.alice, at.id)
+            assert all("milestone" not in row for row in rows.values())
+            kept = await _rows(
+                call, w.alice, at.id, top_level="true", milestone_children="true")
+            assert set(kept) == {"Opening day", "Loose"}
