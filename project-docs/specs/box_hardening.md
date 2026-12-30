@@ -27,6 +27,8 @@ in `HANDOFF.md`.
 | BH-6a, the value guard of the root backup and the root compose unit | #764 | `373453b83` | merged on 2026-10-09 |
 | BH-2 full: `50-hardening.conf`, the strict check, the watchdog WARN, the rollback lock | #758 | `762ab5870` | merged on 2026-10-10. `bh2_strict_check` enforces it on each deploy |
 | BH-6: the root copy, root.env, the three root units, fence BH-F4 | — | branch `sec-bh6-build` | built 2026-10-10, not merged, not on the box |
+| BH-9a: the meeting bot calls the public API host | #4972 | `82f6d6417d` | merged on 2026-12-28 and live |
+| BH-9b1: the two-socket launcher of the gateway, dark | — | branch `mt-619-gateway-bind` | built 2026-12-30. No unit uses it |
 
 **H-281 (task 691), the env allowlist.** The import gate of the loader puts
 each process spawn in an agent's `agents.py` on an allowlist, in memory. The
@@ -2438,47 +2440,102 @@ Supabase half is the coordinator's act under the owner's choice of
 2026-10-08. OD-9, the Auth provider setting, is an owner gate. A revoke of an
 existing project-wide key is the owner's, in the dashboard.
 
-### BH-9 — The gateway listens on 127.0.0.1 only (task 619, H-260)
+### BH-9 — The gateway listens on named private addresses only (task 619, H-260)
 
 **What is open.** `acb-gateway.service` and `50-hardening.conf` start uvicorn
-with `--host 0.0.0.0`. Caddy and the services of the box call port 8080 on
-127.0.0.1. Two callers sit in a container, and a gateway on 127.0.0.1 refuses
-them:
+with `--host 0.0.0.0`. The firewall closes port 8080 from outside. But a
+process on the box that calls the public address of the box passes Caddy. Read
+on production on 2026-12-29.
 
-- **The meeting bot** calls `host.docker.internal:8080`, the Docker bridge.
-  After the bind it records, but it writes no captions. BH-9a moves it.
-- **The sandbox egress proxy** calls the address in
-  `SANDBOX_EGRESS_DOOR_UPSTREAM`. The setting is empty by default. A box that
-  sets it needs its own answer before BH-9b.
+**Who calls the gateway, and how.** Caddy, the workbench and the services of
+the box call 127.0.0.1. These callers do not:
 
-**Two slices, in this order.**
+| Caller | Address | After the bind |
+|---|---|---|
+| The sandbox egress proxy | `SANDBOX_EGRESS_DOOR_UPSTREAM`. Production has `10.77.0.1:8080`, the tunnel address (read on 2026-12-29) | A plain bind to 127.0.0.1 cuts it. The launcher of BH-9b1 keeps it |
+| The meeting bot | The public API host since BH-9a | No change |
+| The mutation container (`mutation.py`) | `LITELLM_BASE_URL` | It breaks only when that value names `host.docker.internal`. Read it before BH-9b3 |
+| The check at the end of `deploy.yml` | The public API host, then `SSH_HOST:8080` | The second address never answers. BH-9b3 removes it |
 
-- **BH-9a. The bot calls the public API host.** The deploy writes
-  `NOTES_LIVE_CALLBACK_BASE` and `NOTES_LIVE_TOKEN_URL` from
-  `GATEWAY_PUBLIC_URL`. Only an https address passes, because the calls carry
-  the bot token. Any other value gives the default host of the deploy.
-- **BH-9b. The bind.** Both unit files start uvicorn with `--host 127.0.0.1`.
-  Its gate is these three reads on the box, after BH-9a:
-  1. The running `acb-meeting-bot` container has an https `LIVE_TOKEN_URL`. A
-     deploy during a call keeps the old container, so the env file is no proof.
-     Print that one variable only, because the env also holds the bot token.
-  2. One call with the notetaker has live captions.
-  3. `SANDBOX_EGRESS_DOOR_UPSTREAM` is empty.
+⚠️ **Aroh uses the same two unit files.** `deploy/gcp/` installs them, and then
+its own drop-ins from `deploy/gcp/units/`. So a change of the two files changes
+both products.
 
-  BH-9b also removes the `extra_hosts` line of the bot in
-  `infra/docker-compose.yml`, its comment and its test.
+**The design: one process with two sockets.** `python -m gateway.serve --port
+8080 --also 10.77.0.1` binds 127.0.0.1 and one more private address.
 
-**Before the merge of BH-9a.** Read on the box that the bot container reaches
-the public host. The commands are on task 619.
+- **No forwarder in front of 127.0.0.1.** The gateway would see each sandbox
+  request as a loopback peer. It trusts `X-Real-IP` and `X-Forwarded-For` from
+  loopback, so sandbox code could forge its address. While a forwarder holds
+  10.77.0.1:8080, a gateway on 0.0.0.0 also cannot start.
+- **The second address never stops the gateway.** When the tunnel is down, the
+  socket still binds (`IP_FREEBIND`). When the address is refused or the bind
+  fails, the gateway writes one error line and serves 127.0.0.1. Then the
+  sandbox door fails, and production stays up.
+- **The address stands in `ExecStart`, which root owns.** Never read it from
+  `.env`. The gateway can write that file, so an injected agent could open the
+  port.
 
-**Acceptance.**
+**The slices, in this order.**
 
-1. Port 8080 of the box refuses or times out from outside.
-2. `ss -ltnp` on the box shows port 8080 on 127.0.0.1 only.
-3. A call with the notetaker shows live captions after each slice.
+| Slice | Content | Gate | State |
+|---|---|---|---|
+| BH-9a | The bot calls the public API host. The deploy writes `NOTES_LIVE_CALLBACK_BASE` and `NOTES_LIVE_TOKEN_URL` from `GATEWAY_PUBLIC_URL`, and only an https address passes | AGENT-SAFE | Built, PR 4972 (`82f6d6417d`), live on 2026-12-29 |
+| BH-9b1 | The launcher, its fence and the way back. No unit uses it | AGENT-SAFE | Built 2026-12-30 |
+| BH-9b2 | Aroh: a drop-in in `deploy/gcp/units/acb-gateway.service.d/` with plain uvicorn on 127.0.0.1 | §3a `deploy-write`, and a yes from the Aroh team | Open. First read on that box that no sandbox door and no meeting bot use the gateway |
+| BH-9b3 | Metorite: both unit files start the launcher. The `SSH_HOST:8080` check of `deploy.yml` goes | §3a `deploy-write` | Open. After BH-9b2 and the reads below |
+| BH-9b4 | The `extra_hosts` line of the bot in `infra/docker-compose.yml`, its comment and its test go | AGENT-SAFE | Open. After BH-9b3 is proven |
 
-**Fences.** BH-9a is `tests/unit/test_meeting_bot_deploy_wiring.py`. BH-9b
-changes `tests/unit/test_unit_hardening.py`.
+**The reads before BH-9b3.**
+
+1. The running `acb-meeting-bot` container has an https `LIVE_TOKEN_URL`. A
+   deploy during a call keeps the old container, so the env file is no proof.
+   Print that one variable only, because the env also holds the bot token.
+   Passed on 2026-12-29.
+2. One call with the notetaker has live captions. Open on 2026-12-29.
+3. `SANDBOX_EGRESS_DOOR_UPSTREAM` is empty, or it is the address that the
+   launcher binds. Read on 2026-12-29: `10.77.0.1:8080`.
+4. `LITELLM_BASE_URL` does not name `host.docker.internal`. Open.
+
+**Non-goals.** No firewall rule, tunnel or sandbox setting changes. The `ufw`
+rule for port 8080 on `wg-sbx` was made by hand, and it stays.
+
+**Acceptance of BH-9b1.**
+
+1. With no second address, the kernel shows the port on 127.0.0.1 only.
+2. With an address that no interface holds yet, the gateway starts and answers
+   on 127.0.0.1.
+3. A wide, public or wrong address, and an address that is taken, give one
+   error line. The gateway then serves 127.0.0.1 only.
+4. A request on the second socket keeps its real peer, and its proxy headers
+   change nothing.
+5. A stop with an open stream ends inside the drain bound.
+6. No unit file starts the launcher.
+
+**Acceptance of BH-9b2 and BH-9b3, on the box.**
+
+1. Port 8080 of the box refuses or times out from outside, and also from the
+   box to its own public address.
+2. `ss -ltnp` shows port 8080 on 127.0.0.1 on Aroh, and on 127.0.0.1 and
+   10.77.0.1 on Metorite.
+3. On Metorite, a read of a sandbox through its door succeeds.
+4. A call with the notetaker shows live captions.
+5. The public hosts answer, and `/version` serves the deployed SHA.
+
+**The way back.** On Metorite, install
+`deploy/hostinger/rollback/acb-gateway-90-bind-open.conf`. Its header holds the
+commands. No deploy removes it, so delete it by hand after the repair. On Aroh,
+go back to the release before, because its installer empties the drop-in folder.
+
+**Fences.** `tests/unit/test_gateway_bind.py` holds BH-9b1, and it refuses a new
+unit file that opens the port. Its `OPEN_TODAY` names the two files of today.
+BH-9b3 empties it, and changes `test_unit_hardening.py` and
+`test_gateway_drain.py`. BH-9a is `tests/unit/test_meeting_bot_deploy_wiring.py`.
+
+**Verify with:** `uv run pytest tests/unit/test_gateway_bind.py
+tests/unit/test_unit_hardening.py tests/unit/test_gateway_drain.py
+tests/unit/test_bh2_rollback.py tests/unit/test_public_door.py
+tests/unit/test_gcp_deploy.py tests/unit/test_aroh_release_units.py -q`
 
 ### BH-5 — Narrowed sudo and a deploy user (LATER, recorded only)
 
