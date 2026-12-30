@@ -55,9 +55,9 @@ export function guardSchema(schema: Schema, plain = false): void {
   for (const type of [...Object.values(schema.nodes), ...Object.values(schema.marks)]) {
     const attrs = (type as unknown as { attrs?: Record<string, { validate?: Rule }> }).attrs ?? {};
     for (const [name, attr] of Object.entries(attrs)) {
-      // A declared rule stays. `plain` is for a schema with attributes that this table does not know.
-      const rule = Object.hasOwn(ATTRIBUTE_RULES, name) ? ATTRIBUTE_RULES[name] : plain ? text : undefined;
-      attr.validate ??= rule;
+      if (Object.hasOwn(ATTRIBUTE_RULES, name)) attr.validate = ATTRIBUTE_RULES[name];
+      // `plain` is for a schema with attributes that the table does not know. A declared rule stays.
+      else if (plain) attr.validate ??= text;
     }
   }
   // A copy of a node with only default attributes writes `null` for them in the

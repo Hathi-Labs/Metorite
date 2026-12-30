@@ -213,6 +213,12 @@ const EDITOR = lines(
   '  return <div data-saved="" className="rounded border border-border p-2"><EditorContent editor={view} /></div>;',
   "}",
   "",
+  "// Saved text that no editor wrote. Any member can write a row.",
+  'const item = { type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: "forged list" }] }] };',
+  'const BAD_LIST = { type: "doc", content: [{ type: "orderedList", attrs: { start: "javascript:1" }, content: [item] }] };',
+  'const link = { type: "link", attrs: { href: "javascript:window.__x=1" } };',
+  'const BAD_LINK = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "bad link", marks: [link] }] }] };',
+  "",
   "export default function Note({ door }) {",
   '  const editor = useEditor({ extensions: [StarterKit.configure({ link: { openOnClick: false } })], content: "<p>Start</p>" });',
   "  const [doc, setDoc] = useState(null);",
@@ -229,6 +235,7 @@ const EDITOR = lines(
   "      </div>",
   '      <div data-edit="" className="rounded border border-border bg-card p-2"><EditorContent editor={editor} /></div>',
   "      {doc && <Saved doc={doc} />}",
+  '      <div data-bad=""><Saved doc={BAD_LIST} /><Saved doc={BAD_LINK} /></div>',
   "    </div>",
   "  );",
   "}",
@@ -261,6 +268,10 @@ const CASES: [string, Record<string, string>, Act][] = [
     "editor",
     EDITOR,
     async (_page, frame) => {
+      const bad = frame.locator("[data-bad]");
+      await expect(bad).toContainText("bad link");
+      await expect(bad.locator("ol[start='javascript:1']")).toHaveCount(0);
+      await expect(bad.locator("a[href^='javascript']")).toHaveCount(0);
       const body = frame.locator("[data-edit] .ProseMirror");
       await body.click();
       await _page.keyboard.press("Control+a");
@@ -289,7 +300,7 @@ const CASES: [string, Record<string, string>, Act][] = [
       // The bridge sheet gives a heading its size, and a list its marks.
       expect(await style(frame, "[data-edit] h2", "font-weight")).toBe("600");
       await frame.locator("[data-save]").click();
-      const saved = frame.locator("[data-saved] .ProseMirror");
+      const saved = frame.locator("[data-saved] .ProseMirror").filter({ hasText: "Visit notes" });
       await expect(saved.locator("h2")).toHaveText("Visit notes");
       await expect(saved.locator("strong")).toHaveText("fixed");
       await expect(saved).toHaveAttribute("contenteditable", "false");
