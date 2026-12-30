@@ -104,6 +104,8 @@ SITES: dict[str, str] = {
     _GW + "main.py::copilot_chat": "write: the memory stores",
     _GW + "routes/agent.py::_extract_run_memory": "write: the memory stores",
     _GW + "routes/agent.py::run_agent_stream_endpoint": "write: the memory stores",
+    _GW + "routes/shell/item_chat.py::_summary":
+        "write: a new item chat keeps no copy of the summary of a held chat (NDG-3)",
     _INJECT + "_drop_mirror_record_writes": "write: the CRM record writes",
     _INJECT + "_run_holds_mail_here": "write: the memory stores",
     _INJECT + "_covered_hold": "write: the card writes of a held chat",

@@ -185,6 +185,28 @@ _IS_BRIEF_SQL = (
     "          LIMIT 1), false)"
 )
 
+#: The start of the id of the first row of an item chat (NDG-3,
+#: ``proactive_reach.md`` §19.1): ``item-`` and 32 hex digits
+#: (``shell.item_chat.item_message_id``).
+ITEM_ID_PREFIX = "item-"
+_ITEM_ID = re.compile(r"item-[0-9a-f]{32}")
+
+#: Whether a chat is the chat of a My Day item. The rules of ``_IS_BRIEF_SQL``
+#: hold here too: a sealed agent row that only the server writes, a bounded
+#: range of ids, and a scalar subquery with ``LIMIT 1``, never ``EXISTS``. The
+#: link on the card cannot be the mark, because it moves to a newer chat. A
+#: client hides such a chat until the member writes in it.
+#: Fence: ``tests/unit/test_item_chat_r8.py``.
+_IS_ITEM_SQL = (
+    "COALESCE((SELECT true FROM chat_message i "
+    "          WHERE i.session_id = s.id "
+    f"           AND i.id BETWEEN 'item-{'0' * 32}' AND 'item-{'f' * 32}' "
+    "            AND i.id ~ '^item-[0-9a-f]{32}$' "
+    "            AND i.author_kind = 'agent' "
+    "            AND i.run_final_at IS NOT NULL "
+    "          LIMIT 1), false)"
+)
+
 #: The session list of ``_get_sessions``. A module constant, so the R8 suite
 #: reads the plan of this exact statement.
 _SESSIONS_SQL = (
@@ -202,6 +224,7 @@ _SESSIONS_SQL = (
     "                 WHERE m.session_id = s.id AND m.role = 'user' "
     "                 LIMIT 1), false) AS has_user_message, "
     f"      {_IS_BRIEF_SQL} AS is_brief, "
+    f"      {_IS_ITEM_SQL} AS is_item, "
     "       me.role AS my_role, s.archived_at, "
     # CO-13: the link of a chat that continues another one. The
     # title is found below, in this same result (§17.5).
@@ -292,6 +315,11 @@ def _get_sessions(user_id: str, *, organization_id: str | None) -> list[dict]:
         }
         for r in rows
     ]
+    # NDG-3: only the chat of an item carries the key, so the answer of an org
+    # with no such chat keeps its bytes.
+    for item, r in zip(listed, rows, strict=True):
+        if r.is_item:
+            item["isItemChat"] = True
     if pins_on:
         # Only the caller's pin: a colleague in the same room reads none of
         # it. An archived chat reads as not pinned (`pin_fields`).
@@ -764,6 +792,14 @@ def _delete_session_row(s: Any, session_id: str, user_id: str) -> bool:
     """The body of :func:`_delete_session`, on a bound session *s*."""
     from sqlalchemy import text
 
+    # FILES-5a: the row of a WhatsApp message outlives its chat, and it names the
+    # file. The delete of the chat row clears `chat_session_id`, so this is first.
+    s.execute(
+        text("UPDATE whatsapp_bot_messages SET media = NULL "
+             "WHERE chat_session_id = :id AND media IS NOT NULL "
+             "AND EXISTS (SELECT 1 FROM chat_session s WHERE " + _MAY_DELETE_SQL + ")"),
+        {"id": session_id, "uid": user_id},
+    )
     result = s.execute(
         text("DELETE FROM chat_session s WHERE " + _MAY_DELETE_SQL),
         {"id": session_id, "uid": user_id},
@@ -1770,8 +1806,10 @@ def _upsert_messages(
             # ``chat_brief._post_row`` seals a brief row, with no fold. The
             # run's final reply is then not saved, and only the log says so.
             # That is accepted: no client of ours sends a ``brief-`` id.
-            if author_from_run and m.id.startswith(BRIEF_ID_PREFIX):
-                _log.warning("chat.brief_id_fold_refused", session_id=session_id[:12])
+            # NDG-3: the same holds for the first row of an item chat.
+            if author_from_run and (
+                    m.id.startswith(BRIEF_ID_PREFIX) or _ITEM_ID.fullmatch(m.id)):
+                _log.warning("chat.server_id_fold_refused", session_id=session_id[:12])
                 declined.append(m.id)
                 continue
             kind, author = _attribute(m, actor_email, agent_name)
@@ -1833,6 +1871,33 @@ def _upsert_messages(
         if inserted:
             s.execute(text(_TOUCH_SESSION_SQL), {"sid": session_id})
     return declined
+
+
+def append_member_note(
+    session_id: str, message_id: str, note: str, *, member: str,
+    organization_id: str,
+) -> bool:
+    """Add *note* at the end of the turn that *member* wrote. False: no change.
+
+    For a SERVER caller only (FILES-5a, ``whatsapp_channel/files.py``): the web
+    page then shows the file of a WhatsApp message as chips. It updates the
+    member's own human row, and it never inserts one. A second call adds nothing.
+    """
+    from acb_graph import tenant_session
+    from sqlalchemy import text
+
+    with tenant_session(organization_id) as s:
+        return s.execute(
+            text("""
+                UPDATE chat_message
+                   SET content = CASE WHEN content = '' THEN CAST(:note AS text)
+                                      ELSE content || E'\\n\\n' || CAST(:note AS text) END
+                 WHERE session_id = :sid AND id = :mid AND role = 'user'
+                   AND author_kind = 'human' AND lower(author_email) = lower(:member)
+                   AND right(content, char_length(CAST(:note AS text))) <> CAST(:note AS text)
+            """),
+            {"sid": session_id, "mid": message_id, "note": note, "member": member},
+        ).rowcount > 0
 
 
 def _attribute(

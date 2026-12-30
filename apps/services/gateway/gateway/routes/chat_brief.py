@@ -279,7 +279,7 @@ async def _mark(uid: str, key: str, value: str) -> None:
 
 def _post_row(
     session_id: str, message_id: str, *, member: str, agent_name: str,
-    organization_id: str, lead: str, event: dict[str, Any], now_ms: int,
+    organization_id: str, lead: str, event: dict[str, Any] | None, now_ms: int,
     make_chat: bool = True,
 ) -> bool:
     """Mint the agent row, fill it, and set the session's preview. True when
@@ -299,7 +299,7 @@ def _post_row(
         session_id,
         [MessageRecord(
             id=message_id, role="assistant", content=lead, timestamp=now_ms,
-            custom_events=[event], author_email=agent_name, author_kind="agent",
+            custom_events=[event] if event else [], author_email=agent_name, author_kind="agent",
         )],
         actor_email=member, agent_name=agent_name,
         # HRD-17e-1: the server fill. It takes the plain upsert in every

@@ -1,7 +1,9 @@
 # Build the Windows installer of the Tally bridge (TLY-5 PR B).
 #
-#   powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Version 0.1.0
-#   powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Version 0.1.0 -Brand aroh
+#   powershell -ExecutionPolicy Bypass -File installer\build.ps1
+#   powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Brand aroh
+# -Version is for a test build. Empty reads tally_bridge\__init__.py, the one
+# home of the version.
 #
 # Needs: uv, and Inno Setup 6 (ISCC.exe). Output: dist\<Brand>ConnectorSetup-<version>.exe.
 # The build is unsigned. Signing waits for the owner's certificate.
@@ -11,12 +13,18 @@
 # fresh install shows the pairing code with no edit of settings.json. Empty
 # packs no default. LINK_URL in the settings file still wins.
 param(
-    [string]$Version = "0.1.0",
+    [string]$Version = "",
     [ValidateSet("metorite", "aroh")][string]$Brand = "metorite",
     [string]$LinkUrl = ""
 )
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
+
+if (-not $Version) {
+    $m = Select-String -Path "tally_bridge\__init__.py" -Pattern '^__version__ = "([^"]+)"' | Select-Object -First 1
+    if (-not $m) { throw "No __version__ line in tally_bridge\__init__.py" }
+    $Version = $m.Matches[0].Groups[1].Value
+}
 
 # A scheme and a host only, https. A bad value fails here, not on the office PC.
 if ($LinkUrl -and $LinkUrl -notmatch '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$') {

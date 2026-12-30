@@ -266,6 +266,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # OB-5 (onboarding.md): the orgs whose chat reads the setup steps. The owner
     # approves the flip, so only the operator writes it.
     "SETUP_CHAT_ORGS",
+    # AP-10b (waiting_on_me.md §8): the orgs whose chat reads what waits on the
+    # member. The owner approves the flip, so only the operator writes it.
+    "WAITING_CHAT_ORGS",
     # SGN-7 (signin_and_joining.md §7): the orgs whose person with no free seat
     # reads the waiting card. It changes a sign-in, so only the operator writes it.
     "SEAT_WAITING_ORGS",
@@ -681,6 +684,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # FO-71b (task 6168): TEAM_CHATS_REPLY_ORGS lets Mira answer in a WhatsApp
     # group of real people. Only the owner writes it.
     "TEAM_CHATS_REPLY_ORGS",
+    # FILES-5a (task 6803): WHATSAPP_BOT_FILES_ORGS keeps the files that a member
+    # sends to the bot number, and a model reads them. Only the owner writes it.
+    "WHATSAPP_BOT_FILES_ORGS",
     "WA_GROUP_TRIAL_SECRET",
     "WA_GROUP_TRIAL_CONTROL",
     # FO-70d: the other three names of the link service. The env fence reads
@@ -741,6 +747,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # GitHub issues of an org and close them. A tenant must not open it for
     # another org, so only the owner writes it.
     "GITHUB_WRITEBACK_ORGS",
+    # WS-59 NDG-3: ITEM_CHAT_ORGS makes a chat for an item of a member of an
+    # org, so only the owner writes it.
+    "ITEM_CHAT_ORGS",
     # WS-AP AP-1a: WAITING_ORGS opens the list of what waits on a member for
     # an org. The list reads held writes, chat questions, app requests and
     # decisions, so only the owner writes it.
