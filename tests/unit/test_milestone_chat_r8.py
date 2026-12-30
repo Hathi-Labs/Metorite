@@ -44,7 +44,7 @@ pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant
 from orchestrator import executor
-from skill_projects import forms, milestones
+from skill_projects import forms, milestones, writes
 from skill_projects.refusals import refusals_as_text
 
 from tests.unit import test_h3_rls_promotion_rehearsal as h3
@@ -175,7 +175,9 @@ async def test_r8_an_edit_of_the_card_is_what_is_saved(w, chat) -> None:
 @pytest.mark.parametrize("answer", [
     NO, ("yes, create it", "ana@acme.test"),
     _edit(lambda _v: None, BOB), _edit(lambda _v: None, EVE),
-], ids=["not now", "a typed yes", "another member", "another tenant"])
+    ("APPROVE", BOB), ("APPROVE", EVE),
+], ids=["not now", "a typed yes", "another member", "another tenant",
+        "another member, untouched card", "another tenant, untouched card"])
 async def test_r8_nobody_but_the_member_who_presses_writes(w, chat, answer) -> None:
     async with _session(w) as call:
         at = await _place(call, w)
@@ -193,6 +195,23 @@ async def test_r8_another_tenant_never_sees_a_card_or_the_plan(w, chat) -> None:
         assert _state(w) == before and "Website" not in out
         _cards, out = await chat(w.eve, {"project_id": at.id}, tool=milestones.get_plan)
         assert "Online booking works" not in out
+
+
+@pytest.mark.parametrize("flag_on", [True, False], ids=["on", "off"])
+async def test_r8_a_type_tool_finds_the_epic_type_of_the_real_route(
+    w, chat, monkeypatch, flag_on,
+) -> None:
+    """The rows and their ``label`` come from the types route, not from a fake."""
+    async def find(project: str, said: str) -> str:
+        return str((await writes._resolve_type(project, said))["name"])
+
+    async with _session(w) as call:
+        at = await _place(call, w)
+        if not flag_on:
+            monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", "")
+        for said in ("Epic", "Milestone"):
+            _cards, out = await chat(w.alice, {"project": at.id, "said": said}, tool=find)
+            assert (out == "Epic") is (flag_on or said == "Epic"), out
 
 
 WITH_DAN = [{"name": "Launch", "tasks": [{"title": "Do it", "owner": DAN}]}]

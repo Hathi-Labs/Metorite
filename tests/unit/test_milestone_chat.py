@@ -375,8 +375,12 @@ def test_only_the_press_writes(on, monkeypatch, answer) -> None:
     assert sent == [] and "Done" not in out
 
 
-def test_another_member_does_not_press_the_card(on, monkeypatch) -> None:
-    _cards, _out, sent = _drive(monkeypatch, _call(), _edit(lambda _v: None, BOB))
+@pytest.mark.parametrize("answer", [
+    ("APPROVE", BOB), ("APPROVE", ""), _edit(lambda _v: None, BOB),
+], ids=["untouched card", "nobody named", "edited card"])
+def test_another_member_does_not_press_the_card(on, monkeypatch, answer) -> None:
+    """Mutation: the card gate does not compare the responder."""
+    _cards, _out, sent = _drive(monkeypatch, _call(), answer)
     assert sent == []
 
 
