@@ -4,6 +4,8 @@
 
 **Status: DECIDED (D97, 2026-10-10). Updated 2026-10-16 (EA-6e and EA-6g are MERGED and live). Updated 2026-10-26 (MCP-G5: `list_tasks` takes `parent_task_id` and `include_descendants`). Updated 2026-12-04 (task 5120: the Claude Code command uses `--scope project` and a name for each organization, §17.1). EA-1 and EA-2a are BUILT, dark, and merged in #884 (commit `898cfbc89`).**
 
+**Agent access on Aroh is BUILT 2026-12-29 and not released (task 7195, D270, branch `aroh-agent-access`).** The metadata key `aroh-agent-access` opens reads for every org of Aroh. It is not set yet, so a release alone opens nothing. Writes, agent runs and box tokens stay off there. The gateway and the edge get the same `AGENT_ACCESS_ORGS` from two overlays, and the same key closes it. `deploy/gcp/README.md` §7a owns the steps. The fence is `tests/unit/test_aroh_metorite_parity.py` §9.
+
 **Task 2474 is BUILT 2026-12-10 and not merged (branch `t2474-tools-list-changed`). It ships dark behind `agent_mcp_tools_hint_enabled`.** The edge cannot push `notifications/tools/list_changed`, so `my_work` and `whoami` tell an older session to reconnect (§12.5b).
 
 **PR 4142 (`fe25b5aad0`) merged MCP-G28b (task 2541) on 2026-12-09. It needs no flag.** The owner approved the six decisions of the batch path on 2026-12-09 (answer `1249b59e`). `update_tasks` now sends its whole call as one signed write to `POST /projects/tasks/batch`, and an item changes only the seven plain fields (§9.2). The fence is `tests/unit/test_mcp_batch_path_r8.py`. PR 4181 keeps the SW-16b write fence on this path, and task 5872 adds the EOS-4 edit notice.

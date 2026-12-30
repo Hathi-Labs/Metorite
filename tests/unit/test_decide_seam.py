@@ -40,6 +40,8 @@ BEFORE: dict[str, tuple[str, bool]] = {
     "email.thread_status": ("decide_feature_orgs", True),
     "email.rule_match": ("decide_feature_orgs", True),
     "email.insights_screen": ("decide_feature_orgs", True),
+    # WN-5 (task 7156): the notice question joined the email group.
+    "email.notify": ("decide_feature_orgs", True),
     "my_day.triage": ("my_day_decide_orgs", False),
     "my_day.weight": ("my_day_decide_orgs", False),
     "my_day.reason": ("my_day_decide_orgs", False),

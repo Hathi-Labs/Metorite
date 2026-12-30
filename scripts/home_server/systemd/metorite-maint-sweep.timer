@@ -1,0 +1,13 @@
+# Daily: remove the merged worktrees and branches (task 7210). At 08:00 UTC the next merge freeze
+# is 4 hours away. A late start (Persistent) in a freeze does nothing and says "freeze".
+[Unit]
+Description=Metorite maintenance: the sweep, daily
+
+[Timer]
+OnCalendar=*-*-* 08:00:00 UTC
+Persistent=true
+RandomizedDelaySec=10min
+Unit=metorite-maint@sweep.service
+
+[Install]
+WantedBy=timers.target
