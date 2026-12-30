@@ -2113,7 +2113,7 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1b.md) |
 | **SHARE-1c** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
 | **SHARE-1c-1** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-29, task 6696) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-1.md) |
-| **SHARE-1c-2** | 🔨 Part a BUILT, dark (2026-12-30, task 6697). Part b open (task 7287) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-2.md) |
+| **SHARE-1c-2** | 🔨 BUILT, dark (2026-12-30, tasks 6697 and 7287) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-2.md) |
 | **SHARE-1c-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3.md) |
 | **SHARE-1d** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |
 | **SHARE-1e** | 🔨 BUILT, no flag (2026-12-27, PR 4850) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1e.md) |
@@ -2441,7 +2441,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-8** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/BRAIN-8.md) |
 | **BRAIN-8a** | 🔨 BUILT, dark behind `STUDIO_CORE_READS_ORGS` (2026-12-23, task 6541) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-8a.md) |
 | **BRAIN-8b** | 🔨 BUILT, dark behind `STUDIO_CORE_READS_ORGS` (2026-12-23, task 6611) | HIGH | AGENT-SAFE. After BRAIN-8a | [row](ai_studio_rows/BRAIN-8b.md) |
-| **BRAIN-8b-2** | open | HIGH | AGENT-SAFE. After BRAIN-8b | [row](ai_studio_rows/BRAIN-8b-2.md) |
+| **BRAIN-8b-2** | 🔨 BUILT, dark behind `STUDIO_CORE_READS_ORGS` (2026-12-30, task 6649) | HIGH | AGENT-SAFE. After BRAIN-8b | [row](ai_studio_rows/BRAIN-8b-2.md) |
 | **BRAIN-8c** | 🔨 BUILT, dark behind `STUDIO_CORE_WRITES_ORGS` (2026-12-23, task 6612) | HIGH | AGENT-SAFE. After BRAIN-8b. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-8c.md) |
 | **BRAIN-9** | 🔨 9a BUILT, dark (2026-12-23, task 6542). 9b BUILT, dark (2026-12-24, task 6660) | HIGH | AGENT-SAFE, flip OWNER-GATE | [row](ai_studio_rows/BRAIN-9.md) |
 | **BRAIN-9b** | 🔨 BUILT, dark behind `STUDIO_APP_EXPORTS_ORGS` (2026-12-24, task 6660) | HIGH | AGENT-SAFE. After BRAIN-9a | [row](ai_studio_rows/BRAIN-9b.md) |

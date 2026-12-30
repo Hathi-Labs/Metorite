@@ -606,10 +606,10 @@ _REPO = Path(__file__).resolve().parents[2]
 
 
 def _steps(**status: str) -> list[dict[str, Any]]:
-    from gateway.setup_status import REGISTRY
+    from gateway.setup_status import START, rows_of
 
     return [{"id": s.id, "app": s.app, "status": status.get(s.id, "open"), "done_at": None}
-            for s in REGISTRY]
+            for s in rows_of(START)]
 
 
 async def test_the_setup_read_lists_the_steps_that_are_not_done(gw: Gateway, cards: Cards) -> None:
@@ -688,14 +688,14 @@ def test_the_titles_of_connect_your_work_are_the_ones_of_the_panel() -> None:
 
 def test_each_step_of_the_registry_has_its_words_in_the_order_of_the_card() -> None:
     """The title and the order are the card's. Mutation: change a title -> red."""
-    from gateway.setup_status import REGISTRY
+    from gateway.setup_status import START, rows_of
 
     src = (_REPO / "workbench/control_plane/src/lib/shell/getStartedModel.ts").read_text(
         encoding="utf-8")
     copy_part = src[src.index("export const STEP_COPY"):src.index("export const STEP_ORDER")]
     titles = dict(re.findall(r'^  (\w+): \{\n    title: "([^"]+)"', copy_part, re.MULTILINE))
     assert {k: v["title"] for k, v in ht.SETUP_STEPS.items()} == titles
-    assert set(ht.SETUP_STEPS) == {s.id for s in REGISTRY}
+    assert set(ht.SETUP_STEPS) == {s.id for s in rows_of(START)}
     order_part = src[src.index("export const STEP_ORDER"):]
     order = re.findall(r'"(\w+)"', order_part[:order_part.index("];")])
     assert [i for i in order if i in ht.SETUP_STEPS] == list(ht.SETUP_STEPS)
