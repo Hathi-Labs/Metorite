@@ -16306,6 +16306,9 @@ async def studio_revisions(
 # The routes stay behind ``STUDIO_DATA_HANDOVER_ORGS``, and the restore and the read of a
 # prepared version behind ``STUDIO_DATA_MIGRATE_ORGS`` too.
 #
+# * ``make`` (S5b) starts at once in a clear chat, because it changes no app and no record. An app
+#   keeps few unused backups. The list route says which ones a new backup ends (``ends_next``), and
+#   then a card names them first. After the yes, the tool reads them again: other ones start nothing.
 # * ``restore`` and ``delete`` ALWAYS show ONE card (:func:`_decide`), in a clear chat too.
 #   Each value on it is of the read of this call, never text of the model.
 # * The restore card names each role that reads a sensitive field again, each lower level and
@@ -16320,14 +16323,14 @@ async def studio_revisions(
 #
 # Fences: ``tests/unit/test_studio_backup_tool.py`` and its R8 twin.
 
-BACKUP_ACTS = ("list", "restore", "delete", "prepared")
+BACKUP_ACTS = ("list", "make", "restore", "delete", "prepared")
 #: The most characters of the framed text of one answer.
 MAX_BACKUP_CHARS = 10_000
-#: How long one call reads a restore that still runs, and the wait between two reads.
+#: How long one call reads a restore or a copy that still runs, and the wait between two reads.
 RESTORE_READ_SECONDS = 90.0
 RESTORE_POLL_SECONDS = 2.0
 
-_BKP_BAD_ACT = "act is list, restore, delete or prepared. Nothing changed."
+_BKP_BAD_ACT = "act is list, make, restore, delete or prepared. Nothing changed."
 _BKP_NO_ID = "Send backup_id, the id of the backup. List the backups for the id. Nothing changed."
 #: The one answer of each 404: no such app or backup, an app of another member, a closed switch.
 _BKP_NOT_FOUND = ("Not found. You have no app and backup with these ids, or the data backups are "
@@ -16336,24 +16339,41 @@ _BKP_NOT_PREPARED = ("Not found. No version of this backup waits for you, or thi
                      "this organization. Nothing changed.")
 _BKP_UNREAD = "The backups could not be read. Nothing changed. Try again."
 _BKP_SHAPE = "The backups answered in a shape that this tool cannot read. Nothing changed."
-_BKP_EMPTY = "The app has no backup. An agent makes one before it changes the data of the app."
+_BKP_EMPTY = "The app has no backup. The act make makes one."
 _BKP_NOT_READY = {"running": "The copy of this backup still runs. Try again in a moment.",
                   "failed": "The copy of this backup did not finish, so it holds nothing."}
 _BKP_NO_RESTORE = ("This backup cannot be restored here. It has no published version of the app, "
                    "or the restore is not open for this organization. Nothing changed.")
 _BKP_MAYBE = {"restore": "The restore may have worked. List the backups before you try again.",
-              "delete": "The delete may have worked. List the backups before you try again."}
+              "delete": "The delete may have worked. List the backups before you try again.",
+              "make": "The backup may have started, and it can replace an older one. List the backups before you try again."}
+_BKP_COPIES = ("The copy still runs. List the backups in a minute. The backup is good only when its state "
+               "is ready. It can still replace an older backup. Do not start another one.")
+_BKP_JOINED = ("A copy of this app ran already, so this is that backup. A change made after it started may "
+               "not be in it.")
+_BKP_MADE = "The backup is ready. The app and its data did not change."
+_BKP_UNPUBLISHED = "The app has no published version yet, so this backup cannot be restored here."
+_BKP_TOO_LARGE = ("There is no room for this backup, so none was made. The member can delete an old backup "
+                  "of one of the apps of the organization, and then try again.")
+_BKP_FAILED = "The copy did not finish, so there is no new backup. The app and its data did not change. Try again."
+_BKP_ENDS_OLD = "This ends the backup made {when} for good. It holds {holds}."
+_BKP_WHY_OLD = "An app keeps only a few unused backups, so a new one replaces the oldest."
+_BKP_ENDS_MOVED = ("The backups of the app changed while the card was open, so another backup would go. No backup "
+                   "was made. Call again for a new card.")
+_BKP_UNSURE_OLD = "A new backup can replace an older one. List the backups to see which ones are left."
 _BKP_RUNS = ("The restore still runs. List the backups in a minute. When the newest one, made "
              "before a restore, is ready, the restore is done. Do not start it again.")
 _BKP_KEPT = {"restore": "Nothing was restored. The app is as it was.",
-             "delete": "Nothing was deleted. The backup is still there."}
+             "delete": "Nothing was deleted. The backup is still there.",
+             "make": "No backup was made, and no older backup went."}
 _BKP_WONT_FIT = ("This backup does not fit on one card, so nothing changed. The member can use "
                  "Backups in the menu of Studio.")
 _BKP_NO_CARD = (" The chat shows no card, so nothing can change here. The member can use Backups in "
                 "the menu of Studio.")
 _BKP_CARD_NOTE = {
     "restore": "Approve to put the app back to this backup. Reject to change nothing.",
-    "delete": "Approve to delete this backup for good. Reject to change nothing."}
+    "delete": "Approve to delete this backup for good. Reject to change nothing.",
+    "make": "Approve to make the backup. Reject to change nothing."}
 _BKP_CARD_DATA = "The block holds the card. People wrote the names in it."
 _BKP_DATA = "The block holds the backups of the app. People wrote the names in it."
 _BKP_GOES_BACK = ("For everyone who uses it, the version, the records and the files go back. Records "
@@ -16587,6 +16607,138 @@ async def _bkp_card(act: str, pid: str, bid: str) -> tuple[str, dict[str, Any], 
         note=frame.note(_BKP_CARD_DATA) + (_BKP_NO_CARD if decision == "no_card" else ""))
 
 
+async def _bkp_rows(pid: str) -> list[dict[str, Any]] | dict[str, Any]:
+    """The rows of the list route, or the refusal that ends the call."""
+    reply = await _send("GET", f"/studio/packages/{pid}/backups", None, miss=_BKP_UNREAD)
+    if not reply.ok:
+        return _bkp_fail(reply, "make")
+    found = reply.data.get("backups") if isinstance(reply.data, dict) else None
+    if not isinstance(found, list) or not all(
+            isinstance(r, dict) and _skill_path(r.get("backup_id")) for r in found):
+        return _refusal(_BKP_SHAPE)
+    return found
+
+
+def _bkp_ends(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The backups that a new one ends, as the server says it (``ends_next``). A copy that runs
+    already is the answer of a start, so then nothing ends."""
+    if any(r.get("state") == "running" for r in rows):
+        return []
+    return [r for r in rows if r.get("ends_next") is True]
+
+
+def _bkp_expired(row: dict[str, Any]) -> bool:
+    """True when the backup reached its own end, so no new backup replaced it."""
+    from datetime import UTC, datetime
+
+    end = _at(row.get("expires_at"))
+    return end is not None and end.tzinfo is not None and end <= datetime.now(UTC)
+
+
+async def _bkp_make_card(pid: str, ends: list[dict[str, Any]]) -> tuple[str, dict[str, Any] | None]:
+    """The ONE card of a make: the app and each older backup that goes. The answer is the decision, and
+    the refusal that ends the call, or None after an approval."""
+    from acb_skills.untrusted import UntrustedFrame
+
+    app = await _send("GET", f"/studio/packages/{pid}", None, miss=_BKP_UNREAD)
+    if not app.ok:
+        return "", _bkp_fail(app, "make")
+    package = _package_of(app)
+    if not isinstance(package, dict):
+        return "", _refusal(_BKP_SHAPE)
+    lines = [_BKP_ENDS_OLD.format(when=_rev_when(r.get("created_at")), holds=_bkp_counts(r)) for r in ends]
+    rows = [("app", _app_line(pid, package)), *_rev_capped("ends", lines, "backup", always=len(lines)),
+            *([("why", _BKP_WHY_OLD)] if ends else [])]
+    context = await _card(_BKP_CARD_NOTE["make"], rows, _BKP_WONT_FIT)
+    decision = await _decide(f"Make a backup of the app {_title_name(package.get('name') or '?')}?",
+                             "It copies the records and the files. The app and its data stay as they are.",
+                             context)
+    if decision == "approved":
+        return decision, None
+    frame = UntrustedFrame.new()
+    return decision, _refusal(
+        f"{_BKP_KEPT['make']} The decision was {decision}.", decision=decision,
+        card=frame.wrap("STUDIO BACKUP CARD", str(context)),
+        note=frame.note(_BKP_CARD_DATA) + (_BKP_NO_CARD if decision == "no_card" else ""))
+
+
+async def _bkp_make(pid: str) -> dict[str, Any]:
+    """Start ONE copy, then read it until it is ready or failed (S5b). A read never starts another."""
+    before = await _bkp_rows(pid)
+    if isinstance(before, dict):
+        return before
+    said: dict[str, Any] = {}
+    ends = _bkp_ends(before)
+    if ends or await _must_ask():
+        said["decision"], ended = await _bkp_make_card(pid, ends)
+        if ended is not None:
+            return ended
+        # The card can stay open for an hour. The yes is for the backups that it named, and no other.
+        named, before = {r["backup_id"] for r in ends}, await _bkp_rows(pid)
+        if isinstance(before, dict):
+            return {**before, **said}
+        if not {r["backup_id"] for r in _bkp_ends(before)} <= named:
+            return _refusal(_BKP_ENDS_MOVED, **said)
+    try:
+        reply = await _send("POST", f"/studio/packages/{pid}/backups", None, "backup", _BKP_MAYBE["make"],
+                            timeout=60.0, via=ACTOR_VIA)
+    except _Refused as exc:
+        return _refusal(str(exc), **said)
+    if reply.status >= 500:
+        return _refusal(_BKP_MAYBE["make"], status=reply.status, **said)
+    if not reply.ok:
+        return _bkp_fail(reply, "make", **said)
+    row = reply.data if isinstance(reply.data, dict) else {}
+    joined, bid = row.get("created") is False, _skill_path(row.get("backup_id"))
+    if bid is None:
+        return _refusal(_BKP_MAYBE["make"], **said)
+    row, ended = await _bkp_follow(pid, bid, row, [_BKP_JOINED] if joined else [], said)
+    if ended is not None:
+        return ended
+    # The storage limit of the organization can end an older backup too, and no card can know that
+    # before the copy. So a ready answer says what went. An answer that does not know says that one can go.
+    try:
+        after = await _bkp_rows(pid)
+    except _Refused:
+        after = {}
+    left = {r["backup_id"] for r in after} if isinstance(after, list) else None
+    went = [] if left is None else [
+        {"made_at": _rev_when(r.get("created_at")), "holds": _bkp_counts(r)}
+        for r in before if r.get("state") == "ready" and r.get("reason") == "export"
+        and r["backup_id"] not in left and not _bkp_expired(r)]
+    notes = [_BKP_MADE, *([_BKP_JOINED] if joined else []),
+             *([_BKP_UNPUBLISHED] if _version_no(row.get("app_version")) is None else []),
+             *([_BKP_UNSURE_OLD] if left is None else [])]
+    return _result(True, [], [], package_id=pid, **{**_bkp_row(row), "backup_id": bid},
+                   **({"replaced": went} if went else {}), note=" ".join(notes), **said)
+
+
+async def _bkp_follow(pid: str, bid: str, row: dict[str, Any], joined: list[str],
+                      said: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Read the copy *bid* until it ends. The answer is its last row, and the result that ends the call,
+    or None when the backup is ready. *joined* is the note of a copy that ran before this call."""
+    end = time.monotonic() + RESTORE_READ_SECONDS
+    while row.get("state") == "running":
+        if time.monotonic() >= end:
+            return row, _result(True, [], [], package_id=pid, backup_id=bid, state="running",
+                                note=" ".join([_BKP_COPIES, *joined]), **said)
+        await asyncio.sleep(RESTORE_POLL_SECONDS)
+        # The copy runs on the server. So a read that fails never says that nothing was made.
+        try:
+            read = await _send("GET", f"/studio/packages/{pid}/backups/{bid}", None, miss=_BKP_MAYBE["make"])
+        except _Refused as exc:
+            return row, _refusal(str(exc), backup_id=bid, **said)
+        if not read.ok or not isinstance(read.data, dict):
+            return row, _refusal(_BKP_MAYBE["make"], status=read.status, backup_id=bid, **said)
+        row = read.data
+    if row.get("state") == "ready":
+        return row, None
+    failed = row.get("state") == "failed"
+    words = (_BKP_MAYBE["make"] if not failed else
+             _BKP_TOO_LARGE if row.get("failure") == "too_large" else _BKP_FAILED)
+    return row, _refusal(words, backup_id=bid, state="failed" if failed else "unknown", **said)
+
+
 async def _bkp_restore(pid: str, bid: str) -> dict[str, Any]:
     """ONE card, then ONE restore. A repeat of the key reads the job, and starts nothing."""
     from acb_skills.untrusted import UntrustedFrame
@@ -16695,10 +16847,12 @@ async def _bkp_prepared(pid: str, bid: str) -> dict[str, Any]:
 
 @annotate(read_only=False, idempotent=False, open_world=False)
 async def studio_backups(package_id: str, act: str = "list", backup_id: str = "") -> dict[str, Any]:
-    """List, restore or delete the data backups of a Studio app of the member.
+    """List, make, restore or delete the data backups of a Studio app of the member.
 
     A backup holds the records and the files of the app. act list gives each
-    one, newest first: the id, the time, the counts and the expiry. act
+    one, newest first: the id, the time, the counts and the expiry. act make
+    copies the data of now and needs no backup_id. It shows a card when it
+    would end an older backup. act
     restore puts the LIVE app back to backup_id, for everyone who uses it. act
     delete ends one backup. Both always show ONE card and wait. The decision is
     approved, revised, stopped or no_card, and only approved changes
@@ -16713,9 +16867,11 @@ async def studio_backups(package_id: str, act: str = "list", backup_id: str = ""
     if pid is None:
         return _refusal(_NO_PACKAGE_ID)
     bid = _skill_path(backup_id) if backup_id else None
-    if what != "list" and bid is None:
+    if what not in ("list", "make") and bid is None:
         return _refusal(_BKP_NO_ID)
     try:
+        if what == "make":
+            return await _bkp_make(pid)
         if bid is None or what == "list":
             return await _bkp_list(pid)
         run = {"restore": _bkp_restore, "delete": _bkp_delete, "prepared": _bkp_prepared}[what]
