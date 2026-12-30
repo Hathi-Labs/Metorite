@@ -97,7 +97,10 @@ def latest() -> dict[str, str]:
         body = json.loads(path.read_bytes())
     except (OSError, ValueError, RecursionError):
         return {}
-    version = body.get("version") if isinstance(body, dict) else None
+    # The folder of LNK-5 uses the same file name, so a wrong folder is easy to set.
+    if not isinstance(body, dict) or body.get("product") != "foreman":
+        return {}
+    version = body.get("version")
     if not isinstance(version, str) or not _VERSION.fullmatch(version):
         return {}
     return {"latest": version}

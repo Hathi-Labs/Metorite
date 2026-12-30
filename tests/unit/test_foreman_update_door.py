@@ -172,10 +172,11 @@ async def test_a_good_sync_holds_the_latest_version(door, dist) -> None:  # noqa
 
 @pytest.mark.parametrize("body", [
     b"", b"{", b"[]", b"null", b"\xff\xfe", b"[" * 100_000, b"{}",
-    b'{"version": 5}', b'{"version": "0.12"}', b'{"version": "0.12.3\\n"}',
-    b'{"version": "01.2.3"}', '{"version": "\u0660.1.2"}'.encode(),
-    b'{"version": "<script>"}', b'{"version": ["0.1.2"]}'],
-    ids=range(14))  # a body of 100 KB is too long for a test id
+    b'{"version": "0.12.3"}', b'{"product": "tally-bridge", "version": "0.12.3"}',
+    b'{"product": "foreman", "version": 5}', b'{"product": "foreman", "version": "0.12"}', b'{"product": "foreman", "version": "0.12.3\\n"}',
+    b'{"product": "foreman", "version": "01.2.3"}', '{"product": "foreman", "version": "\u0660.1.2"}'.encode(),
+    b'{"product": "foreman", "version": "<script>"}', b'{"product": "foreman", "version": ["0.1.2"]}'],
+    ids=range(16))  # a body of 100 KB is too long for a test id
 async def test_a_bad_update_file_never_costs_the_orders(door, dist, body) -> None:  # noqa: F811
     (dist / "update.json").write_bytes(body)
     r = await call()

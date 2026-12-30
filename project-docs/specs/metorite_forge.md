@@ -2398,8 +2398,8 @@ The owner approved the design on 2026-12-30: "approved, build it with Tauri, Win
 - **B5.** One dialog is open at a time, and the app drops each other ask. After a "no", the next ask waits until 3 seconds are over, so a real press is never lost. The page holds a button for 3 seconds after its press. The app waits 0.6 seconds before each dialog, so a double click never lands on a button of it. It drops an ask when its window is not in front, at the press and again after the wait.
 - **B6.** The first button changes nothing, and Enter presses it. Only the exact text of another button acts. Escape and the X change nothing.
 - **B7.** After a yes, the app runs the engine with fixed words, no window and no terminal. The free words are the folder, the project and the label that the dialog showed. The folder stands after `--`, so it never reads as an option. With `--exact`, a link that came in place of the folder changes nothing.
-- **B8.** The app gives its environment to the engine unchanged, so an app that an agent started gets each refusal of the engine. The engine refuses an agent a folder and a sign-in. To take a folder away and to end a pause are free for an agent, as before. The app never removes the marker of an agent.
-- **B9.** `folder` opens the folder dialog. One dialog then names the real path, the project and the name in Metorite. It has three choices: Cancel, Edit files only, and Edit files and run commands. "Edit files only" takes away an old right to run commands first.
+- **B8.** The app gives its environment to the engine unchanged, so an app that an agent started gets each refusal of the engine. The engine refuses an agent a folder with a project, the right to run commands and the start at sign-in. A folder with no project, to take a folder away and to end a pause are free for an agent, as before. The app never removes the marker of an agent.
+- **B9.** `folder` opens the folder dialog. One dialog then names the real path, the project and the name in Metorite. It has three choices: Cancel, Edit files only, and Edit files and run commands. "Edit files only" takes away an old right to run commands first. A folder inside that is in the list keeps its own right, and the dialog names it.
 - **B10.** `foreman connect --code` saves the project of the code. `--project saved` uses it, and the engine makes the label. A folder that has a project keeps it and its label. With no saved project, Foreman uses the project of the folders when all of them have the same one. Else the dialog says to use the command, and nothing changes.
 - **B11.** The engine reads the name of the project with `get_project` before the question. When that read fails, Foreman asks nothing and changes nothing.
 - **B12.** `folder-remove` opens the folder dialog, and the next dialog names the real folder to remove. When a folder above still lets agents in, the dialog names it before the yes, and it says if agents may run commands there. It also names the folders inside that stay in the list.
@@ -2422,7 +2422,7 @@ Not in APP-3a: a list of projects to choose from, the sign-in of Claude Code, th
 - The X closes the window and ends its browser, so a hidden app needs little memory. The tray icon stays. One time after each start, a notice says that Foreman still runs.
 - Minimize sends the window to the taskbar, as with each other program.
 - The tray icon has four states: ready, needs you, a problem, and paused. Its menu holds Open Foreman, Pause new agents and Quit Foreman.
-- Quit ends the app and the watcher starts no new agent. The agents that work go on to their end. The app ends only after the engine confirms the pause. If it does not, a dialog says so.
+- Quit ends the app and the watcher starts no new agent. The agents that work go on to their end. The app ends only after the engine confirms the pause. If it does not, a dialog says so. The small local server of the screen goes on, and it starts no agent.
 - A second start of the app shows the first window.
 
 ### 21.5 The automatic update
@@ -2464,8 +2464,8 @@ Two limits that we accept:
 **APP-4b, the server. It is done when:**
 
 - **U7.** The agent edge has four public GET routes: `/foreman/update`, `/foreman/update.sig`, `/foreman/update/engine` and `/foreman/update/app-win32-x64`. They take no token, and the Foreman sends none.
-- **U8.** Each route gives one fixed file name of the folder `FOREMAN_DIST_DIR`. No part of a request picks a file. A link, a folder, a missing file and a file over the cap of U5 answer 404.
-- **U9.** The answer of a good sync holds `latest`, the version of the update file in that folder. A bad update file gives no `latest`, and it never costs an order. The gateway cannot send a `latest`. The old Foremans ignore the new key.
+- **U8.** Each route gives one fixed file name of the folder `FOREMAN_DIST_DIR`. No part of a request picks a file. A link, a folder, a missing file and a file over its cap answer 404. The caps are those of the check: 256 KiB for the update file, and 128 MiB for the engine and for the app.
+- **U9.** The answer of a good sync holds `latest`, the version of the update file in that folder. A bad update file, or one of another product, gives no `latest`, and it never costs an order. The gateway cannot send a `latest`. The old Foremans ignore the new key.
 - **U10.** The report of a Foreman gets no new key, because an old gateway refuses an unknown key with 422.
 - **U10a.** A release replaces the files in this order: the engine and the app, then the signature, then the update file. Each one goes under a temporary name first, and a rename puts it in place. A machine that reads during a release can see two versions together. Its check then fails, and it changes nothing. That never refuses the version for ever. The machine tries again after a wait that grows, and not at each sync. APP-5 builds the first part, and APP-4c the second.
 - **U11.** `FOREMAN_UPDATE_ON` is off by default. Then each route answers 404, and no answer holds `latest`. The flip is an owner act (`work_plan.md` §6). It waits for the keys of APP-5.
@@ -2582,3 +2582,4 @@ One limit that we accept: when the power fails in the 120 seconds and the new pr
 - 2026-12-27. FORGE-8d-3 (task 6932): one row, one Rotate and one Revoke for the two tokens of a machine. §14.2 holds the criteria P1 to P14. FORGE-8d-1 reads merged.
 - 2026-12-27. CLI-4 (task 6655): §20.8, "needs an update" after a failed start. The owner chose "report", so there is no model list and no picker. The slices are CLI-4a (the server and the row) and CLI-4b (the Foreman). §20.6 now reads CLI-3c as merged.
 - 2026-12-29. FORGE-8g (task 7149): the section on AI agents, the entry of the installer, and the set-up list of the screen. §14.2 holds the criteria G1 to G3.
+- 2026-12-30. APP-4b (task 7340): the agent edge gives the update files of the Foreman, and a sync names the latest version. §21.5 holds the criteria U7 to U11. It is dark behind `FOREMAN_UPDATE_ON`.
