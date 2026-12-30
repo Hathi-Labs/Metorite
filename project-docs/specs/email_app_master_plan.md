@@ -3810,6 +3810,8 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 14. The keys `html` and `formatting` do not change. A failed HTML read answers `lost` and saves.
 15. R8: a save that passes the 100 seconds of task 7265 is 504. It stores no row, it holds no session, and it gives its turn back. The wait for a turn counts in that time.
 
+**A known limit of 15.** The store of a rotated token comes after the 100 seconds, and it can wait 35 seconds when the pool is full. The Next proxy then gives up first, so the member does not read the words of the 504. No mail goes out.
+
 **Slice 4b does not do this.** Two first saves can still make two drafts, because no id links them. A save can still bring back a draft that a discard or a send removed during it. The IMAP `create_draft` answers one constant id for each folder, and this slice does not change that.
 
 **Non-goals.** No change to what a job does, or to its progress tracker.

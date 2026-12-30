@@ -453,25 +453,28 @@ async def test_r8_a_save_that_takes_too_long_stores_nothing(w, name) -> None:
 
     w.sender.during = _hangs
     with w.patch.context() as limit:
-        limit.setattr(drafting, "SAVE_MAX_S", 1.0)
+        limit.setattr(drafting, "SAVE_MAX_S", 3.0)
         async with asyncio.timeout(15):
             with pytest.raises(HTTPException) as caught:
                 await w.save(**fields)
     assert (caught.value.status_code, caught.value.detail) == (
         504, drafting.SAVE_TOO_SLOW_DETAIL)
+    # The provider had the write: the limit did not end a slow read before it.
+    assert w.sender.steps[-1] in ("create", "update")
     assert w.sender.writes == [] and [tuple(r) for r in _drafts(w)] == before
     assert w.mail.open_sessions == 0 and "rotated" in _token(w)
+    # Shorter than SAVE_TURN_WAIT_S, so a turn that stays held goes red.
     w.sender.during = None
-    async with asyncio.timeout(15):
+    async with asyncio.timeout(5):
         assert (await w.save(**fields))["id"]
 
 
 async def test_r8_the_wait_for_a_turn_counts_in_the_limit_of_a_save(w) -> None:
     """The Next proxy counts from the request, so the limit does too."""
-    w.patch.setattr(drafting, "SAVE_MAX_S", 1.0)
+    w.patch.setattr(drafting, "SAVE_MAX_S", 4.0)
 
     async def _slow(_kw: Any) -> None:
-        await asyncio.sleep(0.7)
+        await asyncio.sleep(2.5)
 
     w.sender.during = _slow
     async with h.as_app(w.p, w.org):
