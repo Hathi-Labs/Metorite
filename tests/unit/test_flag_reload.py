@@ -393,6 +393,7 @@ _READERS = {
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
     "PROJECT_MEMBERS_ORGS": ("gateway.routes.projects.flags", "project_members_allowed"),
     "PUBLIC_DOOR_ORGS": ("gateway.public_door", "door_allowed"),
+    "REACH_LINK_ORGS": ("gateway.reach.flags", "links_allowed"),
     "SANDBOX_DOOR_API_ORGS": ("acb_common.api_connections_flag", "sandbox_door_api_allowed"),
     "SEAMLESS_TOOLS_ORGS": ("acb_common.seamless_tools_flag", "seamless_tools_on"),
     "SEAT_WAITING_ORGS": ("acb_auth.seat_waiting", "seat_waiting_allowed"),

@@ -3212,6 +3212,14 @@ class FlagRegistry(BaseSettings):
     # calendar_events_reminders.md section 10.4.
     push_prompt_orgs: str = ""
 
+    # `reach_link_orgs` (WS-59 WN-4, task 7155, 2026-12-29) lists the
+    # organization ids whose Reach messages link each item, or `*`
+    # (`proactive_reach.md` §9.4). Empty, the default, keeps the text of before.
+    # Reader: `gateway.reach.flags.links_allowed`. A SIGHUP reload applies a
+    # change. It changes what a real person gets, so a flip is OWNER-GATE.
+    # Fence: tests/unit/test_reach_open_link.py.
+    reach_link_orgs: str = ""
+
     reach_orgs: str = ""
 
     # `salesforce_health_orgs` (DIG-6d, task 5257, email_app_master_plan.md
@@ -4495,6 +4503,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     provider_alert_orgs
     public_door_orgs
     push_interrupts_orgs
+    reach_link_orgs
     salesforce_mirror_orgs
     seamless_tools_orgs
     seat_waiting_orgs
