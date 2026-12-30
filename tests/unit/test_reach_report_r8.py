@@ -142,14 +142,17 @@ async def test_the_members_who_said_no(promoted, seeded):  # noqa: F811
     _nudge(p, ME, late)
     link(ME, late, yes=late + timedelta(hours=1))  # a later yes keeps the count
     link(ME.upper(), late, status="revoked")  # the same member, an old phone
+    link(OTHER, late - timedelta(minutes=9), status="revoked")  # an earlier no, an old phone
     link(OTHER, late + timedelta(minutes=2))  # the next day, with no message
     link(ME, late, org=p.org_a)  # the other company
     async with _as_member(p, p.org_b):
         got = await report.nudge_days(p.org_b, 2, now=late + timedelta(hours=1))
-        week = await report.nudge_days(p.org_b, 7, now=late - timedelta(days=1))
+        before = await report.nudge_days(p.org_b, 7, now=late - timedelta(days=1))
+        first = await report.nudge_days(p.org_b, 1, now=late)
     assert [(r["day"].isoformat(), r["sent"], r["returned"], r["stopped"]) for r in got] == [
         ("2026-07-05", 1, None, 1), ("2026-07-06", 0, None, 1)]
-    assert week == []
+    assert before == []
+    assert [r["stopped"] for r in first] == [1]  # the later no of OTHER is outside
 
 
 async def test_a_tap_marks_the_message_of_its_member_once(promoted, seeded):  # noqa: F811

@@ -957,7 +957,7 @@ the messages with an opened link, the members who came back that day, and the
 members who said no.
 
 - **Counts only (D273).** The answer names no member and holds no text.
-- **`returned` is null when nobody measured the day.** It reads the module use
+- **`returned` is null when nobody measured the day, or when no message went.** It reads the module use
   (`USAGE_PRESENCE_ORGS`). A day is measured when the company has a use row on it
   or in the 7 days before it. So a day with nudges and no use shows 0.
   ⚠️ The rule is an estimate. For 7 days after somebody turns the presence off,
@@ -966,8 +966,8 @@ members who said no.
   messages can hold the same link. The tap then counts for the newer one.
 - **`stopped` counts the members whose last no falls on the day**, by a STOP in
   WhatsApp or in the app. A later yes does not remove it. A second no moves it to
-  the later day. A day with a no and no message has a row, with null for
-  `returned`.
+  the later day, also from a new phone. A member who never said yes counts too. A
+  day with a no and no message has a row.
 - **It is no act of the usage totals.** The operator console counts each person
   with a row as active. So a member who only got a nudge would count as active.
 - The act `nudge_report` is off until `GATEWAY_OPERATOR_ACTS` names it.
