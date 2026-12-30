@@ -160,7 +160,10 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
         (("bc_gl_entries", "bc_balance_at_date"),
          "An income or expense account, such as sales, goes back to zero at the end of each "
          "financial year. So when the period holds the first or the last day of a financial "
-         "year, do NOT take the balance of the day before. Do these steps: "
+         "year, do NOT take the balance of the day before. First read account_type from "
+         "bc_balance_at_date, also for a period of one day. A Total or Heading account has no "
+         "entries of its own, so say that you have no safe total for it in such a period. For "
+         "a Posting account, do these steps: "
          "(1) Cut the period into one part for each financial year. "
          "(2) In each part, read bc_gl_entries for the account on its first day, and add the "
          "debits minus the credits. A part of one day is then complete. "
@@ -173,8 +176,6 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
          "In each step, leave out a closing entry, because it is not a sale or a cost, and "
          "say that you left it out. When no entry looks like one, go on, and say that you saw "
          "none. "
-         "These steps are only for an account with account_type Posting. A Total account has "
-         "no entries of its own, so say that you have no safe total for it. "
          "When more is true for one day, or you cannot tell which entry closes the year, say "
          "that you have no safe total. When you do not know the first day of the financial "
          "year, say which day you took."),
