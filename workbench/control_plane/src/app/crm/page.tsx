@@ -2136,7 +2136,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
             tags={
               tags.on ? (
                 <RecordTags
-                  key={`${view.record.entity}:${view.record.id}`}
+                  key={`tags:${view.record.id}`}
                   entity={view.record.entity}
                   id={view.record.id}
                   all={tags.tags ?? []}

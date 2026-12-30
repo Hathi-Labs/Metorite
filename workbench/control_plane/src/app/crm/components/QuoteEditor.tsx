@@ -67,6 +67,8 @@ const REFUSED = "aria-invalid:border-destructive glass:aria-invalid:border-destr
 const HEAD = "text-[10px] uppercase tracking-wide text-muted-foreground";
 const LABEL = "text-[11px] text-muted-foreground";
 
+/** Longer than the wait of `askBarClearance.ts`. */
+const ROOM_MS = 350;
 /** A small act in a line of words. 24 px is the least target size, and a rem gives 21 at compact density. */
 const ACT = "min-h-[24px] text-[11px] underline";
 
@@ -164,7 +166,19 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
     // "Keep what I typed" goes away with its box.
     else if (fromBox.current) focusMark();
     fromBox.current = false;
+    if (!conflict) return;
+    // The box can turn the card into one scroller, and the room above the Ask bar comes a moment
+    // later (`askBarClearance.ts`). So the box comes into view once more after that.
+    const later = setTimeout(() => conflictBox.current?.scrollIntoView({ block: "nearest" }), ROOM_MS);
+    return () => clearTimeout(later);
   }, [conflict]);
+
+  // The words of a refusal come after the press, and in a low window they grow under the fold. The
+  // focus stays where it is. A refused field has its own words, and the focus goes to it.
+  const { refusal, refusalText } = state;
+  useEffect(() => {
+    if (refusalText && refusal !== "invalid" && refusal !== "conflict") bar.current?.scrollIntoView({ block: "nearest" });
+  }, [refusal, refusalText]);
 
   // The Undo of this form goes away with it: it never changes a quote off the screen.
   const offered = useRef(new Set<string>());
@@ -329,14 +343,14 @@ function QuoteForm({ store, state, saved, draft, dirty, back }: {
 
       {/* `pb-askbar` keeps Save above the floating Ask bar, as the footer of the form editor does. In a
           low window the page scroller gets that room from `askBarClearance.ts`. */}
-      <div ref={bar} className="pb-askbar shrink-0 short:pb-3! border-t border-border bg-background px-4 py-3 glass:bg-card">
+      <div ref={bar} className="pb-askbar shrink-0 scroll-mb-[var(--askbar-extra,0px)] short:pb-3! border-t border-border bg-background px-4 py-3 glass:bg-card">
         {conflict ? (
           <div
             ref={conflictBox}
             tabIndex={-1}
             role="alert"
             data-quote-conflict=""
-            className="flex max-h-[45dvh] flex-col gap-3 overflow-y-auto short:max-h-none rounded-lg border border-warning/40 bg-warning/10 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex max-h-[45dvh] flex-col gap-3 overflow-y-auto scroll-mb-[var(--askbar-extra,0px)] short:max-h-none rounded-lg border border-warning/40 bg-warning/10 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <div className="flex items-start gap-2 text-xs text-foreground">
               <Icon name="AlertTriangle" size={14} className="mt-0.5 shrink-0 text-warning" />

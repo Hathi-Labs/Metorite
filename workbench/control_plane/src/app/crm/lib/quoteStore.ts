@@ -113,6 +113,8 @@ export const ACCOUNT_LEFT =
 export const MAKE_LEFT = "This browser moved to another account, so no quote can be made here. Reload the page.";
 /** After a lost answer, the server refused the same press. */
 export const MAKE_DOUBT = "Your first press may have made a quote. Look in the list, or try again.";
+export const MAKE_DOUBT_OUT = "Your first press may have made a quote. You are signed out. Sign in again in a new tab, then try again here.";
+export const MAKE_DOUBT_MIRROR = "Your first press may have made a quote. Look in the list. Zoho owns this CRM now, so no new quote can come here.";
 export const PRODUCT_GONE = "This product is not in your Products now. Remove this line, or add another product.";
 export const PRODUCT_GONE_TODAY = "This product is not in your Products now, so it has no price of today. Press Cancel to keep the old price, or remove this line.";
 export const OTHER_QUOTE = "Not saved. This form belongs to another quote. Copy what you need, then open the quote again.";
@@ -250,6 +252,10 @@ function isClear(error: unknown): error is CrmError {
 const madeNothing = (error: CrmError) =>
   error.status === 422 || error.code === "too_many_quotes" || error.code === "idem_key_used";
 
+/** What the member does next, when the gateway refused a press whose first answer got lost. */
+const doubtWords = (error: CrmError) =>
+  error.status === 401 ? MAKE_DOUBT_OUT : error.code === "mirror_mode_quote" ? MAKE_DOUBT_MIRROR : MAKE_DOUBT;
+
 export type Undo = () => boolean;
 
 export type QuoteStore = {
@@ -331,7 +337,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
       const answered = isClear(error) && error.status !== 408;
       const refused = error instanceof CrmError && error.status < 500 && error.status !== 408 && (!doubt || madeNothing(error));
       // One sentence only: "it was not made" and "it may be there" do not stand together.
-      const words = !answered ? api.MAKE_UNSURE : refused || !doubt ? failureWords(error, api.MAKE_FAILED) : MAKE_DOUBT;
+      const words = !answered ? api.MAKE_UNSURE : refused || !doubt ? failureWords(error, api.MAKE_FAILED) : doubtWords(error);
       if (refused) press = null;
       else if (!answered) doubt = true;
       set({ making: refused ? "refused" : "unsure", makingText: words });

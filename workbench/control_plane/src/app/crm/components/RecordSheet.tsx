@@ -288,11 +288,13 @@ export default function RecordSheet({
           }
           related={related}
           tags={tags}
+          // ⚠️ `RecordPage` draws these parts side by side, so each key starts with the name of its
+          // part. Two parts with one key leave old copies on the screen (fence: `recordQuotes.live.test.tsx`).
           journey={
             journey && hasJourney(entity) ? (
               <JourneyStrip
                 // A key, so the next record of the list starts folded.
-                key={id}
+                key={`journey:${id}`}
                 entity={entity}
                 id={id}
                 stageId={typeof record.status_id === "string" ? record.status_id : null}
@@ -300,13 +302,13 @@ export default function RecordSheet({
               />
             ) : null
           }
-          tasks={tasks ? <RecordTasks key={`${entity}:${id}`} entity={entity} id={id} /> : null}
+          tasks={tasks ? <RecordTasks key={`tasks:${id}`} entity={entity} id={id} /> : null}
           quotes={
             dealQuotes ? (
-              <RecordQuotes key={id} quotes={dealQuotes} currency={quoteCurrency(record)} />
+              <RecordQuotes key={`quotes:${id}`} quotes={dealQuotes} currency={quoteCurrency(record)} />
             ) : null
           }
-          quoteOpen={dealQuotes && openQuote !== null ? <QuoteEditor key={openQuote} quotes={dealQuotes} /> : null}
+          quoteOpen={dealQuotes && openQuote !== null ? <QuoteEditor key={`quote:${openQuote}`} quotes={dealQuotes} /> : null}
           map={map}
           {...actions}
         />
@@ -492,6 +494,9 @@ export function RecordPage({
     onAttach,
   };
 
+  // In a window of a small laptop, the last touch and the tags leave their room to an open quote.
+  const beside = shown === "overview" && quoteOpen ? "contents [@media(max-height:740px)]:hidden" : "contents";
+
   // The mark of the record page (`RECORD_PAGE_ATTR`): `navStep` reads it to
   // tell the sheet's own dialog from a dialog over it.
   return (
@@ -501,7 +506,9 @@ export function RecordPage({
       className={`flex min-h-0 flex-1 flex-col ${shown === "overview" && quoteOpen ? "short:overflow-y-auto short:[&>*]:shrink-0" : ""}`}
       {...{ [RECORD_PAGE_ATTR]: "" }}
     >
-      <RecordTouch key={String(record.id)} record={record} />
+      <div className={beside}>
+        <RecordTouch key={`touch:${String(record.id)}`} record={record} />
+      </div>
       {/* The summary header (CRM-X4 item 1). It wraps in a narrow card. */}
       <div className="@container flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-4 py-3">
         {statuses.length > 0 && (
@@ -520,7 +527,7 @@ export function RecordPage({
         {imported && <span className="text-[11px] text-muted-foreground">{imported}</span>}
       </div>
 
-      {tags}
+      <div className={beside}>{tags}</div>
 
       {offer && (
         <CallOffer
@@ -558,7 +565,7 @@ export function RecordPage({
             {/* CRX 11a: the place. The gateway adds the key on the flag only. */}
             {hasPlaceKey(record) && (
               <RecordPlace
-                key={String(record.id)}
+                key={`place:${String(record.id)}`}
                 entity={entity}
                 record={record}
                 saving={saving}

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { leaveAccount, resetAccountLeft } from "@/lib/accountLeave";
 
-import { BAD_DISCOUNT, createQuoteStore, FIX_PLACE, GONE, isDirty, LINE_IS_NEW, MAKE_DOUBT, MAKE_LEFT, NO_DATE, NO_RIGHT, OTHER_QUOTE, PRODUCT_GONE, PRODUCT_GONE_TODAY, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT } from "./quoteStore";
+import { BAD_DISCOUNT, createQuoteStore, FIX_PLACE, GONE, isDirty, LINE_IS_NEW, MAKE_DOUBT, MAKE_DOUBT_MIRROR, MAKE_DOUBT_OUT, MAKE_LEFT, NO_DATE, NO_RIGHT, OTHER_QUOTE, PRODUCT_GONE, PRODUCT_GONE_TODAY, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT } from "./quoteStore";
 import { MAKE_UNSURE, MAX_LINES, type ItemLine, type Quote } from "./quotes";
 import type { CatalogProduct } from "./prices";
 
@@ -539,7 +539,7 @@ describe("a press with no clear answer", () => {
     await store.make("INR");
     await store.makeAgain();
     // One sentence, and none that says "it was not made".
-    expect([store.get().making, store.get().makingText]).toEqual(["unsure", status === 408 ? MAKE_UNSURE : MAKE_DOUBT]);
+    expect([store.get().making, store.get().makingText]).toEqual(["unsure", ({ 401: MAKE_DOUBT_OUT, 408: MAKE_UNSURE, 409: MAKE_DOUBT_MIRROR } as Record<number, string>)[status] ?? MAKE_DOUBT]);
     // Also a press of "Make a quote" sends the same key.
     await store.make("INR");
     expect(sent.map((s) => s.body!.idem_key)).toEqual(Array(3).fill(sent[0].body!.idem_key));

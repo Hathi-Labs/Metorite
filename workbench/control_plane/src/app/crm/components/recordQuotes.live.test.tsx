@@ -5,13 +5,13 @@
  * Mutations, run by hand: draw `sumText` with no "Was" on a dirty form, and "old sums do not look
  * current" fails. Drop `holdQuote`, and "asks before the record closes" fails.
  */
-import { MiniEvent, miniDocument } from "@/lib/testing/miniDom";
+import { MiniElement, MiniEvent, miniDocument } from "@/lib/testing/miniDom";
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/components/AccessProvider", () => ({ useAccess: () => ({ access: { email: "asha@example.com" } }) }));
 interface Shown { key?: string; variant?: string; title: string; action?: { label: string; onClick: () => void } }
@@ -29,16 +29,20 @@ vi.mock("@/components/ui/ConfirmDialog", () => ({
       : null,
 }));
 
+vi.mock("./RecordPlaceMap", () => ({ default: () => null }));
 import { UndoProvider } from "@/components/UndoProvider";
 import { leaveAccount, mayLeaveAccount, onAccountAsk, resetAccountLeft, stayInAccount } from "@/lib/accountLeave";
 import { invalidate } from "@/lib/dataCache";
 import { mayLeaveQuote, releaseQuote } from "../lib/quoteGuard";
 import { DELETE_LEFT, FULL, MAKE_UNSURE, SAVE_FOR_SUMS, type Quote } from "../lib/quotes";
-import { MAKE_LEFT, SAVE_UNSURE } from "../lib/quoteStore";
+import { MAKE_LEFT, NO_RIGHT, SAVE_UNSURE } from "../lib/quoteStore";
 import { useQuotesFlag } from "../lib/useCrmMode";
+import type { RecordTab } from "../lib/urlState";
 import { useDealQuotes } from "../lib/useDealQuotes";
 import QuoteEditor from "./QuoteEditor";
 import RecordQuotes from "./RecordQuotes";
+import RecordSheet from "./RecordSheet";
+import RecordTags from "./RecordTags";
 
 const NONE = { name: "", address: "", state_code: "", pin: "", gstin: "" };
 const LINE = {
@@ -63,7 +67,33 @@ let confirm: ReturnType<typeof vi.fn>;
 let deal = 0;
 let id: string;
 
+/** True: the tests run in the whole card of the deal, with each flag of the CRM on. */
+let full = false;
+/** What `page.tsx` gives the card for its flags. The last test of this file reads that page, so no flag is left out. */
+const EVERY_FLAG = { journey: true, tasks: true, map: true, onDelete: () => {}, pipelineName: null };
+const PLACE = { country_code: "IN", state_code: "KA", state_name: "Karnataka", district: "Bengaluru Urban", city: "Whitefield", pin: "560066", lat: 12.97, lng: 77.75, precision: "pin", source: "pin" };
+function Card({ on }: { on: boolean }) {
+  const [tab, setTab] = useState<RecordTab>("overview");
+  const none = () => {};
+  return createElement(RecordSheet, {
+    ...EVERY_FLAG, entity: "deals", id, quotes: on, tab, onTab: setTab, order: ["d0", id, "d999"], onStep: none, onClose: none,
+    record: { id, name: "Showroom", currency: "INR", status_id: "s1", place: PLACE, last_touch: { words: "Call", at: "2027-03-01T00:00:00Z" } },
+    statuses: [], timeline: [], dealContacts: [], saving: false,
+    tags: createElement(RecordTags, { key: `tags:${id}`, entity: "deals", id, all: [], onChanged: none }),
+    onPatch: none, onMoveStatus: none, onLog: none, onToggleTask: none, onConvert: none, onSetPrimary: none, onDetach: none, onOpenContact: none,
+  });
+}
+/** The reads of the other parts of the card. No test here asks for them. */
+function otherRead(url: string): unknown {
+  if (/\/tasks$/.test(url)) return { available: true, rows: [], has_more: false };
+  if (/\/journey/.test(url)) return { lead: null, deal: null, items: [] };
+  if (/\/fields\/|\/tags/.test(url)) return [];
+  return undefined;
+}
 function Host({ on = true }: { on?: boolean }) {
+  return createElement(full ? Card : Alone, { on });
+}
+function Alone({ on }: { on: boolean }) {
   const quotes = useDealQuotes(id, on);
   if (!quotes) return null;
   return quotes.state.openId !== null
@@ -75,7 +105,9 @@ function FlagHost() {
   return createElement(Host, { on: useQuotesFlag() });
 }
 let mode: Reply;
+let said: ReturnType<typeof vi.spyOn>;
 const settle = (ms = 0) => act(async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, ms)); });
+const count = (mark: string) => miniDocument.querySelectorAll(`[${mark}]`).length;
 const text = () => miniDocument.body.textContent;
 const button = (label: string) =>
   miniDocument.querySelectorAll("button").filter((b) => (b.getAttribute("aria-label") ?? b.textContent.trim()) === label).at(-1);
@@ -128,11 +160,17 @@ beforeEach(() => {
   toasts = new Map();
   mode = { status: 200, body: { mode: "native", quotes: true } };
   answer = true;
+  said = vi.spyOn(console, "error");
   confirm = vi.fn(() => answer);
   (window as unknown as { confirm: unknown }).confirm = confirm;
+  const Watch = class { observe() {} disconnect() {} };
+  vi.stubGlobal("ResizeObserver", Watch);
+  vi.stubGlobal("MutationObserver", Watch);
   vi.stubGlobal("getComputedStyle", () => ({ fontSize: "16px" }));
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
+    const other = full && method === "GET" ? otherRead(url) : undefined;
+    if (other !== undefined) return new Response(JSON.stringify(other), { status: 200 });
     sent.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null });
     if (method === "GET" && /\/deals\/[^/]+\/quotes$/.test(url)) return new Response(JSON.stringify({ quotes: list }), { status: 200 });
     const next = url.endsWith("/crm/mode") ? mode : script.shift();
@@ -142,17 +180,26 @@ beforeEach(() => {
   });
 });
 afterEach(async () => {
+  // Two parts of the card with one key: React keeps old copies of one of them on the screen.
+  const clash = said.mock.calls.filter((c: unknown[]) => String(c[0]).includes("same key"));
+  said.mockRestore();
   await act(async () => root.unmount());
   releaseQuote();
   resetAccountLeft();
   invalidate("crm:");
   vi.unstubAllGlobals();
+  expect(clash).toEqual([]);
+});
+
+describe.each([["alone", false], ["in the card of the deal, with every flag on", true]])("the quotes %s", (_, whole) => {
+beforeEach(() => {
+  full = whole;
 });
 
 it("draws nothing and sends nothing off the flag", async () => {
   await draw(false);
   await settle();
-  expect(text()).toBe("");
+  expect(full ? count("data-record-quotes") : text()).toEqual(full ? 0 : "");
   expect(sent).toEqual([]);
 });
 
@@ -288,19 +335,6 @@ it("keeps the focus in the save bar after a save, and says the result", async ()
   expect(mark().querySelector('[role="status"]')!.textContent).toBe("Saved ✓");
 });
 
-it("in a low window the form and its save bar share one scroller", () => {
-  const read = (name: string) => readFileSync(join(__dirname, name), "utf-8");
-  expect(read("../../globals.css")).toContain("@custom-variant short (@media (max-height: 640px));");
-  expect(read("RecordSheet.tsx")).toContain('shown === "overview" && quoteOpen ? "short:overflow-y-auto short:[&>*]:shrink-0"');
-  const editor = read("QuoteEditor.tsx");
-  expect(editor).toContain("flex min-h-0 flex-1 flex-col short:flex-none");
-  expect(editor).toContain("overflow-y-auto px-4 py-3 short:flex-none short:overflow-visible");
-  expect(editor).toContain("pb-askbar shrink-0 short:pb-3!");
-  // 24 px at each density. A rem gives 21 px at compact.
-  expect(editor).toContain('const ACT = "min-h-[24px]');
-  expect(editor.match(/className=\{ACT\}/g)).toHaveLength(2);
-});
-
 it("moves a line with the keys, keeps the focus on it, and says it", async () => {
   await openQuote();
   await press("Move Kite printer down");
@@ -310,6 +344,35 @@ it("moves a line with the keys, keeps the focus on it, and says it", async () =>
   // The last place turns "down" off, so the focus goes to "up".
   expect(miniDocument.activeElement.getAttribute("aria-label")).toBe("Move Kite printer up");
   expect(miniDocument.querySelectorAll('[role="status"]').map((s) => s.textContent).join()).toContain("Moved to line 2 of 2.");
+});
+
+it("brings the words of a refused save into view, and leaves the focus in the field", async () => {
+  await openQuote();
+  await type("Quantity of Kite printer, in NOS", "4");
+  // The words in the bar at the moment of the scroll: a scroll before they come shows too little.
+  const seen: string[] = [];
+  const scroll = vi.spyOn(MiniElement.prototype, "scrollIntoView").mockImplementation(function (this: MiniElement) {
+    seen.push(this.querySelector("[data-save-mark]")!.textContent);
+  });
+  script.push({ status: 403, body: {} });
+  const typing = field("Quantity of Kite printer, in NOS");
+  await act(async () => { button("Save quote")!.press(); typing.focus(); });
+  await settle();
+  scroll.mockRestore();
+  expect(seen).toEqual([expect.stringContaining(NO_RIGHT)]);
+  expect(miniDocument.activeElement).toBe(typing);
+});
+
+it("brings the box of a 409 into view again, after the room above the Ask bar came", async () => {
+  await openQuote();
+  await type("Quantity of Kite printer, in NOS", "4");
+  const seen: MiniElement[] = [];
+  const scroll = vi.spyOn(MiniElement.prototype, "scrollIntoView").mockImplementation(function (this: MiniElement) { seen.push(this); });
+  script.push({ status: 409, body: { detail: { code: "quote_changed", message: "x", field: null } } }, { status: 200, body: quote({ updated_by: "ravi@example.com", updated_at: "2027-03-10T11:00:00+00:00", lines: [{ ...LINE, qty: "9" }] }) });
+  await press("Save quote");
+  await settle(80);
+  scroll.mockRestore();
+  expect(seen.map((e) => e.hasAttribute("data-quote-conflict"))).toEqual([true]);
 });
 
 it("removes a line with an Undo", async () => {
@@ -400,7 +463,7 @@ it.each<[string, Reply]>([
   expect(reloadAsks()).toBe(false);
   // With no quote open, nothing is at risk, so the section goes as the flag says.
   await press("All quotes");
-  expect(text()).toBe("");
+  expect(full ? count("data-record-quotes") : text()).toEqual(full ? 0 : "");
 });
 
 it("keeps a new quote with no clear answer through a failed read of the mode", async () => {
@@ -480,6 +543,55 @@ it("each act that ends the account asks first", () => {
   expect(acts.filter((l) => !l.includes("if (mayLeaveAccount())")).map((l) => l.trim())).toEqual(["if (others.length === 0) await signOutAll();"]);
   expect(src).toMatch(/const signOut = async \(\) => \{\s*if \(!mayLeaveAccount\(\)\) return;/);
   expect(src).toMatch(/const pick = async [^]{0,200}if \(!mayLeaveAccount\(\)\) return;/);
+});
+
+});
+
+it("draws each part of the card once, through a quote, the tabs and the next deal", async () => {
+  full = true;
+  const parts = ["data-record-place", "data-record-quotes", "data-record-tasks"];
+  await openQuote();
+  expect(count("data-record-place")).toBe(0);
+  for (let n = 0; n < 3; n++) {
+    await press("All quotes");
+    expect(parts.map(count)).toEqual([1, 1, 1]);
+    script.push({ status: 200, body: quote() });
+    await act(async () => miniDocument.querySelector('[data-quote-row="q1"]')!.press());
+    await settle();
+  }
+  await press("All quotes");
+  await press("Timeline");
+  expect(parts.map(count)).toEqual([0, 0, 0]);
+  await press("Overview");
+  await nextDeal();
+  expect(parts.map(count)).toEqual([1, 1, 1]);
+});
+
+it("the card of these tests has each flag that the page gives it", () => {
+  const src = readFileSync(join(__dirname, "../page.tsx"), "utf-8");
+  const at = src.indexOf("<RecordSheet");
+  const card = src.slice(at, src.indexOf("</SidePanelMotion>", at));
+  // A prop whose value reads a flag, or the state of one.
+  const flagged = [...card.matchAll(/^ {12}(\w+)=\{([^]*?)\n(?= {12}\S| {10}\S)/gm)].filter((m) => /\w+Flag\b|tags\.on/.test(m[2])).map((m) => m[1]);
+  expect(flagged.filter((p) => p !== "onMoveStatus").sort()).toEqual(["journey", "map", "onDelete", "quotes", "tags", "tasks"]);
+});
+
+it("in a low window the form and its save bar share one scroller", () => {
+  const read = (name: string) => readFileSync(join(__dirname, name), "utf-8");
+  // The limits are measured, with each flag of the CRM on: `crm_complete.md`, "10g-2, as built".
+  const variant = read("../../globals.css").split("@custom-variant short {")[1].split("\n}\n")[0];
+  expect(variant.match(/max-height: \d+px/g)).toEqual(["max-height: 580px", "max-height: 840px"]);
+  expect(variant).toContain("[data-crm-record-page]:has([data-quote-conflict]) *");
+  expect(read("QuoteEditor.tsx")).toContain("data-quote-conflict=");
+  expect(read("RecordSheet.tsx")).toContain('quoteOpen ? "contents [@media(max-height:740px)]:hidden" : "contents"');
+  expect(read("RecordSheet.tsx")).toContain('shown === "overview" && quoteOpen ? "short:overflow-y-auto short:[&>*]:shrink-0"');
+  const editor = read("QuoteEditor.tsx");
+  expect(editor).toContain("flex min-h-0 flex-1 flex-col short:flex-none");
+  expect(editor).toContain("overflow-y-auto px-4 py-3 short:flex-none short:overflow-visible");
+  expect(editor).toContain("pb-askbar shrink-0 scroll-mb-[var(--askbar-extra,0px)] short:pb-3!");
+  // 24 px at each density. A rem gives 21 px at compact.
+  expect(editor).toContain('const ACT = "min-h-[24px]');
+  expect(editor.match(/className=\{ACT\}/g)).toHaveLength(2);
 });
 
 it("each caller of a sign-out or an account change asks first, or has no app page behind it", () => {
