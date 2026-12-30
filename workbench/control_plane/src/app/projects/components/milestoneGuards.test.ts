@@ -44,12 +44,12 @@ const view: MilestoneView = {
   move: async () => true,
 };
 
-function board(groupBy: "status" | "milestone", key: string, lanes: "none" | "milestone") {
+function board(groupBy: "status" | "milestone", key: string, lanes: "none" | "milestone", more = false) {
   const noop = () => {};
   return renderToStaticMarkup(
     createElement(
       MilestoneViewProvider,
-      { value: view },
+      { value: { ...view, more } },
       createElement(TaskBoard, {
         groups: [{ key, label: "Group", tasks: [card] }],
         groupBy,
@@ -129,5 +129,13 @@ describe("a group count while more tasks can load", () => {
   it("is a plain count when every task is loaded", () => {
     expect(draw(false)).not.toContain("80+");
     expect(draw(false)).toContain("80 tasks in Handover");
+  });
+});
+
+describe("the count of a milestone column while more tasks can load", () => {
+  it("is short, and says so with a plus", () => {
+    expect(board("milestone", "m", "none", true)).toContain(">1+<");
+    expect(board("milestone", "m", "none")).not.toContain(">1+<");
+    expect(board("status", "s1", "none", true)).not.toContain(">1+<");
   });
 });

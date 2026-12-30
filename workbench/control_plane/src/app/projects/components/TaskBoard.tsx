@@ -561,12 +561,11 @@ export function TaskBoard({
   const headOf = (key: string) => milestoneView.heads.find((h) => h.id === key);
   /** True while a count of a milestone group is of the loaded rows only. */
   const short = groupBy === "milestone" && Boolean(milestoneView.more);
-  // #918: the server's count of the column, where it gives one.
-  const countOf = (column: { key: string; tasks: readonly unknown[] }) => {
-    const n = columnTotals?.get(column.key);
-    if (n !== undefined) return n;
-    return short ? `${column.tasks.length}+` : column.tasks.length;
-  };
+  /** "80+" in place of the count, where the server gives none and more can load. */
+  const shortCount = (column: { key: string; tasks: readonly unknown[] }) =>
+    short && columnTotals?.get(column.key) === undefined
+      ? { count: `${column.tasks.length}+` }
+      : {};
 
   /**
    * WS-27ad — a drop lands where it was aimed.
@@ -1440,7 +1439,8 @@ export function TaskBoard({
                 accent: columnAccents[columnIndex],
                 title: column.label,
                 // #918: the server's count of the lane, not the rows held.
-                count: countOf(column),
+                count: columnTotals?.get(column.key) ?? column.tasks.length,
+                ...shortCount(column),
                 countTitle: columnCountTitle(column.tasks, column.label),
                 icon: column.milestone ? "Diamond" : undefined,
               }}
@@ -1490,7 +1490,8 @@ export function TaskBoard({
                   header={{
                     accent: columnAccents[columnIndex],
                     title: column.label,
-                    count: countOf(column),
+                    count: columnTotals?.get(column.key) ?? column.tasks.length,
+                    ...shortCount(column),
                     countTitle: columnCountTitle(column.tasks, column.label),
                     icon: column.milestone ? "Diamond" : undefined,
                   }}
