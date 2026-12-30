@@ -37,7 +37,6 @@ from acb_skills.untrusted import MARKER_LINE_RE
 from acb_skills.write_artifact import artifact_context_scope, bind_artifact_context
 from gateway.routes.studio.actions import NOT_FOUND
 from gateway.routes.studio.actions import router as studio_router
-from gateway.studio import data_backups
 
 MEMBER = "jane@acme.test"
 PID, BID, OLD = (str(uuid.uuid4()) for _ in range(3))
@@ -127,10 +126,14 @@ class Card:
     def __init__(self) -> None:
         self.answer: Any = True
         self.open = True
+        #: What happens while the card is open.
+        self.then: Any = None
         self.shown: list[dict[str, Any]] = []
 
     async def __call__(self, title, detail="", context="", *rest, **kw):
         self.shown.append({"title": title, "detail": detail, "context": str(context), **kw})
+        if self.then is not None:
+            self.then()
         return self.answer
 
 
@@ -371,11 +374,8 @@ def _started(state: str = "ready", **over: Any) -> tuple[int, Any]:
 def _exports(n: int, **over: Any) -> list[dict[str, Any]]:
     """*n* unused exports, newest first. The oldest one holds 1 record."""
     return [_backup(str(uuid.uuid4()), reason="export", used=False, created_at=f"2026-12-{28 - i}T08:05:00+00:00",
-                    counts={"record": n - i, "file": 0}, **over) for i in range(n)]
-
-
-def test_the_tool_knows_the_count_of_the_store() -> None:
-    assert st.KEEP_BACKUPS == data_backups.KEEP_UNUSED
+                    counts={"record": n - i, "file": 0}, ends_next=i >= 4,
+                    **{"expires_at": "2099-01-21T08:05:00+00:00", **over}) for i in range(n)]
 
 
 async def test_a_make_that_ends_nothing_starts_at_once(gw, card) -> None:
@@ -411,12 +411,48 @@ async def test_a_make_with_no_approval_makes_nothing(gw, card, answer, channel, 
     assert st._BKP_KEPT["make"] in out["errors"][0]["message"]
 
 
-@pytest.mark.parametrize("over", [{"used": True}, {"reason": "before_restore"}, {"expires_at": None},
-                                  {"prepared_version": 9}, {"state": "failed"}])
-async def test_a_backup_that_the_store_keeps_is_not_counted(gw, card, over) -> None:
+async def test_a_yes_is_for_the_backups_that_the_card_named_only(gw, card) -> None:
+    """Another copy ended the named one while the card was open. Mutation: drop the second read -> red."""
+    gw.rows = _exports(5)
+
+    def behind() -> None:
+        gw.rows.pop()
+        gw.rows[-1]["ends_next"] = True
+        gw.rows.insert(0, _backup(str(uuid.uuid4()), reason="export", ends_next=False))
+
+    card.then = behind
+    out = await _call("make", "")
+    assert out["ok"] is False and out["errors"][0]["message"] == st._BKP_ENDS_MOVED and gw.writes() == [], out
+
+
+async def test_a_copy_that_ends_behind_the_card_starts_no_other(gw, card, monkeypatch) -> None:
+    """The card named nothing, because a copy ran. It ended, so a new start would end a backup."""
+    async def held(ctx=None) -> bool:
+        return True
+
+    monkeypatch.setattr(egress, "write_must_show_card", held)
+    gw.rows = [_backup(BID, reason="export", state="running", counts={}), *_exports(5)]
+    card.then = lambda: gw.rows[0].update(state="ready")
+    out = await _call("make", "")
+    assert st._BKP_WHY_OLD not in card.shown[0]["context"] and gw.writes() == []
+    assert out["errors"][0]["message"] == st._BKP_ENDS_MOVED
+
+
+async def test_a_named_backup_that_went_already_does_not_stop_the_make(gw, card) -> None:
     gw.rows, gw.answers = _exports(5), [_started()]
-    gw.rows[2].update(over)
-    assert (await _call("make", ""))["ok"] is True and card.shown == []
+    card.then = lambda: gw.rows.pop()
+    out = await _call("make", "")
+    assert out["ok"] is True and "replaced" not in out, out
+
+
+async def test_a_backup_that_expired_by_itself_was_not_replaced(gw, card) -> None:
+    gw.rows, gw.answers = _exports(2, expires_at="2026-01-01T00:00:00+00:00"), [_started()]
+    gw.on_write = lambda: gw.rows.pop()
+    assert "replaced" not in await _call("make", "")
+
+
+def test_an_answer_with_no_ready_copy_says_that_a_backup_can_go() -> None:
+    assert "replace an older" in st._BKP_COPIES and "replace an older" in st._BKP_MAYBE["make"]
 
 
 async def test_a_chat_that_read_outside_mail_asks_before_a_make(gw, card, monkeypatch) -> None:
@@ -621,6 +657,9 @@ async def test_a_bad_call_sends_nothing(gw, card, kw) -> None:
     ("back up my claims app", True), ("make a backup of the leave app", True),
     ("back up the records of my claims app first", True), ("back up my photos app", False),
     ("the traffic can back up near the app office", False),
+    ("backup my claims app", True), ("back my claims app up", True),
+    ("back up all the records in my claims app", True), ("scroll back up the app", False),
+    ("go back up the app list", False),
     ("bring back the records that the agent deleted from my claims app", True),
     ("restore the backup I made yesterday for my claims app", True),
     ("my phone app backup", False), ("recover deleted files from my Photos app", False),

@@ -216,7 +216,7 @@ Note: `config.json` names the app `workflows` because the `/studio` pane is not 
 ## The data backups of an app
 
 - `studio_backups` is in the tool pack `studio-history` too. It lists the backups of the records and the files of an app of the member. It makes one, restores one or deletes one, and it reads a prepared version.
-- A make changes no app and no record. It shows one card when it ends an older backup, because an app keeps five unused backups.
+- A make changes no app and no record. It shows one card when it would end an older backup, because an app keeps few unused backups. A chat that read outside mail shows the card too.
 - A restore and a delete show one card in every chat. A restore changes the live app for everyone who uses it.
 - When a restore or a copy still runs, list the backups. Never start a second one.
 - It never publishes a prepared version. The member presses Publish in Studio.

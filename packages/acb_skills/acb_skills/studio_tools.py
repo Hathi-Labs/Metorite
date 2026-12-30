@@ -16105,7 +16105,8 @@ async def studio_revisions(
 # prepared version behind ``STUDIO_DATA_MIGRATE_ORGS`` too.
 #
 # * ``make`` (S5b) starts at once in a clear chat, because it changes no app and no record. An app
-#   keeps :data:`KEEP_BACKUPS` unused backups, so a make that ends the oldest one shows a card first.
+#   keeps few unused backups. The list route says which ones a new backup ends (``ends_next``), and
+#   then a card names them first. After the yes, the tool reads them again: other ones start nothing.
 # * ``restore`` and ``delete`` ALWAYS show ONE card (:func:`_decide`), in a clear chat too.
 #   Each value on it is of the read of this call, never text of the model.
 # * The restore card names each role that reads a sensitive field again, each lower level and
@@ -16121,8 +16122,6 @@ async def studio_revisions(
 # Fences: ``tests/unit/test_studio_backup_tool.py`` and its R8 twin.
 
 BACKUP_ACTS = ("list", "make", "restore", "delete", "prepared")
-#: The unused backups that one app keeps, as ``data_backups.KEEP_UNUSED`` of the gateway.
-KEEP_BACKUPS = 5
 #: The most characters of the framed text of one answer.
 MAX_BACKUP_CHARS = 10_000
 #: How long one call reads a restore or a copy that still runs, and the wait between two reads.
@@ -16145,9 +16144,9 @@ _BKP_NO_RESTORE = ("This backup cannot be restored here. It has no published ver
                    "or the restore is not open for this organization. Nothing changed.")
 _BKP_MAYBE = {"restore": "The restore may have worked. List the backups before you try again.",
               "delete": "The delete may have worked. List the backups before you try again.",
-              "make": "The backup may have started. List the backups before you try again."}
+              "make": "The backup may have started, and it can replace an older one. List the backups before you try again."}
 _BKP_COPIES = ("The copy still runs. List the backups in a minute. The backup is good only when its state "
-               "is ready. Do not start another one.")
+               "is ready. It can still replace an older backup. Do not start another one.")
 _BKP_JOINED = ("A copy of this app ran already, so this is that backup. A change made after it started may "
                "not be in it.")
 _BKP_MADE = "The backup is ready. The app and its data did not change."
@@ -16156,7 +16155,9 @@ _BKP_TOO_LARGE = ("There is no room for this backup, so none was made. The membe
                   "of one of the apps of the organization, and then try again.")
 _BKP_FAILED = "The copy did not finish, so there is no new backup. The app and its data did not change. Try again."
 _BKP_ENDS_OLD = "This ends the backup made {when} for good. It holds {holds}."
-_BKP_WHY_OLD = f"An app keeps {KEEP_BACKUPS} unused backups, so a new one replaces the oldest."
+_BKP_WHY_OLD = "An app keeps only a few unused backups, so a new one replaces the oldest."
+_BKP_ENDS_MOVED = ("The backups of the app changed while the card was open, so another backup would go. No backup "
+                   "was made. Call again for a new card.")
 _BKP_UNSURE_OLD = "A new backup can replace an older one. List the backups to see which ones are left."
 _BKP_RUNS = ("The restore still runs. List the backups in a minute. When the newest one, made "
              "before a restore, is ready, the restore is done. Do not start it again.")
@@ -16417,13 +16418,19 @@ async def _bkp_rows(pid: str) -> list[dict[str, Any]] | dict[str, Any]:
 
 
 def _bkp_ends(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The backups that a new one ends, by the count rule of ``data_backups._UNUSED_SQL``. *rows* come
-    newest first. A copy that runs already is the answer of a start, so then nothing ends."""
+    """The backups that a new one ends, as the server says it (``ends_next``). A copy that runs
+    already is the answer of a start, so then nothing ends."""
     if any(r.get("state") == "running" for r in rows):
         return []
-    unused = [r for r in rows if r.get("state") == "ready" and r.get("reason") == "export"
-              and r.get("used") is not True and r.get("prepared_version") is None and r.get("expires_at")]
-    return unused[KEEP_BACKUPS - 1:]
+    return [r for r in rows if r.get("ends_next") is True]
+
+
+def _bkp_expired(row: dict[str, Any]) -> bool:
+    """True when the backup reached its own end, so no new backup replaced it."""
+    from datetime import UTC, datetime
+
+    end = _at(row.get("expires_at"))
+    return end is not None and end.tzinfo is not None and end <= datetime.now(UTC)
 
 
 async def _bkp_make_card(pid: str, ends: list[dict[str, Any]]) -> tuple[str, dict[str, Any] | None]:
@@ -16464,6 +16471,12 @@ async def _bkp_make(pid: str) -> dict[str, Any]:
         said["decision"], ended = await _bkp_make_card(pid, ends)
         if ended is not None:
             return ended
+        # The card can stay open for an hour. The yes is for the backups that it named, and no other.
+        named, before = {r["backup_id"] for r in ends}, await _bkp_rows(pid)
+        if isinstance(before, dict):
+            return {**before, **said}
+        if not {r["backup_id"] for r in _bkp_ends(before)} <= named:
+            return _refusal(_BKP_ENDS_MOVED, **said)
     try:
         reply = await _send("POST", f"/studio/packages/{pid}/backups", None, "backup", _BKP_MAYBE["make"],
                             timeout=60.0, via=ACTOR_VIA)
@@ -16496,7 +16509,7 @@ async def _bkp_make(pid: str) -> dict[str, Any]:
                  _BKP_TOO_LARGE if row.get("failure") == "too_large" else _BKP_FAILED)
         return _refusal(words, backup_id=bid, state="failed" if failed else "unknown", **said)
     # The storage limit of the organization can end an older backup too, and no card can know that
-    # before the copy. So the answer always says what went.
+    # before the copy. So a ready answer says what went, and each other answer says that one can go.
     try:
         after = await _bkp_rows(pid)
     except _Refused:
@@ -16504,7 +16517,8 @@ async def _bkp_make(pid: str) -> dict[str, Any]:
     left = {r["backup_id"] for r in after} if isinstance(after, list) else None
     went = [] if left is None else [
         {"made_at": _rev_when(r.get("created_at")), "holds": _bkp_counts(r)}
-        for r in before if r.get("state") == "ready" and r["backup_id"] not in left]
+        for r in before if r.get("state") == "ready" and r.get("reason") == "export"
+        and r["backup_id"] not in left and not _bkp_expired(r)]
     notes = [_BKP_MADE, *([_BKP_JOINED] if joined else []),
              *([_BKP_UNPUBLISHED] if _version_no(row.get("app_version")) is None else []),
              *([_BKP_UNSURE_OLD] if left is None else [])]
@@ -16624,8 +16638,8 @@ async def studio_backups(package_id: str, act: str = "list", backup_id: str = ""
 
     A backup holds the records and the files of the app. act list gives each
     one, newest first: the id, the time, the counts and the expiry. act make
-    copies the data of now and needs no backup_id. It shows a card only when
-    it ends an older backup. act
+    copies the data of now and needs no backup_id. It shows a card when it
+    would end an older backup. act
     restore puts the LIVE app back to backup_id, for everyone who uses it. act
     delete ends one backup. Both always show ONE card and wait. The decision is
     approved, revised, stopped or no_card, and only approved changes

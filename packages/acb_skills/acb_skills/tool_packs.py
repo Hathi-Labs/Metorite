@@ -2289,7 +2289,7 @@ SAVED VERSIONS.
 - A version never changes the live app. The member publishes to make the draft live.
 BACKUPS.
 - List first. Say the time, what it holds and when it expires. Take the backup id from the list only, and never say an id to the member.
-- act make copies the data of now. Send no backup id and do not ask in words first. When it would end an older backup, it shows ONE card. Say what replaced names. Only state ready is a backup.
+- act make copies the data of now. Send no backup id and do not ask in words first. When it would end an older backup, or the chat read outside mail, it shows ONE card. Say what replaced names. Only state ready is a backup.
 - act restore changes the LIVE app at once, for everyone who uses it. act delete ends the backup for good. Each shows ONE card, in every chat. Do not ask in words first.
 - Only approved changes something. For revised, stopped or no_card, say that nothing changed.
 - After a restore, say the new version number, how many newer records went, and each line of the changes. Say that the backup made before it can undo it.
@@ -2379,7 +2379,9 @@ _APP_BACKUPS = re.compile(
     r"|\b(?:restore|recover|bring\s+back|get\s+back|undo)\s+(?:the\s+|my\s+|all\s+)?(?:old\s+|deleted\s+|lost\s+)?"
     r"(?:data|records|files)\s+" + _WHO_DID + r"(?:of|in|from)\s+" + _BACKUP_APP
     + r"|\bundo\s+(?:the|my|that)\s+(?:last\s+)?restore\s+(?:of|in)\s+" + _BACKUP_APP
-    + r"|\bback\s+up\s+(?:(?:the\s+|all\s+)?(?:data|records|files)\s+(?:of|in|from)\s+)?" + _BACKUP_APP
+    + r"|(?<!scroll )(?<!roll )(?<!go )\bback[\s-]?up\s+(?:(?:all\s+)?(?:the\s+)?(?:data|records|files)\s+"
+    r"(?:of|in|from)\s+)?" + _BACKUP_APP
+    + r"|\bback\s+" + _BACKUP_APP + r"\s+up\b"
 )
 #: The words of the ``studio-history`` pack (BRAIN-4a). Each one holds "app". A bare "version",
 #: "draft", "restore" or "undo" is out: a mail, a contract, a page and a task use them too. A phrase
