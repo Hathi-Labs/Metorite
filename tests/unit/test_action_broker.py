@@ -385,10 +385,10 @@ def test_read_pending_is_bounded_and_the_longest_wait_first(_fake_db):
     from action_broker import read_pending
 
     _fake_db.select_rows = [_pending_row()]
-    assert len(read_pending(500)) == 1
+    assert len(read_pending(9000)) == 1
     sql, params = next((s, p) for s, p in _fake_db.executed if "pending_actions" in s)
     assert "ORDER BY created_at ASC, id LIMIT :limit" in " ".join(sql.split())
-    assert params == {"limit": 50}
+    assert params == {"limit": 500}
     assert _fake_db.tenants == [_ORG]
 
 

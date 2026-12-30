@@ -420,6 +420,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         _log.warning("gateway.team_chats_sweep_skipped", error=str(exc))
 
+    # FO-71b part 4: Mira answers a tag in a linked WhatsApp group. It reads
+    # TEAM_CHATS_REPLY_ORGS on each look, so a flip needs no restart.
+    try:
+        from gateway.routes.team_chats.tag_run import start_tags
+        await start_tags()
+    except Exception as exc:
+        _log.warning("gateway.team_chats_tags_skipped", error=str(exc))
+
     # WS-WB WB-5b: the consumer of the WhatsApp hand-over (whatsapp_bots.md
     # §14.3). Every 5 s it binds each org of WHATSAPP_BOTS_ORGS in turn. With
     # the flag empty, a pass reads nothing.
@@ -1005,6 +1013,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         from gateway.routes.team_chats.sweep import stop_sweep as stop_team_chats_sweep
         await stop_team_chats_sweep()
+    except Exception:
+        pass
+
+    try:
+        from gateway.routes.team_chats.tag_run import stop_tags
+        await stop_tags()
     except Exception:
         pass
 
@@ -2733,6 +2747,16 @@ try:
     app.include_router(_settings_router)
 except Exception:  # pragma: no cover
     pass
+
+try:
+    # OI-6a — the company details that a quote prints, for an admin. Each route
+    # answers 404 while ORG_DOCUMENT_DETAILS_ORGS does not hold the org. A failed
+    # import gives the same 404, so test_org_document_details.py reads the mount.
+    from gateway.routes.document_details import router as _document_details_router
+
+    app.include_router(_document_details_router)
+except Exception as exc:  # pragma: no cover
+    _log.warning("gateway.document_details.mount_failed", error=type(exc).__name__)
 
 try:
     # CP-2g — the operator door: tenant-plane organization purge, called only

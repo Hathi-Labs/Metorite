@@ -744,6 +744,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # GitHub issues of an org and close them. A tenant must not open it for
     # another org, so only the owner writes it.
     "GITHUB_WRITEBACK_ORGS",
+    # WS-59 NDG-3: ITEM_CHAT_ORGS makes a chat for an item of a member of an
+    # org, so only the owner writes it.
+    "ITEM_CHAT_ORGS",
     # WS-AP AP-1a: WAITING_ORGS opens the list of what waits on a member for
     # an org. The list reads held writes, chat questions, app requests and
     # decisions, so only the owner writes it.
@@ -759,6 +762,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # The report shows the counts of each member to the admins, so only the
     # owner writes it.
     "MEMBER_USAGE_ORGS",
+    # OI-6a: ORG_DOCUMENT_DETAILS_ORGS opens the company details form of an org.
+    # The form holds the bank account of the company, so a tenant must not open
+    # it for another org.
+    "ORG_DOCUMENT_DETAILS_ORGS",
     # WS-MCP SW-102: AGENT_MAP_ORGS opens the map read of the agent runs for
     # an org. The map reads the runs of the org, so only the owner writes it.
     "AGENT_MAP_ORGS",
