@@ -547,11 +547,13 @@ export function noteService({ exit = () => process.exit(0), start = procStart, a
   const file = pidOf(launcher);
   born = '';
   let next = 0;
+  let saveAt = 0;
   let saved = '';
   const save = () => {
     const text = `${process.pid}\n${born}`;
-    if (text === saved) return;
-    try { writeFileAtomic(file, text); saved = text; } catch { /* disk: the watcher goes on, and the next look tries again */ }
+    if (text === saved || performance.now() < saveAt) return;
+    // A save that fails tries for half a second and stops the sync, so the next one waits as long as the question below.
+    try { writeFileAtomic(file, text); saved = text; } catch { saveAt = performance.now() + askMs; }
   };
   const look = () => {
     if (!fs.existsSync(launcher)) { drop(file); exit(); return; }
