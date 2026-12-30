@@ -1298,19 +1298,27 @@ def _record_fields(cv: _RecordCanvas, c: dict[str, str], pairs: list[tuple[str, 
 
 
 class _Grid:
-    """The columns of one table on a canvas: widths, header and rows."""
+    """The columns of one table on a canvas: widths, header and rows.
+
+    *fit* is a table of a report or a deck: its widths follow the content, a
+    number sits right, a row stays on one page, and many columns take a smaller
+    type. A record PDF keeps equal columns, so it needs no more pages than
+    before and its page cap holds for the same record."""
 
     def __init__(self, cv: _RecordCanvas, c: dict[str, str], columns: list[str],
-                 rows: list[list[str]], *, small: bool = False) -> None:
+                 rows: list[list[str]], *, fit: bool = False) -> None:
         from acb_skills.whatsapp_render import _is_numberish
 
-        if small and len(columns) > 8:
+        if fit and len(columns) > 8:
             cv.SIZE, cv.LEAD = min(cv.SIZE, 7.5), min(cv.LEAD, 10.0)
-        self.cv, self.c = cv, c
-        self.numeric = [bool(rows) and all(not r[j] or _is_numberish(r[j]) for r in rows)
+        self.cv, self.c, self.fit = cv, c, fit
+        #: The space between a cell text and the next column.
+        self.pad = 8 if fit else 6
+        self.numeric = [fit and bool(rows) and all(not r[j] or _is_numberish(r[j]) for r in rows)
                         for j in range(len(columns))]
-        self.widths = _column_widths(cv, columns, rows, self.numeric,
-                                     cv.width - 2 * cv.MARGIN)
+        avail = cv.width - 2 * cv.MARGIN
+        self.widths = (_column_widths(cv, columns, rows, self.numeric, avail) if fit
+                       else [avail / len(columns)] * len(columns))
         self.lefts = [cv.MARGIN + sum(self.widths[:j]) for j in range(len(columns))]
         self.heads = self.cells(columns, bold=True)
         self.head_h = cv.LEAD * max(len(h) for h in self.heads) + 6
@@ -1318,7 +1326,7 @@ class _Grid:
         self.repeat = self.head_h <= (cv.bottom - cv.MARGIN) / 3
 
     def cells(self, row: list[str], *, bold: bool = False) -> list[list[str]]:
-        return [self.cv.wrap(cell, max(self.widths[k] - 8, 4.0), bold=bold)
+        return [self.cv.wrap(cell, max(self.widths[k] - self.pad, 4.0), bold=bold)
                 for k, cell in enumerate(row)]
 
     def line(self, cells: list[list[str]], i: int, *, bold: bool = False) -> None:
@@ -1328,7 +1336,7 @@ class _Grid:
             if i < len(cell):
                 x = self.lefts[k]
                 if self.numeric[k]:
-                    x += max(self.widths[k] - 8 - cv.length(cell[i], bold=bold), 0.0)
+                    x += max(self.widths[k] - self.pad - cv.length(cell[i], bold=bold), 0.0)
                 cv.text(x, cv.y, cell[i], self.c["fg"], bold=bold)
 
     def rule(self, colour: str, thick: float) -> None:
@@ -1366,7 +1374,7 @@ class _Grid:
         # all, and two lines stay free for the line that says so.
         if limit and cv.full() and cv.y + cv.LEAD * (lines + 2) > cv.bottom:
             return False
-        if cv.y + cv.LEAD * lines > cv.bottom and cv.LEAD * lines <= room:
+        if self.fit and cv.y + cv.LEAD * lines > cv.bottom and cv.LEAD * lines <= room:
             self.turn()
         for i in range(lines):
             if cv.y + cv.LEAD > cv.bottom:
@@ -1402,9 +1410,8 @@ def _record_table(cv: _RecordCanvas, c: dict[str, str], columns: list[str],
     A long text wraps and its row grows. A row that fits one page stays whole,
     and the header repeats on each page. Returns the count of rows drawn:
     with *limit*, the table stops before the size limit of the document."""
-    # A report or a deck table of many columns takes a smaller type. A record
-    # PDF (no *limit*) keeps its own, and its page cap with it.
-    grid = _Grid(cv, c, columns, rows, small=limit)
+    # A report or a deck table has a limit. A record PDF has none.
+    grid = _Grid(cv, c, columns, rows, fit=limit)
     cv.y += 12
     if limit and (cv.spent() or (cv.full() and cv.y + grid.head_h + cv.LEAD > cv.bottom)):
         return 0
