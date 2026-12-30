@@ -1305,6 +1305,7 @@ could reach on WhatsApp.
 | `reach/loop.py` | The WhatsApp loop: the brief, the interrupts and the requests |
 | `reach/routes.py` | `POST /reach/brief`, `GET /reach/preview` and `POST /reach/tell-me` |
 | `reach/requests.py` `reach_status` | The WhatsApp choice of an email rule and of a workflow step |
+| `routes/shell/open_item.py` | `POST /shell/feed/open-item` (WN-4). It reads `REACH_ORGS` only, and it sends nothing. It opens an item only from a message that Reach planned for the same member |
 
 Web push reads `WEB_PUSH_ENABLED`, `CALENDAR_REMINDERS`, `DUE_PUSH_ORGS`,
 `PUSH_INTERRUPTS_ORGS` and `TEAM_CHATS_DAY_PUSH_ORGS`. It reads only the number `REACH_DAILY_CAP` from Reach.
