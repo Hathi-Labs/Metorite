@@ -137,7 +137,7 @@ class Found:
 
 def chat_rules(org: str | None, manifest: Any) -> str:
     """The rules that go to the chat with each record of the app of *manifest*, or "" (BRAIN-1
-    point 12, task 6984). ``studio_record_list`` gives them with a read, behind the same flag,
+    point 13, task 6984). ``studio_record_list`` gives them with a read, behind the same flag,
     ``STUDIO_APP_INDEX_ORGS``. A hit holds text fields of a record, so it carries them too."""
     return skill_rules(manifest) if app_index_on(org) else ""
 
