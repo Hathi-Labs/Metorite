@@ -41,6 +41,7 @@ export function useDraft(
   const running = useRef(false);
   const again = useRef(false);
   const left = useRef(false);
+  const run = useRef<Promise<void>>(Promise.resolve());
   const now = useRef({ saved, send, onLost });
   useEffect(() => {
     now.current = { saved, send, onLost };
@@ -55,11 +56,7 @@ export function useDraft(
     setError(message);
   }, []);
 
-  const commit = useCallback(async () => {
-    if (running.current) {
-      again.current = true;
-      return;
-    }
+  const sendAll = useCallback(async () => {
     running.current = true;
     setSaving(true);
     let server = now.current.saved;
@@ -98,6 +95,23 @@ export function useDraft(
     }
   }, [put, fail]);
 
+  /** The save that runs, or a new one. It ends when the text is sent. */
+  const commit = useCallback(() => {
+    if (running.current) again.current = true;
+    else run.current = sendAll();
+    return run.current;
+  }, [sendAll]);
+
+  /**
+   * Sends the text that is not saved yet, for an act that ends this field.
+   * Nothing to send gives undefined. A refused text is never sent again here.
+   * The answer is false when the server refuses the text now.
+   */
+  const flush = useCallback(() => {
+    if (!running.current && (!held.current || refused.current)) return undefined;
+    return commit().then(() => !refused.current);
+  }, [commit]);
+
   useEffect(() => {
     left.current = false;
     return () => {
@@ -123,6 +137,7 @@ export function useDraft(
       if (!refused.current) void commit();
     },
     commit: () => void commit(),
+    flush,
     discard: () => {
       put(null);
       fail(null);

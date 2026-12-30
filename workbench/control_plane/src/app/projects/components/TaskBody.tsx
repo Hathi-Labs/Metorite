@@ -113,7 +113,12 @@ import {
   useMilestonePage,
 } from "./MilestoneBody";
 import { useShownTask } from "./useShownTask";
-import { isMilestoneRollup, knownMilestoneType, rememberMilestoneType } from "../lib/milestonePage";
+import {
+  isMilestoneRollup,
+  knownMilestoneType,
+  rememberEpicTypes,
+  rememberMilestoneType,
+} from "../lib/milestonePage";
 import { flagFromTypes } from "../lib/planView";
 import { RemindMeModal } from "@/components/RemindMeModal";
 import { useTaskUndo } from "./useTaskUndo";
@@ -134,6 +139,9 @@ import { failureWords } from "@/lib/failureWords";
 import { type EpicRollup, rollupLine } from "../lib/epicRollup";
 import { parseAssignees, withAssignee, withoutAssignee } from "../lib/assignees";
 import { insertMention, notDeliveredNotice } from "../lib/notifications";
+
+/** A milestone card never waits longer than this for its late parts. */
+const DRAW_ANYWAY_MS = 15_000;
 
 export interface TaskBodyProps {
   task: TaskRow;
@@ -541,9 +549,14 @@ export function TaskBody({
   const milestones = useMilestoneFlag();
   // The task whose first read failed, with the reason.
   const [unread, setUnread] = useState<{ id: string; message: string } | null>(null);
+  /** The task whose agent block has answered. */
+  const [agentFor, setAgentFor] = useState<string | null>(null);
+  /** Whether the card of a task waits. It is decided at its first paint. */
+  const [gate, setGate] = useState({ id: "", on: false });
   const takeRead = useCallback((id: string, row: TaskRow) => {
     setSpent(row.time_spent_mins ?? 0);
-    rememberMilestoneType(row.type_id, isMilestoneRollup(row.rollup));
+    // A task inside a milestone says nothing about its type.
+    if (!row.parent_task_id) rememberMilestoneType(row.type_id, isMilestoneRollup(row.rollup));
     setRollupOf({ id, value: row.rollup ?? null });
     setUnread(null);
   }, []);
@@ -576,6 +589,7 @@ export function TaskBody({
       .types(task.project_id)
       .then((res) => {
         if (!live) return;
+        rememberEpicTypes(res.rows);
         setTaskTypes(res.rows);
         setTypesFor(task.project_id);
       })
@@ -1095,6 +1109,28 @@ export function TaskBody({
   const reserved = !milestonePage && rollupPending && knownMilestoneType(task.type_id);
   const asMilestone = milestonePage !== null || reserved;
 
+  // A card of a known milestone type draws its late parts together, so nothing
+  // moves after it is drawn. It waits for the task, the project, the contract
+  // and the agent block. A card that is drawn never hides again, so an unknown
+  // type draws at once. A failed or a hung read never keeps the card hidden.
+  const late =
+    rollupPending ||
+    agentFor !== task.id ||
+    Boolean(milestonePage?.checking) ||
+    milestonePage?.contract.status === "loading";
+  if (gate.id !== task.id) {
+    setGate({ id: task.id, on: !task.parent_task_id && knownMilestoneType(task.type_id) });
+  } else if (gate.on && (!late || unread?.id === task.id)) {
+    setGate({ id: task.id, on: false });
+  }
+  const waits = gate.id === task.id && gate.on && late && unread?.id !== task.id;
+  useEffect(() => {
+    if (!waits) return;
+    const id = task.id;
+    const timer = setTimeout(() => setGate({ id, on: false }), DRAW_ANYWAY_MS);
+    return () => clearTimeout(timer);
+  }, [waits, task.id]);
+
   // ORC-3 — what each tab holds. `tabCount` draws nothing for none.
   const tabCounts: Record<TaskTab, number> = {
     overview: 0,
@@ -1140,11 +1176,14 @@ export function TaskBody({
       >
         {above}
 
+        {waits ? <MilestonePlaceholder rows={8} /> : null}
+        {/* Each block stays MOUNTED while it waits, so each one reads. */}
+        <div hidden={waits} data-card-body="">
+
         {/* ORC-3 — above the tabs, on each tab: what waits on the member,
             then the Add row. Nothing that waits on the member hides behind
             a tab (D181, `specs/one_record_card.md` §3.3). */}
         {milestonePage ? <MilestoneSummary key={task.id} page={milestonePage} /> : null}
-        {reserved ? <MilestonePlaceholder rows={3} /> : null}
         {epicOnPlan && !milestonePage && unread?.id === task.id ? (
           <div className="px-3 pt-3">
             <ReadError
@@ -1163,6 +1202,7 @@ export function TaskBody({
             task={task}
             personLabels={personLabels}
             onTaskChanged={onChanged}
+            onSettled={setAgentFor}
             onRunGone={onRunGone}
             onRunStopped={onRunStopped}
             onRunSilent={onRunSilent}
@@ -1311,7 +1351,6 @@ export function TaskBody({
                 addBox={subtaskBox}
               />
             ) : null}
-            {reserved ? <MilestonePlaceholder rows={3} /> : null}
             <CollapsibleSection
               label="Details"
               icon="SlidersHorizontal"
@@ -1875,6 +1914,7 @@ export function TaskBody({
               </>
             )}
           </div>
+        </div>
         </div>
       </div>
 

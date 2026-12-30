@@ -202,6 +202,8 @@ interface Props {
   onCloseTask?: (() => void) | null;
   /** The task is in a done status. A finished session then draws nothing. */
   taskDone?: boolean;
+  /** The block has its first answer for this task, so its height is known. */
+  onSettled?: (taskId: string) => void;
 }
 
 
@@ -218,7 +220,7 @@ export function SteerNotReadLine({ value }: { value: unknown }) {
   ) : null;
 }
 
-export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, onRunGone, onRunStopped, onRunSilent, onCloseTask = null, taskDone = false }: Props) {
+export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, onRunGone, onRunStopped, onRunSilent, onCloseTask = null, taskDone = false, onSettled }: Props) {
   const { access } = useAccess();
   const me = access.email;
   /** `null` until the first read. `false` when the routes are off. */
@@ -285,6 +287,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   }, []);
 
   // The first read, for each task.
+  /** The task whose run list has an answer. */
+  const [readFor, setReadFor] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     // Reset FIRST, so the next task never shows the last task's run.
@@ -309,9 +313,11 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         if (!live) return;
         if (runs === null) {
           setEnabled(false);
+          setReadFor(task.id);
           return;
         }
         setEnabled(true);
+        setReadFor(task.id);
         const verifier = verifiedByOf(runs);
         setVerifiedBy((held) => keepVerifiedBy(held, verifier));
         const shown = blockRunOf(runs, runToShow(runs), taskDoneRef.current);
@@ -336,7 +342,10 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         setActivities(mergeActivities([], detail.activities));
       } catch {
         // A failed read must not blank the task. The panel stays away.
-        if (live) setEnabled(false);
+        if (live) {
+          setEnabled(false);
+          setReadFor(task.id);
+        }
       }
     })();
     return () => {
@@ -400,6 +409,13 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   // FORGE-W5. The places of the member, and the clock of the 90 seconds. Both
   // are hooks, so they stay above each early return.
   const placesState = useAgentPlaces(enabled === true);
+  // The places decide whether the Ask line shows, so they are part of the answer.
+  const settled =
+    readFor === task.id &&
+    (enabled !== true || placesState.picker !== null || placesState.none || placesState.failed);
+  useEffect(() => {
+    if (settled) onSettled?.(task.id);
+  }, [settled, task.id, onSettled]);
   // FORGE-10b: the member's own agent on an own machine can stop before it
   // finished, and the run still reads open. With the flag off, the block asks
   // nothing. A question or a stop keeps the run, so only a run at work can be one.
