@@ -10,6 +10,8 @@ import { expect, test, type Page } from "@playwright/test";
 
 const REQ = "b".repeat(32);
 const PLAN = "99999999-2222-4333-8444-555555555555";
+/** The receipt of `milestones._receipt` for a saved plan. */
+const DONE = `Done. «Online booking works» has 2 tasks.\n  plan_id: ${PLAN}`;
 const own = { owner: "", after: [] as string[], description: "" };
 const LONG = `The form asks for the name, the date and the number of guests.\n${"It checks each field before it sends. ".repeat(20)}\nTHE LAST LINE.`;
 const FORM = {
@@ -39,9 +41,9 @@ declare global {
   interface Window { __planAnswers: string[]; __planCalls: { url: string; body: string }[] }
 }
 
-async function open(page: Page, width = 1440, light = false) {
+async function open(page: Page, width = 1440, light = false, result = DONE) {
   await page.setViewportSize({ width, height: 900 });
-  await page.addInitScript(({ form, req, plan, context, light }) => {
+  await page.addInitScript(({ form, req, plan, context, light, result }) => {
     window.localStorage.clear();
     if (light) window.localStorage.setItem("theme", "light");
     window.__planAnswers = [];
@@ -66,8 +68,9 @@ async function open(page: Page, width = 1440, light = false) {
         if (String(answer).startsWith("APPROVE")) {
           send({ type: "custom", name: "confirmation_resolved", value: { request_id: req, approved: true } });
           send({ type: "custom", name: "confirmation_undo", value: { request_id: req, kind: "plan", id: plan } });
-          send({ type: "tool_result", id: "t-1", content: "Done." });
-          send({ type: "delta", messageId: "m-1", content: "Done. Online booking works has 2 tasks. [Open the plan](/projects?project=11111111-2222-4333-8444-555555555555&view=plan)" });
+          send({ type: "tool_end", id: "t-1", name: "propose_plan", success: true, result });
+          if (result.startsWith("Done."))
+            send({ type: "delta", messageId: "m-1", content: "Done. Online booking works has 2 tasks. [Open the plan](/projects?project=11111111-2222-4333-8444-555555555555&view=plan)" });
         }
         return json({ ok: true });
       }
@@ -103,7 +106,7 @@ async function open(page: Page, width = 1440, light = false) {
       }
       return orig(input, init);
     };
-  }, { form: FORM, req: REQ, plan: PLAN, context: CONTEXT, light });
+  }, { form: FORM, req: REQ, plan: PLAN, context: CONTEXT, light, result });
   await page.route("**/api/agent/list", (r) => r.fulfill({ json: [] }));
   await page.route("**/api/models/all", (r) => r.fulfill({ json: { models: [], source: "mock" } }));
   await page.route(/.*\/api\/integrations\/status.*/, (r) => r.fulfill({ json: [] }));
@@ -134,14 +137,60 @@ test.describe("the plan card of Mira on a phone with touch", () => {
   test.describe.configure({ timeout: 120_000 });
   test.use({ hasTouch: true, isMobile: true });
 
-  // The touch size is that of the shared Button (`pointer-coarse`, 40 px).
+  // The touch size is that of the shared Button (`pointer-coarse`, 40 px). A
+  // browser can measure 39.99997, so half a pixel is allowed.
   test("each row button has the shared touch size", async ({ page }) => {
     await open(page, 390, true);
     for (const b of await page.locator("[data-plan-edit-card] button[aria-label^='Remove']").all()) {
       const box = (await b.boundingBox())!;
-      expect(Math.min(box.width, box.height), (await b.getAttribute("aria-label"))!).toBeGreaterThanOrEqual(40);
+      expect(Math.min(box.width, box.height), (await b.getAttribute("aria-label"))!).toBeGreaterThanOrEqual(39.5);
     }
   });
+});
+
+// The heading and the text of each receipt that did not save the whole plan.
+// The first text is that of `milestones.py`.
+const RECEIPTS = [
+  {
+    name: "lost", heading: "The plan may have been created", line: "Open the plan to check before you try again.",
+    result: `unknown: row 1 the plan for «Website» may or may not be saved.\nstopped: Metorite did not confirm the save.\n  link: /projects?project=${PLAN}&view=plan\nCall get_plan with project_id ${PLAN} before you try again.`,
+  },
+  {
+    name: "stopped", heading: "Plan created — stopped part way", line: "task 5 of 7 was refused",
+    result: `Created project «Website».\n  project_id: ${PLAN}\nstopped: task 5 of 7 was refused.`,
+  },
+  {
+    name: "refused", heading: "Not done", line: "Nothing was saved.",
+    result: "«Website» is archived now. Restore it first, and then ask again. Nothing was saved.",
+  },
+];
+
+test.describe("the receipt of a plan that was not saved whole", () => {
+  test.describe.configure({ timeout: 120_000 });
+
+  for (const { name, heading, line, result } of RECEIPTS) {
+    for (const width of [390, 1440]) {
+      for (const light of [true, false]) {
+        // The title truncates, so its box is narrower than its text when it is cut.
+        test(`${name}: the heading is whole at ${width} px, ${light ? "light" : "dark"}`, async ({ page }) => {
+          await open(page, width, light, result);
+          await press(page);
+          const title = page.locator("[data-rollup-title] > span").filter({ hasText: heading });
+          await expect(title).toBeVisible();
+          expect(await title.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+          await expect(page.getByText(line)).toBeVisible();
+          // A long title has its line under it, never beside it.
+          await expect(page.locator("[data-rollup-aside]")).toHaveCount(name === "refused" ? 1 : 0);
+          await expect(page.getByText("get_plan")).toHaveCount(0);
+          if (name === "lost") {
+            await expect(page.locator(`a[href="/projects?project=${PLAN}&view=plan"]`).first()).toHaveText("Open the plan");
+          }
+          expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+          if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}-${width}-${light ? "light" : "dark"}.png` });
+        });
+      }
+    }
+  }
 });
 
 test.describe("the plan card of Mira", () => {

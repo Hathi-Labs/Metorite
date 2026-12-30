@@ -160,6 +160,31 @@ async def test_r8_one_press_writes_the_plan_once(w, chat) -> None:
         assert len(plans) == 1 and plans[0].applied_by == ALICE
 
 
+async def test_r8_a_plan_that_saved_behind_a_lost_answer_is_never_called_not_saved(
+    w, chat, monkeypatch,
+) -> None:
+    """The door commits, its answer is lost, and the retry gets a 503. The plan
+    is there, so the chat must not say that nothing was saved."""
+    from skill_projects.refusals import GatewayRefusal
+
+    real, keys = milestones.post, []
+
+    async def post(path: str, body: dict[str, Any]) -> Any:
+        keys.append(body["idempotency_key"])
+        if len(keys) > 1:
+            raise GatewayRefusal("busy", status=503, detail="busy")
+        await real(path, body)
+        raise httpx.ReadTimeout("gone")
+
+    monkeypatch.setattr(milestones, "post", post)
+    async with _session(w) as call:
+        at = await _place(call, w)
+        _cards, out = await chat(w.alice, _plan(at.id, BOOKING), YES)
+        assert set(_by_title(w, at.id)) == {"Online booking works", "Build the form", "Test it"}
+        assert out.startswith("unknown: row 1 ") and "Nothing was saved" not in out
+        assert len(keys) == 2 and len(set(keys)) == 1
+
+
 async def test_r8_an_edit_of_the_card_is_what_is_saved(w, chat) -> None:
     def change(v: dict[str, Any]) -> None:
         v["milestones"][0].update(name="Booking is live", date="2027-03-01")

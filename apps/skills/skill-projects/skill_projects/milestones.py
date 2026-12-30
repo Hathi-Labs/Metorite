@@ -596,13 +596,37 @@ def _body(plan: _Plan, pid: str, owners: dict[str, str]) -> dict[str, Any]:
             "tasks": [task(t) for t in plan.tasks]}
 
 
+class _Unsure(Exception):
+    """The door did not say if the plan is saved. It can be."""
+
+
 async def _apply(body: dict[str, Any]) -> dict[str, Any]:
-    """One call of the door. A broken connection gets one more try with the
-    same key, so the door answers the saved plan and never makes a second one."""
+    """One call of the door. A broken connection gets ONE more try with the
+    same key, so the door answers the saved plan and never makes a second one.
+
+    A :class:`GatewayRefusal` leaves here only when it proves that no write
+    ran: a 4xx to the first try, or no request at all. The door raises each 4xx
+    inside its one transaction or before it, and that rolls back
+    (``core.transient_as_409`` too). Every other failure is :class:`_Unsure`:
+
+    * A 5xx proves nothing. A bare 500 can come after the commit, and a 503
+      ``db_busy`` too: ``db_busy.is_db_unavailable`` also names a connection
+      that the server dropped DURING a call, and the commit is a call. So no
+      busy answer is a clean refusal.
+    * After a broken first try, each refusal of the second one proves nothing.
+      The first call can still run, and commit after it."""
     try:
         return await post("/projects/plan/apply", body)
     except httpx.TransportError:
+        pass
+    except GatewayRefusal as exc:
+        if (exc.status or 0) >= 500:
+            raise _Unsure from exc
+        raise
+    try:
         return await post("/projects/plan/apply", body)
+    except (httpx.TransportError, GatewayRefusal) as exc:
+        raise _Unsure from exc
 
 
 def _refused(exc: GatewayRefusal) -> str:
@@ -643,15 +667,21 @@ async def _save(plan: _Plan, pid: str, project: str, owners: dict[str, str]) -> 
             answer = await _apply({**body, "confirm_access": people})
     except GatewayRefusal as exc:
         return _refused(exc)
-    except httpx.TransportError:
+    except _Unsure:
         # ``unknown:`` with ``stopped:`` is the partial receipt of the chat. No
-        # line is ``project_id: <uuid>``, because a card reads that as done.
+        # line is ``project_id: <uuid>``, because a card reads that as done. The
+        # card draws a link from the ``link:`` line.
         return (f"unknown: row 1 the plan for {data(project)} may or may not be saved.\n"
-                "stopped: the connection broke twice.\n"
+                "stopped: Metorite did not confirm the save.\n"
+                f"  link: {_plan_link(pid)}\n"
                 f"Call get_plan with project_id {pid} before you try again.")
     _act_ran()
     undo = await _offer_undo(str(answer.get("plan_id") or ""), card)
     return _receipt(answer, project, pid, undo)
+
+
+def _plan_link(pid: str) -> str:
+    return f"/projects?project={pid}&view=plan"
 
 
 def _pressed_card() -> Any:
@@ -705,7 +735,7 @@ def _receipt(answer: dict[str, Any], project: str, pid: str, undo: bool) -> str:
         "Done. " + " ".join(said),
         "Say this in one or two short sentences, with a link named Open the plan."
         + (" The card offers Undo for 24 hours." if undo else ""),
-        f"  link: /projects?project={pid}&view=plan",
+        f"  link: {_plan_link(pid)}",
         f"  plan_id: {answer.get('plan_id')}",
         *ids,
     ])

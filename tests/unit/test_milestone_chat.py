@@ -455,6 +455,75 @@ def test_a_retry_of_a_broken_connection_sends_the_same_key(on, monkeypatch) -> N
     assert not _done_line(out)
 
 
+def _answers(*steps: Any) -> tuple[Callable[[dict[str, Any]], Any], list[dict[str, Any]]]:
+    """The door gives each of *steps* in turn, and the bodies that it got."""
+    got: list[dict[str, Any]] = []
+
+    def door(call: dict[str, Any]) -> Any:
+        got.append(call["json"])
+        step = steps[len(got) - 1]
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+    return door, got
+
+
+def _says_unsure(out: str) -> bool:
+    return (out.startswith("unknown: row 1 ") and "\nstopped: Metorite did not confirm the save.\n" in out
+            and "Nothing was saved" not in out and "Done" not in out and not _done_line(out)
+            and f"\n  link: /projects?project={PID}&view=plan\n" in out)
+
+
+BUSY = {"detail": "Metorite is busy for a moment.", "code": "db_busy"}
+RACE = {"detail": "Someone else changed these tasks at the same moment. Try again."}
+ACCESS = {"detail": {"error": "needs_access", "message": "They cannot open the project yet.",
+                     "people": [{"email": BOB, "name": "Bob"}]}}
+
+
+@pytest.mark.parametrize("second", [
+    FakeResponse({}, 500), FakeResponse(BUSY, 503), FakeResponse(RACE, 409), FakeResponse(ACCESS, 409),
+], ids=["500", "503 busy", "409 lock race", "409 needs access"])
+def test_a_refusal_after_a_broken_connection_never_says_that_nothing_was_saved(
+    on, monkeypatch, second,
+) -> None:
+    """The door can commit the first call after the retry got its answer. One
+    key, two calls and one card. Mutation: the retry lets a refusal out."""
+    door, got = _answers(httpx.ReadTimeout("gone"), second)
+    cards, out, _sent = _drive(monkeypatch, _call(WITH_BOB), YES, gateway=_gateway(door))
+    assert _says_unsure(out), out
+    assert len(got) == 2 and got[0] == got[1] and len(cards) == 1
+
+
+@pytest.mark.parametrize("first", [
+    FakeResponse({}, 500), FakeResponse(BUSY, 503), FakeResponse({}, 502),
+], ids=["bare 500", "503 busy", "502"])
+def test_a_server_error_never_says_that_nothing_was_saved(on, monkeypatch, first) -> None:
+    """The error can come after the commit, a ``db_busy`` 503 too. It is an
+    answer, so no second call goes. Mutation: a 5xx leaves ``_apply`` as a
+    refusal."""
+    door, got = _answers(first)
+    _cards, out, _sent = _drive(monkeypatch, _call(), YES, gateway=_gateway(door))
+    assert _says_unsure(out), out
+    assert len(got) == 1
+
+
+def test_a_server_error_after_the_second_card_is_unsure_too(on, monkeypatch) -> None:
+    door, got = _answers(FakeResponse(ACCESS, 409), FakeResponse({}, 500))
+    _cards, out, _sent = _drive(monkeypatch, _call(WITH_BOB), YES, YES, gateway=_gateway(door))
+    assert _says_unsure(out) and len(got) == 2
+
+
+@pytest.mark.parametrize("status", [404, 409, 422])
+def test_a_clean_refusal_of_the_first_call_says_that_nothing_was_saved(
+    on, monkeypatch, status,
+) -> None:
+    """Mutation: each refusal is unsure."""
+    door, got = _answers(FakeResponse(RACE, status))
+    _cards, out, _sent = _drive(monkeypatch, _call(), YES, gateway=_gateway(door))
+    assert out.startswith("Nothing was saved.") and "unknown:" not in out and len(got) == 1
+
+
 def test_two_presses_have_two_keys(on, monkeypatch) -> None:
     keys = {_drive(monkeypatch, _call(), YES)[2][0]["json"]["idempotency_key"] for _ in range(2)}
     assert len(keys) == 2
