@@ -31,18 +31,21 @@ from acb_skills.whatsapp_render import (
     MUTED,
     PAD,
     STRIPE,
-    TEXT_MAX,
     WIDTH,
     RenderError,
     _footer,
     _header,
     _hsl,
+    _lines,
     _number,
     _svg,
     _t,
     _text_width,
     _fit,
     fmt,
+    lines_of,
+    text_cap,
+    whole,
 )
 
 # ── The hues of statusAccent.ts (light values of globals.css) ───────────────
@@ -118,7 +121,7 @@ def _s(value: object, field: str, *, required: bool = True) -> str:
         return ""
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return fmt(_number(value, field))
-    return " ".join(str(value).split())[:TEXT_MAX]
+    return " ".join(str(value).split())[:text_cap()]
 
 
 def _items(value: object, field: str, most: int) -> list[dict]:
@@ -135,7 +138,9 @@ def _items(value: object, field: str, most: int) -> list[dict]:
 def _wrap(text: str, size: float, width: float, lines: int, *, bold: bool = False) -> list[str]:
     """Greedy word wrap into at most *lines* lines. The last line is cut with
     an ellipsis when the text does not fit."""
-    words = " ".join(str(text).split())[:TEXT_MAX].split(" ")
+    if whole():
+        return lines_of(text, size, width, bold=bold)
+    words = " ".join(str(text).split())[:text_cap()].split(" ")
     out: list[str] = []
     cur = ""
     for i, w in enumerate(words):
@@ -202,32 +207,43 @@ def stats_svg(title: str, tiles: list[dict], *, subtitle: str | None = None) -> 
     gap = 14
     w = (WIDTH - 2 * PAD - gap) / 2
     h = 104
-    for i, tile in enumerate(tiles):
-        x = PAD + (i % 2) * (w + gap)
-        ty = y + (i // 2) * (h + gap)
-        tone = tile.get("tone")
-        parts.append(_rect(x, ty, w, h, fill=STRIPE, rx=12, stroke=BORDER))
-        if tone:
-            parts.append(_rect(x, ty + 14, 4, h - 28, fill=colour(tone), rx=2))
-        parts.append(_t(x + 18, ty + 28, _fit(_s(tile.get("label"), "tile label"), 14, w - 36),
-                        size=14, fill=MUTED))
-        value = _s(tile.get("value"), "tile value")
-        parts.append(_t(x + 18, ty + 66, _fit(value, 30, w - 36, bold=True), size=30,
-                        bold=True, fill=colour(tone) if tone else FOREGROUND))
+    drawn: list[tuple] = []
+    for tile in tiles:
+        label = lines_of(_s(tile.get("label"), "tile label"), 14, w - 36)
+        value = lines_of(_s(tile.get("value"), "tile value"), 30, w - 36, bold=True)
         delta = _s(tile.get("delta"), "delta", required=False)
         hint = _s(tile.get("hint"), "hint", required=False)
+        foot: list[str] = []
+        fill, bold = MUTED, False
         if delta:
             up = not delta.lstrip().startswith(("-", "−", "▼"))
             good = str(tile.get("good") or "up").lower() != "down"
-            tone_d = "green" if up == good else "red"
+            fill, bold = HUES["green" if up == good else "red"], True
             arrow = "▲" if up else "▼"
-            parts.append(_t(x + 18, ty + 90, _fit(f"{arrow} {delta.lstrip('+-−▲▼ ')}"
-                                                  + (f"  {hint}" if hint else ""), 13, w - 36),
-                            size=13, fill=HUES[tone_d], bold=True))
+            foot = lines_of(f"{arrow} {delta.lstrip('+-−▲▼ ')}" + (f"  {hint}" if hint else ""),
+                            13, w - 36, bold=True)
         elif hint:
-            parts.append(_t(x + 18, ty + 90, _fit(hint, 13, w - 36), size=13, fill=MUTED))
-    rows = math.ceil(len(tiles) / 2)
-    height = y + rows * (h + gap) + 30
+            foot = lines_of(hint, 13, w - 36)
+        extra = 18 * (len(label) - 1) + 34 * (len(value) - 1) + 17 * max(len(foot) - 1, 0)
+        drawn.append((tile.get("tone"), label, value, foot, fill, bold, h + extra))
+    ty = y
+    row_h = 0.0
+    for i, (tone, label, value, foot, fill, bold, own) in enumerate(drawn):
+        x = PAD + (i % 2) * (w + gap)
+        if i % 2 == 0:
+            ty += row_h + (gap if i else 0)
+            row_h = max(d[6] for d in drawn[i:i + 2])
+        h = row_h
+        parts.append(_rect(x, ty, w, h, fill=STRIPE, rx=12, stroke=BORDER))
+        if tone:
+            parts.append(_rect(x, ty + 14, 4, h - 28, fill=colour(tone), rx=2))
+        parts += _lines(x + 18, ty + 28, label, 18, size=14, fill=MUTED)
+        vy = ty + 66 + 18 * (len(label) - 1)
+        parts += _lines(x + 18, vy, value, 34, size=30, bold=True,
+                        fill=colour(tone) if tone else FOREGROUND)
+        parts += _lines(x + 18, vy + 24 + 34 * (len(value) - 1), foot, 17, size=13,
+                        fill=fill, bold=bold)
+    height = ty + row_h + gap + 30
     return _svg([*parts, _footer(height)], height)
 
 
@@ -259,25 +275,26 @@ def board_svg(title: str, columns: list[dict], *, subtitle: str | None = None) -
         count = int(_number(total, "total")) if total is not None else len(cards)
         shown = cards[:MAX_CARDS]
         tone = col.get("tone") or name
-        head_h = 36
+        head = lines_of(name, 14, cw - 70, bold=True)
+        head_h = 36 + 17 * (len(head) - 1)
         parts.append(_rect(x, y, cw, head_h, fill=STRIPE, rx=10))
         parts.append(f'<circle cx="{x + 14:.1f}" cy="{y + 18:.1f}" r="5" fill="{colour(tone)}"/>')
-        parts.append(_t(x + 26, y + 23, _fit(name, 14, cw - 70, bold=True), size=14, bold=True))
+        parts += _lines(x + 26, y + 23, head, 17, size=14, bold=True)
         parts.append(_t(x + cw - 10, y + 23, str(count), size=13, fill=MUTED, anchor="end"))
         cy = y + head_h + 8
         for card in shown:
             ct = _s(card.get("title"), "card title")
             meta = _s(card.get("meta"), "meta", required=False)
             ctone = card.get("tone")
-            parts.append(_rect(x, cy, cw, card_h, fill="#ffffff", rx=8, stroke=BORDER))
-            parts.append(_rect(x, cy + 8, 4, card_h - 16, fill=colour(ctone or tone), rx=2))
             lines = _wrap(ct, title_size, cw - 24, 2, bold=True)
-            for li, line in enumerate(lines):
-                parts.append(_t(x + 14, cy + 22 + li * 17, line, size=title_size, bold=True))
-            if meta:
-                parts.append(_t(x + 14, cy + card_h - 12, _fit(meta, 12, cw - 24), size=12,
-                                fill=MUTED))
-            cy += card_h + 8
+            notes = lines_of(meta, 12, cw - 24) if meta else []
+            own_h = card_h + 17 * max(len(lines) - 2, 0) + 15 * max(len(notes) - 1, 0)
+            parts.append(_rect(x, cy, cw, own_h, fill="#ffffff", rx=8, stroke=BORDER))
+            parts.append(_rect(x, cy + 8, 4, own_h - 16, fill=colour(ctone or tone), rx=2))
+            parts += _lines(x + 14, cy + 22, lines, 17, size=title_size, bold=True)
+            parts += _lines(x + 14, cy + own_h - 12 - 15 * max(len(notes) - 1, 0), notes, 15,
+                            size=12, fill=MUTED)
+            cy += own_h + 8
         if count > len(shown):
             parts.append(_t(x + cw / 2, cy + 14, f"+{count - len(shown)} more", size=13,
                             fill=MUTED, anchor="middle"))
@@ -312,17 +329,18 @@ def timeline_svg(title: str, events: list[dict], *, subtitle: str | None = None)
         ttl = _s(ev.get("title"), "event title")
         detail = _s(ev.get("detail"), "detail", required=False)
         dlines = _wrap(detail, 13, text_w, 2) if detail else []
-        rows.append((cy, ev, dlines, ttl))
-        cy += 30 + 17 * len(dlines) + 14
+        heads = lines_of(ttl, 15, text_w, bold=True)
+        when = lines_of(_s(ev.get("date"), "date", required=False), 13, 92)
+        rows.append((cy, ev, dlines, heads, when))
+        cy += max(30 + 18 * (len(heads) - 1) + 17 * len(dlines), 16 * len(when)) + 14
     top, last = rows[0][0], rows[-1][0]
     parts.append(f'<line x1="{line_x}" y1="{top + 6:.1f}" x2="{line_x}" y2="{last + 6:.1f}" '
                  f'stroke="{BORDER}" stroke-width="3"/>')
-    for ry, ev, dlines, ttl in rows:
+    for ry, ev, dlines, heads, when in rows:
         state = str(ev.get("state") or "upcoming").lower()
         tone = _STATE_TONE.get(state) or hue(ev.get("tone") or state)
         col = HUES[tone]
-        parts.append(_t(line_x - 16, ry + 11, _fit(_s(ev.get("date"), "date", required=False),
-                                                   13, 92), size=13, fill=MUTED, anchor="end"))
+        parts += _lines(line_x - 16, ry + 11, when, 16, size=13, fill=MUTED, anchor="end")
         if state == "upcoming":
             parts.append(f'<circle cx="{line_x}" cy="{ry + 6:.1f}" r="7" fill="#ffffff" '
                          f'stroke="{col}" stroke-width="3"/>')
@@ -331,10 +349,11 @@ def timeline_svg(title: str, events: list[dict], *, subtitle: str | None = None)
             if state == "current":
                 parts.append(f'<circle cx="{line_x}" cy="{ry + 6:.1f}" r="13" fill="none" '
                              f'stroke="{col}" stroke-opacity="0.35" stroke-width="3"/>')
-        parts.append(_t(text_x, ry + 12, _fit(ttl, 15, text_w, bold=True), size=15, bold=True,
-                        fill=FOREGROUND if state != "upcoming" else MUTED))
+        parts += _lines(text_x, ry + 12, heads, 18, size=15, bold=True,
+                        fill=FOREGROUND if state != "upcoming" else MUTED)
         for li, line in enumerate(dlines):
-            parts.append(_t(text_x, ry + 31 + li * 17, line, size=13, fill=MUTED))
+            parts.append(_t(text_x, ry + 31 + 18 * (len(heads) - 1) + li * 17, line, size=13,
+                            fill=MUTED))
     height = cy + 30
     return _svg([*parts, _footer(height)], height)
 
@@ -365,6 +384,10 @@ def agenda_svg(title: str, items: list[dict], *, subtitle: str | None = None,
     if hi - lo > 15:
         raise RenderError("an agenda shows at most 15 hours. Split the day")
     parts, y = _header(title, subtitle)
+    if whole() and _agenda_cuts(parsed, all_day):
+        # A box on a time axis is as tall as its time, so a long text does
+        # not fit in it. Print the day as a list instead: nothing is cut.
+        return _agenda_list(parts, y, parsed, all_day)
     if all_day:
         if not isinstance(all_day, list):
             raise RenderError('"all_day" must be a list of text')
@@ -431,6 +454,45 @@ def agenda_svg(title: str, items: list[dict], *, subtitle: str | None = None,
     return _svg([*parts, _footer(height)], height)
 
 
+def _agenda_cuts(parsed: list[tuple], all_day: list[str] | None) -> bool:
+    """True when the time axis cannot hold one of the texts whole. It reads
+    the narrowest box (three lanes)."""
+    narrow = (WIDTH - 2 * PAD - 50) / 3 - 30
+    if isinstance(all_day, list) and (len(all_day) > 6 or any(
+            _text_width(str(label), 13) > 260 for label in all_day)):
+        return True
+    for s, e, it in parsed:
+        when = f"{s // 60:02d}:{s % 60:02d}–{e // 60:02d}:{e % 60:02d}"
+        detail = str(it.get("detail") or "")
+        sub = f"{when} · {detail}" if detail else when
+        if _text_width(str(it.get("title") or ""), 14, bold=True) > narrow:
+            return True
+        if detail and ((e - s) < 45 or _text_width(sub, 12) > narrow):
+            return True
+    return False
+
+
+def _agenda_list(parts: list[str], y: float, parsed: list[tuple],
+                 all_day: list[str] | None) -> str:
+    text_x = PAD + 112
+    text_w = WIDTH - PAD - text_x
+    rows: list[tuple[str, str, str]] = [("All day", _s(label, "all-day item"), "")
+                                        for label in (all_day or [])]
+    for s, e, it in sorted(parsed, key=lambda p: (p[0], -p[1])):
+        rows.append((f"{s // 60:02d}:{s % 60:02d}–{e // 60:02d}:{e % 60:02d}",
+                     _s(it.get("title"), "item title"),
+                     _s(it.get("detail"), "detail", required=False)))
+    for when, label, detail in rows:
+        heads = lines_of(label, 14, text_w, bold=True)
+        more = lines_of(detail, 12, text_w) if detail else []
+        parts.append(_t(PAD, y + 14, when, size=13, fill=MUTED))
+        parts += _lines(text_x, y + 14, heads, 18, size=14, bold=True)
+        parts += _lines(text_x, y + 14 + 18 * len(heads), more, 16, size=12, fill=MUTED)
+        y += 18 * len(heads) + 16 * len(more) + 12
+    height = y + 36
+    return _svg([*parts, _footer(height)], height)
+
+
 # ── A project schedule ──────────────────────────────────────────────────────
 
 MAX_GANTT_ROWS = 15
@@ -478,19 +540,20 @@ def gantt_svg(title: str, rows: list[dict], *, subtitle: str | None = None,
         parts.append(f'<line x1="{tx:.1f}" y1="{axis_y + 16:.1f}" x2="{tx:.1f}" '
                      f'y2="{axis_y + 22:.1f}" stroke="{BORDER}" stroke-width="1"/>')
         tick += timedelta(days=step)
-    row_h = 34
     top = axis_y + 22
+    ry = top
     for i, (s, e, r) in enumerate(spans):
-        ry = top + i * row_h
+        names = lines_of(_s(r.get("label"), "row label"), 14, label_w - 12)
+        row_h = 34 + 17 * (len(names) - 1)
         if i % 2 == 0:
             parts.append(_rect(PAD, ry, WIDTH - 2 * PAD, row_h, fill=STRIPE, rx=4))
-        parts.append(_t(PAD + 8, ry + 22, _fit(_s(r.get("label"), "row label"), 14,
-                                               label_w - 12), size=14))
+        parts += _lines(PAD + 8, ry + 22, names, 17, size=14)
         col = colour(r.get("tone") or r.get("status"), default="blue")
         if s == e:
             cx, cy = dx(s) + (x1 - x0) / span / 2, ry + row_h / 2
             parts.append(f'<path d="M {cx:.1f} {cy - 9:.1f} L {cx + 9:.1f} {cy:.1f} L {cx:.1f} '
                          f'{cy + 9:.1f} L {cx - 9:.1f} {cy:.1f} Z" fill="{col}"/>')
+            ry += row_h
             continue
         bx, bw = dx(s), max(dx(e + timedelta(days=1)) - dx(s), 6)
         parts.append(_rect(bx, ry + 8, bw, row_h - 16, fill=col, rx=5, opacity=0.25))
@@ -498,7 +561,8 @@ def gantt_svg(title: str, rows: list[dict], *, subtitle: str | None = None,
         pct = max(0.0, min(_number(prog, "progress"), 100.0)) if prog is not None else 100.0
         if pct > 0:
             parts.append(_rect(bx, ry + 8, max(bw * pct / 100, 6), row_h - 16, fill=col, rx=5))
-    bottom = top + len(spans) * row_h
+        ry += row_h
+    bottom = ry
     if today:
         td = _date(today, "today")
         if d0 <= td <= d1:
@@ -566,18 +630,23 @@ def donut_svg(title: str, labels: list[str], values: list[float], *,
             f'{large} 0 {p[3][0]:.2f} {p[3][1]:.2f} Z" fill="{col}" stroke="#ffffff" '
             f'stroke-width="2"/>')
         angle = a2
-    parts.append(_t(cx, cy + 4, _fit(center or fmt(total), 26, r_in * 1.6, bold=True),
-                    size=26, bold=True, anchor="middle"))
+    middle, size = center or fmt(total), 26.0
+    if whole():  # a long total gets a smaller size, never a cut
+        size = min(size, size * r_in * 1.6 / max(_text_width(middle, size, bold=True), 1.0))
+    else:
+        middle = _fit(middle, size, r_in * 1.6, bold=True)
+    parts.append(_t(cx, cy + 4, middle, size=size, bold=True, anchor="middle"))
     parts.append(_t(cx, cy + 24, "total", size=12, fill=MUTED, anchor="middle"))
     lx = cx + r_out + 36
     lw = WIDTH - PAD - lx
     ly = cy - len(labels) * 15
     for lab, n, col in zip(labels, nums, cols, strict=True):
         parts.append(_rect(lx, ly - 11, 14, 14, fill=col, rx=3))
-        parts.append(_t(lx + 22, ly, _fit(str(lab), 14, lw - 120), size=14))
+        names = lines_of(str(lab), 14, lw - 120)
+        parts += _lines(lx + 22, ly, names, 17, size=14)
         parts.append(_t(WIDTH - PAD - 52, ly, fmt(n), size=14, bold=True, anchor="end"))
         parts.append(_t(WIDTH - PAD, ly, f"{100 * n / total:.0f}%", size=14, fill=MUTED,
                         anchor="end"))
-        ly += 30
+        ly += 30 + 17 * (len(names) - 1)
     height = max(cy + r_out, ly) + 40
     return _svg([*parts, _footer(height)], height)

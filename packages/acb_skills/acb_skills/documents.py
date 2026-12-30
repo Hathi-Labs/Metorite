@@ -57,11 +57,11 @@ MAX_SLIDES = 20
 MAX_SECTIONS = 30
 MAX_VISUALS = 12
 #: CAPS-4 (task 5431, the owner table of task 5428): the most columns and rows
-#: of a table visual. It was 6 x 20, the size of one table image. The page
-#: draws the first ``whatsapp_render.MAX_COLUMNS`` columns and
-#: ``whatsapp_render.MAX_ROWS`` rows, and its subtitle names what it leaves
-#: out. On the web, every row goes to an Excel file of the same name
-#: (:func:`table_workbook`). Fence: ``tests/unit/test_caps4_files_tables.py``.
+#: of a table visual. It was 6 x 20, the size of one table image. The PDF
+#: draws every one of them as text, over as many pages as it needs (task
+#: 7357). On the web, a table larger than one image also goes to an Excel file
+#: of the same name (:func:`table_workbook`). Fences:
+#: ``tests/unit/test_caps4_files_tables.py``, ``test_pdf_text_not_cut.py``.
 TABLE_MAX_COLUMNS = 15
 TABLE_MAX_ROWS = 500
 MAX_BULLETS = 8
@@ -107,6 +107,8 @@ SHOWN_OF_TEXT = "{shown:,} of {matched:,} rows"
 #: The line under a table of a partial set.
 PARTIAL_TABLE_TEXT = ('Partial: the fetch of this dataset stopped at its bound "{bound}", '
                       "so the table holds only the rows read before it.")
+#: The line under a table that holds a cell past the cap.
+CUT_CELLS_TEXT = "Some cells are longer than {cap:,} characters, so this PDF cuts them."
 #: The line under a table that no row matched.
 NO_ROWS_TEXT = "No row matched the query."
 #: The group cell of the row that folds the groups past the cap of an
@@ -176,7 +178,8 @@ def filename_of(title: str, given: str = "") -> str:
 
 
 def _over_page(data: dict[str, Any]) -> bool:
-    """True for table data with more columns or rows than one table image."""
+    """True for table data with more columns or rows than one table image.
+    Such a table also goes to an Excel file."""
     from acb_skills import whatsapp_render as render
 
     columns, rows = data.get("columns"), data.get("rows")
@@ -184,18 +187,15 @@ def _over_page(data: dict[str, Any]) -> bool:
             and (len(columns) > render.MAX_COLUMNS or len(rows) > render.MAX_ROWS))
 
 
-def _table_page(data: dict[str, Any], where: str, *, table_file: bool) -> dict[str, Any]:
-    """CAPS-4: the part of a table visual that one page draws.
+def _table_page(data: dict[str, Any], where: str) -> dict[str, Any]:
+    """CAPS-4: the typed table that the PDF draws.
 
     A table holds at most :data:`TABLE_MAX_COLUMNS` columns and
-    :data:`TABLE_MAX_ROWS` rows. The page draws the first columns and rows
-    that one table image holds, and its subtitle says so plainly. With
-    *table_file*, the subtitle names the Excel file that holds every row."""
-    from acb_skills import whatsapp_render as render
-
+    :data:`TABLE_MAX_ROWS` rows. The PDF draws every one of them (task 7357):
+    a long table goes on to the next page."""
     columns, rows = data.get("columns"), data.get("rows")
     if not isinstance(columns, list) or not isinstance(rows, list):
-        return data  # the renderer refuses the shape with its own words
+        return data  # ``_table_part`` refuses the shape with its own words
     if len(columns) > TABLE_MAX_COLUMNS or len(rows) > TABLE_MAX_ROWS:
         raise DocumentError(
             f"{where}.visual: a table holds at most {TABLE_MAX_COLUMNS} columns and "
@@ -204,24 +204,34 @@ def _table_page(data: dict[str, Any], where: str, *, table_file: bool) -> dict[s
     # Fix round 1: a row with more cells than the header is cut to the
     # header, here and in the Excel file, and the subtitle says so.
     heads = len(columns)
-    over_wide = any(isinstance(r, list) and len(r) > heads for r in rows)
-    if over_wide:
-        rows = [r[:heads] if isinstance(r, list) else r for r in rows]
-    width_note = "Extra cells are cut." if over_wide else ""
-    if not _over_page(data):
-        if not over_wide:
-            return data
-        return {**data, "rows": rows, "subtitle": _with_note(data, width_note)}
-    wide, long = min(len(columns), render.MAX_COLUMNS), min(len(rows), render.MAX_ROWS)
-    note = f"The first {long} of {len(rows)} rows"
-    if len(columns) > wide:
-        note += f" and {wide} of {len(columns)} columns"
-    note += (". Every row is in the Excel file of the same name." if table_file
-             else " are on this page.")
-    if width_note:
-        note += f" {width_note}"
-    return {**data, "columns": columns[:wide], "subtitle": _with_note(data, note),
-            "rows": [r[:wide] if isinstance(r, list) else r for r in rows[:long]]}
+    if not any(isinstance(r, list) and len(r) > heads for r in rows):
+        return data
+    rows = [r[:heads] if isinstance(r, list) else r for r in rows]
+    return {**data, "rows": rows, "subtitle": _with_note(data, "Extra cells are cut.")}
+
+
+def _table_part(raw: dict[str, Any], where: str) -> dict[str, Any]:
+    """A typed table as the ``table`` part of the layout. ``pdf_render`` draws
+    it as real text that wraps, never as one picture (task 7357)."""
+    from acb_skills import whatsapp_render as render
+
+    at = f"{where}.visual"
+    data = _table_page(raw, where)
+    title = _text(data, "title", 80, at, required=True)
+    subtitle = _text(data, "subtitle", 120, at)
+    caption = _text(data, "caption", CAPTION_MAX, at)
+    columns, rows = data.get("columns"), data.get("rows")
+    if not isinstance(columns, list) or not columns:
+        raise DocumentError(f'{at}: "columns" must be a list of column names')
+    if not isinstance(rows, list) or not rows:
+        raise DocumentError(f"{at}: a table needs at least one row")
+    try:
+        cells = render.table_cells(columns, rows, render.WHOLE_TEXT_MAX + 1)
+    except ValueError as exc:
+        raise DocumentError(f"{at}: {exc}") from exc
+    return {"typed": True, "title": title, "subtitle": subtitle,
+            "columns": [str(c) for c in columns], "rows": cells,
+            "notes": [caption] if caption else []}
 
 
 def _with_note(data: dict[str, Any], note: str) -> str:
@@ -311,7 +321,7 @@ def table_workbook(tables: list[tuple[str, list[Any], list[Any]]]) -> bytes:
     return xe.build(plans, data).data
 
 
-def _visual(raw: Any, where: str, *, table_file: bool = False) -> dict[str, Any]:
+def _visual(raw: Any, where: str) -> dict[str, Any]:
     """One visual, drawn by the chat image builder in print mode."""
     from acb_skills import whatsapp_ui as wui
 
@@ -321,8 +331,6 @@ def _visual(raw: Any, where: str, *, table_file: bool = False) -> dict[str, Any]
     if kind not in VISUAL_KINDS:
         raise DocumentError(f'{where}: "visual.kind" must be one of: {", ".join(VISUAL_KINDS)}')
     data = {k: v for k, v in raw.items() if k != "kind"}
-    if kind == "table":
-        data = _table_page(data, where, table_file=table_file)
     try:
         with wui.printing():
             msg = wui.build(kind, data)
@@ -385,14 +393,13 @@ def _section(raw: Any, i: int) -> dict[str, Any]:
     return section
 
 
-def prepare(data: Any, *, today: date | None = None, table_file: bool = False,
+def prepare(data: Any, *, today: date | None = None,
             tables: dict[int, dict[str, Any]] | None = None) -> dict[str, Any]:
     """The checked spec as a layout for ``pdf_render``, or :class:`DocumentError`.
 
     Every visual is drawn here, once, by code. The layout holds text, the
-    SVG of our own renderers and the PNG of our own chart engine. With
-    *table_file*, a table that one page does not hold names the Excel file
-    of :func:`table_workbook` (CAPS-4).
+    SVG of our own renderers, the PNG of our own chart engine, and each table
+    as its rows.
 
     *tables* holds the table of each section whose visual binds a dataset,
     by the index of the section (DATA-2g). Only :func:`make_document` gives
@@ -435,7 +442,12 @@ def prepare(data: Any, *, today: date | None = None, table_file: bool = False,
             continue
         where = f"{key}[{i}]"
         if not _bound(item["visual"], where):
-            item["visual"] = _visual(item["visual"], where, table_file=table_file)
+            raw = item["visual"]
+            if isinstance(raw, dict) and str(raw.get("kind") or "").strip().lower() == "table":
+                del item["visual"]
+                item["table"] = _table_part(raw, where)
+            else:
+                item["visual"] = _visual(raw, where)
             continue
         if fmt == "deck":
             raise DocumentError(f"{where}.visual: {DECK_TABLE_TEXT}")
@@ -569,7 +581,7 @@ async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
         # and the reads fill it after. So a bad spec spends no count.
         shapes = _bound_shapes(spec) if fmt == "report" else []
         layout = await asyncio.to_thread(
-            lambda: prepare(spec, table_file=bool(full),
+            lambda: prepare(spec,
                             tables={shape.index: {} for shape in shapes}))
         # CAPS-4: every row of a typed table that one page does not hold. It
         # needs no read, so it also runs before the reads.
@@ -603,9 +615,8 @@ async def make_document(spec: dict[str, Any]) -> dict[str, Any]:
                 "one line what it holds, and paste no link."}
     if full:
         out["table_file"] = saved["files"][".xlsx"]["path"]
-        out["note"] = ("Two cards in the chat show the PDF and an Excel file. A table of the "
-                       "PDF shows its first rows only, and the Excel file holds every row. "
-                       "Say so in words, and paste no link.")
+        out["note"] = ("Two cards in the chat show the PDF and an Excel file of its long "
+                       "tables. Say so in words, and paste no link.")
     cut = wide_rows(spec)
     if cut:
         held = "The PDF and the Excel file hold" if full else "The PDF holds"
@@ -683,7 +694,8 @@ def _bound_shape(raw: dict[str, Any], index: int) -> _Bound:
 
 
 def _cell(value: Any) -> str:
-    """One value of a row as text, cut at ``bounds.MAX_TABLE_CELL_CHARS``."""
+    """One value of a row as text, cut at ``bounds.MAX_TABLE_CELL_CHARS``.
+    A cut cell ends in "…", and the table says so (:data:`CUT_CELLS_TEXT`)."""
     import json
     from decimal import Decimal
 
@@ -793,6 +805,9 @@ async def _bind_tables(shapes: list[_Bound], sections: list[dict[str, Any]]) -> 
             stop = body.get("stopped_by")
             notes.append(PARTIAL_TABLE_TEXT.format(
                 bound=stop if isinstance(stop, str) and stop.isidentifier() else "a bound"))
+        if any(len(x) == bounds.MAX_TABLE_CELL_CHARS and x.endswith("\u2026")
+               for r in rows for x in r):
+            notes.append(CUT_CELLS_TEXT.format(cap=bounds.MAX_TABLE_CELL_CHARS))
         sections[shape.index]["table"] = {
             "title": shape.title, "columns": [_cell(c) for c in columns],
             "rows": rows, "notes": notes}
