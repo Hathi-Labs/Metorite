@@ -379,13 +379,7 @@ export const isArchived = (ctx: TaskMenuContext): boolean =>
  * The acts that only Projects offers (`taskMenuVocabulary.ts` keeps the shared
  * ones). They sit after every shared act. Fence: `taskMenuVocabulary.test.ts`.
  */
-export const PROJECTS_ONLY_ACTS = [
-  "putInMilestone",
-  "askAgent",
-  "focus",
-  "waitOnSomeone",
-  "makeEpic",
-] as const;
+export const PROJECTS_ONLY_ACTS = ["askAgent", "focus", "waitOnSomeone", "makeEpic"] as const;
 
 export const TASK_MENU_ACTIONS: readonly TaskMenuAction[] = [
   {
@@ -490,6 +484,16 @@ export const TASK_MENU_ACTIONS: readonly TaskMenuAction[] = [
     run: (actions, ctx) => actions.mergeInto?.(ctx.task),
   },
   {
+    id: "task.putInMilestone",
+    // Only Projects offers it, but a milestone is a PLACE, so it sits with
+    // Move and Merge and never below Delete. A milestone cannot go in one.
+    label: () => "Put in a milestone\u2026",
+    icon: "Diamond",
+    group: 2,
+    when: (ctx) => Boolean(ctx.canPutInMilestone) && !ctx.isEpic,
+    run: (actions, ctx) => actions.putInMilestone?.(ctx.task),
+  },
+  {
     id: "task.status",
     label: () => TASK_ACT_LABEL.status,
     group: 3,
@@ -531,16 +535,6 @@ export const TASK_MENU_ACTIONS: readonly TaskMenuAction[] = [
     group: 5,
     when: (ctx) => Boolean(ctx.canDelete),
     run: (actions, ctx) => actions.deleteTask?.(ctx.task),
-  },
-  {
-    id: "task.putInMilestone",
-    // Local to Projects: My Tasks has no milestones. An app-only act comes
-    // after every shared act. A milestone cannot go in a milestone.
-    label: () => "Put in a milestone\u2026",
-    icon: "Diamond",
-    group: 1,
-    when: (ctx) => Boolean(ctx.canPutInMilestone) && !ctx.isEpic,
-    run: (actions, ctx) => actions.putInMilestone?.(ctx.task),
   },
   {
     id: "task.askAgent",

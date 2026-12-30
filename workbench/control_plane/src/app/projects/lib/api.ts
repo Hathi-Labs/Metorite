@@ -47,6 +47,7 @@ import {
 } from "./agentQuestions";
 import type { TaskHeldBy } from "./agentHolder";
 import type { EpicRollup } from "./epicRollup";
+import type { ContractBody, ContractRead } from "./milestonePage";
 import {
   ATTENTION_LIMIT,
   type AttentionPage,
@@ -2578,6 +2579,26 @@ function scopeQuery(nodeId?: string, weeks?: number, subject?: AnalyticsSubject)
  */
 export type AnalyticsSubject = "me";
 
+// WS-39 SP-8b — a write that can move the state of a milestone: a status, a
+// date, a parent, a new subtask, an archive, a delete, a move or a merge. The
+// page tells the open card to read again (`useTaskWrites`).
+// The signal goes out after the server answered, so the read is not early.
+const taskWrites = new Set<() => void>();
+
+export function onTaskWrite(listen: () => void): () => void {
+  taskWrites.add(listen);
+  return () => void taskWrites.delete(listen);
+}
+
+function wrote<T>(answer: T, moves: boolean): T {
+  if (moves) taskWrites.forEach((listen) => listen());
+  return answer;
+}
+
+/** The fields of a patch that can move the state of a milestone. */
+const movesByPatch = (patch: Record<string, unknown>) =>
+  ["status", "status_id", "due_at", "parent_task_id"].some((field) => field in patch);
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/projects/${path}`, {
     ...init,
@@ -3161,7 +3182,7 @@ export const projectsApi = {
     call<MoveResult>("tasks/move", {
       method: "POST",
       body: JSON.stringify(payload),
-    }).then(announceFinishedHome),
+    }).then(announceFinishedHome).then((answer) => wrote(answer, true)),
 
   /**
    * H-8 — the unrecoverable cascade, given a control at last.
@@ -3248,7 +3269,8 @@ export const projectsApi = {
   /** The one add seam. A finished project is said in one message (§9.8.5). */
   createTask: (payload: Record<string, unknown>) =>
     call<TaskRow>("tasks", { method: "POST", body: JSON.stringify(payload) })
-      .then(announceFinishedHome),
+      .then(announceFinishedHome)
+      .then((row) => wrote(row, Boolean(payload.parent_task_id))),
 
   /**
    * Assignee addresses → the names people read. Unknown ones are absent.
@@ -3285,7 +3307,7 @@ export const projectsApi = {
       },
     ).then((row) => {
       taskVersions.note(taskId, row?.updated_at);
-      return row;
+      return wrote(row, movesByPatch(payload));
     }),
 
   /**
@@ -3304,11 +3326,11 @@ export const projectsApi = {
     call<TaskRow & CascadeReport>(
       `tasks/${taskId}/archive${opts?.includeSubtasks ? "?include_subtasks=true" : ""}`,
       { method: "POST" },
-    ),
+    ).then((row) => wrote(row, true)),
 
   /** Bring one back. No guard in this direction. */
   unarchiveTask: (taskId: string) =>
-    call<TaskRow>(`tasks/${taskId}/unarchive`, { method: "POST" }),
+    call<TaskRow>(`tasks/${taskId}/unarchive`, { method: "POST" }).then((row) => wrote(row, true)),
 
   /**
    * Delete a task for good, and say what went with it.
@@ -3343,7 +3365,7 @@ export const projectsApi = {
         subtasks_deleted?: number;
         subtasks_kept_hidden?: number;
       };
-    }>(`tasks/${taskId}${query}`, { method: "DELETE" });
+    }>(`tasks/${taskId}${query}`, { method: "DELETE" }).then((answer) => wrote(answer, true));
   },
 
   /** D-OP-10 — the subtasks a delete offers: every one the caller can see. */
@@ -3385,6 +3407,19 @@ export const projectsApi = {
     }),
 
   /**
+   * SP-8b — the outcome and the checks of a milestone. 404 while
+   * EPIC_CONTRACT_ORGS does not hold the org. The write replaces the whole
+   * contract, so `lib/milestonePage.ts` builds its body.
+   */
+  milestoneContract: (taskId: string) => call<ContractRead>(`tasks/${taskId}/epic-contract`),
+  saveMilestoneContract: (taskId: string, body: ContractBody, version: string) =>
+    call<ContractRead>(`tasks/${taskId}/epic-contract`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+      headers: { "If-Match": version },
+    }),
+
+  /**
    * Fold `sources` into `targetId`. The target is the task that SURVIVES.
    *
    * ⚠️ One way, and re-running it does not undo it. Every source's comments,
@@ -3401,7 +3436,7 @@ export const projectsApi = {
     call<TaskRow & { merged: string[] }>(`tasks/${targetId}/merge`, {
       method: "POST",
       body: JSON.stringify({ sources }),
-    }),
+    }).then((answer) => wrote(answer, true)),
 
   /**
    * WS-27p — subtasks and links in both directions, plus derived blocked-ness.
@@ -3463,7 +3498,11 @@ export const projectsApi = {
         skipped: Array<{ task_id: string; reason: string }>;
         failed: Array<{ task_id: string; reason: string }>;
       } & CascadeReport
-    >("tasks/bulk", { method: "POST", body: JSON.stringify(payload) }),
+    >("tasks/bulk", { method: "POST", body: JSON.stringify(payload) }).then((answer) => {
+      const patch = (payload.patch ?? {}) as Record<string, unknown>;
+      const action = ["archive", "unarchive", "delete"].includes(String(payload.action));
+      return wrote(answer, action || movesByPatch(patch));
+    }),
 
   tags: (projectId: string) =>
     call<{ rows: TagRow[]; total: number }>(`nodes/${projectId}/tags`),

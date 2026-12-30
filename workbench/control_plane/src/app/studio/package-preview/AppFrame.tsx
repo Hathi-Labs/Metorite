@@ -55,6 +55,7 @@ import RecordsStatus from "@/components/studio/RecordsStatus";
 import StudioBlockState from "@/components/studio/StudioBlockState";
 import CodeScreenCell, { CODE_SCREENS_ON } from "@/components/studio/CodeScreenCell";
 import StudioCalendar from "@/components/studio/StudioCalendar";
+import StudioCoreTable from "@/components/studio/StudioCoreTable";
 import StudioDetail from "@/components/studio/StudioDetail";
 import StudioFilterBar from "@/components/studio/StudioFilterBar";
 import StudioSavedViews, { studioStripKey } from "@/components/studio/StudioSavedViews";
@@ -97,6 +98,7 @@ import { LINK_KINDS, bucketConditions, bucketWords, chartGroupOf, encodeBucket, 
 import { type ChartPick, ChartPickContext } from "@/lib/studio/chartPickContext";
 import { type PreviewControls, boardGroupKeys, fieldSpecs, readableDetail, recordName } from "@/lib/studio/packagePreview";
 import { isCoreRead, isCoreWrite, isExportRead } from "@/lib/studio/doorVet";
+import { coreListOf } from "@/lib/studio/coreColumns";
 import { countLabel, countSourceFor, pageObject, pageViewIds, sourceWithMe } from "@/lib/studio/railCounts";
 import { hasRail, landingPage, railFor, visibleRail } from "@/lib/studio/railModel";
 import { useRailCounts } from "@/lib/studio/useRailCounts";
@@ -137,9 +139,15 @@ export interface AppFrameProps {
   untitled?: boolean;
 }
 
-/** Does the page draw a code screen? False while the client flag of the code view is off. */
-const drawsCode = (page: PageModel, views: PackageDetail["views"]): boolean =>
-  CODE_SCREENS_ON && pageViewIds(page).some((id) => views.find((v) => v.id === id)?.block === "code");
+/**
+ * Does the page draw a view that needs no object of this app: a code screen, or a table of a core list (BRAIN-8b-2)? A code
+ * screen counts only while the client flag of the code view is on.
+ */
+const drawsOutside = (page: PageModel, views: PackageDetail["views"], actions: readonly DeclaredAction[]): boolean =>
+  pageViewIds(page).some((id) => {
+    const v = views.find((x) => x.id === id);
+    return !!v && ((CODE_SCREENS_ON && v.block === "code") || coreListOf(v, actions) !== null);
+  });
 
 /**
  * Does the app declare a read or a change of CRM or project data, or a read of what another app exports (BRAIN-9b)? A
@@ -373,7 +381,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
     const objectOf = (page: string) => {
       const p = asked.pages.find((x) => x.id === page);
       // SHARE-1g-2: a code screen can show what no role of the app opens, such as CRM deals. So its page stays in the rail.
-      return p && !(controls.can && usesOutside(controls.actions) && drawsCode(p, detail.views)) ? pageObject(p, detail.views, controls.actions) : null;
+      return p && !(controls.can && usesOutside(controls.actions) && drawsOutside(p, detail.views, controls.actions)) ? pageObject(p, detail.views, controls.actions) : null;
     };
     const objects = new Map(detail.objects.map((o) => [o.name, detail.objectAccess?.[o.name] ?? null] as const));
     const reads = controls.can ? (name: string) => !hidesRecords(controls, name, detail.objects) : undefined;
@@ -734,6 +742,9 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
         );
       case "tree":
         return <div className={PANEL}><StudioTree model={model} door={door} /></div>;
+      case "core":
+        // BRAIN-8b-2: the CRM records or the project tasks that this member can read. A new list starts at page 1.
+        return <StudioCoreTable key={`${door.scope}:${view!.id}:${model.action}`} model={model} door={door} />;
       case "code":
         // L1b: one cell, over the door of the app. The route follows the `access` of the package answer (D4).
         // With the client flag off, `renderView` gives null and the cell is the "not built" card.
@@ -825,7 +836,7 @@ export default function AppFrame({ pkg, detail: given, door: liveDoor, controls,
   const nothing = pageParam === null && !opened && sections.length === 0 && seesNothing(controls, detail.objects);
   const words = readOnlyWords({ ...controls, objects: detail.objects });
   // SHARE-1g-2: a code screen of outside data works with no role of the app, so the bar does not say "you cannot see".
-  const core = seesNothing(controls, detail.objects) && usesOutside(controls.actions) && drawsCode(built.page, detail.views);
+  const core = seesNothing(controls, detail.objects) && usesOutside(controls.actions) && drawsOutside(built.page, detail.views, controls.actions);
   const said = nothing || core || !!controls.can && cells.some((c) => {
     const v = detail.views.find((x) => x.id === c.view);
     const m = v ? mapView(v, ctx) : null;
