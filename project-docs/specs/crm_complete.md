@@ -1212,7 +1212,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | Slice | Task | What it gives | Tier | State |
 |---|---|---|---|---|
 | 10g-1 | 7089 | The store, the routes and the money rule. No screen | HIGH, migration, R8 | ◐ built 2026-12-30 on branch `crm-quotes-631522fc`, dark |
-| 10g-2 | 7295 | Quotes on the deal screen | HIGH, R8 | 🔴 |
+| 10g-2 | 7295 | Quotes on the deal screen. The screen makes a new `idem_key` for each press of "Make a quote", because the same key with another body gives the old quote (200) | HIGH, R8 | 🔴 |
 | 10g-3 | 7296 | The PDF marked DRAFT. It needs OI-6a. It adds `issued_at`, so a printed version never gives its number again (see below) | HIGH, R8 | 🔴 |
 | 10g-4 | 7297 | The chat makes and reads a quote | HIGH, R8 | 🔴 |
 | 10g-5 | 7298 | The next version, a duplicate, and a changed price that asks. A change of an issued version makes the next version | HIGH, R8 | 🔴 |

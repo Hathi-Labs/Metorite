@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import json
 import subprocess
 import uuid
 import zipfile
@@ -425,9 +426,70 @@ async def test_r8_a_bad_body_is_422_and_writes_nothing(qs, app_engine) -> None:
             (_save(made, {**item, "product_id": str(uuid.uuid4())}), "line_fixed")):
         await _no(qs, member, "PUT", put, body, 422, code)
     assert _stored(qs, qs.org_a) == before
+    # Half of a surrogate pair in a key is 422, and the answer can carry the key.
+    r = await _raw(qs, member, "POST", post, json.dumps({**_new(), "\ud800": 1}))
+    assert (r.status_code, r.json()["detail"][0]["loc"]) == (422, ["?"])
+    assert _stored(qs, qs.org_a) == before
     # A control character and a lone surrogate leave the text, and are no fault.
-    kept = await _quote(qs, qs.org_a, deal, {"kind": "note", "text": "a\x00b"})
-    assert kept["lines"][0]["text"] == "a b"
+    r = await _raw(qs, member, "POST", post, json.dumps(_new(
+        {"kind": "note", "text": "a\x00b\ud800c"}, bill_to={"name": "A\ud800"})))
+    assert r.status_code == 201, r.text
+    assert (r.json()["lines"][0]["text"], r.json()["bill_to"]["name"]) == ("a bc", "A")
+
+
+@pytest.mark.parametrize("day", [1741564800, 0, 1.5, True, "1741564800", "20270310",
+                                 "2027-03-10T00:00:00", "2027-02-30", ""])
+async def test_r8_a_day_is_an_iso_text(qs, app_engine, day) -> None:
+    """Mutation: the plain ``date`` of Pydantic reads a number as seconds since 1970."""
+    member, deal = _member(qs.org_a), _make(qs, qs.org_a, "crm_deals")
+    made = await _quote(qs, qs.org_a, deal, valid_until="2027-04-09")
+    before = _stored(qs, qs.org_a)
+    for key in ("quote_date", "valid_until"):
+        for method, path, body in (("POST", f"/crm/deals/{deal}/quotes", _new()),
+                                   ("PUT", f"/crm/quotes/{made['id']}", _save(made))):
+            said = await _no(qs, member, method, path, {**body, key: day}, 422)
+            assert said[0]["loc"] == [key]
+    assert _stored(qs, qs.org_a) == before
+
+
+async def test_r8_a_save_makes_each_check_of_a_create(qs, app_engine) -> None:
+    """Mutations: ``save_quote`` with no `_check_size`; with no `_check_days`; with the two
+    addresses in each other's place."""
+    member, deal = _member(qs.org_a), _make(qs, qs.org_a, "crm_deals")
+    dear = await _product(qs, qs.org_a, "999999999999.99")
+    made = await _quote(qs, qs.org_a, deal, _item(dear))
+    path, before = f"/crm/quotes/{made['id']}", _stored(qs, qs.org_a)
+    for body, code, field in (
+            (_save(made, _item(dear), _item(dear)), "amount_too_large", "lines"),
+            (_save(made, {**_save(made)["lines"][0], "qty": "2"}), "amount_too_large", "lines.0"),
+            (_save(made, valid_until="2027-03-09"), "quote_days", "valid_until"),
+            (_save(made, bill_to={"gstin": "x"}), "address_invalid", "bill_to.gstin"),
+            (_save(made, ship_to={"state_code": "ZZ"}), "address_invalid",
+             "ship_to.state_code")):
+        assert (await _no(qs, member, "PUT", path, body, 422, code))["field"] == field
+    assert _stored(qs, qs.org_a) == before
+    saved = await _ok(qs, member, "PUT", path, _save(
+        made, bill_to={"name": "Bill"}, ship_to={"name": "Ship"}, quote_date="2027-05-01",
+        valid_until="2027-05-02"))
+    assert (saved["bill_to"]["name"], saved["ship_to"]["name"], saved["quote_date"],
+            saved["valid_until"]) == ("Bill", "Ship", "2027-05-01", "2027-05-02")
+
+
+async def test_r8_the_newest_price_wins_over_more_than_one_page(
+        qs, app_engine, monkeypatch) -> None:
+    """Mutation: the batch read sorts the oldest start first. It then finds the INR 5.00
+    of the first page, and stops before the INR 7.00."""
+    deal = _make(qs, qs.org_a, "crm_deals")
+    two = [await _product(qs, qs.org_a, None) for _ in range(2)]
+    days = [(300, "5.00", "INR"), *((200 - n, f"{n}.01", "USD") for n in range(65)),
+            (1, "7.00", "INR")]
+    for back, amount, currency in days:
+        _today(monkeypatch, DAY - timedelta(days=back))
+        for product in two:
+            await _price(qs, qs.org_a, product, amount, currency)
+    _today(monkeypatch, DAY)
+    made = await _quote(qs, qs.org_a, deal, *(_item(p) for p in two))
+    assert [x["price"] for x in made["lines"]] == ["7.00", "7.00"]
 
 
 async def test_r8_a_very_wide_body_gives_a_small_answer(qs, app_engine) -> None:
@@ -752,6 +814,11 @@ async def test_r8_a_forget_of_another_kind_removes_no_quote(qs, app_engine) -> N
 # ── 7. Two at the same time ─────────────────────────────────────────────────
 
 
+async def _raw(p: Any, user: Any, method: str, path: str, body: str) -> Any:
+    """One request with the JSON text *body*, which ``httpx`` cannot make of an object."""
+    return (await _together(p, user, [(method, path, body)]))[0]
+
+
 async def _together(p: Any, user: Any, calls: list[tuple[str, str, Any]], *,
                     after: asyncio.Event | None = None) -> list[Any]:
     """The *calls* of one user at the same time, through the real router. With *after*,
@@ -776,6 +843,8 @@ async def _together(p: Any, user: Any, calls: list[tuple[str, str, Any]], *,
                 async def one(n: int, method: str, path: str, body: Any) -> Any:
                     if n and after is not None:
                         await asyncio.wait_for(after.wait(), 30)
+                    if isinstance(body, str):
+                        return await c.request(method, path, content=body)
                     return await c.request(method, path, json=body)
 
                 return list(await asyncio.gather(*(one(n, *x) for n, x in enumerate(calls))))

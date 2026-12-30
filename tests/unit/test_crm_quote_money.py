@@ -100,9 +100,13 @@ def test_a_sum_of_a_million_million_units_is_refused() -> None:
     with pytest.raises(qm.TooMuch) as one:
         qm.check_size([qm.Item(1, 1000, 0), qm.Item(top, 1001, 0)])
     assert one.value.line == 1
-    with pytest.raises(qm.TooMuch) as both:
+    # Exactly the bound is refused too, for a line and for the subtotal.
+    with pytest.raises(qm.TooMuch) as line:
+        qm.check_size([qm.Item(qm.TOO_MUCH, 1000, 0)])
+    assert line.value.line == 0
+    with pytest.raises(qm.TooMuch) as total:
         qm.check_size([qm.Item(top, 1000, 0), qm.Item(1, 1000, 0)])
-    assert both.value.line is None
+    assert total.value.line is None
     # A line that waits for its price does not hide a line that is too large.
     with pytest.raises(qm.TooMuch):
         qm.check_size([qm.Item(None, 1000, 0), qm.Item(top, 1001, 0)])

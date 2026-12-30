@@ -46,12 +46,13 @@ Fences: ``tests/unit/test_crm_quotes_r8.py`` (R8) and
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from acb_auth import UserContext, get_current_user
 from acb_common import get_logger
@@ -75,7 +76,16 @@ from gateway.routes.crm.core import (
     wire,
 )
 from gateway.routes.crm.products import _REFUSALS, _refused, _viewer, product_out
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+)
+from pydantic_core import PydanticCustomError
 from sqlalchemy import text
 
 _log = get_logger("gateway.crm.quotes")
@@ -105,6 +115,8 @@ _WORDS: dict[str, FieldSpec] = {
     "note": FieldSpec("text", "Note", 1000, lines=True),
 }
 
+_DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
+
 NO_QUOTE_TEXT = "This quote is not in your CRM."
 CHANGED_TEXT = "Somebody changed this quote a moment ago. Read it again."
 DAYS_TEXT = "A quote ends on its own date or later."
@@ -118,6 +130,17 @@ TOO_MUCH_TEXT = "This sum is too large for a quote."
 
 
 # ── The bodies ──────────────────────────────────────────────────────────────
+
+
+def _iso_day(raw: Any) -> Any:
+    """Only the text of a day, as 2027-03-10. Pydantic alone reads a number, and a text
+    of digits, as seconds since 1970."""
+    if isinstance(raw, date) or (isinstance(raw, str) and _DAY_RE.fullmatch(raw)):
+        return raw
+    raise PydanticCustomError("date_text", "Write the day as 2027-03-10.")
+
+
+Day = Annotated[date, BeforeValidator(_iso_day)]
 
 
 class PartyIn(BaseModel):
@@ -157,8 +180,8 @@ class QuoteIn(BaseModel):
 
     idem_key: uuid.UUID
     currency: StrictStr
-    quote_date: date | None = None
-    valid_until: date | None = None
+    quote_date: Day | None = None
+    valid_until: Day | None = None
     bill_to: PartyIn = Field(default_factory=PartyIn)
     ship_to: PartyIn = Field(default_factory=PartyIn)
     lines: list[LineIn] = Field(default_factory=list)
@@ -171,8 +194,8 @@ class QuoteSave(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     updated_at: AwareDatetime
-    quote_date: date
-    valid_until: date | None
+    quote_date: Day
+    valid_until: Day | None
     bill_to: PartyIn
     ship_to: PartyIn
     lines: list[LineIn]
