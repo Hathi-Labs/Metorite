@@ -26,7 +26,9 @@ const MEMBER_ACTS = ["keydown", "pointerdown", "wheel", "touchstart"] as const;
 export function revealOnHash(id: string, win: Window, doc: Document): () => void {
   const el = win.location.hash === `#${id}` ? doc.getElementById(id) : null;
   if (!el) return () => {};
-  const align = (behavior: ScrollBehavior) => scrollToStart(scrollerOf(el), el, behavior);
+  // The space that the section asks for, so its focus ring shows below the header.
+  const head = Number.parseFloat(win.getComputedStyle?.(el)?.scrollMarginTop ?? "") || 0;
+  const align = (behavior: ScrollBehavior) => scrollToStart(scrollerOf(el), el, behavior, head);
   el.focus({ preventScroll: true });
   align(scrollBehaviorFor(prefersReducedMotion(win)));
   let watch: MutationObserver | null = null;

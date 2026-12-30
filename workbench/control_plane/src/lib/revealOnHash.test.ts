@@ -53,6 +53,12 @@ describe("revealOnHash", () => {
     expect(scrolls).toEqual([{ top: 500, behavior: "smooth" }]);
     expect(miniDocument.activeElement).toBe(section);
   });
+  it("leaves the space that the section asks for, on each align", () => {
+    const spaced = { ...win, location: { hash }, getComputedStyle: () => ({ scrollMarginTop: "16px" }) } as unknown as Window;
+    revealOnHash("here", spaced, doc);
+    moved!();
+    expect(scrolls.map((s) => s.top)).toEqual([484, 484]);
+  });
   it("does nothing when the address does not ask", () => {
     hash = "";
     revealOnHash("here", win, doc);

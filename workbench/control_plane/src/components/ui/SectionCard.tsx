@@ -24,7 +24,8 @@ export interface SectionCardProps {
   children: ReactNode;
 }
 
-const ANCHOR_FOCUS = "outline-none focus-visible:rounded-lg focus-visible:ring-2 focus-visible:ring-ring";
+const ANCHOR_FOCUS =
+  "outline-none focus-visible:rounded-lg focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background";
 
 export function SectionCard({ title, description, id, level = 2, className = "", children }: SectionCardProps) {
   const Title = level === 3 ? "h3" : "h2";

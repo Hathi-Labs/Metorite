@@ -79,14 +79,16 @@ export function revealWithin(
 /**
  * Scroll `scroller` so that the top of `target` is at its top, as a link to an
  * anchor does. No other box moves. Nothing happens when either one is missing.
+ * `head` is the space to leave above it, the `scroll-margin-top` of an anchor.
  */
 export function scrollToStart(
   scroller: ScrollBox | null | undefined,
   target: { getBoundingClientRect(): Span } | null | undefined,
   behavior: ScrollBehavior = "auto",
+  head = 0,
 ): void {
   if (!scroller || !target) return;
-  const top = scroller.scrollTop + (target.getBoundingClientRect().top - portOf(scroller).top);
+  const top = scroller.scrollTop + (target.getBoundingClientRect().top - portOf(scroller).top - head);
   if (top !== scroller.scrollTop) scroller.scrollTo({ top, behavior });
 }
 

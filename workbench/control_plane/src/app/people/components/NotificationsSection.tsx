@@ -180,7 +180,7 @@ export function NotificationsPanel({
     <section
       id={NOTIFICATIONS_ANCHOR}
       tabIndex={-1}
-      className="rounded-xl border border-border p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="scroll-mt-4 rounded-xl border border-border p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
       aria-labelledby="notifications-heading"
     >
       <div id="notifications-heading" className="flex items-center gap-2 text-xs font-medium text-foreground">
