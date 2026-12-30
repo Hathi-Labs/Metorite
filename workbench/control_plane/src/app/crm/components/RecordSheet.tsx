@@ -37,7 +37,9 @@ import type { FieldLayout } from "../lib/fieldLayout";
 import { recordKey, useCrmStore, type CrmRefusal } from "../lib/store";
 import { recordTabsFor, shownRecordTab, type CrmView, type RecordTab } from "../lib/urlState";
 import { useCrmModeValue } from "../lib/modeContext";
+import { quoteCurrency } from "../lib/quotes";
 import { useFieldDefs, useFieldLayout } from "../lib/useCrmMode";
+import { useDealQuotes } from "../lib/useDealQuotes";
 import { ENTITY_NOUN, sourceSingular, type SourceLabels } from "../lib/views";
 import { callAskNumber, offerFor, type PendingCall } from "../lib/callOffer";
 import CallOffer, { CallTap } from "./CallOffer";
@@ -45,6 +47,8 @@ import FieldsPanel from "./FieldsPanel";
 import JourneyStrip from "./JourneyStrip";
 import { RecordCard, RecordFacts, RecordLoadFailed, RecordTabBar } from "./RecordShell";
 import OwnRecordMenu from "./OwnRecordMenu";
+import QuoteEditor from "./QuoteEditor";
+import RecordQuotes from "./RecordQuotes";
 import RecordTasks from "./RecordTasks";
 import RecordTouch from "./RecordTouch";
 import RecordPlace from "./RecordPlace";
@@ -122,6 +126,7 @@ export default function RecordSheet({
   journey = false,
   tags = null,
   tasks = false,
+  quotes = false,
   map = false,
   pipelineName = null,
   onDelete,
@@ -154,6 +159,8 @@ export default function RecordSheet({
   tags?: ReactNode;
   /** CRX 8a: show the tasks of the record (`useTaskLinksFlag`). */
   tasks?: boolean;
+  /** CRX 10g-2: a deal shows its quotes (`useQuotesFlag`). */
+  quotes?: boolean;
   /** CRX 11e: the org has the Map layout, so a place draws its small map. */
   map?: boolean;
   /** CRX 6d: delete this record. Absent while the CRM has no Recycle bin. */
@@ -215,6 +222,12 @@ export default function RecordSheet({
     : loadFailed
       ? "Did not load"
       : "Loading…";
+
+  // CRX 10g-2: held here, so a look at another tab of the deal keeps the unsaved lines.
+  const dealQuotes = useDealQuotes(quotes && entity === "deals" ? id : null);
+  const openQuote = dealQuotes?.state.openId ?? null;
+  const [lastQuote, setLastQuote] = useState<string | null>(null);
+  if (openQuote !== null && openQuote !== lastQuote) setLastQuote(openQuote);
 
   const zoho = zohoLink(record);
   const steps = order ? <RecordSteps order={order} id={id} onStep={onStep} /> : null;
@@ -290,6 +303,12 @@ export default function RecordSheet({
             ) : null
           }
           tasks={tasks ? <RecordTasks key={`${entity}:${id}`} entity={entity} id={id} /> : null}
+          quotes={
+            dealQuotes ? (
+              <RecordQuotes key={id} quotes={dealQuotes} currency={quoteCurrency(record)} focusId={lastQuote} />
+            ) : null
+          }
+          quoteOpen={dealQuotes && openQuote !== null ? <QuoteEditor key={openQuote} quotes={dealQuotes} /> : null}
           map={map}
           {...actions}
         />
@@ -392,6 +411,8 @@ export function RecordPage({
   journey = null,
   tags = null,
   tasks = null,
+  quotes = null,
+  quoteOpen = null,
   map = false,
   onNearby,
 }: {
@@ -424,6 +445,10 @@ export function RecordPage({
   tags?: ReactNode;
   /** The tasks that name the record (CRX 8a), at the end of the Overview tab. */
   tasks?: ReactNode;
+  /** The quotes of a deal (CRX 10g-2), over the tasks. */
+  quotes?: ReactNode;
+  /** The open quote. It stands in the place of the Overview, with its own scroller and save bar. */
+  quoteOpen?: ReactNode;
   /** The small map of the place (CRX 11e), on `CRM_MAP_ORGS`. */
   map?: boolean;
   /** Today, for the due dates and the next activities. A test passes a fixed one. */
@@ -509,6 +534,7 @@ export function RecordPage({
 
       <RecordTabBar tabs={recordTabsFor(entity)} active={shown} onTab={onTab} />
 
+      {shown === "overview" && quoteOpen ? quoteOpen : (
       <div className="pb-askbar min-h-0 flex-1 overflow-y-auto">
         {shown === "timeline" ? (
           <Timeline
@@ -564,10 +590,12 @@ export function RecordPage({
                 </ol>
               )}
             </section>
+            {quotes}
             {tasks}
           </>
         )}
       </div>
+      )}
     </div>
     </CallTap.Provider>
   );

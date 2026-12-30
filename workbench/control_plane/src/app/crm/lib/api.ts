@@ -975,6 +975,12 @@ export type CrmModeBody = {
    */
   prices?: boolean;
   /**
+   * CRX 10g-2 (task 7295): true when `CRM_QUOTES_ORGS`, `CRM_PRICES_ORGS` and
+   * `CRM_PRODUCTS_ORGS` let the members of this Native CRM make quotes on a deal.
+   * Each other CRM leaves it out.
+   */
+  quotes?: boolean;
+  /**
    * CRX 6d (task 6114): true when `CRM_RECYCLE_BIN_ORGS` gives this Native CRM a
    * Recycle bin. Each other CRM leaves it out.
    */

@@ -1,0 +1,524 @@
+/**
+ * quoteStore: the open quote of a deal, as a form (CRX 10g-2, task 7295).
+ *
+ * Owning spec: `project-docs/specs/crm_complete.md` §16 10g.
+ *
+ * It holds the press of "Make a quote", the open quote and what the member typed, with no
+ * React. `RecordSheet` holds one store for each deal, so a look at another tab of the deal
+ * keeps the unsaved lines. `RecordQuotes.tsx` and `QuoteEditor.tsx` draw it.
+ *
+ * The rules:
+ *
+ * 1. **The gateway owns each number.** A save sends the product, the quantity and the
+ *    discount. Nothing here works out a price, a line sum or a subtotal.
+ * 2. **One press makes one quote.** A press gets one new key. A lost answer keeps the press,
+ *    and "Try again" sends the same one, so a second quote never comes. A plain refusal ends
+ *    the press.
+ * 3. **The gateway checks each field.** Its 422 names one place, and the message draws there.
+ *    Two local checks stay: a discount is a percentage, and the quote has a date.
+ * 4. **A failure never drops typed text.** A save that somebody else overtook (409
+ *    `quote_changed`) keeps the form, and the member picks which version stays.
+ * 5. **A save with no clear answer may have landed** (`unsure`). The form then counts as not
+ *    saved. The next save gets a 409, reads the quote, and sees its own lines in it.
+ *
+ * Fence: `quoteStore.test.ts`.
+ */
+
+import { failureWords } from "@/lib/failureWords";
+
+import { CrmError, TRY_AGAIN } from "./api";
+import * as api from "./quotes";
+import {
+  discountBp,
+  discountText,
+  MAX_LINES,
+  PARTY_KEYS,
+  type LineBody,
+  type NewQuote,
+  type Party,
+  type PartyKey,
+  type Quote,
+  type QuoteBody,
+} from "./quotes";
+import type { CatalogProduct } from "./prices";
+
+/** One line of the form. Each value is text, as typed. `id` is null until a save stores the line. */
+export type LineDraft = {
+  key: string;
+  id: string | null;
+  kind: "item" | "section" | "note";
+  product_id: string | null;
+  sku: string | null;
+  name: string | null;
+  unit: string | null;
+  /** The words of a section or a note. */
+  text: string;
+  qty: string;
+  /** The percentage as typed: "7.5". */
+  discount: string;
+  /** The member pressed "Use today's price". The next save reads that price. */
+  today: boolean;
+};
+
+export type QuoteDraft = {
+  quote_date: string;
+  valid_until: string;
+  bill_to: Party;
+  ship_to: Party;
+  lines: LineDraft[];
+};
+
+export type Refusal = "invalid" | "conflict" | "fault" | "blocked";
+
+export type QuoteFormState = {
+  /** The press of "Make a quote". `unsure`: no clear answer came, so "Try again" sends it again. */
+  making: "idle" | "running" | "unsure" | "refused";
+  makingText: string;
+  /** The quote that opens now, or that did not open. */
+  openId: string | null;
+  openFailed: string | null;
+  /** The quote as the gateway holds it, as this page last read it. */
+  saved: Quote | null;
+  draft: QuoteDraft | null;
+  /** The message of each bad place: `quote_date`, `bill_to.pin`, `lines`, or `<line key>.qty`. */
+  errors: Record<string, string>;
+  refusal: Refusal | null;
+  refusalText: string;
+  /** It goes up at each refused field, so the form moves the focus to it. */
+  invalidCount: number;
+  conflict: { current: Quote; gone: number } | null;
+  saving: boolean;
+  unsure: boolean;
+};
+
+export const SAVE_UNSURE =
+  "The server did not answer, so the save may have landed. What you typed is still here. Try again to make sure.";
+export const SAVE_FAILED = "Not saved. What you typed is still here. Try again.";
+export const FIX_PLACE = "Not saved. Correct the marked place, then save again.";
+export const CHANGED = "Not saved. Somebody else changed this quote.";
+export const CHANGED_UNREAD =
+  "Not saved. Somebody else changed this quote, and we cannot read their version now. What you typed is still here. Try again.";
+export const SIGNED_OUT = "Not saved. You are signed out. Sign in again in a new tab, then save here. What you typed is still here.";
+export const NO_RIGHT = "Not saved. Your account cannot change quotes now. Ask an admin of the CRM. What you typed is still here.";
+export const GONE =
+  "Not saved. This quote is not in your CRM now. Somebody deleted it, or its deal. Copy what you need before you leave.";
+export const ACCOUNT_LEFT =
+  "Not saved. This browser moved to another account. Copy what you need, then reload the page.";
+export const NO_DATE = "Choose the date of the quote.";
+export const BAD_DISCOUNT = "Write a percentage from 0 to 100, with at most two decimals.";
+
+export const FIRST: QuoteFormState = {
+  making: "idle",
+  makingText: "",
+  openId: null,
+  openFailed: null,
+  saved: null,
+  draft: null,
+  errors: {},
+  refusal: null,
+  refusalText: "",
+  invalidCount: 0,
+  conflict: null,
+  saving: false,
+  unsure: false,
+};
+
+let last = 0;
+const newKey = () => `line${++last}`;
+
+const party = (from: Partial<Party> | undefined): Party =>
+  Object.fromEntries(PARTY_KEYS.map((k) => [k, from?.[k] ?? ""])) as Party;
+
+/** The form of a stored quote. A line keeps the key that *keys* gives it, so the focus stays in it. */
+export function draftOf(quote: Quote, keys: readonly string[] = []): QuoteDraft {
+  return {
+    quote_date: quote.quote_date,
+    valid_until: quote.valid_until ?? "",
+    bill_to: party(quote.bill_to),
+    ship_to: party(quote.ship_to),
+    lines: quote.lines.map((line, n) => {
+      const base = { ...BLANK_LINE, key: keys[n] ?? newKey(), id: line.id, kind: line.kind };
+      if (line.kind !== "item") return { ...base, text: line.text };
+      return {
+        ...base,
+        product_id: line.product_id,
+        sku: line.sku,
+        name: line.name,
+        unit: line.unit,
+        qty: line.qty,
+        discount: discountText(line.discount_bp),
+      };
+    }),
+  };
+}
+
+const BLANK_LINE: Omit<LineDraft, "key" | "kind"> = {
+  id: null,
+  product_id: null,
+  sku: null,
+  name: null,
+  unit: null,
+  text: "",
+  qty: "",
+  discount: "",
+  today: false,
+};
+
+/** The values of a form, to compare two of them. The name of a product is no value of a save. */
+const plain = (d: QuoteDraft) =>
+  JSON.stringify([
+    d.quote_date,
+    d.valid_until,
+    PARTY_KEYS.map((k) => [d.bill_to[k], d.ship_to[k]]),
+    d.lines.map((l) => [l.id, l.kind, l.kind === "item" ? [l.product_id, l.qty, discountBp(l.discount) ?? l.discount, l.today] : l.text]),
+  ]);
+
+/** The form holds something that is not known to be saved. */
+export function isDirty(state: QuoteFormState): boolean {
+  if (!state.saved || !state.draft) return false;
+  return state.unsure || state.conflict !== null || plain(state.draft) !== plain(draftOf(state.saved));
+}
+
+/** The words with no hidden mark and no run of spaces, so a cleaned text equals its source. */
+const loose = (text: string) => text.replace(/[\u200B\u200E\u200F\u2060\uFEFF\u202A-\u202E\u2066-\u2069]/g, "").replace(/[\s\p{Cc}]+/gu, " ").trim();
+const code = (text: string) => loose(text).replace(/[ -]/g, "").toUpperCase();
+const number = (text: string) => text.trim().replace(/^0+(?=\d)/, "").replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+
+/** *quote* holds what *sent* asked for: the save landed, and only its answer was lost. */
+export function holds(quote: Quote, sent: QuoteDraft): boolean {
+  const same = (a: Party, b: Party) =>
+    PARTY_KEYS.every((k) => (k === "gstin" ? code(a[k]) === code(b[k]) : loose(a[k]) === loose(b[k])));
+  const got = draftOf(quote);
+  return (
+    got.quote_date === sent.quote_date &&
+    got.valid_until === sent.valid_until &&
+    same(got.bill_to, sent.bill_to) &&
+    same(got.ship_to, sent.ship_to) &&
+    got.lines.length === sent.lines.length &&
+    got.lines.every((a, n) => {
+      const b = sent.lines[n];
+      if (a.kind !== b.kind || (b.id !== null && a.id !== b.id)) return false;
+      if (a.kind !== "item") return loose(a.text) === loose(b.text);
+      return a.product_id === b.product_id && number(a.qty) === number(b.qty) && discountBp(a.discount) === discountBp(b.discount);
+    })
+  );
+}
+
+function bodyOf(saved: Quote, draft: QuoteDraft): QuoteBody {
+  return {
+    updated_at: saved.updated_at,
+    quote_date: draft.quote_date,
+    valid_until: draft.valid_until || null,
+    bill_to: draft.bill_to,
+    ship_to: draft.ship_to,
+    lines: draft.lines.map((l): LineBody => {
+      const id = l.id === null ? {} : { id: l.id };
+      if (l.kind !== "item") return { ...id, kind: l.kind, text: l.text };
+      return {
+        ...id,
+        ...(l.product_id ? { product_id: l.product_id } : {}),
+        kind: "item",
+        qty: l.qty.trim(),
+        discount_bp: discountBp(l.discount) ?? 0,
+        use_today_price: l.today,
+      };
+    }),
+  };
+}
+
+/** The gateway answered this on purpose, so the write did not land. A bare 502 or a lost line did not say. */
+function isClear(error: unknown): error is CrmError {
+  return error instanceof CrmError && (error.status < 500 || typeof error.detail?.code === "string");
+}
+
+export type Undo = () => boolean;
+
+export type QuoteStore = {
+  get: () => QuoteFormState;
+  subscribe: (listener: () => void) => () => void;
+  /** A press of "Make a quote". It opens the new quote. A press while one runs does nothing. */
+  make: (currency: string) => Promise<void>;
+  /** The same press again, after no clear answer. */
+  makeAgain: () => Promise<void>;
+  open: (id: string) => Promise<void>;
+  /** Back to the list. The caller asked about unsaved lines first. */
+  close: () => void;
+  setDay: (name: "quote_date" | "valid_until", value: string) => void;
+  setParty: (side: "bill_to" | "ship_to", name: PartyKey, value: string) => void;
+  setLine: (key: string, patch: Partial<Pick<LineDraft, "text" | "qty" | "discount" | "today">>) => void;
+  /** Add a line at the end. It gives the key of the line, or null when the quote is full. */
+  addItem: (product: CatalogProduct) => string | null;
+  addText: (kind: "section" | "note") => string | null;
+  move: (key: string, step: 1 | -1) => void;
+  /** Remove a line. The undo puts it back, and answers false when the form moved on. */
+  remove: (key: string) => Undo;
+  /** Save the form. It throws an `Error` with plain words when it did not land. */
+  save: () => Promise<void>;
+  /** After a 409: save the form over the version of the other member. */
+  keepMine: () => Promise<void>;
+  /** After a 409: show their version. The undo gives the typed form back. */
+  takeTheirs: () => Undo;
+  /** Who the member is now, and how the list of the deal reads again. */
+  bind: (me: string | null, changed: () => void) => void;
+  /** The browser holds another account now, so no save may go out as that member. */
+  accountLeft: () => void;
+};
+
+/**
+ * The store of the quotes of the deal *dealId*. `bind` gives it the address of the member, which
+ * tells a save of this page from one of somebody else.
+ */
+export function createQuoteStore(dealId: string): QuoteStore {
+  let state = FIRST;
+  let me: string | null = null;
+  let changed = () => {};
+  let press: NewQuote | null = null;
+  /** The form on the screen, by number. An answer and an undo of an older form change nothing. */
+  let form = 0;
+  /** What went out with no clear answer. The gateway may hold any of these. */
+  let unanswered: QuoteDraft[] = [];
+  let left = false;
+  const listeners = new Set<() => void>();
+  const set = (patch: Partial<QuoteFormState>) => {
+    state = { ...state, ...patch };
+    for (const listener of listeners) listener();
+  };
+
+  const show = (quote: Quote) => {
+    form++;
+    unanswered = [];
+    // A press with no clear answer stays, so the list still offers "Try again".
+    const waits = press === null ? {} : { making: state.making, makingText: state.makingText };
+    set({ ...FIRST, ...waits, openId: quote.id, saved: quote, draft: draftOf(quote) });
+  };
+
+  const send = async () => {
+    if (press === null || state.making === "running") return;
+    const at = form;
+    set({ making: "running", makingText: "" });
+    try {
+      const quote = await api.makeQuote(dealId, press);
+      press = null;
+      if (form === at) show(quote);
+      else set({ making: "idle" });
+    } catch (error) {
+      // A refusal below 500 ends the press. After anything else, the quote can be there.
+      const refused = error instanceof CrmError && error.status < 500;
+      if (refused) press = null;
+      set({
+        making: refused ? "refused" : "unsure",
+        makingText: refused || isClear(error) ? failureWords(error, api.MAKE_FAILED) : api.MAKE_UNSURE,
+      });
+    } finally {
+      changed();
+    }
+  };
+
+  /** An edit clears the message of its own place, and the reason of the last refusal with it. */
+  const edit = (draft: QuoteDraft, clears: (place: string) => boolean) => {
+    const errors = Object.fromEntries(Object.entries(state.errors).filter(([place]) => !clears(place)));
+    const mended = state.refusal === "invalid" && Object.keys(errors).length === 0;
+    set({ draft, errors, ...(mended ? { refusal: null, refusalText: "" } : {}) });
+  };
+
+  const add = (line: Omit<LineDraft, "key">): string | null => {
+    const { draft } = state;
+    if (!draft || draft.lines.length >= MAX_LINES) return null;
+    const key = newKey();
+    edit({ ...draft, lines: [...draft.lines, { ...line, key }] }, () => false);
+    return key;
+  };
+
+  const refuse = (refusal: Refusal, words: string, patch: Partial<QuoteFormState> = {}) => {
+    set({ saving: false, refusal, refusalText: words, ...patch });
+    return new Error(words);
+  };
+  const invalid = (place: string, words: string) =>
+    refuse("invalid", FIX_PLACE, { errors: { [place]: words }, invalidCount: state.invalidCount + 1 });
+
+  /** `lines.3.qty` as the place of the form: `<key of that line>.qty`. */
+  const placeOf = (field: string, sent: QuoteDraft): string => {
+    const found = /^lines\.(\d+)(?:\.(\w+))?$/.exec(field);
+    if (!found) return field;
+    const line = sent.lines[Number(found[1])];
+    if (!line) return "lines";
+    const part = { qty: "qty", discount_bp: "discount", text: "text" }[found[2] ?? ""];
+    return `${line.key}.${part ?? "line"}`;
+  };
+
+  /** The save of *sent* is in the gateway as *quote*. Words that came during the save stay. */
+  const landed = (quote: Quote, sent: QuoteDraft) => {
+    const clean = draftOf(quote, sent.lines.map((l) => l.key));
+    const now = state.draft ?? clean;
+    const stored = new Map(clean.lines.map((l) => [l.key, l]));
+    const asked = new Set(sent.lines.filter((l) => l.today).map((l) => l.key));
+    const draft =
+      now === sent
+        ? clean
+        : {
+            ...now,
+            lines: now.lines.map((l) => {
+              const is = stored.get(l.key);
+              return is ? { ...l, id: is.id, name: is.name, sku: is.sku, unit: is.unit, today: l.today && !asked.has(l.key) } : l;
+            }),
+          };
+    unanswered = [];
+    set({ saving: false, saved: quote, draft, errors: {}, refusal: null, refusalText: "", conflict: null, unsure: false });
+  };
+
+  /** Somebody saved after this page read. True: it was a save of this page, so go on. */
+  const overtaken = async (id: string): Promise<boolean> => {
+    let current: Quote;
+    try {
+      current = await api.readQuote(id);
+    } catch (error) {
+      if (error instanceof CrmError && error.status === 404) throw refuse("blocked", GONE);
+      throw refuse("fault", CHANGED_UNREAD);
+    }
+    const mine = me?.toLowerCase();
+    const ours = !mine || current.updated_by?.toLowerCase() === mine ? unanswered.find((sent) => holds(current, sent)) : undefined;
+    if (ours) {
+      landed(current, ours);
+      return true;
+    }
+    const kept = new Set(current.lines.map((l) => l.id));
+    const gone = (state.draft?.lines ?? []).filter((l) => l.id !== null && !kept.has(l.id)).length;
+    unanswered = [];
+    throw refuse("conflict", CHANGED, { conflict: { current, gone }, unsure: false });
+  };
+
+  const save = async (): Promise<void> => {
+    const { saved, draft } = state;
+    if (!saved || !draft || state.saving) return;
+    if (left) throw refuse("blocked", ACCOUNT_LEFT);
+    if (!draft.quote_date) throw invalid("quote_date", NO_DATE);
+    const wrong = draft.lines.find((l) => l.kind === "item" && discountBp(l.discount) === null);
+    if (wrong) throw invalid(`${wrong.key}.discount`, BAD_DISCOUNT);
+    set({ saving: true, errors: {}, refusal: null, refusalText: "", conflict: null });
+    try {
+      landed(await api.saveQuote(saved.id, bodyOf(saved, draft)), draft);
+      changed();
+    } catch (error) {
+      if (!isClear(error)) {
+        unanswered.push(draft);
+        throw refuse("fault", SAVE_UNSURE, { unsure: true });
+      }
+      if (error.status === 409 && error.code === "quote_changed") {
+        await overtaken(saved.id);
+        changed();
+        // More was typed after the save that landed, so one more save goes on top of it.
+        if (isDirty(state)) await save();
+        return;
+      }
+      if (error.status === 401) throw refuse("fault", SIGNED_OUT);
+      if (error.status === 403) throw refuse("blocked", NO_RIGHT);
+      if (error.status === 404) throw refuse("blocked", GONE);
+      const words = failureWords(error, SAVE_FAILED);
+      if (error.status === 422 && error.field) throw invalid(placeOf(error.field, draft), words);
+      const again = error.status >= 500 || error.status === 408 || error.status === 429;
+      throw refuse(again ? "fault" : "blocked", words === TRY_AGAIN ? SAVE_FAILED : `Not saved. ${words}`);
+    }
+  };
+
+  return {
+    get: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    make: async (currency) => {
+      if (state.making === "running") return;
+      press = api.newPress(currency);
+      await send();
+    },
+    makeAgain: send,
+    open: async (id) => {
+      const at = ++form;
+      set({ ...FIRST, making: state.making, makingText: state.makingText, openId: id });
+      try {
+        const quote = await api.readQuote(id);
+        if (form === at) show(quote);
+      } catch (error) {
+        if (form === at) set({ openFailed: failureWords(error, api.OPEN_FAILED) });
+      }
+    },
+    close: () => {
+      form++;
+      unanswered = [];
+      set({ ...FIRST, making: state.making, makingText: state.makingText });
+      changed();
+    },
+    setDay: (name, value) => {
+      if (state.draft) edit({ ...state.draft, [name]: value }, (p) => p === "quote_date" || p === "valid_until");
+    },
+    setParty: (side, name, value) => {
+      if (state.draft) edit({ ...state.draft, [side]: { ...state.draft[side], [name]: value } }, (p) => p === `${side}.${name}`);
+    },
+    setLine: (key, patch) => {
+      if (!state.draft) return;
+      const lines = state.draft.lines.map((l) => (l.key === key ? { ...l, ...patch } : l));
+      edit({ ...state.draft, lines }, (p) => p === `${key}.line` || Object.keys(patch).some((k) => p === `${key}.${k}`));
+    },
+    addItem: (p) => add({ ...BLANK_LINE, kind: "item", product_id: p.id, sku: p.sku, name: p.name, unit: p.unit, qty: "1" }),
+    addText: (kind) => add({ ...BLANK_LINE, kind }),
+    move: (key, step) => {
+      if (!state.draft) return;
+      const lines = [...state.draft.lines];
+      const at = lines.findIndex((l) => l.key === key);
+      const to = at + step;
+      if (at < 0 || to < 0 || to >= lines.length) return;
+      [lines[at], lines[to]] = [lines[to], lines[at]];
+      edit({ ...state.draft, lines }, () => false);
+    },
+    remove: (key) => {
+      const { draft, saved } = state;
+      const at = draft?.lines.findIndex((l) => l.key === key) ?? -1;
+      if (!draft || at < 0) return () => false;
+      const line = draft.lines[at];
+      const below = new Set(draft.lines.slice(at + 1).map((l) => l.key));
+      edit({ ...draft, lines: draft.lines.filter((l) => l.key !== key) }, (p) => p === "lines" || p.startsWith(`${key}.`));
+      const own = form;
+      return () => {
+        const now = state.draft;
+        // After a save the gateway has dropped the line and its price, so it cannot come back as it was.
+        if (!now || form !== own || state.saved !== saved || state.saving || now.lines.length >= MAX_LINES) return false;
+        if (now.lines.some((l) => l.key === key)) return true;
+        const before = now.lines.findIndex((l) => below.has(l.key));
+        const lines = [...now.lines];
+        lines.splice(before < 0 ? lines.length : before, 0, line);
+        edit({ ...now, lines }, () => false);
+        return true;
+      };
+    },
+    save,
+    keepMine: async () => {
+      const { conflict, draft } = state;
+      if (!conflict || !draft) return;
+      const kept = new Map(conflict.current.lines.map((l) => [l.id, l]));
+      // The gateway refuses the id of a line that they removed. It goes in as a new line.
+      const lines = draft.lines.map((l) => (l.id !== null && !kept.has(l.id) ? { ...l, id: null, today: false } : l));
+      set({ saved: conflict.current, draft: { ...draft, lines }, conflict: null });
+      await save();
+    },
+    takeTheirs: () => {
+      const { conflict } = state;
+      if (!conflict) return () => false;
+      const before = state;
+      show(conflict.current);
+      const [own, after] = [form, state.draft];
+      return () => {
+        if (form !== own || state.draft !== after || state.saving) return false;
+        form++;
+        set(before);
+        return true;
+      };
+    },
+    bind: (member, refresh) => {
+      me = member;
+      changed = refresh;
+    },
+    accountLeft: () => {
+      left = true;
+    },
+  };
+}

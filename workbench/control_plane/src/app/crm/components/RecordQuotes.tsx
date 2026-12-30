@@ -1,0 +1,208 @@
+"use client";
+
+/**
+ * The quotes of a deal, as a list on its Overview (CRX 10g-2, task 7295, crm_complete.md §16 10g).
+ *
+ * Interaction: a member opens a deal, presses "Make a quote" and lands in the new quote
+ * (`QuoteEditor`). Back in the list, each quote shows its version, its date, its state and its
+ * subtotal. A press on a row opens it.
+ *
+ * It shows only while `GET /crm/mode` says `quotes`. Each sum is a text of the gateway, and this
+ * file adds nothing. `RecordQuotes` writes. `RecordQuotesView` draws from props.
+ *
+ * ⚠️ A delete asks first (`DESIGN_SYSTEM.md` §12, beat 4), because no route brings a quote back: a
+ * new quote gets the prices of today and another version.
+ */
+
+import { useEffect, useRef, useState } from "react";
+
+import Badge from "@/components/ui/Badge";
+import Button from "@/components/ui/Button";
+import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import { useToast } from "@/components/ui/Toast";
+import { failureWords } from "@/lib/failureWords";
+
+import { CrmError } from "../lib/api";
+import {
+  DELETE_UNSURE,
+  deleteQuote,
+  QUOTES_EMPTY,
+  QUOTES_FAILED,
+  rowLine,
+  STATE_TONES,
+  STATE_WORDS,
+  sumText,
+  type QuoteRow,
+} from "../lib/quotes";
+import type { QuoteFormState } from "../lib/quoteStore";
+import type { DealQuotes } from "../lib/useDealQuotes";
+
+export default function RecordQuotes({ quotes, currency, focusId }: {
+  quotes: DealQuotes;
+  /** The currency of the deal. A quote keeps it for good. */
+  currency: string;
+  /** The quote that the member comes back from. Its row takes the focus. */
+  focusId: string | null;
+}) {
+  const toast = useToast();
+  const { store, state, rows, failed, refresh } = quotes;
+  const [asked, setAsked] = useState<QuoteRow | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const remove = async () => {
+    if (!asked || busy) return;
+    const key = `crm-quote-delete:${asked.id}`;
+    const { version } = asked;
+    setBusy(true);
+    try {
+      await deleteQuote(asked.id);
+      toast.show({ key, variant: "success", title: `Quote deleted: version ${version}` });
+    } catch (error) {
+      const status = error instanceof CrmError ? error.status : 0;
+      // Gone already is what the member asked for.
+      if (status === 404) toast.show({ key, variant: "success", title: `Version ${version} is not there any more.` });
+      else if (status >= 400 && status < 500) toast.show({ key, variant: "error", title: failureWords(error) });
+      else toast.show({ key, variant: "error", title: DELETE_UNSURE });
+    } finally {
+      setBusy(false);
+      setAsked(null);
+      refresh();
+    }
+  };
+
+  return (
+    <>
+      <RecordQuotesView
+        rows={rows}
+        failed={failed}
+        making={state.making}
+        makingText={state.makingText}
+        focusId={focusId}
+        onMake={() => void store.make(currency)}
+        onAgain={() => void store.makeAgain()}
+        onOpen={(id) => void store.open(id)}
+        onDelete={setAsked}
+        onRetry={refresh}
+      />
+      <ConfirmDialog
+        open={asked !== null}
+        title="Delete this quote?"
+        subject={asked ? `Version ${asked.version}` : null}
+        body={asked ? `${deleteWords(asked.item_count)} This cannot be undone.` : ""}
+        confirmLabel="Delete quote"
+        icon="Trash2"
+        busy={busy}
+        onConfirm={() => void remove()}
+        onCancel={() => {
+          if (!busy) setAsked(null);
+        }}
+      />
+    </>
+  );
+}
+
+/** What goes with the quote. */
+export function deleteWords(items: number): string {
+  if (items === 0) return "It has no products.";
+  return items === 1 ? "Its 1 product line goes with it." : `Its ${items} product lines go with it.`;
+}
+
+export function RecordQuotesView({
+  rows,
+  failed = false,
+  making = "idle",
+  makingText = "",
+  focusId = null,
+  onMake,
+  onAgain,
+  onOpen,
+  onDelete,
+  onRetry,
+}: {
+  rows: QuoteRow[] | null;
+  failed?: boolean;
+  making?: QuoteFormState["making"];
+  makingText?: string;
+  focusId?: string | null;
+  onMake: () => void;
+  onAgain: () => void;
+  onOpen: (id: string) => void;
+  onDelete: (row: QuoteRow) => void;
+  onRetry: () => void;
+}) {
+  const box = useRef<HTMLElement>(null);
+  // Only on the way back from the editor, so an open of the deal leaves the focus alone.
+  useEffect(() => {
+    if (focusId) box.current?.querySelector<HTMLElement>(`[data-quote-row="${focusId}"], [data-quotes-make]`)?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, as the list comes back
+  }, []);
+  return (
+    <section ref={box} className="border-t border-border px-4 py-3" aria-label="Quotes" data-record-quotes="">
+      <div className="mb-2 flex min-h-6 items-center justify-between gap-2">
+        <h3 className="text-[10px] uppercase tracking-wide text-muted-foreground">Quotes</h3>
+        {/* After a lost answer, only "Try again" stays. A new press could make a second quote. */}
+        {making !== "unsure" ? (
+          <Button variant="ghost" size="sm" icon="Plus" data-quotes-make="" loading={making === "running"} onClick={onMake}>
+            Make a quote
+          </Button>
+        ) : null}
+      </div>
+      {makingText ? (
+        <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 text-xs text-destructive">
+          <span className="min-w-0 break-words">{makingText}</span>
+          {making === "unsure" ? (
+            <Button variant="secondary" size="sm" onClick={onAgain}>
+              Try again
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {failed ? (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <span>{QUOTES_FAILED}</span>
+          <Button variant="ghost" size="sm" onClick={onRetry}>
+            Try again
+          </Button>
+        </div>
+      ) : rows === null ? (
+        <p className="text-xs text-muted-foreground">Loading…</p>
+      ) : rows.length === 0 ? (
+        <p className="text-xs text-muted-foreground">{QUOTES_EMPTY}</p>
+      ) : (
+        <ul className="space-y-1">
+          {rows.map((row) => (
+            <li key={row.id} className="flex min-w-0 items-center gap-1">
+              <Button
+                variant="ghost"
+                size="none"
+                layout="flex flex-col items-stretch"
+                className="-ml-1 min-w-0 flex-1 gap-0.5 px-1 py-1 text-left"
+                data-quote-row={row.id}
+                onClick={() => onOpen(row.id)}
+              >
+                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="text-xs text-foreground">Version {row.version}</span>
+                  <Badge tone={STATE_TONES[row.state]} size="xs">
+                    {STATE_WORDS[row.state]}
+                  </Badge>
+                  {row.subtotal !== null ? (
+                    <span className="ml-auto text-xs tabular-nums text-foreground">{sumText(row.subtotal, row.currency)}</span>
+                  ) : null}
+                </span>
+                <span className="block text-[11px] text-muted-foreground">{rowLine(row)}</span>
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                icon="Trash2"
+                aria-label={`Delete version ${row.version}`}
+                title="Delete this quote"
+                onClick={() => onDelete(row)}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}

@@ -82,6 +82,7 @@ import FunnelScreen from "./components/FunnelScreen";
 import ExploreScreen from "./components/ExploreScreen";
 import ProductsScreen from "./components/ProductsScreen";
 import { productsTabGone } from "./lib/prices";
+import { mayLeaveQuote, releaseQuote } from "./lib/quoteGuard";
 import LeadReports from "./components/LeadReports";
 import Reports from "./components/Reports";
 import RecordSheet from "./components/RecordSheet";
@@ -246,6 +247,7 @@ import {
   useMapFlagKnown,
   usePlacesFlagKnown,
   useTargetsFlag,
+  useQuotesFlag,
   useTaskLinksFlag,
   useOwners,
   useLeadPipelines,
@@ -380,6 +382,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
   const journeyFlag = useJourneyFlag(true);
   // CRX 8a (task 6141): the tasks of a record, on its Overview.
   const taskLinksFlag = useTaskLinksFlag();
+  // CRX 10g-2 (task 7295): the quotes of a deal, on its Overview.
+  const quotesFlag = useQuotesFlag();
   // CRX 5b (task 6112): the time-in-stage card of the Reports tab.
   const stageTimeFlag = useStageTimeFlag(true);
   // CRX 9d (task 6150): the rules of a stage on the screen. Native and
@@ -1165,6 +1169,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
 
   /** Open a record and forget the list: it came from a link or a related row. */
   function openAlone(next: CrmView): void {
+    if (!mayLeaveQuote(viewHref(next))) return;
     setCameFrom(null);
     go(next);
   }
@@ -2133,6 +2138,7 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               ) : null
             }
             tasks={taskLinksFlag}
+            quotes={quotesFlag}
             // CRX 11e: `null` (the mode read runs) draws no map yet.
             map={mapFlag === true}
             onNearby={() => setMapJump((was) => ({ ...was, pending: true }))}
@@ -2145,9 +2151,12 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
               // still while a dialog above it is up: that key, or a click on
               // that dialog, closes the dialog and not the record.
               if (converting || pendingMove || deleting) return;
+              // CRX 10g-2: unsaved lines of a quote ask first, and a no changes nothing here.
+              const next = closeRecord(view);
+              if (!mayLeaveQuote(viewHref(next))) return;
               setCameFrom(null);
               setCallAsk(null);
-              go(closeRecord(view));
+              go(next);
             }}
             tab={view.recordTab ?? "overview"}
             // A tab replaces the URL, so Back still closes the sheet.
@@ -2378,6 +2387,8 @@ function CrmPageInner({ ctx }: { ctx: MirrorContext }) {
         ask={deleting}
         onCancel={() => setDeleting(null)}
         onDeleted={() => {
+          // The deal is gone, so its unsaved quote cannot be saved any more.
+          releaseQuote();
           setDeleting(null);
           setCameFrom(null);
           setCallAsk(null);

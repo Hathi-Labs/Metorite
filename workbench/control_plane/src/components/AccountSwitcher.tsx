@@ -45,6 +45,7 @@ import { ProductMark } from "@/components/ProductMark";
 import { productName, supportMail } from "@/lib/brand";
 import { DESIGN_REFRESH } from "@/lib/designRefresh";
 import { BrandMark, useOrgBranding } from "@/components/OrgBrandLockup";
+import { mayLeaveAccount } from "@/lib/accountLeave";
 import { categoricalAccent } from "@/lib/categorical";
 import { useDismiss } from "@/hooks/useDismiss";
 import {
@@ -126,6 +127,8 @@ export function useSwitchAccount(onChanged: () => void, onCover?: (cover: Cover 
   const [switching, setSwitching] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pick = async (o: OtherAccount) => {
+    // A form with text that is not saved asks first, while this account still holds the page.
+    if (!mayLeaveAccount()) return;
     setError(null);
     setSwitching(o.email);
     onCover?.({ email: o.email });
@@ -959,6 +962,7 @@ export function AccountFootMenu({
   // either account in between. Each good path ends in a navigation, so the
   // cover stays. Only a throw keeps this tab here, and then it comes down.
   const signOut = async () => {
+    if (!mayLeaveAccount()) return;
     setLeaving(true);
     setCover({ email: null, message: "Signing out…" });
     try {

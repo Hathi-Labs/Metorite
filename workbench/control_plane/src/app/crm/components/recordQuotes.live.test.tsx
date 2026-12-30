@@ -1,0 +1,332 @@
+/**
+ * The quotes of a deal, live (CRX 10g-2, task 7295). The real hook, the real store and the real
+ * controls run on the small DOM, with a scripted gateway. All the values here are invented.
+ *
+ * Mutations, run by hand: draw `sumText` with no "Was" on a dirty form, and "old sums do not look
+ * current" fails. Drop `holdQuote`, and "asks before the record closes" fails.
+ */
+import { MiniEvent, miniDocument } from "@/lib/testing/miniDom";
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+vi.mock("@/components/AccessProvider", () => ({ useAccess: () => ({ access: { email: "asha@example.com" } }) }));
+interface Shown { key?: string; variant?: string; title: string; action?: { label: string; onClick: () => void } }
+let toasts: Map<string, Shown>;
+const toastApi = {
+  show: (t: Shown) => { toasts.set(t.key ?? t.title, t); return ""; },
+  dismiss: (key: string) => { toasts.delete(key); },
+};
+vi.mock("@/components/ui/Toast", async (real) => ({ ...(await real<object>()), useToast: () => toastApi }));
+// Base UI's dialog asks the DOM for more than the small one has. The words and the press stay.
+vi.mock("@/components/ui/ConfirmDialog", () => ({
+  default: (p: { open: boolean; title: string; subject: string; body: string; confirmLabel: string; onConfirm: () => void }) =>
+    p.open
+      ? createElement("div", null, p.title, p.subject, p.body, createElement("button", { onClick: p.onConfirm }, p.confirmLabel))
+      : null,
+}));
+
+import { UndoProvider } from "@/components/UndoProvider";
+import { leaveAccount, mayLeaveAccount } from "@/lib/accountLeave";
+import { mayLeaveQuote, releaseQuote } from "../lib/quoteGuard";
+import { FULL, MAKE_UNSURE, SAVE_FOR_SUMS, type Quote } from "../lib/quotes";
+import { SAVE_UNSURE } from "../lib/quoteStore";
+import { useDealQuotes } from "../lib/useDealQuotes";
+import QuoteEditor from "./QuoteEditor";
+import RecordQuotes from "./RecordQuotes";
+
+const NONE = { name: "", address: "", state_code: "", pin: "", gstin: "" };
+const LINE = {
+  id: "a", kind: "item" as const, product_id: "p1", sku: "KITE-1", name: "Kite printer", hsn_sac: "8485", unit: "NOS",
+  qty: "3", price: "1250.50", price_day: "2027-03-10", discount_bp: 750, amount: "3470.14", needs_price: false,
+};
+const NOTE = { id: "n", kind: "note" as const, text: "Installation is included." };
+const quote = (more: Partial<Quote> = {}): Quote => ({
+  id: "q1", deal_id: "d1", version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", state: "priced",
+  subtotal: "3470.14", item_count: 1, updated_by: "asha@example.com", updated_at: "2027-03-10T10:00:00+00:00",
+  bill_to: NONE, ship_to: NONE, lines: [LINE, NOTE], ...more,
+});
+const NEEDS = quote({ state: "needs_price", subtotal: null, lines: [{ ...LINE, price: null, price_day: null, amount: null, needs_price: true }] });
+
+type Reply = { status: number; body: unknown } | Error;
+let root: Root;
+let list: Quote[];
+let script: Reply[];
+let sent: { method: string; url: string; body: Record<string, unknown> | null }[];
+let answer: boolean;
+let confirm: ReturnType<typeof vi.fn>;
+let deal = 0;
+let id: string;
+
+function Host({ on = true }: { on?: boolean }) {
+  const quotes = useDealQuotes(on ? id : null);
+  if (!quotes) return null;
+  return quotes.state.openId !== null
+    ? createElement(QuoteEditor, { quotes })
+    : createElement(RecordQuotes, { quotes, currency: "INR", focusId: null });
+}
+const settle = (ms = 0) => act(async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, ms)); });
+const text = () => miniDocument.body.textContent;
+const button = (label: string) =>
+  miniDocument.querySelectorAll("button").filter((b) => (b.getAttribute("aria-label") ?? b.textContent.trim()) === label).at(-1);
+const field = (label: string) => miniDocument.querySelectorAll("input").find((i) => i.getAttribute("aria-label") === label)!;
+async function press(label: string) {
+  await act(async () => button(label)!.press());
+  await settle();
+}
+const type = (label: string, value: string) => act(async () => field(label).enter(value));
+async function draw(on = true) {
+  const box = miniDocument.createElement("div");
+  miniDocument.body.appendChild(box);
+  root = createRoot(box as unknown as Element);
+  await act(async () => root.render(createElement(UndoProvider, null, createElement(Host, { on }))));
+  await settle();
+}
+async function openQuote(q = quote()) {
+  list = [q];
+  await draw();
+  script.push({ status: 200, body: q });
+  await act(async () => miniDocument.querySelector('[data-quote-row="q1"]')!.press());
+  await settle();
+  sent = [];
+}
+function reloadAsks(): boolean {
+  const event = new MiniEvent("beforeunload");
+  (window as unknown as { hear: (e: MiniEvent, capture: boolean) => void }).hear(event, false);
+  return event.defaultPrevented;
+}
+
+beforeEach(() => {
+  id = `d${++deal}`;
+  list = [];
+  script = [];
+  sent = [];
+  toasts = new Map();
+  answer = true;
+  confirm = vi.fn(() => answer);
+  (window as unknown as { confirm: unknown }).confirm = confirm;
+  vi.stubGlobal("getComputedStyle", () => ({ fontSize: "16px" }));
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    sent.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null });
+    if (method === "GET" && /\/deals\/[^/]+\/quotes$/.test(url)) return new Response(JSON.stringify({ quotes: list }), { status: 200 });
+    const next = script.shift();
+    if (!next) throw new Error(`no reply is scripted for ${method} ${url}`);
+    if (next instanceof Error) throw next;
+    return new Response(next.status === 204 ? null : JSON.stringify(next.body), { status: next.status });
+  });
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  releaseQuote();
+  vi.unstubAllGlobals();
+});
+
+it("draws nothing and sends nothing off the flag", async () => {
+  await draw(false);
+  await settle();
+  expect(text()).toBe("");
+  expect(sent).toEqual([]);
+});
+
+it("makes one quote for a double press, and opens it", async () => {
+  await draw();
+  expect(text()).toContain("No quotes yet.");
+  script.push({ status: 201, body: quote({ lines: [], state: "empty", subtotal: null }) });
+  const make = button("Make a quote")!;
+  await act(async () => { make.press(); make.press(); });
+  await settle();
+  expect(sent.filter((s) => s.method === "POST")).toHaveLength(1);
+  expect(sent.find((s) => s.method === "POST")!.body).not.toHaveProperty("valid_until");
+  expect(text()).toContain("Quote, version 1");
+  expect(text()).toContain("No products yet");
+  expect(text()).toContain("Tax as applicable");
+  expect(text()).not.toMatch(/₹\s?0/);
+});
+
+it("after a lost answer, offers only Try again, and claims nothing", async () => {
+  await draw();
+  script.push(new TypeError("Failed to fetch"), { status: 200, body: quote() });
+  await press("Make a quote");
+  expect(text()).toContain(MAKE_UNSURE);
+  expect(button("Make a quote")).toBeUndefined();
+  expect(toasts.size).toBe(0);
+  await press("Try again");
+  const posts = sent.filter((s) => s.method === "POST");
+  expect(posts).toHaveLength(2);
+  expect(posts[1].body).toEqual(posts[0].body);
+  expect(text()).toContain("Quote, version 1");
+});
+
+it("shows each sum of the gateway, and old sums do not look current", async () => {
+  await openQuote();
+  expect(text()).toMatch(/Sum₹\s?3,470\.14/);
+  expect(text()).toMatch(/Subtotal₹\s?3,470\.14/);
+  expect(text()).not.toContain(SAVE_FOR_SUMS);
+  expect(button("Save quote")!.hasAttribute("disabled")).toBe(true);
+  await type("Quantity of Kite printer, in NOS", "4");
+  expect(text()).toMatch(/SumWas ₹\s?3,470\.14/);
+  expect(text()).toMatch(/SubtotalWas ₹\s?3,470\.14/);
+  expect(text()).toContain(SAVE_FOR_SUMS);
+  script.push({ status: 200, body: quote({ subtotal: "4626.85", lines: [{ ...LINE, qty: "4", amount: "4626.85" }, NOTE] }) });
+  await press("Save quote");
+  expect(text()).toMatch(/Subtotal₹\s?4,626\.85/);
+  expect(text()).not.toContain("Was ");
+});
+
+it("says Needs a price, waits with the subtotal, and never shows 0", async () => {
+  await openQuote(NEEDS);
+  expect(text()).toContain("Needs a price.");
+  expect(text()).toContain("SubtotalWaits for a price");
+  expect(text()).not.toMatch(/₹\s?0/);
+  const link = miniDocument.querySelectorAll("a").find((a) => a.textContent === "Products")!;
+  expect([link.getAttribute("href"), link.getAttribute("target")]).toEqual(["/crm?tab=products", "_blank"]);
+  await press("Use today's price for Kite printer");
+  expect(text()).toContain("Today's price comes in when you save.");
+  script.push({ status: 422, body: { detail: { code: "no_price_today", message: "This product has no price in INR today.", field: "lines.0" } } });
+  await press("Save quote");
+  expect((sent[0].body!.lines as { use_today_price: boolean }[])[0].use_today_price).toBe(true);
+  expect(text()).toContain("This product has no price in INR today.");
+  expect(miniDocument.activeElement.textContent).toBe("This product has no price in INR today.");
+});
+
+it("puts a refused discount at its field, and the focus in it", async () => {
+  await openQuote();
+  const name = "Discount on Kite printer, in percent";
+  await type(name, "25");
+  script.push({ status: 422, body: { detail: { code: "discount_needs_approval", message: "Ask an admin for a discount over 10%.", field: "lines.0.discount_bp" } } });
+  await press("Save quote");
+  expect(text()).toContain("Ask an admin for a discount over 10%.");
+  expect([field(name).getAttribute("aria-invalid"), field(name).value]).toEqual(["true", "25"]);
+  expect(miniDocument.activeElement).toBe(field(name));
+});
+
+it("a save with a lost answer claims no success, and keeps the text", async () => {
+  await openQuote();
+  await type("Quantity of Kite printer, in NOS", "4");
+  script.push(new TypeError("Failed to fetch"));
+  await press("Save quote");
+  expect(text()).toContain(SAVE_UNSURE);
+  expect(text()).toContain("Unsaved");
+  expect(field("Quantity of Kite printer, in NOS").value).toBe("4");
+  expect(button("Try again")).toBeDefined();
+});
+
+it("lets the member choose after a 409, and takes the choice back", async () => {
+  await openQuote();
+  await type("Quantity of Kite printer, in NOS", "4");
+  const theirs = quote({ updated_by: "ravi@example.com", updated_at: "2027-03-10T11:00:00+00:00", lines: [{ ...LINE, qty: "9" }] });
+  script.push({ status: 409, body: { detail: { code: "quote_changed", message: "x", field: null } } }, { status: 200, body: theirs });
+  await press("Save quote");
+  expect(text()).toContain("ravi@example.com saved it on");
+  expect(miniDocument.activeElement.getAttribute("data-quote-conflict")).toBe("");
+  await press("Use their version");
+  expect(field("Quantity of Kite printer, in NOS").value).toBe("9");
+  await act(async () => [...toasts.values()].at(-1)!.action!.onClick());
+  await settle();
+  expect(field("Quantity of Kite printer, in NOS").value).toBe("4");
+  script.push({ status: 200, body: quote({ lines: [{ ...LINE, qty: "4" }, NOTE] }) });
+  await press("Keep what I typed and save");
+  expect(sent.at(-1)!.method === "PUT" ? sent.at(-1)!.body!.updated_at : sent.at(-2)!.body!.updated_at).toBe(theirs.updated_at);
+  expect(text()).not.toContain("Somebody else changed this quote");
+});
+
+it("moves a line with the keys, keeps the focus on it, and says it", async () => {
+  await openQuote();
+  await press("Move Kite printer down");
+  const rows = miniDocument.querySelectorAll("li").map((l) => l.textContent);
+  expect(rows[0]).toContain("Note");
+  expect(rows[1]).toContain("Kite printer");
+  // The last place turns "down" off, so the focus goes to "up".
+  expect(miniDocument.activeElement.getAttribute("aria-label")).toBe("Move Kite printer up");
+  expect(miniDocument.querySelectorAll('[role="status"]').map((s) => s.textContent).join()).toContain("Moved to line 2 of 2.");
+});
+
+it("removes a line with an Undo", async () => {
+  await openQuote();
+  await press("Remove Kite printer");
+  expect(text()).not.toContain("Kite printer");
+  const toast = [...toasts.values()].at(-1)!;
+  expect(toast.title).toBe("Removed Kite printer");
+  await act(async () => toast.action!.onClick());
+  await settle();
+  expect(text()).toContain("Kite printer");
+  expect(text()).not.toContain(SAVE_FOR_SUMS);
+});
+
+it("adds a product by search, and asks no price of the browser", async () => {
+  await openQuote();
+  const box = miniDocument.querySelectorAll("input").find((i) => i.getAttribute("aria-label")?.startsWith("Add a product"))!;
+  const found = { products: [{ id: "p2", sku: "SCAN-2", name: "Kite scanner", unit: "NOS", hsn_sac: null }], total: 1 };
+  script.push({ status: 200, body: found }, { status: 200, body: found });
+  await act(async () => box.enter("SCAN"));
+  await settle(80);
+  const option = miniDocument.querySelectorAll('[role="option"]').find((o) => o.textContent.includes("Kite scanner"))!;
+  await act(async () => { option.dispatchEvent(new MiniEvent("mousedown")); });
+  await settle();
+  expect(text()).toContain("The price of today comes in when you save.");
+  expect(text()).toContain("After you save");
+  expect(field("Quantity of Kite scanner, in NOS").value).toBe("1");
+});
+
+it("takes no more lines at the cap", async () => {
+  await openQuote(quote({ lines: Array.from({ length: 100 }, (_, n) => ({ ...NOTE, id: `n${n}` })) }));
+  expect(text()).toContain(FULL);
+  expect(button("Add a note")!.hasAttribute("disabled")).toBe(true);
+});
+
+it("asks before the record closes, a reload and a change of account, and not without a change", async () => {
+  await openQuote();
+  expect([mayLeaveQuote("/crm"), reloadAsks(), mayLeaveAccount()]).toEqual([true, false, true]);
+  expect(confirm).not.toHaveBeenCalled();
+  await type("Quantity of Kite printer, in NOS", "4");
+  answer = false;
+  expect([mayLeaveQuote("/crm?tab=deals"), mayLeaveAccount(), reloadAsks()]).toEqual([false, false, true]);
+  await press("All quotes");
+  expect(text()).toContain("Quote, version 1");
+  // A yes to the change of account asks no second time at the reload.
+  answer = true;
+  expect(mayLeaveAccount()).toBe(true);
+  leaveAccount();
+  expect(reloadAsks()).toBe(false);
+});
+
+it("goes back to the list, and lists each quote with its version, date, state and subtotal", async () => {
+  await openQuote();
+  await press("All quotes");
+  list = [quote({ id: "q2", version: 2, state: "needs_price", subtotal: null }), quote()];
+  expect(text()).toContain("Version 1");
+  expect(text()).toContain("10 Mar 2027 · Valid until 9 Apr 2027");
+  expect(text()).toMatch(/Priced₹\s?3,470\.14/);
+});
+
+it("asks before a delete, and reads a gone quote as deleted", async () => {
+  list = [quote()];
+  await draw();
+  await press("Delete version 1");
+  expect(text()).toContain("Its 1 product line goes with it. This cannot be undone.");
+  expect(sent.filter((s) => s.method === "DELETE")).toHaveLength(0);
+  list = [];
+  script.push({ status: 404, body: { detail: { code: "quote_not_found", message: "x", field: null } } });
+  await press("Delete quote");
+  expect([...toasts.values()].at(-1)!.title).toBe("Version 1 is not there any more.");
+  expect(text()).toContain("No quotes yet.");
+});
+
+it("says a failed read, with a way back", async () => {
+  list = null as never;
+  vi.stubGlobal("fetch", async () => { throw new TypeError("Failed to fetch"); });
+  await draw();
+  expect(text()).toContain("Could not load the quotes.");
+  expect(button("Try again")).toBeDefined();
+});
+
+it("the record sheet holds the quotes, and shows them on a deal on the flag only", () => {
+  const read = (name: string) => readFileSync(join(__dirname, name), "utf-8");
+  expect(read("RecordSheet.tsx")).toContain('useDealQuotes(quotes && entity === "deals" ? id : null)');
+  expect(read("../page.tsx")).toContain("quotes={quotesFlag}");
+  expect(read("../page.tsx")).toContain("const quotesFlag = useQuotesFlag();");
+});

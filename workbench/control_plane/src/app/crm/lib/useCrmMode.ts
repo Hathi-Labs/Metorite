@@ -435,6 +435,15 @@ export function useTaskLinksFlag(): boolean {
   return useModeBody(true)?.task_links === true;
 }
 
+/**
+ * CRX 10g-2 (task 7295): true when the members of this Native CRM make quotes on a deal
+ * (`quotes` of `GET /crm/mode`, behind `CRM_QUOTES_ORGS`, `CRM_PRICES_ORGS` and
+ * `CRM_PRODUCTS_ORGS`). A Mirror CRM never says it. Each route checks the flags again.
+ */
+export function useQuotesFlag(): boolean {
+  return useModeBody(true)?.quotes === true;
+}
+
 /** CRX 5b (task 6112): true when this Native CRM shows the time-in-stage card. */
 export function useStageTimeFlag(enabled: boolean): boolean {
   return useModeBody(enabled)?.stage_time === true;

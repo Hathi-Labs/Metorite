@@ -1,0 +1,351 @@
+/**
+ * The store of an open quote (CRX 10g-2, task 7295), on a scripted gateway.
+ *
+ * Mutations, run by hand: make a new press in `makeAgain`, and "a retry sends the same press"
+ * fails. Drop `unsure` after a lost save, and "a lost save may have landed" fails.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { BAD_DISCOUNT, createQuoteStore, FIX_PLACE, GONE, isDirty, NO_DATE, NO_RIGHT, SAVE_FAILED, SAVE_UNSURE, SIGNED_OUT } from "./quoteStore";
+import { MAKE_UNSURE, MAX_LINES, type ItemLine, type Quote } from "./quotes";
+import type { CatalogProduct } from "./prices";
+
+const NONE = { name: "", address: "", state_code: "", pin: "", gstin: "" };
+const item = (id: string, more: Partial<ItemLine> = {}): ItemLine => ({
+  id, kind: "item", product_id: `p-${id}`, sku: `SKU-${id}`, name: `Printer ${id}`, hsn_sac: "8485", unit: "NOS",
+  qty: "1", price: "100.00", price_day: "2027-03-10", discount_bp: 0, amount: "100.00", needs_price: false, ...more,
+});
+const quote = (more: Partial<Quote> = {}): Quote => ({
+  id: "q1", deal_id: "d1", version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", state: "priced",
+  subtotal: "200.00", item_count: 2, updated_by: "asha@example.com", updated_at: "T1", bill_to: NONE, ship_to: NONE,
+  lines: [item("a"), item("b")], ...more,
+});
+const PRODUCT = { id: "p-new", sku: "NEW-1", name: "Scanner", unit: "NOS" } as CatalogProduct;
+
+type Reply = Response | Error;
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+const refusal = (status: number, code: string, message: string, field: string | null = null) => json(status, { detail: { code, message, field } });
+let script: Reply[];
+let sent: { method: string; path: string; body: Record<string, unknown> | null }[];
+let hold: Promise<void> | undefined;
+
+beforeEach(() => {
+  script = [];
+  sent = [];
+  hold = undefined;
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    sent.push({ method: init?.method ?? "GET", path: url.replace("/api/crm", ""), body: init?.body ? JSON.parse(String(init.body)) : null });
+    const next = script.shift();
+    if (!next) throw new Error(`no reply is scripted for ${url}`);
+    await hold;
+    if (next instanceof Error) throw next;
+    return next;
+  });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+const LOST = () => new TypeError("Failed to fetch");
+async function opened(q = quote()) {
+  const store = createQuoteStore("d1");
+  store.bind("asha@example.com", () => {});
+  script.push(json(200, q));
+  await store.open(q.id);
+  sent = [];
+  return store;
+}
+const keys = (store: ReturnType<typeof createQuoteStore>) => store.get().draft!.lines.map((l) => l.key);
+const failed = async (work: Promise<void>) => work.then(() => "", (e: Error) => e.message);
+const lines = (n: number) => sent[n].body!.lines as Record<string, unknown>[];
+
+describe("a new quote", () => {
+  it("sends one press for a double press, and opens the quote", async () => {
+    const store = createQuoteStore("d1");
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    script.push(json(201, quote({ lines: [], state: "empty", subtotal: null })));
+    const first = store.make("INR");
+    const second = store.make("INR");
+    go();
+    await Promise.all([first, second]);
+    expect(sent).toHaveLength(1);
+    expect(store.get().openId).toBe("q1");
+    expect(isDirty(store.get())).toBe(false);
+  });
+
+  it.each([["a lost line", LOST()], ["a 502 with no words", json(502, {})], ["an answer that is no quote", json(201, { ok: true })]])(
+    "after %s, a retry sends the same press",
+    async (_, reply) => {
+      const store = createQuoteStore("d1");
+      script.push(reply, json(200, quote()));
+      await store.make("INR");
+      expect([store.get().making, store.get().makingText]).toEqual(["unsure", MAKE_UNSURE]);
+      expect(store.get().openId).toBeNull();
+      await store.makeAgain();
+      expect(sent[1].body).toEqual(sent[0].body);
+      expect(store.get().openId).toBe("q1");
+    },
+  );
+
+  it("ends the press after a refusal, so the next press has a new key", async () => {
+    const store = createQuoteStore("d1");
+    script.push(refusal(409, "too_many_quotes", "This deal has 50 quotes."), json(201, quote()));
+    await store.make("INR");
+    expect([store.get().making, store.get().makingText]).toEqual(["refused", "This deal has 50 quotes."]);
+    await store.make("INR");
+    expect(sent[1].body!.idem_key).not.toBe(sent[0].body!.idem_key);
+  });
+
+  it("keeps the press of an unclear make while another quote opens and closes", async () => {
+    const store = createQuoteStore("d1");
+    script.push(LOST(), json(200, quote()), json(200, quote({ id: "q2" })));
+    await store.make("INR");
+    await store.open("q1");
+    store.close();
+    expect(store.get().making).toBe("unsure");
+    await store.makeAgain();
+    expect(sent[2].body).toEqual(sent[0].body);
+  });
+});
+
+describe("a save", () => {
+  it("sends the whole quote with no price and no sum, and an empty day as null", async () => {
+    const store = await opened();
+    const [a] = keys(store);
+    store.setLine(a, { qty: " 3 ", discount: "7.5" });
+    store.setLine(a, { today: true });
+    store.setDay("valid_until", "");
+    store.addItem(PRODUCT);
+    store.addText("note");
+    expect(isDirty(store.get())).toBe(true);
+    script.push(json(200, quote({ updated_at: "T2" })));
+    await store.save();
+    expect(sent[0].body).toEqual({
+      updated_at: "T1", quote_date: "2027-03-10", valid_until: null, bill_to: NONE, ship_to: NONE,
+      lines: [
+        { id: "a", kind: "item", product_id: "p-a", qty: "3", discount_bp: 750, use_today_price: true },
+        { id: "b", kind: "item", product_id: "p-b", qty: "1", discount_bp: 0, use_today_price: false },
+        { kind: "item", product_id: "p-new", qty: "1", discount_bp: 0, use_today_price: false },
+        { kind: "note", text: "" },
+      ],
+    });
+    expect(isDirty(store.get())).toBe(false);
+  });
+
+  it("keeps what came during the save, and gives a new line its id", async () => {
+    const store = await opened();
+    const added = store.addItem(PRODUCT)!;
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    script.push(json(200, quote({ updated_at: "T2", lines: [item("a"), item("b"), item("c", { product_id: "p-new" })] })));
+    const run = store.save();
+    store.setLine(added, { qty: "9" });
+    go();
+    await run;
+    const line = store.get().draft!.lines[2];
+    expect([line.key, line.id, line.qty]).toEqual([added, "c", "9"]);
+    expect(isDirty(store.get())).toBe(true);
+  });
+
+  it.each([
+    ["lines.1.qty", "qty"], ["lines.1.discount_bp", "discount"], ["lines.1.product_id", "line"], ["lines.1", "line"], ["lines.1.id", "line"],
+  ])("puts a refusal of %s at its line, and a move takes it along", async (field, part) => {
+    const store = await opened();
+    const b = keys(store)[1];
+    store.setLine(b, { qty: "0" });
+    script.push(refusal(422, "x", "The gateway says why.", field));
+    expect(await failed(store.save())).toBe(FIX_PLACE);
+    expect(store.get().errors).toEqual({ [`${b}.${part}`]: "The gateway says why." });
+    expect(store.get().invalidCount).toBe(1);
+    store.move(b, -1);
+    expect(Object.keys(store.get().errors)).toEqual([`${b}.${part}`]);
+    store.setLine(b, { qty: "2", discount: "" });
+    expect([store.get().errors, store.get().refusal]).toEqual([{}, null]);
+  });
+
+  it.each(["bill_to.pin", "ship_to.gstin", "valid_until", "lines"])("keeps the place %s", async (field) => {
+    const store = await opened();
+    store.setParty("bill_to", "name", "Asha Traders");
+    script.push(refusal(422, "x", "Why.", field));
+    await failed(store.save());
+    expect(store.get().errors).toEqual({ [field]: "Why." });
+    expect(store.get().draft!.bill_to.name).toBe("Asha Traders");
+  });
+
+  it("checks the date and the percentage before it sends", async () => {
+    const store = await opened();
+    const [a] = keys(store);
+    store.setLine(a, { discount: "7,5" });
+    await failed(store.save());
+    expect(store.get().errors).toEqual({ [`${a}.discount`]: BAD_DISCOUNT });
+    store.setDay("quote_date", "");
+    await failed(store.save());
+    expect(store.get().errors).toEqual({ quote_date: NO_DATE });
+    expect(sent).toHaveLength(0);
+  });
+
+  it.each([
+    [json(401, { detail: "no" }), SIGNED_OUT, "fault"],
+    [json(403, { detail: "no" }), NO_RIGHT, "blocked"],
+    [refusal(404, "quote_not_found", "x"), GONE, "blocked"],
+    [refusal(409, "mirror_mode_quote", "Zoho owns this CRM."), "Not saved. Zoho owns this CRM.", "blocked"],
+    [refusal(503, "store_busy", "The CRM is busy. Try again."), "Not saved. The CRM is busy. Try again.", "fault"],
+    [json(500, { detail: "Internal Server Error" }), SAVE_UNSURE, "fault"],
+    [LOST(), SAVE_UNSURE, "fault"],
+  ])("says it in plain words and keeps the form (%#)", async (reply, words, kind) => {
+    const store = await opened();
+    store.setLine(keys(store)[0], { qty: "7" });
+    script.push(reply);
+    expect(await failed(store.save())).toBe(words);
+    expect([store.get().refusal, store.get().draft!.lines[0].qty, store.get().saving]).toEqual([kind, "7", false]);
+    expect(isDirty(store.get())).toBe(true);
+  });
+
+  it("has words for a refusal with none", async () => {
+    const store = await opened();
+    store.setLine(keys(store)[0], { qty: "7" });
+    script.push(json(400, {}));
+    const words = await failed(store.save());
+    expect(words === SAVE_FAILED || words.startsWith("Not saved.")).toBe(true);
+  });
+
+  it("sends nothing after the browser moved to another account", async () => {
+    const store = await opened();
+    store.setLine(keys(store)[0], { qty: "7" });
+    store.accountLeft();
+    await failed(store.save());
+    expect(sent).toHaveLength(0);
+  });
+});
+
+describe("a save that somebody else overtook", () => {
+  const theirs = () => quote({ updated_at: "T9", updated_by: "ravi@example.com", lines: [item("b", { qty: "4" })], subtotal: "400.00" });
+  async function overtaken() {
+    const store = await opened();
+    store.setLine(keys(store)[0], { qty: "7" });
+    script.push(refusal(409, "quote_changed", "x"), json(200, theirs()));
+    await failed(store.save());
+    sent = [];
+    return store;
+  }
+
+  it("keeps the form, and says how many lines they removed", async () => {
+    const store = await overtaken();
+    expect(store.get().conflict).toMatchObject({ gone: 1, current: { updated_by: "ravi@example.com" } });
+    expect(store.get().draft!.lines[0].qty).toBe("7");
+    expect(isDirty(store.get())).toBe(true);
+  });
+
+  it("saves the form over their version, with a gone line as a new one", async () => {
+    const store = await overtaken();
+    script.push(json(200, quote({ updated_at: "T10" })));
+    await store.keepMine();
+    expect(sent[0].body!.updated_at).toBe("T9");
+    expect(lines(0)[0]).toEqual({ kind: "item", product_id: "p-a", qty: "7", discount_bp: 0, use_today_price: false });
+    expect(lines(0)[1]).toMatchObject({ id: "b", qty: "1" });
+    expect(store.get().conflict).toBeNull();
+  });
+
+  it("shows their version, and the undo gives the typed form back", async () => {
+    const store = await overtaken();
+    const undo = store.takeTheirs();
+    expect(store.get().draft!.lines).toHaveLength(1);
+    expect(isDirty(store.get())).toBe(false);
+    expect(undo()).toBe(true);
+    expect(store.get().draft!.lines[0].qty).toBe("7");
+    expect(store.get().conflict).not.toBeNull();
+  });
+
+  it("says so when it cannot read their version, or when the quote is gone", async () => {
+    const store = await opened();
+    store.setLine(keys(store)[0], { qty: "7" });
+    script.push(refusal(409, "quote_changed", "x"), LOST());
+    expect(await failed(store.save())).toContain("cannot read their version");
+    script.push(refusal(409, "quote_changed", "x"), refusal(404, "quote_not_found", "x"));
+    expect(await failed(store.save())).toBe(GONE);
+    expect(store.get().draft!.lines[0].qty).toBe("7");
+  });
+});
+
+describe("a lost save may have landed", () => {
+  const landed = (qty: string) => quote({ updated_at: "T2", lines: [item("a", { qty }), item("b")], subtotal: "800.00" });
+
+  it("counts as not saved, and the next save sees its own lines", async () => {
+    const store = await opened();
+    store.setLine(keys(store)[0], { qty: "7" });
+    script.push(LOST());
+    await failed(store.save());
+    expect([store.get().unsure, isDirty(store.get())]).toEqual([true, true]);
+    script.push(refusal(409, "quote_changed", "x"), json(200, landed("7")));
+    await store.save();
+    expect([store.get().saved!.subtotal, isDirty(store.get()), store.get().conflict]).toEqual(["800.00", false, null]);
+  });
+
+  it("puts what was typed after it on top, with no question", async () => {
+    const store = await opened();
+    const [a] = keys(store);
+    store.setLine(a, { qty: "7" });
+    script.push(LOST());
+    await failed(store.save());
+    store.setLine(a, { qty: "8" });
+    script.push(refusal(409, "quote_changed", "x"), json(200, landed("7")), json(200, landed("8")));
+    await store.save();
+    expect(lines(3)[0]).toMatchObject({ id: "a", qty: "8" });
+    expect(sent[3].body!.updated_at).toBe("T2");
+    expect(isDirty(store.get())).toBe(false);
+  });
+
+  it("asks when the version there is of somebody else, even with the same lines", async () => {
+    const store = await opened();
+    store.setLine(keys(store)[0], { qty: "7" });
+    script.push(LOST());
+    await failed(store.save());
+    script.push(refusal(409, "quote_changed", "x"), json(200, { ...landed("7"), updated_by: "ravi@example.com" }));
+    await failed(store.save());
+    expect(store.get().conflict).not.toBeNull();
+  });
+});
+
+describe("the lines", () => {
+  it("move, and stop at each end", async () => {
+    const store = await opened();
+    const [a, b] = keys(store);
+    store.move(a, -1);
+    expect(keys(store)).toEqual([a, b]);
+    store.move(a, 1);
+    expect(keys(store)).toEqual([b, a]);
+    store.move(b, 1);
+    expect(isDirty(store.get())).toBe(false);
+  });
+
+  it("come back to their place by the undo, and not after a save", async () => {
+    const store = await opened();
+    const [a, b] = keys(store);
+    const undo = store.remove(a);
+    store.addText("note");
+    expect(undo()).toBe(true);
+    expect(keys(store).slice(0, 2)).toEqual([a, b]);
+    const late = store.remove(a);
+    script.push(json(200, quote({ updated_at: "T2", lines: [item("b")] })));
+    await store.save();
+    expect(late()).toBe(false);
+  });
+
+  it(`stop at ${MAX_LINES}`, async () => {
+    const store = await opened(quote({ lines: Array.from({ length: MAX_LINES - 1 }, (_, n) => item(`l${n}`)) }));
+    expect(store.addText("note")).not.toBeNull();
+    expect(store.addItem(PRODUCT)).toBeNull();
+    expect(store.get().draft!.lines).toHaveLength(MAX_LINES);
+  });
+});
+
+it("an answer of an older open changes nothing", async () => {
+  const store = createQuoteStore("d1");
+  let go = () => {};
+  hold = new Promise((r) => (go = r));
+  script.push(json(200, quote()));
+  const slow = store.open("q1");
+  store.close();
+  go();
+  await slow;
+  expect(store.get().openId).toBeNull();
+});

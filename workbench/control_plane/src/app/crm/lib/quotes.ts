@@ -1,0 +1,203 @@
+// ── The quotes of a deal (CRX 10g-2, task 7295, crm_complete.md §16 10g) ──
+//
+// The gateway owns each number (`routes/crm/quotes.py`). This file sends a
+// product, a quantity and a discount, and it reads the price, the line sums and
+// the subtotal back. ⚠️ It never adds, multiplies or rounds money. `money(x, cur,
+// true)` draws a sum, and no function here makes one.
+//
+// The section shows while `quotes` of `GET /crm/mode` is true: a Native org on
+// `CRM_QUOTES_ORGS`, `CRM_PRICES_ORGS` and `CRM_PRODUCTS_ORGS`.
+//
+// The form of an open quote is `quoteStore.ts`. Fence: `quotes.test.ts`.
+
+import { dayKey, fromDayKey } from "@/components/timeline/days";
+import type { SearchHit } from "@/components/ui/SearchPicker";
+
+import { call } from "./api";
+import { money } from "./format";
+import { INDIA_STATE_CODES, INDIA_STATES } from "./places";
+import { listCatalog, type CatalogProduct } from "./prices";
+
+/** The most lines of a quote (`MAX_LINES` of `quotes.py`). The gateway checks it again. */
+export const MAX_LINES = 100;
+
+/** `empty`: no product. `needs_price`: one product has no price, so there is no subtotal. */
+export type QuoteState = "empty" | "needs_price" | "priced";
+
+/** One quote as the list of a deal gives it. Each sum is a decimal text, or null. */
+export type QuoteRow = {
+  id: string;
+  deal_id: string;
+  version: number;
+  currency: string;
+  quote_date: string;
+  valid_until: string | null;
+  state: QuoteState;
+  subtotal: string | null;
+  item_count: number;
+  updated_by: string | null;
+  updated_at: string;
+};
+
+export type Party = { name: string; address: string; state_code: string; pin: string; gstin: string };
+export type PartyKey = keyof Party;
+export const PARTY_KEYS: readonly PartyKey[] = ["name", "address", "state_code", "pin", "gstin"];
+
+export type ItemLine = {
+  id: string;
+  kind: "item";
+  product_id: string | null;
+  sku: string | null;
+  name: string | null;
+  hsn_sac: string | null;
+  unit: string | null;
+  qty: string;
+  price: string | null;
+  price_day: string | null;
+  discount_bp: number;
+  amount: string | null;
+  needs_price: boolean;
+};
+export type TextLine = { id: string; kind: "section" | "note"; text: string };
+export type QuoteLine = ItemLine | TextLine;
+
+export type Quote = QuoteRow & { bill_to: Party; ship_to: Party; lines: QuoteLine[] };
+
+/** One line of a save. No key is a price or a sum, because the gateway refuses each. */
+export type LineBody =
+  | { id?: string; kind: "item"; product_id?: string; qty: string; discount_bp: number; use_today_price: boolean }
+  | { id?: string; kind: "section" | "note"; text: string };
+
+export type QuoteBody = {
+  updated_at: string;
+  quote_date: string;
+  valid_until: string | null;
+  bill_to: Party;
+  ship_to: Party;
+  lines: LineBody[];
+};
+
+/**
+ * One press of "Make a quote". ⚠️ A retry sends the SAME press, so a lost answer never makes a
+ * second quote. It names no `valid_until`: the gateway fills it from the company details, and an
+ * empty text would stop that.
+ */
+export type NewQuote = { idem_key: string; currency: string; quote_date: string };
+
+/** A new press. The day is the local day of the member, because the gateway knows UTC only. */
+export function newPress(currency: string, now: Date = new Date()): NewQuote {
+  return { idem_key: crypto.randomUUID(), currency, quote_date: dayKey(now) };
+}
+
+/** The currency of a new quote: the one of the deal, or INR. The gateway refuses one that it does not know. */
+export function quoteCurrency(deal: Record<string, unknown> | null | undefined): string {
+  const raw = typeof deal?.currency === "string" ? deal.currency.trim().toUpperCase() : "";
+  return raw || "INR";
+}
+
+// ── The calls ──────────────────────────────────────────────────────────────
+
+/** An answer with another shape is no answer: the caller then says that it does not know. */
+function checked(answer: Quote): Quote {
+  if (!answer || typeof answer.id !== "string" || typeof answer.updated_at !== "string" || !Array.isArray(answer.lines)) {
+    throw new TypeError("the answer is not a quote");
+  }
+  return answer;
+}
+
+export async function listQuotes(dealId: string): Promise<QuoteRow[]> {
+  return (await call<{ quotes: QuoteRow[] }>(`/deals/${encodeURIComponent(dealId)}/quotes`)).quotes;
+}
+
+export async function makeQuote(dealId: string, body: NewQuote): Promise<Quote> {
+  return checked(await call<Quote>(`/deals/${encodeURIComponent(dealId)}/quotes`, { method: "POST", body: JSON.stringify(body) }));
+}
+
+export async function readQuote(id: string): Promise<Quote> {
+  return checked(await call<Quote>(`/quotes/${encodeURIComponent(id)}`));
+}
+
+export async function saveQuote(id: string, body: QuoteBody): Promise<Quote> {
+  return checked(await call<Quote>(`/quotes/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }));
+}
+
+export function deleteQuote(id: string): Promise<void> {
+  return call<void>(`/quotes/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/** The products that a search finds. The catalog searches the SKU only, and the box says so. */
+export async function findProducts(query: string): Promise<CatalogProduct[]> {
+  return (await listCatalog(query)).products;
+}
+
+export function productHit(product: CatalogProduct): SearchHit {
+  return { id: product.id, name: product.name || product.sku, hint: [product.sku, product.unit].filter(Boolean).join(" · ") };
+}
+
+// ── The discount ───────────────────────────────────────────────────────────
+
+/** "7.5" is 750 basis points. Null for a text that is no percentage from 0 to 100. "" is no discount. */
+export function discountBp(text: string): number | null {
+  const typed = text.trim().replace(/\s*%$/, "");
+  if (typed === "") return 0;
+  const found = /^([0-9]{1,3})(?:\.([0-9]{1,2}))?$/.exec(typed);
+  if (!found) return null;
+  // Whole numbers only, so 7.35 is 735 and never 734.
+  const bp = Number(found[1]) * 100 + Number((found[2] ?? "").padEnd(2, "0"));
+  return bp <= 10_000 ? bp : null;
+}
+
+/** 750 basis points as "7.5". No discount is "". */
+export function discountText(bp: number): string {
+  if (!bp) return "";
+  const rest = String(bp % 100).padStart(2, "0").replace(/0+$/, "");
+  return `${Math.floor(bp / 100)}${rest ? `.${rest}` : ""}`;
+}
+
+// ── What the screen says ───────────────────────────────────────────────────
+
+/** A sum or a price of the gateway, as money. */
+export function sumText(amount: string | null, currency: string): string {
+  return amount === null ? "" : money(Number(amount), currency, true);
+}
+
+/** "10 Mar 2027". A day has no clock, so it never moves with the time zone. */
+export function dayText(day: string | null): string {
+  if (!day) return "";
+  return fromDayKey(day).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+}
+
+export const NEEDS_PRICE = "Needs a price";
+export const STATE_WORDS: Record<QuoteState, string> = { empty: "No products yet", needs_price: NEEDS_PRICE, priced: "Priced" };
+export const STATE_TONES = { empty: "neutral", needs_price: "warning", priced: "success" } as const;
+
+/** The muted line of a quote in the list: "10 Mar 2027 · Valid until 9 Apr 2027". */
+export function rowLine(row: Pick<QuoteRow, "quote_date" | "valid_until">): string {
+  return [dayText(row.quote_date), row.valid_until ? `Valid until ${dayText(row.valid_until)}` : ""].filter(Boolean).join(" · ");
+}
+
+/** The states of an address, by their code. The gateway takes no other code. */
+export const STATE_OPTIONS = [
+  { value: "", label: "Choose a state" },
+  ...INDIA_STATE_CODES.map((value, n) => ({ value, label: INDIA_STATES[n] })),
+];
+
+export const PARTY_LABELS: Record<PartyKey, string> = {
+  name: "Name",
+  address: "Address",
+  state_code: "State",
+  pin: "PIN code",
+  gstin: "GSTIN",
+};
+
+export const QUOTES_EMPTY = "No quotes yet. Make one, and add your products to it.";
+export const QUOTES_FAILED = "Could not load the quotes.";
+export const PRODUCTS_LINK = "/crm?tab=products";
+export const TAX_LINE = "Tax as applicable";
+export const SAVE_FOR_SUMS = "You have unsaved changes. Save the quote to see the new sums.";
+export const FULL = `A quote has at most ${MAX_LINES} lines. Remove one to add another.`;
+export const MAKE_UNSURE =
+  "The server did not answer, so your quote may be there already. Try again. That never makes a second quote.";
+export const MAKE_FAILED = "The quote was not made. Try again.";
+export const OPEN_FAILED = "Could not open this quote. Try again.";
+export const DELETE_UNSURE = "The server did not answer. The list shows if the quote is still there.";

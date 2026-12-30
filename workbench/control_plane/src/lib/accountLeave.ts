@@ -42,3 +42,29 @@ export function leaveAccount(): void {
     }
   }
 }
+
+const askers = new Set<() => boolean>();
+
+/**
+ * A form with text that is not saved asks here, before the act that changes the
+ * account (CRX 10g-2). `beforeunload` alone is too late: the cookie names the next
+ * account by then. *ask* answers true when the member may go. Returns the unsubscribe.
+ */
+export function onAccountAsk(ask: () => boolean): () => void {
+  askers.add(ask);
+  return () => {
+    askers.delete(ask);
+  };
+}
+
+/** True when each asker lets the account go. A throw of one never keeps a member here. */
+export function mayLeaveAccount(): boolean {
+  for (const ask of [...askers]) {
+    try {
+      if (!ask()) return false;
+    } catch {
+      /* a broken form must not trap the member */
+    }
+  }
+  return true;
+}

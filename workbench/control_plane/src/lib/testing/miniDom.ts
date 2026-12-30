@@ -112,7 +112,8 @@ export class MiniElement extends MiniNode {
   readonly localName: string;
   constructor(tag: string) { super(1, tag.toUpperCase()); this.localName = tag; }
   get tagName() { return this.nodeName; }
-  get type() { return this.getAttribute("type") ?? ""; }
+  /** As in a browser, an input with no type is a text field. React reads it to hear the typing. */
+  get type() { return this.getAttribute("type") ?? (this.localName === "input" ? "text" : ""); }
   set type(v: string) { this.setAttribute("type", v); }
   get id() { return this.getAttribute("id") ?? ""; }
   get disabled() { return this.hasAttribute("disabled"); }
