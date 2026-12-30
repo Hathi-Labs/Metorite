@@ -43,7 +43,8 @@ Run::
   ``linked_in``. A link of the member that counts too ->
   ``test_the_undo_takes_all_of_it_back_once``.
 * M10. ``A`` ``_undo_in``: no ``delete_task_link`` ->
-  ``test_a_task_that_stays_waits_for_no_archived_task``.
+  ``test_a_task_that_stays_waits_for_no_archived_task``. The link asked for by
+  ``link["to"]`` -> ``test_a_merge_does_not_hide_a_link_of_the_plan``.
 * M11. ``A`` ``_undo_members``: no ``if again`` ->
   ``test_the_undo_keeps_an_access_that_somebody_gave_again``.
 * M12. ``A`` ``_undo_members``: a person with no grant goes in ``members_kept``
@@ -660,10 +661,23 @@ class TestTheApply:
     async def test_a_plan_at_the_caps_is_saved(self, w):
         async with _session(w) as call:
             at = await _place(call, w)
-            got = await _ok(call, w.alice, at.id, milestones=[
-                {"name": f"M{m}", "tasks": [_t(f"k{m}-{i}") for i in range(10)]}
-                for m in range(10)])
+
+            def full(*more: str) -> list[dict[str, Any]]:
+                rows = [_t(f"k{i}", *(f"k{i - back}" for back, first in ((20, 20), (40, 80))
+                                      if i >= first), assignee=w.bob.email) for i in range(100)]
+                rows[19]["after"] = list(more)
+                return [{"name": f"M{m}", "outcome": "It works.", "checks": ["Yes"],
+                         "tasks": rows[m * 10:m * 10 + 10]} for m in range(10)]
+
+            before = _state(w)
+            over = await _apply(call, w.alice, at.id, milestones=full("k0"))
+            assert (over.status_code, _why(over)["error"]) == (422, "plan_too_large"), over.text
+            assert "100 links" in _why(over)["message"] and _state(w) == before
+            got = await _ok(call, w.alice, at.id, milestones=full())
             assert (len(got["milestones"]), len(got["tasks"])) == (10, 100)
+            now = _state(w)
+            assert now["pm_task_links"] - before["pm_task_links"] == 100
+            assert now["pm_task_assignees"] - before["pm_task_assignees"] == 100
             no = await _apply(call, w.alice, at.id, tasks=[_t(f"k{i}") for i in range(101)])
             assert (no.status_code, _why(no)["error"]) == (422, "plan_too_large")
             loop = await _apply(call, w.alice, at.id, tasks=[_t("a", "b"), _t("b", "a")])
@@ -1003,6 +1017,31 @@ class TestTheUndo:
                    " OR target_task_id = ANY(CAST(:t AS uuid[])))", t=list(ids.values()))}
             assert left == {(ids["b"], ids["c"]), (old, ids["c"]), (ids["c"], ids["d"]),
                             (ids["d"], other)}
+
+    async def test_a_merge_does_not_hide_a_link_of_the_plan(self, w):
+        """A merge moves the link of ``b`` to the task that ``b`` went into. A
+        merged source is no archived work of the undo, so its link stays."""
+        async with _session(w) as call:
+            at = await _place(call, w)
+            into_b, into_c = [await _add(call, w.alice, at.id, n) for n in ("For b", "For c")]
+            made = await _ok(call, w.alice, at.id, tasks=[
+                _t("a"), _t("b", "a"), _t("c"), _t("d", "c")])
+            ids = {t["key"]: t["id"] for t in made["tasks"]}
+            for source, target in ((ids["b"], into_b), (ids["c"], into_c)):
+                r = await call(w.bob, "POST", f"/tasks/{target}/merge", {"sources": [source]})
+                assert r.status_code == 200, r.text
+            r = await call(w.bob, "POST", f"/tasks/{ids['d']}/comments", {"body": "Keep it."})
+            assert r.status_code == 201, r.text
+            links = ("SELECT source_task_id AS src, target_task_id AS dst FROM pm_task_links"
+                     " WHERE link_type = 'blocks' AND target_task_id = ANY(CAST(:t AS uuid[]))")
+            ends = [into_b, ids["d"]]
+            assert {(str(r.src), str(r.dst)) for r in _all(w, links, t=ends)} == {
+                (ids["a"], into_b), (into_c, ids["d"])}
+            got = (await _undo(call, w.alice, made["plan_id"])).json()
+            assert [t["id"] for t in got["archived"]] == [ids["a"]], got
+            assert {(x["id"], x["reason"]) for x in got["left"]} == {
+                (ids["b"], "changed"), (ids["c"], "changed"), (ids["d"], "commented")}, got
+            assert {(str(r.src), str(r.dst)) for r in _all(w, links, t=ends)} == {(into_c, ids["d"])}
 
     async def test_the_undo_never_hides_the_work_of_another_member(self, w):
         async with _session(w) as call:
