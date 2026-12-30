@@ -845,16 +845,20 @@ both cases.
 
 **Three limits of the guide (task 7311).**
 
-- **The text of a closing entry can be any text.** So the guide adds the balance of
-  the day before and the entries of the last day. A sum of zero means that the
-  year is closed on that day. One entry on the other side is then the closing
-  entry. In each unclear case the chat gives no total.
+- **The text of a closing entry can be any text, and no field marks it.** So the
+  guide looks at the entries of the last day that are on the other side from the
+  balance of the day before. It leaves one out only when each sign agrees. The
+  day ends at zero, the entry has no document type, and its document number is
+  its own. The chat then shows the entry, because it can also be a reversal.
+  Small entries on that side stay in the total, with a warning. Each other case
+  gives no total.
 - **A Heading or a Begin-Total account is a title in the list.** It has no total in
   any period, also when the server sends a zero for it.
 - **The special case is only for the accounts that a year end changes.** These are
-  the income, expense and equity accounts, and a total of them. A bank, a
-  customer, a vendor or a stock account uses the two balances. A refusal names
-  the Posting accounts as the next step.
+  the income, expense and equity accounts, and a total that has one of them in
+  it. A bank, a customer, a vendor or a stock account uses the two balances. A
+  refusal offers Posting accounts as the next step. No tool says which accounts a
+  total adds up, so the chat says that it chose them by number and name.
 
 **Before the flip,** three recorded answers must prove what the guide depends on.
 
