@@ -28,6 +28,6 @@ test('each colour of the page is a token, and light holds each token of dark', (
 });
 
 test('a new page with an old engine says so, and draws nothing from a state with no list of agents', () => {
-  const js = web('screen.js');
-  assert.match(js, /if \(!s\.setup \|\| !s\.program \|\| !s\.here\) \{ \$\('stale'\)\.textContent/);
+  const js = web('screen.js').replace(/\r\n/g, '\n');
+  assert.match(js, /if \(!s\.setup \|\| !s\.program \|\| !s\.here\) \{ \$\('stale'\)\.textContent = .*; setTimeout\(tick, next\); return; \}\n\s*window\.__state = s; render\(s\);/);
 });
