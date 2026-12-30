@@ -600,4 +600,4 @@ def test_the_export_takes_the_mine_scope_like_the_list() -> None:
     source = SOURCE.read_text(encoding="utf-8")
     assert "scope: str | None = None" in source
     assert "check_scope(scope)" in source
-    assert "mine_scope(db, vis)" in source
+    assert "mine_scope(db, vis, finished=keeps_finished(" in source

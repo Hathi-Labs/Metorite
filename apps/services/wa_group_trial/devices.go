@@ -210,6 +210,7 @@ func (f *fleet) relayFor(ctx context.Context, d *device, st *state) *relay {
 			return []types.JID{*self.ID, self.LID}
 		},
 	}
+	r.direct.on.Store(d.store.isDirectOn(ctx))
 	r.onConnected = func() {
 		d.mu.Lock()
 		if d.phase == phaseQR || d.phase == phaseLinking {

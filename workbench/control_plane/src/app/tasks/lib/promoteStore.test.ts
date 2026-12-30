@@ -129,4 +129,9 @@ describe("promoteToast", () => {
     expect(stayed.title).toBe("Moved to Launch");
     expect(stayed.description).toContain("Dropped scratch");
   });
+
+  it("does not say that the task stays in my lists when the project is finished (§9.8.5a)", () => {
+    const gone = promoteToast({ left: false, item: item("t1"), finished: true }, "Launch", null);
+    expect(gone).toEqual({ title: "Moved to Launch", description: "It is on the board now." });
+  });
 });

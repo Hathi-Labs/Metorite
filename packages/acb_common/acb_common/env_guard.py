@@ -174,6 +174,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # question. It moves the tier that such a run pays for, so only the
     # operator writes it (ai_tier_routing.md §4.3).
     "AI_TURN_KIND_NOWAIT_ORGS",
+    # Task 7226: the orgs whose question about the books of an accounting connector
+    # takes `tier-powerful`. It moves what an organization pays, so only the
+    # operator writes it (ai_tier_routing.md §4.3b).
+    "AI_ACCOUNTING_TIER_ORGS",
     # WS-48 N1 (D93): the agents that hold `narrow_and_read`. It moves what
     # an organization pays, so only the operator writes it
     # (data_narrowing_pipeline.md §11).
@@ -455,6 +459,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the admin's text about each server to the context, so only the operator
     # writes it.
     "CONNECTED_SYSTEMS_ORGS",
+    # Task 7226: the orgs whose block also says how to use an answer. It adds text
+    # to the context of each turn, so only the operator writes it.
+    "CONNECTOR_ANSWER_RULES_ORGS",
     # CSY-11: the orgs whose chat connects its MCP servers at the same time,
     # with one retry. It changes the time and the reach of each turn, so only
     # the operator writes it.
@@ -679,7 +686,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # group of real people. Only the owner writes it.
     "TEAM_CHATS_REPLY_ORGS",
     # FILES-5a (task 6803): WHATSAPP_BOT_FILES_ORGS keeps the files that a member
-    # sends to the bot number, and a model reads them. Only the owner writes it.
+    # sends to the bot number, and a model reads them. A speech service gets the
+    # voice notes (FILES-5b). Only the owner writes it.
     "WHATSAPP_BOT_FILES_ORGS",
     "WA_GROUP_TRIAL_SECRET",
     "WA_GROUP_TRIAL_CONTROL",
@@ -741,6 +749,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # GitHub issues of an org and close them. A tenant must not open it for
     # another org, so only the owner writes it.
     "GITHUB_WRITEBACK_ORGS",
+    # WS-59 NDG-3: ITEM_CHAT_ORGS makes a chat for an item of a member of an
+    # org, so only the owner writes it.
+    "ITEM_CHAT_ORGS",
     # WS-AP AP-1a: WAITING_ORGS opens the list of what waits on a member for
     # an org. The list reads held writes, chat questions, app requests and
     # decisions, so only the owner writes it.
@@ -756,6 +767,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # The report shows the counts of each member to the admins, so only the
     # owner writes it.
     "MEMBER_USAGE_ORGS",
+    # OI-6a: ORG_DOCUMENT_DETAILS_ORGS opens the company details form of an org.
+    # The form holds the bank account of the company, so a tenant must not open
+    # it for another org.
+    "ORG_DOCUMENT_DETAILS_ORGS",
     # WS-MCP SW-102: AGENT_MAP_ORGS opens the map read of the agent runs for
     # an org. The map reads the runs of the org, so only the owner writes it.
     "AGENT_MAP_ORGS",
@@ -955,6 +970,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # lane_release.py reads to find the slug of a worktree. A tenant must
     # never save it.
     "METORITE_WT_ROOT",
+    # MAINT (task 7194): the end time that scripts/home_server/maint.py gives to
+    # its jobs. A tenant must never save it.
+    "METORITE_DEADLINE",
     # LANE-LIFE-2: the session id of the caller, which exempts only that one
     # session in a self-release of its lane. A tenant must never save it.
     "CLAUDE_CODE_SESSION_ID",

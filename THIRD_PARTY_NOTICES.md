@@ -35,6 +35,19 @@ Each line is `path in this repo` and `path in Docmost`.
 - `workbench/control_plane/src/app/knowledge/components/editor/SubpagesView.tsx` <- `apps/client/src/features/editor/components/subpages/subpages-view.tsx`
 <!-- PORTED-FILES-END -->
 
+## disposable-email-domains (CC0)
+
+- **Source.** https://github.com/disposable-email-domains/disposable-email-domains,
+  the file `disposable_email_blocklist.conf` at commit
+  `5eb01f8b3f0a3b350f0a6100a70e99347e38e656`.
+- **Licence.** CC0 1.0 Universal, a public domain dedication. It asks for no
+  notice. This entry records the source.
+- **Where.** `packages/acb_auth/acb_auth/public_mail_domains.txt`, made by
+  `scripts/refresh_public_mail_domains.py`.
+- **Decision.** `project-docs/specs/signin_and_joining.md` §3.7.
+- **Fence.** `tests/unit/test_public_mail_domains.py` fails when this entry is
+  missing.
+
 ## free-email-domains (MIT)
 
 - **Source.** https://github.com/microlinkhq/free-email-domains, the file

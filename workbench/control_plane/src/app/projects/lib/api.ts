@@ -10,6 +10,7 @@ import { describeFailure, detailText, readJsonBody } from "@/lib/apiError";
 import type { MemberRole, MembersRead } from "./projectMembers";
 import type { AgentSteerBody } from "./agentReach";
 import { cacheKey, invalidate } from "@/lib/dataCache";
+import { type FinishedAct, announceFinishedHome } from "@/lib/finishedProject";
 import type { ParentFact, PullRequestFact } from "@/lib/taskCard";
 
 import type { AgentReadyFacts } from "./agentReady";
@@ -362,6 +363,9 @@ export interface SummaryChild {
   /** Tasks in this child's WHOLE subtree, visible to the caller. */
   tasks: number;
   overdue: number;
+  /** `overdue` without the work of a finished project (§9.8.5a). The portfolio
+   * summary only. Absent on an older gateway. */
+  overdue_live?: number;
   by_category: Record<string, number>;
 }
 
@@ -3030,7 +3034,7 @@ export const projectsApi = {
 
   /** WS-27z — root-project settings (lifecycle policy) ride the plain PATCH. */
   patchProject: (projectId: string, payload: Record<string, unknown>) =>
-    call<ProjectRow>(`nodes/${projectId}`, {
+    call<ProjectRow & { finished?: FinishedAct }>(`nodes/${projectId}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
@@ -3064,7 +3068,7 @@ export const projectsApi = {
     call<MoveResult>("tasks/move", {
       method: "POST",
       body: JSON.stringify(payload),
-    }),
+    }).then(announceFinishedHome),
 
   /**
    * H-8 — the unrecoverable cascade, given a control at last.
@@ -3133,8 +3137,10 @@ export const projectsApi = {
     due_at?: string;
   }) => call<TaskRow>("my/tasks", { method: "POST", body: JSON.stringify(payload) }),
 
+  /** The one add seam. A finished project is said in one message (§9.8.5). */
   createTask: (payload: Record<string, unknown>) =>
-    call<TaskRow>("tasks", { method: "POST", body: JSON.stringify(payload) }),
+    call<TaskRow>("tasks", { method: "POST", body: JSON.stringify(payload) })
+      .then(announceFinishedHome),
 
   /**
    * Assignee addresses → the names people read. Unknown ones are absent.
