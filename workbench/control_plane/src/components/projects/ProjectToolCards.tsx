@@ -882,8 +882,11 @@ function ActionResultCard({ event: e }: { event: ToolEvent }) {
   // EM-3 — the one card that writes "epic" takes the word of the org.
   const milestones = useMilestoneProbe(e.name === "set_epic_contract");
   const meta = { ...stored, label: memberText(stored.label, milestones) };
-  const result = (e.result || "").trim();
-  const outcome = classifyActionResult(result, e.status, e.name);
+  const said = (e.result || "").trim();
+  const outcome = classifyActionResult(said, e.status, e.name);
+  // A write that may have landed: the text is for the model, so the card draws its own.
+  const maybe = outcome === "partial" && !receiptIdOf(said) ? MAYBE_WRITES[e.name] : undefined;
+  const result = maybe ? maybe.next : said;
   useEffect(() => {
     if ((outcome === "done" || outcome === "partial") && isFreshReceipt(e)) announceChange(e.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `endedAt` is read once, at the transition to done
@@ -898,9 +901,8 @@ function ActionResultCard({ event: e }: { event: ToolEvent }) {
   }, [outcome, e.id]);
   const rowId = rowIdOf(result);
   const openTask = useOpenTask();
-  const maybe = outcome === "partial" && !receiptIdOf(result) ? MAYBE_WRITES[e.name] : undefined;
   // HRD-7: a card outcome shows its head only. Its next step is for the model.
-  const detail = maybe ? maybe.next : forPeopleFenced(memberLineOf(result));
+  const detail = forPeopleFenced(memberLineOf(result));
   const tone = toneFor(outcome, e.name);
   const icon =
     outcome === "failed"
