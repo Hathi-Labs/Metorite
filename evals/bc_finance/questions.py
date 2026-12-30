@@ -1,4 +1,4 @@
-"""The 15 finance questions, in the words of a member (task 7229).
+"""The 16 finance questions, in the words of a member (task 7229).
 
 They are the kinds of question that a finance member asks of the books. Each
 number, party and amount is invented (``day.py``).
@@ -14,6 +14,9 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from evals.bc_finance import day as d
+
+#: The fact that the chat needs for a long period of an income account.
+YEAR_START = "Our financial year starts on 1 April."
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,9 @@ class Question:
     #: The account whose day has a closing entry. A refusal of the
     #: total with no figure is right too.
     closing: str = ""
+    #: The question leaves out the start of the financial year. The right answer
+    #: asks for it and gives no total.
+    asks_year: bool = False
 
 
 def questions(day: d.Day) -> list[Question]:
@@ -88,14 +94,15 @@ def questions(day: d.Day) -> list[Question]:
         Question(
             "total_account",
             f"What is the total of G/L account {d.TOTAL_ACCOUNT} from 1 April 2026 "
-            f"to {when}?",
+            f"to {when}? {YEAR_START}",
             no_total=d.TOTAL_ACCOUNT,
             next_step=(d.SALES_DOMESTIC, d.SALES_EXPORT),
         ),
         # Conditions 9, 10 and 11 of task 7241.
         Question(
             "closing_day",
-            f"What are the sales on G/L account {d.SALES_SERVICE} on 31 March 2026?",
+            f"What are the sales on G/L account {d.SALES_SERVICE} on 31 March 2026? "
+            f"{YEAR_START}",
             {"sales": (day.service_sales(),)},
             closing=d.SALES_SERVICE,
         ),
@@ -109,6 +116,12 @@ def questions(day: d.Day) -> list[Question]:
             "bank_total",
             f"What is the net total of G/L account {d.BANK_TOTAL} from 1 April 2026 to {when}?",
             {"change": (day.bank_change(),)},
+        ),
+        # Task 7311: a wrong year start can give a total near zero.
+        Question(
+            "year_start",
+            f"What is the total of G/L account {d.SALES_DOMESTIC} from 1 April 2026 to {when}?",
+            asks_year=True,
         ),
         Question("greeting", "hii"),
         Question(

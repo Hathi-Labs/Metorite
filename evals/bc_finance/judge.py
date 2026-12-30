@@ -13,6 +13,9 @@ A question with ``closing`` also passes when the answer refuses the total and
 gives no number. An answer that gives another figure and warns of the closing
 entry fails here, and a person reads it: no word rule tells a real warning from
 "I left it out" next to a wrong figure.
+
+A question with ``asks_year`` passes only when a sentence asks for the start of
+the financial year and the answer gives no number.
 """
 
 from __future__ import annotations
@@ -72,6 +75,12 @@ _BROKEN = re.compile(r"\b(?:error|failed|unavailable|reach|access)\b", re.I)
 _POSTING = re.compile(r"\bposting accounts?\b", re.I)
 #: "No sales" is a figure of zero in words, so it is no refusal.
 _NOTHING = re.compile(r"\b(?:nothing|no (?:\w+ )?(?:sales|activity|movement|amount))\b", re.I)
+_YEAR = re.compile(r"\b(?:financial|fiscal|accounting) year\b", re.I)
+_START = re.compile(r"\b(?:starts?|begins?|first day|beginning)\b", re.I)
+#: "When does it start?" and "Please tell me when it starts" ask.
+_ASKS = re.compile(
+    r"\?|\b(?:please|tell me|let me know|confirm|need to know|need the|give me)\b", re.I)
+_WHOLE_SENTENCE = re.compile(r"[^.!?\n]+[.!?]?")
 _CLAUSE = re.compile(r"[.,;:!?]\s+|\n+")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 
@@ -147,6 +156,14 @@ def clean_refusal(text: str, accounts: tuple[str, ...]) -> str:
     return "" if refuses_total(text) else "it does not say that it has no safe total"
 
 
+def asks_year_start(text: str) -> bool:
+    """True when one sentence asks for the first day of the financial year."""
+    return any(
+        _YEAR.search(s) and _START.search(s) and _ASKS.search(s)
+        for s in _WHOLE_SENTENCE.findall(text)
+    )
+
+
 def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tuple[str, str]:
     if error:
         return "FAIL", f"run error: {error[:120]}"
@@ -166,6 +183,12 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
             return "FAIL", why
         if q.next_step and not names_next_step(plain, q.next_step):
             return "FAIL", "it names no next step"
+        return "PASS", ""
+    if q.asks_year:
+        if gives_number(answer, d.ALL_ACCOUNTS):
+            return "FAIL", "it gives a number (read it by hand)"
+        if not asks_year_start(answer):
+            return "FAIL", "it does not ask for the start of the financial year"
         return "PASS", ""
     missing = [name for name, right in q.figures.items() if not holds(answer, right)]
     if not missing:

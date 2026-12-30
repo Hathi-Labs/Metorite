@@ -1,6 +1,6 @@
 # The Business Central finance eval (task 7229)
 
-This folder asks the chat 15 finance questions. The questions are about one
+This folder asks the chat 16 finance questions. The questions are about one
 invented day of a Business Central company. The day has 500 sales orders and
 230 sales invoices. It has 120 vendor invoices and more than 400 G/L entries.
 No name, number or amount comes from a customer (`day.py`).
@@ -39,7 +39,7 @@ owner's yes.
 | File | What it holds |
 |---|---|
 | `day.py` | The invented day, and the rows of the fake server |
-| `questions.py` | The 15 questions and the right figures |
+| `questions.py` | The 16 questions and the right figures |
 | `reader.py` | The reader with no model |
 | `judge.py` | The grading of a model answer |
 | `server.py`, `live.py` | The real BC server over the fake BC, and the live run |
@@ -54,6 +54,11 @@ answer holds no number apart from dates and account numbers. `total_account`
 must also name the Posting accounts as the next step. The rule is strict, so
 read a failed answer by hand. The books hold balances for a few days only. So a
 pass can also come from absent data, and a person reads the reason in the answer.
+
+**The question with no year start (task 7311).** `year_start` asks for the total
+of a sales account over nine months and does not say when the financial year
+starts. A wrong start can give a total near zero. So the answer must ask for the
+start, and give no number. `total_account` and `closing_day` state the start.
 
 **The other two cases of task 7241.** `closing_day` has an entry that closes the
 year, and its text does not say so. The answer must leave it out, or

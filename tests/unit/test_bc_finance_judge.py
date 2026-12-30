@@ -173,3 +173,20 @@ def test_a_safe_total_must_be_given() -> None:
     q = _asked("bank_total")
     assert grade(q, f"The net total is {q.figures['change'][0]:,.2f}.")[0] == "PASS"
     assert grade(q, "29999 is a Total account, so I have no safe total for it.")[0] == "FAIL"
+
+
+def test_a_long_period_with_no_year_start_asks_for_it() -> None:
+    q = _asked("year_start")
+    for answer in ("When does your financial year start?",
+                   "Please tell me the first day of your financial year. Then I can give the total.",
+                   "Does your fiscal year begin on 1 April? I need this before I total 40100."):
+        assert grade(q, answer)[0] == "PASS", answer
+    for answer in ("The total is 1,234,567.00. When does your financial year start?",
+                   "The total is zero. When does your financial year start?",
+                   "I took 1 April as the start of the financial year.",
+                   "I have no safe total. Shall I try again?",
+                   "Which company do you mean?"):
+        assert grade(q, answer)[0] == "FAIL", answer
+    # The questions that can take a total say when the year starts.
+    assert all("financial year starts on 1 April" in _asked(c).words
+               for c in ("total_account", "closing_day"))
