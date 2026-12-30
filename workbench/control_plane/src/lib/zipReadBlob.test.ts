@@ -218,24 +218,35 @@ describe("openBlobZip refuses a zip that is not honest", () => {
     expect(await readOnly(made)).toEqual(refused(why));
   });
 
-  it("stops a bomb of 200 MB after its declared 16 MB, and does not read it to the end", async () => {
-    const bomb = new Uint8Array(200 * MB);
-    const bytes = zipParts([{ name: "b.jpg", data: bomb, says: { size: 16 * MB, crc: 0 } }]);
+  it("refuses a bomb of 64 MB that declares 16 MB", async () => {
+    const bytes = zipParts([{ name: "b.jpg", data: new Uint8Array(64 * MB), says: { size: 16 * MB, crc: 0 } }]);
     const zip = await openBlobZip(blobOf(bytes), LIMITS);
-    let real = 0;
-    const set = Uint8Array.prototype.set;
-    Uint8Array.prototype.set = function (from: ArrayLike<number>, at?: number) {
-      if (this.length === 16 * MB) real += from.length;
-      return set.call(this, from, at);
-    };
-    try {
-      expect(await zip.read(zip.entries[0], 16 * MB)).toEqual(refused("lied"));
-    } finally {
-      Uint8Array.prototype.set = set;
-    }
-    expect(real).toBeGreaterThan(0);
-    expect(real).toBeLessThanOrEqual(16 * MB);
+    expect(await zip.read(zip.entries[0], 16 * MB)).toEqual(refused("lied"));
   }, 30_000);
+
+  it("stops at the declared size, and reads the rest of a lying entry never", async () => {
+    // Noise does not pack, so the bytes that a slice gives count the real bytes too.
+    let n = 1;
+    const noise = new Uint8Array(6 * MB).map(() => (n = (n * 48271) % 2147483647) & 0xff);
+    const bytes = zipParts([{ name: "b.jpg", data: noise, says: { size: MB } }]);
+    const { blob, seen } = counted([{ at: 0, bytes }], bytes.length);
+    const zip = await openBlobZip(blob, LIMITS);
+    const before = seen.total;
+    expect(await zip.read(zip.entries[0], 16 * MB)).toEqual(refused("lied"));
+    expect(seen.total - before).toBeLessThanOrEqual(1.5 * MB);
+  });
+
+  it("an entry that lies over the list is damaged, also when it ends inside the zip", async () => {
+    const made: Made = { name: "a", data: new Uint8Array(40), method: 0 };
+    const { blob, seen } = (() => {
+      const bytes = zipParts([{ ...made, says: { packed: 50, size: 50 } }]);
+      return counted([{ at: 0, bytes }], bytes.length);
+    })();
+    const zip = await openBlobZip(blob, LIMITS);
+    const before = seen.total;
+    expect(await zip.read(zip.entries[0], MB)).toEqual(refused("damaged"));
+    expect(seen.total - before).toBe(30);
+  });
 
   it("a zip64, by its marks and by its locator", async () => {
     const one = [{ name: "a", data: new Uint8Array(1) }];
