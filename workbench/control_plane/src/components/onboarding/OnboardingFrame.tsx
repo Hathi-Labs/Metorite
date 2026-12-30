@@ -224,7 +224,7 @@ export function OnboardingFrame({
  * The card of a screen with no app around it, in the classic look (the design
  * refresh off): an icon, one heading, one line and the acts (SGN-2).
  */
-export function ClassicCard({ icon, heading, lead, children }: { icon: string; heading: string; lead: ReactNode; children: ReactNode }) {
+export function ClassicCard({ icon, heading, lead, children }: { icon: string; heading: ReactNode; lead: ReactNode; children: ReactNode }) {
   return (
     <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 sm:p-8">
       <div className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-muted">
