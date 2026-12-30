@@ -66,6 +66,7 @@ from gateway.routes.projects.core import (
     seed_order_board,
     status_order_sql,
     status_owner_id,
+    type_label,
     update_row,
     vocabulary_scope,
 )
@@ -236,7 +237,7 @@ LANES_BY_ID_SQL = (
     "   AND s.category <> 'triage'"
 )
 TYPES_SQL = (
-    "SELECT id, name, coalesce(is_epic, false) AS is_epic FROM pm_task_types "
+    "SELECT id, name, is_system, coalesce(is_epic, false) AS is_epic FROM pm_task_types "
     " WHERE project_id = CAST(:root AS uuid)"
 )
 GROUP_EXISTS_SQL = (
@@ -972,7 +973,7 @@ async def _write_tasks(
     existing = await _existing_state(
         db, organization_id, [known[t.ref][0] for t in chunk if kinds.get(t.ref) == "import"]
     )
-    types = await _types_by_root(db, set(progress["roots"].values()))
+    types = await _types_by_root(db, set(progress["roots"].values()), organization_id)
     counts: Counter[str] = Counter(
         {
             "written": 0,
@@ -1468,11 +1469,20 @@ def _status_for(
     return statuses[0][1], statuses[0][2]
 
 
-async def _types_by_root(db: Any, roots: set[str]) -> dict[str, dict[str, tuple[str, bool]]]:
+async def _types_by_root(
+    db: Any, roots: set[str], organization_id: str,
+) -> dict[str, dict[str, tuple[str, bool]]]:
+    """The types of each root by their lower-case names. EM-6: a type answers
+    to its word too (``core.type_label``), so a source type "Milestone" takes
+    the system type and makes no second one. A type with that stored name
+    comes first, because the space already uses it."""
     out: dict[str, dict[str, tuple[str, bool]]] = {}
     for root in roots:
         rows = (await db.execute(text(TYPES_SQL), {"root": root})).fetchall()
         out[root] = {str(r.name).lower(): (str(r.id), bool(r.is_epic)) for r in rows}
+        for r in rows:
+            out[root].setdefault(
+                type_label(r, organization_id).lower(), (str(r.id), bool(r.is_epic)))
     return out
 
 
