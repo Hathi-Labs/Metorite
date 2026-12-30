@@ -2395,18 +2395,18 @@ The owner approved the design on 2026-12-30: "approved, build it with Tauri, Win
 - **B2.** The asks are a closed list: `folder`, `folder-remove`, `resume` and `service`. The app compares the whole address, and one more character makes it nothing.
 - **B3.** An ask holds no parameter. No word of the page reaches a dialog or a command.
 - **B4.** Only a navigation of the main window asks. A new window does not. The app registers no scheme with Windows.
-- **B5.** One dialog is open at a time, and the app drops each other ask. After a "no", it drops each ask for 5 seconds, and the page holds the button for that time. It also drops an ask when its window is not in front.
+- **B5.** One dialog is open at a time, and the app drops each other ask. After a "no", the next ask waits until 3 seconds are over, so a real press is never lost. The page holds a button for 3 seconds after its press. The app waits 0.6 seconds before each dialog, so a double click never lands on a button of it. It drops an ask when its window is not in front, at the press and again after the wait.
 - **B6.** The first button changes nothing, and Enter presses it. Only the exact text of another button acts. Escape and the X change nothing.
-- **B7.** After a yes, the app runs the engine with fixed words, no window and no terminal. The free words are the folder of the system dialog and the project and label that the dialog showed. The folder stands after `--`, so it never reads as an option.
+- **B7.** After a yes, the app runs the engine with fixed words, no window and no terminal. The free words are the folder, the project and the label that the dialog showed. The folder stands after `--`, so it never reads as an option. With `--exact`, a link that came in place of the folder changes nothing.
 - **B8.** The app gives its environment to the engine unchanged, so an app that an agent started gets the refusal of the engine. The app never removes the marker of an agent.
-- **B9.** `folder` opens the folder dialog. One dialog then names the real path and the project, with three choices: Cancel, Edit files only, and Edit files and run commands. "Edit files only" takes away an old right to run commands first.
-- **B10.** `foreman connect --code` saves the project of the code. `--project saved` uses it, and the engine makes the label. With no saved project, Foreman uses the project of the folders when all of them have the same one. Else the dialog says to use the command, and nothing changes.
+- **B9.** `folder` opens the folder dialog. One dialog then names the real path, the project and the name in Metorite. It has three choices: Cancel, Edit files only, and Edit files and run commands. "Edit files only" takes away an old right to run commands first.
+- **B10.** `foreman connect --code` saves the project of the code. `--project saved` uses it, and the engine makes the label. A folder that has a project keeps it and its label. With no saved project, Foreman uses the project of the folders when all of them have the same one. Else the dialog says to use the command, and nothing changes.
 - **B11.** The engine reads the name of the project with `get_project` before the question. When that read fails, Foreman asks nothing and changes nothing.
-- **B12.** `folder-remove` opens the folder dialog, and the next dialog names the folder to remove.
+- **B12.** `folder-remove` opens the folder dialog, and the next dialog names the real folder to remove. When a folder above still lets agents in, the dialog names it before the yes, and it says if agents may run commands there.
 - **B13.** The page gets no new route. `POST /api/launch` stays the only route of the package that is no GET.
 - **B14.** `foreman addon add` and `foreman config remoteControl on` refuse an agent.
 - **B15.** The page shows a button only in the app, which names itself in its user agent. In a browser, the page shows the command.
-- **B16.** The app shows the error of a command in one dialog. A command ends after 3 minutes at most.
+- **B16.** The app shows the error of a command in one dialog. It also says so when the start at sign-in is there and Foreman does not run yet. A path with a hidden character gets no question. A command ends after 3 minutes at most.
 
 Not in APP-3a: a list of projects to choose from, the sign-in of Claude Code, the install of Foreman, Update now, macOS and Linux.
 

@@ -43,12 +43,15 @@ def test_the_app_starts_only_the_engine() -> None:
     asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8")
     assert re.findall(r"&\[(\"[^\]]*)\]", asks) == [
         '"allow", "--project", "saved", "--plan"',
-        '"allow", &format!("--project={id}"), &format!("--label={label}"), right',
-        '"disallow"',
+        '"allow", &format!("--project={id}"), &format!("--label={label}"), "--exact", right',
+        '"disallow", "--plan"',
+        '"disallow", "--exact"',
         '"service", "install"',
     ]
     assert 'cmd.arg("--").arg(f)' in code
-    assert ".env" not in code.replace('.env("FOREMAN', ""), "the engine sees the environment of the app as it is"
+    # B5: the window is in front at the press, and again after the wait, just before the dialog.
+    assert asks.index(".filter(in_front)") < asks.index("sleep(s.asks.wait())") < asks.index("if !in_front(&w)") < asks.index("let end = match what")
+    assert ".env" not in code, "the engine sees the environment of the app as it is"
     # A release build takes the engine from `engine.json` only, never from a variable.
     assert 'env("FOREMAN_PROGRAM").filter(|_| cfg!(debug_assertions))' in code
 

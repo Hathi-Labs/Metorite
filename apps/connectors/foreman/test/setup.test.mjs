@@ -320,7 +320,9 @@ test('F2 a folder that is refused comes back as a question, three times at most'
   await install({ ...o, from });
   assert.equal(allows(m).length, 2);
   assert.match(m.said.at(-1), /agents can start on this machine/);
-  m.kids.length = 0; m.shown.length = 0; m.answer = 'n'; saveBindings([]); m.folderFails = 9; m.lines = ['a', '', 'b', '', 'c', '', 'd', ''];
+  m.kids.length = 0; m.shown.length = 0; m.answer = 'n'; m.folderFails = 9;
+  saveBindings([{ folder: path.join(home, 'x'), label: 'x', projectId: PROJECT, organizationId: '11111111-2222-4333-8444-555555555555' }]); // a folder of before
+  m.lines = ['a', '', 'b', '', 'c', '', 'd', ''];
   await install({ ...o, from });
   assert.equal(allows(m).length, 3);
   assert.match(m.said.at(-1), /One step is left/);

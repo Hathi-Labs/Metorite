@@ -16,12 +16,14 @@ use crate::gate::Ask;
 use crate::{App, NAME, WINDOW};
 
 const LIMIT: Duration = Duration::from_secs(180);
-const REST: Duration = Duration::from_secs(5); // The page holds its button for the same time.
+const REST: Duration = Duration::from_secs(3); // The page holds its button for the same time.
+/// The second press of a double click must not land on a button of the new dialog.
+const SETTLE: Duration = Duration::from_millis(600);
 const NO: &str = "Cancel";
 const FILES: &str = "Edit files only";
 const COMMANDS: &str = "Edit files and run commands";
 
-/// One dialog at a time, and a rest after a "no".
+/// One ask at a time, and a rest after a "no". An ask in the rest waits for its end, because a person can press again at once.
 #[derive(Default)]
 pub struct Asks {
     open: AtomicBool,
@@ -30,14 +32,18 @@ pub struct Asks {
 
 impl Asks {
     fn begin(&self) -> bool {
-        if self.rest.lock().unwrap().is_some_and(|t| Instant::now() < t) {
-            return false;
-        }
         !self.open.swap(true, Ordering::SeqCst)
     }
 
+    fn wait(&self) -> Duration {
+        let rest = self.rest.lock().unwrap().map_or(Duration::ZERO, |t| t.saturating_duration_since(Instant::now()));
+        rest.max(SETTLE)
+    }
+
     fn end(&self, said_no: bool) {
-        *self.rest.lock().unwrap() = said_no.then(|| Instant::now() + REST);
+        if said_no {
+            *self.rest.lock().unwrap() = Some(Instant::now() + REST);
+        }
         self.open.store(false, Ordering::SeqCst);
     }
 }
@@ -58,6 +64,11 @@ pub fn asked(app: &AppHandle, what: Ask) {
         let Some(w) = app.get_webview_window(WINDOW).filter(in_front) else { return };
         let Some(place) = s.place.lock().unwrap().clone() else { return };
         if !s.asks.begin() {
+            return;
+        }
+        std::thread::sleep(s.asks.wait());
+        if !in_front(&w) {
+            s.asks.end(false);
             return;
         }
         let end = match what {
@@ -109,6 +120,26 @@ fn run(place: &Place, words: &[&str], folder: Option<&Path>) -> End {
     }
 }
 
+const UNREAD: &str = "Foreman could not read its own answer. Install Foreman again from Metorite.";
+
+/// The right that a button gives. Any other answer gives none.
+fn right(r: &MessageDialogResult) -> Option<&'static str> {
+    if yes(r, FILES) {
+        Some("--files-only")
+    } else if yes(r, COMMANDS) {
+        Some("--commands")
+    } else {
+        None
+    }
+}
+
+/// What stays open after a folder is out of the list: a folder above it can still let agents in.
+fn above(plan: &serde_json::Value) -> Option<String> {
+    let up = plan["above"]["folder"].as_str()?;
+    let commands = if plan["above"]["commands"] == true { ", and they may run commands there" } else { "" };
+    Some(format!("Agents can still work there{commands}, because this folder above it is in the list:\n{up}"))
+}
+
 fn folder(w: &WebviewWindow, place: &Place) -> End {
     let Some(picked) = FileDialog::new().set_parent(w).set_title("Choose the folder of one project").pick_folder() else { return End::No };
     // The engine checks the folder and reads the name of the project. It changes nothing yet.
@@ -118,38 +149,38 @@ fn folder(w: &WebviewWindow, place: &Place) -> End {
     };
     let text = |v: &serde_json::Value| v.as_str().map(String::from);
     let (Some(real), Some(label), Some(id), Some(name)) = (text(&plan["folder"]), text(&plan["label"]), text(&plan["project"]["id"]), text(&plan["project"]["name"])) else {
-        return End::Failed("Foreman could not read its own answer. Install Foreman again from Metorite.".into());
+        return End::Failed(UNREAD.into());
     };
     let now = if plan["commands"] == true { "\n\nNow, agents may also run commands there." } else { "" };
     let r = dialog(
         w,
         MessageLevel::Info,
         "Let agents work in this folder?",
-        &format!("Folder: {real}\nProject in Metorite: {name}\n\nAgents that start from this project can work in this folder.{now}"),
+        &format!("Folder: {real}\nProject in Metorite: {name}\nName of the folder in Metorite: {label}\n\nAgents that start from this project can work in this folder.{now}"),
         MessageButtons::YesNoCancelCustom(NO.into(), FILES.into(), COMMANDS.into()),
     );
-    let right = if yes(&r, FILES) {
-        "--files-only"
-    } else if yes(&r, COMMANDS) {
-        "--commands"
-    } else {
-        return End::No;
-    };
-    // The project and the label of the dialog, so a change in the meantime never changes what the person chose.
-    run(place, &["allow", &format!("--project={id}"), &format!("--label={label}"), right], Some(Path::new(&real)))
+    let Some(right) = right(&r) else { return End::No };
+    // The folder, the project and the label of the dialog. With `--exact`, a link in place of the folder changes nothing.
+    run(place, &["allow", &format!("--project={id}"), &format!("--label={label}"), "--exact", right], Some(Path::new(&real)))
 }
 
 fn folder_remove(w: &WebviewWindow, place: &Place) -> End {
     let Some(picked) = FileDialog::new().set_parent(w).set_title("Choose the folder to take away from agents").pick_folder() else { return End::No };
-    let text = format!("Folder: {}\n\nNo new agent works there. An agent that works there now goes on to its end. Your files stay.", picked.display());
-    if !agree(w, "Take this folder away from agents?", &text, "Take it away") {
+    let plan = match once(place, &["disallow", "--plan"], Some(&picked), LIMIT) {
+        Ok(v) => v,
+        Err(e) => return End::Failed(e),
+    };
+    let Some(real) = plan["folder"].as_str() else { return End::Failed(UNREAD.into()) };
+    let up = above(&plan);
+    if plan["listed"] != true {
+        let why = up.map_or("Agents cannot work there.".into(), |t| format!("{t}\n\nTo stop that, take the folder above away."));
+        return End::Failed(format!("This folder is not in the list, so nothing changed:\n{real}\n\n{why}"));
+    }
+    let after = up.unwrap_or("No new agent works there. An agent that works there now goes on to its end.".into());
+    if !agree(w, "Take this folder away from agents?", &format!("Folder: {real}\n\n{after}\n\nYour files stay."), "Take it away") {
         return End::No;
     }
-    match once(place, &["disallow"], Some(&picked), LIMIT) {
-        Ok(v) if v["removed"] == true => End::Done,
-        Ok(_) => End::Failed("Agents could not work in that folder before, so nothing changed. The window shows each folder of the list.".into()),
-        Err(e) => End::Failed(e),
-    }
+    run(place, &["disallow", "--exact"], Some(Path::new(real)))
 }
 
 fn resume(w: &WebviewWindow, s: &App) -> End {
@@ -168,7 +199,11 @@ fn service(w: &WebviewWindow, place: &Place) -> End {
     if !agree(w, "Start Foreman at sign-in?", text, "Start at sign-in") {
         return End::No;
     }
-    run(place, &["service", "install"], None)
+    match once(place, &["service", "install"], None, LIMIT) {
+        Ok(v) if v["running"] == true => End::Done,
+        Ok(_) => End::Failed("Foreman will start when you sign in, but it did not start now. Look at the Foreman window in a minute.".into()),
+        Err(e) => End::Failed(e),
+    }
 }
 
 #[cfg(test)]
@@ -181,11 +216,32 @@ mod tests {
         assert!(a.begin());
         assert!(!a.begin(), "a second ask while a dialog is open");
         a.end(false);
-        assert!(a.begin(), "a yes needs no rest");
+        assert_eq!(a.wait(), SETTLE, "a yes needs no rest, and a double click still ends first");
+        assert!(a.begin());
         a.end(true);
-        assert!(!a.begin(), "a no gives a rest");
+        assert!(a.wait() > REST - Duration::from_secs(1), "a no gives a rest");
+        assert!(a.begin() && !a.begin(), "one ask waits for the end of the rest, and no second one");
+        a.end(false);
+        assert!(a.wait() > SETTLE, "an ask that ends early keeps the rest");
         *a.rest.lock().unwrap() = Some(Instant::now());
-        assert!(a.begin(), "the rest ends");
+        assert_eq!(a.wait(), SETTLE, "the rest ends");
+    }
+
+    #[test]
+    fn each_button_gives_its_own_right() {
+        let pressed = |t: &str| right(&MessageDialogResult::Custom(t.into()));
+        assert_eq!(pressed("Edit files only"), Some("--files-only"));
+        assert_eq!(pressed("Edit files and run commands"), Some("--commands"));
+        assert_eq!(pressed("Cancel"), None);
+        assert_eq!(right(&MessageDialogResult::Cancel), None);
+    }
+
+    #[test]
+    fn a_folder_above_is_named() {
+        let plan = |c: bool| serde_json::json!({ "above": { "folder": "C:\\code", "commands": c } });
+        assert!(above(&plan(false)).is_some_and(|t| t.contains("C:\\code") && !t.contains("commands")));
+        assert!(above(&plan(true)).is_some_and(|t| t.contains("run commands")));
+        assert_eq!(above(&serde_json::json!({ "above": null })), None);
     }
 
     #[test]

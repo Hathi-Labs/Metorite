@@ -13,13 +13,13 @@ import { updateCli, updateText } from './src/cliupdate.mjs';
 import { ORDER_ENV, saveOutcome } from './src/cliorder.mjs';
 import { ATTEMPT_ENV, saveResult } from './src/dailyupdate.mjs';
 import { loadToken, redact } from './src/connection.mjs';
-import { bindFolder, checkBinding, freeLabel, oneProject, projectName } from './src/bindings.mjs';
+import { bindFolder, checkBinding, folderToShow, freeLabel, oneProject, projectName } from './src/bindings.mjs';
 import { createReader } from './src/metorite.mjs';
 import { agentsReport, listJobs, readJob, startJob, stopAll, stopJob, tellJob, waitJobs } from './src/jobs.mjs';
-import { inAgent, realFolder } from './src/safety.mjs';
+import { inAgent } from './src/safety.mjs';
 import { noteService, serviceCommand } from './src/service.mjs';
 import { uninstallCommand } from './src/setup.mjs';
-import { allowFolder, allowedFolders, bindings, commandFolders, disallowFolder, settings, setSetting } from './src/store.mjs';
+import { allowFolder, allowedAbove, allowedFolders, bindings, commandFolders, commandsAllowed, disallowFolder, settings, setSetting } from './src/store.mjs';
 import { log, watchCommand } from './src/watch.mjs';
 import { addAddon, addonList, removeAddon } from './src/screen/addons.mjs';
 import { appStatus, hasScreen, installApp, openScreen, runScreen, stopScreen, uninstallApp } from './src/screen/desktop.mjs';
@@ -33,7 +33,7 @@ foreman allow <folder> [--commands] | --list
 foreman allow <folder> --project <id> --label <name> [--files-only]
                                         Bind the folder to one project of Metorite, with a short name that Metorite shows. The project
                                         "saved" is the one of the setup code, and then the label is free. --files-only takes the right to run commands away.
-foreman disallow <folder>               Remove a folder and its project from the list.
+foreman disallow <folder>               Remove a folder and its project from the list. A folder above it can still let agents in, and Foreman then says so.
 foreman start --agent <id> --folder <path> [--name n] [--model m] [--task n] (--job "text" | text on stdin)
 foreman jobs [--all]                    List running jobs, or all jobs.
 foreman read <id> [--tail N]            Show the last lines and the result of a job.
@@ -78,7 +78,7 @@ export async function main(argv) {
     options: {
       json: { type: 'boolean' }, force: { type: 'boolean' }, all: { type: 'boolean' }, list: { type: 'boolean' }, agent: { type: 'string' }, folder: { type: 'string' },
       name: { type: 'string' }, model: { type: 'string' }, task: { type: 'string' }, job: { type: 'string' }, tail: { type: 'string' }, timeout: { type: 'string' },
-      help: { type: 'boolean' }, h: { type: 'boolean', short: 'h' }, app: { type: 'boolean' }, once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, 'files-only': { type: 'boolean' }, plan: { type: 'boolean' }, project: { type: 'string' }, label: { type: 'string' }, runner: { type: 'boolean' }, code: { type: 'boolean' }, from: { type: 'string' }, stop: { type: 'boolean' },
+      help: { type: 'boolean' }, h: { type: 'boolean', short: 'h' }, app: { type: 'boolean' }, once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, 'files-only': { type: 'boolean' }, plan: { type: 'boolean' }, exact: { type: 'boolean' }, project: { type: 'string' }, label: { type: 'string' }, runner: { type: 'boolean' }, code: { type: 'boolean' }, from: { type: 'string' }, stop: { type: 'boolean' },
     },
   });
   const [cmd, ...rest] = positionals;
@@ -140,6 +140,8 @@ export async function main(argv) {
       if (bind && !rest[0]) throw new Error('Give the folder, the project and the label. Run: foreman allow <folder> --project <id> --label <name>');
       if (cmd === 'allow' && !bind && (values.list || !rest[0])) { const l = allowedFolders(); const c = commandFolders(); const b = bindings().filter((x) => l.includes(x.folder)); out({ allowed: l, commands: l.filter((f) => c.includes(f)), ...(b.length ? { bindings: b } : {}) }, l.length ? l.map((f) => `${f}${c.includes(f) ? '  (files and commands)' : '  (files only)'}${b.filter((x) => x.folder === f).map((x) => `  "${x.label}", project ${x.projectId}`).join('')}`).join('\n') : 'No folder is allowed. Run: foreman allow <folder>'); return 0; }
       if (!rest[0]) throw new Error('Give the folder after the command.');
+      // A word that this call would not use must not read as if it did something.
+      if (!bind && (values['files-only'] || (cmd === 'allow' && (values.plan || values.exact)))) throw new Error('Use --files-only, --plan and --exact only with --project. Foreman changed nothing.');
       if (cmd === 'allow') {
         const commands = values.commands === true;
         if (commands && inAgent()) throw new Error('A person must allow commands. Run this command yourself, in your own terminal.');
@@ -148,17 +150,17 @@ export async function main(argv) {
           if (commands && filesOnly) throw new Error('Give --commands or --files-only, and not both.');
           // Each check comes before the network. With the saved project, the folder keeps its label, or gets a free one.
           const saved = values.project === 'saved';
-          const want = checkBinding(rest[0], { project: saved ? oneProject() : values.project, label: values.label ?? (saved ? freeLabel(rest[0]) : undefined) });
+          const want = checkBinding(rest[0], { project: saved ? oneProject(rest[0]) : values.project, label: values.label ?? (saved ? freeLabel(rest[0]) : undefined) });
           const reader = createReader(loadToken());
           if (values.plan) {
-            const folder = realFolder(rest[0]);
+            const folder = folderToShow(rest[0]);
             const name = await projectName(reader, want.projectId);
-            out({ folder, label: want.label, project: { id: want.projectId, name }, commands: commandFolders().includes(folder) }, `Foreman would allow ${folder} for the project "${name}". Nothing changed.`);
+            out({ folder, label: want.label, project: { id: want.projectId, name }, commands: commandsAllowed(folder) }, `Foreman would allow ${folder} for the project "${name}". Nothing changed.`);
             return 0;
           }
           const { organizationId } = await whoIs(reader);
           if (!organizationId) throw new Error('Metorite did not say which organization this machine is in, so Foreman saved nothing. Run the command again.');
-          const b = bindFolder(rest[0], { ...want, organizationId, commands: commands ? true : filesOnly ? false : undefined });
+          const b = bindFolder(rest[0], { ...want, organizationId, commands: commands ? true : filesOnly ? false : undefined, exact: values.exact === true });
           out({ allowed: b.folder, commands: b.commands, label: b.label, project: b.projectId }, `Allowed: ${b.folder}\nIts name in Metorite is "${b.label}", for project ${b.projectId}. Foreman did not check that you can open that project.\n${b.commands ? 'Agents may edit files and run commands there.' : 'Agents may edit files there, and they may not run commands.'}`);
           return 0;
         }
@@ -167,7 +169,16 @@ export async function main(argv) {
           ? `Agents may edit files and run commands there, and the agent program checks each command. For files only, run: foreman allow "${f}"`
           : `Agents may edit files there, and they may not run commands. To let them, run: foreman allow "${f}" --commands`}`);
       }
-      else { const r = disallowFolder(rest[0]); out(r, r.removed ? `Removed: ${r.folder}` : `That folder was not in the list: ${r.folder}`); }
+      else {
+        const still = (up) => (up ? `\nAgents can still work there, because "${up.folder}" is in the list${up.commands ? ', and they may run commands' : ''}.` : '');
+        if (values.plan) {
+          const folder = folderToShow(rest[0]); const listed = allowedFolders().includes(folder); const above = allowedAbove(folder);
+          out({ folder, listed, above }, `${listed ? 'Foreman would remove' : 'That folder is not in the list'}: ${folder}. Nothing changed.${still(above)}`);
+          return 0;
+        }
+        const r = disallowFolder(rest[0], { exact: values.exact === true });
+        out(r, `${r.removed ? 'Removed' : 'That folder was not in the list'}: ${r.folder}${still(r.above)}`);
+      }
       return 0;
     }
     case 'start': {
