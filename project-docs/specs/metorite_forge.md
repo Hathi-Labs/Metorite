@@ -2438,7 +2438,7 @@ The owner approved the design on 2026-12-30: "approved, build it with Tauri, Win
 
 | # | Question | Recommendation | Blocks |
 |---|---|---|---|
-| APP-Q1 | Where is the private key of the update, and who signs? | A secret of a GitHub environment that needs an approval, with a second key offline. The key is not on the server of Metorite, so a break-in there cannot send a program to each machine | Turning updates on, not the build |
+| APP-Q1 | Where is the private key of the update, and who signs? | **Decided by the owner on 2026-12-30.** The key is a secret of a GitHub environment, and the owner approves each release. A second key is in the password manager of the owner, and the program pins both public keys. No key is on the server of Metorite, so a break-in there cannot send a program to each machine | Nothing. The owner makes the keys in APP-5 |
 | APP-Q2 | Do we buy a code-signing certificate for Windows? | Yes, before customers install it. It is the same certificate as LNK-Q3. HathiLabs can start without it | The general release |
 
 ## Changelog
