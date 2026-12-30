@@ -1210,6 +1210,13 @@ class WriterOnly(AccessDenied):
     code = "writer_only"
 
 
+class ParentDenied(FieldError):
+    """SHARE-1a. A child write whose parent record the viewer cannot change
+    (:func:`_no_change_right`). It stays a :class:`FieldError`, and its text names
+    the parent object. SHARE-1c-1: the door gives a chat no such name, so it needs
+    to know this refusal from the refusal of a value."""
+
+
 class RecordChanged(ObjectStoreError):
     """D13c. The record changed after the caller read it: its ``updated_at``
     is not the value that the caller read. :func:`lock_record` raises it under
@@ -6466,7 +6473,7 @@ def _no_change_right(batch: _Batch, via: str, parent: str) -> Exception:
     newer version declares gives :class:`AccessChanged`, so no text names it."""
     if batch.viewer.installed is not None and parent not in batch.viewer.installed:
         return AccessChanged(parent)
-    return FieldError(via, f"Field `{via}` names no `{parent}` record that you can change.")
+    return ParentDenied(via, f"Field `{via}` names no `{parent}` record that you can change.")
 
 
 def _line_parents_of(batch: _Batch) -> dict[tuple[str, str], dict[str, tuple[int, str]]]:
@@ -7790,6 +7797,166 @@ async def apply_writes(db: Any, actor: str, *, package_id: str,
     how = _via(via)
     module = _logic_name(logic_module, "logic_module")
     return await _apply_batch(db, who, pid, _clean_writes(writes), seen, how, module)
+
+
+# --- the access of a write, before the write (SHARE-1c-1) -----------------------
+#
+# A chat asks first and writes later. The ask must refuse a write that the roles do
+# not give, and it must tell the chat nothing more. So `check_write_access` asks the rules
+# of the roles that `_run_steps` asks, on the same helpers, and nothing else.
+
+
+def _held_for_access(batch: _Batch, row: StudioObject, sources: Mapping[str, Scope]) -> _Held:
+    """The object *row* as :func:`_lock_objects` holds it, with no lock, for the
+    rules of the roles. ``no_right`` gives the hidden keys, and the object takes no
+    ``withheld`` key, so a value that only the surface withholds blocks no write. A
+    changed access raises ``AccessChanged``."""
+    scope, rules = object_scope(batch.viewer, row), tuple(row.constraints)
+    held = _Held(row.name, list(row.fields), rules, scope=scope,
+                 tainted=rollup_hidden(rules, sources))
+    hidden = held.view().no_right()
+    readers = [r for _, _, r in batch.rollups if r.source == row.name]
+    return replace(held, blocked=blocked_keys(scope, rules, hidden, readers),
+                   taint=tainted_rules(scope, rules, hidden))
+
+
+async def _records_for_access(timed: _Timed, batch: _Batch) -> None:
+    """The RAW record of each update and each delete, as a mark of *batch*. A row
+    rule can read a key that the chat does not show, so no mark is a shown record.
+    One statement for each object. A record that the viewer cannot read is not
+    found. For a line it is a denied save, because the text of a line names a key."""
+    wanted: dict[str, dict[str, int]] = {}
+    for i, step in enumerate(batch.steps):
+        if step.record_id is not None:
+            wanted.setdefault(step.object_id, {}).setdefault(step.record_id, i)
+    for oid, ids in sorted(wanted.items()):
+        scope = batch.objects[oid].scope
+        assert scope is not None
+        binds: dict[str, Any] = {"oid": oid, "pid": batch.pid, "rids": sorted(ids)}
+        sql = _scoped(_GET_RECORDS_SQL, _GET_RECORDS_SCOPED_SQL, scope, binds)
+        found = {r.id: r.data for r in map(_record, (await timed.execute(text(sql), binds)).all())}
+        for rid, index in ids.items():
+            if rid in found:
+                batch.marks[(oid, rid)] = _Mark(oid, index, found[rid], found[rid])
+            elif batch.steps[index].parent is None:
+                raise RecordNotFound("This package holds no such record.")
+            else:
+                raise AccessDenied(_BLOCKED.format(name=batch.objects[oid].name))
+
+
+def _check_step_access(batch: _Batch, index: int, step: Write) -> None:
+    """The rules of the roles for one write of :func:`check_write_access`: the row rule on
+    the raw record, the closed keys, the blocked keys and the parent of a line.
+    ⚠️ It compares no sent value with a stored value."""
+    held = batch.objects[step.object_id]
+    scope = held.scope
+    assert scope is not None
+    denied = AccessDenied(_BLOCKED.format(name=held.name))
+    mark = None if step.record_id is None else batch.marks[(step.object_id, step.record_id)]
+    before = None if mark is None else mark.before
+    _check_row(held, before)
+    if step.op == "delete":
+        assert before is not None
+        _check_delete(batch, held, before)
+        return
+    data = dict(step.data or {})
+    # A closed key refuses the write whatever it holds, so the answer follows no value.
+    if (set(data) | set(step.lines)) & scope.closed_keys():
+        raise denied
+    link = _link(batch, step)
+    if mark is not None:
+        if link is not None:
+            _check_line_of(held, link[0], link[1], before)
+        prior = mark.after or {}
+        mark.after = {**prior, **data}
+        named = set(data) | set(step.lines)
+        # As `_check_write`: the keys that each role of this record hides, before and after.
+        hides = scope.unwritable(prior) | scope.unwritable(mark.after)
+    else:
+        named = _sent(held, drop_blank_texts(held.fields, data)) | set(step.lines)
+        if link is not None:
+            # The store fills the link of a new line, after its check of a hidden key.
+            named.add(link[0].via)
+            if link[0].via in scope.write_hides():
+                raise denied
+        elif step.object_id in batch.lines:
+            batch.marks[(step.object_id, f"new:{index}")] = _Mark(
+                step.object_id, index, None, data)
+        if scope.write_problem(None, data) is not None:
+            raise denied
+        hides = scope.unwritable(data)
+        batch.made[index] = f"new:{index}"
+    if named & (hides | held.blocked):
+        raise denied
+
+
+async def check_write_access(db: Any, *, package_id: str, writes: Sequence[Write],
+                             viewer: Viewer) -> None:
+    """SHARE-1c-1. Say if the roles of *viewer*, who does not own the package, give
+    the batch *writes* of :func:`apply_writes`. It answers None, or it raises. It
+    writes nothing and it takes no lock.
+
+    The door asks it for a chat, before a card opens and again at the spend. It
+    tests, on the helpers of :func:`_run_steps`:
+
+    * the write right on each object of the batch, so on the object of each line
+    * the row rule, on the RAW record of an update or a delete, and on the sent
+      record of a create
+    * each named key that no write of the viewer sets (``Scope.closed_keys``), and
+      each one that a rule over unread data blocks (``blocked_keys``)
+    * each named key that each role which writes THIS record hides (``Scope.unwritable``)
+    * the parent record of each line, the old one and the new one
+    * the two options of an object: a change of an append-only one, and each write of
+      one that a logic module writes (:func:`option_refusal`)
+
+    Each refusal is :class:`AccessDenied`, or its subclass for an option. A record that the viewer cannot read is
+    :class:`RecordNotFound`, and a changed access is ``AccessChanged``.
+
+    ⚠️ It is no dry run. It runs no formula, no ``unique``, no ``range`` and no
+    roll-up, and it compares no sent value with a stored value. So an ask tells a
+    chat nothing about a value that it cannot read. The write finds each other
+    refusal: a type, a rule, a write that moves the record out of the rights of the
+    viewer, and a parent that only a roll-up names."""
+    seen = _check_viewer(viewer)
+    pid = _uuid(package_id, "package_id")
+    steps = _clean_writes(writes)
+    if seen.installed is None:
+        raise AccessDenied(_BLOCKED.format(name="this app"))
+    rows = await list_objects(db, pid)
+    by_id = {o.id: o for o in rows}
+    batch = _Batch(seen.email, pid, steps, seen)
+    for i, step in enumerate(steps):
+        batch.index = i
+        if step.object_id not in by_id:
+            raise RecordNotFound("This package holds no such object.")
+        batch.names[by_id[step.object_id].name] = step.object_id
+    batch.rollups = [(o.id, o.name, r) for o in rows for r in o.constraints
+                     if r.kind == ROLLUP and r.source in batch.names]
+    sources = source_scopes(seen, rows)
+    stepped = {s.object_id for s in steps}
+    for oid in sorted(stepped | {parent for parent, _, _ in batch.rollups}):
+        held = batch.objects[oid] = _held_for_access(batch, by_id[oid], sources)
+        if oid in stepped and (held.scope is None or not held.scope.writes):
+            raise AccessDenied(_BLOCKED.format(name=held.name))
+    for step in steps:
+        # OPM-1a: after the scope of each object, as `_lock_objects` does. A module
+        # writes each record of its object, and an append-only object takes a create.
+        row = by_id[step.object_id]
+        refused = option_refusal(row)
+        if refused is not None and (row.writer is not None or step.op != "create"):
+            raise refused
+    _block_children(batch)
+    await _find_lines(db, batch)
+    deadline = _clock() + studio_query.TIMEOUT_MS / 1000
+    async with _time_limit(db, deadline) as timed:
+        await _records_for_access(timed, batch)
+    for i, step in enumerate(steps):
+        batch.index = i
+        _check_step_access(batch, i, step)
+    try:
+        await _check_line_rights(db, batch, deadline)
+    except ParentDenied:
+        raise AccessDenied(_BLOCKED.format(name="this app")) from None
 
 
 async def _one_write(db: Any, who: str, package_id: str, write: Write,

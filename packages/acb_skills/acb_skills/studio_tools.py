@@ -7649,6 +7649,14 @@ WRITE_REFUSALS: dict[str, str] = {
                      "keys in data."),
     "bad_set": ("This action sets fields on a change that cannot take them, so nothing was "
                 "saved. Tell the member to fix the action in the manifest in Studio."),
+    # SHARE-1c-1: a member who does not own the app. The door closed the request.
+    "read_only": ("This app does not let the member make this change from chat, so nothing was "
+                  "saved. Do not send it again. The owner of the app can help."),
+    # The door's words say who can help. An owner gets this code for an append-only object.
+    "access_denied": "Nothing was saved. {message}Do not send this change again.",
+    "app_changed": ("The access rules of this app changed after it was installed, so nothing was "
+                    "saved. The owner of the app must update it first. Then ask again with no "
+                    "request_id."),
 }
 
 
@@ -7696,11 +7704,11 @@ def _not_saved(message: str, reply: _Reply | None = None, code: str = "") -> dic
 def _write_fail(reply: _Reply, resend: bool) -> dict[str, Any]:
     """The result of a door answer that is no 2xx. It never says saved."""
     code, message = _detail_code(reply)
+    said = f"{_line_of(message, 160)} " if message else ""
     if code in WRITE_REFUSALS:
-        return _not_saved(WRITE_REFUSALS[code], reply, code)
+        return _not_saved(WRITE_REFUSALS[code].replace("{message}", said), reply, code)
     if reply.status == 422 and code:
         # A refused write of a resend (B2c-1 shape): field, rule or record.
-        said = f"{_line_of(message, 160)} " if message else ""
         return _not_saved(_RULE_REFUSED.format(message=said), reply, code)
     if reply.status == 404:
         # The package read passed first, so a 404 of a resend names the record.
@@ -7772,7 +7780,9 @@ def _rendered(reply: _Reply, package_id: str, name: str, rid: str) -> dict[str, 
     note is last, because the stream of the chat cuts a long result at its end."""
     if not reply.ok:
         code, message = _detail_code(reply)
-        if not message or code in WRITE_REFUSALS:
+        # `app_changed` of a render is a publish after the card, and `access_denied` is an
+        # append-only object. Each keeps the door's words.
+        if not message or (code in WRITE_REFUSALS and code not in ("app_changed", "access_denied")):
             return _write_fail(reply, resend=True)
         stays = reply.status in (423, 429) or reply.status >= 500
         return _not_saved((_PDF_STAYS if stays else _PDF_REFUSED).format(
