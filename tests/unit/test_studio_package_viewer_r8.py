@@ -1946,6 +1946,34 @@ def test_r8_an_app_that_reads_an_export_gives_no_write_verb(cworld, monkeypatch)
         "note": ["list", "get"], "slip": ["list", "get"]}
 
 
+def test_r8_an_app_with_core_reads_says_so_to_a_viewer_with_no_role(cworld, monkeypatch) -> None:
+    """SHARE-3a-2b. No role changes a record of such an app, so the page must not send the
+    viewer to the owner for a role. The fact comes from the manifest in hand, with no read of a
+    version. Mutation: ``core`` is false for a viewer who writes no object."""
+    from gateway.package_host import viewer
+
+    w = cworld
+    asked: list[Any] = []
+    real = viewer.core_app
+
+    async def spy(db: Any, app: Any, member: str, rule: Any = None) -> bool:
+        asked.append(member)
+        return await real(db, app, member, rule)
+
+    monkeypatch.setattr(viewer, "core_app", spy)
+
+    async def go() -> list[Any]:
+        out = []
+        for core in (True, False):
+            pid = await w.new_app(core=core)
+            status, got = await _call("get_package", w.a, ANA, pid)
+            assert status == 200, got
+            out.append(got["package"]["core"])
+        return out
+
+    assert _run(w, go) == [True, False] and asked == []
+
+
 @pytest.mark.parametrize("cores", [(True, False), (False, True)], ids=["old", "newer"])
 def test_r8_can_and_the_door_count_each_version_that_reads_core_records(cworld, cores) -> None:
     """BRAIN-8b. The installed version reads no core record, and another version does: an
@@ -2041,11 +2069,12 @@ def test_r8_can_is_no_part_of_an_answer_with_the_flag_off_or_of_the_owner(
         return on, owner, other, off, await _call("get_package", w.b, ZED, pid)
 
     on, owner, other, off, zed = _run(w, go)
-    assert set(on[1]["package"]) == keys | {"can"}
+    assert set(on[1]["package"]) == keys | {"can", "core"}
+    assert on[1]["package"]["core"] is False
     assert set(off[1]["package"]) == keys and off == other
-    assert {k: v for k, v in on[1]["package"].items() if k != "can"} == off[1]["package"]
+    assert {k: v for k, v in on[1]["package"].items() if k not in ("can", "core")} == off[1]["package"]
     assert on[1]["objects"] == off[1]["objects"]
-    assert owner[0] == 200 and "can" not in owner[1]["package"]
+    assert owner[0] == 200 and not {"can", "core"} & set(owner[1]["package"])
     assert zed == (404, NOT_FOUND)
 
 

@@ -6,6 +6,10 @@
 Console** by **D41**, 2026-08-18 — file was `platform_control_plane.md`. The
 path/env/package mapping is in D41.1.)*
 
+🆕 **The join by domain (SGN-4b, task 6945) is BUILT, dark, on branch
+`sgn-4b-console-join` (2026-12-27).** It is the one exception to R11: a
+deployment key names the org. "The join by domain" in §6 is the contract.
+
 🆕 **"Make owner" (task 6438, AROH-OPS) is BUILT on branch `aroh-make-owner`
 (2026-12-22).** An operator makes a member of an Aroh company an owner, on the
 Console and in the app. The gateway act is opt-in. The block after the task
@@ -3403,8 +3407,8 @@ Fences: `test_a_person_who_left_a_can_start_in_b`
 - The Console never stops the act in the app. Each refusal is one log line. A new
   invitation sends the person again.
 
-Turn on in this order: `SIGNIN_LANDING_ENABLED`, then `MEMBER_RETURN_MIRROR_ENABLED`,
-then `CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS`. Run `scripts/signin_landing_report.py`
+Turn on in this order: `SIGNIN_LANDING_ENABLED`, then
+`CUSTOMER_CONSOLE_RETURN_AS_MEMBER` (task 7134), then `MEMBER_RETURN_MIRROR_ENABLED`, then `CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS`. Run `scripts/signin_landing_report.py`
 before the last one. It asks with the organization of the person row.
 
 Fences: `test_a_member_who_comes_back_is_sent_after_the_commit`
@@ -3586,6 +3590,10 @@ two schemes, one shape rule:** a deployment key presenting `org_slug` is
 refused **400**, never silently ignored — an ignored field is a caller who
 believes it worked. A second endpoint is refused for the CLAUDE.md §5 reason: it
 would be a second way to do an existing thing.
+
+*One exception, approved by the owner on 2026-12-27:* the join by domain. Its
+door takes an `org_slug` from a deployment key. "The join by domain" below
+holds the rule and its bounds. No other door has the exception.
 
 **(c) Failure semantics — fail closed, degrade bounded.** What happens when the
 Customer Console is unreachable at sign-in is the question that most needs
@@ -6753,7 +6761,11 @@ conflict. The person then signed in, the resolve wrote no seat, and they
 worked with no bill.
 
 The fix: the Console invite door now applies the tenant rule. Its
-conflict arm moves `removed` to `invited` and keeps the role. It does not
+conflict arm moves `removed` to `invited` and keeps the role. With
+`CUSTOMER_CONSOLE_RETURN_AS_MEMBER` on (task 7134, off by default), it sets the
+role to `member`, so a removed person comes back as a plain member. The audit row
+`member.add` then holds the old role, and an operator can make the person an owner
+again with `POST /registry/members/make-owner`. The invitation does not
 change `active` or `suspended`. The first sign-in activates the row and
 allocates the seat. The invite mirror in the gateway logs
 `member_invite_console_status_mismatch` when the Console keeps a status other
@@ -6761,7 +6773,7 @@ than `invited` or `active`. Fence:
 `TestRemoveThenReInviteIsBilledAgain` (R8).
 
 **Review round 1, P1-b — FIXED (owner decision 2026-10-15, in chat: "Acting
-admin inherits").** Only `provision` writes `org_membership.role`, so the
+admin inherits").** On that date, only `provision` wrote `org_membership.role`, so the
 founder is the only registry owner. The door used to refuse to remove the
 founder for good. A registry with no owner is not an option either, because
 the seat-admin doors (`/registry/seats`, `/registry/seats/release` and
@@ -6784,7 +6796,7 @@ The rule as built:
   `new_owner_email` and answers `owner_transferred_to: null`. The door does
   not refuse it, because the operator BFF acts on the tenant plane first. A
   400 after that act would leave the planes in disagreement.
-- The removed row keeps its `role`. `store.deployment_placed_orgs` now
+- The row keeps its `role` while it is `removed`. `store.deployment_placed_orgs` now
   returns one row for each org and puts the active owner first, because an
   org can hold two `owner` rows after a transfer.
 - The gateway needs no new call: its mirror is the deployment arm, so the
@@ -6851,6 +6863,57 @@ or removes anybody.
 - Fences: `test_customer_console_member_write.py` `TestTheMakeOwnerDoor` (R8),
   `test_operator_make_owner.py` (R8), `members/make-owner/route.test.ts` and
   `lib/makeOwner.test.ts`.
+
+**BUILT, dark, on branch `sgn-4b-console-join` (2026-12-27, task 6945, SGN-4b):
+the join by domain.** A person whose address has the domain of a company
+presses Join. Nobody invited that person, so no acting admin exists, and the
+add door cannot derive the org. `signin_and_joining.md` §4.4 owns the join.
+This block owns the Console door.
+
+*The exception to R11.* The owner approved it on 2026-12-27, on task 6610.
+Under this one door, a deployment key names the org. Three bounds hold it:
+
+- The org must be placed NOW on the box of the key.
+- The key must hold the capability `domain_join`, the tenth. The owner adds it
+  by hand on each box (§8 gate 8). No script and no env template names it.
+- The gateway takes the org from its own list of companies, and the address
+  from the session. The browser asserts neither one.
+
+*The door.* `POST /registry/members/domain-join` takes `{org_slug,
+member_email}`. Another field gets 422. An operator credential gets 403.
+
+| Answer | When | What it writes |
+|---|---|---|
+| 200 `added`, status `invited` | The org has no row for the person | The row, with the role `member` and no seat, and one audit row |
+| 200 `already`, status `invited` or `active` | The org has the person already | Nothing |
+| 409, reason `member_removed` or `member_suspended` | An admin took the person out, with or without a plus tag | Nothing. The join never moves the row back |
+| 403, reason `org_locked` | The lifecycle state locks seat writes | Nothing |
+| 404, reason `unknown_org` | The org is unknown, or it is on another box | Nothing. The two cases have one answer |
+
+- The write is `store.add_invited_member(reinstate=False)`. The invite door
+  keeps `reinstate=True`, because there an admin takes the person back.
+- 🔴 **`already` with `active` is not a yes for a person who has no tenant
+  row.** An admin can purge a person while the Console does not answer. The
+  Console then still says `active`. The caller refuses that person, or it sends
+  them to an admin.
+- A plus tag does not get round a removal. `ada+1@` and `ada@` are one mailbox.
+  An exact row of the joiner wins. An address that starts with `+` matches only
+  itself.
+- Nothing on the Console writes `suspended` to a member today. A suspend of a
+  person stays on the tenant plane. So `member_suspended` is a guard for later.
+- The audit row is `member.domain_join`. Its actor is the joiner, and never
+  `operator`. It commits in the transaction of the write.
+- The client is `console_resolve.join_by_domain_on_console`. It returns
+  `added`, `already`, `refused` or `unavailable`, and it never raises. SGN-4c
+  is its first caller.
+- The client reports `unknown_org` as `unavailable`. A sign-up during a Console
+  outage reaches the Console later, so a later press can pass.
+- The Console slug and the tenant slug can differ. Only
+  `org_aliases.console_slug_for_org` translates them. When no slug is safe, the
+  client sends nothing. It trusts equal slugs, so the caller first requires
+  `console_mirrored_at` or an alias.
+- Fences: `test_console_domain_join_r8.py` (R8) and
+  `test_console_domain_join.py`.
 
 **CP-2d · Passwordless email OTP via Resend — MINTED + SLICE 1 BUILT 2026-08-22,
 SLICE 2 BUILT 2026-08-23, SLICE 2 REPAIRED (review rounds 1 and 2) 2026-08-23
@@ -9803,7 +9866,7 @@ uv run pytest tests/unit/test_customer_console_tasks.py \
 
 ---
 
-### 6A.10d May this organization use AI now? (task 6836) — SLICES 1a, 2a, 2b AND 3 BUILT
+### 6A.10d May this organization use AI now? (task 6836) — ALL SLICES BUILT (2026-12-29)
 
 **Scope.** Some calls of a box go to a vendor directly, and speech-to-text is the
 largest one (`packages/acb_stt`). The Console never saw them. So a suspended,
@@ -9830,7 +9893,7 @@ asks one yes-or-no question before it downloads or sends any audio.
 | Slice | Caller | State |
 |---|---|---|
 | 1a | The WhatsApp voice-note button, and the chat tool that uses it | Built. No flag, because it only refuses |
-| 1b | The WhatsApp enrichment loop | Next, after WA-C1b. `WHATSAPP_ENRICHMENT` stays off until it is live |
+| 1b | The voice notes of the WhatsApp enrichment loop | Built. No flag, because it only refuses. `WHATSAPP_ENRICHMENT` stays off until it is live |
 | 2a | Meeting recordings and the browser captions | Built, dark behind `STT_LIFECYCLE_ORGS` |
 | 2b | A Re-transcribe button on a failed or stopped meeting that has a recording | Built. No flag |
 | 3 | The captions of the meeting bot, through `GET /notes/meetings/{id}/live/wanted` | Built, dark behind `STT_LIFECYCLE_ORGS`. Gateway only |
@@ -9844,6 +9907,20 @@ Transcription works for them today, and it would stop.
 member who started the job. For the bot captions, it takes
 the member who sent the newest bot of the meeting. On the recording and bot paths, a payer who left the
 organization (`my_day_loop.departed`) gives `unknown`.
+
+**Done when (1b).** `transcribe_pending` asks before each note, as the owner of the
+number, with no open database session.
+
+- For `closed` and for `unknown`, the pass of that account stops. It makes no download
+  and no speech-to-text call for that note and the notes after it. They stay `pending`.
+- A later cycle that gets `open` takes them. The other accounts of the cycle do not change.
+  Meta deletes the media after some time. A note that waited longer fails its download and
+  becomes `failed`, with no cost.
+- An account with no pending note asks nothing.
+- An organization that closes during a pass can still spend on the one note that runs.
+
+Summaries and embeddings do not ask this question. They go through the Router, and it
+refuses a closed organization itself.
 
 **Done when (2a).** With the flag off, nothing asks the Console and nothing changes.
 With it on:
@@ -9899,7 +9976,8 @@ download and no vendor call, and the note stays `pending`. A later click works.
 
 **Fences.** `tests/unit/test_stt_lifecycle_gate.py` holds the answers. It also names
 each function that starts a paid speech call and does not ask yet. `tests/unit/test_stt_lifecycle_gate_r8.py` holds the
-button (R8). `tests/unit/test_customer_console_ai_allowed.py` holds the door (R8).
+button (R8). `tests/unit/test_wa_enrichment_bound_r8.py` holds the loop (R8).
+`tests/unit/test_customer_console_ai_allowed.py` holds the door (R8).
 
 In Notes, `tests/unit/test_notes_stt_gate_r8.py` holds the meetings and the bot captions (R8).
 `tests/unit/test_notes_stalled_run_r8.py` holds the stopped run (R8).
@@ -12456,6 +12534,8 @@ uv run pytest tests/unit/test_customer_console_seats.py tests/unit/test_customer
               tests/unit/test_customer_console_payments.py \
               tests/unit/test_customer_console_operator_list.py \
               tests/unit/test_customer_console_member_write.py \
+              tests/unit/test_console_domain_join_r8.py \
+              tests/unit/test_console_domain_join.py \
               tests/unit/test_customer_console_seat_overview.py \
               tests/unit/test_customer_console_tasks.py \
               tests/unit/test_customer_console_catalog.py \
@@ -12646,7 +12726,12 @@ surface, against fixtures.
    the public internet; the capability growth is gate 7's issuance class
    applied to a wider credential. Building the flow against fixtures, minting
    `{resolve, provision}` keys in tests, and fencing both flag positions is
-   AGENT-SAFE.
+   AGENT-SAFE. **Added 2026-12-27 (SGN-4b):** `domain_join` is in this class.
+   A name in `deploy/gcp/cc_key.sh` or in `AROH_CAPABILITIES` is a grant too.
+   ⚠️ On Aroh the word that the owner added can go away with no signal.
+   `cc_key.sh` mints a new key from its own list when sign-up goes off, when
+   the live key lacks a word of that list, or when the key file is lost. Each
+   join then answers `unavailable`, and the owner adds the word again.
 9. **The `decide` vendor account, its live key, and the first real tenant
    content sent to it** (CP-13, added 2026-09-23 by D75). The vendor is
    TypeSafe, directly or through AI/ML API *(widened 2026-09-24 by CP-13h)*.
