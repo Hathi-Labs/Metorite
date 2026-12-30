@@ -27,6 +27,8 @@ export interface ReplaceChanges {
   /** The logic files that the app keeps. */
   kept: string[];
   newParts: { object: string; field: string | null }[];
+  /** STU-MCP S3h. Each part of a live field that the next publish changes in place. */
+  edited: { object: string; field: string; part: string }[];
   shape: ShapeChange[];
   refused: ShapeChange[];
 }
@@ -113,6 +115,7 @@ function changesOf(raw: unknown): ReplaceChanges | null {
   return {
     added: strings(files.added), changed: strings(files.changed), removed: strings(files.removed), kept: strings(files.kept),
     newParts: rows(data.added).map((p) => ({ object: label(text(p.object) ?? ""), field: text(p.field) })),
+    edited: rows(data.edited).map((p) => ({ object: label(text(p.object) ?? ""), field: text(p.field) ?? "", part: text(p.part) ?? "" })),
     shape: carried(data.shape, label), refused: shapes(data.refused, label),
   };
 }
@@ -183,6 +186,14 @@ export function newPartLines(c: ReplaceChanges): string[] {
   return [...byTable].map(([table, fields]) =>
     fields.length === 0 ? `New table ${table}.` : `New ${fields.length === 1 ? "field" : "fields"} in ${table}: ${fields.join(", ")}.`);
 }
+
+const EDIT_WORDS: Record<string, string> = {
+  label: "gets a new label", options: "gets a new option list", required: "is optional after the publish",
+};
+
+/** The live fields that change in place, one line for each part. They need no migration. */
+export const editedLines = (c: ReplaceChanges): string[] =>
+  c.edited.map((e) => `The field ${e.field} in ${e.object} ${EDIT_WORDS[e.part] ?? "changes"}.`);
 
 /** Send the overwrite. `stale`: the draft changed after the check, so nothing was written. */
 export async function replaceDraft(

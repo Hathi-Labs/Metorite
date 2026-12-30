@@ -59,7 +59,9 @@ describe("where each act lands (task 7135)", () => {
     const pane = src("app/settings/assistant/AssistantPane.tsx");
     expect(pane).toContain('id="assistant-interview"');
     expect(pane).toContain('useRevealOnHash("assistant-interview", true)');
-    expect(pane).toContain("tabIndex={id ? -1 : undefined}");
+    // The section is a `SectionCard`, which takes the focus when it has an id.
+    expect(pane).toContain("<SectionCard id={id}");
+    expect(src("components/ui/SectionCard.tsx")).toContain("tabIndex={id ? -1 : undefined}");
   });
 });
 

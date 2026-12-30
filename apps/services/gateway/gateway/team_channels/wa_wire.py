@@ -196,7 +196,9 @@ def open_answer(k: Keys, status: int, request_signature: str, envelope: bytes) -
 SCHEMAS: tuple[str, ...] = (
     "ingest", "event", "voice", "file", "stored", "control_request", "status", "groups", "error",
     "people_request", "people",
-    "answer_request", "answer")
+    "answer_request", "answer",
+    # The direct messages of the company number (WN-10). No route uses them yet.
+    "direct", "direct_answer", "direct_send", "direct_sent", "direct_mode")
 
 
 @cache

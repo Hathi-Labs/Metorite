@@ -73,7 +73,7 @@ CONSOLE_CALLS: dict[tuple[str, str], int] = {
     (f"{_GW}/routes/v1_compat.py", "stream_completion_on_console"): 1,
     (f"{_GW}/routes/v1_compat.py", "chat_completion_on_console"): 1,
     (f"{_GW}/routes/chat_transcribe.py", "transcribe_on_console"): 1,
-    (f"{_GW}/routes/team_chats/voice.py", "transcribe_on_console"): 1,
+    (f"{_GW}/voice_words.py", "transcribe_on_console"): 1,
     (f"{_GW}/kb_index/embed.py", "embeddings_on_console"): 2,
     ("packages/acb_llm/acb_llm/routed.py", "stream_completion_on_console"): 1,
     ("packages/acb_llm/acb_llm/routed.py", "chat_completion_on_console"): 1,
@@ -148,8 +148,9 @@ SAYS_TRUE: dict[tuple[str, str], int] = {
     # Each caller names a person whom the server read from its own records: the
     # owner of a mailbox, or a signed-in member.
     (f"{_GW}/decide_features.py", "member_proven set to True"): 1,
-    # The stored author of the voice note, who signed in to post it.
-    (f"{_GW}/routes/team_chats/voice.py", "transcribe_on_console says True"): 1,
+    # The payer of a group, or the member of the link of a phone (FILES-5b). The
+    # server read both from its own rows.
+    (f"{_GW}/voice_words.py", "transcribe_on_console says True"): 1,
     # A step exists only for a member whose proof the meter read.
     ("packages/acb_skills/acb_skills/sandbox_meter.py", "sandbox_admit_on_console says True"): 1,
     ("packages/acb_skills/acb_skills/sandbox_meter.py", "sandbox_record_on_console says True"): 1,
