@@ -21,6 +21,15 @@ export function subtaskEpicReason(milestones = false): string {
   return memberText(SUBTASK_EPIC_REASON, milestones);
 }
 
+/**
+ * The word a person reads for a type (EM-6, `core.type_label`): `label` when
+ * the server sends it, else the stored name. Each place that draws the name of
+ * a type calls this.
+ */
+export function typeWord(type: { name?: string | null; label?: string | null }): string {
+  return type.label ?? type.name ?? "";
+}
+
 /** The value the type select uses for "No type". */
 export const NO_TYPE = "";
 
@@ -87,8 +96,7 @@ export function typeSelectOptions(
       const refusal = task ? typeRefusal(task, t, milestones) : null;
       return {
         value: t.id,
-        // The server gives the word of a system type (`core.type_label`).
-        label: t.label ?? t.name,
+        label: typeWord(t),
         hint: t.is_epic ? "Top level only" : undefined,
         disabled: refusal !== null,
         description: refusal ?? undefined,

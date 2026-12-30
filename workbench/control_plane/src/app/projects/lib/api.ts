@@ -176,7 +176,7 @@ export interface MovePlan {
     string,
     { task_id: string; task_number?: number | null; value: unknown }[]
   >;
-  types: MoveMapRow<{ id: string; name?: string | null }>[];
+  types: MoveMapRow<{ id: string; name?: string | null; label?: string | null }>[];
   tags: { carried: string[]; unregistered: string[] };
   /**
    * D-PM-38 (S5) — the descendants a move WITH its subtasks would take, at

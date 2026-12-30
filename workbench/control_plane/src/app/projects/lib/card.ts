@@ -26,6 +26,7 @@ import {
   taskMeta,
 } from "@/lib/taskCard";
 
+import { typeWord } from "./taskEpic";
 import type { TagRow, TaskRow, TaskTypeRow } from "./api";
 import { taskCell } from "./matrix";
 import { withOrg } from "@/lib/orgLink";
@@ -58,7 +59,7 @@ export function typeFacts(
   return new Map(
     types.map((type) => [
       type.id,
-      { name: type.label ?? type.name, icon: type.icon, color: type.color },
+      { name: typeWord(type), icon: type.icon, color: type.color },
     ])
   );
 }

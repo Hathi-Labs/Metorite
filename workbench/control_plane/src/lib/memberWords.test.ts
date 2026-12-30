@@ -8,7 +8,7 @@ import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { typeFacts } from "@/app/projects/lib/card";
-import { typeSelectOptions, SUBTASK_EPIC_REASON, subtaskEpicReason } from "@/app/projects/lib/taskEpic";
+import { typeSelectOptions, typeWord, SUBTASK_EPIC_REASON, subtaskEpicReason } from "@/app/projects/lib/taskEpic";
 import { taskMenuItems, type TaskMenuContext } from "@/app/projects/lib/taskMenu";
 import type { TaskRow, TaskTypeRow } from "@/app/projects/lib/api";
 
@@ -62,6 +62,28 @@ describe("the one word", () => {
     expect(typeSelectOptions(types)[1].label).toBe("Milestone");
     const off = [{ id: "e", name: "Epic", is_epic: true }] as unknown as TaskTypeRow[];
     expect(typeSelectOptions(off)[1].label).toBe("Epic");
+  });
+});
+
+describe("each place that draws the name of a type", () => {
+  it("shows the server's label, else the stored name", () => {
+    expect(typeWord({ name: "Epic", label: "Milestone" })).toBe("Milestone");
+    expect(typeWord({ name: "Epic" })).toBe("Epic");
+    expect(typeWord({ name: "Initiative", label: null })).toBe("Initiative");
+  });
+
+  it.each([
+    "app/projects/components/TypeManager.tsx",
+    "app/projects/components/TableView.tsx",
+    "app/projects/components/PromoteFields.tsx",
+    "app/projects/lib/card.ts",
+  ])("%s draws it through typeWord", (file) => {
+    expect(readFileSync(join(SRC, file), "utf-8")).toContain("typeWord(");
+  });
+
+  it("draws no stored name of a type in the settings of types", () => {
+    const code = readFileSync(join(SRC, "app/projects/components/TypeManager.tsx"), "utf-8");
+    expect(code).not.toMatch(/\{t\.name\}|\$\{t\.name\}/);
   });
 });
 
