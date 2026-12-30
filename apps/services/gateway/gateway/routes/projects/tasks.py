@@ -114,6 +114,7 @@ from gateway.routes.projects.core import (
     diff_changes,
     drop_lost_goal,
     emit,
+    finished_home,
     from_jsonb,
     goal_link_lost,
     insert_assignees,
@@ -186,7 +187,7 @@ from gateway.routes.projects.landing import (
     record_drops,
     resolve_field_map,
 )
-from gateway.routes.projects.mine import attach_my_overlay, check_scope, mine_scope
+from gateway.routes.projects.mine import attach_my_overlay, check_scope, keeps_finished, mine_scope
 from gateway.routes.projects.notifications import (
     deliverable,
     excerpt_of,
@@ -759,7 +760,11 @@ async def _task_scope(
     if mine:
         # ANDed beside the visibility clause, so "mine" narrows the
         # board and never widens it (WS-64 OP-11).
-        mine_sql, mine_params = await mine_scope(db, vis)
+        mine_sql, mine_params = await mine_scope(db, vis, finished=keeps_finished(
+            project_id=project_id,
+            include_archived=bool(filters.get("include_archived")),
+            archived_only=bool(filters.get("archived_only")),
+        ))
         clauses.append(mine_sql)
         params.update(mine_params)
     walk_cte = ""
@@ -1428,6 +1433,10 @@ async def create_task(
         result = await task_row(db, vis, row)
         if assigned is not None and assigned.members_added:
             result["members_added"] = assigned.members_added
+        # The client offers to reopen the project. Additive (R6).
+        home = await finished_home(db, vis, [task_id])
+        if home is not None:
+            result["finished_project"] = home
 
     await emit("pm.task.created", {
         "task_id": task_id, "project_id": str(project_id), "title": title,
@@ -2283,6 +2292,10 @@ async def move_task(
         )
         result = {**await task_row(db, vis, moved.pop("row")), **moved}
         await attach_agent_state(db, [result])
+        if str(result.get("project_id")) != str(task.project_id):
+            home = await finished_home(db, vis, [task_id])
+            if home is not None:
+                result["finished_project"] = home
 
     await emit("pm.task.moved", {"task_id": task_id})
     # D-PM-38 — one event per task the move took along, like the bulk move.

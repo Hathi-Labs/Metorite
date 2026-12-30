@@ -209,6 +209,16 @@ not a `*_ORGS` or `*_MODES` key, so a reload does NOT apply it. Restart
 `acb-gateway`. It tightens a live cap, so a flip stays OWNER-GATE
 (`enforcement-flip`).
 
+`AI_ACCOUNTING_TIER_ORGS` sends a question about the books to `tier-powerful`
+(`ai_tier_routing.md` §4.3b, task 7226). For each listed org, a turn that holds a
+Business Central or Tally tool and asks for its figures starts on
+`tier-powerful`. Each other turn keeps its tier. `AI_TIER_ROUTING` must also cover
+the agent. Without it, this flag does nothing. `*` lists every org, and the default
+is empty. Its one reader is
+`acb_skills.tier_policy.accounting_tier_on`. Each run asks it at its start, so a
+reload applies to the next run. Only the owner flips it, because it raises the
+cost of such a turn.
+
 `AI_TURN_KIND_NOWAIT_ORGS` stops the turn-kind wait of a delegated run
 (`ai_tier_routing.md` §4.3, task 3592). For each listed org, a delegated run
 asks no turn-kind question. It starts at once on the `chat` kind, and it does
@@ -889,6 +899,15 @@ fences it.
 
 Each reader takes the org of the bound tenant, on each call. So a
 reload applies to the next call. A flip is the gate `enforcement-flip`.
+
+`CONNECTOR_ANSWER_RULES_ORGS` adds two texts to the "Connected systems" block
+(`chat_connected_systems.md` §3.9, task 7226). One says how to use an answer of a
+connected system: a cut answer is a part, never a total. The other says which
+tool of Business Central or Tally fits which question. `*` lists every org, and
+the default is empty. Empty keeps the bytes of the block. The org also needs
+`CONNECTED_SYSTEMS_ORGS`. Its one reader is
+`orchestrator._maf_mcp.answer_rules_org_allowed`, on each turn. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`).
 
 `CONNECT_GUIDE_ORGS` shows the guided connect dialogs of a local connector
 (`integrations_console.md` §3.8.4, LCJ-1, task 5677). For a listed org, the
@@ -2623,6 +2642,12 @@ a delete, and a card opens. The approved card writes the record. The door tests
 the roles again before the write. When the org leaves the flag, each ask is
 refused again. An approved request then stays approved until it expires.
 
+SHARE-1c-2a (task 6697) makes the chat tools name what such a member may change.
+A write from the chat needs two more flags: `APP_REQUESTS_ORGS` with the org, and
+`AGENT_ACCESS_ENABLED`. With one of them off, the chat holds no record write tool,
+and the member makes the change in the app.
+Do not flip the flag before SHARE-1c-2b (task 7287) is on production.
+
 The org also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. Its one reader is
 `acb_common.studio_flags.app_roles_on`, and each call asks it. When you close
 the flag, the stored maps stay and give no role. A reload applies a change, and
@@ -2843,6 +2868,10 @@ flag while the two files hold different values of that one. S3c adds the restore
 the flag also opens the restore route, the Restore button of the page and
 `studio_restore_data`. A reload applies a change. The flip stays OWNER-GATE
 (`enforcement-flip`).
+
+With `STUDIO_DATA_MIGRATE_ORGS` on, a plain publish also takes a safe change of a
+published field (STU-MCP S3h): a new label, added options, and required to
+optional. A system package never takes one.
 
 `STUDIO_DOCUMENTS_ORGS` opens the render of the Studio action door
 (`ai_studio_rows/D13c.md`). For each listed org, an `object:<name>.render`
@@ -3475,14 +3504,15 @@ OWNER-GATE (`enforcement-flip`), after the owner preview.
 sends to the bot number, for each listed org (`whatsapp_assistant_channel.md`
 §20.2, FILES-5a). It needs the org on `WHATSAPP_ASSISTANT_ORGS`, and it needs
 `WHATSAPP_ASSISTANT_NATIVE_UI`. On, the gateway keeps the file in the folder of
-that chat, and the run can open it. Off, the member gets one plain line, and
-nothing is stored. The files of before stay in their chats. `*` lists every org,
-and the default is empty.
+that chat, and the run can open it. A voice note becomes text through the speech
+service of the org, and the org pays (§20.3, FILES-5b). No audio stays. Off, the
+member gets one plain line, and nothing is stored. The files of before stay in
+their chats. `*` lists every org, and the default is empty.
 
 Its one reader is `gateway.routes.whatsapp_channel.flags.files_enabled`. The run
 asks it again before the fetch, so a reload applies at once. Any value other
 than empty is OWNER-ONLY (`work_plan.md` §6 D4), because the store holds the
-files of real people. Turn on `IMAGE_ANALYSIS_ORGS` for the org too, or Mira
+files of real people, and a speech service gets their voice. Turn on `IMAGE_ANALYSIS_ORGS` for the org too, or Mira
 reads the text in a photo and cannot see the picture.
 
 `WHATSAPP_REAUTH_ORGS` stops the calls of a WhatsApp number whose token Meta

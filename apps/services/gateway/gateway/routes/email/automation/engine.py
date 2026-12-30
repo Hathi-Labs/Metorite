@@ -803,6 +803,7 @@ async def _decide_rule_match(
     guidance: dict[str, list[str]] | None,
     history: list[dict[str, Any]] | None,
     *, account_id: str | None, message_id: str | None, member: str | None,
+    rider: decide_features.Rider | None = None,
 ) -> RuleMatch:
     """The rule match in ``on``: the ``decide`` answer decides.
 
@@ -813,7 +814,7 @@ async def _decide_rule_match(
         "email.rule_match", account_id=account_id, message_id=message_id,
         build=lambda: _rule_match_requests(email, rules, guidance, history),
         read=lambda decision: _read_with_fields(decision, rules),
-        member=member,
+        member=member, **decide_features.rider_kw(rider),
     )
     if match is None:
         raise DecisionUnavailable("decide gave no decision")
@@ -863,6 +864,7 @@ async def _llm_pick_rule(
     history: list[dict[str, Any]] | None = None,
     message_id: str | None = None,
     member: str | None = None,
+    rider: decide_features.Rider | None = None,
 ) -> dict[str, Any] | None:
     """Ask the LLM which instruction-based rule matches the email.
 
@@ -888,7 +890,8 @@ async def _llm_pick_rule(
     if decide_features.mode_for("email.rule_match") == "on":
         match = await _decide_rule_match(
             email, rules, guidance, history,
-            account_id=account_id, message_id=message_id, member=member)
+            account_id=account_id, message_id=message_id, member=member,
+            **decide_features.rider_kw(rider))
         return match.as_pick()
 
     async def _old() -> dict[str, Any] | None:
@@ -961,6 +964,7 @@ async def _llm_pick_rules(
     history: list[dict[str, Any]] | None = None,
     message_id: str | None = None,
     member: str | None = None,
+    rider: decide_features.Rider | None = None,
 ) -> list[dict[str, Any]]:
     """Multi-rule selection (inbox-zero parity): ask the LLM for ALL instruction
     rules that apply to the email, not just the single best.
@@ -984,7 +988,8 @@ async def _llm_pick_rules(
     if decide_features.mode_for("email.rule_match") == "on":
         match = await _decide_rule_match(
             email, rules, guidance, history,
-            account_id=account_id, message_id=message_id, member=member)
+            account_id=account_id, message_id=message_id, member=member,
+            **decide_features.rider_kw(rider))
         return match.as_picks()
 
     async def _old() -> list[dict[str, Any]]:
@@ -1403,6 +1408,9 @@ class MatchRead:
     bound_blank: bool = False
     has_tells: bool = False
     acting: bool = False
+    #: The notice question of this mail (WN-5, ``notify_flag.on_match``). It
+    #: rides in ``on`` of ``email.rule_match`` only. ``read_tells`` never sets it.
+    rider: decide_features.Rider | None = None
 
 
 async def read_rule_match(
@@ -1580,7 +1588,7 @@ async def ask_rule_match(read: MatchRead) -> list[dict[str, Any]]:
             read.email, read.ask_rules, hints=_hints_text(read.history),
             guidance=read.guidance, account_id=read.account_id,
             history=read.history, message_id=read.message_id,
-            member=read.member))
+            member=read.member, **decide_features.rider_kw(read.rider)))
         if not pick:
             return []
         return [{"rule": read.ask_rules[pick["index"]],
@@ -1594,7 +1602,7 @@ async def ask_rule_match(read: MatchRead) -> list[dict[str, Any]]:
             read.email, read.ask_rules, hints=_hints_text(read.history),
             guidance=read.guidance, account_id=read.account_id,
             history=read.history, message_id=read.message_id,
-            member=read.member,
+            member=read.member, **decide_features.rider_kw(read.rider),
         )):
             rule = read.ask_rules[pick["index"]]
             if str(rule.get("id")) in seen:
