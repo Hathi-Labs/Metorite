@@ -744,7 +744,9 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     if (!form) return;
     const action: Action = row.status === "planned" ? "go" : "arrive";
     if (form.status !== row.status || form.startsAt !== row.startsAt || form.engineer !== row.engineer || !allows(form, action)) {
-      setNotice({ tone: "error", title: [nameOf(form), "changed. Check it, then try again."].join(" "), text: [ownText(newsOf(row.lineCount, form, myEmail), null, form) || "Somebody else changed this visit.", "Nothing is saved."].join(" ") });
+      const own = ownText(newsOf(row.lineCount, form, myEmail), null, form);
+      setNotice(own ? { tone: "error", title: ["Check", nameOf(form)].join(" "), text: [own, "This press saved nothing."].join(" ") }
+        : { tone: "error", title: [nameOf(form), "changed. Check it, then try again."].join(" "), text: "Somebody else changed this visit. Nothing is saved." });
       return;
     }
     send(form, draftOf(noBoxes(), action, form), noBoxes(), true);

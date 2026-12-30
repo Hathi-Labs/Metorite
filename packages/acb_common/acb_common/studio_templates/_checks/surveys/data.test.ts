@@ -333,6 +333,9 @@ export default function tests({ test, expect }: TestKit): void {
     // Both of them: the page names the own part only, and it says that there is more.
     const two = store(mine, planOf(mine, "save", work({ readings: [{ key: "k4", label: "Depth", value: 9, unit: "m", at: AT }] }), BEN));
     expect([said(two).includes("Height 3 m"), said(two).includes("Depth"), said(two).includes("Somebody else changed it too.")]).toEqual([true, false, true]);
+    // Ben corrects the row of Asha, and it keeps her name. Mutation: drop the filter of `fixedAt`. The page then says that she entered 5 m.
+    const fixed = said(store(mine, planOf(mine, "save", work({ fixes: { [mine.readings.find((r) => r.label === "Height")!.id]: { label: "Height", value: "5", unit: "m" } } }), BEN)));
+    expect([fixed.startsWith("You changed this survey"), fixed.includes("Height"), fixed.includes("Mast"), fixed.includes("OK: Fence")]).toEqual([true, false, false, true]);
     // A line that the page did not read can be of anybody.
     expect(newsOf(1, { ...mine, lineCount: 5 }, ME).others).toBe(true);
   });
@@ -343,6 +346,13 @@ export default function tests({ test, expect }: TestKit): void {
     const plan = planOf(v, "save", b)!;
     const fresh = store(v, planOf(v, "save", work({ answers: { c1: bad("Bent") } })));
     const text = staleNotice({ plan, what: "The change to it", before: v, me: ME, draft: draftOf(b, "save", v), boxes: b }, "before", settled([], fresh, null, b), fresh).notice.text ?? "";
+    // The page knows its first write, and not the second one of this member from another place. Mutation: give `workMoved` no news then.
+    const sent = { plan, draft: draftOf(b, "save", v) };
+    const landed = store(v, plan);
+    const later = store(landed, planOf(landed, "save", work({ answers: { c1: bad("Bent") } })));
+    const again = work({ answers: { c1: { ...ok("Dry"), at: AT } } });
+    const two = staleNotice({ plan: planOf(v, "save", again)!, what: "The change to it", before: v, me: ME, draft: draftOf(again, "save", v), boxes: again }, "before", settle([sent], later, null), later).notice.text ?? "";
+    expect([two.startsWith("Your earlier change is stored"), two.includes("You also changed this: Fence"), two.includes("Somebody else")]).toEqual([true, true, false]);
     expect([text.includes("You also changed this: Fence, now Problem, Bent. What is on this page takes its place when you save. Press Undo to keep the stored one."), text.includes("Somebody else")]).toEqual([true, false]);
   });
 

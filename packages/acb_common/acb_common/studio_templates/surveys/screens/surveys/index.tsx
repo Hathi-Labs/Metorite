@@ -704,7 +704,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const form = await openSurvey({ id: row.id, label: nameOf(row) });
     if (!form) return;
     if (form.status !== row.status || form.day !== row.day || form.surveyor !== row.surveyor) {
-      setNotice(bad(`${nameOf(form)} changed. Check it, then try again.`, words(ownText(newsOf(row.lineCount, form, myEmail), null, form, myEmail) || "Somebody else changed this survey.", "Nothing is saved.")));
+      const own = ownText(newsOf(row.lineCount, form, myEmail), null, form, myEmail);
+      setNotice(own ? bad(`Check ${nameOf(form)}`, `${own} This press saved nothing.`) : bad(`${nameOf(form)} changed. Check it, then try again.`, "Somebody else changed this survey. Nothing is saved."));
       return;
     }
     send(form, "start", "", noBoxes(), true);

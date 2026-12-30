@@ -294,7 +294,16 @@ export default function tests({ test, expect }: TestKit): void {
     expect(said(mine, "").startsWith("Somebody else changed this visit")).toBe(true);
     const two = said(afterPlan(mine, planOf(mine, "draft", boxes({ report: { parts: "Belt" } }), ben)!));
     expect([two.startsWith("You changed this visit"), two.includes("Somebody else changed it too."), two.includes("It holds")]).toEqual([true, true, false]);
-    // An edit of the details has no line, so the page does not say whose it is.
+    // The first write is known here, and the second one is of this member too, from another place.
+    const later = afterPlan(mine, planOf(mine, "draft", boxes({ report: { work: "Other" } }))!);
+    const known = { plan: planOf(v, "draft", half)!, draft: draftOf(half, "draft", v) };
+    const both = staleNotice({ plan, what: "x", before: v, me: ME, draft, boxes: b }, "before", settle([known], later, null), later, false).notice.text ?? "";
+    expect([both.startsWith("Your earlier change is stored"), both.includes("You also changed this part of the report"), both.includes("Somebody else")]).toEqual([true, true, false]);
+    // An edit of the details has no line, so the page does not say whose it is, also beside an own line or an open write.
+    const details = "by you in another place or by somebody else";
+    expect(said({ ...mine, address: "Mumbai" }).includes(`The details of the visit changed too, ${details}.`)).toBe(true);
+    const open = staleNotice({ plan, what: "x", before: v, me: ME, draft, boxes: b }, "before", settle([known], { ...v, address: "Mumbai" }, null), { ...v, address: "Mumbai" }, false).notice.text ?? "";
+    expect([open.startsWith(`The details of this visit changed, ${details}, and the page does not find your`), open.startsWith("Somebody else")]).toEqual([true, false]);
     expect(said({ ...v, phone: "1" }).startsWith("The details of this visit changed after you opened it, by you in another place or by somebody else. Nothing is saved.")).toBe(true);
   });
 

@@ -723,12 +723,13 @@ export interface News {
 
 /**
  * The lines that came after the `count` lines of the page. A page that was loaded again does not know its writes of before, so
- * only the email on a line tells whose it is.
+ * only the email on a line tells whose it is. `mine` holds the writes of this page that are stored, so they are no news.
  */
-export function newsOf(count: number, fresh: VisitForm, me: string): News {
-  const all = fresh.lines.filter((l) => l.position > count);
+export function newsOf(count: number, fresh: VisitForm, me: string, mine: readonly Sent[] = []): News {
+  const known = new Set(mine.map((one) => lineIn(one.plan)?.position ?? 0).filter((at) => at > count));
+  const all = fresh.lines.filter((l) => l.position > count && !known.has(l.position));
   const own = all.filter((l) => !!me && l.authorEmail.toLowerCase() === me).reverse();
-  return { own, others: own.length < all.length || all.length < lineCount(fresh) - count };
+  return { own, others: own.length < all.length || all.length + known.size < lineCount(fresh) - count };
 }
 
 const REPORT_KINDS: readonly LineKind[] = ["draft saved", "done", "report corrected"];
@@ -745,7 +746,7 @@ export function ownText({ own, others }: News, before: VisitForm | null, fresh: 
   const photos = report && !same(filesValue(before.photos), filesValue(fresh.photos)) ? ["Photos"] : [];
   const holds = [...parts, ...photos].join(", ").replace(/\.$/, "");
   return words("You changed this visit after this page read it, and that change is stored:", [own.map(lineWords).join(", "), "."].join(""), holds ? ["It holds: ", holds, "."].join("") : "",
-    others ? "Somebody else changed it too." : "");
+    others ? "Somebody else changed it too." : "", before && !same(boxData(before), boxData(fresh)) ? "The details of the visit changed too, by you in another place or by somebody else." : "");
 }
 /** The start of a long text of the report. It never ends in half of an emoji. */
 const shortText = (text: string): string => (text.length <= 80 ? text : [text.slice(0, 80).replace(/[\uD800-\uDBFF]$/, ""), "…"].join(""));
@@ -918,14 +919,14 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
   const open = ends.own === "absent" || ends.absent.length > 0;
   // A visit that is planned again has a plan to read, so the notice names it (`now`).
   const already = draft && draft.action !== "plan" && AFTER[draft.action] === fresh.status && fresh.status !== w.before.status ? "It has this status already." : "";
-  const news = newsOf(lineCount(w.before), fresh, w.me);
+  const news = newsOf(lineCount(w.before), fresh, w.me, ends.mine);
   const own = ownText(news, w.before, fresh);
   // With no new line, only an edit can have moved the visit. It carries no name, and it can be of this member.
   const edited = lineCount(fresh) === lineCount(w.before);
   const why = earlyText({ mine: ends.mine, other: draft ? [] : ends.other })
     || (own && !ends.unknown.length && ends.own !== "unknown" ? words(own, open ? "The page does not find your last change yet." : "This press saved nothing.", draft && typed ? "Look at it first, so you do not save the same thing twice." : "") : "")
     || (draft && (state === "refused" || ends.own === "other" || ends.other.length) ? "Another change came first. Your change is not saved."
-      : open ? ["Somebody else changed this visit, and the page does not find your", ends.own === "absent" ? "change yet." : ["earlier change yet: ", lineText(ends.absent[0].plan), "."].join("")].join(" ")
+      : open ? [edited ? "The details of this visit changed, by you in another place or by somebody else, and the page" : "Somebody else changed this visit, and the page", "does not find your", ends.own === "absent" ? "change yet." : ["earlier change yet: ", lineText(ends.absent[0].plan), "."].join("")].join(" ")
         : ends.unknown.length || ends.own === "unknown" ? SHOWN_NOW
           : edited ? "The details of this visit changed after you opened it, by you in another place or by somebody else. Nothing is saved."
             : "Somebody else changed this visit after you opened it. Nothing is saved.");
@@ -934,7 +935,7 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
     title: ends.own === "absent" ? [w.what, "may not be saved"].join(" ")
       // "Try again" would ask for a second change where one is stored.
       : ends.mine.length || own ? ["Check", name].join(" ") : [name, "changed. Check it, then try again."].join(" "),
-    text: words(why, already || now, kept, reportMoved(w, fresh, [...ends.mine, ...ends.unknown], ends.mine.length ? { own: [], others: true } : news), photosMoved(w, fresh, ends.clear), gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
+    text: words(why, already || now, kept, reportMoved(w, fresh, [...ends.mine, ...ends.unknown], news), photosMoved(w, fresh, ends.clear), gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
   } };
 }
 

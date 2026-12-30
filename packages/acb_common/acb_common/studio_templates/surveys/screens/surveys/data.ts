@@ -1030,11 +1030,12 @@ export interface News {
   others: boolean;
 }
 
-/** The lines that came after the `count` lines of the page. A page that was loaded again does not know its writes of before, so only the email on a line tells whose it is. */
-export function newsOf(count: number, fresh: SurveyForm, me: string): News {
-  const all = fresh.lines.filter((l) => l.position > count);
+/** The lines that came after the `count` lines of the page. A page that was loaded again does not know its writes of before, so only the email on a line tells whose it is. `mine`: the writes of this page that are stored, so they are no news. */
+export function newsOf(count: number, fresh: SurveyForm, me: string, mine: readonly Sent[] = []): News {
+  const known = new Set(mine.map((one) => lineIn(one.plan).position).filter((at) => at > count));
+  const all = fresh.lines.filter((l) => l.position > count && !known.has(l.position));
   const own = all.filter((l) => !!me && l.authorEmail.toLowerCase() === me).reverse();
-  return { own, others: own.length < all.length || all.length < lineCount(fresh) - count };
+  return { own, others: own.length < all.length || all.length + known.size < lineCount(fresh) - count };
 }
 
 /** The own change of the member that a page did not know, with what it holds, or "" when there is none. `before`: the survey as the page read it, or null when it read a row only. */
@@ -1042,9 +1043,10 @@ export function ownText({ own, others }: News, before: SurveyForm | null, fresh:
   if (!own.length) return "";
   const added = <T extends { id: string; byEmail: string }>(old: readonly T[], now: readonly T[]) => now.filter((x) => x.byEmail.toLowerCase() === me && !old.some((o) => o.id === x.id));
   // The history names each answer, each correction and each row that went out. A new measurement and a new photo stand in their own rows only.
+  // Somebody else can change such a row later, and it keeps the name of this member. A corrected measurement and a photo then stay out.
   const holds = !before ? [] : [
-    ...added(before.readings, fresh.readings).map((r) => `${r.label} ${sizeText(r)}`), ...own.flatMap((l) => (WORK_KINDS.includes(l.kind) ? l.before.split("\n") : [])),
-    ...added(before.photos, fresh.photos).map((p) => (p.label ? `photo ${p.label}` : "a photo")),
+    ...added(before.readings, fresh.readings).filter((r) => !others || !r.fixedAt).map((r) => `${r.label} ${sizeText(r)}`), ...own.flatMap((l) => (WORK_KINDS.includes(l.kind) ? l.before.split("\n") : [])),
+    ...(others ? [] : added(before.photos, fresh.photos)).map((p) => (p.label ? `photo ${p.label}` : "a photo")),
   ].filter(Boolean).map((t) => cut(t, 80));
   return words(`You changed this survey after this page read it, and that change is stored: ${names(own.map(lineWords))}.`, holds.length ? `It holds: ${names(holds, 6)}.` : "",
     others ? "Somebody else changed it too." : "");
@@ -1241,7 +1243,7 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
     : hidden ? `Look in the history for this change: ${hidden}.` : typed ? KEPT : ends.mine.length ? "It does not go out twice." : "";
   const open = ends.own === "absent" || ends.absent.length > 0;
   const already = draft && AFTER[draft.action] === fresh.status && fresh.status !== w.before.status ? "It has this status already." : "";
-  const news = newsOf(lineCount(w.before), fresh, w.me);
+  const news = newsOf(lineCount(w.before), fresh, w.me, ends.mine);
   const own = ownText(news, w.before, fresh, w.me);
   const why = earlyText({ mine: ends.mine, other: draft ? [] : ends.other })
     || (own && !ends.unknown.length && ends.own !== "unknown" ? words(own, open ? "The page does not find your last change yet." : "This press saved nothing.", draft && typed ? "Look at it first, so you do not save the same thing twice." : "") : "")
@@ -1254,7 +1256,7 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
     title: ends.own === "absent" ? `${w.what} may not be saved`
       // "Try again" would ask for a second change where one is stored.
       : ends.mine.length || own ? `Check ${name}` : `${name} changed. Check it, then try again.`,
-    text: words(why, already || now, keptText, workMoved(w.before, left.work, fresh, ends.mine, ends.mine.length ? undefined : news), apart, gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
+    text: words(why, already || now, keptText, workMoved(w.before, left.work, fresh, ends.mine, news), apart, gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
   } };
 }
 
