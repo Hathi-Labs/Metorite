@@ -557,8 +557,8 @@ world('U12 no answer of the service manager gives no advice, and it gets one que
   const said = []; let asked = 0; let clock = 0; /** @type {any} */ let answer = null;
   const l = newLook({ base: w.base, say: (t) => said.push(t), service: async () => { asked += 1; if (answer instanceof Error) throw answer; return answer; }, mono: () => clock, keys: [main.hex], current: '0.1.0', platform: 'win32-x64', node: '22.4.1', now: () => w.at });
   const round = async () => { for (let n = 2; n < 6; n += 1) { l.heard(`0.${n}.0`); await l.look(); } };
-  for (const [a, lines] of [[null, 0], [new Error('x'), 0], [false, 1], [true, 2]]) {
-    answer = a; asked = 0;
+  for (const [a, lines] of [[null, 0], [new Error('x'), 0], [false, 1], [true, 2], [new Error('x'), 2]]) {
+    answer = a; asked = 0; w.at += DAY; // a look is due each time
     await round();
     clock += 10 * MIN - 1; await round();
     assert.deepEqual([asked, said.length], [1, lines], String(a));
