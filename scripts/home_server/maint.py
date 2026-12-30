@@ -14,7 +14,7 @@ runs a file of the checkout. One run does this:
    ``exit <n>``, ``error: <why>``, ``timeout``, ``freeze``, ``busy`` or ``no code: <why>``. The
    ``stalled`` report reads this file, so a job that did not run shows on the board.
 
-    maint.py run <job> [--dry]   one run. --dry lists, and changes nothing
+    maint.py run <job> [--dry] [--repo <path>]   one run. --dry lists, and changes nothing
     maint.py install             copy this file and the units from origin/main. Starts nothing
     maint.py enable <job>        start the timer of a job, after a dry run of it on this machine
     maint.py disable <job>       stop the timer
@@ -370,6 +370,8 @@ def main(argv: list[str] | None = None) -> int:
         p = sub.add_parser(cmd)
         # An old install can start a job that only the new code knows, so `run` takes each name.
         p.add_argument("job", **({} if cmd == "run" else {"choices": sorted(JOBS)}))
+        if cmd == "run":  # a Windows scheduled task has no METORITE_REPO of a shell, so its command names the repo
+            p.add_argument("--repo", default="")
         if cmd in ("run", "job"):
             p.add_argument("--dry", action="store_true")
         if cmd == "job":
@@ -378,6 +380,10 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("status")
     a = ap.parse_args(argv)
     if a.cmd == "run":
+        if a.repo:
+            global REPO
+            REPO = Path(a.repo)
+            os.environ["METORITE_REPO"] = a.repo  # for the copy of this file that starts the job
         return boot(a.job, a.dry)
     if a.cmd == "job":
         return run_job(a.job, a.dry, a.sha)

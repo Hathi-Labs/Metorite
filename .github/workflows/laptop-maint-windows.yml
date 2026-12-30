@@ -13,8 +13,14 @@ name: laptop-maint-windows
 on:
   pull_request:
     paths:
-      - "scripts/home_server/laptop_maint*.ps1"
+      - "scripts/home_server/laptop_maint*"
       - "scripts/home_server/maint.py"
+      - "scripts/home_server/stalled.py"
+      - "scripts/idle_work.py"
+      - "scripts/sweep.py"
+      - "scripts/reaper.py"
+      - "scripts/worktree.sh"
+      - "scripts/release_freeze.sh"
       - ".github/workflows/laptop-maint-windows.yml"
   workflow_dispatch:
 
