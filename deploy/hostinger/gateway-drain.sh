@@ -32,7 +32,7 @@ token="${GATEWAY_INTERNAL_TOKEN:-}"
 # stdin, never on the command line, so `ps` on the box cannot show it.
 call() {
   local body
-  body="$(printf 'header = "Authorization: Bearer %s"\n' "$token" \
+  body="$(printf 'header = "Authorization: Bearer %s"\nheader = "X-Gateway-Stop: 1"\n' "$token" \
     | curl -s -m "$3" -f -X "$1" -K - "$2" 2>/dev/null)" || return 0
   printf '%s' "$body"
 }

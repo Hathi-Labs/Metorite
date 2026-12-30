@@ -39,6 +39,7 @@ from gateway.routes.people.core import (
     find_self_row,
     router,
 )
+from gateway.routes.projects.core import on_lists_clause
 from gateway.work_schedule import (
     _absence_spans,
     load_policy,
@@ -66,7 +67,14 @@ ACTIVITY_WINDOW_DAYS = 90
 #: The open-task predicate, written once. Both task statements and the activity
 #: statement have to agree about what "open" means, and two spellings of it is
 #: how a count and its own expansion come to disagree.
-_OPEN = "t.archived_at IS NULL AND s.category NOT IN ('done', 'cancelled')"
+#:
+#: §9.8.5: open work of a finished project is on nobody's plate, so it is in no
+#: count here (``core.on_lists_clause``). It binds ``:vis_org``, which
+#: :func:`_scope` folds in.
+_OPEN = (
+    "t.archived_at IS NULL AND s.category NOT IN ('done', 'cancelled')"
+    f" AND {on_lists_clause('t')}"
+)
 
 
 class DashboardRow(BaseModel):

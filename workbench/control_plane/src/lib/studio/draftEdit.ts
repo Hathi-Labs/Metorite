@@ -575,9 +575,21 @@ export function publishEffect(kind: "object" | "field", live: boolean): string {
     : "This field is live. The delete changes this draft only. Publish is refused while the field is missing (A published field cannot go yet), and the live app and its records stay as they are.";
 }
 
-/** The note for a change to a live field: a published field cannot change yet. */
-export const LIVE_FIELD_NOTE =
-  "This field is live. Publish is refused while its type, required flag, options or label differ from the live field. Revert to publish.";
+/**
+ * The two notes for a change to a live field. *edits* is `can_edit_live_fields` of the server
+ * (STU-MCP S3h, `objects_store.safe_edit`): a publish takes a new label, more options, and
+ * required to optional. Without it a published field cannot change yet.
+ */
+export function liveFieldNote(edits: boolean): string {
+  return edits
+    ? "This field is live. Publish takes a new label, added options, and a field that is no longer required. Each other change needs a data migration."
+    : "This field is live. Publish is refused while its type, required flag, options or label differ from the live field. Revert to publish.";
+}
+export function draftNote(edits: boolean): string {
+  return edits
+    ? "A change is a draft until you press Save. For a Live field, Publish takes a new label, added options, and a field that is no longer required. Each other change of it needs a data migration."
+    : "A change is a draft until you press Save. A Live field keeps its type, required flag, options and label at publish. Change one and publish is refused until you press Revert.";
+}
 
 /** True when the field is in the live object rows. */
 export function isLiveField(live: readonly LiveObject[], object: string, key: string): boolean {

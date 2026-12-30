@@ -104,6 +104,7 @@ from acb_common.card_body import (
     one_line,
 )
 from acb_common.door_values import KEY_RE, compact_json, door_value
+from acb_common.gateway_path import gateway_path
 from acb_common.paging import bounds, first_names, page_line, paged
 from acb_common.secret_shapes import JWT_SHAPE, KEY_SHAPES, PRIVATE_KEY_SHAPE
 from acb_common.settings import internal_auth_headers
@@ -2171,7 +2172,7 @@ async def _send(method: str, path: str, body: Any, act: str = "", miss: str = ""
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.request(
-                method, f"{_gateway_url()}{path}", headers=headers, json=body)
+                method, f"{_gateway_url()}{gateway_path(path)}", headers=headers, json=body)
     except httpx.HTTPError as exc:
         raise _Refused(
             miss if miss
@@ -5582,6 +5583,21 @@ def _opened(sync: Any) -> dict[str, Any]:
     return {"opened": said} if said else {}
 
 
+#: STU-MCP S3h. The words of each part of a published field that changes in place.
+_EDITED_WORDS = {"label": "has a new label", "options": "has a new option list",
+                 "required": "is optional now"}
+
+
+def _edited(sync: Any) -> dict[str, Any]:
+    """Each published field that changed in place, one line each (STU-MCP S3h)."""
+    rows = sync.get("fields_edited") if isinstance(sync, dict) else None
+    said = [f"The field {_title_name(r[1])} in {_title_name(r[0])} {_EDITED_WORDS[r[2]]}."
+            for r in (rows if isinstance(rows, list) else [])
+            if isinstance(r, list) and len(r) == 3 and all(isinstance(x, str) for x in r)
+            and r[2] in _EDITED_WORDS]
+    return {"edited": said} if said else {}
+
+
 def _published(reply: _Reply, pid: str) -> dict[str, Any]:
     """The result of a publish: the version, and the names of the tables."""
     data: dict[str, Any] = reply.data if isinstance(reply.data, dict) else {}
@@ -5593,7 +5609,7 @@ def _published(reply: _Reply, pid: str) -> dict[str, Any]:
     number = version.get("version") if isinstance(version, dict) else None
     return {"ok": True, "errors": [], "diff": [], "package_id": pid,
             "version": number, "tables": _line("Tables", names),
-            "changed": counts, **_opened(sync), "note": f"{_PKG_PUBLISHED} {_PKG_DATA}"}
+            "changed": counts, **_edited(sync), **_opened(sync), "note": f"{_PKG_PUBLISHED} {_PKG_DATA}"}
 
 
 @annotate(read_only=False, idempotent=False, open_world=False)

@@ -51,8 +51,10 @@ from gateway.calendar_sync.flags import invites_allowed, mail_rsvp_allowed, rsvp
 from gateway.routes.projects import today_rule
 from gateway.routes.projects.cascade import complete_subtree, emit_all
 from gateway.routes.projects.core import (
+    _FINISHED_SQL,
     ACTOR_VIA,
     CLOSING_CATEGORIES,
+    SESSION_ORG,
     ListResponse,
     Page,
     TaskModel,
@@ -69,6 +71,7 @@ from gateway.routes.projects.core import (
     diff_changes,
     drop_task_roots,
     emit,
+    finished_home,
     from_jsonb,
     grant_personal_owner,
     insert_row,
@@ -79,6 +82,7 @@ from gateway.routes.projects.core import (
     mine_clause,
     next_task_number,
     now,
+    on_lists_clause,
     parent_lane_status,
     record_activity,
     record_field_change,
@@ -1502,7 +1506,12 @@ def waiting_on_for(others: Any, stored: Any) -> dict[str, Any] | None:
 #: project filter rides the same ``:archived`` bind as the task filter, so the
 #: archive view, which asks for archived rows, still sees them.
 #:
-#: Binds: ``:who`` (lower-cased email), ``:vis_org``, ``:archived``, and the
+#: ⚠️ **An OPEN task of a FINISHED project is not in these lists** (§9.8.5,
+#: ``core.on_lists_clause``). ``:finished`` true keeps it. It is a bind of its
+#: own, because the read of one task must answer for a finished project and
+#: must still refuse an archived one (``item_lens.fetch_item``).
+#:
+#: Binds: ``:who`` (lower-cased email), ``:vis_org``, ``:archived``, ``:finished``, and the
 #: closure's ``:vis_email`` and ``:vis_groups``. :func:`my_tasks_binds` is
 #: the one place they are assembled, so a composer cannot forget one — a
 #: missing bind raises at the seam before a row is returned (the R7 fence
@@ -1515,13 +1524,15 @@ LEFT JOIN pm_task_personal p
 LEFT JOIN pm_projects proj ON proj.id = t.project_id
 WHERE (t.archived_at IS NULL OR CAST(:archived AS boolean))
   AND (proj.archived_at IS NULL OR CAST(:archived AS boolean))
+  AND (CAST(:finished AS boolean) OR """ + on_lists_clause("t") + """)
   AND t.organization_id = CAST(:vis_org AS uuid)
   AND """ + mine_clause("t") + """
 """
 
 
 async def my_tasks_binds(
-    db: Any, who: str, *, archived: bool, **extra: Any,
+    db: Any, who: str, *, archived: bool, finished: bool | None = None,
+    **extra: Any,
 ) -> dict[str, Any]:
     """Every bind ``MY_TASKS_FROM`` needs, assembled once.
 
@@ -1535,10 +1546,17 @@ async def my_tasks_binds(
     would answer ``unrestricted`` for a ``data:org:read`` holder and drop the
     groups; that permission widens the board, and a member's private list is
     not the board (the fragment's docstring).
+
+    ``finished`` keeps the open tasks of a finished project. With none it
+    takes the value of ``archived``: the archive view and the read-back of one
+    task show them, and each live list does not.
     """
     # WS-64 OP-11: `core.mine_binds` is the one assembler of the binds of
     # `core.mine_clause`, which the arms of the fragment are.
-    return {**await mine_binds(db, who), "archived": archived, **extra}
+    return {
+        **await mine_binds(db, who), "archived": archived,
+        "finished": archived if finished is None else finished, **extra,
+    }
 
 
 #: D-PM-38 — which children the roll-up counts. The same two rules the Projects
@@ -2509,12 +2527,15 @@ SELECT count(*) FROM pm_tasks t
 """
 
 
-def _led_project_to_dict(row: Any, open_tasks: int) -> dict[str, Any]:
+def _led_project_to_dict(row: Any, open_tasks: int, off_lists: bool = False) -> dict[str, Any]:
     return {
         "id": str(row.id),
         "name": row.name,
         "task_prefix": getattr(row, "task_prefix", None),
         "open_tasks": int(open_tasks),
+        # §9.8.5a: the project or one above it is done or stopped. Additive (R6).
+        # Not "finished": the one above can be hidden, and then no text says it.
+        "off_lists": off_lists,
         "my_tasks": [],
     }
 
@@ -2533,7 +2554,8 @@ async def my_led_projects(
     ``my_tasks`` is the member's OPEN tasks assigned to them in that project,
     read through ``_MY_TASKS_SQL`` so each carries the overlay and the same
     shape as ``/my/inbox`` — it is the same row, and the client's store
-    holds one shape. ``open_tasks`` counts everybody's.
+    holds one shape. ``open_tasks`` counts everybody's. A finished project
+    counts 0 and says ``off_lists``: its open work is on no list (§9.8.5a).
     """
     email = actor(user).lower()
     async with _tenant_session() as db:
@@ -2586,8 +2608,15 @@ async def led_projects_for(
     )).fetchall()
     if not rows:
         return []
+    closed = {
+        str(r.id) for r in
+        (await db.execute(text(_FINISHED_SQL), {"vis_org": org_bind})).fetchall()
+    }
     led: dict[str, dict[str, Any]] = {}
     for row in rows:
+        if str(row.id) in closed:
+            led[str(row.id)] = _led_project_to_dict(row, 0, off_lists=True)
+            continue
         count = (await db.execute(
             text(_OPEN_ON_PROJECT_SQL), {"pid": str(row.id)},
         )).scalar() or 0
@@ -3028,6 +3057,9 @@ async def member_contexts(
             "JOIN pm_tasks t ON t.id = p.task_id "
             "WHERE lower(p.member_email) = :who AND p.context IS NOT NULL "
             "  AND t.archived_at IS NULL "
+            # Work of a finished project is on no list, so it is no evidence of
+            # a context in use (§9.8.5a). This read binds no ``:vis_org``.
+            f" AND {on_lists_clause('t', org=SESSION_ORG)} "
             + (f"{reach[0]} " if reach[0] else "")
             + "GROUP BY p.context ORDER BY count(*) DESC, p.context"
         ),
@@ -3528,6 +3560,10 @@ async def organize_my_task(
         if members_added:
             # PJM-4 (rule 10): the client says who joined the project.
             result["members_added"] = members_added
+        if (str(result.get("project_id") or "") != before) or created_steps:
+            home = await finished_home(db, vis, [task_id])
+            if home is not None:
+                result["finished_project"] = home
     _log_filing(payload.filed)
     queue_label_step(background, marked)
     # S6g — a decision that changed the project IS a move, and says so the
@@ -3600,10 +3636,11 @@ async def add_my_steps(
         # `create_personal_task` emits `pm.task.created` for each step.
         created = await _add_subtasks(db, email, parent, titles,
                                       source=acting_task_source(user, "manual"))
+        home = await finished_home(db, vis, created)
     # WS-57 TR-5 — each step's title. `_add_subtasks` skips a blank title and
     # keeps the order, so the ids pair with the titles that are not blank.
     await link_from_text(user, step_texts(created, titles))
-    return {"created": created}
+    return {"created": created, **({"finished_project": home} if home else {})}
 
 
 class DeferIn(BaseModel):
@@ -3864,6 +3901,8 @@ async def list_my_areas(
                 "    WHERE t.project_id = p.id "
                 "      AND t.archived_at IS NULL "
                 "      AND s.category <> 'done' "
+                # §9.8.5a: a finished Area holds no work for the member now.
+                f"      AND {on_lists_clause('t', org=SESSION_ORG)} "
                 " ) AS open_tasks "
                 "  FROM pm_projects p "
                 " WHERE p.parent_project_id = CAST(:root AS uuid) "

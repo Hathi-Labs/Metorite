@@ -74,6 +74,7 @@ from acb_common.card_body import (
     one_line,
     unseen_escaped,
 )
+from acb_common.gateway_path import gateway_path
 from acb_common.paging import bounds, page_line, paged
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
@@ -542,7 +543,7 @@ async def _request(
     async with httpx.AsyncClient(timeout=timeout) as client:
         try:
             resp = await client.request(
-                verb, f"{_gateway_url()}{path}", headers=headers, **kwargs
+                verb, f"{_gateway_url()}{gateway_path(path)}", headers=headers, **kwargs
             )
         finally:
             if verb != "GET" and path.startswith(_RULE_WRITES):

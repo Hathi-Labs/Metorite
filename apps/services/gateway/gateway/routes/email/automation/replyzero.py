@@ -1013,6 +1013,7 @@ async def _decide_thread_status(
     account_id: str | None, message_id: str | None, member: str | None,
     move_keys: frozenset[str] = frozenset(),
     approval: approval_ask.Ask | None = None,
+    rider: decide_features.Rider | None = None,
 ) -> tuple[str, bool]:
     """The thread status in ``on``: the ``decide`` answer decides.
 
@@ -1041,7 +1042,7 @@ async def _decide_thread_status(
             approval=approval),
         read=lambda decision: _read_status(
             decision, user_sent_last, move_keys, approval=approval),
-        member=member,
+        member=member, **decide_features.rider_kw(rider),
     )
     if verdict is None:
         raise DecisionUnavailable("decide gave no thread status")
@@ -1057,6 +1058,7 @@ async def _llm_determine_thread_status(
     member: str | None = None,
     move_keys: frozenset[str] = frozenset(),
     approval: approval_ask.Ask | None = None,
+    rider: decide_features.Rider | None = None,
 ) -> tuple[str, bool]:
     """Determine an email thread's status from the user's perspective — a faithful
     port of inbox-zero's aiDetermineThreadStatus.
@@ -1090,7 +1092,8 @@ async def _llm_determine_thread_status(
             thread_messages, user_email, about,
             user_sent_last=user_sent_last, corrections=corrections,
             account_id=account_id, message_id=message_id, member=member,
-            move_keys=move_keys, **approval_ask.carry(approval))
+            move_keys=move_keys, **approval_ask.carry(approval),
+            **decide_features.rider_kw(rider))
 
     async def _old() -> tuple[str, bool]:
         fallback = "AWAITING_REPLY" if user_sent_last else "FYI"
@@ -2397,6 +2400,9 @@ class StatusRead:
     message_id: str | None = None
     move_keys: frozenset[str] = frozenset()
     approval: approval_ask.Ask | None = None
+    #: The notice question of the mail (WN-5, ``notify_flag.on_status``). It
+    #: rides in ``on`` of ``email.thread_status`` only.
+    rider: decide_features.Rider | None = None
 
     @property
     def seen_at(self) -> Any:
@@ -2480,7 +2486,8 @@ async def ask_thread_status(read: StatusRead) -> tuple[str, bool] | None:
             thread_messages=getattr(ctx, "messages", None),
             message_id=str(last_id) if last_id is not None else None,
             member=read.member, move_keys=read.move_keys,
-            **approval_ask.carry(read.approval))
+            **approval_ask.carry(read.approval),
+            **decide_features.rider_kw(read.rider))
     except DecisionUnavailable:
         return None
 
