@@ -70,34 +70,12 @@ def _addr_dict(raw: Any) -> dict:
     return raw if isinstance(raw, dict) else json.loads(raw or "{}")
 
 
-#: The guard of a status write after a model call (WS-17 EM-T4a-2 item 6).
-#: A row of the thread that is newer than the newest stored ``received_at``
-#: that the read step saw (``:seen``) voids the write. Three kinds of row
-#: never void it:
-#:
-#: - a row in ``sent`` or ``drafts``. The sent copy of the member's own reply
-#:   started the recompute, so it is not news.
-#: - a row with a NULL ``received_at``.
-#: - a tie: a row with the same ``received_at`` as ``:seen``.
-#:
-#: When the read saw no row with a date, ``:seen`` is NULL, and any dated row
-#: is newer. That is the order of ``build_thread_context``
-#: (``ASC NULLS FIRST``).
-_NO_NEWER_MAIL_SQL = """NOT EXISTS (
-               SELECT 1 FROM email_messages m
-                WHERE m.account_id = CAST(:aid AS uuid) AND m.thread_id = :tid
-                  AND m.received_at IS NOT NULL
-                  AND (CAST(:seen AS timestamptz) IS NULL
-                       OR m.received_at > CAST(:seen AS timestamptz))
-                  AND LOWER(COALESCE(m.folder, '')) NOT IN ('sent', 'drafts'))"""
-
-
 def _draft_sql(alias: str) -> str:
     """The SQL test "this row is a draft" (task 7164).
 
     A draft is no message of the thread. A save gives it the time of the save,
     so it reads as the newest row, and as a reply of the owner that nobody got.
-    The backfill and the status question leave it out.
+    The backfill, the status question and the guard of the write leave it out.
 
     A discard on Outlook and IMAP moves the row to the trash, and it keeps that
     time. ``draft_kind`` is set on each draft that Metorite writes, so such a
@@ -107,6 +85,30 @@ def _draft_sql(alias: str) -> str:
     folder = f"LOWER(COALESCE({alias}.folder, ''))"
     return (f"({folder} = 'drafts' OR ({folder} = 'trash' "
             f"AND {alias}.draft_kind IS NOT NULL))")
+
+
+#: The guard of a status write after a model call (WS-17 EM-T4a-2 item 6).
+#: A row of the thread that is newer than the newest stored ``received_at``
+#: that the read step saw (``:seen``) voids the write. Three kinds of row
+#: never void it:
+#:
+#: - a row in ``sent``, or a draft (:func:`_draft_sql`). The sent copy of the
+#:   member's own reply started the recompute, so it is not news. The read step
+#:   leaves out the drafts, so ``:seen`` can be older than a discarded one.
+#: - a row with a NULL ``received_at``.
+#: - a tie: a row with the same ``received_at`` as ``:seen``.
+#:
+#: When the read saw no row with a date, ``:seen`` is NULL, and any dated row
+#: is newer. That is the order of ``build_thread_context``
+#: (``ASC NULLS FIRST``).
+_NO_NEWER_MAIL_SQL = f"""NOT EXISTS (
+               SELECT 1 FROM email_messages m
+                WHERE m.account_id = CAST(:aid AS uuid) AND m.thread_id = :tid
+                  AND m.received_at IS NOT NULL
+                  AND (CAST(:seen AS timestamptz) IS NULL
+                       OR m.received_at > CAST(:seen AS timestamptz))
+                  AND LOWER(COALESCE(m.folder, '')) <> 'sent'
+                  AND NOT {_draft_sql("m")})"""
 
 
 async def _upsert_thread_status(

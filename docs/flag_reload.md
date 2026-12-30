@@ -1177,6 +1177,16 @@ Its one reader is `gateway.routes.crm.flags.meetings_allowed`. Each request asks
 it, so a reload applies a change. The read changes nothing, so the flip is
 `enforcement-flip`.
 
+`CRM_MERGE_APP_LINKS_ORGS` lets a merge of two CRM records also move the links of the
+Studio apps (`ai_studio_rows/BRAIN-12.md`, slice 12a). For each listed org, a relation
+of an app record that names the record that goes then names the one that stays. `*`
+lists every org, and the default is empty. Empty reads and writes no table of an app. An
+org needs a place on `CRM_MERGE_ORGS` too. A flip back changes no record, and an Undo
+still gives the links back.
+
+Its one reader is `gateway.routes.crm.flags.app_links_allowed`. Each request asks it, so
+a reload applies a change. The flip is `enforcement-flip`.
+
 `CRM_MERGE_ORGS` lets a CRM admin find and merge duplicate records
 (`crm_complete.md` §12, slice 6b). For each listed org, CRM settings shows
 Duplicates. `*` lists every org, and the default is empty. Empty answers 404 on the
@@ -2298,6 +2308,18 @@ the listing only to an org on `OPS_APPS_ORGS` and on `STUDIO_LOGIC_ORGS`
 Its one reader is `gateway.routes.studio.flags.ops_apps_allowed`. Each route
 asks it on each call. A reload applies a change. A name in the list spends
 nothing, so the flip is `enforcement-flip`.
+
+`ORG_DOCUMENT_DETAILS_ORGS` turns on the company details form of each listed
+org (`organization_identity.md` §4a, OI-6a, task 7092). A holder of
+`admin:settings:manage` then sees the tab "Company details" of Organisation. The
+form holds the addresses, the GSTINs, the bank and the terms that a quote
+prints. `*` lists every org, and the default is empty. Empty:
+`/settings/document-details` answers 404, and the tab does not draw. The saved
+details stay when the flag goes off.
+
+Its one reader is `gateway.document_details.details_allowed`, on the org of the
+session. A reload applies a change. The flip is `enforcement-flip`, after the
+owner preview.
 
 `OWN_RECONNECT_ORGS` shows a row on My Day and in the bell for each own mailbox
 or calendar that needs a new sign-in (`onboarding.md` §12.5, OB-16a, task 1357).
