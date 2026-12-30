@@ -209,6 +209,7 @@ from acb_common.assistant_profile import (
     writes_open,
 )
 from acb_common.brand import branded, product_name
+from acb_common.gateway_path import gateway_path
 from acb_common.paging import paged
 from acb_common.settings import internal_auth_headers
 
@@ -862,7 +863,7 @@ async def _send(headers: dict[str, str], method: str, path: str = "",
     """One call of a profile route as the member. A refusal of the gateway
     that the member must hear becomes :class:`_Refused`."""
     async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.request(method, f"{_gateway_url()}{PROFILE_ROUTE}{path}",
+        resp = await client.request(method, f"{_gateway_url()}{gateway_path(PROFILE_ROUTE + path)}",
                                     headers=headers, json=body)
     status = int(resp.status_code)
     try:
