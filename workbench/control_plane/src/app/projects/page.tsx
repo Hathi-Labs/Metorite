@@ -141,6 +141,13 @@ import { miraDraft } from "./lib/planView";
 import { MilestoneDialog, type ExistingTask } from "./components/MilestoneDialog";
 import { NewMenu } from "./components/NewMenu";
 import { PlanCanvas } from "./components/PlanCanvas";
+import {
+  type MilestoneView,
+  MilestoneViewProvider,
+  useMilestoneMove,
+  useMilestoneRead,
+} from "./components/milestoneView";
+import { withoutMilestones } from "./lib/milestoneGroups";
 import { PutInMilestoneDialog, type PutTask } from "./components/PutInMilestoneDialog";
 import { openAssistant } from "@/lib/shell/assistant";
 import { WORK_STYLE_LABEL } from "./lib/projectMenu";
@@ -250,6 +257,7 @@ import { invalidate } from "@/lib/dataCache";
 import { useFrontendTool } from "@/hooks/useFrontendTool";
 import {
   SAVED_VIEW_POSITION,
+  currentAxisKey,
   dropBoardView,
   optimisticDrop,
   openBoardId,
@@ -302,6 +310,7 @@ import {
   NO_LANES,
   type SubtaskMode,
   assigneesIn,
+  drawnAxis,
   fromConfig,
   groupTasks,
   isFiltered,
@@ -315,6 +324,7 @@ import {
   overlayWithSubtasks,
   sendsTopLevel,
   storedSubtasks,
+  subtaskReadParams,
   visibleTasks,
 } from "./lib/subtaskView";
 import { filenameFromDisposition, saveCsv } from "@/lib/export";
@@ -1813,6 +1823,12 @@ function ProjectsWorkspace() {
   //: WS-27bh — the selected root's EFFECTIVE task types, so a card can draw
   //: what a task IS rather than the uuid it carries.
   const [taskTypes, setTaskTypes] = useState<TaskTypeRow[]>([]);
+  // WS-39 EM-7: the milestones of this project. `axis` is what a canvas draws:
+  // with the flag off a stored `milestone` draws as the default.
+  const milestoneRead = useMilestoneRead(planOn, selected?.id ?? null, taskTypes);
+  const axis = drawnAxis(groupBy, planOn);
+  const shownLanes: BoardLanes =
+    planOn || lanes.subGroupBy !== "milestone" ? lanes : { ...lanes, subGroupBy: "none" };
   const [managingTags, setManagingTags] = useState<ProjectRow | null>(null);
 
   // The status editor (owner directive 2026-09-03). `statuses` above is already
@@ -2880,7 +2896,7 @@ function ProjectsWorkspace() {
         fromIssues: fromIssues && project.id === selected?.id,
       }),
     [filters, tableSort, boardViewId, storedMode, waitingOnMe, agentFocus, agentWork,
-      fromIssues, selected?.id]
+      fromIssues, selected?.id, planOn]
   );
 
   const loadProject = useCallback(
@@ -2988,6 +3004,8 @@ function ProjectsWorkspace() {
     if (selected) await loadProject(selected);
   };
   const reloadBoard = useCallback(() => reloadRef.current(), []);
+  /** WS-39 EM-7: the drag of a card between milestone groups. */
+  const moveToMilestone = useMilestoneMove(milestoneRead, setTasks, reloadBoard);
 
   /**
    * Fetch the next page of tasks and add it to what is on screen.
@@ -3040,7 +3058,7 @@ function ProjectsWorkspace() {
    */
   const loadMoreInColumn = useCallback(async (columnKey: string, held: number) => {
     if (!selected || loadingColumn) return;
-    const filter = columnReadFilter(groupBy, columnKey, statuses, statusCounts);
+    const filter = columnReadFilter(axis, columnKey, statuses, statusCounts);
     if (!filter) { void loadMoreTasks(); return; }
     setLoadingColumn(columnKey);
     setError(null);
@@ -3066,12 +3084,17 @@ function ProjectsWorkspace() {
     } finally {
       setLoadingColumn(null);
     }
-  }, [selected, loadingColumn, groupBy, statuses, statusCounts, tasks, taskParamsFor, loadMoreTasks]);
+  }, [selected, loadingColumn, axis, statuses, statusCounts, tasks, taskParamsFor, loadMoreTasks]);
 
   /** #918. The true size of each column, or null for another grouping. */
   const columnTotals = useMemo(
-    () => columnSizes(groupBy, statuses, statusCounts),
-    [groupBy, statuses, statusCounts],
+    () =>
+      // The server counts the milestones, and the Board draws no card for one.
+      withoutMilestones(
+        columnSizes(axis, statuses, statusCounts),
+        tasks.filter(milestoneRead.isMilestone).map((t) => currentAxisKey(t, axis, statuses)),
+      ),
+    [axis, statuses, statusCounts, tasks, milestoneRead],
   );
 
   // WS-27ae — export the filter that is on screen, with the columns it shows.
@@ -3169,7 +3192,7 @@ function ProjectsWorkspace() {
         ...toQuery(filters),
         // D-PM-38 — Hidden on the calendar. Never on the timeline, which is
         // Nested by D-PM-11 and so never resolves to Hidden.
-        ...(monthTopLevel ? { top_level: true } : {}),
+        ...(monthTopLevel ? subtaskReadParams("hidden", planOn) : {}),
       });
       // ⚠️ Normalised HERE, at the boundary, so nothing downstream has to
       // guard. `monthGroups` spreads `month.unscheduled`, and a spread of
@@ -3194,7 +3217,7 @@ function ProjectsWorkspace() {
       // heading is a calendar confidently showing the wrong dates.
       setMonth(NO_MONTH);
     }
-  }, [selected, grid, filters, mode, timeWindow, monthTopLevel]);
+  }, [selected, grid, filters, mode, timeWindow, monthTopLevel, planOn]);
 
   useEffect(() => {
     // Both date views read the same window endpoint — the WINDOW is the
@@ -3501,17 +3524,22 @@ function ProjectsWorkspace() {
             (t) =>
               (!waitingOnMe || isWaitingOnMe(t, me)) &&
               (!agentWork || isAgentWork(t)) &&
-              (!agentFocus || matchesAgentFocus(t, agentFocus, me))
+              (!agentFocus || matchesAgentFocus(t, agentFocus, me)) &&
+              // §13.10.6: the Board shows no card for a milestone.
+              !(mode === "board" && milestoneRead.isMilestone(t))
           ),
           subtaskMode,
         ),
-        groupBy,
+        axis,
         {
           statuses,
           projectName,
+          milestones: milestoneRead.heads,
+          isMilestone: milestoneRead.isMilestone,
         },
       ),
-    [tasks, subtaskMode, groupBy, statuses, projectName, waitingOnMe, agentWork, agentFocus, me, epicScoped]
+    [tasks, subtaskMode, axis, statuses, projectName, waitingOnMe, agentWork, agentFocus, me, epicScoped,
+      mode, milestoneRead]
   );
 
   const onScreen = useMemo(() => visibleIds(groups), [groups]);
@@ -3541,9 +3569,15 @@ function ProjectsWorkspace() {
   // they group a board and their unscheduled work vanishes.
   const monthGroups = useMemo(
     () => groupTasks(
-      [...month.rows, ...month.unscheduled], groupBy, { statuses, projectName },
+      [...month.rows, ...month.unscheduled], axis,
+      {
+        statuses,
+        projectName,
+        milestones: milestoneRead.heads,
+        isMilestone: milestoneRead.isMilestone,
+      },
     ),
-    [month.rows, month.unscheduled, groupBy, statuses, projectName]
+    [month.rows, month.unscheduled, axis, statuses, projectName, milestoneRead]
   );
 
   // A selection that outlives its filter is how a bulk edit hits tasks nobody
@@ -5686,6 +5720,12 @@ function ProjectsWorkspace() {
    *  box. Nothing sends until the member does. */
   const askMira = (node: ProjectRow) =>
     openAssistant({ draft: miraDraft(displayNodeName(node)), fresh: true });
+  /** WS-39 EM-7: what the canvases read about milestones. */
+  const milestoneView: MilestoneView = {
+    ...milestoneRead,
+    open: (id) => void openTaskById(id),
+    move: moveToMilestone,
+  };
   /** The picked tasks, from the rows on screen, for "Put in a milestone". */
   const putInMilestone = (ids: readonly string[]) => {
     const wanted = new Set(ids);
@@ -6060,6 +6100,7 @@ function ProjectsWorkspace() {
           mode={mode}
           spansProjects={spansProjects}
           groupBy={groupBy}
+          milestonesOn={planOn}
           onGroupBy={(next) => {
             setGroupBy(next);
             // The new main axis may be the current sub-axis; lanes of the
@@ -6268,6 +6309,7 @@ function ProjectsWorkspace() {
       {/* The Agents canvas fills the pane, so its host is a flex column with a definite height. Other canvases stay block. */}
       <div className="min-h-0 flex-1 overflow-auto">
         <LayoutBoundary key={canvasKey} layout={canvasLabel}>
+          <MilestoneViewProvider value={milestoneView}>
           {!selected && membersOn && tree.data ? (
             <div className="mx-auto flex max-w-sm flex-col items-center gap-3 p-10 text-center">
               <h2 className="text-base font-semibold text-foreground">{NO_PROJECT_TITLE}</h2>
@@ -6352,7 +6394,7 @@ function ProjectsWorkspace() {
               // from `month.rows` instead: the two canvases load different
               // windows, and grouping one by the other's rows would silently
               // drop everything outside it.
-              groupBy={groupBy}
+              groupBy={axis}
               groups={monthGroups}
               statuses={statuses}
               onZoom={(next) => {
@@ -6392,7 +6434,7 @@ function ProjectsWorkspace() {
             <TableView
           personLabels={personLabels}
               groups={groups}
-              groupBy={groupBy}
+              groupBy={axis}
               subtasks={subtaskMode}
               filters={filters}
               statuses={statuses}
@@ -6420,7 +6462,7 @@ function ProjectsWorkspace() {
               onLoadColumn={(key, held) => void loadMoreInColumn(key, held)}
               phone={compactChrome && isMobile}
               groups={groups}
-              groupBy={groupBy}
+              groupBy={axis}
               subtasks={subtaskMode}
               // S4 — the empty state has to know whether the filters emptied it.
               filters={filters}
@@ -6428,7 +6470,7 @@ function ProjectsWorkspace() {
               waitingOnMe={waitingOnMe}
               agentWork={agentWork}
               me={me}
-              lanes={lanes}
+              lanes={shownLanes}
               onToggleLane={(key) =>
                 setLanes((current) => ({
                   ...current,
@@ -6484,7 +6526,7 @@ function ProjectsWorkspace() {
             <TaskList
           personLabels={personLabels}
               groups={groups}
-              groupBy={groupBy}
+              groupBy={axis}
               subtasks={subtaskMode}
               filters={filters}
               onClearFilters={() => changeFilters(EMPTY_FILTERS)}
@@ -6532,6 +6574,7 @@ function ProjectsWorkspace() {
               onLoadMore={() => void loadMoreTasks()}
             />
           ) : null}
+          </MilestoneViewProvider>
         </LayoutBoundary>
       </div>
     </>

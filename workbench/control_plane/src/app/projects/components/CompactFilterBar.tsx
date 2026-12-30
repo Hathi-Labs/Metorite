@@ -170,6 +170,7 @@ export function CompactFilterBar(props: CompactFilterBarProps) {
           spansProjects={props.spansProjects}
           groupBy={props.groupBy}
           onGroupBy={props.onGroupBy}
+          milestonesOn={props.milestonesOn}
           lanes={props.lanes}
           onSubGroupBy={props.onSubGroupBy}
           subtasks={props.subtasks}

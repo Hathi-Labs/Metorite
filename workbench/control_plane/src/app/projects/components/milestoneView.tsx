@@ -1,0 +1,128 @@
+"use client";
+
+/**
+ * The milestones of the open project, for the canvases (WS-39 EM-7, §13.10.6).
+ *
+ * The page reads them once and passes them down through one context, so Board,
+ * List, Table and Timeline say the same thing. With the flag off the context
+ * holds `OFF`: no header, no chip, no line, and every canvas is as before.
+ */
+import { createContext, useContext, useMemo } from "react";
+
+import { useToast } from "@/components/ui/Toast";
+
+import { type TaskRow, type TaskTypeRow, projectsApi } from "../lib/api";
+import { UNSET } from "../lib/grouping";
+import { type MilestoneHead, milestoneKey, optimisticMilestone, planHeads } from "../lib/milestoneGroups";
+import { movedText } from "../lib/planView";
+import { isEpicTask } from "../lib/taskEpic";
+import { answeredKey, heldKey, usePlanUndo } from "./planActions";
+import { usePlanRead } from "./usePlanRead";
+
+export interface MilestoneRead {
+  on: boolean;
+  heads: readonly MilestoneHead[];
+  ids: ReadonlySet<string>;
+  /** True for a task that is a milestone itself. */
+  isMilestone: (task: TaskRow) => boolean;
+}
+
+export interface MilestoneView extends MilestoneRead {
+  open: (id: string) => void;
+  /**
+   * Move a task to the group *target*: a milestone, or `UNSET` for none.
+   * False means that the server refused, and the card went back.
+   */
+  move: (task: TaskRow, target: string) => Promise<boolean>;
+}
+
+const NONE: MilestoneRead = { on: false, heads: [], ids: new Set(), isMilestone: () => false };
+
+const Context = createContext<MilestoneView>({
+  ...NONE,
+  open: () => {},
+  move: async () => true,
+});
+
+export const MilestoneViewProvider = Context.Provider;
+
+export function useMilestoneView(): MilestoneView {
+  return useContext(Context);
+}
+
+/** The Plan read of *nodeId*, while the flag is on. */
+export function useMilestoneRead(
+  on: boolean,
+  nodeId: string | null,
+  taskTypes: readonly TaskTypeRow[],
+): MilestoneRead {
+  const read = usePlanRead(on ? nodeId : null);
+  const milestones = read.data?.on ? read.data.plan.milestones : null;
+  return useMemo(() => {
+    if (!on) return NONE;
+    const heads = planHeads(milestones ?? []);
+    const ids = new Set(heads.map((h) => h.id));
+    return { on, heads, ids, isMilestone: (task) => ids.has(task.id) || isEpicTask(task, taskTypes) };
+  }, [on, milestones, taskTypes]);
+}
+
+/**
+ * The drag of a card between milestone groups. It writes through the plan door,
+ * with the same Undo toast as "Put in a milestone". A take-out moves the task
+ * to the top level, and its Undo puts it back through the same door.
+ */
+export function useMilestoneMove(
+  read: MilestoneRead,
+  setTasks: (next: (current: TaskRow[]) => TaskRow[]) => void,
+  reload: () => Promise<void>,
+): MilestoneView["move"] {
+  const toast = useToast();
+  const announce = usePlanUndo(() => void reload());
+
+  const put = async (task: TaskRow, head: MilestoneHead) => {
+    const body = {
+      project_id: head.project_id ?? task.project_id,
+      milestones: [{ milestone_id: head.id, tasks: [{ task_id: task.id }] }],
+    };
+    const shape = JSON.stringify(body);
+    const result = await projectsApi.applyPlan({ ...body, idempotency_key: heldKey(shape) });
+    answeredKey(shape);
+    return result;
+  };
+
+  return async (task, target) => {
+    const from = milestoneKey(task, read.ids);
+    if (from === target) return true;
+    const head = read.heads.find((h) => h.id === target) ?? null;
+    if (target !== UNSET && !head) return false;
+    const old = read.heads.find((h) => h.id === from) ?? null;
+    setTasks((current) => optimisticMilestone(current, task.id, head));
+    try {
+      if (head) {
+        const result = await put(task, head);
+        announce(result.plan_id, movedText(result, head.title));
+      } else {
+        await projectsApi.takeOutOfMilestone(task.id);
+        toast.show({
+          key: `projects:milestone-out:${task.id}`,
+          variant: "success",
+          title: old ? `Took “${task.title}” out of “${old.title}”.` : `Took “${task.title}” out of its milestone.`,
+          action: old
+            ? {
+                label: "Undo",
+                onClick: () =>
+                  void put(task, old)
+                    .then(() => reload())
+                    .catch((err: Error) => void toast.show({ variant: "error", title: err.message })),
+              }
+            : undefined,
+        });
+      }
+      return true;
+    } catch (err) {
+      toast.show({ variant: "error", title: String((err as Error).message) });
+      await reload();
+      return false;
+    }
+  };
+}
