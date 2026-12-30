@@ -433,6 +433,16 @@ def connected_systems_org_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def answer_rules_org_allowed(organization_id: str | None) -> bool:
+    """True when ``CONNECTOR_ANSWER_RULES_ORGS`` allows *organization_id* (task 7226,
+    ``chat_connected_systems.md`` §3.9). THE reader of the flag. No org is false."""
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    orgs = _parse_orgs(str(getattr(get_settings(), "connector_answer_rules_orgs", "") or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
 def connect_retry_orgs() -> frozenset[str]:
     """The organization ids in ``MCP_CONNECT_RETRY_ORGS`` (CSY-11). Empty means none."""
     return _parse_orgs(str(getattr(get_settings(), "mcp_connect_retry_orgs", "") or ""))
@@ -966,6 +976,9 @@ _INSTRUCTIONS_KEY = "_csy6_instructions"
 #: LNK-3c: the key that holds True for the tool of a ``link`` row (rule d of
 #: ``integrations_console.md`` §3.8.7). Only the attach writes it.
 _LINK_KEY = "_lnk3c_link"
+#: Task 7226: the key that holds the connector kind of the tool of a ``link`` row,
+#: such as ``business-central``. Only the attach writes it.
+_CONNECTOR_KIND_KEY = "_t7226_connector_kind"
 #: Task 6024: the key of the status codes of the server (:func:`_watch_status`).
 _CODES_KEY = "_t6024_codes"
 #: Task 6023: the key that holds True for the tool of a server that attached
@@ -993,6 +1006,12 @@ def server_always_confirms(tool: Any) -> bool:
     The attach writes the flag from the registry row. A tool with no flag
     reads as false, as a row with no key does."""
     return getattr(tool, "__dict__", {}).get(_ALWAYS_CONFIRM_KEY) is True
+
+
+def server_connector_kind(tool: Any) -> str:
+    """The connector kind of the ``link`` row of *tool*, or "" (task 7226)."""
+    kind = getattr(tool, "__dict__", {}).get(_CONNECTOR_KIND_KEY)
+    return kind if isinstance(kind, str) and server_is_link(tool) else ""
 
 
 def server_is_link(tool: Any) -> bool:
@@ -1985,6 +2004,10 @@ async def _connect_server(
         tool.__dict__[CONNECTION_ID_KEY] = str(server.connection_id or "")
         # LNK-3c, rule d: each answer of a ``link`` row marks the session.
         tool.__dict__[_LINK_KEY] = guard.is_link_server(server)
+        # Task 7226: the books of a company, for the tier of the turn. A Tally row
+        # made before the kinds has none, and the console reads it as Tally.
+        if guard.is_link_server(server):
+            tool.__dict__[_CONNECTOR_KIND_KEY] = guard.connector_kind_of(server) or "tally"
         # Task 6024: a 429 in the middle of a call. The SDK drops its status.
         tool.__dict__[_CODES_KEY] = out.codes
         # Task 6023: the run holds the email pack, so the gate asks the card as
