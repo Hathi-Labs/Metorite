@@ -345,23 +345,41 @@ def _visual(raw: Any, where: str) -> dict[str, Any]:
 
 #: A card (SVG, 640 units wide) taller than this would print too small to
 #: read in one box. Its content then prints as a table, over several pages.
-CARD_MAX_HEIGHT = {"report": 1100, "deck": 600}
+CARD_MAX_HEIGHT = {"report": 1300, "deck": 900}
 _SVG_HEIGHT = re.compile(r'^<svg[^>]*? height="(\d+)"')
 
 
 def _rows_of_card(kind: str, data: dict[str, Any]) -> tuple[list[str], list[list[Any]]]:
-    """The columns and the rows of a card that :func:`_visual` drew."""
+    """The columns and the rows of a card that :func:`_visual` drew. They hold
+    what the card shows: each value with its unit, total or count."""
+    from acb_skills import whatsapp_cards as cards
+    from acb_skills import whatsapp_render as render
+
     def of(key: str) -> list[Any]:
         value = data.get(key)
         return value if isinstance(value, list) else []
 
-    def pick(item: dict[str, Any], *keys: str) -> list[Any]:
-        return ["" if item.get(k) is None else str(item.get(k)) for k in keys]
+    def text(value: Any, unit: str = "") -> str:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return render.fmt(float(value), unit)
+        return "" if value is None else str(value)
+
+    def pick(item: dict[str, Any], *keys: str) -> list[str]:
+        return [text(item.get(k)) for k in keys]
 
     if kind == "board":
-        return ["Column", "Card", "Detail"], [
-            [str(col.get("name") or ""), *pick(card, "title", "meta")]
-            for col in of("columns") for card in (col.get("cards") or [])]
+        rows = []
+        for col in of("columns"):
+            name, held = str(col.get("name") or ""), col.get("cards") or []
+            shown = held[:cards.MAX_CARDS]
+            rows += [[name, *pick(card, "title", "meta", "tone")] for card in shown]
+            total = col.get("total")
+            count = int(total) if isinstance(total, (int, float)) else len(held)
+            if count > len(shown):
+                rows.append([name, f"+{count - len(shown)} more", "", ""])
+            elif not count:
+                rows.append([name, "Empty", "", ""])
+        return ["Column", "Card", "Detail", "Status"], rows
     if kind == "timeline":
         return ["Date", "Event", "Detail", "State"], [
             pick(e, "date", "title", "detail", "state") for e in of("events")]
@@ -370,13 +388,24 @@ def _rows_of_card(kind: str, data: dict[str, Any]) -> tuple[list[str], list[list
             pick(i, "start", "end", "title", "detail") for i in of("items")] + [
             ["All day", "", str(x), ""] for x in of("all_day")]
     if kind == "gantt" or (kind == "chart" and data.get("type") == "gantt"):
-        return ["Item", "Start", "End"], [pick(r, "label", "start", "end") for r in of("rows")]
+        rows = [[*pick(r, "label", "start", "end", "status"),
+                 "" if r.get("progress") is None else f"{text(r['progress'])}%"]
+                for r in of("rows")]
+        if data.get("today"):
+            rows.append(["Today", str(data["today"]), "", "", ""])
+        return ["Item", "Start", "End", "Status", "Progress"], rows
     if kind == "stats":
         return ["Figure", "Value", "Change", "Note"], [
             pick(t, "label", "value", "delta", "hint") for t in of("tiles")]
-    if kind == "chart" and of("labels") and len(of("labels")) == len(of("values")):
-        return ["Item", "Value"], [[str(a), b] for a, b in zip(of("labels"), of("values"),
-                                                              strict=True)]
+    labels, values = of("labels"), of("values")
+    if kind == "chart" and labels and len(labels) == len(values):
+        unit = data.get("unit") if isinstance(data.get("unit"), str) else ""
+        totals = of("totals")
+        shown = ([f"{text(v)} / {text(t)}" for v, t in zip(values, totals, strict=True)]
+                 if len(totals) == len(values) else
+                 [f"{text(v)}%" if data.get("type") == "progress" else text(v, unit[:8])
+                  for v in values])
+        return ["Item", "Value"], [[str(a), b] for a, b in zip(labels, shown, strict=True)]
     return [], []
 
 

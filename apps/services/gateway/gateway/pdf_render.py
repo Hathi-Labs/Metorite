@@ -777,8 +777,11 @@ class _Writer:
         self.doc = pymupdf.open()
         self.archive, self.faces = _fonts()
         self.c = _palette()
-        #: The cell lines that the tables wrote so far.
+        #: The cell lines and the extra pages that the tables wrote so far, and
+        #: the most extra pages they may add (:func:`_table_page_budget`).
         self.table_lines = 0
+        self.table_pages = 0
+        self.table_page_budget = MAX_DOCUMENT_PAGES
 
     def html(self, page: Any, rect: Any, body: str, css: str, *,
              shrink: float = 1.0, where: str | None = None) -> float:
@@ -923,8 +926,7 @@ def _deck(w: _Writer, layout: dict[str, Any]) -> None:
                 spare = w.html(page, pymupdf.Rect(m, top + 18, width - m, bottom), body,
                                css.replace("21pt", "17pt"), shrink=0.45, where=where)
                 start = bottom - max(spare, 0)
-            _slide_table(w, page, start, bottom, title, slide["table"], m,
-                         reserve=len(layout["slides"]) - number)
+            _slide_table(w, page, start, bottom, title, slide["table"], m)
         elif visual and body and not bullets and len(text) <= LEAD_MAX:
             # A short lead line over a full-width visual.
             spare = w.html(page, pymupdf.Rect(m, top + 18, width - m, top + 80), body,
@@ -943,7 +945,7 @@ def _deck(w: _Writer, layout: dict[str, Any]) -> None:
 
 
 def _slide_table(w: _Writer, page: Any, y: float, bottom: float, title: str,
-                 raw: Any, margin: float, *, reserve: int) -> None:
+                 raw: Any, margin: float) -> None:
     """The table of a slide. Rows past the slide go on to more slides, each
     with the title and the header again."""
     table = _table_clean(raw)
@@ -956,7 +958,7 @@ def _slide_table(w: _Writer, page: Any, y: float, bottom: float, title: str,
         cv.y = 100 - spare
 
     cv = _RecordCanvas(w, page=page, y=y, bottom=bottom, noun="The deck", paper=DECK_SIZE,
-                       margin=margin, size=13.0, on_page=continued, reserve=reserve)
+                       margin=margin, size=13.0, on_page=continued)
     _draw_table(cv, w.c, table)
 
 
@@ -1002,7 +1004,7 @@ def _report(w: _Writer, layout: dict[str, Any]) -> None:
                        where="A section of the report")
         y = bottom - max(spare, 0) + gap
 
-    for number, section in enumerate(layout["sections"], start=1):
+    for section in layout["sections"]:
         if w.doc.page_count > MAX_DOCUMENT_PAGES:
             raise PdfRenderError(f"The report runs past {MAX_DOCUMENT_PAGES} pages.", status=413)
         if section.get("heading"):
@@ -1014,8 +1016,7 @@ def _report(w: _Writer, layout: dict[str, Any]) -> None:
             place(f"<ul><li>{_inline(bullet)}</li></ul>", 2)
         if section.get("table") is not None:
             # DATA-2g: the rows of a dataset, in the paged text writer.
-            page, y = _report_table(w, page, y, bottom, section["table"],
-                                    reserve=len(layout["sections"]) - number)
+            page, y = _report_table(w, page, y, bottom, section["table"])
         visual = section.get("visual")
         if visual:
             vw, vh = w.visual_size(visual)
@@ -1177,7 +1178,7 @@ class _RecordCanvas:
     def __init__(self, w: _Writer, *, page: Any = None, y: float | None = None,
                  bottom: float | None = None, noun: str = "The record",
                  paper: tuple[float, float] | None = None, margin: float | None = None,
-                 size: float | None = None, on_page: Any = None, reserve: int = 0) -> None:
+                 size: float | None = None, on_page: Any = None) -> None:
         self.w, self.m = w, w.pymupdf
         a4 = self.m.paper_rect("a4")
         self.width, self.height = paper or (a4.width, a4.height)
@@ -1185,8 +1186,6 @@ class _RecordCanvas:
             self.MARGIN = margin
         if size is not None:
             self.SIZE, self.LEAD = size, round(size * 4 / 3)
-        #: The pages that the rest of the document still needs.
-        self.reserve = reserve
         #: Called with the canvas after each new page (a slide draws its title).
         self.on_page = on_page
         self.bottom = self.height - self.MARGIN if bottom is None else bottom
@@ -1219,13 +1218,14 @@ class _RecordCanvas:
         if self.w.doc.page_count >= MAX_DOCUMENT_PAGES:
             raise PdfRenderError(f"{self.noun} runs past {MAX_DOCUMENT_PAGES} pages.", status=413)
         self.page = self.w.doc.new_page(width=self.width, height=self.height)
+        self.w.table_pages += 1
         self.y = self.MARGIN
         if self.on_page is not None:
             self.on_page(self)
 
     def full(self) -> bool:
         """True when the document has room for no more table pages."""
-        return self.w.doc.page_count >= MAX_DOCUMENT_PAGES - 4 - self.reserve
+        return self.w.table_pages >= self.w.table_page_budget
 
     def spent(self) -> bool:
         """True when the tables of this document wrote all the lines that one
@@ -1362,9 +1362,11 @@ class _Grid:
         if limit and cv.spent():
             return False
         room = cv.bottom - cv.MARGIN - (self.head_h if self.repeat else 0) - cv.LEAD
+        # On the last page a table may use, a row is drawn whole or not at
+        # all, and two lines stay free for the line that says so.
+        if limit and cv.full() and cv.y + cv.LEAD * (lines + 2) > cv.bottom:
+            return False
         if cv.y + cv.LEAD * lines > cv.bottom and cv.LEAD * lines <= room:
-            if limit and cv.full():
-                return False
             self.turn()
         for i in range(lines):
             if cv.y + cv.LEAD > cv.bottom:
@@ -1498,13 +1500,12 @@ def _draw_table(cv: _RecordCanvas, c: dict[str, str], t: dict[str, Any]) -> None
 
 
 def _report_table(w: _Writer, page: Any, y: float, bottom: float,
-                  raw: Any, *, reserve: int = 0) -> tuple[Any, float]:
+                  raw: Any) -> tuple[Any, float]:
     """Draw one table part of a report from *y* on *page*, with the record
     writer, and return the page and the cursor after it. The header repeats
     on each page."""
     t = _table_clean(raw)
-    cv = _RecordCanvas(w, page=page, y=y, bottom=bottom, noun="The report", size=9.5,
-                       reserve=reserve)
+    cv = _RecordCanvas(w, page=page, y=y, bottom=bottom, noun="The report", size=9.5)
     _draw_table(cv, w.c, t)
     return cv.page, cv.y + 14
 
@@ -1538,6 +1539,31 @@ def _record_to_pdf(layout: dict[str, Any]) -> bytes:
         raise PdfRenderError("The record could not be laid out as a PDF.") from exc
 
 
+def _table_page_budget(layout: dict[str, Any]) -> int:
+    """The pages that the tables of a deck or a report may add, so that the
+    whole document keeps to :data:`MAX_DOCUMENT_PAGES`.
+
+    The rest of the document is counted, not guessed: a slide is one page, and
+    a report is laid out once with no table. Each table keeps two pages back,
+    for its last line and for the break it moves."""
+    key = "slides" if layout["format"] == "deck" else "sections"
+    parts = [p for p in layout[key] if isinstance(p, dict)]
+    tables = sum(1 for p in parts if p.get("table") is not None)
+    if not tables:
+        return 0
+    if key == "slides":
+        base = len(parts)
+    else:
+        draft = _Writer()
+        try:
+            _report(draft, {**layout, "sections": [
+                {k: v for k, v in p.items() if k != "table"} for p in parts]})
+            base = draft.doc.page_count
+        finally:
+            draft.doc.close()
+    return max(MAX_DOCUMENT_PAGES - base - 2 * tables, 0)
+
+
 def document_to_pdf(source: str) -> bytes:
     """A checked document layout as a PDF: a 16:9 deck, an A4 report or an A4
     record (:func:`record_source`).
@@ -1559,6 +1585,7 @@ def document_to_pdf(source: str) -> bytes:
         raise PdfRenderError("The document layout has no deck or report.", status=422)
     w = _Writer()
     try:
+        w.table_page_budget = _table_page_budget(layout)
         if layout["format"] == "deck":
             _deck(w, layout)
             w.footers(str(layout.get("title") or ""), DECK_SIZE, 48.0)

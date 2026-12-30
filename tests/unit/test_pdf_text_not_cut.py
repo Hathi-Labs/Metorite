@@ -230,3 +230,44 @@ def test_a_chart_our_renderer_cannot_draw_stays_with_the_engine(monkeypatch, ext
     with wui.printing():
         wui.build("chart", {"type": "bar", "title": _LONG, "labels": ["N"], **extra})
     assert drawn, "the engine draws it"
+
+
+@pytest.mark.parametrize("count", [6, 10])
+def test_a_deck_of_many_full_tables_is_not_refused(count: int) -> None:
+    slides = [{"title": "t", "visual": _sized(500, 2, "x")} for _ in range(count)]
+    pages = _pdf({"format": "deck", "title": "P", "slides": slides})
+    assert len(pages) <= pdf_render.MAX_DOCUMENT_PAGES
+
+
+def test_short_sections_after_a_large_table_cost_it_no_rows() -> None:
+    """The page budget counts pages. It did not count one page a section."""
+    table = _table([[f"R{i}", "long words " * 33] for i in range(500)], ["Id", "Note"])
+    sections = [{"visual": table}] + [{"text": "one line"} for _ in range(29)]
+    pages = _pdf({"format": "report", "title": "P", "sections": sections})
+    assert "R499" in "".join(pages) and len(pages) <= pdf_render.MAX_DOCUMENT_PAGES
+
+
+def test_long_text_after_a_large_table_still_makes_a_pdf() -> None:
+    table = _table([[f"R{i}", "long words " * 180] for i in range(500)], ["Id", "Note"])
+    more = {"text": "lorem ipsum dolor " * 130, "bullets": ["bullet text here " * 13] * 16}
+    sections = [{"visual": table}] + [dict(more) for _ in range(8)]
+    pages = _pdf({"format": "report", "title": "P", "sections": sections})
+    assert len(pages) <= pdf_render.MAX_DOCUMENT_PAGES
+
+
+@pytest.mark.parametrize(("visual", "shown"), [
+    ({"kind": "chart", "type": "progress", "title": "T", "labels": [_LONG] * 12,
+      "values": [30] * 12, "totals": [75] * 12}, ["30 / 75"]),
+    ({"kind": "chart", "type": "bar", "title": "T", "unit": "₹", "labels": [_LONG * 3] * 12,
+      "values": [1000] * 12}, ["₹1,000"]),
+    ({"kind": "board", "title": "T", "columns": [
+        {"name": "Waiting", "cards": []},
+        {"name": "Doing", "total": 40, "cards": [{"title": _LONG * 3}] * 150}]},
+     ["Waiting", "Empty", "+34 more"]),
+], ids=["progress", "bar", "board"])
+def test_a_card_that_prints_as_a_table_keeps_what_the_card_shows(visual, shown) -> None:
+    layout = documents.prepare({"format": "deck", "title": "P",
+                                "slides": [{"title": "s", "visual": visual}]})
+    assert "table" in layout["slides"][0]
+    text = " ".join("".join(_read(pdf_render.document_to_pdf(json.dumps(layout)))).split())
+    assert all(value in text for value in shown), shown
