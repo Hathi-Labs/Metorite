@@ -28,6 +28,7 @@ export function PromoteHost() {
       item={item}
       initialDestination={request.destination ?? null}
       filing={request.filing}
+      filed={request.filed}
       onClose={close}
     />
   );
