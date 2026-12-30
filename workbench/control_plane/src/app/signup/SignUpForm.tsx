@@ -21,6 +21,7 @@ import { DESIGN_REFRESH, onboardingFrameOn } from "@/lib/designRefresh";
 import { MODE_QUESTION, ModeTiles, modeQuestionLead } from "@/components/onboarding/ModeQuestion";
 import { markModeAsked, saveModeChoice } from "@/lib/theme/storage";
 import type { ThemeMode } from "@/lib/theme/types";
+import { JoinInstead } from "./JoinInstead";
 import { DomainJoinLine } from "./DomainJoinLine";
 
 /**
@@ -635,6 +636,7 @@ function ClassicSignUpForm({
           </p>
         </form>
       )}
+      <JoinInstead />
     </>
   );
 
@@ -1254,6 +1256,7 @@ function ArohSignUpForm({
           </div>
         </form>
       )}
+      <JoinInstead />
     </>
   );
 

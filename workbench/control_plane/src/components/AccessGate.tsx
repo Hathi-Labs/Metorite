@@ -20,6 +20,7 @@ import { useAccess } from "@/components/AccessProvider";
 import { canSeePath, checkAccessAgain, closedState, isOrgless } from "@/lib/access";
 import OrgLinkGate from "@/components/OrgLinkGate";
 import { productName } from "@/lib/brand";
+import { JoinCompany } from "@/components/onboarding/JoinCompany";
 import { MembershipStateScreen } from "@/components/onboarding/MembershipStateScreen";
 import { NoMembership } from "@/components/onboarding/NoMembership";
 
@@ -77,13 +78,20 @@ function RouteGate({ children }: { children: React.ReactNode }) {
   }
 
   if (isOrgless(access)) {
-    return (
+    const email = access.email ?? "";
+    const noCompany = (line?: React.ReactNode) => (
       <NoMembership
-        email={access.email ?? ""}
+        email={email}
         name={session?.user?.name}
         onCheckAgain={() => checkAccessAgain(refresh)}
+        notice={line}
       />
     );
+    // SGN-4d-2: the gateway says `none` only with the landing on, for a person
+    // with no member row. That person can join by the mail domain. With the
+    // landing off the state is null: no request goes out, and nothing waits.
+    if (access.membership_state !== "none") return noCompany();
+    return <JoinCompany key={email} email={email} onOpen={() => checkAccessAgain(refresh)} noCompany={noCompany} />;
   }
 
   if (canSeePath(access, pathname)) return <>{children}</>;

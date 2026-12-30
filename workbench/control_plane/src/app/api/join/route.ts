@@ -4,8 +4,8 @@
  *
  * The browser sends `company` and nothing else. The address, the name and the
  * proof come from the session token, so any other field of the body is dropped.
- * `join` is one word of the gateway, `off` or `could-not-check` (a 503). No
- * component calls this before SGN-4d-2.
+ * `join` is one word of the gateway, `off` or `could-not-check` (a 503).
+ * `lib/joinCompany.ts` is the one caller.
  */
 import { NextResponse, type NextRequest } from "next/server";
 import { jsonBody, sameOrigin } from "@/lib/accountsServer";

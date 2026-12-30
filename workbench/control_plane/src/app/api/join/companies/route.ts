@@ -4,7 +4,7 @@
  *
  * It takes nothing from the browser. `answer` is `choose`, `none`,
  * `sign-in-again`, `off` or `could-not-check`. The last one is a 503, so a fault
- * never reads as "no company". No component calls this before SGN-4d-2.
+ * never reads as "no company". `lib/joinCompany.ts` is the one caller.
  */
 import { NextResponse, type NextRequest } from "next/server";
 import { unauthenticated } from "@/lib/gateway";

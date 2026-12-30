@@ -61,7 +61,8 @@ export interface JoinSession {
  *
  * A session in chunks is a person with no proof, and never "nobody". A new sign-in
  * makes a small token, so "sign in again" is the true answer. `ask` sends nothing
- * for such a person, so the empty address reaches no gateway.
+ * for such a person, so the empty address reaches no gateway. ⚠️ So such a person
+ * reads that word also where nobody can join by a domain.
  */
 export async function joinSession(req: NextRequest): Promise<JoinSession | null> {
   if (isChunkedSession(req.cookies)) return { email: "", name: "", proof: null };
@@ -82,17 +83,24 @@ type Asked = { word: typeof JOIN_OFF | typeof COULD_NOT_CHECK | typeof SIGN_IN_A
 /**
  * One call of the gateway. A 404 is a flag that is off. Each other answer that is
  * not a 200, a network fault and a body that we cannot read are one word, "could
- * not check". It asks nothing with the flag off here, and nothing with no proof.
+ * not check". It asks nothing with the flag off here.
+ *
+ * With no proof the press asks nothing. The list asks with empty claims, when the
+ * session has an address (SGN-4d-2). This side does not know `DOMAIN_JOIN_ORGS`,
+ * and the gateway answers 404 before it reads the claims. So "sign in again" shows
+ * only where a new sign-in can help. Empty claims are no proof: the gateway then
+ * says `sign-in-again` and names nobody (`landing.proof_refusal`).
  */
 async function ask(
   who: JoinSession,
-  send: (headers: Record<string, string>, landing: ReturnType<typeof claimsOf>) => Promise<Response>,
+  send: (headers: Record<string, string>, landing: Partial<ReturnType<typeof claimsOf>>) => Promise<Response>,
+  { withNoProof = false }: { withNoProof?: boolean } = {},
 ): Promise<Asked> {
   if (!landingIsOn(process.env)) return { word: JOIN_OFF };
-  if (!who.proof) return { word: SIGN_IN_AGAIN };
+  if (!who.proof && !(withNoProof && who.email)) return { word: SIGN_IN_AGAIN };
   try {
     const res = await send(
-      headersActingAs(who.email, { "Content-Type": "application/json" }), claimsOf(who.proof));
+      headersActingAs(who.email, { "Content-Type": "application/json" }), who.proof ? claimsOf(who.proof) : {});
     if (res.status === 404) return { word: JOIN_OFF };
     const body: unknown = res.ok ? await res.json() : null;
     return body && typeof body === "object"
@@ -122,9 +130,11 @@ export async function companiesToJoin(who: JoinSession): Promise<CompaniesAnswer
       body: JSON.stringify({ landing }),
       cache: "no-store",
       signal: AbortSignal.timeout(15_000),
-    }));
+    }), { withNoProof: true });
   if ("word" in asked) return { answer: asked.word };
   const { answer, companies } = asked.body;
+  // With no proof the gateway has one word. This side never passes another one on.
+  if (!who.proof && answer !== SIGN_IN_AGAIN) return { answer: COULD_NOT_CHECK };
   if (answer === "none" || answer === SIGN_IN_AGAIN) return { answer };
   const rows = Array.isArray(companies) ? companies.map(companyOf) : [];
   const read = rows.filter((c) => c !== null);

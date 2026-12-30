@@ -175,8 +175,8 @@ APP_OF: tuple[tuple[str, str], ...] = (
     ("/api/billing", "admin"),
     ("/api/org", "admin"),
     ("/api/signup", "admin"),
-    # SGN-4d-1 (task 7269): the join of a company by its mail domain, before the
-    # person has one. SGN-4d-2 sends the two calls and adds a row for each.
+    # SGN-4d (tasks 7269, 6947): the join of a company by its mail domain, before
+    # the person has one. The two rows are in EXEMPT.
     ("/api/join", "admin"),
     ("/api/integrations", "integrations"),
     ("/api/agent-access", "integrations"),
@@ -1714,6 +1714,17 @@ EXEMPT: dict[str, tuple[str, str]] = {
     "GET /api/signup/status": (
         "session",
         "Tells the no-company screen whether signup is open. The person has no company, so no chat.",
+    ),
+    # SGN-4d-2 (task 6947): the join screen (signin_and_joining.md section 3.2).
+    "GET /api/join/companies": (
+        "session",
+        "Tells the join screen which companies a person with no company can join by the mail "
+        "domain. The person has no company, so no chat.",
+    ),
+    "POST /api/join": (
+        "session",
+        "The press on Join makes the person a member of the first company. Before it the person "
+        "has no company, so no chat. The gateway refuses an agent.",
     ),
     # ── Integrations ──
     "GET /api/agent-access/requests/{}": (

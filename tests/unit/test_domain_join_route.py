@@ -53,6 +53,26 @@ def test_the_body_of_the_list_is_the_proof_only(extra) -> None:
         signin.CompaniesRequest(**{"landing": PROVED, **extra})
 
 
+async def test_empty_claims_are_no_proof_and_the_flag_comes_first(monkeypatch) -> None:
+    """SGN-4d-2: the workbench asks for the list with no proof, to learn if the join
+    is on. It gets a 404 with the join off, and one word that names nobody."""
+    who = UserContext(email="a@acme.example", role=UserRole.EMPLOYEE)
+    empty = signin.CompaniesRequest.model_validate({"landing": {}})
+
+    async def never(*_args):
+        raise AssertionError("no read without a proof")
+
+    monkeypatch.setattr(signin, "read_person_row", never)
+    monkeypatch.setattr(signin, "companies_open_to_domain", never)
+    assert await signin.companies_to_join(empty, who) == {
+        "answer": "sign-in-again", "companies": []}
+    monkeypatch.setenv("DOMAIN_JOIN_ORGS", "")
+    get_settings.cache_clear()
+    with pytest.raises(HTTPException) as off:
+        await signin.companies_to_join(empty, who)
+    assert off.value.status_code == 404
+
+
 def test_the_proof_is_the_proof_of_the_landing_call() -> None:
     assert signin.CompaniesRequest.model_fields["landing"].annotation is signin.LandingClaims
     assert signin.JoinRequest.model_fields["landing"].annotation is signin.LandingClaims

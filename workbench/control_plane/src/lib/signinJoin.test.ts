@@ -104,10 +104,26 @@ describe("what goes to the gateway", () => {
       [SESSION]: await token("active@one.example", null),
       "__Host-mt-acct-0": await token("active@one.example"),
     };
+    answered({ answer: "sign-in-again", companies: [] });
     const res = await call(jar);
     expect(await res.json()).toEqual({ [key]: "sign-in-again" });
     expect(res.status).toBe(200);
-    expect(net).not.toHaveBeenCalled();
+    // SGN-4d-2: the list asks with empty claims. The press asks nothing.
+    if (key === "join") expect(net).not.toHaveBeenCalled();
+    else expect(sent()).toEqual({ path: "/signin/companies", who: "active@one.example", body: { landing: {} } });
+  });
+
+  it("the list with no proof reads a 404 as off, and passes no other word on", async () => {
+    const jar = { [SESSION]: await token("ada@acme.example", null) };
+    answered({ detail: "Not Found" }, 404);
+    expect(await (await list(jar)).json()).toEqual({ answer: "off" });
+    // A gateway that names a company with no proof is a fault, and never a list.
+    for (const body of [{ answer: "choose", companies: [ACME] }, { answer: "none", companies: [] }]) {
+      answered(body);
+      expect(await (await list(jar)).json()).toEqual({ answer: "could-not-check" });
+    }
+    net.mockRejectedValue(new TypeError("fetch failed"));
+    expect((await list(jar)).status).toBe(503);
   });
 });
 

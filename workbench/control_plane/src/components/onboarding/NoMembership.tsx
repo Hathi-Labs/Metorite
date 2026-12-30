@@ -32,7 +32,7 @@
  * Fence: `noMembership.test.tsx`, and `noMembershipChooser.aroh.test.tsx` for
  * the chooser.
  */
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import Icon from "@/components/Icon";
 import { OrglessAccounts } from "@/components/AccountSwitcher";
@@ -240,20 +240,23 @@ export function NoMembership({
   email,
   name,
   onCheckAgain,
+  notice,
 }: {
   email: string;
   /** The display name of the session, for the greeting of the Aroh chooser. */
   name?: string | null;
   onCheckAgain: () => Promise<void>;
+  /** One line above the acts (SGN-4d-2, `SignInAgainLine`). Without it the screen does not change. */
+  notice?: ReactNode;
 }) {
   return arohLook() ? (
-    <NoMembershipChooser email={email} name={name} onCheckAgain={onCheckAgain} />
+    <NoMembershipChooser email={email} name={name} onCheckAgain={onCheckAgain} notice={notice} />
   ) : (
-    <ClassicNoMembership email={email} onCheckAgain={onCheckAgain} />
+    <ClassicNoMembership email={email} onCheckAgain={onCheckAgain} notice={notice} />
   );
 }
 
-function ClassicNoMembership({ email, onCheckAgain }: { email: string; onCheckAgain: () => Promise<void> }) {
+function ClassicNoMembership({ email, onCheckAgain, notice }: { email: string; onCheckAgain: () => Promise<void>; notice?: ReactNode }) {
   const lead = (
     <>
       You signed in as <span className="break-words font-medium text-foreground">{email}</span>.
@@ -264,7 +267,12 @@ function ClassicNoMembership({ email, onCheckAgain }: { email: string; onCheckAg
   // the signup-off page, which has no way back. Until the answer comes, and on
   // any error, the act stays hidden (`lib/signupStatus.ts`).
   const signupOpen = useSignupOpen();
-  const acts = <NoMembershipActs email={email} onCheckAgain={onCheckAgain} offerSignup={offersSignup(signupOpen)} />;
+  const acts = (
+    <>
+      {notice}
+      <NoMembershipActs email={email} onCheckAgain={onCheckAgain} offerSignup={offersSignup(signupOpen)} />
+    </>
+  );
   if (onboardingFrameOn()) {
     return (
       <OnboardingFrame full scene="welcome" heading={NO_MEMBERSHIP_TITLE} lead={lead}>
@@ -524,11 +532,14 @@ export function NoMembershipChooser({
   email,
   name,
   onCheckAgain,
+  notice,
 }: {
   email: string;
   /** The display name of the session, for the greeting. */
   name?: string | null;
   onCheckAgain: () => Promise<void>;
+  /** See {@link NoMembership}. */
+  notice?: ReactNode;
 }) {
   // Task 6341: "Start my company" shows unless the server said that signup is
   // off. On an error it shows, and the `/signup` page says so when signup is
@@ -537,7 +548,12 @@ export function NoMembershipChooser({
   // brand keeps the fail-closed rule of task 6232.
   const answer = useSignupAnswer();
   const heading = welcomeHeading(name);
-  const acts = <NoMembershipChooserActs email={email} onCheckAgain={onCheckAgain} offerSignup={signupOffer(answer)} />;
+  const acts = (
+    <>
+      {notice}
+      <NoMembershipChooserActs email={email} onCheckAgain={onCheckAgain} offerSignup={signupOffer(answer)} />
+    </>
+  );
   if (onboardingFrameOn()) {
     return (
       <OnboardingFrame full wide scene="welcome" heading={heading}>

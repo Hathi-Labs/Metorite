@@ -85,7 +85,8 @@ describe.each([
     }
   });
 
-  it.each([["none" as const], [null], [undefined]])("the state %s keeps the screen of a person with no company", (state) => {
+  // The state `none` asks for the companies to join first: `joinCompany.test.tsx`.
+  it.each([[null], [undefined]])("the state %s keeps the screen of a person with no company", (state) => {
     person({ no_membership: true, membership_state: state });
     expect(text(shell())).toMatch(/I was invited/);
   });
