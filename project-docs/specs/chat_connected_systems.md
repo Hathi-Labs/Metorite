@@ -843,6 +843,19 @@ for a period with the first or the last day of a year. They take the balances
 inside one year, and the entries of the edge days. They give the true total in
 both cases.
 
+**Three limits of the guide (task 7311).**
+
+- **The text of a closing entry can be any text.** So the guide adds the balance of
+  the day before and the entries of the last day. A sum of zero means that the
+  year is closed on that day. One entry on the other side is then the closing
+  entry. In each unclear case the chat gives no total.
+- **A Heading or a Begin-Total account is a title in the list.** It has no total in
+  any period, also when the server sends a zero for it.
+- **The special case is only for the accounts that a year end changes.** These are
+  the income, expense and equity accounts, and a total of them. A bank, a
+  customer, a vendor or a stock account uses the two balances. A refusal names
+  the Posting accounts as the next step.
+
 **Before the flip,** three recorded answers must prove what the guide depends on.
 
 - The filter operator of `bc_balance_at_date` (`BALANCE_DATE_OPERATOR`).

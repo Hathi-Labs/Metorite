@@ -157,13 +157,23 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
          "does not give the debits and the credits apart. When both sides are null, or no row "
          "comes back, for one date, say for which date no balance came back, and do not call "
          "the total complete."),
+        (("bc_balance_at_date",),
+         "Read account_type in that answer first. When it is Heading, or starts with Begin, the "
+         "account is only a title in the list. It has no total in any period, also when its "
+         "balance is 0. Say so, give no number for it, and offer the accounts below it."),
         (("bc_gl_entries", "bc_balance_at_date"),
          "An income or expense account, such as sales, goes back to zero at the end of each "
-         "financial year. So when the period holds the first or the last day of a financial "
-         "year, do NOT take the balance of the day before. First read account_type from "
-         "bc_balance_at_date, also for a period of one day. When it is not Posting, or it is "
-         "empty, say that you have no safe total for the account in such a period, because only "
-         "a Posting account has entries of its own. When it is Posting, do these steps: "
+         "financial year, and the result goes to an equity account, such as retained earnings. "
+         "For these accounts, and for a total of them, a period that holds the first or the "
+         "last day of a financial year is a special case. Another account, such as a bank, a "
+         "customer, a vendor or a stock account, has no special case: use the two balances. "
+         "When you cannot tell which one an account is, take the special case. "
+         "In the special case, do NOT take the balance of the day before. First read "
+         "account_type from bc_balance_at_date, also for a period of one day. When it is not "
+         "Posting, or it is empty, say that you have no safe total for this account in this "
+         "period, because only a Posting account has entries of its own. Then name the "
+         "Posting accounts that it adds up, and offer their totals. bc_balance_at_date with no "
+         "account lists the accounts. When it is Posting, do these steps: "
          "(1) Cut the period into one part for each financial year. "
          "(2) In each part, read bc_gl_entries for the account on its first day, and add the "
          "debits minus the credits. A part of one day is then complete. "
@@ -174,11 +184,16 @@ KIND_GUIDES: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
          "(5) Give the total of each year, and then their sum when the member asks for one "
          "total. "
          "In each step, leave out a closing entry, because it is not a sale or a cost, and "
-         "say that you left it out. When no entry looks like one, go on, and say that you saw "
-         "none. "
-         "When more is true for one day, or you cannot tell which entry closes the year, say "
-         "that you have no safe total. When you do not know the first day of the financial "
-         "year, say which day you took."),
+         "say that you left it out. Its text can be any text. So for the last day of a "
+         "financial year, add the balance of the day before and all entries of that day. When "
+         "the sum is zero and the day has entries, the year is closed on that day. When exactly "
+         "one entry is on the other side from that balance, it is the closing entry: leave it "
+         "out, and give its text and amount, so that the member can check it. When none "
+         "or more than one is on that side, and the texts do not tell which entries close the "
+         "year, say that you have no safe total. When the sum is not zero and no text names a closing entry, go on, and "
+         "say that you saw none and that the total can include one. "
+         "When more is true for one day, say that you have no safe total. When you do not know "
+         "the first day of the financial year, say which day you took."),
         (("bc_gl_entries", "bc_balance_at_date"),
          "Use bc_gl_entries to see single entries. Never add them up when more is true."),
         (("bc_sales_documents", "bc_vendor_documents"),
