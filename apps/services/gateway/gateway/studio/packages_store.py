@@ -2396,9 +2396,15 @@ FILE_HIDDEN_TEXT = ("A file holds a character that no person sees, such as a bid
 class FilesLimitExceeded(Exception):
     """The draft files pass a limit of ``acb_common.studio_limits``: more
     files, or more bytes of jsonb text, than the ``browser`` kind holds.
-    Nothing was written. The route answers 422 ``limit_exceeded``."""
+    Nothing was written. The route answers 422 ``limit_exceeded``. :attr:`size`
+    is the counted bytes, and :attr:`count` is the number of files (STU-CAP-4)."""
 
     code = LIMIT_EXCEEDED
+
+    def __init__(self, code: str = LIMIT_EXCEEDED, *, size: int = 0, count: int = 0) -> None:
+        super().__init__(code)
+        self.size = size
+        self.count = count
 
 
 class CodeRefused(Exception):
@@ -2460,6 +2466,15 @@ def _files_size(files: Mapping[Any, Any]) -> int | None:
         return None
 
 
+def manifest_size(manifest: Mapping[str, Any]) -> int:
+    """The bytes of the jsonb text of *manifest*, or 0 when it does not encode
+    (STU-CAP-4). It is the count of :func:`_manifest_text`."""
+    try:
+        return _files_size(manifest) or 0
+    except RecursionError:
+        return 0
+
+
 def _files_doc(value: Any) -> dict[str, str]:
     if value is None:
         return {}
@@ -2483,7 +2498,7 @@ def check_draft_files(files: object) -> tuple[str, str]:
         raise _bad_path("The files are a JSON object of path to text.")
     size = _files_size(files)
     if size is not None and check_source_size(size, len(files), FILES_LIMIT_KIND):
-        raise FilesLimitExceeded(LIMIT_EXCEEDED)
+        raise FilesLimitExceeded(size=size, count=len(files))
     encoded, sha = check_files(files)
     if any(holds_key_shape(body) for body in files.values()) or _paths_hold_key_shape(files):
         raise _bad_files("$.files", FILE_SECRET_TEXT)

@@ -21,6 +21,7 @@ The TypeScript twins are ``codeErrors.ts`` and ``limits.ts`` in
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from types import MappingProxyType
 
 from acb_common.studio_contract import CONTRACT_UNSUPPORTED
@@ -124,3 +125,36 @@ def check_source_size(total_bytes: int, file_count: int, kind: str = "server") -
     if total_bytes > limits["source_bytes"] or file_count > limits["source_files"]:
         return LIMIT_EXCEEDED
     return None
+
+
+#: STU-CAP-4 (task 7368). Which files each size limit counts. The outside kit
+#: prints the same rule (``outsideKit/codeSize.ts``).
+CODE_FILES_COUNT = (
+    "The count takes each .ts and .tsx file, also the test files of a page, with each file"
+    " under logic/, AGENTS.md and listing.json."
+)
+MANIFEST_FILES_COUNT = (
+    "The count takes app.json and the files under data/, workflows/ and skill/, with each"
+    " pages/<name>.page.json."
+)
+#: The two parts of an app that have a size limit of their own.
+LIMIT_CODE = "code"
+LIMIT_MANIFEST = "manifest"
+
+
+def source_limit_text(part: str, size: int, max_bytes: int, files: int, max_files: int,
+                      largest: Sequence[tuple[str, int]] = ()) -> str:
+    """What a refusal over a size limit says (STU-CAP-4): the counted size, the
+    limit, which files count and the largest ones. The gateway writes it in a
+    problem. The MCP edge builds it again from the numbers, so no text of the
+    gateway reaches an agent. *largest* holds folder paths with their bytes."""
+    if part == LIMIT_MANIFEST:
+        text = (f"The manifest holds {size:,} bytes as JSON text, and the limit is"
+                f" {max_bytes:,} bytes. {MANIFEST_FILES_COUNT}")
+    else:
+        text = (f"The app holds {files:,} code files with {size:,} bytes as JSON text. The limit"
+                f" is {max_files:,} files and {max_bytes:,} bytes. {CODE_FILES_COUNT}")
+    if largest:
+        named = ", ".join(f"{path} ({count:,})" for path, count in largest)
+        text += f" The largest files, in bytes: {named}."
+    return text
