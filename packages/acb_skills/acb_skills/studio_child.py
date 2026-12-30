@@ -534,16 +534,20 @@ def keep_thread() -> None:
 
 
 async def small[T](work: Callable[[], T]) -> T:
-    """The answer of *work*, a check of bounded size, in a thread of the company."""
+    """The answer of *work*, a check of bounded size, in a thread of the company.
+
+    With no :func:`replay` around it, the caller can hold a session. Such a caller is a
+    system package of the CRM, which is always small. It takes no share, and it waits only
+    until one of the threads is free."""
     held = _TURN.get()
     if held is not None:  # the thread is of this call, and the replay gives it back
         held.work = _SMALL.submit(work)
         return await asyncio.wrap_future(held.work)
+    if _LEDGER.get() is None:
+        return await asyncio.wrap_future(_SMALL.submit(work))
     held = _free_small_slot(current_tenant())
     if held is None:
-        if _LEDGER.get() is not None:
-            raise NeedsTurn
-        held = await _small_slot(current_tenant(), time.monotonic() + SLOT_WAIT_S)
+        raise NeedsTurn
     done = _SMALL.submit(work)
     held.release_after(done)
     return await asyncio.wrap_future(done)

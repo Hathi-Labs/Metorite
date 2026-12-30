@@ -537,6 +537,19 @@ async def test_a_small_app_starts_no_child(monkeypatch) -> None:
     assert not sc.needs_child(0, 1024 * 1024) and sc.needs_child(0, 1024 * 1024 + 1)
 
 
+async def test_the_import_check_goes_to_a_child_above_256_kib() -> None:
+    """It costs four times the other checks of a file. Mutation: ``IMPORT_WEIGHT = 1``."""
+    def small(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return [{"here": True}]
+
+    def app(size: int) -> dict[str, str]:
+        return {"a.ts": "x" * (size - len(json.dumps({"a.ts": ""})))}
+
+    assert await sc.imports(app(256 * 1024), small, code_first=False, maps=False) == small()
+    with pytest.raises(sc.CheckStopped):  # a large check with no replay
+        await sc.imports(app(256 * 1024 + 1), small, code_first=False, maps=False)
+
+
 async def test_the_route_says_what_to_do_and_the_log_has_no_content(slow, monkeypatch) -> None:
     monkeypatch.setattr(sc, "_child", lambda job, held, running, until: held.release() or "memory")
 
@@ -660,7 +673,7 @@ async def test_the_small_checks_of_one_company_leave_a_thread(held_small) -> Non
 
 async def test_a_small_save_waits_with_its_session_closed(held_small) -> None:
     """And then it keeps its thread, so it starts again one time. Mutation: wait in
-    ``small`` in place of the ``NeedsTurn``."""
+    ``small`` for a slot, in place of the ``NeedsTurn``."""
     mine = await _fill(held_small, sc.SMALL_PER_ORG)
     open_now, starts = 0, 0
 
@@ -681,6 +694,16 @@ async def test_a_small_save_waits_with_its_session_closed(held_small) -> None:
     assert await task == studio_checks.check_draft_files(FILES)[1]
     await asyncio.gather(*mine)
     assert starts == 2 and sc._SMALL_SLOTS.running == {}
+
+
+async def test_a_call_with_no_replay_never_waits_for_the_share(held_small) -> None:
+    """It can hold a session (the system packages of the CRM). Mutation: wait for a slot."""
+    mine = await _fill(held_small, sc.SMALL_PER_ORG)
+    async with asyncio.timeout(20):
+        assert json.loads(await sc.manifest(_manifest())) == _manifest()
+    assert not any(t.done() for t in mine)
+    held_small.set()
+    await asyncio.gather(*mine)
 
 
 async def test_a_call_with_costly_work_never_repeats_it_to_wait(held_small) -> None:

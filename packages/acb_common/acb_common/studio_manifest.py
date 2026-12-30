@@ -1305,7 +1305,8 @@ def _fixed_union_error(loc: list[Any], out: list[ManifestError]) -> bool:
     if len(loc) < 6 or loc[0] != "views" or loc[2] != "row_actions" or loc[4] != "fixed":
         return False
     path = _path(loc[:6])
-    if not any(e.path == path for e in out):
+    # The branches of one value come one after the other, so the last error tells.
+    if not out or out[-1].path != path:
         out.append(_err(path, _FIXED_TYPE_MESSAGE))
     return True
 
@@ -1333,20 +1334,22 @@ def _type_message(loc: list[Any], val: Any) -> tuple[str, int]:
     )
 
 
-#: STU-ISO-1. The most shape errors that one check reads. A list of 32,000 empty fields
+#: STU-ISO-1. The most shape errors that one check gives. A list of 32,000 empty fields
 #: gives two errors for each field, and no person reads so many.
 MAX_SHAPE_ERRORS = 2_000
 
 
 def _structure_errors(exc: ValidationError, skip: set[str]) -> list[ManifestError]:
+    """The refusals of the shape. The filters below drop the noise of a union, so the cap
+    counts what is left. A cut before them could leave no refusal of a bad manifest."""
     out: list[ManifestError] = []
-    for e in exc.errors()[:MAX_SHAPE_ERRORS]:
+    for e in exc.errors():
+        if len(out) >= MAX_SHAPE_ERRORS:
+            break
         # STU-I9a: an item of `connections` is a union. The tag of a branch is
         # not part of the path, and the text branch adds no second error.
         loc = [x for x in e["loc"] if x != "ConnectionNeed"]
-        if _connection_union_error(loc, e["type"], out):
-            continue
-        if _fixed_union_error(loc, out):
+        if _connection_union_error(loc, e["type"], out) or _fixed_union_error(loc, out):
             continue
         path = _path(loc)
         last = loc[-1] if loc else ""

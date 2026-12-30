@@ -3209,3 +3209,7 @@ def test_the_shape_errors_of_one_check_have_a_cap(monkeypatch):
     doc = {"studio": 1, "id": "v", "name": "V", "purpose": "P.",
            "objects": [{"name": "visit", "fields": [{}] * 100}]}
     assert 0 < len(validate_manifest(doc)) <= 20
+    # The first error of this item is dropped as noise. A cut before the filter said "valid".
+    monkeypatch.setattr(studio_manifest, "MAX_SHAPE_ERRORS", 1)
+    assert validate_manifest({"studio": 1, "id": "v", "name": "V", "purpose": "P.",
+                              "connections": [{"a": 1}]})

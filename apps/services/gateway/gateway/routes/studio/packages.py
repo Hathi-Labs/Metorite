@@ -1887,7 +1887,8 @@ class _Unplaced(Exception):
     async def placed(self) -> HTTPException:
         """The 422 of :func:`_folder_refused`."""
         try:
-            problems = await studio_child.small(lambda: place_errors(*self.args_of_place))
+            problems = await studio_child.apart(studio_child.small)(
+                lambda: place_errors(*self.args_of_place))
         except studio_child.CheckStopped as exc:
             return _check_stopped(exc)
         return _folder_refused(problems)
