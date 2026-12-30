@@ -22,7 +22,7 @@ import {
 import {
   AUTO_RUN_AI_LINE, AUTO_RUN_DESCRIPTION, autoDraftRepliesOn, changedSettings,
   INSIGHTS_DESCRIPTION, insightsRowShown, saveErrorText, saveInsightsChoice, saveUnconfirmed,
-  settingNames, settingsSaveBody, withInsightsChoice, withSettings,
+  settingNames, settingsSaveBody, type SettingName, withInsightsChoice, withSettings,
 } from "../../../lib/assistantSettings";
 import { unusedPreferenceNote } from "../../../lib/learnedPreferences";
 import {
@@ -327,6 +327,8 @@ export function SettingsTab({
   const [error, setError] = useState<string | null>(null);
   // The number of the newest save of each setting of each mailbox.
   const newest = useRef(new Map<string, number>());
+  // The requests of each setting that still run.
+  const running = useRef(new Map<string, Set<Promise<unknown>>>());
   const [dialog, setDialog] = useState<
     | "followup"
     | "digest"
@@ -380,11 +382,51 @@ export function SettingsTab({
     };
   }, [accountId, note]);
 
+  // Sends one save of the settings *names* of a mailbox, and puts the outcome
+  // on the page. An answer changes only the settings that no newer save names.
+  // After a refusal the page reads what the server holds. That read waits for
+  // the earlier saves of the same settings, which the server can still write
+  // (task 7197). With no read, the page takes *fallback*.
+  const send = async (
+    id: string,
+    names: readonly SettingName[],
+    request: () => Promise<AssistantSettings>,
+    fallback: AssistantSettings | null = null,
+    onRefused?: (e: unknown) => void,
+  ) => {
+    const mine = names.map((name) => {
+      const key = `${id} ${name}`;
+      const n = (newest.current.get(key) ?? 0) + 1;
+      newest.current.set(key, n);
+      return { key, name, n };
+    });
+    const still = () =>
+      mine.filter((m) => newest.current.get(m.key) === m.n).map((m) => m.name);
+    const earlier = mine.flatMap((m) => [...(running.current.get(m.key) ?? [])]);
+    const sent = request();
+    for (const { key } of mine) {
+      running.current.set(key, (running.current.get(key) ?? new Set()).add(sent));
+    }
+    try {
+      const res = await sent;
+      setSettings((now) => withSettings(now, res, still()));
+      return res;
+    } catch (e) {
+      onRefused?.(e);
+      await Promise.allSettled(earlier);
+      const held = await getAssistantSettings(id).catch(() => fallback);
+      if (held) setSettings((now) => withSettings(now, held, still()));
+      throw e;
+    } finally {
+      for (const { key } of mine) running.current.get(key)?.delete(sent);
+    }
+  };
+
   // Toggles/selects and the dialogs persist at once. Each save names what it
   // changes, and the server keeps each other setting (task 6954, D-EM-87).
   // Task 2305: the state never holds the Auto-run marker, and only the
   // Auto-run switch passes `autoRunChoice`. So only its save sends the marker.
-  // No queue: an answer changes only the settings that no newer save names.
+  // No queue holds a save (`send`).
   const persist = async (
     patch: Partial<AssistantSettings>,
     autoRunChoice = false,
@@ -393,29 +435,24 @@ export function SettingsTab({
     if (!opened) return;
     const id = opened.account_id;
     const names = settingNames(patch);
-    const mine = names.map((name) => {
-      const n = (newest.current.get(`${id} ${name}`) ?? 0) + 1;
-      newest.current.set(`${id} ${name}`, n);
-      return { name, n };
-    });
-    const still = () =>
-      mine.filter((m) => newest.current.get(`${id} ${m.name}`) === m.n).map((m) => m.name);
     setSettings((now) => (now?.account_id === id ? patchBody(now, patch) : now));
     note(id, (now) => ({ busy: now.busy + 1, saved: false, error: null }));
     try {
-      const res = await saveAssistantSettings(
-        settingsSaveBody(patchBody(opened, patch), autoRunChoice, names),
+      await send(
+        id,
+        names,
+        () => saveAssistantSettings(
+          settingsSaveBody(patchBody(opened, patch), autoRunChoice, names),
+        ),
+        opened,
+        (e) => note(id, () => ({
+          error: saveErrorText(e, (e as Error).message || "Failed to save settings"),
+        })),
       );
-      setSettings((now) => withSettings(now, res, still()));
       note(id, () => ({ saved: true }));
       setTimeout(() => note(id, () => ({ saved: false })), 2000);
-    } catch (e) {
-      note(id, () => ({
-        error: saveErrorText(e, (e as Error).message || "Failed to save settings"),
-      }));
-      // The page shows what the server holds. With no read, the old value.
-      const held = await getAssistantSettings(id).catch(() => opened);
-      setSettings((now) => withSettings(now, held, still()));
+    } catch {
+      // `send` already put the reason and the server's value on the page.
     } finally {
       note(id, (now) => ({ busy: now.busy - 1 }));
     }
@@ -762,7 +799,7 @@ export function SettingsTab({
         <DigestSettingsDialog
           accountId={accountId}
           onClose={() => setDialog(null)}
-          onSaved={(next, changed) => setSettings((now) => withSettings(now, next, changed))}
+          send={(changed, request) => send(accountId, changed, request)}
         />
       )}
       {dialog === "writingstyle" && (

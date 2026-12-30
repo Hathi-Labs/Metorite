@@ -1464,3 +1464,13 @@ export function handledClaim(
     answer.capped.length === 0
   );
 }
+
+/** Ask where the item of a WhatsApp link is (WN-4). The rules of the answer
+ * are in `app/open/lib/openItem.ts`. */
+export function askOpenItem(item: string, ask: typeof fetch = fetch): Promise<Response> {
+  return ask("/api/shell/feed/open-item", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ item }),
+  });
+}

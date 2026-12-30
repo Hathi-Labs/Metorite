@@ -143,7 +143,7 @@ async def test_another_organization_never_reads_the_layout(db) -> None:
                  "tour_seen_at": None, "buddy_hello_at": None, "crm_start_closed_at": None, "openOn": None,
                  "guide": False, "module_runs": False, "skill_offer": False,
                  "chat_pin": False, "chat_topics": False, "chat_move": False,
-                 "chat_move_offer": False, "agent_lenses": False,
+                 "chat_move_offer": False, "new_chat_items": False, "agent_lenses": False,
                  "integrations_catalog": False, "app_home": False, "studio_code_first": False,
                  "studio_logo": False, "studio_file_upload": False,
                  "studio_screen_click_writes": False,

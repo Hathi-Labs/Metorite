@@ -440,7 +440,7 @@ export function askText(report: CompanyMapReport, leakKey: string, system?: Numb
   const figure = leakLines(leak, report, system)[0];
   const why = whyLine(leak);
   return [
-    `On the Company map, "${leak.label}" is ${figure} over the last 12 months (${report.date_from} to ${report.date_to}).`,
+    `In our sales flow, "${leak.label}" is ${figure} over the last 12 months (${report.date_from} to ${report.date_to}).`,
     why ?? "",
     `Look at these records in the CRM and tell me why they leak, and what to do first.`,
   ].filter(Boolean).join(" ");
