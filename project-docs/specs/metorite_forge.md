@@ -2456,7 +2456,8 @@ Each row of `agents` in the sync (§4.2) gets two optional keys.
 - **`account`:** the last ended job of this CLI on this machine hit a limit. The block ends at the reset time that the CLI named, and with no reset time after 15 minutes. A later job that ended well ends it at once. A job that a person stopped, or that failed for another cause, says nothing of the account. A reset time before the start of the job, or more than 8 days after its end, counts as no time.
 - **`sign_in`:** the CLI has a status command, and it gave no clear answer. A CLI with no status command sends `signed_in` `unknown` and no `blocked`. It sends `takes_tasks` `true` only after its proof of task 7331, so `unknown` alone does not block it.
 - **More than one holds.** The one word is the first step of a person: `sign_in`, then `account`, then `room`.
-- **The machine agrees with its report.** One function (`blockedOf`) gives the word and checks each order. An order that arrives while its CLI is blocked waits, as an order for a full machine does. It starts no job, and it gets no refusal.
+- **The machine agrees with its report for `account` and `room`.** One function (`heldBy`) gives both words, for the report and for the check of an order. An order that arrives then waits. It starts no job, and it gets no refusal.
+- **`sign_in` is in the report only.** With the flag on, the server holds the order. The machine itself starts it, as before. With the flag off, the server does not read `blocked`, and a slow status command would hold an order with no end. A limit behind an unclear sign-in still holds the order.
 - **An unknown word** in `blocked` is a 422, as for each closed word of the wire.
 - **The store.** Both keys go into the `agents` column of `agent_box_health`. No migration.
 - **Known limits.** The Foreman cannot read a limit from each kind of session. Then it sends no `blocked`, and the job ends with its own result. A folder that is no git project holds one job at a time, and the report does not say that it is busy. The order then waits, as today.
@@ -2601,7 +2602,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 ## Changelog
 
-- 2026-12-30. READY-1b (task 7330) is built: the Foreman sends `takes_tasks` and `blocked`, and it holds an order of a blocked CLI (§21.3). It merges only after READY-1a is on production.
+- 2026-12-30. READY-1b (task 7330) is built: the Foreman sends `takes_tasks` and `blocked`, and it holds an order for `account` and `room` (§21.3). It merges only after READY-1a is on production.
 - 2026-12-30. READY-1a (task 7330) is built and dark: the server half of §21. §21.7 holds three points that the build settled.
 - 2026-12-30. FORGE-READY (task 7330): §21, one readiness rule for the list, the press and the take. It ends the state `waits` of §19.1 behind the flag `FORGE_READY_ORGS`. No code.
 - 2026-12-28. FORGE-4c-2 (task 6139): §14.2 holds the card and the chat tool of K12. FORGE-10d (task 6939): the agent block finds a claimed run. FORGE-4c-1, FORGE-10c and CLI-4a read merged. The review of FORGE-4c-2 added the 24 hours, the ready machine and the way of the saved answer. It also set the text of the machine row and the pill.

@@ -237,7 +237,7 @@ With a runner token, `foreman watch` sends one report each minute, and the start
 - `foreman watch --off` starts nothing, and a stop from Metorite still arrives.
 - A folder that is no git project holds one job. An order for a busy folder, or for a machine with no room, waits and starts later. You do not press again.
 - Foreman looks every 5 minutes which agents are here and signed in.
-- Each report says for each agent if it can take a task here. It also says why the agent cannot start one more job now: `sign_in`, `account` or `room`. An order for such an agent waits.
+- Each report says for each agent if it can take a task here. It also says why the agent cannot start one more job now: `sign_in`, `account` or `room`. An order waits for `account` and for `room`.
 - `account` means that the last job of the agent hit a limit. The agent is free again at the reset time that it named, or after 15 minutes. To free it sooner, run one job with `foreman start`. A job that ends well frees it at once.
 - `foreman watch --status` shows the state of the sync and of the folders. `forge/forge.log` holds its lines, with no token.
 - With `remoteControl` on, **Open session** in Metorite reaches a job of the sync. The first token of this machine sends the link, after the agent claimed the task. A run that ends in its first minute can show no link.

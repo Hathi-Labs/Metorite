@@ -10,8 +10,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ADAPTERS, takesTasks } from '../src/adapters.mjs';
 import { BLOCKED, WIRE, bodyOf, checkStart, handleStart, journalFile, newForeman } from '../src/forge.mjs';
+import { listJobs } from '../src/jobs.mjs';
 import { NO_RESET_MS, RESET_MAX_MS, fullAccounts } from '../src/limits.mjs';
-import { WIN, sandbox } from './helpers.mjs';
+import { WIN, sandbox, until } from './helpers.mjs';
 
 const PROJECT = '0aaaaaaa-2222-4333-8444-555555555555';
 const NOW = Date.UTC(2026, 11, 30, 12);
@@ -160,13 +161,12 @@ machine('the one word is the first step of a person: sign_in, then account, then
 
 // ---- The machine agrees with its report ----
 
-machine('an order of a blocked CLI waits: no job, no journal file and no refusal', async (w) => {
+machine('an order of a CLI at its limit or on a full machine waits: no job, no journal file and no refusal', async (w) => {
   const cases = {
     account: { make: () => w.job('failed', { limit: 'x', reset: NOW + 60 * MIN }), row: cli('claude') },
-    sign_in: { make: () => {}, row: cli('claude', 'unknown') },
     room: { make: () => { process.env.FOREMAN_TEST_FREE_MB = '1'; }, row: cli('claude') },
   };
-  assert.deepEqual(Object.keys(cases).sort(), [...BLOCKED].sort());
+  assert.deepEqual(Object.keys(cases).sort(), BLOCKED.filter((x) => x !== 'sign_in').sort());
   for (const [word, c] of Object.entries(cases)) {
     w.forget();
     c.make();
@@ -182,6 +182,23 @@ machine('an order of a blocked CLI waits: no job, no journal file and no refusal
   }
   w.forget();
   assert.ok('folder' in checkStart(w.make(), order()), 'with no block, the order may start');
+});
+
+machine('an unclear sign-in is in the report only: an order that arrives starts, and a limit behind it still holds', async (w) => {
+  const f = w.make({ agents: [cli('claude', 'unknown')], sys: {} });
+  w.at(Date.now());
+  assert.equal(bodyOf(f, []).agents[0].blocked, 'sign_in');
+  const o = order();
+  assert.equal(await handleStart(f, o), 'started');
+  assert.equal(JSON.parse(fs.readFileSync(journalFile(o.start_id), 'utf8')).state, 'running');
+  await until(() => listJobs().length === 0, 30000);
+  // The report names the sign-in first, and the machine still holds the order for the limit.
+  w.forget(); w.at(NOW);
+  w.job('failed', { limit: 'x' });
+  assert.equal(bodyOf(f, []).agents[0].blocked, 'sign_in');
+  assert.deepEqual(checkStart(f, order()), { why: 'account' });
+  assert.equal(await handleStart(f, order()), 'held');
+  assert.equal(fs.readdirSync(path.join(w.home, 'jobs')).length, 1);
 });
 
 test('the check for an administrator runs once when its answer is sure, and at each sync when it could not run', async () => {

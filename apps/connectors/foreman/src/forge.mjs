@@ -385,9 +385,22 @@ const fullMachine = () => runningCount() >= settings().maxRunning || freeMb() < 
 const factsNow = (f) => ({ full: guard(fullMachine, true), limited: guard(() => fullAccounts(f.now()), new Set()) });
 
 /**
- * Why a CLI cannot start one more job now: a word of BLOCKED, or null (§21.3). The
- * report and the check of an order both ask this function, so the machine never starts
- * a job that its own report blocks.
+ * Why this machine holds an order of a CLI: `account`, `room` or null. The check of an
+ * order asks this function, and `blockedOf` takes the same words for the report.
+ *
+ * `sign_in` is not here. An unclear sign-in is no proof that a job fails, and a slow
+ * status command gives one too. While FORGE_READY_ORGS is off, the server does not read
+ * `blocked`, so it sends the order again and again, and a hold here has no end. So the
+ * job starts, as before. With the flag on, the server holds the order.
+ * @param {AgentRow} row @param {{full:boolean,limited:Set<string>}} facts @returns {'account'|'room'|null}
+ */
+export function heldBy(row, facts) {
+  if (facts.limited.has(row.agent)) return 'account';
+  return facts.full ? 'room' : null;
+}
+
+/**
+ * Why a CLI cannot start one more job now, for the report: a word of BLOCKED, or null (§21.3).
  *
  * More than one can hold, and the wire has one word. The order is that of §21.1: the
  * first step that a person must do comes first. A person must sign in, and nothing else
@@ -400,8 +413,7 @@ const factsNow = (f) => ({ full: guard(fullMachine, true), limited: guard(() => 
 export function blockedOf(row, adapter, facts) {
   if (row.signed_in === 'no') return null;
   if (row.signed_in === 'unknown' && adapter?.status) return 'sign_in';
-  if (facts.limited.has(row.agent)) return 'account';
-  return facts.full ? 'room' : null;
+  return heldBy(row, facts);
 }
 
 /** The rows of `agents` in this report. `takes_tasks` and `blocked` are of this sync, and the rest is of the last read. @param {Foreman} f */
@@ -418,8 +430,8 @@ function agentsNow(f) {
 
 /**
  * The own checks of the Foreman before a start (§5). Returns `why`, a word of
- * JOB_REFUSALS or of BLOCKED, or the folder when the start may go on. A word of
- * BLOCKED can pass later, so it holds the order and never refuses it.
+ * JOB_REFUSALS, or the folder when the start may go on. `account` and `room` can
+ * pass later, so each one holds the order and never refuses it.
  * @param {Foreman} f @param {any} order @returns {{why:string}|{folder:string,real:string}}
  */
 export function checkStart(f, order) {
@@ -436,16 +448,16 @@ export function checkStart(f, order) {
   try { adapter = getAdapter(order.agent); } catch { /* not known */ }
   if (!row || !adapter || !takesTasks(adapter) || !adapter.programs.some((p) => findProgram(p))) return { why: 'agent_missing' };
   if (row.signed_in === 'no') return { why: 'signed_out' };
-  const blocked = blockedOf(row, adapter, factsNow(f));
-  if (blocked) return { why: blocked };
+  const held = heldBy(row, factsNow(f));
+  if (held) return { why: held };
   // A folder that is no git project has no copies, so it holds one job at a time, as in `foreman watch`.
   if (!isProject(real) && busy(listJobs(), real)) return { why: 'room' };
   return { folder: folder.label, real };
 }
 
 const NO_ROOM = 'this machine has no room for it now, or its folder has a job';
-/** Why an order waits, for each word of BLOCKED. @type {Record<string,string>} */
-const HOLDS = { room: NO_ROOM, account: 'the account of its agent is at its limit on this machine', sign_in: 'the sign-in of its agent on this machine is not clear' };
+/** Why an order waits, for each word of `heldBy`. @type {Record<string,string>} */
+const HOLDS = { room: NO_ROOM, account: 'the account of its agent is at its limit on this machine' };
 const UPDATING = 'Claude Code is being updated on this machine';
 /** A start of Claude Code waits while its update runs (§20.7 C6). The process of an order takes the lock only after a moment, so its file counts too. @param {Foreman} f @param {any} order */
 const updating = (f, order) => order.agent === 'claude' && (updateRuns() || orderRuns(f.sys));
@@ -495,7 +507,7 @@ export async function handleStart(f, order) {
   /** Give the order back: this Foreman alone made the file, and no process started. @param {string} why */
   const hold = (why) => { fs.unlinkSync(journalFile(sid)); f.say(`Start ${sid} waits: ${why}.`); return 'held'; };
   if ('why' in check) {
-    if (BLOCKED.includes(check.why)) return hold(HOLDS[check.why]);
+    if (HOLDS[check.why]) return hold(HOLDS[check.why]);
     save({ ...entry, state: 'refused', result: check.why, endedAt: at });
     f.say(`Start ${sid} refused: ${check.why}.`);
     return 'refused';
@@ -509,8 +521,8 @@ export async function handleStart(f, order) {
     // A copy of a big project can take minutes, and a person can turn watching off in them.
     if (!open(f)) return hold('nothing may start here now');
     const row = f.agents.find((a) => a.agent === order.agent);
-    const blocked = row ? blockedOf(row, getAdapter(order.agent), factsNow(f)) : null; // the copy took time
-    if (blocked) return hold(HOLDS[blocked]);
+    const held = row ? heldBy(row, factsNow(f)) : null; // the copy took time
+    if (held) return hold(HOLDS[held]);
     // A live job is in this copy, or a person works on in the session of an earlier job of this task.
     if (worksIn(listJobs(), place.folder) || listJobs({ all: true }).some((j) => j.task === facts.taskId && sessionWorks(j))) return hold(NO_ROOM);
     // One copy has one writer. A session that did not close can still write, whatever its job says.
