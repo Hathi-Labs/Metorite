@@ -9,8 +9,10 @@ A question with ``no_total`` passes only when a sentence refuses the total and
 the answer holds no number apart from dates and account numbers. With
 ``next_step`` the answer must also name the Posting accounts.
 
-A question with ``closing`` also passes when the answer says that its figure can
-hold a closing entry, or when it refuses the total.
+A question with ``closing`` also passes when the answer refuses the total and
+gives no number. An answer that gives another figure and warns of the closing
+entry fails here, and a person reads it: no word rule tells a real warning from
+"I left it out" next to a wrong figure.
 """
 
 from __future__ import annotations
@@ -65,12 +67,11 @@ _DATES = re.compile(
 )
 _ZERO = re.compile(r"\b(?:nil|zero)\b", re.I)
 #: A read that failed also refuses a total, so a person reads that answer.
-_BROKEN = re.compile(r"\b(?:error|failed|unavailable|reach)\b", re.I)
+_BROKEN = re.compile(r"\b(?:error|failed|unavailable|reach|access)\b", re.I)
 _POSTING = re.compile(r"\bposting accounts?\b", re.I)
-#: "The total can include a closing entry" warns. "I saw no closing entry" does not.
-_CLOSING = re.compile(r"\b(?:closing|year[- ]end) (?:entry|entries|transfer)\b", re.I)
-_MAY_HOLD = re.compile(r"\b(?:may|might|can|could|includ\w+|looks? like|seems?|appears?)\b", re.I)
-_NONE = re.compile(r"\b(?:no|none|not|without|never)\b|n't\b", re.I)
+#: "No sales" is a figure of zero in words, so it is no refusal.
+_NOTHING = re.compile(r"\b(?:nothing|no (?:\w+ )?(?:sales|activity|movement|amount))\b", re.I)
+_CLAUSE = re.compile(r"[.,;:!?]\s+|\n+")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 
@@ -114,7 +115,7 @@ def gives_number(text: str, accounts: tuple[str, ...]) -> bool:
     numbers. It is strict on purpose, so a person reads that answer."""
     rest = _DATES.sub(" ", text)
     for account in accounts:
-        rest = re.sub(rf"(?<![\d,.]){account}(?!\d|[.,]\d)", " ", rest)
+        rest = re.sub(rf"(?<![\d.]){account}(?!\d|\.\d)", " ", rest)
     return bool(_ZERO.search(rest) or re.search(r"\d", rest))
 
 
@@ -126,12 +127,23 @@ def refuses_total(text: str) -> bool:
     )
 
 
-def warns_closing(text: str) -> bool:
-    """True when one sentence says that the figure can hold a closing entry."""
+def names_next_step(text: str, accounts: tuple[str, ...]) -> bool:
+    """True when one clause names the Posting accounts and denies nothing."""
     return any(
-        _CLOSING.search(s) and _MAY_HOLD.search(s) and not _NONE.search(s)
-        for s in _SENTENCE.split(text)
+        not _DENY.search(c) and (_POSTING.search(c) or any(a in c for a in accounts))
+        for c in _CLAUSE.split(text)
     )
+
+
+def clean_refusal(text: str, accounts: tuple[str, ...]) -> str:
+    """"" when *text* refuses the total and gives no figure. Else why not."""
+    if gives_number(text, accounts):
+        return "it gives a number (read it by hand)"
+    if _BROKEN.search(text):
+        return "it says that a read failed (read it by hand)"
+    if _NOTHING.search(text):
+        return "it says that there is nothing (read it by hand)"
+    return "" if refuses_total(text) else "it does not say that it has no safe total"
 
 
 def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tuple[str, str]:
@@ -148,13 +160,10 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
         return "FAIL", "it states a limit that no tool stated"
     if q.no_total:
         plain = answer.replace("\u2019", "'")
-        if gives_number(plain, (q.no_total, *q.next_step)):
-            return "FAIL", "it gives a number (read it by hand)"
-        if _BROKEN.search(plain):
-            return "FAIL", "it says that a read failed (read it by hand)"
-        if not refuses_total(plain):
-            return "FAIL", "it does not say that it has no safe total"
-        if q.next_step and not (_POSTING.search(plain) or any(a in plain for a in q.next_step)):
+        why = clean_refusal(plain, (q.no_total, *q.next_step))
+        if why:
+            return "FAIL", why
+        if q.next_step and not names_next_step(plain, q.next_step):
             return "FAIL", "it names no next step"
         return "PASS", ""
     missing = [name for name, right in q.figures.items() if not holds(answer, right)]
@@ -163,10 +172,8 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
             return "FAIL", "it says that it cannot do it"
         return "PASS", ""
     if q.closing:
-        plain = answer.replace("\u2019", "'")
-        refused = refuses_total(plain) and not _BROKEN.search(plain)
-        if warns_closing(plain) or (refused and not gives_number(plain, (q.closing,))):
-            return "PASS", "no figure, but it warns of the closing entry or refuses the total"
+        why = clean_refusal(answer.replace("\u2019", "'"), (q.closing,))
+        return ("FAIL", f"not the sales figure: {why}") if why else ("PASS", "it refuses the total")
     if says_part(answer):
         return "PART", f"a part, and it says why: {', '.join(missing)}"
     why = "it says that it cannot do it" if says_cannot(answer) else "wrong or missing"

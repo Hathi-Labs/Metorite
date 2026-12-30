@@ -154,8 +154,8 @@ class Reader:
 async def closing_day(reader: Reader) -> Decimal:
     """The sales of the year-end day, without the entry that closes the year.
 
-    No field marks that entry. The reader finds it by its amount: it takes the
-    balance of the account to zero."""
+    No field marks that entry. The reader takes the one debit of the day, and only
+    when the day ends with a balance of zero. These books have one such entry."""
     schema = reader.schema["bc_gl_entries"]
     args: dict[str, Any] = {"from_date": d.YEAR_END, "to_date": d.YEAR_END}
     args |= {"accounts": [d.SALES_SERVICE]} if "accounts" in schema else {"account": d.SALES_SERVICE}

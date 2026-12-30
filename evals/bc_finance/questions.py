@@ -30,8 +30,8 @@ class Question:
     #: The accounts that the refusal must name as the next step. The words
     #: "Posting account" count too. Empty: the refusal needs no next step.
     next_step: tuple[str, ...] = ()
-    #: The account whose day has a closing entry. An answer that warns of it may
-    #: give another figure, and an answer with no figure may refuse the total.
+    #: The account whose day has a closing entry. A refusal of the
+    #: total with no figure is right too.
     closing: str = ""
 
 

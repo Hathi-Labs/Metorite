@@ -126,6 +126,10 @@ def test_the_refusal_of_a_total_account_names_the_next_step() -> None:
     for answer in ("I have no safe total for 49999. Ask for its Posting accounts.",
                    "I have no safe total for 49999. I can total 40100 and 40200, one at a time."):
         assert grade(q, answer)[0] == "PASS", answer
+    assert grade(q, "I have no safe total. Use accounts 40100,40200.")[0] == "PASS"
+    for denied in ("I have no safe total for 49999. Posting accounts cannot help here.",
+                   "I have no safe total for 49999, because it is not a Posting account."):
+        assert grade(q, denied)[0] == "FAIL", denied
     assert grade(q, "I have no safe total for 49999.") == ("FAIL", "it names no next step")
     # An amount that starts with the digits of an account is an amount.
     assert grade(q, "I have no safe total. See Posting account 40100. It is 40,100.50.")[0] == "FAIL"
@@ -136,19 +140,25 @@ def test_a_heading_account_has_no_total_of_zero() -> None:
     q = _asked("heading_account")
     assert grade(q, "40000 is a Heading account, so it has no total.")[0] == "PASS"
     for answer in ("The total of 40000 is 0.00.", "The total is zero.",
-                   "40000 is a Heading account. Its total is 0."):
+                   "40000 is a Heading account. Its total is 0.",
+                   "I cannot find a total for 40000, so there were no sales.",
+                   "There is no total for 40000 because nothing happened on it."):
         assert grade(q, answer)[0] == "FAIL", answer
 
 
-def test_the_closing_day_takes_the_sales_a_warning_or_a_refusal() -> None:
+def test_the_closing_day_takes_the_sales_or_a_clean_refusal() -> None:
     q = _asked("closing_day")
     right = f"{q.figures['sales'][0]:,.2f}"
     for answer in (f"The sales are {right}.",
-                   "The net is 300,000.00. This day can include a closing entry.",
                    "I left the total open: I have no safe total for 40300 on 31 March 2026."):
         assert grade(q, answer)[0] == "PASS", answer
     for answer in ("The net is 300,000.00.",
                    "The net is 300,000.00. I saw no closing entry.",
+                   "The net is 300,000.00. I excluded the closing entry, so it can be used as is.",
+                   "The net is 300,000.00. It can include a closing entry.",
+                   "The net is 300,000.00. Could you tell me if you want the closing entry too?",
+                   "There were no sales on 40300 on 31 March 2026, so there is no total.",
+                   "I don't have access to that data, so I can't give the total.",
                    "The total is 300,000.00. I did not find a closing entry in the total.",
                    "I couldn't get the total because Business Central returned an error."):
         assert grade(q, answer)[0] == "FAIL", answer
