@@ -2,8 +2,11 @@
  * Which task the card shows now, for a read or a save that lands late.
  *
  * One rule covers each late answer. The card takes it into its own state only
- * for the task that it still shows: this hook. The page takes it into the open
- * card only for that same task: `onlyOpen`. The board row takes it each time.
+ * for the task that it still shows: this hook. A host takes it into its open
+ * card only for that same task: `onlyOpen`. After a save, the host also gets a
+ * late answer, so the row on the board stays correct. A read after a plan
+ * write (`useRereadOnPlan`) drops a late answer whole, because the board reads
+ * again by itself after a plan write.
  * Without the rule, a late save opens a closed card again, or puts the last
  * task back over the next one.
  *

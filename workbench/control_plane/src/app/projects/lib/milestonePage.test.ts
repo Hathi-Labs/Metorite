@@ -382,6 +382,21 @@ describe("one rule for a late answer", () => {
   const read = (...file: string[]) =>
     readFileSync(join(__dirname, "..", ...file), "utf-8").replace(/\r/g, "");
 
+  it("is the guard of the My Day peek, which keeps its task above the card", () => {
+    const peek = readFileSync(
+      join(__dirname, "..", "..", "..", "lib", "shell", "MyDayPeekPanel.tsx"),
+      "utf-8",
+    );
+    expect(peek).toContain("loaded.setTask(onlyOpen(fresh))");
+  });
+
+  it("asks for no roll-up after a type change while the flag is off", () => {
+    // With the flag off the server labels the type "Epic", so this is false.
+    expect(read("components", "TaskBody.tsx")).toContain(
+      "typeIsEpic: Boolean(newType?.is_epic) && (milestones || flagFromTypes(taskTypes) === true),",
+    );
+  });
+
   it("is the guard of the page, and the guard of the card", () => {
     expect(read("page.tsx")).toContain("setOpenTask(onlyOpen(fresh))");
     expect(read("components", "useRereadOnPlan.ts")).toContain("useShownTask(taskId)");
