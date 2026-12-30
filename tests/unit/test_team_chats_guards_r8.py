@@ -27,7 +27,8 @@ org B (the world of ``test_chat_pin_r8.py``). What it proves:
 6. the owner still deletes the chat;
 7. with the org out of ``TEAM_CHATS_ORGS``, a run reads no column. A chat that
    was marked before stays closed for a share, for the save on close, for the
-   search and for ``query_history``.
+   search and for ``query_history``;
+8. such a chat moves no file to ``agent-data/`` (FILES-3c, task 6785).
 
 Mutations, each red here (R7): drop ``refuse_share`` from a door (2); drop the
 check from ``routes/memory.py``, or read no row as clear there (1); drop the
@@ -35,7 +36,8 @@ predicate from ``chat_search`` (1); drop ``_LOCK_SQL`` from ``mark_chat`` (3) or
 make ``refuse_share`` a plain read (3); drop ``SOLO_ROOM_SQL`` or the member from
 ``_WHO_SQL`` (4); run ``before_commit`` after the commit (4); drop the predicate
 from ``history_tools``, or its ``:here`` (5); lock with ``FOR UPDATE`` (the insert
-of a message then waits).
+of a message then waits); drop ``_refuse_team_chat_promote`` from the promote, or
+ask it before the bytes are read (8).
 """
 
 from __future__ import annotations
@@ -775,3 +777,129 @@ async def test_7_a_chat_that_was_marked_stays_closed(db, mem0, monkeypatch) -> N
         _used(db, sid)
         assert await asyncio.to_thread(_history, db.org_a, _ALICE, thread_id=sid) == "[]"
     assert mem0.seen == []
+
+
+# ── 8. Promote (FILES-3c, §7.15.7 item 13) ──────────────────────────────────
+
+
+@pytest.fixture
+def promote(db, tmp_path, monkeypatch):  # noqa: F811
+    """The route, on the working dir that a run of the assistant has. The
+    answer is the status and the detail, or 200 and the path."""
+    from types import SimpleNamespace
+
+    from acb_common import get_settings
+    from acb_skills.agent_paths import agent_state_dir, tenant_instance, thread_slug
+    from gateway.routes import agent as agent_routes
+    from gateway.routes import workspace
+
+    monkeypatch.setattr(get_settings(), "agents_clone_dir", str(tmp_path / "agents"))
+    clone = tmp_path / "agents" / "repos" / "orchestrator"
+    clone.mkdir(parents=True)
+    (clone / "config.json").write_text('{"name": "x"}', encoding="utf-8")
+    monkeypatch.setattr(agent_routes, "_AGENT_REGISTRY", [{"name": "orchestrator"}])
+    monkeypatch.setattr(agent_routes, "_load_dynamic_agents", lambda: [])
+    sid = _chat(db, org=db.org_a, owner=_ALICE)
+    root = agent_state_dir("orchestrator", tenant_instance(db.org_a))
+    # The folder of the org can hold a file of another test of this module.
+    rel, moved = f"inputs/{thread_slug(sid)}/{sid}.pdf", f"agent-data/{sid}.pdf"
+    (root / rel).parent.mkdir(parents=True)
+    (root / rel).write_bytes(b"%PDF-1.7 of a group")
+
+    async def ask() -> tuple[int, str]:
+        try:
+            out = await workspace.promote_input_to_agent_data(
+                sid, workspace.PromoteRequest(path=rel), _user=_user(_ALICE, db.org_a))
+        except HTTPException as exc:
+            return exc.status_code, exc.detail
+        return 200, out.path
+
+    def where() -> tuple[bool, bool]:
+        """The file is in ``inputs/``, and it is in ``agent-data/``."""
+        return (root / rel).is_file(), (root / moved).exists()
+
+    yield SimpleNamespace(sid=sid, ask=ask, where=where, moved=moved)
+
+
+@pytest.mark.parametrize("orgs", ["*", ""])
+async def test_8_a_team_chat_moves_no_file_to_agent_data(
+        db, promote, monkeypatch, orgs) -> None:  # noqa: F811
+    """With the org off the flag too: a file that was saved stays, and so does
+    the mark."""
+    from acb_common import get_settings
+    from gateway.routes.workspace import PROMOTE_TEAM_CHAT
+
+    async with tenant_engine_scope(_app_dsn(db)):
+        assert await _read_team_chat(db, promote.sid) == "ok"
+        monkeypatch.setattr(get_settings(), "team_chats_orgs", orgs, raising=False)
+        assert await promote.ask() == (409, PROMOTE_TEAM_CHAT)
+    assert promote.where() == (True, False)
+
+
+async def test_8_the_state_is_read_after_the_bytes(db, promote, monkeypatch) -> None:  # noqa: F811
+    """The save of a group file can come between the first check of a promote and
+    its read. The chat is marked before that save, so a later check sees it."""
+    from acb_skills import safe_open
+
+    real = safe_open.read_bytes
+
+    def late(*args: Any, **kw: Any) -> bytes:
+        _used(db, promote.sid)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(safe_open, "read_bytes", late)
+    async with tenant_engine_scope(_app_dsn(db)):
+        assert (await promote.ask())[0] == 409
+    assert promote.where() == (True, False)
+
+
+async def test_8_a_chat_that_nobody_could_check_moves_nothing(
+        db, promote, monkeypatch) -> None:  # noqa: F811
+    from gateway import team_chat_mark
+    from gateway.routes.workspace import PROMOTE_NOT_CHECKED
+
+    @contextlib.asynccontextmanager
+    async def _broken(_org: str | None = None):
+        raise RuntimeError("no database")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(team_chat_mark, "tenant_session", _broken)
+    async with tenant_engine_scope(_app_dsn(db)):
+        assert await promote.ask() == (503, PROMOTE_NOT_CHECKED)
+    assert promote.where() == (True, False)
+
+
+async def test_8_another_chat_moves_its_file_as_before(db, promote) -> None:  # noqa: F811
+    async with tenant_engine_scope(_app_dsn(db)):
+        assert await promote.ask() == (200, promote.moved)
+    assert promote.where() == (False, True)
+
+
+async def test_8_a_chat_that_a_delete_took_moves_nothing(
+        db, promote, monkeypatch) -> None:  # noqa: F811
+    """The delete lands after the read of the bytes. The chat can have read a
+    team chat, and nobody can say it now. Mutation: let GONE pass -> red."""
+    from gateway import team_chat_mark
+
+    async def _gone(_org: Any, _sid: Any) -> str:
+        return team_chat_mark.GONE
+
+    monkeypatch.setattr(team_chat_mark, "chat_state", _gone)
+    async with tenant_engine_scope(_app_dsn(db)):
+        assert (await promote.ask())[0] == 404
+    assert promote.where()[1] is False
+
+
+def test_8_the_panel_and_the_chat_show_the_sentence() -> None:
+    """The panel throws the ``detail`` of the body. The chat tool passes it on
+    only as one printable line under the cap."""
+    from acb_skills import chat_pin_tools, chat_workspace_tools
+    from gateway.routes.workspace import PROMOTE_TEAM_CHAT
+
+    body = {"detail": PROMOTE_TEAM_CHAT}
+    assert chat_pin_tools._detail(body) == PROMOTE_TEAM_CHAT
+    assert PROMOTE_TEAM_CHAT in chat_workspace_tools._failed(409, body)
+    ui = _ROOT / "workbench" / "control_plane" / "src"
+    panel = (ui / "components" / "ArtifactSidebar.tsx").read_text(encoding="utf-8")
+    assert "throw new Error(b.detail ?? `HTTP ${res.status}`);" in panel
+    assert "alert(`Promote failed: ${err instanceof Error ? err.message : String(err)}`);" in panel

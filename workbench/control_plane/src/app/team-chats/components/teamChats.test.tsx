@@ -206,6 +206,18 @@ describe("a shorter time to keep", () => {
   });
 });
 
+describe("the copies of files that a person saved (FILES-3c, D275 point 3)", () => {
+  it("both erase confirms show the words that name them", () => {
+    const dialog = read("GroupDialogs.tsx");
+    const [keep, remove] = [
+      dialog.slice(dialog.indexOf("function KeepDialog"), dialog.indexOf("function RemoveDialog")),
+      dialog.slice(dialog.indexOf("function RemoveDialog")),
+    ];
+    expect(keep).toMatch(/<ConfirmDialog[\s\S]*body=\{erases\}/);
+    expect(remove).toMatch(/<ConfirmDialog[\s\S]*body=\{removeWords\(chat\.message_count\)\}/);
+  });
+});
+
 describe("the cost of What happened (TC-L5, task 6165)", () => {
   it("the details step says that Mira reads the messages and that it uses AI credits", () => {
     expect(CREDITS_LINE).toBe(
