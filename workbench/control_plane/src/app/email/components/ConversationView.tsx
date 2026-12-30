@@ -27,7 +27,7 @@ import { draftRecipients, ownAddresses, replyRecipients } from "../lib/mailbox";
 import { TaskCaptureModal, type CommitmentContext } from "./TaskCaptureModal";
 import { ContactTrigger, RecipientSummary } from "./ContactCard";
 import {
-  FILES_TOO_LARGE, autosaveWait, createAutosave, failedSaveStatus, holdPick, pickProblem,
+  FILES_MAX_LABEL, FILES_TOO_LARGE, autosaveWait, createAutosave, failedSaveStatus, holdPick, pickProblem,
   sendsFilesDirect,
   DRAFT_HOLDS_REMOVED_FILE, filesForSave, filesSaved, type DraftFiles,
   isForwardSubject, saveFailureText, sendFailureText, type DraftStatus,
@@ -972,7 +972,7 @@ export function DraftCard({
         <AiButton active={aiOpen} onClick={() => setAiOpen((v) => !v)} />
         <label
           className="flex items-center px-2 py-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer"
-          title="Attach files from this computer (7.5 MB in all)"
+          title={`Attach files from this computer (${FILES_MAX_LABEL} in all)`}
         >
           <AppIcon name="Paperclip" size={13} />
           <input

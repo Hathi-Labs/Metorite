@@ -12,6 +12,11 @@ so each case is a table row. The routes run in ``test_forge_ready_r8.py``.
 * P3. ``P`` compares the key of a CLI with a name. ``test_no_decision_reads_the_key_of_a_cli``.
 * P4. ``A`` sorts two rows of one name by the use alone.
   ``test_a_ready_machine_is_never_behind_a_row_with_its_name``.
+* P5. ``A`` :func:`_left_of` ignores ``_covered``.
+  ``test_the_token_of_a_machine_that_works_is_no_place``.
+* P6. ``P`` :func:`place_ready` never sets ``other``.
+  ``test_a_named_cli_that_takes_no_task_has_its_own_words``.
+* P7. ``A`` :func:`_left_of` ignores ``checked``. ``test_a_failed_read_blames_no_machine``.
 """
 
 from __future__ import annotations
@@ -110,6 +115,39 @@ class TestTheRule:
         assert ask(*rows, wanted="b") == Verdict("account", about="b")
         assert ask(*rows, wanted="c").code == "agent_missing"
 
+    def test_a_named_cli_that_takes_no_task_has_its_own_words(self) -> None:
+        """§21.2. "No coding tool" is false while another one takes tasks, also
+        when that one is blocked or signed out."""
+        out = cli("gemini", takes_tasks=False)
+        for rows in ((out, cli()), (cli(),), (out, cli(blocked="room")),
+                     (out, cli(signed_in="no"))):
+            got = ask(*rows, wanted="gemini")
+            assert got == Verdict("agent_missing", about="gemini", other=True), rows
+            left = rule.words(got.code or "", "vps", cli=got.about, other=got.other)
+            assert left == {
+                "code": "agent_missing", "text": "Gemini CLI on vps cannot take a task.",
+                "step": "Start it with another tool, or use another machine."}
+        for rows in ((out,), (out, cli(takes_tasks=False)), ()):
+            assert ask(*rows, wanted="gemini").other is False, rows
+        # A start that names none, and each other code, keep the table.
+        assert not any(ask(*rows, wanted=w).other for rows in _table()
+                       for w in (None, "claude")
+                       if w is None or ask(*rows, wanted=w).code != "agent_missing")
+
+    def test_no_start_and_no_order_reads_not_checked(self) -> None:
+        """§21.2. The code is of the list only, so the ``reason`` of an order
+        never holds it, and a machine cannot send it."""
+        codes = {ask(*rows, wanted=w, **over).code for rows in _table()
+                 for w in (None, "claude") for over in (
+                     {}, {"projects": (P2,)}, {"silent": True}, {"foreman": False},
+                     {"starts": False}, {"clis": None}, {"clis": ()})}
+        assert codes == set(rule._WORDS) - {
+            rule.NOT_CHECKED, rule.ARCHIVED, rule.NOT_YOUR_MACHINE, rule.SIGN_IN} | {None}
+        assert rule.NOT_CHECKED not in rule.BLOCKED_WORDS
+        for module in (agent_run_starts, foreman_sync, box_health):
+            text = Path(module.__file__ or "").read_text(encoding="utf-8")
+            assert "NOT_CHECKED" not in text and '"not_checked"' not in text
+
     def test_one_new_row_makes_a_new_program(self) -> None:
         """§21.4. The row with no key then counts as false."""
         assert ask(cli("a", takes_tasks=None), cli("b")).cli == "b"
@@ -136,7 +174,8 @@ def test_no_decision_reads_the_key_of_a_cli() -> None:
         for wanted in (None, "claude", "codex"):
             real = ask(*rows, wanted=wanted)
             other = ask(*map(under, rows), wanted=renamed[wanted])
-            assert other == Verdict(real.code, renamed[real.cli], renamed[real.about]), rows
+            assert other == Verdict(
+                real.code, renamed[real.cli], renamed[real.about], real.other), rows
 
     tree = ast.parse(Path(rule.__file__).read_text(encoding="utf-8"))
     table = next(n for n in tree.body if isinstance(n, ast.Assign)
@@ -157,8 +196,8 @@ class TestTheWords:
         """Y14."""
         bad = re.compile(r"\b(forge|foreman|lane|seat|run|job|runner|order)s?\b", re.I)
         assert bad.search("Two jobs run at the Foreman.")
-        for code in rule._WORDS:
-            left = rule.words(code, "aroh-dev-1", cli="codex", since="29 Dec")
+        for code, other in [*((c, False) for c in rule._WORDS), (rule.AGENT_MISSING, True)]:
+            left = rule.words(code, "aroh-dev-1", cli="codex", since="29 Dec", other=other)
             for text in (left["text"], left["step"] or ""):
                 assert not bad.search(text) and "{" not in text and "None" not in text, code
 
@@ -167,10 +206,12 @@ class TestTheWords:
         spec = (Path(__file__).resolve().parents[2]
                 / "project-docs/specs/metorite_forge.md").read_text(encoding="utf-8")
         part = spec.split("### 21.2 ")[1].split("### 21.3 ")[0]
-        rows = re.findall(r'^\| `(\w+)` \| "([^"]+)" \| "([^"]+)" \|$', part, re.M)
-        assert {code for code, *_ in rows} == set(rule._WORDS) - {rule.ARCHIVED}
-        for code, sentence, step in rows:
-            assert rule.words(code, "aroh-dev-1", cli="codex", since="29 Dec") == {
+        rows = re.findall(r'^\| `(\w+)`(, [^|]+)? \| "([^"]+)" \| "([^"]+)" \|$', part, re.M)
+        assert sorted((code, bool(when)) for code, when, *_ in rows) == sorted(
+            [*((c, False) for c in rule._WORDS if c != rule.ARCHIVED), (rule.AGENT_MISSING, True)])
+        for code, when, sentence, step in rows:
+            assert rule.words(code, "aroh-dev-1", cli="codex", since="29 Dec",
+                              other=bool(when)) == {
                 "code": code, "text": sentence, "step": step}
 
     def test_a_cli_with_no_display_name_shows_its_key(self) -> None:
@@ -261,6 +302,42 @@ class TestTheList:
         assert (left(got["a"]), got["a"]["state"]) == ("offline", "asleep")
         assert got["a"]["left"]["text"] == "vj-pc does not answer since 7 Dec."
         assert left(got["x"]) == "no_foreman"
+
+    @pytest.mark.parametrize("pair", ["name", "claim"])
+    def test_the_token_of_a_machine_that_works_is_no_place(self, pair) -> None:
+        """§21.5. The machine is set up, so the token never reads
+        ``no_foreman``. A token that two machines share is the same."""
+        name = "vj-pc" if pair == "name" else "my agents"
+        rows = [box("a", name, ago(minutes=1)), box("s", "vj-pc", ago(minutes=1), scopes=RUNNER)]
+        one = seat(agents=frozenset({"a"} if pair == "claim" else ()))
+        got = places(rows, {"s": one})
+        assert (got["a"]["same_as"], got["a"]["offer"]) == ("s", False)
+        assert (left(got["a"]), got["a"]["state"], left(got["s"])) == (
+            "not_a_place", "not_ready", None)
+        if pair == "claim":
+            rows.append(box("t", "vps", ago(minutes=1), scopes=RUNNER))
+            got = places(rows, {"s": one, "t": one})
+            assert "same_as" not in got["a"] and left(got["a"]) == "not_a_place"
+
+    def test_a_failed_read_blames_no_machine(self) -> None:
+        """§21.5. What nobody read is not "not set up". A known fact stays."""
+        rows = [box("s", "vj-pc", ago(minutes=1), scopes=RUNNER), box("a", "vj-pc", ago(minutes=1)),
+                box("b", "vps", ago(minutes=1)), Row("e")]
+        def codes(seats: dict[str, ap.SeatUse], target: Target) -> dict[str, Any]:
+            got = ap.make_places(rows, {}, NOW, grouped=True, seats=seats, ready=target,
+                                 checked=False)
+            assert got["b"]["state"] == "not_ready"
+            return {i: left(p) for i, p in got.items()}
+
+        assert codes({}, Target((P1,))) == {
+            "s": "not_checked", "a": "not_checked", "b": "not_checked", "e": "not_a_place"}
+        assert codes({"s": seat()}, Target((P1,))) == {
+            "s": None, "a": "not_a_place", "b": "not_checked", "e": "not_a_place"}
+        assert set(codes({}, Target((P1,), archived=True)).values()) == {"archived"}
+        # With the flag off, the failed read changes no key and no word.
+        off = {"grouped": True, "seats": {}}
+        assert ap.make_places(rows, {}, NOW, checked=False, **off) == (
+            ap.make_places(rows, {}, NOW, **off))
 
     @pytest.mark.parametrize("other", ["editor", "machine"])
     def test_a_ready_machine_is_never_behind_a_row_with_its_name(self, other) -> None:

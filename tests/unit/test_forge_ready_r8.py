@@ -29,6 +29,8 @@ is ``routes/projects/agent_runs.py`` and ``B`` is ``routes/box_health.py``.
 * R6. ``B`` ``_agent_sign_ins`` drops ``blocked``. The first test.
 * R7. ``S`` :func:`_silent_target` ignores the flag.
   ``test_a_restart_on_another_machine_passes_the_rule``.
+* R9. ``agent_access._seats_of`` says that a failed read is a good one.
+  ``test_a_failed_read_makes_nothing_ready``.
 * R8. The routes read ``task_id`` with the flag off.
   ``test_with_the_flag_off_nothing_changes``.
 """
@@ -101,6 +103,8 @@ TABLE: list[tuple[str, dict[str, Any], str | None, str | None]] = [
     ("the named cli is ready", {"agents": [cli(blocked="account"), CODEX]}, "codex", None),
     ("the named cli is blocked", {"agents": [cli(blocked="account"), CODEX]}, "claude", "account"),
     ("the named cli is not there", {"agents": [CODEX]}, "claude", "agent_missing"),
+    ("the named cli takes no task", {"agents": [cli(takes_tasks=False), CODEX]}, "claude",
+     "agent_missing"),
 ]
 
 
@@ -203,6 +207,10 @@ class TestOneRule:
             if wanted is None:
                 assert (detail["message"], detail["step"]) == (
                     place["left"]["text"], place["left"]["step"])
+            elif code == "agent_missing":
+                assert (detail["message"], detail["step"]) == (
+                    "Claude Code on vj-pc cannot take a task.",
+                    "Start it with another tool, or use another machine.")
 
     async def test_the_take_gives_the_cli_that_passes(self, ready) -> None:
         """Task 7041 point 1. The first signed-in CLI has no way to Metorite."""
@@ -276,6 +284,22 @@ class TestOneRule:
         assert left_of((await listed(ws))[token]) == "no_foreman"
         refused(await press(ws, task, "box_a_projects"), "no_foreman")
         assert rows(ws) == (0, 0)
+
+    async def test_the_token_of_a_machine_that_works(self, ready) -> None:
+        """§21.5. The machine is ready, and its agent token is no place. It
+        never reads "is not set up to start agents"."""
+        ws, token = ready, ready.c["box_a_projects"]
+        await _silent_job(ws)  # its claim pairs the token with the machine
+        await sync(ws, **facts(ws))
+        before, task = rows(ws), _task(ws)
+        places = await listed(ws, f"?task_id={task}")
+        assert places[token]["same_as"] == ws.c["seat_a"]
+        assert left_of(places[ws.c["seat_a"]]) is None
+        assert left_of(places[token]) == "not_a_place"
+        for door in ("agent-runs", "starts"):
+            detail = refused(await press(ws, task, "box_a_projects", door=door), "not_a_place")
+            assert detail["message"] == places[token]["left"]["text"]
+        assert rows(ws) == before
 
     async def test_condition_5_in_the_three_places(self, ready) -> None:
         """Y1 and Y2. A task that the member cannot see, and an archived one.
@@ -431,7 +455,13 @@ class TestTheScopeOfTheList:
         await sync(ready, **facts(ready))
         monkeypatch.setattr(box_health, "own_seats", boom)
         places = await listed(ready, f"?task_id={_task(ready)}")
-        assert len(places) >= 4 and not any(p["ready"] for p in places.values())
+        assert {seat: left_of(places[ready.c[seat]]) for seat in (
+            "seat_a", "seat_a_two", "box_a_projects", "oauth_a")} == {
+            "seat_a": "not_checked", "seat_a_two": "not_checked",
+            "box_a_projects": "not_checked", "oauth_a": "not_a_place"}
+        assert places[ready.c["seat_a"]]["left"] == {
+            "code": "not_checked", "text": "Metorite cannot check vj-pc now.",
+            "step": "Try again in a minute."}
 
 
 @_DB_GATE

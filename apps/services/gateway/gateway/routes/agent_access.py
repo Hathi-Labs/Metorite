@@ -1126,7 +1126,7 @@ async def _places_of(
     from the rows alone. FORGE-8c: with *forge* (``FORGE_ORGS``), it reads the
     own machines that run the Foreman too (:func:`_seats_of`). FORGE-READY:
     *ready* is the work that the caller asks for. When the read of the machines
-    fails, no place is ready."""
+    fails, no place is ready, and each machine says that nobody can check it."""
     from gateway.routes.projects import agent_runs
 
     uses: dict[str, list[agent_places.RunUse]] = {}
@@ -1141,27 +1141,28 @@ async def _places_of(
             uses.setdefault(str(r.connection_id), []).append(agent_places.RunUse(
                 host=agent_oauth.host_shown(r.agent_host), kind=r.agent_host_kind,
                 newest=r.newest))
-    seats = await _seats_of(rows, email, now) if forge else None
+    seats, checked = await _seats_of(rows, email, now) if forge else (None, True)
     return agent_places.make_places(rows, uses, now, grouped=grouped, seats=seats,
-                                    ready=ready)
+                                    ready=ready, checked=checked)
 
 
 async def _seats_of(
     rows: list[agent_tokens.ConnectionRow], email: str, now: datetime,
-) -> dict[str, agent_places.SeatUse]:
+) -> tuple[dict[str, agent_places.SeatUse], bool]:
     """FORGE-8c (``metorite_forge.md`` §11.4). The machines of *rows* that
     reported a Foreman. *rows* are the live connections of the member of the
     session, and each read names the member again. A read that fails gives
-    less, so the list still answers."""
+    less, so the list still answers. The second value is then false."""
     runners = [r.id for r in rows
                if r.credential == "box" and agent_oauth.BOX_RUNNER in r.scopes]
     if not runners:
-        return {}
+        return {}, True
     from gateway.routes import box_health
     from gateway.routes.projects import agent_run_starts
 
     seen: dict[str, box_health.OwnSeat] = {}
     agents: dict[str, frozenset[str]] = {}
+    checked = True
     try:
         seen = await box_health.own_seats(email, runners)
         boxes = [r.id for r in rows if r.credential == "box" and r.id not in seen]
@@ -1170,7 +1171,8 @@ async def _seats_of(
                 email, list(seen), boxes, now - agent_places.RUN_WINDOW)
     except Exception as exc:
         _log.warning("agent_access.seats_read_failed", error=type(exc).__name__)
-    return agent_run_starts.seat_uses(seen, agents)
+        checked = False
+    return agent_run_starts.seat_uses(seen, agents), checked
 
 
 async def _cloud_places_of(email: str) -> list[dict[str, Any]]:

@@ -37,6 +37,9 @@ FOREMAN_OLD, AGENT_MISSING, SIGNED_OUT = "foreman_old", "agent_missing", "signed
 NO_FOLDER = "no_folder"
 ROOM, ACCOUNT, SIGN_IN = "room", "account", "sign_in"
 NOT_YOUR_MACHINE, ARCHIVED = "not_your_machine", "archived"
+#: The list could not read the machines (§21.5). Only ``agent_places`` gives
+#: it. :func:`place_ready` never does, so no start and no order holds it.
+NOT_CHECKED = "not_checked"
 
 #: The words that a machine may send in ``blocked`` of a CLI (§21.3).
 BLOCKED_WORDS: tuple[str, ...] = (ROOM, ACCOUNT, SIGN_IN)
@@ -68,7 +71,13 @@ _WORDS: dict[str, tuple[str, str | None]] = {
                   "Pick a machine that is ready."),
     NOT_YOUR_MACHINE: ("You have no login on this machine.", "Pick a machine that is ready."),
     ARCHIVED: (ARCHIVED_PROJECT_REFUSAL, None),
+    NOT_CHECKED: (branded("Metorite cannot check {machine} now."), "Try again in a minute."),
 }
+
+#: :data:`AGENT_MISSING` for a start that names a CLI, on a machine where
+#: another CLI takes tasks. The sentence of the table is then false.
+_OTHER_CLI_WORDS = ("{cli} on {machine} cannot take a task.",
+                    "Start it with another tool, or use another machine.")
 
 
 def pick_agent(wanted: str | None, agents: Sequence[Mapping[str, Any]]) -> tuple[str | None, str]:
@@ -105,11 +114,13 @@ class Machine:
 @dataclass(frozen=True)
 class Verdict:
     """*code* is ``None`` for a ready place, and *cli* is then the CLI of the
-    start. Else *cli* is ``None``, and *about* is the CLI that the code is of."""
+    start. Else *cli* is ``None``, and *about* is the CLI that the code is of.
+    *other* is true for a named CLI that takes no task while another one does."""
 
     code: str | None
     cli: str | None = None
     about: str | None = None
+    other: bool = False
 
 
 @dataclass(frozen=True)
@@ -158,15 +169,18 @@ def place_ready(
     far = {SIGNED_OUT: 1, AGENT_MISSING: 2}
     code, row = min(codes, key=lambda pair: far.get(pair[0] or "", 0),
                     default=(AGENT_MISSING, None))
+    if code == AGENT_MISSING and wanted is not None and any(
+            row.get("takes_tasks") is True for row in clis):
+        return Verdict(code, about=wanted, other=True)
     return Verdict(code, about=None if row is None else row["agent"])
 
 
 def words(code: str, machine: str, *, cli: str | None = None,
-          since: str | None = None) -> dict[str, str | None]:
+          since: str | None = None, other: bool = False) -> dict[str, str | None]:
     """``code``, ``text`` and ``step`` of a place that is not ready. *machine*
     is its display name, *cli* the key of a CLI, and *since* a day such as
-    ``29 Dec``."""
-    sentence, step = _WORDS[code]
+    ``29 Dec``. *other* is of the :class:`Verdict`."""
+    sentence, step = _OTHER_CLI_WORDS if other else _WORDS[code]
     names = {"machine": machine, "since": since, "cli": _CLI_NAMES.get(cli or "", cli)}
     return {"code": code, "text": sentence.format(**names),
             "step": None if step is None else step.format(**names)}
