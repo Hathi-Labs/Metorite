@@ -31,6 +31,8 @@ struct App {
     paused: AtomicBool,
     /// The person chose Quit, and the engine did not yet say that no new agent starts.
     quitting: AtomicBool,
+    /// The number of confirmed Quits, so the limit of an old one ends with nothing.
+    quits: AtomicU64,
     /// The app ends now. No new engine may start: it would take the pause of Quit back.
     ending: AtomicBool,
     /// The running screen, as the engine names it.
@@ -149,13 +151,17 @@ fn quit(app: &AppHandle) {
         "Cancel",
         move || {
             let s = app.state::<App>();
+            let turn = s.quits.fetch_add(1, Ordering::SeqCst) + 1;
             s.quitting.store(true, Ordering::SeqCst);
             if !s.engine.say("quit") {
                 return not_paused(&app);
             }
             // `heard` ends the app when the engine answers. This is the limit.
             std::thread::sleep(Duration::from_secs(30));
-            not_paused(&app);
+            // The limit of an older Quit says nothing about this one.
+            if s.quits.load(Ordering::SeqCst) == turn {
+                not_paused(&app);
+            }
         },
     );
 }
@@ -262,6 +268,7 @@ fn main() {
                 pause,
                 paused: AtomicBool::new(false),
                 quitting: AtomicBool::new(false),
+                quits: AtomicU64::new(0),
                 ending: AtomicBool::new(false),
                 screen: AtomicU64::new(0),
                 broken: Mutex::new(None),
