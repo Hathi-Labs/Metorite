@@ -178,7 +178,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-PP | **People and Profile** | 🟢 active · M1 | `specs/people_center_app.md` | Metorite: project My Profile · next E-58 |
 | WS-EM | **Email** | 🟢 active · M0 | `specs/email_app_master_plan.md` · `specs/shared_mailbox.md` | Metorite: project My Email · Gmail in test mode (D122.4) · next E-05, E-09, E-11 |
 | WS-CRM | **CRM**: native mode, the Zoho mirror, and the cutover from one to the other | 🟢 active · M1 | `specs/crm_platform.md` | Metorite: epic 477, cutover sub-epic CRM-Z10 · CRM-Z10f decided (D133) · next H-333, CRM-Z10a to Z10e (the switch, owner ask 2026-10-28), CRM-U13, the whole-app UX batch, H-366· CRM-M, the CRM you talk to: `specs/crm_conversational.md` (D164 to D166), epic #1429, CRM-M1 (Change history, #1431) PR 1 merged (2026-11-04, migration 341). Next CRM-M1 PR 2 · D181, one record card: `specs/one_record_card.md`, ORC-1 (#1834) · CRM-SIG, customer signals: `specs/crm_conversational.md` §14, epic task 2430, slices in tasks 2435 to 2441 (spec only) |
-| WS-WA | **WhatsApp** | 🟡 gated · M2 | `specs/whatsapp_message_manager.md` · `specs/whatsapp_assistant_channel.md` | Metorite: epic 476 · D115 freeze, lifted for brief task 8 (D122.3) and for WA-C4a/b (task 664) · next BR-8a, E-20 (WA-C4a/b built dark, flip in 6694) · CH-TEAM, Mira in team channels: `specs/whatsapp_assistant_channel.md` §19, epic task 2431, slices in tasks 2442 to 2447 (CH-TEAM-1a built, task 2442. The rest is spec only, and D115 binds the WhatsApp parts) · D205.3: the direction is bots, see WS-WB, and the inbox of `whatsapp_message_manager.md` is on hold · Team chats and Connect WhatsApp: `specs/team_chats.md` (D271, D272 §7.12, task 6218) |
+| WS-WA | **WhatsApp** | 🟡 gated · M2 | `specs/whatsapp_message_manager.md` · `specs/whatsapp_assistant_channel.md` | Metorite: epic 476 · D115 freeze, lifted for brief task 8 (D122.3) and for WA-C4a/b (task 664) · next BR-8a, E-20 (WA-C4a/b built dark, flip in 6694) · CH-TEAM, Mira in team channels: `specs/whatsapp_assistant_channel.md` §19, epic 2431, tasks 2442 to 2447 (1a built. D115 binds the WhatsApp parts) · Nudges: `specs/proactive_reach.md` §20, epic 7150 · D205.3: the direction is bots, see WS-WB, and the inbox of `whatsapp_message_manager.md` is on hold · Team chats and Connect WhatsApp: `specs/team_chats.md` (D271, D272 §7.12, task 6218) |
 | WS-KB | **Knowledge** | 🟢 active · M2 | `specs/knowledge_base.md` · `specs/knowledge_curation.md` | Metorite: project Knowledge · no P0 or P1 · next H-401, KC-1 |
 | WS-KG | **Knowledge graph and retrieval**: one graph over every app, for Mira and the MCP | 🟢 active · M1 | `specs/knowledge_graph.md` · `specs/knowledge_base.md` §20 · `specs/company_context.md` | Metorite: epic 783 (Knowledge) · D128, D132, D235, D236 · rungs under task 4150, cohesion map in `specs/building_blocks.md` §10 · next KG-6, KG-21, KG-22 |
 | WS-MCP | **MCP, external agents and agent coordination**: every app over the MCP, and many agents on one board | 🟢 active · M2 | `specs/external_agent_access.md` · `specs/agent_coordination.md` (D140, D183, D186) · `specs/orchestration_playbook.md` (D186) | Metorite: epics 321 (coordination, D135 and D140), 354 (MCP gaps) and 495 (parity, D124 and D136, M3) · MCP-P1a built dark 2026-10-30 (`external_agent_access.md` §19) · next tasks 1045 and 1054, SW-4, SW-10b (the sweep on staging first), then SW-29a and SW-30a, and MCP-P1b and MCP-P2a · P9 planned 2026-11-06 (D183, SW-44 to SW-63, task 1874) |
@@ -299,7 +299,7 @@ These are the rows of the board before D118. Each row keeps its ID, so a spec th
 | WS-56 | External agent dispatch | 🟢 open | `specs/external_agent_dispatch.md` | no decision yet · now in WS-MCP |
 | WS-57 | Task references | ✅ done | `specs/task_references.md` | now in WS-PT |
 | WS-58 | My Day as a live feed | 🟢 open | `specs/my_day_feed.md` | now in WS-CHAT |
-| WS-59 | Reach: Metorite speaks first | 🟢 open | `specs/proactive_reach.md` | now in WS-CHAT |
+| WS-59 | Reach: Metorite speaks first | 🟢 open | `specs/proactive_reach.md` | now in WS-CHAT · §20 in WS-WA |
 | WS-60 | Artifacts: one library | 🟢 open | `specs/artifact_management.md` | now in WS-CHAT |
 | WS-61 | Knowledge | 🟢 open | `specs/knowledge_base.md` · `specs/knowledge_curation.md` | now in WS-KB |
 | WS-62 | Chat first | 🟢 open | `specs/chat_first_surface.md` | now in WS-CHAT. CF-4b (D-CF-8): the starter pills become action prompts from the feed, built 2026-11-03 |
@@ -4647,6 +4647,8 @@ Owner decision, 2026-10-25, in chat: "For now, we're deprioritizing the WhatsApp
 
 **Lifted for the files and voice notes that a member sends to Mira, 2026-12-27.** D275 point 4 (task 6803, answer `bef8e181-9e46-4baa-a8d9-3dc7b32c5263`). Point 1 no longer stops tasks 6803 and 6804. Point 3 still binds their flips.
 
+**The WhatsApp nudges, 2026-12-29.** Epic 7150 records that the owner asked for WhatsApp nudges in chat on 2026-12-29, and then said to log it and start to build it. So point 1 does not stop the slices WN-0 to WN-9 (`proactive_reach.md` §20). Point 3 still binds: each flag flip, each live number and each live send stay owner acts.
+
 **Fence:** advisory. No test enforces a priority.
 
 
@@ -7605,6 +7607,17 @@ Owning spec: **`specs/company_model.md`** §9, §11.1 and §11.2. Tasks 5325 (ON
 **What does not change.** The rung order of D257.7 and D276.
 
 Fence: `tests/unit/test_decision_ids.py` fails when two D281 entries merge. The order in item 2 is advisory, because the board links hold it. **Re-check this number at merge.**
+
+### D287 — Quotes and invoices move from Odoo to Metorite, one step at a time (DECIDED, owner, 2026-12-29)
+
+Asked and answered in chat on 2026-12-29. Task 7188. Plan: `research/odoo_sales_2026-12.md`. Owning specs: `specs/crm_complete.md` §16 and `specs/crm_connectors.md` §9.
+
+1. **The split is approved.** Build the path from quote to invoice. Hold commissions, service contracts, milestone billing and credit limits for later. Leave out the web shop, marketplaces, loyalty, gift cards, rental and combos.
+2. **Odoo is a system to leave, as Zoho CRM is.** Quotes move as soon as they pass the test. Orders and invoices move on 1 April 2027. Until then, Odoo keeps them.
+3. **One owner for each company.** Odoo and Metorite never both make quotes or invoices.
+4. **Not decided.** The accounts, the GST returns, the e-invoice number and the stock. `specs/operations_apps.md` still says no statutory accounting and no filing.
+
+**Fence.** Advisory until ODO-3 builds the switch and its test. `tests/unit/test_decision_ids.py` fails when two D287 entries merge. **Re-check this number at merge.**
 
 ### D288 — Every change to a project or a task is saved for one year, and it survives a delete (DECIDED, owner, 2026-12-29)
 

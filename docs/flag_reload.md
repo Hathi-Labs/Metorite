@@ -1919,6 +1919,12 @@ Its one reader is `gateway.routes.admin._common.integration_access_allowed`.
 Each request asks it, so a reload applies at once. The flip waits for the
 owner preview, and it stays OWNER-GATE (`enforcement-flip`).
 
+`ITEM_CHAT_ORGS` opens the one chat of a My Day item
+(`proactive_reach.md` §19.1, NDG-3). Empty, the default, is off, and
+`POST /shell/feed/open-chat` answers 404. Its one reader is
+`gateway.routes.shell.item_chat.item_chat_allowed`. A reload applies a change.
+The flip stays OWNER-GATE (`enforcement-flip`).
+
 `LINK_CONNECTOR_ORGS` opens the pairing of a local connector
 (`integrations_console.md` §3.8.4, LNK-2). Off for an org, the approve form of
 the console answers 404 for its admins. With the list empty, the two public
