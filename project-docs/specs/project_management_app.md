@@ -612,7 +612,7 @@ the task or the project. §3.8a owns the change log, which stays for one year af
 
 ### 3.8a The change log: who changed a project or a task, kept for one year (LOG, task 7162, 2026-12-29)
 
-**Status: ACTIVE (D288).** The owner approved the plan in chat on 2026-12-29 with "approve the change log plan". Nothing is built yet. §3.8a.12 holds the slices, and §3.8a.14 the non-goals. Verified against code on 2026-12-29 (main c232db4142).
+**Status: ACTIVE (D288).** The owner approved the plan in chat on 2026-12-29 with "approve the change log plan". LOG-2 is built (task 7214, 2026-12-30). The other slices are not. §3.8a.12 holds the slices, and §3.8a.14 the non-goals. Verified against code on 2026-12-29 (main c232db4142).
 
 **Intent page.** `project-docs/research/project_change_log_2026-12/README.md`.
 
@@ -674,9 +674,9 @@ One new table, in a migration at the next free number. It takes the shape of the
 1. **The source.** `bind_actor()` (new) sits beside `bind_tenant()`. `_with_resolved_access` in `acb_auth/deps.py` calls it where it binds the tenant, with the signed-in address. That function does not know the agent, the sandbox or the connection yet. So the final actor, channel and stamp are bound at the end of `get_current_user`, for each of its branches. No header, body or query names the actor.
 2. **One stamp variable.** `ACTOR_VIA` moves from `routes/projects/core.py` to `acb_common/db.py`, and `core.py` imports it. Its writers do not change. The rules of `capture_actor_via` move into the auth dependency, so a write from Email, Tasks or Notes gets a channel too.
 3. **The channel.** The import job and the discard bind `import`. `chat:` reads as `chat`. `mcp:` and `dispatch:` read as `agent`, and a dispatched run has the actor `agent:<name>`. The stamps `github` and `whatsapp` read as `automation`. A member with any other stamp, or none, reads as `app`.
-4. **A pooled connection.** The settings are local to the transaction, so the next borrower never gets them. Each session sets all of them, empty ones too. A commit inside the block ends them, and it ends the tenant too, so a later write in that block is refused as today. `clear_tenant()` and `release_tenant()` also end the actor of a request.
+4. **A pooled connection.** The settings are local to the transaction, so the next borrower never gets them. Each session sets all of them, empty ones too. A commit inside the block ends them, and it ends the tenant too, so a later write in that block is refused as today. `clear_tenant()` and `release_tenant()` also end the actor of a request. A nested `bind_tenant()` keeps the actor, and its release gives the outer actor back.
 5. **A session that is already open.** A writer that changes the actor or the stamp inside a session, as `github_issues.py` does, calls `set_session_actor(db)` (new).
-6. **A background job.** A job binds its own name, such as `system:github`, or the member who started it. A job that binds no name gets an empty actor and the channel `automation`.
+6. **A background job.** A job binds its own name, such as `system:github`, or the member who started it. A job that binds no name gets an empty actor and the channel `automation`. The service identity `system:internal` writes with that name and the channel `automation`.
 7. **A direct SQL fix.** No session of ours ran, so `app.channel` is not set. Not set means NULL or an empty string, because a reused connection gives an empty string after a commit. Read each setting with `nullif(current_setting(..., true), '')`. The trigger then writes `direct`, and `db_role` names the login. The person may name themselves first, inside `BEGIN`, with `SELECT set_config('app.actor', 'fix:<name>', true)`.
 8. **An unknown actor** reads "Unknown person" on a screen, with the channel and the time. The log never guesses a name.
 
