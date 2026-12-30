@@ -1,5 +1,5 @@
 -- ============================================================================
--- 886_app_user_joined_by.sql - how a member came in (WS-SGN SGN-4c, task 6946)
+-- 892_app_user_joined_by.sql - how a member came in (WS-SGN SGN-4c, task 6946)
 -- ============================================================================
 -- Spec: project-docs/specs/signin_and_joining.md §4.4 · R1 · R5 · R6.
 --

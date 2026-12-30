@@ -26,7 +26,7 @@ SGN-4b, the Console door for a join by domain, is built and dark in pull request
 capability, and SGN-4c is its one caller.
 
 SGN-4c, the join on the server, is BUILT and dark behind `SIGNIN_LANDING_ENABLED`
-and `DOMAIN_JOIN_ORGS` (task 6946, 2026-12-28, migration 886). It builds on
+and `DOMAIN_JOIN_ORGS` (task 6946, 2026-12-28, migration 892). It builds on
 SGN-4b and SGN-5. No screen and no workbench route calls it before SGN-4d. §4.4
 holds what it built. The tests are `tests/unit/test_domain_join_r8.py` (R8),
 `tests/unit/test_domain_join_route.py` and `tests/unit/test_member_writers.py`.
@@ -395,7 +395,7 @@ and the gateway checks its signature.
 - **Two landings hold one press.** The first one lets a person through only with a proof, with no row, and with no company on the Console. So a person with an invite in any company, and a person whom the Console still lists, never reaches the write. The second one is the seat step of a sign-in, so the join copies neither the seat rule nor the promotion.
 - **The seat step compares the company.** The Console hides an open invitation of a person who is active in another company (task 7052). So its answer can name the other company. The landing passes the company of the member row, and an answer for another one refuses the sign-in (reading A4 of §4.1).
 - **The write is new or nothing.** `provision_member` takes `joined_by`, and its INSERT then does nothing when a row exists. So an admin invite of the same moment keeps its role. For a join it accepts the status `invited` and the role `member` only.
-- **One column**, `app_user.joined_by`, with the value `domain` (migration 886). `invited_by` stays empty, because nobody invited the person.
+- **One column**, `app_user.joined_by`, with the value `domain` (migration 892). `invited_by` stays empty, because nobody invited the person.
 - **An address that can join** is in visible ASCII, with no dot at the end. The Console refuses an unseen character. This rule is stricter, so a letter of another script never passes as a removed person. Another address reads `ask-admin`.
 - **A denied request blocks the join too**, with the plus tag rule. An admin of that company gave that answer.
 - **The request at the limit is honest.** `requested` shows only when a pending row exists in the queue of that company. An older answer, a row in the queue of another company and a fault each read `ask-admin`.
@@ -664,7 +664,7 @@ of 2026-12-27 split the row. The "Done when" of the row binds the six together.
 |---|---|---|---|---|---|---|---|
 | **SGN-4a** | 6944 | An owner withdraws the claims. The queue ignores a rival claim that is off. The join list shows the five largest live companies, each with an active owner and a member count | HIGH | SGN-3 | BUILT, dark | `tests/unit/test_organization_domain_r8.py` (R8), `tests/unit/test_organization_domain_route.py`, `tests/unit/test_public_mail_domains.py`, `cp/app/settings/organization/whoCanJoin.test.tsx`, `cp/e2e/who-can-join.spec.ts` | None |
 | **SGN-4b** | 6945 | The Console door for a join by domain | HIGH | SGN-3 | Built, dark, in review (pull request 5235) | `tests/unit/test_console_domain_join_r8.py` (new, R8), `tests/unit/test_console_domain_join.py` (new) | None |
-| **SGN-4c** | 6946 | The join on the server, with the limit of 10 in 24 hours. A sign-in finishes a join that the Console did not hear | HIGH | SGN-4a, SGN-4b | BUILT, dark | `tests/unit/test_domain_join_r8.py` (new, R8), `tests/unit/test_domain_join_route.py` (new), `tests/unit/test_member_writers.py` (new) | 886: `app_user.joined_by` |
+| **SGN-4c** | 6946 | The join on the server, with the limit of 10 in 24 hours. A sign-in finishes a join that the Console did not hear | HIGH | SGN-4a, SGN-4b | BUILT, dark | `tests/unit/test_domain_join_r8.py` (new, R8), `tests/unit/test_domain_join_route.py` (new), `tests/unit/test_member_writers.py` (new) | 892: `app_user.joined_by` |
 | **SGN-4d** | 6947 | Case 6 and the join screen, and the proof claim in the session token (§4.3) | HIGH | SGN-4c | Next | `cp/lib/signinClaims.test.ts` | None |
 | **SGN-4e** | 6948 | Each admin sees each join. It is one "Needs you" provider through `register()` in `routes/shell/needs.py`, with one stable id for each join. The bell needs a task, so it cannot carry this, and no notification table is added | STANDARD | SGN-4c | Not started | Named when it is built | None |
 | **SGN-4f** | 6949 | The `directory` proof mode | HIGH | SGN-4d | Not started. The demo of rung 1 does not need it | `cp/lib/entraEmailVerified.test.ts` | One: the proof mode |
