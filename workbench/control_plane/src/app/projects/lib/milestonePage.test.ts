@@ -489,3 +489,40 @@ describe("a write that can move a milestone", () => {
     expect(page).toContain("useTaskWrites(planOn, () => setPlanNonce((n) => n + 1));");
   });
 });
+
+describe("the save request", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("names the version that it read, in If-Match", async () => {
+    const sent: RequestInit[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      sent.push(init);
+      return new Response(JSON.stringify({ version: "v8", epic_contract: {} }));
+    });
+    await projectsApi.saveMilestoneContract(
+      "t1",
+      contractBody(null, { kind: "addCheck", text: "Mail arrives" }),
+      "v7",
+    );
+    expect(sent[0].method).toBe("PUT");
+    expect(new Headers(sent[0].headers).get("If-Match")).toBe("v7");
+  });
+});
+
+// With the flag off the same card code runs. On `main` a read of the open task
+// always merged. So an equal answer, and one with no time, must still pass.
+describe("the late-answer rule with the flag off", () => {
+  type Row = { id: string; title: string; updated_at?: string };
+  const at = (title: string, updated_at?: string): Row => ({ id: "t1", title, updated_at });
+  const time = "2026-12-01T10:00:00.000000+00:00";
+
+  it.each([
+    ["an equal time", time, time],
+    ["a newer time", "2026-12-01T10:00:00.000001+00:00", time],
+    ["no time on the answer", undefined, time],
+    ["no time on the row", time, undefined],
+  ])("takes an answer with %s, as main does", (_name, next, held) => {
+    expect(onlyOpen(at("next", next))(at("held", held))?.title).toBe("next");
+    expect(intoRow(at("next", next))(at("held", held)).title).toBe("next");
+  });
+});
