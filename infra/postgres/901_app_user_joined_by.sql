@@ -1,9 +1,9 @@
 -- ============================================================================
--- 892_app_user_joined_by.sql - how a member came in (WS-SGN SGN-4c, task 6946)
+-- 901_app_user_joined_by.sql - how a member came in (WS-SGN SGN-4c, task 6946)
 -- ============================================================================
 -- Spec: project-docs/specs/signin_and_joining.md §4.4 · R1 · R5 · R6.
 --
--- R1: 892 was booked on 2026-12-30, and main held 887. A gap is legal. Check
+-- R1: 901 was set on 2026-12-30, and main held 898. A gap is legal. Check
 --   the number again at merge (scripts/premerge.sh).
 --
 -- Why: a person can join a company by its mail domain, with no admin. Three
