@@ -963,6 +963,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # lane_release.py reads to find the slug of a worktree. A tenant must
     # never save it.
     "METORITE_WT_ROOT",
+    # MAINT (task 7194): the end time that scripts/home_server/maint.py gives to
+    # its jobs. A tenant must never save it.
+    "METORITE_DEADLINE",
     # LANE-LIFE-2: the session id of the caller, which exempts only that one
     # session in a self-release of its lane. A tenant must never save it.
     "CLAUDE_CODE_SESSION_ID",

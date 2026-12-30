@@ -177,6 +177,10 @@ describe("Places: one tile per space (§4.6.7)", () => {
 
   it("an older gateway: the tile states only what the space row holds", () => {
     expect(spaceTiles(summary(undefined))[1].line).toBe("No tasks yet");
+    // Task 7122: the late work of a finished project is not on the tile.
+    const s7122 = summary(ROWS);
+    s7122.children[0].overdue_live = 2;
+    expect(spaceTiles(s7122)[0].line).toContain("2 overdue");
   });
 });
 

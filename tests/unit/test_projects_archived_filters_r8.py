@@ -203,7 +203,7 @@ def test_my_work_leaves_out_tasks_of_an_archived_project(db, world):
             rows = c.execute(
                 text("SELECT t.project_id " + MY_TASKS_FROM),
                 {"who": WHO, "vis_org": org, "vis_email": WHO,
-                 "vis_groups": [], "archived": archived},
+                 "vis_groups": [], "archived": archived, "finished": archived},
             ).fetchall()
         return {str(r.project_id) for r in rows}
 

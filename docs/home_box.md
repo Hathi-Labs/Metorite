@@ -1190,6 +1190,43 @@ Put the data directory of a test database on tmpfs:
 measured about 2.5 ms for each commit on the WSL disk. R8 suites on the box
 then ran 10 to 50 times slower than on GitHub.
 
+### 6.5 The maintenance timers
+
+`scripts/home_server/maint.py` runs the clean-up jobs of this machine (task
+7194). The header of that file is the contract, and its fence is
+`tests/unit/test_maint.py`. `engineering_practice.md` §7b.12 holds the rules.
+
+| Timer | When | What it does |
+|---|---|---|
+| `metorite-maint-reaper.timer` | Each 30 minutes | `reaper.py`: stops a left test stack, a left wait loop and a left `pytest`. It removes no worktree. |
+| `metorite-maint-sweep.timer` | 08:00 UTC each day | `sweep.py --mine`: removes merged worktrees and branches. Never in a merge freeze. |
+
+- Each run fetches `main` and runs the code of that commit. It never runs a
+  file of `~/Metorite`, so an old checkout does no harm.
+- The output of the last run is `~/.local/state/metorite/maint/<job>.log`.
+- Each run adds one line to `runs.tsv` in the same folder. To read the last
+  line of each job, run `python3 ~/.local/lib/metorite/maint.py status`.
+- To keep a worktree at every run, lock it: `git worktree lock <path>`.
+
+Install the timers. The first run of a job on a machine is a dry run, and
+`enable` refuses without it:
+
+```bash
+cd ~/Metorite && git fetch -q origin main
+mkdir -p ~/.local/lib/metorite
+systemctl --user disable --now metorite-reaper.timer    # only if this older unit is there
+git show origin/main:scripts/home_server/maint.py > ~/.local/lib/metorite/maint.py
+python3 ~/.local/lib/metorite/maint.py install          # maint.py and the units. Starts nothing
+python3 ~/.local/lib/metorite/maint.py run reaper --dry # read the list
+python3 ~/.local/lib/metorite/maint.py enable reaper
+python3 ~/.local/lib/metorite/maint.py run sweep --dry  # read the list. It can take 20 minutes
+python3 ~/.local/lib/metorite/maint.py enable sweep
+```
+
+To stop a timer, run `python3 ~/.local/lib/metorite/maint.py disable <job>`.
+Run `install` again only when a merge changes the units or the first step of
+`maint.py`. A change of a job needs no install.
+
 ---
 
 ## 7. Traps
@@ -1218,4 +1255,4 @@ then ran 10 to 50 times slower than on GitHub.
 | `~/.local/lib/metorite/` | The installed copies of `lane_keeper.py` and `nightly_release.sh`. |
 | `~/.local/bin/` | `metorite-rc`, `hub-add-accounts`, `metorite-dev-toolchain`, `metorite-dev-verify`. |
 | `~/.claude/settings.json` | Allows the project MCP servers `metorite`, `supabase` and `codegraph`. |
-| User units of `dev` | `metorite-rc`, `claude-hub`, `metorite-lane-keeper.timer`, `metorite-nightly-release.timer`, `metorite-close-6379`. |
+| User units of `dev` | `metorite-rc`, `claude-hub`, `metorite-lane-keeper.timer`, `metorite-nightly-release.timer`, `metorite-maint-<job>.timer` (§6.5), `metorite-close-6379`. |

@@ -12,7 +12,9 @@
 > only task store, and `routes/projects/personal.py` is the lens Tasks renders.
 
 > **Product:** Metorite · **Feature:** Projects (the primary work-management
-> module, sliced into every other Center) · **Created:** 2026-08-05 · **Updated: 2026-12-01**
+> module, sliced into every other Center) · **Created:** 2026-08-05 · **Updated: 2026-12-29**
+> 🟢 **Task 7122 BUILT 2026-12-29, not merged** (§9.8.5a, no flag, no migration). A Done or Stopped project takes its
+> open tasks off each member's lists. The paused half of §9.8.5 stays open.
 > 🟢 **Task 6850 BUILT 2026-12-25, not merged** (§12.4, no flag). Two first captures of a member at once make one personal project.
 > 🟢 **H-444 gap 1 BUILT 2026-12-01, not merged** (§6.4, task 4693). A cap limits the live dispatched runs of a member.
 > It holds across gateway workers, because it counts rows of the new table `pm_agent_dispatch_runs` (migration 575). No flag.
@@ -4279,6 +4281,59 @@ otherwise author three times over.
 >   **honest-overflow** pattern WS-27ac already shipped (§11.24), not a new one. A timeline bar
 >   keeps its position, renders muted, and never draws an overdue edge.
 > * Due-date notifications are suppressed for non-running projects.
+
+#### 9.8.5a A Done or Stopped project takes its open tasks off each list 🟢
+
+**The ruling (owner, 2026-12-29, task 7122).** When a project is `done` or `stopped`, its open
+tasks and subtasks leave the lists of each member. A project below it counts too. The tasks
+stay in the project, and the message says so.
+
+**The rule is a filter on read (D-PM-26, D-PM-32).** Nothing writes a `pm_tasks` row. So a
+reopened project gives each task back, with its star, its lane and its plan.
+`core.on_lists_clause` is the one clause. Each reader of "my work" composes it.
+
+> **Done when:**
+> * An open task below a finished project is not in these places: My tasks, To sort, Waiting on
+>   someone, My Day, the calendar, the planner, the overdue counts, the due notices and the digests.
+> * The load of a person holds no such task: the person panel, People search, the assignee picker
+>   and the roster of the clarify prompt. The contexts of a member follow the same rule.
+> * The open count of each Area in the sidebar of My tasks follows the same rule. A project that
+>   the member leads counts 0 there, and its view says that its open tasks show only on its board.
+> * The Projects Home leaves this work out of "Overdue tasks", "Due in 7 days" and "Need attention".
+> * A finished task stays in the Done view. The archive view and the read of one task do not change.
+> * The act shows one message, and no dialog: "Website redesign is done. 3 open tasks left
+>   people's lists." It has the buttons "See them" and "Undo". With no open task, it says only
+>   "Website redesign is done." and it has "Undo".
+> * The count holds only the tasks that this member can see. It includes a task with no assignee.
+>   Undo restores the state before the act.
+> * A stopped project below an active one takes only its own tasks and the tasks below it. The
+>   tasks of the parent and of its other projects stay on the lists.
+> * The project shows a line that starts with "Not finished" while it has open tasks.
+> * An add or a move into a finished project works. The message then offers "Reopen project".
+>   A reopen sets the state `active`.
+> * When only a hidden parent is finished, the message says "This task shows only in Open child."
+>   It does not say why, and it offers no "Reopen project".
+> * The task events in a connected calendar go away, and they come back with a reopen.
+
+**These readers do not compose the clause, each for a reason.**
+
+* A project board and the read of one task. They show the project, and not a person's work.
+* The Load, Capacity and Pulse reports, the ranking of candidates and the digest of a team
+  channel. They use `reportable_with_ancestors_clause`, which leaves finished projects out.
+* The unassigned tasks of the People suggestions. They are no person's work.
+* The people who wait for access to a project (`member_switch.py`). The read covers all open
+  tasks of one tree.
+* The agent-run machinery, and the reminders that a member set by hand.
+
+**The notice "assigned you" does not change.** An old notice stays in the notification list and
+on My Day after the project is finished. An assignment in a finished project still sends a new
+notice.
+
+**Fence:** `tests/unit/test_finished_project_lists_r8.py` and `src/lib/finishedProject.test.ts`.
+
+⚠️ **Open: a paused or a queued project.** §9.8.5 also says that the tasks of a paused project
+leave My Work. The ruling covers only `done` and `stopped`. The code keeps the tasks of a
+paused or a queued project on each list. The owner must decide.
 
 #### 9.8.6 Deliberately out of scope, recorded so it does not read as forgotten
 

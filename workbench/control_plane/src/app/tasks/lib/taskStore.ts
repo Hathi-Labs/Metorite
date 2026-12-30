@@ -2649,7 +2649,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     // (on purpose — the old store has no board to move onto), and the
     // gateway's refusals throw with their own sentence. Neither touches the
     // list: the card only changes once `my/tasks/{id}` says where it is.
-    await apiMoveTask(id, req);
+    const answer = await apiMoveTask(id, req);
     let moved: MyTask;
     try {
       moved = await lensGetItem(id);
@@ -2678,7 +2678,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
         /* the next hydrate reconciles */
       }
     }
-    return { left: false, item: moved };
+    return { left: false, item: moved, ...(answer?.finished_project ? { finished: true } : {}) };
   },
 
   resolveDupNotice: (action, newTitle) => {

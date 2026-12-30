@@ -53,6 +53,8 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
+from gateway.routes.projects.core import on_lists_clause
+
 # ── Statement shapes the routes actually emit ───────────────────────────────
 
 _FROM_RE = re.compile(
@@ -2300,6 +2302,14 @@ class FakeProjectsDB:
         where = _where_clause(statement)
         if where is None:
             return rows
+        # Task 7122: the rule of a finished project. Read off the text, so a
+        # route that drops the clause is not mirrored here. Taken out before
+        # the scan below, which would read its `NOT IN` and its closed
+        # categories as other filters.
+        lists = " ".join(on_lists_clause("t").split())
+        if lists in where:
+            where = where.replace(lists, "TRUE")
+            rows = [r for r in rows if self._on_lists(r, args)]
         top, blocks = _strip_subqueries(where)
 
         rows, seen_sub = self._apply_subqueries(rows, table, blocks, where, args)
@@ -2311,6 +2321,23 @@ class FakeProjectsDB:
                 f"row of {table}: {statement}"
             )
         return rows
+
+    def _on_lists(self, task: dict, args: dict) -> bool:
+        """``core.on_lists_clause``: a closed task, or no project of its line
+        in the caller's tenant is finished."""
+        lanes = {str(s["id"]): s.get("category") for s in self.rows("pm_task_statuses")}
+        if lanes.get(str(task.get("status_id"))) in ("done", "cancelled"):
+            return True
+        nodes = {
+            str(p["id"]): p for p in self.rows("pm_projects")
+            if str(p.get("organization_id")) == str(args.get("vis_org"))
+        }
+        node = nodes.get(str(task.get("project_id")))
+        while node is not None:
+            if node.get("status") in ("done", "stopped"):
+                return False
+            node = nodes.get(str(node.get("parent_project_id")))
+        return True
 
     def _apply_subqueries(
         self, rows: list[dict], table: str, blocks: list[str], where: str,
