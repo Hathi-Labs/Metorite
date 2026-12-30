@@ -34,7 +34,8 @@ behaviour.
 
 **A second slice is not dark: OPC-PK-2d.** It adds one header line to the
 operator site of both Caddy files. The next release installs the file and
-restarts Caddy. So OPC-PK-2d is an owner gate (§16).
+restarts Caddy. So OPC-PK-2d is an owner gate (§16). **The Aroh half: BUILT,
+2026-12-30** (task 7042). The Metorite half is open.
 
 Each other slice ships dark, behind `OPERATOR_PASSKEY_SIGNIN`. OPC-PK-2c is
 in the deploy path, and it sets no value.
@@ -910,7 +911,7 @@ one more line: "If you did not ask for this, tell an admin." It has no link.
 address, so each call has the address of the console app. The limit needs the
 address of the browser.
 
-1. Caddy sets `X-Real-IP` to the address of the connection. The operator site sets no such header today, in `deploy/hostinger/caddy/Caddyfile` or in `deploy/gcp/caddy/Caddyfile.template`. OPC-PK-2d adds the line to both.
+1. Caddy sets `X-Real-IP` to the address of the connection. OPC-PK-2d adds the line to the operator site of each box. The Aroh half is `deploy/gcp/caddy/Caddyfile.template` (task 7042). The Metorite half is `deploy/hostinger/caddy/Caddyfile`, and it is open. A merge is not a release: §13.2 step 6 checks the box.
 2. The console app reads only `X-Real-IP`. It sends the value to the Console as `X-Operator-Client-IP`. OPC-PK-2b builds it.
 3. The Console reads that header only from a loopback peer, as `_trusted_peer` does in `apps/services/gateway/gateway/public_door.py`. From each other peer, the call counts in the shared group.
 4. OPC-PK-1b builds the limits of routes 1 and 2, and OPC-PK-2a-i the limits of routes 5 and 6. Routes 3 and 4 have no limit: they need a ticket or a session.
@@ -1067,7 +1068,7 @@ CODE and PK run on a real Postgres (R8). Show each test red first.
 | T39 | A box with the setting off loses its only way in | §13.4 | PATHS `test_a_box_with_the_setting_off_keeps_a_way_in` |
 | T40 | A secret word in a record detail | `SECRET_FIELDS` | CODE `test_audit_refuses_a_code_and_a_ticket`, PK `test_audit_refuses_a_challenge` |
 | T41 | A stranger keeps the first admin out for good | The 2 ways of §13.3. A new row starts a new count | CODE `test_an_empty_list_recovers_by_off_add_on`, `test_a_new_row_starts_a_new_count` |
-| T42 | A client sends a false `X-Real-IP` | Caddy replaces it (OPC-PK-2d). The Console reads the header only from a loopback peer | `tests/unit/test_caddy_auth_gate.py`, the request of §13.2 step 6, CODE `test_the_client_header_counts_only_from_a_loopback_peer` |
+| T42 | A client sends a false `X-Real-IP` | Caddy replaces it (OPC-PK-2d). The Console reads the header only from a loopback peer | `tests/unit/test_aroh_operator_site.py` for Aroh, `tests/unit/test_caddy_auth_gate.py` for Metorite, the request of §13.2 step 6, CODE `test_the_client_header_counts_only_from_a_loopback_peer` |
 | T43 | A slow mail server empties the pool | The task holds no connection while it sends | CODE `test_the_mail_send_holds_no_database_connection` |
 | T44 | Two routes lock in 2 orders and stop each other | One lock order (§3.4) | PK `test_each_route_takes_its_locks_in_one_order` |
 | T45 | A code goes to a false mail server | `smtp` checks the certificate | MAIL `test_a_certificate_that_is_not_valid_is_refused`, `test_port_465_uses_tls_from_the_start`, `test_each_other_port_needs_starttls` |
@@ -1425,7 +1426,7 @@ OPC-PK-4 is one. So the plan has 11 slices.
 | **OPC-PK-2b-i** | 7081 | The sign-in pages of §12, the app routes for routes 1 to 6 (§4.4), the cookies, the client address header, the Activity words, and the console on the local stack with a mail sink. The app never sends `X-Forwarded-For` to the Console: uvicorn trusts loopback, and would replace the peer with that value. The sign-in pages send a header that forbids each frame | `OC/app/login/`, `OC/app/api/operator/signin/` (new), `OC/lib/passkeySignin.ts` (new), `OC/lib/webauthn.ts` (new), `OC/lib/signinPost.ts` (new), `OC/proxy.ts` (new), `OC/lib/console.ts`, `OC/lib/activityWords.ts`, `scripts/dev_up.sh`, `scripts/dev_mail_sink.py` (new), `tests/unit/test_dev_operator_stack.py` (new) | None | The same | APP, E2E, the parity test, `npm run typecheck` | HIGH (identity, a new screen) | OPC-PK-2a-i |
 | **OPC-PK-2b-ii** | 7081 | The passkey list of Account, the count and Reset on Team, Staff, the dialog of a reactivation (line 113), and the app routes for routes 7 to 9 | `OC/app/api/operator/passkeys/` (new), `OC/app/team/`, `OC/app/ui/Account.tsx`, `OC/lib/staffList.ts` | None | The same | APP, E2E | HIGH (identity, a staff write) | OPC-PK-2a-ii, OPC-PK-2b-i |
 | **OPC-PK-2c** | 7029 | The names of §5 in the deploy config of both boxes, the 3 lock-out checks, the secret list | `deploy/gcp/env/customer_console.env.template`, `deploy/gcp/env/operator_console.env.local.template`, `deploy/gcp/render_env.sh`, `deploy/gcp/infra.sh`, `deploy/hostinger/customer_console.env.example`, `deploy/hostinger/operator_console.env.example` | None | The same. No config sets a value | `tests/unit/test_aroh_operator_signin_settings.py`, with new cases | HIGH (the deploy path) | OPC-PK-2a-ii |
-| **OPC-PK-2d** | Not made | `header_up X-Real-IP {remote_host}` on the operator site of both Caddy files. **Not dark:** the next release restarts Caddy | `deploy/hostinger/caddy/Caddyfile`, `deploy/gcp/caddy/Caddyfile.template` | None | None | `tests/unit/test_caddy_auth_gate.py`, and `caddy validate` on both files | HIGH (the deploy path, an auth line of Caddy) | Vijay's `CADDY-AUTH-APPROVED` line. The yes of each owner for the restart on the own box. Answers P-15 and P-16 |
+| **OPC-PK-2d** | 7042 | **Aroh half: BUILT, 2026-12-30. Metorite half: OPEN.** `header_up X-Real-IP {remote_host}` on the operator site of both Caddy files. **Not dark:** the next release restarts Caddy | `deploy/hostinger/caddy/Caddyfile`, `deploy/gcp/caddy/Caddyfile.template` | None | None | `tests/unit/test_aroh_operator_site.py` for Aroh, `tests/unit/test_caddy_auth_gate.py` for Metorite, and `caddy validate` on both files | HIGH (the deploy path, an auth line of Caddy) | Metorite half: Vijay's `CADDY-AUTH-APPROVED` line. Aroh half: Vijay approved the merge (answer ee9dc7e3, 2026-12-30). The yes of each owner for the restart on the own box. Answers P-15 and P-16 |
 | **OPC-PK-3a** | 7030 | Remove the direct Google token source of AROH-5: its button, the 2 routes, the module, the settings. The Supabase path stays | `OC/app/api/operator/google/`, `OC/lib/googleSignin.ts`, `OC/app/login/page.tsx`, `CC/operator_google.py`, `CC/operator_signin.py`, the 4 deploy files, `deploy/gcp/render_env.sh`, `deploy/gcp/infra.sh` | None | None | PATHS, `tests/unit/test_operator_signin.py` | HIGH (identity, the deploy path) | The check of §13.4: Vijay confirms that the live token source of the Metorite console is not `google`. The flip on Aroh production, and Ishaan's yes |
 | **OPC-PK-3b** | Not made | Remove the Supabase path of the operator console: the provider button, the mail form of D71.3, `OPERATOR_SUPABASE_*`, `OPERATOR_SIGNIN_PROVIDER`, `OPERATOR_ALLOW_EMAIL_OTP`, `OPERATOR_DIRECTORY_SIGNIN` | `OC/lib/otp.ts`, `OC/app/login/EmailCodeForm.tsx`, `OC/app/login/callback/`, `CC/operator_signin.py`, `CC/operators.py` | None | None | PATHS | HIGH | The check of §13.4: the setting is on at each box. Vijay's yes for this merge |
 | **OPC-PK-4** | 7031 | The docs, a fixed host and a real certificate for the test stack, and the walk there. The mail of the walk uses the Resend key that the box has already: no new key, and no copy of the production key with no clear word of Ishaan (§18.4) | `docs/operator_break_glass.md`, `workbench/operator_console/README.md`, `apps/AGENTS.md`, this file's status, `operator_identity_and_access.md` | None | The flip on the test stack only | The walk of §15.1 | STANDARD for the docs. The flip and the host are owner gates | OPC-PK-2c and OPC-PK-2d |
@@ -1451,7 +1452,7 @@ OPC-PK-1b and OPC-PK-2b-i.
 
 **Task numbers.** OPC-PK-1a and OPC-PK-1b share task 7028. OPC-PK-2a-i to
 OPC-PK-2c share task 7029, but OPC-PK-2b has task 7081. The orchestrator can give a part its own task.
-OPC-PK-2d, OPC-PK-3b, the flip on production and the demo have no task yet
+OPC-PK-2d has task 7042. OPC-PK-3b, the flip on production and the demo have no task yet
 (§18).
 
 **The model for each slice** follows `next-ticket.md` step 1c. Each HIGH
