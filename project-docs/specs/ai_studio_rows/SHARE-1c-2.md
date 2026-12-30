@@ -29,7 +29,7 @@ No new flag and no migration. With `STUDIO_APP_ROLES_ORGS` off, each answer, eac
 
 - The pack keeps `object:<name>.<verb>` of the skill when the verb is in `can`. A bare action id stays out.
 - One function in `viewer.py` gives `can` for the package route and for the pack. The turn calls it only for the apps that the words name. It runs in a SAVEPOINT, and a fault gives reads only.
-- The fixed line of the pack names the verbs and the closed keys. It says that the owner of the app wrote the text below. It also says to copy no value from mail, files or another app, unless the member asks.
+- The fixed line of the pack names the verbs and the closed keys. It says that the owner of the app wrote the name, the description and the text below. It also says to copy no value from mail, files or another app, unless the member asks.
 - `_keep_viewer_reads` keeps `studio_record_list` and the write tools that a pack of the turn names.
 
 **The scope.** The owner of the app writes the pack text, so it is the text of another person.
