@@ -334,6 +334,8 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     "list_project_updates": ("show the project updates of Website Relaunch",),
     # WS-39 LOG-1: the history of a project sits in the cycles pack, which has room.
     "project_history": ("who changed this project last week?",
+                        "who created the Launch project?", "who made this project?",
+                        "who archived this project?", "who changed the project lead?",
                         "show the project history of Website Relaunch"),
     "post_project_update": ("post a project update: the vendor slipped a week",),
     "delete_project_update": ("remove my last project update",),
@@ -859,6 +861,11 @@ CONTROLS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("assign this task to one of our agents", ("projects",)),
     ("email the status report to our agents", ("email", "projects-reports")),
     ("list my agents", ("agent-registry",)),
+    # LOG-1: a question about a thing in a project, or of one, is no history of it.
+    ("who created the task in the Launch project?", ("projects",)),
+    ("who created the project report?", ("projects-reports",)),
+    ("who created the project template?", ("projects-structure",)),
+    ("who created the deal for the Acme project?", ()),
 )
 
 

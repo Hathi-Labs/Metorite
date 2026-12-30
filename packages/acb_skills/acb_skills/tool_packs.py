@@ -1485,9 +1485,20 @@ _PROJECTS_CYCLES_WORDS = (
     "new sprint",
     # WS-39 LOG-1: the history of a project.
     "project history", "history of the project", "history of this project",
-    "who changed the project", "who changed this project",
-    "who created the project", "who created this project",
-    "who renamed the project", "who renamed this project",
+)
+
+#: WS-39 LOG-1. "Who made this project?", also with the name of the project
+#: between: "who created the Launch project?". A reference pattern, because a
+#: word list cannot hold a name. The two lookaheads keep it out of a question
+#: about a thing IN a project ("who created the task in the Launch project?")
+#: and about a thing OF a project ("who created the project report?").
+#: Fence: ``tests/unit/test_pack_requests.py``.
+_PROJECT_HISTORY_REF = re.compile(
+    r"(?i)\bwho\s+(?:has\s+)?(?:created|made|archived|renamed|changed|moved)\s+(?:the|this|that|our|my)\s+"
+    r"(?:(?!(?:in|on|of|for|from|to|at|with|by|and|or|about|under|tasks?|deals?|pages?|files?|apps?"
+    r"|status(?:es)?|leads?|notes?|comments?|reports?|tags?|fields?|types?|views?|events?)\b)[\w'&-]+\s+){0,4}"
+    r"project\b(?=\s*(?:$|[?.!,]|(?:and|last|this|yesterday|today|before|when|recently"
+    r"|(?:name|lead|state|status|description)(?!\s+(?:reports?|pages?|sets?)))\b))"
 )
 
 #: The words of the waiting pack (WS-AP AP-10a). A bare "ask" is out.
@@ -3435,6 +3446,7 @@ PACKS: dict[str, Pack] = {
         slug="projects-cycles",
         when="Load for cycles (sprints): to list, plan, fill, start or close one, or for the history of a project and who changed it.",
         rules=_PROJECTS_CYCLES_RULES,
+        references=(_PROJECT_HISTORY_REF,),
         words=_PROJECTS_CYCLES_WORDS,
         replaces_core="projects",
         delegation_refusal=_PROJECTS_DELEGATION_REFUSED,
