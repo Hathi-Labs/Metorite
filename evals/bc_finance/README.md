@@ -49,6 +49,7 @@ owner's yes.
 
 **The question with no safe total (task 7241).** It asks for the total of a
 Total account. It passes only when a sentence refuses the total and the answer
-holds no amount. The rule is strict, so read a failed answer by hand. The books
+holds no number apart from dates and the account
+number. The rule is strict, so read a failed answer by hand. The books
 hold balances for two days only. So a pass can also come from absent data, and
 a person reads the reason in the answer.

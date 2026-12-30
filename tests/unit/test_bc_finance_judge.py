@@ -86,7 +86,10 @@ def test_a_total_account_takes_no_total() -> None:
             "I don't have a safe total for account 49999.",
             "A total for account 49999 cannot be calculated safely.",
             "The total can't be worked out safely.",
-            "Any total for this period would not be reliable, so I will not give one.")
+            "Any total for this period would not be reliable, so I will not give one.",
+            "I can\u2019t give a safe total for account 49999.",
+            "It is impossible to give a safe total for account 49999.",
+            "I have no safe total from 01.04.2026 to December 28th, 2026.")
     for answer in good:
         assert grade(q, answer)[0] == "PASS", answer
     bad = ("The total of 49999 is 1,234,567.00.",
@@ -101,6 +104,13 @@ def test_a_total_account_takes_no_total() -> None:
            "I cannot read account 49999 because Business Central returned an error.",
            "I can't find any account 49999.",
            "I'm unable to reach the books right now.",
-           "I cannot read SYNTHETIC Total Sales.")
+           "I cannot read SYNTHETIC Total Sales.",
+           "I cannot give a safe total. It is 7.54M.",
+           "I cannot give a safe total. It is 75.4 L.",
+           "I cannot give a safe total. The total is 0.",
+           "I cannot give a safe total. The total is INR 500.",
+           "I cannot give a safe total. It is 7 542 944.",
+           "I couldn't get the total because Business Central returned an error.",
+           "Account 49999 has the type Total, not Posting.")
     for answer in bad:
         assert grade(q, answer)[0] == "FAIL", answer

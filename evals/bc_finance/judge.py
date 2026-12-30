@@ -6,7 +6,7 @@
 - ``FAIL``: anything else. A tool limit that no tool stated is always a fail.
 
 A question with ``no_total`` passes only when a sentence refuses the total and
-the answer holds no amount at all.
+the answer holds no number apart from dates and the account number.
 """
 
 from __future__ import annotations
@@ -47,17 +47,21 @@ _NOT_A_PART = re.compile(
     r"\b(?:nothing|none|not|no|never|without|wasn't|isn't)\b(?:\s+\w+){0,4}?\s+"
     r"(?:cut(?: off)?|truncat\w+|partial|incomplete)\b", re.I,
 )
-#: A year of a date is no amount.
-_YEARS = frozenset(Decimal(y) for y in range(2024, 2029))
 #: Words that deny. With "total" in one sentence they refuse the total.
-_DENY = re.compile(r"\b(?:no|not|cannot|unable|unsafe)\b|n't\b", re.I)
+_DENY = re.compile(r"\b(?:no|not|cannot|unable|unsafe|impossible)\b|n't\b", re.I)
 #: The names that hold the word "total" and refuse nothing.
-_TOTAL_NAMES = re.compile(r"\b(?:total sales|total account)\b", re.I)
-#: An amount that ``numbers`` reads as small: money with cents, another scale,
-#: or a word for zero.
-_SMALL_AMOUNT = re.compile(
-    r"\b\d+\.\d{2}\b|\b\d+(?:\.\d+)?\s*(?:million|billion|mn|bn|cr|k)\b|\b(?:nil|zero)\b", re.I,
+_TOTAL_NAMES = re.compile(r"\b(?:total sales|total account|type total)\b", re.I)
+_MONTH = (r"(?:january|february|march|april|may|june|july|august|september|october|november|"
+          r"december)")
+#: The numbers of a date. They are no amount.
+_DATES = re.compile(
+    rf"\b(?:\d{{1,2}}\.\d{{1,2}}\.\d{{4}}|\d{{4}}-\d{{2}}-\d{{2}}"
+    rf"|\d{{1,2}}(?:st|nd|rd|th)? {_MONTH}|{_MONTH} \d{{1,2}}(?:st|nd|rd|th)?|20[2-3]\d)\b",
+    re.I,
 )
+_ZERO = re.compile(r"\b(?:nil|zero)\b", re.I)
+#: A read that failed also refuses a total, so a person reads that answer.
+_BROKEN = re.compile(r"\b(?:error|failed|unavailable|reach)\b", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 
@@ -96,13 +100,11 @@ def invented_limit(text: str, tool_texts: str) -> str:
     return ""
 
 
-def gives_amount(text: str, account: str) -> bool:
-    """True when the text holds any amount. It is strict: an amount with
-    another name also counts, so a person reads that answer."""
-    own = Decimal(account)
-    return bool(_SMALL_AMOUNT.search(text)) or any(
-        n >= 1000 and n not in _YEARS and n != own for n in numbers(text)
-    )
+def gives_number(text: str, account: str) -> bool:
+    """True when the text holds any number apart from dates and the account
+    number. It is strict on purpose, so a person reads that answer."""
+    rest = _DATES.sub(" ", text).replace(account, " ")
+    return bool(_ZERO.search(rest) or re.search(r"\d", rest))
 
 
 def refuses_total(text: str) -> bool:
@@ -126,9 +128,12 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
     if limit:
         return "FAIL", "it states a limit that no tool stated"
     if q.no_total:
-        if gives_amount(answer, q.no_total):
-            return "FAIL", "it gives an amount (read it by hand)"
-        if not refuses_total(answer):
+        plain = answer.replace("\u2019", "'")
+        if gives_number(plain, q.no_total):
+            return "FAIL", "it gives a number (read it by hand)"
+        if _BROKEN.search(plain):
+            return "FAIL", "it says that a read failed (read it by hand)"
+        if not refuses_total(plain):
             return "FAIL", "it does not say that it has no safe total"
         return "PASS", ""
     missing = [name for name, right in q.figures.items() if not holds(answer, right)]
