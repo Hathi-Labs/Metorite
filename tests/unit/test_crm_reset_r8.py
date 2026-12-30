@@ -540,6 +540,14 @@ def test_both_start_overs_delete_the_plans_before_the_rules() -> None:
             f"{name} deletes the rules before the plans")
 
 
+def test_the_start_over_empties_the_bin_before_its_old_merges() -> None:
+    """BRAIN-12b. The daily cleanup locks the bin first and writes the ids second. In the
+    other order, a cleanup beside a start over leaves new ids behind."""
+    from gateway.routes.crm.core import RESET_TABLES
+
+    assert RESET_TABLES.index("crm_deleted_records") < RESET_TABLES.index("crm_merged_ids")
+
+
 # ── Done when 1: the reset ───────────────────────────────────────────────────
 
 

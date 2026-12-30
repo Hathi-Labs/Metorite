@@ -1884,12 +1884,14 @@ async def _core_read(source: Any, user: UserContext, refs: list[str],
 
     BRAIN-12b: an id that a CRM merge took away gets the hit of the record that
     stayed, with the id that was asked (:func:`_kept_hits`). A fault there keeps
-    the first hits."""
+    the first hits, and a slow one leaves time for the other sources."""
     end = time.monotonic() + left
     hits = await _core_open(source, user, refs, left, key=key)
     if key != "crm" or not isinstance(hits, list):
         return None if hits is None else list(hits)
-    return hits + await _kept_hits(source, user, refs, hits, end)
+    # At most half of the time that is left, so the next sources keep the other half.
+    now = time.monotonic()
+    return hits + await _kept_hits(source, user, refs, hits, now + max(0.0, end - now) / 2)
 
 
 async def _kept_hits(source: Any, user: UserContext, refs: list[str], hits: list[Any],

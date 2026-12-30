@@ -319,7 +319,7 @@ _CLEAN_SQL = (
     "told AS (INSERT INTO crm_merged_ids AS m (organization_id, entity, gone_id, kept_id, "
     "merged_at) SELECT DISTINCT ON (p.entity, p.record_id) CAST(:org AS uuid), p.entity, "
     "p.record_id, p.kept, p.deleted_at FROM pair p WHERE p.kept <> p.record_id "
-    "ORDER BY p.entity, p.record_id, p.deleted_at DESC "
+    "ORDER BY p.entity, p.record_id, p.deleted_at DESC NULLS LAST "
     "ON CONFLICT (organization_id, entity, gone_id) DO UPDATE SET kept_id = EXCLUDED.kept_id, "
     "merged_at = EXCLUDED.merged_at WHERE m.merged_at <= EXCLUDED.merged_at RETURNING 1) "
     "SELECT entity, record_id FROM gone"
@@ -451,9 +451,9 @@ _KEPT_SQL = (
     "FROM jsonb_to_recordset(CAST(:ask AS jsonb)) AS a(entity text, id uuid) "
     f"UNION ALL SELECT h.entity, h.sent, d.kept, h.n + 1, {_live_sql('h.entity', 'd.kept')} "
     f"FROM hop h CROSS JOIN LATERAL (SELECT u.kept FROM (SELECT {_kept_id('b')} AS kept, 0 AS src, "
-    # The sum keeps Postgres off the index of the newest rows. With it, each id that is not
-    # there could walk the whole bin of the org.
-    "b.deleted_at + interval '0' AS at "
+    # ⚠️ The order stays outside the union. An order in here on `deleted_at` lets Postgres
+    # walk the index of the newest rows, so each id that is not there reads the whole bin.
+    "b.deleted_at AS at "
     "FROM crm_deleted_records b WHERE b.organization_id = CAST(:org AS uuid) "
     "AND b.entity = h.entity AND b.record_id = h.now AND b.merged IS NOT NULL "
     "UNION ALL SELECT m.kept_id, 1, m.merged_at FROM crm_merged_ids m "

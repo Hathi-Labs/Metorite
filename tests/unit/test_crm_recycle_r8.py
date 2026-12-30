@@ -827,16 +827,46 @@ async def test_r8_the_cleanup_keeps_the_ids_of_a_merge(ns, app_engine, monkeypat
     _old_merge(ns, o, none, None)
     _old_merge(ns, o, self_, self_)
     _old_merge(ns, o, fresh, live, 29)
+    # A deal never merges, so its row leaves nothing. A contact does.
+    deal, person, friend = (str(uuid.uuid4()) for _ in range(3))
+    _old_merge(ns, o, deal, live)
+    _run(ns, "UPDATE crm_deleted_records SET entity = 'deals' WHERE record_id = CAST(:i AS uuid)", i=deal)
+    friend = _make(ns, o, "crm_contacts")
+    _old_merge(ns, o, person, friend)
+    _run(ns, "UPDATE crm_deleted_records SET entity = 'contacts' WHERE record_id = CAST(:i AS uuid)", i=person)
     theirs = _make(ns, ns.org_b, "crm_leads")
     _old_merge(ns, ns.org_b, gone, theirs)
     await _clean(ns, o)
     assert _bin(ns, o) == 1 and _bin(ns, ns.org_b) == 1
-    assert _pairs(ns, o) == {gone: live, twice: live} and _pairs(ns, ns.org_b) == {}
+    assert _pairs(ns, o) == {gone: live, twice: live, person: friend} and _pairs(ns, ns.org_b) == {}
     # An older merge of the same id that the cleanup meets later changes nothing. A newer does.
     _old_merge(ns, o, gone, other, 50)
     _old_merge(ns, o, twice, other, 33)
     await _clean(ns, o, o)
+    assert _pairs(ns, o) == {gone: live, twice: other, person: friend}
+    _run(ns, "DELETE FROM crm_contacts WHERE id = CAST(:i AS uuid)", i=friend)
+    await _clean(ns, o)
     assert _pairs(ns, o) == {gone: live, twice: other}
+
+
+async def test_r8_the_read_takes_the_bin_first_and_the_newest(ns, app_engine) -> None:
+    """BRAIN-12b. A row of the bin wins over a pair of the same id, and the newest row wins. A
+    row with an odd ``kept`` breaks no read. Mutations: `src` or `at` the other way; no order;
+    a cast with no test."""
+    o = ns.org_a
+    old, middle, new = (_make(ns, o, "crm_leads") for _ in range(3))
+    gone, odd = str(uuid.uuid4()), str(uuid.uuid4())
+    _old_merge(ns, o, gone, old, 60)
+    await _clean(ns, o)
+    assert _pairs(ns, o) == {gone: old}
+    # The pair is made newer than the rows, so only the source decides.
+    _run(ns, "UPDATE crm_merged_ids SET merged_at = now()")
+    _old_merge(ns, o, gone, new, 1)
+    _old_merge(ns, o, gone, middle, 3)
+    _old_merge(ns, o, odd, "no id")
+    async with tenant_engine_scope(_app_dsn(ns)), recycle._tenant_session(o) as db:
+        found = await recycle.kept_records(db, o, [("leads", gone), ("leads", odd)])
+    assert found == {("leads", gone): new}
 
 
 async def test_r8_a_pair_goes_with_its_kept_record(ns, app_engine) -> None:

@@ -1,5 +1,5 @@
 -- ============================================================================
--- 900 — BRAIN-12b (task 7256): the two ids of a CRM merge that is older than 30 days.
+-- 908 — BRAIN-12b (task 7256): the two ids of a CRM merge that is older than 30 days.
 --
 -- Spec: project-docs/specs/ai_studio_rows/BRAIN-12.md, 12b.
 -- Code: gateway/routes/crm/recycle.py is the one writer and the one reader.
@@ -11,7 +11,7 @@
 -- goes with the next cleanup.
 --
 -- Expand only (R6): one new table. Old code never reads it. Idempotent.
--- The number (R1) was free on 2026-12-30. Check it again at merge.
+-- The number (R1) comes from the fixed order of 2026-12-30. Check it again at merge.
 -- Fence: tests/unit/test_crm_merge_studio_links_r8.py, tests/unit/test_crm_recycle_r8.py (R8).
 -- ============================================================================
 

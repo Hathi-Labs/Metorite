@@ -9,6 +9,7 @@ Without them each test here SKIPS, and a skip is not a pass.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import json
 import time
@@ -777,7 +778,8 @@ async def test_r8_a_slow_read_refuses_the_save(apps, monkeypatch) -> None:
 async def test_r8_the_read_does_not_walk_a_large_bin(apps) -> None:
     """The order of the read must not let Postgres walk the index of the newest rows, or each
     id that is not there reads the whole bin. A sort is made costly here, so a plan that can
-    use that index takes it. Mutation: the order on the bare `deleted_at`."""
+    use that index takes it. The statistics are fresh, as autovacuum keeps them. The old ids
+    (BRAIN-12b) go by their key too. Mutation: the order and a LIMIT inside the bin half."""
     from gateway.routes.crm import recycle
 
     o = apps.org_a
@@ -785,6 +787,11 @@ async def test_r8_the_read_does_not_walk_a_large_bin(apps) -> None:
                "deleted_by, record, merged) SELECT CAST(:o AS uuid), 'organizations', "
                "gen_random_uuid(), 'x', 'x', '{}'::jsonb, jsonb_build_object('kept', "
                "gen_random_uuid()) FROM generate_series(1, 2000)", o=o)
+    _run(apps, "INSERT INTO crm_merged_ids (organization_id, entity, gone_id, kept_id, merged_at) "
+               "SELECT CAST(:o AS uuid), 'organizations', gen_random_uuid(), gen_random_uuid(), "
+               "now() FROM generate_series(1, 2000)", o=o)
+    for table in ("crm_deleted_records", "crm_merged_ids"):
+        _run(apps, f"ANALYZE {table}")
     ask = [("organizations", str(uuid.uuid4())) for _ in range(50)]
     try:
         async with tenant_engine_scope(_app_dsn(apps)), tenant_session(o) as db:
@@ -794,8 +801,10 @@ async def test_r8_the_read_does_not_walk_a_large_bin(apps) -> None:
                 text("EXPLAIN " + recycle._KEPT_SQL),
                 {"org": o, "ask": json.dumps([{"entity": e, "id": i} for e, i in ask])}))
         assert "crm_deleted_records" in plan and "crm_deleted_records_newest" not in plan, plan
+        assert "crm_merged_ids_pkey" in plan and "Seq Scan on crm_merged_ids" not in plan, plan
     finally:
         _run(apps, "DELETE FROM crm_deleted_records WHERE title = 'x'")
+        _run(apps, "DELETE FROM crm_merged_ids WHERE organization_id = CAST(:o AS uuid)", o=o)
 
 
 async def test_r8_a_record_with_no_room_keeps_its_link(apps) -> None:
@@ -903,6 +912,14 @@ async def test_r8_a_chain_an_old_merge_and_two_links_give_the_name(named) -> Non
     assert await _names(app, rid) == want
     await _clean(named, o)
     assert _bin(named, o) == 0 and await _names(app, rid) == want
+    # The kept record waits in the bin: no name. It comes back: the name does too.
+    r = await _call(named, _admin(o), "DELETE", f"/crm/organizations/{c}")
+    assert r.status_code == 200, r.text
+    await _clean(named, o)
+    assert await _names(app, rid) == dict.fromkeys(want)
+    r = await _call(named, _admin(o), "POST", f"/crm/recycle/{r.json()['recycle_id']}/restore")
+    assert r.status_code == 200, r.text
+    assert await _names(app, rid) == want
     assert (await _undo(named, o, last["change_id"])).status_code == 409
 
 
@@ -937,6 +954,17 @@ async def test_r8_who_may_not_open_the_kept_record_gets_no_name(named, monkeypat
         assert not [s for s in said if "crm_deleted_records" in s]
     finally:
         event.remove(Engine, "before_cursor_execute", note)
+    # A merge of another organization gives nothing, from its bin and from its old ids.
+    b = named.org_b
+    theirs, taken = _co(named, b, "Theirs"), _co(named, b)
+    await _merge(named, b, "organizations", theirs, taken)
+    other = await _put(app, "ledger", customer=_one(taken))
+    assert await _names(app, other) == {taken: None}
+    _run(named, "UPDATE crm_deleted_records SET deleted_at = now() - interval '31 days' "
+                "WHERE record_id = CAST(:i AS uuid)", i=taken)
+    await _clean(named, b)
+    assert _run(named, "SELECT 1 FROM crm_merged_ids WHERE gone_id = CAST(:i AS uuid)", i=taken)
+    assert await _names(app, other) == {taken: None}
     _run(named, "UPDATE crm_settings SET access = 'groups', access_groups = ARRAY['group:sales'] "
                 "WHERE organization_id = CAST(:o AS uuid)", o=o)
     assert await _names(app, rid, _reader(o, "feature:crm")) == {gone: None, missing: None}
@@ -1027,3 +1055,55 @@ async def test_r8_a_fault_of_a_later_read_keeps_the_first_names(named, monkeypat
         monkeypatch.setattr(records, "open_records", bad)
     assert await _names(app, rid) == {gone: None, other: "Other"}
     assert len(calls) == (1 if read == "bin" else 2)
+
+
+async def test_r8_a_slow_later_read_leaves_time_for_the_other_sources(named, monkeypatch) -> None:
+    """The kept read gets at most half of the time that is left. Mutation: all of it."""
+    from gateway.routes.studio import invoke
+
+    given: list[float] = []
+
+    async def note(source: Any, user: Any, refs: Any, hits: Any, end: float) -> list[Any]:
+        given.append(end - time.monotonic())
+        return []
+
+    class Source:
+        async def open_refs(self, user: Any, refs: list[str]) -> list[Any]:
+            return []
+
+    monkeypatch.setattr(invoke, "_kept_hits", note)
+    assert await invoke._core_read(Source(), None, ["company:x"], 1000.0, key="crm") == []
+    assert await invoke._core_read(Source(), None, ["task:x"], 1000.0, key="tasks") == []
+    assert len(given) == 1 and given[0] <= 500.0
+
+
+@pytest.mark.parametrize("fault", ["statement", "cancel"])
+async def test_r8_a_wrong_statement_and_a_cancel_are_not_swallowed(named, monkeypatch, fault) -> None:
+    """Mutations: no `raise` of a ProgrammingError; no `_stop_if_cancelled`."""
+    from gateway.routes.studio import invoke
+    from sqlalchemy.exc import OperationalError, ProgrammingError
+
+    class Source:
+        def reaches(self, user: Any) -> bool:
+            return True
+
+        async def open_refs(self, user: Any, refs: list[str]) -> list[Any]:
+            return []
+
+    async def bad(*_: Any) -> Any:
+        if fault == "statement":
+            raise ProgrammingError("x", {}, Exception())
+        asyncio.current_task().cancel()
+        raise OperationalError("x", {}, Exception())
+
+    @contextlib.asynccontextmanager
+    async def quiet(org: str) -> Any:
+        yield None  # No wait in here, or the close of a real session gives the cancel by itself.
+
+    monkeypatch.setattr(invoke, "_tenant_session", quiet)
+    monkeypatch.setattr(objects_store, "kept_core_records", bad)
+    want = ProgrammingError if fault == "statement" else asyncio.CancelledError
+
+    with pytest.raises(want):
+        await asyncio.create_task(invoke._core_read(
+            Source(), _reader(named.org_a), [f"company:{uuid.uuid4()}"], 60.0, key="crm"))

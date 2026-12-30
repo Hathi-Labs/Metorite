@@ -1,6 +1,6 @@
 # BRAIN-12
 
-**12a is 🔨 BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-29, task 6846).** It has no migration. 12d (task 7258) is 🔨 BUILT, behind the same flag. 12b (task 7256) is 🔨 BUILT, behind the same flag, with migration 900. 12c (task 7257) is 📋 SPEC'D.
+**12a is 🔨 BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-29, task 6846).** It has no migration. 12d (task 7258) is 🔨 BUILT, behind the same flag. 12b (task 7256) is 🔨 BUILT, behind the same flag, with migration 908. 12c (task 7257) is 📋 SPEC'D.
 
 Tier: HIGH
 
@@ -73,14 +73,14 @@ There is no merge of two deals (`crm_complete.md` §12 6b), so `crm.deal` is out
 - **How.** The CRM reader answers first, as today. The door goes on only when that read had no error, `source.reaches(user)` is true, and `flags.app_links_allowed(org)` is true. It tests all three before it opens a session. For each lead, contact and company with no answer, it asks the registered read of 12d (`objects_store.CoreFollow`), so there is one map of the kinds. It then asks the same CRM reader, as the same member, once for each kept record. Each hit goes back with the id that the app record holds. Two old ids can get one name.
 - **The sessions.** Each of the three reads opens and closes its own session, one after the other. The org is the org of the member.
 - **The rights.** The reader decides both times. So a member who cannot open the kept record sees no name, and the answer is the same as for a missing id. A record that the member may not open is live, so `kept_records` gives nothing for it.
-- **The budget.** The three reads share the names budget of the page. A timeout, a refusal or a database error in a later read keeps the names of the first one. The page still draws. A `ProgrammingError` and a cancel are not swallowed, as today.
+- **The budget.** The three reads share the names budget of the page. The two new ones get at most half of the time that is left, so the names of the other apps keep the rest. A timeout, a refusal or a database error in a later read keeps the names of the first one. The page still draws. A `ProgrammingError` and a cancel are not swallowed, as today.
 - **The stored value** never changes.
 - **The Undo** puts the record back, so it is live and gives its own name.
 - **The flag** is `CRM_MERGE_APP_LINKS_ORGS`. For an organization off the list, the door opens no session and runs no new statement. The names need `STUDIO_CORE_NAMES_ORGS` too, as today.
 
 **The trace that lasts.** The bin holds a merge for 30 days, and an app record can live for years.
 
-Migration 900 adds `crm_merged_ids`. The columns are `organization_id`, `entity`, `gone_id`, `kept_id` and `merged_at`, the time of the merge. The primary key is `(organization_id, entity, gone_id)`. `entity` is `leads`, `contacts` or `organizations`. A second index is on `(organization_id, entity, kept_id)`.
+Migration 908 adds `crm_merged_ids`. The columns are `organization_id`, `entity`, `gone_id`, `kept_id` and `merged_at`, the time of the merge. The primary key is `(organization_id, entity, gone_id)`. `entity` is `leads`, `contacts` or `organizations`. A second index is on `(organization_id, entity, kept_id)`.
 
 `organization_id` has ON DELETE CASCADE. The ids have no foreign key.
 
@@ -104,7 +104,7 @@ The table has FORCE row security, and it holds no name and no other value. The m
 8. Off the flag, the door runs the same statements as before. This holds for an organization off the list while another one is on it. No new session opens.
 9. The table has forced row security, and `generated/04_policies.sql` carries it. The start over and the purge remove its rows, and their tests hold the table.
 10. A cleanup that runs twice gives one pair, and a second merge of the same id keeps the newest one.
-11. A timeout or an error in the second or the third read keeps the names of the first read.
+11. A timeout or an error in the second or the third read keeps the names of the first read. A slow one leaves half of the time to the other sources.
 12. A `kept` that is no UUID does not stop the cleanup. Two rows with one id do not stop it. A sweep that fails does not bring a row of the bin back.
 13. The door holds no pool connection of its own during the three reads.
 
