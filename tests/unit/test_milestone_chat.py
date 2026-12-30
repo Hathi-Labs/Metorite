@@ -205,7 +205,7 @@ def test_the_flag_off_gives_the_same_tools_and_the_same_texts(org, monkeypatch) 
 @pytest.mark.parametrize(("listed", "tenant", "opens"), [
     ("", ORG_ON, False), (" , ", ORG_ON, False), (ORG_OFF, ORG_ON, False),
     (ORG_ON.upper(), ORG_ON, True), ("*", ORG_ON, True), ("*", None, False), (ORG_ON, None, False),
-])
+], ids=["empty", "blank", "another org", "upper case", "star", "star with no tenant", "no tenant"])
 def test_an_empty_list_and_a_run_with_no_tenant_open_nothing(
     org, monkeypatch, listed, tenant, opens,
 ) -> None:
