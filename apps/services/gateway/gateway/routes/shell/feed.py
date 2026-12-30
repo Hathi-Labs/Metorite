@@ -827,9 +827,10 @@ async def _email_notify(user: UserContext) -> Found:
     from gateway.routes.email.automation import notify_card
 
     # The feed's one clock, and one row more than the cap, so the cap is known.
-    rows = await notify_card.open_notices(user, PER_APP + 1, now=needs._now())
-    signals = [_notice_signal(row, notify_card.MAX_AGE) for row in rows[:PER_APP]]
-    return Found([], 0, capped=len(rows) > PER_APP, signals=lambda: signals)
+    cap = per_app()
+    rows = await notify_card.open_notices(user, cap + 1, now=needs._now())
+    signals = [_notice_signal(row, notify_card.MAX_AGE) for row in rows[:cap]]
+    return Found([], 0, capped=len(rows) > cap, signals=lambda: signals)
 
 
 register(Provider("email_notify", ("email",), _email_notify, MAIL_NOTICE_KINDS,
