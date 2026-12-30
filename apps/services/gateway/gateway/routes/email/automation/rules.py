@@ -9,6 +9,7 @@ from typing import Any
 from uuid import uuid4
 
 from acb_auth import UserContext, get_current_user
+from acb_common.brand import branded
 from acb_llm.voice import voice_prompt
 from fastapi import BackgroundTasks, Depends, HTTPException, Query, status
 from gateway.routes.email.account_ref import resolve_account_filter
@@ -977,6 +978,19 @@ async def _notify_me_available(user: Any) -> tuple[bool, bool]:
         return False, False
 
 
+async def _may_nudge(user: Any) -> bool:
+    """True when *user* said yes to WhatsApp nudges (WN-1). A failed read is
+    a no, so no rule is saved that never rings."""
+    from gateway.reach import requests as reach_requests
+
+    try:
+        return await reach_requests.may_nudge(
+            str(getattr(user, "organization_id", None) or ""), user.email)
+    except Exception as exc:
+        _log.warning("email.generate_rules_consent_failed", error=type(exc).__name__)
+        return False
+
+
 #: What the member reads when a rule asks for "Notify me" and nothing can
 #: deliver it yet. No rule is saved then: a rule that never rings is worse.
 _NOTIFY_FIRST_PUSH = (
@@ -984,6 +998,8 @@ _NOTIFY_FIRST_PUSH = (
     "browser that you use. Then create the rule again.")
 _NOTIFY_FIRST_WHATSAPP = (
     "Nothing was saved. Link WhatsApp in My Profile first. Then create the rule again.")
+_NOTIFY_FIRST_START = branded(
+    "Nothing was saved. Send START to Metorite on WhatsApp first. Then create the rule again.")
 _NOTIFY_NOT_OWN = (
     "Nothing was saved. This is a shared mailbox. A notification works only in a "
     "mailbox of your own.")
@@ -996,19 +1012,22 @@ async def _generate_for(
     channel that can deliver. With a channel that is available and none that can
     deliver, a "Notify me" rule gives no spec, and the error names the step."""
     wa_on, linked = await _notify_me_available(user)
+    wa_yes = linked and await _may_nudge(user)
     push_on, device, own = await _push_available(user, account_id, whatsapp=wa_on)
     if not own:  # a shared mailbox tells nobody, on no channel (task 7046)
-        wa_on = linked = False
-    blocked = (push_on or wa_on or not own) and not (linked or device)
+        wa_on = linked = wa_yes = False
+    blocked = (push_on or wa_on or not own) and not (wa_yes or device)
     specs = await _llm_generate_rules(
-        prompt, today=await _today_of(user), notify_me=linked or (blocked and wa_on), push=device or (blocked and (push_on or not own)))
+        prompt, today=await _today_of(user), notify_me=wa_yes or (blocked and wa_on), push=device or (blocked and (push_on or not own)))
     if not specs:
         return [], "Couldn't turn that into a rule — try rephrasing."
     if blocked and any(a.get("type") == "NOTIFY_ME"
                        for s in specs for a in s.get("actions") or []):
         if push_on:
             return [], _NOTIFY_FIRST_PUSH
-        return [], _NOTIFY_FIRST_WHATSAPP if wa_on else _NOTIFY_NOT_OWN
+        if not wa_on:
+            return [], _NOTIFY_NOT_OWN
+        return [], _NOTIFY_FIRST_START if linked else _NOTIFY_FIRST_WHATSAPP
     return specs, None
 
 
@@ -1263,7 +1282,9 @@ async def notify_channels(
 ) -> dict[str, bool]:
     """The channels of "Notify me" for the signed-in member (task 6997).
 
-    ``available`` and ``linked`` are WhatsApp (``reach_status``), and
+    ``available`` and ``linked`` are WhatsApp (``reach_status``). ``linked`` is
+    True only with the member's yes to nudges, and ``whatsapp_needs_yes`` is
+    True when the phone is linked and the yes is missing (WN-1). And
     ``push_available`` and ``push_device`` are the web push. The Rules UI
     reads it to offer the action. It takes the member from the session only.
     With *account_id*, both are off for a mailbox that is not the member's own,
@@ -1275,14 +1296,15 @@ async def notify_channels(
     org = str(getattr(user, "organization_id", None) or "")
     account_id = await resolve_account_filter(None, account_id, user.email or "anonymous")
     available, linked = await reach_requests.reach_status(org, user.email)
+    needs_yes = linked and not await reach_requests.may_nudge(org, user.email or "")
     push_available, push_device = await mail_push.status(org, user.email)
     own = account_id is None or await mail_push.own_mailbox(org, user.email, account_id)
     auto_run = True
     if account_id is not None and own:
         async with _tenant_session() as db:
             auto_run = await auto_run_on(db, account_id)
-    return {"available": available and own, "linked": linked and own, "own_mailbox": own,
-            "auto_run": auto_run,
+    return {"available": available and own, "linked": linked and own and not needs_yes,
+            "whatsapp_needs_yes": needs_yes and own, "own_mailbox": own, "auto_run": auto_run,
             "push_available": push_available and own, "push_device": push_device and own}
 
 

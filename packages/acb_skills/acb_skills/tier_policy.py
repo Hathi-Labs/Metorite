@@ -58,6 +58,14 @@ The wait of a delegated run (chat speed, task 3592), dark behind
   run asks no question (``ask=False``): the source is ``nowait`` and the kind
   is ``chat``. The cheap sources (``max``, ``short``, ``pinned``) stay.
 
+The books of a company (task 7226, §4.3b), dark behind
+``AI_ACCOUNTING_TIER_ORGS`` (:func:`accounting_tier_on`):
+
+* A turn that holds an accounting connector and asks for its figures
+  (:func:`asks_for_books`) reads as ``analysis``, so it starts on
+  ``tier-powerful`` with the model's thinking on. The words decide, with no
+  model, before the first request. So the turn still has one model.
+
 🔴 **One home for the policy.** §4.1 puts the table here, and nothing else
 holds a second copy. Add a rung here, never at a call site.
 
@@ -273,6 +281,179 @@ def asks_for_depth(message: str | None) -> bool:
             return True
     return False
 
+
+# ── The books of a company (task 7226, §4.3b) ───────────────────────────────
+
+#: The kind of a turn that asks for the figures of an accounting connector.
+BOOKS_KIND = "analysis"
+
+_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+          r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
+#: A web address. The rule removes it first.
+_WEB = re.compile(r"\w{1,10}://\S+|\bwww\.\S+")
+#: Text that holds digits and is no figure: a file path (two slashes, a dot or a
+#: digit, so not "invoices/bills") and a clock time (not the day in "at 28 Dec").
+_NO_FIGURE = re.compile(
+    r"\b(?-i:[a-z])[\w.-]{0,60}/(?=[\w-]{0,60}(?:/\w|\.\w|\d))[\w./-]*"
+    r"|\b\d{1,2}(?::\d{2})?\s?(?:am|pm)\b|\b\d{1,2}:\d{2}\b"
+    rf"|\bat\s+\d{{1,2}}\b(?![/.-]\d)(?!\s*(?:of\s+)?{_MONTH}\b)",
+    re.IGNORECASE,
+)
+#: A month beside a word of time, such as "as on March".
+_IN_MONTH = rf"\b(?:in|for|of|on|at|since|until|till|from|between)\s+{_MONTH}\b"
+#: A period that a message names with no digit, in English and in Hinglish.
+_PERIOD = (r"\b(?:today|yesterday|(?:this|last|next|past|per|each)\s+(?:(?:financial|fiscal|calendar)\s+)?"
+           r"(?:day|week|month|quarter|year)|aaj|kal|(?:is|pichh?le)\s+(?:mahine|hafte|saal))\b"
+           rf"|{_IN_MONTH}")
+#: Words that ask for the books on their own.
+_BOOKS_STRONG = re.compile(
+    r"\bg\s?/\s?l\b|\bgl\s+(?:account|entr|balance|total)|(?<!non-)(?<!non )\bprofits?\b"
+    r"|\b(?:ledgers?|trial\s+balance|balance\s+sheet|gross\s+margin"
+    r"|p\s?(?:&|/)\s?l|invoices?|credit\s+(?:memos?|notes?)|debit\s+notes?|vouchers?|receivables?"
+    r"|payables?|outstandings?(?!\s+(?:tasks?|issues?|items?|work)\b)|overdue\s+(?:customers?|bills?|payments?)|turnover|revenue"
+    r"|debtors?|creditors?|ow(?:es?|ed)(?!\s+you\b)|paid\s+us|list\s+(?:(?:all|the|my|our)\s+)*(?:orders|sales|purchases|payments)|udhaa+r|bikri"
+    r"|(?:bank|cash|closing|opening)\s+balances?|business\s+central|tallyprime|tally\s+prime"
+    r"|(?:in|from|on)\s+tally|tally\s+(?:data|books?|erp)|(?:sales?|purchases?)\s+by"
+    rf"|{_MONTH}\s+(?:sales|purchases|expenses)"
+    r"|(?:customer|vendor|supplier|account)\s+(?:no\.?\s+|number\s+)?[a-z]{0,3}\d{3,}"
+    r"|(?:sales|sale|purchase)\s+(?:orders?|bills?|returns?|registers?|reports?)|gst|tds)\b",
+    re.IGNORECASE,
+)
+#: Words that ask for the books only beside a measure, a figure or a period,
+#: such as "sales yesterday" or "orders of 28 Dec". "Bill" alone is a name.
+_BOOKS_WEAK = re.compile(
+    r"\b(?:sales?|sell|sold|spen[dt]|earn(?:ed)?|pay|costs?|purchases?|orders|payments?|receipts?"
+    r"|expenses?|income|stock|inventory|kharcha|(?-i:bills?|Bills)|bill\s+(?:no|number))\b",
+    re.IGNORECASE,
+)
+#: Words that ask for the books only beside a measure word: a mail or a reminder
+#: about a customer names a date too.
+_BOOKS_PARTY = re.compile(
+    r"\b(?:customers?|vendors?|suppliers?|parties|party(?=\s+(?:name|ledger|balance|wise))"
+    r"|accounts?|order(?!\s+to\b)|bank|cash|paid|bought|purchased|pais[ae]|ba+ki)\b",
+    re.IGNORECASE,
+)
+#: Words that need a figure or a period, with no other subject: "total of 40100".
+_BOOKS_SUM = re.compile(r"\b(?:totals?|balances?)\b", re.IGNORECASE)
+#: Words that need a period: "paid to Acme in June", and not "I bought 2 chairs".
+_BOOKS_DONE = re.compile(r"\b(?:paid|bought|purchased)\b", re.IGNORECASE)
+_BOOKS_PERIOD = re.compile(_PERIOD, re.IGNORECASE)
+#: The number of a document, such as SI-00123 or SO/2026/00123. The case counts.
+_BOOKS_DOCUMENT = re.compile(r"\b[A-Z]{1,8}[-/][A-Z0-9/-]{0,20}\d{2}")
+_BOOKS_MEASURE = re.compile(
+    r"\b(?:totals?|sum|amounts?|values?|balances?|net|count|number\s+of|how\s+(?:much|many)"
+    r"|kitn[aei](?!\s+(?:baje|log|din))|top\s+\d+"
+    r"|biggest|largest|highest|most)\b",
+    re.IGNORECASE,
+)
+_BOOKS_FIGURE = re.compile(rf"\d|{_PERIOD}", re.IGNORECASE)
+#: Another subject. It wins over a party, a sum and a follow-up, but not over a word
+#: of :data:`_BOOKS_STRONG` or :data:`_BOOKS_WEAK`: "sales yesterday, mail it to me".
+_BOOKS_OTHER = re.compile(
+    r"\b(?:tasks?|issues?|tickets?|leaves?|holidays?|weather|people|rooms?|meetings?"
+    r"|calendar|schedules?|e?mails?|remind|attention|milte|milenge)\b",
+    re.IGNORECASE,
+)
+#: How a short message goes on with the question before it.
+_BOOKS_FOLLOW_UP = re.compile(
+    rf"\d|{_PERIOD}|^\s*(?:and|also|only|same|again|yes|yeah|yep|haan|aur|ok(?:ay)?,?\s+(?:do|go)|why"
+    rf"|continue|more|details?(?!\s+of\b)|{_MONTH})\b"
+    r"|\b(?:what\s+about|how\s+about|the\s+(?:same|rest)|next\s+page|are\s+you\s+sure"
+    r"|in\s+total|(?:ex|in)cluding|without\s+tax|now\s+for|which\s+one(?!\s+of\b)"
+    r"|break\s+(?:it|that|this)\s+down|check\s+(?:it\s+)?again|(?:show|give)\s+(?:me\s+)?more"
+    r"|by\s+(?:day|week|month|party)|(?:day|week|month|party)[\s-]*wise)\b",
+    re.IGNORECASE,
+)
+#: A short message that asks for nothing, or for another act.
+_BOOKS_LEFT = re.compile(
+    r"\b(?:thanks?|thank\s+you|send|call|draft|write|book\s+an?)\b"
+    r"|^\s*(?:hi+|hello|hey|no|ok(?:ay)?|good\s+\w+)\W*$",
+    re.IGNORECASE,
+)
+#: The most messages of the member that one follow-up looks back over.
+BOOKS_LOOK_BACK = 6
+
+
+def _names_books(text: str) -> bool:
+    text = _WEB.sub(" ", text)
+    if _BOOKS_STRONG.search(text):
+        return True
+    other = _BOOKS_OTHER.search(text)
+    text = _NO_FIGURE.sub(" ", text)
+    if _BOOKS_WEAK.search(text) and (_BOOKS_MEASURE.search(text) or _BOOKS_FIGURE.search(text)):
+        return True
+    if other:
+        return False
+    if _BOOKS_SUM.search(text) and _BOOKS_FIGURE.search(text):
+        return True
+    if _BOOKS_DONE.search(text) and _BOOKS_PERIOD.search(text):
+        return True
+    return bool(_BOOKS_MEASURE.search(text)
+                and (_BOOKS_PARTY.search(text) or _BOOKS_DOCUMENT.search(text)))
+
+
+def _goes_on(text: str, answer: str) -> bool:
+    """True when the short *text* goes on with the talk before it. *answer* is the
+    assistant's text right before it: any short reply to its question goes on."""
+    if len(text.split()) >= SHORT_MESSAGE_WORDS or not text.strip():
+        return False
+    if _BOOKS_LEFT.search(text) or _BOOKS_OTHER.search(text):
+        return False
+    return bool(_BOOKS_FOLLOW_UP.search(_NO_FIGURE.sub(" ", _WEB.sub(" ", text)))
+                or "?" in answer.rstrip()[-200:])
+
+
+def _member_messages(history: Iterable[Any] | None, message: str) -> list[tuple[str, str]]:
+    """``(text of the member, the assistant's text right before it)`` of the turns
+    before *message*, the newest first. Then the assistant's text before *message*
+    itself stands first with an empty member text. Only a dict item with a role and
+    a text counts, and only the last ones."""
+    out: list[tuple[str, str]] = []
+    answer = ""
+    items = [i for i in list(history or ())[-60:]
+             if isinstance(i, dict) and isinstance(i.get("content"), str)]
+    if items and items[-1].get("role") == "user" and items[-1]["content"].strip() == message.strip():
+        items.pop()  # the history can hold the message of this turn
+    for item in items:
+        if item.get("role") == "assistant":
+            answer = item["content"]
+        elif item.get("role") == "user":
+            out.append((item["content"][:TURN_MESSAGE_MAX], answer))
+            answer = ""
+    return [("", answer), *reversed(out[-BOOKS_LOOK_BACK:])]
+
+
+def asks_for_books(message: str | None, history: Iterable[Any] | None = ()) -> str:
+    """How *message* asks for the figures of the books: ``words``, ``follow_up``
+    or "" (task 7226). It uses no model.
+
+    The caller asks only for a turn that holds an accounting connector.
+    ``follow_up`` is a short message, such as "and for 27 Dec?", that goes on with
+    a message that asked for the books, also over some short messages between
+    them (:data:`BOOKS_LOOK_BACK`)."""
+    text = str(message or "")[:TURN_MESSAGE_MAX]
+    if _names_books(text):
+        return "words"
+    if len(text.split()) >= SHORT_MESSAGE_WORDS:
+        return ""
+    turns = _member_messages(history, str(message or ""))
+    said, answer = text, turns[0][1]
+    for before, its_answer in turns[1:]:
+        if not _goes_on(said, answer):
+            return ""
+        if _names_books(before):
+            return "follow_up"
+        said, answer = before, its_answer
+    return ""
+
+
+def books_kind(kind: str, books: str) -> str:
+    """The kind of the turn: :data:`BOOKS_KIND` for a ``chat`` turn that asks for
+    the books. A ``plan``, ``code`` or ``analysis`` turn keeps its kind, as each one
+    is at least as strong (:data:`KIND_TIERS`)."""
+    return BOOKS_KIND if books and KIND_TIERS.get(kind) is None else kind
+
+
 #: The ``ai.route`` AG-UI custom event (§7.2). S3 folds these into a label.
 ROUTE_EVENT = "ai.route"
 
@@ -378,6 +559,26 @@ def turn_kind_nowait_on(org: object = None) -> bool:
         except Exception:
             return False
     return str(org or "").strip().lower() in entries
+
+
+def _org_listed(raw: str, org: object) -> bool:
+    """True when the comma list *raw* names *org* or holds ``*``."""
+    entries = {part.strip().lower() for part in raw.split(",") if part.strip()}
+    key = str(org or "").strip().lower()
+    return bool(key) and (ALL_AGENTS in entries or key in entries)
+
+
+def accounting_tier_on(org: object) -> bool:
+    """True when ``AI_ACCOUNTING_TIER_ORGS`` names *org*. THE reader (task 7226).
+
+    The value is a comma list of org ids, or ``*``. Empty is off, the default.
+    No org and any fault read as off. A flag reload applies a change."""
+    try:
+        from acb_common import get_settings
+
+        return _org_listed(str(getattr(get_settings(), "ai_accounting_tier_orgs", "") or ""), org)
+    except Exception:  # a broken settings read keeps the tier of before
+        return False
 
 
 def tier_routing_on(agent: str | None) -> bool:

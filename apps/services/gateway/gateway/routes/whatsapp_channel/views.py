@@ -50,7 +50,7 @@ APP_URL = "https://app.metorite.com"
 #: the same view by name.
 COMMANDS: dict[str, str] = {}
 for _view, _words in {
-    "menu": ("menu", "help", "hi", "hello", "hey", "start", "options", "commands"),
+    "menu": ("menu", "help", "hi", "hello", "hey", "options", "commands"),
     "my_day": ("my day", "today", "what's on today", "whats on today", "what needs me",
                "needs me", "my day today", "what's today", "whats today"),
     "due_today": ("due today", "what's due today", "whats due today", "what is due today",
