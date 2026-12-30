@@ -319,7 +319,7 @@ def slow(monkeypatch: pytest.MonkeyPatch, each_large: None) -> dict[str, Any]:
     """A child that ends when the test says so, and the count of children at once."""
     state: dict[str, Any] = {"now": 0, "most": 0, "seconds": 0.3}
 
-    def child(job: sc.Job, held: Any, _running: Any) -> dict[str, Any]:
+    def child(job: sc.Job, held: Any, _running: Any, until: float) -> dict[str, Any]:
         state["now"] += 1
         state["most"] = max(state["most"], state["now"])
         time.sleep(state["seconds"])
@@ -381,9 +381,9 @@ async def test_a_check_runs_with_the_session_closed(slow, monkeypatch) -> None:
     open_now, states, drafts = [0], [], [_manifest(), _manifest(name="Changed")]
     real = sc._child
 
-    def child(job: sc.Job, held: Any, running: Any) -> Any:
+    def child(job: sc.Job, held: Any, running: Any, until: float) -> Any:
         states.append((open_now[0], b"Changed" in job.payload))
-        return real(job, held, running)
+        return real(job, held, running, until)
 
     monkeypatch.setattr(sc, "_child", child)
     reads = 0
@@ -433,7 +433,7 @@ async def test_a_small_app_starts_no_child(monkeypatch) -> None:
 
 
 async def test_the_route_says_what_to_do_and_the_log_has_no_content(slow, monkeypatch) -> None:
-    monkeypatch.setattr(sc, "_child", lambda job, held, running: held.release() or "memory")
+    monkeypatch.setattr(sc, "_child", lambda job, held, running, until: held.release() or "memory")
 
     @packages.checks_apart
     async def save() -> str:

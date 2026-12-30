@@ -1019,11 +1019,8 @@ def test_the_g8b_widening_is_exact_and_each_other_store_function_still_fails() -
     assert "publish_version" not in code_right_readers(dropped)
     # A route that names the gate fails: the routes file names it nowhere.
     routes = (_ROOT / _PACKAGES).read_text(encoding="utf-8")
-    probe = routes.replace("    held = await _studio_held(user)\n    async with _tenant_session() as db:\n"
-                           "        with _store_errors():\n            if first_of",
-                           "    held = await _studio_held(user)\n    _g = store.code_right\n"
-                           "    async with _tenant_session() as db:\n"
-                           "        with _store_errors():\n            if first_of", 1)
+    first = "    # A migration sets the longer limits of its job"
+    probe = routes.replace(first, "    _g = store.code_right\n" + first, 1)
     assert probe != routes
     assert "_publish_draft" in code_right_readers(probe)
 

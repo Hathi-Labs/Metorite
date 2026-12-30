@@ -93,8 +93,8 @@ _log = get_logger("acb_skills.studio_child")
 #: the limit. Such a check takes about as long as the start of a child (0.16 s).
 CHILD_AT = 1024 * 1024
 MANIFEST_WEIGHT = 8
-#: The address space of one child on Linux. The largest legal app needs about a half.
-MEMORY_BYTES = 512 * 1024 * 1024
+#: The address space of one child on Linux. The largest legal app needs 96 to 128 MiB.
+MEMORY_BYTES = 320 * 1024 * 1024
 #: The CPU seconds of one child on Linux.
 CPU_SECONDS = 12
 #: A child with no answer after this time is killed.

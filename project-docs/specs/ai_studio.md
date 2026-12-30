@@ -3026,7 +3026,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | Limit | Value |
 |---|---|
 | An app is large | More than 128 KiB of manifest, or more than 1 MiB of files, or the same weight of both |
-| Memory and CPU time of one check | 512 MiB and 12 s, on Linux |
+| Memory and CPU time of one check | 320 MiB and 12 s, on Linux. The largest legal app needs at most 128 MiB |
 | Deadline of one check | 20 s, and then the gateway kills the child |
 | Checks at the same time | 1 for each organization, and 3 for the box |
 | Wait for a slot | 15 s, with at most 4 waiting checks for each organization |
