@@ -22,7 +22,7 @@
 
 **FO-71b part 4 is built (2026-12-24, tasks 6752 and 6769)**: the run of a tag, and the rule for a verified phone that moved, with migration 878. It is dark behind the same flag. **The flag stays off until the owner turns it on for the first group.**
 
-**FO-71b part 5 is built (2026-12-24, task 6753)**: the page where an admin turns the answers on and picks what Mira may share, with migration 879. It is dark behind the same flag.
+**FO-71b part 5 is built (2026-12-24, task 6753)**: the page where an admin turns the answers on and picks what Mira may share, with migration 894. It is dark behind the same flag.
 
 **§20 specifies FILES-5 (2026-12-25, task 6748)**: a member sends Mira a photo, a document or a voice note. FILES-5a is task 6803 and FILES-5b (WAC-5) is task 6804.
 
@@ -3447,7 +3447,7 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 
 **How part 5 stores it** (task 6753).
 
-- `team_channel_policies.answers_on_at` (migration 879) is the time that an admin turned the answers on and confirmed the notice. NULL is off. A policy row alone never means on.
+- `team_channel_policies.answers_on_at` (migration 894) is the time that an admin turned the answers on and confirmed the notice. NULL is off. A policy row alone never means on.
 - `team_channels/answer_settings.answers_on` is the one reader. It is true only while the group has an open link that is not newer than the turn-on. For a linked group, the run open, the second read before the send and the claim of the send all ask it.
 - Off removes the policy row, and so does an unlink. A kept row would lock its team, and it would share the old choices again after a new notice. A pause is the way to stop for a short time, because it keeps the settings.
 - Off and a pause always work. Every other save needs the settings that the admin saw. If another admin changed them, the save answers 409.
