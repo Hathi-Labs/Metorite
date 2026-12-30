@@ -32,13 +32,17 @@ const METORITE_URL = 'https://mcp.metorite.com/mcp';
 /**
  * The fixed paths of Metorite. `sync` is `agent_oauth.FOREMAN_SYNC_ROUTE` of
  * FORGE-4a (metorite_forge.md §4.2). `map` is the one read of the Machines view
- * (FORGE-W12): a GET on the same host as the sync. No path comes from input.
+ * (FORGE-W12): a GET on the same host as the sync. The last four are the public files of an update of
+ * Foreman (agent_edge/foreman_update.py, §21.5 U7). No path comes from input.
  */
-export const ROUTES = Object.freeze({ mcp: '/mcp', sync: '/foreman/sync', map: '/foreman/map' });
+export const ROUTES = Object.freeze({
+  mcp: '/mcp', sync: '/foreman/sync', map: '/foreman/map',
+  updatefile: '/foreman/update', updatesig: '/foreman/update.sig', updateengine: '/foreman/update/engine', updateapp: '/foreman/update/app-win32-x64',
+});
 /**
  * The one address of Metorite, for one fixed route. A test never gets it: it
  * can name an address on this computer only, or none.
- * @param {'mcp'|'sync'|'map'} [route]
+ * @param {keyof typeof ROUTES} [route]
  */
 export function metoriteUrl(route = 'mcp') {
   if (!Object.hasOwn(ROUTES, route)) throw new Error('Foreman knows no such address of Metorite.');

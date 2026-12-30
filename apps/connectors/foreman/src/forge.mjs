@@ -92,7 +92,7 @@ export const TITLE_TIMEOUT_MS = 10000;
 
 /** A folder label of the wire: 1 to 80 characters, no control character, and never a path. @param {unknown} v */
 export const LABEL_OK = (v) => typeof v === 'string' && v.length >= 1 && v.length <= WIRE.FOLDER_LABEL_MAX && !/[/\\]/.test(v) && !/[\p{C}]/u.test(v);
-const FOREMAN_VERSION = (() => {
+export const FOREMAN_VERSION = (() => {
   try {
     const v = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8')).version;
     return typeof v === 'string' && /^[0-9A-Za-z.+-]{1,20}$/.test(v) ? v : '0';
@@ -564,7 +564,8 @@ const guard = (fn, other) => { try { return fn(); } catch { return other; } };
  * @param {Foreman} f
  * `acted` counts the start orders that started a job or failed to start one.
  * A refused or a dropped order does not count, so the wait stays normal.
- * @returns {Promise<{waitMs:number,error?:string,acted:number,stopped:number}>}
+ * `latest` is the word of the server on a new Foreman (§21.5 U9). Nothing here reads it, so a bad one costs no order.
+ * @returns {Promise<{waitMs:number,error?:string,acted:number,stopped:number,latest?:unknown}>}
  */
 export async function cycle(f) {
   f.saidFull = false;
@@ -630,7 +631,7 @@ export async function cycle(f) {
     return isFinal(e) && !e.sentAt;
   });
   const waitS = Number.isInteger(answer.wait_s) ? Math.min(MAX_WAIT_S, Math.max(MIN_WAIT_S, answer.wait_s)) : WIRE.WAIT_S;
-  return { waitMs: acted || stopped || updates ? MIN_GAP_MS : waitS * 1000, acted, stopped };
+  return { waitMs: acted || stopped || updates ? MIN_GAP_MS : waitS * 1000, acted, stopped, ...(answer.latest === undefined ? {} : { latest: answer.latest }) };
 }
 
 /** True when a live job of the journal has ended, so the next sync may come early. */
@@ -752,7 +753,7 @@ function takeLock(f) {
  * The loop. It ends only when `signal` aborts. Each wait is at least 2 seconds.
  * A second loop on the same machine ends at once (the lock).
  * `once` does one sync and ends, with one or two more when an order got a refusal. `onCycle` gets the result of each sync.
- * @param {Foreman} f @param {{signal?:AbortSignal,once?:boolean,onCycle?:(r:{waitMs:number,error?:string})=>void}} [o]
+ * @param {Foreman} f @param {{signal?:AbortSignal,once?:boolean,onCycle?:(r:{waitMs:number,error?:string,latest?:unknown})=>void}} [o]
  */
 export async function runForeman(f, o = {}) {
   const lock = takeLoopLock(f);
@@ -763,7 +764,7 @@ export async function runForeman(f, o = {}) {
 
 /**
  * Returns `aborted`, `once`, or `lock_lost` when another Foreman took the lock.
- * @param {Foreman} f @param {{signal?:AbortSignal,once?:boolean,onCycle?:(r:{waitMs:number,error?:string})=>void}} o @param {{touch:()=>boolean}} lock
+ * @param {Foreman} f @param {{signal?:AbortSignal,once?:boolean,onCycle?:(r:{waitMs:number,error?:string,latest?:unknown})=>void}} o @param {{touch:()=>boolean}} lock
  * @returns {Promise<'aborted'|'once'|'lock_lost'>}
  */
 async function loop(f, o, lock) {
@@ -772,7 +773,7 @@ async function loop(f, o, lock) {
   f.holds = () => { ours = ours && lock.touch(); return ours; };
   while (!o.signal?.aborted) {
     if (!ours || !lock.touch()) { f.say(LOCK_LOST); return 'lock_lost'; }
-    /** @type {{waitMs:number,error?:string}} */
+    /** @type {{waitMs:number,error?:string,latest?:unknown}} */
     let r;
     try {
       r = await cycle(f);

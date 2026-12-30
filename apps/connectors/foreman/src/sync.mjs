@@ -42,7 +42,8 @@ export const mayUpdate = (agent, o) => !o.once && settings().cliUpdates && (!o.l
 /**
  * Read the inputs, and make the loop. It throws one sentence when an input is not there.
  * `limit` is what the person gave to `foreman watch`: it can only make the report smaller.
- * @param {{limit:{agent:string|null,folder:string|null},once:boolean,quiet:boolean,save:(state:string,waitS:number,refused:'revoked'|'later'|null)=>void}} o
+ * @param {{limit:{agent:string|null,folder:string|null},once:boolean,quiet:boolean,save:(state:string,waitS:number,refused:'revoked'|'later'|null)=>void,heard?:(latest:unknown)=>void}} o
+ *   `heard` gets the `latest` of each good answer (§21.5 U12). It starts a look beside this loop, and it never throws.
  */
 export async function prepareSync(o) {
   const stamp = seatStamp(); // first: each later read is of these two files, or nothing is sent
@@ -103,6 +104,7 @@ export async function prepareSync(o) {
           syncs += 1;
           if (o.once) started.push(...f.started);
           o.save(error || (off ? 'Watching is off. A stop still arrives.' : 'All is well.'), Math.round(r.waitMs / 1000), error ? refusedKind(r.error) : null);
+          if (!r.error && !o.once) o.heard?.(r.latest);
           try { tidy(w, Date.now()); } catch { /* the next sync tries again */ }
           report();
         },
