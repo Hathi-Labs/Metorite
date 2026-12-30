@@ -65,13 +65,14 @@ export function NewMenu({
       <Button
         size={compact ? "icon-sm" : "sm"}
         icon="Plus"
-        aria-label={compact ? "New" : undefined}
+        aria-label="New"
         aria-haspopup="menu"
         aria-expanded={open}
         data-new-menu=""
         onClick={(event) => setAnchor(open ? null : event.currentTarget)}
       >
-        {compact ? null : "New"}
+        {/* The word gives way to the project name on a narrow window. */}
+        {compact ? null : <span className="hidden lg:inline">New</span>}
       </Button>
       <AnchoredPanel
         anchor={anchor}
@@ -87,8 +88,9 @@ export function NewMenu({
               key={row.key}
               variant="ghost"
               role="menuitem"
-              layout="flex w-full items-start gap-2 text-left"
-              className="px-2 py-2"
+              layout="flex w-full items-start gap-2 whitespace-normal text-left"
+              // Two lines of text: the fixed control height of the look would cut them.
+              className="px-2 py-2 glass:h-auto glass:py-2 glass:pointer-coarse:h-auto"
               data-new={row.key}
               onClick={() => {
                 anchor?.focus();

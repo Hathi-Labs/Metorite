@@ -17,7 +17,7 @@ import { ControlLink } from "@/components/ControlLink";
 import { QuickAdd } from "@/components/QuickAdd";
 import { TaskMeta } from "@/components/TaskMeta";
 import { useToast } from "@/components/ui/Toast";
-import Badge from "@/components/ui/Badge";
+import Badge, { BADGE_PILL, BADGE_SHAPE } from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import ProgressBar from "@/components/ui/ProgressBar";
 import { SkeletonRows } from "@/components/ui/Skeleton";
@@ -115,7 +115,7 @@ function Row({
           variant="ghost"
           size="sm"
           icon="Diamond"
-          aria-label={`Put ${title} in a milestone`}
+          aria-label={`Put in a milestone: ${title}`}
           title="Put in a milestone"
           onClick={onPut}
           className="shrink-0"
@@ -200,17 +200,26 @@ function Milestone({
   return (
     <section aria-labelledby={titleId} data-milestone={m.title} className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1">
-        <Icon name="Diamond" className={`h-4 w-4 shrink-0 ${state ? accent.text : "text-muted-foreground"}`} aria-hidden />
-        <h3 id={titleId} className="min-w-0 text-sm font-semibold text-foreground [overflow-wrap:anywhere]">
-          <ControlLink href={taskDeepLink({ id: m.id })} onActivate={() => onOpen(m.id)}>
-            {m.title}
-          </ControlLink>
-        </h3>
+        {/* One box: the diamond never wraps away from its name. */}
+        <div className="flex min-w-0 items-center gap-2">
+          <Icon name="Diamond" className={`h-4 w-4 shrink-0 ${state ? accent.text : "text-muted-foreground"}`} aria-hidden />
+          <h3 id={titleId} className="min-w-0 text-sm font-semibold text-foreground [overflow-wrap:anywhere]">
+            <ControlLink href={taskDeepLink({ id: m.id })} onActivate={() => onOpen(m.id)}>
+              {m.title}
+            </ControlLink>
+          </h3>
+        </div>
         <span className="shrink-0 text-xs text-muted-foreground">{m.due_at ? planDay(m.due_at) : "No date"}</span>
         {state ? (
-          <Badge tone="neutral" size="sm" icon={icon} className={accent.chip}>
+          // A span, not a `Badge`: a state takes its hue from `statusAccent`,
+          // and a Badge tone has no violet. A class on a Badge loses to the tone.
+          <span
+            className={`${BADGE_SHAPE} ${BADGE_PILL} px-1.5 py-0.5 text-[10px] font-medium ${accent.chip}`}
+            data-state={state.code}
+          >
+            <Icon name={icon ?? "CircleDashed"} size={11} aria-hidden />
             {state.word}
-          </Badge>
+          </span>
         ) : null}
         {sub ? (
           <Badge size="sm" icon="FolderKanban">
@@ -340,7 +349,7 @@ export function PlanCanvas({
   };
 
   return (
-    <div className="space-y-5 p-3 sm:p-4" data-plan="">
+    <div className="space-y-5 p-3 pb-24 sm:p-4 sm:pb-24" data-plan="">
       {tick.dialog}
       {empty ? (
         <div className="mx-auto flex max-w-sm flex-col items-center gap-3 py-8 text-center">
