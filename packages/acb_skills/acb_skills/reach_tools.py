@@ -69,9 +69,11 @@ def _clock(value: Any) -> str:
 
 
 def _state(data: dict[str, Any]) -> dict[str, Any]:
+    """The answer. With no pause it never says "nudges are on": the member may have
+    given no yes to WhatsApp, or sent STOP (WN-1)."""
     until = data.get("paused_until")
     message = (f"Nudges are paused until {_clock(until)}. {STILL_COME}" if until
-               else "Nudges are on. No pause runs.")
+               else "No pause runs.")
     return {"ok": True, "paused_until": until, "message": message}
 
 
