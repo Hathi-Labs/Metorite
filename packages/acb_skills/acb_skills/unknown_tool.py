@@ -40,9 +40,27 @@ The org comes from that run, never from request input (R5). Fence:
   the middleware loads only when the request holds the same list object as
   the request before it. Otherwise the text names ``load_skill_tools``.
 * A refused load gives the loader's own refusal, which names a next step.
-* One load try for each name in a run (task 3599). A later call of the same
-  name gets the text of the first try, and the loader is not asked again. So
-  a model that calls the name again and again cannot spin the loader.
+* A refusal of the loader stays for the run (task 3599). A later call of the
+  same name gets the text of that try, and the loader is not asked again. So
+  a model that calls the name again and again cannot spin the loader. Task 6983
+  tries again in these cases only. A pack that loaded and left may come back,
+  and ``SWAP_LIMIT`` ends that. A refusal in a step that loaded another pack
+  or called a tool of a held pack is not kept, because room may come free.
+
+Task 6983: the FIRST call runs. MAF builds its tool map from the live list when
+it takes the calls of a model answer, and a tool that joins later does not count
+for them. So the load above comes one step too late, and the chat drew a failed
+step before each good one. :class:`PackAutoload` reads the model's answer before
+MAF builds that map. A call of the exact name of an offered tool loads its pack
+there, through the same loader and guards, and MAF runs the call in the same
+step. The rules of the pack go after the result of the call, for the model only
+(:func:`result_without_note`). A call that names an argument the tool does not
+declare does not run, because MAF would drop that name with no error
+(:meth:`UnknownToolAnswer._hold_back`). A pack with a call in the same answer never leaves
+for such a load (``PackRun.expects``). A close name, a refused load and a fault
+keep the answers of this module. ``orchestrator._maf_mcp.McpAutoload`` is the
+same idea for a connected system. Fence:
+``tests/unit/test_unknown_name_first_call.py``.
 
 The member never reads MAF's text either (task 3599). MAF puts the
 ``KeyError`` text, ``'Function "x" not found.'``, in the ``exception`` of the
@@ -93,7 +111,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from acb_common import failure_log, get_logger
-from agent_framework import ChatMiddleware, Content, ContextProvider, FunctionInvocationContext
+from agent_framework import (
+    ChatMiddleware,
+    ChatResponse,
+    Content,
+    ContextProvider,
+    FunctionInvocationContext,
+    ResponseStream,
+)
 
 # TOF-2b: the set of built-in names is in the failure log before C3 runs
 # (tool_failure_log.md §3.2 rule 1).
@@ -104,6 +129,7 @@ __all__ = [
     "NOT_IN_STEP",
     "WITHHELD_MAIL",
     "WITHHELD_MAIL_REASON",
+    "PackAutoload",
     "UnknownToolAnswer",
     "UnknownToolProvider",
     "Withheld",
@@ -112,6 +138,7 @@ __all__ = [
     "is_raw",
     "note_withheld",
     "reads_withheld",
+    "result_without_note",
     "unknown_call_name",
 ]
 
@@ -173,11 +200,21 @@ WITHHELD_MAIL = (
 WITHHELD_MAIL_REASON = "untrusted_mail"
 #: Each reason code of a :class:`Withheld` value, with its answer.
 WITHHELD_TEXTS: Mapping[str, str] = {WITHHELD_MAIL_REASON: WITHHELD_MAIL}
+#: Task 6983: the first line of the note after the result of a call whose pack the
+#: runtime loaded for it. The loader's rules follow. It orders no call.
+LOADED_FOR_CALL = "The «{slug}» pack was loaded for this call. Its tools are in your tools now."
+#: The same line when the pack loaded and its build left the called tool out.
+LOADED_WITHOUT = "The «{slug}» pack is loaded now, and it does not hold {name} in this chat."
+#: The same line for a call that did not run, because it named an argument that the
+#: tool does not declare. The model wrote that call without the schema.
+ARGS_NOT_DECLARED = "{name} has no argument {keys}. Its arguments are: {params}."
 #: Every answer text, for the fence.
 TEXTS = (
     SUGGEST_LOAD, SUGGEST_LOAD_NEAR, LOADED_NOW, LOADED_NOW_NEAR, LOAD_FAILED,
     LIVE_NOW, SUGGEST_LIVE, NEEDS_PACK, NOT_HERE, NOT_IN_STEP, WITHHELD_MAIL,
 )
+#: Each first line of a note (task 6983), for the fence. A note follows a result.
+NOTE_TEXTS = (LOADED_FOR_CALL, LOADED_WITHOUT, ARGS_NOT_DECLARED)
 #: What the member reads on the step of the trail in place of MAF's text
 #: (task 3599). It names no tool, no pack and no framework. The model never
 #: reads it: the stream event and the saved step carry it, and no request does.
@@ -185,6 +222,10 @@ MEMBER_LINE = (
     "This step did not run, because its tool was not ready in this chat. "
     "The assistant continues with the tools that it has."
 )
+
+
+#: The key in ``additional_properties`` of a tool result that holds its note.
+_NOTE_KEY = "metorite_load_note"
 
 
 def autoload_enabled() -> bool:
@@ -390,6 +431,29 @@ def _set_text(content: Any, text: str) -> None:
     content.items = [Content.from_text(text)]
 
 
+def _add_note(content: Any, note: str) -> None:
+    """Put *note* after the result of *content*, for the model (task 6983). A
+    second call changes nothing."""
+    props = dict(getattr(content, "additional_properties", None) or {})
+    if props.get(_NOTE_KEY) == note:
+        return
+    text = str(getattr(content, "result", None) or "")
+    items = list(getattr(content, "items", None) or [Content.from_text(text)])
+    content.items = [*items, Content.from_text(note)]
+    content.result = f"{text}\n\n{note}"
+    content.additional_properties = {**props, _NOTE_KEY: note}
+
+
+def result_without_note(content: Any) -> Any:
+    """The ``result`` of *content* without the note of :func:`_add_note`. The
+    rules of a pack are for the model, and the member never reads them."""
+    result = getattr(content, "result", None)
+    note = (getattr(content, "additional_properties", None) or {}).get(_NOTE_KEY)
+    if isinstance(result, str) and isinstance(note, str) and note:
+        return result.removesuffix(f"\n\n{note}")
+    return result
+
+
 def _live_names(tools: Any) -> list[str]:
     from acb_skills.tool_guard import tool_name
 
@@ -416,6 +480,42 @@ def _unknown_results(messages: Iterable[Any]) -> list[tuple[Any, str]]:
             if name:
                 out.append((content, name))
     return out
+
+
+def _calls_of(response: Any) -> list[Any]:
+    """The function calls that MAF runs from the model answer *response*."""
+    return [content for message in getattr(response, "messages", None) or []
+            for content in getattr(message, "contents", None) or []
+            if getattr(content, "type", "") == "function_call"
+            and not getattr(content, "informational_only", False)]
+
+
+def _undeclared(tool: Any, call: Any) -> tuple[str, ...] | None:
+    """The argument names of *call* that *tool* does not declare, or None when the
+    schema or the arguments cannot be read. MAF drops such a name with no error,
+    so a wrong name for the target would run the tool on its default target."""
+    try:
+        schema = tool.parameters()
+        args = call.parse_arguments() or {}
+        if schema.get("additionalProperties"):
+            return ()
+        known = schema.get("properties") or {}
+        return tuple(str(key) for key in args if key not in known)
+    except Exception:
+        return None
+
+
+def _offered_now(loader: Any, run: Any) -> tuple[str, ...]:
+    """The packs that a load can bring in now: the offer of *loader* and, with
+    seamless tools on, each pack that left *run* to make room. The loader takes
+    both (``LoadSkillTools._gate``). A pack that the run held at its start is not
+    in the offer, so before task 6983 a call of its tool, after it left, read
+    that no such tool exists."""
+    held = run.holds() if run is not None else ()
+    back = bool(getattr(loader, "multi", False)) and _seamless(run)
+    left = tuple(getattr(run, "left", ()) or ()) if back else ()
+    return tuple(s for s in dict.fromkeys((*(getattr(loader, "offered", ()) or ()), *sorted(left)))
+                 if s not in held)
 
 
 class UnknownToolAnswer(ChatMiddleware):
@@ -448,7 +548,8 @@ class UnknownToolAnswer(ChatMiddleware):
         self._last_tools: Any = None
         #: Task 3599: the names that this run tried to load, each with the
         #: slug and the text of a refused load ("" and "" after a load). A
-        #: name gets ONE load try in a run, so the loop cannot spin the loader.
+        #: refused name is not tried again, so the loop cannot spin the loader.
+        #: Task 6983 keeps no refusal of a step that loaded another pack.
         self._tried: dict[str, tuple[str, str]] = {}
         #: TOF-2c (C3): the keys of the calls of this run that the failure log
         #: holds. A call writes one record, however many requests hold it.
@@ -457,6 +558,11 @@ class UnknownToolAnswer(ChatMiddleware):
         #: before this one left. A pack with a higher number came in by the step
         #: that this request answers, so an autoload never moves it out.
         self._loads_before: int | None = None
+        #: Task 6983: the note of each call whose pack :meth:`load_for_calls`
+        #: loaded, by call id. The next request puts it after the result.
+        self._notes: dict[str, str] = {}
+        #: Task 6983: the tools that :meth:`_hold_back` took out of ONE step.
+        self._kept_out: list[Any] = []
 
     def _record(self, content: Any, name: str) -> None:
         """The capture site C3 (``tool_failure_log.md`` §4.2): ONE record for
@@ -495,11 +601,13 @@ class UnknownToolAnswer(ChatMiddleware):
     async def _rewrite(self, context: Any) -> None:
         options = getattr(context, "options", None)
         live_list = self._live_list(options)
-        hits = _unknown_results(getattr(context, "messages", None))
+        messages = getattr(context, "messages", None)
+        hits = _unknown_results(messages)
         if self._history is None:
             self._history = [content for content, _name in hits]
             self._history_keys = frozenset(_result_key(c) for c in self._history)
         if not hits:
+            self._write_notes(messages)
             return
         if self._step:
             # HRD-1b: a step reads only the tools of the request.
@@ -517,7 +625,7 @@ class UnknownToolAnswer(ChatMiddleware):
         for content, name in hits:
             self._record(content, name)  # C3 (TOF-2c)
             held = run.holds() if run is not None else ()
-            offered = tuple(s for s in (getattr(loader, "offered", ()) or ()) if s not in held)
+            offered = _offered_now(loader, run)
             gone = tuple(getattr(run, "gone", ()) or ())
             loaded = tried = load_answer = ""
             # HRD-1d: a tool of a server that the run held back never asks
@@ -530,15 +638,22 @@ class UnknownToolAnswer(ChatMiddleware):
                 # answer, unless the name is in the tools now.
                 if name not in _live_names(tools):
                     tried, load_answer = self._tried[name]
-            elif (not held_back and _result_key(content) not in self._history_keys
+            elif (not held_back and name not in _live_names(tools)  # it is back: no close pack
+                    and _result_key(content) not in self._history_keys
                     and live_list is not None and loader is not None
                     and (autoload_enabled() or _seamless(run))):
                 self._tried[name] = ("", "")
                 try:
-                    loaded, tried, load_answer = await self._autoload(name, offered, live_list)
+                    loaded, tried, load_answer = await self._autoload(
+                        name, offered, live_list, self._loads_before)
                 except Exception as exc:  # a failed load still gets the text
                     _log.warning("unknown_tool.autoload_failed", error_type=type(exc).__name__)
-                self._tried[name] = (tried, load_answer)
+                if tried and self._loaded_in_step(run):
+                    # Task 6983: a pack that this step loaded holds the room, and it
+                    # may leave at a later step. So a later call tries again.
+                    del self._tried[name]
+                else:
+                    self._tried[name] = (tried, load_answer)
             text = answer_for(
                 name, live=_live_names(tools), offered=offered, held=held, gone=gone,
                 loaded=loaded, tried=tried, load_answer=load_answer, withheld=self._withheld)
@@ -551,9 +666,133 @@ class UnknownToolAnswer(ChatMiddleware):
                       **({"withheld": reason} if shown else {}))
             if shown:
                 _note_withheld_skip(name)
+        self._write_notes(messages)
+
+    def _loaded_in_step(self, run: Any) -> bool:
+        """True when a pack came into *run* after the request before this one."""
+        before = self._loads_before
+        return run is not None and before is not None and run.last_load() > before
+
+    def _write_notes(self, messages: Any) -> None:
+        """Put each note of :meth:`load_for_calls` after its result. A request
+        can hold a copy of the messages, so each request writes it."""
+        if not self._notes:
+            return
+        for message in messages or []:
+            for content in getattr(message, "contents", None) or []:
+                if getattr(content, "type", "") != "function_result":
+                    continue
+                note = self._notes.get(str(getattr(content, "call_id", None) or ""))
+                if note:
+                    _add_note(content, note)
+
+    async def load_for_calls(self, live: list[Any], sent: Any, response: Any) -> None:
+        """Task 6983: load the pack of each called tool that the run lacks, before
+        MAF runs the calls of *response*. So the first call of the tool runs.
+
+        *live* is the run's live tool list, which MAF reads next. *sent* is the
+        tool list of the request as the model got it. A run that withheld
+        ``load_skill_tools`` from the model loads nothing here. Only the exact
+        name of an offered tool loads, never a close one, because the call then
+        RUNS. The call goes through each guard of its pack, as any call does."""
+        loader = self._loader
+        if loader is None:
+            return
+        from acb_skills import tool_packs as tp
+
+        run = tp._run_context().get(tp.PACKS_KEY)
+        if not isinstance(run, tp.PackRun) or not (autoload_enabled() or _seamless(run)):
+            return
+        calls = [(str(getattr(c, "name", "") or ""), str(getattr(c, "call_id", None) or ""))
+                 for c in _calls_of(response)]
+        have = set(_live_names(live))
+        if all(name in have for name, _id in calls):
+            return
+        if not any(loader.takes(item) for item in (sent if isinstance(sent, list) else [])):
+            return
+        called = {name for name, _id in calls}
+        # The packs of the other calls of this answer. MAF starts them after this
+        # load, so without the mark the load could move one of them out.
+        busy = {tp._pack_of(t) for t in live if set(_live_names([t])) & called} - {""}
+        seen = run.last_load()
+        try:
+            with run.expects(busy):
+                for name, call_id in calls:
+                    # A refused name is not tried again. A pack that loaded and left may
+                    # come back: ``SWAP_LIMIT`` ends that.
+                    if not name or self._tried.get(name, ("", ""))[0] or name in _live_names(live):
+                        continue
+                    if self._withheld is not None and self._withheld.holds(name):
+                        continue
+                    offered = _offered_now(loader, run)
+                    if name not in _owners(offered):
+                        continue
+                    loaded, tried, answer = await self._autoload(name, offered, live, seen)
+                    if loaded:
+                        self._tried[name] = ("", "")
+                        if call_id:
+                            # A build can leave out a tool, such as a held write. The
+                            # call then does not run, and the note must say so.
+                            there = name in _live_names(live)
+                            head = (LOADED_FOR_CALL if there else LOADED_WITHOUT).format(
+                                slug=loaded, name=_clean(name))
+                            self._notes[call_id] = f"{head}\n\n{answer.strip()}".strip()
+                    elif not busy and run.last_load() == seen:
+                        # A final refusal. With a sibling call or load in this step,
+                        # the room can come free, so the next request or call tries again.
+                        self._tried[name] = (tried, answer)
+                    _log.info("unknown_tool.loaded_for_call", tool=_clean(name),
+                              loaded=loaded or None, refused=tried or None)
+        finally:  # a load that fails later leaves no unchecked call
+            self._hold_back(live, have, _calls_of(response))
+
+    def _hold_back(self, live: list[Any], have: set[str], calls: list[Any]) -> None:
+        """Take a tool that joined for this step out of *live* again, when a call
+        of it names an argument that it does not declare. The model wrote the call
+        without the schema. So MAF does not run it, and the answer names the real
+        arguments. No call of that tool runs in this step. :meth:`put_back` gives
+        the tool to the next request. *have* is the names before the load."""
+        for call in calls:
+            name = str(getattr(call, "name", "") or "")
+            if name in have:
+                continue
+            found = [t for t in (*live, *self._kept_out) if name in _live_names([t])]
+            if not found:
+                continue
+            wrong = _undeclared(found[0], call)
+            if wrong == ():
+                continue
+            for item in found:
+                if item in live:
+                    live.remove(item)
+                    self._kept_out.append(item)
+            _log.info("unknown_tool.first_call_held", tool=_clean(name))
+            call_id = str(getattr(call, "call_id", None) or "")
+            if not wrong or not call_id:
+                continue
+            # Only the first call of a pack has its rules. They stay after this line.
+            rules = self._notes.get(call_id, "").partition("\n\n")[2]
+            head = ARGS_NOT_DECLARED.format(
+                name=_clean(name), keys=", ".join(_clean(k) for k in wrong[:5]),
+                params=", ".join(found[0].parameters().get("properties") or {}) or "none")
+            self._notes[call_id] = f"{head}\n\n{rules}".strip()
+
+    def put_back(self, live: list[Any]) -> None:
+        """Give *live* each tool that :meth:`_hold_back` took out, before the next
+        request goes to the model. A tool whose pack left since stays out."""
+        kept, self._kept_out = self._kept_out, []
+        if not kept:
+            return
+        from acb_skills import tool_packs as tp
+
+        run = tp._run_context().get(tp.PACKS_KEY)
+        held = set(run.holds()) if isinstance(run, tp.PackRun) else set()
+        have = set(_live_names(live))
+        live.extend(t for t in kept
+                    if tp._pack_of(t) in {"", *held} and not set(_live_names([t])) & have)
 
     async def _autoload(
-        self, name: str, offered: tuple[str, ...], live_list: list[Any],
+        self, name: str, offered: tuple[str, ...], live_list: list[Any], seen: int | None,
     ) -> tuple[str, str, str]:
         """Load the offered pack that holds *name*, or the closest name.
 
@@ -574,9 +813,8 @@ class UnknownToolAnswer(ChatMiddleware):
         loader = self._loader
         from acb_skills.tool_packs import LOADS_BEFORE_STEP
 
-        # Task 6857: ONE number for each autoload of the step, so no autoload
-        # moves out a pack that the step loaded, by a call or by an autoload.
-        seen = self._loads_before
+        # Task 6857: *seen* is ONE number for each autoload of the step, so no
+        # autoload moves out a pack that the step loaded, by a call or by an autoload.
         frame = FunctionInvocationContext(
             function=loader.tool, arguments={"pack": slug}, tools=live_list,
             metadata=None if seen is None else {LOADS_BEFORE_STEP: seen})
@@ -605,6 +843,45 @@ def _without_load_line(answer: str) -> str:
     return answer
 
 
+class PackAutoload(ChatMiddleware):
+    """Task 6983: gives each model answer to
+    :meth:`UnknownToolAnswer.load_for_calls` before MAF runs its calls.
+
+    The executor puts it FIRST among the middleware of the run's own view
+    (``executor._unknown_tool_view``). So it reads the live tool list before an
+    inner middleware (``tool_guard.WithholdTools``) sends a copy. A fault loads
+    nothing, and the call keeps the answer of :class:`UnknownToolAnswer`."""
+
+    def __init__(self) -> None:
+        #: The answer of the run. ``UnknownToolProvider.before_run`` sets it.
+        self.answer: UnknownToolAnswer | None = None
+
+    async def process(self, context: Any, call_next: Callable[[], Awaitable[None]]) -> None:
+        options = getattr(context, "options", None)
+        live = options.get("tools") if isinstance(options, Mapping) else None
+        if self.answer is not None and isinstance(live, list):
+            self.answer.put_back(live)
+        await call_next()
+        answer = self.answer
+        if answer is None or not isinstance(live, list):
+            return
+
+        async def _hook(response: Any) -> None:
+            try:
+                now = getattr(context, "options", None)
+                now = now if isinstance(now, Mapping) else {}
+                if now.get("tool_choice") != "none":  # MAF runs no call of that answer
+                    await answer.load_for_calls(live, now.get("tools"), response)
+            except Exception as exc:  # the class only: the call keeps its answer
+                _log.warning("unknown_tool.first_call_failed", error_type=type(exc).__name__)
+
+        result = getattr(context, "result", None)
+        if isinstance(result, ResponseStream):
+            result.with_result_hook(_hook)
+        elif isinstance(result, ChatResponse):
+            await _hook(result)
+
+
 class UnknownToolProvider(ContextProvider):
     """Adds :class:`UnknownToolAnswer` to ONE run of a native MAF agent.
 
@@ -621,6 +898,9 @@ class UnknownToolProvider(ContextProvider):
     def __init__(self, *, step: bool = False) -> None:
         super().__init__(self.SOURCE_ID)
         self.step = step
+        #: Task 6983: the middleware that loads before the first call runs. The
+        #: executor puts it first on the view. None for a step, which never loads.
+        self.autoload: PackAutoload | None = None if step else PackAutoload()
         #: HRD-1d: the servers that this run held back. Only a chat run reads it.
         self.withheld: Withheld | None = None
 
@@ -638,6 +918,8 @@ class UnknownToolProvider(ContextProvider):
                 loader = provider.loader
         answer = (UnknownToolAnswer(loader) if self.withheld is None
                   else UnknownToolAnswer(loader, withheld=self.withheld))
+        if self.autoload is not None:
+            self.autoload.answer = answer
         context.extend_middleware(self.SOURCE_ID, [answer])
 
 

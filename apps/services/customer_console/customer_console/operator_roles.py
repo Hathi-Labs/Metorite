@@ -188,8 +188,10 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # because the breakdown above already shows the same rows by address.
     ("GET", "/admin/usage/people"): _R(VIEWER, CUSTOMER),
     # USG-3: active people, modules and acts of one customer, in counts only. The
-    # two doors of the box beside it have no row, so each staff person gets 403.
+    # doors of the box beside it have no row, so each staff person gets 403.
     ("GET", "/admin/usage/active"): _R(VIEWER, CUSTOMER),
+    # USG-6: failed answers, errors, votes, input and records of one customer, in totals.
+    ("GET", "/admin/usage/health"): _R(VIEWER, CUSTOMER),
     # USG-1: only if the Usage reads are on. It names no customer, so it is OPEN.
     ("GET", "/admin/usage/status"): _R(VIEWER, OPEN),
     # The own scope and the own customers of the caller, or one customer: in the
@@ -252,6 +254,11 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # other member doors. It adds one owner and demotes nobody. The operator
     # BFF checks EDITOR before it calls this door and the tenant door.
     ("POST", "/registry/members/make-owner"): _R(EDITOR, CUSTOMER),
+    # The join by domain (SGN-4b). For the key of a box only: its door 403s
+    # every operator. It needs a row for the reason the `/registry/orgs` row
+    # gives. VIEWER opens nothing here, because no operator gets past the 403.
+    # GLOBAL for the same reason: no person has a customer to be in scope of.
+    ("POST", "/registry/members/domain-join"): _R(VIEWER, GLOBAL),
     # The org-RENAME door (CP-8, 2026-10-27). EDITOR, with no window: it
     # changes a label, grows nothing and moves no money. The operator BFF
     # checks EDITOR before the tenant rename, so a higher rank here would let
