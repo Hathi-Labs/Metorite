@@ -15,6 +15,7 @@ import { milestoneFlagOn, setMilestoneFlag } from "@/lib/planFlag";
 import type { PlanRead } from "../lib/api";
 import { CARD_PLACE, type RowNode, returnFocus, returnPlace, returnTarget } from "../lib/focusReturn";
 import { askPlanFlag } from "../lib/milestoneProbe";
+import { type TaskMenuContext, taskMenuItems } from "../lib/taskMenu";
 import {
   FLAG_OFF_DETAIL, flagFromTypes, openLooseTasks, probePlan, readPlanFlag, serverField, undoToast,
 } from "../lib/planView";
@@ -626,6 +627,26 @@ describe("round 4 — the focus after New milestone from these", () => {
     const page = read("app/projects/page.tsx");
     expect(page).toContain("setNewMilestone({ projectId, initial, from: putFrom.current });");
     expect(page).toContain("if (newMilestone.from) returnFocus(newMilestone.from);");
+  });
+});
+
+describe("round 5 — Delete stays last in the menu of the task card", () => {
+  const ctx = {
+    task: { id: "t", status_id: "s", archived_at: null }, statuses: [], canSelect: false,
+    selected: false, isOpen: true, canMoveToProject: true, canPutInMilestone: true,
+    canDelete: true,
+  } as unknown as TaskMenuContext;
+  const drawn = (at: TaskMenuContext) => taskMenuItems(at).map((e) => (e.kind === "item" ? e.id : e.kind));
+
+  it("draws Put in a milestone with Move, above Delete", () => {
+    expect(drawn(ctx)).toEqual([
+      "task.copyLink", "sep", "task.moveToProject", "task.putInMilestone", "sep", "task.delete",
+    ]);
+  });
+  it("keeps it above Delete on the board menu too", () => {
+    const all = drawn({ ...ctx, canArchive: true, canAskAgent: true } as TaskMenuContext);
+    expect(all.indexOf("task.putInMilestone")).toBeLessThan(all.indexOf("task.delete"));
+    expect(all.indexOf("task.askAgent")).toBeGreaterThan(all.indexOf("task.delete"));
   });
 });
 
