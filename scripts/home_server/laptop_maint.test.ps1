@@ -83,6 +83,29 @@ $status = (& $Ps1 -Action Status) -join "`n"
 Write-Output $status
 Check ($status -match 'stalled: Ready, the task last started never') 'Status names a task that never started'
 
+# Task Scheduler starts the task by itself. The runner has no token, so the job writes no comment.
+Start-ScheduledTask -TaskPath '\' -TaskName 'Metorite maint stalled'
+$real = @()
+foreach ($i in 1..60) {
+  Start-Sleep -Seconds 3
+  $real = @(Get-Content -LiteralPath $Runs -Encoding UTF8 | Where-Object { ($_ -split "`t")[2] -eq 'stalled' -and ($_ -split "`t")[3] -eq 'real' })
+  if ($real -and "$((Task 'Metorite maint stalled').State)" -ne 'Running') { break }
+}
+Write-Output "the line of the task: $real"
+Check ($real.Count -eq 1) 'Task Scheduler starts the job, and the job writes its line'
+$status = (& $Ps1 -Action Status) -join "`n"
+Check ($status -match 'stalled: Ready, .*, result: exit 1') 'Status shows the result of the task'
+$keep = @(Get-Content -LiteralPath $Runs -Encoding UTF8 | Where-Object { ($_ -split "`t")[3] -ne 'real' })
+[IO.File]::WriteAllText($Runs, ($keep -join "`n") + "`n")
+DryLine 'stalled' 'ok'  # a later dry run is not the result of the task
+$status = (& $Ps1 -Action Status) -join "`n"
+Write-Output $status
+Check ($status -match 'stalled: Ready, .*WARNING: that run wrote no line') 'Status warns when the task wrote no line'
+
+Check (Refused { & $Ps1 -Action DryRun -Job stalled -Repo $Repo }) 'DryRun fails when the job fails'
+$last = (Get-Content -LiteralPath $Runs -Encoding UTF8)[-1] -split "`t"
+Check ($last[2] -eq 'stalled' -and $last[3] -eq 'dry' -and $last[4] -eq 'exit 1') 'DryRun runs the job in its dry mode'
+
 # The job code of THIS commit. The installed file runs the code of origin/main.
 $env:METORITE_REPO = $Repo
 $head = git -C $Repo rev-parse HEAD

@@ -119,7 +119,7 @@ switch ($Action) {
       if ($ran -and $ran.Year -gt 2000 -and "$($t.State)" -ne 'Running') {
         $from = $ran.ToUniversalTime().AddMinutes(-1).ToString('yyyy-MM-ddTHH:mm:ssZ')
         $runs = Join-Path $env:USERPROFILE '.local\state\metorite\maint\runs.tsv'
-        $lines = @(if (Test-Path -LiteralPath $runs) { Get-Content -LiteralPath $runs -Encoding UTF8 | Where-Object { $f = $_ -split "`t"; $f[2] -eq $j -and [string]::CompareOrdinal($f[0], $from) -ge 0 } })
+        $lines = @(if (Test-Path -LiteralPath $runs) { Get-Content -LiteralPath $runs -Encoding UTF8 | Where-Object { $f = $_ -split "`t"; $f[2] -eq $j -and $f[3] -eq 'real' -and [string]::CompareOrdinal($f[0], $from) -ge 0 } })
         $said += if ($lines) { ", result: $(($lines[-1] -split "`t")[4])" } else { '. WARNING: that run wrote no line, so the job did not start' }
       }
       Write-Output $said

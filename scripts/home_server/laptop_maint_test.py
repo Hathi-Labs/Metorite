@@ -34,7 +34,7 @@ def freeze(now: str) -> int:
 print("freeze at 08:00 and 12:30:", freeze("1799136000"), freeze("1799152200"))
 assert freeze("1799136000") == 0 and freeze("1799152200") != 0
 
-root = Path(tempfile.mkdtemp())
+root = Path(tempfile.mkdtemp()).resolve()  # git lists the long name of a folder
 kept = root / "kept"
 kept.mkdir()
 (kept / "file.txt").write_text("work", encoding="utf-8")
@@ -45,6 +45,6 @@ subprocess.run(["cmd", "/c", "mklink", "/J", str(modules), str(kept)], check=Tru
 assert modules.is_junction()
 ok, why = sweep.remove_worktree(SimpleNamespace(name=str(tree)), SimpleNamespace(here=str(maint.REPO)), bash)
 print("removed:", ok, why)
-assert ok and not tree.exists()
+assert ok and why == "removed" and not tree.exists()
 assert (kept / "file.txt").read_text(encoding="utf-8") == "work", "the removal went through the junction"
 print("ok")
