@@ -1,0 +1,456 @@
+"""STU-ISO-1 (task 7363): a large app is checked in a confined child, and it fails closed.
+
+a. **The real child.** Each step gives the answer of the check in this process, for an app
+   that passes and for one that does not. On Linux it runs with its real limits, so it needs
+   Landlock. A box with none skips it loudly, because there the child checks nothing.
+b. **A hostile child.** The worker runs with another ``_run``. It takes too much memory, it
+   spins, it sleeps, it dies, it lies. None of them is an answer, and the process goes on.
+c. **The slots.** One company never holds the slot of another one, and the total is hard.
+d. **The replay.** A check runs with the session closed, and a draft that changed in
+   between is checked again.
+
+The mutations: let ``_outcome`` take an answer with another hash, and
+``test_a_lie_is_no_answer`` goes red. Drop the share from ``_Slots.take``, and
+``test_a_company_at_its_share_never_holds_another_one`` goes red. Run the child in ``_gate``
+in place of the ``NeedsCheck``, and ``test_a_check_runs_with_the_session_closed`` goes red.
+"""
+from __future__ import annotations
+
+import ast
+import asyncio
+import contextlib
+import json
+import sys
+import textwrap
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from acb_common.db import bind_tenant, release_tenant
+from acb_common.studio_folder import FolderRefused, split_folder
+from acb_skills import child_confine, studio_checks
+from acb_skills import studio_child as sc
+from acb_skills import studio_child_worker as worker
+from fastapi import HTTPException
+from gateway.routes.studio import packages
+from gateway.studio import screen_imports
+from structlog.testing import capture_logs
+
+PACKAGE = Path(sc.__file__).resolve().parent
+needs_child = pytest.mark.skipif(
+    sys.platform == "linux" and child_confine.landlock_abi() < sc.LANDLOCK_ABI,
+    reason="SKIPPED LOUDLY: this Linux has no Landlock, so the real child checks nothing")
+needs_limits = pytest.mark.skipif(
+    sys.platform != "linux" or child_confine.landlock_abi() < sc.LANDLOCK_ABI,
+    reason="SKIPPED LOUDLY: the memory, CPU and file limits are those of Linux with Landlock")
+ORG = "11111111-1111-1111-1111-111111111111"
+OTHER = "22222222-2222-2222-2222-222222222222"
+
+FILES = {"screens/visits/index.tsx": 'import pad from "left-pad";\nexport default () => pad;\n',
+         "lib/e.ts": "export const euro = '€';\n"}
+
+
+def _manifest(**more: Any) -> dict[str, Any]:
+    return {"studio": 1, "id": "visits", "name": "Visits", "purpose": "Track visits.",
+            "objects": [{"name": "visit", "label": "Visit", "fields": [
+                {"key": "title", "label": "Title", "type": "text"}]}], **more}
+
+
+@pytest.fixture(autouse=True)
+def tenant() -> Iterator[None]:
+    token = bind_tenant(ORG)
+    yield
+    release_tenant(token)
+
+
+@pytest.fixture
+def each_large(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each check runs in a child, whatever its size."""
+    monkeypatch.setattr(sc, "CHILD_AT", -1)
+    monkeypatch.setattr(sc, "DEADLINE_S", 60.0)
+
+
+def _hostile(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: str) -> None:
+    """The real worker, with *body* as the step that it runs."""
+    script = tmp_path / "hostile.py"
+    script.write_text(textwrap.dedent('''
+        import importlib.util, json, os, sys, time
+        spec = importlib.util.spec_from_file_location("worker", sys.argv[2])
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        def hostile(checks, screens, step, params, docs):
+        %s
+        worker._run = hostile
+        sys.exit(worker.main([sys.argv[0], sys.argv[1]]))
+    ''') % textwrap.indent(textwrap.dedent(body).strip(), "    "), encoding="utf-8")
+    real = sc._argv
+
+    def argv(step: str) -> list[str]:
+        python, isolated, path, limits = real(step)
+        return [python, isolated, str(script), limits, path]
+
+    monkeypatch.setattr(sc, "_argv", argv)
+
+
+async def _one(org: str | None = ORG, doc: dict[str, Any] | None = None) -> str:
+    return await sc.replay(lambda: sc.manifest(doc or _manifest()), org)
+
+
+# --- a. the real child --------------------------------------------------------
+
+
+async def _both(monkeypatch: pytest.MonkeyPatch, call: Any) -> tuple[Any, Any]:
+    """The answer or the refusal of *call* in this process, and in a child."""
+    async def said() -> Any:
+        try:
+            return await sc.replay(call, ORG)
+        except (studio_checks.PackageStoreError, studio_checks.FilesLimitExceeded,
+                FolderRefused) as exc:
+            errors = [(e.path, e.message) for e in getattr(exc, "errors", [])]
+            return type(exc), str(exc), errors
+
+    monkeypatch.setattr(sc, "CHILD_AT", 1 << 40)
+    here = await said()
+    monkeypatch.setattr(sc, "CHILD_AT", -1)
+    monkeypatch.setattr(sc, "DEADLINE_S", 60.0)
+    with capture_logs() as logs:
+        there = await said()
+    assert [e for e in logs if e["event"] == "studio.app_check"], "no child ran"
+    return here, there
+
+
+_BAD = _manifest(objects=[{"name": "Visit!", "label": "", "fields": []}])
+_NUL = _manifest(purpose="a\x00b")
+_LONE = _manifest(purpose="a\ud800b")
+_BY_STEP = {
+    "manifest": lambda: sc.manifest(_manifest()),
+    "a bad manifest": lambda: sc.manifest(_BAD),
+    "a NUL in a manifest": lambda: sc.manifest(_NUL),
+    "a lone surrogate in a manifest": lambda: sc.manifest(_LONE),
+    "publishable": lambda: sc.publishable(_manifest(), {}, ORG),
+    "a bad version": lambda: sc.publishable(_BAD, {"crm.x": "R"}, ORG, old_views=True),
+    "structure": lambda: sc.structure(_BAD, {}, frozenset()),
+    "files": lambda: sc.files(FILES),
+    "a file with a key": lambda: sc.files({"a.ts": "const k = 'sk-ant-" + "a1B2" * 12 + "';"}),
+    "too many files": lambda: sc.files({f"lib/a{n}.ts": "x" for n in range(2_001)}),
+    "a bad path": lambda: sc.files({"../a.ts": "x"}),
+    "tool files": lambda: sc.tool_files({"tool.json": "{}", "main.py": "€"}),
+    "diff": lambda: sc.diff(_manifest(), _manifest(name="Two"), 3,
+                            before_files={"a.ts": "one\n", "same.ts": "s"},
+                            after_files={"a.ts": "two\n", "same.ts": "s", "b.ts": "new\n"}),
+    "join": lambda: sc.join(split_folder(_manifest(), FILES), name="Other", stored={}),
+    "a bad folder": lambda: sc.join({**split_folder(_manifest(), FILES), "app.json": "{"}),
+    "a path that no round trip keeps": lambda: sc.join(
+        {**split_folder(_manifest(), {}), "screens/a.tsx": "x"}),
+    "imports": lambda: sc.imports(FILES, screen_imports.screen_import_problems,
+                                  code_first=True, maps=False),
+}
+
+
+@needs_child
+@pytest.mark.parametrize("name", _BY_STEP)
+async def test_the_child_says_what_the_check_says_here(name: str, monkeypatch) -> None:
+    here, there = await _both(monkeypatch, _BY_STEP[name])
+    assert there == here
+
+
+@needs_child
+async def test_a_join_answers_the_two_checks_of_the_save(each_large) -> None:
+    """The join of a large folder ran them, so the save starts no child for them."""
+    folder = split_folder(_manifest(), FILES)
+
+    async def save() -> Any:
+        doc, files, problems, _record = await sc.join(folder)
+        assert problems == []
+        return (await sc.manifest(doc, package_id=OTHER), await sc.files(files))
+
+    with capture_logs() as logs:
+        text, (encoded, sha) = await sc.replay(save, ORG)
+    assert [e["step"] for e in logs if e["event"] == "studio.app_check"] == ["join"]
+    assert text == studio_checks.check_manifest(json.loads(text))
+    assert sha == studio_checks.check_draft_files(FILES)[1] and json.loads(encoded) == FILES
+
+
+@needs_limits
+async def test_the_child_has_no_file_no_network_and_no_secret(
+        each_large, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:secret@db/x")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "secret")
+    _hostile(monkeypatch, tmp_path, """
+        got = []
+        for act in (lambda: open("/etc/passwd").read(), lambda: open(sys.argv[2]).read(),
+                    lambda: __import__("_socket").socket(), lambda: os.fork(),
+                    lambda: os.listdir("/")):
+            try:
+                act()
+                got.append("open")
+            except Exception as exc:
+                got.append("closed")
+        bad = [m for m in ("sqlalchemy", "asyncpg", "httpx", "redis", "acb_common.db",
+                           "acb_common.settings") if m in sys.modules]
+        return [[json.dumps(got), json.dumps([sorted(os.environ), bad])]]
+    """)
+    (said,) = await sc.replay(lambda: sc.structure(_manifest(), None, frozenset()), ORG)
+    assert json.loads(said.path) == ["closed"] * 5
+    names, loaded = json.loads(said.message)
+    assert loaded == []
+    assert not [n for n in names if "KEY" in n or "URL" in n or "SECRET" in n or "TOKEN" in n]
+
+
+def test_the_two_sides_agree() -> None:
+    assert worker.EXIT_MEMORY == sc.EXIT_MEMORY
+    # The checks must load with no ``__init__``, so they import only pure modules.
+    for name in ("studio_checks.py", "studio_record_actions.py"):
+        tree = ast.parse((PACKAGE / name).read_text(encoding="utf-8"))
+        seen = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+        assert not seen & {"acb_common", "acb_skills", "acb_common.db", "sqlalchemy"}, name
+
+
+# --- b. a hostile child -------------------------------------------------------
+
+
+async def _stopped(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: str) -> sc.CheckStopped:
+    """The end of a check whose child runs *body*, while the event loop goes on."""
+    _hostile(monkeypatch, tmp_path, body)
+    ticks = 0
+
+    async def tick() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.01)
+            ticks += 1
+
+    beat = asyncio.create_task(tick())
+    try:
+        with pytest.raises(sc.CheckStopped) as stopped:
+            await _one()
+    finally:
+        beat.cancel()
+    assert ticks > 5, "the event loop waited for the child"
+    assert sc._SLOTS.running == {}, "the slot did not come back"
+    return stopped.value
+
+
+@needs_limits
+async def test_a_child_over_its_memory_is_a_refusal(each_large, monkeypatch, tmp_path) -> None:
+    found = await _stopped(monkeypatch, tmp_path, "return len([bytearray(1 << 24) for _ in range(4096)])")
+    assert (found.code, found.status, found.retry_after) == ("app_check_too_large", 422, None)
+
+
+@needs_limits
+async def test_a_child_over_its_cpu_is_a_refusal(each_large, monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(sc, "CPU_SECONDS", 1)
+    found = await _stopped(monkeypatch, tmp_path, "while True: pass")
+    assert (found.code, found.status) == ("app_check_too_long", 422)
+
+
+@needs_child
+async def test_a_child_past_its_deadline_is_killed(each_large, monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(sc, "DEADLINE_S", 1.0)
+    started = time.monotonic()
+    found = await _stopped(monkeypatch, tmp_path, "time.sleep(300)")
+    assert (found.code, found.status, found.retry_after) == ("app_check_timeout", 503, "15")
+    assert time.monotonic() - started < 30
+
+
+@needs_child
+@pytest.mark.parametrize("body", [
+    "os._exit(0)", "os._exit(3)", "raise ValueError('a fault of the code')",
+    "sys.stdout.buffer.write(b'{\"ok\"'); sys.stdout.buffer.flush(); os._exit(0)",
+    "worker._emit({'sha': 'x' * 64, 'ok': None}); sys.stdout.buffer.flush(); os._exit(0)",
+    "worker._emit({'ok': None}); sys.stdout.buffer.flush(); os._exit(0)",
+    "worker._emit({'fault': 'failed', 'ok': None}); sys.stdout.buffer.flush(); os._exit(0)",
+    "sys.stdout.buffer.write(b'x' * (13 << 20)); time.sleep(300)",
+], ids=["silent", "dead", "fault", "half", "lie", "no hash", "both", "flood"])
+async def test_a_lie_is_no_answer(each_large, monkeypatch, tmp_path, body: str) -> None:
+    found = await _stopped(monkeypatch, tmp_path, body)
+    assert (found.code, found.status) == ("app_check_stopped", 503)
+
+
+@needs_limits
+async def test_a_killed_child_leaves_the_process_alive(each_large, monkeypatch, tmp_path) -> None:
+    with monkeypatch.context() as m:
+        found = await _stopped(m, tmp_path, "os.kill(os.getpid(), 9)")
+        assert found.code == "app_check_stopped"
+    assert await _one() == studio_checks.check_manifest(_manifest())
+
+
+async def test_a_worker_that_does_not_start_is_unavailable(each_large, monkeypatch) -> None:
+    monkeypatch.setattr(sc, "_argv", lambda step: ["/no/such/python"])
+    with pytest.raises(sc.CheckStopped) as stopped:
+        await _one()
+    assert (stopped.value.code, stopped.value.status) == ("app_check_unavailable", 503)
+
+
+@needs_child
+async def test_a_child_with_no_confinement_checks_nothing(each_large, monkeypatch) -> None:
+    if sys.platform != "linux":
+        pytest.skip("SKIPPED LOUDLY: only Linux has Landlock")
+    monkeypatch.setattr(sc, "LANDLOCK_ABI", 99)
+    with pytest.raises(sc.CheckStopped) as stopped:
+        await _one()
+    assert stopped.value.code == "app_check_unavailable"
+
+
+@needs_child
+async def test_a_cancelled_call_kills_its_child(each_large, monkeypatch, tmp_path) -> None:
+    _hostile(monkeypatch, tmp_path, "time.sleep(300)")
+    call = asyncio.create_task(_one())
+    while not sc._SLOTS.running:
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.3)
+    call.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await call
+    for _ in range(500):
+        if not sc._SLOTS.running:
+            break
+        await asyncio.sleep(0.02)
+    assert sc._SLOTS.running == {}
+
+
+# --- c. the slots -------------------------------------------------------------
+
+
+@pytest.fixture
+def slow(monkeypatch: pytest.MonkeyPatch, each_large: None) -> dict[str, Any]:
+    """A child that ends when the test says so, and the count of children at once."""
+    state: dict[str, Any] = {"now": 0, "most": 0, "seconds": 0.3}
+
+    def child(job: sc.Job, held: Any, _running: Any) -> dict[str, Any]:
+        state["now"] += 1
+        state["most"] = max(state["most"], state["now"])
+        time.sleep(state["seconds"])
+        state["now"] -= 1
+        held.release()
+        return {"sha": job.key, "ok": None}
+
+    monkeypatch.setattr(sc, "_child", child)
+    monkeypatch.setattr(sc, "_SLOTS", sc._Slots())
+    return state
+
+
+async def test_a_company_at_its_share_never_holds_another_one(slow) -> None:
+    slow["seconds"] = 1.0
+    mine = [asyncio.create_task(_one(ORG, _manifest(name=f"A{n}"))) for n in range(4)]
+    await asyncio.sleep(0.3)
+    assert sc._SLOTS.running == {ORG: sc.MAX_PER_ORG}, "company A is at its share"
+    with capture_logs() as logs:
+        await _one(OTHER, _manifest(name="B"))
+    (line,) = [e for e in logs if e["event"] == "studio.app_check" and e["org"] == OTHER]
+    assert line["wait_ms"] < 300, "company B waited for company A"
+    await asyncio.gather(*mine)
+
+
+async def test_the_total_of_the_box_is_hard(slow) -> None:
+    orgs = [f"{n}" * 8 for n in range(8)]
+    await asyncio.gather(*[_one(o, _manifest(name=o)) for o in orgs])
+    assert slow["most"] == sc.MAX_CHILDREN
+    assert sc._SLOTS.running == {} and sc._SLOTS._waiting == {}
+
+
+async def test_a_full_queue_and_a_long_wait_are_busy(slow, monkeypatch) -> None:
+    slow["seconds"] = 1.5
+    monkeypatch.setattr(sc, "SLOT_WAIT_S", 0.3)
+    calls = [asyncio.create_task(_one(ORG, _manifest(name=f"A{n}")))
+             for n in range(sc.MAX_WAITERS_PER_ORG + 3)]
+    said = await asyncio.gather(*calls, return_exceptions=True)
+    busy = [e for e in said if isinstance(e, sc.CheckStopped)]
+    assert len(busy) == len(calls) - 1
+    assert {(e.code, e.status, e.retry_after) for e in busy} == {("app_check_busy", 503, "15")}
+    assert sc._SLOTS._waiting == {}
+
+
+async def test_no_tenant_and_no_replay_check_nothing(slow) -> None:
+    with pytest.raises(sc.CheckStopped) as stopped:
+        await _one(None)
+    assert stopped.value.code == "app_check_unavailable"
+    with pytest.raises(sc.CheckStopped) as stopped:
+        await sc.manifest(_manifest())
+    assert stopped.value.code == "app_check_unavailable"
+    assert slow["most"] == 0
+
+
+# --- d. the replay, the size and the answers ----------------------------------
+
+
+async def test_a_check_runs_with_the_session_closed(slow, monkeypatch) -> None:
+    """And the second round reads the draft again, so a new draft gets a new check."""
+    open_now, states, drafts = [0], [], [_manifest(), _manifest(name="Changed")]
+    real = sc._child
+
+    def child(job: sc.Job, held: Any, running: Any) -> Any:
+        states.append((open_now[0], b"Changed" in job.payload))
+        return real(job, held, running)
+
+    monkeypatch.setattr(sc, "_child", child)
+    reads = 0
+
+    @sc.apart
+    async def save() -> str:
+        nonlocal reads
+        open_now[0] += 1
+        try:
+            draft = drafts[min(reads, 1)]
+            reads += 1
+            # ``except Exception`` never takes the signal of the gate for a fault.
+            try:
+                return await sc.manifest(draft)
+            except Exception as exc:
+                raise AssertionError("swallowed") from exc
+        finally:
+            open_now[0] -= 1
+
+    assert json.loads(await save())["name"] == "Changed"
+    assert states == [(0, False), (0, True)] and reads == 3
+
+
+async def test_the_replay_ends(slow) -> None:
+    slow["seconds"] = 0.0
+    count = 0
+
+    async def never() -> str:
+        nonlocal count
+        count += 1
+        return await sc.manifest(_manifest(name=f"N{count}"))
+
+    with pytest.raises(sc.CheckStopped) as stopped:
+        await sc.replay(never, ORG)
+    assert stopped.value.code == "app_check_timeout" and count == sc.MAX_ROUNDS
+
+
+async def test_a_small_app_starts_no_child(monkeypatch) -> None:
+    def child(*_a: Any) -> Any:
+        raise AssertionError("a small app started a child")
+
+    monkeypatch.setattr(sc, "_child", child)
+    files = {f"lib/a{n}.ts": "x" * 1000 for n in range(900)}
+    assert await sc.files(files) == studio_checks.check_draft_files(files)
+    assert not sc.needs_child(128 * 1024) and sc.needs_child(128 * 1024 + 1)
+    assert not sc.needs_child(0, 1024 * 1024) and sc.needs_child(0, 1024 * 1024 + 1)
+
+
+async def test_the_route_says_what_to_do_and_the_log_has_no_content(slow, monkeypatch) -> None:
+    monkeypatch.setattr(sc, "_child", lambda job, held, running: held.release() or "memory")
+
+    @packages.checks_apart
+    async def save() -> str:
+        return await sc.manifest(_manifest(purpose="A private purpose."))
+
+    with capture_logs() as logs, pytest.raises(HTTPException) as refused:
+        await save()
+    assert refused.value.status_code == 422
+    assert refused.value.detail["code"] == "app_check_too_large"
+    assert "smaller" in refused.value.detail["message"]
+    (line,) = [e for e in logs if e["event"] == "studio.app_check"]
+    assert set(line) == {"event", "log_level", "org", "step", "ms", "wait_ms", "bytes", "result"}
+    assert (line["org"], line["step"], line["result"]) == (ORG, "manifest", "memory")
+    assert "private" not in json.dumps(line)
+
+
+def test_each_stop_says_that_nothing_was_saved() -> None:
+    for why, (code, status, text) in sc._STOPS.items():
+        assert code.startswith("app_check_") and status in (422, 503), why
+        assert "nothing was saved" in text and len(text.split(". ")) >= 2, why

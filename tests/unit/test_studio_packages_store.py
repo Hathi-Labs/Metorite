@@ -54,6 +54,7 @@ from tests.unit import _r8_lists as r8_lists
 pytest.importorskip("sqlalchemy")
 
 from acb_common import studio_manifest
+from acb_skills import studio_checks
 from gateway.studio import packages_store as store
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -803,7 +804,7 @@ def test_publish_and_rollback_run_check_manifest_on_the_stored_manifest(
         seen.append(str(doc.get("name") if isinstance(doc, dict) else doc))
         return real(doc, **kw)
 
-    monkeypatch.setattr(store, "check_manifest", spy)
+    monkeypatch.setattr(studio_checks, "check_manifest", spy)
     doc = _manifest(name="Stored")
     _run(store.publish_version(
         _FakeDb(_pkg_row(doc), _NO_DRAFT, _ver_row(doc)), "ana@x.test", str(uuid.uuid4()), "",

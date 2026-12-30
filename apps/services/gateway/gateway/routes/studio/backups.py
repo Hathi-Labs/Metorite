@@ -25,6 +25,7 @@ signed agent also needs ``studio:release`` at branch 0.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 import time
 import uuid
@@ -90,6 +91,7 @@ from gateway.routes.studio.packages import (
     _studio_held,
     _unprocessable,
     _version_out,
+    checks_apart,
 )
 from gateway.studio import (
     app_exports,
@@ -560,6 +562,7 @@ def _field_label(objects: Sequence[Mapping[str, Any]], table: str, key: str) -> 
     return f"{found.get('label') or key} of {entry.get('label') or table}"
 
 
+@checks_apart
 async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                    tree: str | None, seen: int | None, deadline: float) -> None:
     """The whole restore, in one transaction. The lock order is the ``apps`` row, then
@@ -587,6 +590,8 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 raise data_publish.Refused("no_version", data_restore.NO_VERSION)
             # Before the rows come back, because the box read the levels then too (BRAIN-9e).
             history = await store.copy_history(db, pid)
+            if package.live_version != backup.app_version:
+                await _check_ahead(db, user, backup, old.manifest, live, before, known)
             done = await data_restore.put_back(db, backup)
             fitted = objects_store.fit_to_rows(
                 old.manifest, _objects_of(live), await objects_store.list_objects(db, pid),
@@ -637,6 +642,20 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 **await _reach_out(db, user, pid, version.version)})
             await data_restore.finish(
                 db, user.email, backup, job_id, answer, version=version.version, via=via)
+
+
+async def _check_ahead(db: Any, user: UserContext, backup: data_backups.Backup,
+                       old: dict[str, Any], live: store.PackageVersion | None,
+                       now: Sequence[objects_store.StudioObject], known: Mapping[str, str]) -> None:
+    """The large checks of the restore, before it writes a row (STU-ISO-1). A large check
+    after :func:`data_restore.put_back` would write each row of the app two times."""
+    rows, stay = await objects_store.rows_after(db, now, backup.id)
+    fitted = objects_store.fit_to_rows(old, _objects_of(live), rows, now, stay)
+    # A refusal comes again from the rollback, which knows the ledgers that stay.
+    with contextlib.suppress(store.PackageStoreError):
+        await store.check_rollback(db, user.email, backup.package_id,
+                                   int(backup.app_version or 0), catalog=known,
+                                   fitted=fitted.manifest)
 
 
 async def _restore_installs(db: Any, user: UserContext, pid: str, version: store.PackageVersion,

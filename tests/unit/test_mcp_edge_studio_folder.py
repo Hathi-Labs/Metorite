@@ -623,9 +623,9 @@ async def test_each_refusal_of_a_push_has_its_fixed_text(edge, status, detail, t
 
 
 def test_the_check_routes_share_the_join_of_put_tree():
-    """§6.5 rule 1. The four folder routes call ONE helper, ``_join_checked``,
-    for the join and the checks. ``join_folder`` has one call in the module,
-    inside that helper, and only ``PUT /tree`` and the create save."""
+    """§6.5 rule 1. The four folder routes call ONE helper, ``studio_child.join``,
+    for the join and the checks. The module never calls ``join_folder``, and only
+    ``PUT /tree`` and the create save."""
     from gateway.routes.studio import packages
 
     tree = ast.parse(textwrap.dedent(inspect.getsource(packages)))
@@ -638,17 +638,19 @@ def test_the_check_routes_share_the_join_of_put_tree():
             or (getattr(n.func, "attr", None) == "to_thread"
                 and getattr(n.args[0], "id", None) == name)))
 
-    joins = {name for name, fn in tops.items() if calls(fn, "join_folder")}
-    assert joins == {"_join_checked"}
-    routes = ("save_draft_tree", "check_draft_tree", "check_folder",
-              "create_package_from_folder")
-    for name in routes:
-        assert calls(tops[name], "_join_checked") == 1, name
-    savers = {name for name in routes if calls(tops[name], "save_draft_tree")}
-    assert savers == {"save_draft_tree", "create_package_from_folder"}
+    assert not {name for name, fn in tops.items() if calls(fn, "join_folder")}
+    # STU-ISO-1: the part of each route that a large check runs again.
+    parts = {"save_draft_tree": "_put_tree", "check_draft_tree": "_checked_tree",
+             "check_folder": "_checked_folder", "create_package_from_folder": "_made_tree"}
+    for name, part in parts.items():
+        assert calls(tops[name], part) == 1, name
+        assert ast.unparse(tops[part]).count("studio_child.join(") == 1, name
+    savers = {name for name in parts.values() if calls(tops[name], "save_draft_tree")}
+    assert savers == {"_put_tree", "_made_tree"}
     placed = {name for name, fn in tops.items() if calls(fn, "place_errors")}
     # S3e (task 6739): the answer of a check places the views that name no object.
-    assert placed == {"_join_checked", "_placed_save", "_check_out"}
+    # A refusal of the store gets its place in ``_Unplaced``, after the session.
+    assert placed == {"_check_out"}
 
 
 def test_the_create_route_reuses_the_checks_of_create():
@@ -656,8 +658,8 @@ def test_the_create_route_reuses_the_checks_of_create():
     its save, so one copy of the checks stays."""
     from gateway.routes.studio import packages
 
-    src = inspect.getsource(packages.create_package_from_folder)
+    src = inspect.getsource(packages._made_tree)
     assert "_create_checked(db, user, manifest)" in src
-    assert src.count("_tenant_session()") == 1
+    assert src.count("write_session()") == 1
     params = list(inspect.signature(packages._create_checked).parameters)
     assert params[:3] == ["db", "user", "manifest"]
