@@ -280,8 +280,8 @@ def read_fault() -> str | None:
 
 def waited() -> bool:
     """True when a source asked for the vector. When it is false and no read
-    failed, no source needed the embed, so :func:`outcome` never says
-    ``timed_out`` (BRAIN-10d)."""
+    noted a fault, no source waits for the embed, so :func:`outcome` never
+    says ``timed_out`` (BRAIN-10d)."""
     state = _EMBED.get()
     return state is not None and state.waited
 
