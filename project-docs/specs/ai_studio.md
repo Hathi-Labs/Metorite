@@ -3000,6 +3000,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | 16 | Each version obeys the limits table below | L6 | New with L6: one refusal test for each limit |
 | 17 | Each failure gives one code from a fixed set, with one sentence | L6 | New with L6: `tests/unit/test_studio_code_error_codes.py` and `src/lib/studio/codeErrors.test.ts`, both golden |
 | 18 | Member code runs only in the off-box sandbox (server code) or in the viewer's browser (screens). A capture of a screen (G13) and a compile (L1, L3) run in the member's browser | D127.2, D146.1 as D202.4 amends it | Advisory. The review of each code slice checks it |
+| 19 | **A large app of one organization does not hold another one (STU-ISO-1).** Each check of a large app runs in a confined child process, with limits, a share for each organization and a total for the box. A check with no answer never counts as a pass | "The check of a large app" below | `test_studio_child.py`, `test_studio_checks_off_the_loop.py` and `test_studio_app_isolation_r8.py` |
 
 **The limits for each version (proposed).** Dynamic Apps sets 64 MB of heap, a 30 s run, a 1 MiB request and a 4 MiB response. It also sets 4 MiB of source, 2,000 files and 256 dependencies. The numbers below stay inside the ceilings that the spec already holds. They stay proposals until L6 measures them.
 
@@ -3019,6 +3020,35 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | Packages | The standard set only (§5.4) | 20 direct and 150 in all | §19.5 |
 
 **The unit of the source limit (G8a, task 4857).** The binding unit is the text of the files as jsonb, because the database CHECK counts that text. JSON escapes make it larger than the raw source. One file has no limit of its own. It stays inside the limit of the version. The same limit holds for the draft files of a package.
+
+**The check of a large app (STU-ISO-1, task 7363).** Status: 🔨 BUILT, 2026-12-30. The gateway is one process for all organizations, so a long check in it slows each of them. `acb_skills.studio_child` holds the numbers and the gates. There is no flag.
+
+| Limit | Value |
+|---|---|
+| An app is large | More than 128 KiB of manifest, or more than 1 MiB of files, or the same weight of both |
+| Memory and CPU time of one check | 512 MiB and 12 s, on Linux |
+| Deadline of one check | 20 s, and then the gateway kills the child |
+| Checks at the same time | 1 for each organization, and 3 for the box |
+| Wait for a slot | 6 s, with at most 4 waiting checks for each organization |
+| All checks of one save or publish | 45 s. No new check starts after it |
+| One write | 5 s of wait for a lock, and 30 s for a statement |
+
+1. A small app stays in the gateway process, in a thread pool of the Studio checks only.
+2. No database session is open while a check waits or runs. The store stops at the check and closes its session. Then the child runs, and the store starts again. It compares the revision of the draft again under the row lock.
+3. The outcome belongs to the hash of the whole input. So a draft that changed in between is checked again.
+4. The organization comes from the session, never from the request.
+5. Each refusal saves nothing, and nothing tries again by itself.
+6. On Windows and macOS the memory, CPU and file limits do not exist. A dev box uses the deadline only, as for the attachment readers. A Linux box with no Landlock refuses each large app.
+
+| Code | Status | When |
+|---|---|---|
+| `app_check_busy` | 503 | The organization has its share of the slots, or the box is full |
+| `app_check_timeout` | 503 | A check, or all checks of a save, ran past the deadline |
+| `app_check_stopped` | 503 | The child ended with no answer |
+| `app_check_unavailable` | 503 | The child cannot start, or it cannot confine itself |
+| `app_check_too_long` | 422 | The check used its CPU time |
+| `app_check_too_large` | 422 | The check used its memory |
+| `store_busy` | 503 | A write waited too long for a lock, or ran too long |
 
 **The error codes (proposed).** L6 fixes the set. Each code has one sentence that says what happened and what to do next.
 
