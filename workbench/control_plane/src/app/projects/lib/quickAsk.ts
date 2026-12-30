@@ -92,7 +92,7 @@ export function quickPlace<P extends PickPlace>(
   picked: string | null,
   last: () => string | null,
 ): P | null {
-  return chooseStart(places, picked ?? last());
+  return chooseStart(places, last(), picked);
 }
 
 /**
