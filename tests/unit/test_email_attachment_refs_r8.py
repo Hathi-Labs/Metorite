@@ -99,7 +99,7 @@ async def test_the_bytes_cap_of_the_attach_button_applies(world, provider) -> No
     provider["size"] = att.MAX_REFERENCED_BYTES - 1
     one = await _files(world, [world.file["a"]])
     assert len(one) == 1
-    # Two files of 7.5 MB less one byte each pass the stored size (2048) and
+    # Two files of the cap less one byte each pass the stored size (2048) and
     # meet the total cap.
     with pytest.raises(HTTPException) as e:
         await _files(world, [world.file["a"], world.file["a2"]])

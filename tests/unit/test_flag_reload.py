@@ -384,6 +384,7 @@ _READERS = {
     "MCP_URL_MASK_ONLY_ORGS": ("gateway.connections.mcp", "mcp_url_mask_only_listed"),
     "MCP_URL_SEALED_ORGS": ("gateway.connections.mcp", "mcp_url_sealed_allowed"),
     "MEMBER_ACTIONS_ORGS": ("acb_common.member_actions", "enabled_for"),
+    "NEW_CHAT_ITEMS_ORGS": ("acb_common.chat_continue_flag", "new_chat_items_allowed"),
     "NOTES_AUTO_DISPATCH_ORGS": ("gateway.routes.notes.dispatch", "auto_dispatch_allowed"),
     "OPS_APPS_ORGS": ("gateway.routes.studio.flags", "ops_apps_allowed"),
     "ORG_DOCUMENT_DETAILS_ORGS": ("gateway.document_details", "details_allowed"),

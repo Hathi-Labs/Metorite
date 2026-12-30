@@ -1134,7 +1134,8 @@ EXEMPT: dict[str, tuple[str, str]] = {
     "POST /api/shell/feed/open-item": (
         "stream",
         "The page /open sends it when it loads, to turn the code in the link of a WhatsApp nudge into the "
-        "address of the item (WN-4). No member click sends it. In chat, home_read lists the same items.",
+        "address of the item (WN-4). No member click sends it. With ITEM_CHAT_ORGS on, it can also make the "
+        "chat of the item and mark its card as seen. In chat, home_read lists the same items.",
     ),
     "GET /api/shell/layout": (
         "stream",
