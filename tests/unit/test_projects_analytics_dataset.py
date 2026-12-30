@@ -137,7 +137,10 @@ def test_the_filters_are_build_task_filters_plus_three() -> None:
              # MCP-G19c. The type filters and the task number of the agent
              # door. The dataset groups by `type` instead.
              "type_id", "type_name", "task_number"}
-    assert own == builder - {"include_archived", "archived_only", "viewer", "day_start"} - audit
+    # EM-6. `organization_id` is the bound tenant, never the query's. Only
+    # `type_name` reads it, and the dataset does not take `type_name`.
+    server = {"include_archived", "archived_only", "viewer", "day_start", "organization_id"}
+    assert own == builder - server - audit
     assert set(route.DATE_FILTERS) == {"created_after", "completed_after", "completed_before"}
 
 
