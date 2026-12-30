@@ -37,6 +37,17 @@ Run::
   ``test_the_undo_never_hides_the_work_of_another_member``.
 * M7. ``A`` ``_check_people``: no ``_need_access`` ->
   ``test_a_new_person_needs_a_confirm_and_the_undo_takes_the_access_back``.
+* M8. ``A`` ``TOUCH_REASONS`` without one type -> the case of that type in
+  ``test_the_undo_leaves_what_somebody_wrote_on``.
+* M9. ``A`` ``_TOUCHED_SQL`` without the arm of ``pm_task_links`` -> its case
+  ``linked_in``. A link of the member that counts too ->
+  ``test_the_undo_takes_all_of_it_back_once``.
+* M10. ``A`` ``_undo_in``: no ``delete_task_link`` ->
+  ``test_a_task_that_stays_waits_for_no_archived_task``.
+* M11. ``A`` ``_undo_members``: no ``if again`` ->
+  ``test_the_undo_keeps_an_access_that_somebody_gave_again``.
+* M12. ``A`` ``_undo_members``: a person with no grant goes in ``members_kept``
+  -> ``test_the_undo_does_not_name_a_person_whose_access_is_gone``.
 """
 
 from __future__ import annotations
@@ -735,6 +746,59 @@ class TestTheAccess:
             assert (await call(w.carol, "GET", f"/nodes/{at.id}")).status_code == 404
             assert (await call(w.dan, "GET", f"/nodes/{at.id}")).status_code == 200
 
+    async def test_a_person_on_a_task_that_stays_keeps_the_access(self, w, monkeypatch):
+        """CAROL came with ``a``. Her one other task is ``b`` of the same plan."""
+        monkeypatch.setattr(get_settings(), "project_members_orgs", "*")
+        async with _session(w) as call:
+            at = await _place(call, w, closed=True)
+            made = await _ok(call, w.alice, at.id, confirm_access=[w.carol.email], tasks=[
+                _t("a", assignee=w.carol.email), _t("b")])
+            a, b = (t["id"] for t in made["tasks"])
+            r = await call(w.alice, "PUT", f"/tasks/{b}/assignees", {"assignees": [w.carol.email]})
+            assert r.status_code == 200, r.text
+            got = (await _undo(call, w.alice, made["plan_id"])).json()
+            assert [x["id"] for x in got["left"]] == [b], got
+            assert [x["id"] for x in got["archived"]] == [a]
+            assert (got["members_removed"], got["members_kept"]) == ([], [w.carol.email])
+            assert (await call(w.carol, "GET", f"/tasks/{b}")).status_code == 200
+
+    async def test_the_undo_keeps_an_access_that_somebody_gave_again(self, w, monkeypatch):
+        monkeypatch.setattr(get_settings(), "project_members_orgs", "*")
+        async with _session(w) as call:
+            at = await _place(call, w, closed=True)
+            made = await _ok(call, w.alice, at.id, confirm_access=[w.carol.email, w.dan.email],
+                             tasks=[_t("a", assignee=w.carol.email), _t("b", assignee=w.dan.email)])
+            grants = {r.subject: str(r.id) for r in _all(
+                w, "SELECT * FROM pm_project_grants WHERE project_id = CAST(:p AS uuid)", p=at.id)}
+            # DAN loses his access first, so his new grant is a new row.
+            gone = await call(w.alice, "DELETE", f"/nodes/{at.id}/grants/{grants[w.dan.email]}")
+            assert gone.status_code == 200, gone.text
+            for who in (w.carol, w.dan):
+                r = await call(w.alice, "POST", f"/nodes/{at.id}/grants", {"subject": who.email})
+                assert r.status_code == 201, r.text
+            now = {r.subject: str(r.id) for r in _all(
+                w, "SELECT * FROM pm_project_grants WHERE project_id = CAST(:p AS uuid)", p=at.id)}
+            assert now[w.carol.email] == grants[w.carol.email]
+            assert now[w.dan.email] != grants[w.dan.email]
+            got = (await _undo(call, w.alice, made["plan_id"])).json()
+            assert (got["members_removed"], sorted(got["members_kept"])) == (
+                [], [w.carol.email, w.dan.email]), got
+            for who in (w.carol, w.dan):
+                assert (await call(who, "GET", f"/nodes/{at.id}")).status_code == 200
+
+    async def test_the_undo_does_not_name_a_person_whose_access_is_gone(self, w, monkeypatch):
+        monkeypatch.setattr(get_settings(), "project_members_orgs", "*")
+        async with _session(w) as call:
+            at = await _place(call, w, closed=True)
+            made = await _ok(call, w.alice, at.id, confirm_access=[w.carol.email],
+                             tasks=[_t("a", assignee=w.carol.email)])
+            [grant] = _all(w, "SELECT id FROM pm_project_grants WHERE project_id ="
+                              " CAST(:p AS uuid) AND subject = :s", p=at.id, s=w.carol.email)
+            gone = await call(w.alice, "DELETE", f"/nodes/{at.id}/grants/{grant.id}")
+            assert gone.status_code == 200, gone.text
+            got = (await _undo(call, w.alice, made["plan_id"])).json()
+            assert (got["members_removed"], got["members_kept"]) == ([], []), got
+
     async def test_a_plain_member_adds_nobody(self, w, monkeypatch):
         monkeypatch.setattr(get_settings(), "project_members_orgs", "*")
         async with _session(w) as call:
@@ -798,12 +862,16 @@ class TestTheUndo:
             at = await _place(call, w)
             top = await _add(call, w.alice, at.id, "Was at the top")
             key, parts = _key(), {"milestones": [{"name": "Launch", "tasks": [
-                _t("a"), _t("b", "a"), {"task_id": top}]}], "tasks": [_t("loose", top)]}
+                _t("a", assignee=w.bob.email, description=f"See #{_task(w, top).task_number}"),
+                _t("b", "a"), {"task_id": top}],
+                "outcome": "People book.", "checks": ["It works"]}],
+                "tasks": [_t("loose", top)]}
             made = (await _apply(call, w.alice, at.id, key, **parts)).json()
-            # A comment moves the version and changes no field.
-            tid = made["tasks"][0]["id"]
-            said = await call(w.bob, "POST", f"/tasks/{tid}/comments", {"body": "Nice."})
-            assert said.status_code == 201, said.text
+            # The link that the text of the plan names comes after the commit.
+            # It is the work of the plan, so the undo still takes the task.
+            assert _all(w, "SELECT 1 FROM pm_task_links WHERE link_type = 'relates_to'"
+                           " AND source_task_id = CAST(:t AS uuid)", t=next(
+                               t["id"] for t in made["tasks"] if t["key"] == "a"))
             # Only the member who made the plan.
             assert (await _undo(call, w.bob, made["plan_id"])).status_code == 404
             w.events.clear()
@@ -846,6 +914,95 @@ class TestTheUndo:
             assert [t["id"] for t in got["archived"]] == [b]
             assert str(_task(w, a).parent_task_id) == mid
             assert _task(w, a).archived_at is None and _task(w, mid).archived_at is None
+
+    @pytest.mark.parametrize("what, reason", [
+        ("assigned", "changed"), ("unassigned", "changed"), ("commented", "commented"),
+        ("linked", "linked"), ("linked_in", "linked"), ("file", "file_added"),
+        ("merged", "changed"),
+    ])
+    async def test_the_undo_leaves_what_somebody_wrote_on(self, w, what, reason):
+        """Each write moves ``updated_at`` and not ``fields_at``."""
+        async with _session(w) as call:
+            at = await _place(call, w)
+            old, other = [await _add(call, w.alice, at.id, n) for n in ("Old", "Other")]
+            made = await _ok(call, w.alice, at.id, milestones=[{"name": "Launch", "tasks": [
+                _t("a", assignee=w.dan.email), _t("b"), {"task_id": old}]}])
+            mid, (a, b) = made["milestones"][0]["id"], (t["id"] for t in made["tasks"])
+            for tid in (a, old):
+                was = _task(w, tid)
+                if what == "assigned":
+                    r = await call(w.alice, "PUT", f"/tasks/{tid}/assignees",
+                                   {"assignees": [w.dan.email, w.carol.email]})
+                elif what == "unassigned":
+                    if tid == old:
+                        continue
+                    r = await call(w.alice, "PUT", f"/tasks/{tid}/assignees", {"assignees": []})
+                elif what == "commented":
+                    r = await call(w.bob, "POST", f"/tasks/{tid}/comments", {"body": "Nice."})
+                elif what in ("linked", "linked_in"):
+                    source, target = (tid, other) if what == "linked" else (other, tid)
+                    r = await call(w.bob, "POST", f"/tasks/{source}/links",
+                                   {"target_task_id": target, "link_type": "relates_to"})
+                elif what == "merged":
+                    more = await _add(call, w.bob, at.id, "The same work")
+                    r = await call(w.bob, "POST", f"/tasks/{tid}/merge", {"sources": [more]})
+                else:
+                    # The upload needs a file store. This is the row that it writes.
+                    _exec(w, "INSERT INTO pm_activities (organization_id, type, task_id,"
+                             " created_by) VALUES (:o, 'attachment', CAST(:t AS uuid), :by)",
+                          o=w.org_a, t=tid, by=w.bob.email)
+                    r = None
+                assert r is None or r.status_code in (200, 201), r.text
+                if what != "merged":
+                    assert _task(w, tid).fields_at == was.fields_at
+            got = (await _undo(call, w.alice, made["plan_id"])).json()
+            kept = {a} if what == "unassigned" else {a, old}
+            assert {(x["id"], x["reason"]) for x in got["left"]} == {
+                *((tid, reason) for tid in kept), (mid, "has_other_work")}, got
+            assert all(x["title"] and x["message"] for x in got["left"])
+            assert [t["id"] for t in got["archived"]] == [b]
+            assert [t["id"] for t in got["restored"]] == ([] if old in kept else [old])
+            assert {str(_task(w, tid).parent_task_id) for tid in kept} == {mid}
+            assert _task(w, a).archived_at is None and _task(w, mid).archived_at is None
+
+    async def test_the_undo_leaves_a_milestone_whose_contract_somebody_edited(self, w):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            made = await _ok(call, w.alice, at.id, milestones=[
+                {"name": "Launch", "outcome": "People book.", "tasks": [_t("a")]}, {"name": "Two"}])
+            one, two = (m["id"] for m in made["milestones"])
+            was = _task(w, one)
+            r = await call(w.bob, "PUT", f"/tasks/{one}/epic-contract", {"epic_contract": {
+                "outcome": "People book and pay.", "acceptance": [{"text": "It takes a card"}]}})
+            assert r.status_code == 200, r.text
+            assert _task(w, one).fields_at == was.fields_at
+            got = (await _undo(call, w.alice, made["plan_id"])).json()
+            assert [(x["id"], x["reason"]) for x in got["left"]] == [(one, "changed")], got
+            assert {t["id"] for t in got["archived"]} == {two, made["tasks"][0]["id"]}
+            assert _task(w, one).archived_at is None
+
+    async def test_a_task_that_stays_waits_for_no_archived_task(self, w):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            old, other = [await _add(call, w.alice, at.id, n) for n in ("Old", "Other")]
+            made = await _ok(call, w.alice, at.id, tasks=[
+                _t("a"), _t("b"), _t("c", "a", "b", old), _t("d", "c")])
+            ids = {t["key"]: t["id"] for t in made["tasks"]}
+            for key in ("b", "c"):
+                r = await call(w.bob, "POST", f"/tasks/{ids[key]}/comments", {"body": "Keep it."})
+                assert r.status_code == 201, r.text
+            # A link by hand from an archived task is not a link of the plan.
+            r = await call(w.alice, "POST", f"/tasks/{ids['d']}/links",
+                           {"target_task_id": other, "link_type": "blocks"})
+            assert r.status_code in (200, 201), r.text
+            got = (await _undo(call, w.alice, made["plan_id"])).json()
+            assert {t["id"] for t in got["archived"]} == {ids["a"], ids["d"]}, got
+            left = {(str(r.source_task_id), str(r.target_task_id)) for r in _all(
+                w, "SELECT * FROM pm_task_links WHERE link_type = 'blocks' AND"
+                   " (source_task_id = ANY(CAST(:t AS uuid[]))"
+                   " OR target_task_id = ANY(CAST(:t AS uuid[])))", t=list(ids.values()))}
+            assert left == {(ids["b"], ids["c"]), (old, ids["c"]), (ids["c"], ids["d"]),
+                            (ids["d"], other)}
 
     async def test_the_undo_never_hides_the_work_of_another_member(self, w):
         async with _session(w) as call:

@@ -2709,6 +2709,9 @@ async def create_grant(
             body=f"Granted to {subject}" + (
                 " as a project admin" if role == "admin" else ""
             ),
+            # The undo of a plan keeps an access that somebody gave by hand
+            # (``plan_apply._HELD_SQL``). The upsert above keeps the row id.
+            meta={"granted": subject},
         )
         return _grant_echo(user, row)
 

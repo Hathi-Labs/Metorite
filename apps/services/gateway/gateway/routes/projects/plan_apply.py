@@ -30,9 +30,12 @@ outcome and the checks from ``epic_contract.save_contract``, a link from
 
 **The undo** decides on every row before its first write. It gives each old
 task its old parent, archives the new tasks, then the new milestones, then ends
-the memberships that the plan made. It leaves a row that somebody changed
-(``core.precondition_holds``), a new task or milestone that holds other live
-work, and a task whose old milestone is gone. It says so in ``left``. It counts
+the memberships that the plan made. It leaves a row whose fields somebody
+changed (``core.precondition_holds``), a row that got an activity of
+:data:`TOUCH_REASONS` or a link of another person after the plan
+(:func:`_touched`), a new task or milestone that holds other live work, and a
+task whose old milestone is gone. It says so in ``left``. A new task that stays
+loses the ``blocks`` links that the plan made from an archived new task. It counts
 other work that the member cannot see and never names it.
 
 **The read** orders the milestones by date, with no date last. The other tasks
@@ -95,6 +98,7 @@ from gateway.routes.projects.flags import plan_view_allowed
 from gateway.routes.projects.notifications import project_grant_holders
 from gateway.routes.projects.relations import (
     assert_no_block_cycle,
+    delete_task_link,
     insert_task_link_row,
     lock_block_graph,
 )
@@ -150,9 +154,27 @@ NO_TYPE_TEXT = "This project has no milestone type. Contact support to restore i
 #: Why the undo left a row. The answer carries the code and the sentence.
 LEFT_TEXT = {
     "changed": "Somebody changed it after the plan.",
+    "commented": "Somebody commented on it after the plan.",
+    "linked": "Somebody linked other work to it after the plan.",
+    "file_added": "Somebody added a file to it after the plan.",
     "deleted": "It is deleted.",
     "has_other_work": "It holds other work now.",
     "old_milestone_gone": "Its old milestone is gone or closed to you.",
+}
+
+#: Each activity type that keeps a row, and its reason. These writes move
+#: ``updated_at`` and not ``fields_at``, so ``precondition_holds`` passes them.
+#: The first type of this order gives the reason. A ``link`` counts only when
+#: another person made it, because ``link_from_text`` writes the links of the
+#: plan's own texts after the commit. An ``agent_run`` does not count: an
+#: assigned agent starts by itself, and the archive ends its run.
+TOUCH_REASONS = {
+    "assignment": "changed",
+    "field_change": "changed",
+    "merge": "changed",
+    "comment": "commented",
+    "attachment": "file_added",
+    "link": "linked",
 }
 
 
@@ -696,6 +718,7 @@ _CLAIMED_SQL = (
 _SAVE_RESULT_SQL = (
     "UPDATE pm_plan_applies SET result = CAST(:result AS jsonb) WHERE id = CAST(:id AS uuid)"
 )
+_MARK_SQL = "SELECT nextval(pg_get_serial_sequence('pm_activities', 'seq'))"
 _OF_UNDO_SQL = (
     f"SELECT *, created_at > now() - interval '{UNDO_HOURS} hours' AS fresh, now() AS now_at"
     " FROM pm_plan_applies"
@@ -827,7 +850,8 @@ class _Writer:
     numbers: Any
     done: Done
     result: dict[str, Any] = field(default_factory=lambda: {
-        "milestones": [], "tasks": [], "moved": [], "unchanged": [], "members": []})
+        "milestones": [], "tasks": [], "moved": [], "unchanged": [], "members": [],
+        "links": []})
 
     async def make(self, values: dict[str, Any], who: str | None) -> Any:
         """One new row, through the one creator."""
@@ -879,8 +903,11 @@ class _Writer:
             for source in (*(ids[k] for k in task.after_keys), *task.after_ids):
                 await check_link(self.db, self.user, source, tid, "blocks")
                 await assert_no_block_cycle(self.db, source, tid)
-                await insert_task_link_row(
+                link_id, _news = await insert_task_link_row(
                     self.db, source, tid, "blocks", by=actor(self.user))
+                if source not in task.after_ids:
+                    # The undo reads it. An old task is never archived by it.
+                    self.result["links"].append({"id": link_id, "from": source, "to": tid})
 
     async def moves(self, homes: list[str], old: dict[str, Old]) -> None:
         """The old tasks, through the one move. A task that sits in the
@@ -900,11 +927,17 @@ class _Writer:
                 self.done.moved.append(tid)
 
     async def settle(self, plan_id: str) -> None:
-        """The versions, read last: a link, a move and an activity each move one."""
+        """The versions, read last: a link, a move and an activity each move one.
+
+        ``mark`` is a number of the sequence of ``pm_activities.seq``. Each row
+        of the plan is below it. A later write on one of its tasks waits for
+        the row lock of the task, so its row is above it. The clock cannot say
+        this, because ``created_at`` is the START of a transaction."""
         rows = [r for part in ("milestones", "tasks", "moved") for r in self.result[part]]
         versions = await _versions(self.db, [r["id"] for r in rows])
         for r in rows:
             r["version"] = versions[r["id"]]
+        self.result["mark"] = (await self.db.execute(text(_MARK_SQL))).scalar()
         await self.db.execute(
             text(_SAVE_RESULT_SQL), {"id": plan_id, "result": json.dumps(self.result)})
 
@@ -1062,9 +1095,49 @@ def _changed(old: Old, version: str) -> bool:
     return not precondition_holds(old.row, datetime.fromisoformat(version))
 
 
+#: Each write on a task after the plan. A link names its activity on the source
+#: only, so the second arm reads the links that come IN. A write of an agent
+#: for the member is a write of the member, as in ``core.activity_stamp``.
+_TOUCHED_SQL = """
+SELECT a.task_id AS id, a.type AS kind
+  FROM pm_activities a
+ WHERE a.task_id = ANY(CAST(:ids AS uuid[]))
+   AND a.organization_id = CAST(:org AS uuid)
+   AND a.seq > CAST(:mark AS bigint) AND a.deleted_at IS NULL
+   AND a.type = ANY(CAST(:kinds AS text[]))
+   AND (a.type <> 'link'
+        OR lower(COALESCE(a.meta->>'on_behalf_of', a.created_by)) <> :by)
+UNION
+SELECT l.target_task_id, 'link'
+  FROM pm_task_links l
+ WHERE l.target_task_id = ANY(CAST(:ids AS uuid[]))
+   AND l.created_at > :since AND lower(l.created_by) <> :by
+"""
+
+
+async def _touched(
+    db: Any, vis: Visibility, claim: Any, result: dict[str, Any],
+) -> dict[str, str]:
+    """The reason of each task of the plan that somebody wrote on after it.
+
+    Call it under the row locks of the tasks. A write that commits after that
+    waits for the undo."""
+    ids = [r["id"] for part in ("milestones", "tasks", "moved") for r in result[part]]
+    if not ids:
+        return {}
+    kinds: dict[str, set[str]] = {}
+    for row in (await db.execute(text(_TOUCHED_SQL), {
+        "ids": ids, "org": require_organization(vis), "mark": result["mark"],
+        "kinds": list(TOUCH_REASONS), "by": claim.applied_by, "since": claim.created_at,
+    })).fetchall():
+        kinds.setdefault(str(row.id), set()).add(row.kind)
+    return {tid: next(why for kind, why in TOUCH_REASONS.items() if kind in got)
+            for tid, got in kinds.items()}
+
+
 def _left_reason(
     row: dict[str, Any], alive: set[str], seen: dict[str, Old],
-    children: dict[str, set[str]], project_id: str,
+    children: dict[str, set[str]], touched: dict[str, str], project_id: str,
 ) -> str | None:
     """Why the undo leaves *row*, or None when it takes it back."""
     tid = row["id"]
@@ -1072,6 +1145,8 @@ def _left_reason(
         return "deleted"
     if tid not in seen or _changed(seen[tid], row["version"]):
         return "changed"
+    if tid in touched:
+        return touched[tid]
     if children.get(tid):
         return "has_other_work"
     if row.get("from"):
@@ -1083,18 +1158,45 @@ def _left_reason(
     return None
 
 
+#: The grants that the people of the plan hold now. ``again`` says that somebody
+#: gave the access by hand after the plan. That upsert keeps the id of the row,
+#: so only its activity tells (``meta.granted`` of ``tree.create_grant``).
+_HELD_SQL = """
+SELECT g.subject, EXISTS (
+         SELECT 1 FROM pm_activities a
+          WHERE a.project_id = g.project_id AND a.seq > CAST(:mark AS bigint)
+            AND a.type = 'system' AND a.meta->>'granted' = g.subject) AS again
+  FROM pm_project_grants g
+ WHERE g.project_id = CAST(:pid AS uuid) AND g.organization_id = CAST(:org AS uuid)
+   AND g.subject = ANY(CAST(:people AS text[]))
+"""
+
+
 async def _undo_members(
-    db: Any, user: UserContext, project: Any, members: list[dict[str, str]],
-    undo: dict[str, Any],
+    db: Any, user: UserContext, project: Any, result: dict[str, Any], undo: dict[str, Any],
 ) -> None:
     """End each membership that the plan made. PJM rule 10 keeps a person with
-    other work or a role here, and so does the undo. A grant that somebody
-    removed is gone already."""
-    for grant in members:
+    other work or a role here, and so does the undo. It also keeps an access
+    that somebody gave again after the plan. A person whose grant is gone is
+    in neither list. The caller holds ``lock_grants``."""
+    if not result["members"]:
+        return
+    held = {r.subject: r.again for r in (await db.execute(text(_HELD_SQL), {
+        "pid": str(project.id), "org": str(user.organization_id), "mark": result["mark"],
+        "people": [g["subject"] for g in result["members"]],
+    })).fetchall()}
+    for grant in result["members"]:
+        again = held.get(grant["subject"])
+        if again is None:
+            continue
+        if again:
+            undo["members_kept"].append(grant["subject"])
+            continue
         try:
             async with db.begin_nested():
                 await revoke_grant_in(db, user, project, grant["grant_id"], only_if_unused=True)
         except HTTPException:
+            # In use, or a new grant row took the place of the plan's row.
             undo["members_kept"].append(grant["subject"])
         else:
             undo["members_removed"].append(grant["subject"])
@@ -1114,13 +1216,14 @@ async def _undo_in(
         *(r["from"] for r in result["moved"] if r["from"])])
     seen = await _visible(db, vis, alive)
     children = await _live_children(db, vis, [r["id"] for r in result["tasks"]])
+    touched = await _touched(db, vis, claim, result)
     undo: dict[str, Any] = {
         "restored": [], "archived": [], "left": [], "members_removed": [], "members_kept": []}
 
     def mine(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         out = []
         for row in rows:
-            reason = _left_reason(row, alive, seen, children, project_id)
+            reason = _left_reason(row, alive, seen, children, touched, project_id)
             if reason is None:
                 out.append(row)
             else:
@@ -1134,6 +1237,12 @@ async def _undo_in(
             db, vis, seen[row["id"]].row, MoveTask(parent_task_id=row["from"]),
             by=actor(user), user=user, activity_meta=dict(meta))
         undo["restored"].append(row["id"])
+
+    # A task that stays never waits for a task that this undo archives.
+    gone = {r["id"] for r in drop}
+    for link in result["links"]:
+        if link["from"] in gone and link["to"] not in gone:
+            await delete_task_link(db, link["to"], link["id"], by=actor(user))
 
     cleared: list[str] = []
 
@@ -1153,7 +1262,7 @@ async def _undo_in(
             undo["left"].append({"id": row["id"], "reason": "has_other_work"})
         else:
             await shelve(row["id"])
-    await _undo_members(db, user, project, result["members"], undo)
+    await _undo_members(db, user, project, result, undo)
     return undo, sorted(set(cleared))
 
 

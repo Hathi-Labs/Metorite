@@ -7,9 +7,11 @@
 --         idempotency key, the hash of the body, the project and the result.
 --         Its `id` is the plan id of the answer.
 --       * `result` names each task that the call made or moved, with its
---         version and its old parent, and each membership that it made. It
---         holds ids and versions, and no title. `POST /projects/plan/undo`
---         reads it, and adds what the undo did.
+--         version and its old parent, each `blocks` link between two new tasks,
+--         and a mark in the order of `pm_activities.seq`. It holds no title.
+--         Each membership that the call made holds the address and the name of
+--         the person, because a replay answers `members_added` from the row.
+--         `POST /projects/plan/undo` reads it, and adds what the undo did.
 --       * `undone_at` is the time of the undo, or NULL.
 --       * The UNIQUE index on (organization_id, applied_by, idempotency_key)
 --         makes a replay return the first result.
