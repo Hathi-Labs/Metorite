@@ -49,6 +49,7 @@ from tests.unit.test_chat_write_under_rls import (  # noqa: F401 (fixtures)
     _BOB,
     _CAROL,
     _user,
+    async_app_db,
     graph_as_app,
     members,
 )
@@ -63,7 +64,7 @@ pytestmark = _DB_GATE
 
 
 @pytest.fixture
-def world(graph_as_app, roots, monkeypatch):  # noqa: F811 (fixtures)
+def world(graph_as_app, async_app_db, roots, monkeypatch):  # noqa: F811 (fixtures)
     """The tools, wired to the real workspace router. Alice's chat holds one
     output and one upload."""
     from acb_auth import get_current_user
