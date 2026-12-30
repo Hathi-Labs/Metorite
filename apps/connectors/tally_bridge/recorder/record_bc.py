@@ -78,6 +78,7 @@ class Exchange:
     status: int
     content: bytes
     variant: str = ""
+    call: int = 0  # the index of the tool call that sent it
 
 
 class Capture(httpx.AsyncBaseTransport):
@@ -95,6 +96,7 @@ class Capture(httpx.AsyncBaseTransport):
         self._inner: httpx.AsyncBaseTransport | None = None
         self.page_size = page_size
         self.variant = ""
+        self.call = 0
         self.kept: list[Exchange] = []
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
@@ -113,7 +115,7 @@ class Capture(httpx.AsyncBaseTransport):
         # A 401 with a Negotiate challenge is one step of the sign-in, not an answer.
         challenge = raw.headers.get("www-authenticate", "")
         if not (raw.status_code == 401 and challenge.lower().startswith(("negotiate", "ntlm"))):
-            self.kept.append(Exchange(target, raw.status_code, content, self.variant))
+            self.kept.append(Exchange(target, raw.status_code, content, self.variant, self.call))
         headers = [
             (k, v)
             for k, v in raw.headers.multi_items()
@@ -200,6 +202,7 @@ async def _tools(o: Options, server: Any, capture: Capture, say: Callable[[str],
     run = Run(calls=[], answers={})
 
     async def one(tool: str, args: dict[str, Any], key: str = "") -> dict[str, Any] | None:
+        capture.call = len(run.calls)
         code, answer = await _call(server, tool, args)
         rows = answer.get("count") if isinstance(answer, dict) else None
         company = args.get("company", "")
@@ -242,12 +245,13 @@ async def _tools(o: Options, server: Any, capture: Capture, say: Callable[[str],
         if n:
             continue
         await one("bc_items", {**at, "limit": 3})
-        await one("bc_gl_entries", {**at, **dates})
+        await _entries(one, capture, at, dates)
         if vendor:
             await one("bc_vendor_ledger", {**at, "vendor": vendor, **dates})
         for kind in ("order", "invoice", "credit_memo"):
-            await one("bc_sales_documents", {**at, "type": kind, **dates})
-            await one("bc_vendor_documents", {**at, "type": kind, **dates})
+            for tool, side in (("bc_sales_documents", "sales"), ("bc_vendor_documents", "purchase")):
+                await _documents(one, tool, side, kind, at, dates)
+        await _totals(one, capture, at, o, customer)
         balance = {**at, "date": o.to_date}
         if o.account:
             balance["account"] = o.account
@@ -260,6 +264,57 @@ async def _tools(o: Options, server: Any, capture: Capture, say: Callable[[str],
         finally:
             bc_server.BALANCE_DATE_OPERATOR, capture.variant = held, ""
     return run
+
+
+async def _documents(
+    one: Any, tool: str, side: str, kind: str, at: dict[str, Any], dates: dict[str, str]
+) -> None:
+    """A list, then one document by its number, the cursor, and the lines.
+    They prove ``$orderby``, ``gt`` on a number and the path of the lines."""
+    number = _first_number(await one(tool, {**at, "type": kind, **dates}))
+    if number:
+        await one(tool, {**at, "type": kind, "number": number})
+        await one(tool, {**at, "type": kind, **dates, "after": number})
+        await one("bc_document_lines", {**at, "type": f"{side}_{kind}", "number": number})
+
+
+async def _entries(
+    one: Any, capture: Capture, at: dict[str, Any], dates: dict[str, str]
+) -> None:
+    """The G/L entries: a range, a list of accounts, one document, the cursor
+    and the totals of the accounts."""
+    rows = (await one("bc_gl_entries", {**at, **dates}) or {}).get("rows", [])
+    accounts = list(dict.fromkeys(r["account"] for r in rows if r["account"]))[:2]
+    if not accounts:
+        return
+    await one("bc_gl_entries", {**at, **dates, "accounts": accounts})
+    if rows[0]["document_no"]:
+        await one("bc_gl_entries", {**at, "document_no": rows[0]["document_no"]})
+    if isinstance(rows[0]["entry"], int):
+        await one("bc_gl_entries", {**at, **dates, "after": rows[0]["entry"]})
+    # One day only: a total reads every row, and each page is one file.
+    day = {"from_date": rows[0]["date"], "to_date": rows[0]["date"]}
+    held, capture.page_size = capture.page_size, None
+    try:
+        await one("bc_totals", {**at, "type": "gl", **day, "accounts": accounts})
+    finally:
+        capture.page_size = held
+
+
+async def _totals(
+    one: Any, capture: Capture, at: dict[str, Any], o: Options, customer: str
+) -> None:
+    """The totals of the last day of the range, with the page size of the
+    program: a scan with 2 rows a page writes too many files."""
+    held, capture.page_size = capture.page_size, None
+    day = {"from_date": o.to_date, "to_date": o.to_date}
+    try:
+        for kind in ("sales_order", "sales_invoice", "purchase_invoice"):
+            await one("bc_totals", {**at, "type": kind, **day})
+        if customer:
+            await one("bc_totals", {**at, "type": "sales_invoice", **day, "party": customer})
+    finally:
+        capture.page_size = held
 
 
 def _first_number(answer: dict[str, Any] | None) -> str:
@@ -384,15 +439,34 @@ def _json(content: bytes) -> Any:
         return None
 
 
+#: The text inputs of a call that hold a value of the customer, with the field
+#: of BC that holds the same value. So an input and its rows get one token.
+_ARG_FIELDS = {
+    "customer": "customer",
+    "vendor": "vendor",
+    "party": "party",
+    "account": "accountNumber",
+    "number": "number",
+    "after": "number",
+    "document_no": "documentNumber",
+}
+
+
 def _scrubbed_calls(run: Run, scrub: bc_scrub.Scrubber) -> list[dict[str, Any]]:
     calls = []
     for call in run.calls:
         args = dict(call["args"])
         if "company" in args:
             args["company"] = scrub.company(args["company"])
-        for key in ("customer", "vendor", "account"):
-            if key in args:
-                args[key] = scrub.token(key, args[key])
+        for key, value in args.items():
+            # Each text is a token, unless its input is known as plain. So a
+            # new input of a tool never goes into the file as it is.
+            if isinstance(value, str) and key != "company" and key not in bc_scrub.PLAIN_ARGS:
+                args[key] = scrub.token(_ARG_FIELDS.get(key, key), value)
+        if "accounts" in args:
+            args["accounts"] = [scrub.token("accountNumber", a) for a in args["accounts"]]
+        if isinstance(args.get("after"), int):
+            args["after"] = 0  # an entry number is a number of the customer
         calls.append({k: call[k] for k in ("tool", "code", "count", "variant")} | {"args": args})
     return calls
 
@@ -472,6 +546,7 @@ def build(
             "label": o.label,
             "auth": o.auth,
             "variant": x.variant,
+            "call": x.call,
             "companies": companies,
             "request": request,
             "status": x.status,
@@ -481,8 +556,9 @@ def build(
             fact = link_facts(body["@odata.nextLink"], settings)
             fact["after"] = request.split("?", 1)[0]
             links.append(fact)
-        # The detect and ``bc_companies`` send the same read. Keep one copy.
-        same = json.dumps([request, x.variant, x.status])
+        # The detect and ``bc_companies`` send the same read. Keep one copy. Two
+        # calls can read one entity with two filters, and the scrub hides them.
+        same = json.dumps([request, x.variant, x.status, None if companies else x.call])
         if same in seen:
             continue
         seen.add(same)

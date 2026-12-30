@@ -9,12 +9,18 @@ setup as Metorite. let's bring everything on one parity."
 flag_flip.sh NAME --off --dry-run>``. README.md §5c gives the command. It
 runs on the Metorite production box, and it writes nothing there.
 
-**The output** is three overlay files in ``deploy/gcp/parity/``. ``render_env.sh``
+**The output** is four overlay files in ``deploy/gcp/parity/``. ``render_env.sh``
 merges each one into its env file, only when its metadata key is ``on``:
 
 * ``metorite_flags.env`` (key ``aroh-metorite-parity``): each flag that
-  Metorite turns on for every org (``*``), and the AI box switches of
-  :data:`BOX_SWITCHES`.
+  Metorite turns on for every org (``*``), the AI box switches of
+  :data:`BOX_SWITCHES`, and the flags that Aroh opens by its own decision
+  (:data:`AROH_ORG_FLAGS`).
+* ``agent_edge.env`` (key ``aroh-metorite-parity``): the lines of
+  ``metorite_flags.env`` that the MCP edge reads too (``EDGE_FLAGS`` of
+  ``scripts/flag_flip.py``), with the same values, merged into the env of the
+  edge. The edge reads only its own env file, so without this file the two
+  services would not agree (task 7195).
 * ``workbench.env`` (key ``aroh-metorite-parity``): the switches of the
   workbench env, merged into that file, and the ``NEXT_PUBLIC_*`` build
   switches that Metorite production has on (:data:`METORITE_WEB`, task 6443).
@@ -40,11 +46,13 @@ Usage::
 
     python3 scripts/aroh_parity_snapshot.py <dump file> <snapshot date>
     python3 scripts/aroh_parity_snapshot.py --web-only <snapshot date>
+    python3 scripts/aroh_parity_snapshot.py --edge-only <snapshot date>
 
 Fence: ``tests/unit/test_aroh_metorite_parity.py``.
 """
 from __future__ import annotations
 
+import ast
 import re
 import sys
 from pathlib import Path
@@ -61,10 +69,6 @@ DECIDE_RE = re.compile(r"^(DECIDE_FEATURE_MODES|DECIDE_FEATURE_ORGS|[A-Z_]+_DECI
 
 #: Flags that need their own decision on Aroh, with the reason.
 EXCLUDED: dict[str, str] = {
-    "AGENT_ACCESS_ORGS": (
-        "agent access on Aroh is a separate owner act: agent_edge.env.template "
-        "holds no signing key and no provider key"
-    ),
     "ASSISTANT_CHAT_SUMMARY_ORGS": (
         "owner money: it spends model credits, and only the demo AI switch of "
         "task 6305 fills it (test_gcp_demo_playground.py)"
@@ -89,13 +93,18 @@ EXCLUDED: dict[str, str] = {
         "it sends map points to a hosted router, and Aroh has no MAPS_ORS_API_KEY: "
         "it goes on when the key is on the box (task 7196)"
     ),
-    **dict.fromkeys(
-        (
-            "AGENT_BOX_HEALTH_ORGS", "FOREMAN_MAP_ORGS", "FORGE_CLI_ORGS", "FORGE_ORGS",
-            "FORGE_PLACES_ORGS", "FORGE_PLAYBOOK_ORGS",
-        ),
-        "it is part of agent access, so it goes on with AGENT_ACCESS_ORGS (task 7195)",
-    ),
+}
+
+#: The per-org flags that Aroh opens for every org by its own decision,
+#: whatever Metorite holds. A later snapshot can hold a list of Metorite orgs
+#: for such a flag, or no value. Aroh keeps ``*``, and no org id crosses.
+#: Fence: tests/unit/test_aroh_metorite_parity.py.
+AROH_ORG_FLAGS: dict[str, str] = {
+    # Ishaan, 2026-12-29: "yes, turn on agent access and map route access"
+    # (D270, task 7195). It opens reads. Writes, agent runs and box tokens
+    # each wait for their own decision, and no overlay holds them. The key
+    # aroh-agent-access closes this one line (README.md §7a).
+    "AGENT_ACCESS_ORGS": "*",
 }
 
 #: The TOOL_PACKS of Metorite production (evals/one_assistant_measure/prod_flags.json).
@@ -274,6 +283,17 @@ def _registry_set(name: str) -> frozenset[str]:
     return frozenset(x.upper() for x in m.group(1).split())
 
 
+def edge_flags() -> frozenset[str]:
+    """``EDGE_FLAGS`` of ``scripts/flag_flip.py``: the per-org flags that the MCP
+    edge reads. Read from the source, never copied, so one list serves both."""
+    text = (ROOT / "scripts" / "flag_flip.py").read_text(encoding="utf-8")
+    for node in ast.parse(text).body:
+        if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+                and [getattr(t, "id", "") for t in node.targets] == ["EDGE_FLAGS"]):
+            return frozenset(ast.literal_eval(node.value.args[0]))
+    raise SystemExit("snapshot: EDGE_FLAGS not found in flag_flip.py")
+
+
 def parse(dump: str) -> dict[str, str | None]:
     """NAME -> the current value that the dry run printed.
 
@@ -333,6 +353,8 @@ def write(values: dict[str, str | None], when: str) -> list[str]:
     decide: dict[str, str] = dict(DECIDE_SWITCHES)
     skipped: list[str] = []
     for name in sorted(values):
+        if name in AROH_ORG_FLAGS:
+            continue
         value = values[name]
         if value is None:
             skipped.append(f"{name}: the dry run printed no value, so it was not read")
@@ -344,6 +366,7 @@ def write(values: dict[str, str | None], when: str) -> list[str]:
             decide[name] = value
         elif reason != "off on Metorite":
             skipped.append(f"{name}: {reason}")
+    parity.update(AROH_ORG_FLAGS)
     for fname, body, what, key, target in (
         ("metorite_flags.env", parity,
          "The per-org flags that Metorite production opens for every org, and its AI box switches.",
@@ -353,6 +376,7 @@ def write(values: dict[str, str | None], when: str) -> list[str]:
          "aroh-decide", "the gateway env"),
     ):
         _write_overlay(fname, body, what, key, target, when)
+    write_edge(when)
     write_workbench(when)
     return skipped
 
@@ -361,6 +385,25 @@ def _write_overlay(fname: str, body: dict[str, str], what: str, key: str, target
     lines = [HEADER.format(what=what, key=key, when=when, target=target)]
     lines += [f"{k}={body[k]}\n" for k in sorted(body)]
     (OUT / fname).write_text("".join(lines), encoding="utf-8")
+
+
+def write_edge(when: str) -> None:
+    """agent_edge.env: the lines of metorite_flags.env that the edge reads too.
+
+    ``--edge-only <date>`` runs this alone, from the metorite_flags.env that
+    is there, with no gateway dump.
+    """
+    flags = dict(
+        line.split("=", 1)
+        for line in (OUT / "metorite_flags.env").read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
+    )
+    _write_overlay(
+        "agent_edge.env", {k: v for k, v in flags.items() if k in edge_flags()},
+        "The lines of metorite_flags.env that the MCP edge reads too\n"
+        "# (EDGE_FLAGS of scripts/flag_flip.py), so the two services agree (task 7195).",
+        "aroh-metorite-parity", "the edge env", when,
+    )
 
 
 def write_workbench(when: str) -> None:
@@ -380,6 +423,9 @@ def write_workbench(when: str) -> None:
 def main(argv: list[str]) -> int:
     if len(argv) == 3 and argv[1] == "--web-only":
         write_workbench(argv[2])
+        return 0
+    if len(argv) == 3 and argv[1] == "--edge-only":
+        write_edge(argv[2])
         return 0
     if len(argv) != 3:
         print("usage: snapshot.py <dump file> <snapshot date, such as 2026-12-15>", file=sys.stderr)

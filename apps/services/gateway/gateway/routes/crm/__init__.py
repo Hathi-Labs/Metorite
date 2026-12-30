@@ -192,7 +192,7 @@ price is a Studio object of the system package ``crm``. A started price is never
 written. An org outside ``CRM_PRODUCTS_ORGS`` or ``CRM_PRICES_ORGS`` gets 404.
 
 ``quotes.py`` is CRX rung 10g-1 (task 7089) — ``/crm/deals/{id}/quotes`` and
-``/crm/quotes/{id}``, the quotes of a deal (migration 893, ``crm_quotes`` and
+``/crm/quotes/{id}``, the quotes of a deal (migration 905, ``crm_quotes`` and
 ``crm_quote_lines``). ``quote_money.py`` is its money rule. An org outside
 ``CRM_QUOTES_ORGS``, ``CRM_PRICES_ORGS`` or ``CRM_PRODUCTS_ORGS`` gets 404.
 

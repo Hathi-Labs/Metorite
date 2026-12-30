@@ -73,7 +73,8 @@ import {
   subtaskModesFor,
 } from "../lib/subtaskView";
 import { byUsage, chipClass } from "../lib/tags";
-import { CATEGORY_LABEL, EDITABLE_CATEGORIES } from "@/lib/statusCategory";
+import { FINISHED_WORDS } from "@/app/tasks/lib/viewTitles";
+import { CATEGORY_LABEL, EDITABLE_CATEGORIES, NOT_FINISHED } from "@/lib/statusCategory";
 
 /**
  * The stage filter's options. The labels come from `lib/statusCategory.ts`,
@@ -85,6 +86,8 @@ import { CATEGORY_LABEL, EDITABLE_CATEGORIES } from "@/lib/statusCategory";
  */
 export const CATEGORIES: Array<[string, string]> = [
   ["", "Any stage"],
+  // §9.8.5: "See them" of a finished project opens its board on this.
+  [NOT_FINISHED, FINISHED_WORDS.notFinished],
   ...EDITABLE_CATEGORIES.map((c): [string, string] => [c, CATEGORY_LABEL[c]]),
 ];
 

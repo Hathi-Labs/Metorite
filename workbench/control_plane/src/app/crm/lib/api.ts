@@ -974,6 +974,8 @@ export type CrmModeBody = {
    * the members of this Native CRM read and change prices. Each other CRM leaves it out.
    */
   prices?: boolean;
+  /** MAP-10 (task 7112): true when `COMPANY_MAP_ORGS` shows the "Sales map". A Mirror CRM leaves it out. */
+  company_map?: boolean;
   /**
    * CRX 10g-2 (task 7295): true when `CRM_QUOTES_ORGS`, `CRM_PRICES_ORGS` and
    * `CRM_PRODUCTS_ORGS` let the members of this Native CRM make quotes on a deal.

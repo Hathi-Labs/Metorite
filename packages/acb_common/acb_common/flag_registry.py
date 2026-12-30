@@ -356,6 +356,17 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_agents_overview_r8.py.
     agents_view_orgs: str = ""
 
+    # `AI_ACCOUNTING_TIER_ORGS` (task 7226, ai_tier_routing.md §4.3b): the orgs
+    # whose chat takes `tier-powerful` for a question about the books of an
+    # accounting connector (Business Central, Tally). A comma list of
+    # organization ids, or `*`. Empty means OFF, the default. A turn with no
+    # such tool, or with no such question, keeps its tier. The one reader is
+    # `acb_skills.tier_policy.accounting_tier_on`, and it fails closed. A
+    # SIGHUP reload applies a change. Only the owner flips it, because it
+    # raises what the org pays for such a turn.
+    # Fence: tests/unit/test_accounting_tier.py.
+    ai_accounting_tier_orgs: str = ""
+
     # Chat speed (task 3592): the orgs whose DELEGATED runs ask no turn-kind
     # question. A comma list of organization ids, or `*`. Empty means OFF,
     # and a delegated run waits for the answer as before (up to 3 s). With
@@ -1021,6 +1032,15 @@ class FlagRegistry(BaseSettings):
     # Fences: tests/unit/test_reply_label_r8.py, tests/unit/test_flag_reload.py.
     chat_reply_label_orgs: str = ""
 
+    # `CHAT_RESULT_SHRINK_ORGS` (task 7228) lists the organization ids whose
+    # stored chat session keeps a large tool answer as its first lines and a
+    # handle, after the turn ends. `read_tool_result` reads the rest for 4 h.
+    # Comma list, `*` for all, empty (default) for none. The reader is
+    # `acb_skills.tool_result_spill.shrink_org_allowed`, on the run's org.
+    # A reload of the gateway applies a change. A flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_session_result_shrink.py.
+    chat_result_shrink_orgs: str = ""
+
     # ── A card stores its call (RESUME-1a, chat_run_continuity.md §4.12.4) ──
     #
     # CHAT_RESUME_ORGS: a comma list of organization ids, or `*`. Empty is
@@ -1229,6 +1249,16 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_connection_semantic_model_r8.py,
     # tests/unit/test_flag_reload.py.
     connection_model_orgs: str = ""
+
+    # `CONNECTOR_ANSWER_RULES_ORGS` (task 7226, chat_connected_systems.md §3.9)
+    # lists the organization ids whose "Connected systems" block also says how
+    # to use an answer (a cut answer is a part), and which tool of an accounting
+    # connector fits which question. Comma list, `*` for all, empty (default)
+    # for none. It needs `CONNECTED_SYSTEMS_ORGS`. Off, the block keeps its
+    # bytes. The one reader is `orchestrator._maf_mcp.answer_rules_org_allowed`.
+    # A SIGHUP reload applies a change. Flip: `enforcement-flip`.
+    # Fence: tests/unit/test_connector_answer_rules.py.
+    connector_answer_rules_orgs: str = ""
 
     # STU-E12a: CORE_EVENTS_ORGS lists the org ids where a core app emits its
     # events on the one event bus (`people.person.updated` first). `*` opens
@@ -1613,8 +1643,9 @@ class FlagRegistry(BaseSettings):
     # organization ids where a merge of two CRM records also moves the links of
     # the Studio apps to the kept record (`ai_studio_rows/BRAIN-12.md`), in the
     # grammar of `crm_orgs`. Default empty means NO organization: the merge runs
-    # no statement on a Studio table. It needs `crm_merge_orgs` too. The Undo
-    # reads no flag. The one reader is `gateway.routes.crm.flags.app_links_allowed`.
+    # no statement on a Studio table. It needs `crm_merge_orgs` too. A save of
+    # an app record that names the merged record follows the merge too (BRAIN-12d,
+    # task 7258). The Undo reads no flag. The one reader is `gateway.routes.crm.flags.app_links_allowed`.
     # A `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A
     # merge then writes records of the apps, so a flip on a box is gate
     # `enforcement-flip`. Fence: tests/unit/test_crm_merge_studio_links_r8.py.
@@ -2787,6 +2818,18 @@ class FlagRegistry(BaseSettings):
     # the one reader. 🔴 A change on a box is gate `enforcement-flip`.
     mcp_image_upload_orgs: str = ""
 
+    # `MCP_LINK_LAZY_ORGS` (task 7228) lists the organization ids whose chat
+    # attaches a `link` server (a program on a customer's machine) from memory.
+    # The first attach is live, and its answers stay in the process for 12 h.
+    # A later turn sends nothing down the link until the model calls a tool of
+    # the program. That call first connects and reads the live list, before the
+    # permission gate. A tool that changed does not run. The key holds the org.
+    # Comma list, `*` for all, empty (default) for none. The reader is
+    # `orchestrator._maf_mcp.link_lazy_org_allowed`, on the run's org. A reload
+    # of the gateway applies a change. A flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_mcp_link_lazy.py.
+    mcp_link_lazy_orgs: str = ""
+
     # `MCP_LIST_CACHE_ORGS` (task 6410, Aroh chat speed) lists the organization
     # ids whose chat keeps the `tools/list` answer of each MCP server in the
     # memory of the process for 300 s. The first load of a later run of the
@@ -2946,6 +2989,18 @@ class FlagRegistry(BaseSettings):
     # The one reader is `acb_auth.agent_oauth.plan_order_allowed`. Fence:
     # tests/unit/test_my_work_plan_order_r8.py.
     my_work_plan_order_orgs: str = ""
+
+    # ── Open items in a new chat (proactive_reach.md §19.2, NDG-1) ─────────
+    #
+    # NEW_CHAT_ITEMS_ORGS: a comma list of organization ids, or `*`. Empty:
+    # off, the default. On, the empty state of a new chat shows the count and
+    # at most 3 items of the "Needs you" group of My Day. It reads
+    # `GET /shell/feed` and calls no model. The one reader is
+    # `acb_common.chat_continue_flag.new_chat_items_allowed`, which fails
+    # closed, and `GET /auth/me/shell` asks it. A SIGHUP reload applies a
+    # change (`gateway/flag_reload.py`). A flip is gate `enforcement-flip`.
+    # Fences: tests/unit/test_auth_me_shell.py, tests/unit/test_flag_reload.py.
+    new_chat_items_orgs: str = ""
 
     # ── Notes: the background dispatch of action items (task 4778 slice B2) ──
     #
@@ -3202,6 +3257,14 @@ class FlagRegistry(BaseSettings):
     # opens none. Reader: `gateway.push.flags.prompt_allowed`. Spec:
     # calendar_events_reminders.md section 10.4.
     push_prompt_orgs: str = ""
+
+    # `reach_link_orgs` (WS-59 WN-4, task 7155, 2026-12-29) lists the
+    # organization ids whose Reach messages link each item, or `*`
+    # (`proactive_reach.md` §9.4). Empty, the default, keeps the text of before.
+    # Reader: `gateway.reach.flags.links_allowed`. A SIGHUP reload applies a
+    # change. It changes what a real person gets, so a flip is OWNER-GATE.
+    # Fence: tests/unit/test_reach_open_link.py.
+    reach_link_orgs: str = ""
 
     reach_orgs: str = ""
 
@@ -4251,6 +4314,9 @@ class FlagRegistry(BaseSettings):
     # only the owner flips it: it stores the files of real people and sends
     # them to a model (`work_plan.md` §6 D4). Fences:
     # tests/unit/test_wac_files.py and tests/unit/test_wac_files_r8.py.
+    # FILES-5b (task 6804, §20.3): the same flag turns a voice note into text.
+    # A speech service gets the audio, and the org pays. No audio stays. Fences:
+    # tests/unit/test_wac_voice.py and tests/unit/test_wac_voice_r8.py.
     whatsapp_bot_files_orgs: str = ""
 
     # ── WhatsApp bots: the org numbers (WS-WB WB-1a, whatsapp_bots.md §8) ──
@@ -4413,6 +4479,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     agent_change_access_orgs
     agent_ready_orgs
     forge_places_orgs
+    ai_accounting_tier_orgs
     ai_turn_kind_nowait_orgs
     api_discovery_orgs
     api_reconnect_orgs
@@ -4482,6 +4549,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     provider_alert_orgs
     public_door_orgs
     push_interrupts_orgs
+    reach_link_orgs
     salesforce_mirror_orgs
     seamless_tools_orgs
     seat_waiting_orgs

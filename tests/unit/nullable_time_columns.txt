@@ -137,9 +137,11 @@ next_check_at
 not_before
 not_useful_at
 note_read_at
+notify_asked_at
 occurred_at
 offered_at
 onboarding_done_at
+opened_at
 opted_in_at
 original_start
 overridden_at

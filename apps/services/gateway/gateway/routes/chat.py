@@ -1444,6 +1444,13 @@ MONOTONIC_MESSAGE_COLUMNS = ("tool_events", "progress_lines", "custom_events")
 #: rule is in the SQL and not in ``save_messages``, because
 #: ``agent._write_prompt_row`` reaches the same row with an id that the
 #: client chose. Fence: ``tests/unit/test_chat_write_under_rls.py`` (R8).
+#:
+#: 🔴 **No save takes the words of a voice note away** (FILES-5b, task 6804).
+#: :func:`write_spoken_words` puts them in the place of "Voice note", with the
+#: custom event ``voice``. A tab that was open before still holds "Voice note",
+#: and it saves its whole list. So the stored text and the event of such a turn
+#: stay. No code decides about money or a right from this event.
+#: Fence: ``tests/unit/test_wac_voice_r8.py`` (R8).
 _MESSAGE_UPSERT_SQL = """
     INSERT INTO chat_message
         (id, session_id, role, content, timestamp_ms,
@@ -1466,7 +1473,10 @@ _MESSAGE_UPSERT_SQL = """
                   WHERE session_id = CAST(:sid AS text)
                     AND id = CAST(:id AS text))
     ON CONFLICT (session_id, id) DO UPDATE SET
-        content        = EXCLUDED.content,
+        content        = CASE
+            WHEN chat_message.role = 'user'
+                 AND chat_message.custom_events @> CAST('[{"name": "voice"}]' AS jsonb)
+            THEN chat_message.content ELSE EXCLUDED.content END,
         timestamp_ms   = CASE WHEN chat_message.content = ''
             THEN GREATEST(chat_message.timestamp_ms, EXCLUDED.timestamp_ms)
             ELSE chat_message.timestamp_ms END,
@@ -1492,10 +1502,15 @@ _MESSAGE_UPSERT_SQL = """
         custom_events  = CASE
             WHEN jsonb_array_length(COALESCE(EXCLUDED.custom_events, '[]'::jsonb)) > 0
                  AND chat_message.role = 'user'
-                 AND chat_message.custom_events @> CAST('[{"name": "forwarded"}]' AS jsonb)
-                 AND NOT EXCLUDED.custom_events @> CAST('[{"name": "forwarded"}]' AS jsonb)
             THEN EXCLUDED.custom_events
-                 || CAST('[{"name": "forwarded", "value": {}}]' AS jsonb)
+                 || CASE WHEN chat_message.custom_events @> CAST('[{"name": "forwarded"}]' AS jsonb)
+                      AND NOT EXCLUDED.custom_events @> CAST('[{"name": "forwarded"}]' AS jsonb)
+                    THEN CAST('[{"name": "forwarded", "value": {}}]' AS jsonb)
+                    ELSE CAST('[]' AS jsonb) END
+                 || CASE WHEN chat_message.custom_events @> CAST('[{"name": "voice"}]' AS jsonb)
+                      AND NOT EXCLUDED.custom_events @> CAST('[{"name": "voice"}]' AS jsonb)
+                    THEN CAST('[{"name": "voice", "value": {}}]' AS jsonb)
+                    ELSE CAST('[]' AS jsonb) END
             WHEN jsonb_array_length(COALESCE(EXCLUDED.custom_events, '[]'::jsonb)) > 0
             THEN EXCLUDED.custom_events ELSE chat_message.custom_events END
     WHERE NOT CAST(:mint AS boolean)
@@ -1560,7 +1575,14 @@ def _replace_once(sql: str, old: str, new: str) -> str:
 #: The lengths are ``char_length``, a count of characters and not of bytes.
 #: ``content`` is ``NOT NULL`` (``02_chat_history.sql``). A NULL would fail
 #: the test and take the plain overwrite.
-_CONTENT_OVERWRITE = "        content        = EXCLUDED.content,\n"
+#: The enforce text drops the ``voice`` rule of the base text, because it writes
+#: agent rows only, and a voice turn is the member's.
+_CONTENT_OVERWRITE = (
+    "        content        = CASE\n"
+    "            WHEN chat_message.role = 'user'\n"
+    "                 AND chat_message.custom_events @> "
+    "CAST('[{\"name\": \"voice\"}]' AS jsonb)\n"
+    "            THEN chat_message.content ELSE EXCLUDED.content END,\n")
 _UPSERT_RETURNING = "    RETURNING id, (xmax = 0) AS inserted\n"
 
 _NO_SHRINK_SHADOW_SQL = (
@@ -1898,6 +1920,42 @@ def append_member_note(
             """),
             {"sid": session_id, "mid": message_id, "note": note, "member": member},
         ).rowcount > 0
+
+
+#: FILES-5b: the custom event of a member's turn that holds the words of a voice
+#: note. The page reads it (``lib/voiceTurn.ts``). No code decides a right from it.
+VOICE_EVENT = "voice"
+
+
+async def write_spoken_words(db: Any, session_id: str, message_id: str, words: str, *,
+                             member: str) -> str | None:
+    """Put *words* in the place of the text of the voice note that *member* sent,
+    with :data:`VOICE_EVENT`. Returns the text as stored. None: no such turn, and
+    nothing changed.
+
+    For a SERVER caller only (``whatsapp_channel/voice.py``). It runs in the
+    transaction of the caller, and it never inserts a row. A second call writes
+    the same row again. The words pass the filters of a typed text."""
+    from sqlalchemy import text
+
+    row = (await db.execute(
+        text("""
+            UPDATE chat_message
+               SET content = :words,
+                   custom_events = CASE
+                       WHEN COALESCE(custom_events, CAST('[]' AS jsonb)) @> CAST(:probe AS jsonb)
+                       THEN custom_events
+                       ELSE COALESCE(custom_events, CAST('[]' AS jsonb)) || CAST(:event AS jsonb)
+                       END
+             WHERE session_id = :sid AND id = :mid AND role = 'user'
+               AND author_kind = 'human' AND lower(author_email) = lower(:member)
+            RETURNING content
+        """),
+        {"sid": session_id, "mid": message_id, "words": _storable_text(words),
+         "member": member, "probe": json.dumps([{"name": VOICE_EVENT}]),
+         "event": json.dumps([{"name": VOICE_EVENT, "value": {}}])},
+    )).first()
+    return None if row is None else str(row[0])
 
 
 def _attribute(

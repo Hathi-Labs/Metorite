@@ -433,6 +433,8 @@ class TestTheRows:
                     "id": w.p["space"], "name": "Space", "kind": "project",
                     "status": "active", "archived": False, "icon": None,
                     "icon_slot": None, "tasks": 7, "overdue": 1,
+                    # Task 7122: additive. No project of this fixture is finished.
+                    "overdue_live": 1,
                     "by_category": {"todo": 5, "done": 2},
                 }],
             }, (who, body)
