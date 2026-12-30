@@ -780,6 +780,8 @@ async def test_r8_the_read_does_not_walk_a_large_bin(apps) -> None:
                "deleted_by, record, merged) SELECT CAST(:o AS uuid), 'organizations', "
                "gen_random_uuid(), 'x', 'x', '{}'::jsonb, jsonb_build_object('kept', "
                "gen_random_uuid()) FROM generate_series(1, 2000)", o=o)
+    # With no statistics both indexes cost the same, and the plan picks one by chance.
+    _run(apps, "ANALYZE crm_deleted_records")
     ask = [("organizations", str(uuid.uuid4())) for _ in range(50)]
     try:
         async with tenant_engine_scope(_app_dsn(apps)), tenant_session(o) as db:
