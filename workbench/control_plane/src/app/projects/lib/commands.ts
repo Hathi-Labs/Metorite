@@ -562,7 +562,7 @@ export function stepSequence(
  * "which elements count as typing" cannot be one answer here and another in the
  * undo provider. Callers here are unchanged.
  */
-export { isTypingTarget } from "@/lib/keyboard";
+export { isInPopup, isTypingTarget } from "@/lib/keyboard";
 
 /** How long a half-typed prefix survives before it is forgotten. */
 export const SEQUENCE_TIMEOUT_MS = 1500;

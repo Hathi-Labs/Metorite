@@ -277,6 +277,29 @@ async def reach_status(org: str | None, member: str | None) -> tuple[bool, bool]
     return True, await channel.linked_phone(org, email) is not None
 
 
+async def may_nudge(org: str, member: str) -> bool:
+    """True when the linked phone of *member* holds a yes to nudges (WN-1,
+    §20.3). A rule or a workflow asks it before it records a request, because
+    the loop never sends one without the yes. The member's own request does
+    not need it, so :func:`reach_status` says nothing about it."""
+    from gateway.reach import consent
+    from gateway.reach import whatsapp as channel
+
+    wa_id = await channel.linked_phone(org, member)
+    return wa_id is not None and await consent.consented(org, member, wa_id)
+
+
+async def may_nudge_phone(org: str, member: str, wa_id: str) -> bool:
+    """True when Reach sends the nudges of *member* to *wa_id*, and the member
+    said yes there. A member can hold two current phones in one org, and Reach
+    uses the newest one (WN-1)."""
+    from gateway.reach import consent
+    from gateway.reach import whatsapp as channel
+
+    return (await channel.linked_phone(org, member) == wa_id
+            and await consent.consented(org, member, wa_id))
+
+
 async def undelivered(org: str, member: str) -> list[Request]:
     """The member's requests that no log row closed, oldest first, expired or
     not. :func:`split` parts them."""

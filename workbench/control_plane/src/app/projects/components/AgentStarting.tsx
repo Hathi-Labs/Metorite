@@ -6,8 +6,8 @@
  * The session is `created` and no agent has taken it. The block says "Starting
  * on <machine>" with Cancel (the stop of the panel). After 90 seconds with no
  * agent it says "<machine> did not start it", with Try again and Change. A
- * machine that starts when the member opens it says "Waits until you open
- * <machine>", with no clock. A machine that is off gets 24 hours to come back,
+ * machine that starts when the member opens it says "Not started yet. Open
+ * <program> to start it", with the prompt to copy and no clock. A machine that is off gets 24 hours to come back,
  * and Change sends the same words to another machine. A machine whose CLI is
  * missing or signed out gets the same 24 hours, and the block names that step.
  */
@@ -17,7 +17,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 
-import { OFFLINE_LIMIT_MS, STARTING_LIMIT_MS, type StartingView } from "../lib/agentBlock";
+import { OFFLINE_LIMIT_MS, STARTING_LIMIT_MS, type StartingView, openNameOf } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { AgentBlockFrame } from "./AgentBlockFrame";
 
@@ -35,13 +35,15 @@ interface Props {
   canChange: boolean;
   /** The status of the session, kept on `data-agent-run-panel`. */
   status?: string;
+  /** Task 7309: how to start a request that waits for the member, or null. */
+  help?: ReactNode;
   /** The strand line, outside the fold, or null. */
   strand?: ReactNode;
   /** The Details fold, or null. */
   details?: ReactNode;
 }
 
-export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canEnd, canChange, status, strand = null, details = null }: Props) {
+export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canEnd, canChange, status, help = null, strand = null, details = null }: Props) {
   const stalled = view.kind === "stalled";
   const waits = view.kind === "waits" || view.kind === "offline" || view.kind === "step";
   const change = canChange && canEnd ? (
@@ -82,7 +84,7 @@ export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canE
           {view.kind === "stalled"
             ? BLOCK_COPY.didNotStart(view.name)
             : view.kind === "waits"
-              ? BLOCK_COPY.waitsForOpen(view.name)
+              ? BLOCK_COPY.waitsForOpen(openNameOf(view.name))
               : view.kind === "offline"
                 ? BLOCK_COPY.waitsForMachine(view.name)
                 : view.kind === "step"
@@ -95,6 +97,7 @@ export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canE
           </Button>
         )}
       </div>
+      {view.kind === "waits" ? help : null}
       {strand}
       {details}
     </AgentBlockFrame>

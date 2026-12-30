@@ -2938,8 +2938,8 @@ _CHAT_THREADS_DELEGATION_REFUSED = (
 #: owner (``org-admin``) has no persona text, and it never runs as an agent.
 #: Fences: ``tests/unit/test_team_chats_pack.py`` and
 #: ``tests/unit/test_team_chats_pack_r8.py``.
-_TEAM_CHATS_RULES = """TEAM CHAT TOOLS. You hold five reads of the company's group chats, such as its
-WhatsApp groups. Use them yourself. No team chat agent exists to hand a task to.
+_TEAM_CHATS_RULES = """TEAM CHAT TOOLS. You read the company's group chats, such as its WhatsApp
+groups, and you can save their files to this chat. Use the tools yourself. No team chat agent exists to hand a task to.
 - list_team_chats lists the groups that this member reads, and the days that each
   history covers. search_team_chats finds messages by words, by person and by day.
   read_team_chat reads one group in the order of time. team_chats_day gives one day
@@ -2979,6 +2979,10 @@ WhatsApp groups. Use them yourself. No team chat agent exists to hand a task to.
   message. It gives the words of a PDF, a scan, an Office file and a picture. Give a
   question only for a picture, and only when its words are not enough, because a look
   at a picture costs AI credits. Then answer with the link of the message.
+- "Save those photos", "give me both files as a zip": find the files, then ONE call of
+  save_team_chat_files with the links of all the messages. For a zip, call
+  package_artifacts next, with each path that it gave. Say that the copies stay in this
+  chat when the message or the group goes, and name each file that was not saved.
 - People mix Hindi and English, and they spell freely. Before you say that a thing was
   not said, search with at least two other words: tomorrow and kal, send and bhej,
   dispatch and nikal, paid and payment or paisa, late and der.
@@ -3740,8 +3744,10 @@ PACKS: dict[str, Pack] = {
     # Team chats is a preview.
     "team-chats": Pack(
         slug="team-chats",
+        # No word "team" here: with it, six tools tie with team_capacity for "team",
+        # and the tool search drops that one (test_tool_search_index.py).
         when=("Load for what people said, promised, asked or decided in a WhatsApp group or "
-              "team chat, or for the daily summary of the groups."),
+              "chat, or for the daily summary of the groups."),
         rules=_TEAM_CHATS_RULES,
         references=(_TEAM_CHAT_LINK,),
         words=_TEAM_CHATS_WORDS,
