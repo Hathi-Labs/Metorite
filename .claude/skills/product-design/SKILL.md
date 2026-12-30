@@ -19,7 +19,7 @@ colours, and it passed each lint. It was still wrong. It was a flat list, and it
 did not start from the reports that the app already had. No checker finds that.
 This skill holds the work that comes before the first line of markup.
 
-**An ACTIVE spec wins over this skill.** When a rule here disagrees with a
+**`DESIGN_SYSTEM.md` and an ACTIVE spec win over this skill.** When a rule here disagrees with a
 decision in the owning spec, follow the spec. If you think that the spec is
 wrong, show the owner a mock and ask. Change the spec in the same pull request
 as the build.
@@ -92,14 +92,15 @@ One element carries the page and is worth a second look. All other parts stay
 quiet. Use one visual grammar for one thing. If a diamond is a milestone on one
 screen, it is a diamond on each screen, with the same state colours.
 
-A box is not a default. Use space and one hairline to separate parts. Give a
-border only to a thing that a person can move, open or pick.
+A box is not a default. Use space first to separate parts. `DESIGN_SYSTEM.md`
+§1 says when a card, a fill or a line is right.
 
 ### 6. Mock it in the real frame, with real data
 
 Make one HTML file with the real tokens from `globals.css`, inside the real app
 frame. Make it clickable. Put it in `workbench/control_plane/ux-shots/<name>/`,
-and mark it MOCK. Copy `scripts/shot.cjs` of this skill beside it. Git ignores
+and mark it MOCK. Copy `scripts/shot.cjs` of this skill beside it. The
+mock opens a screen by its hash, and dark mode by `?dark`. Git ignores
 that folder, so attach the pictures to the task.
 
 - **Show the whole path.** Create, read, share, and read on a phone.

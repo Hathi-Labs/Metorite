@@ -39,7 +39,7 @@ report mock of 2026-12-30.
 15. **Beside its neighbour.** Do the two have the same title size, the same
     chips and the same words for a state?
 
-A mock needs these three. The built screen also needs compact density and a
+A mock needs light, dark, 390 px and its neighbour. The built screen also needs compact density and a
 changed accent, and `visual-review` takes those.
 
 ## Take one thing away
