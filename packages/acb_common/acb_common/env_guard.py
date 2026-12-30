@@ -174,6 +174,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # question. It moves the tier that such a run pays for, so only the
     # operator writes it (ai_tier_routing.md §4.3).
     "AI_TURN_KIND_NOWAIT_ORGS",
+    # Task 7226: the orgs whose question about the books of an accounting connector
+    # takes `tier-powerful`. It moves what an organization pays, so only the
+    # operator writes it (ai_tier_routing.md §4.3b).
+    "AI_ACCOUNTING_TIER_ORGS",
     # WS-48 N1 (D93): the agents that hold `narrow_and_read`. It moves what
     # an organization pays, so only the operator writes it
     # (data_narrowing_pipeline.md §11).
@@ -455,6 +459,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the admin's text about each server to the context, so only the operator
     # writes it.
     "CONNECTED_SYSTEMS_ORGS",
+    # Task 7226: the orgs whose block also says how to use an answer. It adds text
+    # to the context of each turn, so only the operator writes it.
+    "CONNECTOR_ANSWER_RULES_ORGS",
     # CSY-11: the orgs whose chat connects its MCP servers at the same time,
     # with one retry. It changes the time and the reach of each turn, so only
     # the operator writes it.
