@@ -104,6 +104,9 @@ const isStale = (err: unknown): boolean => (err as { status?: number } | null)?.
 
 const NO_UNDO = "The old milestone is archived, so there is no Undo.";
 
+/** Some rows are back and some are not. Its message says so. */
+class PartUndone extends Error {}
+
 /** An Undo that went through gets a Redo, guarded as `taskUndo.reapply` is. */
 async function redoable(answer: UndoAnswer, plan: DropPlan, io: DropIo): Promise<UndoAnswer> {
   if (!answer.done) return answer;
@@ -268,10 +271,30 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
     if (wrote && !fieldBack) {
       try {
         if (left) {
-          const outcome = await revertCascade(left, { read: io.read, write: io.writeStatus });
+          // A fault that a second try can mend: no answer, or a busy server.
+          // A refusal of the server stays in the summary, so it cannot hold
+          // the parent in the new milestone for ever.
+          let lost = false;
+          const watch = async <T>(call: Promise<T>): Promise<T> => {
+            try {
+              return await call;
+            } catch (err) {
+              const status = (err as { status?: number } | null)?.status;
+              if (status === undefined || status === 409 || status >= 500) lost = true;
+              throw err;
+            }
+          };
+          const outcome = await revertCascade(left, {
+            read: (id) => watch(io.read(id)),
+            write: (id, sid, ifMatch) => watch(io.writeStatus(id, sid, ifMatch)),
+          });
           left = left.filter((c) => !outcome.restored.includes(c.task_id));
-          const fault = outcome.failed.find((f) => f.id === task.id);
-          if (fault) throw new Error(fault.reason);
+          const own = outcome.failed.find((f) => f.id === task.id);
+          if (own) throw new Error(own.reason);
+          if (lost) {
+            // Not "nothing was undone": some rows can be back already.
+            throw new PartUndone(`Not all of the status change was undone. ${outcome.failed[0].reason}`);
+          }
           if (outcome.movedSince.includes(task.id)) {
             return refused(`${changed} It stays ${place}${stays}.`);
           }
@@ -284,6 +307,7 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
         fieldBack = true;
       } catch (err) {
         if (isStale(err)) return refused(`${changed} It stays ${place}${stays}.`);
+        if (err instanceof PartUndone) throw err;
         throw new Error(`Nothing was undone. ${name} stays ${place}${stays}. ${reason(err)}`);
       }
     }

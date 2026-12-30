@@ -187,12 +187,20 @@ export function useMilestoneMove(
     }
     let applied = true;
     let redo: UndoAnswer["redo"];
+    // Ctrl+Z draws no error of its own, so each step says its fault here. The
+    // step then throws, so it stays on the stack.
     const entry = {
       label: `moved ${task.title}`,
-      // A fault throws: the step stays on the stack, and the member tries again.
       undo: async () => {
         if (!applied || !undo) return;
-        const answer = await undo();
+        let answer: Awaited<ReturnType<NonNullable<typeof undo>>>;
+        try {
+          answer = await undo();
+        } catch (err) {
+          const title = (err as Error).message;
+          toast.show({ key, variant: "error", title, action });
+          throw err;
+        }
         applied = !answer.done;
         redo = answer.redo;
         toast.show({ key, variant: answer.variant, title: answer.title });
@@ -200,7 +208,13 @@ export function useMilestoneMove(
       },
       redo: async () => {
         if (applied || !redo) return;
-        const again = await redo();
+        let again: DropResult;
+        try {
+          again = await redo();
+        } catch (err) {
+          toast.show({ key, variant: "error", title: (err as Error).message });
+          throw err;
+        }
         undo = again.undo;
         applied = again.moved;
         toast.show({ key, ...again.message });
@@ -208,13 +222,10 @@ export function useMilestoneMove(
       },
     };
     undoApi.record(entry);
-    /** The toast's Undo. After a fault it is offered again. */
+    /** The toast's Undo. The step itself says a fault. */
     const action = {
       label: "Undo",
-      onClick: (): void =>
-        void undoApi.undoEntry(entry).catch((err: Error) => {
-          toast.show({ key, variant: "error", title: err.message, action });
-        }),
+      onClick: (): void => void undoApi.undoEntry(entry).catch(() => {}),
     };
     toast.show({ key, ...result.message, action });
   };

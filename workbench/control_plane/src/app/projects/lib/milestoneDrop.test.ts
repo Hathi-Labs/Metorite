@@ -381,6 +381,48 @@ describe("a network fault does not use up the Undo", () => {
     expect(made.log).toContain("undoPlan plan1");
   });
 
+  async function withSubtask(fault: Error) {
+    const made = world({
+      patch: async () => ({
+        status_id: "s1",
+        updated_at: "v-patch",
+        subtask_changes: [{ task_id: "c1", from_status_id: "s0", to_status_id: "s1" }],
+      }),
+    });
+    let failed = false;
+    const written: string[] = [];
+    made.io.read = async (id) => (
+      id === "c1"
+        ? { status_id: written.includes("c1") ? "s0" : "s1", updated_at: "c" }
+        : { ...made.current, status_id: written.includes("t1") ? "s0" : made.current.status_id }
+    );
+    const result = await dropIntoMilestone(plan({ includeSubtasks: true }), made.io);
+    made.current.status_id = "s1";
+    made.io.writeStatus = async (id) => {
+      if (id === "c1" && !failed) {
+        failed = true;
+        throw fault;
+      }
+      written.push(id);
+    };
+    made.log.length = 0;
+    return { ...made, result, written };
+  }
+
+  it("keeps the step when a subtask fails, and the next try finishes it", async () => {
+    const { result, written, log } = await withSubtask(offline());
+    await expect(result.undo?.()).rejects.toThrow("Not all of the status change was undone.");
+    expect(log.filter((line) => line.startsWith("move"))).toEqual([]);
+    await expect(result.undo?.()).resolves.toMatchObject({ done: true });
+    expect(written).toEqual(["t1", "c1"]);
+    expect(log).toContain("move null v-patch");
+  });
+
+  it("finishes when the server refuses a subtask, and says so", async () => {
+    const { result } = await withSubtask(Object.assign(new Error("Not yours."), { status: 403 }));
+    await expect(result.undo?.()).resolves.toMatchObject({ done: true, variant: "error" });
+  });
+
   it("throws when a status with subtasks cannot be written back", async () => {
     const { io, result } = await (async () => {
       const made = world();

@@ -132,16 +132,27 @@ describe("the Undo of a drag, through the hook", () => {
     expect(fake.move).toHaveBeenCalledWith("t1", "m9", expect.anything());
   });
 
-  it("offers Undo again after a fault", async () => {
-    fake.undoEntry.mockRejectedValue(new Error("Nothing was undone. Failed to fetch"));
+  it("says a fault, offers Undo again and keeps the step, on Ctrl+Z too", async () => {
     const move = mount(() => useMilestoneMove(read, vi.fn(), vi.fn(async () => {}), vi.fn())).now();
     await move(card, "m1", { status_id: "s1" });
+    fake.task.mockRejectedValue(new Error("Failed to fetch"));
 
-    (fake.toasts[0] as Toasted).action!.onClick();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Ctrl+Z calls the step itself, with no toast button in front of it.
+    await expect(entry().undo()).rejects.toThrow("Failed to fetch");
     const after = fake.toasts[1] as Toasted;
     expect(after.title).toBe("Nothing was undone. Failed to fetch");
     expect(after.action).toBeDefined();
+  });
+
+  it("says it one time from the toast button", async () => {
+    fake.undoEntry.mockImplementation(async (step) => (step as ReturnType<typeof entry>).undo());
+    const move = mount(() => useMilestoneMove(read, vi.fn(), vi.fn(async () => {}), vi.fn())).now();
+    await move(card, "m1", { status_id: "s1" });
+    fake.task.mockRejectedValue(new Error("Failed to fetch"));
+
+    (fake.toasts[0] as Toasted).action!.onClick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fake.toasts).toHaveLength(2);
   });
 });
 
