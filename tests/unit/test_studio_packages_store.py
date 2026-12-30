@@ -213,7 +213,6 @@ def test_a_missing_studio_key_is_refused() -> None:
 
 def test_the_size_cap_is_the_number_of_a2_and_of_the_check() -> None:
     assert store.MAX_MANIFEST_BYTES == studio_manifest.MAX_DOC_BYTES == 1048576
-    sql = _MIGRATION.read_text(encoding="utf-8")
     assert (f"octet_length(manifest::text) <= {store.MAX_MANIFEST_BYTES}"
             in _SIZE_MIGRATION.read_text(encoding="utf-8"))
 
