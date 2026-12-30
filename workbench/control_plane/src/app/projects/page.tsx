@@ -271,6 +271,7 @@ import {
   type ViewMode,
   availableCommands,
   isSequenceKey,
+  isInPopup,
   isTypingTarget,
   shortcutSections,
   stepSequence,
@@ -4286,6 +4287,8 @@ function ProjectsWorkspace() {
         return;
       }
       if (live.current.overlayOpen) return;
+      // The task card opens menus and a dialog of its own. Their keys are theirs.
+      if (isInPopup(event.target as HTMLElement | null)) return;
       // Escape closes the task panel from the BOARD as well as from inside it.
       // Opening a task leaves focus on the row that was clicked (deliberately —
       // WS-27y's cursor has to keep working), so the panel's own handler never
@@ -6539,6 +6542,27 @@ function ProjectsWorkspace() {
       onTaskAdded={() => {
         if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
         else void reloadBoard();
+      }}
+      // Task 7308: deleted from the card's own menu. A subtask that was
+      // opened from its parent goes back to the parent. Else the card closes.
+      // The list and the tree's counts still hold the task, so both reload.
+      onTaskDeleted={(id) => {
+        // A click on a tab of the card can keep `?task=` in the address. A
+        // reload would then ask for a task that is gone. `replaceState`, as
+        // `useTaskTab` does: its cleanup reads the address one tick later,
+        // and a `router.replace` has not landed by then.
+        const at = new URLSearchParams(window.location.search);
+        if (at.get("task") === id) {
+          at.delete("task");
+          const qs = at.toString();
+          window.history.replaceState(null, "", qs ? `/projects?${qs}` : "/projects");
+        }
+        if (lastStep) void goBack(id);
+        else setOpenTask(null);
+        if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
+        else if (isMyWorkId(app)) void useTaskStore.getState().reloadItems();
+        else void refreshRef.current();
+        setTreeKey((k) => k + 1);
       }}
       onChanged={(fresh) => {
         // OP-11 — My tasks reads the board endpoints, so it reads them again.
