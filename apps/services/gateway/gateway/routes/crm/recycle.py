@@ -411,7 +411,9 @@ _KEPT_SQL = (
     "FROM hop h CROSS JOIN LATERAL (SELECT CAST(b.merged ->> 'kept' AS uuid) AS kept "
     "FROM crm_deleted_records b WHERE b.organization_id = CAST(:org AS uuid) "
     f"AND b.entity = h.entity AND b.record_id = h.now AND b.{_FRESH} AND b.merged IS NOT NULL "
-    f"ORDER BY b.deleted_at DESC NULLS LAST LIMIT 1) d WHERE NOT h.live AND h.n < {_MAX_HOPS}) "
+    # The sum keeps Postgres off the index of the newest rows. With it, each id that is not
+    # there could walk the whole bin of the org.
+    f"ORDER BY b.deleted_at + interval '0' DESC NULLS LAST LIMIT 1) d WHERE NOT h.live AND h.n < {_MAX_HOPS}) "
     "SELECT entity, sent::text, now::text FROM hop WHERE live AND n > 0"
 )
 

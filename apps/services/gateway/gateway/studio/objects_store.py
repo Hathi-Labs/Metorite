@@ -6513,8 +6513,8 @@ async def _find_kept(db: Any, batch: _Batch) -> None:
     if follow is None or not follow.on():
         return
     times = Counter((s.object_id, s.record_id) for s in batch.steps if s.record_id is not None)
-    wanted: set[tuple[str, str]] = set()
-    for step in batch.steps:
+    wanted: dict[tuple[str, str], int] = {}
+    for index, step in enumerate(batch.steps):
         if step.op == "delete" or not isinstance(step.data, Mapping):
             continue
         ident = (step.object_id, str(step.record_id))
@@ -6522,9 +6522,13 @@ async def _find_kept(db: Any, batch: _Batch) -> None:
         mark = batch.marks.get(ident) if times[(step.object_id, step.record_id)] == 1 else None
         for field, target in _core_fields(batch.objects[step.object_id], follow.targets):
             new = _held_ids(field, step.data) - _held_ids(field, mark.before if mark else None)
-            wanted |= {(target, i) for i in new if _plain_id(i)}
+            for ident_ in new:
+                if _plain_id(ident_):
+                    wanted.setdefault((target, ident_), index)
     if not wanted:
         return
+    # A timeout names the first write that asked, not the last record that was locked.
+    batch.index = min(wanted.values())
     deadline = _clock() + studio_query.TIMEOUT_MS / 1000
     async with _time_limit(db, deadline, _RULE_TIMEOUT_MESSAGE) as timed:
         org = (await timed.execute(text(_BOUND_ORG_SQL), {})).scalar_one()

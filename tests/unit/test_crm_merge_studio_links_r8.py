@@ -490,6 +490,10 @@ async def test_r8_lines_and_two_writes_of_one_record_follow(apps) -> None:
     assert _data(apps, line.id) == {"maker": _one(kept), "claim": _one(parent.id)}
     await _set(app, rid, title="Only the title", customer=_one(gone))
     assert _data(apps, rid)["customer"] == _one(gone), "an old link blocks no edit"
+    # Another write of the batch asks the same id. The old link stays, and the new one follows.
+    _, fresh = await _batch(app, Write("update", app.claim, rid, {"title": "T"}),
+                            Write("create", app.claim, data={"customer": _one(gone)}))
+    assert [_data(apps, r)["customer"] for r in (rid, fresh.id)] == [_one(gone), _one(kept)]
     await _batch(app, Write("update", app.claim, rid, {"customer": _one(third)}),
                  Write("update", app.claim, rid, {"customer": _one(gone)}))
     assert _data(apps, rid)["customer"] == _one(kept)
@@ -722,6 +726,9 @@ async def test_r8_a_sensitive_field_a_writer_and_a_new_append_only(apps) -> None
          b=app.late)
     assert (await _undo(apps, o, done["change_id"])).status_code == 200
     assert [_data(apps, r)["customer"]["id"] for r in was] == [gone, gone, kept]
+    [[said]] = _run(apps, "SELECT summary FROM crm_change_log WHERE organization_id = "
+                          "CAST(:o AS uuid) AND undoes_id IS NOT NULL", o=o)
+    assert "2 rows went back" in said and "1 stayed because they changed since" in said
     assert {_data(apps, r)["customer"]["id"] for r in new} == {kept}
 
 
@@ -735,6 +742,56 @@ async def test_r8_a_statement_that_postgres_stops_gives_the_refusal(apps, monkey
     start = time.perf_counter()
     shown = await _compare(apps, o, "organizations", kept, gone)
     assert "Try again in a few minutes" in shown["refusal"] and time.perf_counter() - start < 10
+
+
+async def test_r8_a_slow_read_refuses_the_save(apps, monkeypatch) -> None:
+    """The refusal names the write that asked. Mutations: no `_time_limit` around the read;
+    no `batch.index`."""
+    from sqlalchemy import text as sql
+
+    async def slow(db: Any, org: str, asked: Any) -> dict[Any, Any]:
+        await db.execute(sql("SELECT pg_sleep(20)"), {})
+        return {}
+
+    app = await _app(apps, apps.org_a, _name())
+    first, last = await _put(app), await _put(app)
+    monkeypatch.setattr(objects_store.studio_query, "TIMEOUT_MS", 400)
+    monkeypatch.setattr(objects_store, "_CORE_FOLLOW", objects_store.CoreFollow(
+        objects_store._CORE_FOLLOW.targets, objects_store._CORE_FOLLOW.on, slow))
+    start = time.perf_counter()
+    with pytest.raises(objects_store.BatchError) as caught:
+        await _batch(app, Write("update", app.claim, first, {"title": "1"}),
+                     Write("update", app.claim, last, {"customer": _one(str(uuid.uuid4()))}),
+                     Write("update", app.claim, first, {"title": "2"}))
+    assert time.perf_counter() - start < 10 and caught.value.index == 1
+    assert _data(apps, first) == {"title": "C"}
+
+
+async def test_r8_the_read_does_not_walk_a_large_bin(apps) -> None:
+    """20,000 rows in the bin, 25,000 ids that are not there, and no statistics. Then with
+    statistics. Mutation: the order on the bare `deleted_at`."""
+    from gateway.routes.crm import recycle
+
+    o = apps.org_a
+    _run(apps, "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, "
+               "deleted_by, record, merged) SELECT CAST(:o AS uuid), 'organizations', "
+               "gen_random_uuid(), 'x', 'x', '{}'::jsonb, jsonb_build_object('kept', "
+               "gen_random_uuid()) FROM generate_series(1, 20000)", o=o)
+    ask = [("organizations", str(uuid.uuid4())) for _ in range(25_000)]
+    try:
+        for step in ("old statistics", "ANALYZE"):
+            if step == "ANALYZE":
+                _run(apps, "ANALYZE crm_deleted_records")
+            async with tenant_engine_scope(_app_dsn(apps)), tenant_session(o) as db:
+                await db.execute(text("SET LOCAL statement_timeout = '20s'"))
+                start = time.perf_counter()
+                assert await recycle.kept_records(db, o, ask) == {}
+                took = time.perf_counter() - start
+            print(f"{step}: {took:.2f} s")
+            assert took < 5, step
+    finally:
+        _run(apps, "DELETE FROM crm_deleted_records WHERE title = 'x'")
+        _run(apps, "ANALYZE crm_deleted_records")
 
 
 async def test_r8_a_record_with_no_room_keeps_its_link(apps) -> None:
