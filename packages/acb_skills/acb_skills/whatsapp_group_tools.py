@@ -31,8 +31,11 @@ The rules:
   whole notice, and only Approve sends ``notice_confirmed``. A group that comes back
   keeps the readers of before, so the card names them too. A card that does not fit
   shows nothing.
+* **The files.** On ``TEAM_CHATS_FILES_ORGS`` (§7.15.9), the notice says that we keep the
+  photos and the files, and the card of an unlink says which ones it deletes. Each write
+  reads ``files_on`` from ``GET /team-chats``. With no answer, it shows no card.
 * **The race rule.** After Approve, the tool reads the group and its readers again. It
-  sends nothing when one of them changed. The size of the group does not count.
+  sends nothing when one of them, or ``files_on``, changed. The size of the group does not count.
 * **The model never sees a WhatsApp id.** An old one starts with a phone number, so a
   tool gives and takes :attr:`_Group.handle`.
 * A log line holds a code and a status. It holds no title, no name and no id.
@@ -233,15 +236,23 @@ async def _groups(member: str) -> list[_Group]:
     return out
 
 
-async def _channel(member: str, group: _Group) -> tuple[tuple[_Person, ...], int | None]:
-    """The people who read the team chat that the link goes on with, and its period.
-    It asks nothing for a new one."""
-    if group.channel is None:
-        return (), None
+async def _page(member: str) -> tuple[list[Any], bool]:
+    """The groups of the page, and True when Metorite keeps the photos and the files
+    (``files_on``, §7.15.9). With no answer there is no card: its words would guess."""
     status, body = await _pin._send("GET", CHATS_PATH, member)
     rows = body.get("chats") if status == 200 and isinstance(body, dict) else None
-    row = next((r for r in rows or () if isinstance(r, dict) and r.get("id") == group.channel),
-               None)
+    if not isinstance(rows, list):
+        raise _Stop(_NO_ANSWER)
+    return rows, body.get("files_on") is True
+
+
+async def _channel(member: str, group: _Group) -> tuple[tuple[_Person, ...], int | None, bool]:
+    """The people who read the team chat that the link goes on with, its period, and
+    the ``files_on`` of :func:`_page`. A new one has no reader and no period."""
+    rows, files = await _page(member)
+    if group.channel is None:
+        return (), None, files
+    row = next((r for r in rows if isinstance(r, dict) and r.get("id") == group.channel), None)
     # The page names the readers to an admin only. With no list, the card could not
     # name who reads the group, so there is no card.
     if row is None or not isinstance(row.get("readers"), list) or "keep_days" not in row:
@@ -249,7 +260,7 @@ async def _channel(member: str, group: _Group) -> tuple[tuple[_Person, ...], int
     people = tuple(sorted(
         (str(r.get("email") or "").strip().lower(), _person_name(r.get("name"), str(r.get("email") or "")))
         for r in row["readers"] if isinstance(r, dict) and r.get("active") is True))
-    return people, row["keep_days"]
+    return people, row["keep_days"], files
 
 
 # ── The arguments ───────────────────────────────────────────────────────────
@@ -322,11 +333,20 @@ def _joined(names: list[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
-def notice(names: list[str], admin: str) -> str:
+#: ``GROUP_FILES_GO`` and ``COPIES_STAY`` of ``words.ts``, for the card of an unlink. Fence:
+#: ``test_the_words_of_the_files_are_the_ones_of_the_page``.
+GROUP_FILES_GO = ("The photos and files that the number brought to the group are deleted. "
+                  "The ones from an exported file stay.")
+COPIES_STAY = "Copies of files that a person saved stay with that person."
+
+
+def notice(names: list[str], admin: str, files: bool) -> str:
     """The notice for the group, word for word as the page makes it (``groupNotice``
     of ``words.ts``, §8). Fence: ``test_the_notice_is_the_one_of_the_page``."""
+    kept = ("We keep the messages, the photos and the files. These people can look them up"
+            if files else "These people can look it up")
     return ("Our AI, Mira, reads this group for the company. "
-            f"These people can look it up: {_joined(names)}. "
+            f"{kept}: {_joined(names)}. "
             f"Ask {admin} if you have a question.")
 
 
@@ -457,7 +477,7 @@ async def link_whatsapp_group(
             source = "an earlier link" if picked.kept else "a file"
             rows += [("history", f"The history from {source} joins this group."),
                      ("keep", f"{_keep_words(before[1])} That is the period it has now.")]
-        rows.append(("notice", f"The notice: {notice(list(everyone.values()), admin)}"))
+        rows.append(("notice", f"The notice: {notice(list(everyone.values()), admin, before[2])}"))
         await _approved(
             "Link this WhatsApp group?", _title(picked),
             "Post the notice below in the WhatsApp group first. Approve says that you posted it. "
@@ -498,14 +518,17 @@ async def unlink_whatsapp_group(group: str) -> dict[str, Any]:
     try:
         member = await _start()
         picked = _pick(await _groups(member), group, linked=True)
+        files = (await _page(member))[1]
         await _approved(
             "Unlink this WhatsApp group?", _title(picked) or "A group with no name",
             "Approve to stop the new messages of this group. Reject to leave it as now.",
             [("group", f"Group: «{_title(picked)}», {_people_count(picked.size)}"),
              ("history", "The messages that are here stay. The same people can still read them."),
+             *([("files", f"{GROUP_FILES_GO} {COPIES_STAY}")] if files else []),
              ("again", "An admin can link the group again. The messages of the time between do "
                        "not come in.")])
-        if _again(await _groups(member), picked) != picked:
+        if (_again(await _groups(member), picked) != picked
+                or (await _page(member))[1] is not files):
             raise _Stop(_CHANGED)
         if await _cr._write_held():
             raise _Stop(_HELD)
@@ -514,7 +537,7 @@ async def unlink_whatsapp_group(group: str) -> dict[str, Any]:
         return _refusal(str(exc))
     return {"ok": True, "unlinked": True, "decision": "approved",
             "answer": "The group is unlinked. No new message of it comes in, and the history "
-                      "stays."}
+                      "stays." + (f" {GROUP_FILES_GO}" if files else "")}
 
 
 #: The tools of the pack, in the order of its skill family.

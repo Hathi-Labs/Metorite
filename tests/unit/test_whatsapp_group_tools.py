@@ -22,6 +22,10 @@ Mutation table (R7).
 | M7 | the notice differs from the page | ``test_the_notice_is_the_one_of_the_page`` |
 | M8 | ``_pick`` looks in the groups of the wanted state first | ``test_a_name_that_fits_one_group_never_opens_the_card_of_another`` |
 | M9 | the list gives the WhatsApp id | ``test_no_answer_holds_a_whatsapp_id`` |
+| M10 | a new group does not read ``files_on`` | ``test_the_notice_of_the_card_names_the_files_on_the_flag`` |
+| M11 | the card of an unlink leaves out the files | ``test_an_unlink_says_which_files_go`` |
+| M12 | no second read of ``files_on`` | ``test_a_turn_of_the_files_while_the_card_was_open_sends_nothing`` |
+| M13 | a write goes on with no answer of the page | ``test_a_write_with_no_answer_of_the_page_shows_no_card`` |
 """
 
 from __future__ import annotations
@@ -100,6 +104,8 @@ class Gateway:
                       {"id": FILE_CHAT, "keep_days": None, "readers": [ravi]}]
         self.people = [(MEMBER, "Ana"), (ARUN, "Arun Rao"), (MEENA, "Meena"),
                        ("sam.one@par11b.test", "Sam Lee"), ("sam.two@par11b.test", "Sam Lee")]
+        #: ``files_on`` of the page. Off the flag, the key is absent.
+        self.files: dict[str, bool] = {}
         self.calls: list[tuple[str, str, Any]] = []
         self.force: dict[str, tuple[int, Any]] = {}
 
@@ -121,7 +127,7 @@ class Gateway:
                 {"subject": e, "displayName": n, "kind": "person"}
                 for e, n in self.people if q in e or q in n.lower()]})
         answers = {"/team-chats/whatsapp/groups": {"groups": self.groups},
-                   "/team-chats": {"chats": self.chats, "can_manage": True},
+                   "/team-chats": {"chats": self.chats, "can_manage": True, **self.files},
                    "/team-chats/whatsapp/link": {"chat": {"id": KEPT_CHAT}, "joined": False},
                    "/team-chats/whatsapp/unlink": {"status": "unlinked"}}
         return httpx.Response(200, json=answers[path])
@@ -341,7 +347,7 @@ async def test_a_link_shows_the_whole_change_and_sends_it_once(gw: Gateway, card
     assert "Group: «Dispatch», 4 people" in lines
     assert f"Can read it: Arun Rao ({ARUN})" in lines and f"Can read it: Ana ({MEMBER})" in lines
     assert "Messages are kept for 90 days." in lines
-    assert f"The notice: {wg.notice(['Arun Rao', 'Ana'], 'Ana')}" in lines
+    assert f"The notice: {wg.notice(['Arun Rao', 'Ana'], 'Ana', False)}" in lines
     assert "Approve says that you posted it" in lines[0]
     assert gw.writes() == [("POST", wg.LINK_PATH, {
         "group_id": DISPATCH, "title": "Dispatch", "readers": [ARUN, MEMBER], "keep_days": 90,
@@ -362,7 +368,7 @@ async def test_a_group_with_history_names_the_readers_of_before(
     text = card.cards[0]["context"]
     assert f"Can read it: Ravi Iyer ({RAVI}) - can read it already" in text
     assert "gone@" not in text
-    assert wg.notice(["Ravi Iyer", "Arun Rao"], "Ana") in text
+    assert wg.notice(["Ravi Iyer", "Arun Rao"], "Ana", False) in text
     assert f"The history from {source} joins this group." in text and keep in text
     [(_, _, body)] = gw.writes()
     assert body["readers"] == [ARUN] and body.get("join_channel_id") == chat
@@ -487,6 +493,69 @@ async def test_an_unlink_shows_one_card_and_sends_once(gw: Gateway, card: Any) -
     assert len(card.cards) == 1
 
 
+# ── The files (FILES-6b, §7.15.9) ───────────────────────────────────────────
+
+@pytest.mark.parametrize("group", ["Dispatch", "Site visits", "Payroll"])
+async def test_the_notice_of_the_card_names_the_files_on_the_flag(
+    gw: Gateway, card: Any, group: str,
+) -> None:
+    """A new group, one of an earlier link and one from a file. Off the flag, the card
+    is the one of today, and the only change on it is the line of the notice."""
+    assert (await _ask("link_whatsapp_group", group=group, readers=[ARUN]))["ok"] is True
+    gw.files = {"files_on": True}
+    assert (await _ask("link_whatsapp_group", group=group, readers=[ARUN]))["ok"] is True
+    off, on = (c["context"].splitlines() for c in card.cards)
+    names = ["Arun Rao"] if group == "Dispatch" else ["Ravi Iyer", "Arun Rao"]
+    assert [(a, b) for a, b in zip(off, on, strict=True) if a != b] == [
+        (f"The notice: {wg.notice(names, 'Ana', False)}",
+         f"The notice: {wg.notice(names, 'Ana', True)}")]
+
+
+async def test_an_unlink_says_which_files_go(gw: Gateway, card: Any) -> None:
+    first = await _ask("unlink_whatsapp_group", group="Sales")
+    gw.files = {"files_on": True}
+    second = await _ask("unlink_whatsapp_group", group="Sales")
+    off, on = (c["context"].splitlines() for c in card.cards)
+    assert "The messages that are here stay. The same people can still read them." in off
+    # Off the flag, the card and the answer are the ones of before the slice.
+    assert off == [
+        "Approve to stop the new messages of this group. Reject to leave it as now.",
+        "Group: «Sales», 4 people",
+        "The messages that are here stay. The same people can still read them.",
+        "An admin can link the group again. The messages of the time between do not come in."]
+    assert first["answer"] == ("The group is unlinked. No new message of it comes in, and the "
+                               "history stays.")
+    assert [line for line in on if line not in off] == [
+        "The photos and files that the number brought to the group are deleted. The ones from "
+        "an exported file stay. Copies of files that a person saved stay with that person."]
+    assert [line for line in on if line in off] == off
+    assert second["answer"] == f"{first['answer']} {wg.GROUP_FILES_GO}"
+
+
+@pytest.mark.parametrize("name", WRITES)
+@pytest.mark.parametrize("before", [{}, {"files_on": True}])
+async def test_a_turn_of_the_files_while_the_card_was_open_sends_nothing(
+    gw: Gateway, card: Any, name: str, before: dict[str, bool],
+) -> None:
+    """The member agreed to other words."""
+    gw.files = before
+    card.while_open = lambda: setattr(gw, "files", {} if before else {"files_on": True})
+    _no(await _ask(name, **CALLS[name]), "changed while the card was open")
+    assert len(card.cards) == 1 and not gw.writes()
+
+
+@pytest.mark.parametrize("name", WRITES)
+@pytest.mark.parametrize("answer", [
+    (0, None), (500, None), (200, None), (200, {"can_manage": True}), (200, {"chats": None}),
+])
+async def test_a_write_with_no_answer_of_the_page_shows_no_card(
+    gw: Gateway, card: Any, name: str, answer: tuple[int, Any],
+) -> None:
+    gw.force[wg.CHATS_PATH] = (answer[0] or 503, answer[1])
+    _no(await _ask(name, **CALLS[name]), "did not answer. Nothing changed.")
+    assert not card.cards and not gw.writes()
+
+
 # ── The card of both ────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("name", WRITES)
@@ -579,11 +648,27 @@ def test_the_notice_is_the_one_of_the_page() -> None:
     src = WORDS_TS.read_text(encoding="utf-8")
     body = src.split("export function groupNotice(", 1)[1].split("\n}", 1)[0]
     parts = [a or b for a, b in re.findall(r'"([^"]*)"|`([^`]*)`', body)]
-    page = "".join(parts)
-    page = page.replace("${joinNames(people.map(nameOf))}", "Arun, Ravi and Meena")
-    page = page.replace("${nameOf(admin)}", "Ana")
-    assert "$" not in page and wg.notice(["Arun", "Ravi", "Meena"], "Ana") == page
+    # The four texts: the start, the two of the flag in the order of the ternary, the end.
+    assert len(parts) == 4 and re.search(r"\(filesOn\s*\?\s*`[^`]*`\s*:\s*`[^`]*`\)", body)
+    start, on, off, end = parts
+    for files, middle in ((True, on), (False, off)):
+        page = start + middle + end
+        page = page.replace("${joinNames(people.map(nameOf))}", "Arun, Ravi and Meena")
+        page = page.replace("${nameOf(admin)}", "Ana")
+        assert "$" not in page
+        assert wg.notice(["Arun", "Ravi", "Meena"], "Ana", files) == page, files
+    # Off the flag, the notice is the one of before the slice.
+    assert wg.notice(["Arun"], "Ana", False) == (
+        "Our AI, Mira, reads this group for the company. These people can look it up: Arun. "
+        "Ask Ana if you have a question.")
     assert [wg._joined(n) for n in (["A"], ["A", "B"])] == ["A", "A and B"]
+
+
+def test_the_words_of_the_files_are_the_ones_of_the_page() -> None:
+    src = WORDS_TS.read_text(encoding="utf-8")
+    for name in ("GROUP_FILES_GO", "COPIES_STAY"):
+        [text] = re.findall(rf'^export const {name} =\s*"([^"]*)";', src, re.M)
+        assert getattr(wg, name) == text, name
 
 
 def test_the_periods_are_the_ones_of_the_store_and_the_page() -> None:
