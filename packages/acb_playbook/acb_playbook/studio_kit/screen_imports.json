@@ -265,7 +265,7 @@
       "spec": "@tiptap/react",
       "version": "3.30.6",
       "needs": [],
-      "use": "Rich text: useEditor, EditorContent. Save editor.getJSON(). Show it with editable: false. Never set HTML into the page."
+      "use": "useEditor, EditorContent. Save JSON.stringify(editor.getJSON()) in a longText field: 20,000 characters, about 6,000 of text. Never set HTML."
     },
     {
       "spec": "@tiptap/starter-kit",
@@ -273,7 +273,7 @@
       "needs": [
         "@tiptap/react"
       ],
-      "use": "import StarterKit from \"@tiptap/starter-kit\". Bold, headings, lists, links. No tables or images."
+      "use": "import StarterKit from \"@tiptap/starter-kit\". No tables or images. Only an in-app link opens: set link openOnClick false."
     }
   ],
   "dark_vendors": [

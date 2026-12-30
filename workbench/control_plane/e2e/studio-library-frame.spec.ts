@@ -222,19 +222,33 @@ const EDITOR = lines(
   "export default function Note({ door }) {",
   '  const editor = useEditor({ extensions: [StarterKit.configure({ link: { openOnClick: false } })], content: "<p>Start</p>" });',
   "  const [doc, setDoc] = useState(null);",
+  '  const [rows, setRows] = useState("");',
+  '  const [refused, setRefused] = useState("");',
+  "  const list = async () => {",
+  '    const found = await door.read({ action: "object:note.list" });',
+  "    setRows(JSON.stringify(found.map((r) => r.body)));",
+  "    return found;",
+  "  };",
   "  const save = async () => {",
-  '    await door.run("object:note.create", { data: { body: JSON.stringify(editor.getJSON()) } });',
-  '    const rows = await door.read({ action: "object:note.list" });',
-  "    setDoc(JSON.parse(rows[rows.length - 1].body));",
+  "    try {",
+  '      await door.run("object:note.create", { data: { body: JSON.stringify(editor.getJSON()) } });',
+  "    } catch (error) {",
+  "      setRefused(error.message);",
+  "    }",
+  "    const found = await list();",
+  "    setDoc(JSON.parse(found[found.length - 1].body));",
   "  };",
   "  return (",
   '    <div className="flex flex-col gap-2 p-3 text-xs text-foreground">',
   '      <div className="flex gap-2">',
   '        <Button data-bold="" onClick={() => editor.chain().focus().toggleBold().run()}>Bold</Button>',
   '        <Button data-save="" onClick={save}>Save</Button>',
+  '        <Button data-forged="" onClick={() => editor.commands.setContent(BAD_LIST)}>Open forged</Button>',
+  '        <Button data-good="" onClick={() => editor.commands.setContent(doc)}>Open saved</Button>',
   "      </div>",
   '      <div data-edit="" className="rounded border border-border bg-card p-2"><EditorContent editor={editor} /></div>',
   "      {doc && <Saved doc={doc} />}",
+  '      <output data-rows={rows} data-refused={refused}></output>',
   '      <div data-bad=""><Saved doc={BAD_LIST} /><Saved doc={BAD_LINK} /></div>',
   "    </div>",
   "  );",
@@ -268,8 +282,14 @@ const CASES: [string, Record<string, string>, Act][] = [
     "editor",
     EDITOR,
     async (_page, frame) => {
+      // Saved text that does not load: the editor says so, it is read-only, and it shows none of the text.
       const bad = frame.locator("[data-bad]");
       await expect(bad).toContainText("bad link");
+      const stopped = bad.locator(".ProseMirror[data-cc-locked]");
+      await expect(stopped).toHaveCount(1);
+      await expect(stopped).toHaveAttribute("contenteditable", "false");
+      expect(await stopped.evaluate((el) => getComputedStyle(el, "::before").content)).toBe(
+        '"This text cannot be shown here. Nothing was changed."');
       await expect(bad.locator("ol[start='javascript:1']")).toHaveCount(0);
       await expect(bad.locator("a[href^='javascript']")).toHaveCount(0);
       const body = frame.locator("[data-edit] .ProseMirror");
@@ -304,6 +324,18 @@ const CASES: [string, Record<string, string>, Act][] = [
       await expect(saved.locator("h2")).toHaveText("Visit notes");
       await expect(saved.locator("strong")).toHaveText("fixed");
       await expect(saved).toHaveAttribute("contenteditable", "false");
+      // The forged text in the editor itself. A save then reads nothing, so the stored row stays.
+      const state = frame.locator("output[data-rows]");
+      const stored = await state.getAttribute("data-rows");
+      await frame.locator("[data-forged]").click();
+      await expect(body).toHaveAttribute("contenteditable", "false");
+      await frame.locator("[data-save]").click();
+      await expect(state).toHaveAttribute("data-refused", "This text cannot be shown here. Nothing was changed.");
+      await expect(state).toHaveAttribute("data-rows", stored!);
+      // A document that loads opens the editor again.
+      await frame.locator("[data-good]").click();
+      await expect(body).toHaveAttribute("contenteditable", "true");
+      await expect(body.locator("h2")).toHaveText("Visit notes");
       expect(await frame.evaluate(() => (window as unknown as { __x?: number }).__x ?? 0)).toBe(0);
     },
   ],

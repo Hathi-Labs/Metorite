@@ -1,0 +1,114 @@
+/**
+ * The fence of `tiptap-guard.ts` (task 7378). The import patches the Tiptap editor, so each editor here is the
+ * editor that a screen of a Studio app gets. No view mounts: `editable` and the text are proven in the frame spec.
+ */
+import { Editor, Node, getSchema, type JSONContent } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { STARTER_KIT_ATTRS, checked } from "../../editor/pasteGuard";
+
+import { LOCKED_TEXT } from "./tiptap-guard";
+
+beforeAll(() => {
+  // Tiptap asks for a window and a navigator. Node 20 has no `navigator`.
+  vi.stubGlobal("window", globalThis);
+  vi.stubGlobal("navigator", { platform: "", userAgent: "" });
+  // Content that does not load becomes the string "", and Tiptap parses a string with the DOM. An empty body does.
+  vi.stubGlobal("DOMParser", class {
+    parseFromString = () => ({ body: { nodeType: 1, nodeName: "BODY", childNodes: [], firstChild: null } });
+  });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+afterAll(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+/** A node of an app, with attribute names that the starter kit or the app editors also use. */
+const Card = Node.create({
+  name: "card",
+  group: "block",
+  atom: true,
+  addAttributes() {
+    return {
+      tag: { default: null }, level: { default: null }, start: { default: null }, open: { default: null },
+      items: { default: [] }, meta: { default: null },
+      info: { default: null, validate: (v: unknown) => { if (v !== null && typeof v !== "object") throw new RangeError("Expected an object"); } },
+    };
+  },
+  parseHTML: () => [{ tag: "div[data-card]" }],
+  renderHTML: () => ["div", { "data-card": "" }],
+});
+
+const make = (content?: JSONContent) => new Editor({ element: null, extensions: [StarterKit, Card], content });
+const doc = (...content: JSONContent[]): JSONContent => ({ type: "doc", content });
+const words = (text: string) => doc({ type: "paragraph", content: [{ type: "text", text }] });
+const BAD = doc({ type: "orderedList", attrs: { start: "javascript:1" }, content: [{ type: "listItem", content: [{ type: "paragraph" }] }] });
+const reads = (e: Editor) => [() => e.getJSON(), () => e.getHTML(), () => e.getText()];
+
+describe("the node of an app", () => {
+  it.each([
+    ["tag", "b"], ["level", "warning"], ["start", "2026-01-05"], ["open", "yes"], ["items", []],
+    ["meta", { a: 1 }], ["info", { a: 1 }],
+  ])("loads with %s = %j", (name, value) => {
+    const stored = doc({ type: "card", attrs: { [name]: value } });
+    const editor = make(stored);
+    expect(editor.getJSON().content![0].attrs![name]).toEqual(value);
+    editor.commands.setContent(words("other"));
+    editor.commands.setContent(stored);
+    expect(editor.getJSON().content![0].attrs![name]).toEqual(value);
+  });
+
+  it("keeps the rule that it declares", () => {
+    const editor = make(doc({ type: "card", attrs: { info: "no" } }));
+    for (const read of reads(editor)) expect(read).toThrow(LOCKED_TEXT);
+  });
+});
+
+describe("the starter kit in a screen", () => {
+  it("has a row for each attribute that it declares", () => {
+    const schema = getSchema([StarterKit]);
+    const found: Record<string, string[]> = {};
+    for (const type of [...Object.values(schema.nodes), ...Object.values(schema.marks)]) {
+      const names = Object.keys((type as unknown as { attrs: object }).attrs);
+      if (names.length) found[type.name] = names;
+    }
+    expect(found).toEqual(STARTER_KIT_ATTRS);
+  });
+
+  it("has the paste rules on", () => {
+    const list = make().schema.nodes.orderedList;
+    expect(() => checked(list).checkAttrs({ start: "javascript:1" })).toThrow(RangeError);
+  });
+});
+
+describe("content that does not load", () => {
+  it.each([
+    ["a refused value", BAD],
+    ["an unknown node", doc({ type: "table" })],
+    ["a node in the wrong place", doc({ type: "listItem", content: [{ type: "paragraph" }] })],
+    ["another format", { ops: [{ insert: "x" }] } as JSONContent],
+  ])("refuses each read after %s, at the start and on setContent", (_name, bad) => {
+    for (const editor of [make(bad), make(words("kept"))]) {
+      editor.commands.setContent(bad);
+      for (const read of reads(editor)) expect(read).toThrow(LOCKED_TEXT);
+    }
+    for (const read of reads(make(bad))) expect(read).toThrow(LOCKED_TEXT);
+  });
+
+  it("opens again when a whole document loads", () => {
+    const editor = make(BAD);
+    // What `useEditor` does on a render.
+    editor.setOptions({ editable: editor.isEditable });
+    expect(editor.options.editable).toBe(true);
+    editor.commands.setContent(words("good"));
+    expect(editor.getText()).toBe("good");
+    expect(editor.getJSON()).toMatchObject(words("good"));
+  });
+
+  it.each([["an empty document", doc()], ["a bare doc", { type: "doc" }], ["no blocks", [] as unknown as JSONContent], ["nothing", undefined]])(
+    "takes %s as a new record", (_name, empty) => {
+      expect(() => make(empty).getJSON()).not.toThrow();
+    });
+});

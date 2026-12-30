@@ -45,19 +45,36 @@ export const ATTRIBUTE_RULES: Record<string, Rule> = {
   colwidth: widths,
 };
 
+/**
+ * The attributes of the Studio starter kit, by node or mark name. A screen of a Studio app builds its own nodes, and
+ * a rule by attribute name alone refused their stored values (`level: "warning"`), so the document did not load.
+ * `tiptapGuard.test.ts` fails when the starter kit gets an attribute with no row.
+ */
+export const STARTER_KIT_ATTRS: Record<string, readonly string[]> = {
+  heading: ["level"],
+  orderedList: ["start", "type"],
+  codeBlock: ["language"],
+  link: ["href", "target", "rel", "class", "title"],
+};
+
 type Checked = { checkAttrs: (values: unknown) => void };
 
 /** `checkAttrs` is what a paste and `fromJSON` call. The types leave it out. */
 export const checked = (type: unknown): Checked => type as Checked;
 
-/** Give each attribute of this schema its rule. */
-export function guardSchema(schema: Schema, plain = false): void {
+/**
+ * Give each attribute of this schema its rule. With `starterOnly` (a Studio screen), only the attributes of
+ * {@link STARTER_KIT_ATTRS} get one, and a rule that the schema declares stays.
+ */
+export function guardSchema(schema: Schema, starterOnly = false): void {
   for (const type of [...Object.values(schema.nodes), ...Object.values(schema.marks)]) {
     const attrs = (type as unknown as { attrs?: Record<string, { validate?: Rule }> }).attrs ?? {};
     for (const [name, attr] of Object.entries(attrs)) {
-      if (Object.hasOwn(ATTRIBUTE_RULES, name)) attr.validate = ATTRIBUTE_RULES[name];
-      // `plain` is for a schema with attributes that the table does not know. A declared rule stays.
-      else if (plain) attr.validate ??= text;
+      if (starterOnly) {
+        if (Object.hasOwn(STARTER_KIT_ATTRS, type.name) && STARTER_KIT_ATTRS[type.name].includes(name)) {
+          attr.validate ??= ATTRIBUTE_RULES[name];
+        }
+      } else if (Object.hasOwn(ATTRIBUTE_RULES, name)) attr.validate = ATTRIBUTE_RULES[name];
     }
   }
   // A copy of a node with only default attributes writes `null` for them in the
@@ -121,10 +138,10 @@ export const PasteGuard = Extension.create({
   name: "pasteGuard",
   priority: 1,
   addOptions() {
-    return { plain: false };
+    return { starterOnly: false };
   },
   onBeforeCreate() {
-    guardSchema(this.editor.schema, this.options.plain);
+    guardSchema(this.editor.schema, this.options.starterOnly);
   },
   addProseMirrorPlugins() {
     return [pasteGuardPlugin()];
