@@ -1,0 +1,439 @@
+/**
+ * The page of a milestone, RUN in the real task card (WS-39 SP-8b).
+ *
+ * The other tests of the page read the rules or the source. These run
+ * `TaskBody`, the hook and each draft field over a fake server whose answers
+ * the test holds. The rule that they hold: the text of a member is never lost,
+ * and it never lands on another milestone.
+ */
+import { miniDocument, MiniElement, MiniEvent } from "@/lib/testing/miniDom";
+
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { TaskBody } from "./TaskBody";
+
+interface Held {
+  id: string;
+  body: { epic_contract: Record<string, unknown> };
+  version: string;
+  answer: () => Promise<void>;
+  refuse: (status: number, message?: string) => Promise<void>;
+}
+
+const server = vi.hoisted(() => ({
+  contracts: new Map<string, { version: string; epic_contract: Record<string, unknown> }>(),
+  puts: [] as unknown[],
+  failRead: false,
+  failTask: false,
+  holdTask: false,
+  archived: false as boolean | "held",
+  releaseNode: null as null | (() => void),
+  patches: [] as Record<string, unknown>[],
+  toasts: [] as { title: string; description?: string; action?: { onClick: () => void } }[],
+  rollup: null as unknown,
+}));
+
+vi.mock("@/components/ui/Toast", async (load) => ({
+  ...(await load<object>()),
+  useToast: () => ({
+    show: (spec: { title: string; description?: string }) => void server.toasts.push(spec),
+    dismiss: () => {},
+    promise: <T,>(work: Promise<T>) => work,
+  }),
+}));
+
+vi.mock("../lib/api", async (load) => {
+  const never = () => new Promise(() => {});
+  const fake = (own: Record<string, unknown>) =>
+    new Proxy(own, { get: (t, k) => (k in t ? t[k as string] : never) });
+  const actual = await load<Record<string, unknown>>();
+  return {
+    ...actual,
+    attachmentsApi: fake({ list: async () => ({ rows: [] }) }),
+    watchersApi: fake({}),
+    projectsApi: fake({
+      MAX_TIMELINE_PAGE: 100,
+      task: async (id: string) => {
+        if (server.holdTask) await never();
+        if (server.failTask) throw new Error("The gateway did not answer.");
+        return { ...row(id), time_spent_mins: 0, rollup: server.rollup };
+      },
+      types: async () => ({ rows: [] }),
+      timeline: async () => ({ rows: [], total: 0 }),
+      relations: async () => ({ subtasks: [], links: [], progress: null }),
+      node: () =>
+        server.archived === "held"
+          ? new Promise((done) => {
+              server.releaseNode = () => done({ archived_at: "2026-01-01" });
+            })
+          : Promise.resolve({ archived_at: server.archived ? "2026-01-01" : null }),
+      milestoneContract: async (id: string) => {
+        if (server.failRead) throw new Error("The gateway did not answer.");
+        return structuredClone(server.contracts.get(id));
+      },
+      patchTask: async (id: string, patch: Record<string, unknown>) => {
+        server.patches.push({ id, ...patch });
+        return { ...row(id), ...patch };
+      },
+      saveMilestoneContract: (id: string, body: Held["body"], version: string) =>
+        new Promise((resolve, reject) => {
+          server.puts.push({
+            id,
+            body,
+            version,
+            answer: async () => {
+              const next = {
+                version: `${version}+`,
+                epic_contract: structuredClone(body.epic_contract),
+              };
+              server.contracts.set(id, next);
+              resolve(structuredClone(next));
+              await settle();
+            },
+            refuse: async (status: number, message = "Refused.") => {
+              reject(Object.assign(new Error(message), { status }));
+              await settle();
+            },
+          });
+        }),
+    }),
+  };
+});
+
+function row(id: string, over: Record<string, unknown> = {}) {
+  return {
+    id,
+    project_id: "p1",
+    root_project_id: "p1",
+    status_id: "s1",
+    title: `Milestone ${id}`,
+    updated_at: `${id}-1`,
+    type_id: "epic-type",
+    assignees: [],
+    due_at: null,
+    ...over,
+  };
+}
+
+const contract = (id: string) => ({
+  version: `${id}-1`,
+  epic_contract: {
+    outcome: `Outcome of ${id}`,
+    out_of_scope: null,
+    acceptance: [
+      { id: `${id}-c1`, text: `First check of ${id}`, done: false, evidence: null },
+      { id: `${id}-c2`, text: `Second check of ${id}`, done: false, evidence: null },
+    ],
+    risk_tier: "HIGH",
+    appetite_credits: 5,
+    appetite_review_hours: null,
+    workstream: "WS-1",
+    spec_link: null,
+  },
+});
+
+const settle = () => act(() => new Promise<void>((done) => setTimeout(done, 5)));
+const puts = () => server.puts as Held[];
+
+const changed = vi.fn();
+let root: Root | null = null;
+let box: MiniElement;
+
+async function show(task: ReturnType<typeof row>) {
+  await act(async () => {
+    root!.render(
+      createElement(TaskBody, {
+        task,
+        statuses: [{ id: "s1", name: "To do", category: "todo" }],
+        onChanged: changed,
+      } as never),
+    );
+  });
+  await settle();
+}
+
+async function close() {
+  await act(async () => root!.unmount());
+  root = null;
+  await settle();
+}
+
+const one = (selector: string) => {
+  const found = miniDocument.querySelectorAll(selector)[0];
+  if (!found) throw new Error(`nothing matches ${selector}`);
+  return found;
+};
+const field = (label: string) => one(`[aria-label="${label}"]`);
+const has = (selector: string) => miniDocument.querySelectorAll(selector).length > 0;
+
+async function type(el: MiniElement, text: string) {
+  // A browser says "text" for an input with no type, and React asks.
+  if (el.localName === "input" && !el.type) el.setAttribute("type", "text");
+  await act(async () => {
+    el.focus();
+    el.enter(text);
+  });
+}
+async function leave(el: MiniElement) {
+  await act(async () => {
+    el.blur();
+    el.dispatchEvent(new MiniEvent("focusout"));
+  });
+  await settle();
+}
+async function press(el: MiniElement) {
+  await act(async () => el.press());
+  await settle();
+}
+
+beforeEach(() => {
+  server.contracts = new Map([
+    ["A", contract("A")],
+    ["B", contract("B")],
+  ]);
+  server.puts = [];
+  server.patches = [];
+  server.toasts = [];
+  server.failRead = false;
+  server.failTask = false;
+  server.holdTask = false;
+  server.archived = false;
+  server.rollup = {
+    state: { code: "on_track", word: "On track", line: null },
+    slices: { done: 0, total: 0 },
+    estimate_mins: { done: 0, total: 0 },
+    waits: { count: 0, items: [] },
+    hidden: 0,
+  };
+  changed.mockClear();
+  vi.stubGlobal("fetch", () => new Promise(() => {}));
+  vi.stubGlobal("requestAnimationFrame", (fn: () => void) => setTimeout(fn, 0));
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+  const style = () => ({ getPropertyValue: () => "", animationName: "none", animationDuration: "0s", transitionDuration: "0s" });
+  vi.stubGlobal("getComputedStyle", style);
+  Object.assign(window, {
+    getComputedStyle: style,
+    Element: MiniElement,
+    Node: Object.getPrototypeOf(MiniElement),
+  });
+  Object.assign(window, {
+    requestAnimationFrame: (fn: () => void) => setTimeout(fn, 0),
+    location: new URL("http://localhost/projects"),
+    history: { replaceState() {}, pushState() {}, state: null },
+  });
+  box = miniDocument.createElement("div");
+  miniDocument.body.appendChild(box);
+  root = createRoot(box as unknown as Element);
+});
+
+afterEach(async () => {
+  if (root) await close();
+  miniDocument.body.removeChild(box);
+  vi.unstubAllGlobals();
+});
+
+describe("text typed during a save", () => {
+  it("saves the newer text after the first save ends", async () => {
+    await show(row("A"));
+    await type(field("Outcome"), "one");
+    await leave(field("Outcome"));
+    await type(field("Outcome"), "one two");
+    await leave(field("Outcome"));
+    expect(puts()).toHaveLength(1);
+    await puts()[0].answer();
+    expect(puts()).toHaveLength(2);
+    expect(puts()[1].body.epic_contract.outcome).toBe("one two");
+    await puts()[1].answer();
+    expect(field("Outcome").value).toBe("one two");
+  });
+});
+
+describe("a switch of task during a save", () => {
+  it("never puts the first milestone back on the card", async () => {
+    await show(row("A"));
+    await press(field("Tick First check of A"));
+    await show(row("B"));
+    changed.mockClear();
+    await puts()[0].answer();
+    expect(changed.mock.calls.map(([t]) => t.id)).not.toContain("A");
+    expect(field("Outcome").value).toBe("Outcome of B");
+  });
+
+  it("sends a queued save to its own milestone, with its own contract", async () => {
+    await show(row("A"));
+    await press(field("Tick First check of A"));
+    await press(field("Tick Second check of A"));
+    await show(row("B"));
+    await puts()[0].answer();
+    expect(puts()).toHaveLength(2);
+    const second = puts()[1];
+    expect(second.id).toBe("A");
+    expect(second.version).toBe("A-1+");
+    expect(second.body.epic_contract.outcome).toBe("Outcome of A");
+    expect((second.body.epic_contract.acceptance as { done: boolean }[]).map((c) => c.done)).toEqual([
+      true,
+      true,
+    ]);
+    await second.answer();
+  });
+
+  it("shows a late refusal in a toast that holds the text", async () => {
+    await show(row("A"));
+    await type(field("Outcome"), "my words");
+    await leave(field("Outcome"));
+    await show(row("B"));
+    await puts()[0].refuse(422, "Too long.");
+    const toast = server.toasts.find((t) => t.description?.includes("my words"));
+    expect(toast?.title).toContain("Milestone A");
+  });
+});
+
+describe("a close during a save", () => {
+  it("still saves the text typed during the save, and does not open the card again", async () => {
+    await show(row("A"));
+    await type(field("Outcome"), "one");
+    await leave(field("Outcome"));
+    await type(field("Outcome"), "one two");
+    await close();
+    changed.mockClear();
+    await puts()[0].answer();
+    expect(puts()).toHaveLength(2);
+    expect(puts()[1].id).toBe("A");
+    expect(puts()[1].body.epic_contract.outcome).toBe("one two");
+    await puts()[1].answer();
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("saves text that no blur sent", async () => {
+    await show(row("A"));
+    await type(field("Outcome"), "never left the box");
+    await close();
+    expect(puts()).toHaveLength(1);
+    expect(puts()[0].body.epic_contract.outcome).toBe("never left the box");
+    await puts()[0].answer();
+  });
+});
+
+describe("a failed second read", () => {
+  it("keeps the form and the typed text", async () => {
+    await show(row("A"));
+    await type(field("Outcome"), "half a sentence");
+    server.failRead = true;
+    await show(row("A", { updated_at: "A-2" }));
+    expect(field("Outcome").value).toBe("half a sentence");
+    expect(miniDocument.body.textContent).toContain("Could not read the outcome");
+  });
+});
+
+describe("the save waits for a good read", () => {
+  it("writes nothing when the version is empty", async () => {
+    server.contracts.set("A", { ...contract("A"), version: "" });
+    await show(row("A"));
+    await press(field("Tick First check of A"));
+    expect(puts()).toHaveLength(0);
+  });
+});
+
+describe("the date", () => {
+  it("writes on blur, once, and not on each key", async () => {
+    await show(row("A", { due_at: "2027-03-01T12:00:00Z" }));
+    const date = field("Date of the milestone");
+    await type(date, "0002-03-01");
+    await type(date, "2027-03-09");
+    expect(server.patches).toHaveLength(0);
+    await leave(date);
+    expect(server.patches).toHaveLength(1);
+  });
+
+  it("does not blame the date when the refresh fails", async () => {
+    await show(row("A", { due_at: "2027-03-01T12:00:00Z" }));
+    server.failTask = true;
+    await type(field("Date of the milestone"), "2027-03-09");
+    await leave(field("Date of the milestone"));
+    const text = miniDocument.body.textContent;
+    expect(text).not.toContain("Could not save the date");
+    expect(text).toContain("Could not refresh");
+  });
+});
+
+describe("an archived project", () => {
+  it("shows no editing control before the answer", async () => {
+    server.archived = "held";
+    await show(row("A"));
+    expect(has('[aria-label="Outcome"]')).toBe(false);
+    expect(has('[aria-label="Add a check"]')).toBe(false);
+    await act(async () => server.releaseNode!());
+    await settle();
+    expect(has('[aria-label="Add a check"]')).toBe(false);
+  });
+});
+
+describe("Not included", () => {
+  it("shows its refusal while More details is folded", async () => {
+    await show(row("A"));
+    const more = () =>
+      miniDocument.querySelectorAll("button").find((b) => b.textContent.includes("More details"))!;
+    await press(more());
+    await type(field("Not included"), "the mobile app");
+    await leave(field("Not included"));
+    await press(more());
+    await puts()[0].refuse(422, "Too long.");
+    expect(one('[data-testid="out-of-scope"]').hasAttribute("hidden")).toBe(false);
+  });
+});
+
+describe("the parts of the ordinary card", () => {
+  it("keeps the estimate and the count that waits on a person", async () => {
+    Object.assign(server.rollup as object, {
+      slices: { done: 1, total: 2 },
+      estimate_mins: { done: 60, total: 120 },
+      waits: { count: 1, items: [] },
+    });
+    await show(row("A"));
+    expect(miniDocument.body.textContent).toContain("1h of 2h");
+    expect(miniDocument.body.textContent).toContain("1 waits on a person");
+  });
+});
+
+describe("a removed check", () => {
+  it("goes at once, and Undo puts the same check back", async () => {
+    await show(row("A"));
+    await press(field("Remove the check First check of A"));
+    await puts()[0].answer();
+    expect(puts()[0].body.epic_contract.acceptance).toHaveLength(1);
+    const toast = server.toasts.find((t) => t.title === "Removed the check");
+    await act(async () => toast!.action!.onClick());
+    await settle();
+    const back = puts()[1].body.epic_contract.acceptance as { id: string }[];
+    expect(back.map((c) => c.id)).toEqual(["A-c1", "A-c2"]);
+    await puts()[1].answer();
+  });
+});
+
+describe("a refused add after the member left", () => {
+  it("names the text in a toast", async () => {
+    await show(row("A"));
+    await type(field("Add a check"), "Mail arrives");
+    await act(async () => {
+      field("Add a check").dispatchEvent(new MiniEvent("keydown", { key: "Enter" }));
+    });
+    await settle();
+    await show(row("B"));
+    await puts()[0].refuse(422, "Too long.");
+    expect(server.toasts.some((t) => t.description?.includes("Mail arrives"))).toBe(true);
+  });
+});
+
+describe("the place of the summary", () => {
+  it("is kept while the next milestone is read", async () => {
+    await show(row("A"));
+    server.holdTask = true;
+    await show(row("B"));
+    expect(miniDocument.body.textContent).not.toContain("Due");
+    expect(has('[aria-label="Loading the milestone"]')).toBe(true);
+    expect(has('[aria-label="Outcome"]')).toBe(false);
+  });
+});
+

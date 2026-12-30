@@ -104,8 +104,15 @@ import { TagPicker } from "./TagPicker";
 import { RepeatEditor } from "./RepeatEditor";
 import { RelationsBlock } from "./RelationsBlock";
 import { AttachmentViewer } from "./AttachmentViewer";
-import { MilestoneSections, MilestoneSummary, useMilestonePage } from "./MilestoneBody";
-import { isMilestoneRollup } from "../lib/milestonePage";
+import { FieldCell } from "./FieldCell";
+import {
+  MilestoneSections,
+  MilestoneSummary,
+  MilestonePlaceholder,
+  useMilestonePage,
+} from "./MilestoneBody";
+import { useShownTask } from "./useShownTask";
+import { isMilestoneRollup, knownMilestoneType, rememberMilestoneType } from "../lib/milestonePage";
 import { RemindMeModal } from "@/components/RemindMeModal";
 import { useTaskUndo } from "./useTaskUndo";
 import { useTaskTab } from "./useTaskTab";
@@ -232,41 +239,6 @@ const PAIRED_FIELDS = (twoColumn: boolean): string =>
   twoColumn
     ? "grid grid-cols-2 items-start gap-x-6 gap-y-1"
     : "grid grid-cols-1 gap-y-1";
-
-/**
- * One property ROW of the Details list: the label on the left, the live
- * control on the right.
- *
- * ⚠️ **A row, not a bordered card (owner, 2026-10-19).** Each field was a
- * card with an uppercase label above its control, so nine fields filled the
- * first screen of the side panel. Description and Tags sat below the fold,
- * and the owner could not find where to add a tag. A row is half the height.
- * It is the property list every tracker the owner compared draws: Linear,
- * Plane, Jira. The label is sentence case, like the section headings above it
- * (`Collapsible.tsx` filed the uppercase here as the wrong side).
- *
- */
-export function FieldCell({
-  label,
-  icon,
-  children,
-}: {
-  label: string;
-  icon: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="flex min-w-0 items-start gap-3 rounded-md px-1 py-1 hover:bg-muted/30">
-      <span className="flex h-8 w-24 shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-        <Icon name={icon} className="h-3.5 w-3.5 shrink-0" />
-        <span className="truncate">{label}</span>
-      </span>
-      <div className="flex min-h-8 min-w-0 flex-1 items-center gap-2 text-sm text-foreground">
-        <div className="min-w-0 flex-1">{children}</div>
-      </div>
-    </div>
-  );
-}
 
 /** The first few words of a comment, for the "Replying to …" line. */
 function excerpt(body: string, max = 60): string {
@@ -544,7 +516,19 @@ export function TaskBody({
   const [spent, setSpent] = useState<number | null>(null);
   // SP-9 — the roll-up of an epic, from the same single read. Absent for a
   // task that is not an epic.
-  const [rollup, setRollup] = useState<EpicRollup | null>(null);
+  // It is tagged with its task, so the roll-up of one task never draws on the
+  // next one. No tag yet means that the read still runs.
+  const [rollupOf, setRollupOf] = useState<{ id: string; value: EpicRollup | null }>({
+    id: "",
+    value: null,
+  });
+  const rollup = rollupOf.id === task.id ? rollupOf.value : null;
+  const rollupPending = rollupOf.id !== task.id;
+  const shownTask = useShownTask(task.id);
+  const setRollup = useCallback(
+    (value: EpicRollup | null) => setRollupOf({ id: task.id, value }),
+    [task.id],
+  );
   // SP-6 — the types of THIS task's project, read here so the host (the
   // Projects panel or My Tasks' detail) need not pass them. A failed read
   // leaves the list empty: the control then offers "No type" only.
@@ -605,7 +589,7 @@ export function TaskBody({
       .catch(() => undefined);
     setWatching(null);
     setSpent(null);
-    setRollup(null);
+    setRollupOf({ id: "", value: null });
     watchersApi
       .get(task.id)
       .then((res) => {
@@ -618,9 +602,12 @@ export function TaskBody({
       .then((row) => {
         if (!live) return;
         setSpent(row.time_spent_mins ?? 0);
-        setRollup(row.rollup ?? null);
+        rememberMilestoneType(row.type_id, isMilestoneRollup(row.rollup));
+        setRollupOf({ id: task.id, value: row.rollup ?? null });
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (live) setRollupOf({ id: task.id, value: null });
+      });
     return () => {
       live = false;
     };
@@ -797,25 +784,21 @@ export function TaskBody({
     }
   }
 
-  // SP-8b — the task on the card now, for a read that lands late.
-  const shownTask = useRef(task.id);
-  useEffect(() => {
-    shownTask.current = task.id;
-  }, [task.id]);
-
   async function reload() {
+    const id = task.id;
     const [fresh, got] = await Promise.all([
-      projectsApi.task(task.id),
-      loadStreams(task.id, allEvents),
+      projectsApi.task(id),
+      loadStreams(id, allEvents),
     ]);
+    // The card shows another task now, or it is closed. A late answer must
+    // not put this one back.
+    if (!shownTask(id)) return;
     // Only a milestone needs a fresh roll-up here. Each other card keeps its
     // own, so nothing changes while the flag is off.
     const next = fresh.rollup ?? null;
-    if (shownTask.current === fresh.id) {
-      setRollup((held) =>
-        isMilestoneRollup(next) || isMilestoneRollup(held) ? next : held,
-      );
-    }
+    setRollupOf((held) =>
+      isMilestoneRollup(next) || isMilestoneRollup(held.value) ? { id, value: next } : held,
+    );
     if (got) {
       setComments(got.comments);
       setEvents(got.events);
@@ -1041,16 +1024,23 @@ export function TaskBody({
 
   // SP-8b — the page of a milestone, in this card. Null for each other task,
   // and for each task while PROJECTS_PLAN_VIEW_ORGS is off.
+  const newType = taskTypes.find((type) => type.id === task.type_id);
   const milestone = useMilestonePage({
     task,
     rollup,
     setRollup,
+    shown: shownTask,
+    typeIsEpic: Boolean(newType?.is_epic),
     category: currentStatus?.category,
     reload,
     onChanged,
     onTaskAdded,
     onMarkDone: doneStatus ? () => changeStatus(doneStatus.id) : null,
   });
+
+  // The read of a task of a milestone type still runs: keep its place.
+  const reserved = !milestone && rollupPending && knownMilestoneType(task.type_id);
+  const asMilestone = milestone !== null || reserved;
 
   // ORC-3 — what each tab holds. `tabCount` draws nothing for none.
   const tabCounts: Record<TaskTab, number> = {
@@ -1101,6 +1091,7 @@ export function TaskBody({
             then the Add row. Nothing that waits on the member hides behind
             a tab (D181, `specs/one_record_card.md` §3.3). */}
         {milestone ? <MilestoneSummary key={task.id} page={milestone} /> : null}
+        {reserved ? <MilestonePlaceholder rows={3} /> : null}
         <div className="px-3 py-3">
           {/* WS-MCP SW-23 — the Check of the task, read only. It draws
               nothing while the Check flag is off or the task has none. */}
@@ -1145,19 +1136,19 @@ export function TaskBody({
             className="flex flex-wrap items-center gap-1"
           >
             {/* SP-8b — an archived milestone has no field to add into. */}
-            {milestone?.readOnly ? null : (
+            {milestone?.readOnly && !milestone.checking ? null : (
               <Button
                 variant="secondary"
                 size="sm"
                 icon="ListPlus"
-                disabled={busy}
+                disabled={busy || reserved || Boolean(milestone?.checking)}
                 onClick={() =>
                   milestone
                     ? reach("overview", null, subtaskBox)
                     : reach("related", "links", subtaskBox)
                 }
               >
-                {milestone ? "Task" : "Subtask"}
+                {asMilestone ? "Task" : "Subtask"}
               </Button>
             )}
             <Button
@@ -1259,6 +1250,7 @@ export function TaskBody({
                 addBox={subtaskBox}
               />
             ) : null}
+            {reserved ? <MilestonePlaceholder rows={3} /> : null}
             <CollapsibleSection
               label="Details"
               icon="SlidersHorizontal"
@@ -1356,7 +1348,7 @@ export function TaskBody({
                     viewer's timezone. */}
                 {/* SP-8b — a milestone shows its date at the top of the
                     card, so one control edits it. */}
-                {milestone ? null : (
+                {asMilestone ? null : (
                   <FieldCell label="Due" icon="CalendarClock">
                     <Input
                       type="date"
@@ -1449,7 +1441,7 @@ export function TaskBody({
 
                 {/* SP-9 — an epic rolls up EVERY slice below it that the reader
                     can see. The board card keeps its direct-child count. */}
-                {rollup && !milestone ? (
+                {rollup && !asMilestone ? (
                   <FieldCell label="Progress" icon="GitBranch">
                     <span className="text-sm text-foreground" data-testid="epic-rollup">
                       {rollupLine(rollup)}
@@ -1541,7 +1533,7 @@ export function TaskBody({
                 when the Links section below took that word for URLs. The fold
                 id stays "links" so a member's folded state survives. */}
             <CollapsibleSection
-              label={milestone ? "Related" : "Subtasks & related"}
+              label={asMilestone ? "Related" : "Subtasks & related"}
               icon="GitBranch"
               count={relationCount}
               className={twoColumn ? "min-w-0" : undefined}
@@ -1563,10 +1555,10 @@ export function TaskBody({
                       onTaskAdded?.();
                     }}
                     onCount={setRelationCount}
-                    hideSubtasks={milestone !== null}
+                    hideSubtasks={asMilestone}
                   />
                 ) : null}
-                {milestone ? null : (
+                {asMilestone ? null : (
                   <Input
                     ref={subtaskBox}
                     icon="Plus"

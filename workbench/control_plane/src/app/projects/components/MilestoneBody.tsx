@@ -22,19 +22,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import Icon from "@/components/Icon";
-import { StatusChip } from "@/components/StatusChip";
 import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import { CollapsibleSection } from "@/components/ui/Collapsible";
-import ConfirmDialog from "@/components/ui/ConfirmDialog";
-import SaveMark from "@/components/ui/SaveMark";
 import { Input, Textarea } from "@/components/ui/Input";
+import SaveMark from "@/components/ui/SaveMark";
 import { SkeletonRows } from "@/components/ui/Skeleton";
+import { useToast } from "@/components/ui/Toast";
+import { useUndo } from "@/components/UndoProvider";
 import { failureWords } from "@/lib/failureWords";
-import { milestoneStateAccent } from "@/lib/statusAccent";
+import type { UndoEntry } from "@/lib/undo";
 import { PENDING_DELAY_MS, SAVED_MS } from "@/lib/useAction";
 
 import { type StatusRow, type TaskRow, projectsApi } from "../lib/api";
+import { estimatePart, waitsPart } from "../lib/epicRollup";
 import {
   type ContractCheck,
   type ContractEdit,
@@ -45,29 +46,37 @@ import {
   MAX_EVIDENCE_CHARS,
   MAX_OUTCOME_CHARS,
   MAX_OUT_OF_SCOPE_CHARS,
+  NOT_READ_TEXT,
+  STALE_TEXT,
   canMarkDone,
   checksText,
   isMilestoneRollup,
   progressText,
+  rememberMilestoneType,
   saveEdit,
 } from "../lib/milestonePage";
 import { shortDate } from "../lib/outlook";
 import { dueDayOf, dueInstantForDay } from "../lib/quickAdd";
 import type { SubtaskRow } from "../lib/relations";
+import { FieldCell } from "./FieldCell";
+import { MilestoneStateChip, MilestoneStateLine } from "./MilestoneState";
 import { SubtaskList } from "./RelationsBlock";
-import { FieldCell } from "./TaskBody";
+import { useDraft } from "./useDraft";
 import { useTaskUndo } from "./useTaskUndo";
 
 type ContractStatus = "loading" | "ready" | "off" | "error";
 
 interface ContractState {
-  taskId: string;
   status: ContractStatus;
   snapshot: ContractSnapshot;
+  /** The last read failed. With `ready`, the form stays as it was. */
   error?: string;
+  /** Counts the saves of this task, so an older read never undoes one. */
+  writes: number;
 }
 
 const NOTHING: ContractSnapshot = { contract: null, version: "" };
+const UNREAD: ContractState = { status: "loading", snapshot: NOTHING, writes: 0 };
 
 const messageOf = (err: unknown) => failureWords(err, "The gateway did not answer.");
 
@@ -80,12 +89,21 @@ interface SaveState {
   pending: boolean;
 }
 
+interface SaveAnswer {
+  message: string | null;
+  snapshot: ContractSnapshot;
+}
+
 export interface MilestonePageInput {
   task: TaskRow;
   /** The roll-up of the task read, of any shape. */
   rollup: unknown;
-  /** Keeps the card's roll-up fresh after a change of the type. */
+  /** Keeps the card's roll-up fresh. */
   setRollup: (rollup: NonNullable<TaskRow["rollup"]> | null) => void;
+  /** True while the card shows this task. */
+  shown: (taskId: string) => boolean;
+  /** The type of the task is a top-level one, such as a milestone. */
+  typeIsEpic: boolean;
   /** The category of the status of the milestone. */
   category: string | null | undefined;
   /** Read the task again. It refreshes the state and the counts. */
@@ -96,86 +114,122 @@ export interface MilestonePageInput {
 }
 
 export function useMilestonePage(input: MilestonePageInput) {
-  const { task, rollup, setRollup, reload } = input;
+  const { task, rollup, setRollup, reload, shown, typeIsEpic } = input;
   const milestone: MilestoneRollup | null = isMilestoneRollup(rollup) ? rollup : null;
   const on = milestone !== null;
   const taskId = task.id;
 
-  // The type control or "Make it a milestone" changes what this card is. The
-  // roll-up is kept only when it is, or was, the one of a milestone. So with
-  // the flag off nothing on the card changes.
-  const typed = useRef({ id: taskId, type: task.type_id });
-  useEffect(() => {
-    const before = typed.current;
-    typed.current = { id: taskId, type: task.type_id };
-    if (before.id !== taskId || before.type === task.type_id) return;
-    let live = true;
-    void projectsApi
-      .task(taskId)
-      .then((row) => {
-        if (live && (on || isMilestoneRollup(row.rollup))) setRollup(row.rollup ?? null);
-      })
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [taskId, task.type_id, on, setRollup]);
+  // ── The state and the counts ──────────────────────────────────────────────
+  const [stale, setStale] = useState<{ taskId: string; message: string } | null>(null);
+  const [listKey, setListKey] = useState(0);
+  const rollupReads = useRef(0);
 
-  // An archived project opens read-only (`one_projects_app.md` §9b.6).
-  const [archivedProject, setArchivedProject] = useState<string | null>(null);
+  const readRollup = useCallback(async () => {
+    const at = ++rollupReads.current;
+    try {
+      const row = await projectsApi.task(taskId);
+      if (at !== rollupReads.current || !shown(taskId)) return;
+      rememberMilestoneType(row.type_id, isMilestoneRollup(row.rollup));
+      if (on || isMilestoneRollup(row.rollup)) setRollup(row.rollup ?? null);
+      setStale(null);
+    } catch (err) {
+      if (on && shown(taskId)) setStale({ taskId, message: messageOf(err) });
+    }
+  }, [taskId, on, shown, setRollup]);
+
+  // The first read is the card's. A change of the type, of the row or of the
+  // tasks reads again. With the flag off no card is a milestone, so only a
+  // change to a top-level type asks.
+  const seen = useRef({ id: taskId, type: task.type_id, at: task.updated_at, list: listKey });
+  useEffect(() => {
+    const before = seen.current;
+    seen.current = { id: taskId, type: task.type_id, at: task.updated_at, list: listKey };
+    if (before.id !== taskId) return;
+    const typed = before.type !== task.type_id;
+    const moved = before.at !== task.updated_at || before.list !== listKey;
+    if ((typed && (on || typeIsEpic)) || (on && moved)) void readRollup();
+  }, [taskId, task.type_id, task.updated_at, listKey, on, typeIsEpic, readRollup]);
+
+  // The newest `reload` of each task, for a save that ends later.
+  const reloads = useRef(new Map<string, () => Promise<void>>());
+  useEffect(() => {
+    reloads.current.set(taskId, reload);
+  });
+  const refreshTask = useCallback(
+    async (id: string) => {
+      try {
+        await reloads.current.get(id)?.();
+        if (shown(id)) setStale(null);
+      } catch (err) {
+        if (shown(id)) setStale({ taskId: id, message: messageOf(err) });
+      }
+    },
+    [shown],
+  );
+
+  // ── Read-only ─────────────────────────────────────────────────────────────
+  // An archived project opens read-only (`one_projects_app.md` §9b.6). No
+  // editing control shows before the answer is here.
+  const [project, setProject] = useState<{ id: string; archived: boolean } | null>(null);
   useEffect(() => {
     if (!on) return;
     let live = true;
+    const id = task.project_id;
     void projectsApi
-      .node(task.project_id)
+      .node(id)
       .then((node) => {
-        if (live) setArchivedProject(node?.archived_at ? task.project_id : null);
+        if (live) setProject({ id, archived: Boolean(node?.archived_at) });
       })
       // The server still refuses a write, and its words show.
-      .catch(() => undefined);
+      .catch(() => {
+        if (live) setProject({ id, archived: false });
+      });
     return () => {
       live = false;
     };
   }, [on, task.project_id]);
-  const readOnly = Boolean(task.archived_at) || archivedProject === task.project_id;
+  const answered = project?.id === task.project_id;
+  const checking = on && !task.archived_at && !answered;
+  const readOnly = Boolean(task.archived_at) || checking || Boolean(answered && project?.archived);
 
-  // ── The contract ──────────────────────────────────────────────────────────
-  const [held, setHeld] = useState<ContractState>({
-    taskId: "",
-    status: "loading",
-    snapshot: NOTHING,
-  });
-  const latest = useRef<ContractState>(held);
-  const keep = useCallback((next: ContractState) => {
-    latest.current = next;
-    setHeld(next);
+  // ── The contract, one entry for each task ─────────────────────────────────
+  const all = useRef(new Map<string, ContractState>());
+  const [held, setHeld] = useState<ReadonlyMap<string, ContractState>>(new Map());
+  const keep = useCallback((id: string, next: Partial<ContractState>) => {
+    const map = new Map(all.current);
+    map.set(id, { ...(map.get(id) ?? UNREAD), ...next });
+    all.current = map;
+    setHeld(map);
   }, []);
   const [retry, setRetry] = useState(0);
-  // A read that started before a save must not undo it.
-  const writes = useRef(0);
 
   useEffect(() => {
     if (!on) return;
     let live = true;
-    const at = writes.current;
+    const writesOf = () => all.current.get(taskId)?.writes ?? 0;
+    // A read that started before a save must not undo it.
+    const at = writesOf();
     void projectsApi
       .milestoneContract(taskId)
       .then((read) => {
-        if (!live || at !== writes.current) return;
-        keep({
-          taskId,
+        if (!live || at !== writesOf()) return;
+        keep(taskId, {
           status: "ready",
           snapshot: { contract: read.epic_contract, version: read.version },
+          error: undefined,
         });
       })
       .catch((err: unknown) => {
-        if (!live || at !== writes.current) return;
+        if (!live || at !== writesOf()) return;
+        // A failed second read keeps the form and what the member typed.
+        if (all.current.get(taskId)?.status === "ready") {
+          keep(taskId, { error: messageOf(err) });
+          return;
+        }
         // 404: EPIC_CONTRACT_ORGS does not hold the org.
         const off = (err as { status?: number }).status === 404;
-        keep({
-          taskId,
+        keep(taskId, {
           status: off ? "off" : "error",
-          snapshot: NOTHING,
           error: off ? undefined : messageOf(err),
         });
       });
@@ -184,9 +238,9 @@ export function useMilestonePage(input: MilestonePageInput) {
     };
   }, [on, taskId, task.updated_at, retry, keep]);
 
-  const contract: ContractState =
-    held.taskId === taskId ? held : { taskId, status: "loading", snapshot: NOTHING };
+  const contract = held.get(taskId) ?? UNREAD;
 
+  // ── The save ──────────────────────────────────────────────────────────────
   // "Saving…" and "Saved" beside the section of the last save (§12, "Know").
   // A refusal shows at its field, so the mark goes away then.
   const [mark, setMark] = useState<SaveState | null>(null);
@@ -198,20 +252,25 @@ export function useMilestonePage(input: MilestonePageInput) {
     [],
   );
 
-  // One save at a time, each on the answer of the one before it.
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  // One save at a time for each task, each on the answer of the one before.
+  const queues = useRef(new Map<string, Promise<unknown>>());
   const save = useCallback(
-    (edit: ContractEdit): Promise<{ message: string | null; snapshot: ContractSnapshot }> => {
-      const run = async () => {
-        const from = latest.current.snapshot;
-        writes.current += 1;
+    (edit: ContractEdit): Promise<SaveAnswer> => {
+      const run = async (): Promise<SaveAnswer> => {
+        const entry = all.current.get(taskId);
+        // Never write without a read of this task.
+        if (entry?.status !== "ready") {
+          return { message: NOT_READ_TEXT, snapshot: entry?.snapshot ?? NOTHING };
+        }
+        const from = entry.snapshot;
+        keep(taskId, { writes: entry.writes + 1 });
         const part: SavePart =
           edit.kind === "outcome" || edit.kind === "outOfScope" ? edit.kind : "checks";
-        const shown = { taskId, part, phase: "running" as const, pending: false };
+        const running = { taskId, part, phase: "running" as const, pending: false };
         if (fade.current) clearTimeout(fade.current);
-        setMark(shown);
+        setMark(running);
         // A fast save shows no "Saving…" at all.
-        const slow = setTimeout(() => setMark({ ...shown, pending: true }), PENDING_DELAY_MS);
+        const slow = setTimeout(() => setMark({ ...running, pending: true }), PENDING_DELAY_MS);
         const result = await saveEdit(
           {
             read: () => projectsApi.milestoneContract(taskId),
@@ -220,25 +279,26 @@ export function useMilestonePage(input: MilestonePageInput) {
           from,
           edit,
         );
-        writes.current += 1;
         clearTimeout(slow);
-        setMark(result.ok ? { ...shown, phase: "done" } : null);
+        setMark(result.ok ? { ...running, phase: "done" } : null);
         if (result.ok) {
-          fade.current = setTimeout(() => setMark({ ...shown, phase: "idle" }), SAVED_MS);
+          fade.current = setTimeout(() => setMark({ ...running, phase: "idle" }), SAVED_MS);
         }
-        if (latest.current.taskId === taskId) {
-          keep({ taskId, status: "ready", snapshot: result.snapshot });
-        }
-        if (result.ok) await reload().catch(() => undefined);
+        keep(taskId, {
+          writes: (all.current.get(taskId)?.writes ?? 0) + 1,
+          // A refusal that read nothing new must not undo a newer read.
+          ...(result.snapshot === from ? {} : { snapshot: result.snapshot, error: undefined }),
+        });
+        // The answer of the save does not wait for the read of the task.
+        if (result.ok) void refreshTask(taskId);
         return { message: result.ok ? null : result.message, snapshot: result.snapshot };
       };
-      const next = queue.current.then(run, run);
-      queue.current = next;
+      const before = queues.current.get(taskId) ?? Promise.resolve();
+      const next = before.then(run, run);
+      queues.current.set(taskId, next);
       return next;
     },
-    // `reload` is a new function on each render of the card, for one task.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [taskId, keep],
+    [taskId, keep, refreshTask],
   );
 
   // ── The tasks ─────────────────────────────────────────────────────────────
@@ -246,7 +306,6 @@ export function useMilestonePage(input: MilestonePageInput) {
     taskId: "",
     rows: null,
   });
-  const [listKey, setListKey] = useState(0);
   useEffect(() => {
     if (!on) return;
     let live = true;
@@ -256,7 +315,11 @@ export function useMilestonePage(input: MilestonePageInput) {
         if (live) setList({ taskId, rows: read.subtasks ?? [] });
       })
       .catch((err: unknown) => {
-        if (live) setList({ taskId, rows: [], error: messageOf(err) });
+        if (!live) return;
+        const error = messageOf(err);
+        setList((was) =>
+          was.taskId === taskId ? { ...was, error } : { taskId, rows: [], error },
+        );
       });
     return () => {
       live = false;
@@ -268,9 +331,12 @@ export function useMilestonePage(input: MilestonePageInput) {
     ...input,
     milestone,
     readOnly,
+    checking,
     contract,
     retryContract: () => setRetry((n) => n + 1),
     mark: mark?.taskId === taskId ? mark : null,
+    stale: stale?.taskId === taskId ? stale.message : null,
+    refresh: () => refreshTask(taskId),
     retryTasks: () => setListKey((n) => n + 1),
     save,
     tasks: list.taskId === taskId ? list.rows : null,
@@ -278,7 +344,7 @@ export function useMilestonePage(input: MilestonePageInput) {
     /** A task of the milestone was added, moved or deleted. */
     tasksChanged: async () => {
       setListKey((n) => n + 1);
-      await reload().catch(() => undefined);
+      await refreshTask(taskId);
       input.onTaskAdded?.();
     },
   };
@@ -286,13 +352,23 @@ export function useMilestonePage(input: MilestonePageInput) {
 
 export type MilestonePage = NonNullable<ReturnType<typeof useMilestonePage>>;
 
+/** The place of a part while its read runs, so nothing moves later. */
+export function MilestonePlaceholder({ rows }: { rows: number }) {
+  return (
+    <div className="px-3 pt-3">
+      <SkeletonRows count={rows} label="Loading the milestone" />
+    </div>
+  );
+}
+
 /** A refusal, under the field that it is about. */
-function FieldError({ message }: { message: string }) {
-  // A field at the foot of the card would keep its refusal out of sight.
+function FieldError({ message, quiet = false }: { message: string; quiet?: boolean }) {
+  // A field at the foot of the card would keep its refusal out of sight. A
+  // failed read in the background does not move the card.
   const box = useRef<HTMLParagraphElement | null>(null);
   useEffect(() => {
-    box.current?.scrollIntoView({ block: "nearest" });
-  }, [message]);
+    if (!quiet) box.current?.scrollIntoView({ block: "nearest" });
+  }, [message, quiet]);
   return (
     <p
       ref={box}
@@ -303,6 +379,50 @@ function FieldError({ message }: { message: string }) {
       <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{message}</span>
     </p>
   );
+}
+
+/** A read that failed, with the way to try it again. */
+function ReadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div>
+      <FieldError message={message} quiet />
+      <Button className="mt-1" variant="secondary" size="sm" icon="RefreshCw" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
+  );
+}
+
+/** True after the component is gone. */
+function useLeft() {
+  const left = useRef(false);
+  useEffect(() => {
+    left.current = false;
+    return () => {
+      left.current = true;
+    };
+  }, []);
+  return left;
+}
+
+/**
+ * A refusal that arrives after the member left the field. The toast stays, it
+ * names the milestone and it holds the text.
+ */
+function useLost(page: MilestonePage) {
+  const toast = useToast();
+  const { id, title } = page.task;
+  return (what: string) => (text: string, message: string) =>
+    toast.show({
+      key: `milestone-lost:${id}:${what}`,
+      variant: "error",
+      title: `Not saved on ${title}`,
+      description: `${message === STALE_TEXT ? "Somebody else changed this." : message} Your text: ${text}`,
+      action: {
+        label: "Copy my text",
+        onClick: () => void navigator.clipboard?.writeText(text),
+      },
+    });
 }
 
 /** The result of the last save of one section. */
@@ -326,32 +446,13 @@ function Mark({ page, part }: { page: MilestonePage; part: SavePart }) {
 // ── The summary ─────────────────────────────────────────────────────────────
 
 export function MilestoneSummary({ page }: { page: MilestonePage }) {
-  const { task, milestone, readOnly, contract, reload, onChanged, onMarkDone, category } = page;
+  const { task, milestone, readOnly, contract, onChanged, onMarkDone, category } = page;
   const state = milestone.state;
-  const accent = milestoneStateAccent(state?.code);
   const checks = checksText(contract.snapshot.contract?.acceptance ?? []);
-  const taskUndo = useTaskUndo();
-  const [adding, setAdding] = useState(false);
-  const [dateError, setDateError] = useState<string | null>(null);
+  const estimate = estimatePart(milestone.estimate_mins);
+  const waiting = waitsPart(milestone.waits);
   const [marking, setMarking] = useState(false);
   const box = useRef<HTMLDivElement | null>(null);
-
-  async function saveDate(day: string) {
-    setDateError(null);
-    const payload = { due_at: day ? dueInstantForDay(day) : null };
-    try {
-      const fresh = await projectsApi.patchTask(task.id, payload);
-      onChanged(fresh);
-      taskUndo.edited(task, payload, fresh, {
-        label: `edited ${task.title}`,
-        receipt: "Saved",
-        after: reload,
-      });
-      await reload();
-    } catch (err) {
-      setDateError(`Could not save the date. ${messageOf(err)} Choose the date again.`);
-    }
-  }
 
   async function markDone() {
     if (!onMarkDone || marking) return;
@@ -365,8 +466,6 @@ export function MilestoneSummary({ page }: { page: MilestonePage }) {
     }
   }
 
-  const day = task.due_at ? dueDayOf(task.due_at) : "";
-
   return (
     <div
       ref={box}
@@ -378,18 +477,15 @@ export function MilestoneSummary({ page }: { page: MilestonePage }) {
         <Badge size="sm" icon="Diamond">
           Milestone
         </Badge>
-        {/* The pill of the header's status. A `Badge` with a class of the
-            accent loses its red and its blue to the Badge's own tone. */}
-        {state ? (
-          // The word of a state always shows whole. The chip cuts at 84 px.
-          <StatusChip accent={accent} label={state.word} className="[&>span]:max-w-none" />
-        ) : null}
+        <MilestoneStateChip state={state} />
         {/* "No tasks yet" says it already. */}
         {state?.code === "no_tasks" && milestone.hidden === 0 ? null : (
           <span className="text-xs text-muted-foreground" data-testid="milestone-progress">
             {progressText(milestone)}
           </span>
         )}
+        {estimate ? <span className="text-xs text-muted-foreground">{estimate}</span> : null}
+        {waiting ? <span className="text-xs text-muted-foreground">{waiting}</span> : null}
         {checks ? <span className="text-xs text-muted-foreground">{checks}</span> : null}
         {canMarkDone(state, category, readOnly) && onMarkDone ? (
           <Button
@@ -403,89 +499,110 @@ export function MilestoneSummary({ page }: { page: MilestonePage }) {
           </Button>
         ) : null}
       </div>
-      {state?.line ? (
-        <p className={`text-xs [overflow-wrap:anywhere] ${accent.text}`}>{state.line}</p>
+      <MilestoneStateLine state={state} />
+      {page.stale ? (
+        <ReadError
+          message={`Could not refresh the state and the counts. ${page.stale}`}
+          onRetry={() => void page.refresh()}
+        />
       ) : null}
       <FieldCell label="Date" icon="CalendarClock">
-        {readOnly ? (
-          <span className={day ? "" : "text-muted-foreground"}>
-            {day ? shortDate(day) : "No date"}
-          </span>
-        ) : day || adding ? (
-          <Input
-            type="date"
-            inputSize="sm"
-            aria-label="Date of the milestone"
-            aria-invalid={dateError ? true : undefined}
-            autoFocus={adding}
-            value={day}
-            onChange={(e) => void saveDate(e.target.value)}
-            onBlur={() => setAdding(false)}
-          />
-        ) : (
-          <Button variant="ghost" size="sm" icon="CalendarPlus" onClick={() => setAdding(true)}>
-            Add a date
-          </Button>
-        )}
-        {dateError ? <FieldError message={dateError} /> : null}
+        <MilestoneDate page={page} task={task} onChanged={onChanged} />
       </FieldCell>
     </div>
   );
 }
 
-// ── A text that saves itself ────────────────────────────────────────────────
-
 /**
- * A field that saves when the member leaves it, as the description does.
- *
- * The draft keeps the saved text that it started from. After a refusal the
- * text stays, and only the Save button sends it again. So a focus that moves
- * away never writes over the change of another person.
+ * The date. It saves when the member leaves it or presses Enter, never on each
+ * key: a year that is half typed is a real date too.
  */
-function useDraft(
-  saved: string,
-  send: (text: string, base: string) => Promise<{ message: string | null; next: string }>,
-) {
-  const [draft, setDraft] = useState<{ text: string; base: string } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const sent = useRef<string | null>(null);
+function MilestoneDate({
+  page,
+  task,
+  onChanged,
+}: {
+  page: MilestonePage;
+  task: TaskRow;
+  onChanged: (task: TaskRow) => void;
+}) {
+  const day = task.due_at ? dueDayOf(task.due_at) : "";
+  const taskUndo = useTaskUndo();
+  const lost = useLost(page);
+  const [adding, setAdding] = useState(false);
+  const [partial, setPartial] = useState(false);
+  const draft = useDraft(
+    day,
+    async (text, base) => {
+      if (text && Number(text.slice(0, 4)) < 2000) {
+        return { message: "Check the year of the date.", next: base };
+      }
+      const payload = { due_at: text ? dueInstantForDay(text) : null };
+      try {
+        const fresh = await projectsApi.patchTask(task.id, payload);
+        if (page.shown(task.id)) onChanged(fresh);
+        taskUndo.edited(task, payload, fresh, {
+          label: `edited ${task.title}`,
+          receipt: "Saved",
+          after: page.refresh,
+        });
+        void page.refresh();
+        return { message: null, next: text };
+      } catch (err) {
+        return { message: `Could not save the date. ${messageOf(err)}`, next: base };
+      }
+    },
+    lost("date"),
+  );
 
-  async function commit() {
-    if (!draft || saving) return;
-    if (draft.text.trim() === saved.trim()) {
-      setDraft(null);
-      setError(null);
-      return;
-    }
-    setSaving(true);
-    sent.current = draft.text;
-    const { message, next } = await send(draft.text, draft.base);
-    setSaving(false);
-    setError(message);
-    setDraft((now) => {
-      if (!now) return now;
-      if (message) return { text: now.text, base: next };
-      // The member typed more while the save ran: keep the newer text.
-      return now.text === sent.current ? null : { text: now.text, base: next };
-    });
+  if (page.readOnly) {
+    return (
+      <span className={day ? "" : "text-muted-foreground"}>{day ? shortDate(day) : "No date"}</span>
+    );
   }
-
-  return {
-    value: draft?.text ?? saved,
-    error,
-    saving,
-    change: (text: string) => setDraft((now) => ({ text, base: now?.base ?? saved })),
-    blur: () => {
-      if (!error) void commit();
-    },
-    commit: () => void commit(),
-    discard: () => {
-      setDraft(null);
-      setError(null);
-    },
-  };
+  return (
+    <div>
+      {draft.value || day || adding ? (
+        <Input
+          type="date"
+          inputSize="sm"
+          aria-label="Date of the milestone"
+          aria-invalid={draft.error ? true : undefined}
+          autoFocus={adding}
+          value={draft.value}
+          onChange={(e) => {
+            setPartial(false);
+            draft.change(e.target.value);
+          }}
+          onBlur={(e) => {
+            setAdding(false);
+            // A half-typed date reads as empty, and would clear the date.
+            if (e.target.validity?.badInput) {
+              draft.discard();
+              setPartial(true);
+            } else draft.blur();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              draft.commit();
+            }
+          }}
+        />
+      ) : (
+        <Button variant="ghost" size="sm" icon="CalendarPlus" onClick={() => setAdding(true)}>
+          Add a date
+        </Button>
+      )}
+      {partial ? (
+        <FieldError message="That date is not complete, so it is not saved. Type the day, month and year." />
+      ) : null}
+      <DraftError draft={draft} saved={day} />
+    </div>
+  );
 }
+
+// ── A text that saves itself ────────────────────────────────────────────────
 
 /** The refusal of a draft, with the two ways out. */
 function DraftError({ draft, saved }: { draft: ReturnType<typeof useDraft>; saved: string }) {
@@ -518,6 +635,7 @@ function ContractText({
   placeholder,
   max,
   saved,
+  onRefused,
 }: {
   page: MilestonePage;
   kind: "outcome" | "outOfScope";
@@ -525,13 +643,23 @@ function ContractText({
   placeholder: string;
   max: number;
   saved: string;
+  onRefused?: (refused: boolean) => void;
 }) {
-  const draft = useDraft(saved, async (text, base) => {
-    const { message, snapshot } = await page.save({ kind, text, base });
-    const contract = snapshot.contract;
-    const next = (kind === "outcome" ? contract?.outcome : contract?.out_of_scope) ?? "";
-    return { message, next };
-  });
+  const lost = useLost(page);
+  const draft = useDraft(
+    saved,
+    async (text, base) => {
+      const { message, snapshot } = await page.save({ kind, text, base });
+      const contract = snapshot.contract;
+      const next = (kind === "outcome" ? contract?.outcome : contract?.out_of_scope) ?? "";
+      return { message, next };
+    },
+    lost(kind),
+  );
+  const refused = draft.error !== null;
+  useEffect(() => {
+    onRefused?.(refused);
+  }, [refused, onRefused]);
   if (page.readOnly) {
     return (
       <p
@@ -564,16 +692,25 @@ function ContractText({
 
 function Evidence({ page, check }: { page: MilestonePage; check: ContractCheck }) {
   const saved = check.evidence ?? "";
-  const draft = useDraft(saved, async (text, base) => {
-    const { message, snapshot } = await page.save({
-      kind: "evidence",
-      id: check.id,
-      evidence: text,
-      base,
-    });
-    const now = snapshot.contract?.acceptance.find((c) => c.id === check.id);
-    return { message, next: now?.evidence ?? "" };
-  });
+  const lost = useLost(page);
+  // The text of the check that the member writes about.
+  const about = useRef(check.text);
+  const draft = useDraft(
+    saved,
+    async (text, base) => {
+      const { message, snapshot } = await page.save({
+        kind: "evidence",
+        id: check.id,
+        evidence: text,
+        base,
+        checkText: about.current,
+      });
+      const now = snapshot.contract?.acceptance.find((c) => c.id === check.id);
+      if (now) about.current = now.text;
+      return { message, next: now?.evidence ?? "" };
+    },
+    lost(`evidence:${check.id}`),
+  );
   return (
     <div>
       <Input
@@ -583,7 +720,10 @@ function Evidence({ page, check }: { page: MilestonePage; check: ContractCheck }
         maxLength={MAX_EVIDENCE_CHARS}
         placeholder="What shows that it passed? (optional)"
         value={draft.value}
-        onChange={(e) => draft.change(e.target.value)}
+        onChange={(e) => {
+          if (!draft.dirty) about.current = check.text;
+          draft.change(e.target.value);
+        }}
         onBlur={draft.blur}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
@@ -597,37 +737,122 @@ function Evidence({ page, check }: { page: MilestonePage; check: ContractCheck }
   );
 }
 
-function Checks({ page }: { page: MilestonePage }) {
-  const { readOnly, contract, save } = page;
-  const checks = contract.snapshot.contract?.acceptance ?? [];
+/**
+ * The field that adds a check or a task. It empties at once, so a member can
+ * type the next one. A refusal puts the text back, or names it.
+ */
+function AddField({
+  page,
+  label,
+  what,
+  maxLength,
+  boxRef,
+  add,
+}: {
+  page: MilestonePage;
+  label: string;
+  what: string;
+  maxLength?: number;
+  boxRef: React.RefObject<HTMLInputElement | null>;
+  add: (value: string) => Promise<string | null>;
+}) {
   const [text, setText] = useState("");
-  const [addError, setAddError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const typed = useRef("");
+  const left = useLeft();
+  const lost = useLost(page);
+  const put = (value: string) => {
+    typed.current = value;
+    setText(value);
+  };
+
+  async function send() {
+    const value = text.trim();
+    if (!value) return;
+    put("");
+    setError(null);
+    const message = await add(value);
+    if (!message) return;
+    if (left.current) lost(what)(value, message);
+    else if (typed.current) setError(`${message} Not added: ${value}`);
+    else {
+      put(value);
+      setError(message);
+    }
+  }
+
+  return (
+    <div>
+      <Input
+        ref={boxRef}
+        icon="Plus"
+        value={text}
+        maxLength={maxLength}
+        placeholder={label}
+        aria-label={label}
+        aria-invalid={error ? true : undefined}
+        onChange={(e) => {
+          put(e.target.value);
+          setError(null);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            void send();
+          }
+        }}
+      />
+      {error ? <FieldError message={error} /> : null}
+    </div>
+  );
+}
+
+function Checks({ page }: { page: MilestonePage }) {
+  const { readOnly, contract, save, task } = page;
+  const checks = contract.snapshot.contract?.acceptance ?? [];
   const [rowError, setRowError] = useState<{ id: string; message: string } | null>(null);
-  const [asking, setAsking] = useState<ContractCheck | null>(null);
   const addBox = useRef<HTMLInputElement | null>(null);
-  const adding = useRef(false);
+  const toast = useToast();
+  const undo = useUndo();
 
   async function onRow(edit: ContractEdit & { id: string }) {
     setRowError(null);
     const { message } = await save(edit);
     if (message) setRowError({ id: edit.id, message });
+    return message;
   }
 
-  async function add() {
-    const value = text.trim();
-    if (!value || adding.current) return;
-    adding.current = true;
-    setAddError(null);
-    const { message } = await save({ kind: "addCheck", text: value });
-    adding.current = false;
-    if (message) setAddError(message);
-    else setText((now) => (now.trim() === value ? "" : now));
-  }
-
-  async function remove(check: ContractCheck) {
-    await onRow({ kind: "removeCheck", id: check.id });
-    // The row and its button are gone.
+  /** It runs at once, and Undo puts the same check back (M5). */
+  async function remove(check: ContractCheck, index: number) {
+    // The row and its button go away.
     addBox.current?.focus();
+    if (await onRow({ kind: "removeCheck", id: check.id })) return;
+    addBox.current?.focus();
+    const run = async (edit: ContractEdit) => {
+      const { message } = await save(edit);
+      if (message) throw new Error(message);
+    };
+    const entry: UndoEntry = {
+      label: `removed a check of ${task.title}`,
+      undo: () => run({ kind: "restoreCheck", check, index }),
+      redo: () => run({ kind: "removeCheck", id: check.id }),
+    };
+    undo.record(entry);
+    toast.show({
+      key: `milestone-check:${task.id}:${check.id}`,
+      variant: "success",
+      title: "Removed the check",
+      description: check.text,
+      action: {
+        label: "Undo",
+        onClick: () =>
+          void undo
+            .undoEntry(entry)
+            .catch((err: unknown) =>
+              toast.show({ variant: "error", title: messageOf(err) }),
+            ),
+      },
+    });
   }
 
   return (
@@ -639,7 +864,7 @@ function Checks({ page }: { page: MilestonePage }) {
       )}
       {checks.length ? (
         <ul className="space-y-0.5">
-          {checks.map((check) => (
+          {checks.map((check, index) => (
             <li key={check.id} data-check={check.text}>
               <div className="flex items-start gap-1">
                 {readOnly ? (
@@ -670,7 +895,7 @@ function Checks({ page }: { page: MilestonePage }) {
                     icon="X"
                     aria-label={`Remove the check ${check.text}`}
                     title="Remove this check"
-                    onClick={() => setAsking(check)}
+                    onClick={() => void remove(check, index)}
                   />
                 )}
               </div>
@@ -703,48 +928,15 @@ function Checks({ page }: { page: MilestonePage }) {
           {MAX_CHECKS} checks is the most. Remove one to add another.
         </p>
       ) : (
-        <div>
-          <Input
-            ref={addBox}
-            icon="Plus"
-            value={text}
-            maxLength={MAX_CHECK_CHARS}
-            placeholder="Add a check"
-            aria-label="Add a check"
-            aria-invalid={addError ? true : undefined}
-            onChange={(e) => {
-              setText(e.target.value);
-              setAddError(null);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                void add();
-              }
-            }}
-          />
-          {addError ? <FieldError message={addError} /> : null}
-        </div>
+        <AddField
+          page={page}
+          label="Add a check"
+          what="add-check"
+          maxLength={MAX_CHECK_CHARS}
+          boxRef={addBox}
+          add={async (value) => (await save({ kind: "addCheck", text: value })).message}
+        />
       )}
-      <ConfirmDialog
-        open={asking !== null}
-        title="Remove this check?"
-        subject={asking?.text}
-        body={
-          asking?.done || asking?.evidence
-            ? "Its tick and its evidence go with it. This cannot be undone."
-            : "The check leaves this milestone. This cannot be undone."
-        }
-        confirmLabel="Remove check"
-        confirmVariant="destructive"
-        icon="Trash2"
-        onConfirm={() => {
-          const check = asking;
-          setAsking(null);
-          if (check) void remove(check);
-        }}
-        onCancel={() => setAsking(null)}
-      />
     </div>
   );
 }
@@ -763,45 +955,25 @@ function Tasks({
   addBox: React.RefObject<HTMLInputElement | null>;
 }) {
   const { task, tasks, tasksError, readOnly, tasksChanged } = page;
-  const [title, setTitle] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const adding = useRef(false);
 
-  async function add() {
-    const value = title.trim();
-    if (!value || adding.current) return;
-    adding.current = true;
-    setError(null);
+  async function add(value: string) {
     try {
       await projectsApi.createTask({
         project_id: task.project_id,
         parent_task_id: task.id,
         title: value,
       });
-      setTitle((now) => (now.trim() === value ? "" : now));
       await tasksChanged();
+      return null;
     } catch (err) {
-      setError(`Could not add the task. ${messageOf(err)} Your text is still here.`);
-    } finally {
-      adding.current = false;
+      return `Could not add the task. ${messageOf(err)}`;
     }
   }
 
   return (
     <div className="space-y-2">
       {tasksError ? (
-        <div>
-          <FieldError message={`Could not read the tasks. ${tasksError}`} />
-          <Button
-            className="mt-1"
-            variant="secondary"
-            size="sm"
-            icon="RefreshCw"
-            onClick={page.retryTasks}
-          >
-            Try again
-          </Button>
-        </div>
+        <ReadError message={`Could not read the tasks. ${tasksError}`} onRetry={page.retryTasks} />
       ) : null}
       {tasks === null ? (
         <SkeletonRows count={2} label="Loading the tasks" />
@@ -815,31 +987,11 @@ function Tasks({
           readOnly={readOnly}
           showDue
         />
-      ) : readOnly ? (
+      ) : readOnly && !tasksError ? (
         <p className="text-xs text-muted-foreground">No tasks.</p>
       ) : null}
       {readOnly ? null : (
-        <div>
-          <Input
-            ref={addBox}
-            icon="Plus"
-            value={title}
-            placeholder="Add a task"
-            aria-label="Add a task"
-            aria-invalid={error ? true : undefined}
-            onChange={(e) => {
-              setTitle(e.target.value);
-              setError(null);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                void add();
-              }
-            }}
-          />
-          {error ? <FieldError message={error} /> : null}
-        </div>
+        <AddField page={page} label="Add a task" what="add-task" boxRef={addBox} add={add} />
       )}
     </div>
   );
@@ -858,35 +1010,38 @@ export function MilestoneSections({
 }) {
   const { contract, retryContract } = page;
   const [more, setMore] = useState(false);
+  // A refusal inside "More details" never hides.
+  const [refused, setRefused] = useState(false);
+  const open = more || refused;
   const saved = contract.snapshot.contract;
+  // Nothing editable shows before the card knows that it may be edited.
+  if (page.checking) return <MilestonePlaceholder rows={4} />;
   return (
     <>
-      <CollapsibleSection label="Tasks" icon="ListChecks" count={page.tasks?.length ?? 0} keepMounted>
-        <Tasks
-          page={page}
-          statuses={statuses}
-          onOpenTask={onOpenTask}
-          addBox={addBox}
-        />
+      <CollapsibleSection
+        label="Tasks"
+        icon="ListChecks"
+        count={page.tasks?.length ?? 0}
+        keepMounted
+      >
+        <Tasks page={page} statuses={statuses} onOpenTask={onOpenTask} addBox={addBox} />
       </CollapsibleSection>
 
       {contract.status === "loading" ? (
         <SkeletonRows count={3} label="Loading the outcome and the checks" />
       ) : contract.status === "error" ? (
-        <div>
-          <FieldError message={`Could not read the outcome and the checks. ${contract.error}`} />
-          <Button
-            className="mt-1"
-            variant="secondary"
-            size="sm"
-            icon="RefreshCw"
-            onClick={retryContract}
-          >
-            Try again
-          </Button>
-        </div>
+        <ReadError
+          message={`Could not read the outcome and the checks. ${contract.error}`}
+          onRetry={retryContract}
+        />
       ) : contract.status === "ready" ? (
         <>
+          {contract.error ? (
+            <ReadError
+              message={`Could not read the outcome and the checks again. ${contract.error}`}
+              onRetry={retryContract}
+            />
+          ) : null}
           <CollapsibleSection label="Outcome" icon="Target" keepMounted>
             <ContractText
               page={page}
@@ -906,14 +1061,14 @@ export function MilestoneSections({
             <Button
               variant="ghost"
               size="sm"
-              icon={more ? "ChevronDown" : "ChevronRight"}
-              aria-expanded={more}
+              icon={open ? "ChevronDown" : "ChevronRight"}
+              aria-expanded={open}
               onClick={() => setMore((v) => !v)}
             >
               More details
             </Button>
             {/* Mounted while closed, so a half-written text survives. */}
-            <div className="mt-1 space-y-1" hidden={!more}>
+            <div className="mt-1 space-y-1" hidden={!open} data-testid="out-of-scope">
               <p className="text-xs text-muted-foreground">Not included</p>
               <ContractText
                 page={page}
@@ -922,6 +1077,7 @@ export function MilestoneSections({
                 placeholder="What this milestone does not cover."
                 max={MAX_OUT_OF_SCOPE_CHARS}
                 saved={saved?.out_of_scope ?? ""}
+                onRefused={setRefused}
               />
               <Mark page={page} part="outOfScope" />
             </div>

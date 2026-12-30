@@ -14,6 +14,8 @@
 /** One acceptance check, as the server keeps it. */
 import { failureWords } from "@/lib/failureWords";
 
+import type { EpicRollup } from "./epicRollup";
+
 export interface ContractCheck {
   id: string;
   text: string;
@@ -69,6 +71,8 @@ export interface MilestoneRollup {
   slices: { done: number; total: number };
   hidden: number;
   state: MilestoneStateRead | null;
+  estimate_mins?: EpicRollup["estimate_mins"];
+  waits?: EpicRollup["waits"];
 }
 
 /**
@@ -83,6 +87,21 @@ export function isMilestoneRollup(rollup: unknown): rollup is MilestoneRollup {
   return (
     typeof rollup === "object" && rollup !== null && "state" in rollup && "slices" in rollup
   );
+}
+
+// The types that the gateway drew a state for. A card of such a type keeps the
+// place of the summary while its read runs, so nothing moves under the pointer
+// (`DESIGN_SYSTEM.md` M1). The first milestone of a session still moves once.
+const milestoneTypes = new Set<string>();
+
+export function rememberMilestoneType(typeId: string | null | undefined, is: boolean): void {
+  if (!typeId) return;
+  if (is) milestoneTypes.add(typeId);
+  else milestoneTypes.delete(typeId);
+}
+
+export function knownMilestoneType(typeId: string | null | undefined): boolean {
+  return Boolean(typeId) && milestoneTypes.has(typeId as string);
 }
 
 // ── The words ───────────────────────────────────────────────────────────────
@@ -126,7 +145,10 @@ export type ContractEdit =
   | { kind: "addCheck"; text: string }
   | { kind: "removeCheck"; id: string }
   | { kind: "tick"; id: string; done: boolean }
-  | { kind: "evidence"; id: string; evidence: string; base: string };
+  /** `checkText` is the text of the check that the member wrote about. */
+  | { kind: "evidence"; id: string; evidence: string; base: string; checkText?: string }
+  /** Undo of a removal: the same check, with the same id, in its place. */
+  | { kind: "restoreCheck"; check: ContractCheck; index: number };
 
 const orNull = (value: string) => value.trim() || null;
 
@@ -142,6 +164,12 @@ export function contractBody(
     acceptance = [...acceptance, { text: edit.text.trim(), done: false, evidence: null }];
   } else if (edit.kind === "removeCheck") {
     acceptance = acceptance.filter((c) => c.id !== edit.id);
+  } else if (edit.kind === "restoreCheck") {
+    const { id, text, done, evidence } = edit.check;
+    if (!acceptance.some((c) => c.id === id || c.text === text)) {
+      acceptance = [...acceptance];
+      acceptance.splice(edit.index, 0, { id, text, done, evidence });
+    }
   } else if (edit.kind === "tick") {
     acceptance = acceptance.map((c) => (c.id === edit.id ? { ...c, done: edit.done } : c));
   } else if (edit.kind === "evidence") {
@@ -171,6 +199,7 @@ export function fieldOf(edit: ContractEdit): ContractField {
   if (edit.kind === "outcome" || edit.kind === "outOfScope" || edit.kind === "addCheck") {
     return edit.kind;
   }
+  if (edit.kind === "restoreCheck") return `check:${edit.check.id}`;
   return `check:${edit.id}`;
 }
 
@@ -186,17 +215,20 @@ export function conflictOf(
   server: MilestoneContract | null,
   edit: ContractEdit,
 ): string | null {
-  if (edit.kind === "addCheck") return null;
+  if (edit.kind === "addCheck" || edit.kind === "restoreCheck") return null;
   if (edit.kind === "outcome") return (server?.outcome ?? "") === edit.base ? null : STALE_TEXT;
   if (edit.kind === "outOfScope") {
     return (server?.out_of_scope ?? "") === edit.base ? null : STALE_TEXT;
   }
   const now = server?.acceptance.find((c) => c.id === edit.id);
   if (!now) return edit.kind === "removeCheck" ? null : GONE_TEXT;
+  const was = before?.acceptance.find((c) => c.id === edit.id);
+  // A reworded check is another check: nothing of the member lands on it.
+  if (was && was.text !== now.text) return STALE_TICK;
   if (edit.kind === "evidence") {
+    if (edit.checkText !== undefined && edit.checkText !== now.text) return STALE_TICK;
     return (now.evidence ?? "") === edit.base ? null : STALE_TEXT;
   }
-  const was = before?.acceptance.find((c) => c.id === edit.id);
   const same = was && was.done === now.done && was.evidence === now.evidence;
   return same ? null : STALE_TICK;
 }
@@ -224,6 +256,9 @@ const snapshotOf = (read: ContractRead): ContractSnapshot => ({
 const statusOf = (err: unknown) => (err as { status?: number } | null)?.status;
 const messageOf = (err: unknown) => failureWords(err, "The gateway did not answer.");
 
+export const NOT_READ_TEXT =
+  "Not saved. The milestone is not read yet. Read it again, then try again.";
+
 /**
  * Save one edit with `If-Match`.
  *
@@ -239,6 +274,8 @@ export async function saveEdit(
   snapshot: ContractSnapshot,
   edit: ContractEdit,
 ): Promise<SaveResult> {
+  // A save with no version has no `If-Match`, and could wipe the contract.
+  if (!snapshot.version) return { ok: false, snapshot, message: NOT_READ_TEXT };
   const early = conflictOf(snapshot.contract, snapshot.contract, edit);
   if (early) return { ok: false, snapshot, message: early };
   let current = snapshot;
@@ -258,6 +295,7 @@ export async function saveEdit(
           message: `Somebody else changed this, and the new read failed. ${messageOf(readErr)} Try again.`,
         };
       }
+      if (!fresh.version) return { ok: false, snapshot: current, message: NOT_READ_TEXT };
       const conflict = conflictOf(current.contract, fresh.contract, edit);
       if (conflict) return { ok: false, snapshot: fresh, message: conflict };
       if (attempt > 0) {

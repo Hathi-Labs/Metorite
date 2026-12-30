@@ -23,6 +23,8 @@ import {
   isMilestoneRollup,
   progressText,
   saveEdit,
+  conflictOf,
+  NOT_READ_TEXT,
 } from "./milestonePage";
 
 /** A contract with every part filled, as the chat can write it. */
@@ -223,11 +225,13 @@ describe("the gate", () => {
     expect(body).toContain("{milestone ? <MilestoneSummary");
     expect(body).toMatch(/\{milestone \? \(\s+<MilestoneSections/);
     // Off, `milestone` is null: the old words, fields and rows draw.
-    expect(body).toContain('milestone ? "Task" : "Subtask"');
-    expect(body).toContain('milestone ? "Related" : "Subtasks & related"');
-    expect(body).toContain("hideSubtasks={milestone !== null}");
-    expect(body).toContain("{rollup && !milestone ? (");
-    expect(body.match(/\{milestone \? null : \(/g)).toHaveLength(2);
+    // `asMilestone` is the milestone, or the place kept for one.
+    expect(body).toContain("const asMilestone = milestone !== null || reserved;");
+    expect(body).toContain('asMilestone ? "Task" : "Subtask"');
+    expect(body).toContain('asMilestone ? "Related" : "Subtasks & related"');
+    expect(body).toContain("hideSubtasks={asMilestone}");
+    expect(body).toContain("{rollup && !asMilestone ? (");
+    expect(body.match(/\{asMilestone \? null : \(/g)).toHaveLength(2);
   });
 
   it("answers null while off", () => {
@@ -299,15 +303,85 @@ describe("what the page holds back and asks", () => {
     expect(body).toMatch(/day \|\| adding \? \([\s\S]*?Add a date/);
   });
 
-  it("asks before each removal of a check", () => {
-    expect(body).toContain("onClick={() => setAsking(check)}");
+  it("removes a check at once, with Undo, and asks no question (M5)", () => {
+    expect(body).not.toContain("ConfirmDialog");
+    expect(body).toContain('title: "Removed the check"');
+  });
+
+  it("draws its row from FieldCell, and never imports the card", () => {
+    expect(body).not.toContain('from "./TaskBody"');
   });
 });
 
 describe("the card with the flag off", () => {
   it("keeps a new roll-up only when it is, or was, a milestone's", () => {
     const card = readFileSync(join(__dirname, "..", "components", "TaskBody.tsx"), "utf-8");
-    expect(card).toContain("isMilestoneRollup(next) || isMilestoneRollup(held) ? next : held");
+    expect(card).toContain("isMilestoneRollup(next) || isMilestoneRollup(held.value)");
+  });
+});
+
+describe("a check that another person reworded", () => {
+  const reworded = {
+    ...FULL,
+    acceptance: FULL.acceptance.map((c) => ({ ...c, text: `${c.text}, reworded` })),
+  };
+  const [first] = FULL.acceptance;
+
+  it("takes no tick, no evidence and no removal", () => {
+    for (const edit of [
+      { kind: "tick", id: first.id, done: !first.done },
+      { kind: "evidence", id: first.id, evidence: "mine", base: first.evidence ?? "" },
+      { kind: "removeCheck", id: first.id },
+    ] as const) {
+      expect(conflictOf(FULL, reworded, edit)).toBe(STALE_TICK);
+    }
+  });
+
+  it("takes no evidence that was typed about the old text", () => {
+    const edit = {
+      kind: "evidence",
+      id: first.id,
+      evidence: "mine",
+      base: first.evidence ?? "",
+      checkText: first.text,
+    } as const;
+    expect(conflictOf(reworded, reworded, edit)).toBe(STALE_TICK);
+  });
+});
+
+describe("a save with no version", () => {
+  it("writes nothing", async () => {
+    let writes = 0;
+    const result = await saveEdit(
+      {
+        read: async () => ({ epic_contract: FULL, version: "" }),
+        write: async () => {
+          writes += 1;
+          return { epic_contract: FULL, version: "2" };
+        },
+      },
+      { contract: FULL, version: "" },
+      { kind: "addCheck", text: "x" },
+    );
+    expect(writes).toBe(0);
+    expect(result).toMatchObject({ ok: false, message: NOT_READ_TEXT });
+  });
+});
+
+describe("Undo of a removal", () => {
+  it("puts the same check back, with its id and its place", () => {
+    const [first] = FULL.acceptance;
+    const without = { ...FULL, acceptance: FULL.acceptance.slice(1) };
+    const body = contractBody(without, { kind: "restoreCheck", check: first, index: 0 });
+    expect(body.epic_contract.acceptance).toEqual(
+      FULL.acceptance.map(({ id, text, done, evidence }) => ({ id, text, done, evidence })),
+    );
+  });
+
+  it("adds nothing when the check is there again", () => {
+    const [first] = FULL.acceptance;
+    const body = contractBody(FULL, { kind: "restoreCheck", check: first, index: 0 });
+    expect(body.epic_contract.acceptance).toHaveLength(FULL.acceptance.length);
   });
 });
 
