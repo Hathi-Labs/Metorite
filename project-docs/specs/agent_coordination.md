@@ -1682,7 +1682,7 @@ The `offline` label of SW-77b stays at 3 minutes.
 1. The choice "Not in use" is a row of its own small table, `agent_machine_marks`. A machine that sends no report has no row in the machine record. The table holds no health value, so rule 1 of this section holds.
 2. Silence reads the clock of the agent (`last_agent_activity_at`). A CI event or an answer of a person moves the other clock while the machine is off.
 3. Two agents must stop, not two runs. One orchestrator can hold ten runs. "13 agents stopped" counts the same agents.
-4. With source `runs`, an agent in a declared wait (`waiting_until`) is no proof of an outage. It said that it would be quiet. A close clears the wait of a run, so a closed run reads the wait of its last own event (MCAP-6c). In the same way, a closed run whose last word was a question to a person is no proof.
+4. With source `runs`, an agent in a declared wait (`waiting_until`) is no proof of an outage. It said that it would be quiet. A close clears the wait of a run, so a closed run reads the wait of its last own event (MCAP-6c). In the same way, a closed run with a question that nobody answered before the close is no proof, also when a note came after the question.
 
 **Known limits.**
 

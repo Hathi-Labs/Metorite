@@ -16,8 +16,8 @@ Without the database the R8 tests SKIP, and a skip is not a pass.
 Mutations (R7). ``O`` is ``gateway/routes/projects/machine_outages.py`` and
 ``W`` is ``gateway/agent_run_sweep.py``.
 
-* N1. ``O`` ``_OPEN_SQL``: drop ``WHERE o.ended_at IS NOT NULL``.
-  ``test_two_processes_send_one_notice``.
+* N1. ``O`` ``_OPEN_SQL``: write ``told = false`` in the conflict arm.
+  ``test_a_machine_that_a_person_takes_back_is_the_same_outage``.
 * N2. ``O`` ``_END_SQL``: drop ``ended_at IS NULL``. The same test.
 * N3. ``O`` ``tell``: end an outage of a ``resting`` machine.
   ``test_released_work_keeps_the_outage_open_until_it_is_back``.
