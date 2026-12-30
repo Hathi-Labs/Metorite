@@ -59,6 +59,7 @@ import { refuseUnsafePath } from "@/lib/gatewayPath";
 import { STUDIO_LIMITS } from "@/lib/studio/limits";
 import { LOGO_PENDING, LOGO_PENDING_CODE } from "@/lib/studio/logoApi";
 import { takeUploadSlot } from "@/lib/studio/uploadSlots";
+import { fileHeaders } from "@/lib/fileHeaders";
 
 export const dynamic = "force-dynamic";
 
@@ -280,7 +281,7 @@ async function forward(
         const value = res.headers.get(name);
         if (value) headers.set(name, value);
       }
-      return new NextResponse(res.body, { status: res.status, headers });
+      return new NextResponse(res.body, { status: res.status, headers: fileHeaders(headers) });
     }
     // STU-LOGO: the logo of an app is a PNG with no disposition. It passes as bytes, with its type, its
     // length, nosniff and one short private cache rule. The stamp in the URL busts the cache.
@@ -290,7 +291,7 @@ async function forward(
         const value = res.headers.get(name);
         if (value) headers.set(name, value);
       }
-      return new NextResponse(res.body, { status: 200, headers });
+      return new NextResponse(res.body, { status: 200, headers: fileHeaders(headers) });
     }
     // STU-ART: a graphic is a WebP with no disposition. The gateway's own cache rule passes, because
     // a name can move to another picture.
@@ -300,7 +301,7 @@ async function forward(
         const value = res.headers.get(name);
         if (value) headers.set(name, value);
       }
-      return new NextResponse(res.body, { status: 200, headers });
+      return new NextResponse(res.body, { status: 200, headers: fileHeaders(headers) });
     }
     const resBody = await res.json().catch(() => ({}));
     const answer = NextResponse.json(resBody, { status: res.status });

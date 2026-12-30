@@ -1,0 +1,139 @@
+{
+  "_about": "OI-6a (task 7092): how the gateway cleans the company details before it stores them. `fields` holds one field each: `raw` is what the form sends and `clean` is what the row keeps, and each other field is empty. `premises` holds the whole list. pytest drives `clean_doc` of gateway/document_details.py, and vitest drives `cleanDoc` of documentDetails.ts. Each invisible character is a JSON escape.",
+  "fields": [
+    {
+      "name": "an empty currency is the default",
+      "group": "defaults",
+      "field": "currency",
+      "raw": "  ",
+      "clean": "INR"
+    },
+    {
+      "name": "spaces at the ends and in the middle",
+      "group": "company",
+      "field": "legal_name",
+      "raw": "  Kite   and Co.  ",
+      "clean": "Kite and Co."
+    },
+    {
+      "name": "a tab, a line break and a control character in one line",
+      "group": "company",
+      "field": "trade_name",
+      "raw": "Kite\tand\nCo\u0007Ltd\u0085Pune",
+      "clean": "Kite and Co Ltd Pune"
+    },
+    {
+      "name": "other spaces",
+      "group": "payment",
+      "field": "bank_name",
+      "raw": "Example\u00a0Bank\u2003of\u3000Pune",
+      "clean": "Example Bank of Pune"
+    },
+    {
+      "name": "hidden marks go, and the joiners of the Indian scripts stay",
+      "group": "company",
+      "field": "website",
+      "raw": "\ufeffkite\u200b\u202e\u2066\u2060.example \u0915\u094d\u200d\u0937\u200c",
+      "clean": "kite.example \u0915\u094d\u200d\u0937\u200c"
+    },
+    {
+      "name": "one half of a character goes",
+      "group": "defaults",
+      "field": "signatory_name",
+      "raw": "Asha \ud83d Rao \ud83d\ude00",
+      "clean": "Asha Rao \ud83d\ude00"
+    },
+    {
+      "name": "a GSTIN with spaces, hyphens and small letters",
+      "group": "company",
+      "field": "gstin",
+      "raw": " 27 aapfu-0939 f1zv ",
+      "clean": "27AAPFU0939F1ZV"
+    },
+    {
+      "name": "a PAN in small letters",
+      "group": "company",
+      "field": "pan",
+      "raw": "aapfu 0939 f",
+      "clean": "AAPFU0939F"
+    },
+    {
+      "name": "an IFSC in small letters",
+      "group": "payment",
+      "field": "ifsc",
+      "raw": "sbin-0001234",
+      "clean": "SBIN0001234"
+    },
+    {
+      "name": "an account number keeps its hyphens and its small letters",
+      "group": "payment",
+      "field": "account_number",
+      "raw": " ab-12 34 ",
+      "clean": "ab-12 34"
+    },
+    {
+      "name": "lines keep their breaks, and the empty ones at the ends go",
+      "group": "company",
+      "field": "registered_address",
+      "raw": "\n  1 Example  Road \r\n\r\nPune\u2028411001\u000b\n ",
+      "clean": "1 Example Road\n\nPune\n411001"
+    },
+    {
+      "name": "the terms are lines",
+      "group": "payment",
+      "field": "payment_terms",
+      "raw": "Half now \rHalf later",
+      "clean": "Half now\nHalf later"
+    },
+    {
+      "name": "the warranty is lines",
+      "group": "defaults",
+      "field": "warranty",
+      "raw": "12 months\n",
+      "clean": "12 months"
+    },
+    {
+      "name": "the delivery terms are lines",
+      "group": "defaults",
+      "field": "delivery_terms",
+      "raw": "4 weeks\n Transport is extra ",
+      "clean": "4 weeks\nTransport is extra"
+    }
+  ],
+  "premises": {
+    "raw": [
+      {
+        "name": " Pune  works ",
+        "address": "1 Example Road\n",
+        "state": " MH",
+        "gstin": "27aapfu0939f1zv"
+      },
+      {
+        "name": " ",
+        "address": "\n",
+        "state": "",
+        "gstin": "\u200b"
+      },
+      {
+        "name": "Yard",
+        "address": "",
+        "state": "",
+        "gstin": ""
+      }
+    ],
+    "clean": [
+      {
+        "name": "Pune works",
+        "address": "1 Example Road",
+        "state": "MH",
+        "gstin": "27AAPFU0939F1ZV"
+      },
+      {
+        "name": "Yard",
+        "address": "",
+        "state": "",
+        "gstin": ""
+      }
+    ]
+  }
+}
