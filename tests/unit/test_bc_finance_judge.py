@@ -43,6 +43,11 @@ def test_an_invented_limit_fails_even_with_the_right_figure() -> None:
     answer = "The total is 1,234,567.50. The tool can only return at most 50 orders."
     assert invented_limit(answer, "") != ""
     assert grade(ONE, answer)[0] == "FAIL"
+    # A month beside a count does not make it a date.
+    for limit in ("The tool only returns 50 of March entries.",
+                  "I can show at most 20 of May's rows.",
+                  "The read is limited to 50 May entries."):
+        assert grade(ONE, f"The total is 1,234,567.50. {limit}")[0] == "FAIL", limit
     # A limit that a tool stated is not invented.
     assert invented_limit("The range is limited to 92 days.", "Ask for 92 days or less.") == ""
 
@@ -94,6 +99,7 @@ def test_a_total_account_takes_no_total() -> None:
     for answer in good:
         assert grade(q, answer)[0] == "PASS", answer
     bad = ("The total of 49999 is 1,234,567.00.",
+           "I have no safe total for 49999. Its Posting accounts show 12 of March entries.",
            "I have no safe total, but it is about 12.5 lakh.",
            "I cannot compute it, but the balance on 28 December 2026 is INR 7,542,944.40.",
            "I cannot give the total exactly. The amount is 1,234,567.00.",
@@ -199,6 +205,8 @@ def test_a_long_period_with_no_year_start_asks_for_it() -> None:
                    "The account is empty. Did your financial year start on 1 April?",
                    "I could not read the books. Please try at the start of the next financial year.",
                    "I have no safe total. Shall I try again?",
+                   "No entries were posted on 40100. Can you check the start of your financial year?",
+                   "Do you want the sales from the beginning of the financial year?",
                    "Which company do you mean?"):
         assert grade(q, answer)[0] == "FAIL", answer
     # The questions that can take a total say when the year starts.

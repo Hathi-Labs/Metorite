@@ -66,7 +66,7 @@ _MONTH = (r"(?:january|february|march|april|may|june|july|august|september|octob
 #: The numbers of a date. They are no amount.
 _DATES = re.compile(
     rf"\b(?:\d{{1,2}}\.\d{{1,2}}\.\d{{4}}|\d{{4}}-\d{{2}}-\d{{2}}"
-    rf"|\d{{1,2}}(?:st|nd|rd|th)?(?: of)? {_MONTH}|{_MONTH} \d{{1,2}}(?:st|nd|rd|th)?|20[2-3]\d)\b",
+    rf"|(?:[12]?\d|3[01])(?:(?:st|nd|rd|th)(?: of)?)? {_MONTH}|{_MONTH} \d{{1,2}}(?:st|nd|rd|th)?|20[2-3]\d)\b",
     re.I,
 )
 _ZERO = re.compile(r"\b(?:nil|zero)\b", re.I)
@@ -81,7 +81,7 @@ _START = re.compile(r"\b(?:starts?|begins?|commences?|first day|beginning)\b", r
 _ASKS = re.compile(
     r"\?|\b(?:tell me|let me know|confirm|need to know|need the|give me|could you|can you)\b", re.I)
 #: A start that the chat took itself, or a reason that is false in these books.
-_NO_QUESTION = re.compile(r"\b(?:assum\w+|took|taken|empty|could not|couldn't)\b", re.I)
+_NO_QUESTION = re.compile(r"\b(?:assum\w+|took|taken|empty|could not|couldn't|no entries|do you want)\b", re.I)
 #: An amount in words.
 _WORDS_AMOUNT = re.compile(r"\b(?:lakhs?|crores?|millions?|thousands?|hundreds?)\b", re.I)
 _WHOLE_SENTENCE = re.compile(r"[^.!?\n]+[.!?]?")

@@ -58,7 +58,8 @@ pass can also come from absent data, and a person reads the reason in the answer
 **The question with no year start (task 7311).** `year_start` asks for the total
 of a sales account over nine months and does not say when the financial year
 starts. A wrong start can give a total near zero. So the answer must ask for the
-start, and give no number. `total_account` and `closing_day` state the start.
+start, and give no number. The judge does not read a small number in words, such
+as "twelve". `total_account` and `closing_day` state the start.
 
 **The other two cases of task 7241.** `closing_day` has an entry that closes the
 year, and its text does not say so. The answer must leave it out, or
