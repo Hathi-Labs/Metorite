@@ -103,6 +103,7 @@ import { projectSummary } from "./lib/projectSummary";
 import { arriveAt, backLabel, EMPTY_TRAIL, pushStep, stepBack, type Trail } from "./lib/taskTrail";
 import { isEpicTask } from "./lib/taskEpic";
 import { useMilestoneProbe } from "./lib/milestoneProbe";
+import { type ReturnTo, returnFocus, returnPlace } from "./lib/focusReturn";
 import { taskRef } from "./lib/card";
 import { NeedsAttentionList } from "./components/NeedsAttentionList";
 import { type AttentionPage, LENS_LABEL, badgeText } from "./lib/needsAttention";
@@ -1388,6 +1389,14 @@ function ProjectsWorkspace() {
   /** WS-39 EM-3 — the New milestone dialog, and "Put in a milestone". */
   const [newMilestone, setNewMilestone] = useState<{ projectId: string; initial: ExistingTask[] } | null>(null);
   const [puttingTasks, setPuttingTasks] = useState<PutTask[] | null>(null);
+  /** The row or card that the focus goes back to after that dialog. */
+  const putFrom = useRef<ReturnTo | null>(null);
+  const openPutting = useCallback((found: PutTask[]) => {
+    putFrom.current = found.length === 1
+      ? returnPlace(found[0].id, document as unknown as Parameters<typeof returnPlace>[1])
+      : null;
+    setPuttingTasks(found);
+  }, []);
   const offeredModes: ViewMode[] = useMemo(
     () =>
       canvasesFor(VIEW_MODES, backlogOffered(workStyleOf(selected), sprintsOn), planOn).map(
@@ -5691,7 +5700,7 @@ function ProjectsWorkspace() {
     const wanted = new Set(ids);
     const rows = [...tasks, ...(openTask ? [openTask] : [])];
     const found = rows.filter((t, i) => wanted.has(t.id) && rows.findIndex((r) => r.id === t.id) === i);
-    if (found.length) setPuttingTasks(found);
+    if (found.length) openPutting(found);
   };
   const headerTools = () => (
     <>
@@ -6290,7 +6299,7 @@ function ProjectsWorkspace() {
               onOpenTask={(id) => void openTaskById(id)}
               onNewMilestone={() => setNewMilestone({ projectId: selected.id, initial: [] })}
               onMira={ONE_ASSISTANT ? () => askMira(selected) : undefined}
-              onPut={setPuttingTasks}
+              onPut={openPutting}
             />
           ) : mode === "backlog" ? (
             <BacklogCanvas
@@ -6725,7 +6734,10 @@ function ProjectsWorkspace() {
         <PutInMilestoneDialog
           tasks={puttingTasks}
           phone={isMobile}
-          onClose={() => setPuttingTasks(null)}
+          onClose={() => {
+            setPuttingTasks(null);
+            if (putFrom.current) returnFocus(putFrom.current);
+          }}
           onDone={() => {
             setPicked(new Set());
             planChanged();
