@@ -3109,6 +3109,10 @@ OWNER-GATE (`enforcement-flip`). The section "Before the flip" of BRAIN-10 lists
 the conditions. A raise of the level of a field deletes its vectors with the
 flag on or off.
 
+Company search asks it for each search (`gateway/studio/search_meaning.py`, task
+6773). With the org off the list, a search reads no vector and makes no embed
+for Studio.
+
 The sweep of the vectors asks it too, each 120 seconds
 (`gateway/studio/record_vectors.py`, task 6772). For a listed org, it sends the
 text of each named field to the vendor of the embeddings. An org that leaves the

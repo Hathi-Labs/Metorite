@@ -1400,6 +1400,11 @@ A fence name with no folder is a file in `tests/unit/`. A name that ends in
         - ⚠️ The deletes and the reads of the sweep skip a locked row, so they wait for no lock. Open each of them with `_timed_session`, and each one with a size through `_sized`, which makes a late one smaller. Open a text through `objects_store._text_of` only. The record delete of a member waits for a row that the sweep deletes, so a delete stays shorter than `ORG_LOCK_WAIT_MS`. `write_vector_failure` takes the locks of `write_record_vector`.
         - Do not use `studio_records.updated_at` to find an edit. `_FOLLOW_SQL` changes a text and leaves the time.
         - Fences: `test_studio_vector_sweep.py` and `test_studio_vector_sweep_r8.py` (R8).
+    - **WS-STU BRAIN-10c, the search by meaning** (task 6773, `studio/search_meaning.py`). The `studio` source gets `by_meaning`. A vector only chooses record ids, and `read_records_by_id` gives the values.
+        - ⚠️ `objects_store.nearest_records` is the ONE read of these vectors. The row rule and the stored level stay inside `near`, before its LIMIT. Outside it, closed records take the places of the open ones. `near` names no `embedding` and no text, because each one opens a large value.
+        - ⚠️ Read the apps again after the wait for the vector, and hold no session in the wait.
+        - Postgres computes `bits` (migration 885). No code writes it.
+        - Fences: `test_studio_search_meaning.py` and `test_studio_search_meaning_r8.py` (R8).
     - **WS-STU SHARE-2b, the right to a sensitive field** (task 6586). A stored level binds with the flag on or off.
         - ⚠️ `studio_access.scope_for(sensitive=)` is the ONE place of the right. A grant hides each sensitive key that it does not `reveal`, so `hide` carries it to each read, query, write and refusal text. Pass the STORED levels, never those of the installed manifest. Only a call that asks for the row rule alone passes none.
         - ⚠️ `studio_access.withheld_keys` is the ONE seam of the surface (SHARE-2c-1, below). Its keys leave each answer, query and text of a viewer who HAS the right, and they block no write. It never sits behind `scope.open`.

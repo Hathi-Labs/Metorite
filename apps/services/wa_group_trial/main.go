@@ -1,6 +1,7 @@
 // Command wa_group_trial holds one linked WhatsApp device for each org that
 // connects its company number in the app (D272). It gives each group message
-// to the gateway, and it sends nothing.
+// to the gateway. It posts two things only: the answer of Mira to a tag
+// (send.go), and a direct message to a linked member of that org (direct.go).
 //
 // It uses an unofficial WhatsApp client. The page shows the risk before the
 // first scan. Spec: project-docs/specs/team_chats.md section 7.12.
