@@ -773,6 +773,8 @@ UPLOAD_ROWS = {
     # TC-4 (task 6038): the file of a group that the phone of the admin exported.
     "POST /api/team-chats": "team_chats",
     "POST /api/team-chats/{}/import": "team_chats",
+    # FILES-6b (task 6840): one photo or file of that export.
+    "POST /api/team-chats/{}/files/{}": "team_chats",
 }
 
 

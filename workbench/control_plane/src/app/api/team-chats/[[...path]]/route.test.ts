@@ -233,3 +233,49 @@ describe("/api/team-chats", () => {
     expect((await call("POST", ["search"], "", { body: "{}" })).status).toBe(502);
   });
 });
+
+describe("one file of an export (FILES-6b, team_chats.md §7.15.9)", () => {
+  const path = [ID, "files", ID];
+  const form = (body: BodyInit, length: number) => ({ body, headers: { ...BOUNDARY, "content-length": String(length) } });
+
+  it("passes 16 MB that is not UTF-8 byte for byte, one time, with no name in the URL", async () => {
+    const wait = vi.spyOn(AbortSignal, "timeout");
+    const bytes = new Uint8Array(16 * 1024 * 1024 + 300).map((_, i) => (i * 167 + (i >> 8)) & 0xff);
+    bytes.set([0xff, 0xfe, 0x00, 0x80, 0xc3, 0x28, 0x0d, 0x0a]);
+    gateway.answer = () => new Response('{"stored":true}', { status: 201 });
+    const res = await call("POST", path, "", form(bytes as BodyInit, bytes.length));
+    expect([res.status, await res.json()]).toEqual([201, { stored: true }]);
+    const [sent] = gateway.calls;
+    expect(gateway.calls).toHaveLength(1);
+    expect(Buffer.compare(Buffer.from(sent.init.body as Buffer), Buffer.from(bytes))).toBe(0);
+    expect((sent.init.headers as Record<string, string>)["Content-Type"]).toBe(BOUNDARY["content-type"]);
+    expect([sent.url, sent.opts?.retry ?? false]).toEqual([`http://gw.test/team-chats/${ID}/files/${ID}`, false]);
+    expect(wait.mock.calls.map((c) => c[0])).toEqual([180_000]);
+    wait.mockRestore();
+  });
+
+  it("refuses more than one file and its form, in its own words, and an unknown length", async () => {
+    const res = await call("POST", path, "", form("a", 16 * 1024 * 1024 + 512 * 1024 + 1));
+    expect([res.status, (await res.json()).detail]).toEqual([
+      413, { code: "too_large", message: "This file is over 16 MB, so it does not come in." },
+    ]);
+    expect((await call("POST", path, "", { body: "a", headers: BOUNDARY })).status).toBe(411);
+    expect(gateway.calls).toEqual([]);
+  });
+
+  it("a Stop of the page ends its call to the gateway, and never the one of an import", async () => {
+    const page = new AbortController();
+    await call("POST", path, "", { ...form("a", 1), signal: page.signal });
+    await call("POST", [ID, "import"], "", { ...form("a", 1), signal: page.signal });
+    page.abort();
+    expect(gateway.calls.map((c) => c.init.signal!.aborted)).toEqual([true, false]);
+  });
+
+  it("says that the file did not arrive, and nothing of the messages", async () => {
+    gateway.answer = () => Promise.reject(new DOMException("timed out", "TimeoutError"));
+    const res = await call("POST", path, "", form("a", 1));
+    expect([res.status, (await res.json()).detail]).toEqual([
+      504, { code: "timeout", message: "The file did not arrive in time. Try again." },
+    ]);
+  });
+});
