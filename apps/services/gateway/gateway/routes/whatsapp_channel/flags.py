@@ -2,7 +2,7 @@
 
 Spec: ``project-docs/specs/whatsapp_assistant_channel.md`` §5.1 and §7.
 
-This module is the ONE reader of the ten settings below. The webhook branch
+This module is the ONE reader of the eleven settings below. The webhook branch
 of WAC-2 and the run of WAC-3 ask it, and never read the settings themselves.
 
 * ``WHATSAPP_ASSISTANT_ENABLED`` — the kill switch, default OFF.

@@ -1455,7 +1455,7 @@ fence with the word "new" is advisory until its slice builds it.
   that card.
 - **The invited member** sees one row in the bell and one My Day card, for 7
   days or until they link a phone. One member gets one invite in 7 days.
-- **Nothing leaves Metorite.** The invite never goes on WhatsApp, and the brief
+- **Nothing leaves Metorite.** The invite never goes on WhatsApp, and the WhatsApp brief
   leaves it out too. An email with the invite is task 7278.
 - **An invite is no link and no consent.** No route and no tool takes a phone
   number. The admin sees linked, invited or not linked, and no choice of a member.
