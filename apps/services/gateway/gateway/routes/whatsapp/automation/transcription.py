@@ -10,8 +10,8 @@ a spoken "will send the AWB tomorrow" becomes a real waiting-on commitment.
 
 Doctrines carried from the rest of the vertical:
 * STT is a network call, so this runs on demand only, NOT in the hot webhook path.
-* sentinel-on-failure: a download or STT error marks the media 'failed' and
-  returns None — never a fabricated transcript.
+* sentinel-on-failure: a download or STT error returns None — never a fabricated
+  transcript. The route then answers 422 and rolls back, so the note stays pending.
 * idempotent: a redelivered webhook re-inserts 'pending' only if
   the row is new (``ON CONFLICT DO NOTHING``).
 """

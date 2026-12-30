@@ -576,7 +576,7 @@ proof that the email vertical's shape was a *channel* shape all along.
   "kal AWB bhej dunga" becomes a real waiting-on commitment. The classifiers now
   read an effective-text (`COALESCE(NULLIF(body_text,''), transcript_text)`).
   STT is a network call, so it runs on demand only (`POST /messages/{id}/transcribe`),
-  never the hot webhook path. A download/STT failure marks the media `failed` and returns a sentinel,
+  never the hot webhook path. A download/STT failure answers 422, and the note stays `pending`. It returns a sentinel,
   never a fabricated transcript. The transcript feeds the existing FTS index
   (already covers `transcript_text`) and shows in the thread bubble, with a
   one-tap "Transcribe" chip on untranscribed inbound voice notes.
@@ -654,8 +654,10 @@ confirmed 2026-12-30, task 6787).** A background loop made group summaries, voic
 transcripts and search vectors for each live member account. It was off by default
 and never ran in production. The loop, its two passes and its two settings are gone.
 
-- **What stays.** The buttons "Summarize" (`POST /groups/{id}/summarize`) and
-  "Transcribe" (`POST /messages/{id}/transcribe`). A member asks for each paid call.
+- **What stays.** The "Transcribe" button (`POST /messages/{id}/transcribe`), and
+  `POST /groups/{id}/summarize`. Only the assistant tool `summarize_whatsapp_group`
+  calls that second route, because no screen has a button for it. A member asks for
+  each paid call.
 - **What it costs.** No summary and no transcript comes by itself. Nothing fills
   `wa_message_embeddings` now, so leave `whatsapp_semantic_search_enabled` off.
 - **Do not build the loop again** without a new owner decision.
@@ -756,13 +758,12 @@ formatting; `build_agents()` constructs the MAF agent with all 13 tools), chat
 snooze (12 — the pure wake-time validator + route registration), Pulse
 (8 — median/percentile/response-time folds + route registration), saved
 replies (15 — the pure shortcut normalizer + route registration), the
-enrichment scheduler (6 — the pure gate/interval helpers + cycle sweep with
-per-account error resilience), semantic search (7 — the pure embed-text /
+enrichment scheduler (6, deleted with it in task 6787), semantic search (7 — the pure embed-text /
 content_hash helpers + the disabled-by-default query gate), and the connect
 wizard (10 — the pure Meta-error extractor, the verify route with a mocked
 provider, and the connection-info route). All new code `ruff`-clean; the frontend
 `next build` compiles the snooze + Pulse + saved-reply + connect surfaces, the
-gateway app imports cleanly with the scheduler wired into the lifespan, and
+gateway app imports cleanly, and
 `uv sync` installs the new agent workspace member cleanly. The connect wizard
 count grows to 24 with W12's Embedded Signup (the ES config flags on
 `connection/info`, the "not configured" guard, and a fully-mocked happy path
