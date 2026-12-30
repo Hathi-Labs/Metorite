@@ -6605,7 +6605,11 @@ def _declared_actions(reply: _Reply) -> list[dict[str, str]]:
     action with a ``set`` leaves out, because it writes values of its own."""
     package = reply.data.get("package") if isinstance(reply.data, dict) else None
     manifest = package.get("manifest") if isinstance(package, dict) else None
-    found = manifest.get("actions") if isinstance(manifest, dict) else None
+    return _plain_actions(manifest.get("actions") if isinstance(manifest, dict) else None)
+
+
+def _plain_actions(found: Any) -> list[dict[str, str]]:
+    """The rows of :func:`_declared_actions` from *found*, the ``actions`` of a manifest."""
     out: list[dict[str, str]] = []
     for a in found if isinstance(found, list) else []:
         if len(out) >= MAX_PACKAGE_ACTIONS:
@@ -6926,13 +6930,11 @@ def _viewer_rights(package: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
     return out
 
 
-def _named_writes(package: _Reply, uses: str, closed: list[str]) -> str:
-    """SHARE-1c-2a. The ids of the declared actions of *uses* that a write tool runs only by name:
-    an action with a ``set``, or one after the cut of :func:`_declared_actions`. The door runs a
+def _named_writes(found: Any, uses: str, closed: Iterable[str]) -> str:
+    """SHARE-1c-2a. The ids of the actions of *uses* in *found*, the ``actions`` of a manifest,
+    that a write tool runs only by name: an action with a ``set``, or one after the cut of :func:`_declared_actions`. The door runs a
     named action of a member with the role as it runs a plain one (``invoke._check``). An action
     whose ``set`` holds a key of *closed* stays out, because the app refuses each run of it."""
-    manifest = _package_of(package).get("manifest")
-    found = manifest.get("actions") if isinstance(manifest, dict) else None
     ids: list[str] = []
     for a in found if isinstance(found, list) else []:
         if isinstance(a, dict) and a.get("uses") == uses and _ident(a.get("id")):
@@ -6943,17 +6945,31 @@ def _named_writes(package: _Reply, uses: str, closed: list[str]) -> str:
     return " or ".join(shown) + (f" or {more} more" if more else "")
 
 
-def _writes_said(package: _Reply, rights: dict[str, dict[str, Any]], plain: set[str]) -> str:
-    """SHARE-1c-2a. What the note says of the writes in *rights*. *plain* holds the ``uses`` that a
-    write tool finds with no action id. Each other verb of ``can`` needs its named action."""
+def write_ways(found: Any, name: str, verbs: Iterable[str],
+               closed: Iterable[str]) -> tuple[list[str], dict[str, str]]:
+    """How a write tool runs each write verb of *verbs* on the object *name*, from *found*, the
+    ``actions`` of a manifest. The verbs with a plain action, which need no action id. Then the ids
+    (:func:`_named_writes`) of each verb that runs by name only. A verb in neither has no way.
+
+    The ONE rule for the note of the package read and for the pack of a shared app
+    (``skill_packs.viewer_writes``, SHARE-1c-2b)."""
+    plain = {a["uses"] for a in _plain_actions(found)}
+    writes = [v for v in verbs if v in WRITE_VERBS]
+    direct = [v for v in writes if f"object:{name}.{v}" in plain]
+    ids = {v: _named_writes(found, f"object:{name}.{v}", closed)
+           for v in writes if v not in direct}
+    return direct, {v: said for v, said in ids.items() if said}
+
+
+def _writes_said(package: _Reply, rights: dict[str, dict[str, Any]]) -> str:
+    """SHARE-1c-2a. What the note says of the writes in *rights*, by :func:`write_ways`."""
+    manifest = _package_of(package).get("manifest")
+    found = manifest.get("actions") if isinstance(manifest, dict) else None
     direct: list[str] = []
     named: list[str] = []
     for name, one in rights.items():
-        verbs = [v for v in one["verbs"] if v in WRITE_VERBS]
-        open_verbs = [v for v in verbs if f"object:{name}.{v}" in plain]
-        ids = {v: _named_writes(package, f"object:{name}.{v}", one["closed"])
-               for v in verbs if v not in open_verbs}
-        by_name = [f"{v}: {found}" for v, found in ids.items() if found]
+        open_verbs, ids = write_ways(found, name, one["verbs"], one["closed"])
+        by_name = [f"{v}: {said}" for v, said in ids.items()]
         if open_verbs:
             direct.append(f"{name} ({', '.join(open_verbs)})")
         if by_name:
@@ -6984,7 +7000,7 @@ def _add_rights(out: dict[str, Any], every: dict[str, dict[str, Any]], package: 
                                  for v in one["verbs"] if v in WRITE_VERBS}
     out["actions"] = [a for a in declared if re.match(_READ_USES, a["uses"]) or a["uses"] in opened]
     note = _RIGHTS_START + _RIGHTS_VERBS + (
-        _RIGHTS_CORE if core else _writes_said(package, rights, {a["uses"] for a in declared}))
+        _RIGHTS_CORE if core else _writes_said(package, rights))
     for kind, text in _RIGHTS_CHANGED.items():
         names = ", ".join(name for name, one in rights.items() if one["changed"] == kind)
         note += text.format(names=names) if names else ""
@@ -6997,9 +7013,10 @@ def _add_rights(out: dict[str, Any], every: dict[str, dict[str, Any]], package: 
 _VIEWER_NO_ACTION = ("This app has no plain action for {uses}, so nothing was read or changed. Only "
                      "the owner of the app can add one. Tell the member to ask the owner.")
 #: The twin for a write: an action with a ``set`` runs by its id only (:func:`_named_writes`).
-_VIEWER_NO_WRITE = ("This app has no plain action for {uses}, so nothing was read or changed. Read the "
-                    "package. When its note names an action for this change, call again with that id as "
-                    "action. Else only the owner of the app can add one.")
+_VIEWER_NO_WRITE = ("This app has no plain action for {uses}, so nothing was read or changed. When "
+                    "the rules of the skill of this app, or the note of a read of the package, name an "
+                    "action for this change, call again with that id as action. Else only the owner of "
+                    "the app can add one.")
 _VIEWER_NO_NAMED = ("This app has no action with the id {action}, so nothing was read or changed. "
                     "Read the package for its actions. Only the owner of the app can add one.")
 #: The same for each code of the door that has such a twin.
@@ -7117,7 +7134,7 @@ async def studio_record_list(
         pid, name, filter=filter, sort=sort, offset=offset, limit=limit, history_of=history_of,
         next=next, runs_of=runs_of, after_run=after_run, measures=measures, group_by=group_by,
         open_record=open_record)
-    return {**out, **ruled} if out.get("ok") else out
+    return _with_rules(out, ruled) if out.get("ok") else out
 
 
 #: Task 6645. The most characters of the rules of an app: the cap of a skill in a chat
@@ -7147,7 +7164,7 @@ async def _app_rules(pid: str, name: str, rules_read: bool) -> tuple[dict[str, A
 
     ⚠️ The model says *rules_read*, so this is no access rule. The member can open each of these
     records. A value that must reach no model takes a ``sensitivity`` (SHARE-2)."""
-    from acb_common.studio_manifest import skill_reads
+    from acb_common.studio_manifest import skill_reads, skill_rules
 
     from acb_skills.hidden_text import strip_hidden
     from acb_skills.untrusted import UntrustedFrame
@@ -7159,9 +7176,7 @@ async def _app_rules(pid: str, name: str, rules_read: bool) -> tuple[dict[str, A
     if not package.ok:
         return _record_read_fail(package), {}
     manifest = _package_of(package).get("manifest")
-    skill = manifest.get("skill") if isinstance(manifest, dict) else None
-    raw = skill.get("instructions") if isinstance(skill, dict) else None
-    text = strip_hidden(raw).strip() if isinstance(raw, str) else ""
+    text = strip_hidden(skill_rules(manifest)).strip()
     if not text:
         return None, {}
     keys = {"app_rules": UntrustedFrame.new().wrap(
@@ -7170,7 +7185,41 @@ async def _app_rules(pid: str, name: str, rules_read: bool) -> tuple[dict[str, A
     used = skill_reads(manifest)
     if used is None or name in used or rules_read:
         return None, keys
-    return _refusal(_RULES_FIRST, **keys), {}
+    return _refusal(_RULES_FIRST, rules_first=True, **keys), {}
+
+
+#: Task 6984. The keys of an answer that hold no value of a record. They come before the
+#: rules, and each other key comes after them. ``ruled_steps.step_text`` ends the details of
+#: the step after the rules, so a key that is not here never shows there.
+_NO_VALUE_KEYS = ("ok", "errors", "diff", "saved", "status", "request_id", "package_id",
+                  "object", "record_id", "file_id", "size_bytes")
+_RULES_UNREAD_NOTE = (
+    "The approved change is saved. The rules of this app could not be read, so this answer leaves "
+    "the record out. Say that it is saved, and that the member can read it in the app.")
+
+
+def _with_rules(out: dict[str, Any], ruled: dict[str, Any]) -> dict[str, Any]:
+    """The good answer *out* with the keys *ruled* of :func:`_app_rules`, before each value."""
+    if not ruled:
+        return out
+    first = {k: out[k] for k in _NO_VALUE_KEYS if k in out}
+    return {**first, **ruled, **{k: v for k, v in out.items() if k not in first}}
+
+
+async def _saved_with_rules(out: dict[str, Any], pid: str, name: str) -> dict[str, Any]:
+    """Task 6984. *out*, the answer of a write, with the rules of the app ``pid``, as a read
+    gives them. A delete, a refusal and an org off ``STUDIO_APP_INDEX_ORGS`` stay as they are.
+
+    The write is saved already, so rules that cannot be read never turn it into a failure.
+    The answer then leaves the values out."""
+    values = [k for k in ("record", "file_name") if k in out]
+    if not values or out.get("saved") is not True or not _app_index():
+        return out
+    stop, ruled = await _app_rules(pid, name, True)
+    if stop is None:
+        return _with_rules(out, ruled)
+    kept = {k: v for k, v in out.items() if k not in values and k != "note"}
+    return {**kept, "note": _RULES_UNREAD_NOTE}
 
 
 async def _read_records(pid: str, name: str, *, filter: Any, sort: Any, offset: int, limit: int,
@@ -7722,6 +7771,10 @@ _ASKED_NOTE = (
     f"In a channel with no card, the member answers in {APPROVE_WHERE}. When the member "
     "says that they answered, call the same tool again with only the request_id. Until a "
     "call says saved, never say that the change is saved.")
+#: SHARE-1c-2b. A turn with a scope leaves no pack behind (F10b-3), and the message of the
+#: card names no app. So the next turn can lack the tool of the resend.
+_ASKED_LOAD = (" When you do not hold that tool in the next turn, load the pack studio-more with "
+               "load_skill_tools first.")
 _ASKED_APPROVED_NOTE = (
     "The member approved this change, and it is not saved yet. Call the same tool again with "
     "only the request_id to save it. Until a call says saved, never say that the change is "
@@ -7942,7 +7995,17 @@ def _asked(reply: _Reply) -> dict[str, Any]:
         return _not_saved(_WRITE_SHAPE, reply)
     return _result(False, [], [], saved=False, status=202, state=state, request_id=rid,
                    expires_at=_tag(data.get("expires_at"), 40),
-                   note=_ASKED_APPROVED_NOTE if state == "approved" else _ASKED_NOTE)
+                   note=_ASKED_APPROVED_NOTE if state == "approved"
+                   else _ASKED_NOTE + (_ASKED_LOAD if _scoped_turn() else ""))
+
+
+def _scoped_turn() -> bool:
+    """SHARE-1c-2b. True when the run binding holds the scope of a turn that names an app of
+    another member (``skill_packs.APP_SCOPE_KEY``)."""
+    from acb_skills.skill_packs import APP_SCOPE_KEY
+    from acb_skills.write_artifact import artifact_context
+
+    return (artifact_context() or {}).get(APP_SCOPE_KEY) is not None
 
 
 def _resent(reply: _Reply, verb: str, rid: str) -> dict[str, Any]:
@@ -8208,7 +8271,8 @@ async def _resend_by_request(verb: str, rid: str, package_id: Any,
             return _not_saved(said, sent, _detail_code(sent)[0])
     except _Refused as exc:
         return _not_saved(str(exc))
-    return _resent(sent, verb, rid) if pdf is None else _rendered(sent, subject, pdf, rid)
+    out = _resent(sent, verb, rid) if pdf is None else _rendered(sent, subject, pdf, rid)
+    return await _saved_with_rules(out, subject, name or "")
 
 
 def _named_problem(named: dict[str, Any] | None, action: str, verb: str,
@@ -8330,7 +8394,8 @@ async def _record_write(verb: str, package_id: Any, object: Any, request_id: Any
             return _not_saved(said, reply, _detail_code(reply)[0])
     except _Refused as exc:
         return _not_saved(str(exc))
-    return _asked(reply) if rid is None else _resent(reply, verb, rid)
+    out = _asked(reply) if rid is None else _resent(reply, verb, rid)
+    return await _saved_with_rules(out, pid, name)
 
 
 @annotate(read_only=False, idempotent=False, open_world=False)

@@ -333,6 +333,7 @@ from acb_common.studio_manifest import (
     ManifestError,
     OutsideReads,
     copy_allowed,
+    core_read_problems,
     ever_exported,
     held_targets,
     manifest_hash,
@@ -2030,6 +2031,19 @@ async def list_package_actions(db: Any, member: str, *,
 #: holds (``routes/studio/packages.MAX_PACKAGES_PER_MEMBER``).
 MAX_APP_SKILLS = 100
 
+#: The live version of each package of the member that chat may read: the rows of
+#: :data:`_APP_SKILLS_SQL` and :data:`_LIVE_NAMES_SQL`.
+_LIVE_OWN_SQL = (
+    "FROM apps a JOIN app_versions v ON v.app_id = a.id AND v.version = a.live_version "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
+    "AND a.format = 'manifest' AND a.owner_email = :m AND a.status <> 'archived' "
+    "AND a.paused_at IS NULL AND a.live_version IS NOT NULL "
+)
+
+#: SHARE-1c-2b. The id and the live name of each of them, with a skill or with none.
+_LIVE_NAMES_SQL = ("SELECT a.id::text, v.manifest->>'name' " + _LIVE_OWN_SQL
+                   + "ORDER BY a.id LIMIT :lim")
+
 #: The skill of the LIVE version of each package of the member (F10b-1). The
 #: version row is the one at ``apps.live_version``, so the draft never gives a
 #: skill. A paused package, an archived package and a package with no live
@@ -2053,10 +2067,7 @@ _APP_SKILLS_SQL = (
     "ORDER BY x.n), '[]'::jsonb) "
     "FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.manifest->'actions') = 'array' "
     "THEN v.manifest->'actions' ELSE '[]'::jsonb END) WITH ORDINALITY AS x(value, n)) "
-    "FROM apps a JOIN app_versions v ON v.app_id = a.id AND v.version = a.live_version "
-    f"WHERE a.organization_id = {_BOUND_ORG} AND v.organization_id = {_BOUND_ORG} "
-    "AND a.format = 'manifest' AND a.owner_email = :m AND a.status <> 'archived' "
-    "AND a.paused_at IS NULL AND a.live_version IS NOT NULL "
+    + _LIVE_OWN_SQL +
     "AND jsonb_typeof(v.manifest->'skill') = 'object' "
     "ORDER BY a.id LIMIT :lim"
 )
@@ -2080,6 +2091,10 @@ class AppSkill:
     #: F10b-2b. Each declared action of the live manifest as ``[id, uses,
     #: has_set]``. A viewer row holds none, so its skill maps no bare id.
     actions: Any = ()
+    #: SHARE-1c-2b. Each declared action of a VIEWER row as ``{id, uses, set}``,
+    #: with the keys of its ``set`` and no value. It says which verb runs by the
+    #: id of an action only. An owner row holds none.
+    declared: Any = ()
 
 
 async def list_app_skills(db: Any, member: str) -> list[AppSkill]:
@@ -2098,6 +2113,15 @@ async def list_app_skills(db: Any, member: str) -> list[AppSkill]:
                      content_hash=str(r[2] or ""), skill=_jsonb(r[4]), objects=_jsonb(r[5]),
                      actions=_jsonb(r[6]))
             for r in rows]
+
+
+async def list_live_names(db: Any, member: str) -> list[tuple[str, str]]:
+    """The id and the live name of each package that *member* owns in the bound org
+    and that has a live version, not paused and not archived (SHARE-1c-2b). At most
+    :data:`MAX_APP_SKILLS`. ONE statement. *member* is of the run (R5)."""
+    rows = (await db.execute(text(_LIVE_NAMES_SQL), {
+        "m": _member(member), "lim": MAX_APP_SKILLS})).all()
+    return [(str(r[0]), str(r[1] or "")) for r in rows]
 
 
 def _keep_logo(manifest: dict[str, Any], stored: Mapping[str, Any], *,
@@ -2283,12 +2307,14 @@ async def _check_held(db: Any, m: str, current: Package, manifest: dict[str, Any
 
 def _view_refusals(doc: Mapping[str, Any]) -> set[tuple[str, str]]:
     """The path and the text of each refusal that a view of *doc* can get, because it reads a
-    restricted field (SHARE-2c-2)."""
+    restricted field (SHARE-2c-2), or because it names a core read in a shape that the check
+    took before BRAIN-8b-2. The page draws no row for such a view."""
     reads = field_reads(doc.get("views"), doc.get("actions"))
     levels: dict[str, dict[str, str]] = {}
     for r in reads:
         levels.setdefault(r.object, {})[r.field] = RESTRICTED
-    return {(r.path, said) for r, said in read_problems(reads, levels)}
+    return {(r.path, said) for r, said in read_problems(reads, levels)} | {
+        (e.path, e.message) for e in core_read_problems(doc)}
 
 
 def _check_publishable(doc: dict[str, Any], catalog: Mapping[str, str], package_id: str, *,

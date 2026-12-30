@@ -3382,6 +3382,17 @@ class FlagRegistry(BaseSettings):
     # The owner approves the flip (D218). Fence: tests/unit/test_home_tools.py.
     setup_chat_orgs: str = ""
 
+    # ── The company setup list (personalization.md §18.15, SH-12, task 7114) ─
+    #
+    # `setup_health_orgs` lists the organization ids whose admins read the list
+    # of what the company has not set up, and snooze an item for the company, or
+    # `*` for each one. Empty means off: `GET` and `PUT /shell/setup/company`
+    # answer 404. The one reader is `gateway.setup_company.setup_health_on`. A
+    # SIGHUP applies a change at the next call.
+    #
+    # The owner approves the flip (D218). Fence: tests/unit/test_setup_company.py.
+    setup_health_orgs: str = ""
+
     # ── Similar tasks (WS-SF SF-2, task 4308, software_factory.md §3.2) ─────
     #
     # SIMILAR_TASKS_ORGS: a comma list of organization ids, or `*` for each
@@ -4542,6 +4553,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     seamless_tools_orgs
     seat_waiting_orgs
     setup_chat_orgs
+    setup_health_orgs
     spawn_subagents_orgs
     specialists_retired_orgs
     studio_mcp_publish_orgs
