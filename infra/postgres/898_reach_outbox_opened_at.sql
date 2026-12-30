@@ -1,4 +1,4 @@
--- 892_reach_outbox_opened_at.sql
+-- 898_reach_outbox_opened_at.sql
 --
 -- WS-59 WN-9, task 7160 (`proactive_reach.md` section 13.5).
 --
