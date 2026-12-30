@@ -1253,7 +1253,7 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
     tone: "error",
     title: ends.own === "absent" ? `${w.what} may not be saved`
       // "Try again" would ask for a second change where one is stored.
-      : ends.mine.length ? `Check ${name}` : `${name} changed. Check it, then try again.`,
+      : ends.mine.length || own ? `Check ${name}` : `${name} changed. Check it, then try again.`,
     text: words(why, already || now, keptText, workMoved(w.before, left.work, fresh, ends.mine, ends.mine.length ? undefined : news), apart, gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
   } };
 }

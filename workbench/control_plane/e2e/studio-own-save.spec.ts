@@ -155,6 +155,8 @@ for (const { app, act, own, theirs } of FLOWS) {
       const [said, not] = who === "the member" ? [own, /Somebody else/] : [theirs, /You changed/];
       await expect(page.getByText(said)).toBeVisible();
       await expect(page.getByText(not)).toHaveCount(0);
+      // "Try again" would ask for a second save where one is stored.
+      await expect(page.getByText(/changed\. Check it, then try again\./)).toHaveCount(who === "the member" ? 0 : 1);
       expect(await store(page, (s) => s.writes)).toBe(1);
       expect(await store(page, (s) => (s.rows.survey_reading ?? []).length)).toBe(app === "surveys" ? 1 : 0);
     });

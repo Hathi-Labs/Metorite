@@ -933,7 +933,7 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
     tone: "error",
     title: ends.own === "absent" ? [w.what, "may not be saved"].join(" ")
       // "Try again" would ask for a second change where one is stored.
-      : ends.mine.length ? ["Check", name].join(" ") : [name, "changed. Check it, then try again."].join(" "),
+      : ends.mine.length || own ? ["Check", name].join(" ") : [name, "changed. Check it, then try again."].join(" "),
     text: words(why, already || now, kept, reportMoved(w, fresh, [...ends.mine, ...ends.unknown], ends.mine.length ? { own: [], others: true } : news), photosMoved(w, fresh, ends.clear), gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
   } };
 }
