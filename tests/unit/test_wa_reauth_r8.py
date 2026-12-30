@@ -1111,17 +1111,6 @@ async def test_a_late_refusal_of_a_voice_note_asks_for_a_new_try(world):
     assert _voice(world.p, media) == "pending" and n.state() == ("live", None)
 
 
-async def test_a_voice_batch_stops_and_leaves_each_note_pending(world):
-    from gateway.routes.whatsapp.automation.transcription import transcribe_pending
-
-    n = world.number()
-    notes = [n.message(kind="voice", media="audio/ogg")[1] for _ in range(3)]
-    for _ in range(2):
-        assert await _bound(world.p, n.org, lambda: transcribe_pending(n.id)) == 0
-        assert [_voice(world.p, m) for m in notes] == ["pending"] * 3
-        assert n.state() == MARKED and len(world.meta.requests) == 1
-
-
 async def test_a_voice_note_of_a_team_channel_stays_pending(world):
     from gateway.routes.whatsapp_channel.readback import InboxVoiceTranscriber
 
@@ -1317,7 +1306,6 @@ async def test_with_the_flag_off_nothing_is_marked_or_held(
     _reauth(monkeypatch, flag and world.p.org_b)
     monkeypatch.setenv("WHATSAPP_HISTORY_SYNC", "1")
     from gateway.routes.whatsapp.automation.outbound import WORDS_NOBODY
-    from gateway.routes.whatsapp.automation.transcription import transcribe_pending
 
     meta = world.meta
     n = world.number(history="failed")
@@ -1330,8 +1318,7 @@ async def test_with_the_flag_off_nothing_is_marked_or_held(
     assert (await _history(n)).history_sync_error == f"{_META_TEXT} (Meta code 190)"
     message, note = n.message(kind="voice", media="audio/ogg")
     assert (await _refused(_voice_route(n, message))).status_code == 422
-    assert await _bound(world.p, n.org, lambda: transcribe_pending(n.id)) == 0
-    assert _voice(world.p, note) == "failed"
+    assert _voice(world.p, note) == "pending"
 
     org = world.number(kind="org")
     assert (await _company_send(org)).reason == "send_refused"

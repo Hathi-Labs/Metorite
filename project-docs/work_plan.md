@@ -5385,7 +5385,7 @@ The owner then answered four questions in chat.
 
 1. **Three or more related changes come on ONE card**, with a tick box for each change. One change is one card. Two changes are two cards that wait together, as a stack. **Amended by D173 (2026-11-03): the two cards show as ONE card with tabs, not as a stack.**
 2. **A status colour is one of the six hues** of `statusAccent.ts`. Any other colour, such as a hex code, maps to the nearest hue. A card shows a swatch, not the code.
-3. **The critical-chain buffer and the finish line are tasks**: a "Project buffer" task and a "Finish" milestone. No schema change. Project fields and a buffer chart may follow later, by a new decision.
+3. **The critical-chain buffer and the finish line are tasks**: a "Project buffer" task and a "Finish" milestone. ⚠️ *Amended by D285 (2026-12-29): the finish is a milestone, a task of the Epic type.* No schema change. Project fields and a buffer chart may follow later, by a new decision.
 4. **An eval for this work costs at most USD 0.50** unless the owner agrees to more.
 
 Fence: named per slice in `project_planning.md` §10. Advisory until each slice builds.
@@ -5985,6 +5985,8 @@ The owner accepted the recommendation of the plan audit session on 2026-11-08, i
 Fence: none new. Names in this record resolve under `tests/unit/test_doc_names_resolve.py`. The rules stay advisory until WM-5, SW-21 and WM-2 build their tests (R7).
 
 ⚠️ *Amended by D240 (2026-11-30): a Goal may hold measures, have a period and belong to a team. Point 2 still refuses a check-in record.*
+
+⚠️ *Points 2 and 3 amended by D285 (2026-12-29): a member sees Goal, Milestone and Task, and a milestone is for each project.*
 
 ### D200 — A small, low-risk screen change merges after the captures, and the owner reviews it afterwards (2026-11-08)
 
@@ -7661,6 +7663,29 @@ The owner asked for it in chat on 2026-12-29. Owning spec: `specs/proactive_agen
 4. **The quote comes first.** It waits for task 7089 and not for the company model. The RFQ and the purchase order wait for their app and for ONT-4d.
 
 **Fence.** Advisory until PW-4 builds `test_document_offers.py`. **Re-check this number at merge.**
+
+### D285 — People see one word for a group of tasks, Milestone, and never "epic". A name is enough, the date is optional, and Mira sets it up. It amends D199.2, D199.3 and D168.3 (DECIDED, owner, 2026-12-29)
+
+D285 (2026-12-29, owner, in chat and on task 7166). Owning spec: **`specs/project_management_app.md` §13.10**. Board: epic 7172.
+
+```text
+"I might want to group multiple tasks into one particular milestone or epic that needs to be executed on and met."
+"In my opinion, we can probably drop the terminology of epics and just call it milestones."
+"Yes, use only milestones, and update the mock first"
+```
+
+The owner approved the clickable mock with one word on 2026-12-29, on the task. It sets five rules.
+
+1. **The words.** A milestone is a result that needs several tasks, usually by a date. This amends D199.2: a member sees Goal, Milestone and Task. "Epic" stays in code, specs and agent text, as "Slice" does.
+2. **A milestone is the Epic-type task that exists.** Its date is the due date of that task. No new table, column or object exists. Existing epics become milestones, and keep their tasks, outcome and checks. One date for several milestones is not possible.
+3. **Milestones are for each project.** They no longer stay inside the Plan-driven preset (D199.3). The finish line of D168.3 is a milestone, and the project buffer stays a task.
+4. **A name is enough.** The date, the outcome, the tasks and the 0 to 7 checks are optional. No task needs a milestone, and capture never asks for one (D274). The server computes the state from the dates and the checks, and nobody sets it.
+5. **One door.** The app and Mira make a plan through one server call, all or nothing. Mira asks two questions at most and shows one card. One press makes it all, except when the plan gives a person new access. So the plan card is the consent for a project that exists, and the second confirm card goes there. A milestone may hold the tasks of a plan, and a phase still makes no parent task.
+
+**What does not change.** One task store (D52). A milestone sits inside no milestone (D195). One milestone serves one Goal (D199.6). Phase gates stay with LP-7 (D197). A typed "yes" never approves (D234). The assign rule of a project decides who may add a person (D-OP-18).
+
+Fence: `tests/unit/test_projects_plan_apply_r8.py` (new, EM-2) and `tests/unit/test_milestone_state_r8.py` (new, EM-6). Advisory until those slices build. **Re-check this number at merge.**
+
 ### D287 — Quotes and invoices move from Odoo to Metorite, one step at a time (DECIDED, owner, 2026-12-29)
 
 Asked and answered in chat on 2026-12-29. Task 7188. Plan: `research/odoo_sales_2026-12.md`. Owning specs: `specs/crm_complete.md` §16 and `specs/crm_connectors.md` §9.
@@ -7671,6 +7696,25 @@ Asked and answered in chat on 2026-12-29. Task 7188. Plan: `research/odoo_sales_
 4. **Not decided.** The accounts, the GST returns, the e-invoice number and the stock. `specs/operations_apps.md` still says no statutory accounting and no filing.
 
 **Fence.** Advisory until ODO-3 builds the switch and its test. `tests/unit/test_decision_ids.py` fails when two D287 entries merge. **Re-check this number at merge.**
+
+### D288 — Every change to a project or a task is saved for one year, and it survives a delete (DECIDED, owner, 2026-12-29)
+
+Asked and approved in chat on 2026-12-29. Task 7162. Owning spec: `specs/project_management_app.md` §3.8a.
+
+```text
+"we should log who created the project, made changes to the project, etc., as well as the individual tasks in the project"
+"This log has to be saved somewhere for us to later debug how projets/tasks was saved"
+"approve the change log plan"
+```
+
+1. **The database saves it.** Triggers write who, when, through what, and the values before and after. So an import, a background job and a direct fix are saved too.
+2. **One year.** Each entry stays for one year, with the text of a deleted task. Then a daily job deletes it.
+3. **Admins look up deleted shared work.** An admin of the organization finds a deleted project or task of a shared project, and who deleted it.
+4. **Private work stays hidden from admins.** The log saves private tasks too. No admin and no other member ever sees them. Only a person who runs the database can.
+
+**What does not change.** `pm_activities` stays the one feed that members read. D63 and D-OP-15 stand. The log restores nothing. D64.5 stands: no staff role and no page of the Operator Console reads the log. Point 4 covers a person with the database login only.
+
+**Fence.** §3.8a.12 names the test of each slice, and each one is advisory until its slice builds. `tests/unit/test_decision_ids.py` fails when two D288 entries merge. **Re-check this number at merge.** On 2026-12-29 the open pull requests held D281 to D287 (5358, 5345, 5385, 5391 and 5388).
 
 ## 4. Single-owner registry (who owns duplicated work)
 
@@ -8401,7 +8445,7 @@ raises after the Zoho call leaves the native row dirty. `pending_action_for`
 (`routes/crm/broker_handlers.py`) sees only `pending` rows, so the next sync
 offers a new card. A second approve then creates the record again. Close this
 before the flip · `AGENT_PERMISSION_MODE=
-enforce`, `MEM0_ENABLED`, `GRAPHITI_ENABLED`, `WHATSAPP_ENRICHMENT`,
+enforce`, `MEM0_ENABLED`, `GRAPHITI_ENABLED`,
 `SKILLS_FAIL_CLOSED` — the WS-23 fail-closed default-profile flip; review
 `skills_scope_out.md` §3 dynamic-agent rows first · `SKILLS_INDEX_ONLY` —
 the WS-23-successor skills-index flip: every agent's prompt becomes a

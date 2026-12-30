@@ -1388,7 +1388,12 @@ function ProjectsWorkspace() {
   /** WS-39 EM-3 — a new number makes the open card read again. */
   const [planNonce, setPlanNonce] = useState(0);
   /** WS-39 EM-3 — the New milestone dialog, and "Put in a milestone". */
-  const [newMilestone, setNewMilestone] = useState<{ projectId: string; initial: ExistingTask[] } | null>(null);
+  const [newMilestone, setNewMilestone] = useState<{
+    projectId: string;
+    initial: ExistingTask[];
+    /** "New milestone from these" keeps the row that the focus goes back to. */
+    from?: ReturnTo | null;
+  } | null>(null);
   const [puttingTasks, setPuttingTasks] = useState<PutTask[] | null>(null);
   /** The row or card that the focus goes back to after that dialog. */
   const putFrom = useRef<ReturnTo | null>(null);
@@ -6724,7 +6729,10 @@ function ProjectsWorkspace() {
           projectId={newMilestone.projectId}
           initial={newMilestone.initial}
           phone={isMobile}
-          onClose={() => setNewMilestone(null)}
+          onClose={() => {
+            setNewMilestone(null);
+            if (newMilestone.from) returnFocus(newMilestone.from);
+          }}
           onCreated={() => {
             setPicked(new Set());
             planChanged();
@@ -6747,7 +6755,7 @@ function ProjectsWorkspace() {
           onUndone={planChanged}
           onNew={(projectId, initial) => {
             setPuttingTasks(null);
-            setNewMilestone({ projectId, initial });
+            setNewMilestone({ projectId, initial, from: putFrom.current });
           }}
         />
       ) : null}

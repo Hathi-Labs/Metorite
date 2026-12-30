@@ -293,6 +293,9 @@ function Milestone({
   const found = tasks.data?.rows ?? [];
   const rows = found.filter((task) => !task.archived_at);
   const total = (tasks.data?.total ?? 0) - (found.length - rows.length);
+  // The read holds one page. In an archived project the rest can hold tasks
+  // that a person archived, so there the card claims no total.
+  const cut = (tasks.data?.total ?? 0) > found.length;
   // With no lanes the app does not know which task is done, so no tick works.
   const lanesKnown = Boolean(lanes.data);
   const lane = new Map((lanes.data?.rows ?? []).map((s) => [s.id, s.category]));
@@ -359,13 +362,15 @@ function Milestone({
             onRetry={lanes.refresh}
           />
         ) : null}
-        {total > rows.length ? (
+        {cut ? (
           <p className="px-3 py-2 text-xs text-muted-foreground" data-more-tasks="">
-            Showing {rows.length} of {total} tasks. Open the milestone to see the others.
+            {archived
+              ? "There can be more tasks. Open the milestone to see them."
+              : `Showing ${rows.length} of ${total} tasks. Open the milestone to see the others.`}
           </p>
         ) : null}
         {readOnly ? (
-          rows.length === 0 && tasks.data ? (
+          rows.length === 0 && tasks.data && !cut ? (
             <p className="px-3 py-2 text-xs text-muted-foreground">No tasks.</p>
           ) : null
         ) : (

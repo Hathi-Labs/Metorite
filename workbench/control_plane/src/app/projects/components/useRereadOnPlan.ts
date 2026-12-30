@@ -18,15 +18,19 @@ export function useRereadOnPlan<T>(
 ): void {
   const readAt = useRef(reread);
   const shown = useShownTask(taskId);
+  const asked = useRef(0);
   useEffect(() => {
     if (readAt.current === reread) return;
     readAt.current = reread;
+    // A newer read wins. The one before it is late from now on.
+    const at = ++asked.current;
+    const takes = () => at === asked.current && shown(taskId);
     void load(taskId).then(
       (fresh) => {
-        if (shown(taskId)) onRead(fresh);
+        if (takes()) onRead(fresh);
       },
       (err: Error) => {
-        if (shown(taskId)) onError(String(err.message));
+        if (takes()) onError(String(err.message));
       },
     );
     // Only a new `reread` asks. The other values are the ones of that moment.

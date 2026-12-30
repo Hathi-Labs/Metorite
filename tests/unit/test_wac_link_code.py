@@ -326,6 +326,7 @@ def test_the_get_reads_only_the_session_member_in_the_bound_org(
         "organization_id": ORG_A, "organization_name": "Fracktal",
         "status": "active", "linked_at": datetime(2026, 10, 9, tzinfo=UTC),
         "is_current": True, "code_expires_at": None, "wa_id": "919990000001",
+        "nudges": True,
     }]
     res = _client().get("/me/whatsapp-link")
 
@@ -337,6 +338,7 @@ def test_the_get_reads_only_the_session_member_in_the_bound_org(
         "organization_id": ORG_A, "organization_name": "Fracktal",
         "status": "active", "linked_at": "2026-10-09T00:00:00+00:00",
         "is_current": True, "expires_at": None, "phone_hint": "0001",
+        "nudges": True,
     }]
     (sql, params), = channel.calls
     assert params == {"org": ORG_A, "email": "alice@fracktal.in"}
@@ -354,6 +356,47 @@ def test_the_gateway_app_serves_both_routes() -> None:
               for m in (r.methods or ())}
     assert ("GET", "/me/whatsapp-link") in served
     assert ("POST", "/me/whatsapp-link/code") in served
+    assert ("PUT", "/me/whatsapp-link/nudges") in served
+
+
+# ── WN-1: the yes and the no of the app ─────────────────────────────────────
+
+@pytest.fixture()
+def said(channel: _FakeDb, monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    from gateway.reach import consent
+
+    out: list[tuple[Any, ...]] = []
+
+    async def member_says(org: str, member: str, yes: bool) -> consent.Changed:
+        out.append((org, member, yes))
+        return consent.Changed(1, yes)
+
+    monkeypatch.setattr(consent, "member_says", member_says)
+    return out
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_nudges_come_from_the_session_and_the_bound_org(said, yes: bool) -> None:
+    res = _client().put(f"/me/whatsapp-link/nudges?organization_id={ORG_B}",
+                        json={"nudges": yes})
+    assert res.status_code == 200 and res.json() == {"nudges": yes}
+    assert said == [(ORG_A, "alice@fracktal.in", yes)]
+
+
+@pytest.mark.parametrize("body", [
+    {}, {"nudges": "true"}, {"nudges": 1}, {"nudges": None},
+    {"nudges": True, "member_email": "eve@x.test"},
+    {"nudges": True, "organization_id": ORG_B},
+])
+def test_nudges_refuse_any_other_body(said, body: dict[str, Any]) -> None:
+    assert _client().put("/me/whatsapp-link/nudges", json=body).status_code == 422
+    assert said == []
+
+
+def test_nudges_are_dark_with_the_channel_off(said, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "whatsapp_assistant_enabled", False)
+    res = _client().put("/me/whatsapp-link/nudges", json={"nudges": True})
+    assert res.status_code in (403, 404) and said == []
 
 
 def test_the_module_reads_no_setting_itself() -> None:

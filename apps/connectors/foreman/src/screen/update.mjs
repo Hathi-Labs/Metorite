@@ -11,8 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { findProgram, launchable } from '../resolve.mjs';
 import { fromInstaller } from '../setup.mjs';
 import { homeDir, writeFileAtomic } from '../store.mjs';
-import { ownScreen } from './server.mjs';
-import { spawnScreen, stopScreen } from './desktop.mjs';
+import { spawnScreen, staysText, stopScreen } from './desktop.mjs';
 
 const sourceFile = () => path.join(homeDir(), 'update-source');
 
@@ -42,13 +41,12 @@ export async function updateCommand(values, out) {
       const packed = JSON.parse(npm(['pack', '--json', '--pack-destination', tmp], source));
       tgz = path.join(tmp, packed[0].filename);
     }
-    const wasUp = Boolean(await ownScreen());
-    if (wasUp) await stopScreen();
+    const wasUp = await stopScreen();
     try {
       npm(['install', '-g', '--no-audit', '--no-fund', tgz], tmp);
       writeFileAtomic(sourceFile(), source + '\n');
     } finally { if (wasUp) spawnScreen(); } // the screen comes back also when the install fails
-    out({ updated: true, from: source, screenRestarted: wasUp }, `Foreman is updated from ${source}.${wasUp ? ' The screen starts again.' : ''}`);
+    out({ updated: true, from: source, screenRestarted: wasUp === true, screenBusy: wasUp === null }, `Foreman is updated from ${source}.${wasUp ? ' The screen starts again.' : wasUp === null ? `\n${staysText()}` : ''}`);
     return 0;
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
