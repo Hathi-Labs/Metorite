@@ -741,7 +741,7 @@ def test_r8_a_new_fire_is_never_cut_by_old_unconfirmed_cards(world, monkeypatch)
     from tests.unit._projects_fakes import member_user
 
     old = [_seed(world, ALICE, _utc(1, 9) + timedelta(minutes=n), title=f"Old {n}",
-                 state="unconfirmed", cycles=2) for n in range(feed.PER_APP + 1)]
+                 state="unconfirmed", cycles=2) for n in range(feed.per_app() + 1)]
     new = _seed(world, ALICE, _utc(10, 15), title="Get a haircut")
     _ticks(world, _utc(10, 15))
     assert _events(world, new) == ["fired"]
@@ -757,7 +757,7 @@ def test_r8_a_new_fire_is_never_cut_by_old_unconfirmed_cards(world, monkeypatch)
 
     found = asyncio.run(go())
     shown = [s.entity["id"] for s in found.signals()]
-    assert shown[0] == new and len(shown) == feed.PER_APP
+    assert shown[0] == new and len(shown) == feed.per_app()
     assert found.capped is True
     assert {s.kind for s in found.signals()} == {"reminder_due", "reminder_unconfirmed"}
     assert set(shown[1:]) <= set(old)
