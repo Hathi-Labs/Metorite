@@ -273,7 +273,7 @@
       "needs": [
         "@tiptap/react"
       ],
-      "use": "import StarterKit from \"@tiptap/starter-kit\". No tables, images or outside links. Deps [id] per record. Selector: e?.schema ? e.getText() : \"\"."
+      "use": "import StarterKit from \"@tiptap/starter-kit\". No tables, images or outside links. Deps [id] per record. Set text state in onCreate and onUpdate."
     }
   ],
   "dark_vendors": [

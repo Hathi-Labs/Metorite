@@ -288,6 +288,16 @@ describe.each([
   });
 });
 
+describe("each block handle of the app", () => {
+  it("ends its drag, so no dragged block waits for the next drop", () => {
+    const handles = sources().filter((f) => f.endsWith(".tsx") && readFileSync(path.join(SRC, f), "utf8").includes("<DragHandle "));
+    expect(handles).toEqual(["app/knowledge/components/editor/KnowledgeEditor.tsx"]);
+    for (const file of handles) {
+      expect(readFileSync(path.join(SRC, file), "utf8")).toMatch(/<DragHandle [^\n]*onElementDragEnd=\{\(\) => endHandleDrag\(/);
+    }
+  });
+});
+
 describe("each editor of the app", () => {
   it("is one of the three that this file walks, and adds the guard", () => {
     const makers = sources().filter((f) => /useEditor\(|new Editor\(/.test(readFileSync(path.join(SRC, f), "utf8")));

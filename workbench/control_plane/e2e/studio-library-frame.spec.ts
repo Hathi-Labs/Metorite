@@ -219,6 +219,15 @@ const EDITOR = lines(
   'const link = { type: "link", attrs: { href: "javascript:window.__x=1" } };',
   'const BAD_LINK = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "bad link", marks: [link] }] }] };',
   "",
+  "// The hint: a text count over a record switch, with no selector.",
+  "function Count() {",
+  "  const [id, setId] = useState(1);",
+  '  const [text, setText] = useState("");',
+  "  const read = ({ editor }) => setText(editor.getText());",
+  '  const editor = useEditor({ extensions: [StarterKit], content: id === 1 ? "<p>one</p>" : "<p>second record</p>", onCreate: read, onUpdate: read }, [id]);',
+  '  return <div data-switch=""><Button onClick={() => setId(2)}>Next record</Button><output data-text={text}></output><EditorContent editor={editor} /></div>;',
+  "}",
+  "",
   "export default function Note({ door }) {",
   '  const editor = useEditor({ extensions: [StarterKit.configure({ link: { openOnClick: false } })], content: "<p>Start</p>" });',
   "  const [doc, setDoc] = useState(null);",
@@ -251,6 +260,7 @@ const EDITOR = lines(
   '      <div data-edit="" className="rounded border border-border bg-card p-2"><EditorContent editor={editor} /></div>',
   "      {doc && <Saved doc={doc} />}",
   '      <output data-rows={rows} data-refused={refused}></output>',
+  "      <Count />",
   '      <p data-count="">{editor ? (editor.isEmpty ? "empty" : editor.getText().length) : 0}</p>',
   '      <div data-bad=""><Saved doc={BAD_LIST} /><Saved doc={BAD_LINK} /></div>',
   "    </div>",
@@ -286,6 +296,11 @@ const CASES: [string, Record<string, string>, Act][] = [
     EDITOR,
     async (_page, frame) => {
       // Saved text that does not load: the editor says so, it is read-only, and it shows none of the text.
+      // A record switch: the value is right with nothing typed.
+      const counted = frame.locator("[data-switch]");
+      await expect(counted.locator("output")).toHaveAttribute("data-text", "one");
+      await counted.getByRole("button").click();
+      await expect(counted.locator("output")).toHaveAttribute("data-text", "second record");
       const bad = frame.locator("[data-bad]");
       await expect(bad).toContainText("bad link");
       const stopped = bad.locator(".ProseMirror[data-cc-locked]");
