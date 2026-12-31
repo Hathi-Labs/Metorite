@@ -655,9 +655,11 @@ async def test_a_stopped_file_save_frees_its_turn(
     """A save that fails, and one that is cancelled, leave no lock."""
     _, req = _file_save(monkeypatch)
     assert await _status(req) == 502
+    held: list[asyncio.Lock] = []  # a strong ref, or the weak dict drops it
 
     async def _hangs() -> None:
         async with drafting._file_turn(LOCAL_DRAFT_ID, by=time.monotonic() + 5):
+            held.extend(drafting._FILE_TURNS.values())
             await asyncio.sleep(30)
 
     task = asyncio.create_task(_hangs())
@@ -665,7 +667,20 @@ async def test_a_stopped_file_save_frees_its_turn(
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+    assert held and not any(lock.locked() for lock in held)
     assert await _status(req) == 502
+
+
+async def test_a_save_with_no_file_takes_no_file_turn(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """An autosave goes to the provider while a file save holds its turn."""
+    client, req = _file_save(monkeypatch)
+    client.patch.side_effect = RuntimeError("reached the provider")
+    monkeypatch.setattr(drafting, "FILE_WRITE_ROOM_S", drafting.SAVE_MAX_S - 0.2)
+    req = req.model_copy(update={"attachments": None})
+    async with drafting._file_turn(LOCAL_DRAFT_ID, by=time.monotonic() + 5):
+        with pytest.raises(RuntimeError, match="reached the provider"):
+            await drafting.upsert_draft(req, user=_ME)
 
 
 async def test_the_signed_send_adds_no_file(
