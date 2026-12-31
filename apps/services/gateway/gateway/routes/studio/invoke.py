@@ -5465,14 +5465,7 @@ async def _run_connection_read(request: Request, user: UserContext, pid: str, ac
     first_uses = out.uses
     ref = parse_uses(str(out.uses or ""))
     if out.refusal is not None:
-        # The first check, a click or a form view refused the call. The gate of
-        # I1a speaks of the app, so an account that waits gets the same sentence
-        # with the gate on and off.
-        unmet = out.unmet
-        if (out.refusal == NEEDS_CONNECTION and unmet is not None and unmet.provider
-                and unmet.reason == _resolve.REASON_ORG_APPROVAL):
-            _account_unmet(out, unmet.provider, changed=False)
-        return
+        return  # the first check, a click or a form view refused the call
     if ref is None or not connection_read.is_person(user, direct):
         out.refusal = SOURCE_NOT_OPEN
         return
@@ -6907,6 +6900,14 @@ async def _connection_call(request: Request, user: UserContext, pid: str, action
     (``connection_read.MARKER``) and whose action names another source now is
     refused, and it runs nothing."""
     if ref is None:
+        # The gate of I1a stops the call before it reads the action, and it
+        # speaks of the app. An account that waits gets the sentence of a read.
+        unmet = out.unmet
+        if (out.refusal == NEEDS_CONNECTION and unmet is not None and unmet.provider
+                and unmet.reason == _resolve.REASON_ORG_APPROVAL
+                and connection_read.asks_connection(request.query_params)
+                and connection_reads_on(user.organization_id)):
+            _account_unmet(out, unmet.provider, changed=False)
         return False
     if ref.source != "mcp":
         other = connection_read.asks_connection(request.query_params)

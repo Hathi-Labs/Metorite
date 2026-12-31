@@ -489,7 +489,7 @@ describe("the accounts that an app reads with (CONN-2)", () => {
     expect(confirmCopy("reject", { ...base, accounts: [need("new")] }).title).toBe("Reject this version?");
   });
   it("tells a sign-in from a key, and two accounts of one person apart", () => {
-    expect(accountLine(acc("1", "ada@x.io", "key"))).toContain("A key that ada@x.io added");
+    expect(accountLine(acc("1", "ada@x.io", "key"))).toContain("A shared connection that ada@x.io added");
     const all = [acc("aaaa"), acc("bbbb")];
     expect(new Set(all.map((a) => accountName(a, all))).size).toBe(2);
     expect(accountName(all[0], [all[0]])).toBe("ada@x.io, own sign-in");

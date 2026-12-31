@@ -580,13 +580,13 @@ export function accountLine(a: AccountChoice): string {
   const who = clip(a.connected_by) || "a member";
   return a.sign_in === "account"
     ? `The account of ${who}. The app sees what that person sees there.`
-    : `A key that ${who} added. The app sees what that key can read.`;
+    : `A shared connection that ${who} added. The app sees what it can read there.`;
 }
 
 /** The short name of one account in the list. Two accounts of one person get the end of their id. */
 export function accountName(a: AccountChoice, all: readonly AccountChoice[]): string {
   const base = (x: AccountChoice) =>
-    `${clip(x.connected_by) || "A member"}, ${x.sign_in === "account" ? "own sign-in" : "a key"}`;
+    `${clip(x.connected_by) || "A member"}, ${x.sign_in === "account" ? "own sign-in" : "shared connection"}`;
   const twin = all.some((x) => x.connection_id !== a.connection_id && base(x) === base(a));
   return twin ? `${base(a)} (${a.connection_id.slice(-4)})` : base(a);
 }
