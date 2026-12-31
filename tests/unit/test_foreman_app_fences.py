@@ -97,6 +97,17 @@ def test_the_app_starts_itself_again_only_with_no_window_and_no_dialog() -> None
     assert ".ending.store(true" in leave.split("app.exit(0)")[0]
 
 
+def test_only_a_press_of_a_person_says_open() -> None:
+    # After a stop of the screen, "open" starts it again and "start" does not. An install can write the files at that time.
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    press = main[main.index("fn open(") : main.index("fn browser(")]
+    assert re.findall(r'say\("(\w+)"\)', press) == ["open"]
+    assert re.findall(r'say\("(open|start)"\)', main) == ["open", "start", "start"]
+    follow = (ROOT / "apps/connectors/foreman/src/screen/follow.mjs").read_text(encoding="utf-8")
+    for word in ("open", "start", "pause", "resume", "quit"):
+        assert f"word === '{word}'" in follow, word
+
+
 def test_a_new_window_never_asks() -> None:
     main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
     body = main[main.index(".on_new_window(") : main.index("NewWindowResponse::Deny")]

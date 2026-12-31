@@ -2653,7 +2653,7 @@ Not in APP-3a: a list of projects to choose from, the sign-in of Claude Code, th
 
 - The X closes the window and ends its browser, so a hidden app needs little memory. The tray icon stays. One time after each start, a notice says that Foreman still runs.
 - Minimize sends the window to the taskbar, as with each other program.
-- The service, the app and a command can start the screen at the same moment. The app waits for a screen that answers and did not save its file yet, and for a busy one. It shows an error only after that. When an install or an uninstall stops the screen in that time, the app starts no screen.
+- The service, the app and a command can start the screen at the same moment. The app waits for a screen that answers and did not save its file yet, and for a busy one. It shows an error only after that. When an install or an uninstall stops the screen after the app started, the app opens no screen by itself. It says that the screen was stopped. A later press of a person on Open starts the screen again, and so does the app five minutes after the stop.
 - The engine saves a pause and a Quit at once, also while it waits for the screen.
 - The tray icon has four states: ready, needs you, a problem, and paused. Its menu holds Open Foreman, Pause new agents and Quit Foreman.
 - Quit asks first, and the first button is Cancel, so Enter changes nothing. Quit ends the app and the watcher starts no new agent. The agents that work go on to their end. The app ends only after the engine confirms the pause. If it does not, a dialog says so. The small local server of the screen goes on, and it starts no agent.

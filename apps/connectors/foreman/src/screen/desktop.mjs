@@ -185,12 +185,14 @@ const START_WAIT_MS = 30000;
 const OTHER_MS = 5000;
 
 /** `foreman open`: make sure that the server runs, then show the page. */
-/** @param {{show?:boolean,app?:boolean}} [o] `app` asks for an app window (the desktop entry does). Plain `foreman open` uses the default browser. */
-export async function openScreen({ show = true, app = false } = {}) {
-  const before = stoppedAt();
+/**
+ * @param {{show?:boolean,app?:boolean,before?:number|null}} [o] `app` asks for an app window (the desktop entry does). Plain
+ * `foreman open` uses the default browser. `before` is the last stop that the asker knew: after a newer one, this starts nothing.
+ */
+export async function openScreen({ show = true, app = false, before = stoppedAt() } = {}) {
   let up = await ownScreen();
   if (!up) {
-    // An install, an update or `foreman uninstall` stopped the screen after this began. The files can change now, so this starts
+    // An install, an update or `foreman uninstall` stopped the screen after the person or the app asked. The files can change now, so this starts
     // nothing. An update starts its own screen, and that one gets time too.
     const stopped = () => { const t = stoppedAt(); return t !== null && t !== before; };
     // The service, the app or a command can start the screen at the same moment, and a busy screen answers late. So an
@@ -227,9 +229,9 @@ export async function openScreen({ show = true, app = false } = {}) {
   return { url: url(), pid: up.pid };
 }
 
-/** A one-time code of the screen, for the app. It starts the screen when none runs, and it waits for a busy one. @returns {Promise<string|null>} */
-export async function openCode() {
-  await openScreen({ show: false });
+/** A one-time code of the screen, for the app. It starts the screen when none runs, and it waits for a busy one. @param {number|null} [before] as in `openScreen` @returns {Promise<string|null>} */
+export async function openCode(before) {
+  await openScreen({ show: false, before });
   const f = savedScreen();
   return (f && await launchCode(f, BUSY_MS)) || null;
 }

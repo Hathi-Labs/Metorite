@@ -248,7 +248,7 @@ fn heard(app: &AppHandle, said: Said) {
             let old = s.screen.swap(screen, Ordering::SeqCst);
             if screen != 0 && screen != old && app.get_webview_window(WINDOW).is_some() {
                 s.wanted.store(true, Ordering::SeqCst);
-                s.engine.say("open");
+                s.engine.say("start");
             }
             s.paused.store(paused, Ordering::SeqCst);
             let _ = s.pause.set_text(if paused { "Take new agents" } else { "Pause new agents" });
@@ -290,7 +290,7 @@ fn follow(app: AppHandle, place: Place) {
         let first = AtomicBool::new(true);
         let r = s.engine.run(&place, |said| {
             if first.swap(false, Ordering::SeqCst) && s.wanted.load(Ordering::SeqCst) && !matches!(said, Said::Open(_)) {
-                s.engine.say("open");
+                s.engine.say("start"); // the app asks, and no person: an install can have stopped the screen since
             }
             heard(&app, said);
         });

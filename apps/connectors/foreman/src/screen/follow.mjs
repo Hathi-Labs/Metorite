@@ -5,7 +5,8 @@
  * The app starts it as a child. It writes one JSON line for each change of the tray. In an installed Foreman with no open
  * trial, the line holds `app`, the version of this program: an older app then starts itself again (§22.5 U26). With no
  * key for an update, no line holds it. It writes nothing else, and it reads one word in each line:
- *   open    answer with an address that opens the screen one time
+ *   open    a person asks: answer with an address that opens the screen one time
+ *   start   the same, but the app asks by itself: after a stop since the start of this program, it starts no screen
  *   pause   start no new agent here
  *   resume  take new agents again
  *   quit    the app ends: start no new agent until the app opens again, say so, then end
@@ -16,7 +17,7 @@
 import readline from 'node:readline';
 import { openCode, stopScreen } from './desktop.mjs';
 import { url } from './guard.mjs';
-import { readTray, savedScreen, screenRests, visit } from './server.mjs';
+import { readTray, savedScreen, screenRests, stoppedAt, visit } from './server.mjs';
 import { fileURLToPath } from 'node:url';
 import { FOREMAN_VERSION } from '../forge.mjs';
 import { pinnedKeys } from '../selfupdate/get.mjs';
@@ -51,23 +52,26 @@ export async function follow({ input = process.stdin, write = (l) => { process.s
   let renewed = false;
   let ended = false;
   let first = true;
+  /** The last stop of the screen that was there when the app started this. A newer one can be an install that writes the files now. */
+  let began = stoppedAt();
   const say = (o) => write(JSON.stringify(o));
-  const enter = async () => { const c = await openCode(); cookie = c ? await visit(c) : null; return cookie ? readTray(cookie) : null; };
+  const enter = async (/** @type {number|null} */ before) => { const c = await openCode(before); cookie = c ? await visit(c) : null; return cookie ? readTray(cookie) : null; };
 
-  /** @returns {Promise<any>} The words of the tray, or the line that says why there are none. */
-  const ask = async () => {
+  /** @param {number|null} before the last stop when this look began @returns {Promise<any>} The words of the tray, or the line that says why there are none. */
+  const ask = async (before) => {
     let r = cookie ? await readTray(cookie) : null;
     if (!r || r.status === 403) {
       cookie = null;
-      // A command stopped the screen, and an update can write the files now. The app start and the word `open` still start it.
+      // A command stopped the screen, and an update can write the files now. The app start and a press of a person still start it.
       if (!first && !savedScreen() && screenRests()) return 'The Foreman screen was stopped. It starts again soon';
-      r = await enter();
+      r = await enter(before);
     }
     // The screen of an older Foreman still runs after an update. It does not know this question, so a new one takes its place, one time.
     if (r && r.status === 404 && !renewed) {
       if (await stopScreen() !== true) return 'An older Foreman screen still runs';
       renewed = true;
-      r = await enter();
+      began = stoppedAt(); // that stop was our own
+      r = await enter(began);
     }
     return r && r.status === 200 && r.json ? r.json : 'The Foreman screen gives no answer';
   };
@@ -76,7 +80,7 @@ export async function follow({ input = process.stdin, write = (l) => { process.s
     if (ended) return;
     if (!first && old()) { lines.close(); return; } // the app starts this command again, from the new folder
     let t;
-    try { t = await ask(); } catch (e) { cookie = null; t = /^Another program/.test(String(e && /** @type {any} */ (e).message)) ? 'Another program uses the address of Foreman' : 'The Foreman screen gives no answer'; }
+    try { t = await ask(first ? began : stoppedAt()); } catch (e) { cookie = null; t = /^Another program/.test(String(e && /** @type {any} */ (e).message)) ? 'Another program uses the address of Foreman' : 'The Foreman screen gives no answer'; }
     first = false;
     if (ended) return;
     // `screen` changes when a new screen runs. The open window then needs a new address.
@@ -96,10 +100,10 @@ export async function follow({ input = process.stdin, write = (l) => { process.s
   let waits = false;
   const timer = setInterval(() => { if (waits) return; waits = true; then(look).then(() => { waits = false; }); }, everyMs);
 
-  const open = async () => {
+  const open = async (/** @type {number|null} */ before) => {
     if (ended) return;
     let answer;
-    try { const c = await openCode(); if (!c) throw new Error('The screen gave no code.'); answer = { url: `${url()}?c=${c}` }; }
+    try { const c = await openCode(before); if (!c) throw new Error('The screen gave no code.'); answer = { url: `${url()}?c=${c}` }; }
     catch (e) { answer = { error: String(e && /** @type {any} */ (e).message) }; }
     if (!ended) say({ type: 'open', ...answer });
   };
@@ -114,7 +118,8 @@ export async function follow({ input = process.stdin, write = (l) => { process.s
     const word = l.trim();
     try { save(word); } catch { /* the disk: Quit gives no answer, and the app says so */ }
     if (word === 'quit') break;
-    if (word === 'open') then(open); else if (word === 'pause' || word === 'resume') then(look);
+    // A press counts from its own moment, so it starts the screen again after a stop. The app itself counts from its start.
+    if (word === 'open') { const at = stoppedAt(); then(() => open(at)); } else if (word === 'start') then(() => open(began)); else if (word === 'pause' || word === 'resume') then(look);
   }
   ended = true;
   clearInterval(timer);

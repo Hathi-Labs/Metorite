@@ -146,6 +146,47 @@ for (const [name, how] of Object.entries({
     ch.kill(); server.closeAllConnections(); server.close(); sb.cleanup(); }
 });
 
+/** The app starts while the screen answers and has no file yet. Then an install stops that screen, and `body` goes on. */
+const stopped = (name, body) => test(name, { timeout: 90000 }, async () => {
+  const sb = sandbox(); let asked = 0; const file = path.join(sb.home, 'screen.json');
+  const server = http.createServer((q, res) => { asked += 1; res.end('{"foreman":true}'); });
+  await new Promise((r) => { server.listen(0, '127.0.0.1', () => r(undefined)); });
+  const { port } = /** @type {any} */ (server.address());
+  const a = app(sb, port);
+  const stop = async () => {
+    await until(() => asked, 20000);
+    fs.writeFileSync(path.join(sb.home, 'screen-stopped.json'), JSON.stringify({ at: Date.now() }));
+    server.closeAllConnections(); await new Promise((r) => { server.close(r); });
+  };
+  const answer = async (n) => { await until(() => a.lines.filter((l) => l.type === 'open').length >= n, 40000); return a.lines.filter((l) => l.type === 'open')[n - 1]; };
+  try { await body({ a, stop, answer, runs: () => fs.existsSync(file) }); } finally {
+    a.ch.stdin.end(); await a.gone; server.close(); sb.run(['screen', '--stop'], { env: { FOREMAN_SCREEN_PORT: String(port) } }); sb.cleanup();
+  }
+});
+
+stopped('a stop in the first look: the app that opens its window by itself after it starts no screen', async ({ a, stop, answer, runs }) => {
+  await stop();
+  await until(() => a.tray(), 40000);
+  a.send('start');
+  assert.match((await answer(1)).error ?? 'an address', /was stopped, and an update can be at work/);
+  assert.equal(runs(), false);
+});
+
+stopped('a press of a person after the stop starts the screen', async ({ a, stop, answer, runs }) => {
+  await stop();
+  await until(() => a.tray(), 40000);
+  a.send('open');
+  assert.match((await answer(1)).url ?? '', /\?c=/);
+  assert.equal(runs(), true);
+});
+
+stopped('a press of a person before the stop starts no screen, also when the look before it ends later', async ({ a, stop, answer, runs }) => {
+  a.send('pause'); a.send('open'); await until(() => fs.existsSync(path.join(a.env.FOREMAN_HOME, 'watch', 'off')), 20000);
+  await stop();
+  assert.match((await answer(1)).error ?? 'an address', /was stopped, and an update can be at work/);
+  assert.equal(runs(), false);
+});
+
 test('pause, resume and quit count at once, also while a look waits for a screen that gives no answer', { timeout: 60000 }, async () => {
   const sb = sandbox(); const off = path.join(sb.home, 'watch', 'off'); let asked = 0;
   const server = http.createServer(() => { asked += 1; }); // it takes each call and answers none
