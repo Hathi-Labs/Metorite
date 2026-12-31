@@ -1519,7 +1519,7 @@ def check_task_values(
 async def create_task_in(
     db: Any, user: UserContext, values: dict[str, Any],
     first_assignees: set[str], *, vis: Any = None, align: bool = True,
-    task_number: int | None = None,
+    task_number: int | None = None, activity_meta: dict[str, Any] | None = None,
 ) -> CreatedTask:
     """THE one creator of a ``pm_tasks`` row on a member's request.
 
@@ -1534,7 +1534,9 @@ async def create_task_in(
     with ``core.reserve_task_numbers`` in a short transaction of its own, as
     the file import does. Then this transaction never takes the lock of the
     counter row, so a long apply of a template does not hold up each task
-    create in the space (TPL-1a repair, P1-b).
+    create in the space (TPL-1a repair, P1-b). *activity_meta* goes in the
+    ``meta`` of the "Task created" row: the plan door writes its plan id there
+    (WS-39 EM-2).
     """
     project_id = values["project_id"]
     await _store_due(db, user, values)
@@ -1626,7 +1628,7 @@ async def create_task_in(
     task_id = str(row.id)
     await record_activity(
         db, activity_type="system", created_by=actor(user),
-        task_id=task_id, body="Task created",
+        task_id=task_id, body="Task created", meta=activity_meta,
     )
     # WS-27v — the creator watches their own task, which is what keeps the
     # WS-27j author-hears-about-comments behaviour once the audience is
@@ -1975,6 +1977,7 @@ async def _cross_root_values(
 async def move_task_in(
     db: Any, vis: Any, task: Any, payload: MoveTask, *, by: str, user: Any,
     field_map: dict[str, str] | None = None,
+    activity_meta: dict[str, Any] | None = None,
 ) -> dict:
     """The body of ``POST /tasks/{id}/move``, inside a caller's transaction.
 
@@ -1999,6 +2002,10 @@ async def move_task_in(
     (D-OP-14, :func:`authority.assert_may_move_task`). It has no default, so
     each caller says it. ``None`` means "a subtask that a checked move
     carries", and only this module and ``move.py`` pass it.
+
+    ``activity_meta`` goes in the ``meta`` of the "Task moved" row, beside the
+    keys that this seam writes. The plan door writes its plan id there (WS-39
+    EM-2). A carried subtask never gets it.
     """
     task_id = str(task.id)
     # ARC-2b: a move OUT of an archived project is refused too (the dest check
@@ -2129,7 +2136,7 @@ async def move_task_in(
         await record_activity(
             db, activity_type="system", created_by=by, task_id=task_id,
             body="Task moved",
-            meta={"from_project": str(task.project_id),
+            meta={**(activity_meta or {}), "from_project": str(task.project_id),
                   "from_number": getattr(task, "task_number", None)},
         )
         await record_drops(db, task_id=task_id, dropped=dropped, by=by)

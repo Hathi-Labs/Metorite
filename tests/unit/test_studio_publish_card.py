@@ -1050,7 +1050,7 @@ def test_the_map_part_of_the_kit_is_no_library_and_the_map_engine_is_one() -> No
 
 
 #: The cap of the files of a draft (``studio_paths.MAX_FILES_BYTES``).
-CAP = 256 * 1024
+CAP = 5 * 1024 * 1024
 
 
 def _alternating(tag: str) -> str:
@@ -1081,10 +1081,11 @@ HOSTILE = {
 @pytest.mark.parametrize("name", list(HOSTILE))
 def test_a_hostile_file_stops_no_other_tenant(name: str) -> None:
     """P1-1. A thread shares the interpreter with every other tenant, so the card of a file at the cap must
-    cost little. On the head of the review, "import" and 30 KB of spaces took 12 s, and "difflib" 24 s for
+    cost little. ``studio_publish`` builds the card in a thread, and the interpreter moves to
+    the event loop between two steps. On the head of the review, "import" and 30 KB of spaces took 12 s, and "difflib" 24 s for
     16 KB. The time is of this thread alone, so a busy machine does not change it."""
-    # A 16th of the cap first, so work that is not linear fails there in seconds and never hangs the run.
-    for part, bound in ((16, 1.0), (1, 3.0)):
+    # A 64th of the cap first, so work that is not linear fails there in seconds and never hangs the run.
+    for part, bound in ((64, 1.0), (1, 25.0)):
         old, new = (text[:len(text) // part] for text in HOSTILE[name])
         before = time.thread_time()
         data = pc.publish_card_data({"name": "x"}, {"name": "x"}, {"screens/a.tsx": old}, {"screens/a.tsx": new},

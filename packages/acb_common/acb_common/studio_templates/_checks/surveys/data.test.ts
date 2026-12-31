@@ -1,7 +1,7 @@
 /**
  * More tests of the site survey app (`surveys/screens/surveys/data.ts`): the size of a save, two members at once, an answer
- * that was lost, and the samples. They stand outside the folder of the app, because an installed app holds at most 256 KiB
- * of files, and its own tests count. `referenceApps.test.ts` runs both. Each one takes the `TestKit`.
+ * that was lost, and the samples. They stand outside the folder of the app, because an installed app held at most 256 KiB
+ * of files then (5 MiB now), and its own tests count. `referenceApps.test.ts` runs both. Each one takes the `TestKit`.
  */
 import {
   editProblems, newSurvey, MAX_CHANGES, MAX_ITEMS, afterPlan, allows, answered, askedCode, changeDone, changePlan, changedSince, clearBox, copyOf, createdId, draftOf, draftProblems, earlyText, editFormOf, fitBoxes, goneText,

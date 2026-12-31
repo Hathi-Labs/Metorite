@@ -55,11 +55,11 @@ async def move_org(org: str, *, dry_run: bool = False) -> dict[str, Any]:
     ``title``, ``reason``) and ``moved_numbers``. A dry run counts ``moved`` as
     the tasks that a real run would move, and writes nothing.
     """
-    from gateway.db import tenant_session
+    from gateway.db import acting_as, tenant_session
     from gateway.routes.projects.core import record_field_change
 
     out: dict[str, Any] = {"found": 0, "moved": 0, "skipped": [], "moved_numbers": []}
-    async with tenant_session(org) as db:
+    async with acting_as(ACTOR), tenant_session(org) as db:
         rows = (await db.execute(_CANDIDATES_SQL, {"org": org})).fetchall()
         out["found"] = len(rows)
         for r in rows:

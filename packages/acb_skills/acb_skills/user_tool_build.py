@@ -247,7 +247,7 @@ RESULT_FILE = "result.json"
 #: reaches it, and the clean of the next round deletes it.
 INSTALL_LOCK = "install.lock"
 #: The most bytes of that lock. It goes into the stored files of a version,
-#: so it must leave room in the 256 KiB of ``app_versions.files``.
+#: so it must leave room in the 5 MiB of ``app_versions.files``.
 INSTALL_LOCK_MAX_BYTES = 65_536
 _RUN = "/workspace/.run"
 #: The smoke command (decision 7, step 4).
@@ -4944,7 +4944,7 @@ _SESSION_HINTS: dict[str, str] = {
     LOCK_LINE: "Write each line of requirements.lock as `name==version` only.",
     LOCK_RESOLVE_TOO_LARGE: "The lock with its hashes is too large. Use fewer packages.",
     LOCK_RESOLVE_FILES_TOO_LARGE: ("The files of the tool with the hashes of the lock are "
-                                   "larger than 256 KiB. Make main.py shorter, or use "
+                                   "larger than 5 MiB. Make main.py shorter, or use "
                                    "fewer packages."),
 }
 #: The hints of the codes of the resolve, by the reason code of

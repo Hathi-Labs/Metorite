@@ -1849,6 +1849,19 @@ reader is `acb_auth.agent_oauth.forge_playbook_allowed`, and only the edge
 calls it. `scripts/flag_flip.py` writes the edge env and restarts the edge. A
 reload applies a change.
 
+`FORGE_READY_ORGS` shows a machine as ready only when an agent can start there
+now (`metorite_forge.md` §21, FORGE-READY). For a listed org, each place of
+`GET /agent-access/connections` gets `ready`, and `left` says what to do when it
+is false. A start on a place that is not ready gets 409, and it writes no run. A
+waiting start is taken only when the machine passes the same rule.
+
+The default of `FORGE_READY_ORGS` is empty, and `*` lists every org. It needs
+`FORGE_ORGS` too. Its one reader is
+`gateway.routes.projects.forge_checks.forge_ready_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`). Before the flip, each Foreman in use must send
+`takes_tasks`. Else it gets no order.
+
 `FORGE_STEER_ORGS` turns on the reach of a live session for each org
 (`metorite_forge.md` §11.9, FORGE-STEER). For a listed org, the program that
 started a session reports how to reach it with `report_session_reach`. A member
@@ -2105,6 +2118,18 @@ privacy notice names the processor first.
 The key of the router, `MAPS_ORS_API_KEY`, is not a per-org list. It goes to the
 box through the secrets drop (`app-env`), and a change needs a restart.
 
+`MCP_CALL_PACE_ORGS` sets the pace of the chat's calls to each MCP server
+(`chat_connected_systems.md` §3.5, task 7193). For each listed org, at most 4
+calls of a run go to one server at the same time. A server that answered 429
+gets one call at a time. A read that gets a 429 waits and goes again, inside a
+cap, and a write goes out one time. A 429 of a call then ends no other call of
+the turn.
+
+`*` lists every org, and the default is empty. Empty keeps the path of main.
+Its one reader is `orchestrator._mcp_busy.pace_org_allowed`, which
+`attach_mcp_tools` asks on each turn, on the run's org. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
 (`chat_connected_systems.md` §3.6, CSY-11). For each listed org, the servers
 of a turn connect at the same time, 8 at a time in name order. The whole step
@@ -2300,6 +2325,21 @@ gate `enforcement-flip`. Before the flip for a customer org, the org gives each
 member the notice, and a person measures the read on production
 (`launch_surface.md` §12.8, item (o), and §12.9, Q-USAGE-2).
 
+`MY_DAY_CHAT_ORGS` turns on the chat source of My Day
+(`chat_run_continuity.md` §8, WAIT-1a). For each listed org, a chat whose
+question waits on a member shows as a card in the feed of that member. It also
+needs `CHAT_DURABLE_ASKS`, and `MY_DAY_PROVIDERS` must list `chat`.
+
+⚠️ The flag also opens Reach for these cards. `gateway/reach/loop.py` reads the
+same feed, and `agent_asks` has the class `interrupt`. So a member with Reach on
+(`REACH_ENABLED`, `REACH_ORGS` and `REACH_MEMBERS`) can get a WhatsApp message
+for a chat question.
+
+`*` lists every org, and the default is empty. Its one reader is
+`acb_common.chat_continue_flag.my_day_chat_allowed`, and it fails closed. Each
+read of the feed asks it, and the read cache keys on it. So a reload applies at
+once. A flip stays OWNER-GATE (`enforcement-flip`).
+
 `MY_DAY_LEARN_ORGS` lets the My Day feed of each listed org learn from the
 member (`proactive_loop.md` §7.2, LOOP-4a). The feed reads the kind mutes of
 the member, and it adds the affinity of each kind to the score. A needs card
@@ -2428,6 +2468,16 @@ OWNER-GATE (`enforcement-flip`, task 6580).
 `gateway.routes.projects.core.goals_allowed`. While the list does not hold the
 org, a write that sends a Goal field gets 422 `goals_off`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`PROJECTS_PLAN_VIEW_ORGS` opens the plan door of Projects
+(`project_management_app.md` §13.10.5, EM-2). For each listed org,
+`POST /projects/plan/apply` saves milestones and tasks in one transaction,
+`POST /projects/plan/undo` takes that save back, and
+`GET /projects/nodes/{project_id}/plan` reads the plan. `*` lists every org, and
+the default is empty. Its one reader is
+`gateway.routes.projects.flags.plan_view_allowed`. While the list does not hold
+the org, each of the three routes answers 404. A reload applies a change, and
+the flip stays OWNER-GATE (`enforcement-flip`, EM-10).
 
 `PROJECT_EDIT_CARD_ORGS` turns on the card of a new task that the member
 edits (`projects_ai_chat.md` §32, EAC-1). For each listed org, the card of

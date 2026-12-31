@@ -2399,6 +2399,20 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_mcp_edge_prompts.py, tests/unit/test_flag_reload.py.
     forge_playbook_orgs: str = ""
 
+    # ── Metorite Forge: ready places (FORGE-READY, task 7330,
+    #    metorite_forge.md §21) ──────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*`. Empty, the default, is off. On,
+    # `GET /agent-access/connections` says for each place if an agent can start
+    # there now, and what to do when it cannot. A start on any other place is
+    # 409, and a waiting start is taken only when the machine passes the same
+    # rule. It needs `forge_orgs` too. The one reader is
+    # `gateway.routes.projects.forge_checks.forge_ready_allowed`. A SIGHUP
+    # reload applies a change. The flip is owner-only (`enforcement-flip`), and
+    # it needs one machine whose Foreman sends `takes_tasks` (§21.9).
+    # Fences: tests/unit/test_agent_place_ready.py, tests/unit/test_forge_ready_r8.py.
+    forge_ready_orgs: str = ""
+
     # FORGE-STEER (task 6524, `metorite_forge.md` section 11.9): a member opens
     # the live session of their own run from the task card, and messages it in
     # one box. Ids with a comma between them, or `*`. Empty, the default, is
@@ -2769,6 +2783,16 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_maps_route.py and tests/unit/test_auth_me_shell.py.
     maps_route_orgs: str = ""
 
+    # `MCP_CALL_PACE_ORGS` (task 7193, chat_connected_systems.md §3.5) lists
+    # the organization ids whose chat limits its calls to each MCP server. A
+    # read that gets a 429 waits and goes again, inside a cap, and a write goes
+    # out one time. A 429 then ends no other call of the turn. Comma list, `*`
+    # for all, empty (default) for none. Empty keeps the path of main. The
+    # reader is `orchestrator._mcp_busy.pace_org_allowed`, on the run's org. A
+    # reload of the gateway applies a change. A flip on a box is gate
+    # `enforcement-flip`. Fence: tests/unit/test_mcp_call_pace.py.
+    mcp_call_pace_orgs: str = ""
+
     # `MCP_CONNECT_RETRY_ORGS` (CSY-11, chat_connected_systems.md §3.6) lists
     # the organization ids whose chat connects the MCP servers of a turn at
     # the same time, 8 at a time in name order, within 15 s for the whole
@@ -2935,6 +2959,21 @@ class FlagRegistry(BaseSettings):
     # change. Only the owner flips it, after the owner answers STU-Q15.
     # Fence: tests/unit/test_module_runs_off.py.
     module_run_orgs: str = ""
+
+    # ── A chat question on My Day (chat_run_continuity.md §8, WAIT-1a) ──────
+    #
+    # MY_DAY_CHAT_ORGS: a comma list of organization ids, or `*`. Empty: off,
+    # the default. On, the feed of My Day shows a card for each chat whose
+    # question waits on the member. It also needs CHAT_DURABLE_ASKS, and
+    # MY_DAY_PROVIDERS must list `chat`. The one reader is
+    # `acb_common.chat_continue_flag.my_day_chat_allowed`, which fails closed.
+    # `feed._chat` and the read cache of My Day ask it. A SIGHUP reload applies
+    # a change. A flip is gate `enforcement-flip`. It also opens Reach for
+    # these cards: `reach/loop.py` reads the same feed, and `agent_asks` has the
+    # class `interrupt`, so a member with Reach on can get a WhatsApp message.
+    # Fences:
+    # tests/unit/test_feed_people_chat_kinds.py, tests/unit/test_flag_reload.py.
+    my_day_chat_orgs: str = ""
 
     # ── My Day's `decide` org list and ceiling (WS-58 MD-6a-1) ──────────────
     #
@@ -3177,6 +3216,17 @@ class FlagRegistry(BaseSettings):
     # change (`gateway/flag_reload.py`). A flip is OWNER-GATE
     # (`enforcement-flip`). Fence: tests/unit/test_goal_rollup_r8.py.
     projects_goals_orgs: str = ""
+
+    # ── The plan of a project (WS-39 EM-2, project_management_app.md §13.10.5)
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, `POST /projects/plan/apply`, `POST /projects/plan/undo`
+    # and `GET /projects/nodes/{project_id}/plan` answer 404 with no SQL. The
+    # one reader is `gateway.routes.projects.flags.plan_view_allowed`. A
+    # SIGHUP reload applies a change (`gateway/flag_reload.py`). A flip is
+    # OWNER-GATE (`enforcement-flip`, EM-10).
+    # Fence: tests/unit/test_projects_plan_apply_r8.py.
+    projects_plan_view_orgs: str = ""
 
     # ── The cycles of Projects (WS-39 SP-1, D195) ───────────────────────────
     #
@@ -4520,6 +4570,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     forge_fix_orgs
     forge_orgs
     forge_playbook_orgs
+    forge_ready_orgs
     forge_steer_orgs
     github_app_orgs
     github_writeback_orgs
@@ -4543,6 +4594,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     project_members_orgs
     project_rules_orgs
     projects_decide_orgs
+    projects_plan_view_orgs
     projects_sprints_orgs
     projects_templates_orgs
     provider_alert_orgs
