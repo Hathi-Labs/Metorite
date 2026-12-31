@@ -2305,21 +2305,6 @@ class FlagRegistry(BaseSettings):
     # section 9.3.
     focus_log_orgs: str = ""
 
-    # ── Metorite Forge: the work log of an agent session (SRV-5a, task 7391,
-    #    metorite_forge.md §23.5) ──────────────────────────────────────────────
-    #
-    # A comma list of organization ids, or `*` for each one. Empty means off,
-    # the default. On, an admin of the org may turn the work log on
-    # (`/admin/agent-work-log`). A Foreman then sends what its agents said and
-    # one line for each step, and a person who can open the task reads them.
-    # Off, the edge door and each gateway route answer 404, and nothing is
-    # stored. The one reader is `acb_auth.agent_oauth.forge_log_allowed`. The
-    # gateway and the edge both read it, so both units need the same value. A
-    # SIGHUP reload applies a change in the gateway. On, text of a session can
-    # leave its machine, so the flip is owner-only (`enforcement-flip`). Measure
-    # the table before a flip to `*`. Fence: tests/unit/test_forge_log_r8.py.
-    forge_log_orgs: str = ""
-
     # ── Metorite Forge: the read of the Foreman screen (FORGE-W12a, task 6204,
     #    metorite_forge.md §4.2 and §14.2) ─────────────────────────────────────
     #
@@ -2374,6 +2359,21 @@ class FlagRegistry(BaseSettings):
     # reload applies a change. The flip is owner-only (`enforcement-flip`).
     # Fence: tests/unit/test_forge_fix_r8.py.
     forge_fix_orgs: str = ""
+
+    # ── Metorite Forge: the work log of an agent session (SRV-5a, task 7391,
+    #    metorite_forge.md §23.5) ──────────────────────────────────────────────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. On, an admin of the org may turn the work log on
+    # (`/admin/agent-work-log`). A Foreman then sends what its agents said and
+    # one line for each step, and a person who can open the task reads them.
+    # Off, the edge door and each gateway route answer 404, and nothing is
+    # stored. The one reader is `acb_auth.agent_oauth.forge_log_allowed`. The
+    # gateway and the edge both read it, so both units need the same value. A
+    # SIGHUP reload applies a change in the gateway. On, text of a session can
+    # leave its machine, so the flip is owner-only (`enforcement-flip`). Measure
+    # the table before a flip to `*`. Fence: tests/unit/test_forge_log_r8.py.
+    forge_log_orgs: str = ""
 
     # ── Metorite Forge: the start order (FORGE-3, task 5956,
     #    metorite_forge.md §4 and §14.2) ─────────────────────────────────────
