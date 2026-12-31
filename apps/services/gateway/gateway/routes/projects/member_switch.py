@@ -277,7 +277,7 @@ async def switch_org(org: str, *, ran_by: str, apply: bool = False) -> dict[str,
     Answers ``run_id`` (``None`` for a dry run), ``projects``, ``stale``,
     ``unknown``, ``left_open`` and ``channels``. Raises :class:`SwitchRefused` when an apply may not run.
     """
-    from gateway.db import tenant_session
+    from gateway.db import acting_as, tenant_session
     from gateway.routes.projects import authority
     from gateway.routes.projects.core import record_activity
     from gateway.routes.projects.flags import project_members_allowed
@@ -291,7 +291,7 @@ async def switch_org(org: str, *, ran_by: str, apply: bool = False) -> dict[str,
     out: dict[str, Any] = {"run_id": None, "projects": [], "stale": [], "unknown": [],
                            "left_open": [], "channels": []}
     changes: list[dict[str, Any]] = []
-    async with tenant_session(org) as db:
+    async with acting_as(ran_by, channel="automation"), tenant_session(org) as db:
         # The locks come before the check, so a second run waits and then refuses.
         # A dry run leaves no grant, so it does not make a sign-in wait.
         if apply:
@@ -355,13 +355,13 @@ async def undo_switch(org: str, run_id: str, *, ran_by: str) -> dict[str, Any]:
 
     Answers ``opened`` (the projects that are open again), ``undone`` and ``kept``.
     """
-    from gateway.db import tenant_session
+    from gateway.db import acting_as, tenant_session
     from gateway.routes.projects import authority
     from gateway.routes.projects.core import record_activity
 
     bind = {"org": org}
     out: dict[str, Any] = {"opened": [], "undone": 0, "kept": []}
-    async with tenant_session(org) as db:
+    async with acting_as(ran_by, channel="automation"), tenant_session(org) as db:
         run = (await db.execute(
             text("SELECT changes, undone_at FROM pm_member_switch_runs"
                  " WHERE id = CAST(:run AS uuid) AND organization_id = CAST(:org AS uuid)"

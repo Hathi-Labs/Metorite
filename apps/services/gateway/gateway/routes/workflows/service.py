@@ -118,7 +118,7 @@ from typing import Any
 # scan. The org is the run row's, the member is the workflow owner, and the
 # parked decision is re-read in `_tenant_session(org)` before the write.
 # Fence: `tests/unit/test_studio_workflow_write_r8.py`.
-from acb_common.db import TenantUnbound, bind_tenant, release_tenant
+from acb_common.db import TenantUnbound, acting_as, bind_tenant, release_tenant
 from gateway.routes.workflows import conversation as convo
 from gateway.routes.workflows import (
     human_step,
@@ -434,10 +434,9 @@ def _pm_task_updater(workflow_id: str, organization_id: str | None) -> Any:
         except Exception as exc:  # pragma: no cover — Projects ships with the gateway
             raise NodeExecutionError("the Projects app is not available") from exc
         try:
-            async with _run_session(organization_id) as db:
-                return await apply_task_patch(
-                    db, task_id, fields, actor=workflow_actor(workflow_id),
-                )
+            who = workflow_actor(workflow_id)
+            async with acting_as(who), _run_session(organization_id) as db:
+                return await apply_task_patch(db, task_id, fields, actor=who)
         except TaskPatchError as exc:
             raise NodeExecutionError(str(exc)) from exc
 
@@ -475,12 +474,9 @@ def _pm_lifecycle_sweeper(workflow_id: str, organization_id: str | None) -> Any:
         except Exception as exc:  # pragma: no cover — Projects ships with the gateway
             raise NodeExecutionError("the Projects app is not available") from exc
         org = _require_org(organization_id)
-        async with _tenant_session(org) as db:
-            return await run_lifecycle_sweep(
-                db,
-                organization_id=org,
-                actor=workflow_actor(workflow_id),
-            )
+        who = workflow_actor(workflow_id)
+        async with acting_as(who), _tenant_session(org) as db:
+            return await run_lifecycle_sweep(db, organization_id=org, actor=who)
 
     return _sweep
 

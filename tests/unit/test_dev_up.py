@@ -61,7 +61,8 @@ def _run(repo: Path, *args: str, flags: Path | None = None,
     env = {**os.environ, "DEV_UP_REPO": repo.as_posix()}
     env.pop("DEV_UP_FLAGS_HOST", None)
     env.pop("DEV_UP_TOOL_PACKS", None)
-    for name in ("DEV_UP_TOOL_BUILD", "DEV_UP_DEMO_ORG_ID", "DEV_UP_DOOR_UPSTREAM"):
+    for name in ("DEV_UP_TOOL_BUILD", "DEV_UP_DEMO_ORG_ID", "DEV_UP_DOOR_UPSTREAM",
+                 "DEV_UP_MY_DAY_PROVIDERS", "DEV_UP_DURABLE_ASKS", "DEV_UP_ASK_PARK_SECONDS"):
         env.pop(name, None)
     env["PROD_COPY_DIR"] = (copies or repo / "no-copies").as_posix()
     env.update(extra or {})
@@ -188,6 +189,40 @@ class TestPreviewSwitches:
         gw = _print_env(tmp_path)["gateway"]
         assert "CRM_FORMS_MAIL_ORGS" not in gw
         assert gw["CRM_FORMS_ORGS"] == "*"
+
+
+class TestMyDayChat:
+    """WAIT-1a (``chat_run_continuity.md`` section 8): a local proof can set the
+    four settings that put a chat question on My Day."""
+
+    NAMES = ("MY_DAY_PROVIDERS", "CHAT_DURABLE_ASKS", "CHAT_ASK_PARK_SECONDS",
+             "MY_DAY_CHAT_ORGS")
+
+    @needs_bash
+    def test_each_setting_is_opt_in(self, tmp_path):
+        env = _print_env(tmp_path)
+        for name in self.NAMES:
+            assert name not in env["gateway"] and name not in env["web"], name
+
+    @needs_bash
+    def test_the_four_settings_reach_the_gateway_only(self, tmp_path):
+        env = _print_env(tmp_path, extra={
+            "DEV_UP_MY_DAY_PROVIDERS": "chat, reminders", "DEV_UP_DURABLE_ASKS": "1",
+            "DEV_UP_ASK_PARK_SECONDS": "20", "DEV_UP_ORGS_ON": "MY_DAY_CHAT_ORGS"})
+        gw = env["gateway"]
+        assert [gw[n] for n in self.NAMES] == ["chat,reminders", "true", "20", "*"]
+        assert not set(self.NAMES) & set(env["web"])
+
+    @needs_bash
+    def test_a_bad_value_is_skipped_and_said(self, tmp_path):
+        res = _print_env_raw(tmp_path, extra={
+            "DEV_UP_MY_DAY_PROVIDERS": "chat;rm", "DEV_UP_DURABLE_ASKS": "yes",
+            "DEV_UP_ASK_PARK_SECONDS": "0"})
+        assert res.returncode == 0, res.stderr
+        for name in self.NAMES:
+            assert f"{name}=" not in res.stdout, name
+        assert "DEV_UP_MY_DAY_PROVIDERS skips" in res.stderr
+        assert "DEV_UP_ASK_PARK_SECONDS skips" in res.stderr
 
 
 class TestToolBuildSwitch:
