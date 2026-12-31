@@ -2810,7 +2810,7 @@ Two limits that we accept:
 Two limits that we accept. In each one, the person runs the install command again:
 
 - No guard is left when the power fails between two renames of the swap or of the return. The folder `app` is then not there, so nothing starts.
-- No guard is left, and a file of the new version does not load at all, because its text is broken or an import is not there. Node then runs no line of it, so `first.mjs` starts no guard.
+- No guard is left, and a file of the new version does not load at all. Its text is broken, or an import is not there. Node then runs no line of it, so `first.mjs` starts no guard.
 
 **Three rules for each release (APP-5):**
 

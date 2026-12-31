@@ -390,7 +390,7 @@ world('U20 to U23 a good version: swap, trial, proof, and the end of it', async 
   const s = w.state();
   assert.deepEqual([s.phase, s.trial.outcome, s.failures, s.nextTry, s.refused, s.waits, s.swaps, s.later], ['none', 'proven', 0, null, [], null, null, 'kept']);
   await until(() => !fs.existsSync(w.at.guard), 5000); // the guard removes its own file, and the old watcher its lock
-  assert.ok(!fs.existsSync(w.at.lock));
+  await until(() => !fs.existsSync(w.at.lock), 5000); // the new watcher can hold it for a moment, to delete a folder
   assert.ok(w.folders().includes('app 0.2.0') && w.folders().includes('app.old 0.1.0'), 'the old program stays');
   await until(() => w.said().some((l) => l.endsWith('screen')), 20000);
   await until(() => !w.folders().includes('gone'), 20000);
@@ -532,7 +532,7 @@ world('U21 the guard dies in a trial: the watcher starts it again, one at a time
   await sleep(1500);
   assert.equal(read(w.at.guard), second, 'one living guard is enough');
   assert.equal(second.split('\n')[2], w.state().trial.id);
-  assert.ok(w.said().some((l) => l.includes('The check of this new Foreman goes on')));
+  await until(() => w.said().some((l) => l.includes('The check of this new Foreman goes on')), 20000);
   w.cfg({ '0.2.0': { words: ['down'] } });
   await w.closed();
   assert.equal(w.state().trial.why, 'down');
@@ -739,18 +739,33 @@ world('U24 a program holds the folder: the tries go on, further apart, and no lo
   assert.ok(tries[6] - tries[5] > 1.5 * (tries[4] - tries[3]) && free > 20, JSON.stringify([tries, free]));
 });
 
+/** The process ids of the screens of this case. Only this case has its folder in a command line. */
+function screens(w) {
+  const ours = (/** @type {string} */ line) => line.includes(path.basename(w.root)) && /foreman\.mjs"?\s+screen\s*$/.test(line);
+  if (process.platform === 'linux') return fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n) && ours(read(`/proc/${n}/cmdline`).replaceAll('\0', ' '))).map(Number);
+  const list = WIN ? cp.spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"], { encoding: 'utf8', windowsHide: true, timeout: 60000 })
+    : cp.spawnSync('/bin/ps', ['-axww', '-o', 'pid=,args='], { encoding: 'utf8', timeout: 15000 });
+  assert.equal(list.status, 0, 'the list of processes');
+  return list.stdout.split('\n').map((l) => l.trim()).filter(ours).map((l) => Number(l.split(' ')[0]));
+}
+/** End `foreman follow` first, because it starts a screen. Then end each screen, also one that did not write its file yet, and wait for its end. */
+async function endScreens(w, p) {
+  if (p && p.code === undefined) { p.child.kill('SIGKILL'); await p.ended; }
+  for (const pid of screens(w)) { const text = `${pid}\n${startOf(pid)}`; if (screens(w).includes(pid)) endOne(text); }
+  await until(() => !screens(w).length, 20000, 500);
+}
 const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = /** @type {any} */ (s.address()); s.close(() => r(String(port))); }); });
 
 world('U24 foreman watch and foreman follow leave the folder of the program', async (w) => {
   await real(w);
   w.env.FOREMAN_SCREEN_PORT = await freePort();
-  try { for (const cmd of ['watch', 'follow']) {
-    const p = w.run([path.join(w.at.app, 'foreman.mjs'), cmd], { cwd: w.at.app });
+  let p; try { for (const cmd of ['watch', 'follow']) {
+    p = w.run([path.join(w.at.app, 'foreman.mjs'), cmd], { cwd: w.at.app });
     const out = () => { try { if (!WIN) return !fs.readlinkSync(`/proc/${p.child.pid}/cwd`).startsWith(w.base); fs.renameSync(w.at.app, w.at.old); fs.renameSync(w.at.old, w.at.app); return true; } catch { return false; } };
     await until(() => p.code !== undefined || out(), 30000);
     assert.equal(p.code, undefined, `${cmd}: ${p.out}`);
     p.child.kill('SIGKILL'); await p.ended;
-  } } finally { await w.program('screen', '--stop').ended; }
+  } } finally { await endScreens(w, p); }
 }, { skip: process.platform === 'darwin' });
 
 world('U24 an app.bad of before gets another name, and unused old folders go', async (w) => {
@@ -932,7 +947,9 @@ world('U19 U21 U23 foreman watch: in a trial it names its folders, proves itself
   assert.deepEqual(f.syncs()[0].body.folders.map((x) => x.label), ['Work']);
   assert.equal(f.syncs()[0].body.foreman_version, '0.2.0');
   assert.ok(!fs.existsSync(journal));
-  assert.equal(JSON.parse(read(path.join(w.home, 'watch', 'status.json'))).state, 'Foreman checks its new version. New agents wait a few minutes.');
+  // The watcher writes its status after the sync, so it can come some seconds after the line of the log.
+  const status = () => JSON.parse(read(path.join(w.home, 'watch', 'status.json')) || '{}').state;
+  await until(() => status() === 'Foreman checks its new version. New agents wait a few minutes.', 20000).catch((e) => { e.message += ` ${status()}`; throw e; });
   const state = JSON.stringify({ ...w.state() });
   assert.equal(guardLives(w.base), true, 'it started the guard');
   await until(() => f.syncs().length > 2, 40000);
@@ -945,9 +962,9 @@ world('U19 U21 U23 foreman watch: in a trial it names its folders, proves itself
   await until(() => f.log().includes(`${o.start_id} waits: a new Foreman is being put in its place`), 60000);
   assert.ok(!fs.existsSync(journal), 'held, and neither failed nor refused');
   other.child.stdin.end();
-  await until(() => fs.existsSync(journal) && JSON.parse(read(journal)).jobId, 60000);
+  await until(() => JSON.parse(read(journal) || '{}').jobId, 60000);
   f.answer({ stop: [{ start_id: o.start_id }] });
-  await until(() => JSON.parse(read(journal)).state === 'ended', 60000);
+  await until(() => JSON.parse(read(journal) || '{}').state === 'ended', 60000);
   // The version before reads each of these files: this slice adds none to the home.
   assert.deepEqual(filesBelow(w.home).filter((n) => /update|guard|proof|trial/.test(n)), []);
   // Another version comes in its place: the watcher ends before its next sync.
@@ -996,7 +1013,7 @@ world('U25 foreman follow ends when another version is in its folder, and stays 
     fs.writeFileSync(path.join(w.at.app, 'package.json'), '{"version":"0.2.0"}');
     await until(() => p.code !== undefined, 40000);
     assert.equal(p.code, 0);
-  } finally { await w.program('screen', '--stop').ended; }
+  } finally { await endScreens(w, p); }
 }, { timeout: 150000 });
 
 world('U19 the update of Claude Code reads the lock after it took its own, and starts nothing', async (w) => {
