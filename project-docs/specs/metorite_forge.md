@@ -75,7 +75,7 @@ one), not only Claude Code.
 - **A second lane record.** SW-67 and SW-68 own the lane records. The Forge makes none of its own. It reads theirs when it needs a lane, and no slice waits for them.
 - **A merge.** The Forge opens pull requests and never merges one.
 - **A new nav entry.** §11 says why.
-- **The text of a log.** A log stays on its machine. A read of it from Metorite is later work, and it is HIGH.
+- **The raw text of a log.** A log stays on its machine. Only the work log of §23.5 leaves it: what the agent said and one line for each step.
 
 ---
 
@@ -2604,7 +2604,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 ## 23. Servers with no screen (FORGE-SERVER, tasks 7387 to 7393)
 
-**Status: DESIGN (2026-12-31).** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. §23.5 waits for a yes of the owner. §22 is the Foreman app (task 7335), and it lands in its own pull requests.
+**Status: DESIGN (2026-12-31).** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. The owner approved §23.5 in chat on 2026-12-31 (task 7391). §22 is the Foreman app (task 7335), and it lands in its own pull requests.
 
 ### 23.1 The rule: one Foreman, one person, one organization
 
@@ -2682,11 +2682,9 @@ A new VPS can set itself up from cloud-init or a script. Metorite makes a one-ti
 
 A session of another CLI has no link today. Its results still come to the card, and its log is on its machine.
 
-### 23.5 The work log on the task card (SRV-5, waits for the owner)
+### 23.5 The work log on the task card (SRV-5, approved)
 
-**Live today:** the newest line, the plan, the questions, the summary, the files and the pull requests of each session (§11.6, §11.7). **Missing:** the steps between them. §2 keeps the text of a log on its machine, so this slice needs a new decision.
-
-The proposal:
+**Live today:** the newest line, the plan, the questions, the summary, the files and the pull requests of each session (§11.6, §11.7). **Missing:** the steps between them. §2 kept the text of a log on its machine. **The owner changed that on 2026-12-31**, in chat: "yes, build the work log with those rules". The rules:
 1. Foreman sends what the agent said and one line for each step. An example is "Changed 3 files".
 2. It sends no file content and no command output.
 3. It masks known secrets before the text leaves the machine. The server masks again.
@@ -2706,7 +2704,7 @@ Each slice is in rung 4 (§14.4).
 | SRV-2 (7388) | The one-time code and the installer with no terminal | HIGH | `FORGE_ENROLL_ORGS` | AGENT-SAFE, OWNER-GATE for the flip | SRV-1a |
 | SRV-3 (7389) | A second user for another organization, and the limits of each user | HIGH | none: a person runs it | AGENT-SAFE | SRV-1a |
 | SRV-4 (7390) | `foreman server open` and "Open terminal" in the app | STANDARD | none | AGENT-SAFE | SRV-1a |
-| SRV-5 (7391) | The work log | HIGH | `FORGE_LOG_ORGS` | OWNER-GATE: SRV-Q1, then the flip | none |
+| SRV-5 (7391) | The work log | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE, OWNER-GATE for the flip | none |
 
 | Slice | Done when | Fence (new tests) |
 |---|---|---|
@@ -2724,9 +2722,9 @@ Each slice is in rung 4 (§14.4).
 
 ### 23.7 Questions for the owner
 
-| # | Question | Recommendation |
+| # | Question | Answer |
 |---|---|---|
-| SRV-Q1 | May the steps of a session leave its machine and show on the task card, by the six rules of §23.5? | Yes. An organization turns it on for itself |
+| SRV-Q1 | May the steps of a session leave its machine and show on the task card, by the six rules of §23.5? | **Yes, with those rules** (owner, 2026-12-31, in chat). An organization turns it on for itself |
 
 ## Changelog
 
