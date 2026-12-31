@@ -65,7 +65,8 @@ export function launchable(program) {
 
 /**
  * Run a short, read-only command (a version or a status check).
- * Returns stdout and the exit code, and never throws.
+ * Returns stdout and the exit code, and never throws. The time is a hard limit: a
+ * program that ignores SIGTERM would hold the caller, and the whole sync, for longer.
  * @param {string} program
  * @param {string[]} args
  * @param {number} [timeoutMs]
@@ -73,7 +74,7 @@ export function launchable(program) {
 export function runShort(program, args, timeoutMs = 15000) {
   try {
     const { command, prefix } = launchable(program);
-    const r = spawnSync(command, [...prefix, ...args], { encoding: 'utf8', timeout: timeoutMs, windowsHide: true, shell: false, env: scrubEnv(process.env), stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1024 * 1024 });
+    const r = spawnSync(command, [...prefix, ...args], { encoding: 'utf8', timeout: timeoutMs, killSignal: 'SIGKILL', windowsHide: true, shell: false, env: scrubEnv(process.env), stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1024 * 1024 });
     return { ok: r.status !== null && !r.error, code: r.status ?? -1, stdout: r.stdout || '' };
   } catch {
     return { ok: false, code: -1, stdout: '' };

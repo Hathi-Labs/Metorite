@@ -144,7 +144,7 @@ describe("view tab row", () => {
     expect(canvasTitle("Board", undefined)).toBe("Board");
     expect(viewTabIcon("board")).toBe("Kanban");
     expect(viewTabIcon("list")).toBe("List");
-    expect(VIEW_MODES.map((m) => m.key)).toEqual(["o", "b", "l", "t", "c", "m", "k", "a"]);
+    expect(VIEW_MODES.map((m) => m.key)).toEqual(["o", "p", "b", "l", "t", "c", "m", "k", "a"]);
   });
 });
 

@@ -236,10 +236,18 @@ function BoardColumnHead({
  * width of a lane, with the same 1 px edge and the same padding, so its chip
  * stands over the lane's cards exactly where a lane's own chip would.
  */
-export function BoardHeaderCell({ header }: { header: StageHeader }) {
+export function BoardHeaderCell({
+  header,
+  totals,
+}: {
+  header: StageHeader;
+  /** A line under the chip, as `BoardColumn.totals`. */
+  totals?: React.ReactNode;
+}) {
   return (
     <div className="w-72 shrink-0 border border-transparent px-2">
       <StageChip {...header} />
+      {totals ? <div className="pt-1 text-[10px] text-muted-foreground">{totals}</div> : null}
     </div>
   );
 }

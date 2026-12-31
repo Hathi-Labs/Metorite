@@ -1,6 +1,6 @@
 # The app store pipeline: releases, the catalog and trust tiers (WS-STU, STU-PUB)
 
-> **Product:** Metorite · **Feature:** how an app reaches the App Store from outside the Metorite repository · **Updated:** 2026-12-08 · **Owner:** vjvarada
+> **Product:** Metorite · **Feature:** how an app reaches the App Store from outside the Metorite repository · **Updated:** 2026-12-31 · **Owner:** vjvarada
 
 > **Status:** 🆕 **ACTIVE, 2026-12-08 (D259, PUB-0, task 5576). PUB-2a-1 (task 5598) is built: the path and size rules of the draft store live in `acb_common/studio_paths.py`. PUB-2a-2 (task 5599) is built: `listing.json` is a named file of the draft store, and it is not code (§4 items 3 to 6). PUB-2a-3 (task 5600) is built: the pure release checks live in `acb_common/app_release.py`, with the golden release in `tests/fixtures/app_release/`. PUB-2a-4 (task 5601) is built: `041_app_release_catalog.sql` and `customer_console/app_releases.py`. The GitHub reader, the sync job and each other slice are open.**
 
@@ -139,14 +139,20 @@ Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warnin
 
 | Item | Cap |
 |---|---|
-| The zip | 1 MiB |
+| The zip | 7 MiB |
 | `release.json` | 16 KiB |
 | `release.json.sig` | 256 bytes |
-| The entries of the zip | 400 |
-| The unpacked bytes, counted while the bytes are read | 1 MiB |
+| The entries of the zip | 2,600 |
+| The unpacked bytes, counted while the bytes are read | 7 MiB |
 | The JSON text of the joined manifest | `MAX_MANIFEST_BYTES` of `acb_common/studio_paths.py` |
 | The code files | `check_files_text` of `studio_paths.py`, then `check_source_size` of the `browser` kind |
 | The nesting of a JSON file | 32 levels. A whole number has at most 15 digits |
+
+**Why these numbers (STU-CAP-2, task 7360).** An app at both caps of the draft store fits when the files of its manifest hold 2 MiB at most. A large indent, `\u` escapes or thousands of very short list items make those files larger. Such a folder can go over the cap, and the ingest then refuses it.
+
+- **The bytes** are the code cap (5 MiB) plus two times the manifest cap (1 MiB). The manifest cap counts compact JSON, and the files of the folder are larger.
+- **The entries** are the code file cap (2,000) plus 600 for `app.json`, the objects, the pages, the workflows and the skill.
+- **One home.** `app_release.py` computes them from `studio_limits.py` and `studio_paths.py`. The zip upload of Studio (`folderUpload.ts`) holds the same three numbers. Fence: `tests/unit/test_app_release_size.py`.
 
 ### 5.2 `release.json`
 

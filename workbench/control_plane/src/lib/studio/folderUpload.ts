@@ -6,8 +6,8 @@
  *
  * 1. `readAppFolder` reads the zip through the one zip reader
  *    (`src/lib/zipRead.ts`) with the limits of an upload. It refuses, with
- *    words and no network call: a duplicate entry name, more than 200 entries,
- *    more than 1 MiB compressed or uncompressed, an entry whose real size is
+ *    words and no network call: a duplicate entry name, more than 2,600 entries,
+ *    more than 7 MiB compressed or uncompressed, an entry whose real size is
  *    not its declared size, text that is not UTF-8, and no `app.json` at the
  *    root or under one common top folder. It drops the files of the desktop
  *    (`__MACOSX/`, `.DS_Store`, `Thumbs.db`, `desktop.ini`) and lists each
@@ -29,11 +29,11 @@ import {
 } from "@/lib/zipRead";
 
 /** The most entries in an uploaded zip, folders included. */
-export const MAX_UPLOAD_ENTRIES = 2500;
+export const MAX_UPLOAD_ENTRIES = 2600;
 /** The most bytes of the zip file itself. */
-export const MAX_UPLOAD_ZIP_BYTES = 6 * 1024 * 1024;
+export const MAX_UPLOAD_ZIP_BYTES = 7 * 1024 * 1024;
 /** The most bytes of all the files together, once read. */
-export const MAX_UPLOAD_TOTAL_BYTES = 6 * 1024 * 1024;
+export const MAX_UPLOAD_TOTAL_BYTES = 7 * 1024 * 1024;
 /** The longest name of a new app (`MAX_FOLDER_NAME_CHARS` of the route). */
 export const MAX_APP_NAME = 120;
 
@@ -45,12 +45,12 @@ export const UPLOAD_WORDS = {
   step:
     "Zip the files of one app: app.json, and the folders data/, pages/, workflows/ and skill/ that you have. " +
     "AGENTS.md and other .ts and .tsx files may go too. Remove every other file, such as README.md, package.json " +
-    "and the files of the kit. The zip may be 6 MB at most. Studio reads it here, checks it, and saves it as a new private draft.",
-  tooBig: "The zip is over 6 MB. The limit for one upload is 6 MB. Nothing was sent.",
+    "and the files of the kit. The zip may be 7 MB at most. Studio reads it here, checks it, and saves it as a new private draft.",
+  tooBig: "The zip is over 7 MB. The limit for one upload is 7 MB. Nothing was sent.",
   tooMany: `The zip has more than ${MAX_UPLOAD_ENTRIES} entries. The limit is ${MAX_UPLOAD_ENTRIES}. Nothing was sent.`,
   notZip: "This file is not a zip that can be read. Nothing was sent.",
   damaged: "This zip is damaged and cannot be read. Nothing was sent.",
-  totalOver: "The files are over 6 MB when they are read. The limit for one upload is 6 MB. Nothing was sent.",
+  totalOver: "The files are over 7 MB when they are read. The limit for one upload is 7 MB. Nothing was sent.",
   noApp:
     "The zip has no app.json at its root, or in one folder that holds every file. Zip the app folder itself, then upload it again. Nothing was sent.",
   empty: "The zip holds no files. Nothing was sent.",

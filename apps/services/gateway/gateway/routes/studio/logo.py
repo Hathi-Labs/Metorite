@@ -66,6 +66,8 @@ from gateway.routes.studio.packages import (
     _raw_body,
     _store_errors,
     _unprocessable,
+    checks_apart,
+    write_session,
 )
 from gateway.studio import logo as logo_mod
 from gateway.studio import logo_store
@@ -199,7 +201,15 @@ async def _keep(user: UserContext, pid: str, raw: bytes, source: str) -> dict[st
         made = await asyncio.to_thread(logo_mod.make_logo, raw)
     except logo_mod.LogoRefused as exc:
         raise _unprocessable(str(exc)) from None
-    async with _tenant_session() as db:
+    package = await _keep_made(user, pid, made, source)
+    return {"logo": made.stamp, "source": source,
+            "manifest_hash": manifest_hash(package.manifest)}
+
+
+@checks_apart
+async def _keep_made(user: UserContext, pid: str, made: Any, source: str) -> store.Package:
+    """The session of :func:`_keep`."""
+    async with write_session() as db:
         with _store_errors():
             current = await store.get_package(db, user.email, pid, for_update=True)
             if current is None:
@@ -212,8 +222,7 @@ async def _keep(user: UserContext, pid: str, raw: bytes, source: str) -> dict[st
             await logo_store.put_logo(
                 db, user.email, package_id=pid, stamp=made.stamp, png_256=made.png_256,
                 png_64=made.png_64, source=source)
-    return {"logo": made.stamp, "source": source,
-            "manifest_hash": manifest_hash(package.manifest)}
+    return package
 
 
 @router.post("/packages/{package_id}/logo", dependencies=[Depends(capture_actor_via)])

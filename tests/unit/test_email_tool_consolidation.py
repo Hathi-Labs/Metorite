@@ -339,21 +339,48 @@ async def test_sync_account_incremental_vs_full(calls, monkeypatch) -> None:
     assert calls["post"][-1][0].endswith("/resync?purge=false")
 
 
-@pytest.mark.parametrize("full", [False, True])
-async def test_a_hard_resync_is_off_with_no_card(calls, monkeypatch, full) -> None:
-    """Task 6919 (owner answer, 2026-12-27): off until its repair, EM-T6h. The
-    tool shows no card for an act that the route refuses, and sends nothing."""
-    cards: list[dict] = []
+_LINES = ["This deletes the stored mail since 27 November 2026.",
+          "Your drafts stay.", "Insights uses AI credits."]
 
-    async def yes(**kw):
+
+@pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize("answer", [True, False])
+async def test_a_hard_resync_runs_only_after_its_card(
+    calls, monkeypatch, full, answer,
+) -> None:
+    """EM-T6h (task 6919): the card shows the words of the gateway, and a
+    declined card sends nothing. ``test_email_p2b_writes.py`` holds the runs
+    that refuse and the name of the mailbox."""
+    cards: list[dict] = []
+    sent: list[str] = []
+    fake_get = agents._get
+
+    async def _not_held():
+        return False
+
+    async def _request(method, path, **kw):
+        sent.append(f"{method} {path}")
+
+    async def _card(**kw):
         cards.append(kw)
-        return True
-    monkeypatch.setattr("acb_skills.ask_tools.request_confirmation", yes)
-    before = list(calls["post"])
+        return answer
+
+    async def _plan(path, params=None):
+        if path == "/email/accounts":
+            return await fake_get(path, params)
+        assert path == "/email/accounts/acc/hard-resync"
+        return {"allowed": True, "reason": None, "lines": _LINES}
+    monkeypatch.setattr("acb_skills.ask_tools.request_confirmation", _card)
+    monkeypatch.setattr(agents, "_get", _plan)
+    monkeypatch.setattr(agents, "_older_mail_held", _not_held)
+    monkeypatch.setattr(agents, "_request", _request)
     out = await agents.sync_account("acc", full=full, purge=True)
-    assert "off while it is repaired" in out and "Nothing was deleted" in out
-    assert cards == []
-    assert calls["post"] == before
+    assert len(cards) == 1 and all(line in cards[0]["detail"] for line in _LINES)
+    if answer:
+        assert sent == ["POST /email/accounts/acc/resync?purge=true"]
+        assert out.startswith("Hard resync of me@x.com started.")
+    else:
+        assert sent == [] and "Nothing was deleted" in out
 
 
 # ── save_knowledge ───────────────────────────────────────────────────────────

@@ -335,6 +335,7 @@ _READERS = {
     "CRM_PLACES_ORGS": ("gateway.routes.crm.flags", "places_allowed"),
     "CRM_PRICES_ORGS": ("gateway.routes.crm.flags", "prices_allowed"),
     "CRM_PRODUCTS_ORGS": ("gateway.routes.crm.flags", "products_allowed"),
+    "CRM_QUOTES_ORGS": ("gateway.routes.crm.flags", "quotes_allowed"),
     "CRM_RECYCLE_BIN_ORGS": ("gateway.routes.crm.flags", "recycle_bin_allowed"),
     "CRM_RULE_FIELDS_ORGS": ("gateway.routes.crm.flags", "rule_fields_allowed"),
     "CRM_STAGE_RULES_ORGS": ("gateway.routes.crm.flags", "stage_rules_allowed"),
@@ -486,6 +487,8 @@ _NEEDS = {
     "CRM_MAP_ORGS": ("CRM_PLACES_ORGS",),
     "CRM_MERGE_APP_LINKS_ORGS": ("CRM_MERGE_ORGS", "CRM_RECYCLE_BIN_ORGS"),
     "CRM_MERGE_ORGS": ("CRM_RECYCLE_BIN_ORGS",),
+    # A line of a quote takes its price from the Products of the CRM.
+    "CRM_QUOTES_ORGS": ("CRM_PRICES_ORGS", "CRM_PRODUCTS_ORGS"),
     "CRM_RULE_FIELDS_ORGS": (
         "CRM_ANSWER_FIRST_ORGS", "CRM_CATALOGUE_ORGS", "CRM_QUESTIONS_ORGS",
     ),

@@ -33,6 +33,7 @@ import { themedIcon } from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 import { useViewMode } from "@/components/ViewModeProvider";
+import { useMilestoneFlag } from "@/lib/useMilestoneFlag";
 
 import { type StatusRow, type TaskRow, projectsApi } from "../lib/api";
 import { taskDeepLink } from "../lib/card";
@@ -169,16 +170,20 @@ const noop = () => undefined;
 export function TaskCardMenu({
   task,
   onMoveToProject,
+  onPutInMilestone,
   onDeleted,
 }: {
   task: TaskRow;
   onMoveToProject?: () => void;
+  /** EM-3. The page withholds it on a task that is a milestone. */
+  onPutInMilestone?: () => void;
   onDeleted: () => void;
 }) {
   const [at, setAt] = useState<At>(null);
   const box = useRef<HTMLSpanElement | null>(null);
   const copyLink = useCopyLink();
   const removal = useTaskDelete(onDeleted);
+  const milestones = useMilestoneFlag();
 
   const ctx: TaskMenuContext = {
     task,
@@ -187,6 +192,8 @@ export function TaskCardMenu({
     selected: false,
     isOpen: true,
     canMoveToProject: Boolean(onMoveToProject),
+    canPutInMilestone: Boolean(onPutInMilestone) && !task.archived_at,
+    milestones,
     canDelete: task.can_delete !== false,
   };
   const items = cardMenuItems(ctx, {
@@ -195,6 +202,7 @@ export function TaskCardMenu({
     setStatus: noop,
     copyLink,
     moveToProject: () => onMoveToProject?.(),
+    putInMilestone: () => onPutInMilestone?.(),
     deleteTask: removal.ask,
   });
 

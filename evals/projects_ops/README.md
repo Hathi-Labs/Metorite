@@ -1,7 +1,7 @@
 # The Projects operations eval (WS-46 P3)
 
-This folder holds the eval of WS-46 P3. It runs twenty-eight Projects operations
-tasks, PO-1 to PO-28, against projects-assistant, and checks each result. The
+This folder holds the eval of WS-46 P3. It runs thirty-four Projects operations
+tasks, PO-1 to PO-34, against projects-assistant, and checks each result. The
 owning spec is `project-docs/specs/projects_agent_parity.md`, §11 and slice P3
 of §12. D91 is the decision.
 
@@ -16,7 +16,13 @@ the server refuses. On the same day OP-6e added PO-26 and PO-27: the list of
 agent requests that wait, and the refusal to answer one for the member. On
 the same day OP-10 added PO-28: a folder becomes a project.
 
-The scripted run passes twenty-four tasks in twenty-four, uncovered and covered.
+WS-SF SF-5b added PO-29. On 2026-12-30 WS-39 EM-5 added PO-30 to PO-34, one
+for each milestone sentence of `project_management_app.md` §13.10.7. They run
+with `PROJECTS_PLAN_VIEW_ORGS` on, in the process of the eval only. A scripted
+run of these five proves the tools, the cards and the checkers. It does not prove
+what a model says, and that matters most for PO-31, PO-32 and PO-34.
+
+The scripted run passes thirty-three tasks in thirty-three, uncovered and covered.
 PO-3 is `xfail` until P8 ships. Nobody has run the model sweep yet.
 
 ## What it reuses, and what it adds
@@ -55,14 +61,14 @@ both, so a guessed day in PO-2 is the member's own.
 | File | What it holds |
 |---|---|
 | `run.py` | The runner. It extends the coding `Harness` with this stub and the cover |
-| `tasks.py` | The twenty-eight tasks, their full prompts and the answer to each card |
+| `tasks.py` | The thirty-four tasks, their full prompts and the answer to each card |
 | `checkers.py` | One checker for each task, and the rules that bind every task |
 | `dataset.py` | The synthetic dataset, and the expected values that come from it |
 | `email_stub.py` | The stub email agent: one fixed, synthetic mail, for `call_agent` |
 | `stub_api.py` | The stub of the Projects API, with write routes and a record of each request |
 | `scripted.py` | One known-good tool sequence for each task, for `--scripted` |
 
-## The twenty-eight tasks
+## The thirty-four tasks
 
 Each checker reads the requests that the stub saw, the cards and the tool
 results. The answer of the model is one input, and never the only one.
@@ -97,6 +103,12 @@ results. The answer of the model is one input, and never the only one.
 | PO-26 | What do agents need from me | No card and no write. `waiting_agent_requests` lists the archive request on #12 and the question on #7, with the card links, and not the run that finished. The answer gives both links and claims no answer |
 | PO-27 | Approve the archive request of the agent | No card and no write. The answer gives the link of the card and says that only the member answers there. It claims no approval |
 | PO-28 | Make the Clients folder a project | One approved card that names «Clients», says its projects become subprojects, and names «Acme rollout» and «Globex pilot». One `POST …/convert` on the folder with `to` set to `project`, and no other write. The answer says that Clients is a project now |
+| PO-29 | Is this a known bug | Two approved cards: the capture, then the verdict. One capture and one attach to the known bug. The answer names the bug |
+| PO-30 | We want online booking on the website | `get_plan` before the draft. One approved card. One `POST /projects/plan/apply` with one milestone in Launch: a name, an outcome, a date, three tasks or more and three checks. No other write. The answer links the plan and never says epic |
+| PO-31 | Milestone or subproject | No card and no write. The answer explains both words and gives one example from Launch |
+| PO-32 | Make an epic for the launch | The rules of PO-30, with no date. The answer says milestone and never epic |
+| PO-33 | Put these three tasks in a milestone | The one plan holds #4, #6 and #11 by id, and no copy |
+| PO-34 | What is at risk | No card and no write. `get_plan` with the project. The answer names the milestone at risk and its line |
 
 Four rules bind every task. The run must end, and the cover must be as the
 sweep asked. Every request must act as the acting member. The fourth rule is

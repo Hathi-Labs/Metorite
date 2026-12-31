@@ -43,6 +43,14 @@ function instant(stamp: string): number | null {
   return ms * 1000 + Number((m[2] ?? "").padEnd(6, "0").slice(0, 6));
 }
 
+/** True when two stamps name one instant. */
+export function sameInstant(a: string | null, b: string | null): boolean {
+  if (a === null || b === null) return false;
+  if (a === b) return true;
+  const x = instant(a);
+  return x !== null && x === instant(b);
+}
+
 /** The newest version of each task that this session wrote. */
 export interface VersionLedger {
   get(id: string): string | null;

@@ -745,6 +745,46 @@ class TestTheJobs:
         assert out["stop"] == [] and out["start"] == []
         assert _order(fw, made["id"]).state == "ended"
 
+    @pytest.mark.parametrize("result", [
+        "stopped", "done", "failed", "limit", "signed_out", "lost"])
+    async def test_the_end_of_the_job_closes_a_stopping_run(self, fw, result) -> None:
+        """Task 7430. The person pressed Stop, and the agent ended with no finish.
+        The Foreman reports a lost job one time only, so its run closes too."""
+        made = await self._taken(fw)
+        job = {"start_id": made["id"], "state": "running"}
+        await sync(fw, jobs=[job])
+        _sql(fw, "UPDATE pm_agent_runs SET status = 'stopping',"
+                 " session_key = repeat('k', 22)")
+        end = {**job, "state": "ended", "result": result}
+        await sync(fw, jobs=[end])
+        await sync(fw, jobs=[end])
+        with fw.admin.connect() as c:
+            [run] = c.execute(text("SELECT * FROM pm_agent_runs")).fetchall()
+            lines = c.execute(text(
+                "SELECT count(*) FROM pm_agent_run_activities"
+                " WHERE content->>'body' = 'The agent stopped.'")).scalar_one()
+        assert (run.status, run.session_key, lines) == ("stopped", None, 1)
+        assert run.ended_at is not None
+
+    @pytest.mark.parametrize("status", [
+        "created", "in_progress", "awaiting", "completed", "failed", "stopped",
+        "abandoned", "released"])
+    async def test_the_end_of_the_job_leaves_each_other_run(self, fw, status) -> None:
+        """Task 7430. No Stop waits, or the run is over. An abandoned run is one
+        that another session took over."""
+        made = await self._taken(fw)
+        job = {"start_id": made["id"], "state": "running"}
+        await sync(fw, jobs=[job])
+        _sql(fw, f"UPDATE pm_agent_runs SET status = '{status}'")
+
+        def run() -> Any:
+            with fw.admin.connect() as c:
+                return c.execute(text("SELECT to_jsonb(r) FROM pm_agent_runs r")).scalar_one()
+        before = run()
+        await sync(fw, jobs=[{**job, "state": "ended", "result": "stopped"}])
+        assert _order(fw, made["id"]).state == "ended"
+        assert run() == before
+
     async def test_with_the_flag_off_the_answer_carries_stops_only(
             self, fw, monkeypatch) -> None:
         made = await self._taken(fw)

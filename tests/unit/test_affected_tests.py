@@ -18,6 +18,8 @@ sys.path.insert(0, str(_ROOT / "scripts"))
 
 import affected_tests as sel  # noqa: E402
 
+from tests.unit import _data_folder as data_folder  # noqa: E402
+
 
 def _write(root: Path, rel: str, body: str = "") -> None:
     p = root / rel
@@ -1899,6 +1901,13 @@ def test_a_test_helper_has_no_hub_limit(tmp_path: Path, monkeypatch) -> None:
     ('Path("x").rglob("*")\n', True),
     ('Path("x").glob(PATTERN)\n', True),
     ('Path("x").glob(f"*{ext}")\n', True),
+    ('Path("x").glob(f"{n}_*.sql")\n', False),  # task 7314: the last part of an f-string is read
+    ('Path("x").glob(f"{n}_*.py")\n', True),
+    ('Path("x").glob(f"{n}.sql{tail}")\n', True),
+    ('Path("x").glob(f"")\n', True),
+    ('Path("x").glob("*.service")\nPath("y").glob("*.timer")\n', False),
+    ('Path("x").rglob("*.zip")\nPath("y").rglob("*.xlsx")\nPath("z").rglob("*.tmp")\n', False),
+    ('Path("x").rglob("*.*")\n', True),
     ('Path("x").glob(pattern="*.sql")\n', True),  # a keyword argument is not read: fail open
     ('Path("x").glob("*.sql")\nPath("y").glob("*.py")\n', True),  # one risky call is enough
     ('Path("x").glob("*.sql")\nos.walk(".")\n', True),  # another idiom still counts
@@ -1918,11 +1927,58 @@ def test_the_sql_glob_files_of_the_real_tree_are_no_longer_scanners() -> None:
     scanners = sel.scanning_tests(tests)
     r8 = set(sel.r8_files())
     # Before CIV-3d 146 R8 files were scanners. The ones that only glob data files are not.
-    assert len(scanners & r8) < 100, len(scanners & r8)
+    # Task 7314 took the count from 99 to 80.
+    count = len(scanners & r8)
+    assert count < 100, (
+        f"{count} R8 test files can list Python source, and the limit is 99. Each one runs for "
+        "each Python change. If your test lists files that it wrote itself, call names(), "
+        "below() or files_below() of tests/unit/_data_folder.py. If it lists data files, use "
+        'a literal pattern such as glob("*.sql"). Raise the limit only when the test reads Python.')
     # The scanners that read Python stay.
     # CIV-33d moved the CRM route scan into test_crm_mirror_readonly_scan.py.
     for must in ("tests/unit/test_data_engine.py", "tests/unit/test_crm_mirror_readonly_scan.py"):
         assert must in scanners, must
+
+
+# ── Task 7314: a test that lists its own data calls tests/unit/_data_folder.py ──
+
+
+def test_the_data_folder_helper_lists_a_temporary_folder(tmp_path: Path) -> None:
+    (tmp_path / "b" / "c").mkdir(parents=True)
+    (tmp_path / "b" / "c" / "deep.py").write_text("x", encoding="utf-8")
+    (tmp_path / "a.txt").write_text("x", encoding="utf-8")
+    deep = tmp_path / "b" / "c" / "deep.py"
+    assert data_folder.names(tmp_path) == ["a.txt", "b"]
+    assert data_folder.files_below(tmp_path) == [tmp_path / "a.txt", deep]
+    assert data_folder.below(tmp_path / "b") == [tmp_path / "b" / "c", deep]
+    assert data_folder.below(tmp_path / "gone") == []
+    with pytest.raises(FileNotFoundError):
+        data_folder.names(tmp_path / "gone")
+    with pytest.raises(NotADirectoryError):
+        data_folder.below(tmp_path / "a.txt")
+
+
+@pytest.mark.parametrize("lister", ["names", "below", "files_below"])
+def test_the_data_folder_helper_refuses_the_repository(lister: str) -> None:
+    """Without this, a test that reads the source tree could hide from the selector."""
+    for folder in (_ROOT, _ROOT / "apps", _ROOT.parent, _ROOT.anchor):
+        with pytest.raises(ValueError, match="folder of the repository"):
+            getattr(data_folder, lister)(folder)
+
+
+def test_the_data_folder_helper_refuses_a_link_to_the_repository(tmp_path: Path) -> None:
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(_ROOT / "apps", target_is_directory=True)
+    except OSError:
+        pytest.skip("this Windows user may not make a link")
+    with pytest.raises(ValueError, match="folder of the repository"):
+        data_folder.below(link)
+
+
+def test_the_data_folder_helper_makes_no_scanner() -> None:
+    body = "from tests.unit._data_folder import names\nassert names(tmp_path) == []\n"
+    assert sel.scanning_tests({"tests/unit/test_x.py": body}) == set()
 
 
 # CIV-34 (task 4885). A non-Python change selects the scanners of its file type.

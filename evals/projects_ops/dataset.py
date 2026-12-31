@@ -33,6 +33,9 @@ The facts that the tasks lean on:
   pilot inside it. The member may convert it to a project (PO-28, WS-64 OP-10).
 * #9 in Ops is the known bug of the badge printer. A new report of it, captured
   into intake, gets the stored verdict "duplicate of #9" (PO-29, WS-SF SF-5b).
+* Launch has two open milestones. «Samples reach the customers» is at risk, and
+  «Press kit is out» is on track (PO-30 to PO-34, WS-39 EM-5). Only a run with
+  ``TaskSpec.milestones`` reads them, because only that run has the plan flag on.
 
 Today is the member's own date in :data:`TIMEZONE`. Since WS-46 P7 the tools
 take today from ``GET /projects/my/today``, which the stub answers with this
@@ -208,6 +211,14 @@ FOLDER_PROJECTS = ("Acme rollout", "Globex pilot")
 KNOWN_BUG = 9
 BUG_REPORT = "The badge printer jams on every second badge"
 BUG_REASON = "The same badge printer fault as the known bug."
+
+#: WS-39 EM-5 (project_management_app.md §13.10.7). The open milestones of Launch, as
+#: ``(name, state word, state code, line)``. The words are the ones of EM-6.
+MILESTONE_AT_RISK = "Samples reach the customers"
+MILESTONE_CALM = "Press kit is out"
+AT_RISK_LINE = "Ship the samples is due after the milestone date."
+#: The three tasks of Launch that the member puts in one milestone (PO-33).
+EVENT_TASKS = (4, 6, 11)
 
 MEMBER = Member("asha.iyer@eval.example", "Asha Iyer")
 #: A second member. PO-3's email comes from her.
