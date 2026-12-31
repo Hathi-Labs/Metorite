@@ -471,7 +471,7 @@ account, so another server with the same name gets no call. The member needs
 ``integrations:use:mcp-<server>`` too. A missing approval is 409
 ``needs_connection``, and each other closed read is 403
 ``connection_not_open``. Each answer has one plain sentence of
-``connection_read.py``, and none is an empty list. With the query marker
+``connection_read.py``, and none is an empty list. In such an org, with the query marker
 ``connection=1`` the door runs an ``mcp:`` action and no other.
 
 **The write of a workflow node (B2c-2d).** :func:`run_workflow_write` is the
@@ -6964,15 +6964,17 @@ async def _connection_call(request: Request, user: UserContext, pid: str, action
     catalog. Off, or in a preview, the answer is False, and the catalog branch
     answers as before. A page that means a connection read
     (``connection_read.MARKER``) and whose action names another source now is
-    refused, and it runs nothing."""
+    refused, and it runs nothing. The flag comes first: off, the mark means
+    nothing, as before CONN-1."""
+    if not connection_reads_on(user.organization_id):
+        return False
     if ref is None:
         # The gate of I1a stops the call before it reads the action, and it
         # speaks of the app. An account that waits gets the sentence of a read.
         unmet = out.unmet
         if (out.refusal == NEEDS_CONNECTION and unmet is not None and unmet.provider
                 and unmet.reason == _resolve.REASON_ORG_APPROVAL
-                and connection_read.asks_connection(request.query_params)
-                and connection_reads_on(user.organization_id)):
+                and connection_read.asks_connection(request.query_params)):
             _account_unmet(out, unmet.provider, changed=False)
         return False
     if ref.source != "mcp":
@@ -6980,7 +6982,7 @@ async def _connection_call(request: Request, user: UserContext, pid: str, action
         if other:
             out.refusal = out.refusal or SOURCE_NOT_OPEN
         return other
-    if preview or not connection_reads_on(user.organization_id):
+    if preview:
         return False
     await _run_connection_read(request, user, pid, action, out, direct)
     return True

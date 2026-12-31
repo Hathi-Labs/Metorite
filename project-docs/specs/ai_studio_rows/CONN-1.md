@@ -26,7 +26,7 @@ A screen reads with `door.read({action: "mcp:erp.list_molds", args})`. The answe
 7. **The no-save rule.** An app with a connection read saves no record for a member who does not own it. This is the rule of BRAIN-8a. A copy would reach the owner of the app, who may not hold the grant.
 8. **A refusal is never an empty list.** A 409 `needs_connection`, a 403 `connection_not_open`, a 429, a 502 and a 503 each carry one plain sentence. The page shows it.
    Only a changed account says that an admin must approve. A server that does not answer gives 503 `mcp_server_not_found`, and the sentence says to try again later. One example is a link connector whose PC is off.
-9. **The read mark.** The page sends `?connection=1`. The door then runs nothing but an `mcp:` action. So an old tab, whose action id now names a write, writes nothing.
+9. **The read mark.** The page sends `?connection=1`. While the flag holds the org, the door then runs nothing but an `mcp:` action. So an old tab, whose action id now names a write, writes nothing.
 10. **The switch reaches the page and the guide.** `GET /studio/packages/{id}` answers `connection_reads: true` for a listed org only. The page sends the read only with it. The guide for an outside agent holds its part on a connected server for a listed org only. The guide has three doors: the kit download, `read_playbook` and the resource.
 
 ## Non-goals

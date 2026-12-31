@@ -299,6 +299,45 @@ def test_r8_the_flag_off_is_the_answer_of_before(world, monkeypatch) -> None:
     _nothing_sent(w)
 
 
+def test_r8_an_empty_flag_gives_each_answer_of_before(world, monkeypatch) -> None:
+    """The state of production: the flag is EMPTY. The queue has no new key,
+    "Needs you" has no account row, an ``mcp:`` action is ``source_not_open``,
+    and the mark of a read changes no other action."""
+    w = world
+    mark = {"connection": "1"}
+    body = {"data": {"site": "Pune"}}
+
+    async def go() -> dict[str, Any]:
+        pid, _ = await _ready(w)
+        waits = await _installed(w.a, OWEN, await w.server(w.a))
+        rows_on = await _need_rows(w.a, ADA)
+        monkeypatch.setattr(get_settings(), "studio_connection_reads_orgs", "")
+        return {
+            "waits": waits, "rows_on": rows_on, "rows": await _need_rows(w.a, ADA),
+            "queue": await _queue(w.a),
+            "mcp": [await _door(w.a, who, pid, query=q)
+                    for who in (MEL, OWEN) for q in ({}, mark)],
+            "find": [await _door(w.a, who, pid, action="find", query=q)
+                     for who in (MEL, OWEN) for q in ({}, mark)],
+            "add": [await _door(w.a, OWEN, pid, action="add", body=body, query=q)
+                    for q in ({}, mark)],
+        }
+
+    got = _run(w, go)
+    # The same data gives a row while the flag is on, so the empty list proves the flag.
+    assert [r for r in got["rows_on"] if got["waits"] in r["id"]]
+    assert got["rows"] == []
+    assert set(got["queue"]) == {"state", "approvals", "truncated"}
+    assert not [r for r in got["queue"]["approvals"] if "accounts" in r]
+    for answer in got["mcp"]:
+        assert answer == (403, {"code": "source_not_open",
+                                "message": invoke.REFUSALS[invoke.SOURCE_NOT_OPEN]})
+    assert [s for s, _ in got["find"]] == [200] * 4, got["find"]
+    assert got["find"][0] == got["find"][1] and got["find"][2] == got["find"][3]
+    assert [s for s, _ in got["add"]] == [200, 200], got["add"]
+    _nothing_sent(w)
+
+
 # ── Attack 1: another org ──────────────────────────────────────────────────
 
 
@@ -1069,27 +1108,30 @@ def test_r8_the_owner_cannot_approve_the_account_of_the_own_app(world) -> None:
     _is_unapproved(got["read"], got["server"])
 
 
-def test_r8_needs_you_shows_the_account_that_waits_to_another_holder(world) -> None:
+async def _need_rows(org: str, who: str) -> list[dict[str, Any]]:
+    """The rows of "Needs you" of *who* for an account that waits."""
     from gateway.routes.shell import needs
 
-    w = world
+    user = UserContext(email=who, role=UserRole.EMPLOYEE,
+                       access=build_access(list(_PUBLISHER)), organization_id=org)
+    token = bind_tenant(org)
+    try:
+        found, _cut = await needs._studio_app_rows(user)
+        return [r for r in found if str(r["id"]).startswith("studio-account:")]
+    finally:
+        release_tenant(token)
 
-    async def rows(who: str) -> list[dict[str, Any]]:
-        user = UserContext(email=who, role=UserRole.EMPLOYEE,
-                           access=build_access(list(_PUBLISHER)), organization_id=w.a)
-        token = bind_tenant(w.a)
-        try:
-            found, _cut = await needs._studio_app_rows(user)
-            return [r for r in found if str(r["id"]).startswith("studio-account:")]
-        finally:
-            release_tenant(token)
+
+def test_r8_needs_you_shows_the_account_that_waits_to_another_holder(world) -> None:
+    w = world
 
     async def go() -> dict[str, Any]:
         server = await w.server(w.a)
         pid = await _installed(w.a, OWEN, server)
-        out = {"ada": await rows(ADA), "owner": await rows(OWEN), "pid": pid, "server": server}
+        out = {"ada": await _need_rows(w.a, ADA), "owner": await _need_rows(w.a, OWEN),
+               "pid": pid, "server": server}
         assert (await _approve_account(w, w.a, pid, 1, provider=f"mcp:{server}"))[0] == 200
-        out["after"] = await rows(ADA)
+        out["after"] = await _need_rows(w.a, ADA)
         return out
 
     got = _run(w, go)
