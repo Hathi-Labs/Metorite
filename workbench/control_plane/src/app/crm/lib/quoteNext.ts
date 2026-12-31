@@ -11,15 +11,15 @@
  *    meanwhile, nothing is made, and the member sees the new numbers first.
  * 3. **One press makes one quote.** Each request of a press has the same key. After a lost answer,
  *    "Try again" looks first, and the look gives the quote that the key made. Such a press stays
- *    in *presses* of the store of the deal, one for each target. So a closed dialog, another deal
- *    in between or a closed quote brings no second quote.
+ *    in `lost`, one for each target. So a closed dialog, a closed card or another deal in between
+ *    brings no second quote. A change of the account or of the organization drops it.
  *
  * Fence: `quoteNext.test.ts`.
  */
 
 import { dayKey } from "@/components/timeline/days";
 import type { SearchHit } from "@/components/ui/SearchPicker";
-import { accountHasLeft } from "@/lib/accountLeave";
+import { accountHasLeft, onAccountLeave } from "@/lib/accountLeave";
 import { failureWords } from "@/lib/failureWords";
 
 import { CrmError, listRecords } from "./api";
@@ -40,7 +40,7 @@ export type NextState = {
   /** "Try again" can mend it. */
   again: boolean;
   /** The last copy, for the way to it. */
-  copied: { deal: SearchHit; version: number } | null;
+  copied: { deal: SearchHit; version: number; earlier: boolean } | null;
 };
 
 export const NEXT_FIRST: NextState = { kind: null, deal: null, busy: null, draft: null, words: "", again: false, copied: null };
@@ -68,6 +68,23 @@ function refusalWords(error: CrmError): string {
   return failureWords(error, NEXT_FAILED);
 }
 
+/** The presses with a lost answer, by the old quote and the deal that gets the new one. */
+let lost = new Map<string, NextPress>();
+let owner = { member: "", org: "" };
+
+/**
+ * Whose presses these are. Another member or another organization starts with none. An access read
+ * that failed names nobody, so an empty value changes nothing.
+ */
+export function bindPresses(member: string | undefined, org: string | undefined): void {
+  const now = { member: member || owner.member, org: org || owner.org };
+  if ((owner.member && now.member !== owner.member) || (owner.org && now.org !== owner.org)) lost = new Map();
+  owner = now;
+}
+onAccountLeave(() => {
+  lost = new Map();
+});
+
 export type NextStore = {
   get: () => NextState;
   subscribe: (listener: () => void) => () => void;
@@ -85,17 +102,17 @@ export type NextStore = {
 
 /**
  * @param quoteId the old quote.
- * @param presses the presses with a lost answer, by the old quote and the deal that gets the new one.
  * @param told `arrived` gets the next version. `replaced`: somebody else made one, so the old quote reads again.
  */
-export function createNextStore(quoteId: string, told: { arrived: (quote: Quote) => void; copied: () => void; replaced: () => void }, presses: Map<string, NextPress> = new Map()): NextStore {
+export function createNextStore(quoteId: string, told: { arrived: (quote: Quote) => void; copied: () => void; replaced: () => void }): NextStore {
   let state = NEXT_FIRST;
   let press: NextPress | null = null;
   const target = (deal?: string) => `${quoteId}:${deal ?? ""}`;
   /** An answer of a write got lost, so the quote of this press can be there. */
-  const inDoubt = () => press !== null && presses.has(target(press.deal_id));
-  const doubt = () => press && presses.set(target(press.deal_id), press);
-  const sure = () => press && presses.delete(target(press.deal_id));
+  const inDoubt = () => press !== null && lost.has(target(press.deal_id));
+  /** *mine* is the map of the moment of the write. The account can change before the answer. */
+  const doubt = (mine: Map<string, NextPress>) => press && mine.set(target(press.deal_id), press);
+  const sure = () => press && lost.delete(target(press.deal_id));
   /** An answer of an older look changes nothing. */
   let turn = 0;
   const listeners = new Set<() => void>();
@@ -105,18 +122,19 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
   };
   const fresh = (deal?: SearchHit): NextPress => ({ idem_key: crypto.randomUUID(), today: dayKey(new Date()), ...(deal ? { deal_id: deal.id } : {}) });
 
-  const done = (quote: Quote) => {
+  /** *earlier*: a look found the quote, so an older press made it. */
+  const done = (quote: Quote, earlier = false) => {
     const { deal } = state;
     sure();
     press = null;
-    set({ ...NEXT_FIRST, copied: deal ? { deal, version: quote.version } : null });
+    set({ ...NEXT_FIRST, copied: deal ? { deal, version: quote.version, earlier } : null });
     if (deal) told.copied();
     else told.arrived(quote);
   };
 
-  const failed = (error: unknown, writing: boolean) => {
+  const failed = (error: unknown, writing?: Map<string, NextPress>) => {
     if (!isClear(error) || error.status === 408) {
-      if (writing) doubt();
+      if (writing) doubt(writing);
       return set({ busy: null, draft: null, words: inDoubt() ? NEXT_UNSURE : LOOK_FAILED, again: true });
     }
     if (error.status === 422 || MADE_NOTHING.includes(error.code ?? "")) sure();
@@ -140,10 +158,10 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
     try {
       const { made, draft } = await lookNext(quoteId, press);
       if (turn !== mine) return;
-      if (made) return done(made);
+      if (made) return done(made, true);
       set({ busy: null, draft });
     } catch (error) {
-      if (turn === mine) failed(error, false);
+      if (turn === mine) failed(error);
     }
   };
 
@@ -160,14 +178,14 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
         set({ kind, copied: null });
         return void look();
       }
-      press = kind === "next" ? presses.get(target()) ?? fresh() : null;
+      press = kind === "next" ? lost.get(target()) ?? fresh() : null;
       set({ ...NEXT_FIRST, kind });
       void look();
     },
     pick: (deal) => {
       if (state.busy === "make") return;
       turn++;
-      press = deal ? presses.get(target(deal.id)) ?? fresh(deal) : null;
+      press = deal ? lost.get(target(deal.id)) ?? fresh(deal) : null;
       set({ deal, busy: null, draft: null, words: "", again: false });
       void look();
     },
@@ -175,6 +193,7 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
       const { draft } = state;
       if (!press || !draft || state.busy) return;
       if (accountHasLeft()) return set({ words: NEXT_LEFT, draft: null, again: false });
+      const mine = lost;
       set({ busy: "make", words: "" });
       try {
         done(await makeNext(quoteId, press, draft, prices));
@@ -183,7 +202,7 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
           sure();
           return look(NOT_AS_SHOWN);
         }
-        failed(error, true);
+        failed(error, mine);
       }
     },
     again: () => (state.busy ? Promise.resolve() : look()),

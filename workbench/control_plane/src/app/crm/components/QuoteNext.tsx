@@ -46,7 +46,7 @@ export default function QuoteNext({ store, quote, dirty, off }: { store: QuoteSt
       copied: store.reread,
       // It reads the quote again, which then names the version that took its place.
       replaced: () => void store.loadNew(),
-    }, store.presses),
+    }),
   );
   const state = useSyncExternalStore(next.subscribe, next.get, next.get);
   const [asked, setAsked] = useState(false);
@@ -82,7 +82,15 @@ export default function QuoteNext({ store, quote, dirty, off }: { store: QuoteSt
       <p role="status" className={copied ? "break-words text-xs text-foreground" : "sr-only"}>
         {copied ? (
           <>
-            Copied to <bdi>{copied.deal.name}</bdi> as version {copied.version}.{" "}
+            {copied.earlier ? (
+              <>
+                Your earlier press made version {copied.version} on <bdi>{copied.deal.name}</bdi>. Changes after that press are not in it.
+              </>
+            ) : (
+              <>
+                Copied to <bdi>{copied.deal.name}</bdi> as version {copied.version}.
+              </>
+            )}{" "}
             {/* A new tab, so this deal stays here. crm-link-external: it opens beside this page. */}
             <a href={recordHref("deals", copied.deal.id)} target="_blank" rel="noopener" className="cc-link rounded text-primary underline underline-offset-2">
               Open that deal
@@ -192,7 +200,7 @@ function Compare({ draft, copy }: { draft: NextDraft; copy: boolean }) {
         </p>
       ) : null}
       {rows.length === 0 ? (
-        <p className="text-xs text-foreground">{items === 0 ? "It has no products to compare." : "Nothing changed in Products."}</p>
+        <p className="text-xs text-foreground">{items === 0 ? "It has no products to compare." : "The prices and details of this quote are the same today."}</p>
       ) : (
         <>
           <p className="text-xs text-foreground">

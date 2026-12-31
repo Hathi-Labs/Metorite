@@ -933,6 +933,7 @@ describe("a download", () => {
     store.setLine(keys(store)[0], { qty: "7" });
     script.push(refusal(409, "quote_replaced", "No."), json(200, quote({ replaced_by: { id: "q4", version: 4 } })));
     expect(await failed(store.save())).toBe(replacedWords(4));
+    expect(replacedWords(4)).toContain("Copy what you need, then open version 4 in the list.");
     expect([store.get().draft!.lines[0].qty, store.get().refusal, store.get().conflict, isDirty(store.get())]).toEqual(["7", "blocked", null, true]);
   });
 

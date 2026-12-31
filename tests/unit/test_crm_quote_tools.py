@@ -484,14 +484,14 @@ async def test_an_older_quote_is_never_called_new(monkeypatch) -> None:
 
     _gateway(monkeypatch, look=look, make=lambda _c: (200, same))
     out = await _M.crm_make_quote(DEAL_ID, THREE)
-    assert "nothing new was made" in out and "It is the draft of the card." in out
+    assert "nothing new was made" in out and "It is the quote of the card." in out
     assert "quote 4" in out and "Made a draft" not in out
     other = [{"subtotal": "9.00"}, {"valid_until": "2027-05-01"}, {"lines": []},
              {"bill_to": {"name": "Asha"}}]
     for change in other:
         _gateway(monkeypatch, look=look, make=lambda _c, c=change: (200, {**same, **c}))
         out = await _M.crm_make_quote(DEAL_ID, THREE)
-        assert "It is NOT the draft of the card: a price, a day, an address or a line" in out
+        assert "It is NOT the quote of the card: a price, a day, an address or a line" in out
         assert "nothing new was made" in out
     assert "INR 3,751.50" in out
 
@@ -564,6 +564,53 @@ async def test_the_read_says_plainly_if_the_deal_has_a_quote(monkeypatch) -> Non
     assert "quote 1 of 10 Mar 2027, a draft: subtotal INR 3,751.50" in out
     _gateway(monkeypatch, quotes=lambda _c: (200, {"quotes": []}))
     assert await _M.crm_deal_quotes(DEAL_ID) == "The deal «Asha printers» has no quote."
+
+
+#: What a quote is that does not change now, and the words that say so.
+FIXED = [
+    ({"issued_at": "2027-03-11T09:00:00+00:00"}, "downloaded, so it does not change now"),
+    ({"replaced_by": {"id": QUOTE_ID, "version": 5}}, "replaced by version 5, so it does not change now"),
+    ({"issued_at": "2027-03-11T09:00:00+00:00", "replaced_by": {"id": QUOTE_ID, "version": 5}},
+     "downloaded and replaced by version 5, so it does not change now"),
+]
+
+
+@pytest.mark.parametrize("more,words", FIXED)
+async def test_no_answer_calls_a_downloaded_or_replaced_quote_a_draft(
+        monkeypatch, more, words) -> None:
+    """The read, the card, a repeated request and a late yes. Mutation: one of the four says
+    "a draft" for each quote -> red."""
+    fixed = quote_row(4, **more)
+    _gateway(monkeypatch, quotes=lambda _c: (200, {"quotes": [fixed]}))
+    said = f"quote 4 of 10 Mar 2027, {words}: subtotal INR 3,751.50"
+    out = await _M.crm_deal_quotes(DEAL_ID)
+    assert said in out and "draft" not in out
+    cards = approve(monkeypatch)
+    assert "Made a draft" in await _M.crm_make_quote(DEAL_ID, THREE)
+    [line] = [x for x in cards[0]["context"].splitlines() if x.startswith("quotes on this deal")]
+    assert line == f"quotes on this deal: 1 now. The newest is {said}"
+    _gateway(monkeypatch, look=lambda _c: (200, {"made": fixed, "draft": None}))
+    out = await _M.crm_make_quote(DEAL_ID, THREE)
+    assert said in out and "nothing new was made" in out and "draft" not in out
+    _gateway(monkeypatch, make=lambda _c: (200, fixed))
+    out = await _M.crm_make_quote(DEAL_ID, THREE)
+    assert said in out and "nothing new was made" in out and "draft" not in out
+
+
+async def test_a_replaced_quote_with_no_price_waits_for_nothing(monkeypatch) -> None:
+    """Nobody can add the price, so the words do not say "yet"."""
+    more = {"subtotal": None, "replaced_by": {"id": QUOTE_ID, "version": 5}}
+    rows = [quote_row(4, state="needs_price", **more), quote_row(3, state="empty", **more)]
+    _gateway(monkeypatch, quotes=lambda _c: (200, {"quotes": rows}))
+    out = await _M.crm_deal_quotes(DEAL_ID)
+    assert "change now: a product has no price, so no subtotal" in out
+    assert "change now: no product, so no subtotal" in out and "yet" not in out
+
+
+def test_the_rules_say_which_quote_is_no_draft() -> None:
+    from acb_skills.tool_packs import _CRM_QUOTES_RULES
+
+    assert "A downloaded or replaced quote is not a draft, and it does not change." in _CRM_QUOTES_RULES
 
 
 async def test_the_words_of_each_refusal(monkeypatch) -> None:
@@ -974,7 +1021,7 @@ async def test_r8_the_same_request_makes_one_quote(qs, app_engine, monkeypatch, 
 
     # The create landed and its answer was lost: the tool sends it again.
     out = await ask(lose=1)
-    assert "The quote of this request is on" in out and "It is the draft of the card." in out
+    assert "The quote of this request is on" in out and "It is the quote of the card." in out
     assert "nothing new" not in out and "quote 1 of" in out
     before = _stored(qs, qs.org_a)
     assert len(_quotes(qs, qs.org_a)) == 1 and len(cards) == 1
@@ -1011,7 +1058,7 @@ async def test_r8_the_same_request_makes_one_quote(qs, app_engine, monkeypatch, 
         assert "already, so nothing new was made" in late and f"quote {qty} of" in late
         sum_ = "INR 3,108.00" if new_price else "INR 0.15"
         assert sum_ in late and sum_ in again[1]
-        assert ("It is NOT the draft of the card" in late) is bool(new_price)
+        assert ("It is NOT the quote of the card" in late) is bool(new_price)
         assert len(_quotes(qs, qs.org_a)) == qty
     # Another chat is another request.
     _cards(monkeypatch)
@@ -1043,13 +1090,51 @@ async def test_r8_a_download_before_the_late_yes(qs, app_engine, monkeypatch) ->
 
     monkeypatch.setattr(ask_tools, "request_confirmation", ask)
     out = await _tool(qs, monkeypatch, lambda: _M.crm_make_quote(deal, items), _member(qs.org_a))
-    assert "nothing new was made" in out and "It is the draft of the card." in out
+    assert "nothing new was made" in out and "It is the quote of the card." in out
     assert "quote 1 of" in out and "INR 3,751.50" in out
     [quote] = seen[1]["quotes.csv"]
     assert quote["subtotal"] == "3751.50" and quote["id"] in out
     after = await _files(qs, _admin(qs.org_a))
     assert [after[k] for k in ("quotes.csv", "quote_lines.csv")] == [
         seen[1][k] for k in ("quotes.csv", "quote_lines.csv")]
+
+
+@_DB_GATE
+async def test_r8_the_read_knows_a_downloaded_and_a_replaced_quote(
+        qs, app_engine, monkeypatch) -> None:
+    """The keys of the real list route. Mutation: the list drops one of the two -> red."""
+    import uuid
+    from datetime import UTC, datetime
+
+    from tests.unit.test_crm_quotes_r8 import _issue, _ok, _today
+
+    deal, product = _make(qs, qs.org_a, "crm_deals"), await _product(qs, qs.org_a, "1250.50")
+    member, items = _member(qs.org_a), [{"product": product, "quantity": 3}]
+    _cards(monkeypatch)
+    made = await _tool(qs, monkeypatch, lambda: _M.crm_make_quote(deal, items), member)
+    assert "Made a draft" in made
+
+    async def read() -> list[str]:
+        out = await _tool(qs, monkeypatch, lambda: _M.crm_deal_quotes(deal), member)
+        return out.splitlines()[1:]
+
+    [draft] = await read()
+    assert ", a draft" in draft
+    [quote] = _quotes(qs, qs.org_a)
+    path = f"/crm/quotes/{quote.id}"
+    now = datetime.now(UTC).date()
+    _today(monkeypatch, now)
+    day = {"idem_key": str(uuid.uuid4()), "today": now.isoformat()}
+    look = await _ok(qs, member, "POST", f"{path}/next", {**day, "dry_run": True})
+    write = {**day, "seen": look["draft"]["seen"], "prices": "old"}
+    second = await _ok(qs, member, "POST", f"{path}/next", write, 201)
+    new, old = await read()
+    assert "quote 2 of" in new and ", a draft" in new
+    assert "quote 1 of" in old and "replaced by version 2, so it does not change now" in old
+    assert "draft" not in old
+    _issue(qs, second["id"])
+    new, _ = await read()
+    assert "downloaded, so it does not change now" in new and "draft" not in new
 
 
 @_DB_GATE

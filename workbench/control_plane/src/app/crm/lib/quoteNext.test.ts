@@ -7,9 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { leaveAccount, resetAccountLeft } from "@/lib/accountLeave";
 
 import {
-  createNextStore, differences, LOOK_FAILED, NEXT_CLOSED, NEXT_DOUBT, NEXT_FIRST, NEXT_GONE, NEXT_LEFT, NEXT_NO_RIGHT, NEXT_OUT, NEXT_UNSURE, NOT_AS_SHOWN,
+  bindPresses, createNextStore, differences, LOOK_FAILED, NEXT_CLOSED, NEXT_DOUBT, NEXT_FIRST, NEXT_GONE, NEXT_LEFT, NEXT_NO_RIGHT, NEXT_OUT, NEXT_UNSURE, NOT_AS_SHOWN,
 } from "./quoteNext";
-import type { NextDraft, NextPress, Quote } from "./quotes";
+import type { NextDraft, Quote } from "./quotes";
 
 const line = (price: string | null) => ({
   kind: "item" as const, product_id: "p1", sku: "KITE-1", name: "Kite printer", hsn_sac: "8485", unit: "NOS", qty: "1", price, discount_bp: 0,
@@ -46,6 +46,8 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  // It also drops the presses with a lost answer.
+  leaveAccount();
   resetAccountLeft();
   vi.unstubAllGlobals();
 });
@@ -58,6 +60,13 @@ async function shown(...replies: (Response | Error)[]) {
   return store;
 }
 const keys = () => new Set(sent.map((s) => s.body.idem_key));
+/** A press of the next version whose answer got lost. */
+async function lostPress() {
+  const store = await shown();
+  script.push(LOST());
+  await store.make("new");
+  return store;
+}
 
 describe("the next version", () => {
   it("looks, waits for the answer, and sends no price", async () => {
@@ -111,28 +120,67 @@ describe("the next version", () => {
     expect(keys().size).toBe(2);
   });
 
-  /** The editor of the quote closed, so its store is a new one. Mutation: the press dies with the dialog. */
-  it("a lost answer outlives the dialog, and says so when it is closed", async () => {
-    const presses = new Map<string, NextPress>();
-    const first = createNextStore("q1", told, presses);
-    script.push(looked());
-    first.start("next");
-    await tick();
-    script.push(LOST());
-    await first.make("new");
+  /** The card of the deal closed, so its store is a new one. Mutation: the press dies with the dialog or the card. */
+  it("a lost answer outlives the dialog and the card, and says so when it is closed", async () => {
+    const first = await lostPress();
     first.close();
     expect([first.get().kind, first.get().words]).toEqual([null, NEXT_CLOSED]);
-    const later = createNextStore("q1", told, presses);
+    const later = createNextStore("q1", told);
     script.push(json(200, { made: MADE, draft: null }));
     later.start("next");
     await tick();
-    expect([keys().size, told.arrived.mock.calls.length, presses.size]).toEqual([1, 1, 0]);
-    // Another quote of the deal has its own press.
-    presses.set("q1:", { idem_key: "k", today: "2027-03-10" });
+    expect([keys().size, told.arrived.mock.calls.length]).toEqual([1, 1]);
+    // The quote is there, so the next press is a new one.
+    await shown();
+    expect(keys().size).toBe(2);
+  });
+
+  it("another quote of the deal has its own press", async () => {
+    await lostPress();
     script.push(looked());
-    createNextStore("q2", told, presses).start("next");
+    createNextStore("q2", told).start("next");
     await tick();
-    expect(sent.at(-1)!.body.idem_key).not.toBe("k");
+    expect(keys().size).toBe(2);
+  });
+
+  /** Mutations: the presses stay after a change; an access read that failed drops them. */
+  it.each([
+    ["another member", ["ravi@example.com", "o1"], 2],
+    ["another organization", ["asha@example.com", "o2"], 2],
+    ["a failed access read", [undefined, undefined], 1],
+    ["the same account", ["asha@example.com", "o1"], 1],
+  ] as const)("keeps a lost press for its own account only: %s", async (_, [member, org], count) => {
+    bindPresses("asha@example.com", "o1");
+    await lostPress();
+    bindPresses(member, org);
+    await shown();
+    expect(keys().size).toBe(count);
+    bindPresses("asha@example.com", "o1");
+  });
+
+  it("a sign-out drops a lost press", async () => {
+    await lostPress();
+    leaveAccount();
+    resetAccountLeft();
+    await shown();
+    expect(keys().size).toBe(2);
+  });
+
+  /** Mutation: the late failure of the first account lands in the presses of the second one. */
+  it("a lost answer after a change of account stays out of the new one", async () => {
+    bindPresses("asha@example.com", "o1");
+    const store = await shown();
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    script.push(LOST());
+    const late = store.make("new");
+    bindPresses("ravi@example.com", "o1");
+    go();
+    await late;
+    hold = undefined;
+    await shown();
+    expect(keys().size).toBe(2);
+    bindPresses("asha@example.com", "o1");
   });
 
   /** Mutation: the day of the press stays over midnight, and the gateway refuses it for good. */
@@ -217,7 +265,7 @@ describe("a copy", () => {
     expect([store.get().draft?.seen, keys().size, sent.map((s) => s.body.deal_id), sent[1].path]).toEqual(["second", 2, ["d2", "d3"], "/quotes/q1/copy"]);
     script.push(json(201, { ...MADE, version: 5 }));
     await store.make("new");
-    expect(store.get()).toEqual({ ...NEXT_FIRST, copied: { deal: { id: "d3", name: "Mill showroom" }, version: 5 } });
+    expect(store.get()).toEqual({ ...NEXT_FIRST, copied: { deal: { id: "d3", name: "Mill showroom" }, version: 5, earlier: false } });
     expect([told.copied.mock.calls.length, told.arrived.mock.calls.length]).toEqual([1, 0]);
   });
 });
@@ -247,7 +295,7 @@ it("a lost copy keeps its key over another deal and over the next version", asyn
   script.push(json(200, { made: { ...MADE, version: 7 }, draft: null }));
   store.pick(d2);
   await tick();
-  expect([sent.at(-1)!.body.idem_key, store.get().copied]).toEqual([key, { deal: d2, version: 7 }]);
+  expect([sent.at(-1)!.body.idem_key, store.get().copied]).toEqual([key, { deal: d2, version: 7, earlier: true }]);
 });
 
 it("a deal in another currency says why, and Try again does not help", async () => {

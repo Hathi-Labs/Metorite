@@ -9,12 +9,13 @@ import { MiniElement, MiniEvent, miniDocument } from "@/lib/testing/miniDom";
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { act as reactAct, createElement, useState } from "react";
+import { act as reactAct, createElement, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/components/AccessProvider", () => ({ useAccess: () => ({ access: { email: "asha@example.com" } }) }));
+const member = vi.hoisted(() => ({ email: "asha@example.com", organization: { id: "o1" } }));
+vi.mock("@/components/AccessProvider", () => ({ useAccess: () => ({ access: { ...member } }) }));
 interface Shown { key?: string; variant?: string; title: string; action?: { label: string; onClick: () => void } }
 let toasts: Map<string, Shown>;
 const toastApi = {
@@ -31,10 +32,18 @@ vi.mock("@/components/ui/ConfirmDialog", () => ({
 }));
 
 // The one dialog primitive has a focus trap, which the small DOM cannot run. A capture in a real browser checks it.
-vi.mock("@/components/ui/Modal", () => ({
-  default: (p: { open: boolean; onClose: () => void; title: string; description: string; children: unknown }) =>
-    p.open ? createElement("div", { "data-modal": "" }, p.title, p.description, p.children as never) : null,
-}));
+// This one keeps the control that the dialog names for the first focus.
+const firstFocus = vi.hoisted(() => ({ on: undefined as unknown }));
+type ModalProps = { open: boolean; title: string; description: string; children: unknown; initialFocus?: () => unknown };
+function DrawnModal(p: ModalProps) {
+  useEffect(() => {
+    firstFocus.on = p.initialFocus?.();
+    // It asks once, as the real one does.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return createElement("div", { "data-modal": "" }, p.title, p.description, p.children as never);
+}
+vi.mock("@/components/ui/Modal", () => ({ default: (p: ModalProps) => (p.open ? createElement(DrawnModal, p) : null) }));
 vi.mock("./RecordPlaceMap", () => ({ default: () => null }));
 const files = vi.hoisted(() => [] as string[]);
 vi.mock("@/lib/export", async (real) => ({ ...(await real<object>()), saveBlob: (_: Blob, name: string) => files.push(name) }));
@@ -181,6 +190,12 @@ async function openQuote(q = quote(), what?: typeof FlagHost) {
   await settle();
   sent = [];
 }
+/** The card closes, and the member opens a quote of the deal *of* in a new one. */
+async function reopen(of: string) {
+  await act(async () => root!.unmount());
+  id = of;
+  await openQuote();
+}
 function reloadAsks(): boolean {
   const event = new MiniEvent("beforeunload");
   (window as unknown as { hear: (e: MiniEvent, capture: boolean) => void }).hear(event, false);
@@ -306,7 +321,7 @@ it("says Needs a price, waits with the subtotal, and never shows 0", async () =>
   const link = miniDocument.querySelectorAll("a").find((a) => a.textContent === "Products")!;
   expect([link.getAttribute("href"), link.getAttribute("target")]).toEqual(["/crm?tab=products", "_blank"]);
   await press("Use today's price for Kite printer");
-  expect(text()).toContain("Today's price, name, HSN and unit come in when you save.");
+  expect(text()).toContain("Today's price, name, SKU, HSN and unit come in when you save.");
   expect(text()).toContain("SubtotalAfter you save");
   script.push({ status: 422, body: { detail: { code: "no_price_today", message: "This product has no price in INR today.", field: "lines.0" } } });
   await press("Save quote");
@@ -361,7 +376,7 @@ it("takes today's price back with Cancel", async () => {
   await press("Use today's price for Kite printer");
   expect(text()).toContain("Unsaved");
   await press("Do not use today's price for Kite printer");
-  expect(text()).not.toContain("Today's price, name, HSN and unit come in when you save.");
+  expect(text()).not.toContain("Today's price, name, SKU, HSN and unit come in when you save.");
   expect(text()).not.toContain("Unsaved");
 });
 
@@ -1385,7 +1400,7 @@ describe("the next version", () => {
     await openQuote();
     script.push(looks(next({ asks: false, notes: [{ changed: [], gone: false }, { changed: [], gone: false }] })));
     await press("Make the next version");
-    expect(modal()!.textContent).toContain("Nothing changed in Products.");
+    expect(modal()!.textContent).toContain("The prices and details of this quote are the same today.");
     expect(modal()!.textContent).not.toContain("An old price stays marked");
     expect([button("Use the new prices"), button("Keep the old prices")]).toEqual([undefined, undefined]);
     script.push({ status: 201, body: quote({ id: "q2", version: 2 }) });
@@ -1403,6 +1418,53 @@ describe("the next version", () => {
     script.push({ status: 200, body: quote({ id: "q3", version: 3 }) });
     await press("Open version 3");
     expect(text()).toContain("Quote, version 3");
+  });
+
+  /** Mutations: no first focus in the copy dialog; the focus on the search in the dialog of the next version. */
+  it("the copy dialog starts in the Deal field, and the other one on its first control", async () => {
+    await openQuote();
+    script.push(looks(next()));
+    await press("Make the next version");
+    expect(firstFocus.on).toBe(true);
+    await press("Cancel");
+    await press("Copy to a deal");
+    expect((firstFocus.on as MiniElement).getAttribute("aria-label")).toBe("The deal that gets the copy");
+  });
+
+  /** Mutations: the presses live in the store of one deal; the hook names no account for them. */
+  it("a press with a lost answer outlives the card and another deal, and dies with the account", async () => {
+    await openQuote();
+    const first = id;
+    const again = async () => {
+      await reopen(first);
+      script.push(looks(next()));
+      await press("Make the next version");
+      return sent.at(-1)!.body!.idem_key;
+    };
+    script.push(looks(next()), new TypeError("Failed to fetch"));
+    await press("Make the next version");
+    const key = sent.at(-1)!.body!.idem_key;
+    await press("Use the new prices");
+    expect(sent.at(-1)!.body!.idem_key).toBe(key);
+    await reopen(`d${++deal}`);
+    expect(await again()).toBe(key);
+    member.organization = { id: "o2" };
+    expect(await again()).not.toBe(key);
+    member.organization = { id: "o1" };
+  });
+
+  /** Mutation: the words of a new copy for a quote that an older press made. */
+  it("a copy that an earlier press made says that later changes are not in it", async () => {
+    await openQuote();
+    await press("Copy to a deal");
+    script[0] = { status: 200, body: { rows: [{ id: "d77", name: "Harbour office" }], total: 1 } };
+    await type("The deal that gets the copy", "har");
+    await settle(60);
+    script.push(looks(null, quote({ id: "q9", version: 7, deal_id: "d77" })));
+    await act(async () => { miniDocument.querySelector('[role="option"]')!.dispatchEvent(new MiniEvent("mousedown")); });
+    await settle();
+    expect(text()).toContain("Your earlier press made version 7 on Harbour office. Changes after that press are not in it. Open that deal");
+    expect(text()).not.toContain("Copied to");
   });
 
   it("copies to another deal, and shows the way to it", async () => {

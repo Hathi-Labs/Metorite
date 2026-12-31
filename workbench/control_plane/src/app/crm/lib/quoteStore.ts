@@ -142,7 +142,7 @@ export const LINE_IS_NEW =
 export const ISSUED =
   "Not saved. Somebody downloaded this quote, so it does not change now. Copy what you need, then open the quote again and make the next version.";
 export const replacedWords = (version: number) =>
-  `Not saved. Version ${version} takes the place of this quote, so it does not change now. Copy what you need, then open version ${version}.`;
+  `Not saved. Version ${version} takes the place of this quote, so it does not change now. Copy what you need, then open version ${version} in the list.`;
 export const NO_DATE = "Choose the date of the quote.";
 export const BAD_DISCOUNT = "Write a percentage from 0 to 100, with at most two decimals.";
 
@@ -296,8 +296,6 @@ function downloadWords(error: unknown): string {
 export type Undo = () => boolean;
 
 export type QuoteStore = {
-  /** The presses of a next version or a copy with a lost answer (`quoteNext.ts`). They outlive an open quote. */
-  presses: Map<string, api.NextPress>;
   get: () => QuoteFormState;
   subscribe: (listener: () => void) => () => void;
   /**
@@ -604,7 +602,6 @@ export function createQuoteStore(dealId: string): QuoteStore {
   };
 
   return {
-    presses: new Map(),
     get: () => state,
     subscribe: (listener) => {
       listeners.add(listener);
