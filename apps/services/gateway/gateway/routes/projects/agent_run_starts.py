@@ -1184,7 +1184,8 @@ async def list_start_orders(
 # `routes/foreman_sync.py` calls :func:`sync_orders`, in one tenant session
 # and after the report committed. Each statement names the seat and the
 # member of the SIGNED connection, so a Foreman never reaches the order of
-# another seat, also not of its own member. Nothing here writes `pm_agent_runs`.
+# another seat, also not of its own member. Only `agent_runs` writes a run: the
+# hand-over of an answer (FORGE-6b), and the close after a Stop (task 7430).
 
 #: The lease of a taken order, in seconds (§4.3).
 TAKE_LEASE_S = 120
@@ -1404,6 +1405,9 @@ async def _apply_job(
         if ended is not None:
             # The flag and every other vet: `start_answer_run`.
             await _answer_after_end(db, str(ended.run_id))
+            # Task 7430. Also for `lost`: the Foreman never reports that job
+            # again, so no later call can close the run.
+            await agent_runs.close_stopped_run(db, str(ended.run_id))
         return False
     if job["state"] == "refused":
         await db.execute(text(_JOB_REFUSED_SQL), {
