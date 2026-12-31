@@ -707,6 +707,17 @@ def _next_range_start(body: Any) -> int | None:
     return None
 
 
+def _size_can_be(size: Any, content: Any) -> bool:
+    """True when a file that Graph lists with *size* can hold *content*.
+
+    Graph gives a size that is not always the count of the bytes, and it can
+    count some metadata too. So this only rules out a file that is clearly
+    another one, to save the read. The bytes decide."""
+    if not isinstance(size, int) or not isinstance(content, (bytes, bytearray)):
+        return True
+    return len(content) <= size <= len(content) * 3 // 2 + 65_536
+
+
 def _log_attachment_failure(stage: str, reason: str, size: int) -> None:
     """One log line for a failed file. It names no URL and no file name."""
     logger.warning("outlook.attachment_failed stage=%s reason=%s size=%d",
@@ -1798,9 +1809,9 @@ class OutlookProvider(BaseEmailProvider):
         Known limits: a file that Graph takes AFTER this read, from a request
         that timed out, goes up two times. A member who adds, to a draft that holds it, one more
         file of the same name and bytes gets no second copy."""
-        held: dict[str, list[str]] = {}
+        held: dict[str, list[tuple[str, Any]]] = {}
         url: str | None = f"/me/messages/{draft_id}/attachments"
-        params: dict[str, str] | None = {"$select": "id,name,isInline"}
+        params: dict[str, str] | None = {"$select": "id,name,isInline,size"}
         while url:
             body = await OutlookProvider._read_draft_files(
                 client, url, attachments[0], params=params)
@@ -1811,23 +1822,27 @@ class OutlookProvider(BaseEmailProvider):
                 kind = str(row.get("@odata.type") or "")
                 if row.get("isInline") or (kind and not kind.endswith("fileAttachment")):
                     continue
-                held.setdefault(str(row.get("name")), []).append(str(row.get("id")))
+                held.setdefault(str(row.get("name")), []).append(
+                    (str(row.get("id")), row.get("size")))
             # The next link of Graph holds the query already.
             url, params = page.get("@odata.nextLink"), None
 
         read: dict[str, bytes] = {}
         missing: list[dict[str, Any]] = []
         for att in attachments:
-            ids = held.get(att.get("filename", "attachment")) or []
+            rows = held.get(att.get("filename", "attachment")) or []
             content = att.get("content")
-            for att_id in ids:
+            for row in rows:
+                att_id, size = row
+                if not _size_can_be(size, content):
+                    continue
                 if att_id not in read:
                     resp = await OutlookProvider._read_draft_files(
                         client,
                         f"/me/messages/{draft_id}/attachments/{att_id}/$value", att)
                     read[att_id] = resp.content
                 if read[att_id] == content:
-                    ids.remove(att_id)
+                    rows.remove(row)
                     break
             else:
                 missing.append(att)

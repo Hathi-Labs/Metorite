@@ -52,6 +52,8 @@ class _Draft:
         self.stop_at: str | None = None
         self.lands = False
         self.list_status = 200
+        self.read_status = 200
+        self.reads: list[str] = []
         self.client = AsyncMock()
         self.client.post.side_effect = self._post
         self.client.get.side_effect = self._get
@@ -60,7 +62,9 @@ class _Draft:
     def _add(self, name: str, content: bytes, inline: bool = False) -> None:
         self.files.append({
             "@odata.type": FILE_TYPE, "id": f"att-{len(self.files)}",
-            "name": name, "content": content, "isInline": inline})
+            "name": name, "content": content, "isInline": inline,
+            # Graph can count more than the bytes.
+            "size": len(content) + 300})
 
     async def _post(self, url: str, **kw: Any) -> Any:
         body = kw["json"]
@@ -76,7 +80,8 @@ class _Draft:
         if url.endswith("/$value"):
             att_id = url.split("/")[-2]
             found = next(f for f in self.files if f["id"] == att_id)
-            return _resp(200, content=found["content"])
+            self.reads.append(att_id)
+            return _resp(self.read_status, content=found["content"])
         start = int(url.rsplit("skip=", 1)[1]) if "skip=" in url else 0
         rows = [{k: v for k, v in f.items() if k != "content"}
                 for f in self.files[start:start + self.page]]
@@ -153,6 +158,22 @@ async def test_a_list_that_fails_stops_the_save_and_adds_nothing() -> None:
     draft.list_status = 503
     with pytest.raises(ProviderAttachmentFailed):
         await draft.save(THREE)
+    draft.client.post.assert_not_called()
+
+
+async def test_a_read_of_a_file_that_fails_stops_the_save_and_adds_nothing() -> None:
+    draft = _Draft(held=[("a.txt", b"one")])
+    draft.read_status = 503
+    with pytest.raises(ProviderAttachmentFailed):
+        await draft.save(THREE)
+    draft.client.post.assert_not_called()
+
+
+async def test_only_a_file_of_the_same_name_and_a_near_size_is_read() -> None:
+    draft = _Draft(held=[("a.txt", b"x" * 200_000), ("z.txt", b"one"),
+                         ("a.txt", b"one")])
+    await draft.save([_file("a.txt", b"one")])
+    assert draft.reads == ["att-2"]
     draft.client.post.assert_not_called()
 
 
