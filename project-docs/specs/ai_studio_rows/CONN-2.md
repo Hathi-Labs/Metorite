@@ -13,6 +13,8 @@ Gate: AGENT-SAFE. After CONN-1. Dark behind `STUDIO_CONNECTION_READS_ORGS`. No m
 - `accounts` on each version: the org connections that the version names, with the connected accounts of each. An account holds the id, the consent id, the name of the person who connected it, and how it signs in. It holds no URL, no key and no scope list.
 - `account_approvals`: each approved version in a live org install that waits for the approval of an account. A self-approved install, a new version and a reconnect each put a row here.
 
+"Needs you" shows one row for each version whose account waits, to each holder who can approve it. The approvals screen has no other entrance.
+
 The screen calls the route of I9b-2, `POST /studio/packages/{id}/versions/{n}/approval/account`.
 
 ## The rules
@@ -23,8 +25,8 @@ The screen calls the route of I9b-2, `POST /studio/packages/{id}/versions/{n}/ap
 
 ## Non-goals
 
-An item in "Needs you" for an account that waits, and a Reconnect in the app (CONN-4).
+A Reconnect in the app (CONN-4). A chat tool that approves the account.
 
 ## Done when
 
-After the approval, the 409 of the app turns into rows. After a reconnect, the app answers 409 again, and the version is back on the screen. Fences: the two files of CONN-1, `approvalsModel.test.ts` and `ApprovalDetail.test.ts`.
+After the approval, the 409 of the app turns into rows. After a reconnect, the app answers 409 again, and the version is back on the screen. Fences: the two files of CONN-1, `approvalsModel.test.ts`, `approvalsApi.test.ts` and `ApprovalDetail.test.ts`. The Needs-you row: `test_r8_needs_you_shows_the_account_that_waits_to_another_holder`.

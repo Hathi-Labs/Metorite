@@ -73,7 +73,7 @@ export function isExportRead(action: unknown): boolean {
 const CONNECTION_READ = /^mcp:([a-z0-9][a-z0-9-]{0,48}[a-z0-9])\.[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
 
 /** CONN-1. Does `action` name an action of a connected server? */
-export function isConnectionRead(action: unknown): action is string {
+export function isConnectionRead(action: unknown): boolean {
   return typeof action === "string" && CONNECTION_READ.test(action);
 }
 

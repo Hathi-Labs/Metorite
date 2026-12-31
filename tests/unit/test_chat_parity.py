@@ -594,7 +594,7 @@ def test_par9b_the_install_post_is_covered_by_its_chat_tool() -> None:
     # Task 6734 paid five of these six rows (15 to 10). The owner then exempted the sixth (10 to 9).
     # SHARE-1g-2 (task 6601) added the read and the save of the roles of an install (9 to 11), paid by task 6698.
     # SHARE-3a-2b (task 6862) added the removal of an install (12 to 13), paid by task 6863.
-    assert cp.DEBT_CEILING["studio"] == 12 and cp.P0_CEILING["studio"] == 0  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid two rows. G16c-2 (5162) paid the two G8c rows and added the check PUT, SBX-6d (4802) added one, as did LOOK-4c-2 (5183). STU-ONE-1c (5294) added two
+    assert cp.DEBT_CEILING["studio"] == 13 and cp.P0_CEILING["studio"] == 0  # BRAIN-4c (6719) paid two rows (11 to 9). BRAIN-4a (6662) paid two rows. G16c-2 (5162) paid the two G8c rows and added the check PUT, SBX-6d (4802) added one, as did LOOK-4c-2 (5183). STU-ONE-1c (5294) added two
     assert 4816 in cp.WAVES["P-9"][2]
 
 

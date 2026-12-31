@@ -830,6 +830,8 @@
       "tests/unit/test_studio_lines_r8_sheet.py",
       "tests/unit/test_studio_listing_file_r8.py",
       "tests/unit/test_studio_live_preview_r8.py",
+      "tests/unit/test_studio_connection_reads.py",
+      "tests/unit/test_studio_connection_reads_r8.py",
       "tests/unit/test_studio_logic_r8.py",
       "tests/unit/test_studio_logo_r8.py",
       "tests/unit/test_studio_lookup_r8.py",
