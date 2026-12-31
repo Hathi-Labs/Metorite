@@ -190,7 +190,10 @@ def test_the_scan_finds_the_writers_that_call_it():
         "members.py::set_member_roles", "members.py::set_member_overrides",
         "members.py::_end_own_rights", "members.py::_return_as_member",
         "groups.py::add_group_member", "groups.py::remove_group_member",
-        "roles.py::update_role", "_common.py::provision_member"}
+        "roles.py::update_role", "_common.py::provision_member",
+        # A take-back asks for the lock here, before it reads the member row. The
+        # write itself is in ``remove_member_rows`` (SGN-4c).
+        GW + "routes/signin_join.py::_take_back"}
 
 
 def test_each_writer_of_a_removal_drops_the_app_roles():
