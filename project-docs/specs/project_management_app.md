@@ -21,7 +21,8 @@
 > 🟢 **LOG-4 BUILT 2026-12-31, not merged** (§3.8a.5, task 7216, migration 919). The database saves each change of a task and
 > of its people. `scripts/pm_change_log.py` reads the log. It must merge after LOG-3.
 > 🟢 **LOG-5 BUILT 2026-12-31, not merged** (§3.8a.5, task 7217, migration 922). The database also saves each change of a
-> status, a type, a field, a tag, a link, a repeat rule and an epic contract. It must merge after LOG-4.
+> status, a type, a field, a tag, a link, a repeat rule and an epic contract. The owner decided on 2026-12-31 to add
+> pinned pages, answer stand-ins, agent policies and agent rules. It must merge after LOG-4.
 > 🟢 **Task 7122 BUILT 2026-12-29, not merged** (§9.8.5a, no flag, no migration). A Done or Stopped project takes its
 > open tasks off each member's lists. The paused half of §9.8.5 stays open.
 > 🟢 **Task 6850 BUILT 2026-12-25, not merged** (§12.4, no flag). Two first captures of a member at once make one personal project.
@@ -707,8 +708,9 @@ After LOG-2, migration 168 fills `pm_task_tombstones.deleted_by` for new deletes
 11. **The people.** A row of `pm_task_assignees` has the entity `assignee`, and `entity_key` holds the person. `entity_id` is empty. A `became_shared` row of a task also holds its people, because the team did not see the earlier rows.
 12. **A move.** The row holds the labels of the place where the task is after the act. The columns hold the old and the new ids of the project and the status.
 13. **A repeat.** The next task of a repeat rule has the actor and the channel of the person who closed the last one.
-14. **The other tables (LOG-5).** One trigger function, `pm_change_log_write_part`, writes the kinds `status`, `type`, `field`, `tag`, `link`, `repeat` and `contract`. The project row carries its fields, tags and repeat rules. The task row carries its repeat rule and its epic contract. So a cascade writes no row for them.
+14. **The other tables (LOG-5).** One trigger function, `pm_change_log_write_part`, writes the kinds `status`, `type`, `field`, `tag`, `link`, `repeat`, `contract`, `authority`, `stand_in`, `policy` and `guidance`. The project row carries its fields, tags, repeat rules, pinned pages, policies and rules for agents. The task row carries its repeat rule and its epic contract. So a cascade writes no row for them.
 15. **A link.** `task_id` holds the first task of the link, and `entity_key` holds the second one. A delete of one task removes its links, and each link writes a row while the other task stays. If both tasks go in one statement, no row names the link. The row takes the name and the private answer of a deleted task from its `delete` row with the same `tx_id`. A merge of two tasks moves the link, and that row is in the story of the task that stays.
+16. **Rules and access lists (LOG-5).** The owner decided on 2026-12-31 to log four more tables (task 7217). `pm_agent_policies` and `pm_agent_guidance` keep each version as a row, so a save gives a `create` row. The project row carries the newest version of each. `entity_key` holds the page of a pin, the person who may answer for a member, or the lane, member or box of a policy. A pinned page has its own readers, so the log holds its id and no title. A policy or a rule of the whole organization is a shared row, and a stand-in is too.
 
 #### 3.8a.6 What the log saves, and what it leaves out
 
@@ -720,14 +722,14 @@ After LOG-2, migration 168 fills `pm_task_tombstones.deleted_by` for new deletes
 - **Size.** A text value keeps its first 100,000 characters. A JSON value over 100,000 characters keeps its keys only. `cut` names the column and its full length.
 - **The reduced copy of production.** `infra/staging/minimise.sql` empties `pm_change_log` before its first delete and again before its token check. Without that, one token in a task text stops the nightly export.
 
-**Not in the log.** Comments, files, watchers, personal plans (`pm_task_personal`), views, cycles, agent runs and GitHub mirrors have no log row. So a deleted task loses its comments and its files, as today. The exempt list of the fence holds each table with its reason. Four tables hold a rule or an access list, and no part of this section decides them: `pm_project_authorities`, `pm_agent_policies`, `pm_agent_guidance` and `pm_answer_stand_ins`. They have no log row until the owner decides (task 7217).
+**Not in the log.** Comments, files, watchers, personal plans (`pm_task_personal`), views, cycles, agent runs and GitHub mirrors have no log row. So a deleted task loses its comments and its files, as today. The exempt list of the fence holds each table with its reason.
 
 #### 3.8a.7 Private work stays private, also after it is gone
 
 **Private** means the work sits in a project with a `personal_owner` or a `sealed_at`. A sealed tree is the closed personal tree of a member who left, and no admin reads it (D63). That is the test of `_TENANT_PROJECTS_SQL` in `core.py` (D-OP-15). A project that only its members can open is a shared project here, because an admin reads it today.
 
 1. **The row decides alone.** The trigger reads `personal_owner` and `sealed_at` of the project at the time of the change, and it writes `is_private` and `private_owner`. No later read needs the project or the task.
-2. **When in doubt, private.** This rule applies only when the row names a project. If the trigger then finds neither the project nor the `delete` row of that project with the same `tx_id`, it writes `is_private = true` with no owner. A tag, a type or a field with no `project_id` belongs to the whole organization, and its row is shared.
+2. **When in doubt, private.** This rule applies only when the row names a project. If the trigger then finds neither the project nor the `delete` row of that project with the same `tx_id`, it writes `is_private = true` with no owner. A row with no `project_id`, such as a tag, a policy or a stand-in, belongs to the whole organization, and its row is shared.
 3. **A link** is private when one of its two tasks is private. A shared row holds no name of a private thing. It then keeps the id and no label. A repeat rule stays in the project where a member made it. So when a repeating task leaves private work, the later changes of its rule stay private.
 4. **Private to shared** (`move_task`). The trigger writes two rows. One private row holds both sides. One shared row, `became_shared`, holds only the task as it is now. Older rows stay private. A project whose private answer changes, by `personal_owner` or `sealed_at`, follows the same rule.
 5. **Shared to private.** `assert_move_keeps_privacy` refuses this for a move. Two ways stay: a direct fix, and the seal of a personal tree (`seal_personal_tree` in `seal.py`), which can seal a shared node inside it. The trigger writes a private row with both sides. It also writes a shared row, `became_private`, with only the old side. Rows from the shared time stay shared, because the team saw them.
@@ -804,7 +806,7 @@ Every part comes from `DESIGN_SYSTEM.md`: `Modal`, `Input`, `SelectButton`, `Sea
 | **LOG-2** | 7214 | Step 2. §3.8a.4: the actor and the channel on each transaction, and the name of each job that writes a logged table. No migration | HIGH | None | `tests/unit/test_session_actor_r8.py` (new) |
 | **LOG-3** | 7215 | Step 2. The table, its two policies, the guard, the write function, and the triggers of `pm_projects` and `pm_project_grants`. Also `minimise.sql`, `_PURGE_KEEPS` and the coverage fence | HIGH, migration | LOG-2 live in an earlier release | `tests/unit/test_pm_change_log_r8.py` (new), `tests/unit/test_pm_change_log_coverage_r8.py` (new) |
 | **LOG-4** | 7216 | Step 2. The triggers of `pm_tasks` and `pm_task_assignees`, the statuses and types on the `delete` row of a project, the privacy rules on a move and on a cascade, and the script | HIGH, migration | LOG-3 | `tests/unit/test_pm_change_log_privacy_r8.py` (new) |
-| **LOG-5** | 7217 | Step 3. The triggers of `pm_task_statuses`, `pm_task_types`, `pm_custom_fields`, `pm_tags`, `pm_task_links`, `pm_recurrences` and `pm_epic_contracts` | HIGH, migration | LOG-4 | The fences of LOG-3 and LOG-4, extended |
+| **LOG-5** | 7217 | Step 3. The triggers of `pm_task_statuses`, `pm_task_types`, `pm_custom_fields`, `pm_tags`, `pm_task_links`, `pm_recurrences`, `pm_epic_contracts`, `pm_project_authorities`, `pm_answer_stand_ins`, `pm_agent_policies` and `pm_agent_guidance` | HIGH, migration | LOG-4 | The fences of LOG-3 and LOG-4, extended |
 | **LOG-6** | 7218 | Step 4. The two lookup routes and `find_deleted_work`. Dark behind `PROJECTS_DELETED_LOOKUP_ORGS` | HIGH | LOG-4 | `tests/unit/test_deleted_work_r8.py` (new) |
 | **LOG-7** | 7219 | Step 4. The Deleted work section | STANDARD UI | LOG-6 | `projects/lib/deletedWork.test.ts` (new) |
 | **LOG-8** | 7220 | Step 4. The retention hook | HIGH | LOG-3 | `tests/unit/test_pm_change_log_prune_r8.py` (new) |

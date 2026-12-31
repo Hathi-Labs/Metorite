@@ -39,7 +39,8 @@ READS = {
             " ORDER BY seq LIMIT :most",
     "project": f"SELECT {_COLUMNS} FROM pm_change_log WHERE {_SHOWN} AND ("
                f" (project_id = {_ID} AND entity IN"
-               " ('project', 'grant', 'status', 'type', 'field', 'tag', 'repeat'))"
+               " ('project', 'grant', 'status', 'type', 'field', 'tag', 'repeat',"
+               "  'authority', 'policy', 'guidance'))"
                " OR (action = 'delete' AND entity IN ('project', 'task') AND tx_id IN ("
                f"  SELECT d.tx_id FROM pm_change_log d WHERE d.project_id = {_ID}"
                "    AND d.organization_id = CAST(:org AS uuid)"

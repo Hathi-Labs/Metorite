@@ -26,7 +26,8 @@ import pytest
 
 _ROOT = Path(__file__).resolve().parents[2]
 
-_P = "apps/services/gateway/gateway/routes/projects"
+_R = "apps/services/gateway/gateway/routes"
+_P = f"{_R}/projects"
 _REQUEST = "a request: the auth dependency binds the member"
 #: Each file that writes a logged table, and how the log learns who acts.
 WRITERS: dict[str, dict[str, str]] = {
@@ -128,6 +129,12 @@ WRITERS: dict[str, dict[str, str]] = {
     "pm_recurrences": {
         f"{_P}/recurrence.py": "a request, or the act that closed the task: its actor stays"},
     "pm_epic_contracts": {f"{_P}/epic_contract.py": _REQUEST},
+    "pm_project_authorities": {f"{_P}/authorities.py": _REQUEST},
+    "pm_answer_stand_ins": {f"{_P}/answer_stand_ins.py": _REQUEST},
+    "pm_agent_policies": {f"{_R}/agent_policies.py": _REQUEST},
+    # `project_rules_propose.py` writes through `project_rules.py`, in a request.
+    "pm_agent_guidance": {f"{_R}/agent_guidance.py": _REQUEST,
+                          f"{_R}/project_rules.py": _REQUEST},
 }
 
 #: The files that may name a word of case 4, and the words that each one names.

@@ -98,6 +98,27 @@ COLUMNS: dict[str, dict[str, set[str]]] = {
                   "spec_link", "updated_by", "created_at"},
         "left": {"updated_at"},
     },
+    "pm_project_authorities": {
+        "saved": {"id", "organization_id", "project_id", "page_id", "page_version", "pinned_by",
+                  "pinned_at", "state", "removed_by", "removed_at"},
+        "left": set(),
+    },
+    "pm_answer_stand_ins": {
+        "saved": {"id", "organization_id", "giver", "stand_in", "created_at", "created_via",
+                  "expires_at", "revoked_at", "revoked_by"},
+        "left": set(),
+    },
+    "pm_agent_policies": {
+        "saved": {"id", "organization_id", "scope_kind", "project_id", "scope_ref", "tier",
+                  "key", "value", "version", "written_by", "written_at"},
+        "left": set(),
+    },
+    "pm_agent_guidance": {
+        "saved": {"id", "organization_id", "project_id", "kind", "rule_key", "version", "body",
+                  "written_by", "written_at", "source_page_id", "source_page_version", "quote",
+                  "level", "state", "proposed_by"},
+        "left": set(),
+    },
 }
 
 #: The trigger function that writes each logged table.
@@ -105,7 +126,9 @@ WRITTEN_BY = {
     "pm_projects": "pm_change_log_write", "pm_project_grants": "pm_change_log_write",
     "pm_tasks": "pm_change_log_write_task", "pm_task_assignees": "pm_change_log_write_task",
     **dict.fromkeys(("pm_task_statuses", "pm_task_types", "pm_custom_fields", "pm_tags",
-                     "pm_task_links", "pm_recurrences", "pm_epic_contracts"),
+                     "pm_task_links", "pm_recurrences", "pm_epic_contracts",
+                     "pm_project_authorities", "pm_answer_stand_ins", "pm_agent_policies",
+                     "pm_agent_guidance"),
                     "pm_change_log_write_part"),
 }
 
@@ -114,8 +137,6 @@ _CYCLE = "cycles are not in the log (§3.8a.6)"
 _GITHUB = "a GitHub mirror (§3.8a.6)"
 _DERIVED = "the server derives it, and it can make it again"
 _OWN = "a row is itself a record of one act, with its person and its time"
-#: Not decided by §3.8a.6, so the list says it. Access or policy of a project.
-_OPEN = "not decided in §3.8a.6: a rule or an access list, open for the owner (task 7217)"
 #: Each ``pm_`` table with no log trigger, and the reason.
 EXEMPT: dict[str, str] = {
     "pm_change_log": "the log itself",
@@ -147,8 +168,6 @@ EXEMPT: dict[str, str] = {
     "pm_templates": "a template holds no project work",
     "pm_reports": "a report is made from the work", "pm_report_recipients":
         "the list of readers of a report",
-    "pm_project_authorities": _OPEN, "pm_agent_policies": _OPEN, "pm_agent_guidance": _OPEN,
-    "pm_answer_stand_ins": _OPEN,
 }
 
 def test_the_lists_agree() -> None:

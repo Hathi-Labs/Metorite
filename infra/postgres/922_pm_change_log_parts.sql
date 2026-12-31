@@ -3,13 +3,16 @@
 --
 -- project-docs/specs/project_management_app.md §3.8a.5 to §3.8a.7 (D288).
 -- pm_change_log (915) now also holds each change of a status, a type, a custom
--- field, a tag, a link, a repeat rule and an epic contract.
+-- field, a tag, a link, a repeat rule and an epic contract. By the owner's decision of
+-- 2026-12-31 (task 7217) it also holds the pins of a project (pm_project_authorities), the
+-- answer stand-ins, and the policies and the written rules for agents.
 --
 -- 1. pm_change_log_project_parts and pm_change_log_task_parts (919) again. The
---    `delete` row of a project also carries its fields, tags and repeat rules. The
---    row of a task also carries its repeat rule and its epic contract.
+--    `delete` row of a project also carries its fields, tags, repeat rules, pins,
+--    policies and rules. The row of a task also carries its repeat rule and its epic
+--    contract.
 -- 2. The read helpers: the task that a row names, and what one row is about.
--- 3. pm_change_log_write_part, and the triggers of the seven tables.
+-- 3. pm_change_log_write_part, and the triggers of the eleven tables.
 --
 -- A NEW COLUMN of a table here is saved by default. To leave one out, add it to
 -- `c_left` in a new pm_change_log_write_part, and to the list in
@@ -23,8 +26,9 @@
 --   ALTER TABLE pm_tags DISABLE TRIGGER trg_pm_tags_log_update;
 --   ALTER TABLE pm_tags DISABLE TRIGGER trg_pm_tags_log_delete;
 --
--- The seven tables are pm_task_statuses, pm_task_types, pm_custom_fields, pm_tags,
--- pm_task_links, pm_recurrences and pm_epic_contracts.
+-- The eleven tables are pm_task_statuses, pm_task_types, pm_custom_fields, pm_tags,
+-- pm_task_links, pm_recurrences, pm_epic_contracts, pm_project_authorities,
+-- pm_answer_stand_ins, pm_agent_policies and pm_agent_guidance.
 --
 -- R6: this file only adds objects, and it replaces two functions with wider ones.
 -- Old code meets the new triggers with no change. The number is taken at build time
@@ -36,7 +40,7 @@
 -- ============================================================================
 
 -- ⚠️ In its own transaction. An index build stops each write of the log until COMMIT,
--- and the triggers below wait for seven more tables.
+-- and the triggers below wait for eleven more tables.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 -- The story of a task finds the links that point AT it.
@@ -50,7 +54,8 @@ SET LOCAL lock_timeout = '5s';
 
 -- ── 1. What the row of a project and of a task carries ─────────────────────
 -- The database removes these rows with their project or their task, and their own
--- triggers then write nothing.
+-- triggers then write nothing. A policy and a rule for agents keep each version as a row,
+-- so the project carries the newest one of each. A removed pin has its own row in the log.
 
 CREATE OR REPLACE FUNCTION pm_change_log_project_parts(p_project uuid) RETURNS jsonb
 LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
@@ -84,7 +89,26 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
             SELECT jsonb_agg(to_jsonb(r) - ARRAY[
                        'organization_id', 'project_id', 'created_at', 'updated_at']
                    ORDER BY r.created_at, r.id)
-              FROM pm_recurrences r WHERE r.project_id = p_project), '[]'::jsonb))
+              FROM pm_recurrences r WHERE r.project_id = p_project), '[]'::jsonb),
+        'authorities', coalesce((
+            SELECT jsonb_agg(jsonb_build_object(
+                       'page_id', a.page_id, 'page_version', a.page_version, 'state', a.state,
+                       'pinned_by', a.pinned_by, 'pinned_at', a.pinned_at)
+                   ORDER BY a.pinned_at, a.id)
+              FROM pm_project_authorities a
+             WHERE a.project_id = p_project AND a.state <> 'removed'), '[]'::jsonb),
+        'agent_policies', coalesce((
+            SELECT jsonb_agg(to_jsonb(v) ORDER BY v.key, v.tier)
+              FROM (SELECT DISTINCT ON (l.key, l.tier)
+                           l.key, l.tier, l.value, l.version, l.written_by
+                      FROM pm_agent_policies l WHERE l.project_id = p_project
+                     ORDER BY l.key, l.tier, l.version DESC) v), '[]'::jsonb),
+        'agent_guidance', coalesce((
+            SELECT jsonb_agg(to_jsonb(v) ORDER BY v.kind, v.rule_key)
+              FROM (SELECT DISTINCT ON (d.kind, d.rule_key)
+                           d.kind, d.rule_key, d.body, d.level, d.state, d.version, d.written_by
+                      FROM pm_agent_guidance d WHERE d.project_id = p_project
+                     ORDER BY d.kind, d.rule_key, d.version DESC) v), '[]'::jsonb))
 $fn$;
 
 -- `contract` and `repeat` are absent when the task has none. A shared row takes no
@@ -186,10 +210,16 @@ BEGIN
         entity := CASE p_table
             WHEN 'pm_task_statuses' THEN 'status' WHEN 'pm_task_types' THEN 'type'
             WHEN 'pm_custom_fields' THEN 'field' WHEN 'pm_tags' THEN 'tag'
-            WHEN 'pm_recurrences' THEN 'repeat' ELSE p_table END;
+            WHEN 'pm_recurrences' THEN 'repeat' WHEN 'pm_project_authorities' THEN 'authority'
+            WHEN 'pm_answer_stand_ins' THEN 'stand_in' WHEN 'pm_agent_policies' THEN 'policy'
+            WHEN 'pm_agent_guidance' THEN 'guidance' ELSE p_table END;
         project := (p_row ->> 'project_id')::uuid;
-        labels := jsonb_build_object(
-            'title', left(coalesce(p_row ->> 'name', p_row ->> 'freq'), 1000));
+        -- The key is the page, the person who may answer, or the lane, member or box of a
+        -- policy. A page has its own readers, so the row holds its id and no title.
+        entity_key := coalesce(p_row ->> 'page_id', p_row ->> 'stand_in', p_row ->> 'scope_ref');
+        labels := jsonb_build_object('title', left(coalesce(
+            p_row ->> 'name', p_row ->> 'freq', p_row ->> 'giver', p_row ->> 'key',
+            p_row ->> 'kind'), 1000));
         IF project IS NULL THEN
             private := false;
         ELSE
@@ -327,7 +357,9 @@ DECLARE
 BEGIN
     FOREACH t IN ARRAY ARRAY['pm_task_statuses', 'pm_task_types', 'pm_custom_fields',
                              'pm_tags', 'pm_task_links', 'pm_recurrences',
-                             'pm_epic_contracts'] LOOP
+                             'pm_epic_contracts', 'pm_project_authorities',
+                             'pm_answer_stand_ins', 'pm_agent_policies',
+                             'pm_agent_guidance'] LOOP
         EXECUTE format(
             'CREATE OR REPLACE TRIGGER %I AFTER INSERT ON %I REFERENCING NEW TABLE AS new_rows'
             ' FOR EACH STATEMENT EXECUTE FUNCTION pm_change_log_write_part()',
@@ -347,8 +379,8 @@ $do$;
 
 COMMENT ON TABLE pm_change_log IS
     'WS-39 LOG-3 to LOG-5: one change of one project, grant, task or assignee, or of a '
-    'status, type, field, tag, link, repeat rule or epic contract. Kept for one year, also '
-    'after a delete. Only the trigger functions pm_change_log_write, '
+    'status, type, field, tag, link, repeat rule, epic contract, pinned page, answer '
+    'stand-in, agent policy or agent rule. Kept for one year, also after a delete. Only the trigger functions pm_change_log_write, '
     'pm_change_log_write_task and pm_change_log_write_part write it. '
     'project_management_app.md §3.8a.';
 

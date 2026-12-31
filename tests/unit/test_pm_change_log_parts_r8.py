@@ -5,8 +5,8 @@ LOG-5 line under "Done when". R8: a real Postgres, set with
 ``TENANT_LADDER_DATABASE_URL``. The requests go through the real gateway app as a
 NON-privileged role.
 
-The seven tables hold a status, a type, a custom field, a tag, a link, a repeat rule
-and an epic contract.
+The eleven tables hold a status, a type, a custom field, a tag, a link, a repeat rule,
+an epic contract, a pinned page, an answer stand-in, a policy and a rule for agents.
 
 **The criteria**, each with the change that turns it red (R7):
 
@@ -20,7 +20,7 @@ and an epic contract.
 4. The row of a private project, and a link with one private task, is private. M4: read
    the first task of the link only.
 5. A cascade writes no row of its own. The `delete` row of the project holds its
-   fields, tags and repeat rules, and the row of the task holds its contract and its
+   fields, tags, repeat rules, pins, policies and rules, and the row of the task holds its contract and its
    repeat rule. M5: no parent test, or the old ``pm_change_log_*_parts``.
 6. A link writes a row when one of its tasks stays, with the name and the private
    answer of the task that is gone. M6: read the live task only.
@@ -65,7 +65,8 @@ def _settings(live) -> None:
     invalidate(MEMBER)
 
 
-PARTS = ("status", "type", "field", "tag", "link", "repeat", "contract")
+PARTS = ("status", "type", "field", "tag", "link", "repeat", "contract", "authority", "stand_in",
+         "policy", "guidance")
 
 
 def _id(live, sql: str, **params: Any) -> str:
@@ -103,6 +104,33 @@ def _link(live, source: str, target: str) -> str:
 def _contract(live, task: str, outcome: str) -> None:
     _id(live, "INSERT INTO pm_epic_contracts (organization_id, task_id, outcome) VALUES"
               " (CAST(:o AS uuid), CAST(:t AS uuid), :w) RETURNING task_id", t=task, w=outcome)
+
+
+def _pin(live, project: str) -> tuple[str, str]:
+    """A Knowledge page and its pin on the project."""
+    space = _id(live, "INSERT INTO kb_spaces (organization_id, name, slug, kind) VALUES"
+                      " (CAST(:o AS uuid), 'Pages', :s, 'company') RETURNING id", s=uuid.uuid4().hex[:12])
+    page = _id(live, "INSERT INTO kb_pages (organization_id, space_id, title, author_email) VALUES"
+                     " (CAST(:o AS uuid), CAST(:s AS uuid), 'Secret page title', 'x')"
+                     " RETURNING id", s=space)
+    return page, _id(live, "INSERT INTO pm_project_authorities (organization_id, project_id,"
+                           " page_id, page_version, pinned_by) VALUES (CAST(:o AS uuid),"
+                           " CAST(:p AS uuid), CAST(:g AS uuid), 1, 'x') RETURNING id",
+                     p=project, g=page)
+
+
+def _policy(live, project: str | None, value: str, version: int = 1) -> str:
+    return _id(live, "INSERT INTO pm_agent_policies (organization_id, scope_kind, project_id, key,"
+                     " value, version, written_by) VALUES (CAST(:o AS uuid),"
+                     " CASE WHEN CAST(:p AS uuid) IS NULL THEN 'organization' ELSE 'project' END,"
+                     " CAST(:p AS uuid), 'log5_key', to_jsonb(CAST(:v AS text)), :n, 'x')"
+                     " RETURNING id", p=project, v=value, n=version)
+
+
+def _guidance(live, project: str | None, body: str, version: int = 1) -> str:
+    return _id(live, "INSERT INTO pm_agent_guidance (organization_id, project_id, version, body,"
+                     " written_by) VALUES (CAST(:o AS uuid), CAST(:p AS uuid), :n, :b, 'x')"
+                     " RETURNING id", p=project, b=body, n=version)
 
 
 def _private(live, name: str) -> tuple[str, str, str]:
@@ -145,7 +173,7 @@ async def test_1_each_act_writes_one_row(live, monkeypatch) -> None:
         (a, "agent:mira", MEMBER) for a in ("create", "change", "delete")]
 
     async def act(kind: str, method: str, path: str, body: Any = None) -> Any:
-        """The ONE row of these seven tables that this act writes."""
+        """The ONE row of these tables that this act writes."""
         seq = _last(live)
         got = (await _request(live, method, path, body)).json()
         rows = _rows(live, seq, *PARTS)
@@ -212,6 +240,40 @@ async def test_1_each_act_writes_one_row(live, monkeypatch) -> None:
     assert (row.action, row.before["target_task_id"]) == ("delete", two)
 
 
+async def test_1_the_rules_and_the_access_lists_write_a_row(live) -> None:
+    """The four tables of the owner's decision: a pin, a stand-in, a policy and a rule."""
+    pid = _mine(live, "Log5 rules")
+    seq = _last(live)
+    page, pin = _pin(live, pid)
+    _sql(live, "UPDATE pm_project_authorities SET state = 'removed', removed_by = 'y',"
+               " removed_at = now() WHERE id = CAST(:i AS uuid)", i=pin)
+    stand_in = _id(live, "INSERT INTO pm_answer_stand_ins (organization_id, giver, stand_in)"
+                         " VALUES (CAST(:o AS uuid), 'log5-a@x.test', 'log5-b@x.test')"
+                         " RETURNING id")
+    _sql(live, "UPDATE pm_answer_stand_ins SET revoked_at = now(), revoked_by = 'log5-b@x.test'"
+               " WHERE id = CAST(:i AS uuid)", i=stand_in)
+    policy, rule = _policy(live, pid, "ask"), _guidance(live, pid, "Write short")
+    _sql(live, "DELETE FROM pm_agent_guidance WHERE id = CAST(:i AS uuid)", i=rule)
+    rows = _rows(live, seq)
+    assert _what(rows) == [
+        ("authority", "create", False), ("authority", "change", False),
+        ("stand_in", "create", False), ("stand_in", "change", False),
+        ("policy", "create", False), ("guidance", "create", False),
+        ("guidance", "delete", False)]
+    assert [str(r.entity_id) for r in rows] == [
+        pin, pin, stand_in, stand_in, policy, rule, rule]
+    # A page has its own readers, so its title is in no row.
+    assert {r.entity_key for r in rows[:2]} == {page} and "Secret page" not in str(rows)
+    assert (rows[1].before["state"], rows[1].after["state"], rows[1].after["removed_by"]) == (
+        "active", "removed", "y")
+    assert (rows[2].labels, rows[2].entity_key, rows[2].project_id) == (
+        {"title": "log5-a@x.test"}, "log5-b@x.test", None)
+    assert rows[3].after["revoked_by"] == "log5-b@x.test"
+    assert (rows[4].after["value"], rows[4].labels) == (
+        "ask", {"title": "log5_key", "project": "Log5 rules"})
+    assert (rows[6].before["body"], rows[6].labels["title"]) == ("Write short", "guidance")
+
+
 async def test_1_a_new_order_and_a_read_note_write_none(live) -> None:
     pid, _todo, [one, two] = _in_project(live, "Log5 quiet", "One", "Two")
     _field(live, pid, "quiet")
@@ -269,9 +331,12 @@ async def test_3_a_row_of_the_organization_is_shared(live) -> None:
     _id(live, "INSERT INTO pm_task_types (name, organization_id) VALUES (:n, CAST(:o AS uuid))"
               " RETURNING id", n=f"Wide {uuid.uuid4().hex[:6]}")
     _sql(live, "DELETE FROM pm_tags WHERE project_id IS NULL AND name LIKE 'wide-%'")
+    _policy(live, None, "wide")
+    _guidance(live, None, "For each agent")
     rows = _rows(live, seq)
     assert _what(rows) == [("tag", "create", False), ("field", "create", False),
-                           ("type", "create", False), ("tag", "delete", False)]
+                           ("type", "create", False), ("tag", "delete", False),
+                           ("policy", "create", False), ("guidance", "create", False)]
     assert all(r.project_id is None and "project" not in r.labels for r in rows)
 
 
@@ -284,10 +349,14 @@ async def test_4_the_row_of_a_private_project_is_private(live, member_db) -> Non
     _field(live, pid, "secret_field")
     _repeat(live, pid, task)
     _contract(live, task, "Secret outcome")
+    _pin(live, pid)
+    _policy(live, pid, "secret")
+    _guidance(live, pid, "Secret rule")
     _sql(live, "UPDATE pm_tags SET name = 'secret two' WHERE project_id = CAST(:p AS uuid)", p=pid)
     _sql(live, "DELETE FROM pm_custom_fields WHERE project_id = CAST(:p AS uuid)", p=pid)
     rows = _rows(live, seq)
-    assert {r.entity for r in rows} == {"task", "type", "tag", "field", "repeat", "contract"}
+    assert {r.entity for r in rows} == {"task", "type", "tag", "field", "repeat", "contract",
+                                        "authority", "policy", "guidance"}
     assert all(r.is_private and r.private_owner == owner for r in rows)
     assert member_db("SELECT 1 FROM pm_change_log WHERE seq > :s", s=seq) == []
 
@@ -341,6 +410,17 @@ async def test_5_a_project_delete_keeps_the_parts_and_writes_no_row_for_them(liv
     rule = _repeat(live, pid, one)
     _contract(live, one, "A beam that holds")
     _link(live, one, two)
+    page, _pin_id = _pin(live, pid)
+    other, _gone = _pin(live, pid)
+    seq = _last(live)
+    # A page that goes takes its pin with it. The project stays, so the pin has a row.
+    _sql(live, "DELETE FROM kb_pages WHERE id = CAST(:g AS uuid)", g=other)
+    assert _what(_rows(live, seq)) == [("authority", "delete", False)]
+    _sql(live, "UPDATE pm_project_authorities SET state = 'removed', removed_by = 'y',"
+               " removed_at = now() WHERE id = CAST(:i AS uuid)", i=_pin(live, pid)[1])
+    for n in (1, 2):
+        _policy(live, pid, f"value {n}", n)
+        _guidance(live, pid, f"Rule {n}", n)
     seq = _last(live)
     await _request(live, "DELETE", f"/projects/nodes/{pid}")
     rows = _rows(live, seq)
@@ -351,6 +431,11 @@ async def test_5_a_project_delete_keeps_the_parts_and_writes_no_row_for_them(liv
     assert [x["name"] for x in project.before["tags"]] == ["heavy"]
     assert [(f["key"], f["type"]) for f in project.before["fields"]] == [("cost", "text")]
     assert [(r["id"], r["freq"]) for r in project.before["repeats"]] == [(rule, "daily")]
+    assert [(a["page_id"], a["state"]) for a in project.before["authorities"]] == [
+        (page, "active")]
+    assert [(v["key"], v["value"]) for v in project.before["agent_policies"]] == [
+        ("log5_key", "value 2")]
+    assert [g["body"] for g in project.before["agent_guidance"]] == ["Rule 2"]
     tasks = {str(r.task_id): r.before for r in rows if (r.entity, r.action) == ("task", "delete")}
     assert tasks[one]["contract"]["outcome"] == "A beam that holds"
     assert tasks[one]["repeat"]["id"] == rule
