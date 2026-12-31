@@ -1821,6 +1821,18 @@ class FlagRegistry(BaseSettings):
     # tests/unit/test_crm_questions.py.
     crm_questions_orgs: str = ""
 
+    # `crm_quotes_orgs` (CRX rung 10g-1, task 7089, 2026-12-30) lists the
+    # organization ids whose members make a quote on a deal (`crm_complete.md`
+    # 10g), in the grammar of `crm_orgs`. An org needs a place on
+    # `crm_prices_orgs` and `crm_products_orgs` too. Default empty means NO
+    # organization (fail closed): each quote path answers 404, and
+    # `GET /crm/mode` leaves out `quotes`. The one reader is
+    # `gateway.routes.crm.flags.quotes_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_quotes_r8.py.
+    crm_quotes_orgs: str = ""
+
     # `crm_recycle_bin_orgs` (CRX rung 6d, task 6114, 2026-12-11) lists the
     # organization ids with a Recycle bin of the CRM (`crm_complete.md` §12 6d),
     # in the grammar of `crm_orgs`. Default empty means NO organization (fail

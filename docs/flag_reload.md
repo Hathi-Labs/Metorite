@@ -1340,6 +1340,17 @@ Its one reader is `gateway.routes.crm.flags.products_allowed`. Each route asks
 it on each call. A reload applies a change. A name in the list spends nothing,
 so the flip is `enforcement-flip`.
 
+`CRM_QUOTES_ORGS` lets the members make a quote on a deal (`crm_complete.md` §16,
+slice 10g-1). The org must also be on `CRM_PRODUCTS_ORGS` and `CRM_PRICES_ORGS`.
+Then the routes `/crm/deals/{id}/quotes` and `/crm/quotes/{id}` answer, and
+`GET /crm/mode` says `quotes` in Native mode. `*` lists every org, and the default
+is empty. Empty answers 404 on each quote route. A flip back deletes no quote.
+
+Its one reader is `gateway.routes.crm.flags.quotes_allowed`. Each request asks it,
+so a reload applies a change. A name in the list spends nothing, so the flip is
+`enforcement-flip`. The owner approves the flip first (D218). Name organizations,
+and do not write `*`. A company that still makes its quotes in Odoo stays off.
+
 `CRM_RECYCLE_BIN_ORGS` turns on the Recycle bin of the CRM (`crm_complete.md`
 §12, slice 6d). For each listed org, a deleted record stays for 30 days, and a
 CRM admin puts it back in CRM settings. `*` lists every org, and the default is
