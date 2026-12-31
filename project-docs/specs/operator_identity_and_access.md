@@ -35,6 +35,9 @@ to `directory`, and a box nobody changes keeps all three checks.
 **◐ OPC-ID-2 BUILT 2026-12-28 (task 6969).** The shared key writes a record of
 each use, and wrong keys have a limit. Runbook: `docs/operator_break_glass.md`.
 
+**The admit of a session (task 7109).** §6.1 guard 4 holds the rule. The fence is
+`test_operator_session_admit_r8.py` (R8).
+
 **◐ OPC-ID-3 BUILT 2026-12-28 (task 6971).** Each record holds the kind of the
 actor and the target. A purge keeps the names of our staff.
 
@@ -864,6 +867,12 @@ point of the log. A control that only the powerful can read is not a control.
 4. **Deactivation revokes every session at once.** The Console sets `revoked_at`
    on every `operator_session` row for that operator, inside the same
    transaction. This is the fix for **F5**.
+
+**The door admits a call only while the session is live at the write** (task
+7109). `store.operator_session_touch` moves the idle clock, and that write is the
+admit. It takes the session row, and then it judges 4 facts: `revoked_at`,
+`expires_at`, the idle limit and the status of the person. With 0 rows changed,
+the door answers the same **401**.
 
 ### 6.2 The first operator
 
