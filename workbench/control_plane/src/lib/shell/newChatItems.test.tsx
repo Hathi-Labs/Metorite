@@ -99,8 +99,10 @@ describe("the offer, the list and the pills", () => {
     expect(chat()).toContain("if (newItemsFeedWanted && threadRef.current) threadRef.current.scrollTop = 0;");
   });
 
-  it("the pills draw only with no list", () => {
-    expect(chat()).toMatch(/\{!openItems && !openItemsPending && \(\s*<SuggestionPills\s+suggestions=\{starters\}/);
+  it("the pills draw only with no list, and never under the Get to know me card", () => {
+    expect(chat()).toMatch(/\{!openItems && !openItemsPending && !pillsGiveWay && \(\s*<SuggestionPills\s+suggestions=\{starters\}/);
+    // Only with the flag on, so an organization with the flag off keeps its pills.
+    expect(chat()).toContain('const pillsGiveWay = newItemsFeedWanted && interviewOffer.state === "shows";');
   });
 
   it("the pills wait while a read may still bring the list, so nothing moves under a pointer", () => {
@@ -118,9 +120,14 @@ describe("the offer, the list and the pills", () => {
     expect(chat()).toContain("wanted: newItemsFeedWanted && !isRoom, offer: interviewOffer.state, feed: starterFeed,");
   });
 
+  it("the dock names the page it stands over, and none under the phone strip", () => {
+    const dock = readFileSync(path.join(__dirname, "AssistantDock.tsx"), "utf8");
+    expect(dock).toContain("over={strip ? null : pathname}");
+  });
+
   it("the list reads again on focus and when the dock comes back", () => {
     expect(chat()).toContain("{ revalidateOnFocus: newItemsFeedWanted }");
-    expect(chat()).toContain("useReadOnShow(visible, newItemsFeedWanted, starterFeed.refresh);");
+    expect(chat()).toContain("useReadOnShow(visible ? over : null, newItemsFeedWanted, starterFeed.refresh);");
   });
 
   it("a chat question says its reason at each width, and another card on a phone only", () => {
