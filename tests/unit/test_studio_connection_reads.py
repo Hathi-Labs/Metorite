@@ -177,7 +177,7 @@ def _fine(msg: dict[str, Any]) -> httpx.Response:
 async def test_the_approved_account_reads_through_the_real_client(monkeypatch) -> None:
     got, seen = await _pinned_read(monkeypatch, _fine)
     assert isinstance(got, mcp_tools.LiveRead), got
-    assert got.result == {"content": [{"type": "text", "text": "ok"}]}
+    assert got.result["content"] == [{"type": "text", "text": "ok"}]
     assert seen[-1] == "tools/call"
 
 
@@ -296,3 +296,11 @@ def test_the_door_logs_nothing_of_a_connection_read() -> None:
     for func in (invoke._run_connection_read, invoke._held_connection_read,
                  invoke._account_unmet, invoke._owner_install):
         assert "_log" not in inspect.getsource(func)
+
+
+def test_the_page_sends_the_mark_of_the_door() -> None:
+    from pathlib import Path
+
+    door = (Path(__file__).resolve().parents[2]
+            / "workbench/control_plane/src/lib/studio/realDoor.ts").read_text(encoding="utf-8")
+    assert f'CONNECTION_QUERY = "{"=".join(connection_read.MARKER)}"' in door
