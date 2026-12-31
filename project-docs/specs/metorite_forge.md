@@ -2649,7 +2649,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 ### 21.12 READY-4: "Ask for a change" and Resume (task 7333)
 
-**Status (2026-12-31): the design, audited. No code yet.** Tier HIGH, no migration, dark behind `FORGE_READY_ORGS`. With the flag off, both buttons are as before.
+**Status (2026-12-31): built, dark.** Tier HIGH, no migration, dark behind `FORGE_READY_ORGS`. With the flag off, both buttons are as before.
 
 **What is wrong today (read in the code, 2026-12-31).** Each button writes one prompt on the old session. `after_member_prompt` makes an order only for a prompt that answers a question. So no machine starts, and the session can wait for an agent that never comes.
 
@@ -2681,7 +2681,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 - **A dead connection** of the session is as today: "Close the run" only. When only the machine of the order is gone, the code is `not_your_machine`. An archived project keeps its plain 409 with no code (§21.7).
 - **The words.** With the flag on, no hint of Resume says "the same agent client".
 
-**The files.** `agent_runs.py` and `agent_run_starts.py` of the gateway. In `app/projects`: `AgentRunPanel.tsx`, `AgentFinished.tsx`, `AgentAskLine.tsx`, `NeedsAttentionList.tsx`, `needsAttention.ts` and `agentBlockCopy.ts`.
+**The files.** `agent_runs.py` and `agent_run_starts.py` of the gateway. In `app/projects`: `AgentRunPanel.tsx`, `AgentFinished.tsx`, `AgentAskLine.tsx`, `NeedsAttentionList.tsx`, `needsAttention.ts` and `useAgentPlaces.ts`. The chat read of `skill_projects/reads.py` uses the same words.
 
 **Known limits.**
 
@@ -2694,8 +2694,8 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 | Y15 | On a ready machine, Resume makes one new session and one order, and a sync takes it. Two presses at once make one. The old session holds the Resume prompt with the key, and a replay gives the same new session and writes no row. An unread answer, no order, and a `waiting`, `refused`, `cancelled` and `ended` order each have a case. A `fix` stays `fix` | `tests/unit/test_forge_ready_resume_r8.py` (new) |
 | Y16 | For each code that `place_ready` gives, and for `not_your_machine`, Resume gives 409 with that code, and no row changes. An archived project gives its text | The same file |
 | Y17 | A live order and the flag off each give the answer of today. Another member gets 403, and no row changes | The same file |
-| Y18 | With the ready mode on, "Ask for a change" sends a start with `new_run`, and never a prompt on the old session. No ready place, an empty box, a loading list, a failed list and no connection send nothing. On a real database, the start after a `completed` session makes one new session and one order, and with no ready machine no row changes | `agentFinishedChange.test.tsx` (new) and the same file |
-| Y19 | A refused Resume shows the sentence, the step and the "Close the run" line on the row | A vitest of `NeedsAttentionList` |
+| Y18 | With the ready mode on, "Ask for a change" sends a start with `new_run`, and never a prompt on the old session. No ready place, an empty box, a loading list, a failed list and no connection send nothing. On a real database, the start after a `completed` session makes one new session and one order, and with no ready machine no row changes | `readyPlaces.live.test.tsx` and the same file |
+| Y19 | A refused Resume shows the sentence, the step and the "Close the run" line on the row | `readyPlaces.live.test.tsx` |
 
 **Verify.** With a database: `uv run pytest tests/unit/test_forge_ready_resume_r8.py tests/unit/test_forge_ready_r8.py tests/unit/test_needs_attention_r8.py tests/unit/test_forge_answer_start_r8.py tests/unit/test_forge_server_prompt_fence.py tests/unit/test_app_requests_r8.py -q -rs`. Then in `workbench/control_plane`: `node scripts/typecheck.mjs && npx vitest run src/app/projects`.
 

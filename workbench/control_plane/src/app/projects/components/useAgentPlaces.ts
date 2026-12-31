@@ -86,6 +86,8 @@ export interface PlacesState {
   cloudOn: boolean;
   /** True while the server says `quick_start` (`FORGE_ORGS`): a machine takes a start. */
   forgeOn: boolean;
+  /** READY-4: a list with a connection and no `ready` key. Only that means that the ready mode is off. */
+  readyOff: boolean;
   /** True when the member has no connection and no cloud place. */
   none: boolean;
   failed: boolean;
@@ -178,6 +180,7 @@ export function placesState(rows: Held | null, failed: boolean, reload: () => vo
     leftOf: (id) => (id ? leftOfRow(rows?.connections.find((row) => row.id === id)) : null),
     cloudOn: rows?.cloudPlaces !== undefined,
     forgeOn: rows?.quickStart === true,
+    readyOff: rows !== null && rows.connections.length > 0 && !readyMode(rows.connections),
     none: rows !== null && rows.connections.length === 0 && picker?.length === 0 && !failed,
     failed,
     reload,
