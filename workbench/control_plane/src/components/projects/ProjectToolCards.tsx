@@ -26,16 +26,17 @@ import ShowMore from "@/components/ui/ShowMore";
 import Button from "@/components/ui/Button";
 import FencedText from "@/components/FencedText";
 import AppIcon from "@/components/Icon";
-import EntityPill from "@/components/ui/EntityPill";
+import EntityPill, { PillNavigateContext } from "@/components/ui/EntityPill";
 import Readout from "@/components/Readout";
 import RollupCard, { RollupBody, RollupHeader } from "@/components/RollupCard";
 import { renderTemplate } from "@/components/genUITemplates";
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useContext, useEffect } from "react";
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import { ToolCardShell } from "@/components/ToolCardShell";
 import { placementOf } from "@/lib/chatPlacement";
 import { parseDatasetTable } from "@/lib/datasetTable";
+import { shouldIntercept } from "@/lib/controlLink";
 import { unfenced } from "@/lib/fencedText";
 import { useDismissedToolCards, dismissToolCard } from "@/lib/dismissedTools";
 import { StatusChip } from "@/components/StatusChip";
@@ -479,10 +480,46 @@ export { parseTaskRows, type ProjectTaskRow } from "@/lib/projectToolRows";
 
 // ── Navigation ────────────────────────────────────────────────────────────────
 
-/** Open a task in the Projects app by its deep link (`?task=<id>`). */
+/** The deep link of a task in the Projects app. */
+const taskLink = (id: string) => `/projects?task=${encodeURIComponent(id)}`;
+
+/**
+ * Open a task in the Projects app by its deep link (`?task=<id>`). The phone's
+ * assistant folds first, as for `ReceiptLink`.
+ */
 function useOpenTask() {
   const router = useRouter();
-  return (id: string) => router.push(`/projects?task=${encodeURIComponent(id)}`);
+  const before = useContext(PillNavigateContext);
+  return (id: string) => {
+    before?.(taskLink(id));
+    router.push(taskLink(id));
+  };
+}
+
+/**
+ * The link under a receipt. The phone's assistant is a full-screen sheet over
+ * the page, so the dock folds it first (`PillNavigateContext`), as it does for
+ * a task pill. A modified click opens a tab and leaves the sheet as it is. On
+ * a touch screen the link is at least 40 px tall.
+ */
+function ReceiptLink({ href, label }: { href: string; label: string }) {
+  const before = useContext(PillNavigateContext);
+  return (
+    <div className="mt-1">
+      <Button
+        variant="text"
+        size="none"
+        icon="ExternalLink"
+        href={href}
+        onClick={(event) => {
+          if (shouldIntercept(event)) before?.(href);
+        }}
+        className="gap-1 text-[10px] pointer-coarse:min-h-[40px]"
+      >
+        {label}
+      </Button>
+    </div>
+  );
 }
 
 // ── Cards ─────────────────────────────────────────────────────────────────────
@@ -906,7 +943,6 @@ function ActionResultCard({ event: e }: { event: ToolEvent }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `endedAt` is read once, at the transition to done
   }, [outcome, e.id]);
   const rowId = rowIdOf(result);
-  const openTask = useOpenTask();
   // HRD-7: a card outcome shows its head only. Its next step is for the model.
   const detail = forPeopleFenced(memberLineOf(result));
   const tone = toneFor(outcome, e.name);
@@ -988,26 +1024,8 @@ function ActionResultCard({ event: e }: { event: ToolEvent }) {
             </div>
           )
         )}
-        {maybe && checkLink && (
-          <div className="mt-1">
-            <Button variant="text" size="none" icon="ExternalLink" href={checkLink} className="gap-1 text-[10px]">
-              {maybe.open}
-            </Button>
-          </div>
-        )}
-        {linkOut && (
-          <div className="mt-1">
-            <Button
-              variant="text"
-              size="none"
-              icon="ExternalLink"
-              onClick={() => openTask(rowId)}
-              className="gap-1 text-[10px]"
-            >
-              Open in Projects
-            </Button>
-          </div>
-        )}
+        {maybe && checkLink && <ReceiptLink href={checkLink} label={maybe.open} />}
+        {linkOut && <ReceiptLink href={taskLink(rowId)} label="Open in Projects" />}
       </RollupBody>
     </div>
     </RollupCard>

@@ -604,6 +604,11 @@ async def _apply(body: dict[str, Any]) -> dict[str, Any]:
     """One call of the door. A broken connection gets ONE more try with the
     same key, so the door answers the saved plan and never makes a second one.
 
+    An answer comes back only with its ``plan_id``. A 2xx with no ``plan_id``,
+    a body that is not JSON (``ValueError``) and a body that httpx cannot decode
+    (``DecodingError``, a ``RequestError`` and no ``TransportError``) are
+    :class:`_Unsure`. They are answers, so they get no second try.
+
     A :class:`GatewayRefusal` leaves here only when it proves that no write
     ran: a 4xx to the first try, or no request at all. The door raises each 4xx
     inside its one transaction or before it, and that rolls back
@@ -616,17 +621,27 @@ async def _apply(body: dict[str, Any]) -> dict[str, Any]:
     * After a broken first try, each refusal of the second one proves nothing.
       The first call can still run, and commit after it."""
     try:
-        return await post("/projects/plan/apply", body)
+        return await _post_plan(body)
     except httpx.TransportError:
         pass
+    except (httpx.RequestError, ValueError) as exc:
+        raise _Unsure from exc
     except GatewayRefusal as exc:
         if (exc.status or 0) >= 500:
             raise _Unsure from exc
         raise
     try:
-        return await post("/projects/plan/apply", body)
-    except (httpx.TransportError, GatewayRefusal) as exc:
+        return await _post_plan(body)
+    except (httpx.RequestError, ValueError, GatewayRefusal) as exc:
         raise _Unsure from exc
+
+
+async def _post_plan(body: dict[str, Any]) -> dict[str, Any]:
+    """The answer of the door, when it names the plan that it saved."""
+    answer = await post("/projects/plan/apply", body)
+    if not isinstance(answer, dict) or not answer.get("plan_id"):
+        raise _Unsure
+    return answer
 
 
 def _refused(exc: GatewayRefusal) -> str:
@@ -676,7 +691,7 @@ async def _save(plan: _Plan, pid: str, project: str, owners: dict[str, str]) -> 
                 f"  link: {_plan_link(pid)}\n"
                 f"Call get_plan with project_id {pid} before you try again.")
     _act_ran()
-    undo = await _offer_undo(str(answer.get("plan_id") or ""), card)
+    undo = await _offer_undo(str(answer["plan_id"]), card)
     return _receipt(answer, project, pid, undo)
 
 
