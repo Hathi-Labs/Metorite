@@ -96,8 +96,14 @@ export function guardSchema(schema: Schema, starterOnly = false): void {
 export const codeLanguage = (value: unknown): string | null =>
   typeof value === "string" && /^[A-Za-z0-9_+#.-]{1,40}$/.test(value) ? value : null;
 
-/** A table span as a number from 1. A web page writes `colspan="100%"` or `rowspan=""`. */
-const span = (value: unknown): number => Math.min(Math.max(Number.parseInt(String(value), 10) || 1, 1), 1000);
+/**
+ * A table span as a number from 1. A web page writes `colspan="100%"` or `rowspan=""`. A percent is no count of
+ * cells, so it reads as 1. `100%` would make a table of 100 columns.
+ */
+const span = (value: unknown): number => {
+  const text = String(value).trim();
+  return text.endsWith("%") ? 1 : Math.min(Math.max(Number.parseInt(text, 10) || 1, 1), 1000);
+};
 
 const PASTED: Record<string, (value: unknown) => unknown> = { colspan: span, rowspan: span, language: codeLanguage };
 

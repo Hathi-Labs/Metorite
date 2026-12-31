@@ -97,7 +97,7 @@ describe("an odd value of a web page", () => {
     return plugin.props.transformPasted!.call(plugin, new Slice(Fragment.from(node), 0, 0), null as never, false).content.firstChild!.attrs;
   };
 
-  it.each([["100%", 100], ["", 1], ["2px", 2], ["x", 1], ["-3", 1], ["999999", 1000], [3, 3]])(
+  it.each([["100%", 1], ["50%", 1], ["", 1], ["2px", 2], ["x", 1], ["-3", 1], ["999999", 1000], [3, 3]])(
     "reads a span of %j as %i", (from, to) => {
       expect(tidied("tableCell", { colspan: from, rowspan: from })).toMatchObject({ colspan: to, rowspan: to });
     });
