@@ -9,9 +9,9 @@ import { CONTEXTS, capture, stubApi } from "./visual/harness";
  *
  * Mutation: drop the effect with `scrollIntoView` in `PublishDialog.tsx` -> the long list is red.
  *
- * `PUBLISH_REFUSAL_SHOTS=<dir>` writes the captures of the visual review.
+ * `PUBLISH_CARD_SHOTS=<dir>` writes the captures of the visual review.
  */
-const SHOTS = process.env.PUBLISH_REFUSAL_SHOTS;
+const SHOTS = process.env.PUBLISH_CARD_SHOTS;
 const PKG = "11111111-2222-3333-4444-555555555555";
 const ADMIN = {
   authenticated: true, email: "admin@example.com", name: "Asha Rao", is_admin: true, features: ["studio", "build.apps", "chat"],
