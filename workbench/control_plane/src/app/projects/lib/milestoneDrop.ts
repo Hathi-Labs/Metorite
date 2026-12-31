@@ -20,8 +20,14 @@
  * task since (`cascadeAsk.writeCompletion` has the same rule). The task is read
  * before the first write, and the plan door names the milestone that it left.
  *
- * No answer, a 429 or a 5xx THROWS from Undo, so the step stays and the member
- * can try again. Each other refusal ends the step, and says what stayed.
+ * No answer, a 429 or a 5xx THROWS from Undo and Redo, so the step stays and
+ * the member can try again. Each other refusal ends the step, and says what
+ * stayed. A step that stays for ever blocks the steps below it.
+ *
+ * ⚠️ **Undo writes a field only while it holds our value.** A later drag of this
+ * member raises the version past the write of a teammate, so If-Match alone
+ * does not see that write. The task must still hold what the drop's own patch
+ * answered.
  *
  * ⚠️ **A lost answer is not another person.** The server can take a write and
  * the answer can get lost. So the next try reads the task first, and it does
@@ -124,6 +130,37 @@ export interface DropResult {
 
 const reason = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+/** One form for one value: two shapes of a date or of a list are equal. */
+function normal(value: unknown): string {
+  const form = (v: unknown): unknown => {
+    if (v === null || v === undefined) return null;
+    if (Array.isArray(v)) return v.map(form).map((x) => JSON.stringify(x)).sort();
+    if (typeof v === "object") {
+      return Object.entries(v as object)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, x]) => [k, form(x)]);
+    }
+    if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v) && !Number.isNaN(Date.parse(v))) {
+      return Date.parse(v);
+    }
+    return v;
+  };
+  return JSON.stringify(form(value));
+}
+
+/** True when *row* holds each value of *values*. */
+function holdsValues(row: DropRow, values: Record<string, unknown>): boolean {
+  const held = row as unknown as Record<string, unknown>;
+  return Object.entries(values).every(([key, value]) => {
+    // A write of custom fields names only the keys that it changes.
+    if (key === "custom_fields" && value && typeof value === "object") {
+      const own = (held[key] ?? {}) as Record<string, unknown>;
+      return Object.entries(value).every(([k, v]) => normal(own[k]) === normal(v));
+    }
+    return normal(held[key]) === normal(value);
+  });
+}
+
 const isStale = (err: unknown): boolean => (err as { status?: number } | null)?.status === 412;
 
 /**
@@ -198,7 +235,14 @@ async function redoable(answer: UndoAnswer, plan: DropPlan, io: DropIo): Promise
         return { moved: false, message: { variant: "error", title }, undo: null };
       };
       if (!left) return refuse(`“${plan.task.title}” was not read after the Undo`);
-      const now = await io.read(plan.task.id);
+      let now: DropRow;
+      try {
+        now = await io.read(plan.task.id);
+      } catch (err) {
+        // A task that is gone or closed ends the step. A fault keeps it.
+        if (mendable(err)) throw err;
+        return refuse(`“${plan.task.title}” was not read: ${reason(err)}`);
+      }
       // A later step of our own can have written since: its version is ours.
       const version = now.updated_at ?? null;
       const ours = version === (left.updated_at ?? null)
@@ -268,6 +312,8 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
   let failed: string | null = null;
   let changes: CascadeChange[] | null = null;
   let said = "";
+  // The task as the drop's own patch answered it.
+  let answered: DropRow | null = null;
   if (patch) {
     try {
       const status = typeof patch.status_id === "string" ? patch.status_id : null;
@@ -282,9 +328,11 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
           plan.includeSubtasks,
         );
         changes = done.changes;
+        answered = done.fresh;
         wroteOn(io, held, done.fresh.updated_at);
       } else {
-        wroteOn(io, held, (await io.patch(patch, null)).updated_at);
+        answered = await io.patch(patch, null);
+        wroteOn(io, held, answered.updated_at);
       }
       const lane = status ? plan.statusName(status) : null;
       said = lane ? ` Status: ${lane}.` : " The other change is saved.";
@@ -304,6 +352,11 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
       }
     : { variant: "success", title: `${text}${said}${archived}` };
   const wrote = patch && !failed ? patch : null;
+  // Our values, in the shape that the server answered.
+  const ours = Object.fromEntries(Object.entries(wrote ?? {}).map(([key, value]) => {
+    const given = (answered as unknown as Record<string, unknown> | null)?.[key];
+    return [key, key === "custom_fields" || given === undefined ? value : given];
+  }));
   if (lost || (!moved && !wrote)) return { moved: true, message, undo: null };
 
   const oldTitle = parent === null ? null : titleOf(parent);
@@ -320,11 +373,11 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
   let left = changes;
   // True after a write of this Undo got no sure answer: the server can have it.
   let unsure = false;
+  const replaced = Object.fromEntries(Object.keys(wrote ?? {}).map(
+    (key) => [key, (before as unknown as Record<string, unknown>)[key]],
+  ));
   /** True when *row* holds again what our drop replaced. */
-  const isBack = (row: DropRow) => Object.keys(wrote ?? {}).every(
-    (key) => (row as unknown as Record<string, unknown>)[key]
-      === (before as unknown as Record<string, unknown>)[key],
-  );
+  const isBack = (row: DropRow) => holdsValues(row, replaced);
 
   const undo = async (): Promise<UndoAnswer> => {
     const refused = (title: string): UndoAnswer => ({ variant: "error", title, done: false });
@@ -364,6 +417,14 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
       if (unsure && !left && isBack(now)) fieldBack = true;
     }
     if (wrote && !fieldBack) {
+      // A field that does not hold our value is not ours to write. A second try
+      // of a cascade has its own check for each row (`revertCascade`).
+      if ((!left || (left === changes && !unsure)) && !holdsValues(now, ours)) {
+        const why = unsure
+          ? `Somebody changed ${name} after your move, so the Undo did not finish.`
+          : changed;
+        return refused(`${why} It stays ${place}${stays}.`);
+      }
       try {
         if (left) {
           if (unsure) {
@@ -446,6 +507,11 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
         try {
           old = await io.read(parent);
         } catch (err) {
+          if (!mendable(err)) {
+            return refused(
+              `${first}The old milestone is gone or closed to you, so ${name} stays ${place}.`,
+            );
+          }
           throw new Error(
             `${first}The old milestone was not read, so ${name} stays ${place}. `
             + `Try Undo again. ${reason(err)}`,

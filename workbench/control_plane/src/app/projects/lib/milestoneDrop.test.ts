@@ -846,7 +846,7 @@ describe("the old milestone after the drag", () => {
   it("keeps the step when the old milestone cannot be read", async () => {
     let fail = true;
     const { result, log } = await moved(async () => {
-      if (fail) throw Object.assign(new Error("Not found."), { status: 404 });
+      if (fail) throw Object.assign(new Error("Busy."), { status: 503 });
       return { status_id: "s0" };
     });
     await expect(result.undo!()).rejects.toThrow("Try Undo again.");
@@ -855,4 +855,178 @@ describe("the old milestone after the drag", () => {
     await expect(result.undo!()).resolves.toMatchObject({ done: true });
     expect(log).toContain("move m1 v-patch");
   });
+});
+
+// Each Undo and Redo step of a drag ends, or can succeed later. None writes a
+// field whose current value is not ours.
+describe("no step stays for ever, and none writes over another person", () => {
+  const fail = (status?: number) => Object.assign(new Error("Refused."), { status });
+  const START = { status_id: "s0", parent_task_id: "m1" as string | null, title: "Paint" };
+  type Row = typeof START;
+
+  /** Drag from M1 to M2, then what happens, then the step. */
+  async function dragged(withStatus: boolean) {
+    const made = server({ ...START });
+    const row = made.current as Row;
+    let oldMilestone: () => Promise<DropRow> = async () => ({ status_id: "s0" });
+    let taskFault: { status?: number; times: number } | null = null;
+    const read = made.io.read;
+    made.io.read = async (id) => {
+      if (id === "m1") return oldMilestone();
+      if (taskFault && taskFault.times > 0) {
+        taskFault.times -= 1;
+        throw fail(taskFault.status);
+      }
+      return read(id);
+    };
+    const result = await dropIntoMilestone(
+      plan({ ...(withStatus ? {} : { patch: null }), from: { id: "m1", title: "Site ready", projectId: "p" },
+        task: { id: "t1", title: "Paint", status_id: "s0", parent_task_id: "m1" } }),
+      made.io,
+    );
+    made.log.length = 0;
+    return {
+      ...made,
+      row,
+      result,
+      old: (next: () => Promise<DropRow>) => (oldMilestone = next),
+      task: (status: number | undefined, times: number) => (taskFault = { status, times }),
+    };
+  }
+  type Made = Awaited<ReturnType<typeof dragged>>;
+
+  const events: [string, (made: Made) => void][] = [
+    ["the old milestone is deleted", (m) => m.old(async () => { throw fail(404); })],
+    ["the old milestone is hidden", (m) => m.old(async () => { throw fail(403); })],
+    ["the old milestone is archived", (m) => m.old(async () => ({ status_id: "s0", archived_at: "x" }))],
+    ["a teammate sets the status", (m) => m.teammate({ status_id: "s2" })],
+    ["a teammate renames", (m) => m.teammate({ title: "Theirs" } as never)],
+    ["a 503 on the old milestone", (m) => {
+      let times = 1;
+      m.old(async () => {
+        if (times-- > 0) throw fail(503);
+        return { status_id: "s0" };
+      });
+    }],
+    ["a 503 on the task", (m) => m.task(503, 1)],
+    ["a lost answer of the move", (m) => m.lose("move")],
+    ["a lost answer of the status", (m) => m.lose("patch")],
+    ["the task is deleted", (m) => m.task(404, 99)],
+  ];
+
+  for (const withStatus of [false, true]) {
+    for (const [name, happens] of events) {
+      it(`${name} (${withStatus ? "with" : "no"} status): Undo and Redo end`, async () => {
+        const made = await dragged(withStatus);
+        happens(made);
+        const theirs = { status: made.row.status_id, title: made.row.title };
+        let answer;
+        for (let tries = 0; !answer && tries < 3; tries += 1) {
+          answer = await made.result.undo!().catch(() => undefined);
+        }
+        expect(answer, "the step never ended").toBeDefined();
+        // What a teammate wrote stays.
+        if (name.startsWith("a teammate")) expect(made.row.title).toBe(theirs.title);
+        if (name === "a teammate sets the status") expect(made.row.status_id).toBe("s2");
+        if (!answer!.done) return;
+        expect(made.row.parent_task_id).toBe("m1");
+        let again;
+        for (let tries = 0; !again && tries < 3; tries += 1) {
+          again = await answer!.redo!().catch(() => undefined);
+        }
+        expect(again, "the Redo never ended").toBeDefined();
+        if (name === "a teammate sets the status") expect(made.row.status_id).toBe("s2");
+      });
+    }
+  }
+
+  for (const status of [503, 404]) {
+    it(`a ${status} of the read ${status === 503 ? "keeps" : "ends"} the Redo`, async () => {
+      const made = await dragged(false);
+      const answer = await made.result.undo!();
+      made.task(status, 1);
+      made.log.length = 0;
+      if (status === 503) await expect(answer.redo!()).rejects.toThrow("Refused.");
+      else await expect(answer.redo!()).resolves.toMatchObject({ moved: false, undo: null });
+      expect(made.log).toEqual([]);
+    });
+  }
+});
+
+describe("an old milestone that is gone ends the step", () => {
+  for (const status of [404, 403]) {
+    it(`a ${status} ends it, without its name, and the older step runs`, async () => {
+      const made = server({ status_id: "s0", parent_task_id: null });
+      const read = made.io.read;
+      made.io.read = async (id) => {
+        if (id === "m2") throw Object.assign(new Error("Not found."), { status });
+        return read(id);
+      };
+      const older = await dropIntoMilestone(plan({ patch: null }), made.io);
+      const top = await dropIntoMilestone(plan({
+        patch: null,
+        to: { id: "m9", title: "Inspection" },
+        from: { id: "m2", title: "Handover", projectId: "p" },
+        task: { id: "t1", title: "Paint", status_id: "s0", parent_task_id: "m2" },
+      }), { ...made.io, put: async () => {
+        await made.io.move("m9", null);
+        return { text: "Put.", from: "m2", moved: true, version: (await read("t1")).updated_at! };
+      } });
+      const answer = await top.undo!();
+      expect(answer).toEqual({
+        variant: "error",
+        title:
+          "Nothing was undone. The old milestone is gone or closed to you, so “Paint” stays in “Inspection”.",
+        done: false,
+      });
+      await expect(older.undo!()).resolves.toMatchObject({ done: false });
+    });
+  }
+});
+
+describe("an older drag does not write over a teammate", () => {
+  it("leaves the status that a teammate set between two drags", async () => {
+    const made = server({ status_id: "s0", parent_task_id: null });
+    const older = await dropIntoMilestone(plan(), made.io);
+    made.teammate({ status_id: "s2" });
+    const top = await dropIntoMilestone(plan({
+      patch: null,
+      to: { id: "m9", title: "Inspection" },
+      task: { id: "t1", title: "Paint", status_id: "s2", parent_task_id: "m2" },
+    }), { ...made.io, put: async () => {
+      await made.io.move("m9", null);
+      return { text: "Put.", from: "m2", moved: true, version: (await made.io.read("t1")).updated_at! };
+    } });
+    await expect(top.undo!()).resolves.toMatchObject({ done: true });
+    await expect(older.undo!()).resolves.toMatchObject({
+      done: false,
+      title:
+        "Somebody changed “Paint” after your move, so nothing was undone. "
+        + "It stays in “Handover”, with status In review.",
+    });
+    expect(made.current).toEqual({ status_id: "s2", parent_task_id: "m2" });
+  });
+
+  const shapes: [string, unknown, unknown, boolean][] = [
+    ["a date in two shapes", "2026-01-05T00:00:00+00:00", "2026-01-05T00:00:00Z", true],
+    ["a list in two orders", ["a", "b"], ["b", "a"], true],
+    ["another date", "2026-01-05T00:00:00Z", "2026-01-06T00:00:00Z", false],
+    ["another list", ["a"], ["a", "b"], false],
+  ];
+  for (const [name, answered, read, same] of shapes) {
+    it(`compares ${name}`, async () => {
+      let row: Record<string, unknown> = { status_id: "s0", parent_task_id: null, field: null };
+      const { io } = world({
+        read: async () => ({ ...row, updated_at: "v-read" }) as never,
+        patch: async (payload) => {
+          const value = "field" in payload && payload.field !== null ? answered : payload.field;
+          row = { ...row, field: value };
+          return { ...row, updated_at: "v-patch" } as never;
+        },
+      });
+      const result = await dropIntoMilestone(plan({ patch: { field: "sent" } }), io);
+      row = { ...row, parent_task_id: "m2", field: read };
+      await expect(result.undo!()).resolves.toMatchObject({ done: same });
+    });
+  }
 });
