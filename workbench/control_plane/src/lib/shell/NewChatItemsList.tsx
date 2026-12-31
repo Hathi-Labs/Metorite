@@ -24,16 +24,18 @@ const ROW = "min-h-11 w-full min-w-0 rounded-lg px-2 py-1.5 text-left no-underli
 const ROW_LAYOUT = "flex items-center gap-2.5";
 
 /**
- * Read the feed again each time the dock comes back on the screen. The dock
- * stays mounted while it is closed, so with no read here the list shows items
- * that the member closed hours ago in another place.
+ * Read the feed again each time the list comes back on the screen, and each
+ * time the page beside it changes. `over` is the page that the chat stands
+ * over, or null while nobody can see the chat: the dock is closed, or only the
+ * phone strip shows. The dock stays mounted in both, so with no read here the
+ * list shows items that the member closed in another place.
  */
-export function useReadOnShow(visible: boolean, wanted: boolean, refresh: () => void): void {
-  const was = useRef(visible);
+export function useReadOnShow(over: string | null, wanted: boolean, refresh: () => void): void {
+  const was = useRef(over);
   useEffect(() => {
-    if (visible && !was.current && wanted) refresh();
-    was.current = visible;
-  }, [visible, wanted, refresh]);
+    if (over !== null && over !== was.current && wanted) refresh();
+    was.current = over;
+  }, [over, wanted, refresh]);
 }
 
 function RowBody({ item }: { item: NewChatItem }) {

@@ -27,6 +27,7 @@ import asyncio
 import time
 from collections import Counter
 
+from gateway.db import acting_as
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes.workflows import park, record_write
 from gateway.routes.workflows.core import _log, studio_write_on
@@ -238,7 +239,7 @@ async def _tell(org: str, workflow_id: str) -> int:
     if not owner:
         return 0
     held = (await access.members_studio_state([owner], org)).get(owner)
-    async with _tenant_session(org) as db:
+    async with acting_as(park.asker(workflow_id)), _tenant_session(org) as db:
         may = {row.app: await access.member_reads_state(
             db, member=owner, package_id=row.app, organization_id=org, studio_held=held)
             for row in lost}

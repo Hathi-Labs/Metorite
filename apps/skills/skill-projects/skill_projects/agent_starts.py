@@ -958,7 +958,7 @@ def _silent_starts(place: _Place, project_id: str) -> str:
     "Starts right away" of the server, as on the task (``silentTargets``)."""
     if place.starts != _NOW or not (rank := _rank(place, project_id)):
         return place.starts_text
-    return "Might not be able to start an agent" if rank == _UNKNOWN else "Not ready"
+    return "Might not start" if rank == _UNKNOWN else "Not ready"
 
 
 def _left_words(left: str) -> str:
@@ -972,9 +972,13 @@ def _no_folder(place: _Place, left: str, project_id: str) -> str:
     """The answer for a machine with no folder. The server refuses that press, so no card
     asks for one. The command is ``allowCommand`` of ``runAgents.ts``."""
     return (f"{data(place.name)} is not ready, so nothing was started. One step is left: {left}. "
-            f'The member can use this command there: foreman allow "<folder>" --project '
-            f'{project_id.lower()} --label "<short name>". They put their own folder and a short '
-            "name in place of the examples. Then try again, or ask the member for another machine.")
+            f'The member can use this command there: `foreman allow "<folder>" --project '
+            f'{project_id.lower()} --label "<short name>"`. They put their own folder and a short '
+            "name in place of the examples. If the machine does not know the command, they use the "
+            "full one that the installer printed. With --commands at the end, agents may also use "
+            "commands there, such as tests. If the machine has a folder already, it takes no new "
+            "agents now, and `foreman watch --on` there allows them. Then try again, or ask the "
+            "member for another machine.")
 
 
 async def _silent_target(row: dict[str, Any], wanted: str, places: list[_Place],

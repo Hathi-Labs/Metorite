@@ -134,6 +134,8 @@ RUN_DROPPED: dict[str, str] = {
     "error_metadata": "Server diagnostics of a failed run.",
     "can_answer": "Only on a person's read (EA-18b). _agent_via refuses a call with no"
                   " agent stamp, so an MCP read never gets it.",
+    "may_end": "Only on a person's read of one created run (FORGE-4c-3), behind the same _agent_via"
+               " test. An agent releases its own run only.",
     "results": "Only on a person's read (FORGE-W5), behind the same _agent_via test. An"
                " agent reads the files and the links of the task with get_task.",
 }
