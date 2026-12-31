@@ -751,3 +751,33 @@ world('U19 the update of Claude Code reads the lock after it took its own, and s
   await go();
   assert.ok(fs.existsSync(path.join(w.root, 'ran')), 'with a free lock it runs');
 }, { skip: WIN });
+
+world('U19 a follow-up and a start by a person meet the lock too, and nothing begins', async (w) => {
+  await real(w);
+  const dir = path.join(w.home, 'jobs', '0a1b2c3d'); fs.mkdirSync(dir, { recursive: true });
+  const at = new Date().toISOString();
+  const job = JSON.stringify({ id: '0a1b2c3d', agent: 'claude', folder: w.work, status: 'done', turn: 1, sessionId: crypto.randomUUID(), startedAt: at, turnStartedAt: at, endedAt: at });
+  fs.writeFileSync(path.join(dir, 'job.json'), job);
+  const other = w.run([path.join(w.at.app, 'hold.mjs'), 'hold']);
+  await until(() => other.out.includes('held'), 20000);
+  for (const args of [['tell', '0a1b2c3d', 'go on'], ['start', '--agent', 'claude', '--folder', w.work, '--job', 'x']]) {
+    const p = w.program(...args);
+    assert.equal(await p.ended, 1, args[0]);
+    assert.match(p.out, /is being put in its place now/, args[0]);
+  }
+  assert.equal(read(path.join(dir, 'job.json')), job);
+  assert.deepEqual(fs.readdirSync(path.join(w.home, 'jobs')), ['0a1b2c3d']);
+});
+
+world('U22 a PC that sleeps does not use up the time of the trial', async (w) => {
+  w.trial(); w.swapped();
+  const me = w.run(['-e', 'setInterval(() => {}, 1000)']);
+  fs.writeFileSync(w.at.proof, JSON.stringify({ trial: 'aa', version: '0.2.0', pid: me.child.pid, start: startOf(me.child.pid), result: 'down', good: false }));
+  const g = w.guard();
+  await until(() => guardLives(w.base), 20000); await sleep(500);
+  g.child.kill('SIGSTOP'); await sleep(LIMIT); g.child.kill('SIGCONT');
+  await sleep(2000);
+  assert.equal(w.state().phase, 'trial', 'the sleep counts for 2 seconds at most');
+  await w.closed();
+  assert.equal(w.state().trial.why, 'down');
+}, { skip: WIN });

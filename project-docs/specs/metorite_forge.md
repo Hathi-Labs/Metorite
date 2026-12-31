@@ -1,6 +1,6 @@
 # Metorite Forge: one session runs many coding agents, on one PC or on every machine of a company
 
-**Status: ACTIVE (D268, 2026-12-10). §21 is verified against the code on 2026-12-30, and its APP-4c-1 is built on 2026-12-31 with no key. The rest is verified on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
+**Status: ACTIVE (D268, 2026-12-10). §21 is verified against the code on 2026-12-30, and its APP-4c-1 and APP-4c-2 are built on 2026-12-31 with no key. The rest is verified on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
 
 **Pull request 4287 merged FORGE-W3 (task 5992), and its draft pull request 4278 closed.** It holds `agent_places.py`, `place` on the connections list, the dialog, the session name on the read and the two watcher prompts.
 
@@ -2587,7 +2587,7 @@ One limit that we accept: no guard is left when the power fails between two rena
 | APP-4a | 7340 | The version, the pinned keys and the check of the update file (U1 to U6). It ships dark, with no key | HIGH | `foreman/test/selfupdate.test.mjs`, `tests/unit/test_foreman_release.py` |
 | APP-4b | 7340 | The server gives the update file, its signature and the files. The answer of a sync holds `latest` (U7 to U11). Dark | HIGH | `tests/unit/test_foreman_update_door.py` |
 | APP-4c-1 | 7340 | The look, the check and the download to `app.new` (U12 to U18). It swaps nothing. No key, so it makes no request | HIGH | `foreman/test/selfupdate-get.test.mjs` |
-| APP-4c-2 | 7340 | The swap, the proof of the new program and the return to the old one (U19 to U25) | HIGH | `foreman/test/selfupdate-swap.test.mjs`, on Windows and Linux |
+| APP-4c-2 | 7340 | The swap, the proof of the new program and the return to the old one (U19 to U25). Built, and dark: no key, so nothing is ready to swap | HIGH | `foreman/test/selfupdate-swap.test.mjs`, on Windows and Linux |
 | APP-4d | 7340 | Update now, the line in the window, and the new start of the app (U26) | STANDARD | Named in its own pull request |
 | APP-5 | 7341 | The release workflow, the installer that adds the app, and the start at sign-in | HIGH | `tests/unit/test_foreman_release.py`, a clean Windows run |
 | APP-6 | 7342 | `foreman status`, `foreman pause`, `foreman resume` and `foreman log` for a server | LOW | `foreman/test/status.test.mjs` |
@@ -2603,6 +2603,7 @@ One limit that we accept: no guard is left when the power fails between two rena
 
 ## Changelog
 
+- 2026-12-31. APP-4c-2 (task 7340): the lock, the swap, the guard, the proof and the return are built (U19 to U25). The key list is empty, so no machine swaps. The window of U26 is APP-4d.
 - 2026-12-31. APP-4c-1 (task 7340): the look, the state, the download to `app.new` and the setting `autoUpdate` are built (U12 to U18). The key list is empty, so a real run makes no request. The swap is APP-4c-2. A review then gave each failed look one wait, and a private folder to the download.
 - 2026-12-30. APP-4a (task 7340): §21.5 holds U1 to U6, and APP-4 is four slices. The check is built, and no program calls it.
 - 2026-12-30. APP-3 (task 7339): the audit of the spec found no "done when", so §21.3 now holds B1 to B20. The slice is split in two, and APP-Q3 is new.
