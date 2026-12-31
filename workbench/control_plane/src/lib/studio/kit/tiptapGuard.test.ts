@@ -119,6 +119,8 @@ describe("content that does not load", () => {
   it.each([
     ["an unknown leaf", { type: "image" }],
     ["an empty known node", { type: "blockquote" }],
+    // Only the outer node decides. A child of another format is no stored text.
+    ["a bad child", { type: "blockquote", content: [{ type: "root", content: [] }] }],
     ["a refused value", { type: "orderedList", attrs: { start: "javascript:1" } }],
   ])("keeps the text and stays open after insertContent of %s", (_name, part) => {
     const editor = make(words("kept"));
