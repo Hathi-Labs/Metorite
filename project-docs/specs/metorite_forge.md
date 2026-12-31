@@ -2658,7 +2658,8 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 **What the build of SRV-1a settled.**
 - **The options** of `server add` are `--name`, `--user`, `--repo` and `--folder`. A port or a key needs a host name in the SSH settings of the person.
-- **The same person and organization.** When the PC and the server user both have a sign-in, Foreman compares them. On a difference, it refuses a server that this PC did not save. For a saved server it shows the other sign-in and asks one time, with no as the default. It asks after the installer too. So a second organization works, and a wrong setup code shows. When one side is not known, only a saved server goes on. A user with no Foreman sign-in needs no comparison.
+- **The same person and organization.** When the PC and the server user both have a sign-in, Foreman compares them. On a difference, it refuses a server that this PC did not save. For a saved server it shows the other sign-in and asks one time, with no as the default. It asks after the installer too. So a second organization works, and a wrong setup code shows. With no sign-in on the PC, the last yes that the PC saved counts in its place. When one side is still not known, only a saved server goes on. A user with no Foreman sign-in needs no comparison.
+- **Whose server it is.** Each run of `server add` and `server status` ends with the email and the organization id of the server. It also ends with the state of `remoteControl`.
 - **A user that exists** gets a warning in the plan. A `node`, `npm` or `npx` that is not of Foreman in `~/.local/bin` is refused.
 - **Packages of other programs that wait** stop the setup. Foreman names the command and does not run it.
 - **The group `users` is accepted.** Each other extra group refuses the user.
