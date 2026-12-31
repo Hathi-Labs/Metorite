@@ -39,9 +39,11 @@ from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-#: The largest file that a tool saves into a chat. The same 25 MB as one chat
-#: upload (``gateway.routes.workspace._MAX_UPLOAD_BYTES``).
-MAX_INPUT_BYTES = 25 * 1024 * 1024
+from acb_skills.attachment_text import CHAT_MAX_FILE_BYTES
+
+#: The largest file that a tool saves into a chat. The same 50 MB as one chat
+#: upload (``attachment_text.CHAT_MAX_FILE_BYTES``).
+MAX_INPUT_BYTES = CHAT_MAX_FILE_BYTES
 #: The most bytes of a saved file name. A file system allows 255.
 _MAX_NAME_BYTES = 180
 #: Why a chat that read a team chat saves nothing here. The words of the

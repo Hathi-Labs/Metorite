@@ -1,4 +1,4 @@
-// WS-MCP SW-31b — Settings → Agents → Guidance, as pure decisions.
+// WS-MCP SW-31b, task 7329 — Settings → Rules for AI agents, as pure decisions.
 //
 // Spec: `project-docs/specs/agent_coordination.md` SW-31.
 //
@@ -15,14 +15,18 @@ import { buildProjectTree } from "@/lib/accessTree";
 import { isKnownIcon } from "@/lib/icons";
 
 import { GuidanceHistory } from "./GuidanceHistory";
+import { RulesInForce } from "./RulesInForce";
 import {
   EMPTY_EDITOR,
   GUIDANCE_MAX,
-  HOW_IT_REACHES,
   ORG_SCOPE,
+  RULE_EXAMPLES,
+  addExample,
   counter,
   editorReducer,
   editorText,
+  effectiveKey,
+  effectiveReadOf,
   historyKey,
   historyReadOf,
   isTurnedOff,
@@ -30,8 +34,12 @@ import {
   saveFailure,
   scopeOptions,
   versionSummary,
+  ruleFrom,
+  whoReads,
+  withoutTitle,
   writeRefusal,
   writtenWhen,
+  type RuleBlock,
   type GuidanceVersion,
 } from "./guidance";
 
@@ -56,7 +64,7 @@ describe("the scope picker", () => {
   it("starts with the whole organization, then the tree in order", () => {
     const opts = scopeOptions(TREE);
     expect(opts.map((o) => o.value)).toEqual([ORG_SCOPE, "s1", "p1", "p2"]);
-    expect(opts[0]).toMatchObject({ label: "Whole organization", projectId: null });
+    expect(opts[0]).toMatchObject({ label: "Whole company", projectId: null });
   });
 
   it("indents by depth and marks an archived project", () => {
@@ -116,7 +124,7 @@ describe("the summary of a version", () => {
 describe("why a member cannot save", () => {
   it("the org level needs the admin capability", () => {
     expect(writeRefusal({ projectId: null, canManageOrg: true })).toBeNull();
-    expect(writeRefusal({ projectId: null, canManageOrg: false })).toMatch(/organization admin/);
+    expect(writeRefusal({ projectId: null, canManageOrg: false })).toMatch(/Only an admin/);
   });
 
   it("a project waits for its facts, and shows no refusal while it waits", () => {
@@ -277,9 +285,9 @@ describe("dates and keys", () => {
     expect(historyKey("p1")).toBe("agent-guidance/history?project_id=p1");
   });
 
-  it("the help says the nearest block wins and the tools never change", () => {
-    expect(HOW_IT_REACHES).toMatch(/nearest block wins/);
-    expect(HOW_IT_REACHES).toMatch(/never changes which tools/);
+  it("keys the rules of each place apart", () => {
+    expect(effectiveKey(null)).toBe("agent-guidance/effective");
+    expect(effectiveKey("p1")).toBe("agent-guidance/effective?project_id=p1");
   });
 });
 
@@ -305,8 +313,8 @@ describe("the History list", () => {
     expect(reader).not.toContain("Use this text");
   });
 
-  it("says what an empty history means", () => {
-    expect(draw({ rows: [] })).toMatch(/No versions yet/);
+  it("draws nothing before the first save", () => {
+    expect(draw({ rows: [] })).toBe("");
   });
 });
 
@@ -327,6 +335,7 @@ describe("the page's wiring", () => {
   it("sends each request with a literal path, so the parity fence can read it", () => {
     expect(page).toMatch(/fetch\("\/api\/agent-guidance", \{/);
     expect(page).toMatch(/fetch\(`\/api\/agent-guidance\/history\?/);
+    expect(page).toMatch(/fetch\(`\/api\/agent-guidance\/effective\?/);
   });
 
   it("names only icons that exist", () => {
@@ -335,5 +344,107 @@ describe("the page's wiring", () => {
         expect(isKnownIcon(name), name).toBe(true);
       }
     }
+  });
+});
+
+// ── Task 7329 ───────────────────────────────────────────────────────────────
+
+const block = (level: RuleBlock["level"], body: string, source: RuleBlock["source"] = {}): RuleBlock => ({
+  id: `${level}-${body}`, level, source, body,
+});
+
+const BUILT_IN = block("default", "# Default guidance for agents\n\n- Work from a brief.");
+
+describe("the rules in force", () => {
+  const draw = (blocks: RuleBlock[], dropped = 0) =>
+    renderToStaticMarkup(
+      createElement(RulesInForce, { rules: { blocks, dropped, mira: false }, product: "Metorite" }),
+    );
+
+  it("keeps the order of the server, with the built-in rules last and fixed", () => {
+    const html = draw([
+      block("project", "P rule", { name: "Website" }),
+      block("space", "S rule", { name: "Marketing" }),
+      block("company", "C rule"),
+      BUILT_IN,
+    ]);
+    const at = ["Project: Website", "Space: Marketing", "Whole company", "Built into Metorite"].map((w) =>
+      html.indexOf(w),
+    );
+    expect(at.every((i) => i >= 0)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    expect(html).toContain("Cannot be changed");
+    // The page title of the built-in text does not show.
+    expect(html).not.toContain("Default guidance for agents");
+    expect(html).toContain("Work from a brief.");
+    expect(html).not.toContain("has not written a rule");
+  });
+
+  it("with no saved rule, shows the built-in rules and says nothing is written", () => {
+    const html = draw([BUILT_IN]);
+    expect(html).toContain("Work from a brief.");
+    expect(html).toContain("has not written a rule");
+  });
+
+  it("names no hidden project", () => {
+    expect(ruleFrom(block("space", "x", { hidden: true }), "Metorite")).toBe("A space that you cannot see");
+    expect(ruleFrom(block("project", "x", { hidden: true }), "Metorite")).toBe(
+      "A project that you cannot see",
+    );
+  });
+
+  it("says when the server left rules out", () => {
+    expect(draw([BUILT_IN], 2)).toContain("last 2");
+  });
+
+  it("takes only a leading title off the built-in text", () => {
+    expect(withoutTitle("Body\n# Later")).toBe("Body\n# Later");
+  });
+});
+
+describe("the effective read", () => {
+  it("takes the rules of a 200 and throws words for each other answer", () => {
+    expect(effectiveReadOf(200, { blocks: [], dropped: 0, mira: true })).toEqual({
+      blocks: [], dropped: 0, mira: true,
+    });
+    expect(() => effectiveReadOf(404, { detail: "Project not found" })).toThrow(/cannot see it/);
+    expect(() => effectiveReadOf(502, null)).toThrow(/Could not load/);
+  });
+});
+
+describe("who reads the rules", () => {
+  it("names the assistant only where the server says that it reads them", () => {
+    expect(whoReads("Metorite", true)).toContain("Metorite in chat reads them too");
+    expect(whoReads("Metorite", false)).not.toContain("in chat");
+  });
+});
+
+describe("the examples", () => {
+  it("are four to six plain rules, for office work and for code", () => {
+    expect(RULE_EXAMPLES.length).toBeGreaterThanOrEqual(4);
+    expect(RULE_EXAMPLES.length).toBeLessThanOrEqual(6);
+    expect(RULE_EXAMPLES.some((e) => /code/i.test(e))).toBe(true);
+    expect(RULE_EXAMPLES.filter((e) => !/code/i.test(e)).length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("a click adds a line to the box, and keeps what was there", () => {
+    expect(addExample("", "A.")).toBe("- A.");
+    expect(addExample("- A.\n", "B.")).toBe("- A.\n- B.");
+  });
+
+  it("a click only edits the box, so nothing saves by itself", () => {
+    const page = read("page.tsx");
+    expect(page).toMatch(/onClick=\{\(\) => dispatch\(\{ type: "edit", scope, text: addExample\(text, example\) \}\)\}/);
+    // The one call of `save` is the Save button.
+    expect(page.match(/void save\(\)/g)).toHaveLength(1);
+  });
+});
+
+describe("the words on the screen", () => {
+  it("the box is not monospaced and the page says no hard word", () => {
+    const page = read("page.tsx").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "$1");
+    expect(page).not.toContain("font-mono");
+    expect(page).not.toMatch(/\bMarkdown\b|>Scope<|label="Scope|agent guidance/i);
+    expect(page).toContain('title="Rules for AI agents"');
   });
 });
