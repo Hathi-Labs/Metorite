@@ -119,7 +119,7 @@ function Lane({ row, axis }: { row: Row; axis: PlanAxis }) {
                 <Icon
                   name="Diamond"
                   size={14}
-                  className="block fill-background text-muted-foreground [stroke-dasharray:3_2]"
+                  className="block fill-card text-muted-foreground [stroke-dasharray:3_4]"
                   aria-hidden
                 />
               </span>
@@ -130,10 +130,10 @@ function Lane({ row, axis }: { row: Row; axis: PlanAxis }) {
             style={{ left: `${mark.at}%` }}
             data-mark
           >
-            <Icon name="Diamond" size={16} className={`block fill-background ${accent.text}`} aria-hidden />
+            <Icon name="Diamond" size={16} className={`block fill-card ${accent.text}`} aria-hidden />
           </span>
           <span
-            className="absolute top-1/2 -translate-y-1/2 bg-background px-1 text-xs whitespace-nowrap tabular-nums text-foreground"
+            className="absolute top-1/2 -translate-y-1/2 rounded bg-card px-1 text-xs whitespace-nowrap tabular-nums text-foreground"
             style={
               mark.side === "right"
                 ? { left: `calc(${to}% + 10px)` }
@@ -145,7 +145,7 @@ function Lane({ row, axis }: { row: Row; axis: PlanAxis }) {
           </span>
         </>
       ) : (
-        <span className="absolute top-1/2 left-0 -translate-y-1/2 bg-background pr-1 text-xs text-muted-foreground">
+        <span className="absolute top-1/2 left-0 -translate-y-1/2 rounded bg-card px-1 text-xs text-muted-foreground">
           {row.due_words}
         </span>
       )}
@@ -165,8 +165,8 @@ function Plan({ data, onOpen }: { data: MilestoneReport; onOpen: (id: string) =>
     <Part title={MILESTONE_PARTS.plan} aside={table.button}>
       {data.milestones.length > 0 ? (
         <>
-          <div className={LANE_GRID} aria-hidden>
-            <div className="relative h-9 border-b border-border text-xs text-muted-foreground @xl:col-start-2">
+          <div className={`border-b border-border ${LANE_GRID}`} aria-hidden>
+            <div className="relative h-9 text-xs text-muted-foreground @xl:col-start-2">
               <span
                 className={`absolute top-0 font-medium text-foreground ${
                   axis.today < 8 ? "" : axis.today > 92 ? "-translate-x-full" : "-translate-x-1/2"
@@ -222,7 +222,7 @@ function Plan({ data, onOpen }: { data: MilestoneReport; onOpen: (id: string) =>
           </ul>
           {moved ? (
             <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Icon name="Diamond" size={12} className="[stroke-dasharray:3_2]" aria-hidden />
+              <Icon name="Diamond" size={14} className="[stroke-dasharray:3_4]" aria-hidden />
               The first date, before it moved
             </p>
           ) : null}
@@ -331,7 +331,7 @@ export function MilestoneReportPanel({ data }: { data: MilestoneReport }) {
   return (
     <div className="@container space-y-6 pb-2">
       <div>
-        <p className="text-xl leading-snug font-semibold break-words text-foreground">
+        <p className="text-xl leading-snug font-semibold text-balance break-words text-foreground">
           {data.answer}
         </p>
         <p className="mt-1 text-sm break-words text-muted-foreground">{data.summary}</p>

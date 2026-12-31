@@ -5,7 +5,7 @@ Spec: ``project-docs/specs/projects_reports.md`` §6.9. The pure rules are in
 
 **R8.** The real ``/projects`` router on a promoted catalog of its own, as a
 NON-privileged role, with two organizations. ALICE makes each space. BOB is a
-plain member: a sealed sub-project and a closed space hide work from him. EVE
+plain member: a node of ALICE only and a closed space hide work from him. EVE
 is in the other organization. The dates are relative to the real day, because
 the state reads the clock of Python and the period reads the clock of Postgres.
 Each move of a date goes through the real ``PATCH``.
