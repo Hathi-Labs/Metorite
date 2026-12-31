@@ -46,6 +46,7 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from fastapi import HTTPException
+from gateway.db import bind_actor
 from gateway.routes.projects.authority import (
     REMOVED_REFUSED,
     grant_creator,
@@ -53,7 +54,6 @@ from gateway.routes.projects.authority import (
     removed_among,
 )
 from gateway.routes.projects.core import (
-    ACTOR_VIA,
     _log,
     _tenant_session,
     insert_assignees,
@@ -261,9 +261,6 @@ def start(organization_id: str, run_id: str, lease: str) -> None:
 
 
 async def _guarded(organization_id: str, run_id: str, lease: str) -> None:
-    # The job inherits the request's context. The admin's `X-Actor-Via`
-    # header must not stamp two thousand imported rows.
-    ACTOR_VIA.set("")
     ticker = asyncio.create_task(_tick(organization_id, run_id, lease))
     try:
         await apply_run(organization_id, run_id, lease)
@@ -311,6 +308,10 @@ async def apply_run(
     if row.state != "applying" or progress.get("lease") != lease:
         raise LeaseLost()
     admin = str(row.created_by)
+    # LOG-2: each write of the job is the admin's, through an import. The job
+    # inherits the context of a request, and the admin's `X-Actor-Via` header
+    # must not stamp two thousand imported rows. The task of the job ends it.
+    bind_actor(admin, channel="import", via="")
     mapping = ImportMapping.model_validate(imports._json(row.mapping) or {})
     bundle = await imports._parse(
         row.source, imports._read_files(organization_id, run_id, imports._json(row.files))

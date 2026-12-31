@@ -45,6 +45,23 @@ export function cloudPrompt(task: HandoffTask, words: string, origin: string): s
   ].join("\n");
 }
 
+/**
+ * Task 7309. The prompt for a request that waits until the member opens their
+ * agent. The words are on the task already, so the prompt only names it, and
+ * the claim takes the waiting run. It holds the same facts as `cloudPrompt`.
+ */
+export function waitingPrompt(task: HandoffTask, runId: string, origin: string): string {
+  const name = task.number == null ? "the task" : `task #${task.number}`;
+  return [
+    `Use the ${productName()} connector to work on ${name}.`,
+    `Link: ${taskDeepLink({ id: task.id }, origin, task.org)}`,
+    "",
+    `1. Call get_task with task_id "${task.id}" and keep its version.`,
+    `2. Call claim_task with task_id "${task.id}" and that version as expected_version. Send the name of this computer as host.`,
+    `3. Call get_agent_run with run_id "${runId}", and do what its first prompt asks.`,
+  ].join("\n");
+}
+
 /** The two browser acts of a hand-off. A test gives its own. */
 export interface HandoffTools {
   copy: (text: string) => Promise<void>;

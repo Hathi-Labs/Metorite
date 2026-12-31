@@ -31,8 +31,9 @@ import { Input } from "@/components/ui/Input";
 import SelectButton from "@/components/ui/SelectButton";
 import { useCallback, useEffect, useReducer, useState } from "react";
 
-import type { TaskRow } from "../lib/api";
+import type { StatusRow, TaskRow } from "../lib/api";
 import { projectsApi } from "../lib/api";
+import { SubtaskRowMenu } from "./TaskCardMenu";
 import { NO_ROWS, errorFor, isPending, rowsReducer } from "../lib/rowState";
 import { conflictLabel, conflicts } from "../lib/timeline";
 import {
@@ -60,10 +61,14 @@ interface Props {
    * courtesy: without it the block still lists everything, it just cannot say
    * that two of the dates disagree.
    */
-  task?: Pick<TaskRow, "start_date" | "due_at">;
+  task?: Pick<TaskRow, "start_date" | "due_at" | "project_id" | "root_project_id">;
   /** Bumped by the panel when it adds a subtask, so this reloads. */
   refreshKey?: number;
   onOpenTask: (taskId: string) => void;
+  /** The lanes of this task's project, for "Change status" of a subtask. */
+  statuses?: readonly StatusRow[];
+  /** A subtask moved or was deleted here, so the host's list is old. */
+  onSubtaskChanged?: () => void;
   /**
    * ORC-3 — the number of other tasks this block lists: subtasks, links and
    * the tasks that block this one. The Related tab and its section show it.
@@ -76,6 +81,8 @@ export function RelationsBlock({
   task,
   refreshKey = 0,
   onOpenTask,
+  statuses = [],
+  onSubtaskChanged,
   onCount,
 }: Props) {
   const [data, setData] = useState<Relations | null>(null);
@@ -234,11 +241,21 @@ export function RelationsBlock({
           </div>
           <ul className="mt-1 space-y-0.5">
             {data.subtasks.map((child) => (
-              <li key={child.id}>
+              <SubtaskRowMenu
+                key={child.id}
+                child={child}
+                parentProjectId={task?.project_id ?? null}
+                statuses={statuses}
+                onOpen={() => onOpenTask(child.id)}
+                onChanged={async () => {
+                  await load();
+                  onSubtaskChanged?.();
+                }}
+              >
                 <button
                   type="button"
                   onClick={() => onOpenTask(child.id)}
-                  className="flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-xs hover:bg-muted"
+                  className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left text-xs hover:bg-muted"
                 >
                   <Icon
                     name={isResolved(child.category) ? "CheckCircle2" : "Circle"}
@@ -256,7 +273,7 @@ export function RelationsBlock({
                     {child.status_name}
                   </span>
                 </button>
-              </li>
+              </SubtaskRowMenu>
             ))}
           </ul>
         </div>

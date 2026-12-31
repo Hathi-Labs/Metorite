@@ -157,6 +157,10 @@ class Hit:
     #: member reads it (BRAIN-7). Internal: ``visibility.shown_links`` reads it,
     #: and :meth:`as_dict` never emits it.
     names: frozenset[str] = frozenset()
+    #: The rules of the Studio app of the record for the chat, or "" (task 6984).
+    #: They say which values stay out of the chat. The dict holds the key only
+    #: when there are rules.
+    rules: str = ""
 
     def as_dict(self, *, stamp: bool = False, find: bool = False) -> dict[str, Any]:
         """The hit for a consumer. *stamp* adds ``stamp`` as the ninth key.
@@ -174,6 +178,8 @@ class Hit:
         }
         if stamp:
             out["stamp"] = self.stamp
+        if self.rules:
+            out["rules"] = self.rules
         if self.flag is not None:
             out["flag"] = self.flag
             out["review_at"] = self.review_at
@@ -730,6 +736,12 @@ def crm_module_href(module: str, record_id: Any) -> str:
             + "&mrec=" + quote(str(module) + ":" + str(record_id)))
 
 
+def crm_forms_href() -> str:
+    """The link that opens the list of web forms in the CRM (SH-12, task 7114).
+    The setup list of the company calls it. The ONE builder of this link."""
+    return "/crm?tab=forms"
+
+
 def crm_form_href(form_id: Any, *, failed: bool = False) -> str:
     """The link that opens one web form in the CRM (CRM-M10-UX-1c, task
     5558): the ``forms`` tab with ``form=<id>``, the view state of
@@ -1019,6 +1031,7 @@ def _studio_hit(f: Any) -> Hit:
         hint=f"{f.package_name} · {f.object_name}" if f.package_name else f.object_name,
         href=f"/apps/{quote(f.package_id, safe='')}",
         snippet=_clip(f.snippet), when=_when(f.updated_at), stamp=_when(f.updated_at),
+        rules=f.rules,
     )
 
 
@@ -1054,7 +1067,8 @@ async def _studio_opened(user: UserContext, refs: list[str]) -> list[Hit]:
         Hit(app="studio", kind="studio_record", id=r.record_id, title=_title(r.title),
             hint=f"{r.package_name} · {r.object_label}" if r.package_name else r.object_label,
             href=f"/apps/{quote(r.package_id, safe='')}",
-            when=_when(r.updated_at), stamp=_when(r.updated_at), names=r.names)
+            when=_when(r.updated_at), stamp=_when(r.updated_at), names=r.names,
+            rules=r.rules)
         for r in await graph_records.open_records(user, ids)
     ]
 

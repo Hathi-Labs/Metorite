@@ -380,6 +380,7 @@ def world(monkeypatch, decide_env) -> SimpleNamespace:  # noqa: F811
     monkeypatch.setattr(actions_mod.outbound_guard, "request", _post)
     monkeypatch.setattr(mail_push, "own_mailbox", _own)
     monkeypatch.setattr(reach_requests, "reach_status", _reach)
+    monkeypatch.setattr(reach_requests, "may_nudge", AsyncMock(return_value=True))
     monkeypatch.setattr(reach_requests, "tell_me", AsyncMock())
     return env
 
