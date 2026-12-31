@@ -209,7 +209,7 @@ describe("the time to keep, and the remove", () => {
 
   it("says what a shorter time erases", () => {
     expect(erasesWords("30", at(2026, 3, 3), NOW)).toBe(
-      "This erases the messages before 11 Nov. It cannot be undone.",
+      "This erases the messages before 11 Nov. It cannot be undone. Copies of files that a person saved stay with that person.",
     );
   });
 
@@ -220,6 +220,12 @@ describe("the time to keep, and the remove", () => {
   });
 
   it("says what a remove erases", () => {
-    expect(removeWords(12)).toBe("This erases 12 messages. It cannot be undone.");
+    expect(removeWords(12)).toBe(
+      "This erases 12 messages. It cannot be undone. Copies of files that a person saved stay with that person.",
+    );
+  });
+
+  it("a group with no message holds no file, so the remove names no copy", () => {
+    expect(removeWords(0)).toBe("This removes the group. It cannot be undone.");
   });
 });

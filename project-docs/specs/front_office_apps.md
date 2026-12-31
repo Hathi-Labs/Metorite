@@ -261,7 +261,7 @@ FO-43 writes the change into the body of `whatsapp_assistant_channel.md` §19.
 **FO-70d deleted the retired bridge (task 6492, 2026-12-23).** The owner retired it on 2026-10-08 ("One official way in", `whatsapp_message_manager.md` §12). It was a second whatsmeow service. It read the shared `.env` of the Meta token, and it wrote the `wa_*` tables. These parts stay:
 
 - Migrations 112, 117 and 128 (R6). A row of `wa_accounts` can still say `provider = 'whatsmeow'`, and the call tables keep their rows.
-- Such an old row still lists, as "disconnected", and its messages still read. A send, a transcription and an approved broadcast answer 409 in plain words. The enrichment sweep skips the row. Fence: `tests/unit/test_wa_retired_personal_number.py`.
+- Such an old row still lists, as "disconnected", and its messages still read. A send, a transcription and an approved broadcast answer 409 in plain words. Fence: `tests/unit/test_wa_retired_personal_number.py`.
 - The line `WHATSAPP_BRIDGE_ENABLED=0` in the `.env` of the Metorite box, as a guard. `scripts/vps_apply.sh` writes it at each deploy, stops the unit and removes its files. An older script starts the bridge again when the line is absent. Fence: `tests/unit/test_vps_retires_wa_bridge.py`.
 - The folder `/opt/acb/data/whatsapp_bridge` on the box. It can hold a session store and recordings, so the owner decides its end.
 

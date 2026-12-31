@@ -1,0 +1,11 @@
+# Every 30 minutes: stop left test stacks and left loops (task 7210).
+[Unit]
+Description=Metorite maintenance: the reaper, every 30 minutes
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=30min
+Unit=metorite-maint@reaper.service
+
+[Install]
+WantedBy=timers.target

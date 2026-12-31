@@ -696,7 +696,7 @@ def _rows_of(ns, email: str) -> list[tuple[str, dict]]:
 async def test_the_route_reads_the_stored_voice_language_and_sends_it(db, monkeypatch) -> None:
     """VLANG-2 on a real database. The member's stored ``apps.chat.voice_language``
     reaches the Console as the form field ``language``. Only the HTTP call to
-    the Console is stubbed: ``_voice_language`` is the real read.
+    the Console is stubbed: ``voice_language`` is the real read.
 
     Mutation: read the preference of another member or org -> auto -> red."""
     import httpx
@@ -749,7 +749,7 @@ async def test_the_route_reads_the_stored_voice_language_and_sends_it(db, monkey
             assert form + "hi-IN" + chr(13) in console.requests[1].content.decode("latin-1")
             # Another org holds no value for this address: auto.
             with _tenant(db.org_b):
-                assert await ct._voice_language(db.org_b, email) == "auto"
+                assert await ct.voice_language(db.org_b, email) == "auto"
     finally:
         get_settings.cache_clear()
 

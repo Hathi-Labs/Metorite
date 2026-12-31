@@ -658,6 +658,13 @@ async def list_backups(db: Any, package_id: str) -> list[Backup]:
         "pid": package_id, "n": LIST_MAX})).all()]
 
 
+async def next_ends(db: Any, package_id: str) -> frozenset[str]:
+    """The backups that one more export of the app ends by the count rule of :func:`_copy`
+    (STU-MCP S5b). The limit of the org can end more, and only the copy knows its size."""
+    rows = (await db.execute(text(_UNUSED_SQL), {"pid": package_id})).all()
+    return frozenset(str(r[0]) for r in rows[KEEP_UNUSED - 1:])
+
+
 async def end(db: Any, package_id: str, backup_id: str) -> bool:
     """End one backup now, and answer False while a job holds it. The caller commits,
     and then :func:`drop_expired` deletes the rows."""

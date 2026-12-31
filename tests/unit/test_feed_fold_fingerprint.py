@@ -197,6 +197,12 @@ def _signal_of(kind: str) -> shell.Signal:
 
         return feed._record_late_signal(LateCard("p-1", "claim", "r-1", "Claim 42", NOW.isoformat(),
                                                  "Acme"))
+    if kind == "email_notify":
+        # WN-5: a mail that I must know about, keyed on the thread.
+        return feed._notice_signal({
+            "account_id": ACCT, "thread_id": THREAD, "message_id": "m-3", "subject": "S",
+            "who": "dana", "received_at": NOW - timedelta(hours=2), "asked_at": NOW,
+            "answer": "now", "reason": "money"}, timedelta(hours=24))
     if kind == "usage_week":
         # ORG-USAGE-4a: the weekly usage totals, keyed on the Monday of the week.
         return feed._usage_week_signal({"members": 3, "used": 2, "questions": 9,

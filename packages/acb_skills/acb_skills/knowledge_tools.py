@@ -78,6 +78,7 @@ from typing import Any
 
 import httpx
 from acb_common.card_body import CARD_CLIP
+from acb_common.gateway_path import gateway_path
 from acb_common.settings import internal_auth_headers
 
 from acb_skills import knowledge_manifest
@@ -242,7 +243,7 @@ async def _get(
     headers = _headers(member)
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.request(
-            "GET", f"{_gateway_url()}{path}", headers=headers,
+            "GET", f"{_gateway_url()}{gateway_path(path)}", headers=headers,
             params={k: v for k, v in (params or {}).items() if v is not None},
         )
     status = int(resp.status_code)
@@ -273,7 +274,7 @@ async def _post(
     headers = {**_headers(), "X-Actor-Via": ACTOR_VIA}
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.request(
-            "POST", f"{_gateway_url()}{path}", headers=headers, json=payload,
+            "POST", f"{_gateway_url()}{gateway_path(path)}", headers=headers, json=payload,
         )
     status = int(resp.status_code)
     if status < 400:
@@ -837,7 +838,7 @@ async def _write(
     headers = {**_headers(), "X-Actor-Via": ACTOR_VIA}
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.request(
-            method, f"{_gateway_url()}{path}", headers=headers, json=payload,
+            method, f"{_gateway_url()}{gateway_path(path)}", headers=headers, json=payload,
         )
     status = int(resp.status_code)
     if status < 400:

@@ -195,6 +195,23 @@ def test_r8_a_paraphrase_finds_the_record_and_other_words_find_nothing(m) -> Non
     assert hit.title == TEXTS["title"] and hit.snippet == TEXTS["body"]
 
 
+def test_r8_a_hit_by_meaning_carries_the_rules_of_its_app(m, monkeypatch) -> None:
+    """Task 6984. The search by words and the search by meaning build a hit in one place.
+    Mutation: ``rules=""`` in ``search._found`` -> red."""
+    async def go() -> Any:
+        pid = await _live(m.a, OWEN)
+        await _publish_doc(m.a, OWEN, pid, {**_doc(_MIDS[pid]), "skill": {
+            "description": "Notes.", "instructions": "Never tell the body.", "actions": ["find"]}})
+        await _note(m, pid, title=0.9)
+        off = await _mean(m.a, OWEN)
+        monkeypatch.setattr(get_settings(), "studio_app_index_orgs", m.a)
+        return off, await _mean(m.a, OWEN)
+
+    [off], [on] = _run(m, go)
+    assert "rules" not in off.as_dict()
+    assert on.as_dict()["rules"] == "Never tell the body."
+
+
 def test_r8_the_nearest_record_of_all_apps_is_first(m) -> None:
     """Mutation: no sort in ``_near`` -> the app that is read first wins."""
     async def go() -> Any:

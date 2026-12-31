@@ -114,6 +114,7 @@ from uuid import UUID
 
 import httpx
 from acb_common.brand import product_name
+from acb_common.gateway_path import gateway_path
 from acb_common.paging import Page, first_names, page_line, paged, prefix_page
 from acb_common.settings import internal_auth_headers
 from acb_common.tool_refusals import (
@@ -423,7 +424,7 @@ async def _get(path: str, params: dict[str, Any] | None = None,
     timeout = _within_call(timeout, path)
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.request(
-            "GET", f"{_gateway_url()}{path}", headers=_headers(),
+            "GET", f"{_gateway_url()}{gateway_path(path)}", headers=_headers(),
             params={k: v for k, v in (params or {}).items() if v is not None},
         )
     return _answer_of(resp, path, "GET")
@@ -478,7 +479,7 @@ async def _post(path: str, body: dict[str, Any]) -> Any:
     proposal, or a rule that the member confirmed."""
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.request(
-            "POST", f"{_gateway_url()}{path}", headers=_headers(), json=body,
+            "POST", f"{_gateway_url()}{gateway_path(path)}", headers=_headers(), json=body,
         )
     return _answer_of(resp, path, "POST")
 

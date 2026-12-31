@@ -250,7 +250,8 @@ def world(promoted, monkeypatch):  # noqa: F811
     ns = SimpleNamespace(p=p, calls=Counter(), mode="sent")
 
     async def deliver(org, member, *, kind, body, outbox_id, template=None,
-                      template_params=None, reach=None, record=None):
+                      template_params=None, reach=None, record=None,
+                      own_act=False):
         ns.calls[(org, kind)] += 1
         if ns.mode == "kill":
             raise Killed
