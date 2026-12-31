@@ -34,7 +34,8 @@ pass.
 * M10. ``L`` ``_SETTING_SHARE_SQL`` drops ``FOR SHARE``.
   ``test_no_text_is_stored_after_the_answer_of_off``.
 * M11. ``L`` :func:`store_batches` drops the check of the days.
-  ``test_a_batch_older_than_the_days_is_gone``.
+  ``test_a_batch_older_than_the_days_goes_in_silence``.
+* M12. ``L`` :func:`store_batches` puts an old batch in ``gone``. The same test.
 """
 
 from __future__ import annotations
@@ -393,8 +394,10 @@ class TestTheDoor:
             assert not done
         assert not (await asyncio.wait_for(call, 20))["on"] and len(rows(lg)) == 1
 
-    async def test_a_batch_older_than_the_days_is_gone(self, lg) -> None:
-        """The newest line counts. An order with one good batch goes on."""
+    async def test_a_batch_older_than_the_days_goes_in_silence(self, lg) -> None:
+        """The newest line counts. ``gone`` ends the log of an order on the
+        machine, so it never names an order of this machine. A laptop can sleep
+        longer than the days, and its job goes on."""
         def day(days: int) -> str:
             return (datetime.now(UTC) - timedelta(days=days)).isoformat()
         made = await taken(lg)
@@ -402,15 +405,19 @@ class TestTheDoor:
                  " WHERE id = CAST(:s AS uuid)", s=made["id"])
         switch(lg, days=7)
         old = said(at=day(8))
-        assert (await stored(lg, batch(made, 0, old)))["gone"] == [made["id"]]
         # A clock that is years behind gives no way past the days.
-        assert (await stored(lg, batch(made, 0, said(at="2001-01-01T00:00:00Z"))))["gone"]
+        for late in (old, said(at="2001-01-01T00:00:00Z")):
+            assert await stored(lg, batch(made, 0, late)) == {
+                "on": True, "wait_s": 60, "gone": []}
         assert rows(lg) == []
-        out = await stored(lg, batch(made, 1, old), batch(made, 2, old, said(at=day(6))))
-        assert out["gone"] == [] and [r.seq for r in rows(lg)] == [2]
+        other = {"id": str(uuid.uuid4())}
+        out = await stored(lg, batch(made, 1, old), batch(other, 0, old),
+                           batch(made, 2, old, said(at=day(6))))
+        assert out["gone"] == [other["id"]] and [r.seq for r in rows(lg)] == [2]
 
     async def test_one_insert_and_one_trim_for_a_call(self, lg, monkeypatch) -> None:
-        """The mask runs before the transaction opens."""
+        """The first read holds no lock. The mask runs only while the log is on,
+        and before the transaction of the write opens."""
         made, other = await taken(lg), await taken(lg)
         calls: list[str] = []
         mask, session = foreman_log.mask_batches, foreman_log._tenant_session
@@ -428,8 +435,13 @@ class TestTheDoor:
             await stored(lg, *[batch(m, i) for m in (made, other) for i in range(5)])
         finally:
             event.remove(Engine, "before_cursor_execute", watch)
-        assert calls == ["mask", "open"] and sent == ["INSERT", "DELETE"]
+        assert calls == ["open", "mask", "open"] and sent == ["INSERT", "DELETE"]
         assert len(rows(lg)) == 10
+        for off in (switch, lambda ws, on: monkeypatch.setattr(get_settings(), "job_queue", on)):
+            switch(lg)
+            off(lg, on=False)
+            calls.clear()
+            assert not (await stored(lg, batch(made, 9)))["on"] and calls == ["open"]
 
     async def test_no_batch_asks_for_the_switch_only(self, lg) -> None:
         assert await stored(lg) == {"on": True, "wait_s": 60, "gone": []} and rows(lg) == []

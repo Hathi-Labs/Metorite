@@ -22,7 +22,7 @@ route answers 404. With the setting off, the door stores nothing and says
 ``on: false``, and the read gives no row.
 
 **No log without its delete.** The daily delete runs in the job worker. So the
-setting counts as on only while that worker is on. :attr:`WorkLogSetting.works`
+setting counts as on only while :func:`delete_can_run`. :attr:`WorkLogSetting.works`
 is the one decision, for the door, the read and the admin route.
 
 **Who writes.** The seat and the member come from the signed connection
@@ -33,7 +33,7 @@ Foreman makes a new one at each start, and the log of an adopted job goes on.
 Any other order goes to ``gone``, and one answer hides if it exists.
 
 **The mask.** :func:`_clean` masks each text again before the transaction opens,
-so no lock waits for it. The body
+so no lock waits for it, and only when a first read says that the log is on. The body
 never comes back: ``NoEchoRoute`` drops it from a 422, each message of a
 validator is a fixed text, and a failed statement logs its class only, because
 the message of the driver holds the parameters.
@@ -90,8 +90,10 @@ DAYS_DEFAULT = 30
 ROWS_PER_START = 60
 #: What an admin reads while the daily delete cannot run.
 NO_DELETE = ("The work log cannot be on now. Old lines are deleted by a daily job, and that "
-             "job is off on this server. Ask the person who runs the server to turn on the "
+             "job does not run on this server. Ask the person who runs the server to start the "
              "background jobs. Then turn the work log on.")
+#: The module that adds the daily delete to ``worker.prune_hooks``.
+_DELETE_MODULE = "gateway.agent_log_prune"
 #: The rows of one read.
 READ_ROWS = 20
 #: The words of a step (§23.5 B). The machine sends the word, and never a text.
@@ -116,6 +118,17 @@ async def require_forge_log(user: UserContext = Depends(get_current_user)) -> No
         raise HTTPException(status_code=404, detail="Not Found")
 
 
+def delete_can_run() -> bool:
+    """True while the job worker is on and holds the daily delete of the log.
+
+    The gateway is one process: its lifespan imports ``agent_log_prune`` and
+    starts the worker, and the same process serves the door. So the hook list of
+    this process is the one that the worker runs. The hook is found by its
+    module: an import here would add the hook, and hide a start that failed."""
+    return worker.worker_enabled() and any(
+        getattr(hook, "__module__", "") == _DELETE_MODULE for hook in worker.prune_hooks)
+
+
 @dataclass(frozen=True)
 class WorkLogSetting:
     """The setting of one org. The default is off, with 30 days. ``on`` is the
@@ -129,12 +142,12 @@ class WorkLogSetting:
     @property
     def works(self) -> bool:
         """⚠️ THE one decision that the log is on: the choice of the admin, and
-        a delete that can run. Without the worker, a text would stay for ever."""
-        return self.on and worker.worker_enabled()
+        a delete that can run. Without it, a text would stay for ever."""
+        return self.on and delete_can_run()
 
     def as_dict(self) -> dict[str, Any]:
         return {"on": self.on, "works": self.works,
-                "why": None if worker.worker_enabled() else NO_DELETE, "days": self.days,
+                "why": None if delete_can_run() else NO_DELETE, "days": self.days,
                 "updated_by": self.updated_by, "updated_at": self.updated_at}
 
 
@@ -389,13 +402,15 @@ def mask_batches(batches: list[BatchIn]) -> list[MaskedBatch]:
 async def store_batches(
     db: Any, batches: list[MaskedBatch], *, seat: str, me: str, days: int,
 ) -> list[str]:
-    """Store the batches of the orders of this machine. The ids of the orders
-    with no batch that Metorite takes, each one time. *seat* and *me* are the
-    signed connection and its member.
+    """Store the batches of the orders of this machine. The ids that are no
+    order of this machine, each one time. *seat* and *me* are the signed
+    connection and its member.
 
-    A batch is too old when its newest line is older than *days*. The delete
-    counts from the time of the insert, so such a text would live past its
-    time. The place of the line is held between the order and now first."""
+    A batch whose newest line is older than *days* is dropped in silence. The
+    delete counts from the time of the insert, so such a text would live past
+    its time. Its order is not in the answer: ``gone`` ends the log of the order
+    on the machine, and a laptop can sleep longer than the days while its job
+    lives. The time of the line is held between the order and now first."""
     named = list(dict.fromkeys(b.start_id for b in batches))
     if not named:
         return []
@@ -412,11 +427,11 @@ async def store_batches(
             continue
         good.append({"start_id": batch.start_id, "seq": batch.seq, "lines": [
             {**line, "at": _held(line["at"], first, now)} for line in batch.lines]})
-    kept = list(dict.fromkeys(row["start_id"] for row in good))
     if good:
         await db.execute(text(_INSERT_SQL), {"rows": json.dumps(good)})
-        await db.execute(text(_TRIM_SQL), {"ids": kept})
-    return [sid for sid in named if sid not in kept]
+        await db.execute(text(_TRIM_SQL), {
+            "ids": list(dict.fromkeys(row["start_id"] for row in good))})
+    return [sid for sid in named if sid not in own]
 
 
 async def prune(db: Any) -> int:
@@ -452,13 +467,20 @@ async def foreman_log(
     ``box_only`` for any other caller. A 422 and a 503 repeat no body."""
     seat, member = _box_caller(user)
     failed: str | None = None
-    # Before the lock on the setting, and off the event loop.
-    batches = await asyncio.to_thread(mask_batches, payload.batches)
+    off = {"on": False, "wait_s": agent_oauth.FOREMAN_LOG_OFF_WAIT_S, "gone": []}
     try:
+        # A short read with no lock, so an org that is off costs no mask.
+        async with _tenant_session() as db:
+            if not (await read_setting(db)).works:
+                return off
+        if not payload.batches:
+            return {"on": True, "wait_s": _wait_s(payload), "gone": []}
+        # Before the lock on the setting, and off the event loop.
+        batches = await asyncio.to_thread(mask_batches, payload.batches)
         async with _tenant_session() as db:
             setting = await read_setting(db, hold=True)
             if not setting.works:
-                return {"on": False, "wait_s": agent_oauth.FOREMAN_LOG_OFF_WAIT_S, "gone": []}
+                return off
             gone = await store_batches(db, batches, seat=seat, me=member, days=setting.days)
     except SQLAlchemyError as exc:  # its message holds the parameters
         failed = type(exc).__name__
@@ -532,6 +554,6 @@ async def read_agent_run_log(
 
 __all__ = [
     "DAYS_CHOICES", "SETTING_KEY", "STEP_KINDS", "ForemanLogIn", "WorkLogSetting", "days_ok",
-    "mask_batches", "prune", "read_router", "read_setting", "require_forge_log", "router", "save_setting",
+    "delete_can_run", "mask_batches", "prune", "read_router", "read_setting", "require_forge_log", "router", "save_setting",
     "store_batches",
 ]

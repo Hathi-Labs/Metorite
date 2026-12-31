@@ -182,6 +182,29 @@ def test_ordinary_text_stays(case: dict[str, Any]) -> None:
     assert foreman_log._clean(case["text"]) == case["out"] == " ".join(case["text"].split())
 
 
+def test_each_shape_over_a_break_has_a_hint() -> None:
+    """``_broken`` lets the shapes read the glued lines only after a hint. So a
+    new shape needs a shared case, and its hint. Mutation: drop one hint."""
+    glued = [re.sub(r"\s*\n\s*", "", "".join(c["parts"])) for c in CASES["masked"]]
+    for rx in secret_shapes._BREAK_SHAPES:
+        hits = [m.group() for text in glued for m in rx.finditer(text)]
+        if not hits:  # the password shape matches the value alone
+            hits = ["passw"] if rx is secret_shapes._PASSWORD_VALUE else []
+        assert hits, f"no shared case for {rx.pattern[:60]}"
+        assert rx is secret_shapes._PASSWORD_VALUE or all(
+            secret_shapes._BREAK_HINT.search(h) for h in hits), rx.pattern[:60]
+
+
+def test_plain_lines_do_not_reach_the_shapes(monkeypatch) -> None:
+    """The cost of a break: 125 short lines with no key prefix run no shape."""
+    class Never:
+        def finditer(self, text: str) -> Any:
+            raise AssertionError("a shape read a line with no hint")
+    monkeypatch.setattr(secret_shapes, "_BREAK_SHAPES", (Never(),))
+    assert secret_shapes._broken("token:a\n" * 125), "a pair needs no shape"
+    assert secret_shapes._broken("I read it.\n" * 80) == []
+
+
 def test_the_mask_of_a_hostile_text_is_quick() -> None:
     from tests.unit._linear_time import assert_linear
     for piece in ("s\n", "sk-\n", "token=", 'token:"', "1&token=x", "a-", "password: a\n"):
@@ -296,7 +319,11 @@ def test_the_prune_is_one_hook_of_the_job_worker() -> None:
 
 
 def test_the_log_is_on_only_while_the_delete_can_run(monkeypatch) -> None:
-    """The one decision. An admin who turned it on reads why it does not work."""
+    """The one decision. An admin who turned it on reads why it does not work.
+    The worker must be on, and it must hold the delete of the log."""
+    from gateway import agent_log_prune
+    from gateway.jobs import worker
+    assert agent_log_prune.prune_hook.__module__ == foreman_log._DELETE_MODULE
     setting = foreman_log.WorkLogSetting(on=True)
     for on in (False, True):
         monkeypatch.setattr(get_settings(), "job_queue", on)
@@ -304,6 +331,9 @@ def test_the_log_is_on_only_while_the_delete_can_run(monkeypatch) -> None:
         said = setting.as_dict()
         assert said["on"] and said["works"] is on
         assert said["why"] == (None if on else foreman_log.NO_DELETE)
+    others = [h for h in worker.prune_hooks if h is not agent_log_prune.prune_hook]
+    monkeypatch.setattr(worker, "prune_hooks", others)
+    assert not setting.works and setting.as_dict()["why"] == foreman_log.NO_DELETE
     source = Path(foreman_log.__file__).read_text(encoding="utf-8")
     assert "setting.on" not in source.replace("setting.on,", "")
 

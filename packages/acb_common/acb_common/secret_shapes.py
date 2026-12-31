@@ -25,6 +25,7 @@ them. A hostile string of 20,000 characters costs a bounded number of steps.
 from __future__ import annotations
 
 import re
+from itertools import pairwise
 
 #: ``(label, pattern)``. The label is for a human log line. The scan needs the pattern only.
 #: The vendor key shapes. ``KEY_SHAPES`` is this tuple, with the labels dropped.
@@ -297,11 +298,14 @@ REDACTION_SHAPES: tuple[re.Pattern[str], ...] = (
     # Task 7391: GitLab, npm, Hugging Face, a Stripe webhook, Supabase, a Google
     # OAuth client secret and a Google access token. They are in the scrub view
     # only. The views that refuse a save or a clone do not change. Each tail has a
-    # key length, so ``npm_config_cache`` and ``hf_hub_download`` stay.
+    # key length, so ``npm_config_cache`` and ``hf_hub_download`` stay. A tail of
+    # small letters alone is a word. A digit is no test for the first two: a real
+    # Hugging Face token has letters only, and 1 of 550 npm tokens has no digit.
+    # A Supabase tail is 40 hex characters, so it always has one.
     re.compile(_NOT_WORD + r"glpat-[A-Za-z0-9_-]{10,512}+(?:\.[A-Za-z0-9_-]{1,64}+){0,4}+"),
-    re.compile(_NOT_WORD + r"(?:npm|hf)_[A-Za-z0-9]{20,512}+"),
+    re.compile(_NOT_WORD + r"(?:npm|hf)_(?=[a-z]{0,512}+[A-Z0-9])[A-Za-z0-9]{20,512}+"),
     re.compile(_NOT_WORD + r"whsec_[A-Za-z0-9+/=_-]{16,512}+"),
-    re.compile(_NOT_WORD + r"sbp_(?:[a-z0-9]{1,8}_)?[A-Za-z0-9]{20,512}+"),
+    re.compile(_NOT_WORD + r"sbp_(?:[a-z0-9]{1,8}_)?(?=[A-Za-z]{0,512}+[0-9])[A-Za-z0-9]{20,512}+"),
     re.compile(_NOT_WORD + r"GOCSPX-[A-Za-z0-9_-]{10,512}+"),
     re.compile(_NOT_WORD + r"ya29\.(?:[A-Za-z0-9_-]{1,8}\.){0,3}[A-Za-z0-9_-]{16,2048}+"),
     _PASSWORD_VALUE,
@@ -331,12 +335,30 @@ _PAIR_VALUE = re.compile(
 _PAIR_MARKER = re.compile(_ANY_MARKER + _VALUE_END)
 #: The last word of a secret name, also when it is glued (``accesstoken``).
 _PAIR_WORDS = ("token", "secret", "password", "passwd", "passphrase", "apikey", "credential",
-               "credentials", "authorization")
+               "authorization", "pwd")
+#: What stands before ``_key`` in a secret name. ``primary_key``, ``cache_key``
+#: and ``public_key`` are no secrets, so a bare ``key`` is not in the rule.
+_KEY_KINDS = frozenset((
+    "encryption", "encrypt", "signing", "sign", "master", "cipher", "crypto", "hmac", "jwt", "auth",
+    "service", "role", "session", "ssh", "deploy", "license", "account", "storage", "app"))
+#: The end of a name that says where the secret is used (``TOKEN_PROD``). It
+#: goes before the name is judged. ``token_count`` and ``token_type`` stay.
+_PLACE = re.compile(
+    r"(?:_(?:prod|production|dev|development|stage|staging|test|testing|live|qa|uat|sandbox|local"
+    r"|old|new|current|previous|next|main|backup|primary|secondary|eu|us|v?\d{1,4})){1,3}$")
 #: A value that is no secret: a name of a variable, a mask, or a call in code.
 _NO_VALUE = re.compile(
-    r"\$\{?[A-Za-z_]\w{0,99}\}?|\$\{\{.*|%\w{1,99}%|[*•.…]*|=.*|[A-Za-z_][\w.]{0,99}[(\[].*[)\]]")
-#: An ordinary value after a colon: a word, words with a dash, or a short count.
-_PLAIN_VALUE = re.compile(r"[A-Za-z]{1,19}(?:[-/'][A-Za-z]{1,19}){0,5}|\d{1,5}%?")
+    r"\$\{[A-Za-z_]\w{0,99}\}|\$[A-Z_][A-Z0-9_]{0,99}|\$env:\w{1,99}|\$\{\{.*|%\w{1,99}%|[*•.…]*|=.*"
+    r"|[A-Za-z_][\w.]{0,99}[(\[].*[)\]]")
+#: A count: ``41``, ``12,000``, ``1.2M`` or ``80%``.
+_COUNT = re.compile(r"\d{1,5}[kKmM%]?|\d{1,3}(?:[,.]\d{1,3}){1,3}[kKmM%]?")
+#: An ordinary value after a colon: a word, or words with a dash.
+_PLAIN_VALUE = re.compile(r"[A-Za-z]{1,19}(?:[-/'][A-Za-z]{1,19}){0,5}")
+#: A word of code that can stand after ``=`` before a call.
+_CODE_WORDS = frozenset(("none", "null", "true", "false", "undefined", "await", "new"))
+#: The value of a design token (``color-primary-500``). Only the words "design
+#: token" before it open this rule.
+_DESIGN_VALUE = re.compile(r"[a-z]{2,19}(?:-(?:[a-z]{2,19}|\d{1,4})){1,5}")
 #: The least joined value over a line break, when its first line is ordinary.
 _JOINED_MIN = 12
 #: The most lines that one broken secret may take.
@@ -346,19 +368,33 @@ _RUN = re.compile(r"\S+")
 
 
 def _is_pair_name(name: str) -> bool:
-    last = _CAMEL_STEP.sub("_", name).lower().replace("-", "_").replace(".", "_").strip("_")
-    return last.endswith(_PAIR_WORDS) or is_secret_field_key(name.replace(".", "_"))
+    full = _CAMEL_STEP.sub("_", name).lower().replace("-", "_").replace(".", "_").strip("_")
+    full = _PLACE.sub("", full)
+    if full.removesuffix("s").endswith(_PAIR_WORDS) or is_secret_field_key(name.replace(".", "_")):
+        return True
+    front, _, last = full.rpartition("_")
+    return bool(front) and (
+        last == "pass" or (last == "key" and front.rpartition("_")[2] in _KEY_KINDS))
 
 
-def _is_plain(value: str, quoted: bool, sep: str) -> bool:
-    """True when the value of a secret name is ordinary text."""
+def _is_plain(value: str, quoted: bool, sep: str, name: str, design: bool) -> bool:
+    """True when the value of the secret name *name* is ordinary text. *design*
+    says that the word "design" stands before the name."""
     if quoted:
         value = value[1:-1] if len(value) > 1 and value[-1] == value[0] else value[1:]
     core = value.strip("`\"'.,;:!?)]}")
-    if not core or _NO_VALUE.fullmatch(value.rstrip(".,;")):
+    bare = value.rstrip(".,;")
+    if not core or _NO_VALUE.fullmatch(bare) or (
+            bare[0] == "$" and bare[1:].isalpha() and _is_pair_name(bare[1:])):
         return True
-    return _PLAIN_VALUE.fullmatch(core) is not None and not quoted and (
-        sep == ":" or core.isdigit() or core.lower() in ("none", "null", "true", "false"))
+    if quoted:
+        return False
+    # ``tokens`` counts, so a long number after it is no code of a login.
+    if _COUNT.fullmatch(core) or (name.lower().endswith("tokens") and core.isdigit()):
+        return True
+    if sep == ":":
+        return bool(_PLAIN_VALUE.fullmatch(core) or (design and _DESIGN_VALUE.fullmatch(core)))
+    return core.lower() in _CODE_WORDS
 
 
 def _pairs(text: str, cut: int = 0) -> list[tuple[int, int]]:
@@ -367,18 +403,21 @@ def _pairs(text: str, cut: int = 0) -> list[tuple[int, int]]:
     found, at = [], 0
     while (head := _PAIR_HEAD.search(text, at)) is not None:
         at = head.end()
-        if not _is_pair_name(head["key"]) or (cut and head.start() >= cut):
+        if cut and head.start() >= cut:
+            break
+        if not _is_pair_name(head["key"]):
             continue
         value = _PAIR_VALUE.match(text, at)
         if value is None or _PAIR_MARKER.match(text, at):
             continue
         quoted, sep = value["quote"] is not None, head["sep"]
         start = value.start("quote" if quoted else "bare")
-        if _is_plain(text[start:value.end()], quoted, sep):
+        design = "design" in text[max(0, head.start() - 8):head.end()].lower()
+        if _is_plain(text[start:value.end()], quoted, sep, head["key"], design):
             continue
         if cut:
             first = text[start:cut]
-            if value.end() <= cut or (first and _is_plain(first, quoted, sep)
+            if value.end() <= cut or (first and _is_plain(first, quoted, sep, head["key"], design)
                                       and value.end() - start < _JOINED_MIN):
                 continue
         found.append((value.start(), value.end()))
@@ -386,28 +425,42 @@ def _pairs(text: str, cut: int = 0) -> list[tuple[int, int]]:
     return found
 
 
+#: Each scrub shape but the PEM and SSH2 blocks, which read over lines already.
+_BREAK_SHAPES = tuple(rx for rx in REDACTION_SHAPES if rx not in (_PEM_BLOCK, _SSH2_BLOCK))
+#: The start of a text that a shape of :data:`_BREAK_SHAPES` can match. With no
+#: hint in the glued lines, no shape reads them. Fence:
+#: ``test_each_shape_over_a_break_has_a_hint``.
+_BREAK_HINT = re.compile(
+    r"(?i)[spr]k[-_]|(?:gsk|xai|pplx|csk)[-_]|gh[pousr]_|_pat_|xox|cc_|msbx_|a[ks]ia|aiza|eyj"
+    r"|1000\.|glpat-|npm_|hf_|whsec_|sbp_|gocspx-|ya29\.|passw")
+
+
 def _broken(text: str) -> list[tuple[int, int]]:
     """The spans of the secrets that a line break cuts. Each line is read once
     more with the first run of the next lines glued to it. A shape that goes
-    over the break is a secret, and so are its parts. An empty line ends it."""
+    over the break is a secret, and so are its parts. An empty line ends it.
+
+    The shapes read the glued lines only when they hold a hint, and the pairs
+    only when they hold a separator. So ordinary lines cost one short search."""
     lines = [m.span() for m in _LINE.finditer(text)]
+    # The first run of each line, and True when the line before is one break away.
+    runs = [_RUN.match(text, a, b).span() for a, b in lines]  # type: ignore[union-attr]
+    near = [False, *(text[a[1]:b[0]].replace("\r\n", "\n").replace("\r", "\n").count("\n") == 1
+                     for a, b in pairwise(lines))]
     found: list[tuple[int, int]] = []
     for i, (start, end) in enumerate(lines[:-1]):
-        parts, last = [(start, end)], end
-        for begin, stop in lines[i + 1:i + 1 + _JOINED_LINES]:
-            if text.count("\n", last, begin) + text.count("\r", last, begin) > (
-                    2 if "\r\n" in text[last:begin] else 1):
+        parts = [(start, end)]
+        for j in range(i + 1, min(i + 1 + _JOINED_LINES, len(lines))):
+            if not near[j]:
                 break
-            run = _RUN.match(text, begin, stop)
-            assert run is not None  # a line starts with no white space
-            parts.append(run.span())
-            last = stop
-            if run.end() < stop:
+            parts.append(runs[j])
+            if runs[j] != lines[j]:
                 break
         if len(parts) == 1:
             continue
-        glued, cut = "".join(text[a:b] for a, b in parts), end - start
-        spans = [m.span() for rx in _BREAK_SHAPES for m in rx.finditer(glued)]
+        glued, cut = "".join([text[a:b] for a, b in parts]), end - start
+        spans = [m.span() for rx in _BREAK_SHAPES for m in rx.finditer(glued)
+                 ] if _BREAK_HINT.search(glued) else []
         for a, b in [s for s in spans if s[0] < cut < s[1]] + _pairs(glued, cut):
             done = 0
             for begin, stop in parts:
@@ -417,10 +470,6 @@ def _broken(text: str) -> list[tuple[int, int]]:
                     break
                 done += stop - begin
     return found
-
-
-#: Each scrub shape but the PEM and SSH2 blocks, which read over lines already.
-_BREAK_SHAPES = tuple(rx for rx in REDACTION_SHAPES if rx not in (_PEM_BLOCK, _SSH2_BLOCK))
 
 
 def mask_secrets(text: str, mask: str = "<secret removed>") -> str:
