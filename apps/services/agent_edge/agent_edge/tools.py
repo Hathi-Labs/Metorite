@@ -10178,6 +10178,8 @@ STUDIO_DOOR_TIMEOUT_S = 50.0
 #: The most entries of ``other_paths`` in the answer to a zip.
 STUDIO_DOOR_PATHS_MAX = 100
 TEXT_STUDIO_ONE_FORM = "Send files or zip, and not both."
+TEXT_STUDIO_ZIP_HALF = (
+    "Send size_bytes and sha256 in zip. To get the commands that make the zip, send zip as {}.")
 TEXT_STUDIO_ZIP_REPLACE = (
     "A zip replaces the whole app. With package_id, send replace true, and base in a push."
     " Without package_id, leave replace out. Nothing was saved.")
@@ -10590,8 +10592,13 @@ _STUDIO_CHECK_OUTPUT: dict[str, Any] = _object({
 async def _studio_check(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """``studio_check``: one POST that writes nothing. The gateway joins the
     folder and runs the validator. STU-CAP-2 slice B1: with ``zip``, the answer
-    is one upload link (:func:`_studio_zip_link`)."""
+    is one upload link (:func:`_studio_zip_link`), or with an empty ``zip`` the
+    commands that make one."""
     if _wants_zip(ctx, args):
+        if not args[ZIP_INPUT]:
+            return {"make_zip": {"posix": ZIP_POSIX, "powershell": ZIP_POWERSHELL}}
+        if len(args[ZIP_INPUT]) < len(_ZIP_INPUT_SCHEMA["required"]):
+            raise ToolError(TEXT_STUDIO_ZIP_HALF)
         return await _studio_zip_link(ctx, args, studio_links.CHECK)
     replace = _studio_replace(ctx, args)
     files = _studio_files(args, whole=args.get("package_id") is None)
@@ -10639,6 +10646,13 @@ _ZIP_INPUT_SCHEMA: dict[str, Any] = {
         f" {MAX_ZIP_BYTES // MIB} MiB. Send its size in bytes and its SHA-256 in hex. The"
         " answer is upload, with the command that sends the zip."),
 }
+#: The ``zip`` of a check. An empty one asks for the commands that make the zip.
+#: They are 3,000 characters, and a client can cut a long tool description, so an
+#: answer carries them and no description does.
+_ZIP_CHECK_SCHEMA: dict[str, Any] = {
+    **_ZIP_INPUT_SCHEMA, "required": [],
+    "description": (_ZIP_INPUT_SCHEMA["description"]
+                    + " Send {} to get make_zip, the commands that make the zip.")}
 #: The ``upload`` of the answer, in the shape of ``attach_task_file``.
 _ZIP_UPLOAD_SCHEMA: dict[str, Any] = _object({
     "url": {"type": "string"}, "expires_at": {"type": "string"},
@@ -10651,10 +10665,11 @@ _ZIP_NOTE = (
     " write the link in a comment, a file or a chat. The command prints ")
 
 
-def _with_zip(schema: Mapping[str, Any], required: list[str]) -> dict[str, Any]:
+def _with_zip(schema: Mapping[str, Any], required: list[str],
+              zip_schema: Mapping[str, Any] = _ZIP_INPUT_SCHEMA) -> dict[str, Any]:
     """The second input schema of a tool: *schema* with ``zip``, where a call
     needs *required*. The tool checks that it holds one of ``files`` and ``zip``."""
-    return {**schema, "properties": {**schema["properties"], ZIP_INPUT: _ZIP_INPUT_SCHEMA},
+    return {**schema, "properties": {**schema["properties"], ZIP_INPUT: zip_schema},
             "required": required}
 
 
@@ -10747,13 +10762,15 @@ STUDIO_CHECK = Tool(
     edge_inputs=frozenset({"package_id", "files", REPLACE_INPUT}),
     alt_writes=(("POST", STUDIO_FOLDER_CHECK_ROUTE),),
     large_edge_inputs=frozenset({ZIP_INPUT}),
-    large_input=_with_zip(_STUDIO_CHECK_INPUT, []),
+    large_input=_with_zip(_STUDIO_CHECK_INPUT, [], _ZIP_CHECK_SCHEMA),
     large_output={**_STUDIO_CHECK_OUTPUT, "required": [], "properties": {
-        **_STUDIO_CHECK_OUTPUT["properties"], "upload": _ZIP_UPLOAD_SCHEMA}},
+        **_STUDIO_CHECK_OUTPUT["properties"], "upload": _ZIP_UPLOAD_SCHEMA,
+        "make_zip": _object({"posix": {"type": "string"}, "powershell": {"type": "string"}})}},
     large_description=(
         _STUDIO_CHECK_TEXT + _ZIP_NOTE + "the answer of the check, with at most"
-        f" {STUDIO_DOOR_PATHS_MAX} other_paths. studio_push gives the command that makes the"
-        " zip. With package_id, send replace true, because a zip replaces the whole app."
+        f" {STUDIO_DOOR_PATHS_MAX} other_paths, and in removed the stored files that a push would"
+        " delete. To make the zip, first send zip as {}, and run the command of make_zip in the"
+        " app folder. With package_id, send replace true, because a zip replaces the whole app."
         + _UNTRUSTED_NOTE),
     # It writes nothing, so it keeps the hints of a read (READ_ONLY_POST_TOOLS).
     annotations=dict(READ_ANNOTATIONS),
@@ -11037,11 +11054,11 @@ STUDIO_PUSH = Tool(
         + _ZIP_NOTE + "package_id and tree_sha, or one sentence that says what is wrong. With"
         " upload in the answer, nothing is saved yet. With package_id, send base and replace"
         " true. The push then deletes each stored file that the zip does not hold, but it keeps"
-        " the logic files. When the draft holds a file that these commands leave out, it saves"
-        " nothing and names the file. The answer lists the deleted files in removed. When the command failed, call this tool again"
-        " with the same key and the same zip file. Make the zip in the app folder with one of"
-        " these commands, which print its size and its SHA-256."
-        f"\nPOSIX shell:\n{ZIP_POSIX}\nPowerShell:\n{ZIP_POWERSHELL}\n"),
+        " the logic files. When the draft holds a file that the zip command leaves out, it saves"
+        " nothing and names the file. The answer lists the deleted files in removed, but the"
+        " answer to a repeat does not. When the command failed, call this tool again with the"
+        " same key and the same zip file. To make the zip, call studio_check with zip as {}. Its"
+        " answer holds the command, which prints the size and the SHA-256."),
     annotations=dict(WRITE_ANNOTATIONS),
     studio=True,
     publish_note=_PUBLISH_NOTE,

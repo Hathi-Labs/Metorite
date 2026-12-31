@@ -431,7 +431,8 @@ def zip_takes(path: str) -> bool:
 #: allow-list, it opens no hidden folder, and a link of the app stops it (:data:`ZIP_LINK_STOP`). ``zip -D`` makes no folder entry, because each entry
 #: counts. The PowerShell command names each entry itself: ``Compress-Archive`` of PowerShell 5.1 writes ``\\`` in a
 #: path. It walks the folders itself, because ``-Recurse`` of 5.1 follows a junction. It reads ``LinkType``, because
-#: a file of OneDrive is a reparse point too, and it is no link.
+#: a file of OneDrive is a reparse point too, and it is no link. A folder that does not open stops both commands. A
+#: link with no file behind it stops the POSIX command, because it can be a folder of the app.
 _FIND = ("find . \\( -name '.?*'"
          + "".join(f" -o -name {name}" for name in ZIP_SKIP_FOLDERS)
          + "".join(f" -o -path ./{name}" for name in KIT_FOLDERS)
@@ -443,24 +444,26 @@ _FIND_NAMES = " -o ".join([
 #: the door cannot see it, so a push without its file would delete the stored one.
 ZIP_LINK_STOP = "No zip was made. Each path above is a link. Put the real file or folder in its place, then run this again."
 ZIP_POSIX = (
-    f"rm -f {ZIP_NAME}; if {_FIND}l \\( {_FIND_NAMES} -o -exec test -d {{}} \\; \\) -print | grep .;"
-    f" then echo '{ZIP_LINK_STOP}'; false; else {_FIND}f \\( {_FIND_NAMES} \\) -print | zip -q -X -D {ZIP_NAME} -@"
+    f"rm -f {ZIP_NAME}; l=$({_FIND}l \\( {_FIND_NAMES} -o ! -exec test -f {{}} \\; \\) -print) &&"
+    f" f=$({_FIND}f \\( {_FIND_NAMES} \\) -print) &&"
+    f" if [ -n \"$l\" ]; then printf '%s\\n' \"$l\" '{ZIP_LINK_STOP}'; false;"
+    f" else printf '%s\\n' \"$f\" | zip -q -X -D {ZIP_NAME} -@"
     f" && wc -c < {ZIP_NAME} && (sha256sum {ZIP_NAME} 2>/dev/null || shasum -a 256 {ZIP_NAME}); fi")
 ZIP_POWERSHELL = (
-    f"$d = (Get-Location).ProviderPath; $z = Join-Path $d '{ZIP_NAME}'; Remove-Item $z -ErrorAction Ignore;"
+    f"& {{ $ErrorActionPreference = 'Stop'; $d = (Get-Location).ProviderPath; $z = Join-Path $d '{ZIP_NAME}'; Remove-Item $z -ErrorAction Ignore;"
     " Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem;"
     " $a = [IO.Compression.ZipFile]::Open($z, 'Create'); $l = @();"
     " $q = New-Object System.Collections.Queue; $q.Enqueue($d);"
-    " while ($q.Count) { Get-ChildItem -Force -LiteralPath $q.Dequeue() | ForEach-Object {"
+    " try { while ($q.Count) { Get-ChildItem -Force -LiteralPath $q.Dequeue() | ForEach-Object {"
     " $n = $_.FullName.Substring($d.Length).TrimStart('\\', '/') -replace '\\\\', '/';"
     f" $s = $n; if ($_.PSIsContainer) {{ $s = $n + '/' }}; if ($s -cnotmatch '{_SKIPS}') {{"
     " if ('SymbolicLink', 'Junction' -contains $_.LinkType)"
     f" {{ if ($_.PSIsContainer -or $n -cmatch '{_TAKES}') {{ $l += $n }} }}"
     " elseif ($_.PSIsContainer) { $q.Enqueue($_.FullName) }"
     f" elseif ($n -cmatch '{_TAKES}')"
-    " { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($a, $_.FullName, $n) } } } };"
-    f" $a.Dispose(); if ($l) {{ Remove-Item $z; $l; '{ZIP_LINK_STOP}' }}"
-    " else { (Get-Item $z).Length; (Get-FileHash $z).Hash }")
+    " { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($a, $_.FullName, $n) } } } } }"
+    f" finally {{ $a.Dispose() }}; if ($l) {{ Remove-Item $z; $l; '{ZIP_LINK_STOP}' }}"
+    " else { (Get-Item $z).Length; (Get-FileHash $z).Hash } }")
 #: The start of the paragraph of the topic that :func:`with_zip_push` replaces.
 LARGE_FOLDER = "For a larger folder, first call `studio_push`"
 

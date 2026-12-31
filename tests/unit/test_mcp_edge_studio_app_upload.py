@@ -57,6 +57,7 @@ import hashlib
 import io
 import json
 import logging
+import os
 import re
 import shutil
 import stat
@@ -274,8 +275,16 @@ async def test_z1_the_second_shape_holds_the_contract(world):
     assert "in several pushes" not in push["description"]
     assert "in several pushes" in tools.STUDIO_PUSH.description
     assert "never publishes" in push["description"]
-    for command in (kit_zip.ZIP_POSIX, kit_zip.ZIP_POWERSHELL):
-        assert command in push["description"]
+    # A client can cut a long description, so an answer carries the commands.
+    for entry in (push, check):
+        assert len(entry["description"]) < 2048 and "zip as {}" in entry["description"]
+    assert await _ask("studio_check", {"zip": {}}) == {
+        "make_zip": {"posix": kit_zip.ZIP_POSIX, "powershell": kit_zip.ZIP_POWERSHELL}}
+    assert world.redis.store == {} and world.gateway.requests == []
+    half = await _tool("studio_check", {"zip": {"size_bytes": 5}})
+    assert half["isError"] is True and _text(half) == tools.TEXT_STUDIO_ZIP_HALF
+    empty = await _tool("studio_push", {**_new(_zip()), "zip": {}})
+    assert empty["isError"] is True and world.redis.store == {}
     size = push["inputSchema"]["properties"]["zip"]["properties"]["size_bytes"]
     assert size["maximum"] == app_release.MAX_ZIP_BYTES
 
@@ -843,7 +852,8 @@ def test_z19_the_posix_command_holds_the_one_rule(tmp_path):
 @pytest.mark.skipif(not (shutil.which("zip") and shutil.which("sha256sum")),
                     reason="the box has no zip command")
 @pytest.mark.parametrize(("path", "target"), [
-    ("lib/link.ts", "real.ts"), ("lib/gone.ts", "nowhere.ts"), ("shared", "lib"), ("lib/a b", "../data")])
+    ("lib/link.ts", "real.ts"), ("lib/gone.ts", "nowhere.ts"), ("shared", "lib"), ("lib/a b", "../data"),
+    ("gone", "nowhere"), ("loop", "loop")])
 def test_z19_a_link_of_the_app_stops_the_posix_command(tmp_path, path, target):
     """The door cannot see a link, so a zip without its file would delete the
     stored one. Mutation: drop the first ``find`` -> red."""
@@ -857,12 +867,24 @@ def test_z19_a_link_of_the_app_stops_the_posix_command(tmp_path, path, target):
     assert done.stdout.splitlines() == [f"./{path}", kit_zip.ZIP_LINK_STOP]
 
 
+@pytest.mark.skipif(not shutil.which("zip") or os.geteuid() == 0, reason="root reads each folder")
+def test_z19_a_folder_that_does_not_open_stops_the_posix_command(tmp_path):
+    (tmp_path / "app.json").write_text("x")
+    (tmp_path / "lib").mkdir(mode=0o000)
+    done = subprocess.run(["sh", "-c", kit_zip.ZIP_POSIX], cwd=tmp_path, check=False,
+                          capture_output=True, text=True, timeout=30)
+    (tmp_path / "lib").chmod(0o700)
+    assert done.returncode != 0 and "lib" in done.stderr
+    assert done.stdout == "" and not (tmp_path / kit_zip.ZIP_NAME).exists()
+
+
 def test_z19_the_powershell_command_holds_the_same_two_texts():
     """The command holds the texts that ``zip_takes`` reads. It holds no double
     quote, because an agent can wrap it in ``powershell -Command "..."``."""
     command = kit_zip.ZIP_POWERSHELL
     assert command.count(f"-cnotmatch '{kit_zip._SKIPS}'") == 1
     assert command.count(f"-cmatch '{kit_zip._TAKES}'") == 2
+    assert command.startswith("& { $ErrorActionPreference = 'Stop';")
     assert '"' not in command and kit_zip.ZIP_LINK_STOP in command
     assert "'SymbolicLink', 'Junction' -contains $_.LinkType" in command
     assert "-Recurse" not in command
