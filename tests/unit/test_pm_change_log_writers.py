@@ -99,6 +99,35 @@ WRITERS: dict[str, dict[str, str]] = {
         f"{_P}/tasks.py": _REQUEST,
         "scripts/seed_projects_local.sql": "exempt: it seeds a local database",
     },
+    "pm_task_statuses": {
+        f"{_P}/admin.py": _REQUEST,
+        f"{_P}/import_writer.py": "a job: it binds the admin and the channel import",
+        f"{_P}/intake.py": f"{_REQUEST}, and each job that calls it binds a name",
+        f"{_P}/personal.py": f"{_REQUEST}, and each job that calls it binds a name",
+        f"{_P}/templates.py": _REQUEST,
+        f"{_P}/tree.py": _REQUEST,
+        "evals/search_company/seed.py": "exempt: it seeds a test organization",
+        "scripts/seed_projects_local.sql": "exempt: it seeds a local database",
+    },
+    "pm_task_types": {
+        f"{_P}/admin.py": _REQUEST,
+        f"{_P}/import_writer.py": "a job: it binds the admin and the channel import",
+        f"{_P}/templates.py": _REQUEST,
+        f"{_P}/tree.py": _REQUEST,
+    },
+    "pm_custom_fields": {
+        f"{_P}/custom_fields.py": _REQUEST,
+        f"{_P}/templates.py": _REQUEST,
+    },
+    "pm_tags": {
+        f"{_P}/tags.py": _REQUEST,
+        f"{_P}/templates.py": _REQUEST,
+        "scripts/seed_projects_local.sql": "exempt: it seeds a local database",
+    },
+    "pm_task_links": {f"{_P}/merge.py": _REQUEST, f"{_P}/relations.py": _REQUEST},
+    "pm_recurrences": {
+        f"{_P}/recurrence.py": "a request, or the act that closed the task: its actor stays"},
+    "pm_epic_contracts": {f"{_P}/epic_contract.py": _REQUEST},
 }
 
 #: The files that may name a word of case 4, and the words that each one names.

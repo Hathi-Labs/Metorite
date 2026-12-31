@@ -17,9 +17,11 @@
 > 🟢 **LOG-1 BUILT 2026-12-30** (§3.8a.9, §3.8a.10, task 7213). It shows the project history that is already saved.
 > It has no migration, and it is dark behind `PROJECTS_HISTORY_ORGS`. LOG-2 is on main (PR 5479).
 > 🟢 **LOG-3 BUILT 2026-12-31, not merged** (§3.8a.3, §3.8a.5, task 7215, migration 915). The database saves each change of a
-> project and of its sharing. It must merge after LOG-2 is live. LOG-5 to LOG-8 are open.
+> project and of its sharing. It must merge after LOG-2 is live. LOG-6 and LOG-7 are open.
 > 🟢 **LOG-4 BUILT 2026-12-31, not merged** (§3.8a.5, task 7216, migration 919). The database saves each change of a task and
 > of its people. `scripts/pm_change_log.py` reads the log. It must merge after LOG-3.
+> 🟢 **LOG-5 BUILT 2026-12-31, not merged** (§3.8a.5, task 7217, migration 920). The database also saves each change of a
+> status, a type, a field, a tag, a link, a repeat rule and an epic contract. It must merge after LOG-4.
 > 🟢 **Task 7122 BUILT 2026-12-29, not merged** (§9.8.5a, no flag, no migration). A Done or Stopped project takes its
 > open tasks off each member's lists. The paused half of §9.8.5 stays open.
 > 🟢 **Task 6850 BUILT 2026-12-25, not merged** (§12.4, no flag). Two first captures of a member at once make one personal project.
@@ -668,7 +670,7 @@ One new table, in a migration at the next free number. It takes the shape of the
 
 **The indexes.** `(organization_id, task_id, seq)`, `(organization_id, project_id, seq)`, `(organization_id, at)`, and `(organization_id, at)` for the delete rows only.
 
-**The write right.** Only the trigger functions `pm_change_log_write` and `pm_change_log_write_task` (LOG-4) write the table. No route, tool or script inserts a row. The function runs with the rights of the writer, as migration 168 does.
+**The write right.** Only the trigger functions `pm_change_log_write`, `pm_change_log_write_task` (LOG-4) and `pm_change_log_write_part` (LOG-5) write the table. No route, tool or script inserts a row. The function runs with the rights of the writer, as migration 168 does.
 
 **A row never changes.** The trigger `pm_change_log_guard` (new) refuses each UPDATE. It refuses a DELETE of a row younger than 365 days, unless the organization itself is gone.
 
@@ -705,18 +707,20 @@ After LOG-2, migration 168 fills `pm_task_tombstones.deleted_by` for new deletes
 11. **The people.** A row of `pm_task_assignees` has the entity `assignee`, and `entity_key` holds the person. `entity_id` is empty. A `became_shared` row of a task also holds its people, because the team did not see the earlier rows.
 12. **A move.** The row holds the labels of the place where the task is after the act. The columns hold the old and the new ids of the project and the status.
 13. **A repeat.** The next task of a repeat rule has the actor and the channel of the person who closed the last one.
+14. **The other tables (LOG-5).** One trigger function, `pm_change_log_write_part`, writes the kinds `status`, `type`, `field`, `tag`, `link`, `repeat` and `contract`. The project row carries its fields, tags and repeat rules. The task row carries its repeat rule and its epic contract. So a cascade writes no row for them.
+15. **A link.** `task_id` holds the first task of the link, and `entity_key` holds the second one. A delete of one task removes its links, and each link writes a row while the other task stays. If both tasks go in one statement, no row names the link. The row takes the name and the private answer of a deleted task from its `delete` row with the same `tx_id`.
 
 #### 3.8a.6 What the log saves, and what it leaves out
 
 - **Each column is saved unless the trigger names it as left out.** So a new column is saved by default, and the fence asks its author to decide.
 - **Left out of `pm_tasks`:** `updated_at`, `fields_at`, `recurrence_spawned_at`, `check_last_run_at`, `check_last_result`, `check_last_evidence` and the ClickUp sync columns.
-- **Left out of the other tables:** `updated_at`, `position` and the ClickUp sync columns. On `pm_projects` those are `clickup_id` and `clickup_kind`.
+- **Left out of the other tables:** `updated_at`, `position` and the ClickUp sync columns. On `pm_projects` those are `clickup_id` and `clickup_kind`. On `pm_task_links`, `note_read_at` stays out too, because it says that somebody read a note.
 - An update that changes only left-out columns writes no row. A comment moves only `updated_at`, so it writes none.
 - **Secrets.** No logged table has a credential column, and no such column may be added to the log. The log cannot see a password that a person types in a task. That text is in the log for a year, as it was in the task.
 - **Size.** A text value keeps its first 100,000 characters. A JSON value over 100,000 characters keeps its keys only. `cut` names the column and its full length.
 - **The reduced copy of production.** `infra/staging/minimise.sql` empties `pm_change_log` before its first delete and again before its token check. Without that, one token in a task text stops the nightly export.
 
-**Not in the log.** Comments, files, watchers, personal plans (`pm_task_personal`), views, cycles, agent runs and GitHub mirrors have no log row. So a deleted task loses its comments and its files, as today. The exempt list of the fence holds each table with its reason. Four tables hold a rule or an access list, and no part of this section decides them: `pm_project_authorities`, `pm_agent_policies`, `pm_agent_guidance` and `pm_answer_stand_ins`. They have no log row until the owner decides (task 7162).
+**Not in the log.** Comments, files, watchers, personal plans (`pm_task_personal`), views, cycles, agent runs and GitHub mirrors have no log row. So a deleted task loses its comments and its files, as today. The exempt list of the fence holds each table with its reason. Four tables hold a rule or an access list, and no part of this section decides them: `pm_project_authorities`, `pm_agent_policies`, `pm_agent_guidance` and `pm_answer_stand_ins`. They have no log row until the owner decides (task 7217).
 
 #### 3.8a.7 Private work stays private, also after it is gone
 
@@ -825,14 +829,14 @@ Every part comes from `DESIGN_SYSTEM.md`: `Modal`, `Input`, `SelectButton`, `Sea
 | LOG-1 | `tests/unit/test_project_history_r8.py tests/unit/test_chat_parity.py tests/unit/test_projects_chat_coverage.py tests/unit/test_projects_ui_actions.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_flag_reload.py`. Then `npx tsc --noEmit && npx vitest run projectHistory` in `workbench/control_plane` | The flip of `PROJECTS_HISTORY_ORGS` |
 | LOG-2 | `tests/unit/test_session_actor_r8.py tests/unit/test_tenancy_boundary.py tests/unit/test_projects_actor_via.py tests/unit/test_tenant_request_binding.py` | None |
 | LOG-3 | `tests/unit/test_pm_change_log_r8.py tests/unit/test_pm_change_log_coverage_r8.py tests/unit/test_pm_change_log_writers.py tests/unit/test_tenancy_boundary.py tests/unit/test_admin_member_purge.py tests/unit/test_org_admin_more_tools.py tests/unit/test_staging_minimise_r8.py` | None. The release applies the migration |
-| LOG-4, LOG-5 | The LOG-3 command and `tests/unit/test_pm_change_log_privacy_r8.py` | A run of the script on production |
+| LOG-4, LOG-5 | The LOG-3 command and `tests/unit/test_pm_change_log_privacy_r8.py`. LOG-5 adds `tests/unit/test_pm_change_log_parts_r8.py` | A run of the script on production |
 | LOG-6 | The LOG-1 command, with `tests/unit/test_deleted_work_r8.py` in place of the first file | The flip of `PROJECTS_DELETED_LOOKUP_ORGS` |
 | LOG-7 | `npx tsc --noEmit && npx vitest run deletedWork` in `workbench/control_plane` | None |
 | LOG-8 | `tests/unit/test_pm_change_log_prune_r8.py` | A flip of `JOB_QUEUE`, if it is off |
 
 **The coverage fence** fails in each of these cases. `test_pm_change_log_coverage_r8.py` holds cases 1 and 2, and `test_pm_change_log_writers.py` holds cases 3 and 4 with no database:
 
-1. A `pm_` table of the real database has no log trigger for insert, update and delete, and it is not on the exempt list with a reason. A table that waits for LOG-4 or LOG-5 names that slice.
+1. A `pm_` table of the real database has no log trigger for insert, update and delete, and it is not on the exempt list with a reason.
 2. A logged table has a column that is on neither the saved list nor the left-out list of the test.
 3. A module writes a logged table and is not on the writer list. The list says for each one: a request, a job that binds a name, or exempt with a reason.
 4. Code outside the migrations turns a trigger off, empties a `pm_` table, sets `session_replication_role`, or names `pm_change_log` or `app.change_log_all` outside the known files.

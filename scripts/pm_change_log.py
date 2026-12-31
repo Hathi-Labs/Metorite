@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LOG-4: read the story of one task or project from the permanent change log.
+"""LOG-4 and LOG-5: read the story of one task or project from the permanent change log.
 
 Spec: ``project-docs/specs/project_management_app.md`` §3.8a.11. A row stays for
 one year, also after the task or the project is gone.
@@ -31,12 +31,15 @@ _COLUMNS = ("seq, at, entity, entity_id, entity_key, project_id, task_id, action
 # A login that skips row security reads private rows too, so each read says it.
 _SHOWN = "(:private OR NOT is_private) AND organization_id = CAST(:org AS uuid)"
 _ID = "CAST(:id AS uuid)"
-#: What each choice reads. A project also gives each task that went with it.
+#: What each choice reads. A task also gives each link that points at it. A project gives
+#: its own parts, and each task that went with it.
 READS = {
-    "task": f"SELECT {_COLUMNS} FROM pm_change_log WHERE {_SHOWN} AND task_id = {_ID}"
+    "task": f"SELECT {_COLUMNS} FROM pm_change_log WHERE {_SHOWN} AND (task_id = {_ID}"
+            " OR (entity = 'link' AND entity_key = CAST(CAST(:id AS uuid) AS text)))"
             " ORDER BY seq LIMIT :most",
     "project": f"SELECT {_COLUMNS} FROM pm_change_log WHERE {_SHOWN} AND ("
-               f" (project_id = {_ID} AND entity IN ('project', 'grant'))"
+               f" (project_id = {_ID} AND entity IN"
+               " ('project', 'grant', 'status', 'type', 'field', 'tag', 'repeat'))"
                " OR (action = 'delete' AND entity IN ('project', 'task') AND tx_id IN ("
                f"  SELECT d.tx_id FROM pm_change_log d WHERE d.project_id = {_ID}"
                "    AND d.organization_id = CAST(:org AS uuid)"
