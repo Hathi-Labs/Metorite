@@ -252,6 +252,7 @@ from acb_common.url_mask import HELD_MIN as _SHARED_HELD_MIN
 from acb_common.url_mask import key_like as _key_like
 from acb_skills.permission_policy import MCP_HINT_NAMES
 
+from orchestrator import _mcp_busy
 from orchestrator import _mcp_link_lazy as link_lazy
 from orchestrator.mcp_op_class import (
     CONNECTION_ID_KEY,
@@ -1002,6 +1003,8 @@ _LINK_KEY = "_lnk3c_link"
 _CONNECTOR_KIND_KEY = "_t7226_connector_kind"
 #: Task 6024: the key of the status codes of the server (:func:`_watch_status`).
 _CODES_KEY = "_t6024_codes"
+#: Task 7193: the ``_mcp_busy.Pace`` of a server, on its tool.
+_PACE_KEY = "_t7193_pace"
 #: Task 6023: the key that holds True for the tool of a server that attached
 #: to a run that holds the email pack (``McpServer.after_mail``). Only the
 #: attach writes it.
@@ -2819,6 +2822,8 @@ async def attach_mcp_tools(
     from acb_skills.egress import flag_outside_text
 
     flag_outside_text(agent)
+    if _mcp_busy.pace_org_allowed(organization_id):
+        _pace_calls(tools, opened)
     _fit_run_budget(tools)
     deferred = _arm_link_wakes(tools, servers, opened, connect=connect, retry=retry,
                                health_org=str(organization_id) if health else "")
@@ -2854,6 +2859,23 @@ async def attach_mcp_tools(
               always_confirm=[t.name for t in tools if server_always_confirms(t)],
               read_only_key=[t.name for t in tools if server_read_only_key(t)])
     return names
+
+
+def _pace_calls(tools: list[Any], opened: Opened) -> None:
+    """Task 7193 (``_mcp_busy``): each URL server of this attach gets a pace, so
+    a 429 of one call ends no other call. A ``link`` row runs a program of the
+    customer and gets none."""
+    for tool, client in opened:
+        if any(tool is t for t in tools) and not server_is_link(tool):
+            tool.__dict__[_PACE_KEY] = _mcp_busy.install(
+                client, server=str(tool.name),
+                key=str(tool.__dict__.get(CONNECTION_ID_KEY) or ""),
+                reads=functools.partial(_call_only_reads, tool))
+
+
+def _pace_of(owner: Any) -> _mcp_busy.Pace | None:
+    """The pace of the server *owner*, or None with the flag off."""
+    return getattr(owner, "__dict__", {}).get(_PACE_KEY)
 
 
 def _person_present() -> bool:
@@ -3589,6 +3611,25 @@ def _answer_server_error(context: Any, exc: BaseException, *, server: str, remot
     return True
 
 
+def _answer_busy(context: Any, exc: BaseException, *, server: str, remote: str,
+                 pace: _mcp_busy.Pace | None, errors: dict[tuple[str, str], int]) -> bool:
+    """Answer *exc* with the ``busy`` text when the tries of a 429 ended (task
+    7193). False for any other fault. The text names what is missing for EACH
+    call, so the third one gives it too, and not the stop text. It counts as
+    an error of the tool, so a later call does not go out."""
+    failure = pace.failure(exc) if pace is not None else None
+    if failure is None:
+        return False
+    from acb_common.outside_failures import failure_text
+
+    key = (server, remote)
+    errors[key] = errors.get(key, 0) + 1
+    context.result = failure_text(_local_name(server), failure)
+    _log.warning("mcp.call_error", server=server, tool=remote, error=type(exc).__name__,
+                 kind=_KIND_BUSY, code=failure.status, reason_chars=0)
+    return True
+
+
 def _status_codes(owner: Any) -> list[int]:
     """The status codes that the server *owner* gave in this run, or nothing."""
     codes = getattr(owner, "__dict__", {}).get(_CODES_KEY)
@@ -3670,18 +3711,26 @@ async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
     (:func:`_mark_link_answer`). A URL row marks none, as before.
 
     Task 6024: a tool that answered a failure with text gives the line its
-    true outcome (:func:`note_call`)."""
+    true outcome (:func:`note_call`).
+
+    Task 7193: with ``MCP_CALL_PACE_ORGS`` on, the call takes a place of the
+    server first (``_mcp_busy.Pace.slot``), and a 429 that no wait repaired
+    answers with :func:`_answer_busy`."""
     link = server_is_link(owner)
     note: dict[str, Any] = {}
     token = _CALL_NOTE.set(note)
     codes = _status_codes(owner)
     seen = len(codes)
+    pace = _pace_of(owner)
     try:
-        await _call_and_frame(context, call_next, what=what, label=RESULT_LABEL,
-                              tool=shown, link=link)
+        async with pace.slot() if pace is not None else contextlib.nullcontext():
+            await _call_and_frame(context, call_next, what=what, label=RESULT_LABEL,
+                                  tool=shown, link=link)
     except Exception as exc:
-        if not _answer_server_error(context, exc, server=server, remote=remote,
-                                    shown=shown, owner=owner, errors=errors) and (
+        if not _answer_busy(context, exc, server=server, remote=remote, pace=pace,
+                            errors=errors) and (
+                not _answer_server_error(context, exc, server=server, remote=remote,
+                                         shown=shown, owner=owner, errors=errors)) and (
                 not _answer_no_answer(context, exc, server=server, remote=remote, shown=shown,
                                       owner=owner, codes=codes[seen:], errors=errors)):
             raise
@@ -4518,6 +4567,9 @@ def _make_gate_class() -> type:
                 rec["outcome"] = "refused"
                 context.result = error_stop_text(shown, failed)
                 return
+            pace = _pace_of(owner)
+            if pace is not None and op_class is not None and op_class.kind == READ_CLASS:
+                pace.note_read(remote, arguments)  # task 7321
             remote_call = functools.partial(
                 _call_or_answer_error, context, call_next, rec, what=what, shown=shown,
                 server=server, remote=remote or name, owner=owner,
