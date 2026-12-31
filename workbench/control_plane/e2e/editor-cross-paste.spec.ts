@@ -12,6 +12,8 @@ import { expect, test } from "@playwright/test";
 const APP = path.resolve(__dirname, "..");
 const ENTRY = `
   import { Editor } from "@tiptap/core";
+  import DragHandle from "@tiptap/extension-drag-handle";
+  import { writeBody } from "@/app/knowledge/lib/editor/markdown";
   import { signatureExtensions } from "@/app/email/components/SignatureEditor";
   import { knowledgeExtensions } from "@/app/knowledge/lib/editor/schema";
   import { mailExtensions } from "@/lib/mailRich";
@@ -27,6 +29,19 @@ const ENTRY = `
     return out;
   };
   window.pasteHtml = paste;
+  // The Knowledge editor with the drag handle that its component adds.
+  window.dragPage = (content) => {
+    const handle = document.createElement("div");
+    handle.id = "grip";
+    handle.textContent = "::";
+    handle.style.cssText = "width:16px;height:16px";
+    const element = document.body.appendChild(document.createElement("div"));
+    element.style.cssText = "margin-left:60px;width:500px";
+    const editor = new Editor({
+      element, content, extensions: [...knowledgeExtensions(), DragHandle.configure({ render: () => handle })],
+    });
+    window.saved = () => writeBody(editor.getJSON());
+  };
   // A copy of the letters "lph" of one list item, as Ctrl+C writes it.
   window.copyPart = (from, html, to) => {
     const source = make(from, html);
@@ -52,6 +67,8 @@ test.beforeAll(async () => {
 });
 
 type Harness = {
+  dragPage: (content: object) => void;
+  saved: () => string;
   pasteHtml: (to: string, html: string) => string;
   copyPart: (from: string, html: string, to: string) => string;
 };
@@ -88,3 +105,14 @@ for (const to of ["knowledge", "signature"]) {
     });
   }
 }
+
+test("a drag of a code block with the handle keeps its language on save", async ({ page }) => {
+  const code = { type: "codeBlock", attrs: { language: 'js title="a"' }, content: [{ type: "text", text: "code" }] };
+  const words = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+  await page.evaluate((doc) => (window as unknown as Harness).dragPage(doc), { type: "doc", content: [code, words("middle"), words("last")] });
+  await page.locator(".ProseMirror pre").hover();
+  await page.locator("#grip").dragTo(page.locator(".ProseMirror p", { hasText: "last" }), { targetPosition: { x: 200, y: 14 } });
+  const saved = await page.evaluate(() => (window as unknown as Harness).saved());
+  expect(saved.indexOf("middle")).toBeLessThan(saved.indexOf("```"));
+  expect(saved).toContain('```js title="a"\ncode\n```');
+});
