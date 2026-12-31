@@ -552,11 +552,12 @@ export async function cancelWhatsApp(): Promise<WaStatus> {
   )) as WaStatus;
 }
 
-export async function readWhatsAppGroups(signal?: AbortSignal): Promise<WaGroup[]> {
+/** The groups of the number, and `files_on`: the flag of the files, as the server says it now. */
+export async function readWhatsAppGroups(signal?: AbortSignal): Promise<{ groups: WaGroup[]; filesOn: boolean }> {
   const body = (await send(() =>
     fetch("/api/team-chats/whatsapp/groups", { cache: "no-store", signal }),
-  )) as { groups?: WaGroup[] };
-  return body.groups ?? [];
+  )) as { groups?: WaGroup[]; files_on?: boolean };
+  return { groups: body.groups ?? [], filesOn: body.files_on === true };
 }
 
 export async function linkWhatsAppGroup(link: WaLink): Promise<{ chat: TeamChat; joined: boolean }> {
