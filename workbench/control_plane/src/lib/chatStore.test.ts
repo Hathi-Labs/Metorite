@@ -16,6 +16,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   clearCardLog,
+  dispatchRun,
   getActiveSessionIds,
   getCardLog,
   noteCardEvent,
@@ -135,6 +136,29 @@ describe("a replay draws the chat at a pace (task 6032)", () => {
       vi.advanceTimersByTime(REPLAY_PACE_MS);
       expect(h.count()).toBe(2);
       release();
+      h.stop();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("a new phase of the run and each other field draw at once, and they take the waiting redraw with them", () => {
+    vi.useFakeTimers();
+    try {
+      const h = heard("pace-5");
+      dispatchRun("pace-5", { type: "remount", at: 1, streamOpen: false });
+      const release = paceSession("pace-5");
+      const before = h.count();
+      write("pace-5", 3);
+      expect(h.count()).toBe(before);
+      const phase = getSessionState("pace-5").run?.phase;
+      dispatchRun("pace-5", { type: "send", at: 2, messageId: "m" });
+      expect(getSessionState("pace-5").run?.phase).not.toBe(phase);
+      expect(h.count()).toBe(before + 1);
+      setSessionState("pace-5", (p) => ({ ...p, error: "no" }));
+      expect(h.count()).toBe(before + 2);
+      vi.advanceTimersByTime(REPLAY_PACE_MS * 2);
+      expect(h.count()).toBe(before + 2);
+      release();
+      expect(h.count()).toBe(before + 2);
       h.stop();
     } finally { vi.useRealTimers(); }
   });
