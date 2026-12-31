@@ -37,7 +37,7 @@ Fences: ``tests/unit/test_kg_studio_records.py`` and
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -49,7 +49,12 @@ from gateway.db import tenant_session as _tenant_session
 from gateway.package_host.viewer import row_viewer
 from gateway.studio import objects_store
 from gateway.studio.reach import live_package, reach_package
-from gateway.studio.search import _reads_declared, _stop_if_cancelled, search_objects
+from gateway.studio.search import (
+    _reads_declared,
+    _stop_if_cancelled,
+    chat_rules,
+    search_objects,
+)
 
 _log = get_logger("gateway.studio.graph_records")
 
@@ -69,6 +74,8 @@ class OpenRecord:
     updated_at: datetime | None
     #: The core records that it names, as ``<node kind>:<id>``.
     names: frozenset[str]
+    #: The rules of the app for the chat, or "" (``search.chat_rules``, task 6984).
+    rules: str = ""
 
 
 def _object_names(manifest: Any) -> frozenset[str]:
@@ -153,8 +160,10 @@ async def open_records(user: Any, ids: list[str]) -> list[OpenRecord]:
                     left = deadline - time.monotonic()
                     if app is not None and left > 0:
                         # SHARE-1a: the roles of a member belong to one install.
-                        out += await _read_object(db, *app, name, mine,
+                        read = await _read_object(db, *app, name, mine,
                                                   row_viewer(member, app[0], org), left)
+                        rules = chat_rules(org, app[0].manifest)
+                        out += [replace(r, rules=rules) for r in read]
             except Exception as exc:  # one object never fails the others
                 _stop_if_cancelled(exc)
                 _log.warning("studio.graph_records.read_failed", error=type(exc).__name__)

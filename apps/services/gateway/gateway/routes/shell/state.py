@@ -862,6 +862,10 @@ class Applied:
     ``lowered`` is ``Learned.lowered``, and empty with the org off or after a
     fault. ``reach.loop.Snapshot.lowered`` carries it to the interrupt gate
     (LOOP-5, ``proactive_loop.md`` §7.3 L6).
+
+    ``held`` holds the signal ids of the cards that the member's own snooze or
+    dismiss hides now (WAIT-1a, :func:`held_ids`). ``feed.feed_answer`` sends
+    the chat ones as ``hidden_chats``.
     """
 
     cards: list[dict[str, Any]]
@@ -872,6 +876,27 @@ class Applied:
     taught: Learned | None = None
     acted: frozenset[str] = frozenset()
     lowered: frozenset[str] = frozenset()
+    held: frozenset[str] = frozenset()
+
+
+def held_ids(cards: list[dict[str, Any]], rows: dict[str, dict[str, Any]],
+             now: datetime) -> frozenset[str]:
+    """The cards that the member hid, and that did not change since (WAIT-1a).
+    It asks :func:`held`, the test of rules 1 and 2. A time snooze hides the
+    card until its end, also after a change. So the set asks for the same
+    fingerprint too: a new question in a chat takes its id out of the set, and
+    the page then shows the question on the run's row. An expired card waits
+    on nobody, so it is not in the set."""
+    hidden = set()
+    for c in cards:
+        sid = c["signal_id"]
+        row = rows.get(sid)
+        if row is None or expired(c, now):
+            continue
+        fp = state_fp(sid, c.get("facts") or {})
+        if row.get("fingerprint") == fp and held(row, fp, now):
+            hidden.add(sid)
+    return frozenset(hidden)
 
 
 def snooze_edge(rows: dict[str, dict[str, Any]], now: datetime) -> datetime | None:
@@ -1170,11 +1195,13 @@ async def apply_state(user: UserContext, cards: list[dict[str, Any]],
         return Applied(join(cards, {}, Context(now, Day(ZoneInfo("UTC")))), ok=False)
     taught = await learned(user, now, day)
     acted = frozenset(sid for sid, row in rows.items() if row.get("state") == "acted")
+    hides = held_ids(cards, rows, now)
     if taught is None:  # the org is off MY_DAY_LEARN_ORGS: the join of before
         return Applied(join(cards, rows, Context(now, day)), snooze_edge(rows, now), day,
-                       acted=acted)
+                       acted=acted, held=hides)
     return Applied(join(cards, rows, Context(now, day), taught), snooze_edge(rows, now), day,
-                   cacheable=taught.ok, taught=taught, acted=acted, lowered=taught.lowered)
+                   cacheable=taught.ok, taught=taught, acted=acted, lowered=taught.lowered,
+                   held=hides)
 
 
 async def write_state(user: UserContext, items: list[StateItem], now: datetime) -> int:

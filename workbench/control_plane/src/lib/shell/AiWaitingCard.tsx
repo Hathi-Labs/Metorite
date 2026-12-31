@@ -11,6 +11,9 @@
  * the feed: a label with its count, then one surface. The feed's column holds
  * the group. The cards layout draws `AiWaitingCard`. Neither draws anything
  * when no run waits. The sidebar's My Day row counts these runs too.
+ *
+ * The feed can hold a card for the same chat. The card wins then, and the run
+ * leaves this group and its count (`aiWaiting.ts`, WAIT-1a).
  */
 
 import { useEffect, useState } from "react";
