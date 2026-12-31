@@ -2611,7 +2611,7 @@ Each slice is of rung 2, and its flag is `FORGE_READY_ORGS`. The build is AGENT-
 
 **Not in these slices.**
 
-- "Ask for a change" on a finished session, and Resume. Each one writes a prompt and no order, so the session can wait for an agent that never comes. Task 7333 holds this gap.
+- "Ask for a change" on a finished session, and Resume. READY-4 (task 7333, §21.12) holds them.
 - The line for a full machine (FORGE-26), the machine mode of a project (FORGE-24) and codespaces (CLD-6).
 - Old sign-ins (task 7332). The page "AI agents" (tasks 7328 and 7329).
 
@@ -2645,6 +2645,41 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 5. READY-1d: `uv run pytest tests/unit/test_start_agent_tool.py tests/unit/test_start_agent_tool_r8.py -q -rs`.
 
 ---
+
+### 21.12 READY-4: "Ask for a change" and Resume (task 7333)
+
+**Status (2026-12-31): the design. No code yet.** Tier HIGH, no migration, dark behind `FORGE_READY_ORGS`. With the flag off, both buttons are as before.
+
+**What is wrong today (read in the code, 2026-12-31).** Each button writes one prompt on the old session. `after_member_prompt` makes an order only for a prompt that answers a question. So no machine starts, and the session can wait for an agent that never comes.
+
+**"Ask for a change" on a finished session.**
+
+- The press opens the Ask line (`AgentAskLine`) under the finished card, with its box open. The summary stays in view.
+- Send is a normal start: `POST /projects/tasks/{id}/agent-runs` with `new_run`. So the rule of §21.7 holds, and the server needs no change.
+- With no ready place, the line says "No computer can take this now", with the sentence and the step of each computer. It has no Start button, so it writes nothing.
+- The old session stays finished. The new agent reads the change in the first prompt of its session. It reads the old summary in the comments of the task.
+
+**Resume of a stalled session.** The route stays `POST /projects/agent-runs/{id}/resume`. Its tests of today come first: who may press, the replay, the closed task and the open recovery record. With the flag on, the server then does one of these:
+
+| The session | What Resume does |
+|---|---|
+| The person is not the member of the session | As today: one prompt. A person starts agents on their own machines only (§5) |
+| Its newest order is `taken`, `running` or `stopping`, and its machine is not silent | As today: one prompt. The agent process can still live there, and a second one would do the work twice |
+| Each other session of the member | The rule of §21.1, on the seat of the newest order. With no order, it is the connection of the session |
+
+- **Ready:** the old session reads `abandoned`, with the line "A new agent goes on with this work." A new session starts on that place, with an order of the kind `answer` and the server prompt of §4.9. `hand_run_to_seat` writes both, as for an answer. The answer of the route holds the new session.
+- **Not ready:** 409 with the code, the sentence and the step of §21.2. The server writes nothing. The row shows the sentence and the step. Its title opens the task, where the Ask line offers the other places.
+- **A dead connection** reads as not ready, and no longer as `RESUME_CONNECTION_GONE`.
+- **A replay of the key** gives the new session of the first press, and it writes nothing.
+
+**Known limits.** A reply on a finished session from another place, such as the MCP, still opens the old session again. Resume chooses no other machine by itself, because the choice of a machine is of the person.
+
+| # | Done when | Fence |
+|---|---|---|
+| Y15 | On a ready machine, Resume makes one new session and one order, and a sync takes it. Two presses at once make one | `tests/unit/test_forge_ready_resume_r8.py` (new) |
+| Y16 | For each code of §21.1, Resume gives 409 with that code, and no row changes | The same file |
+| Y17 | A live order, another member and the flag off each give the answer of today | The same file |
+| Y18 | With the ready mode on, "Ask for a change" sends a start with `new_run`, and never a prompt on the old session. With no ready place it sends nothing | `agentFinishedChange.test.tsx` (new) |
 
 ## 22. The Foreman app and its automatic update (FORGE-APP, task 7335)
 
