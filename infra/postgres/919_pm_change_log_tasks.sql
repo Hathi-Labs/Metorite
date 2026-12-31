@@ -110,6 +110,29 @@ $fn$;
 
 -- ── 2. The writer of projects and grants, with the lanes of a project ──────
 
+-- What the `delete` row of a project carries, because the database removes these rows
+-- after it, and the lanes before the tasks that use them. A later slice replaces this
+-- small function, and not the trigger function.
+CREATE OR REPLACE FUNCTION pm_change_log_project_parts(p_project uuid) RETURNS jsonb
+LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
+    SELECT jsonb_build_object(
+        'grants', coalesce((
+            SELECT jsonb_agg(jsonb_build_object(
+                       'subject', g.subject, 'role', g.role,
+                       'created_by', g.created_by, 'created_at', g.created_at)
+                   ORDER BY g.created_at, g.subject)
+              FROM pm_project_grants g WHERE g.project_id = p_project), '[]'::jsonb),
+        'statuses', coalesce((
+            SELECT jsonb_agg(jsonb_build_object(
+                       'id', s.id, 'name', s.name, 'category', s.category)
+                   ORDER BY s.position, s.name)
+              FROM pm_task_statuses s WHERE s.project_id = p_project), '[]'::jsonb),
+        'types', coalesce((
+            SELECT jsonb_agg(jsonb_build_object('id', y.id, 'name', y.name)
+                   ORDER BY y.name)
+              FROM pm_task_types y WHERE y.project_id = p_project), '[]'::jsonb))
+$fn$;
+
 CREATE OR REPLACE FUNCTION pm_change_log_write() RETURNS trigger
 LANGUAGE plpgsql SET search_path = public, pg_temp SET jit = off AS $fn$
 DECLARE
@@ -135,22 +158,7 @@ BEGIN
         END IF;
         v_old := to_jsonb(OLD) - c_left;
         IF TG_TABLE_NAME = 'pm_projects' THEN
-            v_old := v_old || jsonb_build_object('grants', coalesce((
-                SELECT jsonb_agg(jsonb_build_object(
-                           'subject', g.subject, 'role', g.role,
-                           'created_by', g.created_by, 'created_at', g.created_at)
-                       ORDER BY g.created_at, g.subject)
-                  FROM pm_project_grants g WHERE g.project_id = OLD.id), '[]'::jsonb),
-                -- LOG-4. The database removes these before the tasks that use them.
-                'statuses', coalesce((
-                SELECT jsonb_agg(jsonb_build_object(
-                           'id', s.id, 'name', s.name, 'category', s.category)
-                       ORDER BY s.position, s.name)
-                  FROM pm_task_statuses s WHERE s.project_id = OLD.id), '[]'::jsonb),
-                'types', coalesce((
-                SELECT jsonb_agg(jsonb_build_object('id', y.id, 'name', y.name)
-                       ORDER BY y.name)
-                  FROM pm_task_types y WHERE y.project_id = OLD.id), '[]'::jsonb));
+            v_old := v_old || pm_change_log_project_parts(OLD.id);
             INSERT INTO pm_change_log (
                 organization_id, entity, entity_id, project_id, action, actor, on_behalf_of,
                 channel, stamp, before, labels, cut, is_private, private_owner
@@ -372,12 +380,16 @@ BEGIN
 END
 $fn$;
 
--- The people of a task, as its log row keeps them.
-CREATE OR REPLACE FUNCTION pm_change_log_people(p_task uuid) RETURNS jsonb
+-- What the log row of a task carries from its other tables. LOG-5 replaces this small
+-- function, and it uses the other three values: the organization, the repeat rule and
+-- the private answer of the row.
+CREATE OR REPLACE FUNCTION pm_change_log_task_parts(
+    p_org uuid, p_task uuid, p_repeat uuid, p_private boolean
+) RETURNS jsonb
 LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
-    SELECT coalesce(jsonb_agg(jsonb_build_object(
+    SELECT jsonb_build_object('assignees', coalesce(jsonb_agg(jsonb_build_object(
                'assignee', a.assignee, 'assigned_by', a.assigned_by,
-               'assigned_at', a.assigned_at) ORDER BY a.assigned_at, a.assignee), '[]'::jsonb)
+               'assigned_at', a.assigned_at) ORDER BY a.assigned_at, a.assignee), '[]'::jsonb))
       FROM pm_task_assignees a WHERE a.task_id = p_task
 $fn$;
 
@@ -414,7 +426,8 @@ BEGIN
         IF TG_TABLE_NAME = 'pm_tasks' THEN
             SELECT * INTO v_place
               FROM pm_change_log_place(OLD.organization_id, OLD.project_id);
-            v_old := v_old || jsonb_build_object('assignees', pm_change_log_people(OLD.id));
+            v_old := v_old || pm_change_log_task_parts(
+                OLD.organization_id, OLD.id, OLD.recurrence_id, v_place.private);
             INSERT INTO pm_change_log (
                 organization_id, entity, entity_id, project_id, task_id, action, actor,
                 on_behalf_of, channel, stamp, before, labels, cut, is_private, private_owner
@@ -518,6 +531,7 @@ BEGIN
                        o.task_number AS old_number, n.task_number AS new_number,
                        o.status_id AS old_status, n.status_id AS new_status,
                        o.type_id AS old_type, n.type_id AS new_type,
+                       n.recurrence_id AS new_repeat,
                        CASE WHEN o.id IS NOT NULL THEN to_jsonb(o) - c_left END AS old_side,
                        CASE WHEN n.id IS NOT NULL THEN to_jsonb(n) - c_left END AS new_side
                   FROM (SELECT * FROM old_rows a WHERE NOT v_twice OR NOT EXISTS (
@@ -540,7 +554,7 @@ BEGIN
                  r.old_side, r.new_side, coalesce(po.private, pn.private), pn.private) s
              -- The team that now sees the task also reads who already had it.
              CROSS JOIN LATERAL (SELECT CASE WHEN s.action = 'became_shared'
-                 THEN s.new_side || jsonb_build_object('assignees', pm_change_log_people(r.id))
+                 THEN s.new_side || pm_change_log_task_parts(r.org, r.id, r.new_repeat, false)
                  ELSE s.new_side END AS new_side) x
              WHERE r.old_side IS DISTINCT FROM r.new_side
                AND EXISTS (SELECT 1 FROM organization g WHERE g.id = r.org)
