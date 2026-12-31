@@ -2459,7 +2459,7 @@ async def list_objects(db: Any, package_id: str) -> list[StudioObject]:
     rows = (await db.execute(text(_LIST_OBJECTS_SQL), {"pid": pid})).all()
     if not rows:
         return []
-    return _with_fields(rows, (await db.execute(text(_LIST_FIELDS_SQL), {"pid": pid})).all())
+    return await _with_fields(rows, (await db.execute(text(_LIST_FIELDS_SQL), {"pid": pid})).all())
 
 
 async def list_objects_of(db: Any, package_ids: Collection[str]) -> dict[str, list[StudioObject]]:
@@ -2473,16 +2473,23 @@ async def list_objects_of(db: Any, package_ids: Collection[str]) -> dict[str, li
     if not rows:
         return {}
     out: dict[str, list[StudioObject]] = {}
-    for obj in _with_fields(
+    for obj in await _with_fields(
             rows, (await db.execute(text(_LIST_FIELDS_OF_SQL), {"pids": pids})).all()):
         out.setdefault(obj.package_id, []).append(obj)
     return out
 
 
-def _with_fields(rows: Sequence[Any], found: Sequence[Any]) -> list[StudioObject]:
+#: STU-ISO-1. The fields that the store reads before it gives the event loop to the other
+#: requests. An app holds up to 3,000 fields, and one field takes about 0.08 ms.
+_FIELDS_A_TURN = 100
+
+
+async def _with_fields(rows: Sequence[Any], found: Sequence[Any]) -> list[StudioObject]:
     """The objects of *rows*, each with its fields of *found*, joined by the object id."""
     by_object: dict[str, list[FieldSpec]] = {}
-    for oid, key, kind, spec, hot in found:
+    for n, (oid, key, kind, spec, hot) in enumerate(found, 1):
+        if n % _FIELDS_A_TURN == 0:
+            await asyncio.sleep(0)
         by_object.setdefault(str(oid), []).append(
             stored_field(str(key), str(kind), _json(spec), bool(hot)))
     return [_object(r, by_object.get(str(r[0]), [])) for r in rows]
@@ -2926,6 +2933,7 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[An
     items: list[_Item] = []
     by_name = {r.name: r for r in rows}
     for entry in objects:
+        await asyncio.sleep(0)  # an app holds 50 objects, and one takes 5 ms (STU-ISO-1)
         name = entry.get("name") if isinstance(entry, Mapping) else None
         stored = by_name.get(name) if isinstance(name, str) else None
         item = _read_entry(entry, problems, _held_of(stored))

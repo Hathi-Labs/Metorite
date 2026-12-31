@@ -52,6 +52,7 @@ const MAPS = path.join(SRC, "lib", "studio", "kit", "maps.tsx");
 const MOCK = path.join(SRC, "lib", "studio", "outsideKit", "mockDoor.ts");
 const WRITE_BODY = path.join(SRC, "lib", "studio", "outsideKit", "writeBody.ts");
 const MAP_MOCK = path.join(SRC, "lib", "studio", "outsideKit", "mapMock.ts");
+const HINTS = path.join(SRC, "lib", "studio", "libraryHints.ts");
 const COMPILE = path.join(SRC, "lib", "studio", "screenCompile.ts");
 const CHECK = path.join(SRC, "lib", "studio", "outsideKit", "screenCheck.ts");
 
@@ -337,9 +338,22 @@ export function screenPolicy() {
   return module.exports;
 }
 
+/** `LIBRARY_HINT` of `libraryHints.ts`: the one line of use for each library. */
+export function libraryHints() {
+  const out = esbuild.buildSync({ absWorkingDir: ROOT, entryPoints: [HINTS], bundle: true, write: false, format: "cjs", platform: "node", logLevel: "silent" });
+  const module = { exports: {} };
+  vm.runInNewContext(out.outputFiles[0].text, { module, exports: module.exports });
+  return module.exports.LIBRARY_HINT;
+}
+
 /** The version of *spec* in the `package.json` of this app, or null. */
 function pinOf(pkg, spec) {
   return pkg.devDependencies?.[spec] ?? pkg.dependencies?.[spec] ?? null;
+}
+
+/** The package of a specifier: `motion/react` is in the package `motion`. */
+function packageName(spec) {
+  return spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/");
 }
 
 /** True when the installed package *spec* holds its own types. */
@@ -357,8 +371,9 @@ function shipsTypes(spec) {
  */
 function typePackages(pkg, vendors) {
   const out = {};
-  for (const { spec, source } of vendors) {
+  for (const { spec: specifier, source } of vendors) {
     if (source === "kit") continue; // the kit holds its types (`types/maps.d.ts`)
+    const spec = packageName(specifier);
     if (shipsTypes(spec)) continue;
     const name = `@types/${spec.startsWith("@") ? spec.slice(1).replace("/", "__") : spec}`;
     const pin = pinOf(pkg, name);
@@ -401,7 +416,8 @@ const REFUSAL_CASES = [
  */
 export function screenImports(policy = screenPolicy()) {
   const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf-8"));
-  const entry = (v) => ({ spec: v.spec, version: v.version, needs: [...v.needs] });
+  const hints = libraryHints();
+  const entry = (v) => ({ spec: v.spec, version: v.version, needs: [...v.needs], ...(hints[v.spec] ? { use: hints[v.spec] } : {}) });
   const vendors = policy.SCREEN_VENDOR_IMPORTS.filter((v) => !v.dark).map(entry);
   const dark = policy.SCREEN_VENDOR_IMPORTS.filter((v) => v.dark);
   const darkDev = {};
@@ -432,7 +448,7 @@ export function screenImports(policy = screenPolicy()) {
     refusals,
     kit: {
       devDependencies: {
-        ...Object.fromEntries(vendors.map((v) => [v.spec, v.version])),
+        ...Object.fromEntries(vendors.map((v) => [packageName(v.spec), v.version])),
         ...typePackages(pkg, vendors),
         // The one React of the frame, and its types. The libraries name React as a peer.
         react: tool("react"),

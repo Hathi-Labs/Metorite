@@ -28,6 +28,7 @@
 
 import { type MouseEvent, type RefObject, useEffect, useLayoutEffect, useState } from "react";
 
+import { onlyOpen } from "@/app/projects/components/useRereadOnPlan";
 import { TaskPanel } from "@/app/projects/components/TaskPanel";
 import { taskDeepLink } from "@/app/projects/lib/card";
 import { type TaskById, useTaskById } from "@/app/projects/lib/useTaskById";
@@ -260,7 +261,8 @@ function TaskPeek({
           onDeleted();
         }}
         onChanged={(fresh) => {
-          loaded.setTask(fresh);
+          // A save can answer after the peek shows another task.
+          loaded.setTask(onlyOpen(fresh));
           onChanged();
         }}
       />

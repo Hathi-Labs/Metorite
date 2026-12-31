@@ -118,7 +118,7 @@ _SENDERS_OFF: dict[str, Any] = {
 
 def _migration() -> Path:
     """The one numbered migration that adds the column, found by content."""
-    hits = [p for p in sorted(_LADDER.iterdir())
+    hits = [p for p in sorted(_LADDER.glob("*.sql"))
             if _NUMBERED.match(p.name)
             and _MIGRATION_MARK in p.read_text(encoding="utf-8")]
     assert len(hits) == 1, f"want one migration that adds the column: {hits}"

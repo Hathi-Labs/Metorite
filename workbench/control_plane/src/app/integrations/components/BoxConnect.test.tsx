@@ -114,7 +114,8 @@ describe("an OAuth row", () => {
     expect(html).not.toContain("box-badge");
     expect(html).not.toContain("Rotate");
     expect(html).not.toContain("box-new-address");
-    expect(html).toContain("Last token refresh");
+    expect(html).toContain("Last used");
+    expect(html).not.toContain("token refresh");
   });
 });
 

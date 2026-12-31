@@ -53,7 +53,9 @@ def scope(value: str) -> str:
 SETTINGS = (
     ("console", "CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED", off_unless_true),
     ("console", "CUSTOMER_CONSOLE_PROMPT_CACHE", on_unless_false),
+    ("console", "CUSTOMER_CONSOLE_BILL_CUT_ANSWERS", off_unless_true),
     ("console", "CUSTOMER_CONSOLE_SPEND_GATE", off_unless_true),
+    ("console", "CUSTOMER_CONSOLE_SPEND_TO_LAST_CREDIT", off_unless_true),
     ("console", "OPERATOR_CLEAN_START", off_unless_true),
     ("console", "OPERATOR_CUSTOMER_SCOPE", scope),
     ("console", "OPERATOR_SUPER_ADMIN", off_unless_true),

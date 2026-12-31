@@ -9,6 +9,9 @@
  * ⚠️ One press, with the machine above it, and no second dialog. So the text
  * above the button says what the press gives up. Silence proves nothing: the
  * old agent can still work, and the text says so.
+ *
+ * FORGE-READY (§21.6): in the ready mode the list holds the ready machines
+ * only. So the silent machine is no choice until it answers again.
  */
 import { useEffect, useState } from "react";
 
@@ -17,8 +20,10 @@ import { type StepLeft, WATCH_ON_COMMAND, allowCommand } from "@/app/integration
 import Button from "@/components/ui/Button";
 import { failureWords } from "@/lib/failureWords";
 
-import { type BlockPlace, pickKey } from "../lib/agentBlock";
+import { type BlockPlace, type ReadyPlaces, pickKey } from "../lib/agentBlock";
+import { type NotReadyPlace, leftText } from "../lib/agentPlaces";
 import { ProjectsApiError, agentRunsApi } from "../lib/api";
+import { notReadyOf } from "../lib/askAgent";
 import {
   SILENT_COPY,
   type SilentAgent,
@@ -29,6 +34,7 @@ import {
   targetStepLeft,
 } from "../lib/stoppedAgents";
 import { PlaceLine, PlaceList } from "./AgentPlacePick";
+import { NoneReady, NotReadyFold } from "./NotReadyPlaces";
 import { useAgentNotice } from "./StoppedAgents";
 
 export interface SilentAgentViewProps {
@@ -41,6 +47,8 @@ export interface SilentAgentViewProps {
   left: StepLeft | null;
   /** The project of the task, for the command that gives the machine a folder. */
   projectId: string;
+  /** FORGE-READY: the known machines that take no start now. */
+  notReady?: readonly NotReadyPlace[];
   picking: boolean;
   busy: boolean;
   onPicking: (on: boolean) => void;
@@ -50,7 +58,7 @@ export interface SilentAgentViewProps {
 
 /** The look, with no read and no state of its own, so a test draws each state. */
 export function SilentAgentView({
-  machine, targets, target, left, projectId, picking, busy, onPicking, onPick, onStart,
+  machine, targets, target, left, projectId, notReady = [], picking, busy, onPicking, onPick, onStart,
 }: SilentAgentViewProps) {
   return (
     <div data-silent-agent="" className="flex min-w-0 flex-col gap-2 text-xs text-muted-foreground">
@@ -80,6 +88,7 @@ export function SilentAgentView({
           {picking && targets.length > 1 ? (
             <PlaceList places={targets} placeId={pickKey(target)} onPick={onPick} />
           ) : null}
+          {picking || targets.length === 1 ? <NotReadyFold places={notReady} /> : null}
           <Button
             size="sm"
             icon="RotateCw"
@@ -94,6 +103,8 @@ export function SilentAgentView({
           </Button>
           <p className="break-words">{SILENT_COPY.once}</p>
         </>
+      ) : notReady.length > 0 ? (
+        <NoneReady places={notReady} />
       ) : (
         <p className="break-words" data-silent-no-machine="">{SILENT_COPY.noMachine}</p>
       )}
@@ -103,6 +114,8 @@ export function SilentAgentView({
 
 /** The reason of a press that failed. The server names a program that a member never sees. */
 export function silentFailure(err: unknown): string {
+  const left = notReadyOf(err);
+  if (left) return leftText(left);
   const code = err instanceof ProjectsApiError ? (err.detail as { error?: unknown } | undefined)?.error : undefined;
   return code === "no_foreman" ? SILENT_COPY.cannotStart : failureWords(err, SILENT_COPY.startFailed);
 }
@@ -115,11 +128,14 @@ export function useSilentAgent({
   runId,
   projectId,
   places,
+  ready = null,
   actAt,
   onStarted,
   onReread,
 }: {
   runId: string | null;
+  /** FORGE-READY: the machines of the ready mode, or null while it is off. */
+  ready?: ReadyPlaces | null;
   /** The project of the task. A machine needs a folder for it. */
   projectId: string;
   places: readonly BlockPlace[] | null;
@@ -142,7 +158,7 @@ export function useSilentAgent({
   const mine = choice.runId === runId ? choice : { runId, place: null, picking: false };
 
   const silent = silentOf(notice.read, runId);
-  const targets = silent ? silentTargets(places, silent.seatId, projectId) : [];
+  const targets = !silent ? [] : ready ? ready.places : silentTargets(places, silent.seatId, projectId);
   const target = silent ? silentTarget(targets, silent.seatId, projectId, mine.place) : null;
 
   // The places are older than this news: the silent machine can still read
@@ -156,7 +172,14 @@ export function useSilentAgent({
     if (runId === null) return;
     await notice.press(
       async () => {
-        const next = await agentRunsApi.restartSilent(runId, placeId);
+        let next: string | null;
+        try {
+          next = await agentRunsApi.restartSilent(runId, placeId);
+        } catch (err) {
+          // The machines changed since the read, so the card reads them again.
+          if (notReadyOf(err)) onReread?.();
+          throw err;
+        }
         if (next) await onStarted(next);
       },
       { failed: silentFailure, said: () => null },
@@ -169,6 +192,7 @@ export function useSilentAgent({
     target,
     left: targetStepLeft(target, projectId),
     projectId,
+    notReady: ready?.notReady,
     picking: mine.picking,
     busy: notice.busy,
     onPicking: (picking) => setChoice({ ...mine, picking }),

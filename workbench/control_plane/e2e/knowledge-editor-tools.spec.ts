@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Locator } from "@playwright/test";
 
 import { stubApi } from "./visual/harness";
 
@@ -352,5 +352,55 @@ test.describe("the title flow (KB-2i)", () => {
     await page.keyboard.type("Our ");
     const patch = await save(page, kb);
     expect(patch).toEqual({ title: "Refund", body_md: "Our policy\n\nThirty days." });
+  });
+});
+
+test.describe("the block handle (task 7378)", () => {
+  const BODY = 'first\n\n```js title="a"\ncode\n```\n\nlast';
+
+  /** The handle loads after the editor, so move the pointer until it shows. */
+  async function showHandle(page: Page, body: Locator) {
+    const handle = page.locator(".kb-drag-handle");
+    await expect(async () => {
+      await page.mouse.move(0, 0);
+      await body.locator("pre").hover();
+      await expect(handle).toBeVisible({ timeout: 1000 });
+    }).toPass({ timeout: 60_000 });
+    return handle;
+  }
+
+  test("a drag of a code block moves it and keeps its language", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const kb = await setup(page, BODY);
+    const body = await edit(page);
+    const handle = await showHandle(page, body);
+    await handle.dragTo(body.locator("p", { hasText: "last" }), { targetPosition: { x: 200, y: 20 } });
+    expect((await save(page, kb)).body_md).toBe('first\n\nlast\n\n```js title="a"\ncode\n```');
+  });
+
+  test("after a drag released outside, a drop of outside text lands and moves no block", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const kb = await setup(page, BODY);
+    const body = await edit(page);
+    const handle = await showHandle(page, body);
+    await handle.evaluate((el) => el.addEventListener("dragend", () => { el.dataset.ended = "true"; }));
+    // Released on the page title bar, which takes no drop.
+    await handle.dragTo(page.locator("body"), { targetPosition: { x: 700, y: 20 }, force: true });
+    // The drag must have run, or this case proves nothing.
+    await expect(handle).toHaveAttribute("data-ended", "true");
+    await page.waitForTimeout(200);
+    // A drop of text from another window. No `dragstart` in this page runs before it.
+    await body.locator("p", { hasText: "last" }).evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const data = new DataTransfer();
+      data.setData("text/plain", " outside");
+      el.dispatchEvent(new DragEvent("drop", {
+        bubbles: true, cancelable: true, dataTransfer: data, clientX: box.left + 200, clientY: box.top + box.height / 2,
+      }));
+    });
+    const saved = (await save(page, kb)).body_md!;
+    expect(saved).toContain("outside");
+    expect(saved.indexOf("first")).toBeLessThan(saved.indexOf("```"));
+    expect(saved.indexOf("```")).toBeLessThan(saved.indexOf("last"));
   });
 });
