@@ -143,6 +143,9 @@ BASE: dict[str, int] = {
     "email_notify": 42,
     "promise_due": 42,
     "crm_followup_due": 41,
+    # NDG-2 (proactive_reach.md §19.2): a question that got too old to answer.
+    # No run waits on it, so it sits below the live questions (43).
+    "agent_ask_expired": 41,
     "block_overlap": 40,
     "absent_on_due": 39,
     "unblocked": 38,
@@ -342,7 +345,8 @@ def group(kind: str, facts: dict[str, Any], now: datetime, today: date) -> str:
                 "deal_close_passed", "agent_asks", "decision", "agent_questions",
                 "provider_alert", "connection_ask", "idle_work", "timer_soon",
                 "connection_broken", "form_record", "connection_attention",
-                "server_down", "record_late", "whatsapp_invite"):
+                "server_down", "record_late", "agent_ask_expired", "whatsapp_invite"):
+        # NDG-2: a question that got too old still needs the member: ask again.
         # A due date is a day, so no hour moves a due task into Now (RX-5).
         # AO-2: an AI vendor alert waits on an admin of the operator org.
         # WS-STU I8b-1b: a connection ask waits on an admin of the org.

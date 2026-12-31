@@ -76,6 +76,7 @@ import {
   type FeedAnswer,
   type FeedCard as Card,
   isAgentQuestionsCard,
+  isAskAgainAct,
   isExpandAct,
   isOfferAct,
   isOfferCard,
@@ -125,6 +126,7 @@ import {
   runMenuAct,
   stateItem,
 } from "./feedState";
+import { runAskAgain } from "./feedAskAgain";
 import { runOfferAct } from "./feedOffer";
 import dynamic from "next/dynamic";
 
@@ -337,8 +339,13 @@ export function useFeed(enabled: boolean): Feed {
   // PW-1: the tap of the offer "Draft follow-ups for me" is no needs act. It
   // runs the email app's own settings write, and it hides its card as a menu
   // act does (`feedOffer.ts`). Every other act runs as before.
+  // NDG-2: "Ask again" is no needs act either (`feedAskAgain.ts`).
   const actOrOffer = useCallback(
     (card: Card, a: FeedAct, from: HTMLElement | null) => {
+      if (isAskAgainAct(a)) {
+        void runAskAgain(card, a, { overlay: changeMenu, toast: (spec) => void toast.show(spec) });
+        return;
+      }
       if (!isOfferAct(a)) {
         act(card, a, from);
         return;
@@ -1315,6 +1322,10 @@ export function FeedCard({
     // before. Both forms are in the markup, and CSS picks one, so the server
     // and the client draw the same thing.
     const quick = acts[0]?.way === "tap" ? acts[0] : null;
+    // NDG-2: "Ask again" sends a message for the member, and its icon alone
+    // reads as "refresh". So a phone draws its words too, on a line of its own
+    // below the text. The title then keeps its width.
+    const named = !!quick && isAskAgainAct(quick);
     const phoneActs = quick ? acts.slice(1) : acts;
     const phoneMenu = phoneActs.length > 0 || withMenu;
     const openMenu = (e: React.MouseEvent<HTMLElement>, phone: boolean) => {
@@ -1382,19 +1393,21 @@ export function FeedCard({
         {showTime ? <span className="hidden shrink-0 text-xs tabular-nums text-muted-foreground sm:inline">{time}</span> : null}
         {quick || phoneMenu ? (
           // The phone's controls (task 1898): the quick act and the "···".
-          <div className="flex shrink-0 items-center gap-1 sm:hidden" data-feed-phone-acts="">
+          <div className={`flex shrink-0 items-center gap-1 sm:hidden ${named ? "basis-full justify-between pl-11" : ""}`} data-feed-phone-acts="">
             {quick ? (
               <Button
                 variant="secondary"
-                size="icon-sm"
+                size={named ? "sm" : "icon-sm"}
                 icon={tapIcon(quick)}
-                title={quick.label}
+                title={named ? undefined : quick.label}
                 data-row-act=""
                 data-feed-quick-act=""
                 data-leaves-card={actLeavesCard(card, quick) ? "" : undefined}
                 aria-label={`${quick.label}: ${card.title}`}
                 onClick={(e) => { if (!isSecondPress(e)) onAct(quick, e.currentTarget); }}
-              />
+              >
+                {named ? quick.label : null}
+              </Button>
             ) : null}
             {phoneMenu ? (
               <Button
