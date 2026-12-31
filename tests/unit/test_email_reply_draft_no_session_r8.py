@@ -12,6 +12,7 @@ Mutations (R7). Each one turns the named tests red:
 * Drop the turn of the conversation: ``leave_one_draft``.
 * Read ``prior`` in place of the stored record: ``two_cards_leave_one_draft``.
 * Drop the turn of the draft: ``waits_for_a_save``.
+* Drop ``parent`` from ``_read_reply_draft``: ``keeps_its_parent``.
 * Ignore ``held``: ``past_the_wait``.
 * Drop the second read: ``after_a_discard``.
 * Drop the second run of ``_store_reply_draft``: ``loses_the_database``.
@@ -192,6 +193,16 @@ async def test_r8_no_session_is_open_while_a_draft_is_made(chat, name) -> None:
     assert _id(name, out) == str(_drafts(chat)[0].id)
     assert chat.sender.steps == ["sign-in", "reply-to", "sign-in", "create"]
     assert _record(chat) == (None if name == "save" else NEW)
+
+
+async def test_r8_an_imap_draft_keeps_its_parent(chat) -> None:
+    """A mailbox with no update call gets a fresh draft, in the same thread."""
+    chat.sender.kind = "imap"
+    h.seed(chat.p, "UPDATE email_messages SET thread_refs = CAST(:r AS text[]) "
+           "WHERE id = CAST(:d AS uuid) RETURNING id",
+           r=["<root@acme.example>", "<parent@acme.example>"], d=chat.draft)
+    assert (await _run(chat, "card"))[0] == chat.draft
+    assert chat.sender.writes[0]["reply_to_message_id"] == "<parent@acme.example>"
 
 
 async def test_r8_the_fence_finds_an_open_session(chat) -> None:
@@ -436,12 +447,17 @@ async def test_r8_the_writer_itself_refuses_another_member(chat, mail) -> None:
 # ── 8: no caller holds a session ────────────────────────────────────────────
 
 
+#: The writer, and each function that calls it.
+WRITERS = {"_upsert_reply_draft", "draft_reply_smart", "save_draft", "_write_draft",
+           "_keep_card_draft", "_save_draft"}
+
+
 def _inside_a_session(tree: ast.AST) -> list[int]:
-    """The lines that call the writer inside a ``_tenant_session`` block."""
+    """The lines that call a writer inside a ``_tenant_session`` block."""
     return [c.lineno for b in ast.walk(tree) if isinstance(b, ast.AsyncWith)
             and any("_tenant_session" in ast.unparse(i.context_expr) for i in b.items)
             for c in ast.walk(b) if isinstance(c, ast.Call)
-            and ast.unparse(c.func).endswith("_upsert_reply_draft")]
+            and ast.unparse(c.func).rsplit(".", 1)[-1] in WRITERS]
 
 
 def test_no_code_calls_the_writer_inside_a_session() -> None:
@@ -453,4 +469,4 @@ def test_no_code_calls_the_writer_inside_a_session() -> None:
     assert calls == 3
     assert _inside_a_session(ast.parse(
         "async def f():\n async with _tenant_session() as db:\n"
-        "  await _upsert_reply_draft(1)")) == [3]
+        "  await _upsert_reply_draft(1)\n  await rc._save_draft(2)")) == [3, 4]

@@ -3893,9 +3893,9 @@ uv run pytest -q -rs tests/unit/test_email_card_no_session_r8.py \
 5. R8: two chat writes of one conversation at one time leave one draft. The cases are two calls of `draft_reply_smart`, and two reply cards that both read `prior` before the first write. `save_draft` and the Save of a card store no record, so a later chat write makes a draft beside theirs, as before. A chat write waits for a save of the same draft. A text that the member saved in that time stays, and the chat makes a draft beside it. A chat write that waits past 10 seconds for a save also makes a draft beside it, and the text of the member stays.
 6. R8: a row that got another text during the trash of a Discard stays.
 7. R8: a mail or a mailbox of another member or of another organization gives 404, with no sign-in.
-8. An AST fence: no code calls `_upsert_reply_draft` inside a `_tenant_session` block.
+8. An AST fence: no code of the email routes calls `_upsert_reply_draft`, or a function that calls it, inside a `_tenant_session` block.
 
-**Slice 4c-2 does not do this.** A chat write can wait 20 seconds for its two turns, and the chat tool stops at 60 seconds. The draft can then land after the tool said that it failed. The IMAP `create_draft` answers one constant id for each folder, so two IMAP drafts still share one row.
+**Slice 4c-2 does not do this.** A save of the member that waits past 10 seconds for a slow chat write goes on with no turn, as before. The chat write can then replace that text at the provider and in the row. Before, the save did not wait at all. A chat write can wait 20 seconds for its two turns, and the chat tool stops at 60 seconds. The draft can then land after the tool said that it failed. The IMAP `create_draft` answers one constant id for each folder, so two IMAP drafts still share one row.
 
 **Verify with** (slice 4c-2, on a scratch database).
 
