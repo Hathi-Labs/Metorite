@@ -317,6 +317,8 @@ const CASES: [string, Record<string, string>, Act][] = [
       await _page.keyboard.press("Enter");
       await _page.keyboard.type("Pump is ");
       await frame.locator("[data-bold]").click();
+      // Bold gives the focus back one frame later.
+      await expect(body).toBeFocused();
       await _page.keyboard.type("fixed");
       await _page.keyboard.press("Enter");
       const paste = (html: string) => body.evaluate((el, h) => {
