@@ -923,8 +923,8 @@ async function real(w) {
   fs.writeFileSync(path.join(w.home, 'allowed.json'), JSON.stringify([w.work]));
   fs.writeFileSync(path.join(w.home, 'bindings.json'), JSON.stringify([{ folder: w.work, label: 'Work', projectId: PROJECT, organizationId: ORG }]));
   installFake(path.join(w.root, 'bin'), 'claude', 'fake-claude-forge.cjs');
-  // A case that fails leaves no agent: the program of the case stops its own.
-  w.last = async () => { let ids = []; try { ids = fs.readdirSync(path.join(w.home, 'jobs')); } catch { /* none */ } for (const id of ids) if (JSON.parse(read(path.join(w.home, 'jobs', id, 'job.json')) || '{}').status === 'running') await w.program('stop', id).ended; };
+  // A case that fails leaves no agent: the program of the case stops its own. A polite stop can take longer than `foreman stop` waits.
+  w.last = async () => { let ids = []; try { ids = fs.readdirSync(path.join(w.home, 'jobs')); } catch { /* none */ } const live = (id) => ['starting', 'running'].includes(JSON.parse(read(path.join(w.home, 'jobs', id, 'job.json')) || '{}').status); for (const id of ids) if (live(id)) { await w.program('stop', id).ended; await until(() => !live(id), 40000).catch(() => {}); } };
   const state = { token, runnerToken: runner, who: { organization_id: ORG }, runs: [] };
   const file = path.join(w.root, 'server.json'); const calls = path.join(w.root, 'calls.jsonl');
   const set = (o) => { Object.assign(state, o); fs.writeFileSync(`${file}.tmp`, JSON.stringify(state)); for (let i = 0; ; i++) try { fs.renameSync(`${file}.tmp`, file); return; } catch (e) { if (i > 40) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); } };
@@ -971,6 +971,76 @@ world('U19 U21 U23 foreman watch: in a trial it names its folders, proves itself
   // Another version comes in its place: the watcher ends before its next sync.
   const v = path.join(w.at.app, 'package.json'); fs.writeFileSync(v, '{"version":"0.3.0"}');
   assert.equal(await p.ended, 0);
+}, { timeout: 280000 });
+
+/**
+ * A trial of the real watcher with the real guard, and an account at its limit, so READY-1b (§21.3) holds the order too.
+ * The server gives the same order in each answer, as it does after a lease. @param {any} w @param {number} limit
+ */
+async function heldTrial(w, limit) {
+  const f = await real(w);
+  const dir = path.join(w.home, 'jobs', '0a1b2c3d'); fs.mkdirSync(dir, { recursive: true });
+  const at = new Date().toISOString();
+  fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify({ id: '0a1b2c3d', agent: 'claude', folder: w.work, status: 'failed', turn: 1, startedAt: at, turnStartedAt: at, endedAt: at }));
+  fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ status: 'failed', limit: 'x' }));
+  const o = order(); const journal = path.join(w.home, 'forge', 'journal', `${o.start_id}.json`);
+  const entry = () => JSON.parse(read(journal) || '{}');
+  const jobs = () => fs.readdirSync(path.join(w.home, 'jobs')).filter((id) => id !== '0a1b2c3d').length;
+  const agent = () => read(path.join(w.root, 'record.jsonl')).split('\n').filter(Boolean).length;
+  const more = async (n) => { const was = f.syncs().length; await until(() => f.syncs().length >= was + n, 60000); };
+  const count = (text) => f.log().split(`${o.start_id} ${text}`).length - 1;
+  w.trial({ limit }); w.swapped(); w.guard(limit); await until(() => guardLives(w.base), 60000);
+  f.answer({ start: [o] });
+  const watcher = () => w.run([path.join(w.at.app, 'foreman.mjs'), 'watch'], { env: WIN ? { FOREMAN_SERVICE: w.unit } : {} });
+  const p = watcher(); const last = w.last;
+  // A case that fails ends its watchers first. Else one of them starts the next agent after the stop of this one.
+  w.last = async () => { for (const k of w.kids) if (k.child.spawnargs.at(-1) === 'watch' && k.code === undefined) { k.child.kill('SIGKILL'); await k.ended; } await last(); };
+  await until(() => f.proof().result === 'good' && count('did not start: nothing may start here now') > 0, 60000);
+  return {
+    f, o, p, watcher, more, count, entry, row: () => f.syncs().at(-1).body.agents.find((a) => a.agent === 'claude'),
+    free: () => fs.rmSync(dir, { recursive: true }),
+    /** No trace that this order was taken, and no agent. */
+    waits: () => assert.deepEqual([fs.existsSync(journal), jobs(), agent(), f.syncs().at(-1).body.jobs], [false, 0, 0, []]),
+    /** It starts, and it never starts again: not while it runs, and not after its end. */
+    async once() {
+      await until(() => entry().jobId, 60000);
+      await more(2);
+      f.answer({ stop: [{ start_id: o.start_id }] }); await until(() => entry().state === 'ended', 60000);
+      f.answer({ start: [o] }); await more(2);
+      assert.deepEqual([count('runs as job'), jobs(), agent(), entry().state], [1, 1, 1, 'ended']);
+    },
+  };
+}
+
+world('U21 U23 READY-1b in a trial that ends well: a held order leaves the proof alone, and after the hold it starts one time', async (w) => {
+  const t = await heldTrial(w, 60000); // the good answer must stay for 10 seconds
+  await w.closed();
+  assert.deepEqual([w.state().trial.outcome, w.state().refused, t.f.proof().result, t.f.proof().pid], ['proven', [], 'good', t.p.child.pid]);
+  t.waits();
+  // The trial is over, and the account still holds the order.
+  await until(() => t.count('waits: the account of its agent is at its limit') > 0, 60000);
+  t.waits(); assert.equal(t.row().blocked, 'account');
+  t.free();
+  await t.once();
+}, { timeout: 280000 });
+
+world('U23 U24 READY-1b in a trial that ends with a return: the report names no hold of the trial, and the version before starts the order one time', async (w) => {
+  const t = await heldTrial(w, 540000); // the good answer must stay for 90 seconds, so this trial does not end first
+  assert.equal(t.row().blocked, 'account', 'the account, and not the trial');
+  t.free();
+  const n = t.count('did not start: nothing may start here now');
+  await until(() => t.row().blocked === undefined, 40000);
+  await until(() => t.count('did not start: nothing may start here now') > n + 1, 40000);
+  assert.deepEqual([w.state().phase, w.state().trial.outcome, t.row().takes_tasks, 'blocked' in t.row()], ['trial', null, true, false]);
+  t.waits();
+  t.f.set({ sync: { status: 400 } }); // a hold is no proof: the next bad answer still ends the trial
+  await w.closed();
+  assert.deepEqual([w.state().trial.outcome, w.state().trial.why, w.state().refused, versionIn(w.at.app)], ['back', 'bad_body', ['0.2.0'], '0.1.0']);
+  await t.p.ended;
+  t.waits();
+  t.f.answer({ start: [t.o] }); t.watcher(); // as the service does
+  await t.once();
+  assert.equal(t.f.syncs().at(-1).body.foreman_version, '0.1.0');
 }, { timeout: 280000 });
 
 world('U23 foreman watch writes the right word for each cause', async (w) => {
