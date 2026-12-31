@@ -945,7 +945,7 @@ def _store_src() -> str:
     return (_ROOT / _PACKAGES_STORE).read_text(encoding="utf-8")
 
 
-_UPDATE_MANIFEST_BODY = ("    encoded = check_manifest(manifest, held=asked, package_id=pid)\n"
+_UPDATE_MANIFEST_BODY = ("    encoded = await asyncio.to_thread(check_manifest, manifest, held=asked, package_id=pid)\n"
                          "    current = await get_package(")
 
 

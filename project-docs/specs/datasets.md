@@ -670,7 +670,14 @@ table at 20 rows too (`write_artifact.genui_report_refusal`, `lib/report.ts`).
   cell as `_record_clean` does: it removes the hidden characters and the
   control characters. The writer repeats the header on each page. This slice
   adds no second table renderer, and it does not raise the SVG cap. A cell is
-  cut at 200 characters (`bounds.MAX_TABLE_CELL_CHARS`).
+  cut at 2,000 characters (`bounds.MAX_TABLE_CELL_CHARS`), and a line under
+  the table says so. It was 200 until task 7357, and that cut real text.
+- **The same writer draws a typed table (task 7357).** A report or a deck
+  draws each table as text that wraps, over as many pages as it needs. So the
+  PDF no longer draws one picture of the first 6 columns and 20 rows. The
+  caps of a typed table stay 15 columns by 500 rows. A table that would pass
+  the page cap stops early, and a line says how many rows it shows. Fence:
+  `tests/unit/test_pdf_text_not_cut.py`.
 - **No cell to the model.** The tool answer holds the counts only: the rows
   shown, the rows matched and `partial`. A bound table never goes through
   `whatsapp_ui._table`, because its rendition holds each cell. A query error
@@ -845,7 +852,7 @@ reason, or name the slice of §17 that removes them.
 | 13 | Priority list 100, reply-zero 200, no offset | `em/agents.py:2955`, `:2300` | Model | DATA-7a: an offset and totals in SQL |
 | 14 | CRM tools: 50 rows, 8 totals, 20 reads | `sk/crm_tools.py:125`, `:445` | Model | CAPS-4 (task 5431): 500 rows, 50 totals, 200 reads. One answer stays at 56,000 characters, with a CUT line (owner 2026-12-10, task 5890). The CRM totals and its file are server-side |
 | 15 | Spreadsheet: 5,000 inline rows, 10,000 rows of a `crm` or `tasks` source, 200,000 rows of a `stored` source (cut at the bound) | `sk/spreadsheets.py:37`, `gw/xlsx_export.py:53` | Platform | DATA-2e built the source `dataset` (§7). DATA-7b adds the source `mail` |
-| 16 | Report and document tables, 6 columns by 20 rows | `sk/write_artifact.py:1450`, `sk/documents.py`, `sk/whatsapp_render.py:65`, `gw/pdf_render.py:1175` | Model | CAPS-4 (task 5431): a typed table holds 15 columns by 500 rows. A PDF page draws 6 by 20 and says so. Every row goes to an Excel file of the same name. DATA-2g: a table that binds a dataset query, drawn by the server (§7a) |
+| 16 | Report and document tables, 6 columns by 20 rows | `sk/write_artifact.py:1450`, `sk/documents.py`, `sk/whatsapp_render.py:65`, `gw/pdf_render.py:1175` | Model | CAPS-4 (task 5431): a typed table holds 15 columns by 500 rows. The PDF draws every row, over as many pages as it needs (task 7357). A long table also goes to an Excel file of the same name. DATA-2g: a table that binds a dataset query, drawn by the server (§7a) |
 | 17 | One answer, 32,000 output tokens | `orch/executor.py:12916` | Model | Stays |
 | 18 | Sub-agent result, 56,000 characters | `orch/executor.py:3907` | Model | Raised from 24,000 on owner 2026-12-10, task 5890 (1M windows) |
 | 19 | Attachments: PDF 100 pages, XLSX 5,000 rows a sheet, OCR 15 pages | `sk/attachment_text.py:146`, `sk/attachment_ocr.py:137` | Model | CAPS-4 (task 5431): PDF 1,000 pages, XLSX 200,000 rows a sheet and 250,000 cells. OCR stays at 15 pages: its 20 s stop ends a read first. DATA-5b for CSV and XLSX |
@@ -913,7 +920,7 @@ point here.
 | Live sets | 20 for a member, 1 GB of row JSON for an org |
 | The life of a set | 24 hours |
 | A query | 5 seconds, 60 a minute for a member, 50 groups, 20 rows |
-| A bound table | 6 columns, 200 rows (`bounds.MAX_TABLE_ROWS`), 200 characters a cell (`bounds.MAX_TABLE_CELL_CHARS`) |
+| A bound table | 6 columns, 200 rows (`bounds.MAX_TABLE_ROWS`), 2,000 characters a cell (`bounds.MAX_TABLE_CELL_CHARS`) |
 | The answer of `data_fetch` | At most 2 KiB of data in one frame, with at most 5 preview rows |
 | One dataset input of `compute_run` | 16 MiB proposed. DATA-4a measures it first |
 | An XLSX file from a dataset | 100,000 rows, 1,200,000 cells and 100 MB of row JSON over all its sheets (`xlsx_export.MAX_DATASET_ROWS`, `MAX_DATASET_CELLS`, `MAX_DATASET_BYTES`), measured on 2026-12-07. A CSV file streams the set to 200,000 rows |

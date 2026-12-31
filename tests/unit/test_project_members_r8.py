@@ -135,7 +135,7 @@ def test_each_grant_write_locks_before_it_reads_the_right() -> None:
     from gateway.routes.projects import tree
 
     for fn, right in ((tree.create_grant, "assert_may_add_grant("),
-                      (tree.delete_grant, "assert_may_revoke_grant(")):
+                      (tree.revoke_grant_in, "assert_may_revoke_grant(")):
         src = inspect.getsource(fn)
         assert 0 < src.index("await lock_grants(") < src.index("await " + right), fn.__name__
 
