@@ -143,11 +143,12 @@ def test_an_empty_id_never_matches(row: Any, pin: Any) -> None:
 
 
 async def _pinned_read(monkeypatch, call: Any, *, meta: Any = None, stored: Any = None,
-                       handler: Any = None, guard: bool = True) -> tuple[Any, list[str]]:
+                       handler: Any = None, guard: bool = True, raw: RawRedis | None = None,
+                       pin: mcp_tools.ReadPin = PIN) -> tuple[Any, list[str]]:
     """``call_read_tool`` with a pin, a fresh list and the REAL ``_sdk_call``."""
-    raw = RawRedis()
+    raw = raw or RawRedis()
     server = _sdk_server()
-    server.connection_id, server.consent_id = PIN
+    server.connection_id, server.consent_id = pin
     monkeypatch.setattr(mcp_tools, "_redis", lambda: TenantRedis(raw))
     monkeypatch.setattr(mcp_tools, "_now", lambda: raw.now)
 
@@ -168,7 +169,7 @@ async def _pinned_read(monkeypatch, call: Any, *, meta: Any = None, stored: Any 
         _guard_on(monkeypatch, handler or _mcp_handler(seen, call))
     try:
         return await mcp_tools.call_read_tool(ORG, ANA, "github", "get_issue", {},
-                                              may_use=lambda _p: True, pin=PIN), seen
+                                              may_use=lambda _p: True, pin=pin), seen
     except (mcp_tools.LiveRefused, mcp_tools.ListFailed) as exc:
         return exc, seen
 
@@ -193,6 +194,20 @@ async def test_another_account_with_the_same_identity_gets_no_call(monkeypatch, 
     got, seen = await _pinned_read(monkeypatch, _fine, **{which: other})
     assert isinstance(got, mcp_tools.LiveRefused) and got.reason == mcp_tools.LIVE_CHANGED
     assert seen == []
+
+
+async def test_an_answer_of_one_account_never_serves_another(monkeypatch) -> None:
+    """The second account has the same identity, so only the pin in the key
+    keeps the kept answers apart (M6). The same account reads its own answer."""
+    raw = RawRedis()
+    first, seen = await _pinned_read(monkeypatch, _fine, raw=raw)
+    assert isinstance(first, mcp_tools.LiveRead) and seen[-1] == "tools/call"
+    again, seen = await _pinned_read(monkeypatch, _fine, raw=raw)
+    assert isinstance(again, mcp_tools.LiveRead) and again.cached is True and seen == []
+    other = mcp_tools.ReadPin("44444444", "55555555")
+    fresh, seen = await _pinned_read(monkeypatch, _fine, raw=raw, pin=other)
+    assert isinstance(fresh, mcp_tools.LiveRead) and fresh.cached is False
+    assert seen[-1] == "tools/call"
 
 
 # ── The network: a redirect, a private address, a huge answer ─────────────

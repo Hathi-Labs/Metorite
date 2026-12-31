@@ -46,6 +46,7 @@ pytest.importorskip("sqlalchemy")
 from acb_auth import UserContext, UserRole, build_access, direct_proof
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
+from acb_common.no_person import no_person_scope
 from fastapi import HTTPException
 from gateway.connections import mcp, mcp_tools
 from gateway.package_host import viewer
@@ -429,6 +430,12 @@ def test_r8_the_approval_of_version_1_opens_no_version_2(world) -> None:
 # ── Attack 3: no person at the screen ─────────────────────────────────────
 
 
+async def _unattended(w: Any, pid: str) -> tuple[int, Any]:
+    """A workflow or a scheduled run, with a good proof (M4)."""
+    with no_person_scope():
+        return await _door(w.a, MEL, pid)
+
+
 def test_r8_a_caller_that_is_no_person_reads_nothing(world) -> None:
     from acb_auth import AgentScope
 
@@ -441,6 +448,8 @@ def test_r8_a_caller_that_is_no_person_reads_nothing(world) -> None:
             "no proof": await _door(w.a, MEL, pid, signed=False),
             "ask": await _door(w.a, MEL, pid, signed=False, query={"ask": "1"}),
             "agent": await _door(w.a, MEL, pid, agent=scope),
+            "run": await _door(w.a, MEL, pid, run_agent="mira"),
+            "unattended": await _unattended(w, pid),
         }
 
     got = _run(w, go)
