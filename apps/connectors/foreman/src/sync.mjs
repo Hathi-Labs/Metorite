@@ -17,7 +17,7 @@
 import { boundFolders } from './bindings.mjs';
 import { whoIs } from './connect.mjs';
 import { connectionInfo, loadRunner, loadToken, NOT_CONNECTED, savedOrganization, seatStamp } from './connection.mjs';
-import { agentRows, log, newForeman, runForeman } from './forge.mjs';
+import { agentRows, log, newForeman, outside, runForeman } from './forge.mjs';
 import { machineKey } from './machine.mjs';
 import { createReader, refusedKind } from './metorite.mjs';
 import { reportReach } from './reach.mjs';
@@ -42,15 +42,18 @@ export const mayUpdate = (agent, o) => !o.once && settings().cliUpdates && (!o.l
 /**
  * Read the inputs, and make the loop. It throws one sentence when an input is not there.
  * `limit` is what the person gave to `foreman watch`: it can only make the report smaller.
- * @param {{limit:{agent:string|null,folder:string|null},once:boolean,quiet:boolean,save:(state:string,waitS:number,refused:'revoked'|'later'|null)=>void,heard?:(latest:unknown)=>void}} o
+ * @param {{limit:{agent:string|null,folder:string|null},once:boolean,quiet:boolean,save:(state:string,waitS:number,refused:'revoked'|'later'|null)=>void,heard?:(latest:unknown)=>void,swap?:ReturnType<import('./selfupdate/swap.mjs').newSwap>|null}} o
  *   `heard` gets the `latest` of each good answer (§21.5 U12). It starts a look beside this loop, and it never throws.
+ *   `swap` runs between two syncs, and in a trial nothing starts (§21.5 U19 to U21).
  */
 export async function prepareSync(o) {
   const stamp = seatStamp(); // first: each later read is of these two files, or nothing is sent
-  if (!connectionInfo()) throw new Error(NOT_CONNECTED);
-  loadRunner(); // a file that does not open says so before any call
-  const org = savedOrganization() ?? (await whoIs(createReader(loadToken()))).organizationId;
-  if (!org) throw new Error('Metorite did not say which organization this machine is in, so no sync runs. Run: foreman connect');
+  if (!connectionInfo()) throw outside(new Error(NOT_CONNECTED), 'changed');
+  /** A file that does not open is no fault of this version (§21.5 U23). @template T @param {() => T} fn @returns {T} */
+  const opened = (fn) => { try { return fn(); } catch (e) { throw outside(e, 'token'); } };
+  opened(loadRunner); // a file that does not open says so before any call
+  const org = savedOrganization() ?? (await whoIs(createReader(opened(loadToken)))).organizationId;
+  if (!org) throw outside(new Error('Metorite did not say which organization this machine is in, so no sync runs. Run: foreman connect'), 'changed');
   const same = () => seatStamp() === stamp;
   const end = new AbortController();
   let off = isOff();
@@ -84,9 +87,10 @@ export async function prepareSync(o) {
       return off ? [] : boundFolders(org).filter((x) => !o.limit.folder || x.path === o.limit.folder);
     },
     // The check comes after the read, so the token is of the organization of the folders in this report.
-    token: () => { const t = loadRunner(); if (!same()) throw new Error('The sign-in of this machine changed. Foreman reads it again.'); return t; },
+    token: () => { const t = opened(loadRunner); if (!same()) throw outside(new Error('The sign-in of this machine changed. Foreman reads it again.'), 'changed'); return t; },
+    answered: (word) => o.swap?.result(word),
     reader: first,
-    mayStart: () => !isOff() && same(),
+    mayStart: () => !isOff() && same() && !o.swap?.trial(),
     // An update order (§20.6) needs the consent of the person, and not that watching is on.
     signedIn: same,
     mayUpdate: (agent) => mayUpdate(agent, o),
@@ -97,13 +101,13 @@ export async function prepareSync(o) {
     run: async () => {
       if (!o.once) say('The sync with Metorite runs here. Each order names its agent and its folder. Press Ctrl+C to end it.');
       const how = await runForeman(f, {
-        signal: end.signal, once: o.once,
+        signal: end.signal, once: o.once, before: async () => await o.swap?.before() ?? false,
         onCycle: (r) => {
           // With --once, the first sync is the answer. A later one only tells a refusal.
           if (!o.once || syncs === 0) error = r.error ? last : '';
           syncs += 1;
           if (o.once) started.push(...f.started);
-          o.save(error || (off ? 'Watching is off. A stop still arrives.' : 'All is well.'), Math.round(r.waitMs / 1000), error ? refusedKind(r.error) : null);
+          o.save(error || (off ? 'Watching is off. A stop still arrives.' : o.swap?.note() ?? 'All is well.'), Math.round(r.waitMs / 1000), error ? refusedKind(r.error) : null);
           if (!r.error && !o.once) o.heard?.(r.latest);
           try { tidy(w, Date.now()); } catch { /* the next sync tries again */ }
           report();

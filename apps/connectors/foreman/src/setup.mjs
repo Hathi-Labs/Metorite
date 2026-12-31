@@ -23,8 +23,10 @@ import { freeLabel } from './bindings.mjs';
 import { inAgent, withoutTokens } from './safety.mjs';
 import { NAME, appStatus, hasScreen, installApp, staysText, stopScreen, uninstallApp } from './screen/desktop.mjs';
 import { memory } from './screen/offer.mjs';
+import { aside } from './selfupdate/guard.mjs';
+import { takeFolders } from './selfupdate/lock.mjs';
 import { LINGER, lastingNode, serviceHome, serviceStatus, uninstallService } from './service.mjs';
-import { allowedFolders, bindings, commandFolders, copies, homeDir, installBase, installedBase, readJson, testOn, writeJson } from './store.mjs';
+import { allowedFolders, bindings, commandFolders, copies, homeDir, inHome, installBase, installedBase, readJson, testOn, writeJson } from './store.mjs';
 import { adminCheck } from './tree.mjs';
 import { isOff } from './watch.mjs';
 
@@ -35,7 +37,7 @@ const MADE = 'Made by the installer of Metorite Foreman. To remove it, run: fore
  * @param {{platform?:string,home?:string,env?:NodeJS.ProcessEnv,uid?:number,node?:string,program?:string,
  *   run?:(cmd:string,args:string[],o:any)=>any,find?:(name:string)=>string|null,ask?:(prompt:string)=>Promise<string>,
  *   line?:(prompt:string)=>Promise<string|null>,cwd?:string,
- *   say?:(text:string)=>void,stopScreen?:()=>Promise<boolean|null>,startScreen?:(main:string)=>void,wait?:(ms:number)=>void}} o
+ *   say?:(text:string)=>void,stopScreen?:()=>Promise<boolean|null>,startScreen?:(main:string)=>void,wait?:(ms:number)=>void,lockMs?:number}} o
  */
 function context(o) {
   if (!o.run && testOn()) throw new Error('A test must give its own command runner.');
@@ -61,6 +63,7 @@ function context(o) {
     line: o.line || readLine,
     cwd: o.cwd || process.cwd(),
     say: o.say || ((t) => console.log(t)),
+    lockMs: o.lockMs ?? 60000,
     stopScreen: o.stopScreen || stopScreen,
     startScreen: o.startScreen || ((/** @type {string} */ main) => { const p = spawn(process.execPath, [main, 'screen'], { detached: true, stdio: 'ignore', windowsHide: true, env: withoutTokens(env) }); p.on('error', () => {}); p.unref(); }),
   };
@@ -88,9 +91,10 @@ function place(c, from) {
   fs.mkdirSync(c.base, { recursive: true, mode: 0o700 });
   drop(next);
   fs.cpSync(from, next, { recursive: true });
-  if (fs.existsSync(c.app)) { drop(old); fs.renameSync(c.app, old); }
+  // An app that still runs can hold the folder of before, so that one gets a name of its own (§21.5 U20).
+  if (fs.existsSync(c.app)) { aside(old, c.base, 5000); fs.renameSync(c.app, old); }
   try { fs.renameSync(next, c.app); } catch (e) { if (fs.existsSync(old)) fs.renameSync(old, c.app); throw e; }
-  drop(old);
+  try { drop(old); } catch { /* a program still uses it: the watcher deletes it later */ }
 }
 
 /** The Node that installed Foreman can go away: Homebrew and nvm put the version in its path. */
@@ -221,7 +225,14 @@ export async function install({ from, ...o }) {
   const c = context(o);
   personOnly(c, 'install');
   for (const name of ['claude', 'git']) if (!c.find(name)) throw new Error(`Foreman needs "${name}", and it is not on the PATH of this terminal, so nothing was installed. Install it, open a new terminal, then run the command again.`);
-  const before = fs.existsSync(c.app);
+  const before = fs.existsSync(c.app) || fs.existsSync(`${c.app}.old`);
+  // From here to the end of the old service, no update moves a folder, and no job starts (§21.5 U25).
+  const release = await takeFolders(c.base, 'installed nothing', c.lockMs);
+  try { return await installHere(c, from, before, release); } finally { release(); }
+}
+
+/** The part of the install that holds `update/lock`, until the old service ended. @param {Ctx} c @param {string} from @param {boolean} before @param {() => void} release */
+async function installHere(c, from, before, release) {
   // A screen that runs holds the old program in memory and would show the new page with old data.
   const shown = await c.stopScreen();
   let type = '';
@@ -262,6 +273,7 @@ export async function install({ from, ...o }) {
     return r.ok;
   });
   if (before) foreman(['service', 'uninstall'], () => ''); // a service that runs would keep the old program
+  release();
   foreman(['service', 'install'], (t) => t.split('\n').filter((l) => l !== LINGER).join('\n'));
   await offerLinger(c);
   const screen = hasScreen(c.env, c.platform);
@@ -283,13 +295,6 @@ ${show}To remove Foreman later, run: ${type} uninstall`);
   return { app: c.app, command: type };
 }
 
-/** Ask one thing of another Foreman home. It makes no folder. @template T @param {string} dir @param {() => T} fn @param {T} none */
-function inHome(dir, fn, none) {
-  if (!fs.existsSync(dir)) return none;
-  const was = process.env.FOREMAN_HOME;
-  process.env.FOREMAN_HOME = dir;
-  try { return fn(); } finally { if (was === undefined) delete process.env.FOREMAN_HOME; else process.env.FOREMAN_HOME = was; }
-}
 const realOr = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
 const tokens = () => [connectionFile(), runnerFile()].filter(taken).length;
 
@@ -309,12 +314,18 @@ export async function uninstall(o = {}) {
   const others = [...new Set([unit, path.join(c.home, '.metorite', 'foreman')].filter((d) => d !== null).map(realOr))].filter((d) => d !== realOr(state));
   const working = () => [state, ...others].find((d) => inHome(d, runningCount, 0) > 0);
   const where = (d) => (d === state ? '' : ` They are of the Foreman home "${d}", so set FOREMAN_HOME to it first.`);
-  let busy = working();
+  const busy = working();
   if (busy) throw new Error(`Agents still work on this machine, so Foreman removed nothing. Wait for them, or run foreman stop --all. Then run this command again.${where(busy)}`);
   if (unit && realOr(unit) !== realOr(state)) throw new Error(`The service uses the Foreman home "${unit}", and this terminal uses "${state}". Foreman removed nothing. Set FOREMAN_HOME to "${unit}", then run this command again.`);
   if (serviceStatus(o).other) throw new Error('Close the other "foreman watch" of this machine, then run this command again. Foreman removed nothing.');
+  const release = fs.existsSync(c.base) ? await takeFolders(c.base, 'removed nothing', c.lockMs) : () => {};
+  try { return await uninstallHere(c, o, { state, others, working, where }); } finally { release(); }
+}
+
+/** The part of the uninstall that holds `update/lock`, so no job starts in it. @param {Ctx} c @param {any} o @param {{state:string,others:string[],working:()=>string|undefined,where:(d:string)=>string}} h */
+async function uninstallHere(c, o, { state, others, working, where }) {
   const service = uninstallService(o).there;
-  busy = working();
+  const busy = working();
   if (busy) throw new Error(`An agent started a moment ago, so Foreman removed only the service. Wait for the agent, or run foreman stop --all. Then run this command again.${where(busy)}`);
   const screenStays = await c.stopScreen() === null;
   const desktop = /** @type {any} */ ({ platform: c.platform, home: c.home, env: c.env });
@@ -327,7 +338,8 @@ export async function uninstall(o = {}) {
   for (const f of c.commands) if (ours(f)) drop(f);
   const program = fs.existsSync(c.app);
   const elsewhere = path.resolve(c.program) !== realOr(c.app);
-  for (const d of [path.join(c.base, 'update'), `${c.app}.new`, `${c.app}.old`, c.app]) drop(d);
+  const gone = fs.existsSync(c.base) ? fs.readdirSync(c.base).filter((n) => /^app\.gone-/.test(n)).map((n) => path.join(c.base, n)) : [];
+  for (const d of [...gone, `${c.app}.bad`, `${c.app}.new`, `${c.app}.old`, c.app, path.join(c.base, 'update')]) drop(d);
   for (const d of [path.join(c.base, 'bin'), c.base]) { try { fs.rmdirSync(d); } catch { /* it holds something else, or it is gone */ } }
   return { removed: { service, entries, tokens: had, program }, copies: kept, state, screenStays, tokensLeftIn: others.filter((d) => inHome(d, tokens, 0) > 0), program: elsewhere ? c.program : null };
 }

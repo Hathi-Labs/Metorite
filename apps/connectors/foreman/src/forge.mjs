@@ -185,7 +185,7 @@ const journalCount = () => fs.readdirSync(journalDir()).length;
  *   sleep:(ms:number,signal?:AbortSignal,changed?:()=>boolean)=>Promise<void>,say:(t:string)=>void,sys:any,
  *   accounts?:(()=>Promise<any[]|null>|any[]|null)|null,accountsTimeoutMs?:number,
  *   org:string|null,readFolders:(()=>Folder[])|null,readAgents:(()=>AgentRow[])|null,agentsAt:number,
- *   reader:()=>any,mayStart:()=>boolean,signedIn:()=>boolean,mayUpdate:(agent:string)=>boolean,changed:()=>boolean,holds?:()=>boolean,started:{run:string,task:string,job:string}[],untold?:boolean,able?:boolean,
+ *   reader:()=>any,mayStart:()=>boolean,signedIn:()=>boolean,mayUpdate:(agent:string)=>boolean,changed:()=>boolean,holds?:()=>boolean,answered:(word:string)=>void,started:{run:string,task:string,job:string}[],untold?:boolean,able?:boolean,
  *   fails:number,revoked:number,saidFull?:boolean,admin?:{admin:boolean,cause:string|null}|null,notes:import('./cliorder.mjs').Notes}} Foreman
  */
 
@@ -242,9 +242,10 @@ const goodFolders = (list) => list.filter((x) => LABEL_OK(x.label) && uuid(x.pro
  * one organization never gets the jobs of another one. `reader` gives a reader for
  * the first token of this machine, because the runner token reads nothing. `mayUpdate`
  * is the consent for an update of one CLI (§20.6), and without it no update runs.
+ * `answered` gets the word of each sync before an order of it (§21.5 U23): `good`, or a word of `trialWord`.
  * @param {{machine:string,folders:Folder[],agents?:AgentRow[],instance?:string,syncer?:Foreman['syncer'],token?:()=>string,
  *   now?:()=>number,random?:()=>number,accounts?:Foreman['accounts'],accountsTimeoutMs?:number,sleep?:Foreman['sleep'],say?:(t:string)=>void,sys?:any,
- *   org?:string,readFolders?:()=>Folder[],readAgents?:()=>AgentRow[],reader?:()=>any,mayStart?:()=>boolean,signedIn?:()=>boolean,mayUpdate?:(agent:string)=>boolean,changed?:()=>boolean}} o
+ *   org?:string,readFolders?:()=>Folder[],readAgents?:()=>AgentRow[],reader?:()=>any,mayStart?:()=>boolean,signedIn?:()=>boolean,mayUpdate?:(agent:string)=>boolean,changed?:()=>boolean,answered?:(word:string)=>void}} o
  * @returns {Foreman}
  */
 export function newForeman(o) {
@@ -256,7 +257,7 @@ export function newForeman(o) {
   return {
     instance, machine: o.machine, folders, agents: o.agents ?? (readAgents ? readAgents() : []),
     org: o.org ?? null, readFolders: o.readFolders ?? null, readAgents, agentsAt: (o.now ?? Date.now)(),
-    reader: o.reader ?? (() => createReader(loadToken())), mayStart: o.mayStart ?? (() => true), signedIn: o.signedIn ?? (() => true), mayUpdate: o.mayUpdate ?? (() => false), changed: o.changed ?? (() => false), started: [],
+    reader: o.reader ?? (() => createReader(loadToken())), mayStart: o.mayStart ?? (() => true), signedIn: o.signedIn ?? (() => true), mayUpdate: o.mayUpdate ?? (() => false), changed: o.changed ?? (() => false), answered: o.answered ?? (() => {}), started: [],
     syncer: o.syncer ?? createSyncer, token: o.token ?? (() => loadToken()), now: o.now ?? Date.now, random: o.random ?? Math.random,
     sleep: o.sleep ?? pause, say: o.say ?? ((t) => { log(t); }), sys: o.sys ?? {}, accounts: o.accounts === undefined ? reportedAccounts : o.accounts, accountsTimeoutMs: o.accountsTimeoutMs ?? ACCOUNTS_TIMEOUT_MS, fails: 0, revoked: 0, saidFull: false, notes: newNotes(),
   };
@@ -471,6 +472,7 @@ export async function handleStart(f, order) {
     job = startJob({ agent: order.agent, folder: place.folder, job: prompt, name: `forge-${sid.slice(0, 8)}`, task: facts.taskId ?? undefined, mcp: mcpConfig(), politeMs: politeStopMs(), ...(title ? { background: true, title } : {}) });
     if (title) rememberRun(job.id, { run: /** @type {string} */ (facts.runId), task: /** @type {string} */ (facts.taskId), title, org: f.org, order: sid });
   } catch (e) {
+    if (/** @type {any} */ (e)?.code === 'updating') return hold('a new Foreman is being put in its place'); // §21.5 U19: no process started
     save({ ...entry, ...facts, state: 'ended', result: 'failed', endedAt: new Date(f.now()).toISOString() });
     f.say(`Start ${sid} did not start. ${String(e && /** @type {any} */ (e).message).split('\n')[0]}`);
     return 'failed';
@@ -546,6 +548,15 @@ export function handleUpdate(f, order) {
   return 'started';
 }
 
+/**
+ * An error in one word, for the proof of a new version (§21.5 U23). The code that throws says `trial` when the cause is
+ * outside the version: `changed` for the sign-in, `token` for one that did not open, `held` for another loop.
+ * @param {any} e
+ */
+export const trialWord = (e) => (e instanceof MetoriteError ? (e.kind === 'notyet' ? 'down' : e.kind) : e?.trial ?? 'local');
+/** An error whose cause is outside this program. @param {any} e @param {'changed'|'token'|'held'} trial */
+export const outside = (e, trial) => Object.assign(e, { trial });
+
 /** The wait after a failure, in milliseconds. @param {Foreman} f @param {any} e */
 export function backoffMs(f, e) {
   const limit = Math.min(MAX_WAIT_S, MIN_WAIT_S * 2 ** Math.min(Math.max(0, f.fails - 1), 10));
@@ -589,6 +600,7 @@ export async function cycle(f) {
   try {
     answer = await f.syncer(f.token()).sync(body);
   } catch (e) {
+    f.answered(trialWord(e));
     f.fails += 1;
     if (e instanceof MetoriteError && e.kind === 'revoked') {
       f.revoked += 1;
@@ -603,6 +615,7 @@ export async function cycle(f) {
     f.say(e instanceof MetoriteError ? e.message : `Foreman could not sync. ${String(e && /** @type {any} */ (e).message).split('\n')[0]}`);
     return { waitMs: backoffMs(f, e), error: e instanceof MetoriteError ? e.kind : 'local', acted: 0, stopped: 0 };
   }
+  f.answered('good'); // before an order of this answer
   f.fails = 0;
   f.revoked = 0;
   // Metorite has each result of this report now.
@@ -746,14 +759,15 @@ function takeLock(f) {
       try { if (Date.now() - fs.statSync(take).mtimeMs > 60000) fs.unlinkSync(take); } catch { /* gone */ }
     }
   }
-  throw new Error(LOCK_HELD);
+  throw outside(new Error(LOCK_HELD), 'held');
 }
 
 /**
  * The loop. It ends only when `signal` aborts. Each wait is at least 2 seconds.
  * A second loop on the same machine ends at once (the lock).
  * `once` does one sync and ends, with one or two more when an order got a refusal. `onCycle` gets the result of each sync.
- * @param {Foreman} f @param {{signal?:AbortSignal,once?:boolean,onCycle?:(r:{waitMs:number,error?:string,latest?:unknown})=>void}} [o]
+ * `before` runs between two syncs, and true ends the loop (§21.5 U19 and U21).
+ * @param {Foreman} f @param {{signal?:AbortSignal,once?:boolean,before?:()=>Promise<boolean>,onCycle?:(r:{waitMs:number,error?:string,latest?:unknown})=>void}} [o]
  */
 export async function runForeman(f, o = {}) {
   const lock = takeLoopLock(f);
@@ -763,9 +777,9 @@ export async function runForeman(f, o = {}) {
 }
 
 /**
- * Returns `aborted`, `once`, or `lock_lost` when another Foreman took the lock.
- * @param {Foreman} f @param {{signal?:AbortSignal,once?:boolean,onCycle?:(r:{waitMs:number,error?:string,latest?:unknown})=>void}} o @param {{touch:()=>boolean}} lock
- * @returns {Promise<'aborted'|'once'|'lock_lost'>}
+ * Returns `aborted`, `once`, `ended` when `before` says so, or `lock_lost` when another Foreman took the lock.
+ * @param {Foreman} f @param {{signal?:AbortSignal,once?:boolean,before?:()=>Promise<boolean>,onCycle?:(r:{waitMs:number,error?:string,latest?:unknown})=>void}} o @param {{touch:()=>boolean}} lock
+ * @returns {Promise<'aborted'|'once'|'ended'|'lock_lost'>}
  */
 async function loop(f, o, lock) {
   let ours = true;
@@ -773,11 +787,13 @@ async function loop(f, o, lock) {
   f.holds = () => { ours = ours && lock.touch(); return ours; };
   while (!o.signal?.aborted) {
     if (!ours || !lock.touch()) { f.say(LOCK_LOST); return 'lock_lost'; }
+    if (await o.before?.()) return 'ended';
     /** @type {{waitMs:number,error?:string,latest?:unknown}} */
     let r;
     try {
       r = await cycle(f);
     } catch (e) {
+      f.answered(trialWord(e));
       f.fails += 1;
       f.say(`Foreman could not use a file of its home folder. ${String(e && /** @type {any} */ (e).code || '')}`);
       r = { waitMs: backoffMs(f, e), error: 'local' };

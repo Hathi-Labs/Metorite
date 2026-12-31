@@ -2,7 +2,7 @@
 /**
  * The look for a new Foreman, and its download to `app.new` (APP-4c-1, metorite_forge.md §21.5, U12 to U18).
  *
- * It swaps nothing. The key list ships empty, so a real run makes no request and writes no file. The rules are in
+ * It swaps nothing: swap.mjs does. The key list ships empty, so a real run makes no request and writes no file. The rules are in
  * check.mjs, the state is in state.mjs, and the one network call is in metorite.mjs. Nothing here has a default for the
  * base folder. The watcher of the installed service alone calls `getUpdate`, beside its sync.
  */
@@ -16,6 +16,7 @@ import { isServiceWatcher } from '../service.mjs';
 import { fromNpm, installedBase, renameOver, settings, testOn, writeFileAtomic } from '../store.mjs';
 import { UpdateRefused, checkFiles, checkUpdate, compareVersions, readKeys } from './check.mjs';
 import { UPDATE_KEYS } from './keys.mjs';
+import { lockUpdate } from './lock.mjs';
 import { GAP_MS, due, places, readState, saveState, waitMs } from './state.mjs';
 
 /** @typedef {import('./check.mjs').Offer} Offer */
@@ -177,6 +178,7 @@ export async function getUpdate(o) {
   const save = (/** @type {Partial<State>} */ change) => saveState(base, fresh(), change);
   const nothing = (/** @type {string} */ why, /** @type {string} */ version = '') => { save({ failures: 0, nextTry: null }); return { result: /** @type {const} */ ('nothing'), why, ...(version ? { version } : {}) }; };
   /** @type {string|null} */ let dir = null;
+  /** @type {(() => void)|null} */ let release = null;
   try {
     save({ lastLook: now(), lastHint: hint ?? may.state.lastHint, failures, nextTry: now() + waitMs(failures) });
     const manifest = await readUpdate('updatefile', end);
@@ -195,21 +197,40 @@ export async function getUpdate(o) {
     checkFiles(mine, got);
     const { why } = check(fresh()); // the version can be refused by now
     if (why !== null) return nothing(why, offer.version);
+    // All the bytes are here, so no request runs while this holds the lock. A held lock holds each start of a job.
+    release = lockUpdate(base);
+    if (!release) throw Object.assign(new Error('locked'), { code: 'locked' });
     dir = build(at, got, mine);
     save({ phase: 'none' }); // from here to the end, `app.new` and the saved update file can differ
     writeFileAtomic(at.manifest, manifest);
     writeFileAtomic(at.signature, signature);
-    // The installer also writes `app.new`, and nothing stops the two from meeting here. The lock is a part of APP-4c-2.
     drop(at.next);
     renameOver(dir, at.next);
-    save({ phase: 'ready', failures: 0, nextTry: null });
+    save({ phase: 'ready', failures: 0, nextTry: null, waits: fresh().waits ?? now() });
     return { result: 'ready', version: offer.version };
   } catch (e) {
     // The wait counts from the end of the look, and not from its start.
     try { if (e === STOPPED) throw e; if (tooOld(e)) return nothing(/** @type {UpdateRefused} */ (e).reason); save({ nextTry: now() + waitMs(failures) }); } catch (x) { if (x === STOPPED) return { result: 'off' }; }
     const x = /** @type {any} */ (e);
     return { result: 'failed', why: String(x.reason ?? x.kind ?? x.code ?? 'local') };
-  } finally { if (dir) drop(dir); }
+  } finally { if (dir) drop(dir); release?.(); }
+}
+
+/**
+ * The version of `app.new` when it may take the place of `app` now, or null (U20). It checks the saved signature, the
+ * present floor and refused versions, and each file again. An older one is no fault of its version, so nothing refuses it.
+ * @param {Look} o @returns {string|null}
+ */
+export function readyVersion(o) {
+  const { base, current = FOREMAN_VERSION, platform = `${process.platform}-${process.arch}`, node = process.versions.node } = o;
+  const at = places(base);
+  const may = updatesOn(o);
+  if (may?.state.phase !== 'ready') return null;
+  try {
+    const offer = checkUpdate(fs.readFileSync(at.manifest), fs.readFileSync(at.signature), { keys: may.keys, current, floor: may.state.floor, refused: may.state.refused, platform, node });
+    const mine = offer.why === null ? offerFor(offer, platform, there(path.join(at.app, APP_FILE))) : null;
+    return mine && whole(at.next, at.app, mine) ? offer.version : null;
+  } catch { return null; }
 }
 
 /**

@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { writeJson } from '../store.mjs';
 import { compareVersions } from './check.mjs';
+import { nextWait, there } from './guard.mjs';
 
 const MIN = 60 * 1000;
 /** Two looks are at least this far apart. It is also the first wait after a failed look. */
@@ -19,7 +20,11 @@ export const DAY_MS = 24 * 60 * MIN;
  * `floor` is the highest version that this machine verified, and `date` is the newest date. `refused` holds each version
  * that came back to the old one. `ready` says that `app.new` holds a checked program. `failures` counts the failed
  * looks in a row, at any step. `nextTry` is null when the last look was good. All times are in milliseconds.
- * @typedef {{v:1,floor:string|null,date:string|null,refused:string[],phase:'none'|'ready'|'trial',lastLook:number|null,lastHint:string|null,failures:number,nextTry:number|null}} State
+ * `waits` is the time since when a ready program waits for a quiet moment. `returns` counts the returns of one version
+ * that did not refuse it. `trial` is the last trial, also after its end. `count` and `screen` are the work that the
+ * watcher does after it. `by` is the old watcher, and `launcher` its parent on Windows: a process id and a start time.
+ * @typedef {{id:string,version:string,from:string,by:string,launcher:string|null,service:string,outcome:null|'proven'|'back'|'stays'|'closed',why?:string,refuse?:boolean,count?:boolean,screen?:boolean,hung?:string|null}} Trial
+ * @typedef {{v:1,floor:string|null,date:string|null,refused:string[],phase:'none'|'ready'|'trial',lastLook:number|null,lastHint:string|null,failures:number,nextTry:number|null,waits?:number|null,returns?:{version:string,n:number}|null,trial?:Trial|null}} State
  */
 
 /** @type {State} */
@@ -29,7 +34,7 @@ const FIRST = { v: 1, floor: null, date: null, refused: [], phase: 'none', lastL
 export function places(base) {
   if (typeof base !== 'string' || !path.isAbsolute(base)) throw new Error('An update of Foreman needs the folder that holds its program.');
   const dir = path.join(base, 'update');
-  return { app: path.join(base, 'app'), next: path.join(base, 'app.new'), dir, state: path.join(dir, 'state.json'), manifest: path.join(dir, 'update.json'), signature: path.join(dir, 'update.json.sig') };
+  return { app: path.join(base, 'app'), next: path.join(base, 'app.new'), old: path.join(base, 'app.old'), dir, lock: path.join(dir, 'lock'), guard: path.join(dir, 'guard'), proof: path.join(dir, 'proof.json'), state: path.join(dir, 'state.json'), manifest: path.join(dir, 'update.json'), signature: path.join(dir, 'update.json.sig') };
 }
 
 /** @param {unknown} v */
@@ -64,7 +69,22 @@ export function saveState(base, was, change) {
 }
 
 /** The wait before the next try: 10 minutes, then two times as long at each failure, to 24 hours at most. @param {number} failures */
-export const waitMs = (failures) => Math.min(DAY_MS, GAP_MS * 2 ** Math.min(Math.max(0, failures - 1), 10));
+export const waitMs = nextWait;
+
+/** One more version that this machine never takes. @param {State} s @param {string} version */
+export const refusedWith = (s, version) => [...new Set([...s.refused, version])];
+
+/**
+ * Close a trial that no guard ends any more. A saved outcome decides. With none, the version is not refused. U18 gives
+ * the next try. The caller holds `update/lock`. @param {string} base @param {State} s @param {number} [now]
+ */
+export function closeTrial(base, s, now = Date.now()) {
+  const t = s.trial ?? null;
+  return saveState(base, s, {
+    phase: t?.outcome || !there(places(base).next) ? 'none' : 'ready', failures: s.failures + 1, nextTry: now + waitMs(s.failures + 1),
+    ...(t?.outcome === 'back' && t.refuse ? { refused: refusedWith(s, t.version) } : {}), trial: t && { ...t, outcome: t.outcome ?? 'closed' },
+  });
+}
 
 /**
  * Is it time to look? `hint` is a version above our own, or null. A time that a wrong clock wrote does not count for more
