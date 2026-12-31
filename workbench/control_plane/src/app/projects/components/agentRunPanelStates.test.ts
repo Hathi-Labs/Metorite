@@ -224,9 +224,11 @@ describe("an agent that stopped, on its task (FORGE-10d)", () => {
     });
     const html = await openCard();
     expect(html).toContain("Claude Code");
-    expect(html).not.toContain("works on it");
+    expect(html).not.toMatch(/works on it|To see it live/);
     answer();
-    expect(await openCard()).toContain("Claude Code works on it");
+    const known = await openCard();
+    expect(known).toContain("Claude Code works on it");
+    expect(known).toContain("To see it live, open Claude Code on VJ PC.");
   });
 
   it("shows an agent that works as before", async () => {
@@ -609,6 +611,36 @@ describe("the new agent waits for the silent machine (FORGE-4c-2)", () => {
     starting().onTryAgain();
     expect(await openCard()).toContain("Could not read your saved answer, so nothing changed. Try again.");
     expect(sent).toEqual([]);
+  });
+});
+
+describe("a request that waits until the member opens the program", () => {
+  const waiting = (over: Row = {}) => {
+    hooks.slots = [];
+    Object.assign(world, { connections: TWO, silent: [], run: theRun({
+      status: "created", state: "queued", connection_id: "editor", last_agent_activity_at: null, may_end: true, ...over,
+    }) });
+    return openCard();
+  };
+
+  // Mutation caught: the card loses the prompt that starts the request.
+  it("shows the prompt to copy to the member of the run only", async () => {
+    const html = await waiting({ agent_has_it: false });
+    expect(html).toContain("Not started yet. Open Claude Code on Ingenuity to start it.");
+    expect(html).toContain("data-agent-copy-prompt");
+    expect(html).toMatch(/>Cancel</);
+    expect(await waiting({ member_email: "ben@x.test" })).not.toContain("data-agent-copy-prompt");
+  });
+
+  // Mutations caught: the card says "Not started yet" and offers a Cancel that the server refuses.
+  it("says that an agent has it, with Release as the way out", async () => {
+    const html = await waiting({ agent_has_it: true });
+    expect(html).toContain('data-agent-block="taken"');
+    expect(html).toContain("An agent has this task. Its first message is not here yet. To end it, open Details and press Release.");
+    expect(html).not.toMatch(/Not started yet|data-agent-copy-prompt|>Cancel<|>Try again<|>Change</);
+    expect(elementOf((el) => "data-agent-release" in el.props, tree)?.props.disabled).toBe(false);
+    // Mutation caught: a person reads about a Release that the card does not give them.
+    expect(await waiting({ agent_has_it: true, may_end: false })).not.toMatch(/press Release/);
   });
 });
 

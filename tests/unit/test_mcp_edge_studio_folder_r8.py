@@ -31,6 +31,9 @@ is not a pass.
 6. With the flag off for the org, each of the four routes answers 404.
 7. Fix round 1: a check and a push agree on the code right, and a stored
    file that a newer rule refuses does not block a save of ``app.json``.
+8. STU-CAP-4 (task 7368): a check and a push over the size limit name the
+   size, the limit and the largest file, and write nothing. A hidden
+   character names its file and line.
 """
 
 from __future__ import annotations
@@ -381,3 +384,40 @@ def test_r8_a_stored_file_that_a_newer_rule_refuses_does_not_block_a_manifest_sa
     assert _manifest_of(world, pid)["name"] == "Visits renamed"
     assert _is_http(filed, 422)
     assert _stored(world, pid)[0] == old
+
+
+# ── 8. A refusal says why (STU-CAP-4, task 7368) ───────────────────────────
+
+
+def test_r8_a_folder_over_the_limit_says_why_and_writes_nothing(world) -> None:  # noqa: F811
+    """Mutation: let ``FilesLimitExceeded`` escape ``_join_checked`` -> the check is a 422."""
+    ana = _user("ana", world.a)
+    big = {"pages/map/index.tsx": SCREEN, "pages/map/data.ts": "\n" * (store.MAX_FILES_BYTES // 2)}
+    bom = {"pages/map/index.tsx": SCREEN, "pages/map/csv.ts": "const a = 1\n// \ufeff\n"}
+
+    async def go() -> Any:
+        pid = await _create(ana)
+        base = (await _get_tree(ana, pid))["tree_sha"]
+        before = _revisions(world, pid)
+        apps = _apps_of(world, ana.email)
+        return (pid, before, apps, await _check(ana, pid, big),
+                await _check_folder(ana, {**_app(_new_id()), **big}),
+                await _put_tree(ana, pid, base, big),
+                await _make(ana, "Too big", {**_app(_new_id()), **big}),
+                await _check(ana, pid, bom))
+
+    pid, before, apps, checked, whole, pushed, made, hidden = _run(world, go)
+    for found in (checked, whole):
+        assert not isinstance(found, HTTPException), found.detail
+        assert found["ok"] is False and len(found["problems"]) == 1
+        assert found["problems"][0]["code"] == "limit_exceeded"
+    for refused in (pushed, made):
+        assert _is_http(refused, 422) and refused.detail["code"] == "limit_exceeded"
+        assert refused.detail["limit"] == checked["problems"][0]["limit"]
+        assert refused.detail["limit"]["bytes"] > store.MAX_FILES_BYTES
+        assert refused.detail["limit"]["largest"][0]["file"] == "pages/map/data.ts"
+    [problem] = hidden["problems"]
+    assert (problem["file"], problem["line"]) == ("pages/map/csv.ts", 2)
+    assert _revisions(world, pid) == before
+    assert _stored(world, pid) == (None, None)
+    assert _apps_of(world, ana.email) == apps
