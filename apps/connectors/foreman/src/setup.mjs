@@ -92,7 +92,7 @@ function place(c, from) {
   drop(next);
   fs.cpSync(from, next, { recursive: true });
   // An app that still runs can hold the folder of before, so that one gets a name of its own (§21.5 U20).
-  if (fs.existsSync(c.app)) { aside(old, c.base, 5000); fs.renameSync(c.app, old); }
+  if (fs.existsSync(c.app)) { try { drop(old); } catch { aside(old, c.base, 5000); } fs.renameSync(c.app, old); }
   try { fs.renameSync(next, c.app); } catch (e) { if (fs.existsSync(old)) fs.renameSync(old, c.app); throw e; }
   try { drop(old); } catch { /* a program still uses it: the watcher deletes it later */ }
 }

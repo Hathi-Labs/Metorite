@@ -169,7 +169,7 @@ function serviceProcess(service, launcher) {
 export async function guard(base, home, service, limitMs) {
   const at = (/** @type {string} */ n) => path.join(base, n);
   const [app, old, bad, state, proofFile] = [at('app'), at('app.old'), at('app.bad'), at('update/state.json'), at('update/proof.json')];
-  const second = limitMs / PARTS.trial;
+  const second = limitMs / 1000 / PARTS.trial; // 1 for the usual limit
   const log = (/** @type {string} */ text) => { try { fs.appendFileSync(path.join(home, 'forge', 'forge.log'), `${new Date().toISOString()} ${text}\n`, { mode: 0o600 }); } catch { /* disk */ } };
   const id = json(state)?.trial?.id;
   const start = ownStart();
