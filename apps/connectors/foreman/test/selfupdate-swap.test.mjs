@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { newToken } from './forge-helpers.mjs';
 import { WIN, alive, filesBelow, installFake, sleep, until } from './helpers.mjs';
 import { ROUTES, saveConnection, saveRunner } from '../src/connection.mjs';
-import { decide, guard, held, match, nextWait, PARTS, startOf, takeLock, versionIn } from '../src/selfupdate/guard.mjs';
+import { decide, guard, held, match, nextSwap, nextWait, PARTS, startOf, takeLock, versionIn } from '../src/selfupdate/guard.mjs';
 import { guardLives, lockUpdate, takeFolders, updateMoves } from '../src/selfupdate/lock.mjs';
 import { places, readState, saveState, waitMs } from '../src/selfupdate/state.mjs';
 import { newSwap, works } from '../src/selfupdate/swap.mjs';
@@ -421,6 +421,8 @@ test('U23 the outcome table, row by row', () => {
   assert.deepEqual(decide({ ...off, proof: p(null) }), back('ended_early', true));
   assert.equal(decide({ ...off, clock: 179, proof: null }), null);
   for (const n of [0, 1, 2, 5, 9, 40]) assert.equal(nextWait(n), waitMs(n));
+  const swaps = { version: '0.2.0', n: 3, next: 0 };
+  assert.deepEqual([nextSwap({ swaps }, '0.2.0').n, nextSwap({ swaps }, '0.3.0').n, nextSwap({}, '0.2.0').n], [4, 1, 1], 'another version starts at one');
 });
 
 test('U23 each error has its word, and a cause outside the version says so where it is thrown', () => {
@@ -853,7 +855,9 @@ world('U19 the download waits for nobody: with a held lock it drops the bytes, a
     assert.deepEqual(await look(), { result: 'failed', why: 'locked' });
     assert.deepEqual([w.folders(), w.state().refused, w.state().failures], [['app 0.1.0'], [], 1]);
     other.child.stdin.end(); await other.ended; during.length = 0;
+    const swaps = { version: '0.2.0', n: 3, next: 5 }; w.save({ swaps });
     assert.deepEqual(await look(), { result: 'ready', version: '0.2.0' });
+    assert.deepEqual([w.state().failures, w.state().nextTry, w.state().swaps], [0, null, swaps], 'a good look keeps the wait of the swap (U20)');
     assert.deepEqual(during, [false, false, false], 'no request runs under the lock');
     assert.equal(fs.existsSync(w.at.lock), false);
     assert.ok(Date.now() - w.state().waits < 60000);
