@@ -394,9 +394,12 @@ that gets only the ladder lacks a part of this tenancy on the older tables.
 `tests/unit/tenancy_ladder_gap.json` lists each table and what it lacks. The fence
 `tests/unit/test_tenancy_ladder_parity_r8.py` builds both schemas and compares them.
 It refuses a new entry, so a new table must carry its key, its FORCE and its policy
-in its own migration. It also runs the whole-catalog check of
+in its own migration. It also refuses a policy that is not one of the three known
+forms, because one `USING (true)` policy opens a table to each tenant. It also runs the whole-catalog check of
 `test_tenant_coverage.py` in CI (task 609). It compares with this folder and not
-with production. The comparison with a production schema dump is the next slice.
+with production. It does not see a migration that turns row security off on a
+table of the list, because these files run after the ladder there and repair it.
+The comparison with a production schema dump is the next slice.
 
 **Before phase 1:** create the app role.
 ```sql

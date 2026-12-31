@@ -7,14 +7,21 @@ pass each other fence, and have no row security in production.
 
 This suite builds both schemas on a real Postgres and compares, for each tenant
 table, the tenancy that the catalog holds. ``tenancy_ladder_gap.json`` lists the
-tables that differ today. The list can only shrink:
+tables that differ today. The list can only shrink, and a table that a migration
+after 899 creates can never enter it:
 
 * A new entry, or one more aspect on an old entry, is red. Put the column, the
   NOT NULL, the foreign key, the index, FORCE and the policy in the migration.
 * An entry that no longer differs is red too, until you delete it.
 
-⚠️ This is the REPO's model of production, not production. A comparison with a
-schema dump of production is the next slice of task 608.
+A policy that the ladder adds is on both sides, so a comparison cannot see it.
+Postgres ORs permissive policies, and one ``USING (true)`` opens the table to
+each tenant. So each policy must also have one of the three known forms.
+
+⚠️ Two limits. This is the REPO's model of production, not production. And
+``generated/04`` runs after the ladder here, so it repairs a migration that turns
+row security OFF on a table of the baseline. Production does not get that repair.
+A comparison with a schema dump of production is the next slice of task 608.
 
 The suite compares by meaning. It ignores the names of constraints, indexes and
 policies, because ``generated/03`` puts a second one on some tables.
@@ -29,6 +36,7 @@ not a pass (R8).
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -40,10 +48,13 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection, Engine, make_url
 from sqlalchemy.pool import NullPool
 
+from tests.unit._definer_lookups import ALL_POLICY_TABLES
+from tests.unit._definer_lookups import ROLE as DEFINER
 from tests.unit._tenant_ladder import (
     HARNESS_POLICY,
     apply_ladder,
     create_scratch_db,
+    ladder,
     owner_parity,
 )
 from tests.unit.test_h3_rls_promotion_rehearsal import (
@@ -59,6 +70,16 @@ _BASELINE = Path(__file__).with_name("tenancy_ladder_gap.json")
 #: The aspects in the baseline on 2026-12-31. Lower it when you repair a table.
 #: Never raise it: a migration of an older branch must bring its own tenancy.
 _MOST = 862
+#: The newest migration when the baseline was made. No later table may enter it.
+_LAST_OLD = 899
+
+#: The one form of a tenant policy, for USING and for WITH CHECK.
+_TENANT = "(organization_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)"
+_POLICIES_SQL = """
+SELECT tablename, policyname, permissive, cmd, roles::text AS roles, qual, with_check
+  FROM pg_catalog.pg_policies
+ WHERE schemaname = 'public' AND policyname <> :harness
+"""
 
 #: One row for each ordinary table of ``public``, with its tenancy. A table with
 #: no ``organization_id`` has NULL for each column aspect.
@@ -122,6 +143,24 @@ def _baseline() -> dict[str, list[str]]:
     return json.loads(_BASELINE.read_text(encoding="utf-8"))
 
 
+def _unknown_policies(conn: Connection) -> list[tuple[str, str]]:
+    """The policies that are not the tenant form, the read of the definer role on
+    a table of ``_definer_lookups``, or the read of an OPEN_READ table."""
+    open_read = _generator().OPEN_READ
+    out = []
+    for r in conn.execute(text(_POLICIES_SQL), {"harness": HARNESS_POLICY}).mappings():
+        table = r["tablename"]
+        form = (r["permissive"], r["cmd"], r["roles"], r["qual"], r["with_check"])
+        known = [("PERMISSIVE", "ALL", "{public}", _TENANT, _TENANT)]
+        if table in ALL_POLICY_TABLES:
+            known.append(("PERMISSIVE", "SELECT", f"{{{DEFINER}}}", "true", None))
+        if table in open_read:
+            known.append(("PERMISSIVE", "SELECT", "{public}", "true", None))
+        if form not in known:
+            out.append((table, r["policyname"]))
+    return sorted(out)
+
+
 def _drop(conn: Connection, database: str) -> None:
     conn.execute(text(_TERMINATE_SQL), {"d": database})
     conn.execute(text(f'DROP DATABASE IF EXISTS "{database}"'))
@@ -162,6 +201,24 @@ def test_the_baseline_only_shrinks() -> None:
     assert size == _MOST, f"the baseline holds {size} aspects. Set _MOST only lower, never higher."
 
 
+def _created_later(baseline) -> list[str]:
+    created = re.compile(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?\"?(\w+)", re.I)
+    late = {
+        name.lower()
+        for path in map(Path, ladder())
+        if int(path.name.split("_")[0]) > _LAST_OLD
+        for name in created.findall(path.read_text(encoding="utf-8"))
+    }
+    return sorted(late & set(baseline))
+
+
+def test_no_new_table_enters_the_baseline(monkeypatch) -> None:
+    assert _created_later(_baseline()) == []
+    # The fence goes red: with an older limit, tables of the list count as new.
+    monkeypatch.setitem(globals(), "_LAST_OLD", 1)
+    assert "pm_tasks" in _created_later(_baseline())
+
+
 @_DB_GATE
 def test_r8_the_two_schemas_hold_the_same_tables(schemas) -> None:
     ladder, promoted = schemas
@@ -182,7 +239,7 @@ def test_r8_the_ladder_gap_equals_the_baseline(schemas) -> None:
         "production does not get it. Put it in your migration. Do not add to "
         "tenancy_ladder_gap.json."
     )
-    assert not repaired, f"{repaired} no longer differ. Delete them from tenancy_ladder_gap.json."
+    assert not repaired, f"{repaired} no longer differ. Delete them from tenancy_ladder_gap.json, and lower _MOST."
 
 
 @_DB_GATE
@@ -192,6 +249,18 @@ def test_r8_each_table_of_the_promoted_schema_has_its_tenancy(schemas) -> None:
         rows = conn.execute(text(LIVE_CATALOG_SQL), {"harness": HARNESS_POLICY}).mappings().all()
     assert len(rows) > 300
     assert missing_tenancy(rows) == []
+
+
+@_DB_GATE
+def test_r8_each_policy_has_a_known_form(schemas) -> None:
+    for engine in schemas:
+        with engine.connect() as conn:
+            unknown = _unknown_policies(conn)
+        assert not unknown, (
+            f"{unknown}: a permissive policy opens the table for each row that it "
+            "passes, beside the tenant policy. Use the tenant form of "
+            "scripts/gen_tenant_migration.py."
+        )
 
 
 # ── The fence goes red ──────────────────────────────────────────────────────
@@ -255,6 +324,17 @@ def test_r8_a_repaired_table_must_leave_the_baseline(schemas) -> None:
     with promoted.connect() as conn:
         new, repaired = _verdict(_gap(left, _tenancy(conn)), _baseline())
     assert (new, repaired) == ([], [(table, "force_rls")])
+
+
+@_DB_GATE
+@pytest.mark.parametrize("table", [_NEW, "pm_tasks", "email_accounts"],
+                         ids=["new table", "baseline table", "table with a definer read"])
+def test_r8_a_second_open_policy_is_red(schemas, table) -> None:
+    sql = (_table() if table == _NEW else "") + (
+        f"CREATE POLICY extra_read ON {table} FOR SELECT USING (true)"
+    )
+    for engine in schemas:
+        assert _probe(engine, sql, _unknown_policies) == [(table, "extra_read")]
 
 
 @_DB_GATE
