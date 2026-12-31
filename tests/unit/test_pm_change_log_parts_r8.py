@@ -274,6 +274,30 @@ async def test_1_the_rules_and_the_access_lists_write_a_row(live) -> None:
     assert (rows[6].before["body"], rows[6].labels["title"]) == ("Write short", "guidance")
 
 
+async def test_4_the_words_of_a_page_are_in_no_row(live) -> None:
+    """A rule can quote a page of a narrow space, and the log has other readers."""
+    pid = _mine(live, "Log5 quote")
+    page, _pin_id = _pin(live, pid)
+    seq = _last(live)
+    for state in ("active", "retired"):
+        key = str(uuid.uuid4())
+        _id(live, "INSERT INTO pm_agent_guidance (organization_id, project_id, kind, rule_key,"
+                  " body, written_by, proposed_by, level, state, quote, source_page_id,"
+                  " source_page_version) VALUES (CAST(:o AS uuid), CAST(:p AS uuid), 'rule',"
+                  " CAST(:k AS uuid), :b, 'x', 'x', 'soft', :s, 'Words of the page',"
+                  " CAST(:g AS uuid), 1) RETURNING id",
+            p=pid, k=key, b=f"An {state} rule", s=state, g=page)
+    rows = _rows(live, seq)
+    assert _what(rows) == [("guidance", "create", False)] * 2
+    assert {r.after["source_page_id"] for r in rows} == {page}
+    await _request(live, "DELETE", f"/projects/nodes/{pid}")
+    rows = _rows(live, seq)
+    assert "Words of the page" not in str(rows)
+    [project] = [r for r in rows if r.entity == "project"]
+    # A retired rule has its own row already.
+    assert [g["body"] for g in project.before["agent_guidance"]] == ["An active rule"]
+
+
 async def test_1_a_new_order_and_a_read_note_write_none(live) -> None:
     pid, _todo, [one, two] = _in_project(live, "Log5 quiet", "One", "Two")
     _field(live, pid, "quiet")

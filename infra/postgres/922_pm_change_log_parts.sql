@@ -55,7 +55,8 @@ SET LOCAL lock_timeout = '5s';
 -- ── 1. What the row of a project and of a task carries ─────────────────────
 -- The database removes these rows with their project or their task, and their own
 -- triggers then write nothing. A policy and a rule for agents keep each version as a row,
--- so the project carries the newest one of each. A removed pin has its own row in the log.
+-- so the project carries the newest one of each. A removed pin and a retired rule are not
+-- in it, because each has its own row in the log.
 
 CREATE OR REPLACE FUNCTION pm_change_log_project_parts(p_project uuid) RETURNS jsonb
 LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
@@ -105,6 +106,7 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
                      ORDER BY l.key, l.tier, l.version DESC) v), '[]'::jsonb),
         'agent_guidance', coalesce((
             SELECT jsonb_agg(to_jsonb(v) ORDER BY v.kind, v.rule_key)
+                       FILTER (WHERE v.state IS DISTINCT FROM 'retired')
               FROM (SELECT DISTINCT ON (d.kind, d.rule_key)
                            d.kind, d.rule_key, d.body, d.level, d.state, d.version, d.written_by
                       FROM pm_agent_guidance d WHERE d.project_id = p_project
@@ -241,9 +243,10 @@ LANGUAGE plpgsql SET search_path = public, pg_temp SET jit = off AS $fn$
 DECLARE
     -- §3.8a.6. A new order of the lanes changes only `position`. `note_read_at` says
     -- that somebody read a note, and `occurrences_made` counts the repeats. The row of
-    -- the next task shows a repeat.
+    -- the next task shows a repeat. ⚠️ `quote` holds the words of a page, and a page has
+    -- its own readers. A shared row must not keep them for a year.
     c_left    constant text[] := ARRAY[
-        'updated_at', 'position', 'note_read_at', 'occurrences_made'];
+        'updated_at', 'position', 'note_read_at', 'occurrences_made', 'quote'];
     v_actor   text := left(nullif(current_setting('app.actor', true), ''), 320);
     v_behalf  text := left(nullif(current_setting('app.on_behalf_of', true), ''), 320);
     v_stamp   text := left(nullif(current_setting('app.stamp', true), ''), 400);

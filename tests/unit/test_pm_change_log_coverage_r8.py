@@ -115,9 +115,9 @@ COLUMNS: dict[str, dict[str, set[str]]] = {
     },
     "pm_agent_guidance": {
         "saved": {"id", "organization_id", "project_id", "kind", "rule_key", "version", "body",
-                  "written_by", "written_at", "source_page_id", "source_page_version", "quote",
+                  "written_by", "written_at", "source_page_id", "source_page_version",
                   "level", "state", "proposed_by"},
-        "left": set(),
+        "left": {"quote"},
     },
 }
 
