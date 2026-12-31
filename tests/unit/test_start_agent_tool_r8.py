@@ -24,7 +24,9 @@ What a fake cannot prove, and this file does:
   a description gives a question;
 * a task that moved while the card was open gets no start;
 * the ``place`` of the real connections route (FORGE-W3) picks the machine, and
-  the sessions have the name that the server makes.
+  the sessions have the name that the server makes;
+* READY-1d (§21.8, Y12): with ``FORGE_READY_ORGS`` on, the chat says the sentence
+  and the step of the route, word for word, and it starts at a ready machine only.
 
 Run (a private pgvector database, one R8 suite at a time)::
 
@@ -50,10 +52,19 @@ Run (a private pgvector database, one R8 suite at a time)::
   ``test_r8_the_place_of_the_real_route_picks_the_machine``.
 * D8. ``agent_runs.py`` ``_name_sessions``: name the rows of each read.
   ``test_r8_the_sessions_are_the_open_ones_and_those_of_one_day``.
+* D9. ``agent_starts.py`` ``_why_not``: drop the step.
+  ``test_r8_the_chat_says_the_sentence_of_the_route``.
+* D10. ``agent_starts.py`` ``_Target.work``: return ``{}``. The same test, in the
+  case of the folder.
+* D11. ``agent_starts.py`` ``_moved``: return ``""``.
+  ``test_r8_a_machine_that_filled_up_while_the_card_was_open_gets_nothing``.
+* D12. ``client.py`` ``_next_step``: return None.
+  ``test_r8_the_refusal_of_the_press_has_the_words_of_the_list``.
 """
 
 from __future__ import annotations
 
+import json
 import types
 import uuid
 from types import SimpleNamespace
@@ -458,3 +469,190 @@ async def test_r8_the_session_of_another_member_stays(on, monkeypatch) -> None:
     assert "your own" in said and len(asked) == before
     (run,) = _runs_of(on, task)
     assert run.status == "created"
+
+
+# ── The ready places (READY-1d, §21.8) ──────────────────────────────────────
+
+
+def _cli(**over: Any) -> dict[str, Any]:
+    return {"agent": "custom:zz-9", "signed_in": "yes", "takes_tasks": True, **over}
+
+
+#: The report of a machine, by the code that the route then gives.
+REPORTS: dict[str, dict[str, Any]] = {
+    "offline": {"ago": "2 days"},
+    "foreman_old": {"agents": [{"agent": "claude", "signed_in": "yes"}]},
+    "no_folder": {"folders": []},
+    "agent_missing": {"agents": []},
+    "signed_out": {"agents": [_cli(signed_in="no")]},
+    "account": {"agents": [_cli(blocked="account")]},
+    "room": {"agents": [_cli(blocked="room")]},
+}
+
+
+@pytest.fixture
+def seats(on, monkeypatch):
+    """Two machines of the member that can start agents, with the rule of a ready
+    place on. ``w4-good`` is ready. A test gives ``w4-left`` its report."""
+    monkeypatch.setattr(get_settings(), "forge_orgs", "*")
+    monkeypatch.setattr(get_settings(), "forge_ready_orgs", "*")
+    ids: dict[str, str] = {}
+    with on.admin.begin() as c:
+        for name in ("w4-good", "w4-left"):
+            ids[name] = str(c.execute(text(
+                "INSERT INTO agent_connection (organization_id, member_email, client_id,"
+                " client_name, client_origin, scopes, include_personal, expires_at,"
+                " credential, last_used_at) VALUES (CAST(:o AS uuid), :m, :client, :name,"
+                " :origin, CAST(:s AS text[]), false, now() + interval '1 day', 'box',"
+                " now()) RETURNING id"),
+                {"o": on.org, "m": MEMBER, "client": agent_oauth.BOX_CLIENT_ID, "name": name,
+                 "origin": w.ORIGIN, "s": [agent_oauth.BOX_RUNNER]}).scalar())
+
+    def report(name: str, *, ago: str = "5 seconds", agents: Any = None,
+               folders: Any = None) -> None:
+        clis = [_cli()] if agents is None else agents
+        where = [{"label": "x", "project_id": on.team}] if folders is None else folders
+        with on.admin.begin() as c:
+            c.execute(text(
+                "INSERT INTO agent_box_health (organization_id, connection_id, member_email,"
+                " foreman_seen_at, agents, folders) VALUES (CAST(:o AS uuid), CAST(:c AS uuid),"
+                " :m, now() - CAST(:ago AS interval), CAST(:a AS jsonb), CAST(:f AS jsonb))"
+                " ON CONFLICT (organization_id, connection_id) DO UPDATE SET"
+                " foreman_seen_at = EXCLUDED.foreman_seen_at, agents = EXCLUDED.agents,"
+                " folders = EXCLUDED.folders"),
+                {"o": on.org, "c": ids[name], "m": MEMBER, "ago": ago,
+                 "a": json.dumps(clis), "f": json.dumps(where)})
+
+    report("w4-good")
+    yield SimpleNamespace(good=ids["w4-good"], left=ids["w4-left"], report=report)
+    with on.admin.begin() as c:
+        # Each table that names a connection, the child rows first.
+        for table, key in (("pm_agent_runs", "connection_id"), ("agent_box_health", "connection_id"),
+                           ("agent_connection", "id")):
+            c.execute(text(f"DELETE FROM {table} WHERE {key} = ANY(CAST(:i AS uuid[]))"),
+                      {"i": list(ids.values())})
+
+
+async def _place(on, monkeypatch, cid: str, **work: str) -> dict[str, Any]:
+    """``place`` of the real route for one connection."""
+    from acb_skills.integrations_admin_tools import my_agent_connections
+
+    rows, why = await _chat(on, monkeypatch, lambda: my_agent_connections(**work))
+    assert why == "", why
+    return next(r["place"] for r in rows if r["id"] == cid)
+
+
+@pytest.mark.parametrize("code", list(REPORTS))
+async def test_r8_the_chat_says_the_sentence_of_the_route(on, seats, monkeypatch, code) -> None:
+    """Y12, D9 and D10. The picker prints ``left`` of this route. The chat says the
+    same words for the same facts, and no row is written."""
+    from skill_projects import agent_places, start_agent
+
+    asked = approve(monkeypatch)
+    seats.report("w4-left", **REPORTS[code])
+    task = on.seeder.task(on.team, on.doing, "W4 ready words")
+    left = (await _place(on, monkeypatch, seats.left, task_id=task))["left"]
+    assert left["code"] == code and left["text"] and left["step"]
+    words = f"«{left['text']} {left['step']}»"
+    for wanted in ("w4-left", seats.left):
+        said = await _chat(on, monkeypatch, lambda p=wanted: start_agent("Go", task=task, place=p))
+        assert said == (f"«w4-left» is not ready, so nothing was started: {words} Ready now: "
+                        "«w4-good». Ask the member if one of these is right.")
+    if code != "no_folder":  # the list with no task tests no folder (§21.6)
+        said = await _chat(on, monkeypatch, agent_places)
+        assert words in said and seats.good in said and seats.left not in said, said
+        assert "Client" not in said, "an editor sign-in is no place"
+    # With no ready machine, the chat says why for the task and for a new task.
+    seats.report("w4-good", folders=[])
+    for kw in ({"task": task}, {"new_task_title": "W4 not ready", "project": on.team}):
+        said = await _chat(on, monkeypatch, lambda k=kw: start_agent("Go", **k))
+        assert said.startswith("No machine can take this now") and words in said, said
+        assert "w4-good has no folder for this project." in said
+    assert asked == [] and _runs_of(on, task) == []
+    assert _rows(on, "SELECT 1 FROM pm_tasks WHERE title = 'W4 not ready'") == []
+
+
+async def test_r8_a_ready_machine_gets_the_start(on, seats, monkeypatch) -> None:
+    """For a task, and for a new one. The route takes the press of each."""
+    from skill_projects import start_agent
+
+    seats.report("w4-left", **REPORTS["room"])
+    approve(monkeypatch)
+    task = on.seeder.task(on.team, on.doing, "W4 ready start")
+    said = await _chat(on, monkeypatch, lambda: start_agent("Go", task=task))
+    assert said.startswith("Asked «w4-good» ") and "Starts right away" in said, said
+    said = await _chat(on, monkeypatch, lambda: start_agent(
+        "Go", new_task_title="W4 ready new", project=on.team))
+    assert said.startswith("Asked «w4-good» "), said
+    (made,) = _rows(on, "SELECT id FROM pm_tasks WHERE title = 'W4 ready new'")
+    for tid in (task, str(made.id)):
+        (run,) = _runs_of(on, tid)
+        assert str(run.connection_id) == seats.good
+        assert len(_rows(on, "SELECT 1 FROM pm_agent_run_starts WHERE run_id = :r",
+                         r=run.id)) == 1
+
+
+@pytest.mark.parametrize("new", [False, True])
+async def test_r8_a_machine_that_filled_up_while_the_card_was_open_gets_nothing(
+        on, seats, monkeypatch, new) -> None:
+    """D11. No run, and no task."""
+    from acb_skills import ask_tools
+    from skill_projects import start_agent
+
+    task = on.seeder.task(on.team, on.doing, "W4 filled up")
+
+    async def press(**_kw: Any) -> bool:
+        seats.report("w4-good", **REPORTS["room"])
+        return True
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", press)
+    kw = {"new_task_title": "W4 filled new", "project": on.team} if new else {"task": task}
+    said = await _chat(on, monkeypatch, lambda: start_agent("Go", place="w4-good", **kw))
+    left = (await _place(on, monkeypatch, seats.good, task_id=task))["left"]
+    assert said == ("«w4-good» is not ready now, so nothing was started: "
+                    f"«{left['text']} {left['step']}»")
+    assert _runs_of(on, task) == []
+    assert _rows(on, "SELECT 1 FROM pm_tasks WHERE title = 'W4 filled new'") == []
+
+
+async def test_r8_the_refusal_of_the_press_has_the_words_of_the_list(
+        on, seats, monkeypatch) -> None:
+    """D12. The machine fills up after the last read of the tool. The real route
+    refuses with 409, and the chat says its sentence and its step."""
+    from skill_projects import agent_starts, start_agent
+
+    approve(monkeypatch)
+    seats.report("w4-left")
+    task = on.seeder.task(on.team, on.doing, "W4 late")
+    real = agent_starts._post_start
+
+    async def late(*args: Any) -> Any:
+        seats.report("w4-good", **REPORTS["account"])
+        return await real(*args)
+
+    monkeypatch.setattr(agent_starts, "_post_start", late)
+    said = await _chat(on, monkeypatch, lambda: start_agent("Go", task=task, place="w4-good"))
+    left = (await _place(on, monkeypatch, seats.good, task_id=task))["left"]
+    assert said == (f"Refused: «{left['text']} {left['step']}» Ready now: «w4-left». Ask the "
+                    "member if one of these is right. Nothing was started.")
+    assert _runs_of(on, task) == []
+
+
+async def test_r8_with_the_rule_off_the_work_of_a_start_changes_nothing(
+        on, seats, monkeypatch) -> None:
+    """§21.9. Off, the route reads no key, and the chat offers what it did before."""
+    from acb_skills.integrations_admin_tools import my_agent_connections
+    from skill_projects import agent_places, start_agent
+
+    monkeypatch.setattr(get_settings(), "forge_ready_orgs", "")
+    seats.report("w4-left", **REPORTS["room"])
+    task = on.seeder.task(on.team, on.doing, "W4 rule off")
+    answers = [await _chat(on, monkeypatch, lambda k=kw: my_agent_connections(**k)) for kw in (
+        {}, {"task_id": task}, {"project_id": on.team}, {"task_id": str(uuid.uuid4())})]
+    assert all(a == answers[0] for a in answers) and answers[0][1] == ""
+    assert not [r for r in answers[0][0] if {"ready", "left"} & set(r["place"])]
+    said = await _chat(on, monkeypatch, agent_places)
+    assert seats.left in said and "not ready" not in said, said
+    approve(monkeypatch)
+    said = await _chat(on, monkeypatch, lambda: start_agent("Go", task=task, place="w4-left"))
+    assert said.startswith("Asked «w4-left» "), said

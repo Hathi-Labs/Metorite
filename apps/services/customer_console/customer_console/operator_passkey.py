@@ -231,7 +231,10 @@ def _fresh_session(
     email = str(person["email"])
     if datetime.now(UTC) - session["issued_at"] > FRESH_SESSION:
         return Refused(email, "state")
-    store.operator_session_touch(conn, str(session["id"]))
+    if store.operator_session_touch(
+        conn, str(session["id"]), idle=operator_sessions.idle_ttl()
+    ) != 1:
+        return Refused(email, "state")
     passkeys = store.operator_passkeys_live(conn, str(person["id"]))
     return _Caller(person, passkeys, first=False)
 

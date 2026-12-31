@@ -59,6 +59,7 @@ from gateway.routes.email.automation import drafting
 from gateway.routes.email.signature import build_signed_bodies
 from sqlalchemy import text
 
+from tests.unit._attachment_provider import put_saver
 from tests.unit.test_email_scheduler_tenancy import _assert_non_priv, _purge
 
 # ``fake``, ``promoted`` and ``app_engine`` are fixtures, used by name, so the
@@ -154,6 +155,7 @@ def _box(p: Any, monkeypatch: pytest.MonkeyPatch, provider: str,
                               authed=True, provider_message_id="i-1")
 
     monkeypatch.setattr(drafting, "provider_session", _provider_session)
+    put_saver(monkeypatch)
     return m
 
 
@@ -470,12 +472,13 @@ async def test_the_ai_mirror_and_drafts_save_never_clear_html(
         _drop(m)
 
 
-# ── acceptance 13: the read runs inside the one session of the route ───────
+# ── acceptance 13: no session is open at the Gmail read ─────────────────────
 
 
-async def test_the_html_read_runs_inside_the_route_session(gmail, monkeypatch):
-    """Acceptance 13, the save half, D-G3a-f7-6a. The route opens ONE
-    ``_tenant_session``, as on main, and the Gmail read runs inside it."""
+async def test_the_html_read_of_a_save_runs_with_no_session(gmail, monkeypatch):
+    """EM-T4a-4 slice 4b ends acceptance 13 for the save (D-G3a-f7-6a). One
+    ``_tenant_session`` reads and one stores, and the Gmail read runs between
+    them. The signed send keeps its one session until slice 5."""
     m = gmail
     local = _gmail_draft(m, None)
     real_session = drafting._tenant_session
@@ -505,8 +508,8 @@ async def test_the_html_read_runs_inside_the_route_session(gmail, monkeypatch):
                         body=TEXT, keep_html=True)
 
     assert saved["html"] == "kept"
-    assert opened == ["open"], "the save opened a second session"
-    assert read_at == [1], "the Gmail read ran outside the session of the route"
+    assert opened == ["open", "open"], "one block reads and one stores"
+    assert read_at == [0], "the Gmail read ran inside a session"
 
 
 # ── acceptance 14: only a Gmail save answers ``html`` ───────────────────────

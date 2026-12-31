@@ -244,11 +244,11 @@ export function bandSpan(
 
 /** Group output → the bands the chart draws, empty ones dropped. */
 export function timelineBands(
-  groups: readonly { key: string; label: string; tasks: TaskRow[] }[],
+  groups: readonly { key: string; label: string; tasks: TaskRow[]; keepEmpty?: boolean }[],
 ): TimelineBand[] {
   const out: TimelineBand[] = [];
   for (const group of groups) {
-    if (group.tasks.length === 0) continue;
+    if (group.tasks.length === 0 && !group.keepEmpty) continue;
     const rows = timelineRows(group.tasks);
     out.push({
       key: group.key,

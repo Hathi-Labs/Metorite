@@ -24,6 +24,8 @@ from fastapi import HTTPException
 from gateway.routes.email.automation import drafting
 from gateway.routes.email.transport.send import SendAttachment
 
+from tests.unit._attachment_provider import put_saver
+
 OCTET = "application/octet-stream"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -136,6 +138,7 @@ async def test_an_imap_draft_save_with_a_file_is_refused(monkeypatch) -> None:
 
     monkeypatch.setattr(drafting, "_tenant_session", _session)
     monkeypatch.setattr(drafting, "provider_session", _provider_session)
+    put_saver(monkeypatch)
     monkeypatch.setattr(drafting, "_assert_account_owner", _noop)
     monkeypatch.setattr(drafting, "_account_forms", _noop)
     monkeypatch.setattr(drafting, "_signed_draft", lambda _f, body, *_a, **_k: body)

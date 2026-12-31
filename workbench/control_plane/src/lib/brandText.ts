@@ -17,7 +17,7 @@ const WORDS: Record<BrandKey, Words> = {
   metorite: {
     company: "Fracktal Works",
     team: "Fracktal",
-    emailPlaceholder: "person@fracktal.in",
+    emailPlaceholder: "name@company.com",
   },
   aroh: {
     company: "Dewin",

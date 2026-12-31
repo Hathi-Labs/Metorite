@@ -5765,6 +5765,15 @@ _PACK_OWNER_FILTERS: dict[str, Callable[..., Awaitable[tuple[list[Any], list[str
 _PACK_OWNER_TOOLS: dict[str, tuple[Any, Any, dict[str, list[Any]]]] = {}
 
 
+def _pack_tools_key(slug: str, source: Any) -> str:
+    """The key of the built tools of pack *slug*. EM-5: an owner whose tools of
+    a pack differ by the bound tenant names the variant (``_pack_variant``), so
+    no org ever holds the tools that were built for another one."""
+    variant = getattr(source, "_pack_variant", None)
+    tag = str(variant(slug) or "") if callable(variant) else ""
+    return f"{slug}#{tag}" if tag else slug
+
+
 def _owner_pack_tools(slug: str, owner: str, source: Any) -> list[Any]:
     """The tools of pack *slug* from *source* (``tool_packs.owner_tools``),
     built once for each owner module (:data:`_PACK_OWNER_TOOLS`)."""
@@ -5781,9 +5790,10 @@ def _owner_pack_tools(slug: str, owner: str, source: Any) -> list[Any]:
         if entry is None or entry[0] is not source or entry[1] is not builder:
             entry = (source, builder, {})
             _PACK_OWNER_TOOLS[owner] = entry
-        if slug not in entry[2]:
-            entry[2][slug] = tool_packs.owner_tools(slug, source)
-        return list(entry[2][slug])
+        key = _pack_tools_key(slug, source)
+        if key not in entry[2]:
+            entry[2][key] = tool_packs.owner_tools(slug, source)
+        return list(entry[2][key])
 
 
 def measure_pack(slug: str) -> int | None:
@@ -5822,7 +5832,7 @@ def _cached_pack_tools(slug: str, owner: str, source: Any = None) -> list[Any] |
     entry = _PACK_OWNER_TOOLS.get(owner)
     if entry is None or entry[0] is not source or entry[1] is not getattr(source, "_agent_tools", None):
         return None
-    built = entry[2].get(slug)
+    built = entry[2].get(_pack_tools_key(slug, source))
     return list(built) if built is not None else None
 
 
@@ -9051,6 +9061,8 @@ async def _inject_mcp_servers(
             _note_mcp_briefs([*servers, *parked, *stale], attached, tools, reasons, models,
                              since=breaker if maf_servers else None)
             await _count_left_out(str(org), reasons)
+            # Task 7239: a local connector that this turn could not use.
+            await _count_connectors_left_out(str(org), [*servers, *parked, *stale], reasons)
         return
 
     for srv in servers:
@@ -9551,6 +9563,30 @@ async def _link_source_lines(org: str, servers: list[Any], attached: Any) -> Non
         _LINK_SOURCES.set(lines)
     except Exception as exc:  # the class only
         _log.warning("mcp.link_source_unavailable", error=type(exc).__name__)
+
+
+#: Task 7239: the reasons that say a local connector is not connected.
+_NOT_CONNECTED_REASONS = frozenset({"unreachable", "reconnect", "link_no_poll"})
+
+
+async def _count_connectors_left_out(org: str, rows: list[Any], reasons: dict[str, str]) -> None:
+    """Task 7239: add ONE ``not_connected`` for each local connector that is not
+    connected in this turn. It counts turns, not calls. A URL server is not a
+    connector. A fault never blocks the run."""
+    try:
+        from acb_common import connector_health
+
+        if not org or not reasons or not connector_health.enabled(org):
+            return
+        from gateway import outbound_guard
+
+        links = {str(row.name) for row in rows if outbound_guard.is_link_server(row)}
+        out = [n for n, reason in reasons.items()
+               if str(n) in links and str(reason) in _NOT_CONNECTED_REASONS]
+        # At the same time, so a slow Redis costs the turn one time limit, not one each.
+        await asyncio.gather(*(connector_health.count(org, "not_connected") for _ in out))
+    except Exception as exc:  # the class only
+        _log.warning("connector_health.fault", op="left_out", error=type(exc).__name__)
 
 
 async def _count_left_out(org: str, reasons: dict[str, str]) -> None:
