@@ -6,7 +6,8 @@
  * Who does what: an admin reads the words of the risk, ticks "I read this",
  * and scans the QR code with the phone of the company. The dialog then shows
  * "Connected", the name of the number and its groups. The admin picks a group,
- * names who can read it, and confirms that the notice is in the group.
+ * names who can read it, and confirms that the notice is in the group. An Unlink
+ * that deletes photos and files asks first (task 7317).
  *
  * Every decision is in `lib/connect.ts`. The QR code is drawn on a canvas in
  * the browser, from the string of the server. It lives in memory only.
@@ -42,6 +43,7 @@ import {
   POLL_MS,
   RISK_WORDS,
   SCAN_STEPS,
+  UNLINK_LINE,
   allReaders,
   disconnectWords,
   groupSize,
@@ -56,7 +58,8 @@ import {
   stateTitle,
   stateTone,
   stayingReaders,
-  unlinkWords,
+  unlinkLineShows,
+  unlinkQuestion,
   type Screen,
 } from "../lib/connect";
 import { keepDays, type Keep, type Person } from "../lib/words";
@@ -90,7 +93,10 @@ export default function WhatsAppDialog({
   const [riskRead, setRiskRead] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [asking, setAsking] = useState(false);
+  /** The words of the Disconnect question, while it is open. */
+  const [asking, setAsking] = useState<string | null>(null);
+  const [counting, setCounting] = useState(false);
+  const disconnect = useRef<HTMLButtonElement>(null);
   const [picked, setPicked] = useState<WaGroup | null>(null);
   const screen = screenOf(status, askedRisk);
 
@@ -148,6 +154,22 @@ export default function WhatsAppDialog({
       setRiskRead(false);
       return next;
     });
+
+  // A file can come in at any minute, and an unlink takes some. So the question counts them
+  // now. With no answer it names the files with no number. With no file there is no request.
+  async function askDisconnect() {
+    if (!filesOn && !status?.live_files) return setAsking(disconnectWords(false));
+    setCounting(true);
+    try {
+      const next = await readWhatsApp();
+      take(next);
+      if (["connected", "lost"].includes(screenOf(next, false))) setAsking(disconnectWords(filesOn, next.live_files));
+    } catch {
+      setAsking(disconnectWords(true));
+    } finally {
+      setCounting(false);
+    }
+  }
 
   // A close while my QR code shows ends my pairing. A paired phone stays.
   const close = () => {
@@ -210,7 +232,15 @@ export default function WhatsAppDialog({
             </div>
             <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3">
               {screen === "connected" || screen === "lost" ? (
-                <Button type="button" variant="secondary" size="sm" className="mr-auto" onClick={() => setAsking(true)}>
+                <Button
+                  ref={disconnect}
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="mr-auto"
+                  loading={counting}
+                  onClick={() => void askDisconnect()}
+                >
                   Disconnect
                 </Button>
               ) : null}
@@ -259,14 +289,15 @@ export default function WhatsAppDialog({
           open
           title="Disconnect WhatsApp?"
           subject={status?.name || null}
-          body={disconnectWords(filesOn)}
+          body={asking}
           confirmLabel="Disconnect"
           defaultFocus="cancel"
           busy={busy}
+          finalFocus={disconnect}
           onCancel={() => {
-            if (!busy) setAsking(false);
+            if (!busy) setAsking(null);
           }}
-          onConfirm={() => void act(() => disconnectWhatsApp()).then(() => setAsking(false))}
+          onConfirm={() => void act(() => disconnectWhatsApp()).then(() => setAsking(null))}
         />
       ) : null}
     </Modal>
@@ -375,6 +406,9 @@ export function Groups({ filesOn, onPick }: { filesOn: boolean; onPick: (group: 
   const [error, setError] = useState<string | null>(null);
   const [round, setRound] = useState(0);
   const [unlinking, setUnlinking] = useState<string | null>(null);
+  /** The group of the open question. It holds files that an unlink deletes. */
+  const [asking, setAsking] = useState<WaGroup | null>(null);
+  const pressed = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const stop = new AbortController();
     readWhatsAppGroups(stop.signal).then(
@@ -388,6 +422,28 @@ export function Groups({ filesOn, onPick }: { filesOn: boolean; onPick: (group: 
     );
     return () => stop.abort();
   }, [round]);
+
+  // On the flag a file can come in at any minute, so the press counts them now. Off it,
+  // no new file comes in, and the list is enough.
+  async function press(group: WaGroup) {
+    let now: WaGroup | undefined = group;
+    if (filesOn) {
+      setUnlinking(group.id);
+      try {
+        const found = await readWhatsAppGroups();
+        setGroups(found);
+        setError(null);
+        now = found.find((g) => g.id === group.id && g.linked);
+      } catch (err) {
+        setError(asTeamChatError(err).message);
+        return;
+      } finally {
+        setUnlinking(null);
+      }
+    }
+    if (now?.live_files) setAsking(now);
+    else if (now) await unlink(now);
+  }
 
   async function unlink(group: WaGroup) {
     setUnlinking(group.id);
@@ -432,7 +488,10 @@ export function Groups({ filesOn, onPick }: { filesOn: boolean; onPick: (group: 
                     size="sm"
                     loading={unlinking === g.id}
                     aria-label={`Unlink ${g.title}`}
-                    onClick={() => void unlink(g)}
+                    onClick={(e) => {
+                      pressed.current = e.currentTarget;
+                      void press(g);
+                    }}
                   >
                     Unlink
                   </Button>
@@ -456,7 +515,23 @@ export function Groups({ filesOn, onPick }: { filesOn: boolean; onPick: (group: 
           </Button>
         </div>
       ) : null}
-      <p className="text-xs text-muted-foreground">{unlinkWords(filesOn)}</p>
+      {unlinkLineShows(groups) ? <p className="text-xs text-muted-foreground">{UNLINK_LINE}</p> : null}
+      {asking ? (
+        <ConfirmDialog
+          open
+          title="Unlink this group?"
+          subject={asking.title || "A group with no name"}
+          body={unlinkQuestion(asking.live_files ?? 0).body}
+          confirmLabel={unlinkQuestion(asking.live_files ?? 0).button}
+          defaultFocus="cancel"
+          busy={unlinking === asking.id}
+          finalFocus={pressed}
+          onCancel={() => {
+            if (unlinking === null) setAsking(null);
+          }}
+          onConfirm={() => void unlink(asking).then(() => setAsking(null))}
+        />
+      ) : null}
     </section>
   );
 }

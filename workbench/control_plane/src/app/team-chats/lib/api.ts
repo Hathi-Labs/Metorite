@@ -494,6 +494,8 @@ export interface WaStatus {
   last_message_at: string | null;
   pairing_by_other: boolean;
   holes: { count: number; oldest_from: string | null; shown: Hole[] };
+  /** How many photos and files the number brought to all groups. Absent with none. */
+  live_files?: number;
   qr?: string;
   qr_expires_at?: string | null;
 }
@@ -510,6 +512,8 @@ export interface WaGroup {
   linked: boolean;
   file_channel_id: string | null;
   kept_channel_id?: string | null;
+  /** How many photos and files an Unlink deletes. Absent with none. */
+  live_files?: number;
 }
 
 /** What the admin picked for one group. */
