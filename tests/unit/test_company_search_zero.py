@@ -503,6 +503,46 @@ class TestOneEmbedTask:
         run("acme")
         assert started == []
 
+    @pytest.mark.parametrize(("asked", "budget_s", "said"), [
+        (False, 5.0, "ran"),  # it still runs, and no source asked
+        (False, 0.01, "ran"),  # it ran out of time, and no source asked
+        (True, 0.01, "timed_out"),  # it ran out of time under a source
+    ])
+    def test_an_embed_is_late_only_when_a_source_asked(self, asked, budget_s, said):
+        """BRAIN-10d. Mutation: always give ``timed_out`` at the end of ``outcome``."""
+        async def scenario() -> str:
+            async def slow() -> list[float]:
+                await asyncio.sleep(5)
+                return [1.0]
+
+            turn_vector.begin_turn()
+            turn_vector.start("org-1", "x y", slow, budget_s=budget_s)
+            if asked:
+                assert await turn_vector.wait("org-1", "x y", 1.0) is None
+            await asyncio.sleep(0.05)
+            got = turn_vector.outcome()
+            turn_vector.end_turn()
+            return got
+
+        assert asyncio.run(scenario()) == said
+
+    def test_an_embed_under_a_source_that_still_waits_is_late(self):
+        async def scenario() -> str:
+            async def slow() -> list[float]:
+                await asyncio.sleep(5)
+                return [1.0]
+
+            turn_vector.begin_turn()
+            turn_vector.start("org-1", "x y", slow, budget_s=5.0)
+            waiter = asyncio.create_task(turn_vector.wait("org-1", "x y"))
+            await asyncio.sleep(0.02)
+            got = turn_vector.outcome()
+            turn_vector.end_turn()
+            await asyncio.gather(waiter, return_exceptions=True)
+            return got
+
+        assert asyncio.run(scenario()) == "timed_out"
+
     def test_a_wait_never_cancels_the_task(self):
         async def scenario() -> tuple[Any, Any, bool]:
             async def slow() -> list[float]:
