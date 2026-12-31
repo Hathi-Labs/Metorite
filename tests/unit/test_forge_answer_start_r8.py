@@ -106,6 +106,11 @@ The repair round (each turned red first):
 
 * R1. ``S`` :data:`ANSWER_RUN_STATUSES` takes ``stopping`` again.
   ``test_a_stop_of_the_person_is_never_lost``.
+* Task 7432. ``S`` :data:`_JOB_OVER_SQL` drops a state, the act of an agent
+  or the order of the rows: ``test_a_stop_after_the_end_of_the_job_closes_the_run``,
+  ``test_a_stop_leaves_the_run_of_another_live_session`` and
+  ``test_a_stop_reads_the_newest_order``. ``S`` the ``refused`` branch drops
+  the close: ``test_a_refused_report_closes_a_stopping_run``.
 * R2. ``S`` :func:`_answer_after_end` drops :data:`_AGENT_AFTER_SQL`.
   ``test_the_unread_test_needs_no_flag[agent_acted]``.
 * R4. ``R`` ``_write_activity`` calls the hook on a replay.
@@ -310,6 +315,9 @@ ENDED = "state = 'ended', result = 'done', ended_at = now(), taken_by_instance =
 #: A newest order that started no process (FORGE-6a keeps its rule).
 REFUSED = "state = 'refused', reason = 'room', ended_at = now()"
 CANCELLED = "state = 'cancelled', ended_at = now()"
+#: An order that the Foreman took, and that started no process yet.
+TAKEN = ("state = 'taken', taken_at = now(), lease_until = now() + interval '2 minutes',"
+         " taken_by_instance = '0123456789abcdef'")
 #: A live process of the Foreman of the seat.
 RUNNING = "state = 'running', running_at = now(), taken_by_instance = '0123456789abcdef'"
 
@@ -868,6 +876,68 @@ class TestTheRepairRound:
         assert [a.content["body"] for a in _acts(f, run, "response")
                 if a.content.get("system")] == [agent_runs.JOB_STOPPED_BODY]
 
+    async def _stop(self, call: Any, f: Any, run: str) -> str:
+        stop = await call(f.alice, "POST", f"/projects/agent-runs/{run}/activities",
+                          {"type": "prompt", "signal": "stop", "body": "Stop.",
+                           "idempotency_key": _key()})
+        assert stop.status_code == 201, stop.text
+        return _status(f, run)
+
+    @pytest.mark.parametrize(("work", "end"), [
+        (ENDED, "stopped"), (REFUSED, "stopped"), (RUNNING, "stopping"),
+        (TAKEN, "stopping"), (CANCELLED, "stopping")],
+        ids=["ended", "refused", "running", "taken", "cancelled"])
+    async def test_a_stop_after_the_end_of_the_job_closes_the_run(self, f, work, end) -> None:
+        """Task 7432. The agent asked, and its job is over. No report follows, so
+        the Stop closes the run. A live job reports its end later."""
+        async with _session(f.p) as call:
+            run, _, _ = await _asked(f, call, work=work)
+            assert await self._stop(call, f, run) == end
+        assert len(_runs_of(f, run)) == 1
+        assert len([a for a in _acts(f, run, "response") if a.content.get("system")]) == (
+            1 if end == "stopped" else 0)
+
+    async def test_a_stop_reads_the_newest_order(self, f) -> None:
+        """Task 7432. An old order ended, and a newer one runs."""
+        async with _session(f.p) as call:
+            run, order, _ = await _asked(f, call)
+            _order_set(f, order, "made_at = now() - interval '1 day'")
+            with f.p.admin_engine.begin() as c:
+                c.execute(text(
+                    "INSERT INTO pm_agent_run_starts (organization_id, run_id, task_id,"
+                    " member_email, ordered_by, seat_connection_id, agent, kind, state,"
+                    " running_at, taken_by_instance)"
+                    " SELECT organization_id, run_id, task_id, member_email, ordered_by,"
+                    " seat_connection_id, agent, 'answer', 'running', now(), taken_by_instance"
+                    " FROM pm_agent_run_starts WHERE id = CAST(:i AS uuid)"), {"i": order})
+            assert await self._stop(call, f, run) == "stopping"
+
+    async def test_a_stop_leaves_the_run_of_another_live_session(self, f) -> None:
+        """Task 7432. An agent acted after the end of the job. It is of another
+        session, so it reads the Stop and finishes the run itself."""
+        async with _session(f.p) as call:
+            run, _, _ = await _asked(f, call)
+            said = await call(f.watcher, "POST", f"/projects/agent-runs/{run}/activities",
+                              {"type": "thought", "body": "I go on.", "idempotency_key": _key()})
+            assert said.status_code == 201, said.text
+            assert await self._stop(call, f, run) == "stopping"
+            done = await call(f.watcher, "POST", f"/projects/agent-runs/{run}/finish",
+                              {"summary": "Stopped.", "idempotency_key": _key()})
+            assert done.status_code == 200, done.text
+        assert _status(f, run) == "stopped"
+
+    @pytest.mark.parametrize("stop", [True, False])
+    async def test_a_refused_report_closes_a_stopping_run(self, f, stop) -> None:
+        """Task 7432. The Stop came first, and then the Foreman refused the order."""
+        async with _session(f.p) as call:
+            run, order, _ = await _asked(f, call, work=TAKEN)
+            if stop:
+                assert await self._stop(call, f, run) == "stopping"
+            await _sync(f, jobs=[{**_job(order, "refused"), "result": "room"}])
+        assert _status(f, run) == ("stopped" if stop else "awaiting")
+        assert _rows(f.p, "SELECT state FROM pm_agent_run_starts WHERE id = CAST(:o AS uuid)",
+                     o=order)[0].state == "refused"
+
     @pytest.mark.parametrize("acted", [True, False], ids=["agent_acted", "no_act"])
     async def test_the_unread_test_needs_no_flag(self, f, monkeypatch, acted) -> None:
         """R2. SW-43 is off, so no read writes ``read_at``. An act of the
@@ -1052,8 +1122,11 @@ class TestTheServerPrompt:
     def test_the_ended_branch_locks_the_run_first(self) -> None:
         """N9, the shape. A plain read, the lock of the run, then the order."""
         source = inspect.getsource(starts._apply_job)
-        marks = ("_JOB_RUN_SQL", "_LOCK_TASK_RUN_SQL", "_JOB_ENDED_SQL", "_answer_after_end(")
-        at = [source.index(m) for m in marks]
-        assert at == sorted(at), dict(zip(marks, at, strict=True))
+        for writes in (("_JOB_ENDED_SQL", "_answer_after_end("), ("_JOB_REFUSED_SQL",)):
+            marks = ("_JOB_RUN_SQL", "_LOCK_TASK_RUN_SQL", *writes)
+            at = [source.index(m) for m in marks]
+            assert at == sorted(at), dict(zip(marks, at, strict=True))
         assert "FOR" not in starts._JOB_RUN_SQL
-        assert 'job["state"] != "ended"' in inspect.getsource(starts.sync_orders)
+        # Task 7432: a refused job locks its run too.
+        assert set(starts._CLOSING_STATES) == {"ended", "refused"}
+        assert 'job["state"] not in _CLOSING_STATES' in inspect.getsource(starts.sync_orders)

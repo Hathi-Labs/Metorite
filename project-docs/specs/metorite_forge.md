@@ -240,7 +240,12 @@ The id of an order is not a secret. Another session of the same member could sen
 5. The Foreman reports `ended`, with the result `stopped`.
 6. Metorite moves a run that still reads `stopping` to `stopped` (task 7430). Each result does this, also `lost`, because the Foreman reports no job again after its end.
 
-A Stop that comes after the end of the job has no report that follows it. That run reads `stopping` until a person releases it, or until the next claim after the lease.
+Two cases have no such report, and Metorite closes the run at once in both (task 7432):
+
+- The newest order is `ended` or `refused`, and then a person presses Stop.
+- A person pressed Stop, and then the Foreman reports `refused`.
+
+One case stays `stopping`: an agent acted on the run after the end of the order. That agent is of another session, and it can still finish the run.
 
 If the machine is silent, the card reads "Stop waits for VJ PC". The stop applies at the next sync.
 

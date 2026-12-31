@@ -673,7 +673,7 @@ def _released_and_ended(run: Any, order: Any) -> bool:
     """Task 7348. The agent gave its task back, and its job finished. No sync
     stops such a job, and its session can stay open (FORGE-7c). When a person
     goes on in it, the agent may claim again with no order. ``done`` is the one
-    result that proves it. A ``lost`` job can come back. The session of a
+    result that proves it. The agent of a ``lost`` job can still live. The session of a
     ``stopped`` or ``failed`` job can still work after a failed close, and the
     Foreman tries that close again. Each other result, and none, reads stop."""
     return bool(run.status == "released" and order.state == ORDER_ENDED
@@ -908,6 +908,27 @@ async def after_member_prompt(db: Any, run: Any, user: UserContext, *,
     })).fetchone()
     if made is None:
         _log.info("forge.answer_order_skipped", run_id=rid, reason="open_order")
+
+
+#: Task 7432. The newest order of the run is over, and no agent acted on the
+#: run after it. An act after it is of another session, which can still finish.
+_JOB_OVER_SQL = (
+    "SELECT s.state IN ('ended', 'refused')"
+    "   AND (r.last_agent_activity_at IS NULL OR r.last_agent_activity_at <= s.ended_at)"
+    "  FROM pm_agent_run_starts s JOIN pm_agent_runs r ON r.id = s.run_id"
+    " WHERE s.run_id = CAST(:rid AS uuid)"
+    " ORDER BY s.made_at DESC, s.id LIMIT 1"
+)
+
+
+async def after_stop(db: Any, run: Any) -> None:
+    """Task 7432 (§4.7). A person pressed Stop on the LOCKED *run*, in this
+    transaction. When its job is over (:data:`_JOB_OVER_SQL`), no report
+    follows, so the run closes here. It reads no flag, as the ``ended`` report
+    reads none. A run with no order, or with a live one, stays ``stopping``."""
+    rid = str(run.id)
+    if (await db.execute(text(_JOB_OVER_SQL), {"rid": rid})).scalar():
+        await agent_runs.close_stopped_run(db, rid)
 
 
 # ── An answer starts a new run (FORGE-6b, task 5959) ────────────────────────
@@ -1195,6 +1216,8 @@ TAKE_LEASE_S = 120
 TAKE_READ_MAX = 256
 #: The states of a job in a report (§4.2).
 JOB_STATES: tuple[str, ...] = ("running", "stopping", "ended", "refused")
+#: The states that close an order. Each one locks its run first (task 7432).
+_CLOSING_STATES: tuple[str, ...] = ("ended", "refused")
 #: The result words of an ended job. The CHECK of migration 705 lists them.
 JOB_RESULTS: tuple[str, ...] = ("done", "failed", "stopped", "limit", "signed_out", "lost")
 #: The words of a refused job: the codes of §5, and ``bad_order`` for an order
@@ -1345,6 +1368,7 @@ _JOB_REFUSED_SQL = (
     " ended_at = now(), lease_until = NULL"
     f" WHERE s.id = CAST(:sid AS uuid) AND {_MINE_SQL}"
     "   AND s.state IN ('waiting', 'taken') AND s.taken_by_instance = :instance"
+    " RETURNING s.run_id"
 )
 
 #: True when a live job that moved no order must stop. It reads the STORED
@@ -1394,12 +1418,19 @@ async def _apply_job(
     machine that connects again, never ends every job (§4.10)."""
     sid = {"sid": job["start_id"], **keys}
     facts = {"subagents": job["subagents"], "sha": job["commit_sha"]}
-    if job["state"] == "ended":
+    if job["state"] in _CLOSING_STATES:
         # FORGE-6b, the lock order: a plain read, the run, then the order.
         found = (await db.execute(text(_JOB_RUN_SQL), sid)).fetchone()
         if found is None:
             return False
         await db.execute(text(agent_runs._LOCK_TASK_RUN_SQL), {"rid": str(found.run_id)})
+        if job["state"] == "refused":
+            refused = (await db.execute(text(_JOB_REFUSED_SQL), {
+                **sid, "result": job["result"], "instance": instance})).fetchone()
+            if refused is not None:
+                # Task 7432. No process started, so no agent reads the Stop.
+                await agent_runs.close_stopped_run(db, str(refused.run_id))
+            return False
         ended = (await db.execute(text(_JOB_ENDED_SQL), {
             **sid, **facts, "result": job["result"]})).fetchone()
         if ended is not None:
@@ -1408,10 +1439,6 @@ async def _apply_job(
             # Task 7430. Also for `lost`: the Foreman never reports that job
             # again, so no later call can close the run.
             await agent_runs.close_stopped_run(db, str(ended.run_id))
-        return False
-    if job["state"] == "refused":
-        await db.execute(text(_JOB_REFUSED_SQL), {
-            **sid, "result": job["result"], "instance": instance})
         return False
     moved = (await db.execute(text(_JOB_LIVE_SQL), {
         **sid, **facts, "to": job["state"]})).fetchone()
@@ -1485,11 +1512,11 @@ async def sync_orders(
     """The order half of one call of the Foreman (§4.2, §4.5, §4.7).
 
     *seat* and *me* are the signed connection and its member, never a body
-    value (R5). The steps: the jobs of the report, the ``ended`` ones first
+    value (R5). The steps: the jobs of the report, the closed ones first
     and each group in the order of its ids, the stops, and then the leases
     and the takes. Only the jobs wait for a locked run or order, so two
-    syncs wait in one direction and never deadlock. An ``ended`` job locks
-    its run before its order (FORGE-6b), and may start the new run of an
+    syncs wait in one direction and never deadlock. A closed job locks
+    its run before its order (FORGE-6b), and an ``ended`` one may start the new run of an
     unread answer (:func:`_answer_after_end`).
     While ``FORGE_ORGS`` does not hold
     *organization_id*, the last step does not run, so the answer carries
@@ -1497,10 +1524,11 @@ async def sync_orders(
     waits, so neither one starves the other."""
     keys = {"seat": seat, "me": me}
     cap = agent_oauth.FOREMAN_ORDERS_MAX
-    # FORGE-6b: the `ended` jobs first. Each one locks its run and then its
-    # order. The other jobs lock an order only. So no sync holds an order
+    # FORGE-6b: the `ended` jobs first, with the `refused` ones (task 7432).
+    # Each one locks its run and then its order. The other jobs lock an order only. So no sync holds an order
     # while it waits for a run, and the lock order of §14.2 holds.
-    jobs = sorted(jobs, key=lambda job: (job["state"] != "ended", job["start_id"]))
+    jobs = sorted(jobs, key=lambda job: (
+        job["state"] not in _CLOSING_STATES, job["start_id"]))
     stops: list[str] = []
     strays: list[str] = []
     for job in jobs:
