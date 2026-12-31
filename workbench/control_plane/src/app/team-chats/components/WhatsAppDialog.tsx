@@ -96,7 +96,7 @@ export default function WhatsAppDialog({
   /** The words of the Disconnect question, while it is open. */
   const [asking, setAsking] = useState<string | null>(null);
   const [counting, setCounting] = useState(false);
-  const disconnect = useRef<HTMLButtonElement>(null);
+  const pressed = useRef<HTMLButtonElement>(null);
   const [picked, setPicked] = useState<WaGroup | null>(null);
   const screen = screenOf(status, askedRisk);
 
@@ -233,13 +233,15 @@ export default function WhatsAppDialog({
             <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3">
               {screen === "connected" || screen === "lost" ? (
                 <Button
-                  ref={disconnect}
                   type="button"
                   variant="secondary"
                   size="sm"
                   className="mr-auto"
                   loading={counting}
-                  onClick={() => void askDisconnect()}
+                  onClick={(e) => {
+                    pressed.current = e.currentTarget;
+                    void askDisconnect();
+                  }}
                 >
                   Disconnect
                 </Button>
@@ -293,7 +295,7 @@ export default function WhatsAppDialog({
           confirmLabel="Disconnect"
           defaultFocus="cancel"
           busy={busy}
-          finalFocus={disconnect}
+          finalFocus={pressed}
           onCancel={() => {
             if (!busy) setAsking(null);
           }}
