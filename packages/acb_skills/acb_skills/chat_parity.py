@@ -819,6 +819,9 @@ COVERED: dict[str, str | tuple[str, str]] = {
     # Fence: tests/unit/test_guidance_chat_tools.py.
     "GET /api/agent-guidance/history": "agent_guidance",
     "POST /api/agent-guidance": "set_agent_guidance",
+    # Task 7329: "Rules an agent gets here". The chat read ends with the
+    # built-in rules of the same route.
+    "GET /api/agent-guidance/effective": "agent_guidance",
     # ── AI Studio (STU-F2d) ──
     "GET /api/studio/actions": "studio_list_actions",
     # STU-D2b: the READ side of a package page. The door POST of a package page is a list,

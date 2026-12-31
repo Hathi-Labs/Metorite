@@ -206,7 +206,7 @@ export const APPEARANCE_LINK: AccountLink = {
 };
 
 /**
- * "Agents" opens Settings → Agents, the written rules for agents (WS-MCP
+ * "Rules for AI agents" opens `/settings/agents`, the written rules (WS-MCP
  * SW-31b, `agent_coordination.md` SW-31). An admin writes the org's rules, and
  * a project lead writes the rules of a project, so every member needs a way
  * in. The Organisation bar is admin-only. It shows only when
@@ -214,7 +214,7 @@ export const APPEARANCE_LINK: AccountLink = {
  */
 export const AGENTS_LINK: AccountLink = {
   href: "/settings/agents",
-  label: "Agents",
+  label: "Rules for AI agents",
   icon: "Bot",
 };
 
