@@ -45,6 +45,8 @@ interface Props {
   strand?: ReactNode;
   /** The Details fold, or null. */
   details?: ReactNode;
+  /** FORGE-READY: why the last press did nothing, or null. */
+  error?: ReactNode;
   /** The machine cannot take the start any more, or null. */
   away?: AwayStart | null;
   /** The press "Start on <machine>" runs. */
@@ -55,7 +57,7 @@ interface Props {
 }
 
 export function AgentStarting({
-  view, busy, onCancel, onTryAgain, onChange, canEnd, canChange, status, help = null, strand = null, details = null,
+  view, busy, onCancel, onTryAgain, onChange, canEnd, canChange, status, help = null, strand = null, details = null, error = null,
   away = null, moving = false, canReturn = false, onStartOn,
 }: Props) {
   if (away) {
@@ -93,6 +95,7 @@ export function AgentStarting({
             ) : null}
           </div>
         </div>
+        {error}
         {strand}
         {details}
       </AgentBlockFrame>
@@ -151,6 +154,7 @@ export function AgentStarting({
           </Button>
         )}
       </div>
+      {error}
       {view.kind === "waits" ? help : null}
       {strand}
       {details}

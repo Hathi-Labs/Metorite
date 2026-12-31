@@ -402,13 +402,11 @@ export interface AwayStart {
 const NO_NEWS: ReadonlySet<string> = new Set(["room", "not_checked"]);
 
 /**
- * The codes with which the start still waits on its machine (`_take_orders` of
- * the gateway). A machine that is ready again within 24 hours of the request can
- * take it. An editor sign-in or a machine with no program has no such start.
+ * The codes of a machine that does not call Metorite, or whose program is old.
+ * It did not refuse the start, so it can take it within 24 hours of the request.
+ * With another code the machine itself can have refused, and that is final.
  */
-const STILL_WAITS: ReadonlySet<string> = new Set([
-  "offline", "foreman_old", "no_folder", "agent_missing", "signed_out", "sign_in", "account",
-]);
+const STILL_WAITS: ReadonlySet<string> = new Set(["offline", "no_foreman", "foreman_old"]);
 
 /** Can the machine of the start still take it, when it is ready again? */
 export function canStillStart(left: Pick<PlaceLeft, "code">, made: string | null | undefined, nowMs: number): boolean {

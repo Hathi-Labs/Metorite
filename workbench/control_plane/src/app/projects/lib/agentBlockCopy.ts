@@ -49,7 +49,8 @@ export const BLOCK_COPY = {
   // The 24 hours are the limit of the server, from the request (`OFFLINE_LIMIT_MS`).
   startsIfReady: "The agent can still start there, if the computer is ready within 24 hours of your request.",
   // The card can be closed before the second machine answers.
-  didNotMove: (title: string) => `No agent started on "${title}"`,
+  // An agent can hold the task already, or the answer can be lost. So the title says neither.
+  lookAt: (title: string) => `Look at the agent on "${title}"`,
 
   // Starting
   startingOn: (name: string) => `Starting on ${name}`,

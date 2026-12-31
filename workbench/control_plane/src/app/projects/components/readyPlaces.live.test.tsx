@@ -522,7 +522,7 @@ describe("the card after the press (Y11)", () => {
     expect(all('[role="alert"]')).toHaveLength(0);
     expect(button("Start")!.disabled).toBeFalsy();
     expect(notices.map((n) => [n.variant, n.title, n.description])).toEqual([
-      ["error", 'No agent started on "Fix pump"', "aroh-dev-1 is packed. Come back later."],
+      ["error", 'Look at the agent on "Fix pump"', "aroh-dev-1 is packed. Come back later."],
     ]);
   });
 
@@ -599,8 +599,12 @@ describe("the card after the press (Y11)", () => {
 
   it.each([
     ["offline", 0, true],
-    ["signed_out", 0, true],
-    ["no_foreman", 0, false],
+    ["foreman_old", 0, true],
+    ["no_foreman", 0, true],
+    ["signed_out", 0, false],
+    ["no_folder", 0, false],
+    ["agent_missing", 0, false],
+    ["account", 0, false],
     ["offline", 25, false],
   ])("says if the start still waits there: %s, %i hours old", async (code, hours, still) => {
     await away([notReady("a", "metorite-home", code)], { created_at: new Date(Date.now() - hours * 3_600_000).toISOString() });
@@ -618,6 +622,8 @@ describe("the card after the press (Y11)", () => {
       expect(urls("release", "POST")).toEqual([]);
       expect(world.runs[0].status).toBe("created");
       expect(all('[role="alert"]')[0].textContent).toBe("metorite-home says room. Do the room step.");
+      // Inside the block, before its buttons.
+      expect(all("[data-agent-block]")[0].textContent).toMatch(/Do the room step\..*Try again/);
     });
 
     it("when the list cannot be read, keeps the start", async () => {
@@ -754,7 +760,6 @@ describe("the Ask an agent dialog (Y10)", () => {
     await type("Fix the seal");
     await press(button("Send to agent"));
     expect(text()).toContain("metorite-home is packed. Come back later.");
-    expect(typed()).toBe("Fix the seal");
   });
 
   it("with no ready place, has the link, and shows a repaired computer in a minute", async () => {
@@ -781,6 +786,48 @@ describe("the Ask an agent dialog (Y10)", () => {
     await minute();
     expect(button("Start")).toBeDefined();
     expect(all("textarea")[0]).toBe(area);
+  });
+
+  it("the long dialog keeps its box when the last ready place goes away and comes back", async () => {
+    world.lists[""] = [ready("a", "metorite-home"), TWO_NOT[0]];
+    await openDialog(["task-1", "task-2"], { tasks: [{ id: "task-1" }, { id: "task-2" }] });
+    await type("Fix the seal");
+    const area = all("textarea")[0];
+    world.lists[""] = [...TWO_NOT];
+    await minute();
+    expect(text()).toContain("No computer can take this now");
+    expect(all("textarea")[0]).toBe(area);
+    world.lists[""] = [ready("a", "metorite-home")];
+    await minute();
+    expect(text()).not.toContain("No computer can take this now");
+    expect(all("textarea")[0]).toBe(area);
+    expect(typed()).toBe("Fix the seal");
+  });
+
+  it("a late old read of the dialog replaces no newer one", async () => {
+    world.lists[""] = [ready("a", "metorite-home"), TWO_NOT[0]];
+    await openDialog();
+    const old = holdBack("connections");
+    await minute();
+    world.held_back = [];
+    world.lists[""] = [...TWO_NOT];
+    await minute();
+    expect(button("Start")).toBeUndefined();
+    await old();
+    expect(button("Start")).toBeUndefined();
+    expect(text()).toContain("No computer can take this now");
+  });
+
+  it("after the press of a bulk ask, only the results stay", async () => {
+    world.lists[""] = [ready("a", "metorite-home"), TWO_NOT[0]];
+    await openDialog(["task-1", "task-2"], { tasks: [{ id: "task-1" }, { id: "task-2" }] });
+    await type("Fix the seal");
+    world.refusals = [1, 2].map(() => ({ error: "offline", message: "metorite-home is off.", step: "Turn it on." }));
+    await press(button("Send to agent"));
+    expect(all('[data-ask-agent-result="refused"]')).toHaveLength(2);
+    expect(text()).not.toMatch(/Starts right away|not ready|has room/);
+    expect(all("textarea")).toHaveLength(0);
+    expect(button("Done")).toBeDefined();
   });
 
   describe("tasks of two projects", () => {
@@ -868,6 +915,17 @@ describe("the flag off: no `ready` key", () => {
     expect(urls("connections")).toHaveLength(1);
   });
 
+  it("after a refused bulk ask, the list and the box stay, as before", async () => {
+    world.lists[""] = OFF;
+    await openDialog(["task-1", "task-2"]);
+    await type("Fix the seal");
+    world.refusals = [{ status: 500 }];
+    await press(button("Send to agent"));
+    expect(all('[data-ask-agent-result="refused"]')).toHaveLength(1);
+    expect(all("[data-select]")).toHaveLength(1);
+    expect(typed()).toBe("Fix the seal");
+  });
+
   it("the dialog of two tasks keeps its words", async () => {
     world.lists[""] = OFF;
     await openDialog(["task-1", "task-2"]);
@@ -879,7 +937,7 @@ describe("the flag off: no `ready` key", () => {
 
 describe("the words", () => {
   it("UX-5: no new line holds a word of the machinery", () => {
-    for (const line of [BLOCK_COPY.notReady(1), BLOCK_COPY.notReady(3), BLOCK_COPY.noneReady, BLOCK_COPY.startsIfReady, BLOCK_COPY.didNotMove("x"), BULK_STARTS, SPLIT_PROJECTS]) {
+    for (const line of [BLOCK_COPY.notReady(1), BLOCK_COPY.notReady(3), BLOCK_COPY.noneReady, BLOCK_COPY.startsIfReady, BLOCK_COPY.lookAt("x"), BULK_STARTS, SPLIT_PROJECTS]) {
       expect(line).not.toMatch(/forge|foreman|lane|seat|\brun\b|job|runner|order/i);
     }
   });

@@ -321,7 +321,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
   const none = empty && !stuck;
   /** In the ready mode a press starts an agent, so no line says that the request waits. */
   const startsNow: { description?: string } =
-    readyOn && !quick ? { description: targets.length > 1 && !stuck && !none ? BULK_STARTS : undefined } : {};
+    readyOn && !quick ? { description: targets.length > 1 && !stuck && !none && !outcomes ? BULK_STARTS : undefined } : {};
   useReread(
     open && notReady.length > 0 && !outcomes && !handoff && !busy,
     useCallback(() => void reread(), [reread]),
@@ -340,7 +340,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
       <div className="space-y-3 p-3 text-xs" data-ask-agent-dialog="">
         {handoff ? (
           <CloudHandoff handoff={handoff} />
-        ) : loading ? (
+        ) : outcomes && readyOn ? null /* The list is of before the press, so only the results stay. */ : loading ? (
           <p className="text-muted-foreground">{ASK_COPY.loading}</p>
         ) : listFailed ? (
           <p role="alert" className="text-destructive">
@@ -356,7 +356,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
               </Link>
             </p>
           </div>
-        ) : stuck || place ? (
+        ) : quick ? (
           outcomes ? null : (
             <>
               {stuck ? (
@@ -381,34 +381,40 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
           )
         ) : (
           <>
-            <div className="space-y-1">
-              <span className="block text-muted-foreground">{ASK_COPY.agentLabel}</span>
-              <SelectButton
-                label={ASK_COPY.agentLabel}
-                value={connectionId}
-                onChange={setConnectionId}
-                options={rows.map((row) => ({
-                  value: row.id,
-                  label: placeLine(placeOf(row)),
-                }))}
-                widthClass="max-w-full"
-                disabled={busy}
-              />
-              <NotReadyFold places={notReady} />
-            </div>
-            <label className="block space-y-1">
-              <span className="text-muted-foreground">{ASK_COPY.instructionLabel}</span>
-              <Textarea
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                placeholder={ASK_COPY.instructionPlaceholder}
-                rows={5}
-                inputSize="sm"
-                maxLength={MAX_INSTRUCTION}
-                required
-                disabled={busy}
-              />
-            </label>
+            {stuck ? (
+              <NoneReady places={notReady} hint={splitByProject(found, projectIds) ? SPLIT_PROJECTS : null} />
+            ) : (
+              <div className="space-y-1">
+                <span className="block text-muted-foreground">{ASK_COPY.agentLabel}</span>
+                <SelectButton
+                  label={ASK_COPY.agentLabel}
+                  value={connectionId}
+                  onChange={setConnectionId}
+                  options={rows.map((row) => ({
+                    value: row.id,
+                    label: placeLine(placeOf(row)),
+                  }))}
+                  widthClass="max-w-full"
+                  disabled={busy}
+                />
+                <NotReadyFold places={notReady} />
+              </div>
+            )}
+            {!stuck || refused || text ? (
+              <label className="block space-y-1">
+                <span className="text-muted-foreground">{ASK_COPY.instructionLabel}</span>
+                <Textarea
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  placeholder={ASK_COPY.instructionPlaceholder}
+                  rows={5}
+                  inputSize="sm"
+                  maxLength={MAX_INSTRUCTION}
+                  required
+                  disabled={busy}
+                />
+              </label>
+            ) : null}
           </>
         )}
 

@@ -965,7 +965,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     const here = () => shownTask.current === task.id;
     const say = (why: string) => {
       if (here()) setError(why);
-      else toast.show({ key: `agent-move:${task.id}`, variant: "error", title: BLOCK_COPY.didNotMove(task.title), description: why });
+      else toast.show({ key: `agent-move:${task.id}`, variant: "error", title: BLOCK_COPY.lookAt(task.title), description: why });
     };
     let failed: string = BLOCK_COPY.listFailed;
     try {
@@ -1211,10 +1211,11 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           }
           strand={strandNode}
           details={details}
+          error={ready ? errorLine : null}
         />
         {stoppedNode}
         {silentError}
-        {errorLine}
+        {ready ? null : errorLine}
         {confirms}
       </>
     );
