@@ -140,6 +140,6 @@ def test_the_kit_folders_are_the_folders_of_the_zip() -> None:
     kit = build_studio_files(code_first=True, maps=True)
     assert folders == {p.split("/")[0] for p in kit if "/" in p}
     # The topic tells the author to keep other files out of each of these folders.
-    [told] = re.findall(r"`npm run check` opens none of the folders of this kit: (.*?)\. ", kit["AGENTS.md"].decode()
+    [told] = re.findall(r"The line counts no file in the folders of this kit: (.*?)\. ", kit["AGENTS.md"].decode()
                         if isinstance(kit["AGENTS.md"], bytes) else kit["AGENTS.md"])
     assert set(re.findall(r"`([a-z]+)/`", told)) == folders
