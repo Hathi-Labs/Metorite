@@ -23,9 +23,12 @@ another system, a dev box, it runs with no confinement, and the log says so.
 **The answer is not trusted.** The child read a hostile file, so :class:`_Answer`
 checks each line, and at most :data:`MAX_ANSWER_BYTES` of it.
 
-**A large file** (task 6227) has its own door, :func:`extract_text_file`. The
-gateway's email text route calls it for a file of more than 15 MB, with
-``EMAIL_LARGE_ATTACHMENT_READ_ORGS`` on. The file lies on disk, and the feeder
+**A large file** (task 6227) has its own doors, :func:`extract_text_file`,
+:func:`extract_table_file` and :func:`extract_slides_file`. The gateway's email
+text route calls the first for a file of more than 15 MB, with
+``EMAIL_LARGE_ATTACHMENT_READ_ORGS`` on. A chat file above
+``attachment_text.MAX_FILE_BYTES`` reads through them too (task 7362, no flag).
+The file lies on disk, and the feeder
 of ``_run_blocking`` copies it to the child in chunks, so the gateway never
 holds it whole. The same child reads it, with the caps of :data:`LARGE_LIMITS`.
 
@@ -69,7 +72,9 @@ __all__ = [
     "ReaderUnavailable",
     "check",
     "extract_slides",
+    "extract_slides_file",
     "extract_table",
+    "extract_table_file",
     "extract_text",
     "extract_text_file",
     "killed_with_caller",
@@ -422,18 +427,42 @@ def extract_text_file(
     at most :data:`LARGE_DEADLINE_SECONDS`. A file over
     :data:`LARGE_MAX_FILE_BYTES` starts no child. There is no OCR here.
     """
-    kind = suffix.lower()
-    if kind not in READ_SUFFIXES:
-        raise AttachmentRefused(unsupported_sentence(kind))
-    if size > LARGE_MAX_FILE_BYTES:
-        raise AttachmentRefused(large_too_large_sentence())
+    kind = _checked_file(size, suffix, READ_SUFFIXES)
     return _read("text", Path(path), kind, size, seconds)
+
+
+_TABLE_KINDS = attachment_text.TABLE_SUFFIXES | frozenset({".xlsm"})
 
 
 def extract_table(data: bytes, suffix: str) -> Table:
     """:func:`acb_skills.attachment_text.extract_table`, in a child."""
-    kinds = attachment_text.TABLE_SUFFIXES | frozenset({".xlsm"})
-    return _read("table", data, _checked(data, suffix, kinds))
+    return _read("table", data, _checked(data, suffix, _TABLE_KINDS))
+
+
+def _checked_file(size: int, suffix: str, kinds: frozenset[str]) -> str:
+    """:func:`_checked` for a large file on disk of *size* bytes."""
+    kind = suffix.lower()
+    if kind not in kinds:
+        raise AttachmentRefused(unsupported_sentence(kind))
+    if size > LARGE_MAX_FILE_BYTES:
+        raise AttachmentRefused(large_too_large_sentence())
+    return kind
+
+
+def extract_table_file(
+    path: Path, size: int, suffix: str, seconds: float | None = None,
+) -> Table:
+    """:func:`extract_table` of a large file on disk, with :data:`LARGE_LIMITS`."""
+    kind = _checked_file(size, suffix, _TABLE_KINDS)
+    return _read("table", Path(path), kind, size, seconds)
+
+
+def extract_slides_file(
+    path: Path, size: int, suffix: str, seconds: float | None = None,
+) -> Slides:
+    """:func:`extract_slides` of a large file on disk, with :data:`LARGE_LIMITS`."""
+    kind = _checked_file(size, suffix, SLIDE_SUFFIXES)
+    return _read("slides", Path(path), kind, size, seconds)
 
 
 def extract_slides(data: bytes, suffix: str = ".pptx") -> Slides:

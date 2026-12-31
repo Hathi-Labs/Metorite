@@ -127,3 +127,12 @@ async def test_a_bad_input_sends_nothing(edge, bad):  # noqa: F811
     doc = (await w._post(w._call(NAME, {**ARGS, **bad}))).json()
     assert "error" in doc or doc["result"]["isError"] is True
     assert _sent(edge) == []
+
+
+async def test_a_check_with_no_answer_is_no_refused_backup(edge):  # noqa: F811
+    """STU-ISO-1. The 422 of a check that stopped is not the 422 of a backup that does not fit."""
+    edge.gateway.answers[("POST", PATH)] = (
+        422, {"detail": {"code": "app_check_too_large", "message": "x"}})
+    refused = await _tool(NAME, ARGS)
+    assert refused["isError"] is True
+    assert _text(refused) == tools._CHECK_STOPS["app_check_too_large"]

@@ -200,7 +200,7 @@ function renderSettings(s) {
   const p = $('program'); const g = s.program;
   p.replaceChildren(row('Agents at one time', 'More agents need more memory.', String(s.maxRunning)),
     g.installed ? act(`Version ${s.version || '-'}`, `Installed ${g.since || '-'}. To update it, run the install command again.`, g.update, 'Copy the update command') : row(`Version ${s.version || '-'}`, `Installed ${g.since || '-'}. Update it in the way that you installed it.`),
-    act('Open this window again', 'In a terminal, run:', g.open, 'Copy the open command'), act('Remove Foreman from this PC', 'Your folders stay. Then revoke this PC in Metorite, under My connected agents.', g.remove, 'Copy the remove command'));
+    act('Open this window again', 'In a terminal, run:', g.open, 'Copy the open command'), act('Remove Foreman from this PC', 'Your folders stay. Then disconnect this PC in Metorite, under Connected computers.', g.remove, 'Copy the remove command'));
   const revoke = link('Open AI agents in Metorite', g.agentsUrl, 'small'); if (revoke) p.lastChild.append(revoke);
   const j = $('jobs'); j.replaceChildren();
   if (!s.jobs.length) j.append(row('None yet', 'In Metorite, open a task and press "Ask an agent".'));

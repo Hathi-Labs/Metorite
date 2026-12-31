@@ -16,6 +16,7 @@ import {
   CHAT_UPLOAD_MAX_BYTES,
   postUpload,
   refuseUpload,
+  uploadEach,
   uploadErrorMessage,
   uploadNote,
   parseUploadNote,
@@ -60,12 +61,19 @@ describe("the one list of kinds", () => {
     expect(CHAT_UPLOAD_ACCEPT_ATTR.split(",")).toEqual([...CHAT_UPLOAD_ACCEPT]);
   });
 
-  it("caps a file at the gateway's 25 MB", () => {
-    const src = readFileSync(
-      join(REPO, "apps/services/gateway/gateway/routes/workspace.py"), "utf-8",
-    );
-    expect(src).toContain("_MAX_UPLOAD_BYTES = 25 * 1024 * 1024");
-    expect(CHAT_UPLOAD_MAX_BYTES).toBe(25 * 1024 * 1024);
+  it("caps a file at the gateway's number, 50 MB, and reads it on the server", () => {
+    // Each cap in Python is a product of numbers. The three must be equal.
+    const cap = (file: string, name: string): number => {
+      const src = readFileSync(join(REPO, file), "utf-8");
+      const m = src.match(new RegExp(`^${name} = ([0-9][0-9_ *]*[0-9])`, "m"));
+      expect(m, `${name} in ${file}`).not.toBeNull();
+      return m![1].split("*").reduce((a, n) => a * Number(n.trim().replace(/_/g, "")), 1);
+    };
+    expect(CHAT_UPLOAD_MAX_BYTES).toBe(50 * 1024 * 1024);
+    expect(cap("apps/services/gateway/gateway/routes/workspace.py", "_MAX_UPLOAD_BYTES"))
+      .toBe(CHAT_UPLOAD_MAX_BYTES);
+    expect(cap("packages/acb_skills/acb_skills/attachment_text.py", "CHAT_MAX_FILE_BYTES"))
+      .toBe(CHAT_UPLOAD_MAX_BYTES);
   });
 });
 
@@ -75,10 +83,14 @@ describe("refuseUpload", () => {
     expect(refuseUpload([{ name: "photo.png", size: 1 }])).toBeNull();
   });
 
-  it("refuses a file over 25 MB before it is sent", () => {
+  it("lets a file of 50 MB go", () => {
+    expect(refuseUpload([{ name: "big.pdf", size: CHAT_UPLOAD_MAX_BYTES }])).toBeNull();
+  });
+
+  it("refuses a file over 50 MB before it is sent", () => {
     const why = refuseUpload([{ name: "big.pdf", size: CHAT_UPLOAD_MAX_BYTES + 1 }]);
     expect(why).toContain("big.pdf");
-    expect(why).toContain("25 MB");
+    expect(why).toContain("50 MB");
   });
 
   it("lets a kind go that the gateway takes and read_attachment cannot read", () => {
@@ -109,7 +121,7 @@ describe("uploadErrorMessage", () => {
   });
 
   it("names the cap on a 413 with no detail", () => {
-    expect(uploadErrorMessage(413, null)).toContain("25 MB");
+    expect(uploadErrorMessage(413, null)).toContain("50 MB");
   });
 
   it("never shows a server's raw body for a 5xx", () => {
@@ -164,6 +176,38 @@ describe("postUpload", () => {
       expect((await postUpload("s1", new FormData(), 0, once.impl)).status).toBe(status);
       expect(once.urls).toHaveLength(1);
     }
+  });
+});
+
+describe("uploadEach", () => {
+  const files = [new File(["a"], "a.txt"), new File(["b"], "b.txt"), new File(["c"], "c.txt")];
+
+  function server(...statuses: number[]) {
+    const sent: string[][] = [];
+    const impl = (async (_url: string, init: RequestInit) => {
+      const form = init.body as FormData;
+      const names = form.getAll("files").map((f) => (f as File).name);
+      sent.push(names);
+      const status = statuses.shift() ?? 200;
+      return new Response(JSON.stringify(status === 200 ? [{ name: names[0] }] : {}), { status });
+    }) as unknown as typeof fetch;
+    return { impl, sent };
+  }
+
+  it("sends one file in each request, so no request passes the proxy limit", async () => {
+    const { impl, sent } = server();
+    const got = await uploadEach("s1", files, 0, impl);
+    expect(sent).toEqual([["a.txt"], ["b.txt"], ["c.txt"]]);
+    expect(got.failed).toBeNull();
+    expect(got.uploaded).toHaveLength(3);
+  });
+
+  it("stops at a refusal and keeps the files before it", async () => {
+    const { impl, sent } = server(200, 413);
+    const got = await uploadEach("s1", files, 0, impl);
+    expect(sent).toHaveLength(2);
+    expect(got.failed?.status).toBe(413);
+    expect(got.uploaded).toEqual([{ name: "a.txt" }]);
   });
 });
 

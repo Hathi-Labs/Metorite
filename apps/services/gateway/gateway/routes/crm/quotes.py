@@ -1,0 +1,718 @@
+"""CRM · the quotes of a deal (CRX 10g-1, task 7089). The store and the routes.
+
+Spec: ``project-docs/specs/crm_complete.md`` §16 10g.
+
+    GET    /crm/deals/{deal_id}/quotes    the quotes of one deal, the newest first
+    POST   /crm/deals/{deal_id}/quotes    make a quote (201). The same key again: 200
+    GET    /crm/quotes/{quote_id}         one quote, with its lines and its sums
+    PUT    /crm/quotes/{quote_id}         save the whole quote
+    DELETE /crm/quotes/{quote_id}         delete one quote
+
+**The gates.** The CRM router runs the kill switch (404), ``feature:crm`` (403) and
+the access rule (403). Then ``flags.require_crm_quotes`` gives 404 to an org off
+``CRM_QUOTES_ORGS``, before the body is read. Each member who passes may make a
+quote, because a deal has no finer right.
+
+**The deal comes first.** A quote belongs to one deal, by its id. Each read and
+write loads that deal under RLS, so a deal of another org, a deal in the Recycle
+bin and a deal that is gone each give 404. The quotes stay while the deal is in the
+bin, and a restore brings them back. ⚠️ ``crm_quotes.deal_id`` has no foreign key,
+so each path that removes a deal for good calls :func:`forget`, beside
+``tags.forget``.
+
+**The server owns each number.** The body holds a product, a quantity and a
+discount. A price, a tax or a total in the body is 422. The server copies the price
+of today into a line when the line comes in, and a save keeps it. Only
+``use_today_price`` reads it again. ``quote_money.py`` works out each sum, and no sum
+is stored. A line with no price gives no subtotal, and never 0.
+
+**A discount above 10%** saves only for a holder of ``admin:access:manage`` (422
+``discount_needs_approval``). The check reads the whole body, so another member
+cannot save a quote that keeps such a line.
+
+**Two saves.** A save carries the ``updated_at`` that the member read. The row lock
+puts two saves in turn, and the second one is 409 ``quote_changed``.
+
+**A Mirror org** makes no quote: ``core.assert_writable`` gives 409
+``mirror_mode_quote``. A read works in each mode.
+
+**Tenancy (R5).** The org is the bound session, and the member is ``user.email``. No
+key of the request names either.
+
+Fences: ``tests/unit/test_crm_quotes_r8.py`` (R8) and
+``tests/unit/test_crm_quote_money.py``.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Annotated, Any, Literal
+
+from acb_auth import UserContext, get_current_user
+from acb_common import get_logger
+from fastapi import Depends, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from gateway.document_details import (
+    FieldSpec,
+    clean_field,
+    details_allowed,
+    usual_validity_days,
+)
+from gateway.routes.crm import flags, prices, quote_money
+from gateway.routes.crm.access import ADMIN_PERMISSION
+from gateway.routes.crm.core import (
+    CRM_QUOTES,
+    DEALS,
+    QUOTE_HAS_DEAL,
+    _tenant_session,
+    actor,
+    assert_writable,
+    current_tenant,
+    from_jsonb,
+    load_row,
+    require_row,
+    router,
+    wire,
+)
+from gateway.routes.crm.products import _REFUSALS, _refused, _viewer, product_out
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+)
+from pydantic_core import PydanticCustomError
+from sqlalchemy import text
+
+_log = get_logger("gateway.crm.quotes")
+
+_GATES = [Depends(flags.require_crm_quotes)]
+
+#: The most lines of a quote, and the most quotes of a deal.
+MAX_LINES = 100
+MAX_QUOTES = 50
+#: The most keys of one object of a body. The widest legal one has 8.
+MAX_KEYS = 30
+#: The largest JSON body, in bytes. 100 long notes in an Indian script fit.
+MAX_BODY_BYTES = 512 * 1024
+#: The largest discount that each member may give, in basis points: 10%.
+FREE_DISCOUNT_BP = 1_000
+
+#: The fields of an address. ``document_details`` holds the rules of each.
+_PARTY: dict[str, FieldSpec] = {
+    "name": FieldSpec("name", "Name", 200),
+    "address": FieldSpec("address", "Address", 500, lines=True),
+    "state_code": FieldSpec("state", "State", 2),
+    "pin": FieldSpec("pin", "PIN code", 12),
+    "gstin": FieldSpec("gstin", "GSTIN", 15),
+}
+_WORDS: dict[str, FieldSpec] = {
+    "section": FieldSpec("text", "Section", 200),
+    "note": FieldSpec("text", "Note", 1000, lines=True),
+}
+
+_DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
+
+NO_QUOTE_TEXT = "This quote is not in your CRM."
+CHANGED_TEXT = "Somebody changed this quote a moment ago. Read it again."
+DAYS_TEXT = "A quote ends on its own date or later."
+QTY_TEXT = "A quantity is a number above 0 with at most three decimals, as 3 or 2.335."
+DISCOUNT_TEXT = "A discount above 10% needs an admin. Ask one to save this quote."
+NO_TODAY_TEXT = ("This product has no price today in the currency of the quote. "
+                 "Add one in Products.")
+LINE_GONE_TEXT = "This line is not in the quote now. Read the quote again."
+LINE_FIXED_TEXT = "A line keeps its kind and its product. Remove it, and add a new line."
+TOO_MUCH_TEXT = "This sum is too large for a quote."
+
+
+# ── The bodies ──────────────────────────────────────────────────────────────
+
+
+def _iso_day(raw: Any) -> Any:
+    """Only the text of a day, as 2027-03-10. Pydantic alone reads a number, and a text
+    of digits, as seconds since 1970."""
+    if isinstance(raw, date) or (isinstance(raw, str) and _DAY_RE.fullmatch(raw)):
+        return raw
+    raise PydanticCustomError("date_text", "Write the day as 2027-03-10.")
+
+
+Day = Annotated[date, BeforeValidator(_iso_day)]
+
+
+class PartyIn(BaseModel):
+    """The invoice address or the delivery address. Each field may be empty."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: StrictStr = ""
+    address: StrictStr = ""
+    state_code: StrictStr = ""
+    pin: StrictStr = ""
+    gstin: StrictStr = ""
+
+
+class LineIn(BaseModel):
+    """One line. It has no key for a price, a tax or a sum, so each is a 422.
+
+    ``id`` names a line that the quote has: it keeps its product and its price.
+    With no ``id`` the line is new, and an item gets the price of today."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: uuid.UUID | None = None
+    kind: Literal["item", "section", "note"]
+    product_id: uuid.UUID | None = None
+    qty: StrictStr | StrictInt | None = None
+    discount_bp: StrictInt = Field(default=0, ge=0, le=quote_money.DISCOUNT_WHOLE)
+    text: StrictStr | None = None
+    use_today_price: bool = False
+
+
+class QuoteIn(BaseModel):
+    """The body of a new quote. ``idem_key`` is a new id for each press of "Make a
+    quote". With no ``quote_date``, the quote is of today. With no key ``valid_until``,
+    the server fills it (:func:`_usual_end`). An explicit null stays null."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    idem_key: uuid.UUID
+    currency: StrictStr
+    quote_date: Day | None = None
+    valid_until: Day | None = None
+    bill_to: PartyIn = Field(default_factory=PartyIn)
+    ship_to: PartyIn = Field(default_factory=PartyIn)
+    lines: list[LineIn] = Field(default_factory=list)
+
+
+class QuoteSave(BaseModel):
+    """The body of a save: the whole quote. No key has a default, so a client that
+    forgets one is a 422 and wipes nothing. The currency never changes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    updated_at: AwareDatetime
+    quote_date: Day
+    valid_until: Day | None
+    bill_to: PartyIn
+    ship_to: PartyIn
+    lines: list[LineIn]
+
+
+# ── The checks, with no session ─────────────────────────────────────────────
+
+
+def _check_shape(doc: Any) -> None:
+    """Refuse a body that is too wide, before the model reads it. The model makes one
+    error for each bad line and for each unknown key, so a body of 512 KB could hold
+    the event loop for seconds and give an answer of many megabytes."""
+    if not isinstance(doc, dict):
+        return
+    lines = doc.get("lines")
+    held = lines if isinstance(lines, list) else []
+    if len(held) > MAX_LINES:
+        raise _refused(422, "too_many_lines", f"A quote has at most {MAX_LINES} lines.", "lines")
+    for at, part in (((), doc), (("bill_to",), doc.get("bill_to")),
+                     (("ship_to",), doc.get("ship_to")),
+                     *((("lines", n), x) for n, x in enumerate(held))):
+        if isinstance(part, dict) and len(part) > MAX_KEYS:
+            raise RequestValidationError([{
+                "type": "too_many_keys", "loc": at,
+                "msg": f"An object of a quote has at most {MAX_KEYS} keys."}])
+
+
+@dataclass(frozen=True)
+class _Line:
+    """One line as the table holds it. ``qty`` is thousandths. A read for the sums only
+    leaves out ``id`` and each other key with a default."""
+
+    kind: str
+    id: str = ""
+    product_id: str | None = None
+    sku: str | None = None
+    name: str | None = None
+    hsn_sac: str | None = None
+    unit: str | None = None
+    text: str | None = None
+    qty: int | None = None
+    price_minor: int | None = None
+    price_id: str | None = None
+    price_day: str | None = None
+    discount_bp: int = 0
+
+    def item(self) -> quote_money.Item:
+        assert self.qty is not None
+        return quote_money.Item(self.price_minor, self.qty, self.discount_bp)
+
+
+def _party(raw: PartyIn, path: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for key, spec in _PARTY.items():
+        out[key], words = clean_field(spec, getattr(raw, key))
+        if words is not None:
+            raise _refused(422, "address_invalid", words, f"{path}.{key}")
+    return out
+
+
+def _check_days(quote_date: date, valid_until: date | None) -> None:
+    if valid_until is not None and valid_until < quote_date:
+        raise _refused(422, "quote_days", DAYS_TEXT, "valid_until")
+
+
+async def _usual_end(db: Any, day: date) -> date | None:
+    """The day that a new quote of *day* ends: *day* plus the usual validity of the
+    company details (OI-6a). Only this day leaves the details, because a member who is
+    not an admin may not read them. None off ``ORG_DOCUMENT_DETAILS_ORGS``, with no
+    validity set, and for each fault, so the details never block a quote."""
+    if not details_allowed(_org()):
+        return None
+    days = await usual_validity_days(db)
+    try:
+        return None if days is None else day + timedelta(days=days)
+    except OverflowError:
+        return None
+
+
+def _checked_line(line: LineIn, at: str, *, admin: bool) -> _Line:
+    """The part of *line* that the body owns. The product and the price come later."""
+    ident = str(line.id) if line.id else str(uuid.uuid4())
+    if line.kind != "item":
+        if (line.product_id is not None or line.qty is not None or line.discount_bp
+                or line.use_today_price):
+            raise _refused(422, "line_words_only", "A section or a note has only text.", at)
+        said, words = clean_field(_WORDS[line.kind], line.text or "")
+        if words is None and not said:
+            words = "Write the text of this line."
+        if words is not None:
+            raise _refused(422, "line_text", words, f"{at}.text")
+        return _Line(line.kind, ident, text=said)
+    if line.text is not None:
+        raise _refused(422, "line_item_text", "A product line has no text. Add a note.",
+                       f"{at}.text")
+    qty = quote_money.qty_parts(line.qty)
+    if qty is None:
+        raise _refused(422, "qty_invalid", QTY_TEXT, f"{at}.qty")
+    if line.discount_bp > FREE_DISCOUNT_BP and not admin:
+        raise _refused(422, "discount_needs_approval", DISCOUNT_TEXT, f"{at}.discount_bp")
+    return _Line("item", ident, qty=qty, discount_bp=line.discount_bp,
+                 product_id=str(line.product_id) if line.product_id else None)
+
+
+def _checked_lines(lines: Sequence[LineIn], *, admin: bool) -> list[_Line]:
+    return [_checked_line(x, f"lines.{n}", admin=admin) for n, x in enumerate(lines)]
+
+
+def _check_size(lines: Iterable[_Line]) -> None:
+    items = [(n, x.item()) for n, x in enumerate(lines) if x.kind == "item"]
+    try:
+        quote_money.check_size([i for _, i in items])
+    except quote_money.TooMuch as exc:
+        raise _refused(422, "amount_too_large", TOO_MUCH_TEXT,
+                       "lines" if exc.line is None else f"lines.{items[exc.line][0]}") from None
+
+
+# ── The store ───────────────────────────────────────────────────────────────
+
+_MINE = "organization_id = CAST(:org AS uuid)"
+_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"
+
+#: What a sum needs of an item, and the rest of a line.
+_SUM_KEYS = ("'kind', l.kind, 'qty', CAST(l.qty * 1000 AS bigint), "
+             "'price_minor', l.price_minor, 'discount_bp', l.discount_bp")
+_LINE_KEYS = (_SUM_KEYS + ", 'id', l.id, 'product_id', l.product_id, 'sku', l.sku, "
+              "'name', l.name, 'hsn_sac', l.hsn_sac, 'unit', l.unit, 'text', l.text, "
+              "'price_id', l.price_id, 'price_day', l.price_day")
+
+
+def _select(fields: str, keys: str, only: str = "") -> str:
+    """One statement for a quote and its lines, so no save lands between the two."""
+    return (
+        "SELECT q.id, q.deal_id, q.version, q.replaces_id, q.currency, q.quote_date, "
+        f"q.valid_until, {fields}q.created_by, q.updated_by, q.created_at, q.updated_at, "
+        f"COALESCE((SELECT jsonb_agg(jsonb_build_object({keys}) ORDER BY l.position) "
+        "FROM crm_quote_lines l WHERE l.organization_id = q.organization_id "
+        f"AND l.quote_id = q.id{only}), '[]'::jsonb) AS lines "
+        "FROM crm_quotes q WHERE q.organization_id = CAST(:org AS uuid) AND ")
+
+
+_ITEMS = " AND l.kind = 'item'"
+_READ_SQL = _select("q.bill_to, q.ship_to, ", _LINE_KEYS)
+#: The list of a deal: the sums, with no text of a line and no address.
+_LIST_SQL = _select("", _SUM_KEYS, _ITEMS)
+#: ``quotes.csv`` of "Download a copy": the sums and the addresses.
+_COPY_SQL = _select("q.bill_to, q.ship_to, ", _SUM_KEYS, _ITEMS)
+_INSERT_SQL = (
+    "INSERT INTO crm_quotes (organization_id, deal_id, idem_key, version, currency, "
+    "quote_date, valid_until, bill_to, ship_to, created_by, updated_by) VALUES "
+    "(CAST(:org AS uuid), CAST(:deal AS uuid), CAST(:key AS uuid), :version, :currency, "
+    "CAST(:day AS date), CAST(:until AS date), CAST(:bill AS jsonb), CAST(:ship AS jsonb), "
+    ":who, :who) ON CONFLICT ON CONSTRAINT crm_quotes_one_idem DO NOTHING RETURNING id"
+)
+#: The new time is always later than the old one, so a stale save never agrees.
+_UPDATE_SQL = (
+    "UPDATE crm_quotes SET quote_date = CAST(:day AS date), valid_until = CAST(:until AS date), "
+    "bill_to = CAST(:bill AS jsonb), ship_to = CAST(:ship AS jsonb), updated_by = :who, "
+    "updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond') "
+    f"WHERE {_MINE} AND id = CAST(:id AS uuid)"
+)
+_LINE_SQL = (
+    "INSERT INTO crm_quote_lines (organization_id, id, quote_id, position, kind, product_id, "
+    "sku, name, hsn_sac, unit, text, qty, price_minor, price_id, price_day, discount_bp) VALUES "
+    "(CAST(:org AS uuid), CAST(:id AS uuid), CAST(:quote AS uuid), :position, :kind, "
+    "CAST(:product_id AS uuid), :sku, :name, :hsn_sac, :unit, :text, CAST(:qty AS numeric), "
+    "CAST(:price_minor AS bigint), CAST(:price_id AS uuid), CAST(:price_day AS date), "
+    ":discount_bp)"
+)
+
+
+def _org() -> str | None:
+    org = current_tenant()
+    return str(org) if org else None
+
+
+def _uuid(value: Any) -> str | None:
+    try:
+        return str(uuid.UUID(str(value)))
+    except ValueError:
+        return None
+
+
+def _no_quote() -> HTTPException:
+    return _refused(404, "quote_not_found", NO_QUOTE_TEXT)
+
+
+async def _read(db: Any, quote_id: str) -> Any:
+    return (await db.execute(text(_READ_SQL + "q.id = CAST(:id AS uuid)"),
+                             {"org": _org(), "id": quote_id})).first()
+
+
+async def _open(db: Any, quote_id: str, *, write: bool = False) -> Any:
+    """The quote with its lines, after its deal. 404 for an id that names no quote, and
+    for a quote of a deal that is not in the CRM now. With *write*, the deal is held
+    ``FOR SHARE`` and then the quote ``FOR UPDATE``. A delete of the deal takes the
+    deal first too, so the two never block each other."""
+    found = _uuid(quote_id)
+    if found is None:
+        raise _no_quote()
+    args = {"org": _org(), "id": found}
+    here = (await db.execute(text(
+        f"SELECT deal_id FROM crm_quotes WHERE {_MINE} AND id = CAST(:id AS uuid)"),
+        args)).first()
+    if here is None or await load_row(
+            db, DEALS.table, str(here.deal_id), share=write) is None:
+        raise _no_quote()
+    if write and (await db.execute(text(
+            f"SELECT 1 FROM crm_quotes WHERE {_MINE} AND id = CAST(:id AS uuid) FOR UPDATE"),
+            args)).first() is None:
+        raise _no_quote()
+    row = await _read(db, found)
+    if row is None:
+        raise _no_quote()
+    return row
+
+
+def _stored(row: Any) -> list[_Line]:
+    return [_Line(**x) for x in from_jsonb(row.lines) or []]
+
+
+async def _fill(db: Any, user: UserContext, currency: str, lines: Sequence[_Line],
+                body: Sequence[LineIn], stored: Mapping[str, _Line]) -> list[_Line]:
+    """The lines to store. A line that the quote has keeps its product and its price. A
+    new item, and one with ``use_today_price``, gets the price of today.
+
+    *stored* holds the lines of THIS quote only, so the id of a line of another quote
+    is 422 and no value of it shows."""
+    out: list[_Line] = []
+    asks: list[int] = []
+    seen: set[str] = set()
+    for n, (line, said) in enumerate(zip(lines, body, strict=True)):
+        old = stored.get(line.id) if said.id else None
+        if said.id is not None:
+            if old is None or line.id in seen:
+                raise _refused(422, "line_unknown", LINE_GONE_TEXT, f"lines.{n}.id")
+            seen.add(line.id)
+            if old.kind != line.kind or line.product_id not in (None, old.product_id):
+                raise _refused(422, "line_fixed", LINE_FIXED_TEXT, f"lines.{n}")
+            if line.kind == "item":
+                line = replace(old, qty=line.qty, discount_bp=line.discount_bp)
+        elif line.kind == "item" and line.product_id is None:
+            raise _refused(422, "product_invalid", "Pick a product.", f"lines.{n}.product_id")
+        if line.kind == "item" and (old is None or said.use_today_price):
+            asks.append(n)
+        out.append(line)
+    if not asks:
+        return out
+    today = prices._today()
+    try:
+        found = await prices.priced_products(
+            db, _viewer(user), [str(out[n].product_id) for n in asks], currency, today)
+    except _REFUSALS as exc:
+        raise prices._price_error(exc) from None
+    for n in asks:
+        got = found.get(str(out[n].product_id))
+        if got is None:
+            raise _refused(422, "product_not_found", prices.NO_PRODUCT_TEXT,
+                           f"lines.{n}.product_id")
+        if body[n].id is not None and got.price is None:
+            # The old price stays. A press of the button never removes one.
+            raise _refused(422, "no_price_today", NO_TODAY_TEXT, f"lines.{n}")
+        if body[n].id is None:
+            product = product_out(got.product)
+            out[n] = replace(out[n], sku=product["sku"], name=product["name"] or product["sku"],
+                             hsn_sac=product["hsn_sac"], unit=product["unit"])
+        if got.price is not None:
+            out[n] = replace(out[n], price_minor=int(got.price.data["amount"]["minor"]),
+                             price_id=got.price.id, price_day=today.isoformat())
+    return out
+
+
+async def _put_lines(db: Any, quote_id: str, lines: Sequence[_Line]) -> None:
+    """Replace the lines of a quote. The caller holds its row."""
+    await db.execute(text(
+        f"DELETE FROM crm_quote_lines WHERE {_MINE} AND quote_id = CAST(:quote AS uuid)"),
+        {"org": _org(), "quote": quote_id})
+    if lines:
+        await db.execute(text(_LINE_SQL), [{
+            "org": _org(), "quote": quote_id, "position": n, "id": x.id, "kind": x.kind,
+            "product_id": x.product_id, "sku": x.sku, "name": x.name, "hsn_sac": x.hsn_sac,
+            "unit": x.unit, "text": x.text, "price_minor": x.price_minor,
+            "price_id": x.price_id, "discount_bp": x.discount_bp,
+            "qty": None if x.qty is None else Decimal(x.qty) / quote_money.QTY_PARTS,
+            "price_day": date.fromisoformat(x.price_day) if x.price_day else None,
+        } for n, x in enumerate(lines)])
+
+
+async def forget(
+    db: Any, slug: str, record_ids: Iterable[str], *, org: str | None = None,
+) -> None:
+    """Remove the quotes of deals that go for good. Each caller of ``tags.forget`` calls
+    it too, with the slug of its record: only a deal has quotes, so another slug sends no
+    SQL. A job names its *org*. It runs off the flag too, because a company can hold
+    quotes from a day when it was on."""
+    if slug != DEALS.slug:
+        return
+    await db.execute(text(
+        f"DELETE FROM crm_quotes WHERE {_MINE} AND deal_id = ANY(CAST(:ids AS uuid[]))"),
+        {"org": org or _org(), "ids": [str(i) for i in record_ids]})
+
+
+# ── The answers ─────────────────────────────────────────────────────────────
+
+
+def _money(minor: int | None) -> str | None:
+    return None if minor is None else prices.amount_text(minor)
+
+
+def _line_out(line: _Line, amount: int | None) -> dict[str, Any]:
+    if line.kind != "item":
+        return {"id": line.id, "kind": line.kind, "text": line.text}
+    return {
+        "id": line.id, "kind": line.kind, "product_id": line.product_id, "sku": line.sku,
+        "name": line.name, "hsn_sac": line.hsn_sac, "unit": line.unit,
+        "qty": quote_money.qty_text(line.qty or 0), "price": _money(line.price_minor),
+        "price_id": line.price_id, "price_day": line.price_day,
+        "discount_bp": line.discount_bp, "amount": _money(amount),
+        "needs_price": line.price_minor is None,
+    }
+
+
+def quote_out(row: Any, *, lines: bool = True) -> dict[str, Any]:
+    """One quote as the routes answer it. Each price and each sum is a decimal text, or
+    null while a price is missing."""
+    stored = _stored(row)
+    items = [x for x in stored if x.kind == "item"]
+    sums = quote_money.add_up([x.item() for x in items])
+    out: dict[str, Any] = {
+        "id": str(row.id), "deal_id": str(row.deal_id), "version": row.version,
+        "replaces_id": wire(row.replaces_id), "currency": row.currency,
+        "quote_date": wire(row.quote_date), "valid_until": wire(row.valid_until),
+        "state": sums.state, "subtotal": _money(sums.subtotal), "item_count": len(items),
+        "created_by": row.created_by, "created_at": wire(row.created_at),
+        "updated_by": row.updated_by, "updated_at": wire(row.updated_at),
+    }
+    if lines:
+        for key in ("bill_to", "ship_to"):
+            held = from_jsonb(getattr(row, key)) or {}
+            out[key] = {k: held.get(k, "") for k in _PARTY}
+        amounts = {x.id: n for x, n in zip(items, sums.lines, strict=True)}
+        out["lines"] = [_line_out(x, amounts.get(x.id)) for x in stored]
+    return out
+
+
+# ── "Download a copy" ───────────────────────────────────────────────────────
+
+_QUOTE_KEYS = ("id", "deal_id", "version", "replaces_id", "currency", "quote_date",
+               "valid_until", "state", "subtotal", "created_by", "created_at",
+               "updated_by", "updated_at")
+_COPY_LINE_KEYS = ("id", "kind", "product_id", "sku", "name", "hsn_sac", "unit", "text",
+                   "qty", "discount_bp", "price", "price_id", "price_day", "amount")
+COPY_QUOTES = (*_QUOTE_KEYS, *(f"{p}_{k}" for p in ("bill_to", "ship_to") for k in _PARTY))
+COPY_LINES = ("quote_id", "position", "currency", *_COPY_LINE_KEYS)
+#: Quotes read at a time. 25 quotes hold at most 2,500 lines.
+COPY_PAGE = 25
+
+
+async def copy_pages(
+    db: Any, org: str, *, lines: bool,
+) -> AsyncIterator[list[list[Any]]]:
+    """The rows of :data:`COPY_QUOTES`, or with *lines* of :data:`COPY_LINES`, for the ZIP
+    of ``export.py``. A quote is there only when its deal is in the CRM now, as on each
+    route (``core.QUOTE_HAS_DEAL``). Each sum comes from :func:`quote_out`."""
+    after: str | None = None
+    while True:
+        rows = (await db.execute(text(
+            (_READ_SQL if lines else _COPY_SQL) + QUOTE_HAS_DEAL
+            + ("" if after is None else " AND q.id > CAST(:after AS uuid)")
+            + " ORDER BY q.id LIMIT :n"),
+            {"org": org, "n": COPY_PAGE, **({} if after is None else {"after": after})},
+        )).fetchall()
+        if not rows:
+            return
+        page: list[list[Any]] = []
+        for row in rows:
+            if lines:
+                out = quote_out(row)
+                page.extend([out["id"], n, out["currency"], *(x.get(k) for k in _COPY_LINE_KEYS)]
+                            for n, x in enumerate(out["lines"]))
+                continue
+            out = quote_out(row, lines=False)
+            parties = [from_jsonb(p) or {} for p in (row.bill_to, row.ship_to)]
+            page.append([*(out[k] for k in _QUOTE_KEYS),
+                         *(p.get(k, "") for p in parties for k in _PARTY)])
+        yield page
+        if len(rows) < COPY_PAGE:
+            return
+        after = str(rows[-1].id)
+
+
+# ── The routes ──────────────────────────────────────────────────────────────
+
+
+def _is_admin(user: UserContext) -> bool:
+    return bool(user.has_permission(ADMIN_PERMISSION))
+
+
+@router.get("/deals/{deal_id}/quotes", dependencies=_GATES)
+async def list_quotes(
+    deal_id: str, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """The quotes of one deal, the newest version first, with no lines and no address."""
+    async with _tenant_session() as db:
+        deal = await require_row(db, DEALS.table, deal_id, DEALS.label)
+        rows = (await db.execute(text(
+            _LIST_SQL + "q.deal_id = CAST(:deal AS uuid) ORDER BY q.version DESC"),
+            {"org": _org(), "deal": str(deal.id)})).fetchall()
+    return {"quotes": [quote_out(r, lines=False) for r in rows]}
+
+
+@router.post("/deals/{deal_id}/quotes", status_code=201, dependencies=_GATES)
+async def create_quote(
+    deal_id: str, request: Request, response: Response,
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Make a quote on a deal. A key that made a quote of this deal already gives that
+    quote as it is now, with 200 and no write."""
+    body = await prices._read_body(request, QuoteIn, most=MAX_BODY_BYTES,
+                                   check=_check_shape)
+    currency = prices._currency(body.currency)
+    day = body.quote_date or prices._today()
+    _check_days(day, body.valid_until)
+    bill, ship = _party(body.bill_to, "bill_to"), _party(body.ship_to, "ship_to")
+    checked = _checked_lines(body.lines, admin=_is_admin(user))
+    async with _tenant_session() as db:
+        await assert_writable(db, current_tenant(), CRM_QUOTES, creating=True)
+        deal = await require_row(db, DEALS.table, deal_id, DEALS.label, share=True)
+        found, made = str(deal.id), None
+        # Two creates of one deal in turn, so each one gets its own version.
+        await db.execute(text(_LOCK_SQL), {"key": f"crm_quotes:{_org()}:{found}"})
+        args = {"org": _org(), "deal": found, "key": str(body.idem_key)}
+        old = (await db.execute(text(
+            f"SELECT id, deal_id FROM crm_quotes WHERE {_MINE} "
+            "AND idem_key = CAST(:key AS uuid)"), args)).first()
+        if old is None:
+            n = (await db.execute(text(
+                "SELECT count(*) AS n, COALESCE(max(version), 0) AS last FROM crm_quotes "
+                f"WHERE {_MINE} AND deal_id = CAST(:deal AS uuid)"), args)).first()
+            if n.n >= MAX_QUOTES:
+                raise _refused(409, "too_many_quotes",
+                               f"A deal has at most {MAX_QUOTES} quotes. Delete one first.")
+            lines = await _fill(db, user, currency, checked, body.lines, {})
+            _check_size(lines)
+            until = (body.valid_until if "valid_until" in body.model_fields_set
+                     else await _usual_end(db, day))
+            made = (await db.execute(text(_INSERT_SQL), {
+                **args, "version": n.last + 1, "currency": currency, "day": day,
+                "until": until, "bill": json.dumps(bill), "ship": json.dumps(ship),
+                "who": actor(user).lower()})).scalar()
+        if made is None and (old is None or str(old.deal_id) != found):
+            raise _refused(409, "idem_key_used", "This key made a quote of another deal. "
+                           "Send a new key.", "idem_key")
+        if made is not None:
+            await _put_lines(db, str(made), lines)
+        out = quote_out(await _read(db, str(made or old.id)))
+    if made is None:
+        response.status_code = 200
+    else:
+        _log.info("crm.quotes.created", quote_id=out["id"], lines=len(out["lines"]))
+    return out
+
+
+@router.get("/quotes/{quote_id}", dependencies=_GATES)
+async def get_quote(
+    quote_id: str, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """One quote, with its lines and its sums."""
+    async with _tenant_session() as db:
+        return quote_out(await _open(db, quote_id))
+
+
+@router.put("/quotes/{quote_id}", dependencies=_GATES)
+async def save_quote(
+    quote_id: str, request: Request, user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Save the whole quote. The body replaces each line, in its order."""
+    body = await prices._read_body(request, QuoteSave, most=MAX_BODY_BYTES,
+                                   check=_check_shape)
+    _check_days(body.quote_date, body.valid_until)
+    bill, ship = _party(body.bill_to, "bill_to"), _party(body.ship_to, "ship_to")
+    checked = _checked_lines(body.lines, admin=_is_admin(user))
+    async with _tenant_session() as db:
+        await assert_writable(db, current_tenant(), CRM_QUOTES)
+        row = await _open(db, quote_id, write=True)
+        if row.updated_at != body.updated_at:
+            raise _refused(409, "quote_changed", CHANGED_TEXT)
+        lines = await _fill(db, user, row.currency, checked, body.lines,
+                            {x.id: x for x in _stored(row)})
+        _check_size(lines)
+        await db.execute(text(_UPDATE_SQL), {
+            "org": _org(), "id": str(row.id), "day": body.quote_date, "until": body.valid_until,
+            "bill": json.dumps(bill), "ship": json.dumps(ship), "who": actor(user).lower()})
+        await _put_lines(db, str(row.id), lines)
+        out = quote_out(await _read(db, str(row.id)))
+    _log.info("crm.quotes.saved", quote_id=out["id"], lines=len(out["lines"]))
+    return out
+
+
+@router.delete("/quotes/{quote_id}", status_code=204, dependencies=_GATES)
+async def delete_quote(
+    quote_id: str, user: UserContext = Depends(get_current_user),
+) -> Response:
+    """Delete one quote and its lines. The deal and its other quotes stay."""
+    async with _tenant_session() as db:
+        await assert_writable(db, current_tenant(), CRM_QUOTES)
+        row = await _open(db, quote_id, write=True)
+        await db.execute(text(f"DELETE FROM crm_quotes WHERE {_MINE} AND id = CAST(:id AS uuid)"),
+                         {"org": _org(), "id": str(row.id)})
+    _log.info("crm.quotes.deleted", quote_id=str(row.id))
+    return Response(status_code=204)
+
+
+__all__ = ["MAX_LINES", "MAX_QUOTES", "forget", "quote_out"]

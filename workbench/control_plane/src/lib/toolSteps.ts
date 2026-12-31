@@ -22,6 +22,8 @@
 
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import { agentName } from "@/lib/agentName";
+import { memberText } from "@/lib/memberWords";
+import { milestoneFlagOn } from "@/lib/planFlag";
 import { isComputeRunTool, isTerminalCodeTool, parseRunResult, runFailed } from "@/lib/computeRun";
 import { askedLabel, askedResult, callFailed, couldNotLabel, describeStudioStep, didNotLabel, notApproved, rulesFirst, type StudioCheckView, type StudioFileChange } from "@/lib/studio/studioSteps";
 
@@ -183,6 +185,7 @@ const NAMED: Record<string, { kind: StepKind; verb: Verb; object: string }> = {
   project_access: { kind: "read", verb: V.read, object: "who may see a project" },
   project_authorities: { kind: "read", verb: V.read, object: "the authority pages of a project" },
   list_project_updates: { kind: "read", verb: V.read, object: "the updates of a project" },
+  project_history: { kind: "read", verb: V.read, object: "the history of a project" },
   list_cycles: { kind: "read", verb: V.read, object: "the cycles of a project" },
   cycle_detail: { kind: "read", verb: V.read, object: "a cycle" },
   // WS-39 TPL-1a: the templates of the organization.
@@ -798,7 +801,7 @@ export function describeToolStep(
     return {
       kind: named.kind,
       status,
-      label: phrase(named.verb, status, named.object),
+      label: phrase(named.verb, status, memberText(named.object, milestoneFlagOn())),
       ...(q ? { target: oneLine(q) } : {}),
       ...(terminal ? { terminal } : {}),
     };

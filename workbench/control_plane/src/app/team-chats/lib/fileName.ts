@@ -13,6 +13,14 @@ export const MAX_NAME = 120;
 /** The largest file that the server takes (`team_chats.md` §5). */
 export const MAX_FILE_BYTES = 30 * 1024 * 1024;
 
+/** The largest zip when the page opens it itself, and sends no zip (§7.15.9). */
+export const MAX_ZIP_BYTES = 256 * 1024 * 1024;
+
+/** The page opens this file, and sends the chat and the files apart. */
+export function opensHere(file: { name: string }, filesOn: boolean): boolean {
+  return filesOn && /\.zip$/i.test(file.name);
+}
+
 const EXPORT_NAME = /^whatsapp chat (?:with |- ?)/i;
 
 export function groupNameFromFile(fileName: string): string {
@@ -25,9 +33,9 @@ export function groupNameFromFile(fileName: string): string {
 }
 
 /** The code of the reason why this file cannot be sent, or null. */
-export function refuseFile(file: { name: string; size: number }): string | null {
+export function refuseFile(file: { name: string; size: number }, filesOn: boolean): string | null {
   if (!/\.(?:txt|zip)$/i.test(file.name)) return "not_a_chat_file";
   if (file.size === 0) return "no_messages";
-  if (file.size > MAX_FILE_BYTES) return "too_large";
+  if (file.size > (opensHere(file, filesOn) ? MAX_ZIP_BYTES : MAX_FILE_BYTES)) return "too_large";
   return null;
 }

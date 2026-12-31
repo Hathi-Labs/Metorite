@@ -11,11 +11,13 @@ import { useEffect, useState } from "react";
 import { displayName, readWhoami, showable, type Whoami } from "@/lib/whoami";
 import { Acts, IconButton } from "./Button";
 import Elevation from "./Elevation";
+import MyPasskeys from "./MyPasskeys";
 import ThemeToggle from "./ThemeToggle";
 import s from "./ui.module.css";
 
-export default function Account() {
+export default function Account({ passkeys }: { passkeys?: boolean }) {
   const [who, setWho] = useState<Whoami | null>(null);
+  const [open, setOpen] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -58,10 +60,12 @@ export default function Account() {
           </span>
         )}
         <Acts end>
+          {passkeys && showable(who) && <IconButton icon="key" label="Your passkeys" onClick={() => setOpen(true)} />}
           <ThemeToggle />
           <IconButton icon="signOut" label="Sign out" onClick={signOut} />
         </Acts>
       </div>
+      {open && showable(who) && <MyPasskeys email={who.actor} onClose={() => setOpen(false)} />}
     </div>
   );
 }

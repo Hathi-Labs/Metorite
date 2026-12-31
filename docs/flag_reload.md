@@ -920,6 +920,14 @@ the default is empty. Empty keeps the bytes of the block. The org also needs
 `orchestrator._maf_mcp.answer_rules_org_allowed`, on each turn. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`CONNECTOR_HEALTH_ORGS` turns on the daily count of local connector answers
+(`integrations_console.md` §3.8.15.9, task 7239). For each listed org, the box
+adds one to a count in Redis for each call of a local connector. It keeps no
+text, name or argument. `*` lists every org, and the default is empty. Its one
+reader is `acb_common.connector_health.enabled`, on each call, so a reload
+applies a change. The count of `not_connected` also needs
+`CONNECTED_SYSTEMS_ORGS` for the org, because that flag finds the reason.
+
 `CONNECT_GUIDE_ORGS` shows the guided connect dialogs of a local connector
 (`integrations_console.md` §3.8.4, LCJ-1, task 5677). For a listed org, the
 connections read sends `connect_guide: true`. The Add menu of Connections then
@@ -1331,6 +1339,17 @@ the system package `crm`.
 Its one reader is `gateway.routes.crm.flags.products_allowed`. Each route asks
 it on each call. A reload applies a change. A name in the list spends nothing,
 so the flip is `enforcement-flip`.
+
+`CRM_QUOTES_ORGS` lets the members make a quote on a deal (`crm_complete.md` §16,
+slice 10g-1). The org must also be on `CRM_PRODUCTS_ORGS` and `CRM_PRICES_ORGS`.
+Then the routes `/crm/deals/{id}/quotes` and `/crm/quotes/{id}` answer, and
+`GET /crm/mode` says `quotes` in Native mode. `*` lists every org, and the default
+is empty. Empty answers 404 on each quote route. A flip back deletes no quote.
+
+Its one reader is `gateway.routes.crm.flags.quotes_allowed`. Each request asks it,
+so a reload applies a change. A name in the list spends nothing, so the flip is
+`enforcement-flip`. The owner approves the flip first (D218). Name organizations,
+and do not write `*`. A company that still makes its quotes in Odoo stays off.
 
 `CRM_RECYCLE_BIN_ORGS` turns on the Recycle bin of the CRM (`crm_complete.md`
 §12, slice 6d). For each listed org, a deleted record stays for 30 days, and a
@@ -2469,15 +2488,39 @@ OWNER-GATE (`enforcement-flip`, task 6580).
 org, a write that sends a Goal field gets 422 `goals_off`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+`PROJECTS_HISTORY_ORGS` opens the history of a project
+(`project_management_app.md` §3.8a, LOG-1). For each listed org, the Overview
+shows who made the project and who leads it, and the History dialog and the
+chat list its changes. `*` lists every org, and the default is empty. Empty
+means that `GET /projects/nodes/{project_id}/history` answers 404. Its one
+reader is `gateway.routes.projects.project_history.history_allowed`. A reload
+applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
 `PROJECTS_PLAN_VIEW_ORGS` opens the plan door of Projects
 (`project_management_app.md` §13.10.5, EM-2). For each listed org,
 `POST /projects/plan/apply` saves milestones and tasks in one transaction,
 `POST /projects/plan/undo` takes that save back, and
 `GET /projects/nodes/{project_id}/plan` reads the plan. `*` lists every org, and
 the default is empty. Its one reader is
+`acb_common.plan_view_flag.plan_view_on`. The routes ask it through
 `gateway.routes.projects.flags.plan_view_allowed`. While the list does not hold
-the org, each of the three routes answers 404. A reload applies a change, and
-the flip stays OWNER-GATE (`enforcement-flip`, EM-10).
+the org, each of the three routes answers 404.
+
+The flag also sets the word that a person reads (EM-6). On, the server says
+"Milestone" for the system type "Epic", in the `label` of the type and in each
+refusal. A milestone read then carries its state. Off, `label` equals `name` and
+each text says "epic".
+
+The chat reads the same flag (EM-5). On, `propose_plan` and `get_plan` take a
+project, and the card of a plan is a form. Off, each tool and each text is the
+one of before. A reload applies a change, and the flip stays OWNER-GATE
+(`enforcement-flip`, EM-10).
+
+**Set `PROJECTS_PLAN_VIEW_ORGS` and `EPIC_CONTRACT_ORGS` on together, for the
+same organizations.** The outcome and the checks of a milestone need both. With
+the plan flag alone, the plan door refuses an outcome or a check with a 404. The
+chat then drafts none, and its card has no field for them. The one reader of
+`EPIC_CONTRACT_ORGS` is `acb_common.epic_contract_flag.epic_contracts_on`.
 
 `PROJECT_EDIT_CARD_ORGS` turns on the card of a new task that the member
 edits (`projects_ai_chat.md` §32, EAC-1). For each listed org, the card of

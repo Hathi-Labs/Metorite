@@ -26,6 +26,8 @@
 
 import { TASK_WORDS } from "@/app/tasks/lib/viewTitles";
 import { splitFenced, unfenced } from "@/lib/fencedText";
+import { memberText } from "@/lib/memberWords";
+import { milestoneFlagOn } from "@/lib/planFlag";
 
 export type FieldKind =
   | "text"
@@ -194,6 +196,11 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "mailbox": { label: "Mailbox" },
   "marks read": { label: "Marks read" },
   "mode": { label: "Mode", kind: "words" },
+  // WS-39 EM-5 (task 7177): the milestones of the plan card of `propose_plan`.
+  "milestone N": { label: "Milestone" },
+  "milestone N check N": { label: "Done when", plural: "Done when" },
+  "milestone N outcome": { label: "Outcome" },
+  "milestone N task N": { label: "Task", kind: "task" },
   "move to": { label: "Move to", kind: "status" },
   "moves": { label: "Moves" },
   "name": { label: "Name" },
@@ -394,7 +401,8 @@ export function fieldSpec(raw: string): FieldSpec {
   const custom = customFieldName(raw);
   if (custom) return { label: custom };
   const spec = ownSpec(cardKey(raw));
-  if (spec) return spec;
+  // EM-3 — the label of the map stays "Epic". The member reads the org's word.
+  if (spec) return { ...spec, label: memberText(spec.label, milestoneFlagOn()) };
   // `__proto__` reads "Proto": the underscores at the ends go with the space.
   const words = raw.trim().replace(/_/g, " ").trim() || raw.trim();
   return { label: words.charAt(0).toUpperCase() + words.slice(1) };

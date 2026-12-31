@@ -11,6 +11,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getAdapter, allAdapters, expand } from './adapters.mjs';
 import { findProgram, launchable, runShort } from './resolve.mjs';
+import { loginOf } from './login.mjs';
 import { BG_ID, isClosed, markClosed, noteStop } from './bg.mjs';
 import { requirePlainValue, validSessionId, withoutTokens } from './safety.mjs';
 import { noMove } from './selfupdate/lock.mjs';
@@ -99,6 +100,9 @@ function launchTurn(id, job, adapter, launch, vars) {
   };
   const bgArgs = bg ? [...prefix, ...expand(adapter.bg.args, { ...vars, name: job.title || job.id })] : null;
   writeFileAtomic(path.join(dir, 'spec.json'), JSON.stringify(bg ? { ...spec, args: bgArgs, prefix, session: null, fallback: spec } : spec));
+  // The account of this turn, as two digests: a limit counts only for the account that hit it (limits.mjs).
+  const login = loginOf(adapter);
+  if (login) writeJson(path.join(dir, 'job.json'), { ...job, login });
   const child = spawn(process.execPath, [bg ? BG_SUPERVISOR : SUPERVISOR, dir], { detached: true, stdio: 'ignore', windowsHide: true, shell: false, cwd: dir, env: withoutTokens(process.env) });
   child.unref();
   return child.pid;
@@ -178,7 +182,7 @@ export function tellJob(idText, text) {
     if (!validSessionId(job.sessionId)) throw new Error(`The job ${id} has a session id that is not a valid session id. Start a new job instead.`);
     jobFolder(job.folder);
     checkLimit();
-    const n = { ...job, status: 'starting', turn: (job.turn || 1) + 1, turnStartedAt: new Date().toISOString(), supervisorPid: undefined, childPid: undefined, endedAt: undefined };
+    const n = { ...job, status: 'starting', turn: (job.turn || 1) + 1, turnStartedAt: new Date().toISOString(), supervisorPid: undefined, childPid: undefined, endedAt: undefined, waited: undefined, login: undefined };
     writeJson(path.join(jobDir(id), 'job.json'), n);
     return n;
   });

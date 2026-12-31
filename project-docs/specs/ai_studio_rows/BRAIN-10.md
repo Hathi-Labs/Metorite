@@ -156,7 +156,8 @@ Status: BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS`. 10a and 10b are of 2026
 - The publish dialog says when a version starts to send text to a vendor. `manifestDiff.ts` does not compare `search`. When only `search` changes, it adds the general line "changes other parts of the app". When another line exists, it adds nothing. No line names the vendor.
 - The owner accepts a known limit. A publish drops a formula, and its target keeps the copied values at the level `normal`. A later raise of the source does not reach that target (SHARE-2a). With `search` on that target, the values also go to the vendor.
 
-- **Repair the word `timed_out`.** A member can hold Studio apps with no vector. When Email and Knowledge ask no meaning, no source then waits for the embed. Company search still answers `meaning: timed_out`, and Mira says that the search was late. It was not. The embed stops, so the next equal search pays for it again. Email with no vector had this fault before BRAIN-10c (`retrieval/company.py`, `turn_vector.outcome`).
+- **The word `timed_out` is repaired (BRAIN-10d, task 7288, 2026-12-30).** A slow embed that no source asked for gives `meaning: ran`, and an embed that failed still gives `failed`. The embed still stops with the answer, so the next equal search pays for it again.
+- **Repair a silent fault (BRAIN-10e, task 7381).** When Studio cannot list the apps or read an object, its search by meaning records no fault. Company search then answers `meaning: ran`, and Studio searched nothing.
 - **Measure the distance limit.** On the first organization, run about 20 known questions and 20 questions with no relation. Then set `MAX_DISTANCE`.
 
 SHARE-2c-2c is on each box. `CONTEXT_RECENCY` is on. The owner approves the vendor cost, the storage and the text that leaves the box, for one named organization first.

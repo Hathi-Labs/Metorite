@@ -298,7 +298,7 @@ The rate does not count live file rows. A loop that claims and replaces a file d
 - It does not stream the body. Next already buffers each body for `src/proxy.ts`, so a stream saves no memory. A stream would also stop the retry of `gatewayFetch`.
 - `studioActionPath` does not list the path, so the BFF signs no proof.
 - A file answer also passes `Content-Security-Policy` through.
-- Next buffers each body for `src/proxy.ts` up to `proxyClientMaxBodySize`, which is 100 MB (`next.config.ts`). A chat upload of 25 MB already passes there, so 15 MiB passes too. Slice 10 sends a file near the cap from end to end.
+- Next buffers each body for `src/proxy.ts` up to `proxyClientMaxBodySize`, which is 100 MB (`next.config.ts`). A chat upload of 50 MB already passes there, so 15 MiB passes too. Slice 10 sends a file near the cap from end to end.
 
 ### Q7. Showing a file in a screen
 

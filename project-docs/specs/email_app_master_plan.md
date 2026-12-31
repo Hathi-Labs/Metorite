@@ -2611,7 +2611,7 @@ uv run ruff check apps/services/gateway/gateway/routes/email tests/unit
 
 ✅ EM-T4d MERGED (#614, 2026-10-04, no migration, dark: `email_outlook_delta=off`). ✅ EM-T4b MERGED (#617, 2026-10-04, dark: cap 0, budget `log`). ✅ EM-T4a-2 PR-A MERGED (#621, 2026-10-04).
 
-✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). ✅ EM-T4a-3 PR 2 (the digest, the bulk apply and the subscription) MERGED (#4982, `55c5d37808`, task 6488, 2026-12-24). ✅ EM-T4a-3 PR 4a (the rule run in short blocks) MERGED (#5013, `c4eb1e810f`, task 6488). ✅ EM-T4a-3 PR 4b (the reply draft in short blocks) MERGED (#5035, `b6e3ba1a89`, task 6488). 🔨 EM-T4a-3 PR 5 (the cold check, the restore and the labels of the two jobs) BUILT (task 6488, 2026-12-25). EM-T4a-4 slices 1 and 2 MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ EM-T4a-4 slice 3 MERGED (#5112, `f2846a85f1`, 2026-12-26). 🔨 EM-T4a-4 slice 4a BUILT (task 599, 2026-12-26). Its other slices are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
+✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). ✅ EM-T4a-3 PR 2 (the digest, the bulk apply and the subscription) MERGED (#4982, `55c5d37808`, task 6488, 2026-12-24). ✅ EM-T4a-3 PR 4a (the rule run in short blocks) MERGED (#5013, `c4eb1e810f`, task 6488). ✅ EM-T4a-3 PR 4b (the reply draft in short blocks) MERGED (#5035, `b6e3ba1a89`, task 6488). 🔨 EM-T4a-3 PR 5 (the cold check, the restore and the labels of the two jobs) BUILT (task 6488, 2026-12-25). EM-T4a-4 slices 1 and 2 MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ EM-T4a-4 slice 3 MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ EM-T4a-4 slices 4a and 4b MERGED (#5177, #5428). 🔨 EM-T4a-4 slice 4c-1 BUILT (task 599, 2026-12-31). Slices 4c-2, 4d and 5 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
 
 **Gate.** 🟢 AGENT-SAFE: the code of each part, with each new setting at its default. 🔴 OWNER-GATE (`enforcement-flip`): `EMAIL_LLM_BUDGET_MODE=enforce` on a box, and any `EMAIL_OUTLOOK_DELTA` value other than `off` on a box. The dev-phase window of CLAUDE.md §3a does NOT open `EMAIL_LLM_BUDGET_MODE=enforce`. `enforce` holds back triage and drafts from a paying mailbox. So it is a product limit, and the owner decides it.
 
@@ -3697,17 +3697,19 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 
 ##### EM-T4a-4 — the request jobs
 
-**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). 🔨 Slice 4a (the thank-you mail and the limit of the token store) is BUILT on branch `em-t4a4-drafts` (task 599, 2026-12-26), not merged. No slice has a flag or a migration.
+**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ Slice 4a (the thank-you mail and the limit of the token store) is MERGED (#5177, `5dc2b795a0`, 2026-12-27). ✅ Slice 4b (a draft save) is MERGED (#5428, `d4803833bb`, 2026-12-31). 🔨 Slice 4c-1 (the card reads) is BUILT on branch `em-t4a4-4c` (task 599, 2026-12-31). No slice has a flag or a migration.
 
 | Slice | What | State |
 |---|---|---|
 | 1 | The readers of an attachment (item 5) | ✅ Merged |
 | 2 | The folder list, the folder create, the label list, the label colour and the label restore | ✅ Merged |
 | 3 | `POST /email/send`, `POST /email/forward` and the pasted files of a draft save | ✅ Merged |
-| 4a | `send_plain_as_owner`, the one send of the thank-you job, and the limit of the token store of `core.signed_in_provider` | 🔨 Built |
-| 4b | `upsert_draft`: the provider draft calls of a draft save | Not built |
-| 4c | The reply drafts and the card reads: `draft_reply_smart`, `reply_card._read_reply_to`, `reply_card_discard` and `held_card.seal_of` | Not built |
+| 4a | `send_plain_as_owner`, the one send of the thank-you job, and the limit of the token store of `core.signed_in_provider` | ✅ Merged |
+| 4b | `upsert_draft`: the provider draft calls of a draft save | ✅ Merged |
+| 4c-1 | The card reads: `reply_card._read_reply_to`, `reply_card_discard`, `held_card.seal_of` and `draft_seal` | 🔨 Built |
+| 4c-2 | The reply draft of the chat: `_upsert_reply_draft` and its callers `draft_reply_smart`, `reply_card._write_draft` and `save_draft`. It needs its own crash rule | Not built |
 | 4d | `send_plain_to_many_as_owner`. It needs a seam change in `channel_post` first, because the post gives its session to the adapter | Not built |
+| 4e | The filters of a sender: `senders._create_block_filter`, `_remove_block_filter`, the mailto branch of `unsubscribe_sender`, and the provider read of `rules.rule_policies`. The review of slice 4c-1 found them | Not built |
 | 5 | `send_draft_endpoint`. ⚠️ It needs a durable send claim first, with a written crash rule. `_lock_draft_send` is a transaction lock, so a split releases it before the send | Not built |
 
 **What waits for EM-T4a-3.** Only the request jobs that reach the action tail wait for it. "Process past emails" is one of them. Item 5 does not reach the tail, so it did not wait.
@@ -3770,6 +3772,94 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 - R8: a raise after the send starts ends the row `failed`, and no code sends it again.
 - R8: a mailbox of another member or of another organization sends nothing.
 
+**Slice 4b, as built (2026-12-29).** `PUT /email/drafts` holds no session while a mail provider takes a draft. It has no migration and no flag.
+
+- One block reads each fact: the owner, the digest, the signature, the mailbox, and the draft row or the reply target. It also reads the stored HTML and `thread_refs`. It calls no provider.
+- The sign-in, the HTML read of Gmail, the create, the update and the trash then run through `core.signed_in_provider`.
+- A new block stores the row. It runs right after the provider answered and before the token store, because the token store can wait 35 seconds.
+- `_save_turn` puts two saves of one draft in turn, in the process. The gateway runs one process. The turn covers the read, the provider call and the store, and it holds no session.
+- A save waits 10 seconds at most for its turn. Then it goes on with no turn, as each save did before. No save gets a new error.
+- `_update_provider_draft` and `_html_to_keep` keep their form with `db` for slices 4c and 5. Each one calls the part with no `db` that the save uses.
+
+**The crash rule of slice 4b.** The provider write comes first, and the row follows in one new block.
+
+- The move of the id, the row and the read of the answer are in that ONE block.
+- When the block loses the database, it runs one more time in a new session. Its writes key on the row id and on `(account_id, provider_message_id)`, so a second run changes nothing.
+- The sync can commit its copy of the new id after the store dropped that copy. The unique key then refuses the move. The block runs one more time for this too.
+- When it fails again, the save answers the database error. The log names the class only.
+- No code calls the provider again, and no mail goes out.
+- For Gmail and Outlook, the next sync stores the draft. An IMAP draft stays on the mail server only, because the IMAP sync reads INBOX only.
+- A member who saves a NEW draft again after that error can get a second draft at the provider. Before, a full pool refused the save ahead of the provider call. Now the store takes its own connection after that call, so this error can come after the write.
+- When the access of the member ends during the provider call, the row is stored, because the write happened. When the mailbox goes away, no row stays.
+
+**What changed in the order.** A 404 of the draft and a 422 of its text or its files now come before the sign-in. So they win over a 401. A 404 of the draft, or of the mail that a reply answers, also comes before a 422 of the files. A failed save now stores a rotated token.
+
+**Slice 4b accepts when.** The tests are in `tests/unit/test_email_draft_save_no_session_r8.py`.
+
+1. R8: each provider step sees zero open sessions and zero connections out of the pool. The cases are new, reply, an Outlook update, `keep_body`, a Gmail update, Gmail `keep_html` and the IMAP fallback.
+2. Two companion tests prove that this fence can fail.
+3. R8: a Gmail update keeps the row id and holds the new provider id. When the sync stored the new id first, one row stays.
+4. R8: the first store loses the database. The answer is good, with one provider write and one row.
+5. R8: both stores lose it. The save raises, with one provider write. No row holds a new id with the old text.
+6. R8: a store that committed and then lost its answer runs again, and one row stays. A copy that the sync commits late does not fail the save.
+7. R8: two saves of one draft do not overlap at the provider. The row holds the second text. A companion test takes the turn away and goes red.
+8. R8: two drafts do not wait for each other. A save past the wait goes on. A failed save gives its turn back.
+9. R8: a digest that an earlier save made old gives 412, with no sign-in.
+10. R8: a rotated token is stored after a good save and after a failed write. The row is committed when the token store starts. A token store that fails or hangs changes no answer.
+11. R8: another member, another organization or a draft of another mailbox gives 404, with no sign-in.
+12. R8: access that ends during the write still stores the row. A mailbox that goes away leaves no row, and the store does not run again.
+13. A refused sign-in is 401, and an unchecked one goes up. A draft that left Gmail is 409.
+14. The keys `html` and `formatting` do not change. A failed HTML read answers `lost` and saves.
+15. R8: a save that passes the 100 seconds of task 7265 is 504. It stores no row, it holds no session, and it gives its turn back. The wait for a turn counts in that time.
+
+**A known limit of 15.** The store of a rotated token comes after the 100 seconds, and it can wait 35 seconds when the pool is full. The Next proxy then gives up first, so the member does not read the words of the 504. No mail goes out.
+
+**Slice 4b does not do this.** Two first saves can still make two drafts, because no id links them. A save can still bring back a draft that a discard or a send removed during it. The IMAP `create_draft` answers one constant id for each folder, and this slice does not change that.
+
+**Slice 4c-1, as built (2026-12-31).** A chat card holds no session while a mail provider answers. It has no migration and no flag.
+
+- **The Reply-To of a reply card.** `_load_mail` reads the mail, the member, the signature and the mailbox in one block. The block closes before the sign-in. A fault still names no Reply-To.
+- **The seal of a draft.** `draft_seal` and `held_card.seal_of` read the row, the signature forms and the mailbox in one block. The sign-in and the read of the text come after it. The seal itself does not change.
+- **The Discard of a reply card.** `trash_chat_draft` opens its own sessions. One block reads the draft, the forms and the record of the chat. With no session open, it reads the live text and trashes the draft. A new block then deletes the row.
+- The Discard takes the turn of the draft (`_save_turn`). A `PUT /email/drafts` of that draft waits for it, for 10 seconds at most. After that time the save goes on with no turn, as before. The chat writers and the send take no turn.
+- The Discard reads the row of the mail only, and not its Reply-To. So a Discard with nothing to trash calls no provider. Before, it signed in two times.
+
+**The crash rule of the Discard.** The trash at the provider comes first, and the row goes after it.
+
+- The delete names the row id and the provider id that the trash took. A row that names another draft stays.
+- When the delete loses the database, it runs one more time in a new session.
+- When it fails again, the answer still says that the draft went, because it did. The log names the class only.
+- On Gmail, the next sync then removes the row. On Outlook, a row with no Message-ID stays until the member deletes it.
+- A delete that fails for another reason than an outage goes up as an error. The trash is not undone.
+- No code calls the trash a second time.
+
+**Slice 4c-1 accepts when.** The tests are in `tests/unit/test_email_card_no_session_r8.py`.
+
+1. R8: the sign-in, the Reply-To read, the read of the text and the trash each see zero open sessions and zero connections out of the pool. A companion test proves that the fence can fail.
+2. R8: a rotated token is stored after a good call and after a failed one. The row of a Discard is gone when the token store starts. A token store that fails or hangs changes no answer.
+3. A refused sign-in, a failed read or a mailbox that does not load names no Reply-To, and the card still shows. For a seal, a refused sign-in is 401 and a failed read is 502.
+4. R8: a Discard deletes the row only while the stored text and the live text are the text of the chat. A draft that the member edited stays, at the provider too. A trash that raises keeps the row.
+5. R8: the first delete loses the database. The row is gone, with one trash. When both deletes lose it, the answer says that the draft went, and there is one trash. A delete that fails for another reason goes up, with one trash.
+6. R8: a save of the same draft waits for the Discard, 10 seconds at most, and it then gets 404. A row that took another provider id during the trash stays.
+7. R8: a mail or a mailbox of another member or of another organization gives 404, with no sign-in. A Discard of the member's own mail with a foreign draft answers `trashed: false`, with no sign-in, and that draft stays.
+
+**Slice 4c-1 does not do this.** `draft_reply_smart` and `save_draft` still hold their session across `_load_mail`. The fetch of the mail body in `draft_reply_smart` can store a rotated token in that open session. The token store of `_load_mail` then waits for that row, for 35 seconds at most (`TOKEN_STORE_LIMIT_S`). One request makes three such reads at most. Before, that wait had no limit. Slice 4c-2 ends it.
+
+**Verify with** (slice 4c-1, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_email_card_no_session_r8.py \
+  tests/unit/test_email_draft_save_no_session_r8.py \
+  tests/unit/test_email_attachment_no_session_r8.py \
+  tests/unit/test_email_reply_draft_upsert.py tests/unit/test_email_reply_draft_upsert_r8.py \
+  tests/unit/test_email_chat_reply.py tests/unit/test_email_draft_kind_r8.py \
+  tests/unit/test_email_draft_stale_body.py tests/unit/test_email_imap_folder_ids.py \
+  tests/unit/test_email_signature_resolver.py tests/unit/test_held_text_seal.py \
+  tests/unit/test_held_send_card_record.py tests/unit/test_held_send_classes.py \
+  tests/unit/test_email_owner_scope_fence.py tests/unit/test_db_engine_seam.py
+```
+
 **Non-goals.** No change to what a job does, or to its progress tracker.
 
 **Done when.**
@@ -3817,6 +3907,19 @@ uv run pytest -q tests/unit/test_crm_thank_you_send.py \
   tests/unit/test_email_attachment_no_session_r8.py tests/unit/test_sent_anyway_r8.py \
   tests/unit/test_email_sent_mark.py tests/unit/test_email_owner_scope_fence.py \
   tests/unit/test_db_engine_seam.py
+```
+
+**Verify with** (slice 4b, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q tests/unit/test_email_draft_save_no_session_r8.py \
+  tests/unit/test_email_attachment_no_session_r8.py \
+  tests/unit/test_email_reply_draft_save.py tests/unit/test_email_card_precondition.py \
+  tests/unit/test_email_drafts_keep_html.py tests/unit/test_gmail_send_and_drafts.py \
+  tests/unit/test_email_draft_gmail_refusals.py tests/unit/test_email_draft_kind_r8.py \
+  tests/unit/test_email_draft_stale_body.py tests/unit/test_outlook_draft_cc.py \
+  tests/unit/test_email_owner_scope_fence.py tests/unit/test_db_engine_seam.py
 ```
 
 ⚠️ **Cost note.** EM-T4a-0 turns these jobs on. "Process past emails" keeps its own ceiling in the
@@ -11923,8 +12026,8 @@ found a P0 or a P1. This round closes the four items below.
 - **No second send.** A send must not start after the proxy gave up. A send, a draft
   send and a forward have 112 seconds from the request, and the provider gets only the time that is left (`send_by`). A signed
   draft has 60 seconds for its write. After that, the member reads that the mail was not sent.
-- **A slow save.** `PUT drafts` ends after 100 seconds. It holds a database connection until
-  then, and task 7266 owns that.
+- **A slow save.** `PUT drafts` ends after 100 seconds. It holds no database connection
+  during that time (EM-T4a-4 slice 4b). A draft send still holds one, and task 7266 owns that.
 - **The load.** `mail_work` builds and reads two mails with files at once in the process.
 - **A pasted file.** `MAX_REFERENCED_BYTES` has the same 18,000,000 bytes, and one test compares
   both. The gateway counts picked and pasted files of one request together. Workspace files stay out.
@@ -14978,7 +15081,8 @@ images go too, or come back as plain files.
   the text-only behaviour, and the answer says `html: "lost"`. D-G3a-f7-12 holds the rule for a
   failed read at the send.
 - **D-G3a-f7-6a (B1, orchestrator, 2026-10-12). The read runs inside the session that the route
-  holds.** The read runs INSIDE the `_tenant_session` block of `upsert_draft` (`drafting.py:2377`,
+  holds.** Since EM-T4a-4 slice 4b (2026-12-29), this binds the signed send only. A draft save
+  reads the HTML with no session open. The read runs INSIDE the `_tenant_session` block of `upsert_draft` (`drafting.py:2377`,
   block at `:2389`) and of `send_draft_endpoint` (`:2568`, block at `:2577`). `update_draft` runs
   there today too. *Reason:* EM-T4 owns the I/O inside these blocks, and to restructure the two
   routes is a non-goal. The earlier promise "no session across that read (§14.4.2)" is withdrawn.
@@ -15252,7 +15356,7 @@ saves the screenshots of acceptance 23.
   - `test_an_old_client_send_with_a_failed_read_sends_the_text` (acceptance 11)
   - `test_an_outlook_save_leaves_body_html_as_on_main` (acceptance 12)
   - `test_the_ai_mirror_and_drafts_save_never_clear_html` (acceptance 12)
-  - `test_the_html_read_runs_inside_the_route_session` (acceptance 13)
+  - `test_the_html_read_of_a_save_runs_with_no_session` (acceptance 13, as EM-T4a-4 slice 4b changed it)
   - `test_only_a_gmail_save_answers_html` (acceptance 14)
 
 **Fences of PR-C2 (R7).** `src/app/email/lib/draftSave.test.ts`:

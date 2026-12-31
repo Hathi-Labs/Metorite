@@ -87,7 +87,7 @@ describe("the surface exists and is reachable", () => {
     // Unmounting this is how the surface silently stops existing again.
     expect(ACCOUNT).toContain("<Elevation />");
     expect(ACCOUNT).toContain('from "./Elevation"');
-    expect(SIDEBAR).toContain("<Account />");
+    expect(SIDEBAR).toContain("<Account ");
     expect(PAGE).toContain("<Sidebar");
   });
 

@@ -11,6 +11,7 @@
 // --chromium=<path> names the browser. --shots=<folder> keeps a picture of each state.
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -51,10 +52,12 @@ async function codeFor(email, before) {
 
 const browser = await chromium.launch({ executablePath: browserPath() });
 const faults = [];
+let devices = 0;
 
 /** One person at one device: an own cookie jar and an own authenticator. */
 async function device(transport = "internal") {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  // An own address too. The Console counts the codes of one address, as behind the proxy.
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, extraHTTPHeaders: { "x-real-ip": `10.0.0.${(devices += 1)}` } });
   const page = await context.newPage();
   page.on("pageerror", (e) => faults.push(e.message));
   const cdp = await context.newCDPSession(page);
@@ -105,6 +108,8 @@ async function firstTime(d, email) {
   await askCode(d.page, email);
   await typeCode(d.page, await codeFor(email, before));
   await reads(d.page, "Your code is correct.");
+  // A press before the page is live does nothing.
+  await d.page.waitForLoadState("networkidle");
 }
 async function home(page) {
   await page.waitForURL(`${BASE}/`, { timeout: 20_000 });
@@ -253,6 +258,59 @@ try {
   assert.equal(await page.getByRole("link", { name: "Use a code" }).count(), 0);
   await shot(page, "3-no-support");
   step(9, "a browser with no passkeys says so");
+
+  // ── The own passkeys, and a sign-in that is too old for them (part 2) ──
+  // Only the database can make a session old in a test. It is the one of this stack.
+  const age = () => execFileSync("docker", ["exec", `${state.NAME}-pg`, "psql", "-X", "-q", "-U", "acb", "-d", "console_dev",
+    "-c", "UPDATE operator_session SET issued_at = issued_at - interval '11 minutes'"]);
+  const rows = () => a.page.getByRole("table", { name: "Your passkeys" }).locator("tbody tr").count();
+  const until = async (n) => { for (let i = 0; i < 60 && (await rows()) !== n; i += 1) await a.page.waitForTimeout(250); assert.equal(await rows(), n); };
+  const front = await a.page.goto(BASE, { waitUntil: "networkidle" });
+  assert.equal(front.headers()["content-security-policy"], "frame-ancestors 'none'");
+  await a.page.getByRole("button", { name: "Your passkeys" }).click();
+  await until(1);
+  await a.page.getByRole("button", { name: /^Remove .*Your last passkey stays/ }).waitFor();
+  await shot(a.page, "12-one-passkey");
+  // This device holds a passkey already. The browser refuses a second one in it.
+  await press(a.page, "Add a passkey");
+  await reads(a.page, "This device has your passkey already.");
+  await a.cdp.send("WebAuthn.clearCredentials", { authenticatorId: a.id });
+  await press(a.page, "Add a passkey");
+  await until(2);
+  assert.equal(await a.page.getByRole("cell", { name: "Chrome on Linux", exact: true }).count(), 2);
+  await shot(a.page, "13-two-passkeys");
+  step(10, "one more passkey, and the last one has no removal");
+
+  age();
+  await a.page.getByRole("button", { name: /^Remove / }).first().click();
+  await shot(a.page, "14-remove");
+  await press(a.page, "Remove");
+  await reads(a.page, "Confirm that it is you.");
+  await shot(a.page, "15-confirm");
+  assert.equal(await rows(), 2);
+  await press(a.page, "Use your passkey");
+  await until(1);
+  step(11, "an old sign-in asks for the passkey, and then the removal goes on");
+
+  // ── The reset of a person who lost the device ──
+  await b.page.goto(BASE, { waitUntil: "networkidle" });
+  await a.page.goto(`${BASE}/team/staff`, { waitUntil: "networkidle" });
+  await shot(a.page, "16-staff");
+  await a.page.getByRole("button", { name: `Reset passkeys, ${second}` }).click();
+  await a.page.getByLabel("Reason").fill("The phone is lost");
+  await shot(a.page, "17-reset");
+  await a.page.getByRole("button", { name: "Reset passkeys", exact: true }).click();
+  await a.page.locator("tr", { hasText: second }).getByText("Set-up open until").waitFor({ timeout: 20_000 });
+  await shot(a.page, "18-after-reset");
+  assert.equal(await b.page.evaluate(async () => (await fetch("/api/operator/orgs")).status), 401);
+  await b.page.goto(`${BASE}/login`, { waitUntil: "networkidle" });
+  await press(b.page, "Sign in with a passkey");
+  await reads(b.page, "That passkey did not work.");
+  const again = await device();
+  await firstTime(again, second);
+  await press(again.page, "Set up a passkey");
+  await home(again.page);
+  step(12, "a reset ends the session and the passkey, and a code sets up a new one");
 
   assert.deepEqual(faults, []);
   console.log("The walk passed.");

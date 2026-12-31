@@ -15,7 +15,7 @@
  */
 
 import type { StatusRow, TaskRow } from "./api";
-import { type GroupBy, type TaskGroup, groupTasks } from "./grouping";
+import { type GroupBy, type GroupContext, type TaskGroup, groupTasks } from "./grouping";
 
 export interface Swimlane {
   /** Stable lane identity — same vocabulary as a group key. */
@@ -25,6 +25,10 @@ export interface Swimlane {
   total: number;
   /** Cells aligned index-for-index with the caller's columns. */
   cells: TaskRow[][];
+  /** WS-39 EM-7: draw the lane with no task in it. */
+  keepEmpty?: boolean;
+  /** WS-39 EM-7: the header of a milestone lane. */
+  milestone?: TaskGroup["milestone"];
 }
 
 /**
@@ -41,7 +45,7 @@ export interface Swimlane {
 export function buildSwimlanes(
   columns: readonly TaskGroup[],
   subBy: GroupBy,
-  ctx: { statuses: StatusRow[]; projectName?: (id: string) => string }
+  ctx: GroupContext
 ): Swimlane[] {
   // Distinct union: a task drawn in two columns (two assignees, two tags) must
   // count once per lane, not once per column it appears in.
@@ -66,6 +70,8 @@ export function buildSwimlanes(
     key: lane.key,
     label: lane.label,
     total: lane.tasks.length,
+    ...(lane.keepEmpty ? { keepEmpty: true } : {}),
+    ...(lane.milestone ? { milestone: lane.milestone } : {}),
     cells: perColumn.map((cells) => cells.get(lane.key) ?? []),
   }));
 }
@@ -78,12 +84,12 @@ export function visibleLanes(
   lanes: readonly Swimlane[],
   showEmpty: boolean
 ): Swimlane[] {
-  return showEmpty ? [...lanes] : lanes.filter((lane) => lane.total > 0);
+  return showEmpty ? [...lanes] : lanes.filter((lane) => lane.total > 0 || lane.keepEmpty);
 }
 
 /** How many lanes `visibleLanes` is hiding, for the toggle's honesty. */
 export function hiddenLaneCount(lanes: readonly Swimlane[]): number {
-  return lanes.filter((lane) => lane.total === 0).length;
+  return lanes.filter((lane) => lane.total === 0 && !lane.keepEmpty).length;
 }
 
 /** Fold a lane shut, or open it back up. Pure, so the list can live in a view. */

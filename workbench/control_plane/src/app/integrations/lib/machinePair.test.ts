@@ -237,7 +237,7 @@ describe("the one row (P2)", () => {
     expect(one.client_name).toBe("Ingenuity");
     expect(one.expires_at).toBe("2027-02-01T00:00:00+00:00");
     expect(one.last_used_at).toBe(USED);
-    expect(lastUsedLabel(one)).toBe("Last used");
+    expect(lastUsedLabel()).toBe("Last used");
     const swapped = { agent: pair.agent, runner: { ...pair.runner, expires_at: "2027-01-01T00:00:00+00:00" } };
     expect(machineRow(swapped, NOW).expires_at).toBe("2027-01-01T00:00:00+00:00");
   });
@@ -445,7 +445,7 @@ describe("revoke both (P6 and P7)", () => {
 
   it("names both tokens and the start of agents in the confirm", () => {
     const { title, body } = machineRevokeCopy(false);
-    expect(title).toBe("Revoke this machine?");
+    expect(title).toBe("Disconnect this machine?");
     expect(body).toContain("Both tokens of this machine stop at once.");
     expect(body).toContain("No agent starts there");
     expect(tokenRevokeCopy("agent").body).toContain("The runner token stays.");
