@@ -129,6 +129,7 @@ export function startJob(o) {
   if (!o.job || !String(o.job).trim()) throw new Error('The job text is empty. Give it with --job "text", or on stdin.');
   const real = jobFolder(o.folder);
   const session = adapter.newSessionId ? crypto.randomUUID() : undefined;
+  noMove();
   // The count and the new record are one step. Two starts at once cannot both pass the limit.
   const { id, job } = withLock(() => {
     noMove(); // the swap of an update takes its own lock first, and then it looks for jobs under this one (§22.5 U19)
@@ -166,6 +167,7 @@ export function tellJob(idText, text) {
   const adapter = getAdapter(first.agent);
   if (!adapter.resume) throw new Error(`The agent "${first.agent}" cannot continue a conversation. Start a new job instead.`);
   if (!text || !String(text).trim()) throw new Error('The follow-up text is empty. Give the text after the job id.');
+  noMove();
   const next = withLock(() => {
     noMove();
     const job = loadJob(id);

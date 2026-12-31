@@ -77,11 +77,18 @@ pub fn place(dir: &Path, env: impl Fn(&str) -> Option<String>) -> Result<Place, 
     }
 }
 
+/// The current folder of this app and of its children. Windows renames no folder that is the current folder of a process,
+/// so none of them may stay in the folder of Foreman: an update could not go back then (metorite_forge.md §22.5, U24).
+pub fn outside() -> PathBuf {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    home.filter(|p| p.is_absolute() && p.is_dir()).unwrap_or_else(std::env::temp_dir)
+}
+
 /// The one program that this app starts. It gets the environment of the app unchanged, so the engine still sees that an
 /// agent started the app, and it refuses.
 fn foreman(place: &Place) -> Command {
     let mut cmd = Command::new(&place.node);
-    cmd.arg(&place.foreman);
+    cmd.arg(&place.foreman).current_dir(outside());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -172,6 +179,14 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_child_works_outside_the_program() {
+        let place = Place { node: "node".into(), foreman: "foreman.mjs".into() };
+        let at = foreman(&place).get_current_dir().map(PathBuf::from).unwrap();
+        assert!(at.is_absolute() && at.is_dir());
+        assert_eq!(at, outside());
+    }
 
     #[test]
     fn a_line_of_the_engine() {

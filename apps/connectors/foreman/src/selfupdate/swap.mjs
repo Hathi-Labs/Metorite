@@ -8,18 +8,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { readOrders } from '../cliorder.mjs';
 import { hasRunner } from '../connection.mjs';
 import { FOREMAN_VERSION, readJournal, trialWord } from '../forge.mjs';
 import { holdsSlot, listJobs } from '../jobs.mjs';
 import { sessionWorks } from '../reach.mjs';
-import { withoutTokens } from '../safety.mjs';
 import { spawnScreen, staysText, stopScreen } from '../screen/desktop.mjs';
 import { isServiceWatcher, serviceHome, serviceUnit } from '../service.mjs';
-import { homeDir, inHome, installedBase, readJson, updateRuns, withLock, writeFileAtomic, writeJson } from '../store.mjs';
-import { alive, procStart } from '../tree.mjs';
+import { homeDir, inHome, installedBase, readJson, updateRuns, withLock, writeJson } from '../store.mjs';
+import { alive } from '../tree.mjs';
+import { launcherOf, startGuard } from './first.mjs';
 import { readyVersion } from './get.mjs';
 import { aside, move, ownStart, step, there, versionIn } from './guard.mjs';
 import { guardLives, lockUpdate } from './lock.mjs';
@@ -29,7 +27,8 @@ import { DAY_MS, GAP_MS, closeTrial, places, readState, refusedWith, saveState }
 const TIMES = { quiet: 60000, sync: 5 * 60000, move: 5000, guard: 30000, limit: 180000 };
 /** The third return that counts refuses the version (U23). */
 const RETURNS = 3;
-const GUARD = fileURLToPath(new URL('./guard.mjs', import.meta.url));
+/** A trial that is older than this, and that no guard decides, ends by the outcome rules (U21). */
+const TRIAL_MS = 30 * 60000;
 const sleep = (/** @type {number} */ ms) => new Promise((r) => { setTimeout(r, ms); });
 
 /** Each Foreman home that this machine can know: our own, the one of the service, and the default one. */
@@ -62,41 +61,40 @@ export function newSwap({ say, base = installedBase(), current = FOREMAN_VERSION
   /** The first result of this process, for the count of a return. @type {string|null} */ let first = null;
   /** The last good answer, on two clocks: a PC that slept has an old one. */ let good = { mono: -Infinity, wall: -Infinity };
   /** The first of two looks that found no work. @type {number|null} */ let quiet = null;
-  let askAt = -Infinity; let cleanAt = -Infinity; let told = '';
-  const state = () => (base === null ? null : readState(base));
+  let askAt = -Infinity; let swapAt = -Infinity; let cleanAt = -Infinity; let told = '';
+  /** Is this the watcher of the service? Only that one writes (U15). @type {boolean|null} */ let ours = null;
+  /** The state did not read yet, so `begin` still has to look. */ let begun = false;
+  /** The last state that did read. One read that fails must not start a job in a trial. @type {import('./state.mjs').State|null} */ let seen = null;
+  const state = () => { const s = base === null ? null : readState(base); seen = s ?? seen; return s; };
+  const ask = async () => { try { return await service(); } catch { return null; } };
+  /** A question at most each 10 minutes, until the answer is yes. */
+  async function mine() {
+    if (ours !== true && performance.now() >= askAt) { ours = await ask(); askAt = performance.now() + GAP_MS; }
+    return ours === true;
+  }
+  const file = () => { try { return unit(); } catch { return null; } };
   const prove = () => { try { writeJson(/** @type {any} */ (at).proof, proof); } catch { /* disk: the guard reads no proof */ } };
 
-  /** Start the guard for the open trial, and wait until it says who it is. The caller holds the lock. @param {string} id @param {string} file */
-  async function startGuard(id, file) {
-    const a = /** @type {NonNullable<typeof at>} */ (at);
-    const copy = path.join(a.dir, 'guard.mjs');
-    if (proof === null || !there(copy)) writeFileAtomic(copy, fs.readFileSync(GUARD, 'utf8')); // in a trial, the copy of the old program is the better one
-    const child = spawn(process.execPath, [copy, /** @type {string} */ (base), homeDir(), file, String(t.limit)], { cwd: os.homedir(), detached: true, stdio: 'ignore', windowsHide: true, shell: false, env: withoutTokens(process.env) });
-    let ended = false;
-    child.on('error', () => { ended = true; }).on('exit', () => { ended = true; });
-    child.unref();
-    for (const end = performance.now() + t.guard; !ended && performance.now() < end; await sleep(50)) {
-      let said = ['']; try { said = fs.readFileSync(a.guard, 'utf8').split('\n'); } catch { /* not yet */ }
-      if (said[0] === String(child.pid) && said[1] && said[2] === id) return { child, ended: () => ended };
-    }
-    child.kill('SIGKILL');
-    return null;
+  const old = (/** @type {import('./state.mjs').Trial|null|undefined} */ trial) => Math.abs(Date.now() - Number(trial?.at)) > TRIAL_MS;
+  /** No job starts in a trial. It ends for this question when no service is here to decide it, or when nobody decides it any more. */
+  function held() {
+    const s = state() ?? seen;
+    return s?.phase === 'trial' && file() !== null && (!old(s.trial) || guardLives(/** @type {string} */ (base)));
   }
 
   /** A trial that is open. The guard decides it, and this starts a new guard when none lives (U21). */
   async function inTrial() {
-    if (guardLives(/** @type {string} */ (base))) return;
+    if (guardLives(/** @type {string} */ (base)) || !await mine()) return;
     const release = lockUpdate(/** @type {string} */ (base));
     if (!release) return;
     try {
       const s = state();
       if (s?.phase !== 'trial' || guardLives(/** @type {string} */ (base))) return;
       const trial = s.trial;
-      if (!trial || trial.version !== current) { closeTrial(/** @type {string} */ (base), s); say(`The trial of Foreman ${trial?.version ?? ''} is over, and version ${current} runs.`); return; }
-      let file = null;
-      try { file = unit(); } catch { /* no service manager here */ }
-      file ??= trial.service;
-      if (there(file) && await startGuard(trial.id, file)) say('The check of this new Foreman goes on.');
+      // A return that did not end yet goes on, and its age says nothing.
+      if (!trial || trial.version !== current || (trial.outcome !== 'back' && old(trial))) { closeTrial(/** @type {string} */ (base), s); say(`The trial of Foreman ${trial?.version ?? ''} is over, and version ${current} runs.`); return; }
+      const unitFile = file() ?? trial.service;
+      if (there(unitFile) && startGuard(/** @type {string} */ (base), trial, unitFile, { launcher: launcherOf(), waitMs: t.guard })) say('The check of this new Foreman goes on.');
     } finally { release(); }
   }
 
@@ -136,7 +134,7 @@ export function newSwap({ say, base = installedBase(), current = FOREMAN_VERSION
     const a = /** @type {NonNullable<typeof at>} */ (at);
     const release = lockUpdate(b);
     if (!release) return;
-    /** @type {Awaited<ReturnType<typeof startGuard>>} */ let guard = null;
+    /** @type {ReturnType<typeof startGuard>} */ let guard = null;
     let version = '';
     try {
       // A start reads our lock inside the store lock. So each job that this does not see is held.
@@ -145,62 +143,75 @@ export function newSwap({ say, base = installedBase(), current = FOREMAN_VERSION
       if (s?.phase !== 'ready') return;
       version = readyVersion({ base: b, keys, current, ...(platform ? { platform } : {}), ...(node ? { node } : {}) }) ?? '';
       if (!version) { saveState(b, s, { phase: 'none', nextTry: Date.now() }); say('The new Foreman that waited here does not count any more. Foreman looks again.'); return; }
-      const file = unit();
-      if (!file) return;
-      const id = crypto.randomBytes(8).toString('hex');
-      const start = process.platform === 'win32' ? procStart(process.ppid) : null;
-      saveState(b, s, { phase: 'trial', waits: null, trial: { id, version, from: current, by: `${process.pid}\n${ownStart()}`, launcher: start && `${process.ppid}\n${start}`, service: file, outcome: null } });
+      const unitFile = unit();
+      if (!unitFile) return;
+      const trial = { id: crypto.randomBytes(8).toString('hex'), version, from: current, by: `${process.pid}\n${ownStart()}`, at: Date.now(), home: homeDir(), limit: t.limit, service: unitFile, outcome: null };
+      saveState(b, s, { phase: 'trial', waits: null, trial });
       step('trial');
       aside(a.old, b, t.move);
       step('aside');
-      guard = await startGuard(id, file);
+      guard = startGuard(b, trial, unitFile, { launcher: launcherOf(), fresh: true, waitMs: t.guard });
       if (!guard) throw new Error('guard');
       step('guard');
       say(`Foreman ${version} takes the place of ${current} now. This watcher ends, and the service starts the new one.`);
-      if (guard.ended()) throw new Error('guard');
+      await sleep(20); // Node hears here that the guard ended
+      if (guard.exitCode !== null || guard.signalCode !== null) throw new Error('guard');
       move(a.app, a.old, t.move);
       step('first');
       try { move(a.next, a.app, t.move); } catch (e) { move(a.old, a.app, t.move); throw e; }
       step('second');
+      release();
       exit(); // nothing of the new folder is loaded into this program
     } catch {
       quiet = null;
-      if (!there(a.app)) { exit(); return; } // the guard puts the old folder back when this process is gone
-      if (guard) { guard.child.kill('SIGKILL'); while (!guard.ended()) await sleep(20); }
+      swapAt = performance.now() + GAP_MS; // also when no state can be saved
+      if (!there(a.app)) { release(); exit(); return; } // the guard puts the old folder back when this process is gone
+      if (guard) { guard.kill('SIGKILL'); while (guard.exitCode === null && guard.signalCode === null) await sleep(20); fs.rmSync(a.guard, { force: true }); }
       const s = state();
       if (s?.phase === 'trial') closeTrial(b, s);
       say(`Foreman could not put version ${version} in its place. It goes on, and it tries again later.`);
     } finally { release(); }
   }
 
+  /** Say in the trial of our own version that we live (U23). A state that does not read now can read at the next sync. */
+  function show() {
+    const s = begun || ours === false ? null : state();
+    if (!s) return;
+    begun = true;
+    if (s.phase !== 'trial' || !s.trial || s.trial.version !== current) return;
+    const was = readJson(/** @type {any} */ (at).proof, null);
+    proof = { trial: s.trial.id, version: current, pid: process.pid, start: ownStart() ?? '', result: null, good: was?.trial === s.trial.id && was.version === current && was.good === true };
+    prove();
+  }
   /** @param {string} word */
   const result = (word) => {
     first ??= word;
     if (word === 'good') good = { mono: performance.now(), wall: Date.now() };
+    show();
     if (!proof) return;
-    if (state()?.phase !== 'trial') { proof = null; return; }
+    const s = state();
+    if (s && s.phase !== 'trial') { proof = null; return; }
     proof = { ...proof, result: word, good: proof.good || word === 'good' };
     prove();
   };
   return {
-    /** The first act of a watcher: in the trial of its own version, it says that it lives (U23). */
-    begin() {
-      const s = state();
-      if (s?.phase !== 'trial' || !s.trial || s.trial.version !== current) return;
-      const was = readJson(/** @type {any} */ (at).proof, null);
-      proof = { trial: s.trial.id, version: current, pid: process.pid, start: ownStart() ?? '', result: null, good: was?.trial === s.trial.id && was.version === current && was.good === true };
-      prove();
+    /** The first act of a watcher: in the trial of its own version, it says that it lives (U23). Never one of a terminal. */
+    async begin() {
+      if (base === null) return;
+      if ((state()?.phase ?? 'trial') === 'trial') ours = await ask();
+      show();
     },
     /** The result of a sync, before any order of that answer. @param {string} word `good`, or a word of `trialWord` */
     result,
     /** An error that ended a sync, or this watcher. @param {any} e */
     failed: (e) => result(trialWord(e)),
     /** In a trial, no job starts here. */
-    trial: () => state()?.phase === 'trial',
+    trial: held,
     /** What the window says of an update, or null. */
     note() {
       const s = state();
-      if (s?.phase === 'trial') return 'Foreman checks its new version. New agents wait a few minutes.';
+      if (s?.phase === 'trial' && s.trial?.outcome === 'back' && s.trial.version === current) return 'Foreman goes back to its version before. If this line stays, run the install command again.';
+      if (held()) return 'Foreman checks its new version. New agents wait a few minutes.';
       if (s?.trial?.outcome === 'stays' && s.trial.version === current) return 'The last update of Foreman did not finish. Run the install command again.';
       return s?.phase === 'ready' && typeof s.waits === 'number' && Date.now() - s.waits > 7 * DAY_MS ? 'A new Foreman is ready. It waits for a moment when no agent works here.' : null;
     },
@@ -214,13 +225,14 @@ export function newSwap({ say, base = installedBase(), current = FOREMAN_VERSION
         const s = state();
         if (!s) return false;
         if (s.phase === 'trial') { await inTrial(); return false; }
-        after(s);
+        if (await mine()) after(s);
         const fresh = Math.max(performance.now() - good.mono, Math.abs(Date.now() - good.wall)) <= t.sync;
-        const waits = s.nextTry !== null && s.nextTry > Date.now() && s.nextTry - Date.now() <= DAY_MS;
+        const next = s.swaps && s.swaps.version === versionIn(at.next) ? s.swaps.next - Date.now() : 0; // the wait of this version alone (U20)
+        const waits = next > 0 && next <= DAY_MS;
         if (s.phase !== 'ready' || waits || !fresh || !hasRunner() || homes().some((h) => inHome(h, works, false))) { quiet = null; return false; }
         quiet ??= performance.now();
-        if (performance.now() - quiet < t.quiet || performance.now() < askAt) return false;
-        if (await service() !== true) { askAt = performance.now() + GAP_MS; return false; }
+        if (performance.now() - quiet < t.quiet || performance.now() < swapAt) return false;
+        if (await ask() !== true) { swapAt = performance.now() + GAP_MS; return false; }
         await swap();
       } catch (e) { // a file did not read or a disk is full: the watcher goes on, and it says so one time
         const why = String(/** @type {any} */ (e)?.code ?? /** @type {any} */ (e)?.name);

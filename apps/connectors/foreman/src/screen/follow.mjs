@@ -18,6 +18,7 @@ import { launchCode, readTray, savedScreen, screenRests, visit } from './server.
 import { fileURLToPath } from 'node:url';
 import { FOREMAN_VERSION } from '../forge.mjs';
 import { versionIn } from '../selfupdate/guard.mjs';
+import { leaveProgram } from '../selfupdate/lock.mjs';
 import { isOff, quitPaused, turnOff, turnOn } from '../watch.mjs';
 
 const PROGRAM = fileURLToPath(new URL('../..', import.meta.url));
@@ -32,6 +33,7 @@ export const FOLLOW_MS = 10000;
  * @returns {Promise<number>}
  */
 export async function follow({ input = process.stdin, write = (l) => { process.stdout.write(`${l}\n`); }, everyMs = FOLLOW_MS, old = replaced } = {}) {
+  leaveProgram();
   let last = '';
   let cookie = /** @type {string|null} */ (null);
   let renewed = false;

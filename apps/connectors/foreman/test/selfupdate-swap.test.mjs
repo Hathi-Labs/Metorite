@@ -9,13 +9,14 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import net from 'node:net';
-import { spawn } from 'node:child_process';
+import cp, { spawn } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { newToken } from './forge-helpers.mjs';
 import { WIN, alive, filesBelow, installFake, sleep, until } from './helpers.mjs';
 import { ROUTES, saveConnection, saveRunner } from '../src/connection.mjs';
 import { decide, guard, held, match, nextWait, PARTS, startOf, takeLock, versionIn } from '../src/selfupdate/guard.mjs';
-import { guardLives, lockUpdate, updateMoves } from '../src/selfupdate/lock.mjs';
+import { guardLives, lockUpdate, takeFolders, updateMoves } from '../src/selfupdate/lock.mjs';
 import { places, readState, saveState, waitMs } from '../src/selfupdate/state.mjs';
 import { newSwap, works } from '../src/selfupdate/swap.mjs';
 import { getUpdate, readyVersion } from '../src/selfupdate/get.mjs';
@@ -81,10 +82,10 @@ const world = (name, body, { timeout = 120000, ...options } = {}) => test(name, 
     program: (...args) => w.run([path.join(at.app, 'foreman.mjs'), ...args]),
     service: () => w.run([FIX('fake-service.mjs'), path.join(at.app, 'foreman.mjs'), w.unit, w.pidFile]),
     /** Put the case in an open trial, as the swap leaves it. `by` is gone. */
-    trial(o = {}) { return w.save({ phase: 'trial', trial: { id: 'aa', version: '0.2.0', from: '0.1.0', by: DEAD, launcher: null, service: w.unit, outcome: null, ...o } }); },
+    trial(o = {}) { return w.save({ phase: 'trial', trial: { id: 'aa', version: '0.2.0', from: '0.1.0', by: DEAD, at: Date.now(), home, limit: LIMIT, service: w.unit, outcome: null, ...o } }); },
     /** The folders after a swap. */
     swapped() { fs.renameSync(at.app, at.old); fs.renameSync(at.next, at.app); },
-    guard: (limit = LIMIT) => w.run([path.join(SOURCE, 'src', 'selfupdate', 'guard.mjs'), base, home, w.unit, String(limit)]),
+    guard: (limit = LIMIT, launcher = '') => w.run([path.join(SOURCE, 'src', 'selfupdate', 'guard.mjs'), base, home, w.unit, String(limit), launcher]),
     folders: () => fs.readdirSync(base).filter((n) => n.startsWith('app')).map((n) => (n.startsWith('app.gone-') ? 'gone' : `${n} ${versionIn(path.join(base, n))}`)).sort(),
     closed: (ms = 90000) => until(() => w.state()?.phase !== 'trial' && w.state()?.trial?.outcome, ms),
   };
@@ -95,7 +96,7 @@ const world = (name, body, { timeout = 120000, ...options } = {}) => test(name, 
   fs.writeFileSync(at.manifest, OFFER); fs.writeFileSync(at.signature, crypto.sign(null, OFFER, key.privateKey));
   fs.writeFileSync(at.state, JSON.stringify({ v: 1, floor: '0.2.0', date: '2027-01-05T10:00:00Z', refused: [], phase: 'ready', lastLook: Date.now(), lastHint: null, failures: 0, nextTry: null, waits: Date.now(), later: 'kept' }));
   // The guard of Linux asks this one for the process of the service.
-  if (!WIN) fs.writeFileSync(path.join(root, 'bin', 'systemctl'), `#!/bin/sh\necho "MainPID=$(cat '${w.pidFile}' 2>/dev/null || echo 0)"\n`, { mode: 0o755 });
+  if (!WIN) fs.writeFileSync(path.join(root, 'bin', 'systemctl'), `#!/bin/sh\necho "MainPID=$(cat '${w.pidFile}' 2>/dev/null || echo 0)"\nif [ -f '${root}/stopped' ]; then echo ActiveState=inactive; else echo ActiveState=active; fi\n`, { mode: 0o755 });
   env.PATH = `${path.join(root, 'bin')}${path.delimiter}${env.PATH ?? env.Path}`; if (WIN) env.Path = env.PATH;
   w.cfg();
   for (const k of Object.keys(process.env)) if (!(k in env)) delete process.env[k];
@@ -120,7 +121,7 @@ world('U19 a lock of a gone process or a used process id holds nothing, and one 
   const file = w.at.lock;
   const mine = startOf(process.pid);
   assert.equal(mine, procStart(process.pid), 'the guard reads the same start time as the rest of the program');
-  for (const [text, free] of [[DEAD, true], [`${process.pid}\n${mine.replace(/\d+$/, '1')}\n`, true], ['', true], ['x\ny\n', true], [`${process.pid}\n${mine}\n`, false], [`${process.pid}\n\n`, false]]) {
+  for (const [text, free] of [[DEAD, true], [`${process.pid}\n${mine.replace(/\d+$/, '1')}\n`, true], ['', false], ['12', false], ['x\ny\n', true], [`${process.pid}\n${mine}\n`, false], [`${process.pid}\n\n`, false]]) {
     fs.writeFileSync(file, text);
     assert.equal(updateMoves(w.base), !free, JSON.stringify(text));
     const r = takeLock(file);
@@ -137,6 +138,16 @@ world('U19 a lock of a gone process or a used process id holds nothing, and one 
   assert.equal(takeLock(file), null, 'the lock that comes next could be of another holder');
   assert.equal(read(file), DEAD);
   fs.rmSync(second); fs.rmSync(file);
+  // A file from before the last start of the PC holds nothing, and one with no start time for 30 minutes at most.
+  const at = (text, ms) => { fs.writeFileSync(file, text); const t = new Date(Date.now() - ms); fs.utimesSync(file, t, t); return held(file); };
+  const boot = os.uptime() * 1000;
+  assert.equal(at(`${process.pid}\n\nab\n`, Math.min(29 * 60000, boot)), true);
+  assert.equal(at(`${process.pid}\n\ncd\n`, 31 * 60000), false, 'the longest true hold is some minutes');
+  assert.equal(at(`${process.pid}\n\nef\n`, boot + 120000), false);
+  assert.equal(at(`${process.pid}\n${mine}\n`, boot + 120000), !mine.startsWith('linux:'), 'Linux counts from the start of the PC');
+  assert.equal(at(`${process.pid}\n${mine}\n`, Math.min(40 * 60000, boot)), true, 'a holder that is known has no limit');
+  assert.equal(at('', 11000), false, 'a holder that died before it wrote its text');
+  fs.rmSync(file);
   assert.equal(updateMoves(null), false, 'a checkout has no such lock');
   const other = w.program('hold');
   await until(() => other.out.includes('held'), 20000);
@@ -147,9 +158,44 @@ world('U19 a lock of a gone process or a used process id holds nothing, and one 
   r();
 });
 
-world('U19 many takers and dead holders: two never hold the lock at one time', async (w) => {
+world('U19 a disk with no hard links has the same lock, and the installer needs no start time', async (w) => {
+  const file = w.at.lock; const real = fs.linkSync;
+  try {
+    for (const code of ['EPERM', 'ENOTSUP', 'ENOSYS', 'EISDIR']) {
+      fs.linkSync = () => { throw Object.assign(new Error('x'), { code }); };
+      const r = takeLock(file); assert.ok(r, code); assert.equal(takeLock(file), null, 'one holder'); r(); assert.ok(!fs.existsSync(file));
+      fs.writeFileSync(file, DEAD); const next = takeLock(file); assert.ok(next, 'a dead one goes'); next();
+    }
+  } finally { fs.linkSync = real; }
+  assert.equal(takeLock(file, null), null, 'a swap needs a start time');
+  const r = lockUpdate(w.base, ''); assert.ok(r); assert.equal(updateMoves(w.base), true); assert.equal(lockUpdate(w.base), null); r();
+  if (WIN) { // no PowerShell answers, so no start time reads
+    const p = w.run([path.join(w.at.app, 'foreman.mjs'), 'folders'], { env: { SystemRoot: w.root, SYSTEMROOT: w.root } });
+    assert.equal(await p.ended, 0, p.out);
+  }
+  fs.rmSync(w.at.dir, { recursive: true }); fs.writeFileSync(w.at.dir, '');
+  const from = performance.now();
+  await assert.rejects(takeFolders(w.base, 'installed nothing', 60000), /cannot write in .* so it installed nothing/);
+  assert.ok(performance.now() - from < 20000, 'it says the cause at once');
+  fs.rmSync(w.at.dir); fs.mkdirSync(w.at.dir);
+});
+
+world('U19 a held lock costs one question in 10 seconds', async (w) => {
+  const other = w.program('hold');
+  await until(() => other.out.includes('held'), 20000);
+  let asked = 0; const [readFile, spawnIt] = [fs.readFileSync, cp.spawnSync];
+  fs.readFileSync = (f, ...a) => { if (f === `/proc/${other.child.pid}/stat`) asked += 1; return readFile(f, ...a); };
+  cp.spawnSync = (...a) => { asked += 1; return spawnIt(...a); };
+  syncBuiltinESMExports();
+  try {
+    for (let i = 0; i < 5; i++) assert.equal(updateMoves(w.base), true);
+    assert.equal(asked, 1);
+  } finally { fs.readFileSync = readFile; cp.spawnSync = spawnIt; syncBuiltinESMExports(); }
+});
+
+for (const disk of ['', 'with no hard links']) world(`U19 many takers and dead holders${disk && ` on a disk ${disk}`}: two never hold the lock at one time`, async (w) => {
   const n = WIN ? 25 : 300;
-  const all = [1, 2, 3, 4].map(() => w.program('locks', path.join(w.root, 'l'), path.join(w.root, 'inside'), String(n)));
+  const all = [1, 2, 3, 4].map(() => w.program('locks', path.join(w.root, 'l'), path.join(w.root, 'inside'), String(n), disk));
   assert.deepEqual(await Promise.all(all.map((p) => p.ended)), [0, 0, 0, 0], all.map((p) => p.out).join('\n'));
   assert.ok(all.reduce((s, p) => s + Number(p.out), 0) > n / 4);
 }, { timeout: 280000 });
@@ -244,8 +290,11 @@ world('U19 no swap with an old or a bad last sync, no runner token, another watc
     assert.equal(await ready({ keys: [] }), 0, 'no key');
     w.save({ phase: 'ready' });
     assert.equal(await ready({}), 1);
-    w.save({ nextTry: Date.now() + 60000 }); assert.equal(await ready({}), 0, 'the next try of U18 is later');
-    w.save({ nextTry: null });
+    w.save({ nextTry: Date.now() + 60000 }); assert.equal(await ready({}), 1, 'the wait of the look is not the wait of the swap');
+    w.save({ swaps: { version: '0.2.0', n: 3, next: Date.now() + 60000 }, failures: 0, nextTry: null }); assert.equal(await ready({}), 0, 'the wait of the swap, also after a good look');
+    w.save({ swaps: { version: '0.1.9', n: 3, next: Date.now() + 60000 } }); assert.equal(await ready({}), 1, 'another version has its own wait');
+    w.save({ swaps: { version: '0.2.0', n: 9, next: Date.now() + 3 * 86400000 } }); assert.equal(await ready({}), 1, 'a time that a wrong clock wrote');
+    w.save({ swaps: null });
     fs.rmSync(path.join(w.home, 'connection-runner.json')); assert.equal(await ready({}), 0, 'no runner token');
     const slept = make({ times: { quiet: 0 } }); fs.writeFileSync(path.join(w.home, 'connection-runner.json'), '{}');
     slept.result('good'); Date.now = () => wall() + at + 6 * 60000;
@@ -293,14 +342,18 @@ world('U20 U22 with no save of the trial, and with no guard, nothing is swapped'
   await make().before();
   const s = w.state();
   assert.deepEqual([w.folders(), s.phase, s.refused, s.failures, s.trial.outcome, s.later], [['app 0.1.0', 'app.new 0.2.0'], 'ready', [], 1, 'closed', 'kept']);
-  assert.ok(s.nextTry > Date.now() + 9 * 60000 && s.nextTry <= Date.now() + 10 * 60000, 'the next try of U18');
+  assert.ok(s.nextTry > Date.now() + 9 * 60000 && s.nextTry <= Date.now() + 10 * 60000, 'the next look of U18');
+  assert.ok(s.swaps.version === '0.2.0' && s.swaps.n === 1 && s.swaps.next > Date.now() + 9 * 60000, 'and the next swap of U20');
+  w.save({ failures: 0, nextTry: null, swaps: { ...s.swaps, next: 0 } }); // a good look, and then the time came
+  await make().before();
+  assert.ok(w.state().swaps.n === 2 && w.state().swaps.next > Date.now() + 19 * 60000, 'two times as long');
   assert.equal(held(w.at.lock), false);
   assert.match(said.join('\n'), /could not put version 0\.2\.0 in its place/);
 });
 
 world('U20 a program that holds a folder: the old one comes back, the guard ends, and the next try waits', async (w) => {
   for (const [from, busy] of [[w.at.app, 'app'], [w.at.next, 'app.new']]) {
-    w.save({ phase: 'ready', nextTry: null, failures: 0 });
+    w.save({ phase: 'ready', nextTry: null, failures: 0, swaps: null });
     const real = fs.renameSync; let tries = 0;
     fs.renameSync = (a, b) => { if (a === from) { tries += 1; throw Object.assign(new Error('x'), { code: 'EBUSY' }); } return real(a, b); };
     try {
@@ -309,7 +362,7 @@ world('U20 a program that holds a folder: the old one comes back, the guard ends
     } finally { fs.renameSync = real; }
     assert.ok(tries > 3, `${busy}: ${tries} tries`);
     assert.deepEqual([w.folders(), w.state().phase, w.state().trial.outcome, w.state().refused, w.state().failures], [['app 0.1.0', 'app.new 0.2.0'], 'ready', 'closed', [], 1], busy);
-    assert.equal(guardLives(w.base), false, 'the guard ended');
+    assert.ok(!fs.existsSync(w.at.guard), 'the guard ended');
   }
 });
 
@@ -327,7 +380,9 @@ world('U20 to U23 a good version: swap, trial, proof, and the end of it', async 
   w.service();
   await w.closed();
   const s = w.state();
-  assert.deepEqual([s.phase, s.trial.outcome, s.failures, s.nextTry, s.refused, s.waits, s.later], ['none', 'proven', 0, null, [], null, 'kept']);
+  assert.deepEqual([s.phase, s.trial.outcome, s.failures, s.nextTry, s.refused, s.waits, s.swaps, s.later], ['none', 'proven', 0, null, [], null, null, 'kept']);
+  await until(() => !fs.existsSync(w.at.guard), 5000); // the guard removes its own file, and the old watcher its lock
+  assert.ok(!fs.existsSync(w.at.lock));
   assert.ok(w.folders().includes('app 0.2.0') && w.folders().includes('app.old 0.1.0'), 'the old program stays');
   await until(() => w.said().some((l) => l.endsWith('screen')), 20000);
   await until(() => !w.folders().includes('gone'), 20000);
@@ -384,7 +439,7 @@ const back = (name, how, why, refuse, more = {}) => world(`U23 U24 ${name}: the 
   await runs(w, '0.1.0');
   const s = w.state();
   assert.deepEqual([s.trial.outcome, s.trial.why, s.refused, s.phase, s.failures], ['back', why, refuse ? ['0.2.0'] : [], 'none', 1]);
-  assert.ok(s.nextTry > Date.now() + 8 * 60000);
+  assert.ok(s.nextTry > Date.now() + 8 * 60000 && s.swaps.version === '0.2.0' && s.swaps.next > Date.now() + 8 * 60000);
   assert.deepEqual(w.folders().filter((n) => n !== 'app.bad 0.2.0'), ['app 0.1.0']);
   const pids = [...new Set(w.said().filter((l) => l.startsWith('0.2.0')).map((l) => Number(l.split(' ')[1])))];
   assert.ok(pids.length > 0 && pids.every((p) => !alive(p)), 'no process of the new version lives');
@@ -402,8 +457,8 @@ back('a program that says it lives, and nothing more', { silent: true }, 'no_res
 back('a program that ends after each good answer', { words: ['good'], after: 0 }, 'ended', false);
 
 world('U23 the third return that counts refuses the version, and one whose next sync fails does not count', async (w) => {
-  const returned = () => w.save({ phase: 'none', trial: { id: 'aa', version: '0.2.0', from: '0.1.0', by: DEAD, launcher: null, service: w.unit, outcome: 'back', why: 'down', refuse: false, count: true } });
-  const old = async (word) => { const s = newSwap({ base: w.base, current: '0.1.0', keys: KEYS, say: () => {}, homes: () => [w.home], service: async () => false }); await s.before(); assert.equal(w.state().trial.count, true, 'it waits for a sync'); s.result(word); s.result('good'); await s.before(); await s.before(); return [w.state().returns?.n ?? 0, w.state().refused, w.state().trial.count]; };
+  const returned = () => w.save({ phase: 'none', trial: { id: 'aa', version: '0.2.0', from: '0.1.0', by: DEAD, service: w.unit, outcome: 'back', why: 'down', refuse: false, count: true } });
+  const old = async (word) => { const s = newSwap({ base: w.base, current: '0.1.0', keys: KEYS, say: () => {}, homes: () => [w.home], service: async () => true }); await s.before(); assert.equal(w.state().trial.count, true, 'it waits for a sync'); s.result(word); s.result('good'); await s.before(); await s.before(); return [w.state().returns?.n ?? 0, w.state().refused, w.state().trial.count]; };
   returned(); assert.deepEqual(await old('good'), [1, [], false]);
   returned(); assert.deepEqual(await old('down'), [1, [], false], 'the first sync decides');
   returned(); assert.deepEqual(await old('good'), [2, [], false]);
@@ -437,6 +492,23 @@ for (const cut of ['outcome', 'bad', 'back', 'ended']) world(`U21 U24 a crash of
   assert.deepEqual([w.state().refused, w.state().trial.outcome], [['0.2.0'], 'back']);
 });
 
+// The guard alone dies, and the new version never starts. Only `foreman.mjs` itself can bring the old program back then.
+for (const [name, when] of [['at once', 0], ['in the trial', 700], ['late in the trial', 3000], ['with the service, as at a restart of the PC', -1]]) world(`U21 the guard is ended ${name}, and the new version crashes at each start: the old program comes back`, async (w) => {
+  await real(w);
+  fs.copyFileSync(FIX('swap-program.mjs'), path.join(w.at.app, 'foreman.mjs')); // the old one swaps with no Metorite
+  fs.appendFileSync(path.join(w.at.next, 'src', 'watch.mjs'), '\nthrow new Error("a release that is broken");\n');
+  const offer = offerOf(w.at.next); fs.writeFileSync(w.at.manifest, offer); fs.writeFileSync(w.at.signature, crypto.sign(null, offer, key.privateKey));
+  let service = w.service();
+  await until(() => versionIn(w.at.app) === '0.2.0' && fs.existsSync(w.at.guard), 60000);
+  await sleep(Math.max(0, when));
+  if (when < 0) { service.child.stdin.end(); await service.ended; }
+  const first = read(w.at.guard); endOne(first); await until(() => match(first) === 'different');
+  if (when < 0) { assert.equal(w.state().phase, 'trial'); service = w.service(); }
+  await w.closed();
+  await runs(w, '0.1.0');
+  assert.deepEqual([w.state().trial.outcome, w.state().trial.why, w.state().refused, versionIn(w.at.app)], ['back', 'no_proof', ['0.2.0'], '0.1.0']);
+}, { timeout: 170000 });
+
 // ---- The trial and the guard ----
 
 world('U21 the guard dies in a trial: the watcher starts it again, one at a time, and with a new limit', async (w) => {
@@ -459,7 +531,7 @@ world('U21 the guard dies in a trial: the watcher starts it again, one at a time
 world('U21 a guard whose start time does not read counts as living, and a held lock starts no guard', async (w) => {
   w.trial(); w.swapped();
   const s = newSwap({ base: w.base, current: '0.2.0', keys: KEYS, say: () => {}, homes: () => [w.home], service: async () => true, unit: () => w.unit, times: { limit: LIMIT } });
-  s.begin();
+  await s.begin();
   fs.writeFileSync(w.at.guard, `${process.pid}\n\naa\n`);
   assert.equal(await s.before(), false);
   assert.equal(read(w.at.guard), `${process.pid}\n\naa\n`);
@@ -474,7 +546,7 @@ world('U21 a guard whose start time does not read counts as living, and a held l
 });
 
 world('U21 a trial of another version is closed by the saved outcome, or with none and no refusal', async (w) => {
-  const old = () => newSwap({ base: w.base, current: '0.1.0', keys: KEYS, say: () => {}, homes: () => [w.home], service: async () => false, unit: () => w.unit });
+  const old = () => newSwap({ base: w.base, current: '0.1.0', keys: KEYS, say: () => {}, homes: () => [w.home], service: async () => true, unit: () => w.unit });
   w.trial(); assert.equal(old().trial(), true, 'also the old program starts nothing now');
   await old().before();
   assert.deepEqual([w.state().phase, w.state().trial.outcome, w.state().refused, w.state().failures], ['ready', 'closed', [], 1]);
@@ -482,6 +554,49 @@ world('U21 a trial of another version is closed by the saved outcome, or with no
   assert.deepEqual([w.state().phase, w.state().trial.outcome, w.state().refused, w.state().failures], ['none', 'back', ['0.2.0'], 2]);
   w.trial(); fs.writeFileSync(w.at.guard, `${process.pid}\n${startOf(process.pid)}\naa\n`); await old().before();
   assert.equal(w.state().phase, 'trial', 'a living guard decides');
+});
+
+world('U21 a trial with no end: no service holds no order, and 30 minutes with no guard close it', async (w) => {
+  const s = newSwap({ base: w.base, current: '0.2.0', keys: KEYS, say: () => {}, homes: () => [w.home], service: async () => true, unit: () => (fs.existsSync(w.unit) ? w.unit : null), times: { limit: LIMIT } });
+  const late = Date.now() - 31 * 60000;
+  w.trial(); w.swapped();
+  assert.equal(s.trial(), true); assert.match(s.note(), /checks its new version/);
+  const text = read(w.at.state);
+  fs.writeFileSync(w.at.state, '{'); assert.equal(s.trial(), true, 'one read that fails starts no job'); fs.writeFileSync(w.at.state, text);
+  fs.renameSync(w.unit, `${w.unit}.x`); assert.equal(s.trial(), false, 'nothing decides it now'); fs.renameSync(`${w.unit}.x`, w.unit);
+  w.trial({ at: late }); assert.equal(s.trial(), false);
+  fs.writeFileSync(w.at.guard, `${process.pid}\n${startOf(process.pid)}\naa\n`); assert.equal(s.trial(), true, 'a guard still works');
+  await s.before(); assert.equal(w.state().phase, 'trial');
+  fs.rmSync(w.at.guard);
+  await s.before();
+  assert.deepEqual([w.state().phase, w.state().trial.outcome, w.state().refused, fs.existsSync(w.at.guard)], ['none', 'closed', [], false]);
+  w.trial({ at: late, outcome: 'back', why: 'local', refuse: true }); await s.before();
+  assert.ok(fs.existsSync(w.at.guard), 'a return that did not end goes on');
+  assert.match(s.note(), /goes back to its version before/);
+  await w.closed();
+  assert.deepEqual([w.state().refused, versionIn(w.at.app)], [['0.2.0'], '0.1.0']);
+});
+
+world('U15 a watcher in a terminal writes nothing of an update', async (w) => {
+  const make = (current) => newSwap({ base: w.base, current, keys: KEYS, say: () => {}, homes: () => [w.home], service: async () => false, unit: () => w.unit, screen: () => assert.fail('screen') });
+  w.trial(); w.swapped(); let was = read(w.at.state);
+  const s = make('0.2.0'); await s.begin(); s.result('good'); await s.before();
+  assert.deepEqual([read(w.at.state), fs.existsSync(w.at.proof), fs.existsSync(w.at.guard)], [was, false, false]);
+  w.trial({ version: '0.3.0' }); was = read(w.at.state); await s.before(); assert.equal(read(w.at.state), was, 'it closes no trial');
+  w.trial({ outcome: 'back', count: true, screen: true }); w.save({ phase: 'none' }); was = read(w.at.state);
+  fs.mkdirSync(path.join(w.base, 'app.gone-0a1b2c3d'));
+  const o = make('0.2.0'); o.result('good'); await o.before(); await o.before();
+  assert.deepEqual([read(w.at.state), fs.existsSync(path.join(w.base, 'app.gone-0a1b2c3d'))], [was, true]);
+});
+
+world('U23 one read of the state that fails does not end the proof', async (w) => {
+  const make = () => newSwap({ base: w.base, current: '0.2.0', keys: KEYS, say: () => {}, homes: () => [w.home], service: async () => true, unit: () => w.unit });
+  const word = () => JSON.parse(read(w.at.proof) || '{}').result;
+  w.trial(); w.swapped(); const text = read(w.at.state);
+  const s = make(); fs.writeFileSync(w.at.state, '{'); await s.begin(); assert.equal(word(), undefined);
+  fs.writeFileSync(w.at.state, text); s.result('down'); assert.equal(word(), 'down', 'the start did not read it');
+  fs.writeFileSync(w.at.state, '{'); s.result('busy'); fs.writeFileSync(w.at.state, text); s.result('good');
+  assert.equal(word(), 'good', 'and a later read did not');
 });
 
 world('U21 another version in the folder ends the watcher, and a folder that is gone comes back', async (w) => {
@@ -507,16 +622,41 @@ world('U22 the guard changes no folder when the swap did not begin, when no serv
   const old = w.run(['-e', 'setInterval(() => {}, 1000)']);
   w.trial({ by: `${old.child.pid}\n${startOf(old.child.pid)}` });
   fs.renameSync(w.at.app, w.at.old);
-  const g = w.guard();
-  await until(() => guardLives(w.base), 20000); await sleep(1500);
+  const g = w.guard(100000); // a busy Windows PC needs many seconds for each start time, and the guard waits 10 of its minutes for the old watcher
+  await until(() => fs.existsSync(w.at.guard), 60000); await sleep(1500);
   assert.deepEqual(w.folders(), ['app.new 0.2.0', 'app.old 0.1.0'], 'the old watcher still works');
   old.child.kill('SIGKILL'); await g.ended;
   assert.deepEqual([w.folders(), w.state().trial.why, w.state().refused, w.state().trial.count], [['app 0.1.0', 'app.new 0.2.0'], 'cut', [], false]);
   w.trial(); w.swapped(); fs.rmSync(w.unit);
   assert.equal(await w.guard().ended, 0);
   assert.deepEqual([w.folders(), w.state().phase, w.state().trial.outcome], [['app 0.2.0', 'app.old 0.1.0'], 'trial', null], 'the trial goes on at the next install of the service');
-  assert.equal(await w.run([path.join(SOURCE, 'src/selfupdate/guard.mjs'), w.base, w.home, w.unit]).ended, 2, 'no argument has a default');
-  assert.equal(await w.run([path.join(SOURCE, 'src/selfupdate/guard.mjs'), 'base', w.home, w.unit, '9']).ended, 2);
+  assert.equal(await w.run([path.join(SOURCE, 'src/selfupdate/guard.mjs'), w.base, w.home, w.unit, '9']).ended, 2, 'no argument has a default');
+  assert.equal(await w.run([path.join(SOURCE, 'src/selfupdate/guard.mjs'), 'base', w.home, w.unit, '9', '']).ended, 2);
+});
+
+world('U23 a person stops the service in a trial: the old program comes back, and nothing counts', async (w) => {
+  fs.writeFileSync(path.join(w.root, 'stopped'), '');
+  for (const proof of [null, { result: null, good: false }, { result: 'good', good: true }]) {
+    w.trial(); w.swapped(); fs.rmSync(w.at.proof, { force: true });
+    if (proof) fs.writeFileSync(w.at.proof, JSON.stringify({ trial: 'aa', version: '0.2.0', pid: 999999, start: 'linux:1', ...proof }));
+    assert.equal(await w.guard(3000, DEAD).ended, 0);
+    const s = w.state();
+    assert.deepEqual([s.trial.outcome, s.trial.why, s.trial.count, s.refused, s.swaps ?? null, versionIn(w.at.app)], ['back', 'stopped', false, [], null, '0.1.0']);
+    fs.rmSync(w.at.next, { recursive: true, force: true }); fs.renameSync(path.join(w.base, 'app.bad'), w.at.next);
+  }
+});
+
+world('U23 a new process with a good answer starts the 30 seconds again', async (w) => {
+  const kid = () => w.run(['-e', 'setInterval(() => {}, 1000)']);
+  const prove = (k) => fs.writeFileSync(w.at.proof, JSON.stringify({ trial: 'aa', version: '0.2.0', pid: k.child.pid, start: startOf(k.child.pid), result: 'good', good: true }));
+  w.trial(); w.swapped();
+  const [a, b] = [kid(), kid()]; prove(a);
+  const g = w.guard(120000); // 30 seconds are 20 here
+  await until(() => fs.existsSync(w.at.guard), 60000); await sleep(12000);
+  prove(b); a.child.kill('SIGKILL'); const at = performance.now();
+  assert.equal(await g.ended, 0);
+  assert.equal(w.state().trial.outcome, 'proven');
+  assert.ok(performance.now() - at > 18000, 'the time of the first process does not count');
 });
 
 world('U23 the guard ignores a proof of another trial or version, and it never ends a process with another start time', async (w) => {
@@ -535,7 +675,7 @@ world('U23 the guard ignores a proof of another trial or version, and it never e
 world('U24 the second rename fails: the new version stays in its place, and the window says what to do', async (w) => {
   w.trial(); w.swapped(); fs.rmSync(w.at.old, { recursive: true });
   assert.equal(await w.guard(1500).ended, 0);
-  assert.deepEqual([w.folders(), w.state().trial.outcome, w.state().phase, w.state().refused], [['app 0.2.0'], 'stays', 'none', []]);
+  assert.deepEqual([w.folders(), w.state().trial.outcome, w.state().phase, w.state().refused], [['app 0.2.0'], 'stays', 'none', ['0.2.0']]);
   const s = newSwap({ base: w.base, current: '0.2.0', keys: KEYS, say: () => {}, homes: () => [w.home] });
   assert.match(s.note(), /Run the install command again/);
 });
@@ -556,6 +696,35 @@ world('U24 when the old program cannot come back, the new one goes to its place 
   assert.deepEqual([w.folders(), w.state().trial.outcome], [['app 0.1.0', 'app.bad 0.2.0'], 'back']);
 });
 
+world('U24 a program holds the folder: the tries go on, further apart, and no lock waits between them', async (w) => {
+  w.trial(); w.swapped();
+  const real = fs.renameSync; const tries = []; let free = 0; let refused = null;
+  fs.renameSync = (a, b) => {
+    if (a !== w.at.app) return real(a, b);
+    tries.push(performance.now()); refused = w.state().refused;
+    if (tries.length < 7) throw Object.assign(new Error('x'), { code: 'EBUSY' });
+    return real(a, b);
+  };
+  const look = setInterval(() => { if (tries.length && !fs.existsSync(w.at.lock)) free += 1; }, 5);
+  try { await guard(w.base, w.home, w.unit, 9000); } finally { fs.renameSync = real; clearInterval(look); }
+  assert.deepEqual([refused, w.folders(), w.state().trial.outcome], [['0.2.0'], ['app 0.1.0', 'app.bad 0.2.0'], 'back'], 'refused before the first rename');
+  assert.ok(tries[6] - tries[5] > 1.5 * (tries[4] - tries[3]) && free > 20, JSON.stringify([tries, free]));
+});
+
+const freePort = () => new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = /** @type {any} */ (s.address()); s.close(() => r(String(port))); }); });
+
+world('U24 foreman watch and foreman follow leave the folder of the program', async (w) => {
+  await real(w);
+  w.env.FOREMAN_SCREEN_PORT = await freePort();
+  try { for (const cmd of ['watch', 'follow']) {
+    const p = w.run([path.join(w.at.app, 'foreman.mjs'), cmd], { cwd: w.at.app });
+    const out = () => { try { if (!WIN) return !fs.readlinkSync(`/proc/${p.child.pid}/cwd`).startsWith(w.base); fs.renameSync(w.at.app, w.at.old); fs.renameSync(w.at.old, w.at.app); return true; } catch { return false; } };
+    await until(() => p.code !== undefined || out(), 30000);
+    assert.equal(p.code, undefined, `${cmd}: ${p.out}`);
+    p.child.kill('SIGKILL'); await p.ended;
+  } } finally { await w.program('screen', '--stop').ended; }
+}, { skip: process.platform === 'darwin' });
+
 world('U24 an app.bad of before gets another name, and unused old folders go', async (w) => {
   fs.cpSync(w.at.next, path.join(w.base, 'app.bad'), { recursive: true }); fs.writeFileSync(path.join(w.base, 'app.bad', 'first'), '');
   w.trial(); w.swapped();
@@ -568,7 +737,7 @@ world('U24 an app.bad of before gets another name, and unused old folders go', a
   const exe = path.join(w.base, gone, 'foreman-app.exe'); fs.copyFileSync(process.execPath, exe); fs.chmodSync(exe, 0o755);
   const app = spawn(exe, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', cwd: w.user, windowsHide: true });
   await sleep(500);
-  const clean = async () => { const s = newSwap({ base: w.base, current: '0.1.0', keys: KEYS, say: () => {}, homes: () => [w.home], service: async () => false, screen: async () => false }); w.save({ trial: null }); await s.before(); return fs.readdirSync(w.base).filter((n) => /bad|gone/.test(n)).sort(); };
+  const clean = async () => { const s = newSwap({ base: w.base, current: '0.1.0', keys: KEYS, say: () => {}, homes: () => [w.home], service: async () => true, screen: async () => false }); w.save({ trial: null }); await s.before(); return fs.readdirSync(w.base).filter((n) => /bad|gone/.test(n)).sort(); };
   try {
     assert.deepEqual(await clean(), [gone, 'app.gone-mine'].sort(), 'the one in use stays, and a name that is not ours too');
     assert.ok(fs.existsSync(path.join(w.base, gone, 'foreman.mjs')), 'and whole');
@@ -593,17 +762,17 @@ world('U22 the guard loads only modules of Node, and its write keeps each key th
 const setup = (w, o = {}) => {
   const seen = [];
   return { seen, home: w.user, uid: 501, node: process.execPath, program: w.at.app, cwd: w.root, lockMs: 1000, find: (n) => path.join(w.root, 'bin', n), say: () => {}, ask: async () => '', line: async () => '', env: { ...w.env, FOREMAN_SCREEN: '0' }, stopScreen: async () => { seen.push('screen'); return false; }, startScreen: () => {},
-    run: (cmd, args) => { const t = args.join(' '); if (/powershell/i.test(cmd)) return { status: 0, stdout: 'False' }; if (t.includes('service')) seen.push(`${/service (\w+)$/.exec(t)?.[1] ?? 'manager'} ${held(w.at.lock) ? 'locked' : 'free'}`); return /is-active|is-enabled|Query|show-user/.test(t) ? { status: 1, stdout: 'inactive' } : { status: 0, stdout: 'x\n' }; }, ...o };
+    run: (cmd, args) => { const t = args.join(' '); if (/powershell/i.test(cmd)) return { status: 0, stdout: 'False' }; if (t.endsWith('connect --code')) { seen.push(`connect ${fs.existsSync(w.at.lock) ? 'locked' : 'free'}`); return { status: 0, stdout: 'x\nProject: 0aaaaaaa-2222-4333-8444-555555555555\n' }; } if (t.includes('service')) seen.push(`${/service (\w+)$/.exec(t)?.[1] ?? 'manager'} ${held(w.at.lock) ? 'locked' : 'free'}`); return /is-active|is-enabled|Query|show-user/.test(t) ? { status: 1, stdout: 'inactive' } : { status: 0, stdout: 'x\n' }; }, ...o };
 };
 
 world('U25 the installer ends the guard and closes the trial, and it holds the lock until the old service has ended', async (w) => {
   w.trial(); w.swapped(); w.guard(100000);
   await until(() => guardLives(w.base), 20000);
-  const o = setup(w);
+  const o = setup(w, { ask: () => assert.fail('no sign-in here'), line: async () => { o.seen.push(`question ${fs.existsSync(w.at.lock) ? 'locked' : 'free'}`); return null; } });
   await install({ ...o, from: path.join(kit, 'app.new') });
-  assert.equal(guardLives(w.base), false);
+  assert.ok(!fs.existsSync(w.at.guard));
   assert.deepEqual([w.state().phase, w.state().trial, w.state().floor, w.folders()], ['none', null, '0.2.0', ['app 0.2.0']]);
-  assert.deepEqual(o.seen.filter((x) => /^(screen|install|uninstall)/.test(x)), ['screen', 'uninstall locked', 'install free']);
+  assert.deepEqual(o.seen.filter((x) => /^(screen|install|uninstall|connect|question)/.test(x)).slice(0, 5), ['connect free', 'question free', 'screen', 'uninstall locked', 'install free']);
   assert.ok(!fs.existsSync(w.at.lock));
 });
 
@@ -624,6 +793,27 @@ world('U25 with a held lock or a guard that it cannot end, the installer and uni
   await same('a guard whose start time does not read', /did not end, so Foreman (installed|removed) nothing/);
   assert.equal(held(w.at.lock), false, 'the lock is free again');
 }, { timeout: 100000 });
+
+world('U20 the installer deletes a program of before only under another name, so a half of it never comes back', async (w) => {
+  const real = fs.rmSync; const o = setup(w);
+  fs.rmSync = (p, ...a) => { if (/app\.(old|gone-[0-9a-f]+)$/.test(String(p)) && fs.existsSync(p)) { real(path.join(String(p), 'src'), { recursive: true }); throw Object.assign(new Error('x'), { code: 'EBUSY' }); } return real(p, ...a); };
+  try { await install({ ...o, from: path.join(kit, 'app.new') }); } finally { fs.rmSync = real; }
+  assert.deepEqual(w.folders(), ['app 0.2.0', 'gone']);
+});
+
+world('U20 a background job loads its headless start before an update can change the files', async (w) => {
+  const dir = path.join(w.home, 'jobs', '0a1b2c3d'); fs.mkdirSync(dir, { recursive: true });
+  const spec = { agent: 'claude', turn: 1, command: process.execPath, args: ['-e', 'console.log(1)'], cwd: w.work, stdin: '', session: null, mode: null, politeMs: null, limits: { maxLogBytes: 1e6, maxLineBytes: 1e5 } };
+  const go = path.join(w.root, 'go');
+  fs.writeFileSync(path.join(dir, 'spec.json'), JSON.stringify({ ...spec, args: ['-e', `setInterval(() => { if (require('fs').existsSync(${JSON.stringify(go)})) { console.error('not trusted'); process.exit(1); } }, 50)`], fallback: spec }));
+  const p = w.run([path.join(w.at.app, 'src', 'bgsupervisor.mjs'), dir]);
+  const job = () => JSON.parse(read(path.join(dir, 'job.json')) || '{}');
+  await until(() => job().status === 'running', 20000); await sleep(500);
+  for (const n of ['supervisor.mjs', 'adapters.mjs']) fs.writeFileSync(path.join(w.at.app, 'src', n), 'throw new Error("another version");');
+  fs.writeFileSync(go, '');
+  await p.ended;
+  assert.deepEqual([job().status, job().background], ['done', false], p.out);
+});
 
 world('U25 uninstall in a trial removes each folder of an update', async (w) => {
   for (const n of ['app.bad', 'app.gone-0a1b2c3d', 'app.new']) fs.mkdirSync(path.join(w.base, n), { recursive: true });
@@ -737,7 +927,13 @@ world('U23 foreman watch writes the right word for each cause', async (w) => {
   for (const [status, word, body] of [[400, 'bad_body'], [401, 'signin'], [401, 'revoked', { error: 'revoked' }], [403, 'refused'], [429, 'busy'], [500, 'down']]) { f.set({ sync: { status, body } }); await say(word); }
   f.answer();
   await say('good');
-  fs.writeFileSync(path.join(w.home, 'forge', 'loop.lock'), JSON.stringify({ pid: process.pid, start: startOf(process.pid), instance: 'x' }));
+  const loop = path.join(w.home, 'forge', 'loop.lock'); const other = JSON.stringify({ pid: process.pid, start: startOf(process.pid), instance: 'x' });
+  const p = w.program('watch');
+  await until(() => f.proof().result === 'good' && f.proof().pid === p.child.pid, 40000);
+  fs.writeFileSync(loop, other); // another loop took it from this one in the middle
+  assert.equal(await p.ended, 1);
+  assert.equal(f.proof().result, 'held');
+  fs.writeFileSync(loop, other);
   await say('held');
   fs.rmSync(path.join(w.home, 'forge', 'loop.lock'));
   const file = path.join(w.home, 'connection-runner.json'); const was = read(file);
@@ -755,8 +951,7 @@ world('U23 the result of a sync comes before any order of that answer', async (w
 
 world('U25 foreman follow ends when another version is in its folder, and stays when it is the same', async (w) => {
   await real(w);
-  const port = await new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port: n } = /** @type {any} */ (s.address()); s.close(() => r(n)); }); });
-  w.env.FOREMAN_SCREEN_PORT = String(port);
+  w.env.FOREMAN_SCREEN_PORT = await freePort();
   const p = w.program('follow');
   try {
     await until(() => p.out.includes('"tray"'), 40000);
@@ -792,12 +987,14 @@ world('U19 a follow-up and a start by a person meet the lock too, and nothing be
   fs.writeFileSync(path.join(dir, 'job.json'), job);
   const other = w.run([path.join(w.at.app, 'hold.mjs'), 'hold']);
   await until(() => other.out.includes('held'), 20000);
+  fs.mkdirSync(path.join(w.home, 'lock')); // another command has the store lock: a start sees the update before it waits there
   for (const args of [['tell', '0a1b2c3d', 'go on'], ['start', '--agent', 'claude', '--folder', w.work, '--job', 'x']]) {
     const p = w.program(...args);
     assert.equal(await p.ended, 1, args[0]);
     assert.match(p.out, /is being put in its place now/, args[0]);
   }
   assert.equal(read(path.join(dir, 'job.json')), job);
+  assert.ok(fs.existsSync(path.join(w.home, 'lock')));
   assert.deepEqual(fs.readdirSync(path.join(w.home, 'jobs')), ['0a1b2c3d']);
 });
 

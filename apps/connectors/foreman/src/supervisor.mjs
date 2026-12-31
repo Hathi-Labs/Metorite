@@ -16,6 +16,9 @@ import { getAdapter } from './adapters.mjs';
 import { MODE_ERROR, scrubEnv, validSessionId } from './safety.mjs';
 import { endTree, makeStopper } from './tree.mjs';
 
+// bgsupervisor.mjs loads this file at its start, and it can need it hours later (§22.5 U20).
+await /** @type {any} */ (globalThis)[Symbol.for('foreman.headless')];
+
 const dir = process.argv[2];
 const spec = readJson(path.join(dir, 'spec.json'), null);
 if (!dir || !spec) process.exit(2);

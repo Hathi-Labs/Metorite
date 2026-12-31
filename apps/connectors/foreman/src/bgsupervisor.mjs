@@ -18,6 +18,12 @@ import { MODE_ERROR, scrubEnv } from './safety.mjs';
 import { endTree } from './tree.mjs';
 import { bgIdOf, bgState, isClosed, modesOf, noteStop } from './bg.mjs';
 
+/** Loaded at the start: later, an update can have put the files of another version there. It waits for `go`. */
+let go = (/** @type {any} */ _) => {};
+/** @type {any} */ (globalThis)[Symbol.for('foreman.headless')] = new Promise((r) => { go = r; });
+const headless = import('./supervisor.mjs');
+headless.catch(() => {});
+
 const dir = process.argv[2];
 const spec = readJson(path.join(dir, 'spec.json'), null);
 if (!dir || !spec) process.exit(2);
@@ -143,7 +149,8 @@ async function fallBack(reason) {
   emit(`[note] ${reason}\n`);
   writeFileAtomic(path.join(dir, 'spec.json'), JSON.stringify(spec.fallback));
   update({ background: false });
-  await import('./supervisor.mjs');
+  go(undefined);
+  await headless;
 }
 
 let out = '';

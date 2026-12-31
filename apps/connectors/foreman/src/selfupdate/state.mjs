@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { writeJson } from '../store.mjs';
 import { compareVersions } from './check.mjs';
-import { nextWait, there } from './guard.mjs';
+import { nextSwap, nextWait, there } from './guard.mjs';
 
 const MIN = 60 * 1000;
 /** Two looks are at least this far apart. It is also the first wait after a failed look. */
@@ -22,9 +22,10 @@ export const DAY_MS = 24 * 60 * MIN;
  * looks in a row, at any step. `nextTry` is null when the last look was good. All times are in milliseconds.
  * `waits` is the time since when a ready program waits for a quiet moment. `returns` counts the returns of one version
  * that did not refuse it. `trial` is the last trial, also after its end. `count` and `screen` are the work that the
- * watcher does after it. `by` is the old watcher, and `launcher` its parent on Windows: a process id and a start time.
- * @typedef {{id:string,version:string,from:string,by:string,launcher:string|null,service:string,outcome:null|'proven'|'back'|'stays'|'closed',why?:string,refuse?:boolean,count?:boolean,screen?:boolean,hung?:string|null}} Trial
- * @typedef {{v:1,floor:string|null,date:string|null,refused:string[],phase:'none'|'ready'|'trial',lastLook:number|null,lastHint:string|null,failures:number,nextTry:number|null,waits?:number|null,returns?:{version:string,n:number}|null,trial?:Trial|null}} State
+ * watcher does after it. `by` is the old watcher: a process id and a start time. `at` is the time of the swap, and `home`
+ * and `limit` are for a new guard. `swaps` is the wait of the swap alone: a good look does not clear it (U20).
+ * @typedef {{id:string,version:string,from:string,by:string,at:number,home:string,limit:number,service:string,outcome:null|'proven'|'back'|'stays'|'closed',why?:string,refuse?:boolean,count?:boolean,screen?:boolean,hung?:string|null}} Trial
+ * @typedef {{v:1,floor:string|null,date:string|null,refused:string[],phase:'none'|'ready'|'trial',lastLook:number|null,lastHint:string|null,failures:number,nextTry:number|null,waits?:number|null,returns?:{version:string,n:number}|null,swaps?:{version:string,n:number,next:number}|null,trial?:Trial|null}} State
  */
 
 /** @type {State} */
@@ -76,12 +77,12 @@ export const refusedWith = (s, version) => [...new Set([...s.refused, version])]
 
 /**
  * Close a trial that no guard ends any more. A saved outcome decides. With none, the version is not refused. U18 gives
- * the next try. The caller holds `update/lock`. @param {string} base @param {State} s @param {number} [now]
+ * the next look, and U20 the next swap. The caller holds `update/lock`. @param {string} base @param {State} s @param {number} [now]
  */
 export function closeTrial(base, s, now = Date.now()) {
   const t = s.trial ?? null;
   return saveState(base, s, {
-    phase: t?.outcome || !there(places(base).next) ? 'none' : 'ready', failures: s.failures + 1, nextTry: now + waitMs(s.failures + 1),
+    phase: t?.outcome || !there(places(base).next) ? 'none' : 'ready', failures: s.failures + 1, nextTry: now + waitMs(s.failures + 1), ...(t ? { swaps: nextSwap(s, t.version) } : {}),
     ...(t?.outcome === 'back' && t.refuse ? { refused: refusedWith(s, t.version) } : {}), trial: t && { ...t, outcome: t.outcome ?? 'closed' },
   });
 }

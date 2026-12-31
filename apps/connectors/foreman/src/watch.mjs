@@ -26,6 +26,7 @@ import { FINAL, listJobs, loadJob, readJob, runningCount, startJob, stopJob, sto
 import { createReader, MetoriteError, refusedKind } from './metorite.mjs';
 import { findProgram } from './resolve.mjs';
 import { MODE_ERROR } from './safety.mjs';
+import { leaveProgram } from './selfupdate/lock.mjs';
 import { allowedFolders, bindings, commandsAllowed, homeDir, jobFolder, ownProject, readJson, settings, testOn, updateRuns, writeFileAtomic, writeJson, testNumber } from './store.mjs';
 import { dailyReport, watchDaily } from './dailyupdate.mjs';
 import { sessionName } from './bg.mjs';
@@ -604,7 +605,7 @@ export async function watchCommand(values, rest, out, parts = {}) {
   if (values.once) return await watch(values, out, null);
   // The first act: a new version on trial says that it lives, and then what stopped it (§22.5 U23).
   const swap = (await import('./selfupdate/swap.mjs')).newSwap({ say: (t) => { const line = log(t); if (!values.json) console.log(line); }, ...parts });
-  swap.begin();
+  await swap.begin();
   try { return await watch(values, out, swap); } catch (e) { swap.failed(e); throw e; }
 }
 
@@ -612,6 +613,7 @@ export async function watchCommand(values, rest, out, parts = {}) {
 async function watch(values, out, swap) {
   // With a runner token, each order names its agent and its folder. A given one is then a limit.
   const limit = { agent: values.agent ? agentFor(values.agent) : null, folder: values.folder !== undefined ? folderFor(values.folder) : null };
+  leaveProgram();
   const say = (t) => { const line = log(t); if (!values.json && !values.once) console.log(line); };
   /** @type {Watcher|null} */
   let made = null;

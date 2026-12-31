@@ -1,5 +1,6 @@
 // The `foreman.mjs` of a program in test/selfupdate-swap.test.mjs. It uses the real modules beside it, in a scratch folder.
 // `watch` runs the real swap with a made-up sync: the file SWAP_CFG says how each version behaves. No network, no service.
+import './src/selfupdate/first.mjs';
 import fs from 'node:fs';
 const cfg = JSON.parse(fs.readFileSync(process.env.SWAP_CFG, 'utf8'));
 const version = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
@@ -12,8 +13,8 @@ if (mode === 'watch') {
   if (how.throws) { log('throws'); process.exit(1); }
   if (how.hang) { log('hangs'); await forever(); }
   const { newSwap } = await import('./src/selfupdate/swap.mjs');
-  const s = newSwap({ say: (t) => log(`says ${t}`), keys: cfg.keys, service: async () => true, unit: () => cfg.unit, homes: () => [cfg.home], times: cfg.times, screen: async () => { log('screen'); return false; } });
-  s.begin();
+  const s = newSwap({ say: (t) => log(`says ${t}`), keys: cfg.keys, service: async () => cfg.service ?? true, unit: () => (fs.existsSync(cfg.unit) ? cfg.unit : null), homes: () => [cfg.home], times: cfg.times, screen: async () => { log('screen'); return false; } });
+  await s.begin();
   log('starts');
   if (how.silent) await forever();
   for (let n = 0; ; n++) {
@@ -54,6 +55,11 @@ if (mode === 'watch') {
     fs.mkdirSync(`${cfg.home}/jobs/0a1b2c3d`, { recursive: true });
     fs.writeFileSync(`${cfg.home}/jobs/0a1b2c3d/job.json`, JSON.stringify({ id: '0a1b2c3d', agent: 'claude', status: 'running', turn: 1, startedAt: at, turnStartedAt: at }));
   });
+} else if (mode === 'folders') { // the installer takes the folders
+  const { takeFolders } = await import('./src/selfupdate/lock.mjs');
+  const { ownStart } = await import('./src/selfupdate/guard.mjs');
+  if (ownStart() !== null) throw new Error('a start time');
+  (await takeFolders(cfg.base, 'did nothing', 1000))();
 } else if (mode === 'starts') { // N jobs. One that meets the lock waits and starts later. Its CLI is not there, so no process runs
   const { startJob } = await import('./src/jobs.mjs');
   let held = 0; let made = 0;
@@ -70,7 +76,8 @@ if (mode === 'watch') {
   console.log(JSON.stringify({ made, held }));
 } else if (mode === 'locks') { // many takers of one lock, with dead ones between them
   const { takeLock } = await import('./src/selfupdate/guard.mjs');
-  const [file, mark, times] = process.argv.slice(3);
+  const [file, mark, times, disk] = process.argv.slice(3);
+  if (disk) fs.linkSync = () => { throw Object.assign(new Error('x'), { code: 'EPERM' }); };
   let got = 0;
   for (let i = 0; i < Number(times); i++) {
     const r = takeLock(file);

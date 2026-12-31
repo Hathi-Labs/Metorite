@@ -6,7 +6,7 @@ const [main, unit, pidFile] = process.argv.slice(2);
 let child = null; let over = false;
 const run = () => {
   if (over || !fs.existsSync(unit)) return;
-  child = spawn(process.execPath, [main, 'watch'], { stdio: 'ignore', windowsHide: true });
+  child = spawn(process.execPath, [main, 'watch'], { stdio: 'ignore', windowsHide: true, env: { ...process.env, FOREMAN_SERVICE: unit } });
   fs.writeFileSync(pidFile, String(child.pid));
   child.on('exit', () => { child = null; fs.writeFileSync(pidFile, '0'); setTimeout(run, 250); });
 };

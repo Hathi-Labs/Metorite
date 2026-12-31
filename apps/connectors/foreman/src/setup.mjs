@@ -84,17 +84,22 @@ const ours = (file) => { try { return fs.readFileSync(file, 'utf8').includes(MAD
 /** Also true for a link that points to nothing: a write would go through it. */
 const taken = (file) => { try { fs.lstatSync(file); return true; } catch { return false; } };
 
+/** The folders of before (§22.5 U20). */
+const GONE = /^app\.gone-[0-9a-f]+$/;
+
 /** Put the new program in place of the old one. A failure puts the old one back. @param {Ctx} c @param {string} from */
 function place(c, from) {
   const next = `${c.app}.new`;
   const old = `${c.app}.old`;
+  // First another name: a delete that stops half way must not leave an `app.old` that a return can put back (§22.5 U20).
+  const away = () => { try { aside(old, c.base, 5000); } catch { /* another program uses it, and it is whole */ } };
   fs.mkdirSync(c.base, { recursive: true, mode: 0o700 });
   drop(next);
   fs.cpSync(from, next, { recursive: true });
-  // An app that still runs can hold the folder of before, so that one gets a name of its own (§22.5 U20).
-  if (fs.existsSync(c.app)) { try { drop(old); } catch { aside(old, c.base, 5000); } fs.renameSync(c.app, old); }
+  if (fs.existsSync(c.app)) { aside(old, c.base, 5000); fs.renameSync(c.app, old); }
   try { fs.renameSync(next, c.app); } catch (e) { if (fs.existsSync(old)) fs.renameSync(old, c.app); throw e; }
-  try { drop(old); } catch { /* a program still uses it: the watcher deletes it later */ }
+  away();
+  for (const n of fs.readdirSync(c.base)) if (GONE.test(n)) try { drop(path.join(c.base, n)); } catch { /* a program still uses it: the watcher deletes it later */ }
 }
 
 /** The Node that installed Foreman can go away: Homebrew and nvm put the version in its path. */
@@ -226,30 +231,13 @@ export async function install({ from, ...o }) {
   personOnly(c, 'install');
   for (const name of ['claude', 'git']) if (!c.find(name)) throw new Error(`Foreman needs "${name}", and it is not on the PATH of this terminal, so nothing was installed. Install it, open a new terminal, then run the command again.`);
   const before = fs.existsSync(c.app) || fs.existsSync(`${c.app}.old`);
-  // From here to the end of the old service, no update moves a folder, and no job starts (§22.5 U25).
-  const release = await takeFolders(c.base, 'installed nothing', c.lockMs);
-  try { return await installHere(c, from, before, release); } finally { release(); }
-}
-
-/** The part of the install that holds `update/lock`, until the old service ended. @param {Ctx} c @param {string} from @param {boolean} before @param {() => void} release */
-async function installHere(c, from, before, release) {
-  // A screen that runs holds the old program in memory and would show the new page with old data.
-  const shown = await c.stopScreen();
-  let type = '';
-  try {
-    place(c, from);
-    type = command(c);
-    fs.writeFileSync(path.join(c.app, COMMAND_FILE), `${type}\n`); // the page shows this one, because the PATH can miss the folder
-  } finally { if (shown && fs.existsSync(c.app)) c.startScreen(path.join(c.app, 'foreman.mjs')); }
-  c.say(`Metorite Foreman is in ${c.app}`);
-
   /** One command of the new program, on this terminal. A prompt and an error go to stderr, so a person sees them. */
-  const child = (args) => {
-    const r = c.run(c.node, [path.join(c.app, 'foreman.mjs'), ...args], { env: withoutTokens(c.env), encoding: 'utf8', shell: false, stdio: ['inherit', 'pipe', 'inherit'] });
+  const child = (/** @type {string} */ program, /** @type {string[]} */ args) => {
+    const r = c.run(c.node, [path.join(program, 'foreman.mjs'), ...args], { env: withoutTokens(c.env), encoding: 'utf8', shell: false, stdio: ['inherit', 'pipe', 'inherit'] });
     return { ok: Boolean(r) && !r.error && r.status === 0, text: String((r && r.stdout) || '').trim() };
   };
-  const foreman = (args, show = (/** @type {string} */ t) => t) => {
-    const r = child(args);
+  const foreman = (/** @type {string} */ program, /** @type {string[]} */ args, show = (/** @type {string} */ t) => t) => {
+    const r = child(program, args);
     if (!r.ok) throw new Error('The installation is not complete. Do what the line above says, then run the install command again.');
     const text = show(r.text);
     if (text) c.say(text);
@@ -257,24 +245,40 @@ async function installHere(c, from, before, release) {
   };
   const first = (/** @type {string} */ t) => t.split('\n')[0];
 
+  // Each question comes before the lock, because a lock that waits for a person holds each start order (§22.5 U25). So
+  // the program that the installer checked answers here, from its own folder.
   // The question is hidden too, because a person can paste a code here. The text of the answer is never used.
   const keep = connectionInfo() !== null && ['', 'y', 'yes'].includes((await c.ask('This machine is signed in already. Press Enter to keep that sign-in, or type n and press Enter to give a new setup code: ')).trim().toLowerCase());
   let projectId = null;
   if (!keep) {
     // The answer names the project of the code, and it holds no token.
-    const text = foreman(['connect', '--code'], first);
+    const text = foreman(from, ['connect', '--code'], first);
     projectId = /^Project: ([0-9a-f-]{36})$/m.exec(text)?.[1] ?? null;
-  } else if (!hasRunner()) foreman(['connect', '--runner'], first);
+  } else if (!hasRunner()) foreman(from, ['connect', '--runner'], first);
   // Before the service: a step of the service that fails must not lose the project of the code, and
   // the service leaves the allowed folders out of its PATH (FORGE-8d-2), so it must know this one.
   if (projectId !== null) await chooseFolder(c, projectId, (args) => {
-    const r = child(['allow', ...args]);
+    const r = child(from, ['allow', ...args]);
     if (r.ok && r.text && args.includes('--project')) c.say(r.text);
     return r.ok;
   });
-  if (before) foreman(['service', 'uninstall'], () => ''); // a service that runs would keep the old program
-  release();
-  foreman(['service', 'install'], (t) => t.split('\n').filter((l) => l !== LINGER).join('\n'));
+
+  let type = '';
+  // From here to the end of the old service, no update moves a folder, and no job starts (§22.5 U25).
+  const release = await takeFolders(c.base, 'did not install its program', c.lockMs);
+  // A screen that runs holds the old program in memory and would show the new page with old data.
+  /** @type {boolean|null} */ let shown = null;
+  try {
+    shown = await c.stopScreen();
+    try {
+      place(c, from);
+      type = command(c);
+      fs.writeFileSync(path.join(c.app, COMMAND_FILE), `${type}\n`); // the page shows this one, because the PATH can miss the folder
+    } finally { if (shown && fs.existsSync(c.app)) c.startScreen(path.join(c.app, 'foreman.mjs')); }
+    c.say(`Metorite Foreman is in ${c.app}`);
+    if (before) foreman(c.app, ['service', 'uninstall'], () => ''); // a service that runs would keep the old program
+  } finally { release(); }
+  foreman(c.app, ['service', 'install'], (t) => t.split('\n').filter((l) => l !== LINGER).join('\n'));
   await offerLinger(c);
   const screen = hasScreen(c.env, c.platform);
   const entry = screen && await offerEntry(c);
@@ -338,7 +342,8 @@ async function uninstallHere(c, o, { state, others, working, where }) {
   for (const f of c.commands) if (ours(f)) drop(f);
   const program = fs.existsSync(c.app);
   const elsewhere = path.resolve(c.program) !== realOr(c.app);
-  const gone = fs.existsSync(c.base) ? fs.readdirSync(c.base).filter((n) => /^app\.gone-/.test(n)).map((n) => path.join(c.base, n)) : [];
+  try { aside(`${c.app}.old`, c.base, 0); } catch { /* the delete below says why */ } // a half of it must never come back
+  const gone = fs.existsSync(c.base) ? fs.readdirSync(c.base).filter((n) => GONE.test(n)).map((n) => path.join(c.base, n)) : [];
   for (const d of [...gone, `${c.app}.bad`, `${c.app}.new`, `${c.app}.old`, c.app, path.join(c.base, 'update')]) drop(d);
   for (const d of [path.join(c.base, 'bin'), c.base]) { try { fs.rmdirSync(d); } catch { /* it holds something else, or it is gone */ } }
   return { removed: { service, entries, tokens: had, program }, copies: kept, state, screenStays, tokensLeftIn: others.filter((d) => inHome(d, tokens, 0) > 0), program: elsewhere ? c.program : null };
