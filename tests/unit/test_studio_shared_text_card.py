@@ -1827,7 +1827,11 @@ async def test_the_save_card_of_an_app_at_the_caps_of_its_outline_fits(
     size. The checks of the manifest are out of this test, because no valid app fills each line."""
     doc = _at_the_caps()
     many = [(f"object{n:03d}", f"role{n:03d}", f"field{n:03d}") for n in range(60)]
-    monkeypatch.setattr(st, "_structure_problem", lambda *_a, **_kw: None)
+
+    async def no_problem(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(st, "_structure_problem", no_problem)
     monkeypatch.setattr(st, "raw_readers", lambda *_a, **_kw: many)
     monkeypatch.setattr(st, "raw_more_roles", lambda *_a, **_kw: {("object000", "field000")})
     call = ((lambda: st._held_create(doc)) if how == "create"
