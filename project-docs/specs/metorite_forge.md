@@ -2651,7 +2651,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 - **A repository address** is `https`, with no user and no password in it. `git clone` gets it after `--`.
 - **A password question** of `ssh` or `sudo` stays in the terminal, and Foreman does not read it. It can come more than once.
 - **The host key.** `ssh` checks it, and Foreman never turns that check off.
-- **What the PC stores.** The name, the SSH target, the Linux user and whether the server is complete. It stores no key, no password and no code.
+- **What the PC stores.** The name, the SSH target, the Linux user and whether the server is complete. After a yes to another sign-in, it also stores the email and the organization id of that sign-in. It stores no key, no password and no code.
 - **A stop in the middle.** Foreman saves the server as "not complete" before step 3. Each step first looks if it is done.
 - **A second run** on a complete server calls no installer and stops no service.
 - **A private repository (SRV-1b)** gets one deploy key of its own. The person adds it at the git host. An agent with the command right can read that key, and the screen says so.
