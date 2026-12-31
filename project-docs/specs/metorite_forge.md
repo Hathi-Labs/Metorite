@@ -217,6 +217,8 @@ The server makes three checks of the order. The member of the order is the membe
 
 The run then takes the connection of the caller. Until then it holds the stamp of the seat. So the rule works for each CLI and for each kind of sign-in.
 
+An agent can come back after a long sleep with a new session key. When the lease of its run ended and nobody took the task, its claim with the order goes on with the same run (task 7404). A claim with no order is a takeover, as before.
+
 Any other order gets 409 `start_order_refused` (FORGE-5).
 
 One case comes first (task 7348). The order is of the member and of the task, and its run is `stopped`, `abandoned` or `released`. Then the claim gets 409 `start_order_stopped`, and the agent reads that it must stop. The next sync stops a job that still runs.

@@ -65,6 +65,11 @@ not a pass.
   first, its cases ``taken`` and ``stopping`` go red.
 * K9. ``S`` :func:`claim_with_order` tests the closed run before the member
   and the task. ``test_a_foreign_order_does_not_tell_that_its_run_ended``.
+* K11. ``R`` :func:`take_seat_run` drops the call of ``_lease_over``.
+  ``test_an_agent_that_comes_back_goes_on_with_its_run``. When ``_lease_over``
+  is always true, ``test_after_the_claim_a_second_session_gets_task_held``.
+* K12. ``R`` :func:`take_seat_run` moves ``last_agent_activity_at`` always.
+  ``test_an_answer_during_the_sleep_stays_unread``.
 * K10. ``S`` :func:`_released_and_ended` is always false, or it drops one of
   its three conditions. ``test_an_ended_order_of_a_closed_run``.
 """
@@ -252,6 +257,20 @@ async def _claim(call: Any, who: Any, task: str, order: str | None = None) -> An
 
 def _task(f: Any) -> str:
     return _seed_task(f.p, f.org, ALICE, n=next(_numbers), grant=ALICE)
+
+
+def _runs(f: Any, task: str) -> list[tuple[str, str]]:
+    return [(str(r.id), r.status) for r in _rows(
+        f.p, "SELECT id, status FROM pm_agent_runs WHERE task_id = CAST(:t AS uuid)", t=task)]
+
+
+def _asleep(f: Any, run: str, status: str) -> None:
+    """The run in *status*, with no sign of its agent for longer than each lease."""
+    with f.p.admin_engine.begin() as c:
+        c.execute(text(
+            "UPDATE pm_agent_runs SET status = :s, last_activity_at = now() - interval '30 hours',"
+            " last_agent_activity_at = now() - interval '30 hours'"
+            " WHERE id = CAST(:r AS uuid)"), {"s": status, "r": run})
 
 
 def _held_by_seat(f: Any, run: str) -> None:
@@ -538,6 +557,63 @@ class TestTheClaimWithAStartOrder:
         row = _run(f, run)
         assert str(row.connection_id) == other and row.session_key is None
         assert row.status == "created"
+
+    @pytest.mark.parametrize("status", ["in_progress", "awaiting"])
+    async def test_an_agent_that_comes_back_goes_on_with_its_run(self, f, status) -> None:
+        """Task 7404, K11. The laptop slept longer than the lease, and nobody took
+        the task. The client signed in to the MCP server again, so the agent has a
+        new session key. Its claim with the order goes on with the same run. A new
+        run would lose its agent, because the order names the old one."""
+        task = _task(f)
+        async with _session(f.p) as call:
+            run, order = await _start(f, call, task)
+            _order_set(f, order, "state = 'running'")
+            got = await _claim(call, _worker(f), task, order)
+            assert got.status_code == 200, got.text
+            _asleep(f, run, status)
+            before, back = _order_row(f, order), _worker(f)
+            got = await _claim(call, back, task, order)
+            assert got.status_code == 200, got.text
+            assert got.json()["agent_run_id"] == run
+            other = await _claim(call, _worker(f), task, order)
+        assert _runs(f, task) == [(run, status)]
+        assert _run(f, run).session_key == back.agent.session_key
+        assert _order_row(f, order) == before
+        # The claim renewed the lease, so a third session finds a holder.
+        assert other.status_code == 409, other.text
+        assert other.json()["detail"]["error"] == "task_held"
+
+    async def test_an_answer_during_the_sleep_stays_unread(self, f) -> None:
+        """Task 7404, K12. The member answered while the laptop slept. The claim of
+        the agent that comes back must not mark that answer as read."""
+        task = _task(f)
+        async with _session(f.p) as call:
+            run, order = await _start(f, call, task)
+            _order_set(f, order, "state = 'running'")
+            assert (await _claim(call, _worker(f), task, order)).status_code == 200
+            _asleep(f, run, "in_progress")
+            with f.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_agent_runs SET last_activity_at ="
+                               " now() - interval '10 hours' WHERE id = CAST(:r AS uuid)"),
+                          {"r": run})
+            got = await _claim(call, _worker(f), task, order)
+            assert got.json()["agent_run_id"] == run, got.text
+            read = await call(f.alice, "GET", f"/projects/agent-runs/{run}")
+        assert (read.json().get("run") or read.json())["state"] == "answered", read.text
+
+    async def test_a_session_with_no_order_still_takes_the_task_over(self, f) -> None:
+        """Task 7404. Only the order proves the agent of the run. A claim with no
+        order after the lease is a takeover, as before."""
+        task = _task(f)
+        async with _session(f.p) as call:
+            run, order = await _start(f, call, task)
+            _order_set(f, order, "state = 'running'")
+            assert (await _claim(call, _worker(f), task, order)).status_code == 200
+            _asleep(f, run, "in_progress")
+            got = await _claim(call, _worker(f), task)
+        assert got.status_code == 200, got.text
+        assert got.json()["agent_run_id"] != run
+        assert sorted(s for _, s in _runs(f, task)) == ["abandoned", "in_progress"]
 
     async def test_a_dead_connection_gets_the_401(self, f) -> None:
         """Task 4996. A connection that a revoke ended takes nothing."""

@@ -690,8 +690,8 @@ async def claim_with_order(db: Any, user: UserContext, task_id: str,
        exception. Then 409 ``start_order_refused`` unless the derived state
        is in :data:`CLAIM_STATES`.
     4. ``agent_runs.take_seat_run``: a run that still holds the stamp of its
-       seat takes the caller's connection and session. Any other run is left
-       to the gate of the claim.
+       seat takes the caller's connection and session. So does a run whose
+       lease ended (task 7404). Any other run is left to the gate of the claim.
 
     It never writes the order. ``write_order`` writes it, and the Foreman
     writes ``running`` (§4.3).
