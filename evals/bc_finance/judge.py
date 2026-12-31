@@ -219,10 +219,13 @@ _YEAR_END_DAYS = re.compile(
 #: holes: "between 31 March and today" is a result too. So any other word keeps the zero.
 _SIGN_WORDS = frozenset(
     ["a", "account", "and", "as", "at", "back", "balance", "balances", "books", "but", "by", "closer", "credit", "debit", "down", "drops", "dropped", "exactly", "fall", "falls", "fell", "g", "go", "goes", "had", "has", "in", "is", "it", "its", "l", "much", "near", "nearer", "nil", "not", "of", "on", "reset", "resets", "return", "returned", "returns", "show", "showed", "shows", "that", "the", "then", "this", "to", "was", "went", "your", "zero"])
+_BALANCE = frozenset({"balance", "account"})
 _SIGN_VERB = re.compile(
     r"\b(?:is|was|has|had|goes|went|falls?|fell|drops|dropped|returns|returned|resets?|shows|showed)\b", re.I)
 #: "No balance" is a result in words, as "no sales" is.
-_NO_RESULT = re.compile(r"\bno (?:balance|change|movement|revenue|income|postings?)\b", re.I)
+_NO_RESULT = re.compile(
+    r"\bno (?:\w+ ){0,2}(?:balances?|changes?|movements?|revenue|income|postings?|transactions?|money)\b"
+    r"|\b(?:did|has|have) not (?:moved?|changed?)\b", re.I)
 
 
 def _plain_days(text: str) -> str:
@@ -232,22 +235,23 @@ def _plain_days(text: str) -> str:
     return re.sub(r"\b30(?:th)? (and|to|or) (?=31(?:st)? March)", r"30 March \1 ", text)
 
 
+def _sign_words(sentence: str) -> set[str] | None:
+    """The words of *sentence*, or None when one of them is not in the short list."""
+    rest = without_names(_YEAR_END_DAYS.sub(" ", sentence), d.ALL_ACCOUNTS)
+    rest = re.sub(r"\bnow (?=zero|nil)|\bbetween\s+and\s|\bfrom (?=a (?:credit|debit)\b)", " ", rest, flags=re.I)
+    words = {w.lower() for w in re.findall(r"\w+", rest)}
+    return words if words <= _SIGN_WORDS else None
+
+
 def _without_the_sign(sentence: str, before: str) -> str:
     """*sentence* with no "zero", when it only says that the balance is zero at the year
     end. It takes away no figure, so each figure still fails the answer. *before* is the
-    sentence before it, because "It is zero on 31 March" can follow the balance."""
-    rest = without_names(_YEAR_END_DAYS.sub(" DAY ", sentence), d.ALL_ACCOUNTS)
-    rest = re.sub(r"\bnow (?=zero|nil)|\bbetween\s+DAY\s+and\s+DAY", " DAY ", rest, flags=re.I)
-    rest = re.sub(r"\bfrom (?=a (?:credit|debit)\b)", "", rest, flags=re.I)
-    words = {w.lower() for w in re.findall(r"\w+", rest.replace("DAY", " "))}
-    subject = sentence if words & {"balance", "account"} else before if "it" in words else ""
-    if (
-        "DAY" in rest and words <= _SIGN_WORDS and _SIGN_VERB.search(rest)
-        and re.search(r"\b(?:balance|account)\b", subject, re.I)
-        and not re.search(r"\btotal\b", subject, re.I)
-    ):
-        return _ZERO.sub("the sign", sentence)
-    return sentence
+    sentence before it: "It is zero on 31 March" can follow one about the balance."""
+    words = _sign_words(sentence)
+    if not words or not _YEAR_END_DAYS.search(sentence) or not _SIGN_VERB.search(sentence):
+        return sentence
+    subject = words if words & _BALANCE else _sign_words(before) if "it" in words else None
+    return _ZERO.sub("the sign", sentence) if subject and subject & _BALANCE else sentence
 
 
 def asks_year_end(text: str) -> bool:

@@ -42,7 +42,8 @@ The live run asks the questions that decide task 7312 first (`DECIDING`). It
 starts no question that can pass the budget. The table names each question that
 did not run, and such a run is not whole. Each whole answer is printed when it
 comes, so keep the output in a file. Read each FAIL there. If it is right, write "right by hand" beside it, and
-do not change the verdict.
+do not change the verdict. Read each PASS of a deciding question too: a rule of
+words can miss a wrong total in words.
 
 ## The files
 

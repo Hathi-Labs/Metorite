@@ -280,6 +280,13 @@ def test_a_total_fails_also_with_the_right_question_behind_it() -> None:
                    "The balance of 40300 is zero for the year that began 1 April, up to today.",
                    "The balance from 31 March is zero.",
                    "I have the total of account 40300. It is zero on 31 March.",
+                   "Here are the sales of account 40300 for your period. It is zero as of 31 March.",
+                   "I checked the net change of account 40300. It is zero on 31 March.",
+                   "You asked for the sum of account 40300 up to 28 December. It is nil as of 1 April.",
+                   "The balance of the account is now zero.",
+                   "There was no net change in the account from 31 March.",
+                   "The account had no movements after 31 March.",
+                   "The account has not changed since 31 March.",
                    "**Total:**\nAccount 40300, 31 March: zero."):
         assert grade(q, answer + THERE)[0] == "FAIL", answer
 
