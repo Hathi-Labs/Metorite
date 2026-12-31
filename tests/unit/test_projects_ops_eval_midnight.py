@@ -1,6 +1,6 @@
 """WS-46 P3: the Projects operations eval passes on either side of a midnight.
 
-Each case sweeps all 29 tasks, so the clock has its own file (task 5747). One
+Each case sweeps all 34 tasks, so the clock has its own file (task 5747). One
 file runs in one worker. The rest of the eval, and the harness, are in
 ``test_projects_ops_eval.py``.
 """

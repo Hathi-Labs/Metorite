@@ -180,7 +180,7 @@ SYSTEM_ONLY_POINTS: frozenset[str] = frozenset({"anchors"})
 _STUDIO_NEEDS = "studio_needs_field"
 
 #: The caps that bound the work. Each refusal names a path and one sentence.
-MAX_DOC_BYTES = 256 * 1024
+MAX_DOC_BYTES = 1024 * 1024
 MAX_STRING_CHARS = 20_000
 MAX_LIST_ITEMS = 500
 MAX_DEPTH = 20  # the same bound as `_GENUI_MAX_DEPTH` in `acb_skills/write_artifact.py`
@@ -1223,7 +1223,7 @@ def _limit_error(doc: Any) -> ManifestError | None:
             return _err(_path(loc), "This value is not JSON. Use text, numbers, lists and objects.")
         if total > MAX_DOC_BYTES:
             return _err(
-                "$", f"The manifest is larger than {MAX_DOC_BYTES // 1024} KiB. Shorten it."
+                "$", f"The manifest is larger than {MAX_DOC_BYTES // 1048576} MiB. Shorten it."
             )
     return None
 
@@ -1313,7 +1313,8 @@ def _fixed_union_error(loc: list[Any], out: list[ManifestError]) -> bool:
     if len(loc) < 6 or loc[0] != "views" or loc[2] != "row_actions" or loc[4] != "fixed":
         return False
     path = _path(loc[:6])
-    if not any(e.path == path for e in out):
+    # The branches of one value come one after the other, so the last error tells.
+    if not out or out[-1].path != path:
         out.append(_err(path, _FIXED_TYPE_MESSAGE))
     return True
 
@@ -1341,15 +1342,22 @@ def _type_message(loc: list[Any], val: Any) -> tuple[str, int]:
     )
 
 
+#: STU-ISO-1. The most shape errors that one check gives. A list of 32,000 empty fields
+#: gives two errors for each field, and no person reads so many.
+MAX_SHAPE_ERRORS = 2_000
+
+
 def _structure_errors(exc: ValidationError, skip: set[str]) -> list[ManifestError]:
+    """The refusals of the shape. The filters below drop the noise of a union, so the cap
+    counts what is left. A cut before them could leave no refusal of a bad manifest."""
     out: list[ManifestError] = []
     for e in exc.errors():
+        if len(out) >= MAX_SHAPE_ERRORS:
+            break
         # STU-I9a: an item of `connections` is a union. The tag of a branch is
         # not part of the path, and the text branch adds no second error.
         loc = [x for x in e["loc"] if x != "ConnectionNeed"]
-        if _connection_union_error(loc, e["type"], out):
-            continue
-        if _fixed_union_error(loc, out):
+        if _connection_union_error(loc, e["type"], out) or _fixed_union_error(loc, out):
             continue
         path = _path(loc)
         last = loc[-1] if loc else ""
@@ -2275,11 +2283,11 @@ def _check_objects(m: Manifest, objects: dict[str, set[str]], out: list[Manifest
         out.append(_err(
             "$.objects", f"A package holds at most {MAX_HOT_PER_ORG} hot fields, the budget of an org."))
     parsed: _Parsed = [_object_fields(oi, o, objects, out, held) for oi, o in enumerate(m.objects)]
-    pairs = list(zip(m.objects, parsed, strict=True))
+    sources = _rollup_sources(list(zip(m.objects, parsed, strict=True)))
     for oi, o in enumerate(m.objects):
         if o.record is not None:
             _dupes(list(o.record.tabs), f"$.objects[{oi}].record.tabs", "record tab", out)
-        _check_rules(o, f"$.objects[{oi}].rules", out, parsed[oi], pairs)
+        _check_rules(o, f"$.objects[{oi}].rules", out, parsed[oi], sources)
     _check_lines(m, parsed, out)
     _check_access(m, parsed, out)
     _check_levels(m, parsed, out)
@@ -2587,17 +2595,19 @@ def _check_host_fields(m: Manifest, out: list[ManifestError]) -> None:
             seen.add((record, key))
 
 
-def _rollup_sources(others: Sequence[tuple[ObjectDef, list[FieldSpec] | None]],
-                    own: str) -> dict[str, RollupSource]:
-    """The other objects of the package, as the sources of a roll-up (C7b).
-    *others* pairs each object with its parsed fields from
+def _rollup_sources(objects: Sequence[tuple[ObjectDef, list[FieldSpec] | None]],
+                    ) -> dict[str, RollupSource]:
+    """The objects of the package, as the sources of a roll-up (C7b). It runs once for a
+    manifest, so each rule list parses once here. One run for each object made the cost grow
+    with the square of the object count (STU-CAP-1: 13 to 32 s for 1 MB).
+    *objects* pairs each object with its parsed fields from
     :func:`_object_fields`. An object with no parsed fields is left out, and
     its field refusal is in the list. An object whose rules do not parse is
     left out, and :func:`_check_rules` of that object puts its refusal in the
     list."""
     out: dict[str, RollupSource] = {}
-    for other, fields in others:
-        if other.name == own or fields is None:
+    for other, fields in objects:
+        if fields is None:
             continue
         try:
             rules = parse_rules(other.rules) if other.rules else ()
@@ -2609,18 +2619,19 @@ def _rollup_sources(others: Sequence[tuple[ObjectDef, list[FieldSpec] | None]],
 
 def _check_rules(o: ObjectDef, path: str, out: list[ManifestError],
                  specs: list[FieldSpec] | None,
-                 others: Sequence[tuple[ObjectDef, list[FieldSpec] | None]] = ()) -> None:
+                 sources: Mapping[str, RollupSource]) -> None:
     """The rules of an object run through the one parser of the object store.
     The fit check needs fields that passed their own check: *specs* from
     :func:`_object_fields`. It is None only when a field refusal of *o* is in
-    the list. A roll-up reads the other objects of the package."""
+    the list. A roll-up reads the other objects of the package: *sources* from
+    :func:`_rollup_sources`, without *o* itself."""
     if not o.rules:
         return
     try:
         rules = parse_rules(o.rules)
         if specs is not None:
             check_rules_fit(rules, specs, object_name=o.name,
-                            sources=_rollup_sources(others, o.name))
+                            sources={k: v for k, v in sources.items() if k != o.name})
     except ConstraintError as exc:
         out.append(_err(path, exc.message))
 
@@ -2916,6 +2927,11 @@ def _canonical(value: Any) -> Any:
     return value
 
 
+def _sorted_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                      default=repr)
+
+
 def manifest_hash(manifest: Any) -> str:
     """The SHA-256 of the canonical JSON of *manifest*: sorted keys, no space,
     each zero float as ``0.0``, UTF-8. Pure, and it never raises (STU-G1c).
@@ -2943,8 +2959,9 @@ def manifest_hash(manifest: Any) -> str:
     (``packages_store._same_pictures``)."""
     if isinstance(manifest, dict) and ("logo" in manifest or "assets" in manifest):
         manifest = {k: v for k, v in manifest.items() if k not in ("logo", "assets")}
-    text = json.dumps(_canonical(manifest), sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False, default=repr)
+    text = _sorted_json(manifest)
+    if "-0.0" in text:  # only then can a zero have a sign, and the walk is slow (STU-ISO-1)
+        text = _sorted_json(_canonical(manifest))
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 

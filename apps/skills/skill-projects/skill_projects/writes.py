@@ -73,6 +73,7 @@ from skill_projects.client import (
     uuid_of,
 )
 from skill_projects.hues import hue_of
+from skill_projects.milestone_word import milestone_words, type_word
 from skill_projects.priority import (
     CLEAR_PRIORITY,
     Removed,
@@ -452,18 +453,23 @@ async def _statuses_of(project_id: str) -> list[dict[str, Any]]:
 
 
 def _matches_by_name(rows: list[dict[str, Any]], wanted: str) -> list[dict[str, Any]]:
-    """EVERY case-insensitive match, never the first (WS-26d-write decision 3)."""
+    """EVERY case-insensitive match, never the first (WS-26d-write decision 3).
+
+    The stored name wins over the word that a type shows (EM-5). So a type of
+    the team with the name "Milestone" stays reachable beside the system type
+    "Epic", which shows the same word."""
     target = str(wanted or "").strip().lower()
     if not target:
         return []
-    return [r for r in rows if str(r.get("name") or "").strip().lower() == target]
+    named = [r for r in rows if str(r.get("name") or "").strip().lower() == target]
+    return named or [r for r in rows if type_word(r).strip().lower() == target]
 
 
 def _names(rows: list[dict[str, Any]]) -> str:
     """The rows' names, each fenced. A refusal prints these, and the receipt
     card reads a refusal line by line: an unfenced name with a newline and a
     ``status_id:`` in it would paint the refusal green (S2b review)."""
-    found = [data(r.get("name")) for r in rows if str(r.get("name") or "").strip()]
+    found = [data(type_word(r)) for r in rows if str(r.get("name") or "").strip()]
     return ", ".join(found) if found else "(none are configured)"
 
 
@@ -483,7 +489,7 @@ def _one_named(
         raise GatewayRefusal(
             f"No {what} is called {data(wanted)} in that project. The {many} are: {_names(rows)}."
         )
-    quoted = ", ".join(data(r.get("name")) for r in found)
+    quoted = ", ".join(data(type_word(r)) for r in found)
     raise GatewayRefusal(
         f"{data(wanted)} matches more than one {what} ({quoted}). "
         "Ask the member which one they mean."
@@ -1165,8 +1171,8 @@ def _epic_refusal(row: dict[str, Any], has_parent: bool) -> str:
     """The route's epic rule (``core.assert_epic_has_no_parent``), said first."""
     if row.get("is_epic") and has_parent:
         return (
-            f"{data(row.get('name'))} is an epic type, and an epic is a top-level task, "
-            "so it cannot be a subtask. Pick another type, or leave out the parent."
+            data(type_word(row)) + milestone_words(" is an epic type, and an epic is a top-level task, ")
+            + "so it cannot be a subtask. Pick another type, or leave out the parent."
         )
     return ""
 
@@ -2050,7 +2056,7 @@ async def _new_task_fields(
         if refused:
             raise GatewayRefusal(refused)
         out.payload["type_id"] = str(row.get("id"))
-        out.card["type"] = row.get("name")
+        out.card["type"] = type_word(row)
     if str(fields or "").strip():
         out.values, lines, _before = await field_values(project_id, fields)
         if any(v is None for v in out.values.values()):
@@ -2190,7 +2196,7 @@ def _type_name(rows: list[dict[str, Any]], type_id: Any) -> str:
     if not type_id:
         return "(none)"
     found = next((r for r in rows if str(r.get("id")) == str(type_id)), None)
-    return str(found.get("name")) if found else "(a type of another project)"
+    return type_word(found) if found else "(a type of another project)"
 
 
 async def _edit_type(out: _EditFields, task: dict[str, Any], type_name: str, clear: bool) -> None:
@@ -2210,7 +2216,7 @@ async def _edit_type(out: _EditFields, task: dict[str, Any], type_name: str, cle
     if refused:
         raise GatewayRefusal(refused)
     out.payload["type_id"] = str(row.get("id"))
-    out.card["type"] = row.get("name")
+    out.card["type"] = type_word(row)
 
 
 async def _edit_subtasks(
@@ -2956,7 +2962,8 @@ def _epic_checks(acceptance: str, stored: list[dict[str, Any]]) -> list[dict[str
         return items
     if not EPIC_MIN_CHECKS <= len(items) <= EPIC_MAX_CHECKS:
         return (
-            f"An epic contract takes at most {EPIC_MAX_CHECKS} acceptance checks, and "
+            milestone_words("An epic contract takes")
+            + f" at most {EPIC_MAX_CHECKS} acceptance checks, and "
             f"this one has {len(items)}. Nothing was changed. Send {EPIC_MAX_CHECKS} "
             "checks or fewer, one on each line."
         )
@@ -3118,13 +3125,14 @@ async def set_epic_contract(
     except GatewayRefusal as exc:
         # The task was just read, so a 404 here is the flag of the org.
         if getattr(exc, "status", None) == 404:
-            return EPIC_CONTRACTS_OFF
+            return milestone_words(EPIC_CONTRACTS_OFF)
         raise
     if not current.get("is_epic"):
         return (
-            f"{_ref(task)} is not an epic, so it takes no epic contract. Nothing was "
-            "changed. Make it an epic first: set its type to Epic with update_task, "
-            f"then set the contract.\n  full_id: {tid}"
+            _ref(task) + milestone_words(
+                " is not an epic, so it takes no epic contract. Nothing was "
+                "changed. Make it an epic first: set its type to Epic with update_task, ")
+            + f"then set the contract.\n  full_id: {tid}"
         )
     before = current.get("epic_contract") if isinstance(current.get("epic_contract"), dict) else None
     checks = _epic_checks(acceptance, list((before or {}).get("acceptance") or ()))
@@ -3155,13 +3163,15 @@ async def set_epic_contract(
         return too_long
     rows, old_rows = _epic_change_rows(before, contract)
     if before is not None and set(rows) <= {"checks unchanged"}:
-        return f"The epic contract of {_ref(task)} already says that. Nothing was changed."
+        return (milestone_words("The epic contract of ")
+                + f"{_ref(task)} already says that. Nothing was changed.")
     if before is None and not rows:
         return ("This contract has no outcome and no other part. Nothing was changed. "
                 f"Send at least the outcome.\n  full_id: {tid}")
-    lead = "impact: " + (_EPIC_FIRST if before is None else _EPIC_CHANGE)
+    lead = "impact: " + milestone_words(_EPIC_FIRST if before is None else _EPIC_CHANGE)
     if not await _confirm(
-        title="Save this epic contract?" if before is None else "Change this epic contract?",
+        title=milestone_words(
+            "Save this epic contract?" if before is None else "Change this epic contract?"),
         detail=_ref(task),
         context=_fields_block(rows, before=old_rows, lead=lead),
     ):
@@ -3176,12 +3186,12 @@ async def set_epic_contract(
         )) or {}
     except GatewayRefusal as exc:
         if getattr(exc, "status", None) == 412:
-            return EPIC_CONTRACT_CHANGED + f"\n  full_id: {tid}"
+            return milestone_words(EPIC_CONTRACT_CHANGED) + f"\n  full_id: {tid}"
         raise
     changed = [str(c).removeprefix("epic_").replace("_", " ")
                for c in saved.get("changed") or () if isinstance(c, str)]
     said = f" Changed: {', '.join(changed)}." if changed else ""
-    return f"Saved the epic contract of {_ref(task)}.{said}\n  full_id: {tid}"
+    return milestone_words("Saved the epic contract of ") + f"{_ref(task)}.{said}\n  full_id: {tid}"
 
 
 # ── WS-57 TR-3 — a task's URL references ────────────────────────────────────
@@ -6207,7 +6217,7 @@ async def update_type(
         # `admin._clear_other_defaults` un-defaults the rest. The card names
         # the one that loses, because that is the other half of the act.
         current = [t for t in rows if t.get("is_default") and t.get("id") != row.get("id")]
-        demoted = ", ".join(data(t.get("name")) for t in current)
+        demoted = ", ".join(data(type_word(t)) for t in current)
     flag = _yes_no(epic, "epic")
     if flag is not None:
         payload["is_epic"] = flag
@@ -6218,7 +6228,7 @@ async def update_type(
         # `refuse_org_wide_rescope` allows a rename only on an org-wide type.
         # Said here, before the card, not as a 422 after it.
         return (
-            f"{data(row.get('name'))} is organization-wide. Only its name can change "
+            f"{data(type_word(row))} is organization-wide. Only its name can change "
             "from here. Set an icon, colour or default on a project's own type."
         )
     # HRD-9a: a root-local type is the space's, so the card names the space
@@ -6233,12 +6243,12 @@ async def update_type(
         card["scope"] = "organization-wide — every project"
     if not await _confirm(
         title="Change this task type?",
-        detail=_with_line(f"{data(row.get('name'))} in {scope}", reach),
+        detail=_with_line(f"{data(type_word(row))} in {scope}", reach),
         context=_fields_block({**card, "project": _card_place(space, node)}, before=before),
     ):
         return _not_confirmed()
     updated = await patch(f"/projects/types/{tid}", payload)
-    return f"Updated type {data(updated.get('name') or row.get('name'))}.\n  type_id: {tid}"
+    return f"Updated type {data(type_word(updated) or type_word(row))}.\n  type_id: {tid}"
 
 
 def _field_of(rows: list[dict[str, Any]], wanted: str) -> dict[str, Any]:

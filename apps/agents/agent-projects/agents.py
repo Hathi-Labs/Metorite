@@ -49,6 +49,94 @@ INSTRUCTIONS = (
 
 AGENT_NAME = "projects-assistant"
 
+#: WS-39 EM-5: the lines of ``instructions.md`` that change for an org on
+#: ``PROJECTS_PLAN_VIEW_ORGS``, as ``(old, new)``. The rules of a milestone are
+#: ``tool_packs.MILESTONE_RULES``, the one copy (``milestone_rules``).
+_MILESTONE_SWAPS: tuple[tuple[str, str], ...] = (
+    (
+        """3. Draft the tasks. Every task has a short `key` (t1, t2), a
+   verb-plus-object title, an effort in minutes and a due date. A task that
+   lacks one of these is not proposed. The owner is optional.""",
+        """3. Draft the tasks. Every task has a short `key` (t1, t2) and a
+   verb-plus-object title. For a NEW project, a task also needs an effort in
+   minutes and a due date, and a task that lacks one is not proposed. For a
+   project that exists, send an effort or a date only when you know it. The
+   owner is optional.""",
+    ),
+    (
+        """Do not group tasks under parent tasks. To group
+   tasks on the card, give each one the optional `phase` label. A phase
+   is a display label and never a task. A plan big enough to need groups
+   of its own uses sub-projects.
+4. Name three ways the plan fails. Pass them as `risks`.
+""",
+        """The tasks of one result go in one
+   milestone, in a project that exists. Use no other parent task. A separate
+   area with its own people or its own steps is a sub-project. Only the plan
+   of a NEW project takes the optional `phase` label, which is a display
+   label and never a task.
+4. For a NEW project, name three ways the plan fails. Pass them as `risks`.
+""",
+    ),
+    (
+        """An unassigned row
+   shows no fit and no hours, and the member can give it an owner on the
+   card.""",
+        """An unassigned row
+   shows no fit and no hours. On the card of a NEW project, the member can
+   give it an owner.""",
+    ),
+    (
+        """One card then
+   asks to create the project, every task and every link as one batch.""",
+        """For a
+   NEW project, one more card asks to create the project, every task and every
+   link as one batch. For a project that exists, the one press saves the plan.""",
+    ),
+    (
+        """6. `propose_plan` always makes a NEW project. To add tasks to a project
+   that exists, never propose a plan with its name. Instead, call
+   `create_tasks` with its `full_id`. A plan named like its parent is
+   refused.
+""",
+        """6. With no `into_project_id`, `propose_plan` makes a NEW project. For a
+   project that exists, send its `full_id` as `into_project_id`. Never
+   propose a plan with the name of the project. A plan with a milestone takes
+   no `phase`. The next section holds the rules of a milestone.
+""",
+    ),
+    (
+        "Call `get_plan` with the full_id of the goal, epic or\nproject.",
+        "Call `get_plan` with the full_id of the goal, milestone\nor task.",
+    ),
+)
+
+
+def _milestones_on() -> bool:
+    """The plan flag for the tenant of this run (EM-5). It fails closed."""
+    from acb_common.plan_view_flag import plan_view_on
+
+    return plan_view_on()
+
+
+def _instructions() -> str:
+    """:data:`INSTRUCTIONS`, or its text with the milestones for an org on the
+    plan flag."""
+    if not _milestones_on():
+        return INSTRUCTIONS
+    from acb_skills.tool_packs import milestone_rules
+
+    out = INSTRUCTIONS
+    for old, new in _MILESTONE_SWAPS:
+        out = out.replace(old, new)
+    return f"{out.rstrip()}\n\n## Milestones\n\n{milestone_rules()}"
+
+
+def _pack_variant(slug: str) -> str:
+    """The variant of the tools of pack *slug* for the tenant of this run. The
+    cache of ``orchestrator._tool_injection`` keys on it."""
+    return "milestones" if slug == "projects-plan" and _milestones_on() else ""
+
 _TOOLS: list[Any] = []
 try:
     import skill_projects
@@ -185,8 +273,11 @@ def _strict_tool_class() -> Any:
 def _agent_tool(fn: Any) -> Any:
     """*fn* as this agent registers it: refusals as text, strict arguments."""
     from agent_framework import FunctionTool
+    from skill_projects.milestones import for_this_org
     from skill_projects.refusals import refusals_as_text
 
+    # EM-5: the wide propose_plan and get_plan, for an org on the plan flag.
+    fn = for_this_org(fn)
     wrapped = refusals_as_text(fn)
     name = fn.__name__
     description = fn.__doc__ or ""
@@ -305,7 +396,7 @@ def build_agents() -> list[Any]:
     )
     agent = Agent(
         client=client,
-        instructions=INSTRUCTIONS,
+        instructions=_instructions(),
         name=AGENT_NAME,
         description=(
             "Projects assistant — reads the Projects app as the member "

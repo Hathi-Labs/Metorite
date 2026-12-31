@@ -227,6 +227,7 @@ __all__ = [
     "sandbox_meter_credential",
     "sandbox_record_on_console",
     "seat_overview_on_console",
+    "serving_stops_on_console",
     "transcribe_on_console",
 ]
 
@@ -1594,6 +1595,27 @@ async def provider_health_on_console() -> list[dict[str, Any]]:
     if not isinstance(rows, list):
         raise ConsoleProviderHealthUnavailable("a body with no providers list")
     return [row for row in (_alert_row(r) for r in rows) if row is not None]
+
+
+#: The Console door that hears a stop of this box. Capability ``serve``.
+SERVING_STOPS_DOOR = "/registry/serving/stops"
+
+
+async def serving_stops_on_console() -> bool:
+    """Tell the Console that this box stops now, so a cut answer is free (7069).
+
+    True when the Console took it. It never raises: a stop goes on in each case.
+    """
+    if not is_wired():
+        return False
+    try:
+        status, _body = await _post_deployment_door(
+            SERVING_STOPS_DOOR, {}, unavailable=ConsoleProviderHealthUnavailable,
+            # Below the 3 s that the stop step gives this call.
+            timeout=2.0)
+    except ConsoleProviderHealthUnavailable:
+        return False
+    return status == 204
 
 
 # ── The customer CHECKOUT client (H-152, the checkout half) ─────────────────

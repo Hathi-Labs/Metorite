@@ -362,7 +362,7 @@ describe("D7: no orphan", () => {
   it.each<Mint>(["500", "down"])("no answer and no row (%s): it does not say that nothing was made", async (act) => {
     server.mints = [act];
     const out = failed(await press());
-    expect(out.message).toContain("If “My PC” shows under My connected agents later, revoke it.");
+    expect(out.message).toContain("If “My PC” shows under Connected computers later, disconnect it.");
     expect(out.message).not.toMatch(/nothing (was|changed|is)/i);
   });
 
@@ -413,7 +413,7 @@ describe("D7: no orphan", () => {
     beside(row({ id: "other-tab", client_name: "My PC", created_at: new Date(server.now).toISOString() }));
     const out = failed(await press());
     expect(server.revokes).toEqual([]);
-    expect(out.message).toContain("Check “My PC” under My connected agents");
+    expect(out.message).toContain("Check “My PC” under Connected computers");
     expect(out.message).toContain("another window");
     // The next press makes nothing while one of them can be left.
     const next = failed(await press({ name: "Other" }, { left: out.left }));
@@ -441,7 +441,7 @@ describe("D7: no orphan", () => {
     server.slow = slow;
     const out = failed(await press());
     expect(server.revokes).toEqual([]);
-    expect(out.message).toContain("Check “My PC” under My connected agents");
+    expect(out.message).toContain("Check “My PC” under Connected computers");
   });
 
   it("no time of the server: it revokes nothing, and names the row", async () => {
@@ -474,7 +474,7 @@ describe("D7: no orphan", () => {
     server.stuck = "all";
     const out = failed(await press());
     expect(out.message).toContain(FULL);
-    expect(out.message).toContain("Revoke “My PC” under My connected agents");
+    expect(out.message).toContain("Disconnect “My PC” under Connected computers");
     expect(out.message).not.toMatch(/nothing/i);
     expect(out.left).toHaveLength(1);
     expect(out.changed).toBe(true);
@@ -486,7 +486,7 @@ describe("D7: no orphan", () => {
     server.stuck = "all";
     const first = failed(await press());
     const second = failed(await press({ name: "Another name" }, { left: first.left }));
-    expect(second.message).toContain("Revoke “My PC”");
+    expect(second.message).toContain("Disconnect “My PC”");
     expect(server.live).toEqual(["made-1"]);
     expect(server.bodies).toHaveLength(2);
     server.stuck = new Set();
@@ -500,7 +500,7 @@ describe("D7: no orphan", () => {
     server.mints = ["lost"];
     server.failList = new Set([2, 3]);
     const first = failed(await press());
-    expect(first.message).toContain("Revoke “My PC”");
+    expect(first.message).toContain("Disconnect “My PC”");
     const second = failed(await press({}, { left: first.left }));
     expect(server.bodies).toHaveLength(1);
     const third = await press({}, { left: second.left });

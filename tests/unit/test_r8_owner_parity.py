@@ -26,6 +26,7 @@ Decision: Vijay, answer f85b6b99 on task 5058 (plan v2).
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -50,10 +51,13 @@ from tests.unit.test_h3_rls_promotion_rehearsal import _DB_GATE, _URL, _clone_pr
 
 pytestmark = _DB_GATE
 
-#: Suite-private role names (cluster-wide objects).
-_OWNER = "acb_owner_parity"
+#: Suite-private role names. A role is cluster-wide, and each xdist worker has
+#: its own ladder database. So the names hold the name of that database, or one
+#: worker drops the role that another one still uses (task 7277).
+_WORKER = re.sub(r"\W", "_", (make_url(_URL).database or "") if _URL else "").lower()
+_OWNER = f"acb_owner_parity_{_WORKER}"
 _OWNER_PW = "parity_owner_scratch_pw"
-_APP = "acb_app_parity"
+_APP = f"acb_app_parity_{_WORKER}"
 _APP_PW = "parity_app_scratch_pw"
 
 _DOMAIN = "@parity.test"

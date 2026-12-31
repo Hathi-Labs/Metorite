@@ -329,6 +329,13 @@ _SESSION_RELEASE = (
     "no chat tool releases a run, and the MCP tool release_task releases one "
     "run at a time."
 )
+#: WS-39 EM-5 (task 7177): the undo of a saved plan is a press, not a tool.
+_PLAN_UNDO = (
+    "WS-39 EM-5: Undo on the receipt of the plan card of propose_plan "
+    "(project_management_app.md §13.10.7 rule 6). The member presses it, and the "
+    "browser calls the route under the session of the member. The assistant "
+    "takes no saved plan back by itself. Dark behind PROJECTS_PLAN_VIEW_ORGS."
+)
 #: PKG-14b adds the panel and the chat tool, and moves both rows.
 _PACKAGE_FIELDS = (
     "WS-PKG PKG-14a: the dark door of the extension values of a package "
@@ -508,6 +515,11 @@ PROJECTS_DOOR = App(
         # stays off the MCP in LP-1a (test_mcp_edge_coverage.NEVER_ON_THE_EDGE).
         Route("DELETE", "/projects/nodes/{project_id}/updates/{update_id}", "delete_project_update",
               "C", off_door=LATER),
+        # WS-39 LOG-1 (project_management_app.md §3.8a.9): the history of a project.
+        # No outside agent and no dispatched run reaches it: the pair is on
+        # neither MCP_ROUTES nor RUN_ALLOWED_ROUTES.
+        Route("GET", "/projects/nodes/{project_id}/history", "project_history", "A",
+              off_door=LATER),
         # WS-ALN ALN-2a (D-OP-9): one person decides. The reader is the decider
         # only, and the route is dark behind DECISIONS_ORGS. The answer is the
         # person's word: the tool refuses a run with no person present, then raises
@@ -864,6 +876,12 @@ PROJECTS_DOOR = App(
         # S7d — the plan preview (plan_preview.py). It writes nothing, so it is
         # in READ_ONLY_POSTS. Its class is the tool's: propose_plan is class B.
         Route("POST", "/projects/plan/preview", "propose_plan", "B", off_door=LATER),
+        # WS-39 EM-2 (plan_apply.py): save a plan, undo it, and read the plan of
+        # a project. EM-5: the wide propose_plan and get_plan reach the first and
+        # the last, for an org on PROJECTS_PLAN_VIEW_ORGS.
+        Route("POST", "/projects/plan/apply", "propose_plan", "B", off_door=LATER),
+        Route("POST", "/projects/plan/undo", "", "X", reason=_PLAN_UNDO),
+        Route("GET", "/projects/nodes/{project_id}/plan", "get_plan", "A", off_door=LATER),
         # PJP-6a: the plan engine's read. SP-12 gives it the chat tool `get_plan`
         # (class A), the same read that the MCP tool `get_plan` makes.
         Route("GET", "/projects/plan/analysis", "get_plan", "A", off_door=TYPED, sandbox=True),

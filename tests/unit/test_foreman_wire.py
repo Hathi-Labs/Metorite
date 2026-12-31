@@ -13,13 +13,17 @@ ids, numbers and closed words only". The R8 half is
 * W3. ``F`` :func:`_label` drops the backslash. ``test_each_cap_is_held``.
 * W4. ``routes/box_health.py`` ``CLI_UPDATE_WORDS`` gains a word that the
   migration does not hold. ``test_the_update_words_are_those_of_the_migration``.
-* W5. ``foremanInstallBuild.mjs`` names the files with another key than ``files``.
+* W5. ``apps/connectors/foreman/src/forge.mjs`` ``agentsNow`` sends another
+  word, another key or no ``takes_tasks``.
+  ``test_the_real_report_of_the_foreman_fits_the_model_and_the_rule``.
+* W6. ``foremanInstallBuild.mjs`` names the files with another key than ``files``.
   ``test_the_engine_of_an_update_is_the_bundle_of_the_installer``.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -35,6 +39,7 @@ pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
 from acb_auth import agent_oauth
 from acb_common import get_settings
+from gateway import agent_place_ready
 from gateway.routes import box_health, foreman_sync
 from gateway.routes.projects import agent_run_starts as starts
 from pydantic import ValidationError
@@ -110,6 +115,74 @@ def test_with_no_needs_update_the_stored_item_is_as_before(sent: dict[str, Any])
         "agent": "claude", "version": None, "signed_in": "unknown", "proof": "untested"}
 
 
+@pytest.mark.parametrize(("sent", "stored"), [
+    ({}, {}), ({"takes_tasks": None, "blocked": None}, {}),
+    ({"takes_tasks": True}, {"takes_tasks": True}),
+    ({"takes_tasks": False, "blocked": "room"}, {"takes_tasks": False, "blocked": "room"}),
+    ({"blocked": "account"}, {"blocked": "account"}),
+    ({"blocked": "sign_in"}, {"blocked": "sign_in"})])
+def test_a_cli_says_if_it_takes_tasks_and_what_blocks_it(
+        sent: dict[str, Any], stored: dict[str, Any]) -> None:
+    """FORGE-READY (§21.3). An absent key stays out of the stored item, so the
+    row of an older Foreman is as before."""
+    got = foreman_sync.ForemanSyncIn.model_validate(_with(agents=[{"agent": "claude", **sent}]))
+    assert foreman_sync._agent(got.agents[0]) == {
+        "agent": "claude", "version": None, "signed_in": "unknown", "proof": "untested", **stored}
+
+
+#: One report of the real Foreman for each state of the machine (READY-1b).
+_FOREMAN_REPORTS = """
+import fs from 'node:fs';
+import path from 'node:path';
+const { BLOCKED, bodyOf, newForeman } = await import('./src/forge.mjs');
+const cli = (agent, signed_in) => ({ agent, version: '1.2.3', signed_in, proof: 'live' });
+const rows = [cli('claude', 'yes'), cli('codex', 'yes'), cli('gemini', 'unknown')];
+const say = (agents = rows, uid = 1000) => bodyOf(newForeman({
+  machine: 'a'.repeat(32), folders: [], agents, accounts: null, say: () => {},
+  sys: { platform: 'linux', uid } }), []);
+const out = { ready: say(), sign_in: say([cli('claude', 'unknown'), ...rows.slice(1)]),
+  admin: say(rows, 0), many: say(Array.from({ length: 9 }, (_, i) => cli(`cli${i}`, 'yes'))) };
+process.env.FOREMAN_TEST_FREE_MB = '1';
+out.room = say();
+process.env.FOREMAN_TEST_FREE_MB = '999999';
+const dir = path.join(process.env.FOREMAN_HOME, 'jobs', '0a0a0a0a');
+fs.mkdirSync(dir, { recursive: true });
+const at = new Date().toISOString();
+fs.writeFileSync(path.join(dir, 'job.json'), JSON.stringify(
+  { id: '0a0a0a0a', agent: 'claude', status: 'failed', startedAt: at, endedAt: at }));
+fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify({ limit: 'x' }));
+out.account = say();
+process.stdout.write(JSON.stringify({ words: BLOCKED, out }));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_real_report_of_the_foreman_fits_the_model_and_the_rule(tmp_path: Path) -> None:
+    """READY-1b (§21.3, Y9). The body that the Foreman makes passes the closed
+    model, and the one rule of a ready place reads the state that it means."""
+    env = {**os.environ, "FOREMAN_HOME": str(tmp_path), "FOREMAN_TEST": "1",
+           "FOREMAN_TEST_FREE_MB": "999999",
+           # No real CLI of this machine runs: Foreman finds no program at all.
+           "PATH": str(tmp_path)}
+    done = subprocess.run(
+        [str(shutil.which("node")), "--input-type=module", "-e", _FOREMAN_REPORTS],
+        cwd=_REPO / "apps" / "connectors" / "foreman", env=env,
+        capture_output=True, text=True, encoding="utf-8", timeout=60, check=True)
+    said = json.loads(done.stdout)
+    assert tuple(said["words"]) == agent_place_ready.BLOCKED_WORDS
+    codes = {}
+    for state, body in said["out"].items():
+        report = foreman_sync.ForemanSyncIn.model_validate(body)
+        rows = [foreman_sync._agent(a) for a in report.agents]
+        assert rows == body["agents"], "the store loses no key"
+        assert all(isinstance(row["takes_tasks"], bool) for row in rows)
+        codes[state] = agent_place_ready.place_ready(agent_place_ready.Machine(clis=rows))
+    assert {state: verdict.code for state, verdict in codes.items()} == {
+        "ready": None, "sign_in": "sign_in", "room": "room", "account": "account",
+        "admin": "agent_missing", "many": "agent_missing"}
+    assert codes["ready"].cli == "claude" and codes["account"].about == "claude"
+
+
 @pytest.mark.parametrize("over", [
     {"instance": "0123456789ABCDEF"}, {"instance": "0" * 15}, {"instance": "0" * 16 + "\n"},
     {"machine": "0" * 31}, {"machine": "g" * 32},
@@ -121,6 +194,9 @@ def test_with_no_needs_update_the_stored_item_is_as_before(sent: dict[str, Any])
         "", "2.1", "2.1.326.1", "v2.1.326", "2.1.x", "Unknown", "soon", " 2.1.326",
         "2.1.326\n", "2.1.\u202e326", "unknown\x00", "\u0662.1.326", "1234567.0.0",
         "2.1." + "9" * 20, 2, True, ["2.1.326"])),
+    *({"agents": [{"agent": "claude", "takes_tasks": bad}]} for bad in ("true", 1, 0, "yes", [])),
+    *({"agents": [{"agent": "claude", "blocked": bad}]} for bad in (
+        "", "Room", "limit", "signed_out", True, ["room"], "room\n")),
     {"folders": [{"label": "a", "project_id": str(uuid.uuid4())}] * 33},
     {"folders": [{"label": "/home/vj", "project_id": str(uuid.uuid4())}]},
     {"folders": [{"label": "C:\\work", "project_id": str(uuid.uuid4())}]},
@@ -313,6 +389,15 @@ async def test_the_two_orders_hold_their_keys_and_no_other(monkeypatch) -> None:
     assert [set(o) for o in out["start"]] == [set(starts.START_KEYS)]
     assert [set(o) for o in out["stop"]] == [set(starts.STOP_KEYS)]
     assert out["start"][0]["agent"] == "claude" and out["start"][0]["folder"] == "L"
+    # FORGE-READY (§21.7): the same order, by the rule of a ready place. The
+    # report names no CLI that takes a task, so the order waits with the code.
+    monkeypatch.setattr(get_settings(), "forge_ready_orgs", "acme")
+    db.seen.clear()
+    assert (await starts.sync_orders(db, organization_id="acme", **args))["start"] == []
+    assert starts._WAIT_REASON_SQL in db.seen and starts._TAKE_SQL not in db.seen
+    takes = {**args, "agents": [{**a, "takes_tasks": True} for a in args["agents"]]}
+    ready = await starts.sync_orders(db, organization_id="acme", **takes)
+    assert ready["start"] == out["start"]
     # Off for the org: stops and nothing else, and no take statement runs.
     db.seen.clear()
     off = await starts.sync_orders(db, organization_id="other", **args)

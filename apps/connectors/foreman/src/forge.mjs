@@ -25,11 +25,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { allAdapters, getAdapter } from './adapters.mjs';
+import { allAdapters, getAdapter, takesTasks } from './adapters.mjs';
 import { loadToken, mcpConfig, redact } from './connection.mjs';
 import { FINAL, agentsReport, listJobs, loadJob, holdsSlot, requestStop, runningCount, startJob, stopSessionOf } from './jobs.mjs';
 import { createReader, createSyncer, MetoriteError } from './metorite.mjs';
 import { wantClose } from './bg.mjs';
+import { fullAccounts, limitOf } from './limits.mjs';
 import { closeOrders, closeSessionsOf, rememberRun, sessionWorks } from './reach.mjs';
 import { findProgram } from './resolve.mjs';
 import { homeDir, jobDir, jobFolder, politeStopMs, readJson, settings, updateRuns, writeFileAtomic } from './store.mjs';
@@ -48,6 +49,8 @@ export const STOP_KEYS = Object.freeze(['start_id']);
 export const JOB_STATES = Object.freeze(['running', 'stopping', 'ended', 'refused']);
 export const JOB_RESULTS = Object.freeze(['done', 'failed', 'stopped', 'limit', 'signed_out', 'lost']);
 export const JOB_REFUSALS = Object.freeze(['not_your_machine', 'machine_not_for_project', 'no_folder', 'agent_missing', 'signed_out', 'account', 'room', 'bad_order']);
+// apps/services/gateway/gateway/agent_place_ready.py BLOCKED_WORDS (§21.3). Pinned by tests/unit/test_foreman_wire.py.
+export const BLOCKED = Object.freeze(['room', 'account', 'sign_in']);
 // packages/acb_auth/acb_auth/agent_oauth.py:990 to :999
 export const WIRE = Object.freeze({
   INSTANCE_PATTERN: '[0-9a-f]{16}', MACHINE_PATTERN: '[0-9a-f]{32}', VERSION_MAX: 20, AGENTS_MAX: 8,
@@ -186,7 +189,7 @@ const journalCount = () => fs.readdirSync(journalDir()).length;
  *   accounts?:(()=>Promise<any[]|null>|any[]|null)|null,accountsTimeoutMs?:number,
  *   org:string|null,readFolders:(()=>Folder[])|null,readAgents:(()=>AgentRow[])|null,agentsAt:number,
  *   reader:()=>any,mayStart:()=>boolean,signedIn:()=>boolean,mayUpdate:(agent:string)=>boolean,changed:()=>boolean,holds?:()=>boolean,answered:(word:string)=>void,started:{run:string,task:string,job:string}[],untold?:boolean,able?:boolean,
- *   fails:number,revoked:number,saidFull?:boolean,admin?:{admin:boolean,cause:string|null}|null,notes:import('./cliorder.mjs').Notes}} Foreman
+ *   fails:number,revoked:number,saidFull?:boolean,admin?:{admin:boolean,cause:string|null}|null,saidAdmin?:string|null,adminAt?:number,limited?:Set<string>|null,notes:import('./cliorder.mjs').Notes}} Foreman
  */
 
 /**
@@ -207,7 +210,7 @@ export function wireVersion(line) {
  * only that kind can take the task. @template {{id:string}} T @param {T[]} rows @returns {T[]}
  */
 export function mcpFirst(rows) {
-  const able = new Set(allAdapters().adapters.filter((a) => a.mcp).map((a) => a.id));
+  const able = new Set(allAdapters().adapters.filter(takesTasks).map((a) => a.id));
   return [...rows].sort((a, b) => Number(able.has(b.id)) - Number(able.has(a.id)));
 }
 
@@ -270,8 +273,7 @@ function resultOf(id) {
   if (!FINAL.has(job.status)) return null;
   if (job.status === 'done') return 'done';
   if (job.status === 'stopped') return 'stopped';
-  const r = readJson(path.join(jobDir(id), 'result.json'), null);
-  return r && r.limit ? 'limit' : 'failed';
+  return limitOf(id) ? 'limit' : 'failed';
 }
 
 /**
@@ -325,7 +327,7 @@ export function jobsOf(entries) {
 export function bodyOf(f, entries, accounts = null, cli = {}) {
   return {
     instance: f.instance, machine: f.machine, foreman_version: FOREMAN_VERSION,
-    agents: f.agents.slice(0, WIRE.AGENTS_MAX),
+    agents: agentsNow(f),
     folders: f.folders.map((x) => ({ label: x.label, project_id: uuid(x.projectId) })),
     jobs: jobsOf(entries),
     // FORGE-W10: the key is there only when this Foreman knows its account. No key means "no change" to Metorite.
@@ -358,15 +360,22 @@ async function accountsOf(f) {
 
 const sameKeys = (o, keys) => o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
 
+/** An answer that holds as long as this process lives. Each other cause means that the check could not run. */
+const SURE = new Set([null, 'root', 'elevated']);
+
 /**
- * Does this Foreman run as an administrator? The check runs once in a sync,
- * and a refusal names its cause in the log once. It fails closed.
+ * Does this Foreman run as an administrator? A sure answer stays, because the rights
+ * of a process do not change. A check that could not run is done again after
+ * AGENTS_EVERY_MS, so no sync starts PowerShell each time. The log names each new cause once. It fails closed.
  * @param {Foreman} f
  */
 function adminOf(f) {
   if (!f.admin) {
     f.admin = adminCheck(f.sys);
-    if (f.admin.admin) f.say(`No job starts here: Foreman runs as an administrator, or it cannot check that. Cause: ${f.admin.cause}.`);
+    f.adminAt = f.now();
+    const told = f.saidAdmin === f.admin.cause;
+    f.saidAdmin = f.admin.cause;
+    if (f.admin.admin && !told) f.say(`No job starts here: Foreman runs as an administrator, or it cannot check that. Cause: ${f.admin.cause}.`);
   }
   return f.admin.admin;
 }
@@ -374,9 +383,61 @@ function adminOf(f) {
 /** No room for one more job: the limit of the person, or too little free memory. */
 const fullMachine = () => runningCount() >= settings().maxRunning || freeMb() < floorMb();
 
+/** The facts of `blockedOf` at this moment. With job folders that do not read, no job can start, so the machine is full.
+ * The limits are read once for a report and its orders, and `fresh` reads them again. The room is read each time, because each start takes some. @param {Foreman} f @param {boolean} [fresh] */
+function factsNow(f, fresh = false) {
+  if (fresh || !f.limited) f.limited = guard(() => fullAccounts(f.now()), new Set());
+  return { full: guard(fullMachine, true), limited: f.limited };
+}
+
+/**
+ * Why this machine holds an order of a CLI: `account`, `room` or null. The check of an
+ * order asks this function, and `blockedOf` takes the same words for the report.
+ *
+ * `sign_in` is not here. An unclear sign-in is no proof that a job fails, and a slow
+ * status command gives one too. While FORGE_READY_ORGS is off, the server does not read
+ * `blocked`, so it sends the order again and again, and a hold here has no end. So the
+ * job starts, as before. With the flag on, the server holds the order.
+ * @param {AgentRow} row @param {{full:boolean,limited:Set<string>}} facts @returns {'account'|'room'|null}
+ */
+export function heldBy(row, facts) {
+  if (facts.limited.has(row.agent)) return 'account';
+  return facts.full ? 'room' : null;
+}
+
+/**
+ * Why a CLI cannot start one more job now, for the report: a word of BLOCKED, or null (§21.3).
+ *
+ * More than one can hold, and the wire has one word. The order is that of §21.1: the
+ * first step that a person must do comes first. A person must sign in, and nothing else
+ * ends `sign_in`. `account` ends at the reset, or on another machine. `room` ends by
+ * itself, when a job here ends. A CLI that is signed out needs no word, because
+ * `signed_in` says it.
+ * @param {AgentRow} row @param {import('./adapters.mjs').Adapter|null|undefined} adapter
+ * @param {{full:boolean,limited:Set<string>}} facts @returns {'sign_in'|'account'|'room'|null}
+ */
+export function blockedOf(row, adapter, facts) {
+  if (row.signed_in === 'no') return null;
+  if (row.signed_in === 'unknown' && adapter?.status) return 'sign_in';
+  return heldBy(row, facts);
+}
+
+/** The rows of `agents` in this report. `takes_tasks` and `blocked` are of this sync, and the rest is of the last read. @param {Foreman} f */
+function agentsNow(f) {
+  const { adapters } = allAdapters();
+  const facts = factsNow(f, true);
+  const admin = adminOf(f); // then each order gets a refusal, so no CLI takes a task
+  return f.agents.slice(0, WIRE.AGENTS_MAX).map((row) => {
+    const adapter = adapters.find((a) => a.id === row.agent);
+    const blocked = blockedOf(row, adapter, facts);
+    return { ...row, takes_tasks: !admin && takesTasks(adapter), ...(blocked ? { blocked } : {}) };
+  });
+}
+
 /**
  * The own checks of the Foreman before a start (§5). Returns `why`, a word of
- * JOB_REFUSALS, or the folder when the start may go on.
+ * JOB_REFUSALS, or the folder when the start may go on. `account` and `room` can
+ * pass later, so each one holds the order and never refuses it.
  * @param {Foreman} f @param {any} order @returns {{why:string}|{folder:string,real:string}}
  */
 export function checkStart(f, order) {
@@ -391,15 +452,18 @@ export function checkStart(f, order) {
   const row = f.agents.find((a) => a.agent === order.agent);
   let adapter = null;
   try { adapter = getAdapter(order.agent); } catch { /* not known */ }
-  if (!row || !adapter || !adapter.start || !adapter.mcp || !adapter.programs.some((p) => findProgram(p))) return { why: 'agent_missing' };
+  if (!row || !adapter || !takesTasks(adapter) || !adapter.programs.some((p) => findProgram(p))) return { why: 'agent_missing' };
   if (row.signed_in === 'no') return { why: 'signed_out' };
-  if (fullMachine()) return { why: 'room' };
+  const held = heldBy(row, factsNow(f));
+  if (held) return { why: held };
   // A folder that is no git project has no copies, so it holds one job at a time, as in `foreman watch`.
   if (!isProject(real) && busy(listJobs(), real)) return { why: 'room' };
   return { folder: folder.label, real };
 }
 
 const NO_ROOM = 'this machine has no room for it now, or its folder has a job';
+/** Why an order waits, for each word of `heldBy`. @type {Record<string,string>} */
+const HOLDS = { room: NO_ROOM, account: 'the account of its agent is at its limit on this machine' };
 const UPDATING = 'Claude Code is being updated on this machine';
 /** A start of Claude Code waits while its update runs (§20.7 C6). The process of an order takes the lock only after a moment, so its file counts too. @param {Foreman} f @param {any} order */
 const updating = (f, order) => order.agent === 'claude' && (updateRuns() || orderRuns(f.sys));
@@ -423,7 +487,7 @@ async function sessionTitle(f, taskId) {
  * One start order. Returns what happened: `known` (the journal had it), `refused`, `failed`, `started`,
  * or `held`: nothing may start now, and no file says that this Foreman took the order. So Metorite puts
  * it back in the line when its lease ends, and it can start later. A machine with no room holds an order
- * and never refuses it (§5: a check that can pass later leaves the order `waiting`). A refusal is final,
+ * and never refuses it, and so does a CLI at the limit of its account (§5, §21.3: a check that can pass later leaves the order `waiting`). A refusal is final,
  * and the next press joins the open run and writes no order.
  * @param {Foreman} f @param {any} order
  */
@@ -449,7 +513,7 @@ export async function handleStart(f, order) {
   /** Give the order back: this Foreman alone made the file, and no process started. @param {string} why */
   const hold = (why) => { fs.unlinkSync(journalFile(sid)); f.say(`Start ${sid} waits: ${why}.`); return 'held'; };
   if ('why' in check) {
-    if (check.why === 'room') return hold(NO_ROOM);
+    if (HOLDS[check.why]) return hold(HOLDS[check.why]);
     save({ ...entry, state: 'refused', result: check.why, endedAt: at });
     f.say(`Start ${sid} refused: ${check.why}.`);
     return 'refused';
@@ -462,7 +526,9 @@ export async function handleStart(f, order) {
     const title = settings().remoteControl && getAdapter(order.agent).bg ? await sessionTitle(f, /** @type {string} */ (facts.taskId)) : null;
     // A copy of a big project can take minutes, and a person can turn watching off in them.
     if (!open(f)) return hold('nothing may start here now');
-    if (fullMachine()) return hold(NO_ROOM);
+    const row = f.agents.find((a) => a.agent === order.agent);
+    const held = row ? heldBy(row, factsNow(f, true)) : null; // the copy took time, so each fact is read again
+    if (held) return hold(HOLDS[held]);
     // A live job is in this copy, or a person works on in the session of an earlier job of this task.
     if (worksIn(listJobs(), place.folder) || listJobs({ all: true }).some((j) => j.task === facts.taskId && sessionWorks(j))) return hold(NO_ROOM);
     // One copy has one writer. A session that did not close can still write, whatever its job says.
@@ -580,7 +646,7 @@ const guard = (fn, other) => { try { return fn(); } catch { return other; } };
  */
 export async function cycle(f) {
   f.saidFull = false;
-  f.admin = null;
+  if (f.admin && !SURE.has(f.admin.cause) && Math.abs(f.now() - (f.adminAt ?? 0)) >= AGENTS_EVERY_MS) f.admin = null;
   f.started = [];
   f.untold = false;
   prune(f.now());

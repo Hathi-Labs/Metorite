@@ -1190,3 +1190,25 @@ async def test_set_pack_in_flight_never_waits(stl, store, monkeypatch) -> None:
     assert tp.LOAD_ALREADY.format(label="PA") in answer
     assert answer.endswith(tp.LOAD_PAST_CAP_PLAIN.format(label="PC")), answer
     assert tp.LOAD_PAST_CAP_WAIT.format(label="PC", slug="pc") not in answer
+
+
+# ── WS-39 EM-5: the plan pack and the authority pack, with the milestones ───
+
+
+@pytest.mark.parametrize("surface", ["", "projects"])
+def test_a_milestone_turn_holds_both_packs_inside_the_caps(monkeypatch, surface: str) -> None:
+    """``projects-authority`` has no room for one more tool beside the plan
+    pack, so EM-5 widens two tools and adds none. Mutation: add a tool to one
+    of the two packs -> the total passes the cap, and a pack leaves."""
+    from acb_common import get_settings
+    from acb_common.db import bind_tenant, release_tenant
+
+    monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", ORG)
+    token = bind_tenant(ORG)
+    try:
+        choice = tp.choose(_turn("Make a milestone for the launch", surface=surface),
+                           allowed=EVERY, base_tools=56)
+    finally:
+        release_tenant(token)
+    assert {"projects-plan", "projects-authority"} <= set(choice.slugs), choice
+    assert _total(choice, 56) <= tp.MAX_REQUEST_TOOLS

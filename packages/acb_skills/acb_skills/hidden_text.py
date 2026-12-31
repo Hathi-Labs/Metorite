@@ -86,7 +86,7 @@ import unicodedata
 from collections.abc import Iterator, Mapping
 from typing import Any
 
-__all__ = ["body_hidden_problem", "find_hidden", "hidden_problem", "strip_hidden"]
+__all__ = ["body_hidden_problem", "find_hidden", "first_hidden", "hidden_problem", "strip_hidden"]
 
 #: A new line, a tab and a carriage return. Never hidden.
 _LEGAL_CONTROLS = frozenset((chr(0x0A), chr(0x09), chr(0x0D)))
@@ -205,11 +205,10 @@ def _hits(text: str, strict: bool = False) -> Iterator[tuple[int, str]]:
     """Each hidden character of *text*, in order, as (1-based position, char).
     With *strict*, a joiner next to an ASCII character is hidden too, but
     for a word-end joiner after a virama (:func:`_virama_end`)."""
-    first = _CANDIDATE.search(text)
-    if first is None:
-        return
-    for i in range(first.start(), len(text)):
-        ch = text[i]
+    # Each other character is printable ASCII or a legal control, so it is never
+    # hidden. A walk of each character took seconds for 5 MiB (STU-CAP-1).
+    for found in _CANDIDATE.finditer(text):
+        i, ch = found.start(), found.group()
         if ch in _SELECTORS:
             if not _selector_legal(text, i):
                 yield i + 1, ch
@@ -228,6 +227,11 @@ def find_hidden(text: str, *, strict: bool = False) -> list[tuple[int, str]]:
     if not isinstance(text, str):
         return []
     return list(_hits(text, strict))
+
+
+def first_hidden(text: str, *, strict: bool = False) -> tuple[int, str] | None:
+    """The first item of :func:`find_hidden`, or None. It reads no further."""
+    return next(_hits(text, strict), None) if isinstance(text, str) else None
 
 
 def strip_hidden(text: str) -> str:
@@ -253,7 +257,7 @@ def hidden_problem(value: object, path: str, *, strict: bool = False) -> str | N
     is the mode of code files (see the module text)."""
     if not isinstance(value, str):
         return None
-    hit = next(_hits(value, strict), None)
+    hit = first_hidden(value, strict=strict)
     if hit is None:
         return None
     at, ch = hit

@@ -15,6 +15,7 @@ A test cannot prove what a model answers. The eval set of task 7229 does that.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
 from decimal import Decimal
@@ -31,6 +32,7 @@ pytest.importorskip("mcp", reason="mcp not installed")
 from acb_common import get_settings
 from orchestrator import _maf_mcp, _tool_injection, executor
 
+from tests.unit import bc_busy_day as busy_day
 from tests.unit._maf_mcp_fakes import (
     RegistrySpy,
     local_mcp_server,
@@ -80,6 +82,8 @@ def tally_tools() -> list[str]:
 
 
 KINDS = {sb.KIND_BUSINESS_CENTRAL: bc_tools, sb.KIND_TALLY: tally_tools}
+# Scope 4 of task 7311: the tools of connector 0.2.0 (task 7227).
+NEW_TOOLS = {"bc_totals", "bc_document_lines"}
 
 
 @pytest.fixture(autouse=True)
@@ -162,7 +166,8 @@ def test_each_rule_of_the_task_is_in_the_text(said: str) -> None:
 
 
 #: The fields of an answer that a guide names. They are not tools.
-FIELDS = {"account_type", "balance_debit", "balance_credit", "next_cursor", "range_note"}
+FIELDS = {"account_type", "balance_debit", "balance_credit", "document_no", "document_type",
+          "next_cursor", "range_note", "by_status", "next_after"}
 
 
 def test_each_field_that_a_guide_names_is_in_the_program() -> None:
@@ -288,32 +293,180 @@ async def test_a_closing_entry_makes_the_subtraction_wrong(fake) -> None:  # noq
         "company": TRADING, "date": d, "account": ACCOUNT}))) for d in ("2026-03-31", "2026-04-10")]
     assert (before, last) == (Decimal("-9000"), new_sales)
     assert last - before == Decimal("8750")  # a debit of 8,750, and the sales are 250
+    assert abs(last) * 2 < abs(before)  # "much nearer to zero": the sign that the guide gives
 
 
 @pytest.mark.parametrize("said", [
-    "holds the first or the last day of a financial year, do NOT take the balance of the day before",
+    "two balances alone give no safe total when the period holds the first or the last day of a "
+    "financial year",
+    "a period that holds the first or the last day of a financial year is a special case",
+    "first read account_type from bc_balance_at_date, also for a period of one day",
+    "When it is not Posting, or it is empty, say that you have no safe total for this account in "
+    "this period", "When it is Posting, do these steps",
     "(1) Cut the period into one part for each financial year",
-    "(2) In each part, read bc_gl_entries for the account on its first day, and add the debits "
-    "minus the credits. A part of one day is then complete",
-    "(3) Else add the balance of the last day of the part minus the balance of its first day",
-    "(4) When the part ends on the last day of the financial year, stop step 3 one day before, "
-    "and add the entries of that last day as in step 2",
+    "(2) For a part that starts on the first day of a financial year, read bc_gl_entries for the "
+    "account on that day, and add the debits minus the credits. Then add the balance of the last "
+    "day of the part minus the balance of its first day",
+    "(3) For a part that starts on another day, take the balance of the last day of the part "
+    "minus the balance of the day before the part",
+    "(4) When the part ends on the last day of the financial year, stop step 2 or 3 one day "
+    "before, and add the entries of that last day",
     "(5) Give the total of each year, and then their sum",
-    "In each step, leave out a closing entry", "When no entry looks like one, go on",
-    "First read account_type from bc_balance_at_date, also for a period of one day",
-    "When it is not Posting, or it is empty, say that you have no safe total for the account in "
-    "such a period", "When it is Posting, do these steps",
-    "When more is true for one day",
-    "you cannot tell which entry closes the year",
+    "When more is true for one day and you cannot read the rest of the rows, say that you have "
+    "no safe total",
+    "it is not a sale or a cost, and say that you left it out",
+    "For such an account, when you do not know the first day of the financial year and the period "
+    "is three months or shorter, go on, and say beside the total that it is wrong when a "
+    "financial year starts or ends in the period",
+    "When you do not know it and the period is longer than three months, ask for it first, and "
+    "give no total of an income or expense account, or of a total that has one in it, before the "
+    "answer. Take this day only from the member or from the admin's text about this system. Do "
+    "not guess it",
+    "goes much nearer to zero from the first date to the last, a new year can have started "
+    "between them: when you do not know the first day of the financial year, ask for it, and "
+    "give no total before the answer",
 ])
 def test_the_guide_covers_the_year_start(said: str) -> None:
     assert said in sb.kind_guide(sb.KIND_BUSINESS_CENTRAL, bc_tools())
 
 
+@pytest.mark.parametrize("said", [
+    # Condition 9 of task 7241: the text of a closing entry can be any text.
+    "No field marks a closing entry, and its text can be any text",
+    "of an income or expense account, read the balance of the day before, and look at the entries "
+    "of the last day. Take the first case that fits",
+    "(a) The texts clearly say that entries close the year or the income statement (closing "
+    "stock or a year-end accrual does not), the balance and all entries of the day add up to "
+    "zero, and no other entry on the other side from that balance has an empty document_type: "
+    "leave all of these out, debits and credits, and give their texts and amounts",
+    "When one year has no safe total, say so, and give no sum",
+    "When you saw no closing entry, say that the result of the year can be missing",
+    "(b) That balance is zero or null, and the day has entries: say that you have no safe total",
+    "(c) No entry is on the other side from that balance: go on, and say that you saw no "
+    "closing entry",
+    "(d) Exactly one entry is on the other side, the balance and all entries of the day add up "
+    "to zero, its document_type is empty, and no other entry of the day has its document_no: "
+    "leave it out, give its text and amount, and say that it can also be a reversal",
+    "(e) The entries on the other side are together less than half of the balance: keep them, "
+    "and say that the total can include a closing entry",
+    "(f) Else say that you have no safe total",
+    "For an equity account, add all entries of a day, also a closing entry",
+    # Condition 10: a title in the list has no total, in any period.
+    "Read account_type in that answer first",
+    "When it is Heading, or starts with Begin, the account is only a title in the list",
+    "It has no total in any period, also when its balance is 0",
+    "give no number for it, and offer the accounts below it",
+    # Condition 11: the refusal is for the accounts that a year end changes, and it goes on.
+    "the result goes to an equity account, such as retained earnings",
+    "For these accounts, and for a total that has one or more of them in it",
+    "Another account, such as a bank, a customer, a vendor or a stock account, has no special "
+    "case: use the two balances",
+    "When you cannot tell which one an account is, take the special case",
+    "Then offer to do the steps below for the Posting accounts that can belong to it",
+    "Find their numbers with bc_balance_at_date and no account",
+    "A balance in that list is not the total of a period",
+    "say that you chose them by number and name",
+    "When more is true, that list is a part: say so, and ask for the account numbers",
+])
+def test_the_guide_covers_conditions_9_to_11(said: str) -> None:
+    """Task 7311. The tests below prove the arithmetic of 9 and 11."""
+    assert said in sb.kind_guide(sb.KIND_BUSINESS_CENTRAL, bc_tools())
+
+
+@pytest.mark.parametrize("said", [
+    "Add them up only when you read each range to its end, so that more is false in the last "
+    "answer of each range",
+    "For one document that you cannot read by its number",
+    "leave a closing entry out in each step",
+])
+def test_an_older_server_gets_these_rules_too(said: str) -> None:
+    assert said in sb.kind_guide(
+        sb.KIND_BUSINESS_CENTRAL, [t for t in bc_tools() if t not in NEW_TOOLS])
+
+
+@pytest.mark.parametrize("said", [
+    "only a title in the list", "two balances alone give no safe total"])
+def test_a_server_with_no_entries_still_gets_the_two_warnings(said: str) -> None:
+    assert said in sb.kind_guide(sb.KIND_BUSINESS_CENTRAL, ["bc_balance_at_date"])
+
+
+def test_the_guide_says_that_sales_can_be_on_more_than_one_account() -> None:
+    said = sb.kind_guide(sb.KIND_BUSINESS_CENTRAL, bc_tools())
+    assert "More than one account can hold sales or purchases" in said
+    assert "say that other accounts can be missing" in said
+
+
+@pytest.mark.parametrize("said", [
+    "use it only when you know that the range does not hold the last day of a financial year, "
+    "such as in step (2). It can count a closing entry, and it shows no texts",
+    "For that last day, read all entries with bc_gl_entries, take the sum from bc_totals, and "
+    "take off the closing entries that you leave out",
+    "When complete is not true in an answer of bc_totals, it gives no total",
+    "use shorter ranges that share no day, and add them up only when each one is complete",
+    "For an account that you know as Posting, zero entries is a true zero. In each other case, "
+    "tell the member what the note says",
+    "It counts drafts and canceled documents too: by_status splits them, so say which ones your "
+    "number holds",
+    "It does not subtract credit memos, which are a type of their own: say so. To subtract them, "
+    "leave out drafts on both sides, and keep canceled documents on both sides",
+    "Say whether an amount is with or without tax",
+    "a total of orders holds only the orders that are still there: say so",
+    "Never add two currencies",
+    "When next_after has a value, call the same tool again with the same inputs and with "
+    "next_after as after, until more is false. The list is then complete. When next_after is "
+    "null and more is true, use a shorter range",
+    "When you know the number of a document, give it as number, and no dates",
+])
+def test_only_a_server_with_the_new_tools_gets_their_sentences(said: str) -> None:
+    assert said in sb.kind_guide(sb.KIND_BUSINESS_CENTRAL, bc_tools())
+    old = [t for t in bc_tools() if t not in NEW_TOOLS]
+    assert said not in sb.kind_guide(sb.KIND_BUSINESS_CENTRAL, old)
+
+
+async def test_the_total_of_the_first_day_is_whole_on_a_busy_day(fake) -> None:  # noqa: F811
+    """400 entries on the first day do not fit in one answer of bc_gl_entries. The guide
+    sends the chat to bc_totals, and next_after gives the same sum."""
+    busy_day.fill(fake)
+    server, account = _server(fake.url), "40100"
+    on = {"company": TRADING, "from_date": busy_day.DAY, "to_date": busy_day.DAY}
+    body = _ok(await _call(server, "bc_totals", {**on, "type": "gl", "accounts": [account]}))
+    assert body["complete"] is True
+    want = Decimal(busy_day.account_total(account)[3])
+    assert Decimal(body["rows"][0]["net"]) == want
+
+    total, after, answers = Decimal(0), None, 0
+    while True:
+        more = {} if after is None else {"after": after}
+        page = _ok(await _call(server, "bc_gl_entries", {**on, "accounts": list(busy_day.ACCOUNTS), **more}))
+        total += sum((Decimal(r["debit"] or 0) - Decimal(r["credit"] or 0)
+                      for r in page["rows"] if r["account"] == account), Decimal(0))
+        answers += 1
+        if not page["more"]:
+            break
+        after = page["next_after"]
+    assert answers > 1 and total == want
+
+
+async def test_the_total_of_the_last_day_counts_a_closing_entry(fake) -> None:  # noqa: F811
+    """So the guide sends the chat to bc_gl_entries for the texts of that day, and the sum
+    minus the closing entry is the total."""
+    fake.api_rows["generalLedgerEntries"]["value"] = [
+        _entry(1, "2026-03-31", -100, "Invoice"), _entry(2, "2026-03-31", 9100, words=CLOSE)]
+    on = {"company": TRADING, "from_date": "2026-03-31", "to_date": "2026-03-31"}
+    body = _ok(await _call(_server(fake.url), "bc_totals", {**on, "type": "gl", "accounts": [ACCOUNT]}))
+    assert Decimal(body["rows"][0]["net"]) == 9000  # the sales of the day are 100
+    assert CLOSE not in json.dumps(body)
+    rows = _ok(await _call(_server(fake.url), "bc_gl_entries", {**on, "account": ACCOUNT}))["rows"]
+    closing = [Decimal(r["debit"] or 0) - Decimal(r["credit"] or 0)
+               for r in rows if r["description"] == CLOSE]
+    assert Decimal(body["rows"][0]["net"]) - sum(closing) == -100
+
+
 @pytest.mark.parametrize("closing_in_balance", [True, False])
 @pytest.mark.parametrize(("first", "last"), [
     ("2026-03-15", "2026-04-15"), ("2026-04-01", "2026-04-15"), ("2026-03-01", "2026-03-31"),
-    ("2025-04-01", "2026-04-15"), ("2026-03-31", "2026-04-01"),
+    ("2025-04-01", "2026-04-15"), ("2026-03-31", "2026-04-01"), ("2026-03-31", "2026-03-31"),
+    ("2026-04-01", "2026-04-01"),
 ])
 async def test_the_steps_for_a_year_start_give_the_true_total(
         fake,  # noqa: F811
@@ -354,13 +507,133 @@ async def test_the_steps_for_a_year_start_give_the_true_total(
     parts = [(max(first, a), min(last, z)) for a, z in
              (("2025-04-01", "2026-03-31"), ("2026-04-01", "2027-03-31")) if first <= z and last >= a]
     for start, end in parts:
-        total = await entries(start)
         stop = "2026-03-30" if end == "2026-03-31" else end
-        if stop > start:
-            total += await balance(stop) - await balance(start)
-        if end == "2026-03-31" and end > start:
+        if start in ("2025-04-01", "2026-04-01"):
+            total = await entries(start) + await balance(stop) - await balance(start)
+        else:
+            total = await balance(stop) - await balance(
+                (dt.date.fromisoformat(start) - dt.timedelta(days=1)).isoformat())
+        if end == "2026-03-31":
             total += await entries(end)
         assert total == -sum(n for d, n in sales.items() if start <= d <= end)
+
+
+def _entry(number: int, on: str, net: int, kind: str = "", document: str = "",
+           words: str = "SYNTHETIC entry") -> dict[str, Any]:
+    return {"id": f"SYN-ID-{number}", "entryNumber": number, "postingDate": on, "documentType": kind,
+            "documentNumber": document or f"SYN-{number}", "accountNumber": ACCOUNT,
+            "description": words, "debitAmount": max(net, 0), "creditAmount": max(-net, 0)}
+
+
+def _balance_line(net: int, kind: str = "Posting") -> list[dict[str, Any]]:
+    return [{"number": ACCOUNT, "display": "SYNTHETIC account", "accountType": kind,
+             "balanceAtDateDebit": f"{net:,.2f}" if net >= 0 else "",
+             "balanceAtDateCredit": f"{-net:,.2f}" if net < 0 else ""}]
+
+
+CLOSE = "SYNTHETIC Close Income Statement"
+STOCK = "SYNTHETIC Closing stock"
+
+
+def _last_day(before: Decimal, rows: list[dict[str, Any]]) -> tuple[str, Decimal | None]:
+    """The cases (a) to (f) of the guide, as code and in their order."""
+    nets = [Decimal(r["debit"] or 0) - Decimal(r["credit"] or 0) for r in rows]
+    total = sum(nets, Decimal(0))
+    named = [CLOSE in r["description"] for r in rows]
+    doubt = any(not c and n * before < 0 and not r["document_type"]
+                for c, n, r in zip(named, nets, rows, strict=True))
+    if any(named) and before + total == 0 and not doubt:
+        return "a", total - sum((n for c, n in zip(named, nets, strict=True) if c), Decimal(0))
+    if before == 0 and rows:
+        return "b", None
+    other = [i for i, n in enumerate(nets) if n * before < 0]
+    if not other:
+        return "c", total
+    if len(other) == 1 and before + total == 0 and not rows[other[0]]["document_type"] and [
+            r["document_no"] for r in rows].count(rows[other[0]]["document_no"]) == 1:
+        return "d", total - nets[other[0]]
+    if abs(sum(nets[i] for i in other)) * 2 < abs(before):
+        return "e", total
+    return "f", None
+
+
+SALE = "Invoice"
+
+
+@pytest.mark.parametrize(("before", "day", "want"), [
+    # (a) One closing entry for each dimension, with a debit and a credit.
+    (-9000, [(-100, SALE, ""), (9300, "", "", CLOSE), (-200, "", "", CLOSE)], ("a", -100)),
+    (0, [(-500, SALE, ""), (500, "", "", CLOSE)], ("a", -500)),
+    (-9000, [(9100, "", "", CLOSE), (-150, SALE, "")], ("f", None)),  # it does not end at zero
+    # The closing stock is a real entry of a cost account, and it closes no year.
+    (9000, [(-2000, "", "", STOCK)], ("e", -2000)),
+    (9000, [(-2000, "", "", STOCK), (-7000, "", "")], ("f", None)),
+    (9000, [(-2000, "", "", STOCK), (-7000, "", "", CLOSE)], ("f", None)),
+    (0, [(-500, SALE, ""), (500, "", "")], ("b", None)),  # no balance, so no other side
+    (0, [], ("c", 0)),
+    (-9000, [(-60, SALE, ""), (-40, SALE, "")], ("c", -100)),  # not closed on that day
+    (-9000, [(-60, SALE, ""), (-40, SALE, ""), (9100, "", "")], ("d", -100)),  # any text
+    (700, [(50, SALE, ""), (-750, "", "")], ("d", 50)),  # a cost account closes with a credit
+    (-9000, [(-60, SALE, ""), (20, "Credit Memo", "")], ("e", -40)),  # not closed on that day
+    (-9000, [(-60, SALE, ""), (20, "Credit Memo", ""), (9040, "", "")], ("f", None)),
+    # The lines of one closing document, with no text that tells it.
+    (-9000, [(-100, SALE, ""), (9300, "", "SYN-C"), (-200, "", "SYN-C")], ("f", None)),
+    (-9000, [(-100, SALE, ""), (4600, "", "SYN-C"), (4500, "", "SYN-C")], ("f", None)),
+    (-839, [(-90, SALE, ""), (929, "", ""), (-43, SALE, "")], ("f", None)),  # a sale after the closing
+    (-38, [(274, "Credit Memo", ""), (-236, "", "")], ("f", None)),  # the day turns the balance
+])
+async def test_the_last_day_leaves_out_an_entry_only_when_all_signs_agree(
+        fake,  # noqa: F811
+        before: int, day: list[tuple[Any, ...]], want: tuple[str, int | None]) -> None:
+    """Condition 9 of task 7241, on the answers of the real tools. In each unclear case the
+    guide gives no total. The words of each case are pinned above."""
+    fake.api_rows["generalLedgerEntries"]["value"] = [
+        _entry(i, "2026-03-31", *line) for i, line in enumerate(day, 1)]
+    fake.api_rows["trialBalances"]["by_date"]["2026-03-30"] = _balance_line(before)
+    server = _server(fake.url)
+    start = _net(_ok(await _call(server, "bc_balance_at_date", {
+        "company": TRADING, "date": "2026-03-30", "account": ACCOUNT})))
+    body = _ok(await _call(server, "bc_gl_entries", {
+        "company": TRADING, "from_date": "2026-03-31", "to_date": "2026-03-31", "account": ACCOUNT}))
+    assert body["more"] is False and len(body["rows"]) == len(day)
+    assert _last_day(start, body["rows"]) == want
+
+
+@pytest.mark.parametrize(("last", "want"), [("2026-03-31", 3000), ("2026-04-15", 3250)])
+async def test_an_equity_account_keeps_its_closing_entry(
+        fake,  # noqa: F811
+        last: str, want: int) -> None:
+    """Condition 11 of task 7241: the result of the year is a real change of an equity
+    account. The period starts on 31 March. The steps read no balance of that day, so it
+    does not matter whether that balance holds the closing entry."""
+    fake.api_rows["generalLedgerEntries"]["value"] = [
+        _entry(1, "2026-03-31", 3000, words=CLOSE), _entry(2, "2026-04-01", 50), _entry(3, "2026-04-05", 200)]
+    by_date = fake.api_rows["trialBalances"]["by_date"]
+    by_date["2026-04-01"], by_date["2026-04-15"] = _balance_line(-1950), _balance_line(-1750)
+    server = _server(fake.url)
+
+    async def entries(on: str) -> Decimal:
+        rows = _ok(await _call(server, "bc_gl_entries", {
+            "company": TRADING, "from_date": on, "to_date": on, "account": ACCOUNT}))["rows"]
+        return sum((Decimal(r["debit"] or 0) - Decimal(r["credit"] or 0) for r in rows), Decimal(0))
+
+    async def balance(on: str) -> Decimal:
+        return _net(_ok(await _call(server, "bc_balance_at_date", {
+            "company": TRADING, "date": on, "account": ACCOUNT})))
+
+    total = await entries("2026-03-31")
+    if last > "2026-03-31":
+        total += await entries("2026-04-01") + await balance(last) - await balance("2026-04-01")
+    assert total == want
+
+
+async def test_a_heading_with_a_zero_balance_reads_as_a_number(fake) -> None:  # noqa: F811
+    """Condition 10 of task 7241: why the guide must look at the type. The answer gives
+    a zero for a title in the list, and only account_type tells that it is no total."""
+    fake.api_rows["trialBalances"]["by_date"][DAY] = _balance_line(0, "Heading")
+    (line,) = _ok(await _call(_server(fake.url), "bc_balance_at_date", {
+        "company": TRADING, "date": DAY, "account": ACCOUNT}))["rows"]
+    assert Decimal(line["balance_debit"]) == 0 and line["account_type"] == "Heading"
 
 
 @pytest.mark.parametrize(("kind", "said"), [
@@ -369,7 +642,7 @@ async def test_the_steps_for_a_year_start_give_the_true_total(
     ("business-central", "subtract the first result from the last"),
     ("business-central", "A result below zero is a net credit"),
     ("business-central", "say for which date no balance came back"),
-    ("business-central", "Never add them up when more is true"),
+    ("business-central", "Add them up only when you read each range to its end"),
     ("tally", "subtract opening from closing"),
     ("tally", "Do not add the rows then"),
     ("tally", "When the answer has range_note, say which dates it covers"),

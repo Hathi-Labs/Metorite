@@ -880,6 +880,9 @@ _MOVES: dict[str, dict[str, str]] = {
         "created": "completed", "in_progress": "completed", "awaiting": "completed",
         "stopping": "completed",
     },
+    # Task 7430 (`metorite_forge.md` §4.7). A person pressed Stop, and the
+    # Foreman reported that the job ended. Only `close_stopped_run` passes it.
+    "job_ended": {"stopping": "stopped"},
     # H-409 fix round 1 (task 748). The inverse of a task-side `task_close`:
     # the task was put back (an Undo, a move out of a closing lane, an
     # unarchive) inside the undo window, so the run goes back to the open
@@ -1145,7 +1148,11 @@ async def _box_place(db: Any, user: UserContext, place: AgentPlace) -> AgentPlac
 #: RLS keeps it in the bound tenant. A press that no agent wrote on is no use.
 _PLACE_USES_SQL = (
     "SELECT r.connection_id, r.agent_host, r.agent_host_kind,"
-    "       max(r.last_agent_activity_at) AS newest"
+    "       max(r.last_agent_activity_at) AS newest,"
+    # Task 7328: the sessions that work now. A run of no session counts alone.
+    "       count(DISTINCT coalesce(r.session_key, CAST(r.id AS text))) FILTER ("
+    "         WHERE r.status = 'in_progress'"
+    "           AND r.last_agent_activity_at >= :live) AS live"
     "  FROM pm_agent_runs r"
     f" WHERE r.organization_id = {BOUND_ORG_SQL}"
     "   AND r.member_email = :me AND r.created_at >= :since"
@@ -1156,13 +1163,15 @@ _PLACE_USES_SQL = (
 )
 
 
-async def place_uses(email: str, connection_ids: list[str], since: Any) -> list[Any]:
+async def place_uses(email: str, connection_ids: list[str], since: Any,
+                     live: Any) -> list[Any]:
     """FORGE-W3. The runs of *email* on *connection_ids* since *since*, in ONE
     query in the tenant session. The member comes from the session of the
     caller, never from input. Display data only."""
     async with _tenant_session() as db:
         return list((await db.execute(text(_PLACE_USES_SQL), {
-            "me": email.lower(), "ids": connection_ids, "since": since})).fetchall())
+            "me": email.lower(), "ids": connection_ids, "since": since,
+            "live": live})).fetchall())
 
 
 #: Task 4594 (MCP-HOST). The place of the newest OTHER run of the same member,
@@ -4391,6 +4400,20 @@ async def member_connection_stamp(db: Any, connection_id: str, me: str) -> tuple
     )
 
 
+#: The 422 of a start that names no live connection of its member.
+NOT_OWN_CONNECTION = "Name one of your own live agent connections."
+
+
+async def _own_connection(db: Any, payload: StartIn, me: str) -> tuple[str, str]:
+    """``(connection id, client_via)`` of the live connection of *me* that a
+    member start names. One and the same 422 for each other id."""
+    cid = _parse_uuid(str(payload.connection_id), "Connection")
+    conn, client_via = await member_connection_stamp(db, cid, me)
+    if conn is None or not ACTOR_VIA_PATTERN.fullmatch(client_via):
+        raise HTTPException(status_code=422, detail=NOT_OWN_CONNECTION)
+    return cid, client_via
+
+
 @router.post("/tasks/{task_id}/agent-runs", status_code=201, dependencies=_ENABLED)
 async def start_agent_run(
     task_id: str, payload: StartIn, response: Response,
@@ -4442,24 +4465,22 @@ async def start_agent_run(
     from gateway.routes.projects import agent_run_starts as forge
 
     forge_on, order = forge.forge_start(user, payload), None
+    # FORGE-READY (§21.7): the press tests the rule of a ready place again.
+    ready_on = forge_on and forge.forge_ready_allowed(getattr(user, "organization_id", None))
 
     written: _Written | None = None
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, task_id)
-        forge_on = await forge.check_start(db, user, task, payload, on=forge_on)
+        # FORGE-READY: the own connection first, so each other id gets one answer.
+        own = await _own_connection(db, payload, me) if ready_on else None
+        forge_on = await forge.check_start(db, user, task, payload, on=forge_on, ready=ready_on)
         if via is not None:
             client_via, connection_id = via, str(user.agent.connection_id)  # type: ignore[union-attr]
             # SW-104 (SW-50): a box token's connection name wins over `host`.
             place = await _box_place(db, user, place)
         else:
-            cid = _parse_uuid(str(payload.connection_id), "Connection")
-            conn, client_via = await member_connection_stamp(db, cid, me)
-            if conn is None or not ACTOR_VIA_PATTERN.fullmatch(client_via):
-                raise HTTPException(
-                    status_code=422, detail="Name one of your own live agent connections.",
-                )
-            connection_id = cid
+            connection_id, client_via = own or await _own_connection(db, payload, me)
 
         replay = await _replay_start(db, me, payload.idempotency_key, task_id)
         if replay is not None:
@@ -4485,6 +4506,10 @@ async def start_agent_run(
                                     connection=own_connection, session=own_session)
         asked = place
         if existing is None:
+            # FORGE-READY: only a NEW run needs a ready place. A refusal raises,
+            # so each write before it rolls back.
+            await forge.check_ready(db, task, me=me, seat=connection_id, wanted=payload.agent,
+                                    on=ready_on)
             # Task 4594: a new run of an agent session takes the place.
             place = await _session_place(db, user, place, via=client_via)
             ts = await _clock(db)
@@ -6298,6 +6323,9 @@ async def _read_run(
             # FORGE-4c-3: the card draws Cancel of a start from the ONE end rule.
             if run.status == "created":
                 out_run["may_end"] = await may_end_run(db, run, user)
+                # Task 7383: the words of the card and the refusal of Cancel
+                # come from the same test.
+                out_run["agent_has_it"] = not _start_is_free(run)
         from gateway.routes.projects import agent_reach
 
         await agent_reach.decorate(db, user, [run], [out_run])
@@ -8313,6 +8341,25 @@ async def close_archived_run(db: Any, run: Any) -> None:
                            body=ARCHIVE_CLOSED_BODY, server_close="archive")
 
 
+#: Task 7430. The system line of a run that the end of its job closed.
+JOB_STOPPED_BODY = "The agent stopped."
+
+
+async def close_stopped_run(db: Any, run_id: str) -> bool:
+    """Task 7430 (``metorite_forge.md`` §4.7). The job of a ``stopping`` run
+    ended, so no agent is left to finish it: the run moves to ``stopped``.
+    Any other status stays, and the result is then False. The caller holds
+    the lock of the run. The server closes it, so no agent stamp moves."""
+    run = await _load_run(db, run_id)
+    if run.status != "stopping":
+        return False
+    await _move_run(db, run, transition(run.status, "job_ended"),
+                    ts=await _clock(db), user=None, via=None)
+    await _system_activity(db, run, actor_email=run.member_email, via=None,
+                           body=JOB_STOPPED_BODY)
+    return True
+
+
 #: SW-10a. An open run of the OLD archive shape: the newest prompt of the run
 #: approved an archive request (``content.archived``, which only the approval
 #: route writes), the task is archived, and no agent activity followed. The
@@ -9099,7 +9146,8 @@ SEAT_TAKE_STATUSES: tuple[str, ...] = ("created", "in_progress", "awaiting")
 
 #: FORGE-5. The run moves from the stamp of its seat to the caller's own
 #: connection, stamp and MCP session, in one guarded UPDATE. The guard is the
-#: seat stamp: the seat connection and no session key. So two sessions that
+#: connection and the session key that the caller read under the lock: the
+#: seat stamp, or a session whose lease ended (task 7404). So two sessions that
 #: race give the run to ONE of them, and the other then gets ``task_held``
 #: from the gate. The live arm of :data:`OWN_CONNECTION_LIVE_SQL` writes no
 #: row for a connection that a revoke ended (task 4996).
@@ -9109,14 +9157,30 @@ _TAKE_SEAT_RUN_SQL = (
     " status = CAST(:to AS text),"
     " started_at = COALESCE(pm_agent_runs.started_at, CAST(:ts AS timestamptz)),"
     " last_activity_at = CAST(:ts AS timestamptz),"
-    " last_agent_activity_at = CAST(:ts AS timestamptz)"
+    " last_agent_activity_at = CAST(:agent_ts AS timestamptz),"
+    " waiting_on = NULL, waiting_until = NULL,"
+    " waiting_ref_kind = NULL, waiting_ref_target = NULL"
     f"{OWN_CONNECTION_LIVE_SQL}"
     "  AND pm_agent_runs.id = CAST(:rid AS uuid) AND pm_agent_runs.task_id IS NOT NULL"
     "  AND pm_agent_runs.member_email = :me AND pm_agent_runs.status = :was"
-    "  AND pm_agent_runs.connection_id = CAST(:seat AS uuid)"
-    "  AND pm_agent_runs.session_key IS NULL"
+    "  AND pm_agent_runs.connection_id IS NOT DISTINCT FROM CAST(:from_cid AS uuid)"
+    "  AND pm_agent_runs.session_key IS NOT DISTINCT FROM CAST(:from_sk AS text)"
     " RETURNING pm_agent_runs.id"
 )
+
+
+async def _lease_over(db: Any, run: Any, connection: str | None,
+                      session: str | None) -> bool:
+    """Task 7404. True when the LOCKED open *run* is on the caller's own
+    *connection*, in another session, and keeps its task no longer. The last
+    part is the rule of a takeover (:func:`_free`), on the same read. The
+    caller's own run is False: the gate finds it. A run on another connection
+    is False: that is another sign-in, and the gate takes the task over."""
+    if str(run.connection_id or "") != connection or run.session_key in (None, session):
+        return False
+    holder = (await db.execute(text(_HOLDER_SQL), {
+        "tid": str(run.task_id), "open": list(AGENT_RUN_OPEN_STATUSES)})).fetchone()
+    return holder is not None and str(holder.id) == str(run.id) and _free(holder)
 
 
 async def take_seat_run(db: Any, user: UserContext, run: Any, *, seat: str) -> bool:
@@ -9131,21 +9195,39 @@ async def take_seat_run(db: Any, user: UserContext, run: Any, *, seat: str) -> b
     never from a body. ``created`` moves to ``in_progress`` by the status
     machine (``agent_activity``). Any other run is left as it is, and the
     gate of the claim decides: the caller's own run, or ``task_held``. A dead
-    own connection is the 401 of branch 0 (task 4996)."""
-    connection = _agent_connection(user)
+    own connection is the 401 of branch 0 (task 4996).
+
+    Task 7404. A run of another session of the SAME connection whose lease
+    ended is taken too (:func:`_lease_over`). Its agent comes back after a
+    sleep with a new session key, and the order proves it. Without this, the
+    gate abandoned the run and opened a new one, and the next sync stopped
+    the agent, because the order names the old run. The run then reads
+    ``answered`` as before when a member answered during the sleep:
+    ``last_agent_activity_at`` does not move. A wait of the old session ends."""
+    connection, session = _agent_connection(user), _agent_session(user)
     await _refuse_dead_connection(db, connection)
-    if (run.status not in SEAT_TAKE_STATUSES or run.session_key is not None
-            or str(run.connection_id or "") != seat):
+    if run.status not in SEAT_TAKE_STATUSES:
+        return False
+    stamped = run.session_key is None and str(run.connection_id or "") == seat
+    if not stamped and not await _lease_over(db, run, connection, session):
         return False
     ts = await _clock(db)
+    # With no act of an agent yet, no question exists, so no answer waits.
+    unread = (not stamped and run.last_agent_activity_at is not None
+              and run.last_activity_at > run.last_agent_activity_at)
     moved = (await db.execute(text(_TAKE_SEAT_RUN_SQL), {
-        "cid": connection, "via": _agent_via(user), "sk": _agent_session(user),
+        "cid": connection, "via": _agent_via(user), "sk": session,
         "to": transition(run.status, "agent_activity"), "was": run.status, "ts": ts,
-        "own": connection, "rid": str(run.id), "me": _member(user), "seat": seat,
+        "agent_ts": run.last_agent_activity_at if unread else ts,
+        "own": connection, "rid": str(run.id), "me": _member(user),
+        "from_cid": str(run.connection_id) if run.connection_id else None,
+        "from_sk": run.session_key,
     })).fetchone()
     if moved is None:
         await _refuse_dead_connection(db, connection)
         return False
+    if not stamped:
+        _log.info("projects.agent_run.session_resumed", run=str(run.id))
     return True
 
 

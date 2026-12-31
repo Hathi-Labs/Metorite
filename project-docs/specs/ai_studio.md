@@ -742,7 +742,7 @@ The join reads only these paths. Each other path stays in the stored draft as it
 - The join takes a folder. It gives the one manifest and the code files. `pages/*.tsx`, `logic/*` and `AGENTS.md` go to the draft file store of G8a. So does `listing.json` (`app_store.md` §4). Each other path goes into the draft manifest.
 - The split takes the stored draft and gives the folder.
 - A split and then a join give the same `manifest_hash`.
-- A joined manifest may grow to the A2 cap of 256 KiB (`studio_manifest.py` `MAX_DOC_BYTES`).
+- A joined manifest may grow to the A2 cap of 1 MiB (`studio_manifest.py` `MAX_DOC_BYTES`).
 - The stored draft keeps its shape: one manifest and one file map. So the publish, the review and the revisions of G17 do not change.
 - Studio, the MCP tools and the CLI call this one join. None of them holds a copy.
 
@@ -779,7 +779,7 @@ The routes are `GET` and `PUT /studio/packages/{id}/tree`. They need `STUDIO_FOL
 | Tool | Input | Gateway route | Returns |
 |---|---|---|---|
 | `studio_pull` | `package_id?` | With `package_id`: `GET /studio/packages/{id}/tree`. With none: `GET /studio/packages`, the drafts of the caller | One draft: `package_id`, `tree_sha`, `files` (path to text, each text U) and `studio_url`. The list: `packages` (each row: `id`, `name` (U), `updated_at` and `studio_url`) |
-| `studio_check` | `package_id?`, `files` | With `package_id`: `POST /studio/packages/{id}/tree/check`. With none: `POST /studio/folder/check` | `ok`, `problems` (each: `file`, `line`, `path`, `message`) and `other_paths`. It writes nothing |
+| `studio_check` | `package_id?`, `files` | With `package_id`: `POST /studio/packages/{id}/tree/check`. With none: `POST /studio/folder/check` | `ok`, `problems` (each: `file`, `line`, `path`, `message`, `code`) and `other_paths`. It writes nothing |
 | `studio_push` | `package_id` with `base` and `files`, or `new_name` with `files`. Always `idempotency_key` | With `package_id`: `PUT /studio/packages/{id}/tree`. With `new_name`: `POST /studio/packages/tree` | `package_id`, `tree_sha` and `studio_url`. A stale `base` gets 409 and writes nothing |
 
 The rules of the contract:
@@ -792,7 +792,7 @@ The rules of the contract:
 6. **The flag.** The four routes answer 404 while `STUDIO_FOLDER_ORGS` or `STUDIO_ORGS` does not hold the org. The edge also leaves the three tools out of `tools/list` for that org. `agent_oauth.studio_folder_allowed` is the one reader of `STUDIO_FOLDER_ORGS`, and it also reads `STUDIO_ORGS`. `flags.folder_allowed` of the gateway calls it. No new flag exists.
 7. **The link.** `studio_url` is `<app_public_url>/studio/build?pkg=<id>`, the base of the task URL of the edge. The member previews and publishes there.
 8. **The author.** A revision that a tool saves names the member as its author, as a save in the IDE does. The audit row of the edge names the connection.
-9. **The caps.** The caps of ONE-3 hold: 256 KiB for the joined manifest, and the file caps of L6. The write cap of branch 0 counts each push and each check.
+9. **The caps.** The caps of ONE-3 hold: 1 MiB for the joined manifest, and the file caps of L6. The write cap of branch 0 counts each push and each check.
 10. **The text is data.** Each file text that `studio_pull` gives and each `message` of `studio_check` is `untrusted_text`.
 11. **The scope is `studio:write`** (owner decision on task 5277, answer 0b9c93d6, 2026-12-05). It is a new resource scope of `acb_auth/agent_oauth.py`, beside `projects:write`, and it gates all three tools. No other scope gives it: `projects:write` does not imply it, and it does not imply `projects:read`. A connection gets it only when the member grants it on the consent page, so a connection granted before ONE-5 sees none of the three tools. Branch 0 refuses each route of the three tools without it. The scope list, the consent page, the metadata and the pinned branch-0 digest change together. `tests/unit/test_mcp_edge_studio_folder.py` holds `test_a_connection_without_studio_write_sees_no_studio_tool`.
 
@@ -1023,8 +1023,8 @@ In the store, a press draws `BuildAppPanel` in place of the sections, so no dial
 2. **Build with your coding agent.** The "Build outside Studio" kit download, then the Claude Code steps of Integrations (`agentClients`), word for word. The path names `studio_pull`, `studio_check` and `studio_push`. It shows no token.
 3. **Upload an app folder (.zip).** The browser reads the zip, and the server never parses one. `lib/studio/folderUpload.ts` holds each rule:
    - It refuses each of these with words, and it makes no network call:
-     - two entries with one name, or more than 200 entries
-     - more than 1 MiB compressed, or more than 1 MiB once read
+     - two entries with one name, or more than 2,600 entries
+     - more than 7 MiB compressed, or more than 7 MiB once read
      - an entry whose real size is not its declared size
      - text that is not UTF-8
      - no `app.json` at the root or under one common top folder
@@ -2111,10 +2111,11 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 |---|---|---|---|---|
 | **SHARE-1a** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-23, task 6550) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1a.md) |
 | **SHARE-1b** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1b.md) |
-| **SHARE-1c** | open, three parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
+| **SHARE-1c** | open, four parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c.md) |
 | **SHARE-1c-1** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-29, task 6696) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-1.md) |
 | **SHARE-1c-2** | 🔨 BUILT, dark (2026-12-30, tasks 6697 and 7287) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-2.md) |
 | **SHARE-1c-3** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-3.md) |
+| **SHARE-1c-4** | 🔨 BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-30, task 7267) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1c-4.md) |
 | **SHARE-1d** | 🔨 BUILT, no flag (2026-12-23) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1d.md) |
 | **SHARE-1e** | 🔨 BUILT, no flag (2026-12-27, PR 4850) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1e.md) |
 | **SHARE-1f** | 🔨 **BUILT, dark** (2026-12-24, PR 5001) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-1f.md) |
@@ -2131,6 +2132,7 @@ Two members of a team use one shared app under their roles. SHARE-1a to SHARE-1c
 | **SHARE-3a-2** | open, two parts (task 6700) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2.md) |
 | **SHARE-3a-2a** | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-26, task 6861) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2a.md) |
 | **SHARE-3a-2b** | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-28, task 6862) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2b.md) |
+| **SHARE-3a-2e** | 🔨 BUILT, dark behind `NEXT_PUBLIC_STUDIO_SHARE` (2026-12-31, task 7211) | STANDARD | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-2e.md) |
 | **SHARE-3a-3** | 🔨 BUILT, the chat tool dark (2026-12-25, task 6701) | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3a-3.md) |
 | **SHARE-3b** | open, two parts | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b.md) |
 | **SHARE-3b-1** | open | HIGH | AGENT-SAFE | [row](ai_studio_rows/SHARE-3b-1.md) |
@@ -2413,14 +2415,45 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **What the store does about it.** The store itself knows the row only. Three things keep a stored answer true. An item with an answer or a photo keeps its words in the editor. The slot refuses each change of this app that rests on an old survey. Each answer goes out with the words of its item, and the history line names them. Another door that knows the row id can still change the words of an answered row. The history line then still says what was answered.
 - **Planned again.** A cancelled survey that is planned again loses its start, its finish, its review and its reason. The history keeps them, so the report never says the day of the first visit.
 - **A lost answer.** The page looks for the line of the Save before it sends one more. What is stored leaves the page, and what the member changed after it stays. So no answer, measurement or photo goes out twice.
+- **An own save that the page does not know** (task 6940). A save can land after a reload, or from the phone of the same member. The next Save then writes nothing. The page says that the change is of the member, and it names what is stored. It knows this from the email on the new lines of the history. With a line of another member too, it says so, and it leaves out the new photos and each corrected measurement. Field visits does the same. An edit of the details of a visit has no line, so the page says that it does not know whose edit it is. Fence: `e2e/studio-own-save.spec.ts` and the tests of both apps.
 - **The text of the report.** It holds the checklist, the measurements and the problems. It holds no email, no note of the team and no reason of the review. The app sends nothing, and it says so.
-- **The size of the app.** An installed app holds at most 256 KiB of files, and its own tests count. This app uses about 240 KiB, so a member can add about 16 KiB. The measure is the bytes of the files as JSON text, as the store counts them. Most of its tests stand in `studio_templates/_checks/surveys/`, which no install takes. `referenceApps.test.ts` runs them.
+- **The size of the app.** An installed app holds at most 5 MiB of files, and its own tests count (STU-CAP-1). This app uses about 240 KiB. The measure is the bytes of the files as JSON text, as the store counts them. Most of its tests stand in `studio_templates/_checks/surveys/`, which no install takes. `referenceApps.test.ts` runs them.
 - **The limits of the lists.** The page reads 2,000 open surveys, the newest 500 closed ones and 500 open problems. It says when a list is cut. A survey number still opens any survey.
 - **The other limits.** One load of the page takes 20 files, and the page says so. The approval card shows a changed row by its id, and by its words beside it. The customer is text, as in STU-CF-EX-12. The frame opens no phone and no map. The app cannot read the members, so a surveyor who is not in the list is a typed email. The app tells nobody about a plan or a review.
 - **A photo of an item.** The wait, a failed upload and a full list show at the item whose button asked. A full list says why no photo goes in. Fence: `surveyPhotoButton.test.ts`.
 - **An open editor.** It closes when the survey is in review, accepted or cancelled, and the page says that the edits are not kept.
 - **The skill.** The chat finds surveys, problems and measurements. It sends the member to the app for a change.
 - **Fence.** `test_studio_templates_r8.py` holds a save of 49 lines, the finish rule, the slot and the files, on a click and on a card. The tests of the app and `_checks/surveys/` hold the days, the lists, the sizes, the writes and the lost answers. `merge.test.ts` meets 8 kinds of unsaved work with 18 changes of another member.
+
+**STU-LIB-1 (task 7366).** 🔨 **BUILT** (2026-12-30, branch `stu-lib-1`), dark behind `STUDIO_CODE_FIRST_ORGS`. A screen may import `@xyflow/react`, `@dagrejs/dagre` and `@dnd-kit/utilities` (owner request).
+
+- **The list.** `SCREEN_VENDOR_IMPORTS` holds them at exact pins. `@dnd-kit/core` and `@dnd-kit/sortable` now need `@dnd-kit/utilities`, because their files read it from the frame.
+- **The look.** `lib/studio/kit/xyflow-bridge.css` points the colours of React Flow at the app tokens. The package sheet and the bridge sit in the `components` layer, so a class of the screen wins.
+- **The limits.** The CSP does not change. A screen imports no stylesheet, because the frame holds it. React Flow draws its credit link, and the frame opens no window from it.
+- **Fences.** `screenVendors.test.ts` ("each vendor file") and `e2e/studio-flow-frame.spec.ts`.
+
+**STU-LIB-2 (task 7367).** 🔨 **BUILT** (2026-12-31, branch `stu-lib-2`), dark behind `STUDIO_CODE_FIRST_ORGS`. Twenty-three more libraries for rich screens (owner request). `SCREEN_VENDOR_IMPORTS` holds each one at an exact pin.
+
+- **The list on demand.** Mira reads it with `studio_describe(part="libraries")`. The pack rules and the refusal of an import name that call, and no library. `lib/studio/libraryHints.ts` holds the one line for each library.
+- **One seam.** A vendor file says that it is an ES module, so a default import works. It shares a package only at the same version. `provides` registers the subpaths of FullCalendar and Konva for the other files.
+- **Not taken then.** tiptap, because the version of the app had known advisories. STU-LIB-3 adds it.
+- **echarts is version 6.** The app keeps version 5, which has a known advisory.
+- **Fences.** `screenVendors.test.ts` and `e2e/studio-library-frame.spec.ts`.
+
+**STU-LIB-3 (task 7378).** 🔨 **BUILT** (2026-12-31, branch `stu-lib-3b`), dark behind `STUDIO_CODE_FIRST_ORGS`. A screen can build a rich text field.
+
+- **Libraries.** `@tiptap/react` and `@tiptap/starter-kit`, both 3.30.6 and MIT. No paid part and no part that needs a server.
+- **One core.** The vendor file of `@tiptap/react` holds Tiptap and ProseMirror for the frame. The starter kit reads them.
+- **Paste guard.** `kit/tiptap-guard.ts` adds `PasteGuard` to each editor of the frame (GHSA-c8x8-7fp4-3x9w). Here the
+  rules apply only to the nodes and marks of the starter kit. A declared `validate` wins, and a node of the app gets no rule.
+- **A text that does not load.** The editor is read-only and says so, and `getJSON` and `getHTML` throw. So a save cannot
+  write an empty text over the record. `isEmpty` gives `false` and `getText` gives the stored words, so a render is safe.
+  A later text that loads and holds something opens the editor. A clear or an empty document does not.
+- **Saved text.** A screen saves `JSON.stringify(editor.getJSON())` in a `longText` field, and shows it with a read-only
+  editor. The field holds 20,000 characters, about 6,000 of text. No field type holds more.
+- **Links.** A click on a link does not move the frame. The page opens an in-app path and refuses each other target
+  (`ccBridge.test.ts`). No test clicks a link inside the editor.
+- **Fences.** `screenVendors.test.ts`, `pasteGuard.test.ts`, `kit/tiptapGuard.test.ts` and `e2e/studio-library-frame.spec.ts`.
 
 ### Group BRAIN — Studio apps join the company brain (task 6529)
 
@@ -3008,6 +3041,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | 16 | Each version obeys the limits table below | L6 | New with L6: one refusal test for each limit |
 | 17 | Each failure gives one code from a fixed set, with one sentence | L6 | New with L6: `tests/unit/test_studio_code_error_codes.py` and `src/lib/studio/codeErrors.test.ts`, both golden |
 | 18 | Member code runs only in the off-box sandbox (server code) or in the viewer's browser (screens). A capture of a screen (G13) and a compile (L1, L3) run in the member's browser | D127.2, D146.1 as D202.4 amends it | Advisory. The review of each code slice checks it |
+| 19 | **A large app of one organization does not hold another one (STU-ISO-1).** Each check of a large app runs in a confined child process, with limits, a share for each organization and a total for the box. A check with no answer never counts as a pass | "The check of a large app" below | `test_studio_child.py`, `test_studio_checks_off_the_loop.py` and `test_studio_app_isolation_r8.py` |
 
 **The limits for each version (proposed).** Dynamic Apps sets 64 MB of heap, a 30 s run, a 1 MiB request and a 4 MiB response. It also sets 4 MiB of source, 2,000 files and 256 dependencies. The numbers below stay inside the ceilings that the spec already holds. They stay proposals until L6 measures them.
 
@@ -3015,7 +3049,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 
 | Limit | Screen (kind `browser`) | Server code (kinds `sandbox` and `packages`) | Ceiling today |
 |---|---|---|---|
-| Source of one version | 256 KiB in at most 100 files | 256 KiB in at most 100 files | `app_versions.files` holds 262,144 bytes (`agent_sandbox.md` §7.2) |
+| Source of one version | 5 MiB in at most 2,000 files | 5 MiB in at most 2,000 files | `app_versions.files` holds 5,242,880 bytes, and the manifest 1,048,576 (STU-CAP-1, task 7349) |
 | Compile or build time | 10 s in the browser | 180 s for a build | 180 s for an install (§19.5) |
 | Memory | The limit of the browser | 256 MiB for each runtime | 1 GiB (§19.3) |
 | One call | No limit of its own. Each door call keeps the limits of the door | 30 s | 300 s (§19.3) |
@@ -3027,6 +3061,50 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | Packages | The standard set only (§5.4) | 20 direct and 150 in all | §19.5 |
 
 **The unit of the source limit (G8a, task 4857).** The binding unit is the text of the files as jsonb, because the database CHECK counts that text. JSON escapes make it larger than the raw source. One file has no limit of its own. It stays inside the limit of the version. The same limit holds for the draft files of a package.
+
+**The check of a large app (STU-ISO-1, task 7363).** Status: 🔨 BUILT, 2026-12-30. The gateway is one process for all organizations, so a long check in it slows each of them. `acb_skills.studio_child` holds the numbers and the gates. There is no flag.
+
+| Limit | Value |
+|---|---|
+| An app is large | More than 128 KiB of manifest, or more than 1 MiB of files, or the same weight of both. For the import check of the screens, more than 256 KiB of files. A folder weighs its JSON text with the paths, and 64 bytes more for each file |
+| Files of one folder | 3,503: the 2,000 stored files, and 1,503 parts of the manifest. A folder over it cannot pass. The check refuses it by the count, with the numbers, and names no other paths |
+| Small checks at the same time | 4 threads for each process, and at most 2 of them for one organization. A small check waits at most 15 s, and at most 50 of them wait for each organization |
+| Problems of one folder | The join places the first 500. A route shows 25, and one more line that says how many more there are |
+| Memory and CPU time of one check | 320 MiB and 12 s, on Linux. The largest legal app needs at most 128 MiB |
+| Deadline of one check | 20 s, and then the gateway kills the child |
+| Checks at the same time | 1 for each organization, and 3 for each process. On production the orchestrator runs in the gateway process, so 3 is the total |
+| Wait for a slot | 15 s, with at most 4 waiting checks for each organization |
+| All checks of one save or publish | 45 s, with each wait for a slot |
+| One write | 5 s of wait for a lock, and 30 s for a statement |
+
+1. A small app stays in the gateway process, in a thread pool of the Studio checks only. The time of a bad small app is linear in its weight: at most 0.3 s on Linux for the worst input found. Work that only visits each file runs in the same threads when the folder is over the number of files. A thread has no deadline, because nothing can stop it.
+2. No database session is open while a large check waits or runs, or while a small check waits for a thread. The store stops at the check and closes its session. Then the child runs, and the store starts again. It compares the revision of the draft again under the row lock.
+3. The outcome belongs to the hash of the whole input. So a draft that changed in between is checked again.
+4. The organization comes from the session, never from the request.
+5. Each refusal saves nothing, and nothing tries again by itself.
+6. An outside agent waits at most 22 s for a Studio save or publish. After that it reads that Metorite is busy, and the gateway can still end the write. `tree_sha` refuses a second save, and a second publish of the same draft makes no version.
+7. On Windows and macOS the memory, CPU and file limits do not exist. A dev box uses the deadline only, as for the attachment readers. A Linux box with no Landlock refuses each large app.
+
+| Code | Status | When |
+|---|---|---|
+| `app_check_busy` | 503 | The organization has its share of the slots or of the threads, or the box is full |
+| `app_check_timeout` | 503 | A check, or all checks of a save, ran past the deadline |
+| `app_check_stopped` | 503 | The child ended with no answer |
+| `app_check_unavailable` | 503 | The child cannot start, or it cannot confine itself |
+| `app_check_too_long` | 422 | The check used its CPU time |
+| `app_check_too_large` | 422 | The check used its memory |
+| `store_busy` | 503 | A write waited too long for a lock, or ran too long |
+
+**A refusal over a limit says why (STU-CAP-4, task 7368, 🔨 BUILT 2026-12-30).**
+
+- **The check.** `studio_check` answers a problem with the code `limit_exceeded`. Its message names the counted size, the limit, which files count and the three largest files. A folder never gets the general error of the MCP.
+- **The push.** `studio_push` says the same. The edge builds the text from the numbers of the gateway, so no text of the gateway leaves.
+- **What counts.** Each code file counts at its stored path, and the tests of a page count too. The parts of the manifest have a limit of their own, 1 MiB.
+- **The kit counts as the server does.** `npm run check` prints the size, and it fails over the limit. `outsideKit/codeSize.ts` picks the files, and `filesSize.ts` counts them. `tests/fixtures/studio_code_size_cases.json` holds both sides equal.
+- **A hidden character.** A code file with a character that no person sees, such as U+FEFF, gets the code `hidden_character`, with the file, the line and the column. The escape `\uFEFF` passes. The rule does not read the parts of the manifest. A byte order mark at the start of one of them gives a problem at its line 1.
+- **One call.** One MCP call holds at most 1 MiB, and the door refuses a larger body with 413 before any tool runs. Task 7360 owns that limit.
+
+    timeout 900 uv run pytest tests/unit/test_studio_code_size.py tests/unit/test_mcp_edge_studio_folder.py tests/unit/test_mcp_edge_studio_folder_r8.py -q
 
 **The error codes (proposed).** L6 fixes the set. Each code has one sentence that says what happened and what to do next.
 

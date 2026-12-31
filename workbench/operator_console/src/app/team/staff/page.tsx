@@ -1,10 +1,12 @@
 import { redirect } from "next/navigation";
 
-import { ConsoleUnconfigured, listOperators } from "@/lib/console";
+import { ConsoleUnconfigured, listOperators, readOperatorSession } from "@/lib/console";
+import { passkeyWord } from "@/lib/passkeySignin";
 import { refusalText } from "@/lib/send";
 import { staffSession } from "@/lib/session";
-import { staffRefusal, type StaffRow } from "@/lib/staffList";
+import { showsPasskeys, staffRefusal, type StaffRow, withoutPasskeys } from "@/lib/staffList";
 import { readStamps } from "@/lib/stamps";
+import { readWhoami } from "@/lib/whoami";
 import { Notice } from "../../ui/Layout";
 import Page, { Unconfigured } from "../../ui/Page";
 import { Stamps } from "../../ui/Stamp";
@@ -17,6 +19,16 @@ export const dynamic = "force-dynamic";
 // our customers without asking. Only the WRITES are for an admin, and the
 // Console decides that, not this page.
 
+async function ownRow(rows: StaffRow[], authToken: string | undefined): Promise<string | null> {
+  try {
+    const got = await readOperatorSession({ authToken });
+    const actor = got.status === 200 ? readWhoami(JSON.parse(got.body))?.actor?.toLowerCase() : undefined;
+    return rows.find((r) => r.email.toLowerCase() === actor)?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export default async function StaffPage() {
   const session = await staffSession();
   if (!session.configured) return <Unconfigured />;
@@ -24,11 +36,16 @@ export default async function StaffPage() {
 
   let rows: StaffRow[] = [];
   let error: string | null = null;
+  let me: string | null = null;
   try {
     // The caller's own token, so even this READ names them.
     const result = await listOperators({ authToken: session.authToken });
     if (result.status === 200) {
       rows = (JSON.parse(result.body) as { operators: StaffRow[] }).operators;
+      if (passkeyWord() !== "on") rows = withoutPasskeys(rows);
+      // Only a hidden button hangs on it. With no answer the button shows on each
+      // row, and the Console refuses a reset of the own row in words.
+      if (showsPasskeys(rows)) me = await ownRow(rows, session.authToken);
     } else {
       // ⚠️ Never swallow it. An empty table would hide a Console whose staff
       // table was never made.
@@ -45,7 +62,7 @@ export default async function StaffPage() {
       <SectionTabs section="team" current="/team/staff" />
       {error ? <Notice tone="danger">{error}</Notice> : (
         <Stamps data={stamps}>
-          <Staff rows={rows} />
+          <Staff rows={rows} me={me} />
         </Stamps>
       )}
     </Page>

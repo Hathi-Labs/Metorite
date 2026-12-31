@@ -32,6 +32,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from acb_skills import studio_child
 from fastapi import HTTPException
 from gateway.routes.studio import packages as routes
 from gateway.studio import code_right
@@ -233,9 +234,11 @@ def test_a_bad_module_map_is_refused_before_any_statement(gate: dict[str, Any],
     assert db.log == []
 
 
-def test_a_merge_past_the_cap_writes_nothing(gate: dict[str, Any]) -> None:
+def test_a_merge_past_the_cap_writes_nothing(gate: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     """A module under the cap of one package still fails when the draft holds
     UI files, because the cap binds the whole draft (CE-3a decision 3)."""
+    # The size is of the check here. ``test_studio_child.py`` holds the child (STU-ISO-1).
+    monkeypatch.setattr(studio_child, "CHILD_AT", 1 << 40)
     big = {"screens/App.tsx": "x" * (store.MAX_FILES_BYTES - 1000)}
     db = FakeDB(files=big)
     with pytest.raises((store.PackageStoreError, store.FilesLimitExceeded)):
