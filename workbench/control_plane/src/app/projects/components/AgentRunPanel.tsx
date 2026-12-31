@@ -1046,9 +1046,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     return (
       <>
         <AgentStarting
-          view={startingView({ created_at: startFrom }, place, machine ?? who, startingNow, task.project_id)}
+          view={startingView({ created_at: startFrom, agent_has_it: live.agent_has_it }, place, machine ?? who, startingNow, task.project_id)}
           busy={busy}
-          canEnd={canRelease}
+          canEnd={canRelease && !live.agent_has_it}
           canChange={(placesState.places?.length ?? 0) > 1}
           onCancel={() => void giveUpStart()}
           onTryAgain={() => void startOver(false)}
@@ -1190,11 +1190,12 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         )}
 
         {/* Task 7309: the way into the session, on its own line with its words.
-            With no link, the member reads where to look. Only for their own run:
+            With no link, the member reads where to look, once it is known that
+            the machine is not silent. Only for their own run:
             nobody else can open it. */}
         {quiet ? null : openControl ? (
           <div className="flex">{openControl}</div>
-        ) : mine && machine ? (
+        ) : mine && machine && !checking ? (
           <p className="break-words text-xs text-muted-foreground" data-agent-see-it="">
             {BLOCK_COPY.seeIt(client, machine)}
           </p>

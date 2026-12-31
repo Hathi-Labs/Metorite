@@ -46,6 +46,8 @@ export const BLOCK_COPY = {
   // Starting
   startingOn: (name: string) => `Starting on ${name}`,
   cancel: "Cancel",
+  /** Task 7383: the same first words as the server's refusal of Cancel. */
+  taken: "An agent has this task. Its first message is not here yet.",
   didNotStart: (name: string) => `${name} did not start it`,
   tryAgain: "Try again",
   waitsForOpen: (name: string) => `Not started yet. Open ${name} to start it.`,

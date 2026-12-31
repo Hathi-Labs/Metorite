@@ -6298,6 +6298,9 @@ async def _read_run(
             # FORGE-4c-3: the card draws Cancel of a start from the ONE end rule.
             if run.status == "created":
                 out_run["may_end"] = await may_end_run(db, run, user)
+                # Task 7383: the words of the card and the refusal of Cancel
+                # come from the same test.
+                out_run["agent_has_it"] = not _start_is_free(run)
         from gateway.routes.projects import agent_reach
 
         await agent_reach.decorate(db, user, [run], [out_run])

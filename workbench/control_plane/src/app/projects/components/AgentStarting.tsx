@@ -10,6 +10,8 @@
  * <program> to start it", with the prompt to copy and no clock. A machine that is off gets 24 hours to come back,
  * and Change sends the same words to another machine. A machine whose CLI is
  * missing or signed out gets the same 24 hours, and the block names that step.
+ * A start that an agent took shows no button: the server refuses Cancel there,
+ * and Release in the Details ends it.
  */
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -25,7 +27,7 @@ interface Props {
   view: StartingView;
   busy: boolean;
   onCancel: () => void;
-  /** Cancel, then ask again on the same machine. */
+  /** Cancel, then open the Ask state with the same words. `chooseStart` picks the machine there. */
   onTryAgain: () => void;
   /** Cancel, then open the Ask state with the list of machines. */
   onChange: () => void;
@@ -45,7 +47,7 @@ interface Props {
 
 export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canEnd, canChange, status, help = null, strand = null, details = null }: Props) {
   const stalled = view.kind === "stalled";
-  const waits = view.kind === "waits" || view.kind === "offline" || view.kind === "step";
+  const waits = view.kind === "waits" || view.kind === "offline" || view.kind === "step" || view.kind === "taken";
   const change = canChange && canEnd ? (
     <Button variant="secondary" size="sm" disabled={busy} data-agent-change-place="" aria-label={BLOCK_COPY.changeMachine} onClick={onChange}>
       {BLOCK_COPY.change}
@@ -87,9 +89,11 @@ export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canE
               ? BLOCK_COPY.waitsForOpen(openNameOf(view.name))
               : view.kind === "offline"
                 ? BLOCK_COPY.waitsForMachine(view.name)
-                : view.kind === "step"
-                  ? `${BLOCK_COPY.stepLeft(view.name, view.step)} ${BLOCK_COPY.canStartAfter}`
-                  : BLOCK_COPY.startingOn(view.name)}
+                : view.kind === "taken"
+                  ? BLOCK_COPY.taken
+                  : view.kind === "step"
+                    ? `${BLOCK_COPY.stepLeft(view.name, view.step)} ${BLOCK_COPY.canStartAfter}`
+                    : BLOCK_COPY.startingOn(view.name)}
         </span>
         {stalled || !canEnd ? null : (
           <Button className="shrink-0" variant="ghost" size="sm" disabled={busy} data-agent-cancel="" onClick={onCancel}>
