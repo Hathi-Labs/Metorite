@@ -210,12 +210,11 @@ def test_enable_needs_a_good_dry_run_first(box, monkeypatch):
 def test_a_run_can_name_its_repo(box, monkeypatch, tmp_path):
     """The command of a Windows task names it, because a task has no variable of a shell."""
     seen = []
-    monkeypatch.setenv("METORITE_REPO", "x")
-    monkeypatch.setattr(box, "boot", lambda job, dry: seen.append((job, dry, box.REPO, os.environ["METORITE_REPO"])) or 0)
+    monkeypatch.setattr(box, "boot", lambda job, dry: seen.append((job, dry, box.REPO, box.child_env()["METORITE_REPO"])) or 0)
     was = box.REPO
     assert box.main(["run", "sweep", "--dry"]) == 0
     assert box.main(["run", "sweep", "--repo", str(tmp_path)]) == 0
-    assert seen == [("sweep", True, was, "x"), ("sweep", False, tmp_path, str(tmp_path))]
+    assert seen == [("sweep", True, was, str(was)), ("sweep", False, tmp_path, str(tmp_path))]
 
 
 def test_windows_has_two_jobs_and_reads_its_scheduled_task(box, monkeypatch, capsys):

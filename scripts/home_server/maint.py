@@ -250,6 +250,8 @@ def freezes(scripts: Path, limit_s: int) -> bool:
 
 def child_env() -> dict[str, str]:
     env = {**os.environ, "METORITE_GIT_TIMEOUT": str(GIT_TIMEOUT_S), "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1",
+           # The copy of this file that starts the job reads the repo of this run (`run --repo`).
+           "METORITE_REPO": str(REPO),
            # A background git must not wait for a password.
            "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"}
     env.pop("PREMERGE_FREEZE_OK", None)
@@ -383,7 +385,6 @@ def main(argv: list[str] | None = None) -> int:
         if a.repo:
             global REPO
             REPO = Path(a.repo)
-            os.environ["METORITE_REPO"] = a.repo  # for the copy of this file that starts the job
         return boot(a.job, a.dry)
     if a.cmd == "job":
         return run_job(a.job, a.dry, a.sha)
