@@ -64,6 +64,10 @@ checks it by eye.
 | J4 | The assistant's words are plain. It names what it did and what the member sees next, with no tool, field or model name | AI copy is plain | P1 | advisory |
 | J5 | One thing has one name on each screen. A screen adds no new term when a known one fits | few terms | P2 | advisory |
 | J6 | A place that shows a test copy and the real thing says which one is on the screen, in words and with a mark, and never by colour alone | the owner, 2026-12-10: "What is a mockup? What is the actual app?" (task 6019) | P1 | advisory |
+| J7 | The top of a new or a reshaped report, dashboard or overview says the answer in a sentence. A row of number tiles alone is not an answer. A surface whose ACTIVE spec sets another top passes, such as the Overview of `projects_reports.md` §6.8 | the owner, 2026-12-30: the report design "can be much better" (task 7344) | P1 | advisory |
+| J8 | A new surface extends the parts that the app has. It does not add a second list, report or dashboard beside them | the owner, 2026-12-30: "Shouldn't we be expanding that?" (task 7344) | P1 | advisory |
+| J9 | The blocks of a screen differ in weight, by how much each one helps the reader. One block leads. Equal boxes in a stack fail this row | the owner, 2026-12-30 (task 7344) | P2 | advisory |
+| J10 | A phone gets a form made for it. A desktop chart that shrinks until its labels are under 12 px fails this row | the look pass of 2026-12-30 (task 7344) | P1 | advisory |
 
 ## The ranks
 

@@ -633,7 +633,10 @@ def test_the_check_routes_share_the_join_of_put_tree():
 
     def calls(fn: ast.AST, name: str) -> int:
         return sum(1 for n in ast.walk(fn) if isinstance(n, ast.Call) and (
-            getattr(n.func, "id", None) == name or getattr(n.func, "attr", None) == name))
+            getattr(n.func, "id", None) == name or getattr(n.func, "attr", None) == name
+            # STU-CAP-1: ``asyncio.to_thread(name, ...)`` is a call of it too.
+            or (getattr(n.func, "attr", None) == "to_thread"
+                and getattr(n.args[0], "id", None) == name)))
 
     joins = {name for name, fn in tops.items() if calls(fn, "join_folder")}
     assert joins == {"_join_checked"}
