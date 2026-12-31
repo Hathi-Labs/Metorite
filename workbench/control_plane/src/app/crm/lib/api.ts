@@ -974,6 +974,14 @@ export type CrmModeBody = {
    * the members of this Native CRM read and change prices. Each other CRM leaves it out.
    */
   prices?: boolean;
+  /** MAP-10 (task 7112): true when `COMPANY_MAP_ORGS` shows the "Sales map". A Mirror CRM leaves it out. */
+  company_map?: boolean;
+  /**
+   * CRX 10g-2 (task 7295): true when `CRM_QUOTES_ORGS`, `CRM_PRICES_ORGS` and
+   * `CRM_PRODUCTS_ORGS` let the members of this Native CRM make quotes on a deal.
+   * Each other CRM leaves it out.
+   */
+  quotes?: boolean;
   /**
    * CRX 6d (task 6114): true when `CRM_RECYCLE_BIN_ORGS` gives this Native CRM a
    * Recycle bin. Each other CRM leaves it out.
@@ -1508,6 +1516,18 @@ export async function downloadAllRecords(
   }
   const blob = await res.blob();
   deps.save(blob, filenameFromDisposition(res.headers.get("content-disposition"), "crm-export.zip"));
+}
+
+/**
+ * Make a file with a POST, and save it (CRX 10g-3). A refusal keeps its status and its code, as in
+ * `call`. *may* says at the answer if the file still belongs to this page.
+ */
+export async function downloadFile(path: string, body: string, type: string, fallback: string, may: () => boolean): Promise<void> {
+  const res = await fetch(`/api/crm${path}`, { method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" }, body });
+  if (!res.ok) throw await refusalOf(res);
+  if (!(res.headers.get("content-type") ?? "").includes(type)) throw new TypeError(`the answer is not ${type}`);
+  const file = await res.blob();
+  if (may()) saveBlob(file, filenameFromDisposition(res.headers.get("content-disposition"), fallback));
 }
 
 // ── Saved views (CRM-Q8) ──────────────────────────────────────────────────

@@ -62,6 +62,7 @@ from tests.unit.test_chat_write_under_rls import (  # noqa: F401
     _ALICE,
     _CAROL,
     _user,
+    async_app_db,
     graph_as_app,
     members,
 )
@@ -719,6 +720,7 @@ def test_each_org_reads_only_its_own_output(graph_as_app, disk) -> None:  # noqa
 
 
 @_DB_GATE
+@pytest.mark.usefixtures("async_app_db")
 def test_the_upload_to_a_shared_agent_works_again(graph_as_app, disk) -> None:  # noqa: F811
     from acb_skills.agent_paths import thread_slug
 

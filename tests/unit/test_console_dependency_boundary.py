@@ -476,6 +476,12 @@ _THE_RUN_SPEND_CALLER = "apps/services/gateway/gateway/jobs/headless_turn.py"
 #: ``PROVIDER_ALERT_ORGS`` and the job worker, never from a payload (R5). The
 #: entry is NARROWED by ``test_the_vendor_alert_touches_only_its_read`` below.
 _THE_PROVIDER_ALERT_CALLER = "apps/services/gateway/gateway/provider_alerts.py"
+#: ⚠️ **The stop of the gateway (task 7069, 2026-12-29).** ``routes/drain.py`` says
+#: once, before the stop signal, that this box stops, so an answer that the stop
+#: cuts is free. The body is empty, the door writes nothing and it **allocates no
+#: seat**. The internal token guards the route, and Caddy answers 404 in public.
+#: NARROWED by ``test_the_stop_step_touches_only_its_notice`` below.
+_THE_STOP_CALLER = "apps/services/gateway/gateway/routes/drain.py"
 #: ⚠️ **The SIXTEENTH entry — the sandbox meter, SBX-7b, 2026-12-04 — and the
 #: argument.**
 #:
@@ -561,6 +567,16 @@ _THE_LANDING_CALLER = "packages/acb_auth/acb_auth/landing.py"
 #: 📌 The name and the owner come from the Console, never from the request. The
 #: entry is NARROWED by ``test_the_operator_door_touches_only_the_placed_org``.
 _THE_OPERATOR_DOOR_CALLER = "apps/services/gateway/gateway/routes/operator.py"
+#: The join by a mail domain (SGN-4c, ``signin_and_joining.md`` §4.4), two files.
+#:
+#: ``acb_auth/domain_join.py`` calls the join door and allocates no seat. Its two
+#: callers are the press on **Join** and the landing, which finishes a join that
+#: the Console did not hear. Each one completes a proved sign-in, so nothing
+#: farms it. ``routes/signin_join.py`` reads two refusal words and calls nothing.
+#: ``test_the_join_touches_only_its_door`` narrows both.
+_THE_JOIN_CALLER = "packages/acb_auth/acb_auth/domain_join.py"
+_THE_JOIN_PRESS = "apps/services/gateway/gateway/routes/signin_join.py"
+
 #: ⚠️ **The TWENTY-SECOND entry — the push of module use, USG-3, task 7036,
 #: 2026-12-28 — and the argument.**
 #:
@@ -577,6 +593,8 @@ _THE_OPERATOR_DOOR_CALLER = "apps/services/gateway/gateway/routes/operator.py"
 #: by ``test_the_usage_push_touches_only_its_doors``.
 _THE_USAGE_PUSH_CALLER = "apps/services/gateway/gateway/usage_push.py"
 _ALLOWED_CALLERS = (
+    _THE_JOIN_CALLER,
+    _THE_JOIN_PRESS,
     _THE_IN_PRODUCT_AI_CALLER,
     _THE_ONE_CALLER,
     _THE_SIGNUP_CALLER,
@@ -592,6 +610,7 @@ _ALLOWED_CALLERS = (
     _THE_TRANSCRIBE_CALLER,
     _THE_RUN_SPEND_CALLER,
     _THE_PROVIDER_ALERT_CALLER,
+    _THE_STOP_CALLER,
     _THE_SANDBOX_METER_CALLER,
     _THE_USAGE_REPORT_CALLER,
     _THE_VOICE_NOTE_CALLER,
@@ -660,7 +679,11 @@ _TRANSCRIBE_ALLOWED_NAMES = frozenset({"transcribe_on_console", "ConsoleRouterUn
 #: that is the ONE edge the Console's own transitive fence permits
 #: (``test_the_checkout_doors_reach_no_grant_writer_but_redeem``), and the
 #: code is the operator's pre-authorization, not this box's.
+#:
+#: ``ask_credits_on_console`` (task 7139) records that a person asks for credits.
+#: It grants nothing, charges nothing and allocates no seat.
 _BILLING_ALLOWED_NAMES = frozenset({
+    "ask_credits_on_console",
     "billing_read_on_console",
     "create_order_on_console",
     "read_order_on_console",
@@ -801,6 +824,26 @@ def test_the_landing_touches_only_the_resolve() -> None:
     }
 
 
+def test_the_join_touches_only_its_door() -> None:
+    """Neither file of the join may reach the resolve, which allocates a seat."""
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_JOIN_CALLER))
+    assert (used | imported) == {
+        "DomainJoinResult", "is_wired", "join_by_domain_on_console",
+    }
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_JOIN_PRESS))
+    assert (used | imported) == {"CONSOLE_UNAVAILABLE", "SEAT_WAITING"}
+
+
+def test_the_join_door_has_one_caller() -> None:
+    """One file calls the Console door for a join, so one file limits the calls."""
+    callers = sorted(
+        str(p.relative_to(_REPO)).replace("\\", "/")
+        for p in _python_files()
+        if "join_by_domain_on_console" in p.read_text(encoding="utf-8")
+    )
+    assert callers == sorted([_RESOLVE_CLIENT, _THE_JOIN_CALLER])
+
+
 def test_the_operator_door_touches_only_the_placed_org() -> None:
     """``routes/operator.py`` is on the list for FIVE names: the read of one
     placed org, its create and their outage type (SGN-8), and the redeem of an
@@ -838,6 +881,11 @@ def test_the_headless_meter_touches_only_the_run_spend_client() -> None:
         f"{sorted((used | imported) - _RUN_SPEND_ALLOWED_NAMES)} from "
         f"console_resolve, beyond {sorted(_RUN_SPEND_ALLOWED_NAMES)}"
     )
+
+
+def test_the_stop_step_touches_only_its_notice() -> None:
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_STOP_CALLER))
+    assert used | imported == {"serving_stops_on_console"}
 
 
 def test_the_vendor_alert_touches_only_its_read() -> None:

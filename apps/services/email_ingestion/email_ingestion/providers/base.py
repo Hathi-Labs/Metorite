@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import math
 import re
+import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Generator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -235,7 +238,8 @@ class ProviderMailTooLarge(Exception):
     error of a provider adds this class, as ``GmailMailTooLarge`` does. The
     send and the draft routes answer 413 (``email_app_master_plan.md``
     §12.3.3b items 6 and 7). Outlook raises ``OutlookMailTooLarge`` on a
-    413 of Graph (``email_app_master_plan.md`` §15). IMAP never raises it.
+    size refusal of Graph (``email_app_master_plan.md`` §15), and the SMTP
+    send of an IMAP mailbox raises this class itself (task 7265).
 
     ``limit`` is ``None`` when the provider refused the mail (a 413) under
     the local limit, so the text never names a limit that did not apply."""
@@ -247,6 +251,26 @@ class ProviderMailTooLarge(Exception):
             f"The mail has {size} bytes, and the limit is {limit} bytes."
             if limit is not None else
             f"The provider refused a mail of {size} bytes as too large.")
+
+
+class ProviderTooSlow(Exception):
+    """The time of a send ended before the mail left, so nothing was sent
+    (task 7265). See :attr:`BaseEmailProvider.send_by`."""
+
+
+#: A send with files does not start with less time than this.
+SEND_MIN_S = 10.0
+
+#: The threads that build and read a mail with files. Two at once in the
+#: process, because one mail with 18 MB of files takes up to 275 MB of memory
+#: and two seconds of CPU for it (task 7265).
+_MAIL_WORK = ThreadPoolExecutor(max_workers=2, thread_name_prefix="mail-build")
+
+
+async def mail_work[T](fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    """Run *fn* in :data:`_MAIL_WORK`, off the event loop that serves everyone."""
+    return await asyncio.get_running_loop().run_in_executor(
+        _MAIL_WORK, functools.partial(fn, *args, **kwargs))
 
 
 class ProviderFileRefused(Exception):
@@ -965,6 +989,18 @@ def received_key(msg: EmailMessage) -> datetime:
 class BaseEmailProvider(ABC):
     """Abstract email provider interface."""
 
+    #: The moment of ``time.monotonic()`` when the caller of a send stops to
+    #: wait, or None for no such moment (task 7265). The send route sets it. A
+    #: send that starts later goes out after the member read a failure, and the
+    #: member then sends it again.
+    send_by: float | None = None
+
+    def send_time_left(self, most: float) -> float:
+        """The seconds that this send may still take, *most* at most."""
+        if self.send_by is None:
+            return most
+        return min(most, self.send_by - time.monotonic())
+
     #: True when ``import_batches`` reads every folder of the sweep, so its
     #: messages are a full snapshot of each folder back to the floor. The
     #: deep sync of a member act then reconciles deletions from it (EM-T6b).
@@ -1020,6 +1056,31 @@ class BaseEmailProvider(ABC):
     #: that clamps its floor again sets it, such as IMAP. The end of an import
     #: writes the later of the two (``scheduler._run_import``).
     import_floor: datetime | None = None
+
+    #: True when :meth:`import_batches` reads all mail in one list, whatever
+    #: the folder. Only Gmail does (WS-17 EM-T6h).
+    import_reads_all: bool = False
+
+    #: The stored folder names, in lower case, that the last :meth:`import_batches` found mail
+    #: in, once it gave its first batch (WS-17 EM-T6h). A Hard resync deletes
+    #: the mail of these folders only. So a folder that did not open, that was
+    #: empty, or whose name two folders share stays out. A provider with
+    #: ``import_reads_all`` leaves it empty.
+    import_folders: frozenset[str] = frozenset()
+
+    #: The mailbox that the last :meth:`import_batches` read for each name of
+    #: ``import_folders``, when the stored id of a mail names its mailbox. Only
+    #: IMAP does (``<mailbox>:<uid>``, task 4100). A server can have two Sent
+    #: folders over time, and both are ``sent`` here. So a Hard resync deletes
+    #: a mail only when its id names the mailbox that is read now.
+    import_mailboxes: dict[str, str] | None = None
+
+    #: True for the import of a Hard resync (WS-17 EM-T6h). That act deleted
+    #: the mail, so :meth:`import_batches` raises where another import skips a
+    #: folder or a mail that a later cycle can still read. The scheduler sets
+    #: it from ``_waits_for_folders``, and ``hard_resync`` sets it for the
+    #: first batch, before the delete.
+    import_waits_for_all: bool = False
 
     #: False when :meth:`estimate_window` gives a rough count, so the step
     #: says "about" (WS-17 EM-S7, §14.4.5 item 3). The estimate route reads it

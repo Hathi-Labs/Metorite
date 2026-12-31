@@ -43,7 +43,11 @@ from acb_skills.attachment_text import (
     text_state,
     unsupported_sentence,
 )
-from acb_skills.attachment_tools import parse_bounded, parse_large_bounded
+from acb_skills.attachment_tools import (
+    LARGE_READS,
+    parse_bounded,
+    parse_large_bounded,
+)
 from email_ingestion.providers.base import ProviderFileRefused, ProviderSignInUnchecked
 from fastapi import Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -1177,9 +1181,6 @@ def large_read_on(org: object) -> bool:
         return False
 
 
-#: The large reads that run at one time in the gateway. Each one has a file of
-#: up to 100 MB on disk and a child of up to 1 GB.
-LARGE_READ_SLOTS = 1
 #: The seconds of a large read, from the start of the route (review round 1).
 #: ``read_email_attachment`` waits 60 s for the route. The hold wait, the slot
 #: wait, the download and the parse all come out of this budget. The parse
@@ -1196,9 +1197,9 @@ LARGE_FETCH_TIMEOUT_S = 25.0
 #: ``attachment_tools._WAIT_MARGIN``: the await of a parse ends this much after
 #: the deadline of its child.
 _LARGE_PARSE_MARGIN_S = 2.0
-#: A thread semaphore and not one of asyncio: the parse worker thread gives
-#: the slot back when its child ends.
-_LARGE_READS = threading.BoundedSemaphore(LARGE_READ_SLOTS)
+#: The ONE gate of a large read in the process (``attachment_tools.LARGE_READS``,
+#: :data:`LARGE_READ_SLOTS` slots). A large chat file takes it too (task 7362).
+_LARGE_READS = LARGE_READS
 _LARGE_POLL_S = 0.1
 
 
@@ -1667,9 +1668,15 @@ def _parsed_answer(
 
 
 #: The most files, and the most bytes, that one draft or send takes by
-#: reference (task 5785). The bytes are the cap of the Attach button.
+#: reference (task 5785). The bytes are the cap of the Attach button, which is
+#: ``FILES_MAX_BYTES`` in ``draftAutosave.ts`` (task 7265). Fence:
+#: ``test_a_pasted_file_has_the_limit_of_the_attach_button``.
 MAX_REFERENCED_FILES = 20
-MAX_REFERENCED_BYTES = 7_500_000
+MAX_REFERENCED_BYTES = 18_000_000
+REFERENCED_TOO_LARGE = (
+    f"The files are too large. Files can be {MAX_REFERENCED_BYTES // 1_000_000} MB "
+    "in all, at most."
+)
 
 
 #: The path prefix of a pasted reference to a mail attachment. A reference
@@ -1692,7 +1699,7 @@ def split_email_attachment_refs(artifacts: Any) -> tuple[list[str], list[Any]]:
 
 
 async def owned_attachment_files(
-    user: UserContext, attachment_ids: list[str] | None,
+    user: UserContext, attachment_ids: list[str] | None, *, held: int = 0,
 ) -> list[dict[str, Any]]:
     """The files of mail attachments that the member named by id, as the
     ``[{filename, mime_type, content}]`` of a send (task 5785, copy and paste).
@@ -1703,7 +1710,8 @@ async def owned_attachment_files(
     :func:`mailbox_predicate` at read level (the member's mailboxes, and the
     grants of a shared one), and the organization of the session. An id that the
     member may not read, or that does not exist, is 404 with one sentence, and
-    nothing is sent. The caps of the Attach button apply to the whole set.
+    nothing is sent. The caps of the Attach button apply to the whole set, and
+    ``held`` is the bytes of the files that the member picked for this mail.
 
     ⚠️ Call it with NO session open (EM-T4a-4). Each file gets one short session
     of its own, and that session closes before the provider call.
@@ -1716,7 +1724,7 @@ async def owned_attachment_files(
     if len(ids) > MAX_REFERENCED_FILES:
         raise HTTPException(status_code=422, detail="Too many files are named in one mail.")
     out: list[dict[str, Any]] = []
-    total = 0
+    total = held
     for aid in ids:
         if _canonical_uuid(aid) is None:
             # Not an id at all. Answer like a missing one, not with a 500.
@@ -1724,10 +1732,15 @@ async def owned_attachment_files(
                 status_code=404,
                 detail="Attachment not found. Remove the pasted file and copy it again.",
             )
-        async with _tenant_session() as db:
-            got = await _fetch_owned_attachment(
-                db, aid, user, max_bytes=MAX_REFERENCED_BYTES)
-        got = await read_pending(got)
+        try:
+            async with _tenant_session() as db:
+                got = await _fetch_owned_attachment(
+                    db, aid, user, max_bytes=MAX_REFERENCED_BYTES)
+            got = await read_pending(got)
+        except HTTPException as exc:
+            if exc.status_code != 413:
+                raise
+            raise HTTPException(status_code=413, detail=REFERENCED_TOO_LARGE) from None
         if not got.content:
             raise HTTPException(
                 status_code=422,
@@ -1735,7 +1748,7 @@ async def owned_attachment_files(
             )
         total += len(got.content)
         if total > MAX_REFERENCED_BYTES:
-            raise HTTPException(status_code=413, detail=_too_large(MAX_REFERENCED_BYTES))
+            raise HTTPException(status_code=413, detail=REFERENCED_TOO_LARGE)
         out.append({
             "filename": str(got.row.filename or "file"),
             "mime_type": str(got.row.mime_type or "application/octet-stream"),

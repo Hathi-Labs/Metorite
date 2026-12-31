@@ -79,6 +79,9 @@ _NO_WORKSPACE = ("Metorite cannot open this workspace from WhatsApp yet. "
                  "Use the web app.")
 _FAILED = "Metorite could not answer just now. Try again in a few minutes."
 
+#: A hang guard, never a budget (task 7318). A run here takes about a second.
+_HANG_S = 120.0
+
 
 def _migration() -> Path:
     """The WAC-3 migration, found by CONTENT and never by number (R1)."""
@@ -94,7 +97,14 @@ def _migration() -> Path:
 @pytest.fixture(scope="module")
 def granted(promoted):  # noqa: F811
     """The functions go to ``acb_app`` only. The rehearsal role has a
-    suite-private name, so it gets the same grants here, as the superuser."""
+    suite-private name, so it gets the same grants here, as the superuser.
+
+    Task 7318: a bot run imports the CRM package late, and that takes 9 seconds
+    or more in a process that has not loaded it. The gateway loads it at its
+    start (``gateway.main``), so this suite loads it before any timed run."""
+    import gateway.routes.crm.text_asks
+    import gateway.routes.whatsapp.transport.connect  # noqa: F401
+
     with promoted.admin_engine.begin() as c:
         for fn in _FUNCTIONS:
             c.execute(text(f"GRANT EXECUTE ON FUNCTION {fn} TO {_APP_ROLE}"))
@@ -307,14 +317,14 @@ async def _webhook(ns, *posts: tuple[dict[str, Any], ...], together: bool = Fals
                 out = await asyncio.gather(*(_post(client, *c) for c in posts))
             else:
                 out = [await _post(client, *c) for c in posts]
-            await asyncio.wait_for(ns.bot_run.wait_for_runs(), timeout=20)
+            await asyncio.wait_for(ns.bot_run.wait_for_runs(), timeout=_HANG_S)
     return out
 
 
 async def _in_scope(ns, coro_fn):
     async with tenant_engine_scope(ns.p.app_url.render_as_string(hide_password=False)):
         result = await coro_fn()
-        await asyncio.wait_for(ns.bot_run.wait_for_runs(), timeout=20)
+        await asyncio.wait_for(ns.bot_run.wait_for_runs(), timeout=_HANG_S)
         return result
 
 

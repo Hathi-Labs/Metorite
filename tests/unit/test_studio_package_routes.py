@@ -98,6 +98,9 @@ class _DB:
         self.world = world
         self.org = org
 
+    async def execute(self, stmt: Any, _params: Any = None) -> None:
+        assert str(stmt) == store._WRITE_BOUNDS_SQL, "a write reached the fake session"
+
     def mine(self, member: str, pid: str) -> dict[str, Any] | None:
         row = self.world.packages.get(pid)
         if row and row["org"] == self.org and row["owner"] == member.strip().lower():

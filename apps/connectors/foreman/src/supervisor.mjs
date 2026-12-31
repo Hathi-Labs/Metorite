@@ -83,7 +83,7 @@ function emitWrite(text) {
   written += buf.length;
 }
 
-const res = { sessionId: validSessionId(spec.session) ? spec.session : null, text: '', error: null, limit: null, question: null, done: false };
+const res = { sessionId: validSessionId(spec.session) ? spec.session : null, text: '', error: null, limit: null, limitReset: null, question: null, done: false };
 let midChunk = false;
 let wrongMode = false;
 /** @param {import('./adapters.mjs').Event} ev */
@@ -93,6 +93,7 @@ function onEvent(ev) {
   if (wrongMode) return;
   if (validSessionId(ev.sessionId)) res.sessionId = ev.sessionId;
   if (ev.limit) res.limit = ev.limit;
+  if (ev.limitReset) res.limitReset = ev.limitReset; // the last line that names one wins
   if (ev.question) { res.question = ev.question; emit(`\n[question] ${ev.question}\n`); }
   if (ev.error) { res.error = ev.error; emit(`\n[error] ${ev.error}\n`); }
   if (ev.text) {
@@ -153,7 +154,7 @@ function finish(code, spawnError) {
   }
   // Each part has its own retry. A failed result.json does not stop job.json.
   if (current()) {
-    retry(() => { hook('result'); writeJson(resultFile, { status, exitCode: code, text: res.text, sessionId: res.sessionId, error, limit: res.limit, question: res.question }); });
+    retry(() => { hook('result'); writeJson(resultFile, { status, exitCode: code, text: res.text, sessionId: res.sessionId, error, limit: res.limit, limitReset: res.limitReset, question: res.question }); });
   }
   retry(() => { hook('job'); update({ status, endedAt: new Date().toISOString(), exitCode: code, sessionId: res.sessionId }); });
   process.exit(0);

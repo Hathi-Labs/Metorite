@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { HOST, PORT, refusal, url } from './guard.mjs';
 import { loadAddons } from './addons.mjs';
 import { screenState } from './state.mjs';
+import { trayOf } from './tray.mjs';
 import { maskDeep } from './words.mjs';
 import { createFeed, defaultMapReader } from './machines.mjs';
 import { connectionInfo } from '../connection.mjs';
@@ -18,6 +19,11 @@ import { homeDir, readJson, writeJson } from '../store.mjs';
 
 /** The file that only this person reads: the pid and the secret of the running screen. */
 export const screenFile = () => path.join(homeDir(), 'screen.json');
+/** A command stopped the screen. The app then starts no new one for a while, because an update can be at work. */
+const restFile = () => path.join(homeDir(), 'screen-stopped.json');
+const REST_MS = 5 * 60000;
+export const restScreen = () => { try { writeJson(restFile(), { at: Date.now() }); } catch { /* disk */ } };
+export const screenRests = (now = Date.now()) => { const f = readJson(restFile(), null); return Boolean(f && Number.isFinite(f.at) && f.at <= now && now - f.at < REST_MS); };
 const COOKIE = 'foreman_screen';
 const cookieOf = (req) => { const m = new RegExp(`(?:^|;\\s*)${COOKIE}=([A-Za-z0-9_-]{20,64})`).exec(String(req.headers.cookie || '')); return m ? m[1] : null; };
 const same = (a, b) => { const x = Buffer.from(String(a)); const y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
@@ -101,10 +107,12 @@ export async function startScreen(o = {}) {
         return send(res, 403, 'text/plain; charset=utf-8', 'Open the screen with: foreman open');
       }
       if (method === 'GET' && FILES[u.pathname]) return send(res, 200, FILES[u.pathname][1], web(FILES[u.pathname][0]));
-      if (method === 'GET' && u.pathname === '/api/state') {
-        const st = await screenState(addons);
+      if (method === 'GET' && (u.pathname === '/api/state' || u.pathname === '/api/tray')) {
+        const quiet = u.pathname === '/api/tray';
+        const st = await screenState(addons, { quiet });
         const c = connectionInfo();
         const machines = feed.snapshot(c ? { machine: c.machine, email: c.email, stamp: c.stamp } : null, { account: st.account, maxRunning: st.maxRunning, running: st.running, noTask: st.noTask });
+        if (quiet) return sendJson(res, 200, maskDeep(trayOf({ ...st, machines })));
         // ONE pass masks each address in each string of the final object.
         return sendJson(res, 200, maskDeep({ ...st, machines, problems: loaded.problems }));
       }
@@ -126,42 +134,82 @@ export async function startScreen(o = {}) {
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(want, HOST, () => resolve(null)); });
   port = /** @type {any} */ (server.address()).port;
-  if (o.port === undefined) writeJson(screenFile(), { pid: process.pid, secret, port });
+  if (o.port === undefined) { writeJson(screenFile(), { pid: process.pid, secret, port }); try { fs.unlinkSync(restFile()); } catch { /* none */ } }
   const close = () => new Promise((r) => { try { if (o.port === undefined && readJson(screenFile(), {}).pid === process.pid) fs.unlinkSync(screenFile()); } catch { /* gone */ } server.close(() => r(undefined)); server.closeAllConnections?.(); });
   return { server, port, newCode, close };
 }
 
-/** Does a Foreman screen answer at this address? One loopback call, with a time limit. */
-export function screenAnswers(port = PORT) {
+// Each call has its own connection (`agent: false`). A busy screen closes a reused one, and that reads as "no screen".
+
+/** Does a Foreman screen answer at this address? One loopback call. Null when something is there and gives no answer in time. @returns {Promise<boolean|null>} */
+export function screenAnswers(port = PORT, ms = 1500) {
   return new Promise((resolve) => {
-    const r = http.get({ host: HOST, port, path: '/api/health', timeout: 1500, headers: { host: `${HOST}:${port}` } }, (res) => {
+    const r = http.get({ host: HOST, port, path: '/api/health', agent: false, timeout: ms, headers: { host: `${HOST}:${port}` } }, (res) => {
       let t = '';
       res.on('data', (d) => { if (t.length < 1024) t += d; });
       res.on('end', () => { try { resolve(JSON.parse(t).foreman === true); } catch { resolve(false); } });
     });
-    r.on('timeout', () => { r.destroy(); resolve(false); });
+    r.on('timeout', () => { resolve(null); r.destroy(); });
     r.on('error', () => resolve(false));
   });
 }
 
-/** The running screen of THIS person, from screen.json: the pid and the secret. Null when none runs or the file lies. */
-export async function ownScreen(port = PORT) {
+/** What screen.json says, when its pid lives. The pid can be another program: only an answer to the secret proves the screen. */
+export function savedScreen(port = PORT) {
   const f = readJson(screenFile(), null);
   if (!f || !Number.isInteger(f.pid) || f.pid <= 1 || typeof f.secret !== 'string' || f.port !== port) return null;
   try { process.kill(f.pid, 0); } catch (e) { if (!e || /** @type {any} */ (e).code !== 'EPERM') return null; }
-  return (await screenAnswers(port)) ? f : null;
+  return f;
 }
 
-/** Ask the own screen for a code that opens the page one time. */
-export function launchCode(f) {
+/** The running screen of THIS person: the pid and the secret. Null when none runs, when it is busy, or when the file lies. */
+export async function ownScreen(port = PORT) {
+  const f = savedScreen(port);
+  return f && (await screenAnswers(port)) ? f : null;
+}
+
+/** Ask the own screen for a code that opens the page one time. Null when it refuses, and undefined with no answer in time. */
+export function launchCode(f, ms = 3000) {
   return new Promise((resolve) => {
     const o = `http://${HOST}:${f.port}`;
-    const r = http.request({ host: HOST, port: f.port, path: '/api/launch', method: 'POST', timeout: 3000, headers: { host: `${HOST}:${f.port}`, origin: o, 'content-type': 'application/json', 'x-foreman-secret': f.secret, 'content-length': 0 } }, (res) => {
+    const r = http.request({ host: HOST, port: f.port, path: '/api/launch', agent: false, method: 'POST', timeout: ms, headers: { host: `${HOST}:${f.port}`, origin: o, 'content-type': 'application/json', 'x-foreman-secret': f.secret, 'content-length': 0 } }, (res) => {
       let t = ''; res.on('data', (d) => { if (t.length < 1024) t += d; });
       res.on('end', () => { try { const c = JSON.parse(t).code; resolve(typeof c === 'string' ? c : null); } catch { resolve(null); } });
     });
-    r.on('timeout', () => { r.destroy(); resolve(null); });
+    r.on('timeout', () => { resolve(undefined); r.destroy(); });
     r.on('error', () => resolve(null));
     r.end();
   });
+}
+
+/**
+ * One GET of the own screen, for `foreman follow`. Loopback only, and no redirect is followed.
+ * @param {string} path @param {Record<string,string>} headers @returns {Promise<{status:number,headers:http.IncomingHttpHeaders,text:string}|null>}
+ */
+function look(path, headers, ms) {
+  return new Promise((resolve) => {
+    const r = http.get({ host: HOST, port: PORT, path, agent: false, timeout: ms, headers: { host: `${HOST}:${PORT}`, ...headers } }, (res) => {
+      let t = '';
+      res.on('data', (d) => { if (t.length < MAX_BODY) t += d; });
+      res.on('end', () => resolve({ status: res.statusCode || 0, headers: res.headers, text: t }));
+      res.on('error', () => resolve(null));
+    });
+    r.on('timeout', () => { resolve(null); r.destroy(); });
+    r.on('error', () => resolve(null));
+  });
+}
+
+/** Use a one-time code. Returns the cookie of the visit, or null. @param {string} code */
+export async function visit(code) {
+  const r = await look(`/?c=${encodeURIComponent(code)}`, {}, 5000);
+  const c = r && r.status === 302 ? String(r.headers['set-cookie'] || '').split(';')[0] : '';
+  return c.startsWith(`${COOKIE}=`) ? c : null;
+}
+
+/** What the tray shows. Null with no answer. The account check of Claude Code can take 15 seconds. @param {string} cookie */
+export async function readTray(cookie) {
+  const r = await look('/api/tray', { cookie }, 25000);
+  if (!r) return null;
+  let json = null; try { json = JSON.parse(r.text); } catch { /* a refusal is plain text */ }
+  return { status: r.status, json };
 }

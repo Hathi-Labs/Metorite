@@ -1626,7 +1626,8 @@ class TestTheWaitRefGrantsNothing:
         """L34. Each statement that sets ``waiting_on`` to NULL sets the two
         holder columns to NULL in the same assignment. ``_move_run`` binds
         them from the checked holder only while the wait is set."""
-        for sql in (agent_runs._END_CHILDREN_SQL, agent_runs._STOP_CHILD_SQL):
+        for sql in (agent_runs._END_CHILDREN_SQL, agent_runs._STOP_CHILD_SQL,
+                    agent_runs._TAKE_SEAT_RUN_SQL):
             assert "waiting_on = NULL" in sql, sql
             assert "waiting_ref_kind = NULL, waiting_ref_target = NULL" in sql, sql
         assert "waiting_ref_kind = NULL, waiting_ref_target = NULL" in (
@@ -1643,7 +1644,8 @@ class TestTheWaitRefGrantsNothing:
             if _REF.search(joined):
                 namers.append(getattr(node, "name", None) or node.targets[0].id)
         assert sorted(namers) == ["_END_CHILDREN_SQL", "_RESTORE_WAIT_SQL",
-                                  "_STOP_CHILD_SQL", "_move_run"], namers
+                                  "_STOP_CHILD_SQL", "_TAKE_SEAT_RUN_SQL",
+                                  "_move_run"], namers
 
     def test_the_session_key_never_meets_the_holder(self) -> None:
         files = [_EDGE / "mcp.py", _EDGE / "bearer.py", _EDGE / "gateway_client.py",

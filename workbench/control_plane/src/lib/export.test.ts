@@ -60,6 +60,12 @@ describe("filenameFromDisposition", () => {
     ).toBe("export.csv");
   });
 
+  it("takes the UTF-8 name before the plain one, and lives with a broken one", () => {
+    const wide = (name: string) => `attachment; filename="Quote ____ 1.pdf"; filename*=UTF-8''${name}`;
+    expect(filenameFromDisposition(wide("Quote%20%E0%A4%86%E0%A4%B6%E0%A4%BE%201.pdf"), "x.pdf")).toBe("Quote आशा 1.pdf");
+    expect(filenameFromDisposition(wide("%E0%A4%A"), "x.pdf")).toBe("Quote ____ 1.pdf");
+  });
+
   it("falls back rather than downloading a file called null", () => {
     expect(filenameFromDisposition(null, "crm-leads.csv")).toBe("crm-leads.csv");
     expect(filenameFromDisposition("attachment", "crm-leads.csv")).toBe(

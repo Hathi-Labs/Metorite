@@ -103,8 +103,9 @@ def test_a_broken_runner_on_main_leaves_a_line(box):
     late = [old.strftime("%Y-%m-%dT%H:%M:%SZ"), "2999-01-01T00:00:00Z", "reaper"]
     with (box.STATE / "runs.tsv").open("a", encoding="utf-8") as f:  # it started before, and it ends after this start
         f.write("\t".join([*late, "real", "ok", "a"]) + "\n")
+        f.write("\t".join(["2999-01-01T00:00:00Z"] * 2 + ["reaper", "dry", "ok", "a"]) + "\n")  # a dry run by hand
     assert box.main(["run", "reaper"]) == 1
-    assert [(r[2], r[4].split(":")[0]) for r in box.runs()][2:] == [("reaper", "exit 1")]
+    assert [(r[2], r[4].split(":")[0]) for r in box.runs()][3:] == [("reaper", "exit 1")]
 
 
 def test_one_copy_of_a_job_runs_at_a_time(box, monkeypatch):
@@ -204,6 +205,36 @@ def test_enable_needs_a_good_dry_run_first(box, monkeypatch):
     box.record(box.utc(), "reaper", "dry", "ok", "")
     assert box.main(["enable", "reaper"]) == 0
     assert calls == [("enable", "--now", "metorite-maint-reaper.timer")]
+
+
+def test_a_run_can_name_its_repo(box, monkeypatch, tmp_path):
+    """The command of a Windows task names it, because a task has no variable of a shell."""
+    seen = []
+    monkeypatch.setattr(box, "boot", lambda job, dry: seen.append((job, dry, box.REPO, box.child_env()["METORITE_REPO"])) or 0)
+    was = box.REPO
+    assert box.main(["run", "sweep", "--dry"]) == 0
+    assert box.main(["run", "sweep", "--repo", str(tmp_path)]) == 0
+    assert seen == [("sweep", True, was, str(was)), ("sweep", False, tmp_path, str(tmp_path))]
+
+
+def test_windows_has_two_jobs_and_reads_its_scheduled_task(box, monkeypatch, capsys):
+    monkeypatch.setattr(box, "WINDOWS", True)
+    assert set(box.jobs()) == {"sweep", "stalled"}
+    answer = [0, b""]
+    monkeypatch.setattr(box.subprocess, "run", lambda argv, **kw: box.subprocess.CompletedProcess(argv, *answer))
+    on = "<Task><Settings><Enabled>{}</Enabled></Settings></Task>"
+    for text, want in ((on.format("true"), True), (on.format("false"), False), ("<Task/>", True)):
+        for coding in ("utf-8", "utf-16"):  # schtasks writes one or the other
+            answer[1] = text.encode(coding)
+            assert box.is_on("sweep") is want
+    answer[0] = 1
+    assert not box.is_on("sweep")
+    for args in (["install"], ["enable", "sweep"], ["disable", "sweep"]):
+        assert box.main(args) == 2
+    assert box.main(["ready", "sweep"]) == 2
+    box.record(box.utc(), "sweep", "dry", "ok", "")
+    assert box.main(["ready", "sweep"]) == 0
+    assert "laptop_maint.ps1" in capsys.readouterr().err
 
 
 def test_install_takes_all_files_from_origin_main_or_none(box, monkeypatch):

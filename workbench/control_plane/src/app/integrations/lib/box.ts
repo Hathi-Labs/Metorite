@@ -421,9 +421,12 @@ export function isBox(row: Pick<AgentConnection, "credential">): boolean {
   return row.credential === "box";
 }
 
-/** `Last used` for a box. An OAuth row stamps a token refresh only. */
-export function lastUsedLabel(row: Pick<AgentConnection, "credential">): string {
-  return isBox(row) ? "Last used" : "Last token refresh";
+/**
+ * The label of the last use, in plain words (task 7328). An editor sign-in is
+ * stamped when it renews its access, about once an hour while it works.
+ */
+export function lastUsedLabel(): string {
+  return "Last used";
 }
 
 export type ExpiryColor = "amber" | "red" | null;

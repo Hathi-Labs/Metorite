@@ -541,6 +541,17 @@ async def test_the_read_opens_the_standup_switch_for_a_listed_org_only(
 # ── SH-12a: one item of `setup` at a time ──────────────────────────────────
 
 
+def _web_push_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Web push serves and the assistant profile is on, so `phone_push` and
+    `know_me` are in the list (tasks 7135 and 7399)."""
+    from gateway.push import flags
+
+    monkeypatch.setattr(flags, "enabled", lambda: True)
+    monkeypatch.setattr(flags, "public_key", lambda: "key")
+    monkeypatch.setattr(flags, "subject", lambda: "mailto:ops@push.test")
+    monkeypatch.setattr("acb_common.assistant_profile.enabled_for", lambda org: True)
+
+
 def _ahead(days: int) -> str:
     return (datetime.now(UTC) + timedelta(days=days)).replace(microsecond=0).isoformat()
 
@@ -694,11 +705,14 @@ async def test_a_change_makes_the_row_with_the_seed_and_stays_in_its_tenant(db) 
     assert tuple(hours) == (10, 16)
 
 
-async def test_setup_status_reads_the_snooze_and_a_wake_reaches_each_spelling(db) -> None:
+async def test_setup_status_reads_the_snooze_and_a_wake_reaches_each_spelling(
+    db, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A snoozed step stays ``open`` and holds ``snoozed_until``. A past snooze
     is none. A wake clears every spelling of the address, in its tenant only."""
     from gateway.setup_status import setup_status
 
+    _web_push_on(monkeypatch)
     low = _address()
     mixed = low.replace("prefs.", "Prefs.")
     db.made.extend([low, mixed])
@@ -791,11 +805,14 @@ async def test_writes_from_two_spellings_do_not_deadlock(db) -> None:
         assert stored == {"setup": {"skipped": {}}, "hide_push_details": True}
 
 
-async def test_the_newest_snooze_wins_over_the_spellings(db) -> None:
+async def test_the_newest_snooze_wins_over_the_spellings(
+    db, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Two stored spellings: the read takes the latest end. A new snooze then
     replaces both, also when it is shorter. A done step shows no snooze."""
     from gateway import setup_status
 
+    _web_push_on(monkeypatch)
     low = _address()
     mixed = low.replace("prefs.", "Prefs.")
     db.made.extend([low, mixed])

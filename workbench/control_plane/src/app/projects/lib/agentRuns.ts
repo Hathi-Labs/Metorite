@@ -244,6 +244,10 @@ export interface AgentRun {
    * `lease_expired`.
    */
   holder_free?: boolean;
+  /** FORGE-4c-3. May the reader end this start? Only a person's read of one `created` run has it. */
+  may_end?: boolean;
+  /** Task 7383. An agent took this start, and it wrote nothing yet. On the same read as `may_end`. */
+  agent_has_it?: boolean;
   status: AgentRunStatus;
   /** The derived state (`AGENT_RUN_STATE_SQL`). A closed run reads its status. */
   state?: AgentRunState | null;
@@ -516,6 +520,9 @@ export function mergeRun(held: AgentRun, fresh: AgentRun): AgentRun {
   if (!("steer_unread" in fresh)) delete next.steer_unread;
   // FORGE-STEER: the same for the two keys of a flag that can go off.
   if (!("reach" in fresh)) delete next.reach;
+  // FORGE-4c-3: only the read of a start has it, so an old answer never stays.
+  if (!("may_end" in fresh)) delete next.may_end;
+  if (!("agent_has_it" in fresh)) delete next.agent_has_it;
   if (!("steers" in fresh)) delete next.steers;
   return next;
 }

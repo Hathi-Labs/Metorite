@@ -40,6 +40,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common.studio_limits import ERROR_CODES, LIMITS
+from acb_skills import studio_child
 from fastapi import HTTPException
 from gateway.routes.studio import packages as routes
 from gateway.studio import code_right
@@ -218,9 +219,9 @@ def test_the_path_rule_names_no_path_and_no_text() -> None:
 # ── The limits (acceptance 4) ──────────────────────────────────────────────
 
 
-def test_a_draft_over_100_files_is_refused(gate: dict[str, Any]) -> None:
+def test_a_draft_over_2000_files_is_refused(gate: dict[str, Any]) -> None:
     most = LIMITS["browser"]["source_files"]
-    assert most == 100
+    assert most == 2000
     db = FakeDB()
     with pytest.raises(store.FilesLimitExceeded) as exc:
         _save(db, {f"f{i}.ts": "x" for i in range(most + 1)})
@@ -237,9 +238,11 @@ def _files_of_size(size: int) -> dict[str, str]:
     return files
 
 
-def test_a_draft_over_256_kib_is_refused(gate: dict[str, Any]) -> None:
+def test_a_draft_over_5_mib_is_refused(gate: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    # The size is of the check here. ``test_studio_child.py`` holds the child (STU-ISO-1).
+    monkeypatch.setattr(studio_child, "CHILD_AT", 1 << 40)
     limit = store.MAX_FILES_BYTES
-    assert limit == LIMITS["browser"]["source_bytes"] == 262144
+    assert limit == LIMITS["browser"]["source_bytes"] == 5242880
     db = FakeDB()
     with pytest.raises(store.FilesLimitExceeded):
         _save(db, _files_of_size(limit + 1))

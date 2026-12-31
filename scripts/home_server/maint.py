@@ -14,13 +14,15 @@ runs a file of the checkout. One run does this:
    ``exit <n>``, ``error: <why>``, ``timeout``, ``freeze``, ``busy`` or ``no code: <why>``. The
    ``stalled`` report reads this file, so a job that did not run shows on the board.
 
-    maint.py run <job> [--dry]   one run. --dry lists, and changes nothing
+    maint.py run <job> [--dry] [--repo <path>]   one run. --dry lists, and changes nothing
     maint.py install             copy this file and the units from origin/main. Starts nothing
     maint.py enable <job>        start the timer of a job, after a dry run of it on this machine
     maint.py disable <job>       stop the timer
+    maint.py ready <job>         exit 0 when a dry run of it was good on this machine
     maint.py status              the last run of each job
 
 ``<state>`` is ``~/.local/state/metorite/maint``. The repo is ``METORITE_REPO``, or ``~/Metorite``.
+On Windows, ``laptop_maint.ps1`` does the install, and it has the sweep and the stalled report only.
 Standard library only. Fence: tests/unit/test_maint.py.
 """
 
@@ -47,6 +49,7 @@ LIB = HOME / ".local" / "lib" / "metorite"
 UNITS = HOME / ".config" / "systemd" / "user"
 UNIT_DIR = "scripts/home_server/systemd"
 SERVICE = "metorite-maint@.service"
+WINDOWS = os.name == "nt"
 RUNS_KEEP = 3000
 CODE_KEEP_S = 3 * 86400
 #: The repo of the home box is on a slow disk, with about 300 worktrees.
@@ -71,7 +74,16 @@ JOBS = {
                   ("reaper.py", "--repo", str(REPO), "--no-worktrees", "--dry-run"), 900, 0.5),
     # Never --include-closed: only the owner decides on a PR that closed with no merge.
     "sweep": Job(("sweep.py", "--mine", "--apply"), ("sweep.py", "--mine"), 2 * 3600, 24, no_freeze=True),
+    # Ended session records and left test volumes. leftovers.py holds the keep rules.
+    "leftovers": Job(("home_server/leftovers.py", "--apply"), ("home_server/leftovers.py",), 2 * 3600, 24),
+    # A report only. It writes one comment, and it deletes nothing.
+    "stalled": Job(("home_server/stalled.py",), ("home_server/stalled.py", "--dry"), 9000, 24),
 }
+
+
+def jobs() -> dict[str, Job]:
+    """The jobs that this machine can have. The reaper reads /proc, and `leftovers` is for a box."""
+    return {j: JOBS[j] for j in ("sweep", "stalled")} if WINDOWS else JOBS
 
 
 def utc() -> dt.datetime:
@@ -169,7 +181,8 @@ def boot(job: str, dry: bool) -> int:
     os.utime(code)
     drop_old_code(sha)
     argv = [sys.executable, str(code / "scripts" / "home_server" / "maint.py"), "job", job, "--sha", sha]
-    code_no = subprocess.run(argv + (["--dry"] if dry else []), stdin=subprocess.DEVNULL).returncode
+    # child_env: the runner prints the output of the job, and a Windows console has no UTF-8 of its own.
+    code_no = subprocess.run(argv + (["--dry"] if dry else []), stdin=subprocess.DEVNULL, env=child_env()).returncode
     began = start.strftime("%Y-%m-%dT%H:%M:%SZ")
     if code_no and not any(r[2] == job and r[3] == mode and r[0] >= began for r in runs()):
         # The copy stopped before its own line, such as an error at its import.
@@ -239,6 +252,8 @@ def freezes(scripts: Path, limit_s: int) -> bool:
 
 def child_env() -> dict[str, str]:
     env = {**os.environ, "METORITE_GIT_TIMEOUT": str(GIT_TIMEOUT_S), "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1",
+           # The copy of this file that starts the job reads the repo of this run (`run --repo`).
+           "METORITE_REPO": str(REPO),
            # A background git must not wait for a password.
            "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"}
     env.pop("PREMERGE_FREEZE_OK", None)
@@ -295,6 +310,18 @@ def timer(job: str) -> str:
     return f"metorite-maint-{job}.timer"
 
 
+def is_on(job: str) -> bool:
+    """Is the timer of this job on? A machine with no systemd says no."""
+    if WINDOWS:  # the XML has the same words in each language of Windows
+        r = subprocess.run(["schtasks", "/Query", "/XML", "/TN", f"\\Metorite maint {job}"], capture_output=True)
+        return r.returncode == 0 and b"<Enabled>false</Enabled>" not in r.stdout.replace(b"\0", b"")
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-enabled", "-q", timer(job)], capture_output=True)
+    except OSError:
+        return False
+    return r.returncode == 0
+
+
 def systemctl(*args: str) -> int:
     return subprocess.run(["systemctl", "--user", *args]).returncode
 
@@ -320,17 +347,21 @@ def install() -> int:
     return systemctl("daemon-reload")
 
 
-def enable(job: str) -> int:
+def ready(job: str) -> int:
     """The first run of a job on a machine is a dry run that a person reads (task 7194)."""
     if not any(r[2] == job and r[3] == "dry" and r[4] == "ok" for r in runs()):
         print(f"maint: first run `maint.py run {job} --dry`, and read its list.", file=sys.stderr)
         return 2
-    return systemctl("enable", "--now", timer(job))
+    return 0
+
+
+def enable(job: str) -> int:
+    return ready(job) or systemctl("enable", "--now", timer(job))
 
 
 def status() -> int:
     last = {r[2]: r for r in runs() if r[3] == "real"}
-    for job in JOBS:
+    for job in jobs():
         r = last.get(job)
         print(f"{job}\t{r[1]}\t{r[4]}\t{r[5]}" if r else f"{job}\tnever")
     return 0
@@ -339,10 +370,12 @@ def status() -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for cmd in ("run", "job", "enable", "disable"):
+    for cmd in ("run", "job", "enable", "disable", "ready"):
         p = sub.add_parser(cmd)
         # An old install can start a job that only the new code knows, so `run` takes each name.
         p.add_argument("job", **({} if cmd == "run" else {"choices": sorted(JOBS)}))
+        if cmd == "run":  # a Windows scheduled task has no METORITE_REPO of a shell, so its command names the repo
+            p.add_argument("--repo", default="")
         if cmd in ("run", "job"):
             p.add_argument("--dry", action="store_true")
         if cmd == "job":
@@ -351,9 +384,17 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("status")
     a = ap.parse_args(argv)
     if a.cmd == "run":
+        if a.repo:
+            global REPO
+            REPO = Path(a.repo)
         return boot(a.job, a.dry)
     if a.cmd == "job":
         return run_job(a.job, a.dry, a.sha)
+    if a.cmd == "ready":
+        return ready(a.job)
+    if WINDOWS and a.cmd in ("install", "enable", "disable"):
+        print("maint: on Windows, use scripts/home_server/laptop_maint.ps1.", file=sys.stderr)
+        return 2
     if a.cmd == "enable":
         return enable(a.job)
     if a.cmd == "disable":

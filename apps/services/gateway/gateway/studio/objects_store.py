@@ -2459,7 +2459,7 @@ async def list_objects(db: Any, package_id: str) -> list[StudioObject]:
     rows = (await db.execute(text(_LIST_OBJECTS_SQL), {"pid": pid})).all()
     if not rows:
         return []
-    return _with_fields(rows, (await db.execute(text(_LIST_FIELDS_SQL), {"pid": pid})).all())
+    return await _with_fields(rows, (await db.execute(text(_LIST_FIELDS_SQL), {"pid": pid})).all())
 
 
 async def list_objects_of(db: Any, package_ids: Collection[str]) -> dict[str, list[StudioObject]]:
@@ -2473,16 +2473,23 @@ async def list_objects_of(db: Any, package_ids: Collection[str]) -> dict[str, li
     if not rows:
         return {}
     out: dict[str, list[StudioObject]] = {}
-    for obj in _with_fields(
+    for obj in await _with_fields(
             rows, (await db.execute(text(_LIST_FIELDS_OF_SQL), {"pids": pids})).all()):
         out.setdefault(obj.package_id, []).append(obj)
     return out
 
 
-def _with_fields(rows: Sequence[Any], found: Sequence[Any]) -> list[StudioObject]:
+#: STU-ISO-1. The fields that the store reads before it gives the event loop to the other
+#: requests. An app holds up to 3,000 fields, and one field takes about 0.08 ms.
+_FIELDS_A_TURN = 100
+
+
+async def _with_fields(rows: Sequence[Any], found: Sequence[Any]) -> list[StudioObject]:
     """The objects of *rows*, each with its fields of *found*, joined by the object id."""
     by_object: dict[str, list[FieldSpec]] = {}
-    for oid, key, kind, spec, hot in found:
+    for n, (oid, key, kind, spec, hot) in enumerate(found, 1):
+        if n % _FIELDS_A_TURN == 0:
+            await asyncio.sleep(0)
         by_object.setdefault(str(oid), []).append(
             stored_field(str(key), str(kind), _json(spec), bool(hot)))
     return [_object(r, by_object.get(str(r[0]), [])) for r in rows]
@@ -2926,6 +2933,7 @@ async def _plan_sync(db: Any, rows: Sequence[StudioObject], objects: Sequence[An
     items: list[_Item] = []
     by_name = {r.name: r for r in rows}
     for entry in objects:
+        await asyncio.sleep(0)  # an app holds 50 objects, and one takes 5 ms (STU-ISO-1)
         name = entry.get("name") if isinstance(entry, Mapping) else None
         stored = by_name.get(name) if isinstance(name, str) else None
         item = _read_entry(entry, problems, _held_of(stored))
@@ -4500,7 +4508,8 @@ async def record_places(db: Any, ids: Sequence[str]) -> list[RecordPlace]:
 CORE_LINK_BUDGET_S = 5.0
 _NO_ROW_BY_ROW_SQL = (
     "SELECT set_config('enable_nestloop', 'off', true), set_config('jit', 'off', true)")
-_CORE_LINK_TIMEOUT = "The apps hold too many records to move their links in time."
+_CORE_LINK_TIMEOUT = ("The apps hold too many records to move their links in time. Try again in "
+                      "a few minutes.")
 
 
 def _core_link_fields(target: str) -> str:
@@ -4552,6 +4561,7 @@ def _count_core_links_sql(target: str) -> str:
 def _move_core_links_sql(target: str) -> str:
     """The move, in one statement: the records, their hot rows and their history. With
     ``:only`` it changes at most ``n`` items of each named value, the last ones first.
+    ``later`` of these items came with a later merge, and they stay for its Undo.
     A value past the size of a record stays as it is.
 
     ⚠️ No step joins ``hit`` or ``rec`` to another one of these sets. Postgres has no
@@ -4560,7 +4570,7 @@ def _move_core_links_sql(target: str) -> str:
     return (
         f"WITH {_core_link_fields(target)}, "
         "w AS (SELECT * FROM jsonb_to_recordset(CAST(:only AS jsonb)) "
-        "AS w(o uuid, c text, r uuid, n int)), "
+        "AS w(o uuid, c text, r uuid, n int, later int)), "
         "hit AS (SELECT r.object_id, r.id, f.key, f.hot, r.data -> f.key AS was, x.now, x.n "
         f"{_CORE_LINK_ROWS}"
         "LEFT JOIN w ON w.o = r.object_id AND w.c = f.key AND w.r = r.id "
@@ -4569,7 +4579,8 @@ def _move_core_links_sql(target: str) -> str:
         "count(*) FILTER (WHERE z.moves) AS n FROM (SELECT y.i, y.moves, CASE WHEN y.moves "
         "THEN jsonb_build_object('id', CAST(:new AS text)) ELSE y.one END AS now FROM ("
         "SELECT x.one, x.i, x.hit AND (:every OR "
-        "count(*) FILTER (WHERE x.hit) OVER (ORDER BY x.i DESC) <= w.n) AS moves "
+        "count(*) FILTER (WHERE x.hit) OVER (ORDER BY x.i DESC) <= "
+        "LEAST(w.n, count(*) FILTER (WHERE x.hit) OVER () - w.later)) AS moves "
         f"FROM {_CORE_LINK_ITEMS} x) y) z) x "
         "WHERE NOT f.append_only AND x.n > 0 "
         "AND (:every OR w.r IS NOT NULL)), "
@@ -4634,20 +4645,24 @@ async def count_core_links(db: Any, target: str, ident: str) -> tuple[int, int]:
 
 async def move_core_links(db: Any, actor: str, target: str, old: str, new: str, *,
                           only: Sequence[Mapping[str, Any]] | None = None,
+                          later: Sequence[Mapping[str, Any]] = (),
                           ) -> list[dict[str, Any]]:
     """BRAIN-12a. Point each link to the CRM record *old* at *new*, in the bound org.
 
     It answers ``{"o": <object>, "c": <field key>, "ids": [<record>, ...]}`` for each
     field. A record is in ``ids`` once for each item that moved. *only* is such a list:
     the Undo gives it, and then no other link moves, and no more items than it names.
+    *later* is such a list too (BRAIN-12d): what the later merges into the same record moved.
+    That number of items stays, because their own Undo gives them back.
 
     A record of an append-only object stays. The history of each other record gets one
     row, with *actor*. It takes the org lock, as each write does, and the caller holds
     its CRM rows already. Raises :class:`StoreBusy`, and ``QueryError`` at
     :data:`CORE_LINK_BUDGET_S`, or at twice that time for an Undo."""
     who, sql = _actor(actor), _move_core_links_sql(_crm_target(target))
+    held = Counter((m["o"], m["c"], rid) for m in later for rid in m["ids"])
     wanted = None if only is None else json.dumps([
-        {"o": m["o"], "c": m["c"], "r": rid, "n": n}
+        {"o": m["o"], "c": m["c"], "r": rid, "n": n, "later": held[(m["o"], m["c"], rid)]}
         for m in only for rid, n in Counter(m["ids"]).items()])
     budget = CORE_LINK_BUDGET_S * (1 if only is None else 2)
     await _lock_org(db)
@@ -6324,6 +6339,8 @@ class _Batch:
         self.now: str | None = None
         #: The sources, the deadline and the count of the lookups (C19).
         self.lookups: _Lookups = _Lookups()
+        #: BRAIN-12d. The CRM record that a merge kept, by ``(target, id)`` of the one that went.
+        self.kept: Mapping[tuple[str, str], str] = {}
         #: STU-FILE Q9. The staged uploads that the batch claimed, and the
         #: uploads that it released, for the audit row of the door.
         self.files_claimed = 0
@@ -6527,6 +6544,110 @@ def _live_mark(batch: _Batch, step: Write) -> _Mark:
     if mark.after is None:
         raise RecordNotFound("An earlier write of this batch deleted this record.")
     return mark
+
+
+# --- a save that follows a CRM merge (BRAIN-12d) ---------------------------------
+#
+# A screen or a card that was open before a merge of two CRM records sends the id of the
+# record that is gone. `_find_kept` asks once for a batch, after the locks, which record
+# stayed. `_follow_merges` then puts it in each field, after the check of the form of the
+# values and before the access rules. The spec is `ai_studio_rows/BRAIN-12.md`.
+#
+# The store imports no route and names no table of the CRM, so `routes/crm/merge.py` gives
+# the read to :func:`set_core_follow` when Python imports it.
+
+
+@dataclass(frozen=True)
+class CoreFollow:
+    """What the CRM gives to the store: the targets that can merge, a test with no statement
+    that some org uses the follow, and the read. The read gets the session, the bound org and
+    ``(target, id)`` pairs. It answers the live record that stayed, for each pair that a
+    merge took away. It takes no lock."""
+
+    targets: frozenset[str]
+    on: Callable[[], bool]
+    read: Callable[[Any, str, Sequence[tuple[str, str]]],
+                   Awaitable[Mapping[tuple[str, str], str]]]
+
+
+_CORE_FOLLOW: CoreFollow | None = None
+
+
+def set_core_follow(follow: CoreFollow | None) -> None:
+    """Register the read of the CRM. ``routes/crm/merge.py`` is the one caller."""
+    global _CORE_FOLLOW
+    _CORE_FOLLOW = follow
+
+
+async def kept_core_records(db: Any, org: str, asked: Iterable[tuple[str, str]]
+                            ) -> dict[tuple[str, str], str]:
+    """BRAIN-12b. The live CRM record that stayed, for each ``(target, id)`` of *asked* that a
+    merge took away. For the names of the action door, which holds no lock of the store."""
+    follow = _CORE_FOLLOW
+    if follow is None:
+        return {}
+    pairs = sorted({(t, i) for t, i in asked if t in follow.targets and _plain_id(i)})
+    return dict(await follow.read(db, org, pairs)) if pairs else {}
+
+
+def _core_fields(held: _Held, targets: Collection[str]) -> list[tuple[FieldSpec, str]]:
+    """Each relation field of *held* that names a CRM kind of *targets*, with that kind."""
+    return [(f, to) for f in held.fields
+            if f.type == "relation" and f.lines is None and isinstance(f.to, str)
+            and (to := CORE_TARGET_ALIASES.get(f.to, f.to)) in targets]
+
+
+def _held_ids(field: FieldSpec, data: Mapping[str, Any] | None) -> set[str]:
+    return {relation_key(i) for i in _relation_ids(field, (data or {}).get(field.key))}
+
+
+async def _find_kept(db: Any, batch: _Batch) -> None:
+    """Step 3b (BRAIN-12d). Ask once for the new CRM ids of the batch. A batch with none,
+    and each batch while no org uses the follow, runs no statement."""
+    follow = _CORE_FOLLOW
+    if follow is None or not follow.on():
+        return
+    times = Counter((s.object_id, s.record_id) for s in batch.steps if s.record_id is not None)
+    wanted: dict[tuple[str, str], int] = {}
+    for index, step in enumerate(batch.steps):
+        if step.op == "delete" or not isinstance(step.data, Mapping):
+            continue
+        ident = (step.object_id, str(step.record_id))
+        # A record that two writes name can change in between, so each of its ids is asked.
+        mark = batch.marks.get(ident) if times[(step.object_id, step.record_id)] == 1 else None
+        for field, target in _core_fields(batch.objects[step.object_id], follow.targets):
+            new = _held_ids(field, step.data) - _held_ids(field, mark.before if mark else None)
+            for ident_ in new:
+                if _plain_id(ident_):
+                    wanted.setdefault((target, ident_), index)
+    if not wanted:
+        return
+    # A timeout names the first write that asked, not the last record that was locked.
+    batch.index = min(wanted.values())
+    deadline = _clock() + studio_query.TIMEOUT_MS / 1000
+    async with _time_limit(db, deadline, _RULE_TIMEOUT_MESSAGE) as timed:
+        org = (await timed.execute(text(_BOUND_ORG_SQL), {})).scalar_one()
+        batch.kept = await follow.read(timed, str(org), sorted(wanted))
+
+
+def _follow_merges(batch: _Batch, held: _Held, before: Mapping[str, Any] | None,
+                   data: dict[str, Any]) -> dict[str, Any]:
+    """*data* with the kept record in the place of each merged one that the field did not
+    hold in *before*. An id that it holds already stays, so an old link blocks no edit."""
+    if not batch.kept:
+        return data
+    out = dict(data)
+    for field, target in _core_fields(held, {t for t, _ in batch.kept}):
+        value, old = data.get(field.key), _held_ids(field, before)
+
+        def kept(item: Any, target: str = target, old: set[str] = old) -> Any:
+            ident = relation_key(item["id"]) if isinstance(item, Mapping) else ""
+            stays = None if ident in old else batch.kept.get((target, ident))
+            return item if stays is None else {**item, "id": stays}
+
+        if value is not None:
+            out[field.key] = [kept(v) for v in value] if isinstance(value, list) else kept(value)
+    return out
 
 
 # --- the lines (C13) ------------------------------------------------------------
@@ -7446,6 +7567,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
         # D22b-1: the author and the time of a note come from the session and the clock.
         data = await _fill_notes(db, batch, held, data)
         checked = one_of_each_file(plain, validate_record(plain, data), None)
+        checked = _follow_merges(batch, held, None, checked)
         # Fix round 3 (rule 2): the access rules come before each formula.
         _check_write(held, None, checked,
                      _sent(held, step.data) | _lookup_pins(held, checked) | set(step.lines))
@@ -7500,6 +7622,7 @@ async def _apply_write(db: Any, batch: _Batch, step: Write) -> Record | bool:
     refuse_lookup_keys(held.rules, held.name, changes)
     merged = without_targets(held.plan, {**(mark.after or {}), **changes})
     checked = one_of_each_file(plain, validate_record(plain, merged), mark.after)
+    checked = _follow_merges(batch, held, mark.after, checked)
     # Fix round 3 (rule 2): the access rules come before each formula, so no
     # formula error or rule refusal comes first. The formulas then keep the
     # stored value of each frozen target (`_formulas`).
@@ -7906,6 +8029,7 @@ async def _run_steps(db: Any, batch: _Batch) -> list[Record | bool]:
     await _lock_objects(db, batch)
     _check_lines_fit(batch)
     await _lock_records(db, batch)
+    await _find_kept(db, batch)
     answers: list[Record | bool] = []
     for i, step in enumerate(batch.steps):
         batch.index = i
@@ -8118,7 +8242,10 @@ def _check_step_access(batch: _Batch, index: int, step: Write) -> None:
         if link is not None:
             _check_line_of(held, link[0], link[1], before)
         prior = mark.after or {}
-        mark.after = {**prior, **data}
+        # Task 7267: `_apply_write` reads a blank that the field cannot hold as no change, so the
+        # record after the write keeps the old value. ⚠️ Only this record drops it. `named` keeps
+        # each key that the write names, so the answer for a hidden key follows no sent value.
+        mark.after = {**prior, **drop_unsaveable_blanks(held.fields, data)}
         named = set(data) | set(step.lines)
         # As `_check_write`: the keys that each role of this record hides, before and after.
         hides = scope.unwritable(prior) | scope.unwritable(mark.after)

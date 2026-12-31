@@ -100,7 +100,8 @@ def test_the_kind_is_in_each_place_a_feed_kind_must_be() -> None:
     # 38 since LCJ-5 added `connection_attention`, 39 since PW-1 added `followup_offer`.
     # 40 since CRM-M7 added `deals_waiting`, 41 since CSY-12 added `server_down`.
     # 42 since ORG-USAGE-4a added `usage_week`, 43 since BRAIN-11 added `record_late`.
-    assert shell_prefs.MAX_KINDS == 43 == len(shell_prefs.feed_kinds())
+    # 44 since WN-5 added `email_notify`, 45 since NDG-2 added `agent_ask_expired`.
+    assert shell_prefs.MAX_KINDS == 45 == len(shell_prefs.feed_kinds())
     assert feed_rank.group("idle_work", {}, NOW, TODAY) == "needs_you"
     ts = (_REPO / "workbench/control_plane/src/lib/shell/feed.ts").read_text(encoding="utf-8")
     assert 'idle_work: "Idle work"' in ts

@@ -2301,6 +2301,8 @@ MIRROR_RECORD_WRITES: frozenset[str] = frozenset({
     # CRX 10f-1 (task 6199): Zoho owns the products of a Mirror org, so each price write
     # is 409 `mirror_mode_create` there. A Mirror run keeps the two price reads.
     "crm_add_price", "crm_change_price",
+    # CRX 10g-4 (task 7297): and the quotes, so the make is 409 `mirror_mode_quote`.
+    "crm_make_quote",
 })
 
 #: The CRM write that ``CRM_PIPELINES_ORGS`` keeps out of a run (WS-CRM
@@ -2349,6 +2351,23 @@ def _crm_prices_open() -> bool:
         return bool(prices_allowed(org) and products_allowed(org))
     except Exception as exc:  # fail closed
         _log.info("executor.crm_prices_flag_unread", error=str(exc)[:200])
+        return False
+
+
+#: The CRM tools that ``CRM_QUOTES_ORGS`` keeps out of a run (CRX 10g-4, task 7297). An org
+#: off the list gets 404 from the routes, so a flag-off run is the run of before.
+QUOTE_TOOLS: frozenset[str] = frozenset({"crm_deal_quotes", "crm_make_quote"})
+
+
+def _crm_quotes_open() -> bool:
+    """True when ``CRM_QUOTES_ORGS`` holds the org of this run (CRX 10g-4). The reader is
+    ``gateway.routes.crm.flags.quotes_allowed``, which needs the prices and the products
+    too. The org is the run's own, never an argument (R5). It fails closed."""
+    try:
+        from gateway.routes.crm.flags import quotes_allowed
+        return bool(quotes_allowed(_run_org_or_none()))
+    except Exception as exc:  # fail closed
+        _log.info("executor.crm_quotes_flag_unread", error=str(exc)[:200])
         return False
 
 
@@ -2468,6 +2487,10 @@ async def _drop_mirror_record_writes(agents: list[Any]) -> None:
     if held & PRICE_TOOLS and not _crm_prices_open():
         _drop_own_tools(agents, PRICE_TOOLS)
         _log.info("executor.crm_price_tools_dropped", tools=sorted(PRICE_TOOLS))
+    # CRX 10g-4: the same for the quote tools, off CRM_QUOTES_ORGS.
+    if held & QUOTE_TOOLS and not _crm_quotes_open():
+        _drop_own_tools(agents, QUOTE_TOOLS)
+        _log.info("executor.crm_quote_tools_dropped", tools=sorted(QUOTE_TOOLS))
     if covered_chain() or (no_egress_for_this_run() and not held_card_writes_on()):
         return
     if not held & MIRROR_RECORD_WRITES:
@@ -5061,6 +5084,12 @@ async def _drop_pack_mirror_writes(
         tools = [t for t in tools if _tool_name(t) not in PRICE_TOOLS]
         dropped = [*dropped, *gone]
         _log.info("executor.crm_price_tools_dropped", tools=gone, source="pack")
+    # CRX 10g-4: an org off `CRM_QUOTES_ORGS` builds no quote tool.
+    if any(_tool_name(t) in QUOTE_TOOLS for t in tools) and not _crm_quotes_open():
+        gone = [_tool_name(t) for t in tools if _tool_name(t) in QUOTE_TOOLS]
+        tools = [t for t in tools if _tool_name(t) not in QUOTE_TOOLS]
+        dropped = [*dropped, *gone]
+        _log.info("executor.crm_quote_tools_dropped", tools=gone, source="pack")
     if ((held and not held_card_writes_on())
             or not any(_tool_name(t) in MIRROR_RECORD_WRITES for t in tools)):
         return tools, dropped
@@ -5228,7 +5257,8 @@ async def _studio_member_open() -> bool:
 
 async def _drop_pack_unless_studio(
     tools: list[Any], dropped: list[str], *, held: bool = False, core: bool = True,
-    app: bool = False, viewer: bool = False, run_ctx: Any = None,
+    app: bool = False, viewer: bool = False, writes: frozenset[str] = frozenset(),
+    run_ctx: Any = None,
 ) -> tuple[list[Any], list[str]]:
     """Build an empty ``studio`` pack for an org that ``STUDIO_ORGS`` lacks,
     and for a member without ``feature:studio`` (STU-G1 and J1-1,
@@ -5237,7 +5267,8 @@ async def _drop_pack_unless_studio(
     :func:`_drop_studio_more_unless_core` (F10b-1, *core*: the turn holds the
     ``studio`` core, *app*: an app skill of the turn brings ``studio-more``),
     then :func:`_keep_viewer_reads` (F10b-3, *viewer*: each app of the turn
-    is an install viewer app), then :func:`_drop_studio_repair_unless_open`
+    is an install viewer app, SHARE-1c-2b *writes*: the write tools that the
+    scope of the turn names), then :func:`_drop_studio_repair_unless_open`
     (TOF-3a F12c), then :func:`_drop_studio_logo_unless_on` (STU-LAND) and
     :func:`_drop_studio_art_unless_on` (STU-ART), and
     then :func:`_drop_studio_code_unless_writable` (G16a, *run_ctx*: the run
@@ -5245,7 +5276,8 @@ async def _drop_pack_unless_studio(
     if await _studio_member_open():
         tools, dropped = await _drop_studio_writes_unless_requests(tools, dropped, held=held)
         tools, dropped = _drop_studio_more_unless_core(tools, dropped, core=core, app=app)
-        tools, dropped = _keep_viewer_reads(tools, dropped, core=core, viewer=viewer)
+        tools, dropped = _keep_viewer_reads(tools, dropped, core=core, viewer=viewer,
+                                            writes=writes)
         tools, dropped = _drop_studio_repair_unless_open(tools, dropped)
         tools, dropped = _drop_studio_logo_unless_on(tools, dropped)
         tools, dropped = _drop_studio_art_unless_on(tools, dropped)
@@ -5436,6 +5468,17 @@ _APP_VIEWER_KEY = "f10b_app_viewer"
 _VIEWER_APPS_NAMED: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
     "acb_viewer_app_skills_named", default=None)
 
+#: SHARE-1c-2b. The scope of the turn, ``skill_packs.APP_SCOPE_KEY`` of the run
+#: binding: each package id that the words name, with its record tools.
+#: :func:`_apply_tool_packs` binds a fresh dict around ``_turn_with_skills``, and
+#: :func:`_note_app_scope` fills it. None outside an apply, and then no viewer
+#: pack gets a write tool (:func:`_viewer_rights`): the two come together.
+#: ⚠️ A delegated or spawned run KEEPS the key, unlike the marks above
+#: (``executor._without_pack_keys``): the scope only refuses, so a hand-off must
+#: not end it.
+_APP_SCOPE: contextvars.ContextVar[dict[str, frozenset[str]] | None] = contextvars.ContextVar(
+    "acb_app_scope", default=None)
+
 
 def _turn_is_viewer_only(skills: Iterable[Any], named: Sequence[str],
                          viewer_named: Sequence[str]) -> bool:
@@ -5481,7 +5524,8 @@ def _owner_filter_facts(owner: str, run_ctx: Any, taken: Iterable[str]) -> dict[
     """The facts of the turn that the filter of *owner* takes, by keyword. Only
     the Studio filter takes them: ``core`` (:func:`_studio_core_held`),
     ``app`` (the mark :data:`_APP_RECORDS_KEY` of the run context),
-    ``viewer`` (the mark :data:`_APP_VIEWER_KEY`, F10b-3) and ``run_ctx``
+    ``viewer`` (the mark :data:`_APP_VIEWER_KEY`, F10b-3), ``writes`` (the write
+    tools of the scope, SHARE-1c-2b, :func:`_scope_writes`) and ``run_ctx``
     (G16a, :func:`_drop_studio_code_unless_writable`). Each other owner
     filter takes none, so its call does not change."""
     if owner != "studio-builder":
@@ -5490,8 +5534,20 @@ def _owner_filter_facts(owner: str, run_ctx: Any, taken: Iterable[str]) -> dict[
     return {"core": _studio_core_held(run_ctx, taken),
             "app": ctx.get(_APP_RECORDS_KEY) is True,
             "viewer": ctx.get(_APP_VIEWER_KEY) is True,
+            "writes": _scope_writes(ctx),
             # G16a: the run, for the one code-right read of each run.
             "run_ctx": run_ctx}
+
+
+def _scope_writes(ctx: Mapping[str, Any]) -> frozenset[str]:
+    """SHARE-1c-2b. The record tools that the scope of the run context *ctx*
+    names for some app of the turn, or none with no scope."""
+    from acb_skills.skill_packs import APP_SCOPE_KEY, OBJECT_VERB_TOOLS
+
+    scope = ctx.get(APP_SCOPE_KEY)
+    if not isinstance(scope, Mapping):
+        return frozenset()
+    return frozenset(OBJECT_VERB_TOOLS.values()) & frozenset().union(*scope.values())
 
 
 def _studio_core_held(run_ctx: Any, taken: Iterable[str]) -> bool:
@@ -5551,9 +5607,12 @@ def _drop_studio_more_unless_core(
 
 def _keep_viewer_reads(
     tools: list[Any], dropped: list[str], *, core: bool, viewer: bool = False,
+    writes: frozenset[str] = frozenset(),
 ) -> tuple[list[Any], list[str]]:
     """Keep only the Studio tools of ``skill_packs.VIEWER_TOOLS``
     (``studio_record_list``) in a viewer turn (WS-STU F10b-3, pin 5).
+    SHARE-1c-2b: it keeps the write tools of *writes* too, which a pack of the
+    turn names for the role of the member (:func:`_scope_writes`).
 
     It fires when each app of the turn is an install viewer app (*viewer*,
     :func:`_turn_is_viewer_only`) and the turn holds no ``studio`` core
@@ -5568,8 +5627,9 @@ def _keep_viewer_reads(
 
     if core or not viewer:
         return tools, dropped
-    kept = [t for t in tools if _tool_name(t) in VIEWER_TOOLS]
-    gone = [_tool_name(t) for t in tools if _tool_name(t) not in VIEWER_TOOLS]
+    allowed = VIEWER_TOOLS | writes
+    kept = [t for t in tools if _tool_name(t) in allowed]
+    gone = [_tool_name(t) for t in tools if _tool_name(t) not in allowed]
     if gone:
         _log.info("executor.studio_viewer_narrowed", tools=sorted(gone))
     return kept, [*dropped, *gone]
@@ -5734,6 +5794,15 @@ _PACK_OWNER_FILTERS: dict[str, Callable[..., Awaitable[tuple[list[Any], list[str
 _PACK_OWNER_TOOLS: dict[str, tuple[Any, Any, dict[str, list[Any]]]] = {}
 
 
+def _pack_tools_key(slug: str, source: Any) -> str:
+    """The key of the built tools of pack *slug*. EM-5: an owner whose tools of
+    a pack differ by the bound tenant names the variant (``_pack_variant``), so
+    no org ever holds the tools that were built for another one."""
+    variant = getattr(source, "_pack_variant", None)
+    tag = str(variant(slug) or "") if callable(variant) else ""
+    return f"{slug}#{tag}" if tag else slug
+
+
 def _owner_pack_tools(slug: str, owner: str, source: Any) -> list[Any]:
     """The tools of pack *slug* from *source* (``tool_packs.owner_tools``),
     built once for each owner module (:data:`_PACK_OWNER_TOOLS`)."""
@@ -5750,9 +5819,10 @@ def _owner_pack_tools(slug: str, owner: str, source: Any) -> list[Any]:
         if entry is None or entry[0] is not source or entry[1] is not builder:
             entry = (source, builder, {})
             _PACK_OWNER_TOOLS[owner] = entry
-        if slug not in entry[2]:
-            entry[2][slug] = tool_packs.owner_tools(slug, source)
-        return list(entry[2][slug])
+        key = _pack_tools_key(slug, source)
+        if key not in entry[2]:
+            entry[2][key] = tool_packs.owner_tools(slug, source)
+        return list(entry[2][key])
 
 
 def measure_pack(slug: str) -> int | None:
@@ -5791,7 +5861,7 @@ def _cached_pack_tools(slug: str, owner: str, source: Any = None) -> list[Any] |
     entry = _PACK_OWNER_TOOLS.get(owner)
     if entry is None or entry[0] is not source or entry[1] is not getattr(source, "_agent_tools", None):
         return None
-    built = entry[2].get(slug)
+    built = entry[2].get(_pack_tools_key(slug, source))
     return list(built) if built is not None else None
 
 
@@ -5825,6 +5895,8 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
        check and the record, so a hand-off in the same model step sees it.
        G2 (task 3494): before it, a tool that is not read-only refuses in a
        run with a read-only record (``tool_packs.batch_write_refusal``).
+       SHARE-1c-2b: before it too, an ask of a record write on an app that the
+       words of the member do not name (``tool_packs.app_scope_refusal``).
     3. It marks the chat session BEFORE the tool body runs (EM-G11f3, as
        before an email sub-run), for a call that ``tool_packs.marks_chat``
        names: a tool of an owner of :data:`UNTRUSTED_INPUT_AGENTS` whose
@@ -5871,6 +5943,7 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
     from acb_skills.tool_packs import (
         PACK_RUN_KEY,
         PACK_SLUG_ATTR,
+        app_scope_refusal,
         batch_write_refusal,
         marks_chat,
         note_used,
@@ -5910,6 +5983,10 @@ def _pack_call(fn: Any, owner: str, held: bool, run_key: str, slug: str = "") ->
         no_card = batch_write_refusal(name, ctx)
         if no_card is not None:
             return no_card
+        # SHARE-1c-2b: the text of a shared app opens no ask in another app.
+        out_of_scope = app_scope_refusal(name, _call_args(fn, args, kwargs), ctx)
+        if out_of_scope is not None:
+            return out_of_scope
         twice = pack_write_refusal(owner, name, ctx)  # OA-8i, before any await
         if twice is not None:
             return twice
@@ -6088,6 +6165,8 @@ class PackApply:
     #: WS-STU F10b-3: each app of this turn is an install viewer app
     #: (:func:`_turn_is_viewer_only`).
     app_viewer: bool = False
+    #: SHARE-1c-2b: the scope of this turn (:data:`_APP_SCOPE`), or empty.
+    app_scope: Mapping[str, frozenset[str]] = dataclasses.field(default_factory=dict)
     #: B1b-6 S4: the pin of each MCP tool that the skill map of this turn
     #: served, by local name (``_maf_mcp.SkillPin``). :func:`skill_mcp_pins`
     #: reads it for the attach.
@@ -6101,7 +6180,10 @@ class PackApply:
         (:data:`_APP_RECORDS_KEY`) is there only for an app turn, so a load and
         a search of that turn narrow ``studio-more`` too. F10b-3: the mark of a
         viewer turn (:data:`_APP_VIEWER_KEY`) is there only for a viewer turn,
-        so a load and a search keep the read only."""
+        so a load and a search keep the read only. SHARE-1c-2b: the scope
+        (``skill_packs.APP_SCOPE_KEY``) is there only for a turn that names an
+        app of another member in an org on the roles flag, and a child keeps it."""
+        from acb_skills.skill_packs import APP_SCOPE_KEY
         from acb_skills.tool_packs import PACK_RUN_KEY, PACKS_KEY
 
         out = {PACK_RUN_KEY: self.run_key, PACKS_KEY: self.record}
@@ -6111,6 +6193,8 @@ class PackApply:
             out[_APP_RECORDS_KEY] = True
         if self.app_viewer:
             out[_APP_VIEWER_KEY] = True
+        if self.app_scope:
+            out[APP_SCOPE_KEY] = self.app_scope
         return out
 
 
@@ -6533,7 +6617,7 @@ async def _apply_tool_packs(
     import secrets
 
     from acb_common.db import current_tenant
-    from acb_skills import tool_packs
+    from acb_skills import skill_packs, tool_packs
 
     agent = agents[0] if agents else None
     opts = getattr(agent, "default_options", None)
@@ -6604,6 +6688,9 @@ async def _apply_tool_packs(
     # F10b-3: the read adds each named install viewer app here too.
     viewers_named: list[str] = []
     viewers_token = _VIEWER_APPS_NAMED.set(viewers_named)
+    # SHARE-1c-2b: the same read fills the scope. Empty with the roles flag off.
+    app_scope: dict[str, frozenset[str]] = {}
+    scope_token = _APP_SCOPE.set(app_scope)
     try:
         turn = turn if read_only else await _turn_with_skills(turn, reach=McpReach(
             agent=agent, agent_name=agent_name, no_egress=bool(run_ctx.get("no_egress")),
@@ -6614,6 +6701,7 @@ async def _apply_tool_packs(
         _SKILL_MCP_PINS.reset(pins_token)
         _APPS_NAMED.reset(named_token)
         _VIEWER_APPS_NAMED.reset(viewers_token)
+        _APP_SCOPE.reset(scope_token)
     # CSY-4 (chat_connected_systems.md §3.4): the words of the servers that may
     # attach, and the mail mark, read once before ``choose``. Dark behind
     # MCP_MAIL_PRECEDENCE_ORGS. G2: a WhatsApp turn keeps the choice of main.
@@ -6685,7 +6773,8 @@ async def _apply_tool_packs(
         getattr(turn, "skills", ()) or (), apps_named, viewers_named)
     build_ctx = {**dict(run_ctx), tool_packs.PACK_RUN_KEY: run_key,
                  _TURN_PACKS_KEY: tuple(choice.slugs), _APP_RECORDS_KEY: app_records,
-                 _APP_VIEWER_KEY: app_viewer}
+                 _APP_VIEWER_KEY: app_viewer,
+                 **({skill_packs.APP_SCOPE_KEY: app_scope} if app_scope else {})}
     holds = {_tool_name(t) for t in pool}
     builds: list[PackBuild] = []
     empty_notes: list[str] = []
@@ -6831,7 +6920,7 @@ async def _apply_tool_packs(
     _note_dry_run_loaded(skill_slugs)  # WS-STU F4b
     applied = PackApply(builds=tuple(builds), record=record, run_key=run_key,
                         skills=tuple(skills), app_records=app_records, app_viewer=app_viewer,
-                        skill_mcp_pins=dict(mcp_pins),
+                        app_scope=app_scope, skill_mcp_pins=dict(mcp_pins),
                         skill_notes=_skill_run_notes(
                             facts, skills, run_ctx, run_key,
                             words=str(getattr(turn, "words", "") or ""),
@@ -6925,7 +7014,10 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None,
     same session reads the skill of each approved org install that the member
     sees and does not own (:func:`_viewer_app_skill_rows`), after the owner
     apps. Each named viewer app goes in :data:`_VIEWER_APPS_NAMED` before its
-    build, and its build keeps reads only.
+    build, and its build keeps reads only. SHARE-1c-2b: for an org on
+    ``STUDIO_APP_ROLES_ORGS``, the same session reads what the role of the member
+    changes in each named viewer app (:func:`_viewer_rights`). The pack then keeps
+    those writes, and :func:`_note_app_scope` locks the turn to the named apps.
 
     WS-STU I1c: for an org on ``STUDIO_CONNECTION_GATE_ORGS``, the same
     session drops each skill whose body names a connection that the member of
@@ -6970,12 +7062,15 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None,
             heads = await skills_store.list_loadable(db, member)
             # F10b-1: the app skills of the member, only for an org on the flag.
             # F10b-3: then the installs that the member sees and does not own.
-            apps = await _turn_app_rows(db, member, installs)
+            apps = await _turn_app_rows(db, member, installs, words=words, org=org)
             named = [h.id for h in heads if skill_packs.matches(h.name, h.slug, words)]
             named_apps = [a for a in apps if skill_packs.matches(a.name, "", words)]
             # TOF-1c: a name wins. The pass needs a description and the flag.
             if not named and not named_apps:
                 named, named_apps, flag = _named_by_description(words, heads, apps)
+            # SHARE-1c-2b: only for a named viewer app, and only for an org on the flag.
+            rights = await _viewer_rights(db, member, org, named_apps, cap, installs)
+            own_ids = await _own_app_ids(db, member, words, rights)
             pairs = (await skills_store.loadable_versions(
                 db, member, named[:cap]) if named else [])
             # I1c: a skill with a missing connection does not load.
@@ -7023,10 +7118,10 @@ async def _turn_with_skills(turn: Any, *, reach: McpReach | None = None,
         named_holder.extend(str(getattr(a, "package_id", "")) for a in named_apps)
     _note_viewer_apps(named_apps)  # F10b-3
     # F10b-1: an app pack keeps no fact of F12b, so it is not in ``bodies``.
-    for app in named_apps[:cap]:
-        app_pack = _build_app_skill(app)
-        if app_pack is not None:
-            packs.append(app_pack)
+    app_packs = [_build_app_skill(app, (rights or {}).get(app.package_id)) for app in named_apps[:cap]]
+    packs.extend(p for p in app_packs if p is not None)
+    if rights is not None:
+        _note_app_scope(named_apps, app_packs, own_ids)
     return dataclasses.replace(turn, skills=tuple(packs)) if packs else turn
 
 
@@ -7187,7 +7282,7 @@ async def _app_skill_rows(db: Any, member: str) -> list[Any]:
 
 
 async def _turn_app_rows(
-    db: Any, member: str, installs: list[Any] | None = None,
+    db: Any, member: str, installs: list[Any] | None = None, *, words: str = "", org: str = "",
 ) -> list[Any]:
     """The app skills of the turn, or []: the owner apps of *member*
     (:func:`_app_skill_rows`, F10b-1), only for an org on
@@ -7195,8 +7290,15 @@ async def _turn_app_rows(
     holds the org too, the installs that *member* sees and does not own
     (:func:`_viewer_app_skill_rows`, F10b-3). Owner apps go first, so the cap
     of the packs takes them first. BRAIN-1: *installs* are the installs that the
-    index of this turn read already."""
-    if not _app_skills_open():
+    index of this turn read already.
+
+    SHARE-1c-2b: for *org* on ``STUDIO_APP_ROLES_ORGS``, the fixed message of an
+    approval card names no app, so the turn reads none
+    (``skill_packs.is_card_message``). An app named "Change" would else make it a
+    turn of that app, and the tool of the resend could go."""
+    from acb_skills import skill_packs
+
+    if not _app_skills_open() or (skill_packs.is_card_message(words) and _roles_on(org)):
         return []
     apps = await _app_skill_rows(db, member)
     if _app_skill_viewer_open():
@@ -7212,6 +7314,106 @@ def _note_viewer_apps(named_apps: Sequence[Any]) -> None:
     if holder is not None:
         holder.extend(str(getattr(a, "package_id", "")) for a in named_apps
                       if getattr(a, "viewer", False) is True)
+
+
+def _app_roles_open(org: str, named_apps: Sequence[Any]) -> bool:
+    """SHARE-1c-2b. True when *named_apps* holds an install viewer app,
+    ``STUDIO_APP_ROLES_ORGS`` holds *org*, the bound tenant, and an apply waits
+    for the scope (:data:`_APP_SCOPE`). A turn with no such app reads no flag.
+    :func:`_viewer_rights` asks it once a turn, so one answer decides the write tools
+    AND the scope. It fails closed: reads only."""
+    if _APP_SCOPE.get() is None or not any(
+            getattr(a, "viewer", False) is True for a in named_apps):
+        return False
+    return _roles_on(org)
+
+
+def _roles_on(org: str) -> bool:
+    """True when ``STUDIO_APP_ROLES_ORGS`` holds *org*, the bound tenant. It fails closed."""
+    try:
+        from acb_common.studio_flags import app_roles_on
+
+        return bool(app_roles_on(org))
+    except Exception as exc:  # fail closed
+        _log.info("executor.studio_app_roles_flag_unread", error_type=type(exc).__name__)
+        return False
+
+
+async def _viewer_rights(db: Any, member: str, org: str, named_apps: Sequence[Any], cap: int,
+                         installs: list[Any] | None = None) -> dict[str, Any] | None:
+    """SHARE-1c-2b. The ``can`` of *member* on each install viewer app of the first
+    *cap* of *named_apps*, by package id (``package_host/viewer.chat_rights``), in
+    the tenant session *db* of the turn. None when the turn takes no scope
+    (:func:`_app_roles_open`), and then no statement runs.
+
+    Each read runs in its own SAVEPOINT, so a fault leaves the session usable: that
+    app gets no entry, so its pack reads only, and the other skills load. *installs*
+    are the installs that the index of this turn read already, else one read gives
+    them. An org with no approval store reads nothing: the run holds no write tool
+    there (:func:`_studio_requests_open`), and a pack that names one would not load."""
+    if not _app_roles_open(org, named_apps):
+        return None
+    if not _studio_requests_open():
+        return {}
+    out: dict[str, Any] = {}
+    for app in (a for a in named_apps[:cap] if getattr(a, "viewer", False) is True):
+        try:
+            from gateway.package_host import resolve, viewer
+
+            async with db.begin_nested():
+                if installs is None:
+                    installs = list(await resolve.visible_installs(db, viewer=member))
+                out[app.package_id] = await viewer.chat_rights(
+                    db, app, viewer=member, org=org, rows=installs)
+        except Exception as exc:  # the class only: a DB message can echo a value
+            _log.warning("executor.app_viewer_rights_unread", error_type=type(exc).__name__)
+    return out
+
+
+async def _own_app_ids(db: Any, member: str, words: str,
+                       rights: Mapping[str, Any] | None) -> list[str]:
+    """SHARE-1c-2b. The ids of the live apps of *member* that *words* name, with a skill
+    or with none (``packages_store.list_live_names``), for the scope of the turn.
+
+    Nothing, and no statement, for a turn that takes no scope (*rights* is None) and for
+    an org with no approval store, where no tool asks. The read runs in a SAVEPOINT. A
+    fault gives nothing, so the scope keeps only the apps with a skill."""
+    if rights is None or not _studio_requests_open():
+        return []
+    try:
+        from acb_skills import skill_packs
+        from gateway.studio import packages_store
+
+        async with db.begin_nested():
+            rows = await packages_store.list_live_names(db, member)
+        return [app_id for app_id, name in rows if skill_packs.matches(name, "", words)]
+    except Exception as exc:  # the class only: a DB message can echo a value
+        _log.warning("executor.own_app_names_unread", error_type=type(exc).__name__)
+        return []
+
+
+def _note_app_scope(named_apps: Sequence[Any], packs: Sequence[Any],
+                    own_ids: Iterable[str] = ()) -> None:
+    """SHARE-1c-2b. Fill the scope of the turn (:data:`_APP_SCOPE`): the id of each
+    app that the words name, also one past the cap or with a refused pack. An app
+    of the member keeps the four record tools of F10b-1. An app of another member
+    gets the record read and the tools of its pack in *packs*. *own_ids* are the apps
+    of the member with no skill too (:func:`_own_app_ids`)."""
+    from acb_skills import skill_packs
+
+    scope = _APP_SCOPE.get()
+    if scope is None:
+        return
+    tools = {str(p.slug): frozenset(p.tools) for p in packs if p is not None}
+    every = frozenset(skill_packs.OBJECT_VERB_TOOLS.values())
+    for app in named_apps:
+        with contextlib.suppress(ValueError):
+            slug = skill_packs.app_slug(app.package_id)
+            scope[slug.removeprefix(skill_packs.SKILL_PREFIX + skill_packs.APP_INFIX)] = (
+                skill_packs.VIEWER_TOOLS | (tools.get(slug, frozenset()) & every)
+                if getattr(app, "viewer", False) is True else every)
+    for app_id in own_ids:
+        scope.setdefault(app_id, every)
 
 
 async def _viewer_app_skill_rows(
@@ -7304,7 +7506,7 @@ def _app_descriptions(apps: Sequence[Any]) -> dict[str, tuple[Any, str]]:
     return out
 
 
-def _build_app_skill(app: Any) -> Any | None:
+def _build_app_skill(app: Any, can: Any = None) -> Any | None:
     """WS-STU F10b-1. The pack of the skill of the live app *app*
     (``skill_packs.build_app``), or None.
 
@@ -7319,29 +7521,48 @@ def _build_app_skill(app: Any) -> Any | None:
     ``action_unserved`` and the viewer mark, and gives no pack.
 
     F10b-2b: an owner app passes its declared actions (``app.actions``), so a
-    bare id of the skill maps to its record tool. A viewer app passes none."""
-    from acb_skills import skill_packs, tool_packs
+    bare id of the skill maps to its record tool. A viewer app passes none.
+
+    SHARE-1c-2b: *can* is what the role of the member changes in a viewer app
+    (:func:`_viewer_rights`). The pack then keeps those writes, and its fixed line
+    is longer. When that pack does not build, such as at the edge of
+    ``skill_packs.MAX_RULES_TOKENS``, the pack of before builds: reads only, and no
+    scope opens a write. So a pack never vanishes because the member has a role."""
+    from acb_skills import skill_packs
 
     viewer = getattr(app, "viewer", False) is True
     try:
-        skill = skill_packs.viewer_skill(app.skill, app.objects) if viewer else app.skill
-        if viewer and skill is None:
-            _log.info("executor.skill_refused", skill=skill_packs.app_skill_id(app.package_id),
-                      version=app.version, reason="action_unserved", viewer=True)
-            return None
-        built = skill_packs.build_app(
-            app.package_id, app.name, app.version, app.content_hash, skill, app.objects,
-            max_tools=tool_packs.MAX_PACK_TOOLS, viewer=viewer,
-            declared_actions=() if viewer else getattr(app, "actions", ()))
+        built = _app_pack(app, viewer, can)
+        if viewer and can is not None and isinstance(built, str):
+            _log.info("executor.app_viewer_reads_only", version=app.version, reason=built,
+                      skill=skill_packs.app_skill_id(app.package_id))
+            built = _app_pack(app, viewer, None)
     except Exception as exc:  # the class only: the text can echo a value
         _log.info("studio.app_skill.skipped", package=str(getattr(app, "package_id", "")),
                   error_type=type(exc).__name__)
         return None
     if isinstance(built, str):
+        said = {"viewer": True} if viewer and built == "action_unserved" else {}
         _log.info("executor.skill_refused", skill=skill_packs.app_skill_id(app.package_id),
-                  version=app.version, reason=built)
+                  version=app.version, reason=built, **said)
         return None
     return built
+
+
+def _app_pack(app: Any, viewer: bool, can: Any) -> Any:
+    """The pack of :func:`_build_app_skill`, or the reason that it does not build."""
+    from acb_skills import skill_packs, tool_packs
+
+    ways = getattr(app, "declared", ()) if viewer else ()
+    skill: Any = (skill_packs.viewer_skill(app.skill, app.objects, can, ways) if viewer
+                  else app.skill)
+    if viewer and skill is None:
+        return "action_unserved"
+    return skill_packs.build_app(
+        app.package_id, app.name, app.version, app.content_hash, skill, app.objects,
+        max_tools=tool_packs.MAX_PACK_TOOLS, viewer=viewer,
+        declared_actions=() if viewer else getattr(app, "actions", ()), can=can,
+        viewer_actions=ways)
 
 
 def _skill_mcp_ids(pairs: Sequence[Any]) -> tuple[str, ...]:
@@ -8869,6 +9090,8 @@ async def _inject_mcp_servers(
             _note_mcp_briefs([*servers, *parked, *stale], attached, tools, reasons, models,
                              since=breaker if maf_servers else None)
             await _count_left_out(str(org), reasons)
+            # Task 7239: a local connector that this turn could not use.
+            await _count_connectors_left_out(str(org), [*servers, *parked, *stale], reasons)
         return
 
     for srv in servers:
@@ -9371,6 +9594,30 @@ async def _link_source_lines(org: str, servers: list[Any], attached: Any) -> Non
         _log.warning("mcp.link_source_unavailable", error=type(exc).__name__)
 
 
+#: Task 7239: the reasons that say a local connector is not connected.
+_NOT_CONNECTED_REASONS = frozenset({"unreachable", "reconnect", "link_no_poll"})
+
+
+async def _count_connectors_left_out(org: str, rows: list[Any], reasons: dict[str, str]) -> None:
+    """Task 7239: add ONE ``not_connected`` for each local connector that is not
+    connected in this turn. It counts turns, not calls. A URL server is not a
+    connector. A fault never blocks the run."""
+    try:
+        from acb_common import connector_health
+
+        if not org or not reasons or not connector_health.enabled(org):
+            return
+        from gateway import outbound_guard
+
+        links = {str(row.name) for row in rows if outbound_guard.is_link_server(row)}
+        out = [n for n, reason in reasons.items()
+               if str(n) in links and str(reason) in _NOT_CONNECTED_REASONS]
+        # At the same time, so a slow Redis costs the turn one time limit, not one each.
+        await asyncio.gather(*(connector_health.count(org, "not_connected") for _ in out))
+    except Exception as exc:  # the class only
+        _log.warning("connector_health.fault", op="left_out", error=type(exc).__name__)
+
+
 async def _count_left_out(org: str, reasons: dict[str, str]) -> None:
     """CSY-8: add ONE to the daily count of each server and reason that left a server out
     of this turn. The reasons come from the closed list of CSY-5, so a turn is counted
@@ -9551,12 +9798,18 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
     (``_maf_mcp.server_instructions``), never from the row. SEM-14b: *models*
     holds the approved model body of a server (:func:`_mcp_models`). CSY-12:
     *since* holds the first failed turn of each server whose breaker is open,
-    so its line says since when it has not answered. A fault never blocks the
+    so its line says since when it has not answered. Task 7226: with
+    ``CONNECTOR_ANSWER_RULES_ORGS`` on, the brief of an accounting connector ends
+    with its guide (``server_brief.kind_guide``). A fault never blocks the
     run."""
     try:
         from acb_skills import server_brief
 
-        from orchestrator._maf_mcp import server_instructions
+        from orchestrator._maf_mcp import (
+            answer_rules_org_allowed,
+            server_connector_kind,
+            server_instructions,
+        )
 
         names = {str(n) for n in (attached or [])}
         remote: dict[str, list[str]] = {}
@@ -9578,6 +9831,13 @@ def _note_mcp_briefs(servers: list[Any], attached: Any, tools: Any, reasons: dic
                 (models or {}).get(str(s.name))))
             for s in servers if s.name and str(s.name) in names
         ]
+        # Task 7226: which tool of the books fits which question. The kind comes
+        # from the tool that THIS run attached.
+        if briefs and answer_rules_org_allowed(_run_org_or_none()):
+            guides = {str(getattr(t, "name", "")): server_brief.kind_guide(
+                server_connector_kind(t), remote.get(str(getattr(t, "name", "")), []))
+                for t in tools or []}
+            briefs = [(n, f"{b}\n{guides[n]}" if guides.get(n) else b) for n, b in briefs]
         # LCJ-3+4: a live Tally row asks the model to end its answer with the source line.
         sources = _LINK_SOURCES.get() or {}
         briefs = [(n, f"{b}\n{server_brief.source_rule(sources[n])}" if n in sources else b)

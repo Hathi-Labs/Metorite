@@ -758,6 +758,10 @@ Twelve rules on top of the three above. Each one exists because somebody broke i
    `project-docs/specs/chat_parity.md`. Send each request through a seam or
    with a literal path, so the fence can read it.
    **Fence: `tests/unit/test_chat_parity.py`.**
+16. **A rich editor adds `PasteGuard`** (task 7378). Pasted HTML can name
+   nodes and set their attributes. `src/lib/editor/pasteGuard.ts` gives each
+   attribute a type rule, by name. A new attribute name needs a rule there.
+   **Fence: `src/lib/editor/pasteGuard.test.ts`.**
 
 **What CI cannot catch, and you must.** There is no structural or layout test in
 this tree: nothing asserts panel counts, shell adoption, mobile branches, or that

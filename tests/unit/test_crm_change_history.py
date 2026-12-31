@@ -266,6 +266,11 @@ OUT: dict[str, str] = {
     "POST /crm/prices": "a record write (a Studio record of the system package crm)",
     "PATCH /crm/prices/{price_id}": "a record write (a Studio record of the system package crm)",
     "POST /crm/prices/import": "a record write (Studio records of the system package crm)",
+    # CRX 10g-1 (task 7089): a quote is a record of a deal, and no setting.
+    "POST /crm/deals/{deal_id}/quotes": "a record write (a quote of a deal)",
+    "PUT /crm/quotes/{quote_id}": "a record write (a quote of a deal)",
+    "DELETE /crm/quotes/{quote_id}": "a record write (a quote of a deal)",
+    "POST /crm/quotes/{quote_id}/pdf": "a record write (the first download of a quote ends its changes)",
 }
 
 

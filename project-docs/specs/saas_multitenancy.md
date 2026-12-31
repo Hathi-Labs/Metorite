@@ -2317,7 +2317,7 @@ constructed without one **refuses to run** rather than defaulting.
 > | 2b-1 | 4922 | HIGH, tenancy | 0, the inner checks | The no-org guard, the org of each local task, the holder refresh, the org keyword. No key moves. |
 > | 2b-2a | 5003 | HIGH, tenancy | 0, before the cutover | The org keyword on each run-key function, the holder read fails closed, the holder decides first, the unchecked default of `cancel_run` goes. No key moves. |
 > | 2b-2b | 4923 | HIGH, tenancy | 0, the cutover | Every class `a` key of the two modules moves under `cc:<org>:` in one release. The verdicts read the new keys. |
-> | 2b-3 | 4924 | STANDARD | cleanup | Delete the org mark of the stream (`mark_stream_org`, `_StreamOrgMark`, `stream_marked_by`) when the stream key carries the org. |
+> | 2b-3 | 4924 | STANDARD | cleanup, BUILT 2026-12-30 | Delete the org mark of the stream (`mark_stream_org`, `_StreamOrgMark`, `stream_marked_by`) when the stream key carries the org. |
 >
 > **Slice 2b-1 (task 4922, MERGED 8571304d9d, PR 3497).** Scope:
 >
@@ -2656,8 +2656,9 @@ constructed without one **refuses to run** rather than defaulting.
 >   `_refuse_start_over_another_org` drops the same fallback: a holder of another process
 >   with no record org refuses every org.
 > - `stream_read_check` answers per the rows of the audit §5b. It reads no mark, and it runs
->   no second verdict. `stream_marked_by` has no production caller now. The mark writes stay
->   for slice 2b-3.
+>   no second verdict. Slice 2b-3 (task 4924, 2026-12-30) deleted the mark, its writes and
+>   `stream_marked_by`. The marks that are left in Redis end by themselves, at most 24 hours
+>   and one minute after the release.
 > - The rule C6 is in `run_liveness._dead_run_snapshot`, with `live_too` only. A holder of
 >   another process that has no heartbeat key and no record reads as no holder.
 > - The control channel is `cc:<org>:control:<thread>` of the run's org. The listener applies
@@ -4271,7 +4272,8 @@ a widening.
 **C · H3 (RLS promotion) is a hard prerequisite for EXECUTING MT-1j against a real second
 organization — and blocks neither building nor R8-testing it.** *Why:* provisioning org #2
 before promotion produces a second tenant with **no database-level isolation** —
-`infra/postgres/generated/04_policies.sql` has never been replayed, and
+`infra/postgres/generated/04_policies.sql` had not been replayed on 2026-08-19 (`scripts/dev_up.sh` now says that
+production applied the promotion once), and
 `tests/unit/test_tenancy_boundary.py:126`'s `BASELINE_UNSCOPED` names **114** tables that
 carry no `organization_id` at all (measured 2026-08-19). A scratch database can apply the
 generated phases inside the fixture, so the build and its fences are unblocked today.
@@ -4391,6 +4393,33 @@ line. That suite asserts its own membership
 than a mention — slice 2's box records why the weaker check is not a check.
 
 ---
+
+#### MT-1j-v0 · The cross-organization route smoke (task 2899)
+
+**Intent:** a signed-in member of one organization never sees data of another one, on any route.
+
+`tests/unit/test_cross_org_route_smoke_r8.py` signs in as two owners, one for each of two organizations. It
+sends a real request to each GET route that needs no input, and a new route enters by itself. It leaves out the
+public routes, the API document and the paths of `EXCLUDED`, and its report names them. The database is a promoted scratch catalog, read as a role that RLS binds.
+
+- **ISOLATED** is the only proof: both organizations see their own seeded marker, and no seeded marker of the
+  other is in the default answer.
+- **LEAK** fails the test on each route.
+- An empty, refused or broken answer proves nothing. The report names it, and it does not count as a pass.
+- `MUST_PROVE` lists the routes that must stay ISOLATED.
+
+**What it does not prove:**
+
+- the catalog of production,
+- a route with a path parameter, an optional query value, a write, a stream or a background job,
+- a count or a total, a changed value, or a foreign row of a table with no marker,
+- what a member who is not the owner sees.
+
+Many routes also name the organization in their SQL, so ISOLATED does not test RLS alone. Task 572 owns the full smoke. The list of tables whose tenancy the migrations do not make is
+`tests/unit/tenancy_ladder_gap.json` (task 608).
+
+**Left:** more seeded tables, so that more routes get a proof. The run against a real second organization on
+production is an owner act (work_plan §6).
 
 ### MT-2 … MT-5 — scoped, not yet dispatchable
 

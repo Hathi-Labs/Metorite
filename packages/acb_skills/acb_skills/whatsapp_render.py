@@ -78,6 +78,30 @@ _LOCK = threading.Lock()
 #: measured as it shrank once took minutes (WAC-10a review).
 TEXT_MAX = 160
 
+#: An image for PRINT (a PDF) cuts no text: it wraps, and the card grows
+#: (task 7357). The cap stays, so one string cannot take the render's time.
+WHOLE_TEXT_MAX = 2000
+_WHOLE: ContextVar[bool] = ContextVar("whatsapp_render_whole_text", default=False)
+
+
+@contextmanager
+def whole_text() -> Iterator[None]:
+    """Draw every text inside whole, on as many lines as it needs."""
+    token = _WHOLE.set(True)
+    try:
+        yield
+    finally:
+        _WHOLE.reset(token)
+
+
+def whole() -> bool:
+    return _WHOLE.get()
+
+
+def text_cap() -> int:
+    """The most characters of one string in an image."""
+    return WHOLE_TEXT_MAX if _WHOLE.get() else TEXT_MAX
+
 
 def _text_width(text: str, size: float, *, bold: bool = False) -> float:
     try:
@@ -95,7 +119,7 @@ def _fit(text: str, size: float, width: float, *, bold: bool = False) -> str:
 
     A binary search over the length, so a cut costs about 8 measurements.
     """
-    text = " ".join(str(text).split())[:TEXT_MAX]
+    text = " ".join(str(text).split())[:text_cap()]
     if _text_width(text, size, bold=bold) <= width:
         return text
     lo, hi = 0, len(text)
@@ -108,6 +132,46 @@ def _fit(text: str, size: float, width: float, *, bold: bool = False) -> str:
     return text[:lo].rstrip() + "…"
 
 
+def _wrap_all(text: str, size: float, width: float, *, bold: bool = False) -> list[str]:
+    """Every word of *text*, on lines no wider than *width*. A word wider than
+    a line breaks by letter."""
+    lines: list[str] = []
+    cur = ""
+    for word in " ".join(str(text).split())[:WHOLE_TEXT_MAX].split(" "):
+        trial = f"{cur} {word}" if cur else word
+        if _text_width(trial, size, bold=bold) <= width:
+            cur = trial
+            continue
+        if cur:
+            lines.append(cur)
+        while len(word) > 1 and _text_width(word, size, bold=bold) > width:
+            lo, hi = 1, len(word) - 1
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if _text_width(word[:mid], size, bold=bold) <= width:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            lines.append(word[:lo])
+            word = word[lo:]
+        cur = word
+    lines.append(cur)
+    return lines
+
+
+def lines_of(text: str, size: float, width: float, *, bold: bool = False) -> list[str]:
+    """The lines of one string of an image: all of them in print, and one line
+    cut with "…" in a chat image."""
+    if _WHOLE.get():
+        return _wrap_all(text, size, width, bold=bold)
+    return [_fit(text, size, width, bold=bold)]
+
+
+def _lines(x: float, y: float, lines: list[str], lh: float, **style: Any) -> list[str]:
+    """One ``<text>`` for each line, *lh* apart, from the baseline *y*."""
+    return [_t(x, y + i * lh, line, **style) for i, line in enumerate(lines)]
+
+
 def _t(x: float, y: float, text: str, *, size: float = 15, fill: str = FOREGROUND,
        bold: bool = False, anchor: str = "start") -> str:
     weight = ' font-weight="bold"' if bold else ""
@@ -118,13 +182,13 @@ def _t(x: float, y: float, text: str, *, size: float = 15, fill: str = FOREGROUN
 
 def _header(title: str, subtitle: str | None) -> tuple[list[str], float]:
     """The title block. Returns the parts and the y where the body starts."""
-    parts = [_t(PAD, PAD + 22, _fit(title, 24, WIDTH - 2 * PAD, bold=True),
-                size=24, bold=True)]
-    y = PAD + 34
+    head = lines_of(title, 24, WIDTH - 2 * PAD, bold=True)
+    parts = _lines(PAD, PAD + 22, head, 30, size=24, bold=True)
+    y = PAD + 34 + 30 * (len(head) - 1)
     if subtitle:
-        parts.append(_t(PAD, y + 18, _fit(subtitle, 15, WIDTH - 2 * PAD),
-                        size=15, fill=MUTED))
-        y += 26
+        sub = lines_of(subtitle, 15, WIDTH - 2 * PAD)
+        parts += _lines(PAD, y + 18, sub, 20, size=15, fill=MUTED)
+        y += 26 + 20 * (len(sub) - 1)
     return parts, y + 18
 
 
@@ -212,16 +276,18 @@ def bar_svg(title: str, labels: list[str], values: list[float], *,
     track = WIDTH - PAD - value_w - x0
     zero = x0 + track * (-low / span)
     row = 34
-    for i, (label, v) in enumerate(zip(labels, nums, strict=False)):
-        cy = y + i * row
-        parts.append(_t(PAD, cy + 20, _fit(str(label), 15, label_w), size=15))
+    cy = y
+    for label, v in zip(labels, nums, strict=False):
+        name = lines_of(str(label), 15, label_w)
+        parts += _lines(PAD, cy + 20, name, 19, size=15)
         w = track * abs(v) / span
         x = zero if v >= 0 else zero - w
         parts.append(f'<rect x="{x:.1f}" y="{cy + 6:.1f}" width="{max(w, 2):.1f}" '
                      f'height="20" rx="4" fill="{PRIMARY if v >= 0 else DANGER}"/>')
         parts.append(_t(WIDTH - PAD, cy + 20, fmt(v, unit), size=15, bold=True,
                         anchor="end"))
-    height = y + len(labels) * row + 40
+        cy += row + 19 * (len(name) - 1)
+    height = cy + 40
     return _svg([*parts, _footer(height)], height)
 
 
@@ -264,11 +330,10 @@ def line_svg(title: str, labels: list[str], values: list[float], *,
     parts.append(f'<circle cx="{lx:.1f}" cy="{ly:.1f}" r="5" fill="{PRIMARY}"/>')
     parts.append(_t(min(lx, right), max(ly - 12, top + 12), fmt(nums[-1], unit),
                     size=15, bold=True, anchor="end"))
-    parts.append(_t(left, bottom + 22, _fit(str(labels[0]), 13, 200), size=13,
-                    fill=MUTED))
-    parts.append(_t(right, bottom + 22, _fit(str(labels[-1]), 13, 200), size=13,
-                    fill=MUTED, anchor="end"))
-    height = bottom + 60
+    first, final = lines_of(str(labels[0]), 13, 200), lines_of(str(labels[-1]), 13, 200)
+    parts += _lines(left, bottom + 22, first, 16, size=13, fill=MUTED)
+    parts += _lines(right, bottom + 22, final, 16, size=13, fill=MUTED, anchor="end")
+    height = bottom + 60 + 16 * (max(len(first), len(final)) - 1)
     return _svg([*parts, _footer(height)], height)
 
 
@@ -287,8 +352,8 @@ def progress_svg(title: str, labels: list[str], values: list[float], *,
     parts, y = _header(title, subtitle)
     row = 52
     track = WIDTH - 2 * PAD
+    cy = y
     for i, label in enumerate(labels):
-        cy = y + i * row
         if tots is not None:
             pct = 100 * nums[i] / tots[i] if tots[i] else 0.0
             right = f"{fmt(nums[i])} / {fmt(tots[i])}"
@@ -297,14 +362,18 @@ def progress_svg(title: str, labels: list[str], values: list[float], *,
             right = f"{pct:.0f}%"
         pct = max(0.0, min(pct, 100.0))
         colour = SUCCESS if pct >= 100 else PRIMARY
-        parts.append(_t(PAD, cy + 16, _fit(str(label), 15, track - 120), size=15))
+        name = lines_of(str(label), 15, track - 120)
+        extra = 19 * (len(name) - 1)
+        parts += _lines(PAD, cy + 16, name, 19, size=15)
         parts.append(_t(WIDTH - PAD, cy + 16, right, size=15, bold=True, anchor="end"))
+        cy += extra
         parts.append(f'<rect x="{PAD}" y="{cy + 26}" width="{track}" height="12" '
                      f'rx="6" fill="{BORDER}"/>')
         if pct > 0:
             parts.append(f'<rect x="{PAD}" y="{cy + 26}" width="{max(track * pct / 100, 12):.1f}" '
                          f'height="12" rx="6" fill="{colour}"/>')
-    height = y + len(labels) * row + 36
+        cy += row
+    height = cy + 36
     return _svg([*parts, _footer(height)], height)
 
 
@@ -319,6 +388,20 @@ def _is_numberish(value: object) -> bool:
     if isinstance(value, (int, float)):
         return True
     return isinstance(value, str) and bool(_NUMBERISH.fullmatch(value.strip()))
+
+
+def table_cells(columns: list[Any], rows: list[Any], cap: int) -> list[list[str]]:
+    """The rows of a table as text, one cell for each column. A number is
+    written as :func:`fmt` writes it, and a cell is cut at *cap*."""
+    cells: list[list[str]] = []
+    for r in rows:
+        if not isinstance(r, (list, tuple)) or len(r) != len(columns):
+            raise RenderError("each row must be a list with one cell per column")
+        cells.append([("" if c is None else (fmt(_number(c, "cells"))
+                                             if isinstance(c, (int, float))
+                                             and not isinstance(c, bool) else str(c)))[:cap]
+                      for c in r])
+    return cells
 
 
 def column_widths(need: list[float], numeric: list[bool], avail: float) -> list[float]:
@@ -363,14 +446,7 @@ def table_svg(title: str, columns: list[str], rows: list[list[object]], *,
         raise RenderError("a table needs at least one row")
     if len(rows) > MAX_ROWS:
         raise RenderError(f"a table image holds at most {MAX_ROWS} rows")
-    cells: list[list[str]] = []
-    for r in rows:
-        if not isinstance(r, (list, tuple)) or len(r) != len(columns):
-            raise RenderError("each row must be a list with one cell per column")
-        cells.append([("" if c is None else (fmt(_number(c, "cells"))
-                                             if isinstance(c, (int, float))
-                                             and not isinstance(c, bool) else str(c)))[:TEXT_MAX]
-                      for c in r])
+    cells = table_cells(columns, rows, TEXT_MAX)
     columns = [str(c)[:TEXT_MAX] for c in columns]
     numeric = [all(_is_numberish(r[j]) for r in rows if r[j] is not None)
                for j in range(len(columns))]

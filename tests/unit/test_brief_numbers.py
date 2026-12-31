@@ -129,7 +129,7 @@ def test_the_snapshot_names_the_cut_sources(monkeypatch):
 
     async def cards(user, now=None, **kw):
         return SimpleNamespace(cards=[], now=now, found=found, capped=["tasks"],
-                               sources={},
+                               sources={}, partial=False,
                                joined=SimpleNamespace(day=day, ok=True, lowered=frozenset({"overdue"})))
 
     async def working(user, d):

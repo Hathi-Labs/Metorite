@@ -609,12 +609,17 @@ def _feed_blocking(stdin: Any, data: bytes | Path) -> None:
         stdin.close()
 
 
-def _read_blocking(stdout: Any, stream: _Stream) -> None:
-    """Feed stdout to *stream* until the end, or until it passes the cap or
-    a line breaks the contract. The caller then kills the child."""
+def _read_blocking(stdout: Any, stream: _Stream) -> bool:
+    """Feed stdout to *stream*, and answer True at its end. False when it passed
+    the cap or a line broke the contract. The caller then kills the child at once."""
     while chunk := stdout.read1(_CHUNK):
         if not stream.feed(chunk):
-            return
+            return False
+    return True
+
+
+#: The time between the end of the stdout of a child and its own end.
+_END_GRACE_S = 1.0
 
 
 def _run_blocking(
@@ -651,7 +656,11 @@ def _run_blocking(
         feeder = threading.Thread(target=_feed_blocking, args=(proc.stdin, data), daemon=True)
         feeder.start()
         try:
-            _read_blocking(proc.stdout, stream)
+            # The pipe closes before the child is gone. A kill in between would
+            # turn a clean end into a crash (STU-ISO-1), so the end gets a moment.
+            if _read_blocking(proc.stdout, stream):
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=_END_GRACE_S)
         finally:
             timer.cancel()
             if proc.poll() is None:

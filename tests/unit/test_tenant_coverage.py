@@ -703,6 +703,22 @@ def test_the_crm_tag_tables_are_tenant_scoped(table: str) -> None:
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
 
 
+@pytest.mark.parametrize("table", ["crm_quotes", "crm_quote_lines"])
+def test_the_crm_quote_tables_are_tenant_scoped(table: str) -> None:
+    """CRX 10g-1 (task 7089, ``crm_complete.md`` §16). A quote holds the prices and the
+    buyer of one organization. Neither table may be exempt, and the committed policy
+    phase must carry both (R5). Mutation: remove one from ``generated/04``, and this
+    fails."""
+    gen = _generator()
+    assert table in gen.discover_tables()
+    assert table not in gen.EXEMPT
+    assert table not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
+
+
 @pytest.mark.parametrize("table", ["crm_lead_assign_rules"])
 def test_the_crm_lead_assign_rules_are_tenant_scoped(table: str) -> None:
     """CRX 10b (task 6195, ``crm_complete.md`` §16). A rule names the members and
@@ -719,7 +735,7 @@ def test_the_crm_lead_assign_rules_are_tenant_scoped(table: str) -> None:
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
 
 
-@pytest.mark.parametrize("table", ["crm_deleted_records"])
+@pytest.mark.parametrize("table", ["crm_deleted_records", "crm_merged_ids"])
 def test_the_crm_recycle_bin_is_tenant_scoped(table: str) -> None:
     """CRX 6d (task 6114, ``crm_complete.md`` §12). The bin holds deleted records of a
     customer. It may not be exempt, and the committed policy phase must carry it (R5).
@@ -1382,6 +1398,36 @@ def test_the_template_tables_are_tenant_scoped(table: str) -> None:
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_plan_apply_table_is_tenant_scoped() -> None:
+    """WS-39 EM-2 (``project_management_app.md`` §13.10.5). A row names a
+    member, the key of the call and each task that the call made or moved.
+    The table may not be exempt, and the committed policy phase must carry it
+    (R5)."""
+    gen = _generator()
+    assert "pm_plan_applies" in gen.discover_tables()
+    assert "pm_plan_applies" not in gen.EXEMPT
+    assert "pm_plan_applies" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE pm_plan_applies FORCE  ROW LEVEL SECURITY" in policies
+
+
+def test_the_project_change_log_is_tenant_scoped() -> None:
+    """LOG-3 (``project_management_app.md`` §3.8a.3). The log holds the text of
+    deleted projects of one organization. The table may not be exempt, and the
+    committed policy phase must carry it (R5). The second policy, which hides
+    private rows, is in the numbered file and ``test_pm_change_log_r8.py``."""
+    gen = _generator()
+    assert "pm_change_log" in gen.discover_tables()
+    assert "pm_change_log" not in gen.EXEMPT
+    assert "pm_change_log" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE pm_change_log FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_epic_contract_table_is_tenant_scoped() -> None:
     """SP-8a (``project_management_app.md`` §13.3). The contract of an epic
     holds the outcome and the checks of one org's work. The table may not be
@@ -1551,6 +1597,45 @@ _needs_db = pytest.mark.skipif(
 )
 
 
+#: One row for each table of ``public``. ``test_tenancy_ladder_parity_r8.py`` runs
+#: it on the promoted scratch schema in CI (task 609). AROH-1i (task 5058): only
+#: a PRODUCT policy counts. The harness-only owner-parity policy of a Cloud SQL
+#: scratch database must never make a table with no product policy pass.
+LIVE_CATALOG_SQL = """
+    SELECT c.relname                AS table_name,
+           c.relrowsecurity         AS rls_enabled,
+           c.relforcerowsecurity    AS rls_forced,
+           EXISTS (SELECT 1 FROM information_schema.columns col
+                    WHERE col.table_name = c.relname
+                      AND col.column_name = 'organization_id') AS has_col,
+           EXISTS (SELECT 1 FROM pg_policies p
+                    WHERE p.tablename = c.relname
+                      AND p.policyname <> :harness)           AS has_policy
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND c.relkind = 'r'
+"""
+
+
+def missing_tenancy(rows) -> list[str]:
+    """The tables of ``LIVE_CATALOG_SQL`` that lack a part of their tenancy.
+
+    H3.3 (handover §H3.3, D120.3): subtract HOMONYM_BLOCKED too, the same set
+    the generator scopes (`main()`: discover - EXEMPT - HOMONYM_BLOCKED). A
+    homonym table is tracked apart: `test_tenancy_boundary.py` holds the
+    partition, and the generator refuses a new homonym. It is not a promotion
+    failure. Fence:
+    `test_the_live_catalog_gate_subtracts_the_homonym_map` (DB-free).
+    """
+    gen = _generator()
+    return sorted(
+        r["table_name"] for r in rows
+        if r["table_name"] not in gen.EXEMPT
+        and r["table_name"] not in gen.HOMONYM_BLOCKED
+        and not (r["has_col"] and r["rls_enabled"] and r["rls_forced"] and r["has_policy"])
+    )
+
+
 @_needs_db
 @pytest.mark.asyncio
 async def test_live_catalog_has_column_force_and_policy() -> None:
@@ -1559,42 +1644,14 @@ async def test_live_catalog_has_column_force_and_policy() -> None:
 
     from tests.unit._tenant_ladder import HARNESS_POLICY
 
-    gen = _generator()
     session = await get_db()
     try:
-        # AROH-1i (task 5058): only a PRODUCT policy counts. The harness-only
-        # owner-parity policy of a Cloud SQL scratch database must never make a
-        # table with no product policy pass.
-        rows = (await session.execute(text("""
-            SELECT c.relname                AS table_name,
-                   c.relrowsecurity         AS rls_enabled,
-                   c.relforcerowsecurity    AS rls_forced,
-                   EXISTS (SELECT 1 FROM information_schema.columns col
-                            WHERE col.table_name = c.relname
-                              AND col.column_name = 'organization_id') AS has_col,
-                   EXISTS (SELECT 1 FROM pg_policies p
-                            WHERE p.tablename = c.relname
-                              AND p.policyname <> :harness)           AS has_policy
-              FROM pg_class c
-              JOIN pg_namespace n ON n.oid = c.relnamespace
-             WHERE n.nspname = 'public' AND c.relkind = 'r'
-        """), {"harness": HARNESS_POLICY})).mappings().all()
+        rows = (await session.execute(
+            text(LIVE_CATALOG_SQL), {"harness": HARNESS_POLICY})).mappings().all()
     finally:
         await session.close()
-
-    # H3.3 (handover §H3.3, D120.3): subtract HOMONYM_BLOCKED too, the same
-    # set the generator scopes (`main()`: discover - EXEMPT - HOMONYM_BLOCKED).
-    # A homonym table is tracked apart: `test_tenancy_boundary.py` holds the
-    # partition, and the generator refuses a new homonym. It is not a
-    # promotion failure. Fence:
-    # `test_the_live_catalog_gate_subtracts_the_homonym_map` (DB-free).
-    bad = [
-        r["table_name"] for r in rows
-        if r["table_name"] not in gen.EXEMPT
-        and r["table_name"] not in gen.HOMONYM_BLOCKED
-        and not (r["has_col"] and r["rls_enabled"] and r["rls_forced"] and r["has_policy"])
-    ]
-    assert not bad, f"tables missing tenant scoping in the live catalog: {sorted(bad)}"
+    bad = missing_tenancy(rows)
+    assert not bad, f"tables missing tenant scoping in the live catalog: {bad}"
 
 
 def test_the_live_catalog_gate_subtracts_the_homonym_map() -> None:
@@ -1606,7 +1663,7 @@ def test_the_live_catalog_gate_subtracts_the_homonym_map() -> None:
     """
     import inspect
 
-    src = inspect.getsource(test_live_catalog_has_column_force_and_policy)
+    src = inspect.getsource(missing_tenancy)
     assert 'not in gen.EXEMPT' in src
     assert 'not in gen.HOMONYM_BLOCKED' in src, (
         "the live-catalog gate no longer subtracts HOMONYM_BLOCKED (H3.3)"

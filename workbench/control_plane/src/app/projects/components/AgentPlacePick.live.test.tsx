@@ -11,16 +11,23 @@ import { expect, it } from "vitest";
 
 import type { BlockPlace } from "../lib/agentBlock";
 import { PlaceLine, PlaceList } from "./AgentPlacePick";
+import { QuickAskFields } from "./QuickAskFields";
 
 const place = (id: string, order: number): BlockPlace =>
   ({ id, name: id, detail: null, starts: "now", startsText: "Starts right away", order });
 
-it("gives the focus back to Change machine", () => {
+// The block of the task, and the real fields of the Ask dialog of a card.
+it.each(["block", "dialog"])("gives the focus back to Change machine in the %s", (host) => {
   const places = [place("one", 0), place("two", 1)];
   function Host() {
     const [picking, setPicking] = useState(false);
     const [id, setId] = useState("one");
-    return createElement("div", { "data-agent-block": "silent" },
+    if (host === "dialog") {
+      return createElement(QuickAskFields, {
+        places, place: places.find((p) => p.id === id)!, text: "", onText: () => undefined, picking, onPicking: setPicking, onPick: setId, busy: false,
+      });
+    }
+    return createElement("div", { "data-agent-block": "" },
       createElement(PlaceLine, { place: places.find((p) => p.id === id)!, places, picking, onToggle: () => setPicking(!picking) }),
       picking ? createElement(PlaceList, { places, placeId: id, onPick: (next) => { setId(next); setPicking(false); } }) : null);
   }

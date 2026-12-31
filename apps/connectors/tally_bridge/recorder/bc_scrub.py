@@ -57,6 +57,8 @@ _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://([^/\"'\s?]+)")
 _PLAIN_REST = re.compile(
     r"companies|Company|\$metadata|"
     r"companies(?:\(|%28)00000000-0000-4000-9000-[0-9]{12}(?:\)|%29)/[A-Za-z]{1,60}"
+    # The lines of one document: ``salesOrders(<id>)/salesOrderLines``.
+    r"(?:(?:\(|%28)00000000-0000-4000-9000-[0-9]{12}(?:\)|%29)/[A-Za-z]{1,60})?"
 )
 _AMOUNT_KEY = re.compile(r"amount|balance|debit|credit|price|cost|inventory|total|limit|netchange", re.I)
 _ENUM_KEYS = frozenset(
@@ -512,6 +514,34 @@ def _holds(texts: list[str], word: str) -> bool:
     return any(whole.search(t) for t in texts)
 
 
+#: The inputs of a call with no value of the customer: the kind and the dates.
+PLAIN_ARGS = frozenset({"type", "from_date", "to_date", "date"})
+
+
+def _check_calls(document: dict[str, Any]) -> list[str]:
+    """Each input of a recorded call is a token, a scrubbed company name, or a
+    plain input with a plain value."""
+    out = []
+    for call in document.get("calls") or []:
+        for key, value in call.get("args", {}).items():
+            if key == "company":
+                good = isinstance(value, str) and is_skeleton(value)
+            elif key == "type":
+                good = isinstance(value, str) and re.fullmatch(r"[a-z_]{1,30}", value)
+            elif key in PLAIN_ARGS:
+                good = isinstance(value, str) and _DATE.fullmatch(value)
+            elif isinstance(value, bool):
+                good = True
+            elif isinstance(value, int):
+                good = value == 0 or key == "limit"
+            else:
+                held = value if isinstance(value, list) else [value]
+                good = all(isinstance(v, str) and v.startswith("SCRUBBED-") for v in held)
+            if not good:
+                out.append(f"calls: the input {key} is not scrubbed")
+    return out
+
+
 def check(
     document: dict[str, Any],
     forbidden: tuple[str, ...] = (),
@@ -542,6 +572,7 @@ def check(
         if word and _holds(texts, word):
             out.append(f"forbidden text number {n} (the user, the host or a company name)")
     out += _check_links(document)
+    out += _check_calls(document)
     if not all(is_skeleton(n) for n in _names(document) if isinstance(n, str)):
         out.append("companies: a name that is not scrubbed")
     body = document.get("body")

@@ -191,6 +191,12 @@ catalog product in a currency from a day, and the import of a price list. A
 price is a Studio object of the system package ``crm``. A started price is never
 written. An org outside ``CRM_PRODUCTS_ORGS`` or ``CRM_PRICES_ORGS`` gets 404.
 
+``quotes.py`` is CRX rung 10g-1 (task 7089) — ``/crm/deals/{id}/quotes`` and
+``/crm/quotes/{id}``, the quotes of a deal (migration 905, ``crm_quotes`` and
+``crm_quote_lines``). ``quote_money.py`` is its money rule. ``quote_document.py`` makes
+the page of ``POST /crm/quotes/{id}/pdf`` (10g-3, migration 916). An org outside
+``CRM_QUOTES_ORGS``, ``CRM_PRICES_ORGS`` or ``CRM_PRODUCTS_ORGS`` gets 404.
+
 ``own_modules.py`` is CRX-1a (task 2734) — ``POST /crm/modules`` and ``POST
 /crm/modules/{module}/records``, the modules that a company makes. A module is
 a Studio object of the system package ``crm``. ``modules.py`` asks it first for
@@ -219,7 +225,8 @@ outside ``CRM_LEAD_POINTS_ORGS`` gets 404, and ``best_first`` is a 422 as before
 
 ``recycle.py`` is CRX rung 6d (task 6114) — ``/crm/recycle``, the Recycle bin: each
 deleted record for 30 days (migration 727, ``crm_deleted_records``). An org outside
-``CRM_RECYCLE_BIN_ORGS`` gets 404, and its deletes keep nothing.
+``CRM_RECYCLE_BIN_ORGS`` gets 404, and its deletes keep nothing. After the 30 days, a
+merge leaves its two ids in one more table (migration 914, BRAIN-12b).
 
 ``targets.py`` is CRX rung 9c (task 6151) — ``/crm/targets``, a won amount for a
 month or a quarter, for the company or one owner (migration 774, ``crm_targets``).
@@ -371,6 +378,7 @@ from gateway.routes.crm import prices as _prices  # noqa: F401
 from gateway.routes.crm import products as _products  # noqa: F401
 from gateway.routes.crm import public_form as _public_form  # noqa: F401
 from gateway.routes.crm import questions as _questions  # noqa: F401
+from gateway.routes.crm import quotes as _quotes  # noqa: F401
 from gateway.routes.crm import records as _records  # noqa: F401
 from gateway.routes.crm import recycle as _recycle  # noqa: F401
 from gateway.routes.crm import reports as _reports  # noqa: F401

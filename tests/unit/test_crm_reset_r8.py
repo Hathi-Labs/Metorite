@@ -96,10 +96,14 @@ EMPTIED = (
     "crm_import_rows", "crm_import_runs",
     # CRX 6e: the tags name the records of the old account.
     "crm_record_tags", "crm_tags",
+    # CRX 10g-1: a quote belongs to a deal of the old account.
+    "crm_quote_lines", "crm_quotes",
     # CRX 10b: the owner rules name the lead pipelines of the old account.
     "crm_lead_assign_rules",
     # CRX 6d: the bin holds deleted records of the old account.
     "crm_deleted_records",
+    # BRAIN-12b: the ids of its old merges.
+    "crm_merged_ids",
     # CRX 9c: a target names the pipelines and the owners of the old setup.
     "crm_targets",
 )
@@ -342,6 +346,13 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
             "VALUES (CAST(:o AS uuid), 'Expo', 'expo', 'a@x.test') RETURNING id) "
             "INSERT INTO crm_record_tags (organization_id, entity, tag_id, record_id) "
             "SELECT CAST(:o AS uuid), 'deals', id, gen_random_uuid() FROM t"), o)
+        # CRX 10g-1: a quote with one line. The start over takes both.
+        c.execute(text(
+            "WITH q AS (INSERT INTO crm_quotes (organization_id, deal_id, idem_key, version, "
+            "currency, quote_date, created_by, updated_by) VALUES (CAST(:o AS uuid), "
+            "gen_random_uuid(), gen_random_uuid(), 1, 'INR', DATE '2026-12-30', 'a@x.test', "
+            "'a@x.test') RETURNING id) INSERT INTO crm_quote_lines (organization_id, quote_id, "
+            "position, kind, text) SELECT CAST(:o AS uuid), id, 0, 'note', 'Hello' FROM q"), o)
         # CRX 10b: an owner rule of the default lead list. The start over takes it.
         c.execute(text(
             "INSERT INTO crm_lead_assign_rules (organization_id, kind, emails, created_by) "
@@ -350,6 +361,9 @@ def _seed(p: Any, org: str, *, tag: str, deals: int, status: str = "disconnected
             "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, "
             "deleted_by, record) VALUES (CAST(:o AS uuid), 'leads', gen_random_uuid(), 'A', "
             "'a@x.test', '{}'::jsonb)"), o)
+        c.execute(text(
+            "INSERT INTO crm_merged_ids (organization_id, entity, gone_id, kept_id, merged_at) "
+            "VALUES (CAST(:o AS uuid), 'leads', gen_random_uuid(), gen_random_uuid(), now())"), o)
         c.execute(text(
             "INSERT INTO crm_targets (organization_id, period_kind, period_start, amount, "
             "currency, created_by, updated_by) VALUES (CAST(:o AS uuid), 'month', "
@@ -533,6 +547,14 @@ def test_both_start_overs_delete_the_plans_before_the_rules() -> None:
     for name, tables in (("RESET_TABLES", RESET_TABLES), ("_RESET_DELETES", _RESET_DELETES)):
         assert tables.index("crm_mapping_plans") < tables.index("crm_field_rules"), (
             f"{name} deletes the rules before the plans")
+
+
+def test_the_start_over_empties_the_bin_before_its_old_merges() -> None:
+    """BRAIN-12b. The daily cleanup locks the bin first and writes the ids second. In the
+    other order, a cleanup beside a start over leaves new ids behind."""
+    from gateway.routes.crm.core import RESET_TABLES
+
+    assert RESET_TABLES.index("crm_deleted_records") < RESET_TABLES.index("crm_merged_ids")
 
 
 # ── Done when 1: the reset ───────────────────────────────────────────────────

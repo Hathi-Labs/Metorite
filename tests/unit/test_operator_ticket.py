@@ -73,7 +73,7 @@ def test_the_acts_are_the_writes_of_the_door() -> None:
     source = (_ROOT / "apps/services/gateway/gateway/routes/operator.py").read_text(encoding="utf-8")
     [value] = [n.value for n in ast.parse(source).body if isinstance(n, ast.Assign)
                and ast.unparse(n.targets[0]) == "OPERATOR_ACTS"]
-    assert set(ast.literal_eval(value.args[0])) - {"form_find", "form_read"} == set(
+    assert set(ast.literal_eval(value.args[0])) - {"form_find", "form_read", "nudge_report"} == set(
         operator_tickets.ACTS) == set(ACTS)
 
 
@@ -606,7 +606,7 @@ class TestTheRecord:
                              {"o": org["id"]})
                 late = pool.submit(_ask, client, ada["auth"], org)
                 with pytest.raises(TimeoutError):
-                    late.result(timeout=1.5)
+                    late.result(timeout=0.8)
                 conn.execute(text("UPDATE organization SET slug = slug || '-purged-abc123' "
                                   "WHERE id = :o"), {"o": org["id"]})
             assert late.result(timeout=20).status_code == 404

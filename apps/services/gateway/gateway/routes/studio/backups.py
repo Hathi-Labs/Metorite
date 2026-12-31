@@ -25,6 +25,7 @@ signed agent also needs ``studio:release`` at branch 0.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 import time
 import uuid
@@ -43,6 +44,7 @@ from acb_common.studio_sensitivity import (
     raw_opened,
     with_levels,
 )
+from acb_skills import studio_child
 from fastapi import Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
@@ -90,6 +92,7 @@ from gateway.routes.studio.packages import (
     _studio_held,
     _unprocessable,
     _version_out,
+    checks_apart,
 )
 from gateway.studio import (
     app_exports,
@@ -560,12 +563,15 @@ def _field_label(objects: Sequence[Mapping[str, Any]], table: str, key: str) -> 
     return f"{found.get('label') or key} of {entry.get('label') or table}"
 
 
+@checks_apart
 async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                    tree: str | None, seen: int | None, deadline: float) -> None:
     """The whole restore, in one transaction. The lock order is the ``apps`` row, then
     the org, then the backup. *seen* is the live version that the owner read the opened fields
     of (:func:`_restore_opens`). An install that changes between the read and the press can add a line to the answer."""
     pid, via = backup.package_id, _agent_via(user) or None
+    # STU-ISO-1. The checks after the copy of the data must not start the copy again.
+    studio_child.keep_thread()
     known, held = await _catalog(user), await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():
@@ -577,6 +583,8 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 raise data_publish.Refused("app_changed", APP_CHANGED)
             if tree is not None:
                 await store.name_draft_tree(db, user.email, pid, tree)
+            if package.live_version != backup.app_version:
+                await _check_ahead(db, user, backup, package, known)
             await data_restore.begin(db, backup, job_id)
             live = (await store.get_version(db, user.email, pid, package.live_version)
                     if package.live_version is not None else None)
@@ -637,6 +645,29 @@ async def _restore(user: UserContext, backup: data_backups.Backup, job_id: str,
                 **await _reach_out(db, user, pid, version.version)})
             await data_restore.finish(
                 db, user.email, backup, job_id, answer, version=version.version, via=via)
+
+
+async def _check_ahead(db: Any, user: UserContext, backup: data_backups.Backup,
+                       package: store.Package, known: Mapping[str, str]) -> None:
+    """The large checks of the restore, before :func:`data_restore.begin` (STU-ISO-1). A
+    large check takes the transaction back and starts the restore again. So a check after
+    ``begin`` would copy each record and each file of the app again.
+
+    It writes nothing and takes no lock. The caller reads the same rows again after
+    ``begin``, and the outcome of a check counts only for the same bytes."""
+    pid, was = backup.package_id, int(backup.app_version or 0)
+    old = await store.get_version(db, user.email, pid, was)
+    if old is None or old.manifest is None:
+        return  # the restore refuses it after begin
+    live = (await store.get_version(db, user.email, pid, package.live_version)
+            if package.live_version is not None else None)
+    now = await objects_store.list_objects(db, pid)
+    rows, stay = await objects_store.rows_after(db, now, backup.id)
+    fitted = objects_store.fit_to_rows(old.manifest, _objects_of(live), rows, now, stay)
+    # A refusal comes again from the rollback, which knows the ledgers that stay.
+    with contextlib.suppress(store.PackageStoreError):
+        await store.check_rollback(db, user.email, pid, was, catalog=known,
+                                   fitted=fitted.manifest)
 
 
 async def _restore_installs(db: Any, user: UserContext, pid: str, version: store.PackageVersion,
@@ -795,16 +826,18 @@ async def list_backups(package_id: str,
     whether the restore is open for the org. A prepared version older than the live one
     has no ``prepared_version``: a later publish took its place, so no press can publish it.
     S2b: ``used`` says that a migration used the backup, and ``staged`` counts the records that
-    an agent sent for it, so the Publish box of the page takes the backup that holds them."""
+    an agent sent for it, so the Publish box of the page takes the backup that holds them.
+    S5b: ``ends_next`` says that one more export ends the backup, so Mira asks first."""
     pid = _package_id(package_id)
     async with _tenant_session() as db:
         await _owned(db, user, pid)
         rows = await data_backups.list_backups(db, pid)
+        ends = await data_backups.next_ends(db, pid)
         live = await store.live_version(db, pid) or 0
         staged = await data_migrate.staged_counts(db, [b.id for b in rows if b.used_at is None])
     return {"live_version": live, "backups": [
                 {**_waits(b, live), "used": b.used_at is not None, "staged": staged.get(b.id, (0, 0))[0],
-                 "staged_removed": staged.get(b.id, (0, 0))[1]}
+                 "staged_removed": staged.get(b.id, (0, 0))[1], "ends_next": b.id in ends}
                 for b in rows],
             "can_restore": flags.data_migrate_allowed(user.organization_id)}
 

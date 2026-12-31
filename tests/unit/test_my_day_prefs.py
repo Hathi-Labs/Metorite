@@ -233,8 +233,9 @@ class TestTheLimits:
         # 38 since LCJ-5 added `connection_attention`, 39 since PW-1 added
         # `followup_offer`, 40 since CRM-M7 added `deals_waiting`, 41
         # since CSY-12 added `server_down`, 42 since ORG-USAGE-4a added `usage_week`,
-        # and 43 since BRAIN-11 added `record_late`.
-        assert prefs.MAX_KINDS == 43 == len(prefs.feed_kinds())
+        # 43 since BRAIN-11 added `record_late`, 44 since WN-5 added `email_notify`,
+        # and 45 since NDG-2 added `agent_ask_expired`.
+        assert prefs.MAX_KINDS == 45 == len(prefs.feed_kinds())
 
     def test_a_list_keeps_its_order_and_loses_its_repeats(self, fake: _FakeDB) -> None:
         res = _put({"key": "mutes", "value": ["block_soon", "overdue", "block_soon"]})
@@ -470,9 +471,9 @@ class TestSetup:
         assert json.loads(params["pval"]) == {"hidden_at": None, "done_seen_at": None, "skipped": {}}
 
     def test_every_step_of_the_registry_may_be_skipped(self, fake: _FakeDB) -> None:
-        from gateway.setup_status import REGISTRY
+        from gateway.setup_status import START, rows_of
 
-        marks = {s.id: self._AT for s in REGISTRY}
+        marks = {s.id: self._AT for s in rows_of(START)}
         assert _put({"key": "setup", "value": {"skipped": marks}}).status_code == 200
 
     @pytest.mark.parametrize("value", [

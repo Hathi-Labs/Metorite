@@ -35,6 +35,9 @@ export interface TeamChat {
   live: boolean;
   keep_days?: number | null;
   readers?: ChatReader[];
+  /** If Mira answers in a linked group (FO-71b part 5). `waiting` is on, and
+   *  silent: she does not know everyone there. Only an admin gets it. */
+  answers?: "off" | "on" | "waiting" | "paused" | "away" | "capped";
 }
 
 /** The file of a message (FILES-2). Only a `stored` one has the last three. */
@@ -112,7 +115,13 @@ export interface Insight {
 /** The list, or the words of an answer that shows no group at all. */
 export type ChatList =
   | { on: false; code: string; words: string }
-  | { on: true; chats: TeamChat[]; canManage: boolean };
+  | {
+      on: true;
+      chats: TeamChat[];
+      canManage: boolean;
+      /** Metorite keeps the photos and the files of the groups (§7.15.9). For an admin only. */
+      filesOn: boolean;
+    };
 
 /** The key of the list in the read cache. */
 export const LIST_KEY = "/api/team-chats";
@@ -193,7 +202,7 @@ export function newestFirst(chats: readonly TeamChat[]): TeamChat[] {
 
 /** The groups that I see, newest first. */
 export async function listTeamChats(): Promise<ChatList> {
-  let body: { chats?: TeamChat[]; can_manage?: boolean };
+  let body: { chats?: TeamChat[]; can_manage?: boolean; files_on?: boolean };
   try {
     body = (await send(() => fetch("/api/team-chats", { cache: "no-store" }))) as typeof body;
   } catch (err) {
@@ -205,7 +214,12 @@ export async function listTeamChats(): Promise<ChatList> {
     }
     throw err;
   }
-  return { on: true, chats: newestFirst(body.chats ?? []), canManage: body.can_manage === true };
+  return {
+    on: true,
+    chats: newestFirst(body.chats ?? []),
+    canManage: body.can_manage === true,
+    filesOn: body.files_on === true,
+  };
 }
 
 /** A place in a group. With none, the page holds the newest messages. */
@@ -367,11 +381,26 @@ export function newGroupForm(group: NewGroup): FormData {
   return form;
 }
 
-export async function addGroup(group: NewGroup): Promise<{ chat: TeamChat; counts: CameIn }> {
+/** A message that wants a file of the export that came in now (§7.15.9). */
+export interface WantedFile {
+  message_id: string;
+  name: string;
+}
+
+/**
+ * The answer of a file. `files` is absent when Metorite keeps no files, and for
+ * an admin who does not read the group.
+ */
+export interface BroughtIn {
+  counts: CameIn;
+  files?: WantedFile[];
+  files_more?: boolean;
+}
+
+export async function addGroup(group: NewGroup): Promise<BroughtIn & { chat: TeamChat }> {
   const body = newGroupForm(group);
-  return (await send(() => fetch("/api/team-chats", { method: "POST", body }))) as {
+  return (await send(() => fetch("/api/team-chats", { method: "POST", body }))) as BroughtIn & {
     chat: TeamChat;
-    counts: CameIn;
   };
 }
 
@@ -386,13 +415,30 @@ export async function bringInFile(
   chatId: string,
   file: File,
   dateOrder?: DateOrder,
-): Promise<{ counts: CameIn }> {
+): Promise<BroughtIn> {
   const body = new FormData();
   body.append("file", file, file.name);
   if (dateOrder) body.append("date_order", dateOrder);
   return (await send(() =>
     fetch(`/api/team-chats/${chatId}/import`, { method: "POST", body }),
-  )) as { counts: CameIn };
+  )) as BroughtIn;
+}
+
+/**
+ * Send one file of an export to its message (§7.15.9 item 5). The name goes in
+ * the body only. The server finds the type in the bytes, so the page names none.
+ */
+export async function sendExportFile(
+  chatId: string,
+  messageId: string,
+  name: string,
+  bytes: Uint8Array,
+  signal: AbortSignal,
+): Promise<void> {
+  const body = new FormData();
+  body.append("name", name);
+  body.append("file", new Blob([bytes as BlobPart], { type: "application/octet-stream" }), "file");
+  await send(() => fetch(`/api/team-chats/${chatId}/files/${messageId}`, { method: "POST", body, signal }));
 }
 
 /**
@@ -539,4 +585,124 @@ export async function disconnectWhatsApp(): Promise<WaStatus> {
   return (await send(() =>
     fetch("/api/team-chats/whatsapp/disconnect", { method: "POST", headers: WA_JSON, body: "{}", cache: "no-store" }),
   )) as WaStatus;
+}
+
+// ── What Mira answers in a linked group, for an admin (FO-71b part 5) ─────────
+
+/** What Mira may use beside the words of the group. Empty is nothing more. */
+export interface AnswerShare {
+  projects: string[];
+  /** Each kind of record, with the details of it that she may say. */
+  records: Record<string, string[]>;
+}
+
+/** What one team can open, so an admin can share no more than that. */
+export interface AnswerChoices {
+  team: string | null;
+  projects: { id: string; name: string; parent: string | null }[];
+  records: boolean;
+}
+
+export interface AnswerSettings {
+  on: boolean;
+  /** The settings that this page saw. A save sends it back. */
+  seen: string | null;
+  team: string | null;
+  share: AnswerShare;
+  teams: { slug: string; name: string }[];
+  choices: AnswerChoices;
+  details: Record<string, { key: string; label: string }[]>;
+  paused: { group: boolean; company: boolean };
+}
+
+export interface AnswerSave {
+  on: boolean;
+  team: string;
+  share: AnswerShare;
+  seen: string | null;
+  notice_confirmed: boolean;
+}
+
+/** The settings of one group. `team` asks what another team can open. */
+export async function readAnswers(chatId: string, team?: string, signal?: AbortSignal): Promise<AnswerSettings> {
+  const params = new URLSearchParams(team ? { team } : {});
+  return (await send(() =>
+    fetch(`/api/team-chats/${chatId}/answers?${params}`, { cache: "no-store", signal }),
+  )) as AnswerSettings;
+}
+
+export async function saveAnswers(chatId: string, change: AnswerSave): Promise<AnswerSettings> {
+  return (await send(() =>
+    fetch(`/api/team-chats/${chatId}/answers`, {
+      method: "POST",
+      headers: WA_JSON,
+      body: JSON.stringify(change),
+      cache: "no-store",
+    }),
+  )) as AnswerSettings;
+}
+
+/** Pause the answers of this group, or of every group of the company. */
+export async function pauseAnswers(chatId: string, where: "group" | "company", paused: boolean): Promise<AnswerSettings> {
+  return (await send(() =>
+    fetch(`/api/team-chats/${chatId}/answers/pause`, {
+      method: "POST",
+      headers: WA_JSON,
+      body: JSON.stringify({ where, paused }),
+      cache: "no-store",
+    }),
+  )) as AnswerSettings;
+}
+
+/** One person of a linked group. The name is what the person gave in WhatsApp. */
+export interface GroupPerson {
+  id: string;
+  name: string | null;
+  phone: string | null;
+  /** The email of the member that this person is, or null. */
+  member: string | null;
+  member_name?: string | null;
+  how: "verified" | "matched" | null;
+  guest: boolean;
+}
+
+export interface PeopleOfGroup {
+  chat_id: string;
+  title: string;
+  /** False when WhatsApp did not say who is in the group. */
+  known: boolean;
+  asked_at: string | null;
+  unmatched: number;
+  people: GroupPerson[];
+}
+
+const groupsOf = (body: unknown) => (body as { groups?: PeopleOfGroup[] }).groups ?? [];
+
+export async function readGroupPeople(signal?: AbortSignal): Promise<PeopleOfGroup[]> {
+  return groupsOf(await send(() => fetch("/api/team-chats/people", { cache: "no-store", signal })));
+}
+
+/** Ask WhatsApp again who is in the group. */
+export async function refreshGroupPeople(chatId: string): Promise<PeopleOfGroup[]> {
+  return groupsOf(await send(() =>
+    fetch("/api/team-chats/people/refresh", { method: "POST", headers: WA_JSON, body: JSON.stringify({ chat_id: chatId }), cache: "no-store" }),
+  ));
+}
+
+export async function matchPerson(personId: string, member: string): Promise<PeopleOfGroup[]> {
+  return groupsOf(await send(() =>
+    fetch("/api/team-chats/people/match", { method: "POST", headers: WA_JSON, body: JSON.stringify({ person_id: personId, member }), cache: "no-store" }),
+  ));
+}
+
+export async function unmatchPerson(personId: string): Promise<PeopleOfGroup[]> {
+  return groupsOf(await send(() =>
+    fetch("/api/team-chats/people/unmatch", { method: "POST", headers: WA_JSON, body: JSON.stringify({ person_id: personId }), cache: "no-store" }),
+  ));
+}
+
+export async function markGuest(personId: string, guest: boolean): Promise<PeopleOfGroup[]> {
+  return groupsOf(await send(() =>
+    fetch("/api/team-chats/people/guest", { method: "POST", headers: WA_JSON, body: JSON.stringify({ person_id: personId, guest }), cache: "no-store" }),
+  ));
 }

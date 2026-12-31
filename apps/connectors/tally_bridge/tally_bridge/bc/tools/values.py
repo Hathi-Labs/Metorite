@@ -72,6 +72,15 @@ def money(value: Any, field: str = "an amount") -> str | None:
     return format(d, "f")
 
 
+def total(value: Any, field: str) -> Decimal:
+    """An amount for a sum. A missing amount is ``bc_unreadable``, because a
+    sum that leaves it out is a wrong total."""
+    d = _decimal(value, field)
+    if d is None:
+        raise BcUnreadable(f"no amount in {field}")
+    return d
+
+
 def quantity(value: Any, field: str = "a quantity") -> str | None:
     """A quantity as decimal text, as BC gave it. None stays None."""
     d = _decimal(value, field)

@@ -68,11 +68,13 @@ class TestTheTable:
             # CRM-FORMS S8: a form record, between `notification` and
             # `needs_reply` as in KIND_ORDER.
             "form_record": 49,
-            "needs_reply": 47, "agent_asks": 43, "decision": 43,
+            "needs_reply": 47, "agent_asks": 43, "agent_ask_expired": 41, "decision": 43,
             "agent_questions": 43, "promise_due": 42,
             # IDLE-6d: the idle work of the machines, below `agent_questions`.
             "idle_work": 42,
             "record_late": 42,
+            # WN-5: a mail that I must know about, below `needs_reply`.
+            "email_notify": 42,
             "crm_followup_due": 41, "block_overlap": 40, "absent_on_due": 39,
             "unblocked": 38, "waiting_quiet": 37, "block_soon": 36, "no_answer": 35,
             "deal_close_passed": 34, "deal_quiet": 33, "day_overbooked": 32,
@@ -407,6 +409,7 @@ class TestTheGroupTable:
         ("deal_close_passed", {}, "needs_you"),
         ("colleague_out", {}, "fyi"),
         ("agent_asks", {}, "needs_you"),
+        ("agent_ask_expired", {}, "needs_you"),
         ("decision", {}, "needs_you"),
         ("agent_questions", {}, "needs_you"),
         ("digest_ready", {}, "fyi"),

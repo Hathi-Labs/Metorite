@@ -658,6 +658,19 @@ class _FakeDB:
             }
             return _Rows([], rowcount=1)
 
+        if "DELETE FROM user_permission_override" in s and "effect = 'allow'" in s:
+            gone = [k for k, row in self.overrides.items()
+                    if k[0] == p["uid"] and row["effect"] == "allow"]
+            for key in gone:
+                del self.overrides[key]
+            return _Rows([{"permission": perm} for _, perm in gone], rowcount=len(gone))
+
+        if "DELETE FROM org_group_member gm USING org_group" in s:
+            left = [k for k in self.group_members if k[1] == p["uid"]]
+            for key in left:
+                del self.group_members[key]
+            return _Rows([{"slug": gid} for gid, _ in left], rowcount=len(left))
+
         if "MIN(r.rank)" in s:
             me = self.user_by_email(p["email"])
             # `caller_rank`'s SQL joins `org_role` on the org, so a caller's

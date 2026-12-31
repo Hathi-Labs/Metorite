@@ -9,7 +9,9 @@ Without them each test here SKIPS, and a skip is not a pass.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
+import json
 import time
 import uuid
 from types import SimpleNamespace
@@ -29,7 +31,7 @@ from sqlalchemy import event, text
 from tests.unit._tenant_ladder import tenant_engine_scope, triggers_off
 from tests.unit.test_crm_merge_r8 import _compare, _merge, _undo, ms  # noqa: F401
 from tests.unit.test_crm_product_r8 import _admin, _app_dsn, _call
-from tests.unit.test_crm_recycle_r8 import _bin, _make, _run, ns  # noqa: F401
+from tests.unit.test_crm_recycle_r8 import _bin, _clean, _make, _run, ns  # noqa: F401
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
     app_engine,
@@ -61,10 +63,11 @@ def _objects() -> list[dict[str, Any]]:
             {"name": "ledger", "append_only": True, "fields": fields}]
 
 
-async def _app(p: Any, org: str, name: str) -> SimpleNamespace:
-    """A live app of Ana with ``claim`` and the append-only ``ledger``."""
+async def _app(p: Any, org: str, name: str, objects: list[dict[str, Any]] | None = None,
+               **more: Any) -> SimpleNamespace:
+    """A live app of Ana with ``claim`` and the append-only ``ledger``, or with *objects*."""
     manifest = {"studio": 1, "id": name, "name": "Claims", "purpose": "Track the claims.",
-                "objects": _objects()}
+                "objects": objects or _objects(), **more}
     async with tenant_engine_scope(_app_dsn(p)), tenant_session(org) as db:
         made = await packages_store.create_package(db, ANA, manifest,
                                                    author=packages_store.NO_HISTORY)
@@ -406,3 +409,701 @@ async def test_r8_two_hundred_thousand_records_fit_the_budget(
     analyze()  # The cleanup deletes each record, and it checks the same keys.
     assert sum(len(m["ids"]) for m in back) == n
     assert _run(apps, "SELECT count(*) FROM studio_record_hot WHERE v_text = :g", g=gone) == [(n,)]
+
+
+# ── BRAIN-12d (task 7258): a save follows a merge, and the Undo counts the later merges ──
+
+
+async def _batch(app: Any, *writes: Write, viewer: Viewer = _VIEWER,
+                 module: str | None = None) -> list[Any]:
+    async with tenant_engine_scope(_app_dsn(app.p)), tenant_session(app.org) as db:
+        return await objects_store.apply_writes(db, viewer.email, package_id=app.pkg,
+                                                viewer=viewer, writes=writes, logic_module=module)
+
+
+async def test_r8_a_stale_save_keeps_the_link_and_the_undo_gives_it_back(apps) -> None:
+    """The fault: the save of a screen that was open before the merge brought the record that
+    is gone back. Mutations: no `_follow_merges` on an update; the follow after `_changes`."""
+    o = apps.org_a
+    app, kept, gone, third = await _app(apps, o, _name()), _co(apps, o), _co(apps, o), _co(apps, o)
+    rid = await _put(app, customer=_one(gone), payer=_one(gone), parties=[_one(third), _one(gone)])
+    stale = _data(apps, rid)
+    done = await _merge(apps, o, "organizations", kept, gone)
+    moved = _data(apps, rid)
+    await _set(app, rid, **{**stale, "title": "New"})
+    assert _data(apps, rid) == {**moved, "title": "New"} and _hot(apps, rid) == [kept]
+    assert _history(apps, rid)[-1][2] == {"title": {"old": "C", "new": "New"}}
+    assert (await _undo(apps, o, done["change_id"])).status_code == 200
+    assert _data(apps, rid) == {**stale, "title": "New"} and _hot(apps, rid) == [gone]
+
+
+async def test_r8_a_member_who_may_not_set_the_link_saves_a_stale_form(apps) -> None:
+    """The writer role hides the link and another role shows it. Such a save is no change of
+    the link. Mutation: the follow after `_check_write`."""
+    o, ben = apps.org_a, Viewer("ben@brain12.test", frozenset({"reader", "clerk"}))
+    fields = [{"key": "title", "type": "text"},
+              {"key": "customer", "type": "relation", "to": "crm.company"}]
+    app = await _app(apps, o, _name(), roles=["reader", "clerk"], objects=[
+        {"name": "claim", "fields": fields, "access": [
+            {"role": "reader", "read": "all"},
+            {"role": "clerk", "read": "all", "write": "all", "hide": ["customer"]}]}])
+    kept, gone, third = (_co(apps, o) for _ in range(3))
+    rid = await _put(app, customer=_one(gone))
+    with pytest.raises(objects_store.BatchError) as caught:
+        await _batch(app, Write("update", app.claim, rid, {"customer": _one(third)}), viewer=ben)
+    assert "customer" in str(caught.value.cause)
+    await _merge(apps, o, "organizations", kept, gone)
+    await _batch(app, Write("update", app.claim, rid, {"title": "New", "customer": _one(gone)}),
+                 viewer=ben)
+    assert _data(apps, rid) == {"title": "New", "customer": _one(kept)}
+
+
+@pytest.mark.parametrize("slug", ["leads", "contacts", "organizations"])
+async def test_r8_a_create_follows_a_chain_of_merges(apps, slug) -> None:
+    """Also an append-only record, and an id in capitals. Mutations: one hop; no target map."""
+    o, key = apps.org_a, FIELD[slug]
+    app = await _app(apps, o, _name())
+    a, b, c = (_make(apps, o, TABLE[slug]) for _ in range(3))
+    await _merge(apps, o, slug, b, a)
+    await _merge(apps, o, slug, c, b)
+    for obj, ident in (("claim", a), ("claim", a.upper()), ("claim", b), ("ledger", a)):
+        assert _data(apps, await _put(app, obj, **{key: _one(ident)}))[key] == _one(c)
+
+
+async def test_r8_lines_and_two_writes_of_one_record_follow(apps) -> None:
+    """Mutation: `_find_kept` compares each write with the record before the batch."""
+    o = apps.org_a
+    app = await _app(apps, o, _name(), objects=[
+        {"name": "claim", "fields": [
+            {"key": "title", "type": "text"},
+            {"key": "customer", "type": "relation", "to": "crm.company"},
+            {"key": "items", "type": "relation", "to": "item", "lines": "claim"}]},
+        {"name": "item", "fields": [
+            {"key": "claim", "type": "relation", "to": "claim", "hot": True},
+            {"key": "maker", "type": "relation", "to": "crm.company"}]}])
+    kept, gone, third = (_co(apps, o) for _ in range(3))
+    # An old link: this claim named the record before the flip, so no merge moved it.
+    rid = await _put(app, customer=_one(third))
+    await _merge(apps, o, "organizations", kept, gone)
+    _run(apps, "UPDATE studio_records SET data = jsonb_set(data, '{customer,id}', to_jsonb("
+               "CAST(:g AS text))) WHERE id = CAST(:r AS uuid)", g=gone, r=rid)
+    parent, line = await _batch(app, Write("create", app.claim, data={"title": "P"}),
+                                Write("create", app.item, data={"maker": _one(gone)}, parent=0))
+    assert _data(apps, line.id) == {"maker": _one(kept), "claim": _one(parent.id)}
+    await _set(app, rid, title="Only the title", customer=_one(gone))
+    assert _data(apps, rid)["customer"] == _one(gone), "an old link blocks no edit"
+    # Another write of the batch asks the same id. The old link stays, and the new one follows.
+    _, fresh = await _batch(app, Write("update", app.claim, rid, {"title": "T"}),
+                            Write("create", app.claim, data={"customer": _one(gone)}))
+    assert [_data(apps, r)["customer"] for r in (rid, fresh.id)] == [_one(gone), _one(kept)]
+    await _batch(app, Write("update", app.claim, rid, {"customer": _one(third)}),
+                 Write("update", app.claim, rid, {"customer": _one(gone)}))
+    assert _data(apps, rid)["customer"] == _one(kept)
+
+
+async def test_r8_an_import_follows(apps) -> None:
+    """A chunk of a CSV import, through the batch ledger."""
+    from gateway.studio import batch_store
+
+    o, app = apps.org_a, await _app(apps, apps.org_a, _name())
+    kept, gone = _co(apps, o), _co(apps, o)
+    await _merge(apps, o, "organizations", kept, gone)
+    writes = [Write("create", app.claim, data={"title": "Row", "customer": _one(gone)})]
+    async with tenant_engine_scope(_app_dsn(apps)), tenant_session(o) as db:
+        batch = await batch_store.open_batch(
+            db, ANA, package_id=app.pkg, action="import",
+            items=[batch_store.BatchItem("1", writes)])
+        await batch_store.run_chunk(db, ANA, batch.id, {"1": writes}, viewer=_VIEWER)
+    [[data]] = _run(apps, "SELECT data FROM studio_records WHERE object_id = CAST(:b AS uuid)",
+                    b=app.claim)
+    assert data["customer"] == _one(kept)
+
+
+@pytest.mark.parametrize("many", [False, True, "later"])
+@pytest.mark.parametrize("first", [0, 1])
+async def test_r8_a_link_that_changed_between_two_merges(apps, first, many) -> None:
+    """The fault: B merges into K, a member sets A, and A merges into K. The Undo of the first
+    merge gave the claim B. Mutation: no `later` in `move_core_links`."""
+    o = apps.org_a
+    app = await _app(apps, o, _name())
+    ids = {c: _co(apps, o, f"Co {c}") for c in "KAB"}
+    key = "parties" if many is True else "customer"
+
+    def value(c: str, wrap: bool = many is True) -> Any:
+        return [_one(ids[c])] if wrap else _one(ids[c])
+
+    rid = await _put(app, **{key: value("B")})
+    changes = [(await _merge(apps, o, "organizations", ids["K"], ids["B"]))["change_id"]]
+    if many == "later":
+        # The app changed the field from one value to many in between.
+        _run(apps, "UPDATE studio_object_fields SET hot = false, spec = spec || "
+                   "'{\"many\": true}'::jsonb WHERE object_id = CAST(:b AS uuid) "
+                   "AND key = 'customer'", b=app.claim)
+    end = value("A", many is not False)
+    await _set(app, rid, **{key: end})
+    changes.append((await _merge(apps, o, "organizations", ids["K"], ids["A"]))["change_id"])
+    for n in (first, 1 - first):
+        r = await _undo(apps, o, changes[n])
+        assert r.status_code == 200, r.text
+    assert _data(apps, rid)[key] == end
+    said = [s for s, in _run(apps, "SELECT summary FROM crm_change_log WHERE organization_id = "
+                                   "CAST(:o AS uuid) AND undoes_id IS NOT NULL", o=o)]
+    assert sum("1 stayed because they changed since" in s for s in said) == 1, said
+
+
+async def test_r8_ids_that_no_merge_took_stay_as_sent(apps) -> None:
+    """Another org, no merge, a record that came back, and a kept record that is gone. An id
+    that is no UUID gives no fault. BRAIN-12b: a merge past the 30 days still counts, before
+    the cleanup and after it. Mutations: no test of the live record; `_FRESH` in the read; no
+    `_plain_id`; no read of `crm_merged_ids`."""
+    o, app = apps.org_a, await _app(apps, apps.org_a, _name())
+    x, y = _co(apps, apps.org_b), _co(apps, apps.org_b)
+    await _merge(apps, apps.org_b, "organizations", x, y)
+    kept, back, old, lost, lost_kept = (_co(apps, o) for _ in range(5))
+    for ident in (back, old):
+        await _merge(apps, o, "organizations", kept, ident)
+    await _merge(apps, o, "organizations", lost_kept, lost)
+    _run(apps, "INSERT INTO crm_companies (id, organization_id, name) VALUES "
+               "(CAST(:i AS uuid), CAST(:o AS uuid), 'Back')", i=back, o=o)
+    _run(apps, "UPDATE crm_deleted_records SET deleted_at = now() - interval '31 days' "
+               "WHERE record_id = CAST(:i AS uuid)", i=old)
+    _run(apps, "DELETE FROM crm_companies WHERE id = CAST(:i AS uuid)", i=lost_kept)
+    for ident in (y, str(uuid.uuid4()), back, lost):
+        rid = await _put(app, customer=_one(ident))
+        assert _data(apps, rid)["customer"] == _one(ident)
+    assert _data(apps, await _put(app, customer=_one(old)))["customer"] == _one(kept)
+    await _clean(apps, o)
+    assert not _run(apps, "SELECT 1 FROM crm_deleted_records WHERE record_id = CAST(:i AS uuid)", i=old)
+    assert _data(apps, await _put(app, customer=_one(old)))["customer"] == _one(kept)
+    # The store takes such an id today, so the read must not meet it.
+    assert _data(apps, await _put(app, customer=_one("abc"), payer=_one(back)))["customer"] == (
+        _one("abc"))
+
+
+async def test_r8_one_read_for_a_batch_and_none_off_the_flag(apps, monkeypatch) -> None:
+    """With an empty list a save runs the statements that it ran before 12d. The most
+    links of a batch, 50 records of 500, need one read too."""
+    from sqlalchemy.engine import Engine
+
+    o, app = apps.org_a, await _app(apps, apps.org_a, _name())
+    kept, gone = _co(apps, o), _co(apps, o)
+    await _merge(apps, o, "organizations", kept, gone)
+    said: list[str] = []
+    took: list[float] = []
+
+    def note(conn: Any, cursor: Any, sql: str, *_: Any) -> None:
+        said.append(sql)
+
+    read = objects_store._CORE_FOLLOW.read
+
+    async def timed(*args: Any) -> Any:
+        start = time.perf_counter()
+        try:
+            return await read(*args)
+        finally:
+            took.append(time.perf_counter() - start)
+
+    async def save(count: int, links: int) -> list[str]:
+        said.clear()
+        await _batch(app, *[Write("create", app.claim, data={"title": "C", "parties": [
+            _one(gone), *(_one(str(uuid.uuid4())) for _ in range(links - 1))]})
+            for _ in range(count)])
+        return list(said)
+
+    event.listen(Engine, "before_cursor_execute", note)
+    try:
+        plain = await save(2, 2)
+        assert len([s for s in plain if "crm_deleted_records" in s]) == 1
+        monkeypatch.setattr(objects_store, "_CORE_FOLLOW", objects_store.CoreFollow(
+            objects_store._CORE_FOLLOW.targets, objects_store._CORE_FOLLOW.on, timed))
+        big = await save(50, 500)
+        assert len([s for s in big if "crm_deleted_records" in s]) == 1
+        monkeypatch.setattr(get_settings(), "crm_merge_app_links_orgs", "")
+        off = await save(2, 2)
+        monkeypatch.setattr(objects_store, "_CORE_FOLLOW", None)
+        assert off == await save(2, 2)
+    finally:
+        event.remove(Engine, "before_cursor_execute", note)
+    print(f"the read for 50 records with 500 links took {took[0]:.3f} s")
+    assert len(took) == 1 and took[0] < 30, "a hang guard, and the PR states the time"
+
+
+async def test_r8_the_org_comes_from_the_session(apps, monkeypatch) -> None:
+    """`_put` binds the org on the database session only. An org off the list stays off."""
+    from acb_common.db import current_tenant
+
+    o, app = apps.org_a, await _app(apps, apps.org_a, _name())
+    kept, gone = _co(apps, o), _co(apps, o)
+    await _merge(apps, o, "organizations", kept, gone)
+    assert not current_tenant()
+    assert _data(apps, await _put(app, customer=_one(gone)))["customer"] == _one(kept)
+    monkeypatch.setattr(get_settings(), "crm_merge_app_links_orgs", str(apps.org_b))
+    assert _data(apps, await _put(app, customer=_one(gone)))["customer"] == _one(gone)
+
+
+@pytest.mark.parametrize("save_first", [True, False])
+@pytest.mark.parametrize("act", ["merge", "undo"])
+async def test_r8_a_save_beside_a_merge_or_an_undo_makes_no_deadlock(
+    apps, monkeypatch, act, save_first) -> None:
+    """Mutation: `_merged_into`, which locks the bin row, as the read of the save."""
+    o, app = apps.org_a, await _app(apps, apps.org_a, _name())
+    kept, gone = _co(apps, o), _co(apps, o)
+    rid, other = await _put(app, customer=_one(gone)), await _put(app)
+    done = await _merge(apps, o, "organizations", kept, gone) if act == "undo" else None
+    monkeypatch.setattr(objects_store, "ORG_LOCK_WAIT_MS", 20_000)
+    held, move = asyncio.Event(), objects_store.move_core_links
+
+    async def moved(*args: Any, **more: Any) -> Any:
+        got = await move(*args, **more)
+        held.set()
+        await blocked()
+        return got
+
+    async def blocked() -> None:
+        """Wait until the other act waits for a lock, so the two really meet."""
+        for _ in range(200):
+            await asyncio.sleep(0.05)
+            if _run(apps, "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                          "AND datname = current_database()"):
+                return
+        raise AssertionError("the two acts never met")
+
+    async def change() -> None:
+        if done is None:
+            await _merge(apps, o, "organizations", kept, gone)
+        else:
+            r = await _undo(apps, o, done["change_id"])
+            assert r.status_code == 200, r.text
+
+    async def hold() -> None:
+        """A save that keeps the org lock while the merge or the Undo runs into it."""
+        async with tenant_engine_scope(_app_dsn(apps)), tenant_session(o) as db:
+            await objects_store.update_record(db, ANA, app.claim, rid, {"title": "1"},
+                                              package_id=app.pkg, viewer=_VIEWER)
+            held.set()
+            await blocked()
+            await objects_store.update_record(db, ANA, app.claim, other, {"customer": _one(gone)},
+                                              package_id=app.pkg, viewer=_VIEWER)
+
+    async def after() -> None:
+        await held.wait()
+        await _set(app, other, customer=_one(gone))
+
+    async def later() -> None:
+        await held.wait()
+        await change()
+
+    if not save_first:
+        monkeypatch.setattr(objects_store, "move_core_links", moved)
+    await asyncio.wait_for(asyncio.gather(hold(), later()) if save_first
+                           else asyncio.gather(change(), after()), 60)
+    ends = {_data(apps, r)["customer"]["id"] for r in (rid, other)}
+    if act == "merge":
+        # Both saves are before or after the merge, and no claim names the record that is gone.
+        assert ends == {kept}
+    else:
+        assert _data(apps, rid)["customer"] == _one(gone) and ends <= {kept, gone}
+
+
+async def test_r8_a_sensitive_field_a_writer_and_a_new_append_only(apps) -> None:
+    o = apps.org_a
+    app = await _app(apps, o, _name(), objects=[
+        {"name": n, "fields": [
+            {"key": "title", "type": "text"},
+            {"key": "customer", "type": "relation", "to": "crm.company"}]}
+        for n in ("claim", "entry", "late")])
+    _run(apps, "UPDATE studio_objects SET writer = 'test_poster' WHERE id = CAST(:b AS uuid)",
+         b=app.entry)
+    _run(apps, "UPDATE studio_object_fields SET spec = spec || "
+               "'{\"sensitivity\": \"personal\"}'::jsonb WHERE object_id = CAST(:b AS uuid) "
+               "AND key = 'customer'", b=app.claim)
+    kept, gone = _co(apps, o), _co(apps, o)
+
+    async def three() -> list[str]:
+        [entry] = await _batch(app, Write("create", app.entry, data={"customer": _one(gone)}),
+                               module="test_poster")
+        return [await _put(app, customer=_one(gone)), entry.id,
+                await _put(app, "late", customer=_one(gone))]
+
+    was = await three()
+    done = await _merge(apps, o, "organizations", kept, gone)
+    new = await three()
+    assert {_data(apps, r)["customer"]["id"] for r in (*was, *new)} == {kept}
+    _run(apps, "UPDATE studio_objects SET append_only = true WHERE id = CAST(:b AS uuid)",
+         b=app.late)
+    assert (await _undo(apps, o, done["change_id"])).status_code == 200
+    assert [_data(apps, r)["customer"]["id"] for r in was] == [gone, gone, kept]
+    [[said]] = _run(apps, "SELECT summary FROM crm_change_log WHERE organization_id = "
+                          "CAST(:o AS uuid) AND undoes_id IS NOT NULL", o=o)
+    assert "2 rows went back" in said and "1 stayed because they changed since" in said
+    assert {_data(apps, r)["customer"]["id"] for r in new} == {kept}
+
+
+async def test_r8_a_statement_that_postgres_stops_gives_the_refusal(apps, monkeypatch) -> None:
+    """A real cancel (57014), not a limit of zero. Mutation: no time limit in Postgres."""
+    o = apps.org_a
+    kept, gone = _co(apps, o), _co(apps, o)
+    monkeypatch.setattr(objects_store, "CORE_LINK_BUDGET_S", 0.3)
+    monkeypatch.setattr(objects_store, "_count_core_links_sql",
+                        lambda target: "SELECT 0, 0 FROM pg_sleep(20) WHERE :hex <> ''")
+    start = time.perf_counter()
+    shown = await _compare(apps, o, "organizations", kept, gone)
+    assert "Try again in a few minutes" in shown["refusal"] and time.perf_counter() - start < 10
+
+
+async def test_r8_a_slow_read_refuses_the_save(apps, monkeypatch) -> None:
+    """The refusal names the write that asked. Mutations: no `_time_limit` around the read;
+    no `batch.index`."""
+    from sqlalchemy import text as sql
+
+    async def slow(db: Any, org: str, asked: Any) -> dict[Any, Any]:
+        await db.execute(sql("SELECT pg_sleep(20)"), {})
+        return {}
+
+    app = await _app(apps, apps.org_a, _name())
+    # The records are locked in the order of their ids, so the last lock is of the first write.
+    last, first = sorted([await _put(app), await _put(app)])
+    monkeypatch.setattr(objects_store.studio_query, "TIMEOUT_MS", 400)
+    monkeypatch.setattr(objects_store, "_CORE_FOLLOW", objects_store.CoreFollow(
+        objects_store._CORE_FOLLOW.targets, objects_store._CORE_FOLLOW.on, slow))
+    start = time.perf_counter()
+    with pytest.raises(objects_store.BatchError) as caught:
+        await _batch(app, Write("update", app.claim, first, {"title": "1"}),
+                     Write("update", app.claim, last, {"customer": _one(str(uuid.uuid4()))}),
+                     Write("update", app.claim, first, {"title": "2"}))
+    assert time.perf_counter() - start < 10 and caught.value.index == 1
+    assert _data(apps, first) == {"title": "C"}
+
+
+async def test_r8_the_read_does_not_walk_a_large_bin(apps) -> None:
+    """The order of the read must not let Postgres walk the index of the newest rows, or each
+    id that is not there reads the whole bin. A sort is made costly here, so a plan that can
+    use that index takes it. The statistics are fresh, as autovacuum keeps them. The old ids
+    (BRAIN-12b) go by their key too. Mutation: the order and a LIMIT inside the bin half."""
+    from gateway.routes.crm import recycle
+
+    o = apps.org_a
+    _run(apps, "INSERT INTO crm_deleted_records (organization_id, entity, record_id, title, "
+               "deleted_by, record, merged) SELECT CAST(:o AS uuid), 'organizations', "
+               "gen_random_uuid(), 'x', 'x', '{}'::jsonb, jsonb_build_object('kept', "
+               "gen_random_uuid()) FROM generate_series(1, 2000)", o=o)
+    _run(apps, "INSERT INTO crm_merged_ids (organization_id, entity, gone_id, kept_id, merged_at) "
+               "SELECT CAST(:o AS uuid), 'organizations', gen_random_uuid(), gen_random_uuid(), "
+               "now() FROM generate_series(1, 2000)", o=o)
+    for table in ("crm_deleted_records", "crm_merged_ids"):
+        _run(apps, f"ANALYZE {table}")
+    ask = [("organizations", str(uuid.uuid4())) for _ in range(50)]
+    try:
+        async with tenant_engine_scope(_app_dsn(apps)), tenant_session(o) as db:
+            assert await recycle.kept_records(db, o, ask) == {}
+            await db.execute(text("SET LOCAL enable_sort = off"))
+            plan = "\n".join(r for r, in await db.execute(
+                text("EXPLAIN " + recycle._KEPT_SQL),
+                {"org": o, "ask": json.dumps([{"entity": e, "id": i} for e, i in ask])}))
+        assert "crm_deleted_records" in plan and "crm_deleted_records_newest" not in plan, plan
+        assert "crm_merged_ids_pkey" in plan and "Seq Scan on crm_merged_ids" not in plan, plan
+    finally:
+        _run(apps, "DELETE FROM crm_deleted_records WHERE title = 'x'")
+        _run(apps, "DELETE FROM crm_merged_ids WHERE organization_id = CAST(:o AS uuid)", o=o)
+
+
+async def test_r8_a_record_with_no_room_keeps_its_link(apps) -> None:
+    """The id of the other record has no dashes here, so the kept one needs 4 bytes more.
+    Mutation: no test of the size in the move."""
+    o, app = apps.org_a, await _app(apps, apps.org_a, _name())
+    kept, gone = _co(apps, o), _co(apps, o)
+    full, free = [await _put(app, customer=_one(gone.replace("-", ""))) for _ in range(2)]
+    _run(apps, "UPDATE studio_records SET data = data || jsonb_build_object('title', "
+               "repeat('x', 65536 + 1 - octet_length(data::text))) "
+               "WHERE id = CAST(:r AS uuid)", r=full)
+    was = _data(apps, full)
+    done = await _merge(apps, o, "organizations", kept, gone)
+    assert done["moved"] == 1 and _data(apps, full) == was
+    assert _data(apps, free)["customer"] == _one(kept)
+
+
+def test_the_crm_routes_register_the_read() -> None:
+    """In a new process, so no other test registered it. Mutation: no `set_core_follow`."""
+    import subprocess
+    import sys
+
+    code = ("from gateway.studio import objects_store as s; assert s._CORE_FOLLOW is None; "
+            "import gateway.routes.crm; assert s._CORE_FOLLOW.targets == "
+            "{'crm.lead', 'crm.contact', 'crm.company'}")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-2000:]
+
+
+# ── BRAIN-12b: the name of the record that stayed ───────────────────────────
+
+_READS = [{"id": "peek", "uses": "object:ledger.get"}, {"id": "find", "uses": "object:ledger.list"}]
+
+
+def _reader(org: str, *perms: str) -> Any:
+    from tests.unit.test_studio_core_names_r8 import CRM, _member
+
+    return _member(ANA, org, *(perms or CRM))
+
+
+async def _names(app: Any, rid: str | None = None, user: Any = None, **body: Any) -> dict[str, Any]:
+    """The names of a get of *rid*, or of a list with *body*, through the real door."""
+    from tests.unit.test_studio_core_names_r8 import _door
+
+    async with tenant_engine_scope(_app_dsn(app.p)):
+        status, answer = await _door(user or _reader(app.org), app.pkg, "peek" if rid else "find",
+                                     {"id": rid} if rid else body)
+    assert status == 200, answer
+    return dict(answer.get("names") or {})
+
+
+@pytest.fixture
+def named(apps, monkeypatch):
+    monkeypatch.setattr(get_settings(), "studio_core_names_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "studio_record_sums_orgs", "*", raising=False)
+    return apps
+
+
+@pytest.mark.parametrize("slug", ["leads", "contacts", "organizations"])
+async def test_r8_an_old_link_shows_the_name_of_the_kept_record(named, slug) -> None:
+    """A get, a list and the groups of a sum. The record and its history stay as they were,
+    and the Undo gives the own name back. Mutation: no `_kept_hits`."""
+    o, app = named.org_a, await _app(named, named.org_a, _name(), actions=_READS)
+    title = {"leads": "lead_name", "contacts": "last_name", "organizations": "name"}[slug]
+    kept, gone = (_make(named, o, TABLE[slug], **{title: n}) for n in ("Stays", "Goes"))
+    # The helper gives each contact this first name.
+    first = "Ravi " if slug == "contacts" else ""
+    key = FIELD[slug]
+    rid = await _put(app, "ledger", **{key: _one(gone)})
+    was, history = _data(named, rid), _history(named, rid)
+    assert await _names(app, rid) == {gone: f"{first}Goes"}
+    done = await _merge(named, o, slug, kept, gone)
+    bodies: list[dict[str, Any]] = [{}]
+    if slug == "organizations":  # The one hot field, so the one that a sum can group by.
+        bodies.append({"group_by": {"field": key}, "measures": [{"op": "count"}]})
+    for names in (await _names(app, rid), *[await _names(app, **b) for b in bodies]):
+        assert names == {gone: f"{first}Stays"}
+    assert _data(named, rid) == was and _history(named, rid) == history
+    assert (await _undo(named, o, done["change_id"])).status_code == 200
+    assert await _names(app, rid) == {gone: f"{first}Goes"}
+
+
+async def test_r8_a_chain_an_old_merge_and_two_links_give_the_name(named) -> None:
+    """A to B to C, and D to C. The names stay after the bin forgot the merges, and an old
+    merge has no Undo. An erase of the merge leaves no name. Mutations: one hit for each kept
+    record; no read of `crm_merged_ids`; `_FRESH` in the read."""
+    o, app = named.org_a, await _app(named, named.org_a, _name(), actions=_READS)
+    a, b, c, d, e = (_co(named, o, n) for n in ("A", "B", "C", "D", "E"))
+    rid = await _put(app, "ledger", customer=_one(a), payer=_one(d), is_primary=_one(e),
+                     parties=[_one(b), _one(c)])
+    await _merge(named, o, "organizations", b, a)
+    await _merge(named, o, "organizations", c, b)
+    last = await _merge(named, o, "organizations", c, d)
+    await _merge(named, o, "organizations", c, e)
+    want = dict.fromkeys((a, b, c, d, e), "C")
+    assert await _names(app, rid) == want
+    [[entry]] = _run(named, "SELECT id FROM crm_deleted_records WHERE record_id = "
+                            "CAST(:i AS uuid)", i=e)
+    r = await _call(named, _admin(o), "DELETE", f"/crm/recycle/{entry}")
+    assert r.status_code == 204, r.text
+    want[e] = None
+    assert await _names(app, rid) == want
+    _run(named, "UPDATE crm_deleted_records SET deleted_at = now() - interval '31 days' "
+                "WHERE organization_id = CAST(:o AS uuid)", o=o)
+    assert await _names(app, rid) == want
+    await _clean(named, o)
+    assert _bin(named, o) == 0 and await _names(app, rid) == want
+    # The kept record waits in the bin: no name. It comes back: the name does too.
+    r = await _call(named, _admin(o), "DELETE", f"/crm/organizations/{c}")
+    assert r.status_code == 200, r.text
+    await _clean(named, o)
+    assert await _names(app, rid) == dict.fromkeys(want)
+    r = await _call(named, _admin(o), "POST", f"/crm/recycle/{r.json()['recycle_id']}/restore")
+    assert r.status_code == 200, r.text
+    assert await _names(app, rid) == want
+    assert (await _undo(named, o, last["change_id"])).status_code == 409
+
+
+async def test_r8_who_may_not_open_the_kept_record_gets_no_name(named, monkeypatch) -> None:
+    """The answer is that of a missing id, and a caller that the CRM refuses runs no read of
+    the bin. The access rule of the CRM decides at the second read too. Mutations: the read of
+    the name with no user rights; no `reaches`."""
+    import dataclasses
+
+    from acb_auth.roles import AgentScope, SandboxScope
+    from sqlalchemy.engine import Engine
+
+    o, app = named.org_a, await _app(named, named.org_a, _name(), actions=_READS)
+    kept, gone, missing = _co(named, o), _co(named, o), str(uuid.uuid4())
+    rid = await _put(app, "ledger", customer=_one(gone), payer=_one(missing))
+    await _merge(named, o, "organizations", kept, gone)
+    assert await _names(app, rid) == {gone: "Acme", missing: None}
+    said: list[str] = []
+
+    def note(conn: Any, cursor: Any, sql: str, *_: Any) -> None:
+        said.append(sql)
+
+    full = _reader(o)
+    refused = (_reader(o, "feature:studio"),
+               dataclasses.replace(full, sandbox=SandboxScope(run_id="r", thread_id="t", phase="run")),
+               dataclasses.replace(full, agent=AgentScope(connection_id="c1",
+                                                          scopes=("projects:read",))))
+    event.listen(Engine, "before_cursor_execute", note)
+    try:
+        for user in refused:
+            assert await _names(app, rid, user) == {gone: None, missing: None}
+        assert not [s for s in said if "crm_deleted_records" in s]
+    finally:
+        event.remove(Engine, "before_cursor_execute", note)
+    # A merge of another organization gives nothing, from its bin and from its old ids.
+    b = named.org_b
+    theirs, taken = _co(named, b, "Theirs"), _co(named, b)
+    await _merge(named, b, "organizations", theirs, taken)
+    other = await _put(app, "ledger", customer=_one(taken))
+    assert await _names(app, other) == {taken: None}
+    _run(named, "UPDATE crm_deleted_records SET deleted_at = now() - interval '31 days' "
+                "WHERE record_id = CAST(:i AS uuid)", i=taken)
+    await _clean(named, b)
+    assert _run(named, "SELECT 1 FROM crm_merged_ids WHERE gone_id = CAST(:i AS uuid)", i=taken)
+    assert await _names(app, other) == {taken: None}
+    _run(named, "UPDATE crm_settings SET access = 'groups', access_groups = ARRAY['group:sales'] "
+                "WHERE organization_id = CAST(:o AS uuid)", o=o)
+    assert await _names(app, rid, _reader(o, "feature:crm")) == {gone: None, missing: None}
+
+
+async def test_r8_off_the_flag_the_door_runs_the_reads_of_before(named, monkeypatch) -> None:
+    """Off the list, with another org on it, the door runs the same statements and opens the
+    same sessions. On it, no read runs beside a held connection. Mutation: the test of the org
+    after the session opens."""
+    from acb_common.db import get_engine
+    from gateway.retrieval import sources
+    from gateway.routes.studio import invoke
+    from sqlalchemy.engine import Engine
+
+    o, app = named.org_a, await _app(named, named.org_a, _name(), actions=_READS)
+    kept, gone = _co(named, o), _co(named, o)
+    rid = await _put(app, "ledger", customer=_one(gone))
+    await _merge(named, o, "organizations", kept, gone)
+    said: list[str] = []
+    held: list[int] = []
+
+    def note(conn: Any, cursor: Any, sql: str, *_: Any) -> None:
+        said.append(sql)
+
+    async def run() -> tuple[dict[str, Any], list[str]]:
+        said.clear()
+        return await _names(app, rid), list(said)
+
+    real, read = sources.Source.open_refs, objects_store.kept_core_records
+
+    async def spy(self: Any, user: Any, refs: list[str]) -> Any:
+        held.append(get_engine().pool.checkedout())
+        return await real(self, user, refs)
+
+    async def spy_read(*args: Any) -> Any:
+        held.append(get_engine().pool.checkedout())
+        return await read(*args)
+
+    event.listen(Engine, "before_cursor_execute", note)
+    try:
+        monkeypatch.setattr(get_settings(), "crm_merge_app_links_orgs", str(named.org_b))
+        off = await run()
+        with monkeypatch.context() as m:
+            async def none(*_: Any) -> list[Any]:
+                return []
+
+            m.setattr(invoke, "_kept_hits", none)
+            assert off == await run() and off[0] == {gone: None}
+        monkeypatch.setattr(get_settings(), "crm_merge_app_links_orgs", "*")
+        monkeypatch.setattr(sources.Source, "open_refs", spy)
+        monkeypatch.setattr(objects_store, "kept_core_records", spy_read)
+        on = await run()
+    finally:
+        event.remove(Engine, "before_cursor_execute", note)
+    assert on[0] == {gone: "Acme"} and len(on[1]) > len(off[1])
+    # The second read counts its own session.
+    assert held == [0, 1, 0]
+
+
+@pytest.mark.parametrize("fault", ["slow", "error"])
+@pytest.mark.parametrize("read", ["bin", "name"])
+async def test_r8_a_fault_of_a_later_read_keeps_the_first_names(named, monkeypatch, read, fault) -> None:
+    """Mutations: a timeout of the later read gives None for the page; no catch."""
+    from gateway.routes.crm import records
+    from gateway.routes.studio import invoke
+
+    o, app = named.org_a, await _app(named, named.org_a, _name(), actions=_READS)
+    kept, gone, other = _co(named, o), _co(named, o), _co(named, o, "Other")
+    rid = await _put(app, "ledger", customer=_one(gone), payer=_one(other))
+    await _merge(named, o, "organizations", kept, gone)
+    names = objects_store.kept_core_records if read == "bin" else records.open_records
+    calls: list[int] = []
+
+    async def bad(*args: Any, **kw: Any) -> Any:
+        calls.append(1)
+        if read == "name" and len(calls) == 1:
+            return await names(*args, **kw)
+        if fault == "slow":
+            await asyncio.sleep(60)
+        async with tenant_session(o) as db:
+            await db.execute(text("SELECT 1 / 0"))
+
+    if fault == "slow":
+        monkeypatch.setattr(invoke, "RELATION_NAMES_BUDGET_S", 3.0)
+    if read == "bin":
+        monkeypatch.setattr(objects_store, "kept_core_records", bad)
+    else:
+        monkeypatch.setattr(records, "open_records", bad)
+    assert await _names(app, rid) == {gone: None, other: "Other"}
+    assert len(calls) == (1 if read == "bin" else 2)
+
+
+async def test_r8_a_slow_later_read_leaves_time_for_the_other_sources(named, monkeypatch) -> None:
+    """The kept read gets at most half of the time that is left. Mutation: all of it."""
+    from gateway.routes.studio import invoke
+
+    given: list[float] = []
+
+    async def note(source: Any, user: Any, refs: Any, hits: Any, end: float) -> list[Any]:
+        given.append(end - time.monotonic())
+        return []
+
+    class Source:
+        async def open_refs(self, user: Any, refs: list[str]) -> list[Any]:
+            return []
+
+    monkeypatch.setattr(invoke, "_kept_hits", note)
+    assert await invoke._core_read(Source(), None, ["company:x"], 1000.0, key="crm") == []
+    assert await invoke._core_read(Source(), None, ["task:x"], 1000.0, key="tasks") == []
+    assert len(given) == 1 and given[0] <= 500.0
+
+
+@pytest.mark.parametrize("fault", ["statement", "cancel"])
+async def test_r8_a_wrong_statement_and_a_cancel_are_not_swallowed(named, monkeypatch, fault) -> None:
+    """Mutations: no `raise` of a ProgrammingError; no `_stop_if_cancelled`."""
+    from gateway.routes.studio import invoke
+    from sqlalchemy.exc import OperationalError, ProgrammingError
+
+    class Source:
+        def reaches(self, user: Any) -> bool:
+            return True
+
+        async def open_refs(self, user: Any, refs: list[str]) -> list[Any]:
+            return []
+
+    async def bad(*_: Any) -> Any:
+        if fault == "statement":
+            raise ProgrammingError("x", {}, Exception())
+        # The driver takes the cancel and gives a database error in its place.
+        asyncio.current_task().cancel()
+        try:
+            await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            raise OperationalError("x", {}, Exception()) from None
+
+    monkeypatch.setattr(invoke, "_tenant_session", lambda org: contextlib.nullcontext())
+    monkeypatch.setattr(objects_store, "kept_core_records", bad)
+    want = ProgrammingError if fault == "statement" else asyncio.CancelledError
+
+    with pytest.raises(want):
+        await asyncio.create_task(invoke._core_read(
+            Source(), _reader(named.org_a), [f"company:{uuid.uuid4()}"], 60.0, key="crm"))

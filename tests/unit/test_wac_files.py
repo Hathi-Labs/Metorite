@@ -54,10 +54,11 @@ def test_only_flags_reads_the_setting() -> None:
         "packages/acb_common/acb_common/flag_registry.py"]
 
 
-def test_the_document_cap_is_the_cap_of_a_web_upload() -> None:
+def test_the_document_cap_is_25_mb_and_under_the_web_upload() -> None:
     from gateway.routes.workspace import _MAX_UPLOAD_BYTES
 
-    assert files.MAX_BYTES == {"image": 5 * 1024 * 1024, "document": _MAX_UPLOAD_BYTES}
+    assert files.MAX_BYTES == {"image": 5 * 1024 * 1024, "document": 25 * 1024 * 1024}
+    assert files.MAX_BYTES["document"] <= _MAX_UPLOAD_BYTES
     # The stale time of a row must outlast the wait, the fetch and the store.
     assert files.LOCK_WAIT_S + files.FETCH_LIMIT_S + files.KEEP_LIMIT_S < bot_run.STALE_S
     # One slow fetch of another member must not end the wait.

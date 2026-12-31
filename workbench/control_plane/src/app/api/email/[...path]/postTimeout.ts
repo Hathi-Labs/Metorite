@@ -17,6 +17,10 @@
  * pattern does. The dialog follows a removal that outlives even this budget
  * (D1), so the budget only makes that path rarer.
  *
+ * WS-17 EM-T6h: a resync of a mailbox (`POST accounts/<id>/resync`) also gets
+ * 120s. A Hard resync signs in and reads the first mail before it deletes, and
+ * at 30s the proxy answered 502 while the gateway still ran it.
+ *
  * This lives in its own module so a test can import it. A Next route file
  * may export only its handlers and its route config. Fence:
  * `postTimeout.test.ts` beside this file.
@@ -55,13 +59,27 @@ export function isStorageRemoval(path: readonly string[]): boolean {
   );
 }
 
+/** True for `accounts/<id>/resync` and for nothing else. */
+export function isResync(path: readonly string[]): boolean {
+  return path.length === 3 && path[0] === "accounts" && path[1] !== "" && path[2] === "resync";
+}
+
 /**
  * The sends that fetch files before they send (follow-up 4 of #766). A
  * forward reads up to 25 MB of files from the provider and then sends them.
  * At 30 s the proxy answered 502 while the gateway still sent the mail, so a
  * member who tried again sent it twice.
+ *
+ * Task 7265: a mail holds up to 18 MB of files. `send` carries them, and
+ * `drafts/send` of a signed Gmail draft reads them from Google and sends them
+ * back before the mail goes.
  */
-export const FILE_SEND_POST_PATHS: ReadonlySet<string> = new Set(["forward"]);
+export const FILE_SEND_POST_PATHS: ReadonlySet<string> = new Set([
+  "forward", "send", "drafts/send",
+]);
+
+/** The save of a draft carries its files, and Gmail takes each one again. */
+export const FILE_SAVE_PUT_PATHS: ReadonlySet<string> = new Set(["drafts"]);
 
 /**
  * "Fix it" of a signature (WS-17 SG-3c). It hosts up to five pictures one
@@ -74,7 +92,12 @@ export const IMAGE_HOST_POST_PATHS: ReadonlySet<string> = new Set(["signature/fi
 export function postTimeoutMs(path: readonly string[]): number {
   const joined = path.join("/");
   return AI_SLOW_POST_PATHS.has(joined) || FILE_SEND_POST_PATHS.has(joined)
-    || IMAGE_HOST_POST_PATHS.has(joined) || isStorageRemoval(path)
+    || IMAGE_HOST_POST_PATHS.has(joined) || isStorageRemoval(path) || isResync(path)
     ? AI_SLOW_TIMEOUT_MS
     : DEFAULT_POST_TIMEOUT_MS;
+}
+
+/** The abort budget of one PUT, by the path segments after `/email/`. */
+export function putTimeoutMs(path: readonly string[]): number {
+  return FILE_SAVE_PUT_PATHS.has(path.join("/")) ? AI_SLOW_TIMEOUT_MS : DEFAULT_POST_TIMEOUT_MS;
 }

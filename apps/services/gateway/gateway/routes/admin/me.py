@@ -30,7 +30,11 @@ from acb_auth.landing import landing_is_on
 from acb_auth.permissions import CAPABILITIES
 from acb_common import get_logger
 from acb_common.app_manifests.shell_manifest import load_vocabulary
-from acb_common.chat_continue_flag import move_allowed, move_offer_allowed
+from acb_common.chat_continue_flag import (
+    move_allowed,
+    move_offer_allowed,
+    new_chat_items_allowed,
+)
 from acb_common.guide_flags import guide_allowed
 from acb_common.maps_flag import maps_on, place_on, route_on
 from acb_common.studio_flags import code_first_on, file_upload_on
@@ -840,7 +844,7 @@ _SET_BY_MODE = {
 #: PUT drops these before it validates, and never stores them.
 READ_ONLY_ANSWER_KEYS: tuple[str, ...] = (
     "guide", "module_runs", "skill_offer", "chat_pin", "chat_topics", "chat_move",
-    "chat_move_offer",
+    "chat_move_offer", "new_chat_items",
     "agent_lenses", "integrations_catalog", "app_home", "studio_code_first", "studio_logo",
     "studio_file_upload", "studio_screen_click_writes", "chat_files_stay", "studio_maps",
     "studio_maps_route", "studio_maps_place", "studio_art")
@@ -956,7 +960,10 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
     ``chat_move_offer`` is true when ``CHAT_MOVE_OFFER_ORGS`` and
     ``CHAT_MOVE_ORGS`` both hold it (WS-CO CO-19b), and the chat shows the
     offer line of a new request only then.
-    None of the nineteen is a fact of the layout, so ``ShellPrefs`` refuses
+    ``new_chat_items`` is true when ``NEW_CHAT_ITEMS_ORGS`` holds it (NDG-1,
+    ``proactive_reach.md`` §19.2), and the empty state of a new chat lists the
+    open items only then.
+    None of the twenty is a fact of the layout, so ``ShellPrefs`` refuses
     each in a body."""
     org = getattr(user, "organization_id", None)
     bound = str(org) if org else None
@@ -969,6 +976,7 @@ def _answer(layout: dict[str, Any], user: UserContext) -> dict[str, Any]:
         "chat_topics": topics_allowed(bound),
         "chat_move": move_allowed(bound),
         "chat_move_offer": move_allowed(bound) and move_offer_allowed(bound),
+        "new_chat_items": new_chat_items_allowed(bound),
         "agent_lenses": agent_lenses_allowed(bound),
         "integrations_catalog": integrations_catalog_allowed(bound),
         "app_home": app_home_allowed(bound),

@@ -68,6 +68,9 @@ flip back. The task acceptance of Ishaan sets this order.
 production. So the answer is the same as before, byte for byte.
 
 **MD-3f is BUILT, 2026-10-15** (people and chat, no migration).
+WAIT-1a, 2026-12-29: `MY_DAY_CHAT_ORGS` gates `chat` for each org, dark.
+NDG-2, 2026-12-29: the same source gives `agent_ask_expired`, dark behind
+`NEW_CHAT_ITEMS_ORGS` (`proactive_reach.md` §19.2).
 `MY_DAY_PROVIDERS` gates the sources `people` and `chat`, and the list is
 empty in production. So the answer is the same as before, byte for byte.
 
@@ -90,6 +93,11 @@ built. That includes the judged group and weight in words.
 no migration). The gated source `studio_late` gives the kind `record_late`: a
 Studio record that is late and names me. It is dark, because
 `MY_DAY_PROVIDERS` does not list it. So the answer keeps its bytes.
+
+**The kind `email_notify` is BUILT on a branch, NOT MERGED, 2026-12-29** (WN-5
+PR 2, task 7156, no migration). The gated source `email_notify` gives a card for
+a mail that I must know about. It is dark behind `MY_DAY_PROVIDERS` and behind
+the mode `on` of `email.notify`. `email_app_master_plan.md` §28.9 owns it.
 
 The rest of this file is not built. The open AGENT-SAFE tickets are MD-4,
 MD-6b, MD-6c (the build only), MD-7, MD-8, MD-9 and MD-12.
@@ -403,11 +411,13 @@ sets the group. A ticket that adds a kind adds its row in the same PR.
 | `absent_on_due` | Needs you |
 | `promise_due` | Now when the due time is 0 to 2 hours away, else Needs you |
 | `no_answer` | Needs you |
+| `email_notify` | Now when the stored answer is `now`, else Needs you (WN-5) |
 | `crm_followup_due` | Now when the due time is 0 to 2 hours away, else Needs you |
 | `deal_quiet` | For your information |
 | `deal_close_passed` | Needs you |
 | `colleague_out` | For your information |
 | `agent_asks` | Needs you |
+| `agent_ask_expired` | Needs you |
 | `agent_questions` | Needs you |
 | `idle_work` | Needs you |
 | `record_late` | Needs you |
@@ -564,6 +574,7 @@ catalogue in the PR that promotes Notes (H-21). Its link is
 | `reply_drafted` | `needs_reply` and a draft in `email_ai_drafts` (card B) | Template, plus the promise when the email app holds one for the thread | The full draft and its attachments. For a thread of 6 messages or more, the gist above it | "Review and send" (B), "Edit draft" | The draft is the email app's. The gist is a text composition (MD-6c) | MD-4 |
 | `promise_due` | A promise I made in sent mail falls due (card B's "You said you would send it by Friday") | Template from the promise | — | Done (A), Open thread | **None in My Day.** The email app's own detector found the promise and filed it as a task (`capture_email.py:1007`, `:1176`). The provider reads the open ones through `digest.promise_tasks`, which reads only a commitment task (§5.9 rule 10.1) | MD-3d, built |
 | `no_answer` | A mail I sent has waited longer than the mailbox's follow-up wait, 3 business days by default, and less than 30 days | Template | — | "Follow up" (opens the thread), Snooze | None. It reads the email app's AWAITING threads through `digest.awaiting_threads` | MD-3d, built |
+| `email_notify` | A mail in my OWN mailbox got the answer `now` or `brief` from the notice question, and it still waits (`email_app_master_plan.md` §28.9) | Template from the fixed reason: "Money is at risk. It came today at 09:12." The title quotes the mail: `Mail from Dana Fox: "The payment failed"` | — | Open thread | None in My Day. The email app asked `decide` when the mail came | WN-5 PR 2. Source `email_notify`. Built dark on a branch, 2026-12-29 |
 
 **The gist of a long thread is not a card.** It is part of the body of the
 thread's one card (§4.5).
@@ -599,6 +610,7 @@ nothing (`navigation_shell.md` §4.5, "No second arithmetic").
 | `colleague_out` | A person I have a block with today is absent | Template | Open the day | None | MD-3, **only for a member who passes `can_read_hr_fields`** (`routes/tasks/core.py:75`). The provider calls the People app's own gated read. A plain member gets no row, and a negative test proves it. BUILT in MD-3f, source `people` (§5.9 item 14) |
 | `agent_done` | A chat run that I started finished while I was away | Template from the run | Open chat | None | MD-3. It reads WS-51's run state |
 | `agent_asks` | A run waits for my answer (`chat_pending_ask`) | Template | Open chat | None | MD-3. Feed only, until a §7.2 amendment. BUILT in MD-3f, source `chat` (§5.9 item 14) |
+| `agent_ask_expired` | A question to me in a chat got no answer in 7 days, I wrote nothing there since, and no other card to me there was settled since the question came (`pending_ask.expired_asks`) | Template | Ask again: one message into the same chat | None | NDG-2. Feed only, dark. `proactive_reach.md` §19.2 owns it |
 | `agent_questions` | An agent question waits on me: I created the task, I am an assignee, or my agent asked (`GET /projects/agent-questions?scope=mine`) | Template: the project path, the oldest question, its options and how many more wait | Answer (opens the list in Projects) | None | WS-55 EA-18c. One card, source `agent_questions`, dark behind `AGENT_QUESTIONS_ORGS`. BUILT 2026-11-11, not merged (task 1808). Dark behind `AGENT_QUESTIONS_ORGS` and `MY_DAY_PROVIDERS`. A member with no open question sees no card |
 | `idle_work` | The machines that I may see hold idle work: M, the sum of `would` over S1 to S7 and UNKNOWN in the rows that are not offline (`GET /agent-machines`, `agent_coordination.md` §3.12.21) | Template: how many machines hold how many items | Open the Agents map | None. The card shows no text of a box | IDLE-6d (task 4498). One card, source `idle_work`. BUILT 2026-12-02. Dark behind `AGENT_BOX_HEALTH_ORGS` and `MY_DAY_PROVIDERS`. With no count, no card |
 | `record_late` | A Studio record that names me is past the due time of its timer. The timer has `person`, `warn_before` and `pause`, and the record is in no pause value. I may read the due, person and pause fields | Template: "5 days late. For Acme Ltd. Due on 20 Dec." The name shows only when I may open the linked customer or task. On the due day: "Late since 14:00 today." | Open the record | None. The linked name is no state fact of `decide` | BRAIN-11 (task 6597). Source `studio_late`, at most 15 cards, the oldest first. It is gated by `MY_DAY_PROVIDERS`, and `STUDIO_ORGS` gates it too. BUILT 2026-12-25.
@@ -749,6 +761,7 @@ coordinator accepted them on 2026-10-15.
 |---|---|---|---|
 | MD-3c | `tasks_followups` | `tasks` | Yes. The needs provider owns the id `tasks` |
 | MD-3d | `email_followups` | `email` | Yes. The needs provider owns the id `email` |
+| WN-5 PR 2 | `email_notify` | `email` | Yes, for the same reason |
 | MD-3e | `crm` | none, the id is the app | No |
 | MD-3f | `people` for `colleague_out`, `chat` for `agent_asks` | none | No |
 
@@ -781,9 +794,11 @@ needs kind still starts above it.
 | `notification` | 48 |
 | `needs_reply` | 44 |
 | `agent_asks` | 43 |
+| `agent_ask_expired` | 41 (NDG-2, below each live question) |
 | `agent_questions` | 43 (WS-55 EA-18c, ties with `decision`) |
 | `idle_work` | 42 (IDLE-6d, below `agent_questions`, ties with `promise_due`) |
 | `record_late` | 42 (the row BRAIN-11 of `ai_studio_rows/`, ties with `promise_due`) |
+| `email_notify` | 42 (WN-5, below `needs_reply`, so that kind leads the card of the same thread). The answer `now` adds 8 to the weight |
 | `promise_due` | 42 |
 | `crm_followup_due` | 41 |
 | `block_overlap` | 40 |
@@ -818,11 +833,13 @@ These rows join the table of §4.3 and `feed_rank.group`.
 | `absent_on_due` | Needs you |
 | `promise_due` | Now when the due time is 0 to 2 hours away, else Needs you |
 | `no_answer` | Needs you |
+| `email_notify` | Now when the stored answer is `now`, else Needs you (WN-5) |
 | `crm_followup_due` | Now when the due time is 0 to 2 hours away, else Needs you |
 | `deal_quiet` | For your information |
 | `deal_close_passed` | Needs you |
 | `colleague_out` | For your information |
 | `agent_asks` | Needs you |
+| `agent_ask_expired` | Needs you |
 | `agent_questions` | Needs you |
 | `idle_work` | Needs you |
 | `record_late` | Needs you |
@@ -847,10 +864,12 @@ note is a change of the task. The fence covers every kind of `BASE`
 |---|---|
 | The task kinds and `promise_due` | `due_at` only, the due time of the task |
 | `no_answer` | `waiting_since`, the time of the last message, and `message_id` |
+| `email_notify` | `waiting_since`, the time of the mail, and `message_id`. They are the values of `needs_reply` for the same mail, so one dismiss holds for both (WN-5) |
 | `crm_followup_due` | `due_at`, the earliest open due time on the record |
 | `deal_quiet` | `waiting_since`, set to `status_changed_at` |
 | `deal_close_passed` | `due_at`, the close date at 00:00 in the zone of the member |
 | `agent_asks` | `waiting_since`, the newest `asked_at` on the thread |
+| `agent_ask_expired` | `waiting_since`, the same value. So the expiry brings no dismissed card back (NDG-2) |
 | `agent_questions` | `waiting_since`, the NEWEST `asked_at` of the whole "mine" list, so a new question brings a dismissed card back |
 | `idle_work` | None. The id is the UTC date of the newest report, so a dismiss holds for that day (IDLE-6d) |
 | `record_late` | `due_at`. A new due time brings a dismissed card back (BRAIN-11) |
@@ -885,12 +904,14 @@ Two names are not allowed:
 | `absent_on_due` | Due while you are away |
 | `promise_due` | You promised |
 | `no_answer` | No answer yet |
+| `email_notify` | Important mail |
 | `crm_followup_due` | Follow-up due |
 | `deal_quiet` | Quiet deal |
 | `deals_waiting` | Deals waiting |
 | `deal_close_passed` | Close date passed |
 | `colleague_out` | Colleague away |
 | `agent_asks` | Waiting for your answer |
+| `agent_ask_expired` | No answer in time |
 | `agent_questions` | Waiting for your answer |
 | `idle_work` | Idle work |
 | `record_late` | Late |
@@ -919,6 +940,7 @@ counting fake:
 |---|---|
 | `tasks_followups` | 4 |
 | `email_followups` | 1, plus 2 for each mailbox |
+| `email_notify` | 1, with one statement for all the mailboxes |
 | `crm` | 2 |
 | `people` | 3 |
 | `chat` | 1, plus 1 for each thread, and 15 threads at most |
@@ -1045,11 +1067,13 @@ slice gives these facts and no others:
 | `absent_on_due` | `absence_day`, the local date |
 | `promise_due` | `due_at` |
 | `no_answer` | `waiting_since`, `who` |
+| `email_notify` | `notify_reason` and the time of the mail. `notify` sets the group and the weight |
 | `crm_followup_due` | `due_at`, `subject`, and `all_day` for a task |
 | `deal_quiet` | `stage`, `stage_days`, `stage_limit` |
 | `deal_close_passed` | `due_at` |
 | `colleague_out` | `out`, a list of names, and `task`, a title |
 | `agent_asks` | `waiting_since` |
+| `agent_ask_expired` | `waiting_since` |
 | `agent_questions` | `waiting_since` |
 | `idle_work` | `total` (M) and `machines` |
 | `record_late` | `due_at` and `linked`, the name of the linked record, or None |
@@ -1155,7 +1179,7 @@ The carry: none, because the source id is the app id.
 | Kind | It fires when | `why_key` and text | Act |
 |---|---|---|---|
 | `colleague_out` | A co-assignee of a task with a block today has a full absence on the local today of the member. The co-assignee is not the member and not `agent:*` | `colleague_out`: "{name} is away today. You share {task} with them." The folded clause is the same sentence | "Open the day", `day_href(today)` |
-| `agent_asks` | The member has a question that waits, in a room where the member can still send | `asks`: "Asked {when} at {clock}. The run waits for your answer." | "Open chat", `/chat?do=open-chat&fill.session=<thread id>` |
+| `agent_asks` | The member has a question that waits, in a room where the member can still send | `asks`: "Asked {when} at {clock}." | "Open chat", `/chat?do=open-chat&fill.session=<thread id>` |
 
 `colleague_out`:
 
@@ -1175,7 +1199,19 @@ The carry: none, because the source id is the app id.
 
 `agent_asks`:
 
-- The title is "{agent} asked you a question".
+- The title is "{assistant} asked you a question". Since WAIT-1a the name is the
+  product name of the brand, and never the name of an agent.
+- Since WAIT-1a, `MY_DAY_CHAT_ORGS` must hold the org too
+  (`chat_run_continuity.md` §8). Without it, the source reads `absent`.
+- NDG-2: with `NEW_CHAT_ITEMS_ORGS`, the source also gives `agent_ask_expired`.
+  Its `why_key` is `ask_expired`: "Asked {when} at {clock}." Its act is "Ask
+  again", or "Open chat" in a room and in an archived chat. `hidden_chats` never
+  names it, because no run waits there.
+- The answer has the field `hidden_chats` when the snooze or the dismiss of the
+  member hides a chat that still waits (WAIT-1a). It is a list of signal ids.
+  The state join makes it with the same fingerprint, so a new question ends it.
+- A room lookup that failed is not a refusal (WAIT-1a). The source is then
+  `partial`, and the read cache does not keep the answer.
 - The card shows no question text. A model wrote that text, and §4.1 allows
   no such text in a signal.
 - `signal_id` is `chat:<thread id>`. The provider skips a thread whose id

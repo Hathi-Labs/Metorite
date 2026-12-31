@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SILENT_COPY, silentSince } from "../lib/stoppedAgents";
 import { HANDOFF_MARKER } from "../lib/agentRuns";
-import { AgentRunPanel } from "./AgentRunPanel";
+import { AGENT_RUN_POLL_MS, AgentRunPanel } from "./AgentRunPanel";
 import { AgentStarting } from "./AgentStarting";
 import { SilentAgentView, type SilentAgentViewProps } from "./SilentAgent";
 import { forgetPlaces } from "./useAgentPlaces";
@@ -71,6 +71,7 @@ vi.mock("react", async (original) => {
 });
 vi.mock("@/components/AccessProvider", () => ({ useAccess: () => ({ access: { email: ME, capabilities: [], organization: { id: "o" } } }) }));
 vi.mock("@/hooks/usePhone", () => ({ usePhone: () => false }));
+vi.mock("@/components/ui/Toast", () => ({ useToast: () => ({ show: () => "" }) }));
 
 const ME = "ana@x.test";
 const SEAT = "seat-1";
@@ -107,6 +108,8 @@ const world = {
   lost: {} as Record<string, Row[] | number>,
   silent: [] as Row[] | number,
   press: {} as Row | number,
+  /** An agent holds the start, and it did nothing yet. */
+  held: false,
   /** The session that a press makes, and the activities of each session. A number is a status. */
   next: {} as Row,
   acts: {} as Record<string, Row[] | number>,
@@ -137,6 +140,8 @@ function writeOf(url: string, body: Row): Row | number {
   const key = url.includes(`agent-runs/${NEXT}/`) ? "next" : "run";
   if (url.endsWith("/release")) {
     if (!["created", "in_progress", "awaiting", "stopping", "released"].includes(String(world[key].status))) return 409;
+    // The status that the press expects, under the lock of the run.
+    if (body.expected_status && (world.held || ![body.expected_status, "released"].includes(String(world[key].status)))) return 409;
     world[key] = { ...world[key], status: "released", state: "released" };
     return { run: world[key], released: true };
   }
@@ -175,7 +180,7 @@ beforeEach(() => {
   hooks.slots = [];
   calls.length = 0;
   sent.length = 0;
-  Object.assign(world, { run: theRun(), connections: MACHINE, forge: true, lost: {}, silent: [], press: { run_id: NEXT }, acts: {},
+  Object.assign(world, { run: theRun(), connections: MACHINE, forge: true, lost: {}, silent: [], held: false, press: { run_id: NEXT }, acts: {},
     next: theRun({ id: NEXT, status: "created", connection_id: OTHER, created_at: new Date().toISOString() }) });
   vi.stubGlobal("window", globalThis);
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
@@ -208,6 +213,24 @@ describe("an agent that stopped, on its task (FORGE-10d)", () => {
       expect(html).toContain("Start it again");
     },
   );
+
+  // Mutation caught: the head says "works on it" before the read of the silent machines answers.
+  it.each(["silent-jobs", "agent-access/connections"])("claims nothing about the agent while it still reads %s", async (read) => {
+    const ask = globalThis.fetch;
+    let answer = () => undefined as void;
+    const held = new Promise<void>((done) => { answer = done; });
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (String(url).includes(read)) await held;
+      return ask(url, init);
+    });
+    const html = await openCard();
+    expect(html).toContain("Claude Code");
+    expect(html).not.toMatch(/works on it|To see it live/);
+    answer();
+    const known = await openCard();
+    expect(known).toContain("Claude Code works on it");
+    expect(known).toContain("To see it live, open Claude Code on VJ PC.");
+  });
 
   it("shows an agent that works as before", async () => {
     world.lost = { [SEAT]: [] };
@@ -246,7 +269,7 @@ function elementOf(fits: (el: Element) => boolean, node: unknown): Element | nul
   if (Array.isArray(node)) return node.map((n) => elementOf(fits, n)).find(Boolean) ?? null;
   const el = node as Element | null;
   if (!el?.props) return null;
-  return fits(el) ? el : elementOf(fits, [el.props.children, el.props.foot]);
+  return fits(el) ? el : elementOf(fits, [el.props.children, el.props.foot, el.props.details]);
 }
 
 /** The props of the silent part in the newest tree. A press calls one of them. */
@@ -502,13 +525,83 @@ describe("the new agent waits for the silent machine (FORGE-4c-2)", () => {
 
   // Mutation caught: a press on an old screen ends an agent that started a moment ago.
   it.each(["onCancel", "onTryAgain"] as const)("%s ends no agent that took the task in that moment", async (press) => {
+    const polls: (() => void)[] = [];
+    vi.stubGlobal("document", { hidden: false });
+    vi.spyOn(globalThis, "setInterval").mockImplementation(((fn: () => void, ms?: number) => polls.push(ms === AGENT_RUN_POLL_MS ? fn : () => undefined)) as never);
     await pressSilentSeat();
     await after(25 * HOUR);
     world.next = { ...world.next, status: "in_progress", state: "working" };
     sent.length = 0;
     starting()[press]();
     expect(await openCard()).toContain("Claude Code works on it");
-    expect(sent).toEqual([]);
+    // The server tests the status under its lock, so no claim fits between a read and the release.
+    expect(sent.map((s) => s.body)).toEqual([{ expected_status: "created" }]);
+    expect(world.next.status).toBe("in_progress");
+    // Mutation caught: the words of the refused press open the box when that agent ends.
+    world.next = { ...world.next, status: "released", state: "released" };
+    polls.forEach((poll) => poll());
+    const later = await openCard();
+    expect(later).toContain('data-agent-block="ask"');
+    expect(later).not.toContain("My answer: Rubber");
+  });
+
+  // Mutation caught: a member who sees the task gets a Cancel that the server refuses.
+  it("shows no button to a person who may not end the start", async () => {
+    Object.assign(world, { silent: [], run: theRun({ status: "created", state: "queued", member_email: "ben@x.test", created_at: new Date().toISOString() }) });
+    const html = await openCard();
+    expect(html).toContain('data-agent-block="starting"');
+    expect(html).not.toMatch(/>Cancel<|>Try again<|>Change</);
+    // The server knows more: a lead of the project may end it.
+    world.run = { ...world.run, may_end: true };
+    hooks.slots = [];
+    expect(await openCard()).toMatch(/>Cancel</);
+  });
+
+  // Mutation caught: a refusal that says nothing, or a box that opens over an agent.
+  it.each(["onCancel", "onTryAgain"] as const)("%s says why when an agent holds the start and did nothing yet", async (press) => {
+    await pressSilentSeat();
+    await after(25 * HOUR);
+    world.held = true;
+    starting()[press]();
+    const html = await openCard();
+    expect(html).toContain('role="alert"');
+    // The way out that the words of the server name is on the card.
+    expect(elementOf((el) => "data-agent-release" in el.props, tree)?.props.disabled).toBe(false);
+    expect(html).toContain("did not start it");
+    expect(html).not.toContain("<textarea");
+  });
+
+  // Mutation caught: the words of the person are lost when the start ended in another way.
+  it("Try again keeps the words when the start ended in another way", async () => {
+    await pressSilentSeat();
+    await after(25 * HOUR);
+    world.next = { ...world.next, status: "abandoned", state: "abandoned" };
+    starting().onTryAgain();
+    expect(await openCard()).toContain("My answer: Rubber\nBuy two");
+  });
+
+  // Mutation caught: "did not start it" at the moment that the person did the step of the card.
+  it.each([[600_000, true], [25 * HOUR, false]])("counts the 90 seconds from the moment that the step is done, for 24 hours: %i", async (ms, starts) => {
+    const seat = (left?: string) => [
+      { ...connection(SEAT, "VJ PC", { projects: ["p-1"], ...(left ? { agent_left: left } : {}) }), scopes: ["box:runner"] }];
+    let reread = () => undefined as void;
+    vi.spyOn(globalThis, "setInterval").mockImplementation(((fn: () => void, ms?: number) => {
+      if (ms === 60_000) reread = fn;
+      return 0;
+    }) as never);
+    Object.assign(world, { silent: [], connections: seat("signed_out"),
+      run: theRun({ status: "created", state: "queued", connection_id: SEAT, created_at: new Date().toISOString(), last_agent_activity_at: null }) });
+    expect(await openCard()).toContain("One step is left: sign in to Claude Code on it.");
+    expect(await after(ms)).toContain("Try again");
+    world.connections = seat();
+    vi.stubGlobal("document", { hidden: true });
+    reread();
+    expect(await openCard()).not.toContain("Starting on VJ PC");
+    vi.stubGlobal("document", { hidden: false });
+    reread();
+    // Mutation caught: a start that the server dropped reads "Starting" again.
+    expect((await openCard()).includes("Starting on VJ PC")).toBe(starts);
+    expect(await after(ms + 91_000)).toContain("VJ PC did not start it");
   });
 
   it("stops nothing when the saved answer cannot be read", async () => {
@@ -519,6 +612,36 @@ describe("the new agent waits for the silent machine (FORGE-4c-2)", () => {
     starting().onTryAgain();
     expect(await openCard()).toContain("Could not read your saved answer, so nothing changed. Try again.");
     expect(sent).toEqual([]);
+  });
+});
+
+describe("a request that waits until the member opens the program", () => {
+  const waiting = (over: Row = {}) => {
+    hooks.slots = [];
+    Object.assign(world, { connections: TWO, silent: [], run: theRun({
+      status: "created", state: "queued", connection_id: "editor", last_agent_activity_at: null, may_end: true, ...over,
+    }) });
+    return openCard();
+  };
+
+  // Mutation caught: the card loses the prompt that starts the request.
+  it("shows the prompt to copy to the member of the run only", async () => {
+    const html = await waiting({ agent_has_it: false });
+    expect(html).toContain("Not started yet. Open Claude Code on Ingenuity to start it.");
+    expect(html).toContain("data-agent-copy-prompt");
+    expect(html).toMatch(/>Cancel</);
+    expect(await waiting({ member_email: "ben@x.test" })).not.toContain("data-agent-copy-prompt");
+  });
+
+  // Mutations caught: the card says "Not started yet" and offers a Cancel that the server refuses.
+  it("says that an agent has it, with Release as the way out", async () => {
+    const html = await waiting({ agent_has_it: true });
+    expect(html).toContain('data-agent-block="taken"');
+    expect(html).toContain("An agent has this task. Its first message is not here yet. To end it, open Details and press Release.");
+    expect(html).not.toMatch(/Not started yet|data-agent-copy-prompt|>Cancel<|>Try again<|>Change</);
+    expect(elementOf((el) => "data-agent-release" in el.props, tree)?.props.disabled).toBe(false);
+    // Mutation caught: a person reads about a Release that the card does not give them.
+    expect(await waiting({ agent_has_it: true, may_end: false })).not.toMatch(/press Release/);
   });
 });
 
@@ -578,7 +701,10 @@ describe("the machine that the card offers first (FORGE-4c-2)", () => {
     const draw = (over: Partial<SilentAgentViewProps>) =>
       renderToStaticMarkup(createElement(SilentAgentView, { ...props, projectId: id, ...over }));
     expect(props.projectId).toBe(TASK.project_id);
-    expect(draw({})).toContain(`--project ${id.toLowerCase()} --label`);
+    expect(draw({}).replace(/<\/?span[^>]*>/g, "")).toContain(`--project ${id.toLowerCase()} --label`);
+    expect(draw({})).toContain('<span class="whitespace-nowrap">--label</span>');
+    // After `foreman watch --off` the machine reports no folder, and it has one.
+    expect(draw({})).toContain("foreman watch --on");
     expect(draw({})).toContain('aria-label="Copy the folder command"');
     expect(draw({})).toContain(SILENT_COPY.orOther);
     // The two reads of the card can take a little more than one minute, so the text promises no limit.
@@ -597,7 +723,7 @@ describe("the machine that the card offers first (FORGE-4c-2)", () => {
     silentPart().onPicking(true);
     const list = (await openCard()).split("data-agent-places")[1];
     expect(list.match(/>Not ready</g)).toHaveLength(2);
-    expect(list).toContain(">Might not be able to start an agent<");
+    expect(list).toContain(">Might not start<");
     expect(list).not.toContain("Starts right away");
     expect(list).not.toContain("text-success");
   });
@@ -629,7 +755,7 @@ describe("the machine that the card offers first (FORGE-4c-2)", () => {
     hooks.slots = [];
     const html = await openCard();
     expect(html).toContain('data-silent-start="unknown"');
-    expect(html).toContain("Might not be able to start an agent");
+    expect(html).toContain("Might not start");
     expect(html).not.toContain("is not ready");
     expect(html).not.toContain("Starts right away");
   });

@@ -795,6 +795,8 @@ def test_the_ledger_is_paid() -> None:
     from acb_skills import chat_parity as cp
 
     ledger = (REPO / "tests/unit/test_crm_ui_actions.py").read_text(encoding="utf-8")
+    # Task 7297 (CRX 10g-4) paid the list and the make of the quotes of a deal, so the
+    # planned rows went from 12 to 10 too.
     assert cp.DEBT_CEILING["crm"] == 0
     # S10b paid each form row. UX-7b (task 5017) adds one planned form row.
     # Main took the ceiling to 9, and UX-7b raises it to 10.

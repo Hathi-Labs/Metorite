@@ -139,6 +139,8 @@ const PURGE_LABELS: Record<string, string> = {
   studio_shared_views: "shared AI Studio saved view",
   studio_shared_skills: "shared AI Studio skill",
   crm_member_targets: "CRM target",
+  // WS-39 LOG-3: a change of a shared project, in the change log. Private ones are not counted.
+  project_changes: "shared project change",
   // SBX-1a, SBX-4b1 and SBX-2: the member's tool gaps, tool runs and sandbox tokens.
   tool_gaps: "tool gap",
   user_tool_runs: "tool run",

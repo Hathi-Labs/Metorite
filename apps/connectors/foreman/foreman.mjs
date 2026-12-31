@@ -55,6 +55,7 @@ foreman help | --help | -h              Show this help.
 foreman screen [--stop]                 Run the server of the screen with no window, or stop it.
 foreman app install | uninstall | status
                                         Set up (or remove) the Start menu or desktop entry and the start at sign-in.
+foreman follow                          The Foreman app runs this. It tells the tray icon what happens here.
 foreman addon add <folder> | remove <id> | list
                                         Load a tab and its routes into the screen.
 foreman update [--from <folder|.tgz>]   Install a new Foreman over this one.
@@ -91,9 +92,10 @@ export async function main(argv) {
     case 'help': console.log(HELP); return 0;
     case 'open': { await offerApp({ json: values.json === true }); const r = await openScreen({ app: values.app === true }); out(r, `The screen is at ${r.url}`); return 0; }
     case 'screen': {
-      if (values.stop) { const s = await stopScreen(); out({ stopped: s }, s ? 'The screen is stopped.' : 'No screen runs.'); return 0; }
+      if (values.stop) { const s = await stopScreen(); if (s === null) throw new Error('The Foreman screen gives no answer, so Foreman could not stop it. Wait a moment, then run the command again.'); out({ stopped: s }, s ? 'The screen is stopped.' : 'No screen runs.'); return 0; }
       return runScreen({ log: (t) => { if (!values.json) console.log(t); } });
     }
+    case 'follow': if (rest.length || process.stdin.isTTY) throw new Error('The Foreman app runs this command. To open the screen, run: foreman open'); return (await import('./src/screen/follow.mjs')).follow();
     case 'app': {
       const sub = rest[0];
       if (sub === 'install') { const r = installApp(); out(r, `Set up: ${r.files.join('\n')}\nForeman now starts at sign-in, and a Start menu or desktop entry opens the screen.`); return 0; }

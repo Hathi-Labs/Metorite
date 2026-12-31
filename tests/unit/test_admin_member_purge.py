@@ -643,6 +643,8 @@ async def test_the_response_says_what_happened_table_by_table(
         "studio_shared_skills": 1,
         # CRX 9c: the fake holds no target of hers. A target stays with the plan.
         "crm_member_targets": 0,
+        # WS-39 LOG-3: the fake holds no logged change of hers. The log stays.
+        "project_changes": 0,
     }
 
 
@@ -769,6 +771,15 @@ def test_the_member_record_is_deleted_last() -> None:
     assert _PURGE_DELETES[-1].table == "app_user"
     assert _PURGE_DELETES[-1].key == "member_record"
     assert [r.table for r in _PURGE_DELETES].count("app_user") == 1
+
+
+def test_the_task_accounts_of_this_org_go_and_no_other() -> None:
+    """Task 3916. The real rows: ``test_task_routes_per_org_r8.py``."""
+    from gateway.routes.admin.members import _PURGE_DELETES
+    from gateway.routes.tasks.settings import _BOUND_ORG
+
+    [rows] = [r for r in _PURGE_DELETES if r.table == "task_accounts"]
+    assert rows.where == f"lower(user_id) = :email AND organization_id = {_BOUND_ORG}"
 
 
 def test_the_settings_row_of_this_org_goes_and_no_other() -> None:
