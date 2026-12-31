@@ -1,0 +1,600 @@
+"""SRV-5a (task 7391): the work log of an agent session on a real database (R8).
+
+Spec: ``project-docs/specs/metorite_forge.md`` §23.5 and §23.6 (Done when). The
+hermetic half is ``test_foreman_log_wire.py``.
+
+Each call goes to the REAL gateway app, and one also through the REAL edge app.
+The rows live in a private promoted catalog with two organizations, and the app
+runs as a role with no BYPASSRLS. The helpers are those of
+``test_foreman_sync_r8.py``.
+
+Without the database every test SKIPS, and the run reads green. A skip is not a
+pass.
+
+**The mutations (R7).** ``L`` is ``routes/foreman_log.py``.
+
+* M1. ``L`` ``_OWN_ORDERS_SQL`` drops ``taken_by_instance``, the seat or the
+  member. ``test_an_order_of_another_machine_stores_nothing``.
+* M2. ``L`` :func:`foreman_log` drops the read of the setting.
+  ``test_with_a_switch_off_nothing_is_stored``.
+* M3. ``L`` ``_INSERT_SQL`` drops ``ON CONFLICT``.
+  ``test_the_same_batch_twice_is_one_row``.
+* M4. ``L`` :func:`_stored_lines` stores ``line.said``.
+  ``test_each_form_of_a_key_arrives_masked``.
+* M5. ``L`` :func:`read_agent_run_log` drops ``_load_visible_run``.
+  ``TestTheRead``.
+* M6. ``L`` ``_READ_SQL`` drops the days. ``test_a_shorter_time_works_at_once``.
+* M7. ``L`` ``_TRIM_SQL`` keeps the oldest rows. ``test_the_newest_rows_stay``.
+* M8. ``L`` :func:`foreman_log` lets the error of the driver go up.
+  ``test_a_failed_write_repeats_no_text``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from datetime import date
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+import structlog
+
+pytest.importorskip("sqlalchemy")
+pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
+
+from acb_auth import agent_oauth
+from acb_common import get_settings
+from acb_common.db import tenant_session
+from agent_edge import app as edge_app_module
+from gateway import agent_log_prune
+from gateway.routes import foreman_log
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import DBAPIError
+
+from tests.unit import test_mcp_edge_writes as w
+from tests.unit.r8_roles import alter_role
+from tests.unit.test_agent_box_health_r8 import (  # noqa: F401 (two are fixtures)
+    DOMAIN,
+    MEMBER_A2,
+    MEMBER_B,
+    OWNER_A,
+    RUNNER,
+    _connection,
+    _in_scope,
+    _signed,
+    live,
+    live_app,
+)
+from tests.unit.test_foreman_sync_r8 import (  # noqa: F401 (one is a fixture)
+    ONE,
+    SYNC,
+    TWO,
+    _body,
+    _project,
+    _sql,
+    fw,
+    order,
+    person,
+    sync,
+)
+from tests.unit.test_h3_rls_promotion_rehearsal import _clone_promoted_database
+
+_DB_GATE = w._DB_GATE
+_APP_ROLE = "acb_app_forgelog"
+_APP_PW = "forgelog_scratch_pw"
+LOG = agent_oauth.FOREMAN_LOG_ROUTE
+SETTING = "/admin/agent-work-log"
+#: An admin of the organization with no right on a project.
+ADMIN = f"admin-only@{DOMAIN}"
+MARK = "mark7391"
+
+
+@pytest.fixture(scope="module")
+def world():
+    """A private promoted catalog with two tenants. ``live_app`` uses it."""
+    if not w._URL:
+        pytest.skip("TENANT_LADDER_DATABASE_URL unset")
+    admin_url = make_url(w._URL)
+    dedicated = f"{admin_url.database}_forgelog"
+    _clone_promoted_database(admin_url, dedicated)
+    ded = admin_url.set(database=dedicated)
+    eng = create_engine(ded, future=True)
+    with create_engine(ded, isolation_level="AUTOCOMMIT").connect() as c:
+        c.execute(text(
+            f"DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{_APP_ROLE}')"
+            f" THEN CREATE ROLE {_APP_ROLE} LOGIN; END IF; END $$;"))
+        alter_role(c, f"ALTER ROLE {_APP_ROLE} WITH LOGIN PASSWORD '{_APP_PW}' "
+                      "NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS INHERIT")
+        for grant in (f'CONNECT ON DATABASE "{dedicated}"', "USAGE ON SCHEMA public",
+                      "SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public",
+                      "USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public",
+                      "EXECUTE ON ALL FUNCTIONS IN SCHEMA public"):
+            c.execute(text(f"GRANT {grant} TO {_APP_ROLE}"))
+    orgs = [str(uuid.uuid4()) for _ in range(2)]
+    with eng.begin() as c:
+        for oid in orgs:
+            c.execute(text("INSERT INTO organization (id, slug, display_name) "
+                           "VALUES (:id, :s, :s)"),
+                      {"id": oid, "s": f"forgelog-{uuid.uuid4().hex[:12]}"})
+    a, b = (w._Seeder(eng, oid) for oid in orgs)
+    a.member(OWNER_A, ["feature:projects"])
+    a.member(MEMBER_A2, ["feature:projects"])
+    a.member(ADMIN, ["feature:projects", "admin:members:read", "admin:access:manage"])
+    b.member(MEMBER_B, ["feature:projects"])
+    ws = SimpleNamespace(admin=eng, org_a=orgs[0], org_b=orgs[1], c={}, tok={}, org={}, a=a, b=b)
+    runner, write = (RUNNER,), ("projects:read", "projects:write")
+    for name, seeder, member, scopes, box in (
+            ("seat_a", a, OWNER_A, runner, "vj-pc"),
+            ("seat_a_two", a, OWNER_A, runner, "vj-laptop"),
+            ("seat_a2", a, MEMBER_A2, runner, "a2-pc"),
+            ("seat_b", b, MEMBER_B, runner, "b-pc"),
+            # `live` warms the app up with this one. It holds no box:runner.
+            ("box_a_projects", a, OWNER_A, write, "agents-of-vj-pc"),
+            ("oauth_a", a, OWNER_A, write, None)):
+        ws.c[name], ws.tok[name] = _connection(seeder, member, scopes, box=box)
+        ws.org[name] = seeder.org
+    ws.project, ws.lane = _project(a, OWNER_A, "Forge")
+    ws.hidden, ws.hidden_lane = _project(a, OWNER_A, "Private")
+    ws.app_dsn = admin_url.set(
+        database=dedicated, username=_APP_ROLE, password=_APP_PW,
+    ).render_as_string(hide_password=False)
+    yield ws
+
+    eng.dispose()
+    w._drop_database(admin_url, dedicated)
+
+
+def switch(ws: Any, on: bool = True, days: int = 30, org: str | None = None) -> None:
+    _sql(ws, "INSERT INTO org_settings (organization_id, key, value) VALUES"
+             " (CAST(:o AS uuid), 'agent_work_log', CAST(:v AS jsonb))"
+             " ON CONFLICT (organization_id, key) DO UPDATE SET value = EXCLUDED.value",
+         o=org or ws.org_a, v=json.dumps({"on": on, "days": days}))
+
+
+@pytest.fixture
+async def lg(fw, monkeypatch):  # noqa: F811 (a fixture)
+    """The Forge with the flag and the switch of both organizations on, and
+    with no log."""
+    monkeypatch.setattr(get_settings(), "forge_log_orgs", "*", raising=False)
+    _sql(fw, "DELETE FROM pm_agent_run_log")
+    for org in (fw.org_a, fw.org_b):
+        switch(fw, org=org)
+    return fw
+
+
+async def taken(ws: Any, *, hidden: bool = False) -> dict[str, Any]:
+    """A start order that the machine ``seat_a`` took, as instance ONE."""
+    folders = [{"label": "Metorite", "project_id": ws.project},
+               {"label": "Private", "project_id": ws.hidden}]
+    await sync(ws, folders=folders)
+    made = await order(ws, hidden=hidden)
+    out = await sync(ws, folders=folders)
+    assert made["id"] in [o["start_id"] for o in out["start"]]
+    return made
+
+
+def said(words: str = "I read the task.") -> dict[str, Any]:
+    return {"at": "2026-12-31T05:00:00Z", "said": words}
+
+
+def step(k: str = "change", n: int = 3, failed: int = 0) -> dict[str, Any]:
+    return {"at": "2099-01-01T00:00:00Z", "k": k, "n": n, "failed": failed}
+
+
+def batch(made: dict[str, Any], seq: int = 0, *lines: dict[str, Any]) -> dict[str, Any]:
+    return {"start_id": made["id"], "seq": seq, "lines": list(lines or (said(), step()))}
+
+
+async def send(ws: Any, *batches: dict[str, Any], seat: str = "seat_a",
+               instance: str = ONE) -> httpx.Response:
+    return await _signed(ws, seat, "POST", LOG, {"instance": instance, "batches": list(batches)})
+
+
+async def stored(ws: Any, *batches: dict[str, Any], **kw: Any) -> dict[str, Any]:
+    r = await send(ws, *batches, **kw)
+    assert r.status_code == 200, r.text
+    assert set(r.json()) == {"on", "wait_s", "gone"}
+    return r.json()
+
+
+def rows(ws: Any) -> list[Any]:
+    with ws.admin.connect() as c:
+        return list(c.execute(text("SELECT * FROM pm_agent_run_log ORDER BY start_id, seq")))
+
+
+def one(ws: Any, sql: str, **params: Any) -> Any:
+    with ws.admin.connect() as c:
+        return c.execute(text(sql), params).one()
+
+
+async def read(ws: Any, made: dict[str, Any], email: str = OWNER_A,
+               query: str = "") -> httpx.Response:
+    return await person(ws, "GET", f"/projects/agent-runs/{made['run_id']}/log{query}",
+                        email=email)
+
+
+async def shown(ws: Any, made: dict[str, Any], query: str = "") -> dict[str, Any]:
+    r = await read(ws, made, query=query)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+@_DB_GATE
+class TestTheTable:
+
+    def test_the_table_forces_row_security_for_the_app_role(self, world) -> None:
+        got = one(world, "SELECT c.relrowsecurity AS on_, c.relforcerowsecurity AS forced"
+                         " FROM pg_class c WHERE c.oid = to_regclass('pm_agent_run_log')")
+        assert got.on_ and got.forced
+        role = one(world, "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = :r",
+                   r=_APP_ROLE)
+        assert not role.rolsuper and not role.rolbypassrls
+
+    async def test_two_organizations_never_meet(self, lg) -> None:
+        """The app role itself, with no route between."""
+        made = await taken(lg)
+        await stored(lg, batch(made))
+
+        async def seen(org: str) -> int:
+            async with tenant_session(org) as db:
+                return (await db.execute(text("SELECT count(*) FROM pm_agent_run_log"))).scalar()
+
+        async def plant() -> None:
+            async with tenant_session(lg.org_b) as db:
+                await db.execute(text("INSERT INTO pm_agent_run_log (start_id, seq, lines)"
+                                      " VALUES (CAST(:s AS uuid), 7, '[]')"), {"s": made["id"]})
+        assert await _in_scope(lg, lambda: seen(lg.org_a)) == 1
+        assert await _in_scope(lg, lambda: seen(lg.org_b)) == 0
+        with pytest.raises(DBAPIError):
+            await _in_scope(lg, plant)
+        assert len(rows(lg)) == 1
+
+
+@_DB_GATE
+class TestTheDoor:
+
+    async def test_a_batch_is_stored_for_its_order(self, lg) -> None:
+        made = await taken(lg)
+        assert await stored(lg, batch(made)) == {"on": True, "wait_s": 60, "gone": []}
+        row, = rows(lg)
+        assert str(row.organization_id) == lg.org_a and str(row.start_id) == made["id"]
+        first, second = row.lines
+        assert first["said"] == "I read the task." and set(first) == {"at", "said"}
+        assert {**second, "at": None} == {"at": None, "k": "change", "n": 3, "failed": 0}
+        # The old time moves up to the order, and the late one down to now.
+        made_at = one(lg, "SELECT made_at, now() AS n FROM pm_agent_run_starts"
+                          " WHERE id = CAST(:s AS uuid)", s=made["id"])
+        assert foreman_log.datetime.fromisoformat(second["at"]) <= made_at.n
+        assert foreman_log.datetime.fromisoformat(first["at"]) <= made_at.n
+
+    async def test_the_same_batch_twice_is_one_row(self, lg) -> None:
+        made = await taken(lg)
+        await stored(lg, batch(made))
+        before = rows(lg)
+        assert (await stored(lg, batch(made)))["gone"] == []
+        assert (await stored(lg, batch(made, 0, said("Another text"))))["gone"] == []
+        assert (await stored(lg, batch(made, 1), batch(made, 1)))["gone"] == []
+        assert rows(lg)[0] == before[0] and [r.seq for r in rows(lg)] == [0, 1]
+
+    async def test_an_order_of_another_machine_stores_nothing(self, lg) -> None:
+        made = await taken(lg)
+        other = {"id": str(uuid.uuid4())}
+        for kw in ({"seat": "seat_a_two"}, {"seat": "seat_a2"}, {"seat": "seat_b"},
+                   {"instance": TWO}):
+            out = await stored(lg, batch(made), batch(made, 1), **kw)
+            assert out["gone"] == [made["id"]], kw
+        # The seat matches, and the member of the order is another one.
+        _sql(lg, "UPDATE pm_agent_run_starts SET member_email = :m WHERE id = CAST(:s AS uuid)",
+             m=MEMBER_A2, s=made["id"])
+        assert (await stored(lg, batch(made)))["gone"] == [made["id"]]
+        assert rows(lg) == []
+        _sql(lg, "UPDATE pm_agent_run_starts SET member_email = :m WHERE id = CAST(:s AS uuid)",
+             m=OWNER_A, s=made["id"])
+        assert (await stored(lg, batch(other), batch(made)))["gone"] == [other["id"]]
+        assert len(rows(lg)) == 1
+
+    async def test_an_order_that_nobody_took_stores_nothing(self, lg) -> None:
+        await sync(lg)
+        made = await order(lg)
+        assert (await stored(lg, batch(made)))["gone"] == [made["id"]] and rows(lg) == []
+
+    async def test_who_may_call(self, lg) -> None:
+        made = await taken(lg)
+        for seat in ("box_a_projects", "oauth_a"):
+            r = await send(lg, batch(made), seat=seat)
+            assert (r.status_code, r.json()["detail"]) == (403, "box_only"), seat
+        r = await person(lg, "POST", LOG, {"instance": ONE, "batches": [batch(made)]})
+        assert (r.status_code, r.json()["detail"]) == (403, "box_only") and rows(lg) == []
+
+    async def test_with_a_switch_off_nothing_is_stored(self, lg, monkeypatch) -> None:
+        made = await taken(lg)
+        await stored(lg, batch(made))
+        off = {"on": False, "wait_s": 900, "gone": []}
+        switch(lg, on=False)
+        assert await stored(lg, batch(made, 1)) == off
+        assert await shown(lg, made) == {"on": False, "rows": [], "next": None, "more": False}
+        _sql(lg, "DELETE FROM org_settings WHERE key = 'agent_work_log'")
+        assert await stored(lg, batch(made, 1)) == off, "the default is off"
+        switch(lg)
+        monkeypatch.setattr(get_settings(), "forge_log_orgs", lg.org_b)
+        assert (await send(lg, batch(made, 1))).status_code == 404
+        assert (await read(lg, made)).status_code == 404
+        assert (await person(lg, "GET", SETTING, email=ADMIN)).status_code == 404
+        assert [r.seq for r in rows(lg)] == [0]
+
+    async def test_no_batch_asks_for_the_switch_only(self, lg) -> None:
+        assert await stored(lg) == {"on": True, "wait_s": 60, "gone": []} and rows(lg) == []
+
+    async def test_the_run_row_does_not_change_and_is_never_locked(self, lg) -> None:
+        """The admin holds the run row and the order row of the sync. The log
+        still commits, and the run is byte for byte as before."""
+        made = await taken(lg)
+        run = "SELECT * FROM pm_agent_runs WHERE id = CAST(:r AS uuid)"
+        before = one(lg, run, r=made["run_id"])
+        with lg.admin.begin() as c:
+            c.execute(text(f"{run} FOR UPDATE"), {"r": made["run_id"]})
+            c.execute(text("SELECT 1 FROM pm_agent_run_starts WHERE id = CAST(:s AS uuid)"
+                           " FOR NO KEY UPDATE"), {"s": made["id"]})
+            await asyncio.wait_for(stored(lg, batch(made)), 20)
+        assert len(rows(lg)) == 1 and one(lg, run, r=made["run_id"]) == before
+
+    async def test_the_newest_rows_stay(self, lg) -> None:
+        made = await taken(lg)
+        keep = foreman_log.ROWS_PER_START
+        _sql(lg, "INSERT INTO pm_agent_run_log (organization_id, start_id, seq, lines)"
+                 " SELECT CAST(:o AS uuid), CAST(:s AS uuid), g, '[]'"
+                 " FROM generate_series(0, 59) g", o=lg.org_a, s=made["id"])
+        await stored(lg, batch(made, 60), batch(made, 61))
+        assert keep == 60 and [r.seq for r in rows(lg)] == list(range(2, 62))
+
+    async def test_the_log_and_the_sync_share_one_budget(self, lg, monkeypatch) -> None:
+        made = await taken(lg)  # two syncs
+        monkeypatch.setattr(get_settings(), "agent_write_cap", 4)
+        await stored(lg, batch(made))
+        await sync(lg)
+        r = await send(lg, batch(made, 1))
+        assert r.status_code == 429 and int(r.headers["retry-after"]) > 0
+        assert (await _signed(lg, "seat_a", "POST", SYNC, _body(lg))).status_code == 429
+        assert [r.seq for r in rows(lg)] == [0]
+
+    async def test_the_edge_door_reaches_the_table(self, lg) -> None:
+        made = await taken(lg)
+
+        async def go() -> httpx.Response:
+            async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=edge_app_module.create_app()),
+                    base_url="http://edge.test") as client:
+                return await client.post(
+                    LOG, content=json.dumps({"instance": ONE, "batches": [batch(made)]}),
+                    headers={"authorization": f"Bearer {lg.tok['seat_a']}",
+                             "content-type": "application/json"})
+        r = await _in_scope(lg, go)
+        assert (r.status_code, r.json()) == (200, {"on": True, "wait_s": 60, "gone": []})
+        assert len(rows(lg)) == 1
+
+
+def _keys() -> dict[str, str]:
+    """One sample of each form. ⚠️ Each is built from parts, so no scanner of
+    a push reads a key here. None of them is real."""
+    x, h = "A1b2C3d4" * 5, "0f1e2d3c" * 4
+    return {
+        "sk": "s" + "k-" + x, "stripe": "r" + "k_live_" + x, "groq": "g" + "sk_" + x,
+        "github": "gh" + "p_" + x, "github fine": "github" + "_pat_" + x,
+        "slack": "xo" + "xb-" + x, "console": "cc" + "_live_" + x, "sandbox": "ms" + "bx_" + x,
+        "aws": "AK" + "IA" + "A1B2C3D4E5F6G7H8", "google": "AI" + "za" + x[:35],
+        "jwt": "ey" + "J" + x + "." + x + "." + x, "zoho": "10" + "00." + h + "." + h,
+        "password": "DB_PASS" + "WORD=" + x, "bearer": "Bea" + "rer " + x,
+        "pem": "-----BEGIN PRIV" + "ATE KEY-----\n" + x + "\n-----END PRIV" + "ATE KEY-----",
+        "link": "https://user:" + x + "@db.example.com/x", "path": "/home/vj/" + x,
+        "windows": "C:\\Users\\vj\\" + x, "address": x + "@example.com",
+    }
+
+
+@_DB_GATE
+class TestTheMask:
+
+    async def test_each_form_of_a_key_arrives_masked(self, lg) -> None:
+        made = await taken(lg)
+        keys = _keys()
+        lines = [said(f"{name}: before {key} after") for name, key in keys.items()]
+        await stored(lg, batch(made, 0, *lines[:10]), batch(made, 1, *lines[10:]))
+        words = [line["said"] for r in rows(lg) for line in r.lines]
+        assert len(words) == len(keys)
+        for name, text_ in zip(keys, words, strict=True):
+            for secret in ("A1b2", "A1B2", "0f1e2d3c", "PRIVATE", "example.com"):
+                assert secret not in text_, name
+            assert "removed>" in text_ and "before" in text_, name
+
+    async def test_a_character_that_json_refuses_does_not_stop_the_log(self, lg) -> None:
+        """Postgres refuses a NUL in JSONB. The machine would send the batch for
+        ever, so the text loses the character."""
+        made = await taken(lg)
+        await stored(lg, batch(made, 0, said("a\x00b\u200bc\nd"), said("\x00\u200b")))
+        row, = rows(lg)
+        assert [line["said"] for line in row.lines] == ["abc d"]
+
+    async def test_a_refused_body_repeats_no_text(self, lg) -> None:
+        made = await taken(lg)
+        for bad in (batch(made, 0, {**said(MARK), "path": MARK}), batch(made, 0, step(k=MARK)),
+                    {**batch(made), MARK: 1}, batch({"id": MARK})):
+            r = await send(lg, bad)
+            assert r.status_code == 422 and MARK not in r.text
+        assert rows(lg) == []
+
+    async def test_a_failed_write_repeats_no_text(self, lg, monkeypatch, caplog) -> None:
+        """The message of the driver holds the parameters of the statement."""
+        made = await taken(lg)
+        monkeypatch.setattr(foreman_log, "_INSERT_SQL",
+                            foreman_log._INSERT_SQL.replace("(start_id, seq, lines)",
+                                                            "(start_id, seq, no_such_column)"))
+        with structlog.testing.capture_logs() as logs:
+            r = await send(lg, batch(made, 0, said(MARK)))
+        assert r.status_code == 503 and r.headers["retry-after"] == "3"
+        assert "foreman_log.store_failed" in {line["event"] for line in logs}
+        assert MARK not in r.text + json.dumps(logs, default=str) + caplog.text
+        assert rows(lg) == []
+
+
+@_DB_GATE
+class TestTheRead:
+
+    async def test_a_person_who_can_open_the_task_reads_the_log(self, lg) -> None:
+        made = await taken(lg)
+        await stored(lg, batch(made), batch(made, 2, said("Done.")))
+        out = await shown(lg, made)
+        assert set(out) == {"on", "rows", "next", "more"} and out["on"] and not out["more"]
+        assert [(r["start_id"], r["seq"]) for r in out["rows"]] == [
+            (made["id"], 0), (made["id"], 2)]
+        assert set(out["rows"][0]) == {"start_id", "seq", "created_at", "lines"}
+        assert out["rows"][1]["lines"][0]["said"] == "Done."
+        # The next read brings the new rows only.
+        assert (await shown(lg, made, f"?after={out['next']}"))["rows"] == []
+        await stored(lg, batch(made, 3))
+        more = await shown(lg, made, f"?after={out['next']}")
+        assert [r["seq"] for r in more["rows"]] == [3]
+        assert (await read(lg, made, query="?after=x")).status_code == 422
+
+    async def test_a_long_log_comes_in_pages(self, lg) -> None:
+        made = await taken(lg)
+        _sql(lg, "INSERT INTO pm_agent_run_log (organization_id, start_id, seq, lines)"
+                 " SELECT CAST(:o AS uuid), CAST(:s AS uuid), g, '[]'"
+                 " FROM generate_series(1, 45) g", o=lg.org_a, s=made["id"])
+        seen, query, calls = [], "", 0
+        while True:
+            out = await shown(lg, made, query)
+            seen += [r["seq"] for r in out["rows"]]
+            query, calls = f"?after={out['next']}", calls + 1
+            if not out["more"]:
+                break
+        assert seen == list(range(1, 46)) and calls == 3
+
+    async def test_nobody_else_reads_it(self, lg) -> None:
+        """No right, an admin with no right, and another tenant: one 404, and
+        it is the 404 of a run that does not exist."""
+        made = await taken(lg, hidden=True)
+        await stored(lg, batch(made, 0, said(MARK)))
+        assert MARK in (await read(lg, made)).text
+        none = await read(lg, {"run_id": str(uuid.uuid4())})
+        for email in (MEMBER_A2, ADMIN, MEMBER_B):
+            r = await read(lg, made, email)
+            assert (r.status_code, r.text) == (404, none.text), email
+
+    async def test_the_right_counts_at_the_time_of_the_read(self, lg) -> None:
+        """A reader loses the log when the task moves to a private project, and
+        the readers of a wider project see the old log."""
+        _sql(lg, "INSERT INTO pm_project_grants (project_id, subject, created_by,"
+                 " organization_id) VALUES (CAST(:p AS uuid), :s, :s, CAST(:o AS uuid))"
+                 " ON CONFLICT DO NOTHING", p=lg.project, s=MEMBER_A2, o=lg.org_a)
+        made = await taken(lg)
+        await stored(lg, batch(made))
+        assert (await read(lg, made, MEMBER_A2)).status_code == 200
+        move = ("UPDATE pm_tasks SET project_id = CAST(:p AS uuid), root_project_id ="
+                " CAST(:p AS uuid), status_id = CAST(:l AS uuid) WHERE id ="
+                " (SELECT task_id FROM pm_agent_runs WHERE id = CAST(:r AS uuid))")
+        _sql(lg, move, p=lg.hidden, l=lg.hidden_lane, r=made["run_id"])
+        assert (await read(lg, made, MEMBER_A2)).status_code == 404
+        assert (await read(lg, made)).status_code == 200
+        _sql(lg, move, p=lg.project, l=lg.lane, r=made["run_id"])
+        assert (await read(lg, made, MEMBER_A2)).json()["rows"]
+
+    async def test_no_agent_connection_reads_it(self, lg, monkeypatch) -> None:
+        """Branch 0 refuses the pair before the route, and the route gives 404
+        to a caller that is no person."""
+        made = await taken(lg)
+        await stored(lg, batch(made, 0, said(MARK)))
+        path = f"/projects/agent-runs/{made['run_id']}/log"
+        for name in ("oauth_a", "box_a_projects", "seat_a"):
+            r = await _signed(lg, name, "GET", path)
+            assert r.status_code == 401 and MARK not in r.text, name
+        pair = ("GET", "/projects/agent-runs/{run_id}/log")
+        monkeypatch.setattr(agent_oauth, "MCP_ROUTES", agent_oauth.MCP_ROUTES | {pair})
+        for name in ("oauth_a", "box_a_projects"):
+            r = await _signed(lg, name, "GET", path)
+            assert r.status_code == 404 and MARK not in r.text, name
+
+
+@_DB_GATE
+class TestTheDays:
+
+    @staticmethod
+    def age(ws: Any, seq: int, days: int) -> None:
+        _sql(ws, "UPDATE pm_agent_run_log SET created_at = now() - make_interval(days => :d)"
+                 " WHERE seq = :q", d=days, q=seq)
+
+    @staticmethod
+    async def prune(ws: Any, org: str) -> None:
+        async def go() -> None:
+            async with tenant_session(org) as db:
+                await agent_log_prune.prune_hook(db, date(2026, 12, 31))
+        await _in_scope(ws, go)
+
+    async def test_a_shorter_time_works_at_once_and_the_prune_deletes(self, lg) -> None:
+        made = await taken(lg)
+        await stored(lg, *[batch(made, i) for i in range(3)])
+        self.age(lg, 0, 31)
+        self.age(lg, 1, 2)
+        assert [r["seq"] for r in (await shown(lg, made))["rows"]] == [1, 2]
+        r = await person(lg, "PUT", SETTING, {"on": True, "days": 1}, email=ADMIN)
+        assert r.status_code == 200, r.text
+        assert [r["seq"] for r in (await shown(lg, made))["rows"]] == [2]
+        assert len(rows(lg)) == 3
+        await self.prune(lg, lg.org_b)
+        assert len(rows(lg)) == 3, "the prune of one org leaves the other"
+        await self.prune(lg, lg.org_a)
+        assert [r.seq for r in rows(lg)] == [2]
+
+    async def test_the_rows_end_while_the_switch_is_off(self, lg, monkeypatch) -> None:
+        made = await taken(lg)
+        await stored(lg, batch(made), batch(made, 1))
+        self.age(lg, 0, 8)
+        switch(lg, on=False, days=7)
+        monkeypatch.setattr(get_settings(), "forge_log_orgs", "")
+        await self.prune(lg, lg.org_a)
+        assert [r.seq for r in rows(lg)] == [1]
+
+    async def test_a_delete_of_the_run_takes_the_log(self, lg) -> None:
+        made = await taken(lg)
+        await stored(lg, batch(made))
+        _sql(lg, "DELETE FROM pm_agent_runs WHERE id = CAST(:r AS uuid)", r=made["run_id"])
+        assert rows(lg) == []
+
+
+@_DB_GATE
+class TestTheSetting:
+
+    async def test_an_admin_turns_it_on_and_the_audit_log_says_so(self, lg) -> None:
+        _sql(lg, "DELETE FROM org_settings WHERE key = 'agent_work_log'")
+        r = await person(lg, "GET", SETTING, email=ADMIN)
+        assert r.json() == {"on": False, "days": 30, "updated_by": None, "updated_at": None}
+        audit = ("SELECT count(*) AS n FROM audit_event WHERE action = 'org.agent_work_log_set'"
+                 " AND organization_id = CAST(:o AS uuid)")
+        before = one(lg, audit, o=lg.org_a).n
+        for _ in range(2):  # the second save changes nothing
+            r = await person(lg, "PUT", SETTING, {"on": True, "days": 7}, email=ADMIN)
+            assert r.status_code == 200 and r.json()["updated_by"] == ADMIN
+            assert (r.json()["on"], r.json()["days"]) == (True, 7)
+        got = one(lg, "SELECT value FROM org_settings WHERE key = 'agent_work_log'"
+                      " AND organization_id = CAST(:o AS uuid)", o=lg.org_a)
+        assert got.value == {"on": True, "days": 7}
+        for _ in range(50):
+            if one(lg, audit, o=lg.org_a).n > before:
+                break
+            await asyncio.sleep(0.1)
+        assert one(lg, audit, o=lg.org_a).n == before + 1
+
+    async def test_who_may_not(self, lg) -> None:
+        for method, sent in (("GET", None), ("PUT", {"on": True, "days": 1})):
+            assert (await person(lg, method, SETTING, sent)).status_code == 403
+            assert (await _signed(lg, "oauth_a", method, SETTING, sent)).status_code == 401
+
+    @pytest.mark.parametrize("sent", [
+        {"on": True}, {"days": 7}, {"on": True, "days": 2}, {"on": True, "days": 31},
+        {"on": True, "days": True}, {"on": 1, "days": 7}, {"on": True, "days": 7.0},
+        {"on": True, "days": 7, "organization_id": "x"}, []])
+    async def test_a_bad_value_is_422(self, lg, sent) -> None:
+        r = await person(lg, "PUT", SETTING, sent, email=ADMIN)
+        assert r.status_code == 422, r.text
