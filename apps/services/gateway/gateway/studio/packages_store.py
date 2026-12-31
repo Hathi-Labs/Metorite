@@ -379,6 +379,7 @@ from acb_skills.studio_checks import (
     _bad_files,
     _bad_path,
     _check_publishable,  # noqa: F401
+    _files_size,  # noqa: F401
     _manifest_text,
     _path_refusal,
     _refuse,
@@ -389,6 +390,7 @@ from acb_skills.studio_checks import (
     files_text,  # noqa: F401
     first_bad_value,  # noqa: F401
     holds_key_shape,  # noqa: F401
+    manifest_size,  # noqa: F401
     revision_diff,  # noqa: F401
 )
 from sqlalchemy import text

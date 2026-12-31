@@ -86,6 +86,12 @@ async def sync_calendars(user: UserContext = Depends(get_current_user)):
 # does not apply, so the member filter alone reached the row of another org.
 # The key is still `(user_id, day)`. So in a second org, a save of a day that
 # the first org holds changes nothing, and the read answers the empty day.
+#
+# ⚠️ Both INSERTs say ON CONFLICT DO NOTHING with NO target (task 3915). The
+# next release moves the key to `(organization_id, user_id, day)`, and the
+# migration runs before the restart (R6). A target on the old key would then
+# fail on each save. A target on the new key fails today. No target is right
+# on both keys.
 
 
 class DayStateModel(BaseModel):
@@ -172,7 +178,7 @@ async def put_day_state(
         await db.execute(
             text("INSERT INTO calendar_day_state (organization_id, user_id, day) "
                  f"VALUES ({_BOUND_ORG}, :uid, :day) "
-                 "ON CONFLICT (user_id, day) DO NOTHING"),
+                 "ON CONFLICT DO NOTHING"),
             {"uid": uid, "day": d})
         if "one_thing_id" in provided:
             ot = (patch.one_thing_id or "").strip() or None
@@ -1386,7 +1392,7 @@ async def _store_pending_plan(
     await db.execute(
         text("INSERT INTO calendar_day_state (organization_id, user_id, day) "
              f"VALUES ({_BOUND_ORG}, :uid, :day) "
-             "ON CONFLICT (user_id, day) DO NOTHING"),
+             "ON CONFLICT DO NOTHING"),
         {"uid": uid, "day": local_day})
     await db.execute(
         text("UPDATE calendar_day_state SET pending_plan = CAST(:p AS jsonb), "

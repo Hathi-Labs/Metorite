@@ -543,7 +543,7 @@ from acb_common.studio_folder import (
     tree_sha,
     unbound_views,
 )
-from acb_common.studio_limits import ERROR_CODES
+from acb_common.studio_limits import ERROR_CODES, LIMIT_EXCEEDED
 from acb_common.studio_manifest import manifest_hash
 from acb_common.studio_query import QueryError
 from acb_common.studio_sensitivity import field_reads
@@ -1841,8 +1841,12 @@ def _shown(problems: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _folder_refused(problems: list[dict[str, Any]]) -> HTTPException:
+    """The 422 of a folder save. STU-CAP-4: over a size limit, the detail also
+    holds ``code`` and the numbers of the first problem in ``limit``."""
+    over = next((p for p in problems if p.get("code") == LIMIT_EXCEEDED), None)
     return HTTPException(status_code=422, detail=_encodable({
-        "message": FOLDER_NOT_VALID, "errors": _shown(problems)}))
+        "message": FOLDER_NOT_VALID, "errors": _shown(problems),
+        **({"code": LIMIT_EXCEEDED, "limit": over["limit"]} if over else {})}))
 
 
 @router.get("/packages/{package_id}/tree")

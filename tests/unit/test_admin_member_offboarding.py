@@ -1036,7 +1036,11 @@ def told(db: _FakeDB, monkeypatch: pytest.MonkeyPatch):
     async def forget(email: str) -> None:
         forgot.append(email)
 
+    async def remove(**_: str) -> tuple[int, dict[str, Any]]:
+        return 200, {"found": True}
+
     forgot: list[str] = []
+    monkeypatch.setattr(members, "remove_member_on_console", remove)
     monkeypatch.setattr(members, "invite_member_on_console", invite)
     monkeypatch.setattr(members, "forget_signin_answer", forget)
     monkeypatch.setenv("MEMBER_RETURN_MIRROR_ENABLED", "true")
@@ -1118,3 +1122,210 @@ async def test_the_console_never_stops_the_way_back(
     assert (await _patch_status(db, "removed", status="active")).status == "active"
     assert db.users["u-priya"]["status"] == "active" and db.committed == 1
     assert said == [line]
+
+
+# ── A removal is the same at each door, and it goes before a return (task 7138) ──
+
+
+@pytest.fixture()
+def console(db: _FakeDB, monkeypatch: pytest.MonkeyPatch):
+    """The calls to the Console in their order: ``(act, member, commits before it)``."""
+    from acb_common.settings import get_settings
+    from gateway.routes.admin import members
+
+    calls: list[tuple[str, str, int]] = []
+
+    async def remove(*, actor_email: str, member_email: str) -> tuple[int, dict[str, Any]]:
+        assert actor_email == ADMIN.email
+        calls.append(("remove", member_email, db.committed))
+        return 200, {"found": True, "owner_transferred_to": None}
+
+    async def invite(**kw: str) -> tuple[int, dict[str, Any]]:
+        calls.append(("invite", kw["member_email"], db.committed))
+        return 200, {"created": False, "status": "invited"}
+
+    async def forget(email: str) -> None:
+        return None
+
+    monkeypatch.setattr(members, "remove_member_on_console", remove)
+    monkeypatch.setattr(members, "invite_member_on_console", invite)
+    monkeypatch.setattr(members, "forget_signin_answer", forget)
+    monkeypatch.setenv("MEMBER_RETURN_MIRROR_ENABLED", "true")
+    get_settings.cache_clear()
+    yield calls
+    get_settings.cache_clear()
+
+
+PRIYA = "priya@fracktal.in"
+
+
+async def test_a_removal_by_update_does_what_the_remove_door_does(
+    db: _FakeDB, console: list
+) -> None:
+    entry = await _patch_status(db, "active", status="removed")
+    assert (entry.status, entry.roles) == ("removed", [])
+    assert db.user_roles["u-priya"] == []
+    assert console == [("remove", PRIYA, 1)]
+
+
+async def test_a_return_sends_the_removal_first(db: _FakeDB, console: list) -> None:
+    await _patch_status(db, "removed", status="active")
+    assert console == [("remove", PRIYA, 1), ("invite", PRIYA, 1)]
+
+
+async def test_a_new_invitation_after_a_removal_sends_the_removal_first(
+    db: _FakeDB, console: list
+) -> None:
+    from gateway.routes.admin.members import InviteRequest, invite_member
+
+    db.users["u-priya"]["status"] = "removed"
+    await invite_member(InviteRequest(email=PRIYA, roles=["member"]), admin=ADMIN)
+    assert console == [("remove", PRIYA, 1), ("invite", PRIYA, 1)]
+
+
+def _own_rights(db: _FakeDB) -> None:
+    db.overrides[("u-priya", "admin:members:manage")] = {"effect": "allow"}
+    db.overrides[("u-priya", "feature:crm")] = {"effect": "deny"}
+    db.overrides[("u-admin", "feature:crm")] = {"effect": "allow"}
+    for team, who, role in (("g-sales", "u-priya", "lead"), ("g-ops", "u-priya", "member"),
+                            ("g-sales", "u-admin", "member")):
+        db.group_members[(team, who)] = {"role": role}
+
+
+_KEPT = {("u-priya", "feature:crm"), ("u-admin", "feature:crm")}
+_TEAMS_KEPT = {("g-sales", "u-admin")}
+
+
+async def test_a_removal_ends_the_rights_given_by_name(db: _FakeDB, console: list) -> None:
+    from gateway.routes.admin.members import remove_member
+
+    _own_rights(db)
+    await remove_member(PRIYA, admin=ADMIN)
+    assert set(db.overrides) == _KEPT
+    assert set(db.group_members) == _TEAMS_KEPT
+
+
+@pytest.mark.parametrize("after", ["active", "suspended", "invited"])
+async def test_a_return_by_update_is_a_plain_member(
+    db: _FakeDB, console: list, monkeypatch: pytest.MonkeyPatch, after: str
+) -> None:
+    """The rows of a person who was removed before the switch was on."""
+    from gateway.routes.admin import members
+
+    said: list[dict[str, Any]] = []
+    monkeypatch.setattr(members, "record_admin_change", lambda *_, **facts: said.append(facts))
+    _own_rights(db)
+    db.user_roles["u-priya"] = ["admin"]
+    entry = await _patch_status(db, "removed", status=after)
+    assert entry.roles == ["member"] and db.user_roles["u-priya"] == ["member"]
+    assert said[0]["roles"] == ["member"]
+    assert set(db.overrides) == _KEPT
+    assert set(db.group_members) == _TEAMS_KEPT
+
+
+async def test_a_return_by_invitation_is_a_plain_member(
+    db: _FakeDB, console: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gateway.routes.admin import members
+
+    forgot: list[str] = []
+
+    async def forget(email: str) -> None:
+        forgot.append(email)
+
+    monkeypatch.setattr(members, "forget_signin_answer", forget)
+    _own_rights(db)
+    db.user_roles["u-priya"] = ["admin"]
+    db.users["u-priya"]["status"] = "removed"
+    entry = await members.invite_member(
+        members.InviteRequest(email=PRIYA, roles=["member"]), admin=ADMIN)
+    assert entry.roles == ["member"]
+    assert set(db.overrides) == _KEPT
+    assert set(db.group_members) == _TEAMS_KEPT
+    assert forgot == [PRIYA]
+
+
+@pytest.mark.parametrize(("before", "after"), [("suspended", "active"), ("active", "suspended")])
+async def test_a_person_who_was_not_removed_keeps_each_right(
+    db: _FakeDB, console: list, before: str, after: str
+) -> None:
+    _own_rights(db)
+    db.user_roles["u-priya"] = ["admin"]
+    await _patch_status(db, before, status=after)
+    assert db.user_roles["u-priya"] == ["admin"] and len(db.overrides) == 3
+    assert len(db.group_members) == 3
+
+
+async def test_the_audit_of_a_removal_by_update_names_the_seal(
+    db: _FakeDB, console: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gateway.routes.admin import members
+
+    async def seal(*_: Any) -> int:
+        return 3
+
+    said: list[dict[str, Any]] = []
+    monkeypatch.setattr(members, "seal_personal_tree", seal)
+    monkeypatch.setattr(members, "record_admin_change", lambda *_, **facts: said.append(facts))
+    await _patch_status(db, "active", status="removed")
+    assert said == [{"status": "removed", "tree": "sealed", "tree_projects": 3}]
+
+
+async def test_only_an_admin_who_manages_members_sends_a_removal(
+    db: _FakeDB, console: list
+) -> None:
+    from gateway.routes.admin.members import InviteRequest, invite_member
+
+    db.users["u-priya"]["status"] = "removed"
+    inviter = UserContext(
+        email=ADMIN.email, role=UserRole.EXECUTIVE,
+        access=build_access(["admin:members:read", "admin:members:invite"], roles=["admin"]),
+    )
+    await invite_member(InviteRequest(email=PRIYA, roles=["member"]), admin=inviter)
+    assert console == [("invite", PRIYA, 1)]
+
+
+@pytest.mark.parametrize("before", ["active", "invited", "suspended"])
+async def test_an_invitation_of_anybody_else_sends_no_removal(
+    db: _FakeDB, console: list, before: str
+) -> None:
+    from gateway.routes.admin.members import InviteRequest, invite_member
+
+    db.users["u-priya"]["status"] = before
+    await invite_member(InviteRequest(email=PRIYA, roles=["member"]), admin=ADMIN)
+    await invite_member(InviteRequest(email="new@fracktal.in", roles=["member"]), admin=ADMIN)
+    assert [act for act, _, _ in console] == ["invite", "invite"]
+
+
+@pytest.mark.parametrize(("before", "after", "acts"), [
+    ("removed", "suspended", ["remove"]),
+    ("suspended", "active", ["invite"]),
+    ("active", "suspended", []),
+])
+async def test_a_suspension_sends_no_removal_of_its_own(
+    db: _FakeDB, console: list, before: str, after: str, acts: list[str]
+) -> None:
+    await _patch_status(db, before, status=after)
+    assert [act for act, _, _ in console] == acts
+
+
+async def test_with_the_switch_off_each_door_does_as_before(
+    db: _FakeDB, console: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from acb_common.settings import get_settings
+    from gateway.routes.admin.members import InviteRequest, invite_member, remove_member
+
+    monkeypatch.setenv("MEMBER_RETURN_MIRROR_ENABLED", "false")
+    get_settings.cache_clear()
+    _own_rights(db)
+    db.user_roles["u-priya"] = ["admin"]
+    await _patch_status(db, "active", status="removed")
+    await _patch_status(db, "removed", status="active")
+    assert db.user_roles["u-priya"] == ["admin"] and len(db.overrides) == 3
+    assert len(db.group_members) == 3
+    assert console == []
+    db.users["u-priya"]["status"] = "removed"
+    await invite_member(InviteRequest(email=PRIYA, roles=["member"]), admin=ADMIN)
+    assert [act for act, _, _ in console] == ["invite"]
+    await remove_member(PRIYA, admin=ADMIN)
+    assert len(db.overrides) == len(db.group_members) == 3

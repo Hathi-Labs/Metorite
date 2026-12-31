@@ -19,7 +19,8 @@ with any SQL it is handed.
 holds one row for each day across its orgs. So the seeds put org A and org B on
 different days, and ``test_a_save_of_a_day_that_another_org_holds_*`` pins what
 a save in the second org does today: it changes nothing. The re-key is a later
-contract step.
+contract step (task 3915). ``rekeyed`` puts the key of that step on the table,
+and proves that the code of today is right on it.
 
 The replay half runs the body of 515 in a scratch schema, in a transaction that
 rolls back, on a fresh connection with no tenant bound. A bound tenant would
@@ -289,6 +290,66 @@ async def test_a_pending_plan_store_never_writes_the_row_of_another_org(db) -> N
     assert rows[1][:4] == before[1][:4]
     assert [(r[0], r[1], r[4]) for r in rows[1:]] == [
         (DAY_B, db.org_b, "plan-orgb"), (DAY_NEW, db.org_b, "plan-orgb")]
+
+
+@pytest.fixture
+def rekeyed(db):
+    """The key of the next release, ``(organization_id, user_id, day)``, on the
+    table. That migration runs while the code of this release still serves."""
+    key = (
+        "SELECT conname FROM pg_constraint WHERE contype = 'p' "
+        "AND conrelid = 'calendar_day_state'::regclass"
+    )
+
+    def _swap(columns: str) -> None:
+        with db.admin_engine.begin() as c:
+            for email in db.made:
+                c.execute(text("DELETE FROM calendar_day_state WHERE user_id = :u"),
+                          {"u": email})
+            name = c.execute(text(key)).scalar_one()
+            c.execute(text(f'ALTER TABLE calendar_day_state DROP CONSTRAINT "{name}", '
+                           f'ADD CONSTRAINT "{name}" PRIMARY KEY ({columns})'))
+
+    _swap("organization_id, user_id, day")
+    yield db
+    _swap("user_id, day")
+
+
+@pytest.mark.parametrize("role", [_as_owner, _as_member], ids=["owner role", "app role"])
+async def test_each_org_saves_the_same_day_on_the_key_of_the_next_release(
+        rekeyed, role) -> None:
+    """Task 3915, R6. Org A holds DAY_A. On the new key, a save and a plan store
+    of DAY_A in org B make org B's own row, and the row of org A stays."""
+    from gateway.routes.tasks.calendar import (
+        DayPlan,
+        DayStatePatch,
+        _store_pending_plan,
+        put_day_state,
+    )
+
+    email = _address()
+    rekeyed.made.append(email)
+    saved = {}
+    for org, tag in ((rekeyed.org_a, "plan-orga"), (rekeyed.org_b, "plan-orgb")):
+        one, seed = str(uuid.uuid4()), str(uuid.uuid4())
+        plan = DayPlan(blocks=[], unplaced=[], used_mins=0, capacity_mins=60, notes=tag)
+        async with role(rekeyed, org):
+            # The store comes first in org B, so each INSERT makes a row once.
+            if org == rekeyed.org_b:
+                async with tenant_session() as s:
+                    await _store_pending_plan(s, email, DAY_A, "plan", plan, datetime.now(UTC))
+            for _ in range(2):  # the second save meets the row of its own org
+                echoed = await put_day_state(
+                    DayStatePatch(day=DAY_A.isoformat(), one_thing_id=one, seed_ids=[seed]),
+                    _user(email))
+            async with tenant_session() as s:
+                await _store_pending_plan(s, email, DAY_A, "plan", plan, datetime.now(UTC))
+        assert (echoed.one_thing_id, echoed.seed_ids) == (one, [seed])
+        saved[org] = (DAY_A, org, one, [seed], tag)
+
+    rows = _day_rows(rekeyed, email)
+    assert len(rows) == 2
+    assert {r[1]: r for r in rows} == saved
 
 
 async def test_the_writes_hold_under_force_rls_as_the_app_role(db) -> None:
@@ -669,3 +730,35 @@ def test_515_on_the_production_shape_changes_nothing(db) -> None:
         assert all(fk_count == 1 for _rows, fk_count in before.values())
         assert all(len(rows) == 2 for rows, _fk in before.values())
         assert _warnings(notices) == []
+
+
+# ── The member purge (task 3916) ────────────────────────────────────────────
+
+
+async def test_a_member_purge_keeps_the_task_accounts_of_the_other_org_under_the_owner_role(
+        db) -> None:
+    """The purge in org A counts and deletes the account of org A only. The
+    statements are the ones that ``purge_member_rows`` runs."""
+    from gateway.routes.admin.members import _PURGE_DELETES
+
+    email = _address()
+    db.made.append(email)
+    with db.admin_engine.begin() as c:
+        for org in (db.org_a, db.org_b):
+            c.execute(text(
+                "INSERT INTO task_accounts (user_id, provider, workspace_id, "
+                "credentials_encrypted, organization_id) "
+                "VALUES (:u, 'clickup', :w, '', CAST(:o AS uuid))"),
+                {"u": email, "o": str(org), "w": f"ws-{org}"})
+    [rows] = [r for r in _PURGE_DELETES if r.table == "task_accounts"]
+
+    async with _as_owner(db, db.org_a), tenant_session() as s:
+        counted = (await s.execute(text(rows.count_sql), {"email": email})).scalar()
+        deleted = (await s.execute(text(rows.delete_sql), {"email": email})).rowcount
+
+    with db.admin_engine.connect() as c:
+        left = c.execute(text(
+            "SELECT organization_id::text FROM task_accounts WHERE user_id = :u"),
+            {"u": email}).scalars().all()
+    assert (counted, deleted) == (1, 1)
+    assert left == [str(db.org_b)]

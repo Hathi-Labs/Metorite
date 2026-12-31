@@ -192,7 +192,7 @@ def _refusal(checks: Any, exc: Exception) -> dict[str, Any] | None:
         return {"kind": "store", "message": str(exc),
                 "errors": [[e.path, e.message] for e in exc.errors[:MAX_ERRORS]]}
     if isinstance(exc, checks.FilesLimitExceeded):
-        return {"kind": "limit"}
+        return {"kind": "limit", "size": exc.size, "count": exc.count}
     if isinstance(exc, FolderRefused):
         return {"kind": "folder", "path": exc.path}
     if isinstance(exc, RecursionError):

@@ -367,6 +367,15 @@ it("a name that the Console does not accept gets words that fit", async () => {
   expect(await res.text()).toContain("did not accept the name");
 });
 
+it("a Console that is busy answers 503, and nothing starts", async () => {
+  flag("require");
+  says[ASK] = { status: 503, body: { detail: "another act runs now. Try again" } };
+  const res = await run("rename");
+  expect(res.status).toBe(503);
+  expect(await res.text()).toContain("The Console is busy. Nothing was changed. Try again.");
+  expect(of(ACTS.rename.door)).toEqual([]);
+});
+
 it.each(Object.keys(ACTS))("%s: a Console that never answers the ask stops nothing in report", async (act) => {
   flag("report");
   vi.useFakeTimers();

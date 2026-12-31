@@ -27,8 +27,15 @@ from typing import Any
 from acb_common.bounded_diff import Budget, TooFar, unified_diff
 from acb_common.secret_shapes import CODE_KEY_SHAPES, holds_code_key_shape
 from acb_common.studio_fields import RESTRICTED
-from acb_common.studio_folder import file_sha, join_folder, place_errors
-from acb_common.studio_limits import LIMIT_EXCEEDED, check_source_size
+from acb_common.studio_folder import file_sha, is_manifest_file, join_folder, place_errors
+from acb_common.studio_limits import (
+    LIMIT_CODE,
+    LIMIT_EXCEEDED,
+    LIMIT_MANIFEST,
+    LIMITS,
+    check_source_size,
+    source_limit_text,
+)
 from acb_common.studio_manifest import (
     ManifestError,
     core_read_problems,
@@ -36,6 +43,7 @@ from acb_common.studio_manifest import (
     validate_manifest,
 )
 from acb_common.studio_paths import (
+    MAX_FILES_BYTES,
     MAX_MANIFEST_BYTES,
     StudioPathError,
     check_file_paths,
@@ -43,7 +51,7 @@ from acb_common.studio_paths import (
 )
 from acb_common.studio_sensitivity import field_reads, read_problems
 
-from acb_skills.hidden_text import hidden_problem
+from acb_skills.hidden_text import first_hidden, hidden_problem
 from acb_skills.studio_record_actions import complete_record_actions
 
 #: G8a. The kind of the limits of ``acb_common.studio_limits`` for a draft file.
@@ -283,9 +291,15 @@ FILE_HIDDEN_TEXT = ("A file holds a character that no person sees, such as a bid
 class FilesLimitExceeded(Exception):
     """The draft files pass a limit of ``acb_common.studio_limits``: more
     files, or more bytes of jsonb text, than the ``browser`` kind holds.
-    Nothing was written. The route answers 422 ``limit_exceeded``."""
+    Nothing was written. The route answers 422 ``limit_exceeded``. :attr:`size`
+    is the counted bytes, and :attr:`count` is the number of files (STU-CAP-4)."""
 
     code = LIMIT_EXCEEDED
+
+    def __init__(self, code: str = LIMIT_EXCEEDED, *, size: int = 0, count: int = 0) -> None:
+        super().__init__(code)
+        self.size = size
+        self.count = count
 
 
 def _bad_path(message: str) -> PackageStoreError:
@@ -299,6 +313,15 @@ def _files_size(files: Mapping[Any, Any]) -> int | None:
         return len(json.dumps(dict(files), ensure_ascii=False).encode("utf-8"))
     except (TypeError, ValueError, UnicodeEncodeError):
         return None
+
+
+def manifest_size(manifest: Mapping[str, Any]) -> int:
+    """The bytes of the jsonb text of *manifest*, or 0 when it does not encode
+    (STU-CAP-4). It is the count of :func:`_manifest_text`."""
+    try:
+        return _files_size(manifest) or 0
+    except RecursionError:
+        return 0
 
 
 def check_draft_files(files: object) -> tuple[str, str]:
@@ -316,7 +339,7 @@ def check_draft_files(files: object) -> tuple[str, str]:
         raise _bad_path("The files are a JSON object of path to text.")
     size = _files_size(files)
     if size is not None and check_source_size(size, len(files), FILES_LIMIT_KIND):
-        raise FilesLimitExceeded(LIMIT_EXCEEDED)
+        raise FilesLimitExceeded(size=size, count=len(files))
     encoded, sha = check_files(files)
     if any(holds_key_shape(body) for body in files.values()) or _paths_hold_key_shape(files):
         raise _bad_files("$.files", FILE_SECRET_TEXT)
@@ -412,6 +435,56 @@ def shas(files: Mapping[str, str]) -> dict[str, str]:
     return {path: file_sha(text) for path, text in files.items()}
 
 
+#: STU-CAP-4. How many of the largest files a refusal over a limit names.
+LARGEST_NAMED = 3
+
+
+def _limit_problem(folder: Mapping[str, str], part: str, size: int, max_bytes: int
+                   ) -> dict[str, Any]:
+    """The problem of a folder over a size limit (STU-CAP-4, task 7368): the code,
+    the counted size, the limit, which files count, and the largest of them."""
+    manifest = part == LIMIT_MANIFEST
+    sizes = {p: len(t.encode("utf-8")) for p, t in folder.items()
+             if is_manifest_file(p) == manifest}
+    largest = sorted(sizes.items(), key=lambda kv: (-kv[1], kv[0]))[:LARGEST_NAMED]
+    max_files = LIMITS[FILES_LIMIT_KIND]["source_files"]
+    return {"file": None, "line": None, "path": "$", "code": LIMIT_EXCEEDED,
+            "message": source_limit_text(part, size, max_bytes, len(sizes), max_files, largest),
+            "limit": {"part": part, "bytes": size, "max_bytes": max_bytes,
+                      "files": len(sizes), "max_files": max_files,
+                      "largest": [{"file": p, "bytes": n} for p, n in largest]}}
+
+
+def _manifest_over(folder: Mapping[str, str], manifest: Mapping[str, Any]
+                   ) -> list[dict[str, Any]]:
+    """The problem of a *manifest* over its size limit, or no problem (STU-CAP-4)."""
+    size = manifest_size(manifest)
+    return [] if size <= MAX_MANIFEST_BYTES else [
+        _limit_problem(folder, LIMIT_MANIFEST, size, MAX_MANIFEST_BYTES)]
+
+
+#: STU-CAP-4. The code of a problem for a character that no person sees.
+HIDDEN_CHARACTER = "hidden_character"
+
+
+def _hidden_problems(folder: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Each code file of *folder* that ``check_draft_files`` refuses for a hidden
+    character, with its file and the line of the first one (STU-CAP-4). It
+    reads the ONE rule, ``acb_skills.hidden_text``, and it echoes no text."""
+    out = []
+    for path in sorted(p for p in folder if not is_manifest_file(p)):
+        hit = first_hidden(folder[path], strict=True)
+        if hit is None:
+            continue
+        at, char = hit
+        before = folder[path][:at - 1]
+        out.append({"file": path, "line": before.count("\n") + 1, "path": "$",
+                    "code": HIDDEN_CHARACTER,
+                    "message": f"Column {at - 1 - before.rfind(chr(10))} of this line holds a "
+                    f"character that no person sees (U+{ord(char):04X}). Remove it."})
+    return out
+
+
 def join_checked(folder: Mapping[str, str], *, name: str | None = None,
                  stored: Mapping[str, str] | None = None, keep_id: str | None = None,
                  ) -> tuple[dict[str, Any] | None, dict[str, str], list[dict[str, Any]],
@@ -434,11 +507,13 @@ def join_checked(folder: Mapping[str, str], *, name: str | None = None,
     ``assets``, so the store keeps the stored ones.
 
     Answers ``(manifest, files, problems, record)``. Each problem is ``{file,
-    line, path, message}``, and the manifest is None when a problem exists.
+    line, path, message}``, and the manifest is None when a problem exists. A
+    folder over a size limit gives the problem of :func:`_limit_problem`, and a
+    hidden character the problems of :func:`_hidden_problems` (STU-CAP-4). They
+    read the whole folder, so they run here and never in a route.
     *record* names the record actions that the join added and skipped. A path
-    that no round trip keeps raises ``FolderRefused``, and files over the limits
-    raise :class:`FilesLimitExceeded`. The checks of the store that read the
-    database run in the save, under its row lock."""
+    that no round trip keeps raises ``FolderRefused``. The checks of the store
+    that read the database run in the save, under its row lock."""
     record: dict[str, Any] = {"added": [], "skipped": []}
 
     def complete(manifest: dict[str, Any]) -> dict[str, Any]:
@@ -454,11 +529,17 @@ def join_checked(folder: Mapping[str, str], *, name: str | None = None,
 
     manifest, files, problems = join_folder(folder, finish=complete)
     if problems or manifest is None:
-        return None, files, problems, record
+        over = [] if manifest is None else _manifest_over(folder, manifest)
+        return None, files, [*over, *problems], record
     try:
         check_manifest(manifest, held=held_targets(manifest))
         if files and (stored is None or shas(files) != dict(stored)):
             check_draft_files(files)
+    except FilesLimitExceeded as exc:
+        return None, files, [_limit_problem(folder, LIMIT_CODE, exc.size, MAX_FILES_BYTES)], record
     except PackageStoreError as exc:
-        return None, files, place_errors(folder, exc.errors, manifest), record
+        if any(e.message == FILE_HIDDEN_TEXT for e in exc.errors):
+            return None, files, _hidden_problems(folder), record
+        return None, files, [*_manifest_over(folder, manifest),
+                             *place_errors(folder, exc.errors, manifest)], record
     return manifest, files, [], record

@@ -156,7 +156,8 @@ async def _both(monkeypatch: pytest.MonkeyPatch, call: Any) -> tuple[Any, Any]:
         except (studio_checks.PackageStoreError, studio_checks.FilesLimitExceeded,
                 FolderRefused) as exc:
             errors = [(e.path, e.message) for e in getattr(exc, "errors", [])]
-            return type(exc), str(exc), errors
+            counts = getattr(exc, "size", None), getattr(exc, "count", None)  # STU-CAP-4
+            return type(exc), str(exc), errors, counts
 
     monkeypatch.setattr(sc, "CHILD_AT", 1 << 40)
     here = await said()
@@ -171,6 +172,23 @@ async def _both(monkeypatch: pytest.MonkeyPatch, call: Any) -> tuple[Any, Any]:
 _BAD = _manifest(objects=[{"name": "Visit!", "label": "", "fields": []}])
 _NUL = _manifest(purpose="a\x00b")
 _LONE = _manifest(purpose="a\ud800b")
+#: STU-CAP-4 (task 7368). A refused folder, the code of its first problem, the part of
+#: the limit, and the file that the member must repair.
+_REASONS: dict[str, tuple[dict[str, str], str, str | None, str]] = {
+    "too much code": (
+        split_folder(_manifest(), {"lib/big.ts": "\n" * (studio_checks.MAX_FILES_BYTES // 2)}),
+        "limit_exceeded", "code", "lib/big.ts"),
+    "too many code files": (
+        split_folder(_manifest(), {f"lib/a{n}.ts": "x" for n in range(2_001)}),
+        "limit_exceeded", "code", "lib/a0.ts"),
+    "a manifest over its limit": (
+        {**split_folder(_manifest(), FILES),
+         "data/big.json": json.dumps({"views": ["x" * 2000] * 600})},
+        "limit_exceeded", "manifest", "data/big.json"),
+    "a hidden character": (
+        split_folder(_manifest(), {"lib/e.ts": "const a = 1\n// \ufeff\n"}),
+        "hidden_character", None, "lib/e.ts"),
+}
 _BY_STEP = {
     "manifest": lambda: sc.manifest(_manifest()),
     "a bad manifest": lambda: sc.manifest(_BAD),
@@ -189,6 +207,8 @@ _BY_STEP = {
                             after_files={"a.ts": "two\n", "same.ts": "s", "b.ts": "new\n"}),
     "join": lambda: sc.join(split_folder(_manifest(), FILES), name="Other", stored={}),
     "a bad folder": lambda: sc.join({**split_folder(_manifest(), FILES), "app.json": "{"}),
+    **{f"a folder with {name}": lambda folder=folder: sc.join(folder)
+       for name, (folder, *_) in _REASONS.items()},
     "a path that no round trip keeps": lambda: sc.join(
         {**split_folder(_manifest(), {}), "screens/a.tsx": "x"}),
     "imports": lambda: sc.imports(FILES, screen_imports.screen_import_problems,
@@ -201,6 +221,29 @@ _BY_STEP = {
 async def test_the_child_says_what_the_check_says_here(name: str, monkeypatch) -> None:
     here, there = await _both(monkeypatch, _BY_STEP[name])
     assert there == here
+
+
+@needs_child
+@pytest.mark.parametrize("name", _REASONS)
+async def test_a_refusal_of_the_child_says_why(name: str, each_large) -> None:
+    """STU-CAP-4 with STU-ISO-1: the code, the numbers and the file reach the 422 of the
+    save, also when the child checked the folder. Mutation: drop ``_limit_problem`` from
+    ``join_checked`` -> red."""
+    folder, code, part, file = _REASONS[name]
+    with capture_logs() as logs:
+        doc, _files, problems, _record = await sc.replay(lambda: sc.join(folder), ORG)
+    assert [e["step"] for e in logs if e["event"] == "studio.app_check"] == ["join"]
+    assert doc is None and problems[0]["code"] == code
+    detail = packages._folder_refused(problems).detail
+    assert detail["errors"][0] == problems[0]
+    if part is None:
+        assert (problems[0]["file"], problems[0]["line"]) == (file, 2)
+        assert "U+FEFF" in problems[0]["message"] and "code" not in detail
+        return
+    limit = detail["limit"]
+    assert detail["code"] == "limit_exceeded" and limit["part"] == part
+    assert limit["largest"][0]["file"] == file and file in problems[0]["message"]
+    assert limit["bytes"] > limit["max_bytes"] or limit["files"] > limit["max_files"]
 
 
 @needs_child

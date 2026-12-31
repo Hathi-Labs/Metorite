@@ -517,7 +517,8 @@ def _refused(item: Mapping[str, Any]) -> Exception:
             str(item["message"]),
             [ManifestError(path=str(p), message=str(m)) for p, m in item["errors"]])
     if kind == "limit":
-        return studio_checks.FilesLimitExceeded(studio_checks.LIMIT_EXCEEDED)
+        return studio_checks.FilesLimitExceeded(
+            size=int(item["size"]), count=int(item["count"]))
     if kind == "folder":
         return FolderRefused(str(item["path"]))
     if kind == "deep":
