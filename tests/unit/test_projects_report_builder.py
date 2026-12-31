@@ -30,6 +30,7 @@ import pytest
 
 pytest.importorskip("sqlalchemy")
 
+from acb_common import get_settings
 from fastapi import HTTPException
 from gateway.routes.projects import reports as rep
 from sqlalchemy import text
@@ -236,12 +237,12 @@ def _vis(seeded: dict[str, Any], *, restricted: bool = False) -> Any:
     return Visibility(unrestricted=True, email="", groups=(), organization_id=seeded["org"])
 
 
-def _user(hr: bool = True) -> Any:
+def _user(hr: bool = True, org: str | None = None) -> Any:
     from acb_auth import UserContext, UserRole, build_access
 
     grants = ["feature:projects"] + (["admin:members:read"] if hr else [])
     return UserContext(email="rb@example.test", role=UserRole.EMPLOYEE,
-                       access=build_access(grants))
+                       access=build_access(grants), organization_id=org)
 
 
 @pytest.fixture
@@ -267,6 +268,8 @@ def wired(seeded, monkeypatch):
 
     monkeypatch.setattr(rep, "_tenant_session", _session)
     monkeypatch.setattr(rep, "resolve_visibility", _resolve)
+    # EM-13a: `milestones` is one of EVERY_SECTION, and it needs the plan view.
+    monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", "*")
     yield state
     asyncio.run(eng.dispose())
 
@@ -310,7 +313,7 @@ def test_the_render_and_the_preview_agree(seeded, wired, config) -> None:
     """N1. One config, one caller, two routes, one answer."""
 
     async def go() -> tuple[dict[str, Any], dict[str, Any]]:
-        user = _user()
+        user = _user(org=str(seeded["org"]))
         made = await rep.create_report(
             {"name": "Agree", "project_id": seeded["project"], "config": config},
             user=user,
@@ -352,7 +355,7 @@ def test_the_preview_writes_no_row(seeded, wired) -> None:
     asyncio.run(rep.preview_report(
         {"name": "Nothing saved", "project_id": seeded["project"],
          "config": {"sections": EVERY_SECTION}},
-        user=_user(),
+        user=_user(org=str(seeded["org"])),
     ))
     asyncio.run(rep.preview_report({"config": {}}, user=_user()))
     assert _count_reports() == before

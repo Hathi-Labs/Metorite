@@ -15,12 +15,11 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from acb_common.paging import first_names
+
 from skill_projects.client import data
 
 SECTION = "milestones"
-
-#: The most rows of one part in the text.
-MAX_LINES = 25
 
 
 def _dict(value: Any) -> dict[str, Any]:
@@ -64,7 +63,8 @@ def _parts(section: dict[str, Any]) -> Iterable[tuple[str, list[str], list[list[
 
 
 def plan_lines(section: dict[str, Any]) -> list[str]:
-    """The section for the model: the answer first, then each part."""
+    """The section for the model: the answer first, then each part. It prints
+    each row. The gateway caps the parts and says what it left out."""
     out = ["milestones:", f"  answer: {data(section.get('answer'))}"]
     if section.get("summary"):
         out.append(f"  summary: {data(section['summary'])}")
@@ -72,9 +72,7 @@ def plan_lines(section: dict[str, Any]) -> list[str]:
         return out
     for heading, _, cells, lines in _parts(section):
         out.append(f"  {heading}:")
-        out.extend("  - " + " · ".join(data(c) for c in row if c) for row in cells[:MAX_LINES])
-        if len(cells) > MAX_LINES:
-            out.append(f"  (and {len(cells) - MAX_LINES} more rows)")
+        out.extend("  - " + " · ".join(data(c) for c in row if c) for row in cells)
         # The server's own words and counts. They hold no name.
         out.extend(f"  {line}" for line in lines)
     return out
@@ -89,8 +87,11 @@ def plan_tables(section: dict[str, Any], rows_max: int) -> list[dict[str, Any]]:
         return out
     for heading, columns, cells, lines in _parts(section):
         blank = [""] * (len(columns) - 1)
+        shown, rest = first_names(cells, rows_max)
+        if rest:
+            lines = [f"And {rest} more {'row' if rest == 1 else 'rows'}.", *lines]
         out.append({"title": heading, "columns": columns, "rows": [
-            *({"cells": row} for row in cells[:rows_max]),
+            *({"cells": row} for row in shown),
             *({"cells": [line, *blank]} for line in lines),
         ]})
     return [t for t in out if t["rows"]]

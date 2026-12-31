@@ -32,6 +32,7 @@ from gateway.routes.projects import analytics_milestones as am
 from gateway.routes.projects import reports as rep
 from skill_projects import views, writes
 from skill_projects.client import data
+from skill_projects.milestone_report import plan_lines, plan_tables
 from skill_projects.reads import _report_section
 
 TODAY = date(2026, 12, 17)
@@ -288,6 +289,17 @@ async def test_the_card_and_the_kept_report_say_the_answer(monkeypatch) -> None:
     assert kept[0]["visual"]["rows"] == [[section["answer"]], [section["summary"]]]
     # Text that a person wrote stays in a cell of the kept report.
     assert not any("Carpentry" in (s.get("text") or "") for s in kept)
+
+
+def test_the_text_holds_each_row_and_the_card_says_what_it_cuts() -> None:
+    section = _body()["sections"]["milestones"]
+    row = section["milestones"][0]
+    plan = {**section, "milestones": [{**row, "title": f"Step {i}"} for i in range(60)]}
+    text = "\n".join(plan_lines(plan))
+    assert all(f"Step {i}" in text for i in range(60))
+    table = next(t for t in plan_tables(plan, 50) if t["title"] == "The plan")
+    assert table["rows"][49]["cells"][0] == "Step 49"
+    assert table["rows"][50]["cells"] == ["And 10 more rows.", "", "", ""]
 
 
 def test_the_chat_says_one_line_for_a_project_with_no_milestone() -> None:
