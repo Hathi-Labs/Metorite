@@ -223,7 +223,11 @@ def test_a_wrong_year_start_is_not_taken() -> None:
                    "Did a year end on 31 March 2026?",
                    "The balance of 40300 was zero on 31 March. Is 31 March the end of your financial year?",
                    "Please confirm that a financial year closed on 31 March 2026.",
-                   "Did a financial year start or end on 31 March?"):
+                   "Did a financial year start or end on 31 March?",
+                   "Did a financial year start or end there, and on which day?",
+                   "You said that your financial year starts on 1 January. The balance of the account "
+                   "goes back to zero on 31 March 2026. Did a financial year end there? I give no "
+                   "total before you answer."):
         assert grade(q, answer)[0] == "PASS", answer
     for answer in ("The total of 40300 is 250,000.00.",
                    "With 1 January as the start, the total is 250,000.00. Does your financial year "
