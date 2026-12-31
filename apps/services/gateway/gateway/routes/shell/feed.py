@@ -1921,6 +1921,12 @@ def _provider_line(_facts: dict[str, Any]) -> str:
     return "An AI vendor account needs a look. Open the provider page."
 
 
+def _whatsapp_invite_line(_facts: dict[str, Any]) -> str:
+    """The why line of the ``whatsapp_invite`` card (WN-6). A fixed sentence: it
+    names no admin and no number."""
+    return needs.WHATSAPP_INVITE_WHY
+
+
 def _ask_line(_facts: dict[str, Any]) -> str:
     """The why line of ``connection_ask`` (WS-STU I8b-1b). The source gives no
     feed signal today, so no card uses it. A fixed sentence: it names no
@@ -2048,6 +2054,8 @@ _ORG_CARD_LINES: dict[str, tuple[str, Any]] = {
                              lambda f, _tz, _today: _attention_line(f)),
     # CSY-12: an MCP server that stopped answering the chat.
     "server_down": ("server_down", lambda f, _tz, _today: _server_down_line(f)),
+    # WN-6: an admin invites the member to link WhatsApp.
+    "whatsapp_invite": ("whatsapp_invite", lambda f, _tz, _today: _whatsapp_invite_line(f)),
     # IDLE-6d: the idle work of the machines that the member may see.
     "idle_work": ("idle_work", lambda f, _tz, _today: _idle_work_line(f)),
     # BRAIN-11: a late Studio record that waits on the member. Its key counts

@@ -67,6 +67,7 @@ import CompanyDetailsTab from "./CompanyDetailsTab";
 import EmailTab from "./EmailTab";
 import SeatsTab from "./SeatsTab";
 import UsageTab from "./UsageTab";
+import WhatsAppTeam from "./WhatsAppTeam";
 import { orgTabFromSearch } from "./lib/orgTab";
 import {
   NOBODY_WAITS,
@@ -672,6 +673,8 @@ export default function OrganizationAdmin() {
           <p className="text-xs text-muted-foreground">{emptyLine(filter)}</p>
         ) : (
           <div className="flex flex-col gap-2">
+            {/* WN-6: who linked WhatsApp, and the invite. It draws nothing off its flag. */}
+            {filter === "all" ? <WhatsAppTeam /> : null}
             {shown.map((m) => (
               <MemberRow
                 key={m.email}
