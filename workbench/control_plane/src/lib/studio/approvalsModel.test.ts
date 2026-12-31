@@ -434,7 +434,7 @@ describe("the accounts that an app reads with (CONN-2)", () => {
     ({ connection_id: `id-${id}`, consent_id: `consent-${id}`, connected_by: by, sign_in });
   const need = (state: string, accounts = [acc("1")], provider = "mcp:erp") =>
     ({ provider, label: "ERP server", state, accounts });
-  const base = { package_id: "0b7e4d2a-1c3f-4a5b-8c9d-0e1f2a3b4c5d", name: "Orders", owner_email: "owen@x.io",
+  const base: PendingApproval = { package_id: "0b7e4d2a-1c3f-4a5b-8c9d-0e1f2a3b4c5d", name: "Orders", owner_email: "owen@x.io",
     version: 2, published_by: "pia@x.io", published_at: null, requested_by: "owen@x.io", requested_at: null,
     manifest: {} };
 
