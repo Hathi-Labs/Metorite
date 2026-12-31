@@ -324,14 +324,14 @@ export function AgentAskLine({
         />
       ) : null}
 
-      {/* With one ready place there is no list, so the line is under the place. */}
-      {picking || places.length === 1 ? <NotReadyFold places={notReady} /> : null}
-
       {error ? (
         <p role="alert" className="text-xs text-destructive">
           {error}
         </p>
       ) : null}
+
+      {/* With one ready place there is no list, so the line is under the place. */}
+      {picking || places.length === 1 ? <NotReadyFold places={notReady} /> : null}
     </AgentBlockFrame>
   );
 }
