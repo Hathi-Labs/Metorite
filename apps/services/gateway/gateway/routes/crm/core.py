@@ -2866,11 +2866,12 @@ async def savepoint(db: Any) -> AsyncIterator[None]:
 
 
 async def load_row(
-    db: Any, table: str, record_id: str, *, lock: bool = False,
+    db: Any, table: str, record_id: str, *, lock: bool = False, share: bool = False,
 ) -> Any | None:
     """One row by id, or None. ``lock=True`` reads it ``FOR UPDATE``, so a
     check of its values holds until the write of the same transaction (the
-    Undo of a change, CRM-M1). An id that is not a UUID names no row, so it
+    Undo of a change, CRM-M1). ``share=True`` reads it ``FOR SHARE``: the row stays
+    until the commit, and other readers go on (a quote of a deal, CRX 10g-1). An id that is not a UUID names no row, so it
     is None and the caller answers 404, not a 500 from the cast (task 2313:
     ``GET /crm/deals/aggregate`` read "aggregate" as a deal id)."""
     try:
@@ -2880,7 +2881,7 @@ async def load_row(
     return (await db.execute(
         text(
             f"SELECT * FROM {table} WHERE id = CAST(:id AS uuid)"
-            + (" FOR UPDATE" if lock else "")
+            + (" FOR UPDATE" if lock else " FOR SHARE" if share else "")
         ),
         {"id": record_id},
     )).fetchone()
@@ -2888,10 +2889,11 @@ async def load_row(
 
 async def require_row(
     db: Any, table: str, record_id: str, what: str, *, lock: bool = False,
+    share: bool = False,
 ) -> Any:
-    """One row by id, or 404. ``lock=True`` reads it ``FOR UPDATE``
-    (:func:`load_row`)."""
-    row = await load_row(db, table, record_id, lock=lock)
+    """One row by id, or 404. ``lock=True`` reads it ``FOR UPDATE``, and
+    ``share=True`` reads it ``FOR SHARE`` (:func:`load_row`)."""
+    row = await load_row(db, table, record_id, lock=lock, share=share)
     if row is None:
         raise HTTPException(status_code=404, detail=f"{what} not found")
     return row
@@ -3097,6 +3099,10 @@ MIRROR_CREATE_ONLY: frozenset[str] = frozenset({CATALOG_PRODUCT, CATALOG_PRICE})
 OWN_MODULE = "studio:crm.module"
 MIRROR_NATIVE_ONLY: frozenset[str] = frozenset({OWN_MODULE})
 
+#: The quotes (CRX 10g-1, task 7089). Zoho owns the deals of a Mirror org, and so
+#: their quotes. Each write of a quote is 409 ``mirror_mode_quote``.
+CRM_QUOTES = "crm_quotes"
+
 #: Pipeline settings. In Mirror mode the provider owns the stage picklist and
 #: the deal pipelines (WS-53 CRM-Q2).
 MIRROR_SETTINGS_TABLES: frozenset[str] = frozenset({
@@ -3258,6 +3264,7 @@ async def assert_writable(
       ``mirror_mode_create``. Only a create of it is guarded;
     * a write to a module that the org made (:data:`MIRROR_NATIVE_ONLY`,
       CRX-1a): 409 ``mirror_mode_module``;
+    * a write to a quote (:data:`CRM_QUOTES`, CRX 10g-1): 409 ``mirror_mode_quote``;
     * a write to pipeline settings: 409 ``mirror_mode_settings``, except an
       edit whose every column is in :data:`MIRROR_OVERLAY_COLUMNS` (CRM-C3);
     * an activity with ``ext_source`` NULL passes (§3.3).
@@ -3273,9 +3280,16 @@ async def assert_writable(
         or table == "crm_activities"
         or (table in MIRROR_CREATE_ONLY and creating)
         or table in MIRROR_NATIVE_ONLY
+        or table == CRM_QUOTES
     )
     if not guarded or not await is_mirror_mode(db, organization_id, lock=True):
         return
+    if table == CRM_QUOTES:
+        raise _conflict(
+            "mirror_mode_quote",
+            "Your CRM shows a copy of Zoho, so you make no quote here. "
+            "Make it in Zoho, or move the CRM here first.",
+        )
     if table in MIRROR_NATIVE_ONLY:
         raise _conflict(
             "mirror_mode_module",
@@ -4217,6 +4231,8 @@ RESET_TABLES: tuple[str, ...] = (
     "crm_import_rows", "crm_import_runs",
     # CRX 6e (task 6132): the tags name the records above.
     "crm_record_tags", "crm_tags",
+    # CRX 10g-1 (task 7089): a quote belongs to one of the deals above.
+    "crm_quote_lines", "crm_quotes",
     # CRX 10b (task 6195): the owner rules name the lead pipelines above.
     "crm_lead_assign_rules",
     # CRX 6d (task 6114): the Recycle bin holds deleted records of the old account.
@@ -4280,9 +4296,27 @@ _SALESFORCE_COUNT_SQL = (
 )
 
 
+#: CRX 10g-1 (task 7089): the quotes ``q`` whose deal is in the CRM now. A quote of a
+#: deal in the Recycle bin is 404 on each route, so no count and no copy shows it. The
+#: deal itself is in neither while it is in the bin.
+QUOTE_HAS_DEAL = ("EXISTS (SELECT 1 FROM crm_deals d WHERE d.organization_id = "
+                  "q.organization_id AND d.id = q.deal_id)")
+
+_QUOTES_COUNT_SQL = ("SELECT count(*) FROM crm_quotes q WHERE q.organization_id = "
+                     f"CAST(:o AS uuid) AND {QUOTE_HAS_DEAL}")
+
+
+async def count_quotes(db: Any, organization_id: str) -> int:
+    """The quotes that the start over deletes and that "Download a copy" holds. It reads
+    no flag: an org that went off ``CRM_QUOTES_ORGS`` still has its quotes."""
+    return int((await db.execute(
+        text(_QUOTES_COUNT_SQL), {"o": str(organization_id)})).scalar() or 0)
+
+
 async def count_records(db: Any, organization_id: str) -> dict[str, int]:
     """The records of the org, by key of :data:`RECORD_COUNT_TABLES`. A row of
-    the Salesforce mirror is not a record of the CRM (:data:`_COUNT_KEEP`)."""
+    the Salesforce mirror is not a record of the CRM (:data:`_COUNT_KEEP`).
+    ``quotes`` is there only when the org has one (CRX 10g-1)."""
     counts: dict[str, int] = {}
     for key, table in RECORD_COUNT_TABLES:
         keep = _COUNT_KEEP.get(table)
@@ -4291,6 +4325,9 @@ async def count_records(db: Any, organization_id: str) -> dict[str, int]:
                  + (f" AND {keep}" if keep else "")),
             {"o": str(organization_id)},
         )).scalar() or 0)
+    quotes = await count_quotes(db, organization_id)
+    if quotes:
+        counts["quotes"] = quotes
     return counts
 
 

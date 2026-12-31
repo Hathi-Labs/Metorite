@@ -157,6 +157,7 @@ from gateway.routes.crm.flags import (
     places_allowed,
     prices_allowed,
     products_allowed,
+    quotes_allowed,
     recycle_bin_allowed,
     saved_funnels_allowed,
     setup_chat_allowed,
@@ -618,6 +619,12 @@ class CrmModeModel(BaseModel):
     prices: bool | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    #: CRX 10g-1 (task 7089): ``true`` when ``CRM_QUOTES_ORGS`` lets the members of this
+    #: Native CRM make a quote on a deal, with the prices and the products on. Each
+    #: other CRM leaves it OUT. Each route checks the three flags again.
+    quotes: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     #: CRX 6d (task 6114): ``true`` when ``CRM_RECYCLE_BIN_ORGS`` gives this Native
     #: CRM a Recycle bin. Each other CRM leaves it OUT. The routes check it again.
     recycle: bool | None = Field(
@@ -747,6 +754,7 @@ async def get_crm_mode(
         lead_points=True if mode == "native" and lead_points_allowed(org) else None,
         prices=(True if mode == "native" and prices_allowed(org) and products_allowed(org)
                 else None),
+        quotes=True if mode == "native" and quotes_allowed(org) else None,
         company_map=True if mode != "mirror" and company_map_allowed(org) else None,
         task_links=True if task_links_allowed(org) else None,
         lead_assign=True if mode == "native" and lead_assign_allowed(org) else None,

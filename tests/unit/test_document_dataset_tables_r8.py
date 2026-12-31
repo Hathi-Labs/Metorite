@@ -36,6 +36,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit._data_folder import below
+
 pytest.importorskip("sqlalchemy")
 pymupdf = pytest.importorskip("pymupdf")
 
@@ -119,7 +121,7 @@ async def _table(ns: Any, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, org
                 out = await documents.make_document(spec)
             finally:
                 data_tools._RUN_BINDINGS.reset(token)
-    return out, sorted(folder.rglob("*.*"))
+    return out, [p for p in below(folder) if "." in p.name]
 
 
 async def _set(ns: Any, caller: _Caller) -> str:

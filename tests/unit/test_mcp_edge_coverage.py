@@ -1435,3 +1435,20 @@ def test_mark_number_maps_a_403_by_its_detail(monkeypatch, detail, expected):
         assert str(exc.value) == edge_tools.TEXT_MARK_NOT_YOURS
     else:
         assert str(exc.value) != edge_tools.TEXT_MARK_NOT_YOURS
+
+
+def test_each_tool_that_names_an_epic_says_that_a_member_reads_milestone() -> None:
+    """WS-39 EM-5. The names of the wire stay. Mutation: drop
+    ``EPIC_IS_MILESTONE`` from one description, and that tool is named here."""
+    import json
+    import re
+
+    from agent_edge import tools as edge_tools
+
+    named = {
+        t.name: t.description for t in edge_tools.TOOLS.values()
+        if re.search(r"\bepics?\b", t.description + json.dumps(t.input_schema, default=str), re.I)
+    }
+    assert {"get_task", "get_plan", "create_task", "update_task"} <= set(named)
+    missing = sorted(n for n, text in named.items() if edge_tools.EPIC_IS_MILESTONE not in text)
+    assert not missing, f"these tools name an epic and not the word of the member: {missing}"

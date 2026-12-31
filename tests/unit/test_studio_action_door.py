@@ -3102,6 +3102,9 @@ def test_only_an_object_write_of_a_role_opens_for_a_viewer():
                 assert _refusal(uses, "B", **proof, **closed) == "read_only", (verb, proof, closed)
         assert _refusal(uses, "B", direct=False) == "approval_required"
         assert _refusal(uses, "B", direct=False, writes=False) == "read_only"
+        # Task 7267: a preview with no proof and no ask, with a role and without one.
+        for writes in (True, False):
+            assert _refusal(uses, "B", direct=False, preview=True, writes=writes) == "read_only"
         assert _refusal(uses, "X") == "class_x"
     # No other class B or C action opens, whatever the role writes.
     for uses in ("object:visit.render", "logic:post_entry", "knowledge.propose"):

@@ -19,6 +19,7 @@
  * Pure, so each rule is an assertion rather than a screenshot.
  */
 
+import { milestoneFlagOn } from "@/lib/planFlag";
 import { type TreeRow, treeRows } from "@/lib/taskTree";
 
 import type { TaskRow, ViewRow } from "./api";
@@ -45,6 +46,8 @@ const NONE: readonly SubtaskMode[] = [];
  */
 const OFFERED: Record<ViewMode, readonly SubtaskMode[]> = {
   overview: NONE,
+  // EM-4 — the Plan tab draws its own rows, under each milestone.
+  plan: NONE,
   board: FLAT,
   list: ALL,
   table: ALL,
@@ -57,6 +60,7 @@ const OFFERED: Record<ViewMode, readonly SubtaskMode[]> = {
 
 const DEFAULTS: Record<ViewMode, SubtaskMode> = {
   overview: "nested",
+  plan: "nested",
   board: "separate",
   list: "nested",
   table: "nested",
@@ -135,7 +139,7 @@ export function sendsTopLevel(
   return effectiveSubtaskMode(stored, mode) === "hidden";
 }
 
-type Task = Pick<TaskRow, "id" | "parent_task_id">;
+type Task = Pick<TaskRow, "id" | "parent_task_id" | "milestone">;
 
 /**
  * The tasks a flat canvas (the board, the calendar) draws.
@@ -149,7 +153,10 @@ export function visibleTasks<T extends Task>(
   mode: SubtaskMode,
 ): T[] {
   return mode === "hidden"
-    ? tasks.filter((task) => !task.parent_task_id)
+    ? // WS-39 EM-7: a task whose parent is a milestone still shows, or work
+      // disappears when somebody puts it in one. Only a flagged read sends
+      // `milestone`, so with the flag off this is the old rule.
+      tasks.filter((task) => !task.parent_task_id || task.milestone?.direct)
     : [...tasks];
 }
 
@@ -220,7 +227,7 @@ export interface SubtaskSection<T extends Task = Task> {
  * An empty group is dropped, which both canvases already did.
  */
 export function subtaskSections<T extends Task>(
-  groups: readonly { key: string; label: string; tasks: readonly T[] }[],
+  groups: readonly { key: string; label: string; tasks: readonly T[]; keepEmpty?: boolean }[],
   mode: SubtaskMode,
   collapsed: ReadonlySet<string>,
   order: (tasks: readonly T[]) => readonly T[] = (tasks) => tasks,
@@ -228,7 +235,7 @@ export function subtaskSections<T extends Task>(
   const out: SubtaskSection<T>[] = [];
   for (const group of groups) {
     const shown = visibleTasks(order(group.tasks), mode);
-    if (shown.length === 0) continue;
+    if (shown.length === 0 && !group.keepEmpty) continue;
     out.push({
       key: group.key,
       label: group.label,
@@ -291,8 +298,12 @@ export function selectAllDrawn(
  */
 export function subtaskReadParams(
   stored: SubtaskMode | null | undefined,
-): { top_level?: true } {
-  return stored === "hidden" ? { top_level: true } : {};
+  /** WS-39 EM-7: `PROJECTS_PLAN_VIEW_ORGS`, as the browser knows it. */
+  planOn: boolean = milestoneFlagOn(),
+): { top_level?: true; milestone_children?: true } {
+  if (stored !== "hidden") return {};
+  // With the plan view on, the tasks of a milestone stay (§13.10.6).
+  return planOn ? { top_level: true, milestone_children: true } : { top_level: true };
 }
 
 /**
@@ -346,7 +357,8 @@ export function columnCountTitle(
   label: string,
 ): string {
   const n = tasks.length;
-  const m = tasks.filter((task) => task.parent_task_id).length;
+  // A direct task of a milestone is not a subtask to a member.
+  const m = tasks.filter((task) => task.parent_task_id && !task.milestone?.direct).length;
   const base = `${n} task${n === 1 ? "" : "s"}`;
   const subs = m > 0 ? ` (${m} subtask${m === 1 ? "" : "s"})` : "";
   return `${base}${subs} in ${label}`;

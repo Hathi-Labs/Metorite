@@ -202,7 +202,7 @@ const PAGES: Array<[string, string]> = [
   ["Billing", "/settings/billing"],
   ["a member", "/settings/members/priya%40acme.example"],
   // SW-31b. The page draws its bar in each state, the dark 404 too.
-  ["Agents", "/settings/agents"],
+  ["Rules for AI agents", "/settings/agents"],
   // PKG-17c-2. The Home layout page draws its bar in each state.
   ["Home layout", "/settings/layout"],
 ];

@@ -911,6 +911,9 @@ class OutlookProvider(BaseEmailProvider):
         # HTTP status of each ``childFolders`` read that failed twice in the
         # last ``list_folders`` (0 = no HTTP answer, e.g. a network error).
         self._folder_list_failures: list[int] = []
+        #: The names of the user folders that no sweep and no import reads,
+        #: because a system folder has the same name (WS-17 EM-T6h).
+        self._folders_not_read: set[str] = set()
         # The error of the last failed ``list_folders`` of a sweep.
         self._folder_list_error: Exception | None = None
         # The seconds that a throttled subtree can still wait before its
@@ -2381,12 +2384,15 @@ class OutlookProvider(BaseEmailProvider):
         except Exception as exc:
             self._folder_list_error = exc
             return [], False
+        system = [canonical_folder(f.name) for f in folders if f.type == "system"]
+        self._folders_not_read = {n for n in system if system.count(n) > 1}
         out: list[tuple[str, str]] = []
         for f in folders:
             if f.type == "system":
                 continue
             canon = canonical_folder(f.name)
             if canon in _CORE_CANONICAL:
+                self._folders_not_read.add(canon)
                 continue
             out.append((f.provider_folder_id, canon))
         return out, not self._folder_list_partial
@@ -2439,12 +2445,17 @@ class OutlookProvider(BaseEmailProvider):
 
         A folder that never answers must not stop the import for good. After
         ``CATCH_UP_MAX_MISSES`` such cycles, ``take_short_folder_list`` is
-        true, and the import reads the folders that the list gave."""
+        true, and the import reads the folders that the list gave. It is never
+        true for the read of a Hard resync (``scheduler._waits_for_folders``),
+        because the mail of the missing folder is deleted (EM-T6h)."""
         folders, _ = await self._user_sweep_folder_list()
         if self._folders_missing() and self.take_short_folder_list:
             logger.warning("outlook.import_folders_missing statuses=%s",
                            self._missing_statuses())
         elif self._folders_missing():
+            # The status only: an error text can hold a name.
+            logger.warning("outlook.import_folder_list_failed statuses=%s",
+                           self._missing_statuses())
             raise RuntimeError(FOLDERS_NOT_LISTED) from self._folder_list_error
         return folders
 
@@ -2724,9 +2735,11 @@ class OutlookProvider(BaseEmailProvider):
         when a folder gives no count.
         """
         size = max(size, 1)
+        self.import_folders = frozenset()
         streams: list[_FolderStream] = []
         folders = [(f, None) for f in SWEEP_SYSTEM_FOLDERS]
-        for folder, canon in folders + await self._user_sweep_folders():
+        folders += await self._user_sweep_folders()
+        for folder, canon in folders:
             stream = _FolderStream(folder, canon)
             try:
                 await self._read_page(stream, size, since=since, until=until)
@@ -2739,6 +2752,8 @@ class OutlookProvider(BaseEmailProvider):
             streams.append(stream)
         if not streams:
             raise RuntimeError("the import found no folder of the mailbox")
+        self.import_folders = self._folders_with_mail(
+            [canon or folder for folder, canon in folders], streams)
         if on_estimate is not None:
             await on_estimate(await self._import_estimate(streams, since, until))
 
@@ -2759,6 +2774,21 @@ class OutlookProvider(BaseEmailProvider):
                 batch = []
         if batch:
             yield batch
+
+    def _folders_with_mail(
+        self, tried: list[str], streams: list[_FolderStream],
+    ) -> frozenset[str]:
+        """``import_folders`` of this import (WS-17 EM-T6h), in lower case. A
+        name that two folders share is not in it, because one of them can be
+        the folder that did not open or that the import never reads. With a
+        part of the folder list missing, no folder of the member is in it."""
+        names = [name.lower() for name in tried]
+        skipped = {name.lower() for name in self._folders_not_read}
+        return frozenset(
+            name for s in streams if s.buffer
+            and not (s.canonical and self._folder_list_partial)
+            for name in [(s.canonical or s.folder).lower()]
+            if names.count(name) == 1 and name not in skipped)
 
     async def _read_page(
         self, stream: _FolderStream, size: int, *,

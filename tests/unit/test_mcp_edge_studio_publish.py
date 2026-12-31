@@ -449,3 +449,12 @@ async def test_each_refusal_of_a_migration_has_a_fixed_text(edge, migrate, code)
 async def test_remove_objects_needs_a_backup(edge, migrate):  # noqa: F811
     refused = await _tool("studio_publish", {**ARGS, "remove_objects": ["visit"]})
     assert _text(refused) == tools.TEXT_MIGRATE_TABLES and _studio_requests(edge) == []
+
+
+async def test_a_check_with_no_answer_is_no_invalid_draft(edge):  # noqa: F811
+    """STU-ISO-1. The 422 of a check that stopped is a refusal, and no ``not_valid``."""
+    for code, status in (("app_check_too_large", 422), ("app_check_timeout", 503)):
+        edge.gateway.answers[("POST", VERSIONS)] = (
+            status, {"detail": {"code": code, "message": "x"}})
+        refused = await _tool("studio_publish", ARGS)
+        assert refused["isError"] is True and _text(refused) == tools._CHECK_STOPS[code]
