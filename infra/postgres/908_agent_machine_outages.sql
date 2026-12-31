@@ -1,5 +1,5 @@
 -- ============================================================================
--- 903_agent_machine_outages.sql -- the outages of a machine that its person was told
+-- 908_agent_machine_outages.sql -- the outages of a machine that its person was told
 -- about (WS-MCP MCAP-6c, task 7143).
 --
 -- What: one new table. `agent_machine_outages` holds one row for each machine that
