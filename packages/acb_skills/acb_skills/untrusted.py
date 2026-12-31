@@ -489,6 +489,15 @@ _SPLIT_TOKEN_RE = re.compile(r"[0-9a-f]{0,16}>{0,2}")
 _NOTE_LABEL = "NAME"
 
 
+def block_patterns(label: str) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """``(open line, whole block)`` patterns of a block of *label*, each with a real token.
+    The END line of the whole block repeats the token of its open line."""
+    token = f"[0-9a-f]{{{2 * TOKEN_BYTES}}}"
+    name = re.escape(label)
+    return (re.compile(f"<<<{name} {token}>>>"),
+            re.compile(f"<<<{name} ({token})>>>.*?<<<END {name} \\1>>>", re.DOTALL))
+
+
 def open_blocks(text: str) -> list[tuple[str, str]]:
     """``(label, token)`` of each block that *text* opens and does not close,
     outermost first (task 3849).

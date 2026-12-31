@@ -1724,6 +1724,8 @@ function AssistantSurface({ phone }: { phone: boolean }) {
                 agentName={agent}
                 sessionId={active.id}
                 visible={st.open}
+                // WAIT-1a: the open items of a new chat read again when the strip opens and on a new page.
+                over={strip ? null : pathname}
                 compact={form === "dock"}
                 headSlot={columnForm ? headSlot : null}
                 // CF-8: the sheet's one header row is this dock's. With the

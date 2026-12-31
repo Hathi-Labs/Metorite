@@ -224,6 +224,12 @@ describe("the data backups of the chat (STU-MCP S5)", () => {
       .toBe("Restoring a backup of the app");
     expect(say("restore", "done", '{"ok": false, "decision": "stopped"}')).toBe("Did not restore a backup of the app");
     expect(say("delete", "done", yes)).toBe("Deleted a backup of the app");
+    // S5b (task 6981). Mutation: drop the `make` branch -> red.
+    expect(say("make", "running")).toBe("Making a backup of the app");
+    expect(say("make", "done", '{"ok": true, "state": "ready"}')).toBe("Made a backup of the app");
+    expect(say("make", "done", '{"ok": true, "state": "running"}')).toBe("Making a backup of the app");
+    expect(say("make", "done", '{"ok": false, "state": "failed"}')).toBe("Could not make a backup of the app");
+    expect(say("make", "done", '{"ok": false, "decision": "stopped"}')).toBe("Did not make a backup of the app");
     expect(say("prepared", "done", '{"ok": true}')).toBe("Read the version that waits");
   });
 });

@@ -27,7 +27,7 @@ Fences: ``tests/unit/test_reach_consent.py`` (database-free) and
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 
 from acb_common import get_logger
 from acb_common.db import tenant_session
@@ -60,6 +60,18 @@ _STOPPED_SQL = (
     "WHERE organization_id = CAST(:org AS uuid) "
     "AND lower(member_email) = lower(:m) AND wa_id = :wa "
     "AND status = 'active' AND is_current"
+)
+
+#: The members whose LAST no falls on a day. A link in any state counts, because
+#: the no was said. A person with two links is one member on one day, so the
+#: inner query takes the last no of the person before the days are cut.
+_NO_DAYS_SQL = (
+    "SELECT CAST(last_no AT TIME ZONE :tz AS date) AS day, count(*) AS members FROM ("
+    "SELECT max(stopped_at) AS last_no FROM whatsapp_member_links "
+    "WHERE organization_id = CAST(:org AS uuid) AND stopped_at IS NOT NULL "
+    "GROUP BY lower(member_email)) AS said "
+    "WHERE last_no >= CAST(:lo AS timestamptz) AND last_no < CAST(:hi AS timestamptz) "
+    "GROUP BY 1"
 )
 
 _STOP_PHONE_SQL = (
@@ -123,6 +135,16 @@ async def stopped_at(org: str, member: str, wa_id: str) -> datetime | None:
         row = (await db.execute(text(_STOPPED_SQL),
                                 {"org": org, "m": member, "wa": wa_id})).first()
     return row[0] if row is not None else None
+
+
+async def no_days(org: str, lo: datetime, hi: datetime, tz: str) -> dict[date, int]:
+    """How many members of *org* said no on each day of *tz*, from *lo* to before
+    *hi*. Counts only (D273). Only the last no of a member counts, so a member
+    who says no again moves to the later day. No yes is needed before it."""
+    async with tenant_session(org) as db:
+        rows = (await db.execute(text(_NO_DAYS_SQL),
+                                 {"org": org, "lo": lo, "hi": hi, "tz": tz})).all()
+    return {row[0]: int(row[1]) for row in rows}
 
 
 async def _change(sql: str, org: str, params: dict[str, object], *, said: str,
