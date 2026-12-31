@@ -1,6 +1,6 @@
 """APP-4b (task 7340): the update files of the Foreman on the agent edge.
 
-Spec: ``project-docs/specs/metorite_forge.md`` §21.5, U7 to U11.
+Spec: ``project-docs/specs/metorite_forge.md`` §22.5, U7 to U11.
 
 The real edge app answers. The hint in the answer of a sync uses the ``door``
 of ``test_foreman_door.py``.

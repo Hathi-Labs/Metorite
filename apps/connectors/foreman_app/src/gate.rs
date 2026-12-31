@@ -14,7 +14,7 @@ pub enum Go {
     No,
 }
 
-/// The closed list of the asks (metorite_forge.md §21.3). An ask holds no parameter.
+/// The closed list of the asks (metorite_forge.md §22.3). An ask holds no parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ask {
     Folder,

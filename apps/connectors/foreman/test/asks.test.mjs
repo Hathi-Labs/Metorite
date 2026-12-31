@@ -1,4 +1,4 @@
-// APP-3a (task 7339, metorite_forge.md §21.3): what the buttons of the Foreman app run. The page only asks. The app shows
+// APP-3a (task 7339, metorite_forge.md §22.3): what the buttons of the Foreman app run. The page only asks. The app shows
 // a system dialog, and then it runs a command of this file. Every home is a sandbox, and Metorite is a fake.
 import test from 'node:test';
 import assert from 'node:assert/strict';

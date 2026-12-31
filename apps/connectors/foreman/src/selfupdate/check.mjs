@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * The checks of an update of Foreman (APP-4a, metorite_forge.md §21.5, U1 to U6).
+ * The checks of an update of Foreman (APP-4a, metorite_forge.md §22.5, U1 to U6).
  *
  * The scheme is the one of LNK-5 (`tally_bridge/update/verify.py`). The signature comes first, over the exact bytes,
  * and nothing of the file is read before it holds. Then come the product, the version and the files.

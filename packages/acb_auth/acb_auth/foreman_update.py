@@ -1,6 +1,6 @@
 """The flag and the folder of the update of the Foreman (APP-4b, task 7340).
 
-Spec: ``project-docs/specs/metorite_forge.md`` §21.5, U7 to U11.
+Spec: ``project-docs/specs/metorite_forge.md`` §22.5, U7 to U11.
 
 ``FOREMAN_UPDATE_ON`` is one plain on/off flag. It is off by default.
 ``FOREMAN_DIST_DIR`` names the one folder that holds the update file, its

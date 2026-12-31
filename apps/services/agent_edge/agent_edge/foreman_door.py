@@ -178,7 +178,7 @@ def _mapped(answer: Answer) -> Response:
     if status == 200:
         orders = _orders(body)
         if orders is not None:
-            # APP-4b (§21.5 U9): a hint of the edge, never a key of the gateway.
+            # APP-4b (§22.5 U9): a hint of the edge, never a key of the gateway.
             return _answer({**orders, **foreman_update.latest()})
         _log.warning("agent_edge.foreman_answer_shape")
     elif status == 401:

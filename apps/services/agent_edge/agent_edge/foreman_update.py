@@ -1,6 +1,6 @@
 """The update files of the Foreman, on the agent edge (APP-4b, task 7340).
 
-Spec: ``project-docs/specs/metorite_forge.md`` §21.5, U7 to U11.
+Spec: ``project-docs/specs/metorite_forge.md`` §22.5, U7 to U11.
 
 Four public GET routes. Each serves ONE file of the folder that the setting
 ``FOREMAN_DIST_DIR`` names:
