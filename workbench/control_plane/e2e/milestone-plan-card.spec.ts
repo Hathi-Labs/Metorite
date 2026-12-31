@@ -256,7 +256,6 @@ test.describe("the receipt of a plan that was not saved whole", () => {
             await expect(page.locator(`a[href="/projects?project=${PLAN}&view=plan"]`).first()).toHaveText("Open the plan");
           }
           expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
-          if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}-${width}-${light ? "light" : "dark"}.png` });
         });
       }
     }
@@ -301,14 +300,12 @@ test.describe("a receipt link in the assistant on a phone", () => {
         await open(page, 390, true, result, place);
         const target = await follow(page, role, name);
         expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(39.5);
-        if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/tap-${name}-${role}-${place}-before.png` });
         await target.tap();
         // Chat first drops the sheet to its strip. The other one closes it.
         if (place === "dock") await expect(panel(page)).not.toBeVisible({ timeout: 15_000 });
         else await expect(panel(page)).toHaveAttribute("data-panel-form", "peek", { timeout: 15_000 });
         await expect(shows(page)).toBeVisible({ timeout: 30_000 });
         await expect.poll(() => onTop(shows(page))).toBe(true);
-        if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/tap-${name}-${role}-${place}-after.png` });
       });
     }
   }
@@ -327,7 +324,6 @@ test.describe("a receipt link in the assistant on a desktop", () => {
       await expect(shows(page)).toBeVisible({ timeout: 30_000 });
       await expect(panel(page)).toHaveAttribute("data-panel-phase", "open");
       await expect(target).toBeVisible();
-      if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/click-${name}-${role}-1440.png` });
     });
   }
 });
