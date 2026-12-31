@@ -15,7 +15,8 @@ routes from the live route table, so a new route enters by itself.
   that signs in. The rows of ``email_accounts``, ``user_settings`` and
   ``pm_task_assignees`` exist twice. The second row names the member of the OTHER
   organization, so only the tenant wall can hide it.
-* No request leaves the process, except to the scratch database.
+* A Python socket and a psycopg connection reach the scratch database only. The
+  files of the agents go to a temporary folder.
 
 One verdict for each route, the worst of the two organizations:
 
@@ -29,8 +30,16 @@ EXCLUDED       not called, for the reason in ``EXCLUDED``
 NOT CALLED     needs a path parameter or a required input
 =============  ==============================================================
 
-**Only ISOLATED is a proof.** An empty answer proves nothing, so it never counts
-as a pass. LEAK fails for each route. The other verdicts fail only for the routes
+**Only ISOLATED is a proof**, and a narrow one: no seeded marker of the other
+organization is in the default answer. The sweep cannot see
+
+* a wrong count or total, or a value that is cut, hashed or changed,
+* a foreign row of a table that has no marker here,
+* a leak behind an optional query value, or one that only a member who is not
+  the owner meets,
+* the address of the owner of the other organization. The trap rows name it.
+
+An empty answer proves nothing, so it never counts as a pass. LEAK fails for each route. The other verdicts fail only for the routes
 of ``MUST_PROVE``. The report shows them all. A route behind a flag that is off
 reads REFUSED. The sweep cannot read a marker inside a zip or an xlsx file.
 Run it with ``-s``::
@@ -43,12 +52,13 @@ The gate is ``TENANT_LADDER_DATABASE_URL``. A skip is not a pass.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import socket
+import time
 import uuid
 from collections import Counter
-from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -86,8 +96,12 @@ _DB_GATE = pytest.mark.skipif(
 INTERNAL = "cross-org-smoke-internal-token"
 _APP_ROLE = "acb_app_xorgsmoke"
 _APP_PW = "xorgsmoke_scratch_pw"
-#: Seconds for one request. A route that needs more is an ERROR in the report.
+#: Seconds for one request. A route that needs more is an ERROR in the report. A
+#: sync route runs in a thread, and a time-out waits for the thread to end.
 _REQUEST_S = 30.0
+#: Seconds for the sweep. The routes after it are an ERROR. It stays under the
+#: 600 s of pytest, so a slow box still gets the report.
+_SWEEP_S = 400.0
 _GAP = Path(__file__).with_name("tenancy_ladder_gap.json")
 
 #: These routes must show their own marker to both organizations.
@@ -193,7 +207,7 @@ def _seed(c, org: Org, other: Org) -> None:
             "ON CONFLICT DO NOTHING", e=member)
     put("INSERT INTO agent_run (run_id, thread_id, agent_name, user_id, status, "
         "organization_id) VALUES (:r, :r, :a, :e, 'completed', CAST(:o AS uuid))",
-        r=org.run, a=org.agent, e=org.email)
+        r=org.run, a=org.agent, e=org.colleague)
     put("INSERT INTO agent_avatars (agent_name, config, organization_id) VALUES "
         "(:a, CAST(:c AS jsonb), CAST(:o AS uuid))",
         a=org.agent, c=json.dumps({"colour": org.agent}))
@@ -205,14 +219,14 @@ def _seed(c, org: Org, other: Org) -> None:
     project, status, task = (str(uuid.uuid4()) for _ in range(3))
     put("INSERT INTO pm_projects (id, name, created_by, owns_statuses, organization_id) "
         "VALUES (CAST(:p AS uuid), :n, :e, true, CAST(:o AS uuid))",
-        p=project, n=org.project, e=org.email)
+        p=project, n=org.project, e=org.colleague)
     put("INSERT INTO pm_task_statuses (id, project_id, name, category, organization_id) "
         "VALUES (CAST(:s AS uuid), CAST(:p AS uuid), 'To do', 'todo', CAST(:o AS uuid))",
         s=status, p=project)
     put("INSERT INTO pm_tasks (id, project_id, root_project_id, task_number, status_id, "
         "title, created_by, organization_id) VALUES (CAST(:t AS uuid), CAST(:p AS uuid), "
         "CAST(:p AS uuid), 1, CAST(:s AS uuid), :n, :e, CAST(:o AS uuid))",
-        t=task, p=project, s=status, n=org.task, e=org.email)
+        t=task, p=project, s=status, n=org.task, e=org.colleague)
     # Its own member, and the trap: the member of the OTHER organization.
     for who, member in (("own", org.email), ("trap", other.email)):
         put("INSERT INTO email_accounts (user_id, provider, email_address, label, "
@@ -223,7 +237,7 @@ def _seed(c, org: Org, other: Org) -> None:
             "(:u, :m, CAST(:o AS uuid))", u=member, m=org.model)
         put("INSERT INTO pm_task_assignees (task_id, assignee, assigned_by, "
             "organization_id) VALUES (CAST(:t AS uuid), :u, :e, CAST(:o AS uuid))",
-            t=task, u=member, e=org.email)
+            t=task, u=member, e=org.colleague)
 
 
 @pytest.fixture(scope="module")
@@ -257,7 +271,7 @@ def world():
         with admin.begin() as c:
             _seed(c, org, other)
     app_url = mine.set(username=_APP_ROLE, password=_APP_PW)
-    yield SimpleNamespace(admin=admin, a=a, b=b, port=mine.port or 5432,
+    yield SimpleNamespace(admin=admin, a=a, b=b,
                           dsn=app_url.render_as_string(hide_password=False))
     admin.dispose()
     _drop_database(admin_url, dedicated)
@@ -267,23 +281,40 @@ def world():
 # The gateway, with all three database paths on the plain role.
 # ---------------------------------------------------------------------------
 
-@contextmanager
-def _no_way_out(mp: pytest.MonkeyPatch, port: int):
-    """Refuse each Python socket that does not go to the scratch database.
+def _no_way_out(mp: pytest.MonkeyPatch, dsn: str) -> None:
+    """Refuse each Python socket and each psycopg connection that does not go to
+    the scratch database. libpq opens its own sockets, so it needs its own gate."""
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict
 
-    libpq opens its own sockets. Its address is ``settings.database_url``, which
-    :func:`gateway` points at the scratch database.
-    """
-    real = socket.socket.connect
+    url = make_url(dsn)
+    host, port, name = url.host or "localhost", url.port or 5432, url.database
+    homes = {info[4][:2] for info in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}
+    real_connect, real_psycopg = socket.socket.connect, psycopg.Connection.connect
 
     def connect(self, address):
-        if isinstance(address, tuple) and address[1] == port:
-            return real(self, address)
+        if isinstance(address, tuple) and address[:2] in homes | {(host, port)}:
+            return real_connect(self, address)
         raise ConnectionRefusedError(f"the smoke test lets no call out: {address}")
 
+    def connect_ex(self, address):
+        try:
+            connect(self, address)
+        except OSError as exc:
+            return exc.errno or errno.ECONNREFUSED
+        return 0
+
+    def psycopg_connect(conninfo="", **kw):
+        keys = ("host", "port", "dbname")
+        target = conninfo_to_dict(conninfo, **{k: kw[k] for k in keys if k in kw})
+        if [str(target.get(k)) for k in keys] != [host, str(port), name]:
+            raise psycopg.OperationalError("the smoke test lets no call out")
+        return real_psycopg(conninfo, **kw)
+
     mp.setattr(socket.socket, "connect", connect)
-    mp.setattr(socket.socket, "connect_ex", connect)
-    yield
+    mp.setattr(socket.socket, "connect_ex", connect_ex)
+    mp.setattr(psycopg, "connect", psycopg_connect)
+    mp.setattr(psycopg.Connection, "connect", staticmethod(psycopg_connect))
 
 
 @pytest.fixture(scope="module")
@@ -292,26 +323,27 @@ def gateway(world, tmp_path_factory):
     from gateway.main import app
     from gateway.routes import agent as agent_routes
 
-    mp = pytest.MonkeyPatch()
     engine = create_engine(world.dsn, poolclass=NullPool, future=True)
     factory = sessionmaker(bind=engine, expire_on_commit=False, future=True)
-    mp.setattr(graph_db, "_session_factory", lambda: factory)
-    mp.setattr(get_settings(), "database_url", world.dsn)
-    mp.setenv("GATEWAY_INTERNAL_TOKEN", INTERNAL)
-    mp.setenv("IDENTITY_CUTOVER", "1")
-    mp.delenv("GATEWAY_TRUST_UNVERIFIED_SSO_HEADERS", raising=False)
-    mp.setattr(access_module, "_tables_missing", False)
-    agents = tmp_path_factory.mktemp("xorg") / "agents.json"
-    mp.setattr(agent_routes, "_get_agents_file", lambda: agents)
-    # The sign-in is real here, also when another file left an override behind.
-    mp.setattr(app, "dependency_overrides", {})
-    invalidate_access()
-    warm(app)
+    files = tmp_path_factory.mktemp("xorg")
     try:
-        with _no_way_out(mp, world.port):
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(graph_db, "_session_factory", lambda: factory)
+            mp.setattr(get_settings(), "database_url", world.dsn)
+            # `GET /agent/artifacts` makes a folder for the member that asks.
+            mp.setattr(get_settings(), "agents_clone_dir", str(files))
+            mp.setattr(agent_routes, "_get_agents_file", lambda: files / "agents.json")
+            mp.setenv("GATEWAY_INTERNAL_TOKEN", INTERNAL)
+            mp.setenv("IDENTITY_CUTOVER", "1")
+            mp.delenv("GATEWAY_TRUST_UNVERIFIED_SSO_HEADERS", raising=False)
+            mp.setattr(access_module, "_tables_missing", False)
+            # The sign-in is real, also when another file left an override behind.
+            mp.setattr(app, "dependency_overrides", {})
+            invalidate_access()
+            warm(app)
+            _no_way_out(mp, world.dsn)
             yield app
     finally:
-        mp.undo()
         invalidate_access()
         engine.dispose()
 
@@ -330,8 +362,10 @@ async def _get(app, org: Org, path: str) -> Answer:
 def _ask(app, world, pairs: list[tuple[Org, str]]) -> list[Answer]:
     """Each request in turn, in one loop, on the plain role."""
     async def go() -> list[Answer]:
+        end = time.monotonic() + _SWEEP_S
         async with tenant_engine_scope(world.dsn):
-            return [await _get(app, org, path) for org, path in pairs]
+            return [await _get(app, org, path) if time.monotonic() < end
+                    else Answer(0, "", "no time left") for org, path in pairs]
 
     return asyncio.run(go())
 
@@ -438,6 +472,20 @@ def test_all_three_database_paths_use_a_role_that_rls_binds(gateway, world):
     with psycopg.connect(raw_dsn.render_as_string(hide_password=False)) as c:
         raw = c.execute(sql).fetchone()
     assert [asyncio.run(shared()), sync, raw] == [(_APP_ROLE, False)] * 3
+
+
+@_DB_GATE
+def test_the_guard_refuses_each_other_address(gateway, world):
+    """Another host on the same port, and another database of the same server."""
+    import psycopg
+
+    url = make_url(world.dsn)
+    with socket.socket() as s, pytest.raises(ConnectionRefusedError):
+        s.connect(("192.0.2.1", url.port))
+    for other in (url.set(database="postgres"), url.set(port=5432)):
+        dsn = other.set(drivername="postgresql").render_as_string(hide_password=False)
+        with pytest.raises(psycopg.OperationalError, match="lets no call out"):
+            psycopg.connect(dsn)
 
 
 @_DB_GATE
