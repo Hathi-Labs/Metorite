@@ -15,7 +15,7 @@ import { FileLoader } from "../lib/files";
 import { CREDITS_LINE } from "../lib/words";
 import MessageFile, { type FileWorld } from "./MessageFile";
 import PeoplePicker, { keepEnter } from "./PeoplePicker";
-import { PickForm, RiskStep, StateBlock } from "./WhatsAppDialog";
+import { PickForm, RiskStep, StateBlock, TeamMessages } from "./WhatsAppDialog";
 import { Hit } from "./SearchResults";
 import { Item } from "./WhatHappened";
 
@@ -257,6 +257,18 @@ describe("Connect WhatsApp (team_chats.md §7.12.6)", () => {
     }
     expect(html).toContain('type="checkbox"');
     expect(html).not.toContain("<canvas");
+  });
+
+  it("the messages to the team start off, and the words and the tick come before Turn on (WN-10)", () => {
+    const off = renderToStaticMarkup(<TeamMessages on={false} busy={false} onSet={() => {}} />);
+    for (const part of ["Off. This number sends no message", "WhatsApp can block a number", 'type="checkbox"']) {
+      expect(off).toContain(part);
+    }
+    expect(off).toMatch(/<button[^>]*disabled[^>]*>(?:(?!<\/button>).)*Turn on/);
+    expect(off).not.toContain("Turn off");
+    const on = renderToStaticMarkup(<TeamMessages on busy={false} onSet={() => {}} />);
+    expect(on).toContain("Turn off");
+    expect(on).not.toContain("Turn on");
   });
 
   it("a connected number shows its name, the last message and each hole", () => {

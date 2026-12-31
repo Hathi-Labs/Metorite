@@ -104,7 +104,8 @@ class _Store:
     async def insert(self, *, org: str, email: str, wa_id: str, wamid: str,
                      direction: str, state: str, session_id: str | None,
                      code: str | None = None,
-                     context_wamid: str | None = None) -> str | None:
+                     context_wamid: str | None = None,
+                     device_jid: str | None = None) -> str | None:
         assert current_tenant() == org, "an unbound write"
         if wamid in self.by_wamid:
             return None

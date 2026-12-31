@@ -101,6 +101,30 @@ export const RISK_WORDS: readonly string[] = [
   "Ask the people in each group first, and post the notice in the group.",
 ];
 
+/** One more line of the risk, for a company that can also turn the team messages on (WN-10). */
+export const TEAM_RISK_LINE =
+  "The number can also send messages to your team. It does this only after you turn it on here.";
+
+/** The words of the risk for this company. */
+export function riskWords(status: WaStatus | null): readonly string[] {
+  return status?.team === undefined ? RISK_WORDS : [...RISK_WORDS, TEAM_RISK_LINE];
+}
+
+/** What an admin reads before the number may write to the team (WN-10, §7.12.8). */
+export const TEAM_WORDS: readonly string[] = [
+  "After you turn this on, the number sends messages about work to the members of your company.",
+  "It writes only to a member who linked their phone and said yes. It never writes to a customer.",
+  "WhatsApp can block a number that sends messages this way. The groups of the number then stop too.",
+  "It also reads what a linked member writes to it, to answer them. It ignores a private message from anyone else.",
+];
+
+/** The line below the heading: on, or off. */
+export function teamLine(on: boolean): string {
+  return on
+    ? "On. Members link their phone in My Profile, under Chat on WhatsApp."
+    : "Off. This number sends no message to your team.";
+}
+
 /** The steps on the phone, next to the QR code. */
 export const SCAN_STEPS: readonly string[] = [
   "Open WhatsApp on the phone of the company.",

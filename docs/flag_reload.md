@@ -3604,6 +3604,17 @@ gateway reads it, so the env file of the edge does not need it. A reload applies
 a change. The flip stays OWNER-GATE (`enforcement-flip`), after the owner
 preview of WA-C4b.
 
+`WHATSAPP_TEAM_NUMBER_ORGS` lets the linked WhatsApp number of a company also
+write to its own team (`team_chats.md` §7.12.8, WN-10, D286). It needs
+`TEAM_CHATS_ORGS` and `TEAM_CHATS_CONNECT_ORGS` too. An admin of the org must
+then turn "Send to the team" on. Off, nothing goes through the number, and its
+door answers a signed 404. `*` lists every org, and the default is empty. The
+sweep of the waiting messages visits only an org that the list names.
+
+Its one reader is `gateway.team_channels.flags.team_number_allowed`. A reload
+applies a change. Any value other than empty is OWNER-ONLY (`work_plan.md` §6
+D4), because WhatsApp can block the number.
+
 `WORKFLOW_HTTP_ALLOWLIST_ORGS` restricts the workflow step `http.request` to the
 allowed hosts of the org (`workflows_app.md` §16.6, FO-62, task 4476). For each
 listed org, a call to a host off the list fails with a reason. An empty list

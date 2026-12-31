@@ -62,12 +62,16 @@ no role `BYPASSRLS`, so the table owner cannot see through FORCE RLS there.
 - **A new lookup that must see every tenant** takes the same steps. It also
   gets a `<table>_definer_read` policy, and a row in
   `tests/unit/_definer_lookups.py`.
-- **After a restore with `--no-owner --no-acl`,** apply 550 again by hand. It
-  is idempotent.
+- **After a restore with `--no-owner --no-acl`,** apply 550 again by hand, and then
+  `904_whatsapp_company_number_links.sql`. Both are idempotent. 550 alone puts back
+  the two WhatsApp lookups of before, and the bot then sees the links of a company number.
 - **`MIGRATION_REPLAY_ALL=1` with an owner that is not a superuser** stops at
   222 ("must be owner"), because the owner does not inherit `acb_definer`.
   Replay as a superuser, or skip the 9 old files. A CI ladder runs as a
   superuser, so it replays.
+- **`MIGRATION_REPLAY_ALL=1` on a database with links of a company number** can
+  stop at 235. It makes an index again that 904 drops, and one phone can now hold
+  a current link with the bot and one with a company. Skip 235 there.
 - **A grant on one of the 9:** the owner keeps EXECUTE with GRANT OPTION, so
   `GRANT EXECUTE` works. `ALTER FUNCTION` on one of the 9 needs
   `SET ROLE acb_definer`, because on PG16 the owner does not inherit the role.

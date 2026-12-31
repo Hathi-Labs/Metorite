@@ -1036,7 +1036,7 @@ is an owner gate (MD-10, CLAUDE.md §3a rule 3).
 | **RE-9** | Web push as a second channel. Split on 2026-10-30 into **RE-9a** (the push message and the hide setting, STANDARD) and **RE-9b** (the migration, the classes, the plan and send steps, HIGH). The rows are in `calendar_events_reminders.md` §10.1 | RE-1, PN-1 (built) | AGENT-SAFE |
 | **RE-10** | The producer guide: one page for a new app, and the fences of §4.1 in CI | RE-1 | AGENT-SAFE |
 | **RE-11** (task 4199) | A routed recipient (D235.2): `reach_requests` takes a member that the router of LOOP-30 picks, beside the member it acts for. Request input never names the recipient. Each send re-checks that the recipient may read EACH evidence record of the finding, as LOOP-30 does, and `proactive_loop.md` §8.5 wins for connection data. Fence `test_reach_routed_recipient_r8.py` (new): a request body that names a person is refused, and a recipient who cannot read one evidence record gets nothing | LOOP-30 | AGENT-SAFE, dark · HIGH (it reaches a real person) |
-| **WN-1 to WN-9** | WhatsApp nudges: the consent, the settings, the email question, the invite and the company number. The rows are in §20.7 | RE-1 | See §20.7 |
+| **WN-1 to WN-10** | WhatsApp nudges: the consent, the settings, the email question, the invite and the company number. The rows are in §20.7 | RE-1 | See §20.7 |
 | **NDG-1 to NDG-6** | One item, one chat, the open items in a new chat, the push of a card and the pause (D276). They replace BUD-2, BUD-3 and BUD-5. The rows are in §19.6, with the rows of BUD that wait | RE-1 | AGENT-SAFE |
 
 **The first useful slice for the owner** is RE-1, RE-2 and RE-3 on the
@@ -1310,20 +1310,23 @@ people come back to Metorite. The one-page shape is the research record
    general "come back" message as marketing, and Reach never sends marketing
    (D-RE-6).
 4. **One item, one chat.** A nudge is a door to the item (D276, §19.1).
-5. **The QR-linked number never sends a nudge.** It only listens (D272).
+5. **The QR-linked number of a company sends the nudges to its own team only**
+   (D286, WN-10, `team_chats.md` §7.12.8). It never writes to a customer, and a
+   member writes to it first. An admin turns the sending on, and until then it
+   only listens.
 6. **Each setting has a chat tool** and a row in `chat_parity.py`. The phone link
    is the exception (§20.4).
 7. **Owner acts.** A live number, a template at Meta, a flag flip and a send to
    a real person stay with the owner.
 
-**Three defaults, not decisions.** The owner has not confirmed them, and may
-change each one.
+**Three questions.** The owner answered Q1 and Q2 in chat on 2026-12-29 (D286).
+Q3 is a default for WN-8, and the owner may change it.
 
-| # | Question | The default that a slice uses |
+| # | Question | The answer that a slice uses |
 |---|---|---|
-| Q1 | Which number sends first? | One official Metorite number for all companies. The own number of a company comes with WN-8 |
+| Q1 | Which number sends first? | The number that the company linked by QR code (WN-10). A member who linked with the bot of Metorite keeps that path. An official number of a company comes with WN-8 |
 | Q2 | How much text does a message show? | The sender and a one-line reason, with a switch that hides both |
-| Q3 | Who pays Meta for the own number of a company? | The company, through its own Meta account |
+| Q3 | Who pays Meta for an official number of a company? | The company, through its own Meta account. The QR-linked number has no Meta fee |
 
 ### 20.2 What `REACH_ORGS=*` does
 
@@ -1386,7 +1389,7 @@ earlier. A null is a no.
 |---|---|
 | The app route, for the signed-in member's own link | Yes or no |
 | A whole WhatsApp message START | Yes, for the current link of that phone |
-| A whole WhatsApp message STOP | No, for each active link of that phone, in every organization |
+| A whole WhatsApp message STOP | No, for each active link of that phone, in every organization. The number of a company is apart: a STOP there binds the links of that company only, and a STOP to the bot does not bind them (`team_chats.md` §7.12.8) |
 
 Code trims the message and folds the case, and no model reads it. The member
 gets one fixed reply. A longer text that holds the word changes nothing. A
@@ -1465,10 +1468,10 @@ Each step ends in something that the owner can try.
 
 | Step | What | Slices |
 |---|---|---|
-| 0 Make it live | The owner gets their own brief on WhatsApp | WN-0, WN-1, WN-7 |
+| 0 Make it live | The owner gets their own brief on WhatsApp | WN-0, WN-1, WN-10 |
 | 1 People and control | The team says yes, and changes each setting | WN-2, WN-3, WN-4, WN-6 |
 | 2 Important email | A key email reaches the phone | WN-5 |
-| 3 Company numbers | One company sends from its own number | WN-8 |
+| 3 Official numbers | A number of the official WhatsApp connection sends | WN-7, WN-8 |
 | 4 Move to the app | The home screen offer, and the count of who comes back | WN-9 |
 
 ### 20.7 The slices
@@ -1487,6 +1490,7 @@ Each slice ships dark. The full acceptance list of a slice is on its task.
 | **WN-7** | A real number, a payment method and the templates at Meta | None | OWNER-GATE | The owner gets their own brief from the real number, with the window closed | None | 7158 |
 | **WN-8** | Nudges from the own number of a company | `reach/whatsapp.py`, the org number send function (WB-1c) | HIGH | Reach never sends twice. A sender who is not a linked member never sees company data | New, with the slice | 7159 |
 | **WN-9** | The home screen offer after visits from links, and the count of who comes back | `InstallNudge.tsx`, `installPrompt.ts` | STANDARD | One offer after three visits. The operator report shows counts only (D273) | Vitest | 7160 |
+| **WN-10** | The QR-linked number of a company sends the nudges to its own team, and reads what a linked member writes to it (D286) | `wa_group_trial/`, `reach/`, `routes/whatsapp_channel/`, `routes/team_chats/`, the WhatsApp dialog of Team chats | HIGH | The table "Done when" of `team_chats.md` §7.12.8 | `test_wa_direct_r8.py` | 7171 |
 
 WN-2 waits on WN-1, WN-3 waits on WN-2, and WN-8 waits on WB-3 (task 2654). A
 fence with the word "new" is advisory until its slice builds it.
