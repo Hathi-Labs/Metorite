@@ -539,7 +539,7 @@ def with_zip_push(body: str) -> str:
     found = [i for i, part in enumerate(parts) if part.startswith(LARGE_FOLDER)]
     if len(found) != 1:
         raise ValueError(f"the topic {STUDIO_APP_TOPIC} must hold one paragraph that starts with {LARGE_FOLDER!r}")
-    parts[found[0]] = zip_push_section() + "\n\n" + zip_pull_section()
+    parts[found[0]] = zip_pull_section() + "\n\n" + zip_push_section()
     return "\n\n".join(parts)
 
 
