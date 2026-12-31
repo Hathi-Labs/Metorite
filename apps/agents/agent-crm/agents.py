@@ -54,6 +54,7 @@ import contextlib
 import json
 import os
 import re
+import unicodedata
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from difflib import SequenceMatcher
@@ -13797,6 +13798,18 @@ _QUOTE_MATCHES = 10
 _QUOTE_CATALOG_PAGES = 5
 #: The pages of 100 deals that a search by name reads.
 _QUOTE_DEAL_PAGES = 5
+#: The most lines of one request, and the most characters of a name on the card. The
+#: screen draws a name of more than 200 characters without its weight.
+_QUOTE_ITEMS = 100
+_QUOTE_NAME = 120
+_EMOJI_SELECTOR = chr(0xFE0F)
+_QUOTE_JOINERS = frozenset((chr(0x200C), chr(0x200D), _EMOJI_SELECTOR))
+#: The first word of the Unicode name of each letter that a joiner shapes.
+_JOINER_SCRIPTS = frozenset((
+    "ARABIC", "SYRIAC", "DEVANAGARI", "BENGALI", "GURMUKHI", "GUJARATI", "ORIYA", "TAMIL",
+    "TELUGU", "KANNADA", "MALAYALAM", "SINHALA", "KHMER", "MYANMAR", "MONGOLIAN"))
+#: The escape of :func:`_quote_seen` in a name that an answer gave.
+_QUOTE_ESCAPE = re.compile(r"\\u((?!d[89a-f])[0-9a-f]{4})")
 #: The namespace of the ``idem_key`` of a request.
 _QUOTE_KEYS = UUID("5b0b1b9e-7297-4c1e-9d0a-6f1f6a7c10a4")
 
@@ -13811,11 +13824,46 @@ _QUOTE_UNSURE = (
 )
 
 
-def _quote_seen(value: Any) -> str:
+def _quote_seen(value: Any, most: int = 0) -> str:
     """A value of a customer or a product, for a card or an answer: fenced, on one line,
     and with each character that a person cannot see as its escape. A direction mark in
-    a name turns the digits after it, so a price can read as another one."""
-    return unseen_escaped(data(value))
+    a name turns the digits after it, so a price can read as another one.
+
+    A joiner of a real word and the selector of an emoji stay (:func:`_quote_joins`).
+    With *most*, a longer value ends in "…". A cut never ends in a joiner."""
+    from acb_skills.hidden_text import find_hidden
+
+    text = data(value)[1:-1]
+    hidden = {at - 1 for at, _ in find_hidden(text, strict=True)}
+    parts = [ch if i not in hidden and _quote_joins(text, i) else unseen_escaped(ch)
+             for i, ch in enumerate(text)]
+    if most and sum(map(len, parts)) > most:
+        room = most - 1
+        while sum(map(len, parts)) > room or (parts and parts[-1] in _QUOTE_JOINERS):
+            parts.pop()
+        parts.append("…")
+    return f"«{''.join(parts)}»"
+
+
+def _quote_joins(text: str, i: int) -> bool:
+    """True when *text[i]* is a joiner between two letters of a script that uses one, or
+    in an emoji. ``hidden_text`` owns where a joiner can stand. This adds what stands
+    beside it: never a digit, a Latin letter or a letter of another script."""
+    if text[i] not in _QUOTE_JOINERS:
+        return False
+    beside = [text[i - 1]] if text[i] == _EMOJI_SELECTOR else [text[i - 1], *text[i + 1:i + 2]]
+    kinds = {_joiner_kind(ch) for ch in beside if not (ch.isspace() or ch.isascii())}
+    return len(kinds) == 1 and None not in kinds and (
+        text[i] != _EMOJI_SELECTOR or kinds == {"emoji"})
+
+
+def _joiner_kind(ch: str) -> str | None:
+    """The script of a letter that takes a joiner, ``emoji``, or None."""
+    kind = unicodedata.category(ch)
+    if kind in ("So", "Sk") or ch == _EMOJI_SELECTOR:
+        return "emoji"
+    script = unicodedata.name(ch, "").split(" ")[0]
+    return script if kind[0] in "LM" and script in _JOINER_SCRIPTS else None
 
 
 def _quote_day(value: Any) -> str:
@@ -13872,12 +13920,18 @@ async def _quote_deal(deal: str) -> tuple[dict[str, Any] | None, str]:
         return same[0], ""
     if len(same) == 1:
         head = f"One deal has that name, but only {len(exact)} of {count} matches were read."
+    elif same:
+        head = f"{len(same)} deals have that name."
+    elif count > len(exact) > 0:
+        head = f"Only {len(exact)} of {count} matches were read, and none of those has that name."
     else:
-        head = f"{len(same)} deals have that name." if same else "No deal has exactly that name."
+        head = "No deal has exactly that name."
     # The exact names come first, so the list never cuts one off.
     found = [*same, *(r for r in exact if r not in same)] or near
     if not found:
-        return None, _NO_QUOTE_DEAL
+        # An answer writes a hidden mark as its escape. The name of that answer finds it.
+        raw = _QUOTE_ESCAPE.sub(lambda m: chr(int(m[1], 16)), wanted)
+        return (None, _NO_QUOTE_DEAL) if raw == wanted else await _quote_deal(raw)
     shown = [f"- {_quote_seen(r.get('name'))}"
              + (f" of {_quote_seen(r.get('organization_name'))}" if r.get("organization_name") else "")
              + f" (id={r.get('id')})" for n, r in enumerate(found) if n < _QUOTE_MATCHES]
@@ -14056,13 +14110,14 @@ def _quote_row(row: dict[str, Any]) -> str:
 
 
 def _quote_line(line: dict[str, Any], currency: str) -> str:
-    """One line of the card, with the price and the sum of the CRM."""
-    unit = f" {_quote_seen(line.get('unit'))}" if line.get("unit") else ""
-    head = f"{_quote_seen(line.get('name'))} (SKU {_quote_seen(line.get('sku'))}) · {line.get('qty')}{unit}"
+    """One line of the card. The names come first, in marks, and the numbers of the CRM
+    after them, each with its word. The total is last, so no name can stand in for it."""
+    name, sku, unit = (_quote_seen(line.get(k), _QUOTE_NAME) for k in ("name", "sku", "unit"))
+    head = f"{name} (SKU {sku}) · quantity {line.get('qty')}" + (f" {unit}" if line.get("unit") else "")
     if line.get("needs_price"):
         return f"{head} · needs a price"
-    return (f"{head} x {_quote_money(currency, line.get('price'))}"
-            f" = {_quote_money(currency, line.get('amount'))}")
+    return (f"{head} · price {_quote_money(currency, line.get('price'))}"
+            f" · total {_quote_money(currency, line.get('amount'))}")
 
 
 def _no_price_lines(lines: list[dict[str, Any]]) -> str:
@@ -14108,6 +14163,9 @@ async def crm_make_quote(deal: str, items: list[dict[str, Any]], currency: str =
     discount or total. ``currency`` is INR, USD, EUR, GBP or AED, and the
     currency of the deal with none. The same request in this chat gives the
     same quote."""
+    if isinstance(items, list) and len(items) > _QUOTE_ITEMS:
+        return (f"One request takes at most {_QUOTE_ITEMS} lines. Ask for fewer products, or tell "
+                f"the member to make the quote on the deal.\n{_QUOTE_NOTHING}")
     row, words = await _quote_deal(deal)
     if row is None:
         return f"{words}\n{_QUOTE_NOTHING}"
@@ -14135,7 +14193,8 @@ async def crm_make_quote(deal: str, items: list[dict[str, Any]], currency: str =
     total = (_quote_money(cur, draft["subtotal"]) if draft.get("subtotal") is not None
              else f"none yet, because a product needs a price (line {missing})")
     card: dict[str, Any] = {
-        "deal": who, "company": _quote_seen(draft["deal"].get("company") or "none"),
+        "deal": _quote_seen(draft["deal"].get("name"), _QUOTE_NAME),
+        "company": _quote_seen(draft["deal"].get("company") or "none", _QUOTE_NAME),
         **{f"line {n}": _quote_line(x, cur) for n, x in enumerate(rows, 1)},
         "subtotal": total, "tax": "as applicable, not in this subtotal",
         "quote day": _quote_day(draft.get("quote_date")),
@@ -14153,7 +14212,8 @@ async def crm_make_quote(deal: str, items: list[dict[str, Any]], currency: str =
 
     answer = await request_confirmation(
         close_on_steer=True, fenced=True,
-        title=f"Make a draft quote for {who}?",
+        # The card cuts a title at 120 characters.
+        title=f"Make a draft quote for {_quote_seen(draft['deal'].get('name'), 80)}?",
         detail=(f"Draft quote in {cur} · a product needs a price" if missing else f"{total} · draft quote"),
         context=context,
     )
@@ -14169,7 +14229,7 @@ async def crm_make_quote(deal: str, items: list[dict[str, Any]], currency: str =
         there = (f"The deal {who} had a quote of this request already, so nothing new was made."
                  if whose == "old" else f"The quote of this request is on {who}.")
         alike = ("It is the draft of the card." if _as_shown(made, draft) else
-                 "It is NOT the draft of the card: a price, a day or a line is different. "
+                 "It is NOT the draft of the card: a price, a day, an address or a line is different. "
                  "Tell the member, with the subtotal of this quote.")
         return f"{there} {alike} It is {_quote_row(made)} (id={made.get('id')})."
     tail = (f" Line {missing} needs a price, which a member adds in Products." if missing else "")

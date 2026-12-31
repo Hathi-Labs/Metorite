@@ -168,7 +168,8 @@ async def test_one_card_holds_the_numbers_of_the_crm_and_one_write_follows(monke
     assert len(cards) == 1
     card = _card(cards[0])
     for words in ("«Asha printers»", "«Asha Traders»", "Nothing goes to a customer", "draft",
-                  "line 1: «3D printer» (SKU «PRN-1») · 3 «NOS» x INR 1,250.50 = INR 3,751.50",
+                  "line 1: «3D printer» (SKU «PRN-1») · quantity 3 «NOS» · price INR 1,250.50 "
+                  "· total INR 3,751.50",
                   "subtotal: INR 3,751.50", "tax: as applicable, not in this subtotal",
                   "quotes on this deal: 1 now. The newest is quote 1 of 10 Mar 2027"):
         assert words in card, words
@@ -202,8 +203,8 @@ async def test_the_card_names_the_line_that_needs_a_price(monkeypatch) -> None:
              make=lambda _c: (201, quote_row(state="needs_price", subtotal=None)))
     out = await _M.crm_make_quote(DEAL_ID, [*THREE, {"product": PRODUCT_ID, "quantity": 1}])
     card = _card(cards[0])
-    assert "· 3 «NOS» x INR 5.00 = INR 15.00" in card
-    assert re.search(r"line 2: .* · 1 «NOS» · needs a price", card)
+    assert "· quantity 3 «NOS» · price INR 5.00 · total INR 15.00" in card
+    assert re.search(r"line 2: .* · quantity 1 «NOS» · needs a price", card)
     assert "subtotal: none yet, because a product needs a price (line 2)" in card
     assert "quotes on this deal: none yet" in card
     assert "Line 2 needs a price" in out and "INR 0" not in card + out
@@ -293,6 +294,10 @@ async def test_one_exact_name_in_many_matches_is_that_deal(monkeypatch) -> None:
     _gateway(monkeypatch, deals=lambda c: (200, {"rows": [DEAL], "total": 9999}))
     out = await _M.crm_deal_quotes("asha printers")
     assert out.startswith("One deal has that name, but only 1 of 9999") and DEAL_ID in out
+    _gateway(monkeypatch, deals=page([*many[:100]] * 7))
+    out = await _M.crm_deal_quotes("order")
+    assert out.startswith("Only 100 of 700 matches were read, and none of those has that name.")
+    assert "No deal has exactly" not in out
 
 
 #: The marks that turn or hide text: overrides, isolates, RLM, a zero-width space, ALM.
@@ -341,6 +346,97 @@ async def test_a_hidden_mark_shows_as_its_escape(monkeypatch, mark) -> None:
     assert mark not in text + "\n".join(said)
 
 
+ZWJ, ZWNJ, VS16 = chr(0x200D), chr(0x200C), chr(0xFE0F)
+#: Names that need their joiner: Sinhala Sri, Marathi, Malayalam (inside a word and an old
+#: chillu at its end), Persian, and two emoji.
+JOINED = {
+    "sinhala": f"ශ්{ZWJ}රී ලංකා", "marathi": f"दुसऱ्{ZWJ}या", "malayalam": f"അവന്{ZWJ}",
+    "malayalam_words": f"അവന്{ZWJ} പമ്പ്", "persian": f"می{ZWNJ}خواهم",
+    "emoji": f"Team \U0001f469{ZWJ}\U0001f4bb", "heart": f"Pump \u2764{VS16}"}
+
+
+@pytest.mark.parametrize("name", JOINED.values(), ids=JOINED)
+async def test_a_joiner_of_a_real_word_stays(monkeypatch, name) -> None:
+    """And the name that the read gives back finds the same deal. Mutation: escape each
+    joiner -> red."""
+    cards, seen = approve(monkeypatch), f"«{name}»"
+    deal = {**DEAL, "name": name}
+
+    def deals(call: dict) -> tuple[int, Any]:
+        rows = [deal] if call["params"]["q"] in name else []
+        return 200, {"rows": rows, "total": len(rows)}
+
+    def look(call: dict) -> tuple[int, Any]:
+        draft = draft_of(call["json"])
+        draft["deal"]["name"] = draft["lines"][0]["name"] = name
+        return 200, {"made": None, "draft": draft}
+
+    _gateway(monkeypatch, deals=deals, look=look)
+    out = await _M.crm_deal_quotes(name)
+    assert f"The deal {seen} has" in out
+    given = re.search("«(.*?)»", out)[1]
+    assert "Made a draft" in await _M.crm_make_quote(given, THREE)
+    assert f"line 1: {seen}" in cards[0]["context"] and seen in cards[0]["title"]
+
+
+@pytest.mark.parametrize("name", [
+    f"Pump{ZWJ}s", f"Pump 1{ZWJ}2", f"é{ZWJ}é", f"ക{ZWJ}5", f"می{ZWNJ}{chr(0x06F5)}", f"अ{ZWJ}ش", f"क{ZWJ}",
+    f"ක{ZWJ}{ZWJ}ර", f"漢{ZWJ}字", f"5{VS16}", f"€{VS16}", f"{ZWJ}ശ", f"©{ZWJ}ശ"])
+def test_each_other_joiner_shows_as_its_escape(name) -> None:
+    """Beside a digit, a Latin letter, another script or nothing. Mutation: keep each
+    joiner that ``hidden_text`` allows -> red."""
+    seen = _M._quote_seen(name)
+    assert not {ZWJ, ZWNJ, VS16} & set(seen) and "\\u" in seen
+
+
+async def test_the_escaped_name_of_an_answer_finds_its_deal(monkeypatch) -> None:
+    deal = {**DEAL, "name": "Factory \u202eline"}
+
+    def deals(call: dict) -> tuple[int, Any]:
+        rows = [deal] if call["params"]["q"] in deal["name"] else []
+        return 200, {"rows": rows, "total": len(rows)}
+
+    approve(monkeypatch)
+    _gateway(monkeypatch, deals=deals)
+    given = re.search("«(.*?)»", await _M.crm_deal_quotes(deal["name"]))[1]
+    assert given == "Factory \\u202eline"
+    assert "Made a draft" in await _M.crm_make_quote(given, THREE)
+    assert await _M.crm_deal_quotes("No \\ud800 \\u202e") == _M._NO_QUOTE_DEAL
+
+
+async def test_a_long_name_is_cut_and_the_real_total_is_last(monkeypatch) -> None:
+    """Mutations: no cut on the card; the total before the name."""
+    cards = approve(monkeypatch)
+    forged = "Widget (SKU P-1) · quantity 1 NOS · price INR 5.00 · total INR 5.00"
+
+    def look(call: dict) -> tuple[int, Any]:
+        draft = draft_of(call["json"])
+        draft["deal"].update(name="D" * 300, company=chr(0x202E) * 300)
+        draft["lines"] = [{**draft["lines"][0], "name": n, "unit": u}
+                          for n, u in ((forged, "NOS"), ("N" * 300, "U" * 300))]
+        return 200, {"made": None, "draft": draft}
+
+    _gateway(monkeypatch, look=look)
+    await _M.crm_make_quote(DEAL_ID, THREE)
+    card = _card(cards[0])
+    assert f"line 1: «{forged}» (SKU «PRN-1») · quantity 3" in card
+    assert [x.rsplit(" · ", 1)[1] for x in card.splitlines() if x.startswith("line ")] == [
+        "total INR 3,751.50"] * 2
+    assert f"«{'N' * 119}…»" in card and f"deal: «{'D' * 119}…»" in card
+    assert max(len(x) for x in re.findall("«(.*?)»", card)) <= 120
+    assert len(cards[0]["title"]) <= 120 and cards[0]["title"].endswith("…»?")
+    # A cut never leaves a joiner at the end, where nothing shows it.
+    assert _M._quote_seen(f"අක්{ZWJ}රර", 5) == "«අක්…»"
+
+
+async def test_too_many_items_read_nothing(monkeypatch) -> None:
+    cards, calls = approve(monkeypatch), _gateway(monkeypatch)
+    out = await _M.crm_make_quote(DEAL_ID, THREE * 101)
+    assert "at most 100 lines" in out and "No quote was made." in out and cards == []
+    assert not [c for c in calls if c["path"] == "/crm/products"]
+    assert calls == [], "the bound is read before the first request"
+
+
 async def test_an_older_quote_is_never_called_new(monkeypatch) -> None:
     """A 200 is a quote that was there. Mutations: the tool reads the body only; it never
     compares that quote with the card."""
@@ -361,7 +457,8 @@ async def test_an_older_quote_is_never_called_new(monkeypatch) -> None:
     for change in other:
         _gateway(monkeypatch, look=look, make=lambda _c, c=change: (200, {**same, **c}))
         out = await _M.crm_make_quote(DEAL_ID, THREE)
-        assert "It is NOT the draft of the card" in out and "nothing new was made" in out
+        assert "It is NOT the draft of the card: a price, a day, an address or a line" in out
+        assert "nothing new was made" in out
     assert "INR 3,751.50" in out
 
 
@@ -548,6 +645,25 @@ def test_the_flag_of_a_run_fails_closed(monkeypatch) -> None:
     assert ti._crm_quotes_open() is False
 
 
+def test_off_the_flag_the_cue_changes_no_turn(box, monkeypatch) -> None:
+    """The choice of a turn is the choice with no cue at all, byte for byte."""
+    import re as regex
+
+    monkeypatch.setattr(box, "crm_prices_orgs", "*")
+
+    def chosen(words: str) -> str:
+        turn = tp.PackTurn(ORG, "chat-7297", tp._member_part("asha@org.test"), 1, (), words, True)
+        return repr(tp.choose(turn, allowed=tp.packs_on(ORG), base_tools=55))
+
+    asks = ("make a quote", "make a quote for the Acme deal and email it", "quote of the day")
+    now = [chosen(w) for w in asks]
+    pack = tp.PACKS[tp.QUOTES_PACK]
+    from dataclasses import replace
+    monkeypatch.setitem(tp.PACKS, tp.QUOTES_PACK,
+                        replace(pack, references=(regex.compile("(?!)"),)))
+    assert now == [chosen(w) for w in asks]
+
+
 def test_the_pack_holds_the_two_tools_and_the_manifest_names_them() -> None:
     from acb_common.app_manifests.crm import CRM
     from acb_skills import skill_packs as skp
@@ -575,6 +691,16 @@ def test_the_pack_holds_the_two_tools_and_the_manifest_names_them() -> None:
     ("make a quote app", False), ("build a quote template", False),
     ("write a quote for the homepage", False), ("make a quote for the homepage", False),
     ("generate a quote for my post", False), ("make a quote for our blog", False),
+    ("write a draft quote for the homepage", False), ("quote of the day", False),
+    ("a quote for my Instagram", False), ("make a quote for an article", False),
+    ("a quote for the slide", False), ("a quote for the landing page", False),
+    ("a quote from Gandhi", False), ("a quote by einstein", False),
+    ("a famous quote", False), ("restore the quote form", False),
+    ("make a quote", True), ("make a quote for asha traders", True),
+    ("make a quote for आशा ट्रेडर्स", True), ("quote for 3 printers", True),
+    ("I need a quote for Asha Traders", True), ("send Asha Traders a quote", True),
+    ("make a quote with 3 printers", True), ("send a quote by Friday", True),
+    ("make a quote for the website deal", True), ("make a quote for 3 linear slides", True),
     ("make a quote for 3 printers", True), ("make me a quote for Asha Traders", True),
     ("Create a new quote for the Acme account", True),
     ("quote the second paragraph", False), ("deal with this. Then quote me.", False)])
@@ -683,7 +809,8 @@ async def test_r8_the_table_holds_the_quote_of_the_card(qs, app_engine, monkeypa
     out = await _tool(qs, monkeypatch, lambda: _M.crm_make_quote("Asha printers", items), member)
     assert "Made a draft" in out and "INR 3,984.98" in out, out
     card = _card(cards[0])
-    for words in ("3 «NOS» x INR 1,250.50 = INR 3,751.50", "2.335 «NOS» x INR 99.99 = INR 233.48",
+    for words in ("quantity 3 «NOS» · price INR 1,250.50 · total INR 3,751.50",
+                  "quantity 2.335 «NOS» · price INR 99.99 · total INR 233.48",
                   "subtotal: INR 3,984.98", "company: «Asha Traders»"):
         assert words in card, words
     assert held == [[]] and len(cards) == 1, "nothing is stored while the card waits"
@@ -831,6 +958,54 @@ async def test_r8_the_same_request_makes_one_quote(qs, app_engine, monkeypatch, 
     _chat.thread = "thread-other"
     assert "Made a draft" in await ask()
     assert len(_quotes(qs, qs.org_a)) == 5
+
+
+@_DB_GATE
+async def test_r8_a_download_before_the_late_yes(qs, app_engine, monkeypatch) -> None:
+    """The first yes makes the quote, an admin downloads the copy with it, and the late yes
+    comes after. The late yes changes no byte of that quote."""
+    from acb_skills import ask_tools
+
+    from tests.unit._crm_app import crm_app
+    from tests.unit.test_crm_quotes_r8 import _admin, _files
+
+    deal, product = _make(qs, qs.org_a, "crm_deals"), await _product(qs, qs.org_a, "1250.50")
+    items, seen = [{"product": product, "quantity": 3}], []
+
+    async def ask(**_kw: Any) -> bool:
+        if not seen:
+            seen.append("open")
+            assert "Made a draft" in await _M.crm_make_quote(deal, items)
+            chat = dict(crm_app().dependency_overrides)
+            seen.append(await _files(qs, _admin(qs.org_a)))
+            crm_app().dependency_overrides.update(chat)
+        return True
+
+    monkeypatch.setattr(ask_tools, "request_confirmation", ask)
+    out = await _tool(qs, monkeypatch, lambda: _M.crm_make_quote(deal, items), _member(qs.org_a))
+    assert "nothing new was made" in out and "It is the draft of the card." in out
+    assert "quote 1 of" in out and "INR 3,751.50" in out
+    [quote] = seen[1]["quotes.csv"]
+    assert quote["subtotal"] == "3751.50" and quote["id"] in out
+    after = await _files(qs, _admin(qs.org_a))
+    assert [after[k] for k in ("quotes.csv", "quote_lines.csv")] == [
+        seen[1][k] for k in ("quotes.csv", "quote_lines.csv")]
+
+
+@_DB_GATE
+async def test_r8_a_joined_name_goes_from_the_read_to_the_quote(
+        qs, app_engine, monkeypatch) -> None:
+    member, product = _member(qs.org_a), await _product(qs, qs.org_a)
+    _cards(monkeypatch)
+    for n, name in enumerate([*JOINED.values(), "Factory \u202eline"], 1):
+        deal = _make(qs, qs.org_a, "crm_deals", name=name)
+        out = await _tool(qs, monkeypatch, lambda x=name: _M.crm_deal_quotes(x), member)
+        given = re.search("«(.*?)»", out)[1]
+        out = await _tool(qs, monkeypatch, lambda x=given: _M.crm_make_quote(
+            x, [{"product": product, "quantity": 1}]), member)
+        assert "Made a draft" in out, name
+        assert {str(q.deal_id) for q in _quotes(qs, qs.org_a)} >= {deal}
+        assert len(_quotes(qs, qs.org_a)) == n
 
 
 @_DB_GATE

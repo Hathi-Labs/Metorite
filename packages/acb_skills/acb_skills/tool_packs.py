@@ -723,17 +723,29 @@ _PRICE_ACT = re.compile(
     r"\s+(?:a|the|its|our|my)\s+(?:new\s+)?prices?)\b"
 )
 
-#: "make a quote for the Acme deal", "make a quote for 3 printers", "does this deal have a
-#: quotation?". With no deal in the sentence, a verb and "quote for" need a number or a
-#: name after it, so "a quote for the homepage" and "a quote from the article" are no match.
-#: The case of the first letter tells a name. The words "quotation", "sales quote", "price
-#: quote" and "draft quote" of the pack load it alone (``Pack.words``).
+#: "make a quote for the Acme deal", "I need a quote for Asha Traders", "send Asha Traders a
+#: quote", "which quotes are on this deal?". It matches wide, one sentence at a time, and it
+#: refuses the known words of a quote that is a saying: "a quote for the homepage", "a quote
+#: from Gandhi", "quote of the day". An extra load costs tokens, and a miss costs the answer.
+_QUOTE_NO_PLACE = (
+    r"(?:home\s?page|web\s?sites?|web\s?pages?|pages?|posts?|blogs?|articles?|slides?|decks?"
+    r"|presentations?|speech(?:es)?|newsletters?|posters?|banners?|captions?|books?|essays?"
+    r"|insta(?:gram)?|linkedin|facebook|twitter|tweets?|social\s+media|whatsapp\s+status)"
+)
+_QUOTE_NO_AUTHOR = r"(?:gandhi|einstein|shakespeare|churchill|buddha|rumi|tagore|kalam|mandela)"
 _QUOTE_ACT = re.compile(
-    r"(?i)\b(?:(?:make|create|prepare|draft|generate|raise)\s+"
-    r"(?:(?:me|us|him|her|them)\s+)?(?:(?:a|an|the|another|one|new|draft|price|sales)\s+){1,3}"
-    r"(?:quotes?|quotations?)\s+for\s+(?:the\s+)?(?:[0-9]|(?-i:[A-Z]))"
-    r"|deals?\b[^.?!\n]{0,60}\b(?:quotes?|quotations?)\b"
-    r"|(?:quotes?|quotations?)\s+(?:(?:is|are)\s+)?(?:for|on|of|to)\b[^.?!\n]{0,60}\bdeals?\b)"
+    r"(?i)(?:^|[.?!\n])(?=[^.?!\n]*\b(?:"
+    r"(?:a|an|the|another|one|new|draft|price|sales|this|that|our|my|any|no|which|all|each|every"
+    r"|last|latest|newest|updated|revised|formal|make|create|prepare|raise|generate|send|need"
+    r"|show|list|get|me|[0-9]+)\s+quotes?|quotes?\s+(?:for|on|of|to|with)|quotations?"
+    r"|deals?\b[^.?!\n]{0,60}\bquotes?)\b)"
+    r"(?![^.?!\n]*\b(?:"
+    r"quot(?:e|ation)s?\s+(?:of\s+the\s+(?:day|week|month)|about|marks?|cards?|apps?|builders?|forms?"
+    r"|templates?|trackers?|images?|blocks?"
+    r"|(?:from|by)\s+(?!(?:mon|tues|wednes|thurs|fri|satur|sun)day)(?:(?-i:[A-Z])|" + _QUOTE_NO_AUTHOR + r"\b))"
+    r"|(?:famous|funny|inspiring|inspirational|motivational|" + _QUOTE_NO_PLACE + "|" + _QUOTE_NO_AUTHOR
+    + r")\s+quot(?:e|ation)s?"
+    r"|(?:for|from|in|on|to|of)\s+(?:[a-z']+\s+){0,2}" + _QUOTE_NO_PLACE + r"(?!\s+(?:deals?|projects?)))\b)"
 )
 
 #: "publish the changes of the contact form", "update the live form".
@@ -3890,8 +3902,8 @@ PACKS: dict[str, Pack] = {
         when="Load to see if a deal has a quote, or to make a draft quote for one.",
         rules=_CRM_QUOTES_RULES,
         references=(_QUOTE_ACT,),
-        words=("sales quote", "sales quotes", "price quote", "price quotes", "quotation",
-               "quotations", "draft quote", "draft quotes"),
+        # Only words that no saying uses. :data:`_QUOTE_ACT` holds the wide cue.
+        words=("sales quotation", "sales quotations", "price quotation", "price quotations"),
         delegation_refusal=_CRM_DELEGATION_REFUSED,
         quiet_on=("studio",),
         handoff_swap=(_CRM_NO_AGENT_LINE, _CRM_NO_AGENT_LINE),

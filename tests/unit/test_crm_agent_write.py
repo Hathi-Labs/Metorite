@@ -2022,4 +2022,4 @@ _CARD_MUST_NAME["crm_change_price"] = "«1300.00» → «1350»"
 _WRITE_TOOLS += ["crm_make_quote"]
 _CALLS["crm_make_quote"] = lambda: _M.crm_make_quote(
     _QUOTE_DEAL, [{"product": "PRN-1", "quantity": "3"}])
-_CARD_MUST_NAME["crm_make_quote"] = "x INR 1,250.50 = INR 3,751.50"
+_CARD_MUST_NAME["crm_make_quote"] = "price INR 1,250.50 · total INR 3,751.50"
