@@ -760,7 +760,7 @@ def test_read_a_stream_of_the_old_raw_shape_is_read_by_no_org(fake_redis):  # no
 def test_read_the_streams_of_two_orgs_never_mix(fake_redis):  # noqa: F811
     """Two orgs that use one thread id (design G lets them, one after the
     other) each read their own stream and their own head, never the
-    other's. The mark of task 4838 is not needed for it."""
+    other's."""
 
     async def _go():
         await _ended_stream(fake_redis, _ORG_A)
@@ -792,22 +792,6 @@ def test_read_an_unreadable_redis_is_unknown(monkeypatch):
     assert _read_verdict(_ORG_A) == run_liveness.RUN_UNKNOWN
 
 
-def test_read_reads_no_mark(fake_redis, monkeypatch):  # noqa: F811
-    """Row B4 (slice 2b-2b): the read check reads no org mark. A mark read
-    that would fail changes nothing. Red when the mark read comes back."""
-    asyncio.run(_ended_stream(fake_redis))
-    marks: list[str] = []
-
-    async def _boom(*_a, **_kw):
-        marks.append("read")
-        raise ConnectionError("redis down")
-
-    monkeypatch.setattr(stream_relay, "stream_marked_by", _boom)
-    assert _read_verdict(_ORG_A) == run_liveness.RUN_OWN
-    assert _read_verdict(_ORG_B) == run_liveness.RUN_IDLE
-    assert marks == []
-
-
 def test_a_stream_head_fault_is_unknown(fake_redis, monkeypatch):  # noqa: F811
     """Row 3 of the audit §5b: a fault on the head read answers
     ``unknown``."""
@@ -824,18 +808,10 @@ def test_a_live_run_with_no_entry_yet_is_own_with_no_head(fake_redis):  # noqa: 
     assert _read_check(_ORG_A) == (run_liveness.RUN_OWN, None)
 
 
-def test_the_mark_key_carries_the_tenant(fake_redis):  # noqa: F811
-    """The mark writes stay until slice 2b-3 (task 4924)."""
-    asyncio.run(_ended_stream(fake_redis))
-    assert asyncio.run(stream_relay.mark_stream_org(_TID, _ORG_A)) is not None
-    marks = [k for k in fake_redis.store if ":runstream:" in k]
-    assert marks == [f"cc:{_ORG_A}:runstream:{_TID}"], marks
-
-
-def test_an_ended_run_marks_its_stream_with_its_org(fake_redis):  # noqa: F811
-    """The drain task of ``start_detached`` still writes the mark (slice
-    2b-3 deletes it). Its org reads the stream after the run, and org B
-    reads nothing."""
+def test_only_the_org_of_an_ended_run_reads_its_stream(fake_redis):  # noqa: F811
+    """A whole run of ``start_detached``. Its org reads the stream after the
+    run, and org B reads nothing. The run writes no org mark
+    (slice 2b-3, task 4924)."""
 
     async def _gen():
         yield 'data: {"type": "RUN_STARTED", "runId": "r1"}\n\n'
@@ -851,7 +827,7 @@ def test_an_ended_run_marks_its_stream_with_its_org(fake_redis):  # noqa: F811
     asyncio.run(_go())
     assert _read_verdict(_ORG_A) == run_liveness.RUN_OWN
     assert _read_verdict(_ORG_B) == run_liveness.RUN_IDLE
-    assert _mark_of(fake_redis, _ORG_A) is not None
+    assert _marks(fake_redis) == []
 
 
 def _read_guard(room, org, monkeypatch, verdict, head=None):
@@ -907,25 +883,13 @@ def test_the_reconnect_route_calls_the_read_guard():
 
 
 # ---------------------------------------------------------------------------
-# Task 4838, review P2: a late drain never marks the next run's stream
+# Task 4838, review P2: a run that another run resets, and a dead run
 # ---------------------------------------------------------------------------
 
-def _mark_of(r, org: str):
-    return r.store.get(f"cc:{org}:runstream:{_TID}")
-
-
-def test_a_mark_names_only_the_head_it_was_given(fake_redis):  # noqa: F811
-    async def _go():
-        await stream_relay.push_event(_TID, {"type": "RUN_STARTED"}, organization_id=_ORG_A)
-        head = await stream_relay.stream_head_ms(_TID, organization_id=_ORG_A)
-        missed = await stream_relay.mark_stream_org(_TID, _ORG_A, only_head=head + 1)
-        hit = await stream_relay.mark_stream_org(_TID, _ORG_A, only_head=head)
-        return head, missed, hit
-
-    head, missed, hit = asyncio.run(_go())
-    assert missed is None
-    assert hit == head
-    assert _mark_of(fake_redis, _ORG_A) == str(head)
+def _marks(r) -> list[str]:
+    """The org marks of task 4838. Slice 2b-3 (task 4924) deleted the writer,
+    so a run leaves none."""
+    return [k for k in r.store if ":runstream:" in k]
 
 
 async def _reset_by_another_run(r) -> int:
@@ -936,16 +900,17 @@ async def _reset_by_another_run(r) -> int:
     return await stream_relay.stream_head_ms(_TID, organization_id=_ORG_A)
 
 
-def test_a_drain_that_outlives_a_reset_keeps_its_first_head(fake_redis):  # noqa: F811
-    """Another process resets the stream while this drain runs (the drain is
-    still the task of the thread here). Its end mark must not name the new
-    head. Since slice 2b-2b the reset is a run of the SAME org (only org A
-    writes ``cc:<A>:stream``), so org A reads the stream with no mark."""
+def test_a_drain_that_outlives_a_reset_leaves_the_next_run_readable(fake_redis):  # noqa: F811
+    """Another run of the same org takes the thread and resets the stream
+    while this drain still runs. The end of the old drain changes nothing for
+    the reader: org A reads the stream of the next run, at its head, and org B
+    reads nothing."""
     seen: dict = {}
 
     async def _gen():
         yield 'data: {"type": "RUN_STARTED", "runId": "r1"}\n\n'
         seen["first"] = await stream_relay.stream_head_ms(_TID, organization_id=_ORG_A)
+        stream_relay._RUN_TOKENS[_TID] = object()
         seen["next"] = await _reset_by_another_run(fake_redis)
 
     async def _go():
@@ -957,37 +922,13 @@ def test_a_drain_that_outlives_a_reset_keeps_its_first_head(fake_redis):  # noqa
 
     asyncio.run(_go())
     assert seen["first"] != seen["next"]
-    assert _mark_of(fake_redis, _ORG_A) == str(seen["first"])
-    assert _read_verdict(_ORG_A) == run_liveness.RUN_OWN
+    assert _read_check(_ORG_A) == (run_liveness.RUN_OWN, seen["next"])
+    assert _read_check(_ORG_B) == (run_liveness.RUN_IDLE, None)
 
 
-def test_a_drain_that_lost_its_thread_writes_no_end_mark(fake_redis):  # noqa: F811
-    """A new run of this process took the thread (the canceller's 2 s wait
-    ran out). The old drain's finally writes no mark at all."""
-
-    async def _gen():
-        yield 'data: {"type": "RUN_STARTED", "runId": "r1"}\n\n'
-        # The drain marked the head at its first line. Drop that mark, so
-        # only a finally mark could write one.
-        fake_redis.store.pop(f"cc:{_ORG_A}:runstream:{_TID}", None)
-        await _reset_by_another_run(fake_redis)
-        stream_relay._DETACHED_TASKS[_TID] = object()
-
-    async def _go():
-        task = await stream_relay.start_detached(
-            _TID, _gen(), tee=True, actor="alice@a.test", source="workflow",
-            organization_id=_ORG_A, record={"runId": "r1"},
-        )
-        await asyncio.wait_for(task, timeout=5)
-
-    asyncio.run(_go())
-    assert _mark_of(fake_redis, _ORG_A) is None
-    assert _read_verdict(_ORG_A) == run_liveness.RUN_OWN, "a mark is not needed"
-
-
-def test_a_recovered_dead_run_marks_its_stream(fake_redis, monkeypatch):  # noqa: F811
-    """``interrupt_run`` closes a run whose process died before its drain
-    could mark the end. It marks the stream with the org of the record."""
+def test_only_the_org_of_a_recovered_dead_run_reads_its_stream(fake_redis, monkeypatch):  # noqa: F811
+    """``interrupt_run`` closes a run whose process died. The org of the
+    record reads the stream, org B reads nothing, and no org mark is left."""
     monkeypatch.setattr(run_liveness, "_LOCAL_RUNS", set())
 
     async def _go():
@@ -998,7 +939,7 @@ def test_a_recovered_dead_run_marks_its_stream(fake_redis, monkeypatch):  # noqa
     asyncio.run(_go())
     assert _read_verdict(_ORG_A) == run_liveness.RUN_OWN
     assert _read_verdict(_ORG_B) == run_liveness.RUN_IDLE
-    assert _mark_of(fake_redis, _ORG_A) is not None
+    assert _marks(fake_redis) == []
 
 
 def test_the_replay_binding_tells_a_trim_from_a_reset(fake_redis):  # noqa: F811
@@ -1073,10 +1014,9 @@ def test_an_own_check_reads_the_callers_stream_after_a_takeover(fake_redis, monk
     assert runs == ["r1"], "org A's read holds an event of org B"
 
 
-def test_an_own_check_of_a_run_that_ended_needs_no_mark(fake_redis, monkeypatch):  # noqa: F811
+def test_an_own_check_of_a_run_that_ended_still_answers_own(fake_redis, monkeypatch):  # noqa: F811
     """The run of org A ends between the verdict and the head read. The
-    stream is A's own, so the check still answers own with its head, with
-    no mark."""
+    stream is A's own, so the check still answers own with its head."""
 
     async def _go():
         await _live(fake_redis, record={"org": _ORG_A, "runId": "r1"})
@@ -1110,33 +1050,6 @@ def test_a_binding_never_takes_a_first_head_of_another_org(fake_redis):  # noqa:
         return await b.holds(), b.stopped
 
     assert asyncio.run(_go()) == (False, True)
-
-
-def test_a_drain_with_no_head_that_lost_its_thread_writes_no_mark(fake_redis):  # noqa: F811
-    """The run token check of ``_StreamOrgMark``. The drain had no entry at
-    its first tick, so it holds no head, and ``only_head`` cannot refuse.
-    Then a new start takes the thread, and the next run writes its head. The
-    old drain must write no mark at all."""
-
-    async def _gen():
-        # tee=False and no push: the first tick finds no head.
-        yield 'data: {"type": "RUN_STARTED", "runId": "r1"}\n\n'
-        # A new start holds the thread (it sets its token before it cancels
-        # this run), and its run writes the first entry of the new stream.
-        stream_relay._RUN_TOKENS[_TID] = object()
-        await stream_relay.push_event(_TID, {"type": "RUN_STARTED", "runId": "next"}, organization_id=_ORG_A)
-        yield 'data: {"type": "TEXT_MESSAGE_CONTENT", "delta": "x"}\n\n'
-
-    async def _go():
-        task = await stream_relay.start_detached(
-            _TID, _gen(), tee=False, actor="alice@a.test", source="workflow",
-            organization_id=_ORG_A, record={"runId": "r1"},
-        )
-        await asyncio.wait_for(task, timeout=5)
-
-    asyncio.run(_go())
-    assert _mark_of(fake_redis, _ORG_A) is None
-    assert _read_verdict(_ORG_A) == run_liveness.RUN_OWN, "a mark is not needed"
 
 
 def test_a_start_takes_the_thread_before_it_cancels_the_run_before_it(fake_redis):  # noqa: F811

@@ -56,6 +56,7 @@ export default function GroupPane({
   isMobile,
   messageId,
   view,
+  filesOn,
   onAct,
   onGone,
 }: {
@@ -67,6 +68,8 @@ export default function GroupPane({
   messageId: string | null;
   /** The tab of the address. */
   view: GroupView;
+  /** An admin, where Metorite keeps the photos and the files. */
+  filesOn: boolean;
   /** An act of the menu, or undefined for a person who is no admin. */
   onAct?: (act: GroupAct) => void;
   onGone: () => void;
@@ -260,6 +263,7 @@ export default function GroupPane({
                 loader={loader}
                 first={firstFiles}
                 shown={inFiles && !showResults}
+                filesOn={filesOn}
                 hrefOf={(id) => groupHref(chat.id, id)}
                 onPick={openItem}
                 onGone={onGone}

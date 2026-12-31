@@ -19,7 +19,7 @@ and for a chat with no card (:func:`card_text`) ends with the two hashes. They b
 text to the exact draft, so a late approval of one card never fits another draft.
 
 **Linear work.** A member writes the files, so each pass over them is linear: a hostile
-file of 256 KiB costs a fraction of a second, and it stops no other tenant.
+file of 5 MiB costs a few seconds in a thread, and it stops no other tenant.
 
 Pure. No I/O, and it never raises on a value of another shape. The TypeScript twin of
 the READER is ``src/lib/studio/publishCard.ts``. Fence:
@@ -401,8 +401,8 @@ def libraries_of(files: Mapping[str, str]) -> set[str]:
         if not path.endswith(_SOURCE_ENDINGS):
             continue
         for source in (text, _no_comments(text)):
-            for m in re.finditer(_IMPORT, source):
-                spec = _plain(m.group(1) or m.group(2) or m.group(3))
+            for raw in {m.group(1) or m.group(2) or m.group(3) for m in re.finditer(_IMPORT, source)}:
+                spec = _plain(raw)
                 if spec and spec not in _RUNTIME_IMPORTS and not spec.startswith((".", "/", "data:", "http")):
                     found.add(spec)
     return found

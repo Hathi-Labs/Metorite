@@ -186,16 +186,18 @@ def _app(users: dict[str, Any]) -> Any:
 
 
 @contextlib.asynccontextmanager
-async def session(p: Any):
+async def session(p: Any, *, as_owner: bool = False):
     """One engine scope and one ASGI client for a whole test, so two requests
-    may run at once."""
+    may run at once. With *as_owner* the role bypasses RLS, so only the text of
+    each statement keeps another org out."""
     from acb_common.db import clear_tenant, release_tenant
 
     users: dict[str, Any] = {}
     scope = clear_tenant()
     try:
         async with (
-            tenant_engine_scope(p.app_url.render_as_string(hide_password=False)),
+            tenant_engine_scope((p.admin_engine.url if as_owner else p.app_url)
+                                .render_as_string(hide_password=False)),
             httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=_app(users)), base_url="http://today.test",
             ) as client,

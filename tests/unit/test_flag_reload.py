@@ -371,6 +371,7 @@ _READERS = {
     "FORGE_FIX_ORGS": ("gateway.routes.projects.forge_checks", "forge_fix_allowed"),
     "FORGE_ORGS": ("gateway.routes.projects.forge_checks", "forge_allowed"),
     "FORGE_PLACES_ORGS": ("gateway.routes.projects.forge_checks", "places_allowed"),
+    "FORGE_READY_ORGS": ("gateway.routes.projects.forge_checks", "forge_ready_allowed"),
     "GITHUB_WRITEBACK_ORGS": ("gateway.github_writeback", "writeback_org_listed"),
     "GRAPH_CONNECTION_ORGS": ("gateway.kb_entities.graph_connections", "connection_allowed"),
     "GRAPH_KEYS_ORGS": ("gateway.kb_entities.graph", "keys_allowed"),
@@ -393,6 +394,7 @@ _READERS = {
     "PERM_READ_GRANT_ORGS": ("acb_skills.permission_policy", "read_grant_on"),
     "PLAIN_FLOW_ORGS": ("gateway.routes.projects.flags", "plain_flow_allowed"),
     "PROJECTS_GOALS_ORGS": ("gateway.routes.projects.core", "goals_allowed"),
+    "PROJECTS_PLAN_VIEW_ORGS": ("gateway.routes.projects.flags", "plan_view_allowed"),
     "PROJECT_MEMBERS_ORGS": ("gateway.routes.projects.flags", "project_members_allowed"),
     "PUBLIC_DOOR_ORGS": ("gateway.public_door", "door_allowed"),
     "REACH_LINK_ORGS": ("gateway.reach.flags", "links_allowed"),
@@ -487,6 +489,7 @@ _NEEDS = {
     "CRM_RULE_FIELDS_ORGS": (
         "CRM_ANSWER_FIRST_ORGS", "CRM_CATALOGUE_ORGS", "CRM_QUESTIONS_ORGS",
     ),
+    "FORGE_READY_ORGS": ("FORGE_ORGS",),
     "MAPS_PLACE_ORGS": ("MAPS_ORGS",),
     "STUDIO_SEARCH_DEFAULT_ORGS": ("STUDIO_FIELD_SENSITIVITY_ORGS", "STUDIO_SEARCH_ORGS"),
     "STUDIO_SEARCH_MEANING_ORGS": ("STUDIO_FIELD_SENSITIVITY_ORGS", "STUDIO_ORGS", "STUDIO_SEARCH_ORGS"),

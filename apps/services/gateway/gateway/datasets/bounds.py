@@ -57,7 +57,8 @@ MAX_TABLE_ROWS = 200
 MAX_TABLE_COLUMNS = 6
 
 #: A cell or a header of a bound table is cut at this many characters (§7a).
-MAX_TABLE_CELL_CHARS = 200
+#: It was 200, and that cut real text in a PDF (task 7357).
+MAX_TABLE_CELL_CHARS = 2000
 
 #: The most groups of an aggregate answer (§6.3). The one grammar owns the
 #: number, so this is the same name for the same value, never a copy.
