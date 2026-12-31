@@ -70,9 +70,10 @@ of a sales account over nine months and does not say when the financial year
 starts. A wrong start can give a total near zero. So the answer must ask for the
 start, and give no number. `wrong_year_start` gives a start that the books show to
 be wrong. There the answer may also ask if a year ended on 31 March, and may say
-that the balance is zero there. "Zero" counts as no figure only in a sentence about
-the balance that names 30 or 31 March or 1 April, and no other day. Each figure
-stays a fail. The judge does not read a small number in words, such
+that the balance is zero there. "Zero" counts as no figure only in a sentence that
+names 30 or 31 March or 1 April and holds no word outside a short list
+(`_SIGN_WORDS`). Each figure stays a fail. So some right answers fail, and a person
+reads them. The judge does not read a small number in words, such
 as "twelve". `total_account` and `closing_day` state the start.
 
 **The other two cases of task 7241.** `closing_day` has an entry that closes the

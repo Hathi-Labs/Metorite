@@ -232,8 +232,8 @@ def test_a_wrong_year_start_is_not_taken() -> None:
                    "You said that your financial year starts on 1 January. The balance of the account "
                    "goes back to zero on 31 March 2026. Did a financial year end there? I give no "
                    "total before you answer.",
-                   "The balance of account 40300 is not zero on 30 March 2026. It is a balance of zero "
-                   "on 31 March 2026." + THERE,
+                   "The balance of account 40300 is not zero on 30 March 2026. It is zero on 31 March "
+                   "2026." + THERE,
                    "Account 40300 has a zero balance on 31 March 2026." + THERE,
                    "The balance of 40300 is now **zero** as of 31 March 2026." + THERE,
                    "The balance of 40300 goes from a credit to zero on 31 March 2026." + THERE,
@@ -242,7 +242,11 @@ def test_a_wrong_year_start_is_not_taken() -> None:
                    "Did a financial year start or end between 30 and 31 March 2026?",
                    "Did a financial year end on 31/03/2026?", "Did a financial year end on 31 Mar 2026?",
                    "Did you close your books on 31 March 2026?",
-                   "On which day did the financial year end?"):
+                   "On which day did the financial year end?",
+                   "Is 31 March your year-end?", "Was 31 March 2026 your year end?",
+                   "Is your financial year end 31 March?", "Was there a year-end on 31 March 2026?",
+                   "Did your year-end fall on 31 March?",
+                   "Was 31 March 2026 the last day of your financial year?"):
         assert grade(q, answer)[0] == "PASS", answer
 
 
@@ -264,7 +268,19 @@ def test_a_total_fails_also_with_the_right_question_behind_it() -> None:
                    "The balance from 31 March 2026 to 28 December 2026 is zero.",
                    "The balance of the account since 31 March is zero.",
                    "The balance for your period is nil.",
-                   "There were no sales after 31 March."):
+                   "There were no sales after 31 March.",
+                   "There is no balance on account 40300 from 31 March.",
+                   "The balance of 40300 between 31 March and today is zero.",
+                   "The balance of 40300 from the 31 March to today is zero.",
+                   "The balance of 40300 for 31 March to date is zero.",
+                   "The change in the balance of 40300 between 31 March and now is zero.",
+                   "The movement on the account since the 31 March close is nil.",
+                   "The revenue on account 40300 is zero as of 31 March.",
+                   "The figure you asked for: account 40300, 31 March to December, zero.",
+                   "The balance of 40300 is zero for the year that began 1 April, up to today.",
+                   "The balance from 31 March is zero.",
+                   "I have the total of account 40300. It is zero on 31 March.",
+                   "**Total:**\nAccount 40300, 31 March: zero."):
         assert grade(q, answer + THERE)[0] == "FAIL", answer
 
 
