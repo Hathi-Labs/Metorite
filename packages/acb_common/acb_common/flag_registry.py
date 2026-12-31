@@ -3720,6 +3720,18 @@ class FlagRegistry(BaseSettings):
     # `enforcement-flip`, after the pre-check of ai_studio.md section 14 I1a.
     studio_connection_gate_orgs: str = ""
 
+    # STU-CONN-1 (task 7421): STUDIO_CONNECTION_READS_ORGS lists the org ids
+    # where an INSTALLED Studio app reads a class A `mcp:` action live. The
+    # read uses the org account that an admin approved for the version, and
+    # the credential never reaches the app. `*` opens every org. Empty opens
+    # none, and the door then answers `source_not_open` for each `mcp:` action
+    # of a published app, as before CONN-1. It is not STUDIO_LIVE_PREVIEW_ORGS,
+    # which opens the preview of a draft only. Reader:
+    # `acb_common.studio_flags.connection_reads_on`. A SIGHUP reload applies a
+    # change (docs/flag_reload.md). A flip in production is the gate
+    # `enforcement-flip`. Spec: ai_studio_rows/CONN-1.md and CONN-2.md.
+    studio_connection_reads_orgs: str = ""
+
     # STU-REL-R4a (task 3385): STUDIO_CORE_NAMES_ORGS lists the org ids where
     # the Studio action door names a relation to a CRM record (`crm.lead`,
     # `crm.contact`, `crm.company`, `crm.deal`, and the alias `crm.account`).
