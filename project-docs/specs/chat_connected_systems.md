@@ -499,6 +499,28 @@ then call it". The chat needs that recipe.
   - ⚠️ The gate never takes that status for a write. The calls of one step
     share the client, so the 429 can belong to another call. MAF also sends a
     lost call one more time after a reconnect.
+- **The pace of the calls** (task 7193, behind `MCP_CALL_PACE_ORGS`). One 429
+  ends the whole session of the MCP SDK, so each other call of the turn is lost
+  too, after 30 seconds. With the flag on, `orchestrator/_mcp_busy.py` reads
+  the 429 before the SDK does.
+  - At most 4 calls of a run go to one server at the same time. A server that
+    answered 429 gets one call at a time, with 1 second between two requests.
+    The process remembers such a server for 10 minutes.
+  - A read that gets a 429 waits and goes again. It obeys `Retry-After`. The
+    cap is 4 requests in 24 seconds, and 60 seconds of waits in a run.
+  - A write goes out one time. After a 429 its text says that it may have been
+    done. A read is a tool that `_call_only_reads` shows as a read, so a tool
+    with no hint and no read-only key counts as a write.
+  - A call of a generic tool (`call_operation`) counts as a write too. When the
+    gate classed its operation as a read (`mcp_op_class`), it counts as a read.
+    The gate asks for that class only after an untrusted answer. The
+    `describe_operation` call of the gate takes no place in the limit.
+  - A call waits for a busy server before it starts. A write that must wait more
+    than 4 seconds after its start does not go out, and its text says so. So a
+    write has at least 26 of its 30 seconds.
+  - When the tries end, that one call gets the `busy` text. The session and the
+    other calls of the turn live on.
+  - A `link` row has no pace. The fence is `tests/unit/test_mcp_call_pace.py`.
 - **A write with no answer may have been done** (task 6024). A timeout, a lost
   session or a failed reconnect of a write gives the text "It may have been
   done. Check before you do it again." It never offers the write again. A
@@ -899,10 +921,11 @@ measures that.
 | `CONNECTED_SYSTEMS_ORGS` | The block of §3.2, its reasons line (§3.6) and the server's instructions in it (§3.5) | empty | `enforcement-flip`, after the owner's preview |
 | `CONNECTOR_ANSWER_RULES_ORGS` | The two texts of §3.9 in the block. It needs `CONNECTED_SYSTEMS_ORGS` | empty | `enforcement-flip` |
 | `MCP_MAIL_PRECEDENCE_ORGS` | The rule of §3.4 | empty | OWNER-GATE: it moves a security rule's precedence. The flip waits for task 3604 (§3.4) |
+| `MCP_CALL_PACE_ORGS` | The pace of the calls of §3.5 (task 7193) | empty | `enforcement-flip` |
 | `MCP_CONNECT_RETRY_ORGS` | The connect at the same time and the one retry of §3.6 (CSY-11) | empty | `enforcement-flip` |
 | `MCP_SERVER_HEALTH_ORGS` | The health, the breaker and the bell row of §3.6, and the health line of §3.7 (CSY-12) | empty | `enforcement-flip`, after the owner sees the captures |
 
-All five are `*_ORGS` flags, so they reload with no restart
+All six are `*_ORGS` flags, so they reload with no restart
 (`docs/flag_reload.md`). Each one has its paragraph at its sorted place in
 that file. `tests/fences.json` lists test files, not flags. The fence file of
 a slice goes there, at its sorted place. The call line
@@ -915,7 +938,8 @@ model, so they ship with no flag.
   Shaurrya's admin, on a live org. An agent never ticks it.
 - **Each flag on a live org.** `CONNECTED_SYSTEMS_ORGS` after the owner sees
   the preview. `MCP_MAIL_PRECEDENCE_ORGS` only by the owner.
-  `MCP_CONNECT_RETRY_ORGS` under the `enforcement-flip` grant.
+  `MCP_CALL_PACE_ORGS` and `MCP_CONNECT_RETRY_ORGS` under the
+  `enforcement-flip` grant.
   `MCP_SERVER_HEALTH_ORGS` under the `enforcement-flip` grant, after the
   owner sees the captures of the row.
 - **A live eval run** past USD 0.50 needs its own owner OK and cap. Wait for
