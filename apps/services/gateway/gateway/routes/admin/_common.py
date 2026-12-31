@@ -660,6 +660,28 @@ _PROVISION_MEMBER_SQL = """
 """
 
 
+#: The INSERT of a join by the mail domain (SGN-4c). It writes a NEW row or
+#: nothing at all. The upsert above rewrites a row that exists, and
+#: ``provision_member`` then replaces its roles. An admin invite that lands
+#: between the check and the write would so lose its role. Here the admin wins,
+#: and the row of the admin stays as it is. The unique index holds each address
+#: once over ALL companies, so a row in another company stops it too.
+#:
+#: The status is a literal. A join never writes ``active``: the landing makes the
+#: person active, after the Console gave a seat.
+_JOIN_MEMBER_SQL = """
+    INSERT INTO app_user (email, display_name, organization_id,
+                          status, invited_by, invited_at, joined_by)
+    VALUES (:email, :name, CAST(:org AS uuid), 'invited', NULL, now(), :joined_by)
+    ON CONFLICT (lower(email)) DO NOTHING
+    RETURNING id
+"""
+
+
+class AddressHeld(Exception):
+    """A join by domain found a row for the address, so it wrote nothing (SGN-4c)."""
+
+
 #: ⚠️ **The ONE statement in this package that deliberately crosses the tenant
 #: boundary**, and it exists because the database's uniqueness and this
 #: package's matching disagree about what "the same address" means.
@@ -719,6 +741,7 @@ async def provision_member(
     roles: list[str],
     admin: UserContext,
     status: str,
+    joined_by: str | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Create-or-update the ``app_user`` row and set its roles. THE one path.
 
@@ -752,7 +775,14 @@ async def provision_member(
     :func:`resolve_assignable_roles` (which roles exist to grant),
     :func:`find_member` (whose row is being replaced), and the upsert's own
     ``WHERE`` fence (whose row may be written at all).
+
+    ``joined_by`` is for a join by the mail domain only (SGN-4c). No admin acts
+    there, so the row must be NEW: any row of the address raises
+    :class:`AddressHeld` and changes nothing. Such a join is always ``invited``
+    with the one role ``member``, and another request for it is a defect.
     """
+    if joined_by is not None and (status != "invited" or roles != ["member"]):
+        raise ValueError("a join by domain writes an invited member, and nothing else")
     email = (email or "").strip().lower()
     if "@" not in email or len(email) > 254:
         raise HTTPException(status_code=400, detail="A valid email is required.")
@@ -787,6 +817,8 @@ async def provision_member(
     # taken away, so provisioning is not blocked in an org that has no owner
     # yet (the bootstrap state, where nothing is being lost).
     existing = await find_member(db, org_id, email)
+    if joined_by is not None and existing is not None:
+        raise AddressHeld
     if (
         existing is not None
         and "owner" not in {slug for _rid, slug in role_ids}
@@ -807,16 +839,25 @@ async def provision_member(
     # statement and the caller's transaction stays usable.
     try:
         async with db.begin_nested():
-            await db.execute(
-                text(_PROVISION_MEMBER_SQL),
-                {
-                    "email": stored_email,
-                    "name": display_name or "",
-                    "org": org_id,
-                    "by": admin.email,
-                    "status": status,
-                },
-            )
+            if joined_by is not None:
+                written = await db.execute(
+                    text(_JOIN_MEMBER_SQL),
+                    {"email": email, "name": display_name or "", "org": org_id,
+                     "joined_by": joined_by},
+                )
+                if written.first() is None:
+                    raise AddressHeld
+            else:
+                await db.execute(
+                    text(_PROVISION_MEMBER_SQL),
+                    {
+                        "email": stored_email,
+                        "name": display_name or "",
+                        "org": org_id,
+                        "by": admin.email,
+                        "status": status,
+                    },
+                )
     except DBAPIError as exc:
         if not _is_hidden_conflict(exc):
             raise
@@ -1112,7 +1153,8 @@ async def _assert_group_channel_gate(
             status_code=409,
             detail=(
                 f"The team channel {named} binds the team '{slug}'. "
-                "Remove the policy of that channel first."
+                "Remove the policy of that channel first. In a linked WhatsApp "
+                "group, turn off Mira's answers."
             ),
         )
     if not admin.has_permission("admin:access:manage"):

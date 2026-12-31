@@ -208,13 +208,14 @@ class TestTheRestartGapFitsTheHolds:
             if ln.strip() and not ln.lstrip().startswith("#")
         ]
         start = code.index("start=$(now_ms)")
-        park = next(i for i, ln in enumerate(code) if "call POST" in ln)
+        park = next(i for i, ln in enumerate(code) if 'call POST "$park_url"' in ln)
         first_count = next(i for i, ln in enumerate(code) if ln == 'runs="$(runs_now)"')
         assert start < park < first_count
-        assert sum("call POST" in ln for ln in code) == 1, "one park call only"
+        assert sum("call POST" in ln for ln in code) == 2, "one park call and one last call"
         assert pending_ask.STOP_PARK_SECONDS < _script_park_s() < _script_wait_s()
         (timeout,) = _unit()["TimeoutStopSec"]
-        assert int(timeout) >= _script_wait_s() + 1 + 2 + 5
+        # Plus the 3 s of the last call.
+        assert int(timeout) >= _script_wait_s() + 1 + 2 + 3 + 5
 
     def test_the_apply_installs_the_unit_before_it_restarts_the_gateway(self) -> None:
         apply = (ROOT / "scripts/vps_apply.sh").read_text(encoding="utf-8")
@@ -447,6 +448,28 @@ class TestTheDrainScript:
         assert out.returncode == 0 and took < 10
         assert "stopped answering" in out.stdout
 
+    def test_the_last_call_says_that_the_stop_comes(self) -> None:
+        """Task 7069. Also at the bound, which is when a stop cuts an answer."""
+        for answers, wait_s in ([_runs(1)], 1), ([_runs(0)], 5), ([_runs(3), (500, "{}")], 30):
+            fake = _Counts(answers)
+            try:
+                out, _ = _run_script(fake.url, wait_s=wait_s)
+            finally:
+                fake.close()
+            assert out.returncode == 0
+            assert fake.order[-1] == "POST"
+            assert fake.park_paths == ["/internal/drain/park", "/internal/drain/cut"]
+
+    def test_the_cut_word_makes_only_the_last_call(self) -> None:
+        """`release.sh` sends it before it stops the front ends."""
+        fake = _Counts([_runs(5)])
+        try:
+            subprocess.run([BASH, str(SCRIPT), "cut"], check=True, timeout=20, env={
+                **os.environ, "GATEWAY_DRAIN_URL": fake.url, "GATEWAY_INTERNAL_TOKEN": "tok-123"})
+        finally:
+            fake.close()
+        assert (fake.order, fake.park_paths) == (["POST"], ["/internal/drain/cut"])
+
     # ── RESUME-5: the park before the first count ───────────────────────────
 
     def test_it_parks_once_before_the_first_count(self) -> None:
@@ -456,10 +479,11 @@ class TestTheDrainScript:
         finally:
             fake.close()
         assert out.returncode == 0
-        assert fake.order[:2] == ["POST", "GET"] and fake.order.count("POST") == 1
-        assert fake.park_paths == ["/internal/drain/park"]
-        assert fake.park_auth == ["Bearer tok-123"], "the park sends the internal token"
-        assert fake.park_stop == ["1"], "the park says that it is the stop step"
+        # The last call is the notice of task 7069, after the last count.
+        assert fake.order == ["POST", "GET", "GET", "POST"]
+        assert fake.park_paths == ["/internal/drain/park", "/internal/drain/cut"]
+        assert set(fake.park_auth) == {"Bearer tok-123"}, "each sends the internal token"
+        assert fake.park_stop == ["1", "1"], "each says that it is the stop step"
         assert "gateway-drain: parked 2 run(s) that wait on a person" in out.stdout
         assert "every run ended" in out.stdout
 
@@ -745,3 +769,162 @@ class TestTheDrainRoute:
         assert src[line_start:i] == "", "the drain import is indented, so it sits in a block"
         assert "app.include_router(_drain_router)\n" in src
         assert "\napp.add_middleware(AfterResponseCounter)\n" in src
+
+
+@pytest.mark.parametrize(("brand", "told"), [("aroh", True), ("metorite", False)])
+def test_only_aroh_tells_the_console(monkeypatch, brand: str, told: bool) -> None:
+    """Task 7069. Only Aroh bills a cut answer, so Metorite makes no call."""
+    import asyncio
+
+    from acb_auth import console_resolve
+    from acb_common import brand as brand_mod
+    from gateway.routes.drain import drain_cut
+
+    calls: list[int] = []
+
+    async def _tell() -> bool:
+        calls.append(1)
+        return True
+
+    monkeypatch.setattr(console_resolve, "serving_stops_on_console", _tell)
+    monkeypatch.setattr(brand_mod, "current_brand", lambda: type("B", (), {"key": brand}))
+    assert asyncio.run(drain_cut()) == {"told": told}
+    assert len(calls) == int(told)
+
+
+def test_the_notice_takes_the_token_and_the_header(monkeypatch) -> None:
+    """Task 7069."""
+    from acb_auth import deps
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from gateway.routes import drain
+
+    monkeypatch.setattr(deps, "_get_internal_token", lambda: "tok-123")
+    app = FastAPI()
+    app.include_router(drain.router)
+    client = TestClient(app)
+    url = "/internal/drain/cut"
+    token, step = {"Authorization": "Bearer tok-123"}, {"X-Gateway-Stop": "1"}
+    assert client.post(url).status_code == 401, "the token comes before the header"
+    assert client.post(url, headers=step).status_code == 401
+    assert client.post(url, headers={**step, "Authorization": "Bearer other"}).status_code == 401
+    assert client.post(url, headers=token).status_code == 404
+    good = client.post(url, headers={**token, **step})
+    assert (good.status_code, good.json()) == (200, {"told": False})
+
+
+def test_the_stop_step_sends_the_header() -> None:
+    """These two files name it, and no other file does."""
+    found = {
+        str(p.relative_to(ROOT)) for top in ("apps", "packages", "deploy", "workbench", "scripts")
+        for p in (ROOT / top).rglob("*")
+        if p.suffix in {".py", ".sh", ".ts", ".tsx"} and "node_modules" not in p.parts
+        and p.is_file() and "X-Gateway-Stop" in p.read_text(encoding="utf-8", errors="ignore")
+    }
+    assert found == {"deploy/hostinger/gateway-drain.sh",
+                     "apps/services/gateway/gateway/routes/drain.py"}
+
+
+def test_a_release_says_it_before_it_cuts_a_front_end() -> None:
+    code = (ROOT / "deploy/gcp/release.sh").read_text(encoding="utf-8")
+    live = code[code.index("zdr_live_stop() {"):]
+    assert live.index("tell_stop") < live.index("systemctl stop acb-workbench")
+    cand = code[code.index("zdr_cand_stop() {"):]
+    # Both front ends in one call: two waits in a row are longer than the free time.
+    assert cand.index("tell_stop") < cand.index(
+        "systemctl stop aroh-cand-op.service aroh-cand-wb.service") < cand.index("for u in")
+    boot = (ROOT / "deploy/gcp/bootstrap.sh").read_text(encoding="utf-8")
+    assert boot.count("systemctl restart caddy") == 1
+    assert boot.index('tell_stop "$APP_LINK/.env"') < boot.index("systemctl restart caddy")
+
+
+def test_the_free_time_is_longer_than_each_wait_of_a_stop() -> None:
+    """Task 7069. A cut in the last second of a wait must still be free."""
+    from customer_console.cut_answer import RESTART_SECONDS
+
+    settle = 6  # the Console needs this long at most to write the row
+    front_ends = 90  # DefaultTimeoutStopSec: their units name no other bound
+    for unit in ("acb-workbench", "acb-operator-console"):
+        text = (ROOT / f"deploy/hostinger/{unit}.service").read_text(encoding="utf-8")
+        assert "TimeoutStopSec" not in text
+    drain = _script_wait_s() + 1 + 2 + 3
+    (gateway,) = _unit()["TimeoutStopSec"]
+    # The first notice to the second one, then the second one to the end.
+    assert front_ends + drain + settle < RESTART_SECONDS
+    assert int(gateway) + settle < RESTART_SECONDS
+
+
+@needs_bash
+@pytest.mark.parametrize("fault", ["hangs", "refuses", "no env file", "none"])
+def test_a_notice_that_fails_does_not_hold_a_release(tmp_path: Path, fault: str) -> None:
+    """Run the real function of lib.sh, under the same `set -e`."""
+    code = (ROOT / "deploy/gcp/lib.sh").read_text(encoding="utf-8")
+    fn = code[code.index("tell_stop() {"):]
+    fn = fn[: fn.index("\n}\n") + 3]
+    fake = _Counts([_runs(1)], park=(200, '{"told":true}'), park_delay=8 if fault == "hangs" else 0)
+    port = fake.server.server_address[1]
+    if fault in ("refuses", "no env file"):
+        fake.close()
+    env_file = tmp_path / ".env"
+    if fault != "no env file":
+        env_file.write_text("GATEWAY_INTERNAL_TOKEN=tok-123\n", encoding="utf-8")
+    t0 = time.monotonic()
+    try:
+        out = subprocess.run(
+            [BASH, "-c", f'set -euo pipefail\nGCP_DIR="$1"\nnote() {{ echo "$*"; }}\n{fn}'
+             'tell_stop "$2" "$3"\necho "goes on"',
+             "x", str(ROOT / "deploy/gcp"), str(env_file), str(port)],
+            capture_output=True, text=True, timeout=30)
+    finally:
+        if fault in ("hangs", "none"):
+            fake.close()
+    told, last = out.stdout.splitlines()
+    assert (out.returncode, last) == (0, "goes on"), out.stderr
+    assert ("did NOT take" in told) == (fault != "none") and "tok-123" not in out.stdout
+    assert time.monotonic() - t0 < 6
+    if fault in ("hangs", "none"):
+        assert fake.park_paths == ["/internal/drain/cut"]
+        assert fake.park_auth == ["Bearer tok-123"]
+
+
+def test_a_console_that_hangs_does_not_hold_the_gateway(monkeypatch) -> None:
+    """The gateway gives up before the 3 s of the stop step, and never raises."""
+    import asyncio
+    import socket
+
+    from acb_auth import console_resolve
+
+    with socket.socket() as mute:
+        mute.bind(("127.0.0.1", 0))
+        mute.listen(1)  # it takes the call and never answers
+        settings = type("S", (), {
+            "customer_console_url": f"http://127.0.0.1:{mute.getsockname()[1]}",
+            "customer_console_deployment_key": "k"})
+        monkeypatch.setattr(console_resolve, "get_settings", lambda: settings)
+        monkeypatch.setattr(console_resolve, "is_wired", lambda: True)
+        t0 = time.monotonic()
+        assert asyncio.run(console_resolve.serving_stops_on_console()) is False
+        assert 1.5 < time.monotonic() - t0 < 3
+
+
+@pytest.mark.parametrize(("status", "told"), [(204, True), (403, False), (500, False)])
+def test_the_client_says_true_only_when_the_console_took_it(monkeypatch, status, told) -> None:
+    import asyncio
+
+    import httpx
+    from acb_auth import console_resolve
+
+    seen: list[str] = []
+
+    def _answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(status)
+
+    settings = type("S", (), {
+        "customer_console_url": "http://console", "customer_console_deployment_key": "k"})
+    monkeypatch.setattr(console_resolve, "get_settings", lambda: settings)
+    monkeypatch.setattr(console_resolve, "is_wired", lambda: True)
+    monkeypatch.setattr(console_resolve, "_new_http_client", lambda *_a: httpx.AsyncClient(
+        transport=httpx.MockTransport(_answer)))
+    assert asyncio.run(console_resolve.serving_stops_on_console()) is told
+    assert seen == ["/registry/serving/stops"]
