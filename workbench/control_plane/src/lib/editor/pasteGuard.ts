@@ -101,16 +101,20 @@ const span = (value: unknown): number => Math.min(Math.max(Number.parseInt(Strin
 
 const PASTED: Record<string, (value: unknown) => unknown> = { colspan: span, rowspan: span, language: codeLanguage };
 
-/** The pasted content with each odd span and code language made valid, so the paste keeps its format. */
-function tidy(fragment: Fragment): Fragment {
+/**
+ * The pasted content with each odd span and code language made valid, so the paste keeps its format. With
+ * `starterOnly`, a node of a screen's own keeps its values.
+ */
+function tidy(fragment: Fragment, starterOnly: boolean): Fragment {
   const nodes: Node[] = [];
   fragment.forEach((node) => {
     if (node.isText) return void nodes.push(node);
     const attrs = { ...node.attrs };
     for (const [name, fix] of Object.entries(PASTED)) {
+      if (starterOnly && !(Object.hasOwn(STARTER_KIT_ATTRS, node.type.name) && STARTER_KIT_ATTRS[node.type.name].includes(name))) continue;
       if (Object.hasOwn(attrs, name) && attrs[name] !== null) attrs[name] = fix(attrs[name]);
     }
-    nodes.push(node.type.create(attrs, tidy(node.content), node.marks));
+    nodes.push(node.type.create(attrs, tidy(node.content, starterOnly), node.marks));
   });
   return Fragment.fromArray(nodes);
 }
@@ -137,13 +141,13 @@ const NULL_CONTEXT = /(data-pm-slice=(["'])\d+ \d+(?: -\d+)?) null\2/g;
 
 export const pasteGuardKey = new PluginKey("pasteGuard");
 
-export function pasteGuardPlugin(): Plugin {
+export function pasteGuardPlugin(starterOnly = false): Plugin {
   return new Plugin({
     key: pasteGuardKey,
     props: {
       transformPastedHTML: (html: string) => html.replace(NULL_CONTEXT, "$1 []$2"),
       // Runs for a paste and for a drop, after ProseMirror adds the context.
-      transformPasted: (slice: Slice) => new Slice(tidy(slice.content), slice.openStart, slice.openEnd),
+      transformPasted: (slice: Slice) => new Slice(tidy(slice.content, starterOnly), slice.openStart, slice.openEnd),
       // A refused paste falls back to the plain text, or does nothing.
       handlePaste: (view, event, slice: Slice) => {
         if (fits(view.state, (tr) => tr.replaceSelection(slice))) return false;
@@ -175,6 +179,6 @@ export const PasteGuard = Extension.create({
     guardSchema(this.editor.schema, this.options.starterOnly);
   },
   addProseMirrorPlugins() {
-    return [pasteGuardPlugin()];
+    return [pasteGuardPlugin(this.options.starterOnly)];
   },
 });

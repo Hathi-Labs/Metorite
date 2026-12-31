@@ -6,7 +6,7 @@ import { Editor, Node, getSchema, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { STARTER_KIT_ATTRS, checked } from "../../editor/pasteGuard";
+import { STARTER_KIT_ATTRS, checked, pasteGuardKey } from "../../editor/pasteGuard";
 
 import { LOCKED_TEXT } from "./tiptap-guard";
 
@@ -34,6 +34,7 @@ const Card = Node.create({
     return {
       tag: { default: null }, level: { default: null }, start: { default: null }, open: { default: null },
       items: { default: [] }, meta: { default: null },
+      colspan: { default: null }, language: { default: null },
       info: { default: null, validate: (v: unknown) => { if (v !== null && typeof v !== "object") throw new RangeError("Expected an object"); } },
     };
   },
@@ -58,6 +59,14 @@ describe("the node of an app", () => {
     editor.commands.setContent(words("other"));
     editor.commands.setContent(stored);
     expect(editor.getJSON().content![0].attrs![name]).toEqual(value);
+  });
+
+  it("keeps its values in a paste", () => {
+    const editor = make(doc({ type: "card", attrs: { colspan: "full", language: "plain words" } }));
+    const plugin = editor.extensionManager.plugins.find((p) => p.spec.key === pasteGuardKey)!;
+    const slice = editor.state.doc.slice(0, editor.state.doc.content.size);
+    const out = plugin.props.transformPasted!.call(plugin, slice, null as never, false);
+    expect(out.content.firstChild!.attrs).toMatchObject({ colspan: "full", language: "plain words" });
   });
 
   it("keeps the rule that it declares", () => {
