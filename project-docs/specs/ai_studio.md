@@ -1023,8 +1023,8 @@ In the store, a press draws `BuildAppPanel` in place of the sections, so no dial
 2. **Build with your coding agent.** The "Build outside Studio" kit download, then the Claude Code steps of Integrations (`agentClients`), word for word. The path names `studio_pull`, `studio_check` and `studio_push`. It shows no token.
 3. **Upload an app folder (.zip).** The browser reads the zip, and the server never parses one. `lib/studio/folderUpload.ts` holds each rule:
    - It refuses each of these with words, and it makes no network call:
-     - two entries with one name, or more than 200 entries
-     - more than 1 MiB compressed, or more than 1 MiB once read
+     - two entries with one name, or more than 2,600 entries
+     - more than 7 MiB compressed, or more than 7 MiB once read
      - an entry whose real size is not its declared size
      - text that is not UTF-8
      - no `app.json` at the root or under one common top folder
