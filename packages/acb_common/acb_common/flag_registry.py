@@ -4002,6 +4002,17 @@ class FlagRegistry(BaseSettings):
     # gate `enforcement-flip`. Spec: package_host.md section 6.2, PKG-Q10.
     studio_self_install_orgs: str = ""
 
+    # SHARE-1c-5 (task 7316): STUDIO_SHARED_TEXT_ASK_ORGS lists the org ids
+    # where a chat run that holds text of an app or a skill of another member
+    # shows a card before a Studio write. `*` opens every org. Empty opens
+    # none, and each tool acts as it did before. Each decision asks
+    # the flag, and a flip is complete for each run that starts after it.
+    # Reader: `acb_common.studio_flags.shared_text_ask_on`. A SIGHUP
+    # reload applies a change (docs/flag_reload.md). A flip in production is
+    # the gate `enforcement-flip`. The owner sees pictures of the cards first.
+    # Spec: ai_studio_rows/SHARE-1c-5.md.
+    studio_shared_text_ask_orgs: str = ""
+
     # TOF-1d: STUDIO_SKILL_OFFER_ORGS lists the org ids where the chat draws
     # the card "Save this as a skill?" after a finished turn (STU-F6a). `*`
     # opens every org. Empty opens none: the chat draws no card and reads no

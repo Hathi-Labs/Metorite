@@ -563,7 +563,7 @@ def test_the_chat_plans_an_app_with_a_stored_target(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(ask_tools, "request_confirmation", confirm)
     monkeypatch.setattr(st, "_record_plan", record)
-    monkeypatch.setattr(st, "_must_ask", clear)
+    monkeypatch.setattr(st, "_chat_must_ask", clear)
     out = _chat("studio_plan", _old_app())
     assert out["ok"] is True and out["decision"] == "approved", out
     assert len(kept) == 1 and studio_manifest.held_targets(kept[0]) == {

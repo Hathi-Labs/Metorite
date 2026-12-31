@@ -434,6 +434,7 @@ _READERS = {
     "STUDIO_SEARCH_DEFAULT_ORGS": ("gateway.routes.studio.flags", "search_default_allowed"),
     "STUDIO_SEARCH_MEANING_ORGS": ("gateway.routes.studio.flags", "search_meaning_allowed"),
     "STUDIO_SEARCH_ORGS": ("gateway.routes.studio.flags", "search_allowed"),
+    "STUDIO_SHARED_TEXT_ASK_ORGS": ("acb_common.studio_flags", "shared_text_ask_on"),
     "STUDIO_TIMER_BELL_ORGS": ("gateway.routes.studio.flags", "timer_bell_allowed"),
     "SUBAGENT_DATA_TOOLS_ORGS": ("gateway.datasets.store", "subagent_data_tools_allowed"),
     "TASK_VECTORS_ORGS": ("gateway.routes.projects.flags", "task_vectors_allowed"),

@@ -315,9 +315,17 @@ def since_card_lines(lines: list[str]) -> tuple[str, ...]:
     return (*(_one(x, MAX_SINCE_CHARS) for x in shown), *([f"and {more} more"] if more else []))
 
 
-def approve_line(held: bool, first: bool = False) -> str:
+#: SHARE-1c-5, dark: a save can show one more card in a run that holds text of another member.
+_SHARED_LINE = ("This chat holds text of an app or a skill of another member, so a save can show one more "
+                "card.")
+
+
+def approve_line(held: bool, first: bool = False, shared: bool = False) -> str:
     """What Approve does, in one sentence, for the member. With *first* (an org on
-    ``STUDIO_CODE_FIRST_ORGS``) the plan card publishes nothing: a publish shows its own card."""
+    ``STUDIO_CODE_FIRST_ORGS``) the plan card publishes nothing: a publish shows its own card. With
+    *shared* (SHARE-1c-5) and not *held*, it also says that a save can show one more card."""
+    if first and shared and not held:
+        return f"{approve_line(held, first)} {_SHARED_LINE}"
     if first:
         return "Approve starts the build. Nothing goes live: you approve the publish later, on its own card."
     if held:
@@ -326,6 +334,9 @@ def approve_line(held: bool, first: bool = False) -> str:
         return in_words_of_mark(
             "Approve starts the build. This chat read outside mail, so a save and a publish each show one more "
             "card. When the app is published, its tables are made in your organization.")
+    if shared:
+        return (f"Approve saves and publishes this app now. {_SHARED_LINE} Its tables are made in your "
+                "organization, and a publish cannot be undone yet.")
     return ("Approve saves and publishes this app now, with no other card. Its tables are made in your "
             "organization, and a publish cannot be undone yet.")
 
@@ -333,7 +344,8 @@ def approve_line(held: bool, first: bool = False) -> str:
 def plan_card_data(manifest: Any, *, held: bool = False, added: list[dict[str, str]] | None = None,
                    skipped: list[str] | None = None, pieces: Any = None, audience: Any = None,
                    files: list[str] | None = None, runtime: str = "none", parts: int = 0,
-                   tables: str = "", first: bool = False, since: Iterable[str] = ()) -> dict[str, Any]:
+                   tables: str = "", first: bool = False, since: Iterable[str] = (),
+                   shared: bool = False) -> dict[str, Any]:
     """The sections of the plan card, from the manifest that the member approves.
 
     Each section of the text of the card (``studio_tools.plan_card_text``) has its twin here, so the card
@@ -384,6 +396,6 @@ def plan_card_data(manifest: Any, *, held: bool = False, added: list[dict[str, s
         "runtime": _runtime(runtime, first),
         "cost": "" if first else "Build cost: not priced yet.",
         "first": bool(first),
-        "approve": approve_line(held, first),
+        "approve": approve_line(held, first, shared),
         "held": bool(held),
     }

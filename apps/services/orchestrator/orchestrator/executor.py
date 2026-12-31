@@ -3237,7 +3237,11 @@ def _without_pack_keys(agent_name: str = "") -> dict[str, Any]:
     (``_tool_injection._APP_VIEWER_KEY``). WS-STU I10c-1: it drops the
     skills to reconnect of the parent too
     (``_tool_injection.SKILL_RECONNECT_KEY``). WS-STU BRAIN-1: it drops the
-    index of the apps of the parent too (``_app_index.KEY``)."""
+    index of the apps of the parent too (``_app_index.KEY``).
+
+    SHARE-1c-5: ⚠️ it never drops ``shared_app_text.SHARED_APP_TEXT_KEY``. A
+    delegated run keeps the object of its parent, so a mark of one shows in the
+    other."""
     try:
         from acb_skills.tool_packs import PACK_RUN_KEY, PACKS_KEY
 
@@ -4577,6 +4581,8 @@ async def _run_sub_agent_streaming(
     # RX-1 (D169): a covered run keeps H-236 as it was, down the whole chain.
     _sub_cover = _covered_chain(agent_name, _parent_ctx_sub)
     _sub_marked = await _chat_marked(_parent_ctx_sub)
+    # SHARE-1c-5: the object of the parent, by reference, so both read one mark.
+    from acb_skills import shared_app_text
     # WS-67 OA-7c: a delegated run never inherits the run key or the record of
     # its parent's packs, so its own hand-offs are never refused for them.
     # OA-9c: a spawn child takes the key of its own pack tools instead.
@@ -4584,7 +4590,7 @@ async def _run_sub_agent_streaming(
     derive_artifact_context(
         no_egress=_sub_no_egress, covered_chain=_sub_cover, chat_marked=_sub_marked,
         **_without_pack_keys(agent_name), **_without_job_key(agent_name),
-        **_without_focus_key(),
+        **_without_focus_key(), **shared_app_text.run_binding(_parent_ctx_sub),
     )
     _sub_calls: list[dict[str, Any]] = []
 
@@ -7439,8 +7445,13 @@ async def _run_agent_inner(
     _marked = await _chat_marked(
         {**dict(_parent_ctx), "session_id": _parent_ctx.get("session_id") or thread_id,
          "batch_thread": _batch_thread}, organization_id)
+    # SHARE-1c-5: the ONE object of the run, from the parent for a delegated run.
+    # It goes in here, before the pack step, and again in the bind below, also
+    # when no pack applies.
+    from acb_skills import shared_app_text
+    _shared_text = shared_app_text.run_binding(_parent_ctx)
     derive_artifact_context(no_egress=_no_egress, covered_chain=_cover, chat_marked=_marked,
-                            batch_chain=_batch_chain)
+                            batch_chain=_batch_chain, **_shared_text)
     # WS-17 EM-G11f3: the batch twin of the mark in _run_sub_agent_streaming.
     await _mark_untrusted_session(agent_name, _parent_ctx)
     # WS-45 S4: a covered batch run has its own tier policy (below). Its
@@ -7829,6 +7840,7 @@ async def _run_agent_inner(
                 # WS-67 OA-9c: a spawn child's own pack tools act in this run,
                 # by the key that the spawn minted for its job. {} otherwise.
                 **_job_pack_keys(agent_name, _parent_ctx),
+                **_shared_text,  # SHARE-1c-5: also with no applied pack
             )
             # G2: the bind above replaced the context, so the run key of the
             # pack calls and the read-only record go in now, before any tool
@@ -9073,9 +9085,14 @@ async def run_agent_stream(
     _stream_marked = await _chat_marked(
         {**dict(_ctx_now()), "session_id": thread_id or run_id, "batch_thread": _batch_thread},
         organization_id)
+    # SHARE-1c-5: the ONE object of the run, from the parent for a delegated run.
+    # It goes in here, before the pack step, and again in the bind below, also
+    # when no pack applies.
+    from acb_skills import shared_app_text
+    _shared_text = shared_app_text.run_binding(_ctx_now())
     _derive_ctx(
         no_egress=_stream_no_egress, covered_chain=_stream_cover, chat_marked=_stream_marked,
-        batch_chain=_batch_chain)
+        batch_chain=_batch_chain, **_shared_text)
     if _stream_no_egress:
         _remember_no_egress_run(run_id)
     # WS-67 OA-7c (§4.2.2): layer (a) of the tool packs. The read of the
@@ -9512,6 +9529,7 @@ async def run_agent_stream(
                 run_tools=_run_tools,
                 # TOF-2c: the surface that a failure record of this run takes.
                 channel=_run_channel,
+                **_shared_text,  # SHARE-1c-5: also with no applied pack
             )
             if _pack_apply is not None:
                 # WS-67 OA-7c: the bind above replaced the context, so the

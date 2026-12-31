@@ -161,7 +161,8 @@ async def _read(db: Any, near: list[tuple[_Spot, objects_store.NearRecord]],
             # The title, then the text that matched, then the other texts.
             title = next((k for k in titles if search._flat(rec.data.get(k))), None)
             hit = search._found(spot.package, spot.obj, rec, list(dict.fromkeys(
-                [*([title] if title else []), matched, *titles])), org=org)
+                [*([title] if title else []), matched, *titles])), org=org,
+                is_viewer=spot.is_viewer)
             if title is None:  # only a long text shows, and it can hold 20,000 characters
                 hit = dataclasses.replace(hit, title="", snippet=hit.title)
             found[(oid, str(rec.id))] = hit

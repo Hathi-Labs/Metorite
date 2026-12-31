@@ -906,7 +906,8 @@ def test_the_catalog_texts_hold_no_semicolon() -> None:
 
 #: The helpers of ``studio_tools`` that can send a write, or that write.
 _WRITE_HELPERS = frozenset({"_send", "_get", "_post", "_patch", "_tool_gaps", "_record_plan",
-                            "_withdraw_plan", "_must_ask"})
+                            "_withdraw_plan", "_must_ask", "_chat_must_ask", "_why_ask",
+                            "_ask_first", "_first_card"})
 #: The functions that write, or that open a write, by any name.
 _WRITE_NAMES = frozenset({"merge_module_files", "save_draft_files", "mark_untrusted_answer",
                           "request_confirmation", "tenant_session", "get_db",
