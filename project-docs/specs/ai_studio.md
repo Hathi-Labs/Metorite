@@ -1086,7 +1086,7 @@ A Studio app may hold 5 MiB of code in 2,000 files. `studio_push` takes 1 MiB in
 | Slice | Task | What it does | Tier | State and gate |
 |---|---|---|---|---|
 | B1 | 7360 | `studio_push` and `studio_check` take a zip through a one-time upload link | HIGH, an outside write | BUILT, dark behind `STUDIO_LARGE_PUSH_ORGS`. The flip is OWNER-GATE |
-| B2 | 7360 | `studio_pull` gives a zip through a download link | HIGH, a new door | To do. The same flag and the same gate |
+| B2 | 7360 | `studio_pull` gives a zip through a download link | HIGH, a new door | BUILT, dark behind `STUDIO_LARGE_PUSH_ORGS`. The flip is OWNER-GATE |
 
 **Not in these slices.** No new tool, no new gateway route, no migration, no change of a size limit and no publish. The App Store reader of a release keeps its rules.
 
@@ -1115,9 +1115,29 @@ A Studio app may hold 5 MiB of code in 2,000 files. `studio_push` takes 1 MiB in
 
     timeout 900 uv run pytest tests/unit/test_mcp_edge_studio_app_upload.py tests/unit/test_studio_app_upload_r8.py tests/unit/test_mcp_edge_studio_folder.py tests/unit/test_mcp_edge_file_upload.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_app_catalog_ingest.py -q
 
-**B2, the pull (to do).** `studio_pull` with `package_id` and `as_zip: true` answers `tree_sha` and a download command, behind the same flag. The door is `GET /files/studio-app`. Its link has no record, as in `agent_download_link`, and it names the organization, the connection and the draft. It works again for 10 minutes. The edge reads `GET /tree` as that connection, and `X-Tree-Sha` names the bytes that it sends.
+**B2, the pull.**
 
-B2 is done when a pulled zip, pushed with no change, gives the same `tree_sha`. B2 gets its own audit.
+1. **The input.** `studio_pull` takes `as_zip: true`, and it then needs `package_id`. `Tool.shape` gives the second schemas and the second description. So `tools/list` with the flag off does not change by one byte.
+2. **The answer** holds `package_id`, `tree_sha`, `studio_url`, `download` and `zip_leaves_out`. It holds no file text. `download` holds the new folder, the address, the end of the link, one command for each shell and a note. No tool description holds a command, because a client can cut a long description.
+3. **The files that the next zip leaves out.** `zip_leaves_out` names at most 100 stored files that `kit_zip.zip_takes` refuses, with a count of the others. Its `next_step` says what to do with them before the edit, because a push of a zip without them saves nothing (B1 rule 12).
+4. **The link** is in `acb_auth.studio_download_link`. It has the prefix `mzl_` and its own label. It signs the organization, the connection, the draft, the `tree_sha` and the end. It has no record, so it works again for 10 minutes. It gives no write. A revoke of the connection stops it.
+5. **The door** is `GET /files/studio-app`, in `agent_edge/studio_app_download.py`. First come the flag (404), the refusal of a query, the tag and the end of the link, and the flags of the organization (403). Next come the signing key, the slot and the connection as it is now. Last comes one signed `GET /tree` as that connection. Branch 0 checks the scope and the seat, and the route checks the Studio flags and the owner. The door copies none of these checks.
+6. **A draft that moved.** Another `tree_sha` at the door is 409, with no bytes. So the `tree_sha` of the tool answer is always the right `base` for the files on the disk.
+7. **The zip** holds every file of the tree. Only `kit_zip.zip_files` writes a zip. A draft over a cap of `app_release.read_zip` gets no link. The text then says to call `studio_pull` without `as_zip`, and to send only the changed files. The door checks the caps again.
+8. **A path.** The tool and the door refuse an absolute path, an empty part, `.` and `..`, a `\`, a `:`, a control character and two paths that differ only in case. They give no zip then.
+9. **The work.** The read of a large answer and the zip run off the event loop. The door has its own slots: 2 in all, 1 for each organization and 1 for each connection. `studio_file_download.file_out` sends the bytes, with its time limit, and it gives the slot back on each path.
+10. **The command** makes a new folder and unpacks into it. It stops when the folder exists, because an unpack into it can lose local edits. An old local file would also go back into the draft with the next zip. A refusal prints its sentence and leaves no folder and no zip. The same command then works again. The link is in the `Authorization` header only.
+11. **The files are data.** The note of the answer says so, because an unpacked `AGENTS.md` has no `untrusted_text` mark.
+12. **The kit** names the pull, the new folder and `zip_leaves_out`, with the flag on only.
+13. **The record.** A log holds ids and byte counts only. The response has `no-store`, `nosniff` and `attachment`.
+
+**One exception.** The store takes a code file with a dot name, such as `lib/.helpers.ts`, and `read_zip` refuses such a name. So a zip cannot carry it back. `next_step` says to give the file another name first.
+
+**Done when.** A full-size app is pulled, then pushed with no change, and the `tree_sha` is the same. The draft holds `types/visit.ts`, which the agent adds to its zip. A draft that moved gives no bytes. With the flag off, `tools/list` is the same and the door answers 404.
+
+**Fences (R7).** `tests/unit/test_mcp_edge_studio_app_download.py` holds the door and the command. `tests/unit/test_studio_app_download_r8.py` (R8) holds the pull and the next push on a real database.
+
+    timeout 900 uv run pytest tests/unit/test_mcp_edge_studio_app_download.py tests/unit/test_studio_app_download_r8.py tests/unit/test_mcp_edge_studio_app_upload.py tests/unit/test_studio_app_upload_r8.py tests/unit/test_mcp_edge_studio_folder.py tests/unit/test_mcp_edge_studio_export.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_studio_outside_kit.py tests/unit/test_flag_reload.py tests/unit/test_deploy_pipeline.py -q
 
 #### The flags
 
@@ -1127,7 +1147,7 @@ Each flag is a list of org ids, and each is empty by default. The owner flips th
 - **`STUDIO_DATA_HANDOVER_ORGS`** opens S3a. Its one reader is `agent_oauth.studio_handover_allowed`, which also needs `studio_publish_allowed`. It changes no record.
 - **`STUDIO_DATA_MIGRATE_ORGS`** opens S3b to S3d, and the safe change of a published field (S3h). Its one reader is `agent_oauth.studio_migrate_allowed`, which also needs `studio_handover_allowed`. No org gets it before S3c is merged, so no migration runs without a restore.
 
-- **`STUDIO_LARGE_PUSH_ORGS`** opens the zip of STU-CAP-2. Its one reader is `agent_oauth.studio_large_push_allowed`, which also needs `studio_publish_allowed`. It hides no tool. It adds an input to two tools, and it opens one door of the edge.
+- **`STUDIO_LARGE_PUSH_ORGS`** opens the zip of STU-CAP-2. Its one reader is `agent_oauth.studio_large_push_allowed`, which also needs `studio_publish_allowed`. It hides no tool. It adds an input to three tools, and it opens two doors of the edge.
 
 With one of the other flags off, the edge leaves its tools out of `tools/list`, and the route answers 404 to a signed agent. The page keeps the behaviour of today.
 
