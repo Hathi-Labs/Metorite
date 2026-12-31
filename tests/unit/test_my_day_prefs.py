@@ -470,9 +470,9 @@ class TestSetup:
         assert json.loads(params["pval"]) == {"hidden_at": None, "done_seen_at": None, "skipped": {}}
 
     def test_every_step_of_the_registry_may_be_skipped(self, fake: _FakeDB) -> None:
-        from gateway.setup_status import REGISTRY
+        from gateway.setup_status import START, rows_of
 
-        marks = {s.id: self._AT for s in REGISTRY}
+        marks = {s.id: self._AT for s in rows_of(START)}
         assert _put({"key": "setup", "value": {"skipped": marks}}).status_code == 200
 
     @pytest.mark.parametrize("value", [

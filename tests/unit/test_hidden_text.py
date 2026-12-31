@@ -79,6 +79,7 @@ from __future__ import annotations
 import ast
 import json
 import random
+import time
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -600,3 +601,12 @@ def test_the_grandfathered_sets_never_grow() -> None:
 
     assert studio_tools._CARD_HIDDEN <= _CARD_HIDDEN_AT_F1B
     assert {cp for block in studio_tools._SMUGGLE_BLOCKS for cp in block} <= _SMUGGLE_AT_F1B
+
+
+def test_a_hidden_character_at_the_end_of_5_mib_of_code_is_found_quickly() -> None:
+    """STU-CAP-1. One legal character near the start made the scan walk each later character."""
+    text = "// " + chr(0x00B7) + "\n" + "const a = 1;\n" * (5 * 1024 * 1024 // 13)
+    before = time.thread_time()
+    assert ht.find_hidden(text, strict=True) == []
+    assert ht.find_hidden(text + chr(0x200B), strict=True) == [(len(text) + 1, chr(0x200B))]
+    assert time.thread_time() - before < 2.0

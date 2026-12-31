@@ -3807,10 +3807,10 @@ export const agentRunsApi = {
    * status and its assignees. 403 for a caller who is not the run's member,
    * an assignee or an admin.
    */
-  release: (runId: string) =>
+  release: (runId: string, only: { expected_status?: "created" } = {}) =>
     call<{ run: AgentRun; released: boolean }>(
       `agent-runs/${encodeURIComponent(runId)}/release`,
-      { method: "POST", body: JSON.stringify({}) },
+      { method: "POST", body: JSON.stringify(only) },
     ),
 
   /**

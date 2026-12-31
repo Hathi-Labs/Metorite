@@ -888,16 +888,23 @@ async def test_resolve_lock_rules_on_a_given_hash() -> None:
 # ── fix round 2: the files cap at the resolve (item 5) ─────────────────────
 
 
-async def test_a_build_round_refuses_files_that_the_store_cannot_keep(engine: Any) -> None:  # noqa: F811
+async def test_a_build_round_refuses_files_that_the_store_cannot_keep(
+        engine: Any, monkeypatch: Any) -> None:  # noqa: F811
     """A package that fits the store with the model's pins, and not with the
     resolved hashes, refuses at the resolve, before the grant. So no full
     install and smoke run ends in a refused persist.
 
+    The store takes 5 MiB since STU-CAP-1, and a tool of a chat holds 256 KiB
+    (``PACKAGE_MAX_BYTES``). So the test lowers the cap of the store to reach
+    the check.
+
     Mutation: drop the files check of ``_resolve`` -> red."""
     import json
 
-    from gateway.studio.packages_store import MAX_FILES_BYTES
+    from acb_common import studio_paths
 
+    MAX_FILES_BYTES = 262_144
+    monkeypatch.setattr(studio_paths, "MAX_FILES_BYTES", MAX_FILES_BYTES)
     ute = engine.ute
     engine.pypi.pypi[RELEASE] = _release()
     hashed = _hashed(WHEEL_A, WHEEL_B)
@@ -916,7 +923,7 @@ async def test_a_build_round_refuses_files_that_the_store_cannot_keep(engine: An
         result = await build.run_smoke()
     assert (result.outcome, result.error_class) == ("refused", ute.LOCK_RESOLVE_FILES_TOO_LARGE)
     assert seen == [] and _grants(engine) == []
-    assert "256 KiB" in ute._session_hint(result.error_class)
+    assert "5 MiB" in ute._session_hint(result.error_class)
 
 
 # ── task 5563 (SBX-6f-P4): the OSV rule of a build round ───────────────────

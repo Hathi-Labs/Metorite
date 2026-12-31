@@ -524,6 +524,15 @@ async def test_a_mail_over_the_cap_of_the_read_says_that_nothing_was_sent(monkey
     assert err.detail.startswith(fwd.FILES_UNREAD) and "nothing was sent" in err.detail
 
 
+async def test_a_forward_does_not_start_after_the_proxy_gave_up(monkeypatch) -> None:
+    """Task 7265. Else the member forwards it again, and both mails go."""
+    h = _Forward(monkeypatch, _nested())
+    await h.store()
+    monkeypatch.setattr(send, "SEND_MAX_S", send.SEND_START_MIN_S - 1)
+    err = await h.refused()
+    assert (err.status_code, err.detail, h.sent) == (504, send.SEND_TOO_SLOW, [])
+
+
 NO = send.MAIL_SERVER_REFUSED_PREFIX
 UNSURE = send.SEND_UNCONFIRMED
 
@@ -533,7 +542,7 @@ UNSURE = send.SEND_UNCONFIRMED
     ("connect", ssl.SSLCertVerificationError("bad certificate"), NO),
     ("login", smtplib.SMTPAuthenticationError(535, b"no"), NO),
     ("login", TimeoutError("slow"), NO),
-    ("mail", smtplib.SMTPDataError(552, b"too large"), NO),
+    ("mail", smtplib.SMTPDataError(554, b"refused"), NO),
     ("mail", smtplib.SMTPRecipientsRefused({TO: (550, b"no")}), NO),
     ("mail", smtplib.SMTPNotSupportedError("SMTPUTF8"), NO),
     ("mail", smtplib.SMTPServerDisconnected("closed"), UNSURE),

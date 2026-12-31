@@ -7,6 +7,7 @@
  */
 import type { RowsMeta, StudioSource } from "@/lib/studio/dataDoor";
 import type { PageModel } from "@/lib/studio/pageModel";
+import { coreListOf } from "@/lib/studio/coreColumns";
 import { viewObjectName } from "@/lib/studio/pageModel";
 import type { ViewDef } from "@/lib/studio/manifest";
 import { groupedNumber } from "@/lib/numberFormat.mjs";
@@ -34,18 +35,21 @@ export function pageViewIds(page: PageCells): string[] {
   ];
 }
 
-/** The first table or board of a page. The count and the hide rule both read this view. */
-export function countView(page: PageCells, views: readonly ViewDef[]): ViewDef | null {
+/**
+ * The first table or board of a page. The count and the hide rule both read this view. BRAIN-8b-2: a table of a core list
+ * is passed over, because the rail counts records of the app only.
+ */
+export function countView(page: PageCells, views: readonly ViewDef[], actions: ActionRef = []): ViewDef | null {
   for (const id of pageViewIds(page)) {
     const view = views.find((v) => v.id === id);
-    if (view && (view.block === "table" || view.block === "board")) return view;
+    if (view && (view.block === "table" || view.block === "board") && coreListOf(view, actions) === null) return view;
   }
   return null;
 }
 
 /** The object that a page lists, or null when the page has no table or board. */
 export function pageObject(page: PageCells, views: readonly ViewDef[], actions: ActionRef = []): string | null {
-  const view = countView(page, views);
+  const view = countView(page, views, actions);
   return view ? viewObjectName(view, actions) : null;
 }
 
@@ -60,7 +64,7 @@ export function countSourceFor(
   objects: readonly ObjectFields[],
   actions: ActionRef = [],
 ): StudioSource | null {
-  const view = countView(page, views);
+  const view = countView(page, views, actions);
   const name = view ? viewObjectName(view, actions) : null;
   const object = name ? objects.find((o) => o.name === name) : undefined;
   if (!view || !name || !object) return null;
