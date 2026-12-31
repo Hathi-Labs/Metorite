@@ -43,6 +43,7 @@ pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
 from acb_common import get_settings
+from gateway.routes.projects import analytics_milestones, rollup
 from gateway.routes.projects import reports as rep
 
 from tests.unit import test_h3_rls_promotion_rehearsal as h3
@@ -113,7 +114,7 @@ def _only_alice(w: Any, project: str) -> None:
 
 @_DB_GATE
 class TestTheReport:
-    async def test_each_reader_gets_a_report_of_their_own(self, w):
+    async def test_each_reader_gets_a_report_of_their_own(self, w, monkeypatch):
         async with _session(w) as call:
             at = await _place(call, w)
             dark = await _node(call, w.alice, "Secret part", at.id)
@@ -149,10 +150,30 @@ class TestTheReport:
                            "weeks": 1, "skip_current_week": False}})
             assert made.status_code == 201, made.text
             path = f"/reports/{made.json()['id']}/render"
+            # The raw rows of the database, before Python drops the hidden ones.
+            raw: list[tuple[str, Any]] = []
+
+            def spy(module: Any, name: str) -> None:
+                real = getattr(module, name)
+
+                async def kept(*args: Any, **kwargs: Any) -> Any:
+                    rows = await real(*args, **kwargs)
+                    raw.extend((name, r) for r in rows if not r.seen)
+                    return rows
+
+                monkeypatch.setattr(module, name, kept)
+
+            spy(analytics_milestones, "report_milestones")
+            spy(rollup, "open_behind")
             # One render for each recipient: the same saved report, two readers.
             mine, his = [(await call(u, "GET", path)) for u in (w.alice, w.bob)]
             assert (mine.status_code, his.status_code) == (200, 200), his.text
             alice, bob = (r.json()["sections"]["milestones"] for r in (mine, his))
+            # The query itself sends no name, number, date or project.
+            assert {n for n, _ in raw} == {"report_milestones", "open_behind"}
+            for name, row in raw:
+                assert (row.title, row.task_number, row.due_at, row.project_id) == (
+                    None, None, None, None), name
 
             assert alice["answer"] == ("“Secret merger” is 300 days late, and 1 more milestone is"
                                        " late. “Fit out” is at risk.")
