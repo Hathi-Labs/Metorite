@@ -13,7 +13,7 @@ reads ``waiting``. Then:
    take the run. The run moves to the caller's connection, stamp and session,
    and ``created`` moves to ``in_progress``.
 2. An order whose run is ``stopped``, ``abandoned`` or ``released`` is 409
-   ``start_order_stopped`` (task 7348), except a released run whose job ended.
+   ``start_order_stopped`` (task 7348), except a released run whose job is ``done``.
    Any other order is 409 ``start_order_refused``: another member, an ended
    order, an order that the read derives as ``cancelled``, another task, an
    unknown id, and an order of another organization (FORCE RLS).
@@ -63,10 +63,10 @@ not a pass.
 * K8. ``S`` :func:`claim_with_order` drops the test of the closed run.
   ``test_a_claim_after_cancel_opens_no_new_run``. With the test of the state
   first, its cases ``taken`` and ``stopping`` go red.
-* K10. ``S`` :func:`_released_and_ended` is always false, or it drops one of
-  its three conditions. ``test_an_ended_order_of_a_closed_run``.
 * K9. ``S`` :func:`claim_with_order` tests the closed run before the member
   and the task. ``test_a_foreign_order_does_not_tell_that_its_run_ended``.
+* K10. ``S`` :func:`_released_and_ended` is always false, or it drops one of
+  its three conditions. ``test_an_ended_order_of_a_closed_run``.
 """
 
 from __future__ import annotations
@@ -416,19 +416,27 @@ class TestTheClaimWithAStartOrder:
     @pytest.mark.parametrize("status, state, result, code", [
         ("released", "ended", "done", "start_order_refused"),
         ("released", "ended", "lost", "start_order_stopped"),
+        ("released", "ended", "stopped", "start_order_stopped"),
+        ("released", "ended", "failed", "start_order_stopped"),
+        ("released", "ended", "limit", "start_order_stopped"),
+        ("released", "ended", "signed_out", "start_order_stopped"),
+        ("released", "ended", None, "start_order_stopped"),
         ("abandoned", "ended", "done", "start_order_stopped"),
         ("released", "stopping", None, "start_order_stopped")])
     async def test_an_ended_order_of_a_closed_run(
             self, f, status, state, result, code) -> None:
-        """Task 7348, K10. The agent gave the task back and its job ended, but its
-        session is open. A person goes on in it. No sync stops that job, so the
-        agent may claim again with no order, and that claim works."""
+        """Task 7348, K10. The agent gave the task back and its job is ``done``,
+        but its session is open. A person goes on in it. No sync stops that job,
+        so the agent may claim again with no order, and that claim works. Each
+        other result reads stop, because that session can be closed later."""
         task = _task(f)
         worker = _worker(f)
-        ended = f"'{result}', ended_at = now()" if result else "NULL"
+        sets = f"state = '{state}', result = " + (f"'{result}'" if result else "NULL")
+        if state == "ended":
+            sets += ", ended_at = now()"
         async with _session(f.p) as call:
             run, order = await _start(f, call, task)
-            _order_set(f, order, f"state = '{state}', result = {ended}")
+            _order_set(f, order, sets)
             with f.p.admin_engine.begin() as c:
                 c.execute(text("UPDATE pm_agent_runs SET status = :s, ended_at = now()"
                                " WHERE id = CAST(:r AS uuid)"), {"s": status, "r": run})

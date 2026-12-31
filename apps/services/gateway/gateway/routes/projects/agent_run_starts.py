@@ -660,12 +660,14 @@ def _order_refused() -> HTTPException:
 
 
 def _released_and_ended(run: Any, order: Any) -> bool:
-    """Task 7348. The agent gave its task back, and its job ended. No sync
+    """Task 7348. The agent gave its task back, and its job finished. No sync
     stops such a job, and its session can stay open (FORGE-7c). When a person
-    goes on in it, the agent may claim again with no order. A ``lost`` job is
-    not over for sure: it can come back, and then the sync stops it."""
+    goes on in it, the agent may claim again with no order. ``done`` is the one
+    result that proves it. A ``lost`` job can come back. The session of a
+    ``stopped`` or ``failed`` job can still work after a failed close, and the
+    Foreman tries that close again. Each other result, and none, reads stop."""
     return bool(run.status == "released" and order.state == ORDER_ENDED
-                and order.result != RESULT_LOST)
+                and order.result == "done")
 
 
 async def claim_with_order(db: Any, user: UserContext, task_id: str,

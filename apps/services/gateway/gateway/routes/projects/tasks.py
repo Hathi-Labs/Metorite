@@ -3475,7 +3475,7 @@ async def claim_task(
     ``taken`` or ``running``. Else the claim is 409 ``start_order_refused``.
     When the run of the caller's own order was ended or taken over, it is 409
     ``start_order_stopped``, except when the agent gave the task back and its
-    job ended.
+    job finished.
     A run that still holds the stamp of its seat then takes the caller's
     connection and session. The lock order is the run, then the order, then
     the task row. The claim only reads the order.
