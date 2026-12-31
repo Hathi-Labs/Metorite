@@ -614,7 +614,7 @@ the task or the project. §3.8a owns the change log, which stays for one year af
 
 ### 3.8a The change log: who changed a project or a task, kept for one year (LOG, task 7162, 2026-12-29)
 
-**Status: ACTIVE (D288).** The owner approved the plan in chat on 2026-12-29 with "approve the change log plan". Nothing is built yet. §3.8a.12 holds the slices, and §3.8a.14 the non-goals. Verified against code on 2026-12-29 (main c232db4142).
+**Status: ACTIVE (D288).** The owner approved the plan in chat on 2026-12-29 with "approve the change log plan". LOG-2 is built (task 7214, 2026-12-30). The other slices are not. §3.8a.12 holds the slices, and §3.8a.14 the non-goals. Verified against code on 2026-12-29 (main c232db4142).
 
 **Intent page.** `project-docs/research/project_change_log_2026-12/README.md`.
 
@@ -673,12 +673,12 @@ One new table, in a migration at the next free number. It takes the shape of the
 
 **One place sets them.** `tenant_session()` in `packages/acb_common/acb_common/db.py` sets `app.tenant_id` with one `set_config` statement. LOG-2 adds `app.actor`, `app.on_behalf_of`, `app.channel` and `app.stamp` to that statement. So a session costs no more round trips.
 
-1. **The source.** `bind_actor()` (new) sits beside `bind_tenant()`. `_with_resolved_access` in `acb_auth/deps.py` calls it where it binds the tenant, with the signed-in address. That function does not know the agent, the sandbox or the connection yet. So the final actor, channel and stamp are bound at the end of `get_current_user`, for each of its branches. No header, body or query names the actor.
+1. **The source.** `bind_actor()` (new) sits beside `bind_tenant()`. `get_current_user` in `acb_auth/deps.py` calls it at the end of each of its branches. Only there are the member, the agent, the sandbox and the connection all known. No write of a logged table comes before that call. No header, body or query names the actor.
 2. **One stamp variable.** `ACTOR_VIA` moves from `routes/projects/core.py` to `acb_common/db.py`, and `core.py` imports it. Its writers do not change. The rules of `capture_actor_via` move into the auth dependency, so a write from Email, Tasks or Notes gets a channel too.
 3. **The channel.** The import job and the discard bind `import`. `chat:` reads as `chat`. `mcp:` and `dispatch:` read as `agent`, and a dispatched run has the actor `agent:<name>`. The stamps `github` and `whatsapp` read as `automation`. A member with any other stamp, or none, reads as `app`.
-4. **A pooled connection.** The settings are local to the transaction, so the next borrower never gets them. Each session sets all of them, empty ones too. A commit inside the block ends them, and it ends the tenant too, so a later write in that block is refused as today. `clear_tenant()` and `release_tenant()` also end the actor of a request.
+4. **A pooled connection.** The settings are local to the transaction, so the next borrower never gets them. Each session sets all of them, empty ones too. A commit inside the block ends them, and it ends the tenant too, so a later write in that block is refused as today. `clear_tenant()` and `release_tenant()` also end the actor of a request. A nested `bind_tenant()` keeps the actor, and its release gives the outer actor back.
 5. **A session that is already open.** A writer that changes the actor or the stamp inside a session, as `github_issues.py` does, calls `set_session_actor(db)` (new).
-6. **A background job.** A job binds its own name, such as `system:github`, or the member who started it. A job that binds no name gets an empty actor and the channel `automation`.
+6. **A background job.** A job binds its own name, such as `system:github`, or the member who started it. A job that binds no name gets an empty actor and the channel `automation`. The service identity `system:internal` writes with that name and the channel `automation`.
 7. **A direct SQL fix.** No session of ours ran, so `app.channel` is not set. Not set means NULL or an empty string, because a reused connection gives an empty string after a commit. Read each setting with `nullif(current_setting(..., true), '')`. The trigger then writes `direct`, and `db_role` names the login. The person may name themselves first, inside `BEGIN`, with `SELECT set_config('app.actor', 'fix:<name>', true)`.
 8. **An unknown actor** reads "Unknown person" on a screen, with the channel and the time. The log never guesses a name.
 
@@ -10286,7 +10286,7 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 
 ### 13.10 Milestones: group the work, and meet a date (EM, epic task 7172, 2026-12-29)
 
-**Status: ACTIVE.** The owner approved the clickable mock of the one-word design on 2026-12-29 (D285). EM-1 merged on 2026-12-30 (PR 5402). Nothing else is built. §13.10.11 holds the slices and the demos.
+**Status: ACTIVE.** The owner approved the clickable mock of the one-word design on 2026-12-29 (D285). EM-1 merged on 2026-12-30 (PR 5402). EM-2 is built and dark (PR 5459). §13.10.11 holds the slices and the demos.
 
 **Intent page.** `project-docs/research/projects_epics_milestones_2026-12/README.md` holds the owner's words and the mock. The mock sets the look and the flow. Where this section and the mock disagree, this section wins.
 
@@ -10373,9 +10373,15 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 5. **No change of parent by accident.** A task whose parent is a normal task is refused in words. "This is a subtask of Launch plan. Move it out first." A task that leaves another milestone is named on the card and in the toast: "Moved from Launch."
 6. **One project.** The milestone and its tasks sit in the project of the call. An old task of another project is refused in words.
 7. **Who may do it.** The rule of a task write in that project. The door checks each old task with the same visibility read. A hidden, foreign or unknown id answers 404. An archived project refuses the write with 409, by `one_projects_app.md` §9b.6 rule 2.
-8. **Caps.** 10 milestones, 100 tasks and 7 checks for each milestone in one call.
+8. **Caps.** One call holds 10 milestones, 100 tasks and 100 `after` links. Each milestone holds 7 checks, and each task waits for at most 20 tasks. A call over a cap answers 422 and writes nothing.
 9. **The record.** Each made or moved task writes its normal activity row, with one plan id in `meta`. So the history shows what one press made, and Undo can find it.
 10. **Undo is one server call.** `POST /projects/plan/undo` takes the plan id, for 24 hours and for the member who made the plan. One transaction archives the new tasks, and gives each old task its old parent. It leaves a task that somebody changed since then, and it says so. The revert of the timeline works on one field of one task, so it cannot do this.
+    - **It decides on every row before its first write.** It archives the new tasks, and then the new milestones.
+    - **It leaves a row that a person touched after the plan.** That is a change of a field, a comment, a file, or a link that another person made. A run of an assigned agent does not count, because the agent starts by itself.
+    - **It leaves a new task or milestone that holds other live work.** It also leaves an old task whose old milestone is gone or closed to the member.
+    - **The answer names each row that stays, with the reason in words.** Work that the member cannot see is counted and never named.
+    - A new task that stays loses the `blocks` links that the plan made from an archived new task.
+    - A signed agent cannot undo a plan.
 11. **New access follows the assign rule that exists.** The door is one more door of `one_projects_app.md` PJM rule 10, and it asks `authority.assign_scope`. It makes no second access rule.
     - A project admin may add a person who cannot open the project. The first call answers 409 `needs_access` with the names, and it writes nothing. The member confirms the names. The second call sends them in `confirm_access`, and the door adds them in the same transaction.
     - A plain member gets 403, and a signed agent never adds a person.
@@ -10548,6 +10554,8 @@ An archived project still answers this read, because it opens read-only.
 | **EM-7** | 7180 | The milestone on the Board and the Timeline (§13.10.6) | STANDARD UI, owner preview | EM-4, EM-6 |
 | **EM-8** | 7181 | Mira changes a milestone, and the MCP reads its state (§13.10.7) | HIGH | EM-5, EM-6 |
 | **EM-11** | 7189 | The flip of rung 2: `PROJECTS_MILESTONES_ORGS` | OWNER-GATE `enforcement-flip` | EM-7, EM-8, EM-10 |
+| **EM-14a** | 7358 | The MCP reads milestones: the list with state and counts, and the tasks of one milestone | HIGH, no migration, R8 | EM-2, EM-6 |
+| **EM-14b** | 7359 | The MCP makes and edits milestones and puts tasks in them, through the one door of §13.10.5 | HIGH, R8 | EM-14a |
 | **EM-9** | 7183 | The plan speaks up (§13.10.9) | STANDARD | EM-8 |
 | **EM-12** | 7190 | The flip of rung 3: `PROJECTS_MILESTONE_NUDGES_ORGS` | OWNER-GATE `enforcement-flip` | EM-9, EM-11 |
 

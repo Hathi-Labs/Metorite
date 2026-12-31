@@ -56,6 +56,9 @@ From `work_plan.md`:
   `src/lib/shell/seams.test.ts` fails if you do. Never add a key to its
   `SEAM_DEBT`, and never raise a number. Stop and report. A move inside one
   app keeps the same key, so it needs no change there.
+- **UI-0 — design first.** For a new or a reshaped surface, load the
+  `product-design` skill before you write markup. Build the approved mock when
+  the task has one.
 - **UI-1 — a surface starts with a read, and ends with a look.** This rule is
   local to this agent, and `work_plan.md` does not number it. If the slice
   changes what a page draws, follow `workbench/control_plane/DESIGN_SYSTEM.md`
