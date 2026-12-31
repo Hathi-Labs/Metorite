@@ -23,9 +23,10 @@ The repair is one line. The record after the write comes from `drop_unsaveable_b
 
 **Where the ask is still stricter than a direct write.** Each case refuses a write that saves in the app. None opens a right.
 
-- On a create, an empty text for a key that the role closes. A direct create drops the blank first.
-- On an update, an empty text for a closed key that the member can read on each record. For a closed key that the member cannot read, the direct update refuses too.
-- On an update, an empty text for a key that only the role of this record hides. A role that reads each record shows the key, so the direct update drops the blank.
+- On a create, an empty text for a key that the role closes. A direct create drops the blank first, for a text field too. It keeps the blank of a required field and of a sensitive field.
+- On an update, an empty text that the field cannot hold, such as a number or a person. The key is closed, and the member can read it on each record. For a closed key that the member cannot read, the direct update refuses too.
+- On an update, an empty text that the field cannot hold, for a key that only the role of this record hides. A role that reads each record shows the key, so the direct update drops the blank.
+- ⚠️ A text field holds an empty text, so an update keeps it. Then the direct update refuses a hidden text field too, unless the stored value is the same. The rule is `drop_unsaveable_blanks`.
 - On a create, None for a hidden key. A direct create counts it as not sent.
 - The stored value of a key that the role of this record hides. The ask compares no sent value with a stored value, so it cannot say that the key does not change.
 
