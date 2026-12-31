@@ -1,4 +1,4 @@
-//! What happens after a button of the page asks (metorite_forge.md §21.3, APP-3a).
+//! What happens after a button of the page asks (metorite_forge.md §22.3, APP-3a).
 //!
 //! An add-on frame or a script can ask too, so an ask is never a decision. Each act needs a press in a dialog of the system.
 //! In each dialog the first button changes nothing: Enter presses it, and Escape and the X never give the text of another one.

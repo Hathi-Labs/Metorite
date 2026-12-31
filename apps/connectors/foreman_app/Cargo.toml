@@ -6,7 +6,7 @@ edition = "2021"
 rust-version = "1.88"
 publish = false
 
-# The Foreman is a Node program. This app shows its screen, and it holds no rule of it (metorite_forge.md §21).
+# The Foreman is a Node program. This app shows its screen, and it holds no rule of it (metorite_forge.md §22).
 [dependencies]
 # The system dialogs. The dialog plugin of Tauri would put its own `confirm` into the page, and that one always reads as yes.
 rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
