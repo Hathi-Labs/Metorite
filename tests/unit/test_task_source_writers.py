@@ -80,6 +80,9 @@ WRITERS: dict[tuple[str, str, str], tuple[int, str, tuple[str, str, str]]] = {
     (f"{G}/routes/projects/templates.py", "_apply_tasks", "create_task_in"):
         (1, STAMP, (f"{G}/routes/projects/templates.py", "_apply_tasks",
                     "check_task_values(")),
+    (f"{G}/routes/projects/plan_apply.py", "_Writer.make", "create_task_in"):
+        (1, STAMP, (f"{G}/routes/projects/plan_apply.py", "_Writer.make",
+                    "check_task_values(")),
     (f"{G}/failures/sync.py", "_create", "create_task_in"):
         (1, FIXED, (f"{G}/failures/sync.py", "_create", '"source": "automation"')),
     # ── capture_task_in: the route stamps, a server source is automation ──

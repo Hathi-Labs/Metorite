@@ -20,8 +20,8 @@
       "map_tile_bytes": 524288,
       "output_bytes": 4194304,
       "pick_seconds": 300,
-      "source_bytes": 262144,
-      "source_files": 100,
+      "source_bytes": 5242880,
+      "source_files": 2000,
       "upload_bytes": 15728640,
       "uploads_per_mount": 20
     },
@@ -35,8 +35,8 @@
       "packages_direct": 20,
       "packages_total": 150,
       "queue_calls": 16,
-      "source_bytes": 262144,
-      "source_files": 100,
+      "source_bytes": 5242880,
+      "source_files": 2000,
       "warm_runtimes_per_org": 1,
       "writes_per_call": 5000
     }

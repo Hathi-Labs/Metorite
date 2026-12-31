@@ -10010,7 +10010,7 @@ STUDIO_CREATE_ROUTE = "/studio/packages/tree"
 #: pins the two equal.
 STUDIO_NAME_MAX = 120
 #: The most files in one call. The gateway caps the bytes of the body.
-STUDIO_MAX_FILES = 500
+STUDIO_MAX_FILES = 2000
 #: The longest path of one file of the folder.
 STUDIO_PATH_MAX = 300
 
@@ -10024,7 +10024,9 @@ TEXT_STUDIO_STALE = (
 TEXT_STUDIO_INVALID = (
     "The folder is not valid, so nothing was saved. Call studio_check with the"
     " same files to see each problem with its file and its line.")
-TEXT_STUDIO_TOO_LARGE = "The folder is too large to send in one call. Nothing was saved."
+TEXT_STUDIO_TOO_LARGE = (
+    "The folder is too large to send in one call. Nothing was saved. Send the files in"
+    " several studio_push calls: each call takes only the files that changed.")
 TEXT_STUDIO_MODULE = (
     "A file under logic/ changed. Logic modules stay as they are in a folder save."
     " Nothing was saved. Send the logic files as studio_pull gave them, or leave"
