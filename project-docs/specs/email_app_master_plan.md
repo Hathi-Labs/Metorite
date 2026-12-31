@@ -6078,6 +6078,13 @@ is the true size.
 12. **A file of 0 bytes (N7).** It goes in one POST, and a refusal raises with its name. A file with
     `content=None` raises, in place of the `or b""` at `outlook.py:953`.
 
+**A repeated save (task 7315 point 1, built 2026-12-31).** `update_draft` reads the files of
+the draft first. It adds only a file that no listed file matches by name and bytes, one for one.
+It deletes nothing. A refused read ends the save. In `upsert_draft`, a second save WITH files of
+one draft waits for the first, and answers 504 when the first still runs. Known limits: a file
+that Graph takes after the read goes up twice, and one more equal file added later is skipped.
+Fences: `test_outlook_draft_files_once.py` and the file-turn cases of `test_outlook_attachments.py`.
+
 **Non-goals.** No change to Gmail or IMAP. No change to the composer or to `drafts/send`. No change
 to the cut of 10 MiB in the Next proxy, which EM-G3c owns (§12.3.12 item 3). No change to
 `send_message`.
