@@ -1220,7 +1220,8 @@ Studio apps (`ai_studio_rows/BRAIN-12.md`, slice 12a). For each listed org, a re
 of an app record that names the record that goes then names the one that stays. `*`
 lists every org, and the default is empty. Empty reads and writes no table of an app. An
 org needs a place on `CRM_MERGE_ORGS` too. A save of an app record that still names the
-merged record then saves the one that stayed (slice 12d). A flip back changes no record,
+merged record then saves the one that stayed (slice 12d). A link that no merge can
+move shows the name of the one that stayed (slice 12b, with `STUDIO_CORE_NAMES_ORGS`). A flip back changes no record,
 and an Undo still gives the links back.
 
 Its one reader is `gateway.routes.crm.flags.app_links_allowed`. Each request asks it, so
@@ -1346,6 +1347,8 @@ Then the routes `/crm/deals/{id}/quotes` and `/crm/quotes/{id}` answer, and
 `GET /crm/mode` says `quotes` in Native mode. `*` lists every org, and the default
 is empty. Empty answers 404 on each quote route. A flip back deletes no quote.
 The PDF of a quote also needs `ORG_DOCUMENT_DETAILS_ORGS` (409 without it).
+The same list gives the chat the pack `crm-quotes` (slice 10g-4), for an org that also
+has the pack `crm-records`. Empty takes the pack, its words and its tools out of the chat.
 
 Its one reader is `gateway.routes.crm.flags.quotes_allowed`. Each request asks it,
 so a reload applies a change. A name in the list spends nothing, so the flip is
@@ -2389,6 +2392,16 @@ owner preview (D218).
 `NEW_CHAT_ITEMS_ORGS` turns on the open items in a new chat
 (`proactive_reach.md` §19.2, NDG-1). For each listed org, a new chat shows the
 count and at most 3 items of the "Needs you" group of My Day. It calls no model.
+
+The same list shows a chat question that got too old to answer, with "Ask again"
+(NDG-2). That part also needs `CHAT_DURABLE_ASKS`, `MY_DAY_CHAT_ORGS`, and `chat`
+in `MY_DAY_PROVIDERS`. Each feed read asks it, and the read cache keys on it.
+
+⚠️ Read the limits of "Ask again" before a flip (`proactive_reach.md` §19.2). An
+open question can leave My Day with no word, when the member settles another
+card in the same chat. In a rare case, the item offers an act that already ran.
+A second run always needs a new yes. WAIT-2 (task 7254) names the chat on the
+card, and it comes first.
 
 `*` lists every org, and the default is empty. Its one reader is
 `acb_common.chat_continue_flag.new_chat_items_allowed`, and it fails closed.

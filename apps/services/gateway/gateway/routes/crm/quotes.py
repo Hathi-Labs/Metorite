@@ -33,6 +33,12 @@ is stored. A line with no price gives no subtotal, and never 0.
 ``discount_needs_approval``). The check reads the whole body, so another member
 cannot save a quote that keeps such a line.
 
+**A look before the write** (CRX 10g-4). The create with ``dry_run`` answers the draft
+that the same body would make now, and writes no quote. Its ``seen`` names the deal,
+the days, the two addresses, each line and each sum of that draft. The create then carries ``seen``, and a
+draft that is not the same in the transaction of the write is 409 ``quote_not_as_shown``.
+So a member who approved a card never gets other money. The body holds no price for it.
+
 **Two saves.** A save carries the ``updated_at`` that the member read. The row lock
 puts two saves in turn, and the second one is 409 ``quote_changed``.
 
@@ -230,7 +236,10 @@ class LineIn(BaseModel):
 class QuoteIn(BaseModel):
     """The body of a new quote. ``idem_key`` is a new id for each press of "Make a
     quote". With no ``quote_date``, the quote is of today. With no key ``valid_until``,
-    the server fills it (:func:`_usual_end`). An explicit null stays null."""
+    the server fills it (:func:`_usual_end`). An explicit null stays null.
+
+    ``dry_run`` answers the draft of this body and writes no quote. ``seen`` is the
+    answer of that look, and the create is 409 when the draft is another one now."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -241,6 +250,8 @@ class QuoteIn(BaseModel):
     bill_to: PartyIn = Field(default_factory=PartyIn)
     ship_to: PartyIn = Field(default_factory=PartyIn)
     lines: list[LineIn] = Field(default_factory=list)
+    dry_run: StrictBool = False
+    seen: StrictStr | None = Field(default=None, max_length=64)
 
 
 class QuoteSave(BaseModel):
@@ -686,6 +697,33 @@ async def _draft_out(db: Any, deal: Any, currency: str, day: date, until: date |
     return out
 
 
+async def _draft_out(db: Any, deal: Any, currency: str, day: date, until: date | None,
+                     bill: dict[str, Any], ship: dict[str, Any],
+                     lines: Sequence[_Line]) -> dict[str, Any]:
+    """The quote that a create would make now, as the chat card shows it (CRX 10g-4).
+
+    ``seen`` is the hash of all of it, with the two addresses. No line id, ``price_id`` or
+    ``price_day`` is in it: a new day
+    with the same price is the same draft. The create checks it in its own transaction."""
+    company = None if deal.company_id is None else (await db.execute(text(
+        "SELECT name FROM crm_companies WHERE organization_id = CAST(:org AS uuid) "
+        "AND id = CAST(:id AS uuid)"), {"org": _org(), "id": str(deal.company_id)})).scalar()
+    items = [x for x in lines if x.kind == "item"]
+    sums = quote_money.add_up([x.item() for x in items])
+    amounts = {x.id: n for x, n in zip(items, sums.lines, strict=True)}
+    out: dict[str, Any] = {
+        "deal": {"id": str(deal.id), "name": deal.name, "company": company},
+        "currency": currency, "quote_date": day.isoformat(), "valid_until": wire(until),
+        "bill_to": {k: bill.get(k, "") for k in _PARTY},
+        "ship_to": {k: ship.get(k, "") for k in _PARTY},
+        "state": sums.state, "subtotal": _money(sums.subtotal),
+        "lines": [{k: v for k, v in _line_out(x, amounts.get(x.id)).items()
+                   if k not in ("id", "price_id", "price_day")} for x in lines],
+    }
+    out["seen"] = hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest()
+    return out
+
+
 # ── "Download a copy" ───────────────────────────────────────────────────────
 
 _QUOTE_KEYS = ("id", "deal_id", "version", "replaces_id", "currency", "quote_date",
@@ -780,7 +818,10 @@ async def create_quote(
     user: UserContext = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Make a quote on a deal. A key that made a quote of this deal already gives that
-    quote as it is now, with 200 and no write."""
+    quote as it is now, with 200 and no write.
+
+    With ``dry_run`` the answer is 200 with ``made``, the quote that this key made or
+    null, and ``draft``, the one that this body would make (:func:`_draft_out`)."""
     body = await prices._read_body(request, QuoteIn, most=MAX_BODY_BYTES,
                                    check=_check_shape)
     currency = prices._currency(body.currency)
@@ -790,10 +831,12 @@ async def create_quote(
     checked = _checked_lines(body.lines, admin=_is_admin(user))
     async with _tenant_session() as db:
         await assert_writable(db, current_tenant(), CRM_QUOTES, creating=True)
-        deal = await require_row(db, DEALS.table, deal_id, DEALS.label, share=True)
+        look = body.dry_run
+        deal = await require_row(db, DEALS.table, deal_id, DEALS.label, share=not look)
         found, made = str(deal.id), None
-        # Two creates of one deal in turn, so each one gets its own version.
-        await db.execute(text(_LOCK_SQL), {"key": f"crm_quotes:{_org()}:{found}"})
+        if not look:
+            # Two creates of one deal in turn, so each one gets its own version.
+            await db.execute(text(_LOCK_SQL), {"key": f"crm_quotes:{_org()}:{found}"})
         args = {"org": _org(), "deal": found, "key": str(body.idem_key)}
         old = (await db.execute(text(
             f"SELECT id, deal_id FROM crm_quotes WHERE {_MINE} "
@@ -804,6 +847,13 @@ async def create_quote(
             _check_size(lines)
             until = (body.valid_until if "valid_until" in body.model_fields_set
                      else await _usual_end(db, day))
+            if look or body.seen is not None:
+                draft = await _draft_out(db, deal, currency, day, until, bill, ship, lines)
+                if look:
+                    response.status_code = 200
+                    return {"made": None, "draft": draft}
+                if draft["seen"] != body.seen:
+                    raise _refused(409, "quote_not_as_shown", NOT_SHOWN_TEXT)
             made = (await db.execute(text(_INSERT_SQL), {
                 **args, "version": n.last + 1, "currency": currency, "day": day,
                 "until": until, "bill": json.dumps(bill), "ship": json.dumps(ship),
@@ -816,6 +866,8 @@ async def create_quote(
         out = quote_out(await _read(db, str(made or old.id)))
     if made is None:
         response.status_code = 200
+        if look:
+            return {"made": out, "draft": None}
     else:
         _log.info("crm.quotes.created", quote_id=out["id"], lines=len(out["lines"]))
     return out

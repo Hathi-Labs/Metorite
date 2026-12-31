@@ -179,8 +179,23 @@ Metorite keeps rule 1. With it on, a `client_left` row bills an estimate:
   token. Text that never came costs nothing.
 - An answer with no text at all stays free, because a provider can hang.
   So does one that stood still for 30 seconds before the end.
-- A release of our own app can cut an answer too, and it looks the same here. The
-  customer then pays for the text that arrived.
+- **An answer that our own restart cut is free** (Ishaan, 2026-12-29, task 7069).
+  It looks the same here, so the stop tells the Console. The Console sees its own
+  stop signal. The gateway says it through `POST /registry/serving/stops`, as the last
+  act of its stop step. A release asks for it before it stops the front ends, and
+  before it restarts Caddy.
+  For 180 seconds after each notice, an answer with no counts bills zero. That is
+  longer than each wait of a stop, so a cut in the last second of a wait is free.
+  A new notice starts the time again. After a release that goes back, it just ends.
+  - A person who stops an answer in that time pays nothing too.
+  - The Console takes it only with the key of a box. The gateway takes it only from
+    its stop step.
+  - A notice that the Console does not take is a warning in the journal and a
+    line in the release log.
+  - A crash is not seen, and neither is a restart of a front end by hand. An answer
+    that those cut takes the estimate.
+  - The journal has one line `router.restart_cut` for each such answer. It
+    also counts one that was free anyway, so read it as an upper bound.
 - The row keeps `client_left`. With a charge above zero, that word says that the
   number is an estimate. `cut_answer.py` owns the rule.
 

@@ -159,6 +159,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # H-363: the read credential of the agent clones. Only the operator sets it.
     "GITHUB_READ_TOKEN",
     "ENABLE_INSTRUMENTATION", "CI",
+    # GitHub Actions sets it on a runner. The Windows installer test of the daily sweep reads it.
+    "GITHUB_ACTIONS",
     # WS-45 (D90): the agents that the tier policy covers. It moves what an
     # organization pays, so only the operator writes it (ai_tier_routing.md).
     "AI_TIER_ROUTING",
@@ -1004,8 +1006,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # never save it.
     "METORITE_WT_ROOT",
     # MAINT (task 7194): the end time that scripts/home_server/maint.py gives to
-    # its jobs, and the task that gets the comment of stalled.py. A tenant must never save these.
-    "METORITE_DEADLINE", "MAINT_TASK_ID",
+    # its jobs, the task that gets the comment of stalled.py, the switch of leftovers.py
+    # for a machine where one person uses Docker, and the folder of Foreman that it reads.
+    # A tenant must never save these.
+    "METORITE_DEADLINE", "MAINT_TASK_ID", "MAINT_DOCKER_ALONE", "FOREMAN_HOME",
     # LANE-LIFE-2: the session id of the caller, which exempts only that one
     # session in a self-release of its lane. A tenant must never save it.
     "CLAUDE_CODE_SESSION_ID",
