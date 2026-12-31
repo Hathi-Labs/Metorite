@@ -1276,7 +1276,7 @@ it.each([
 
 // ── The next version, and a copy (CRX 10g-5, task 7298) ─────────────────────
 
-const { id: _id, price_day: _day, old_price: _old, ...ITEM } = LINE;
+const ITEM = Object.fromEntries(Object.entries(LINE).filter(([k]) => !["id", "price_day", "old_price"].includes(k)));
 const side = (price: string | null, sum: string | null) => ({
   quote_date: "2027-03-10", valid_until: "2027-04-09", state: "priced", currency: "INR", subtotal: sum,
   lines: [{ ...ITEM, price, amount: sum, needs_price: price === null }, { kind: "note", text: NOTE.text }],
