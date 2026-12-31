@@ -380,6 +380,9 @@ def test_r8_an_install_that_is_not_of_the_org_reads_nothing(world, scope: str) -
     async def go() -> dict[str, Any]:
         pid, server = await _ready(w)
         with w.p.admin_engine.begin() as c:
+            # Owen holds a private install of his app already, and a scope holds one.
+            c.execute(text("DELETE FROM package_install WHERE app_id = CAST(:p AS uuid) "
+                           "AND scope_kind <> 'org'"), {"p": pid})
             assert c.execute(text(
                 "UPDATE package_install SET scope_kind = :k, scope_subject = :s "
                 "WHERE app_id = CAST(:p AS uuid) AND scope_kind = 'org'"),
@@ -394,9 +397,15 @@ def test_r8_an_install_that_is_not_of_the_org_reads_nothing(world, scope: str) -
     _nothing_sent(w)
 
 
-def test_r8_a_run_as_member_and_a_workflow_read_nothing(world) -> None:
-    """The two entries with no screen. Neither one goes through the mark."""
+def test_r8_a_run_as_member_and_a_workflow_read_nothing(world, monkeypatch) -> None:
+    """The two entries with no screen. Neither one goes through the mark. The
+    access of the member passes here, so the SOURCE is what refuses the run."""
     w = world
+
+    async def may(member: str, org: str) -> bool:
+        return (member, org) == (MEL, w.a)
+
+    monkeypatch.setattr(invoke, "may_run_as", may)
 
     async def go() -> dict[str, Any]:
         pid, _ = await _ready(w)
@@ -404,7 +413,8 @@ def test_r8_a_run_as_member_and_a_workflow_read_nothing(world) -> None:
             install = c.execute(text(
                 "UPDATE package_install SET run_as = :m, run_as_set_by = :o, "
                 "run_as_set_at = now(), run_as_consented_at = now() "
-                "WHERE app_id = CAST(:p AS uuid) RETURNING CAST(id AS text)"),
+                "WHERE app_id = CAST(:p AS uuid) AND scope_kind = 'org' "
+                "RETURNING CAST(id AS text)"),
                 {"m": MEL, "o": OWEN, "p": pid}).scalar_one()
         out: dict[str, Any] = {"run_as": await invoke.run_as_read(
             organization_id=w.a, install_id=install, action="peek", body={},
