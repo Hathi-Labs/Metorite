@@ -7,9 +7,11 @@
  * that writes a word, and each part that is not under the Projects page, such
  * as a chat card. It starts off, so a member sees the old word until a probe
  * says more.
+ *
+ * Server code reaches this file through `toolSteps` and `cardFields`, so it
+ * holds no React hook. A hook here fails `next build`. The hook is in
+ * `useMilestoneFlag.ts`.
  */
-import { useSyncExternalStore } from "react";
-
 import { onClear } from "./dataCache";
 
 let on = false;
@@ -29,11 +31,7 @@ export function setMilestoneFlag(next: boolean): void {
 // at the same moment as the read cache (`bindIdentity`).
 onClear(() => setMilestoneFlag(false));
 
-function subscribe(listener: () => void): () => void {
+export function subscribeMilestoneFlag(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
-}
-
-export function useMilestoneFlag(): boolean {
-  return useSyncExternalStore(subscribe, milestoneFlagOn, () => false);
 }

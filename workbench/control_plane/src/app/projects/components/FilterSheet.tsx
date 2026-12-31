@@ -19,7 +19,7 @@ import Button from "@/components/ui/Button";
 import SelectButton, { OFF_DEFAULT } from "@/components/ui/SelectButton";
 
 import { milestoneWord } from "@/lib/memberWords";
-import { useMilestoneFlag } from "@/lib/planFlag";
+import { useMilestoneFlag } from "@/lib/useMilestoneFlag";
 import { HOLD_FILTERS, type HoldFocus } from "../lib/agentRuns";
 import type { TagRow } from "../lib/api";
 import { filtersButtonLabel } from "../lib/compactChrome";

@@ -22,7 +22,7 @@ import Button from "@/components/ui/Button";
 import SelectButton from "@/components/ui/SelectButton";
 
 import { memberText } from "@/lib/memberWords";
-import { useMilestoneFlag } from "@/lib/planFlag";
+import { useMilestoneFlag } from "@/lib/useMilestoneFlag";
 import type { ProjectRow } from "../lib/api";
 import { SPACE_DEFAULT_STATUSES } from "../lib/statusSetCopy";
 import { FieldManager } from "./FieldManager";

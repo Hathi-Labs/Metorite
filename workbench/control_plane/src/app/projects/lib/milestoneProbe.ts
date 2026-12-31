@@ -17,7 +17,8 @@
 import { useEffect } from "react";
 
 import { read } from "@/lib/dataCache";
-import { setMilestoneFlag, useMilestoneFlag } from "@/lib/planFlag";
+import { setMilestoneFlag } from "@/lib/planFlag";
+import { useMilestoneFlag } from "@/lib/useMilestoneFlag";
 import { useCachedResource } from "@/lib/useCachedResource";
 
 import { type TaskTypeRow, projectsApi, projectsKey } from "./api";

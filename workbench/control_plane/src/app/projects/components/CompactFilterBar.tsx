@@ -25,7 +25,7 @@ import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 
 import { milestoneWord } from "@/lib/memberWords";
-import { useMilestoneFlag } from "@/lib/planFlag";
+import { useMilestoneFlag } from "@/lib/useMilestoneFlag";
 import { activeChips, foldedAgentText } from "../lib/compactChrome";
 import { AGENT_STRIP, type AgentFocus, type AgentSummary, type HoldFocus } from "../lib/agentRuns";
 import type { ViewMode } from "../lib/commands";

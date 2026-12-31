@@ -41,7 +41,7 @@ import { Checkbox } from "@/components/ui/Checkbox";
 import { useEffect, useRef, useState } from "react";
 
 import { milestoneWord } from "@/lib/memberWords";
-import { useMilestoneFlag } from "@/lib/planFlag";
+import { useMilestoneFlag } from "@/lib/useMilestoneFlag";
 import { HOLD_FILTERS, type HoldFocus } from "../lib/agentRuns";
 import type { FieldRow, TagRow, ViewRow } from "../lib/api";
 import {

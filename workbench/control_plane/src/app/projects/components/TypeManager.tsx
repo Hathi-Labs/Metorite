@@ -27,7 +27,7 @@ import { Input } from "@/components/ui/Input";
 import SelectButton from "@/components/ui/SelectButton";
 
 import { memberText } from "@/lib/memberWords";
-import { useMilestoneFlag } from "@/lib/planFlag";
+import { useMilestoneFlag } from "@/lib/useMilestoneFlag";
 import { typeWord } from "../lib/taskEpic";
 import { type TaskTypeRow, projectsApi } from "../lib/api";
 import { COLOR_SELECT_OPTIONS, TAG_COLORS, chipClass } from "../lib/tags";
