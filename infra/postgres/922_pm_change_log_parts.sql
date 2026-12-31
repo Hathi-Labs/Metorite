@@ -1,5 +1,5 @@
 -- ============================================================================
--- 920_pm_change_log_parts.sql -- WS-39 LOG-5, task 7217
+-- 922_pm_change_log_parts.sql -- WS-39 LOG-5, task 7217
 --
 -- project-docs/specs/project_management_app.md §3.8a.5 to §3.8a.7 (D288).
 -- pm_change_log (915) now also holds each change of a status, a type, a custom
@@ -34,6 +34,15 @@
 -- tests/unit/test_pm_change_log_coverage_r8.py (R8, both), and
 -- tests/unit/test_pm_change_log_writers.py (the source).
 -- ============================================================================
+
+-- ⚠️ In its own transaction. An index build stops each write of the log until COMMIT,
+-- and the triggers below wait for seven more tables.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+-- The story of a task finds the links that point AT it.
+CREATE INDEX IF NOT EXISTS idx_pm_change_log_link_targets
+    ON pm_change_log (organization_id, entity_key, seq) WHERE entity = 'link';
+COMMIT;
 
 BEGIN;
 
@@ -79,7 +88,9 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
 $fn$;
 
 -- `contract` and `repeat` are absent when the task has none. A shared row takes no
--- repeat rule from a private project (§3.8a.7 item 3).
+-- repeat rule from a private project (§3.8a.7 item 3). ⚠️ A delete of a tree can take
+-- that project before this task, so pm_change_log_place reads the live project first and
+-- its `delete` row after that.
 CREATE OR REPLACE FUNCTION pm_change_log_task_parts(
     p_task uuid, p_repeat uuid, p_private boolean
 ) RETURNS jsonb
@@ -101,9 +112,8 @@ BEGIN
     IF p_repeat IS NOT NULL THEN
         SELECT to_jsonb(r) - ARRAY['organization_id', 'updated_at'] INTO v_one
           FROM pm_recurrences r
-         WHERE r.id = p_repeat AND (p_private OR NOT EXISTS (
-               SELECT 1 FROM pm_projects p WHERE p.id = r.project_id
-                  AND (p.personal_owner IS NOT NULL OR p.sealed_at IS NOT NULL)));
+         WHERE r.id = p_repeat AND (p_private OR NOT (
+               SELECT q.private FROM pm_change_log_place(r.organization_id, r.project_id) q));
         IF FOUND THEN
             v_parts := v_parts || jsonb_build_object('repeat', v_one);
         END IF;
@@ -200,8 +210,10 @@ CREATE OR REPLACE FUNCTION pm_change_log_write_part() RETURNS trigger
 LANGUAGE plpgsql SET search_path = public, pg_temp SET jit = off AS $fn$
 DECLARE
     -- §3.8a.6. A new order of the lanes changes only `position`. `note_read_at` says
-    -- that somebody read a note, and that is no change of the work.
-    c_left    constant text[] := ARRAY['updated_at', 'position', 'note_read_at'];
+    -- that somebody read a note, and `occurrences_made` counts the repeats. The row of
+    -- the next task shows a repeat.
+    c_left    constant text[] := ARRAY[
+        'updated_at', 'position', 'note_read_at', 'occurrences_made'];
     v_actor   text := left(nullif(current_setting('app.actor', true), ''), 320);
     v_behalf  text := left(nullif(current_setting('app.on_behalf_of', true), ''), 320);
     v_stamp   text := left(nullif(current_setting('app.stamp', true), ''), 400);
@@ -308,10 +320,6 @@ BEGIN
     RETURN NULL;
 END
 $fn$;
-
--- The story of a task finds the links that point AT it.
-CREATE INDEX IF NOT EXISTS idx_pm_change_log_link_targets
-    ON pm_change_log (organization_id, entity_key, seq) WHERE entity = 'link';
 
 DO $do$
 DECLARE

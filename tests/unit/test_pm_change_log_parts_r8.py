@@ -131,6 +131,19 @@ async def test_1_each_act_writes_one_row(live, monkeypatch) -> None:
          y=epic, t=one)
     node = f"/projects/nodes/{pid}"
 
+    # An agent that works for a member writes both names.
+    with live.admin.begin() as c:
+        c.execute(text("SELECT set_config('app.actor', 'agent:mira', true),"
+                       " set_config('app.on_behalf_of', :m, true)"), {"m": MEMBER})
+        tag = c.execute(text("INSERT INTO pm_tags (organization_id, name, created_by) VALUES"
+                             " (CAST(:o AS uuid), :n, 'x') RETURNING id"),
+                        {"o": live.org, "n": f"agent-{uuid.uuid4().hex[:6]}"}).scalar_one()
+        c.execute(text("UPDATE pm_tags SET color = 'red' WHERE id = :i"), {"i": tag})
+        c.execute(text("DELETE FROM pm_tags WHERE id = :i"), {"i": tag})
+    rows = [r for r in _rows(live, 0, "tag") if r.entity_id == tag]
+    assert [(r.action, r.actor, r.on_behalf_of) for r in rows] == [
+        (a, "agent:mira", MEMBER) for a in ("create", "change", "delete")]
+
     async def act(kind: str, method: str, path: str, body: Any = None) -> Any:
         """The ONE row of these seven tables that this act writes."""
         seq = _last(live)
@@ -202,13 +215,14 @@ async def test_1_each_act_writes_one_row(live, monkeypatch) -> None:
 async def test_1_a_new_order_and_a_read_note_write_none(live) -> None:
     pid, _todo, [one, two] = _in_project(live, "Log5 quiet", "One", "Two")
     _field(live, pid, "quiet")
+    _repeat(live, pid)
     _link(live, one, two)
     seq = _last(live)
     _sql(live, "UPDATE pm_task_statuses SET position = position + 1, updated_at = now()")
     _sql(live, "UPDATE pm_custom_fields SET position = position + 1")
     _sql(live, "UPDATE pm_task_links SET note_read_at = now()")
     _sql(live, "UPDATE pm_tags SET name = 'x' WHERE false")
-    _sql(live, "UPDATE pm_recurrences SET freq = freq")
+    _sql(live, "UPDATE pm_recurrences SET occurrences_made = occurrences_made + 1")
     assert _rows(live, seq) == []
 
 
@@ -366,6 +380,19 @@ async def test_5_a_task_delete_and_a_move_to_the_team_carry_the_parts(live, memb
         "SELECT after FROM pm_change_log WHERE seq > :s AND action = 'became_shared'", s=seq)]
     assert after["contract"]["outcome"] == "For the team now"
     assert "repeat" not in after and home not in str(after)
+
+
+async def test_5_a_tree_delete_takes_no_repeat_rule_from_its_sealed_child(live) -> None:
+    """The database deletes the sealed child first. Then the task of the parent goes."""
+    pid, _todo, [one] = _in_project(live, "Log5 tree", "Open task")
+    child = live.seeder.project("Log5 sealed")
+    _set(live, child, "parent_project_id = CAST(:x AS uuid), sealed_at = now()", x=pid)
+    _repeat(live, child, one)
+    seq = _last(live)
+    await _request(live, "DELETE", f"/projects/nodes/{pid}")
+    [row] = [r for r in _rows(live, seq, "task") if r.action == "delete"]
+    assert (str(row.task_id), row.is_private) == (one, False)
+    assert "repeat" not in row.before and child not in str(row.before)
 
 
 # ── 6 and 7. A task that is gone ────────────────────────────────────────────

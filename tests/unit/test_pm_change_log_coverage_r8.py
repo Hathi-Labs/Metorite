@@ -88,9 +88,9 @@ COLUMNS: dict[str, dict[str, set[str]]] = {
     },
     "pm_recurrences": {
         "saved": {"id", "project_id", "freq", "interval", "weekdays", "day_of_month",
-                  "month_of_year", "anchor", "until_at", "max_occurrences", "occurrences_made",
+                  "month_of_year", "anchor", "until_at", "max_occurrences",
                   "created_by", "created_at", "organization_id"},
-        "left": {"updated_at"},
+        "left": {"occurrences_made", "updated_at"},
     },
     "pm_epic_contracts": {
         "saved": {"task_id", "organization_id", "outcome", "acceptance", "out_of_scope",
