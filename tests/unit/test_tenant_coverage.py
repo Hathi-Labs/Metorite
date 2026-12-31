@@ -566,7 +566,7 @@ def test_the_start_order_table_is_tenant_scoped() -> None:
 
 
 def test_the_work_log_table_is_tenant_scoped() -> None:
-    """SRV-5a (task 7391, ``metorite_forge.md`` §23.5 E, migration 911).
+    """SRV-5a (task 7391, ``metorite_forge.md`` §23.5 E, migration 913).
     ``pm_agent_run_log`` holds what the agents of one organization said. It must
     never be exempt, and the committed policy phase must carry it (R5).
     Mutation: remove the table from ``generated/04``, and this fails."""
