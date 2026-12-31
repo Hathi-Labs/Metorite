@@ -34,6 +34,9 @@ from acb_common.db import (
 )
 
 _ORG_A = "11111111-1111-1111-1111-111111111111"
+#: LOG-2 (§3.8a.4): what a session sends when nobody bound an actor. The same
+#: ONE statement carries the tenant and these four.
+_NOBODY = {"actor": "", "on_behalf_of": "", "channel": "automation", "stamp": ""}
 _ORG_B = "22222222-2222-2222-2222-222222222222"
 
 
@@ -104,7 +107,7 @@ async def test_binding_is_issued_as_a_bound_parameter(calls) -> None:
     assert len(sets) == 1
     sql, params = sets[0][1]
     assert "set_config('app.tenant_id'" in sql
-    assert params == {"tenant": _ORG_A}
+    assert params == {"tenant": _ORG_A, **_NOBODY}
     assert _ORG_A not in sql, "the tenant id was interpolated into the statement"
 
 
@@ -154,7 +157,7 @@ async def test_context_binding_is_used_when_no_argument_given(calls) -> None:
     finally:
         release_tenant(token)
     _, params = next(c for c in calls if c[0] == "execute")[1]
-    assert params == {"tenant": _ORG_A}
+    assert params == {"tenant": _ORG_A, **_NOBODY}
     assert current_tenant() is None
 
 
@@ -169,7 +172,7 @@ async def test_explicit_argument_overrides_the_context(calls) -> None:
     finally:
         release_tenant(token)
     _, params = next(c for c in calls if c[0] == "execute")[1]
-    assert params == {"tenant": _ORG_B}
+    assert params == {"tenant": _ORG_B, **_NOBODY}
 
 
 def test_release_is_null_safe_and_idempotent() -> None:

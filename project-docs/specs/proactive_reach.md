@@ -641,7 +641,14 @@ the link of its item, below the line: `<app>/open?item=<key>&org=<organization i
   message. A line and its link leave together.
 
 `REACH_ORGS` and `REACH_MEMBERS` still decide who gets a message. A template
-message carries no link of an item. The reply words LATER and FEWER are part B.
+message carries no link of an item. "Remind me later" and "Fewer like this" are part B.
+**The home screen (WN-9).** A tab that a link opened shows the install offer at
+the third such visit, one time in 30 days. A normal tab offers as before.
+Inside the browser of WhatsApp nothing can install. So the page says how to open
+Safari or Chrome, and that hint has its own rest of 30 days. ⚠️ WhatsApp can
+also open a real Safari sheet or a Chrome tab. Those can install, so they get
+the offer. A person checks both on a real phone.
+
 Fences: `test_reach_open_link.py`, `test_reach_open_link_r8.py` and
 `e2e/open-link.spec.ts`. A check inside WhatsApp on a real iPhone and a real
 Android phone stays open for a person.
@@ -943,6 +950,30 @@ shows messages by kind and regime, and template charges. It also shows the
 share of `useful` and `not_here`, and the block rate. It reads only the outbox and its monthly
 summary. It is the number that tells us whether the balance of §1 holds.
 
+**The nudge counts are BUILT, off (WN-9, task 7160).** `GET
+/organizations/{slug}/nudges` on the operator door shows the last 1 to 30 India
+days of one company. Each day has the messages sent, the members who got one,
+the messages with an opened link, the members who came back that day, and the
+members who said no.
+
+- **Counts only (D273).** The answer names no member and holds no text.
+- **`returned` is null when nobody measured the day, or when no message went.** It reads the module use
+  (`USAGE_PRESENCE_ORGS`). A day is measured when the company has a use row on it
+  or in the 7 days before it. So a day with nudges and no use shows 0.
+  ⚠️ The rule is an estimate. For 7 days after somebody turns the presence off,
+  the count can show 0. The oldest days of a 30-day report can show null.
+- **`reach_outbox.opened_at` holds the first tap** on a link of the message. Two
+  messages can hold the same link. The tap then counts for the newer one.
+- **`stopped` counts the members whose last no falls on the day**, by a STOP in
+  WhatsApp or in the app. A later yes does not remove it. A second no moves it to
+  the later day, also from a new phone. A member who never said yes counts too. A
+  day with a no and no message has a row.
+- **It is no act of the usage totals.** The operator console counts each person
+  with a row as active. So a member who only got a nudge would count as active.
+- The act `nudge_report` is off until `GATEWAY_OPERATOR_ACTS` names it.
+
+Fence: `test_reach_report_r8.py`.
+
 ---
 
 ## 14. Data and settings
@@ -1159,6 +1190,8 @@ start held. Its title can come from an email too, and the marks fence it.
   the reads of the offer and of the feed end.
 - **Fresh (2026-12-29).** The dock stays mounted while it is closed. So the list
   reads the feed again when the dock opens, and when the window gets the focus.
+  Since WAIT-1a it also reads when the phone strip opens, and when the page
+  under the dock changes. The pills do not draw under the offer card.
 - **No cut (2026-12-29).** With the flag on, the empty state never cuts its
   top. When it is taller than its box, it starts at the top and scrolls.
 - The list goes away at the first message. **Nothing shows near the text box in

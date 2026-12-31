@@ -108,6 +108,8 @@ import { goneAddressee } from "../lib/agentQuestions";
 import {
   canOpenSession,
   canSteer,
+  openSessionUrl,
+  opensTheSession,
   reachOf,
   sentSteer,
   STEER_MAX,
@@ -123,6 +125,7 @@ import {
   blockRunOf,
   blockState,
   machineNameOf,
+  machineWaits,
   placeOfConnection,
   resultTiles,
   startingView,
@@ -132,14 +135,15 @@ import {
 } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { SILENT_COPY, STOPPED_COPY, isStopped, silentSince } from "../lib/stoppedAgents";
-import { stopNote } from "../lib/cloudHandoff";
+import { stopNote, waitingPrompt } from "../lib/cloudHandoff";
 import { AgentAskLine } from "./AgentAskLine";
+import { WaitsHelp, WhereLine } from "./AgentWhere";
 import { AgentBlockDetails } from "./AgentBlockDetails";
 import { AgentBlockFrame } from "./AgentBlockFrame";
 import { AgentBlockHead } from "./AgentBlockHead";
 import { AgentFinished } from "./AgentFinished";
 import { AgentReplyBox } from "./AgentReplyBox";
-import { AgentStarting, useStartingClock } from "./AgentStarting";
+import { AgentStarting, useStartFrom, useStartingClock } from "./AgentStarting";
 import { SilentAgentView, useSilentAgent } from "./SilentAgent";
 import { StoppedAgentsView, useStoppedAgents } from "./StoppedAgents";
 import { useAgentPlaces } from "./useAgentPlaces";
@@ -440,12 +444,19 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   });
   /** No agent read the answer, so nothing here may say that the agent works. */
   const silent = silentAgent.silent;
+  /** Nobody knows yet if the machine is silent, so the head makes no claim about the agent. */
+  const checking =
+    (placesState.places === null && run !== null && isRunMember(run, me)) || (Boolean(maySilent) && silentAgent.checking);
   /** The machine said that this agent is gone, so nothing here may say that it works. */
   const lost = isStopped(stoppedAgents.read, run?.id);
   // The pill of the task panel reads these same two facts.
   useRunReport(task.id, lost, onRunStopped);
   useRunReport(task.id, silent !== null, onRunSilent);
-  const startingNow = useStartingClock(run?.status === "created", run?.created_at);
+  const startPlace = placesState.places?.find((p) => p.id === run?.connection_id) ?? null;
+  const startFrom = useStartFrom(
+    run?.status === "created" ? run.id : null, run?.created_at, machineWaits(startPlace, task.project_id), placesState.reload,
+  );
+  const startingNow = useStartingClock(run?.status === "created", startFrom);
   /** The session that the member sent away with Try again, Change or Ask again. */
   const [dismissed, setDismissed] = useState<string | null>(null);
 
@@ -599,7 +610,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   // run's member, an assignee or an admin may release it. H-409 item 2: the
   // admin is a holder of the gateway's release permission, not `is_admin`.
   const holding = isOpenRun(live);
-  const canRelease = canReleaseRun(live, {
+  // The server says it for a start, and it also knows the lead of the project.
+  const canRelease = live.may_end ?? canReleaseRun(live, {
     me,
     isAdmin: hasCapability(access, RELEASE_ADMIN_PERMISSION),
     assignees: task.assignees,
@@ -804,20 +816,29 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   /**
    * End a start that no agent took. A Stop waits for an act of the agent, and
    * none is there, so the block would read "Stopping" for ever. A release ends
-   * it at once, and no machine takes it then. True when it ended. False when it
-   * failed, or when an agent took it in this moment. Then the block shows that agent.
+   * it at once, and no machine takes it then. The server ends it only while no
+   * agent holds it, and answers 409 otherwise. Then this reads the run again:
+   * an agent at work shows, and a start that ended in another way counts as
+   * ended. A start that an agent holds with no act yet gives the words of the
+   * server. True when the start is over.
    */
   async function giveUpStart(): Promise<boolean> {
-    let taken = false;
+    let working = false;
     const ok = await write(
       async () => {
-        taken = (await agentRunsApi.get(shownRunId)).run.status !== "created";
-        if (!taken) await agentRunsApi.release(shownRunId);
+        try {
+          await agentRunsApi.release(shownRunId, { expected_status: "created" });
+        } catch (err) {
+          if (!(err instanceof ProjectsApiError && err.status === 409)) throw err;
+          const now = (await agentRunsApi.get(shownRunId)).run;
+          if (now.status === "created") throw err;
+          working = isOpenRun(now);
+        }
       },
       "stale",
       "Could not stop the agent.",
     );
-    return ok && !taken;
+    return ok && !working;
   }
 
   /** Both ends of a session: a long one has its first words and its answer on two pages. */
@@ -848,7 +869,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   const quiet = lost || silent !== null;
   const blk = blockState(live, cardOpen);
   const asking = blk === "asks";
-  const place = placesState.places?.find((p) => p.id === live.connection_id) ?? null;
+  const place = startPlace;
   const machine = machineNameOf(live, placesState.places);
   const elapsed = tookText(live.started_at ?? live.created_at, new Date().toISOString());
 
@@ -982,7 +1003,11 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
 
   // FORGE-STEER: the two keys come to the run's own member only, with the flag
   // on. A missing key draws nothing new.
-  const canOpen = isRunMember(live, me) && canOpenSession(live.reach, client);
+  // Task 7309: a link to the session that the agent itself gave opens with no
+  // flag, because the member's own run holds it already.
+  const mine = isRunMember(live, me);
+  const canOpen =
+    mine && (canOpenSession(live.reach, client) || opensTheSession(openSessionUrl(null, live.external_link)));
   const steering = canReply && canSteer(live) && isRunMember(live, me);
   const lastSteer = steering ? sentSteer(live.steers, live.steer_unread) : null;
   const openControl = canOpen ? (
@@ -1021,13 +1046,28 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     return (
       <>
         <AgentStarting
-          view={startingView(live, place, machine ?? who, startingNow)}
+          view={startingView({ created_at: startFrom }, place, machine ?? who, startingNow, task.project_id)}
           busy={busy}
+          canEnd={canRelease}
           canChange={(placesState.places?.length ?? 0) > 1}
           onCancel={() => void giveUpStart()}
           onTryAgain={() => void startOver(false)}
           onChange={() => void startOver(true)}
           status={live.status}
+          help={
+            mine ? (
+              <WaitsHelp
+                name={place?.name ?? who}
+                promptFor={(origin) =>
+                  waitingPrompt(
+                    { id: task.id, number: task.task_number, org: access.organization?.id },
+                    shownRunId,
+                    origin,
+                  )
+                }
+              />
+            ) : null
+          }
           strand={strandNode}
           details={details}
         />
@@ -1124,21 +1164,16 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
             title={
               asking
                 ? gone === null ? BLOCK_COPY.asks(who) : BLOCK_COPY.asksAgain(who)
-                : state === "stopping" ? BLOCK_COPY.stopping : BLOCK_COPY.works(who)
+                : state === "stopping" ? BLOCK_COPY.stopping : checking ? who : BLOCK_COPY.works(who)
             }
             wrap={asking && gone !== null}
             time={elapsed}
             end={
-              openControl || stopControl ? (
-                <>
-                  {openControl}
-                  {stopControl}
-                </>
-              ) : undefined
+              stopControl ?? undefined
             }
             sub={
               <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                {machine ? <span className="min-w-0 truncate">{BLOCK_COPY.onMachine(machine)}</span> : null}
+                <WhereLine machine={machine} />
                 {state && state !== "working" && state !== "answered" && !asking ? (
                   <AgentPill
                     state={state}
@@ -1153,6 +1188,17 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
             }
           />
         )}
+
+        {/* Task 7309: the way into the session, on its own line with its words.
+            With no link, the member reads where to look. Only for their own run:
+            nobody else can open it. */}
+        {quiet ? null : openControl ? (
+          <div className="flex">{openControl}</div>
+        ) : mine && machine ? (
+          <p className="break-words text-xs text-muted-foreground" data-agent-see-it="">
+            {BLOCK_COPY.seeIt(client, machine)}
+          </p>
+        ) : null}
 
         {/* LIMIT-1c: a session that waits on the Claude limit of its machine. */}
         {pausedLimitOf(live.paused_limit) && !quiet ? (

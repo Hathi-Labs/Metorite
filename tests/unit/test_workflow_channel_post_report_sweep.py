@@ -599,7 +599,8 @@ def _run_report(monkeypatch: pytest.MonkeyPatch, *, claim: bool) -> dict[str, An
     monkeypatch.setattr(store, "resolve_channel", _channel)
     monkeypatch.setattr(park, "file_owner_report", _file)
     monkeypatch.setattr(park, "bump_owner_my_day", _bump)
-    facts = SimpleNamespace(organization_id=ORG, run_id=RUN, node_id="post", reader=OWNER)
+    facts = SimpleNamespace(organization_id=ORG, workflow_id="wf-1", run_id=RUN,
+                            node_id="post", reader=OWNER)
     post = channel_post.pinned_post(_serialized(), "post")
     asyncio.run(channel_post._report_sent(facts, post))
     return seen
