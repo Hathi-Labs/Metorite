@@ -489,3 +489,87 @@ async def test_e4_learning_off_still_exports_and_no_address_answers_401(db) -> N
     assert [f["id"] for f in out["profile"]["facts"]] == ["f1"]
     assert "learning" not in out["text"].lower()
     assert refused.value.status_code == 401
+
+
+# ── The rights of a person who comes back (task 7138) ────────────────────────
+
+
+@pytest.mark.parametrize("way", ["update", "invite"])
+async def test_a_person_who_comes_back_has_the_rights_of_a_member(
+    db: Any, quiet_patch: Any, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """The sign-in query reads the role ``member``, and only the ``deny`` row stays."""
+    from acb_auth import access as acc
+    from acb_common.settings import get_settings
+    from gateway.routes.admin import members as m
+
+    async def none(*_: Any, **__: Any) -> None:
+        return None
+
+    async def answer(**_: Any) -> tuple[int, dict[str, Any]]:
+        return 200, {"found": True, "created": False, "status": "invited"}
+
+    for name in ("mirror_identity_membership", "forget_signin_answer"):
+        monkeypatch.setattr(m, name, none)
+    for name in ("remove_member_on_console", "invite_member_on_console"):
+        monkeypatch.setattr(m, name, answer)
+    monkeypatch.setenv("MEMBER_RETURN_MIRROR_ENABLED", "true")
+    get_settings.cache_clear()
+    who, colleague = _address(f"back-{way}"), _address(f"stays-{way}")
+    _seed_member(db, who, db.org_a)
+    _seed_member(db, colleague, db.org_a)
+    with db.admin_engine.begin() as c:
+        for slug in ("member", "admin"):
+            c.execute(text(
+                "INSERT INTO org_role (organization_id, slug, display_name, is_system, rank) "
+                "VALUES (CAST(:o AS uuid), :s, :s, true, 50) ON CONFLICT DO NOTHING"
+            ), {"o": db.org_a, "s": slug})
+        # The rows of a person who was removed before the switch was on.
+        c.execute(text("UPDATE app_user SET status = 'removed' WHERE email = :e"), {"e": who})
+        c.execute(text(
+            "INSERT INTO user_role (user_id, role_id, organization_id) "
+            "SELECT u.id, r.id, u.organization_id FROM app_user u JOIN org_role r "
+            "  ON r.organization_id = u.organization_id AND r.slug = 'admin' "
+            " WHERE u.email = :e"), {"e": who})
+        for email, permission, effect in (
+            (who, "admin:members:manage", "allow"), (who, "feature:crm", "deny"),
+            (colleague, "feature:crm", "allow"),
+        ):
+            c.execute(text(
+                "INSERT INTO user_permission_override "
+                "  (user_id, permission, effect, organization_id) "
+                "SELECT id, :p, :f, organization_id FROM app_user WHERE email = :e"
+            ), {"e": email, "p": permission, "f": effect})
+        c.execute(text(
+            "INSERT INTO org_group (organization_id, slug, display_name) "
+            "VALUES (CAST(:o AS uuid), :s, 'Team')"), {"o": db.org_a, "s": f"team-{way}"})
+        c.execute(text(
+            "INSERT INTO org_group_member (group_id, user_id, role, organization_id) "
+            "SELECT g.id, u.id, 'lead', u.organization_id FROM app_user u JOIN org_group g "
+            "  ON g.organization_id = u.organization_id AND g.slug = :s "
+            " WHERE u.email IN (:e, :c)"
+        ), {"e": who, "c": colleague, "s": f"team-{way}"})
+    owner = UserContext(
+        email=db.owner_email, role=UserRole.EXECUTIVE,
+        access=build_access(["admin:members:manage", "admin:members:invite"], roles=["owner"]),
+    )
+    try:
+        async with tenant_engine_scope(_app_dsn(db)):
+            with _tenant(db.org_a):
+                if way == "invite":
+                    await m.invite_member(
+                        m.InviteRequest(email=who, roles=["member"]), admin=owner)
+                await m.update_member(who, m.MemberPatch(status="active"), admin=owner)
+    finally:
+        get_settings.cache_clear()
+    with db.admin_engine.connect() as c:
+        row = c.execute(text(acc._ACCESS_SQL), {"email": who}).mappings().one()
+        teams = c.execute(text(
+            "SELECT u.email FROM org_group_member gm JOIN app_user u ON u.id = gm.user_id "
+            " WHERE u.email IN (:e, :c)"), {"e": who, "c": colleague}).scalars().all()
+        kept = c.execute(text(acc._ACCESS_SQL), {"email": colleague}).mappings().one()
+    assert row["status"] == "active" and list(row["roles"]) == ["member"]
+    assert list(row["overrides"]) == ["feature:crm=deny"]
+    # The colleague in the same team keeps the team and the right by name.
+    assert teams == [colleague]
+    assert list(kept["overrides"]) == ["feature:crm=allow"]

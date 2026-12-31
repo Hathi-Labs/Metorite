@@ -16,6 +16,8 @@
  * that sets the mark, and `typedMark.test.ts` fences each send path.
  */
 
+import { sendMark, type SendMark } from "@/lib/exampleAsk";
+
 /** The request field of the mark: `{ typed: true }`, or nothing. Only the
  *  value `true` counts, so a missing or odd value sends no field. */
 export function typedField(typed: unknown): { typed: true } | Record<string, never> {
@@ -33,15 +35,20 @@ export function typedField(typed: unknown): { typed: true } | Record<string, nev
 export interface ComposerMark {
   /** True while the box holds words that the member did not type. */
   untyped: boolean;
+  /** True while the untyped words are one example question (`lib/exampleAsk.ts`). */
+  example?: true;
 }
 
 /** The mark of an empty box: a send of words typed from now on is typed. */
 export const EMPTY_BOX: ComposerMark = { untyped: false };
 
 /** The box after a program puts words in it. `typed` says whether those words
- *  are the member's own typed words. */
-export function filled(prev: ComposerMark, typed: boolean): ComposerMark {
-  return { untyped: prev.untyped || typed !== true };
+ *  are the member's own typed words. `example` says that they are an example
+ *  question. One other untyped part takes that mark from the whole box. */
+export function filled(prev: ComposerMark, typed: boolean, example = false): ComposerMark {
+  const untyped = prev.untyped || typed !== true;
+  const asked = typed === true ? prev.example === true : example && (!prev.untyped || prev.example === true);
+  return asked ? { untyped, example: true } : { untyped };
 }
 
 /** The box after its text changes. An empty box starts clean. */
@@ -52,4 +59,9 @@ export function edited(prev: ComposerMark, text: string): ComposerMark {
 /** Whether a send from the box carries the mark. */
 export function composerTyped(mark: ComposerMark): boolean {
   return !mark.untyped;
+}
+
+/** The mark that a send from the box carries: typed, an example question, or none. */
+export function composerMark(mark: ComposerMark): SendMark | undefined {
+  return sendMark({ typed: composerTyped(mark), example: mark.example });
 }

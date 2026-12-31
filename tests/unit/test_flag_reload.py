@@ -1180,6 +1180,20 @@ def test_ai_accounting_tier_orgs_reloads_and_its_reader_follows(env, monkeypatch
     assert not accounting_tier_on("globex")
 
 
+def test_connector_health_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
+    """Task 7239: the count of connector answers opens and closes with a reload."""
+    from acb_common import connector_health
+
+    assert fr.reloadable("CONNECTOR_HEALTH_ORGS")
+    monkeypatch.setenv("CONNECTOR_HEALTH_ORGS", "")
+    get_settings.cache_clear()
+    assert not connector_health.enabled("acme")
+    env(**{**_START, "CONNECTOR_HEALTH_ORGS": "acme"})
+    assert fr.reload_flags().applied == ("CONNECTOR_HEALTH_ORGS",)
+    assert connector_health.enabled("acme")
+    assert not connector_health.enabled("other")
+
+
 def test_connector_answer_rules_orgs_reloads_and_its_reader_follows(env, monkeypatch) -> None:
     """Task 7226, chat_connected_systems.md §3.9."""
     from orchestrator._maf_mcp import answer_rules_org_allowed

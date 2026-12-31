@@ -1,5 +1,5 @@
 -- ============================================================================
--- 910_crm_quotes_issued_at.sql — the first download of a quote (CRX rung 10g-3,
+-- 916_crm_quotes_issued_at.sql — the first download of a quote (CRX rung 10g-3,
 --   task 7296, epic 2732).
 --
 -- What: `crm_quotes.issued_at`, the moment that a member first got the PDF of the

@@ -217,7 +217,17 @@ The server makes three checks of the order. The member of the order is the membe
 
 The run then takes the connection of the caller. Until then it holds the stamp of the seat. So the rule works for each CLI and for each kind of sign-in.
 
+An agent can come back after a long sleep with a new session key. When the lease of its run ended and nobody took the task, its claim with the order goes on with the same run (task 7404). The connection must be the same. A claim over another connection is a takeover, as before, and the next sync then stops that agent. A claim with no order is also a takeover.
+
 Any other order gets 409 `start_order_refused` (FORGE-5).
+
+One case comes first (task 7348). The order is of the member and of the task, and its run is `stopping`, `stopped`, `abandoned` or `released`. Then the claim gets 409 `start_order_stopped`, and the agent reads that it must stop. The next sync stops a job that still runs.
+
+One exception stays `start_order_refused`: the run is `released`, and the order is `ended` with the result `done`. No sync stops that job, and a person can go on in its open session (FORGE-7c). Each other result, and no result, reads "stop", because the Foreman can still close that session.
+
+Until the next sync, a session that claims its own `stopping` run gets that run, as before, and it ends the run itself (task 7404). A run with no session key on its connection counts as its own. A Stop also holds for a session that a person left open after its job finished.
+
+Without this rule, a Cancel just before the claim left a new run with no agent.
 
 The id of an order is not a secret. Another session of the same member could send it, and it would act with the same authority (D140.2).
 
@@ -1119,7 +1129,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 
 **FORGE-5 · The claim with a start order.**
 - **Scope.** §4.6, on `claim_task` and its route. Until the claim, the run holds the stamp of the seat. The list of `needs_agent` leaves out a run whose order a Foreman holds (§4.9).
-- **Done when.** R8: the claim with the id of a `taken` or `running` order of the same member takes the run. The state is the derived state of `agent_run_starts._STATE_SQL`, never the stored column. An order of another member or of another task gets 409 `start_order_refused`. So does an unknown id, and an order that is `waiting`, `ended` or `cancelled`. An order stored `running` on a closed run gets no 409. The claim then goes on as a claim with no order. After the claim, a second session gets `task_held`, with or without the order. A run is not in `list_agent_runs` with `needs_agent` only when the derived state of its order is `taken`, `running` or `stopping`. A `waiting` order keeps the run on the list, because no Foreman may exist to take it. With `FORGE_ORGS` off, the claim and the list are as before.
+- **Done when.** R8: the claim with the id of a `taken` or `running` order of the same member takes the run. The state is the derived state of `agent_run_starts._STATE_SQL`, never the stored column. An order of another member or of another task gets 409 `start_order_refused`. So does an unknown id, and an order that is `waiting`, `ended` or `cancelled`. An order stored `running` on a run that is `completed` or `failed` gets no 409. The claim then goes on as a claim with no order. When the run is `stopping`, `stopped`, `abandoned` or `released`, an order of the member and of the task gets 409 `start_order_stopped`. §4.6 names the one exception (task 7348, 2026-12-31). After the claim, a second session gets `task_held`, with or without the order. A run is not in `list_agent_runs` with `needs_agent` only when the derived state of its order is `taken`, `running` or `stopping`. A `waiting` order keeps the run on the list, because no Foreman may exist to take it. With `FORGE_ORGS` off, the claim and the list are as before.
 - **Verify.** `uv run pytest tests/unit/test_forge_claim_r8.py tests/unit/test_mcp_edge_claim.py tests/unit/test_answer_watcher.py tests/unit/test_agent_label_fence.py -q`
 - **Fence.** `test_forge_claim_r8.py` (new).
 - **Status (2026-12-11).** Merged as `21f9eea7a1` (pull request 4433). It ships dark behind `FORGE_ORGS`.
@@ -1413,6 +1423,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - **The 24 hours.** An order that waits 24 hours reads `cancelled` (`ORDER_TTL_HOURS`), and no machine takes it. The card says so before the press. After the press, the Starting state waits for a machine that is off, with no error at 90 seconds. After 24 hours it says that the machine did not start it, and it offers Try again. A machine that calls, and whose CLI is missing or signed out, gets the same 24 hours. The Starting state then names that step, and Try again shows after 90 seconds (FORGE-4c-3). While a start waits for its machine, an open card reads the machines each minute. When the wait ends, the 90 seconds count from that moment. Known limit: a card that opens after that moment counts from the start.
   - **Try again and Change.** The first prompt of the new run is text of the server, so the card never offers it. `wordsToSend` reads back to the old run. It puts the saved answer, the question and the first instruction of the person in the box, in that order. So a long text never loses the answer. When that read fails, the card ends nothing.
   - **Cancel, Try again and Change release the run.** A Stop on a `created` run gives `stopping`, and only an act of an agent ends that. No agent is there. A release ends the run at once, and its order reads `cancelled`. The press sends `expected_status: created`. Under the lock of the run, the server tests that no agent holds it: the status, the session key and the last act of an agent (FORGE-4c-3). Else it answers 409 and writes nothing. The card then reads the run again. It shows an agent at work, and it keeps the words of the person when the start ended in another way. Known limit: a client with no MCP session sets none of the three before its first act. A release can also move the task to another lane (`_settle_task_lane`, task 3648). A person who may not end the run gets none of the three buttons. The read of one `created` run says so in `may_end`, from the end rule of the server. When a Foreman took the order but no agent claimed the run, the next sync stops that job (`STOP_RUN_STATUSES`).
+  - **A start that an agent took (task 7383).** The read of a person has `agent_has_it`, from the same test as the refusal of Cancel. The card then says that an agent has the task and that its first message is not here yet. It shows no Cancel, no Try again, no Change and no prompt to copy. Release in the Details ends it, and the card says so to a person who may end the run.
   - The card reads the machines again when the silent row first shows. So a machine that went silent does not read "Starts right away".
   - The text never says that the machine is off. A machine that signed in again has a new id, and it can be alive.
   - While the job is in the list, the block shows no work, no Stop and no reply box. Release stays in the Details.
@@ -2366,7 +2377,7 @@ Verify:
 
 ## 21. Ready places (FORGE-READY, task 7330)
 
-**Status (2026-12-30): READY-1a is built, dark behind `FORGE_READY_ORGS`.** The server holds the rule, and Metorite holds the state of each slice. The Foreman does not send the two keys yet (READY-1b). The owner asked for it in chat on 2026-12-30. The words are the owner's:
+**Status (2026-12-31): READY-1a (the server), READY-1b (the report of the Foreman, in pull request 5516), READY-1c (the screens) and READY-1d (the chat tools) are built, dark behind `FORGE_READY_ORGS`.** The server holds the rule, and Metorite holds the state of each slice. READY-1b merges only after READY-1a is on production (§21.4). The owner asked for it in chat on 2026-12-30. The words are the owner's:
 
 ```text
 "We should only show the agent sessions that are actually live and running, or
@@ -2457,8 +2468,13 @@ Each row of `agents` in the sync (§4.2) gets two optional keys.
 - **`takes_tasks` is `false` on each row** when the program runs as an administrator, because it then refuses each order (`adminOf`).
 - **`blocked` is worked out at each sync.** The other values of a row are read again each 5 minutes.
 - **`room`:** the Foreman runs its maximum of jobs, or its free memory is under the reserve (`fullMachine`).
-- **`account`:** the last ended job of this CLI on this machine hit a limit. The block ends at the reset time that the CLI named, and with no reset time after 15 minutes. A later job that ended well ends it at once.
+- **`account`:** a job of this CLI on this machine hit a limit, with the account and the settings folder that the Foreman uses now. The block ends at the reset time that the CLI named, and with no reset time after 15 minutes. A reset time before the start of the job, or more than 8 days after its end, counts as no time. Paid credits are no limit, because the work goes on.
+- **Whose account.** Each turn of a job keeps two digests: one of the settings folder, and one of the account (`login.mjs`). The adapter says what identifies the account: for Claude Code, the address and the organization. A random key that stays on the machine makes the digests, and no report holds them. A limit of another account or of another folder does not block. When one of the two accounts is not known, the block ends after 15 minutes at most.
+- **What ends the block early.** A job of the same account ended well, and its turn started after the job with the limit ended. A job that a person stopped, that failed for another cause, or that waited too long for a person says nothing of the account.
 - **`sign_in`:** the CLI has a status command, and it gave no clear answer. A CLI with no status command sends `signed_in` `unknown` and no `blocked`. It sends `takes_tasks` `true` only after its proof of task 7331, so `unknown` alone does not block it.
+- **More than one holds.** The one word is the first step of a person: `sign_in`, then `account`, then `room`.
+- **The machine agrees with its report for `account` and `room`.** One function (`heldBy`) gives both words, for the report and for the check of an order. An order that arrives then waits. It starts no job, and it gets no refusal.
+- **`sign_in` is in the report only.** With the flag on, the server holds the order. The machine itself starts it, as before. With the flag off, the server does not read `blocked`, and a slow status command would hold an order with no end. A limit behind an unclear sign-in still holds the order.
 - **An unknown word** in `blocked` is a 422, as for each closed word of the wire.
 - **The store.** Both keys go into the `agents` column of `agent_box_health`. No migration.
 - **Known limits.** The Foreman cannot read a limit from each kind of session. Then it sends no `blocked`, and the job ends with its own result. A folder that is no git project holds one job at a time, and the report does not say that it is busy. The order then waits, as today.
@@ -2538,10 +2554,25 @@ With the flag on, each `place` gets two keys. §21.5 names the values of the oth
 - **An archived project keeps its 409 of today**, a plain text with no code. The list gives the code `archived` with the same text. The chat reads that text (`tool_refusals.py`).
 - **"Start again" with a CLI that is not ready** makes an order that names no CLI. The rule proved that another CLI is ready, and the take picks it.
 
+**How READY-1c built the screens.** `lib/agentPlaces.ts` holds the one test of the ready mode (`readyMode`) and the one list of the places to pick (`pickableRows`). `NotReadyPlaces.tsx` draws the computers that are not ready.
+
+- **The folded line shows under the open list.** With one ready place there is no list (UX-3), so the line is under that place.
+- **"Start again" of a silent machine** lists the ready machines only. So the card does not offer the silent machine, although the server still takes that press.
+- **`room` and `not_checked` do not count for a start that waits.** The agent of that very start can fill the machine before it claims the run, and a move would stop it. The card then reads as before: after 90 seconds, Try again and Change.
+- **"Start on ..." ends nothing** when the list or the words cannot be read, or when the other machine is not ready any more. The card then shows the sentence of that machine.
+- **"Start on ..." holds the task, the words and the machine of the press.** The new start goes also when the card closes or shows another task. A refusal then shows as the shared notice. On the same task it shows in the Ask line, with the words kept.
+- **"Try again" and "Change" read the list first.** With no ready place the start stays on its machine, and the card shows the sentence and the step. A release would leave the member with no start.
+- **The card says what the old start does.** An order waits 24 hours from the request. So one line says that the agent can still start there. The line shows only for a machine that stopped calling or whose program is old (`offline`, `foreman_old`). A `no_foreman` machine has no order. A start that an agent took shows its own words (task 7383), and no move. With another code the machine itself can have refused, and a refusal is final.
+- **An open card and an open dialog read the list each minute** while a start waits, or while one computer is not ready. So a computer that a person repaired shows. A hidden tab reads nothing.
+- **"No computer can take this now" has the link "Connect a machine".** It opens Integrations, where a person connects or repairs a computer.
+- **A bulk ask** says "Each task gets an agent when the computer has room." The old line said that the agent finds the requests later.
+- **Tasks of different projects.** One computer can have a folder for only some of them. The dialog then says to ask for each project separately.
+
 ### 21.8 The chat and the MCP
 
 - Two readers must pass the keys on. They are the relay `api/agent-access/connections/relay.ts` (READY-1c) and `my_agent_connections` of `integrations_admin_tools.py` (READY-1d).
-- `agent_places` and `start_agent` read the same list, with the task, or with the project of a new task. They offer ready places only. For a machine that is not ready, they say the sentence and the next step of the server.
+- `agent_places` and `start_agent` read the same list. `start_agent` names the task, or the project of a new task. `agent_places` names neither, so the server tests no folder (§21.6), and the tool says so.
+- Both offer ready places only. For a machine that is not ready, they say the sentence and the next step of the server.
 - After the press on the card, `start_agent` reads the list again, and the route tests the rule.
 - **The MCP has no start tool today.** `start_job` of §11.3 is not built. When a slice builds it, it posts to the one start route, so it gets the same answer.
 
@@ -2560,9 +2591,9 @@ Each slice is of rung 2, and its flag is `FORGE_READY_ORGS`. The build is AGENT-
 | Slice (task) | What | Tier | Depends on | Checks |
 |---|---|---|---|---|
 | READY-1a (7330) | The server: `agent_place_ready.py`, the two keys of the report, the list, the press, the restart, the take and the flag | HIGH | none | Y1 to Y8, Y13, Y14 |
-| READY-1b (7330) | The Foreman sends `takes_tasks` and `blocked` | HIGH | READY-1a on production | Y9 |
-| READY-1c (7330) | The picker, the "Ask an agent" dialog and the card after the press | HIGH, with the owner preview | READY-1a, FORGE-4c-3 (task 7050) | Y10, Y11 |
-| READY-1d (7330) | The two chat tools | HIGH | READY-1a, FORGE-4c-3 (task 7050) | Y12 |
+| READY-1b (7330) | **Built, in pull request 5516.** The Foreman sends `takes_tasks` and `blocked` | HIGH | READY-1a on production | Y9 |
+| READY-1c (7330) | **Built 2026-12-31.** The picker, the "Ask an agent" dialog and the card after the press | HIGH, with the owner preview | READY-1a, FORGE-4c-3 (task 7050) | Y10, Y11 |
+| READY-1d (7330) | **Built.** The two chat tools, and the restart of a silent agent from the chat, which passes the same rule (§21.2) | HIGH | READY-1a, FORGE-4c-3 (task 7050) | Y12 |
 | READY-2 (7331) | Each other CLI can take a task, with a proof run | HIGH | READY-1b | In the task |
 
 **Not in these slices.**
@@ -2585,7 +2616,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 | Y6 | With the flag off, the list, the press and the take are as before, also for a report with the two new keys | `tests/unit/test_agent_place.py` and `tests/unit/test_forge_ready_r8.py` |
 | Y7 | No decision of `agent_place_ready.py` reads the key of a CLI | `tests/unit/test_agent_place_ready.py`, a structural case |
 | Y8 | A connection of another member, a connection of another organization and an unknown id give one and the same refusal | `tests/unit/test_forge_ready_r8.py` |
-| Y9 | The Foreman sends `true` only for an adapter with `mcp: true`, and `blocked` as §21.3 says | A test of the Foreman |
+| Y9 | The Foreman sends `true` only for an adapter with `mcp: true`, and `blocked` as §21.3 says | `apps/connectors/foreman/test/ready.test.mjs` and `forge.test.mjs`. The server model reads a real body in `tests/unit/test_foreman_wire.py` |
 | Y10 | The picker has no button for a place that is not ready. With no ready place there is no Start | A vitest of the picker and the dialog |
 | Y11 | The card of a start on a machine that went away offers another ready place | A vitest of the card |
 | Y12 | The two chat tools say the same sentence as the picker | `tests/unit/test_start_agent_tool.py`, extended |
@@ -2596,7 +2627,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 1. `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`.
 2. READY-1a: `uv run pytest tests/unit/test_agent_place_ready.py tests/unit/test_forge_ready_r8.py tests/unit/test_agent_place.py tests/unit/test_foreman_wire.py tests/unit/test_foreman_sync_r8.py tests/unit/test_forge_starts_r8.py tests/unit/test_forge_silent_r8.py tests/unit/test_agent_connections_r8.py -q -rs`. No test may skip.
-3. READY-1b: `npm test` in `apps/connectors/foreman`.
+3. READY-1b: `npm test` in `apps/connectors/foreman`, then `uv run pytest tests/unit/test_foreman_wire.py -q`.
 4. READY-1c: the named vitest files in `workbench/control_plane`, then the visual review.
 5. READY-1d: `uv run pytest tests/unit/test_start_agent_tool.py tests/unit/test_start_agent_tool_r8.py -q -rs`.
 
@@ -2604,6 +2635,9 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 ## Changelog
 
+- 2026-12-31. READY-1c (task 7330) is built and dark: the picker, the dialog and the card after the press. §21.7 holds what the build settled.
+- 2026-12-31. READY-1d (task 7330) is built and dark: the chat tools offer ready places only, and they say the sentence and the step of the server (§21.8).
+- 2026-12-30. READY-1b (task 7330) is built: the Foreman sends `takes_tasks` and `blocked`, and it holds an order for `account` and `room` (§21.3). It merges only after READY-1a is on production.
 - 2026-12-30. READY-1a (task 7330) is built and dark: the server half of §21. §21.7 holds three points that the build settled.
 - 2026-12-30. FORGE-READY (task 7330): §21, one readiness rule for the list, the press and the take. It ends the state `waits` of §19.1 behind the flag `FORGE_READY_ORGS`. No code.
 - 2026-12-28. FORGE-4c-2 (task 6139): §14.2 holds the card and the chat tool of K12. FORGE-10d (task 6939): the agent block finds a claimed run. FORGE-4c-1, FORGE-10c and CLI-4a read merged. The review of FORGE-4c-2 added the 24 hours, the ready machine and the way of the saved answer. It also set the text of the machine row and the pill.

@@ -558,7 +558,7 @@ async def test_a_draft_send_does_not_start_after_the_proxy_gave_up(
 @pytest.mark.parametrize("draft_id", [None, LOCAL_DRAFT_ID], ids=["new", "update"])
 async def test_a_draft_save_that_takes_too_long_ends(
         monkeypatch: pytest.MonkeyPatch, draft_id: str | None) -> None:
-    """The save holds a database connection, so it has one limit in all."""
+    """The Next proxy gives up at 120 s, so a save has one limit in all."""
     _route_patches(monkeypatch, _Rows(_draft_row("draft-1"), ""), _Slow())
     monkeypatch.setattr(drafting, "SAVE_MAX_S", 0.05)
 

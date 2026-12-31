@@ -455,7 +455,7 @@ def test_mirror_arms_dewin_and_kaveri_and_a_self_signup_resolves_to_nothing(engi
     assert ok, lines
     assert lines[-1] == "armed"
     assert (f"AROH-CC-AI tenant={dewin} console_org={dewin_cc} placement=new members=4 "
-            "added=4 resolved=4 raised=0 deleted=0") in lines
+            "added=4 resolved=4 raised=0 deleted=0 skipped=0") in lines
     with cc.begin() as c:
         kaveri_cc = c.execute(text(
             "SELECT id::text FROM organization WHERE slug = :s"),
@@ -464,7 +464,7 @@ def test_mirror_arms_dewin_and_kaveri_and_a_self_signup_resolves_to_nothing(engi
     # The provision door made it and its owner row, so the mirror adds none.
     assert kaveri_cc and kaveri_cc != dewin_cc
     assert (f"AROH-CC-AI tenant={kaveri} console_org={kaveri_cc} placement=provisioned "
-            "members=1 added=0 resolved=1 raised=0 deleted=0") in lines
+            "members=1 added=0 resolved=1 raised=0 deleted=0 skipped=0") in lines
     with cc.begin() as c:
         for e in (owner, admin, member, invited):
             vis = store.deployment_visible_orgs(c, deployment_id=dep, email=e)
@@ -867,9 +867,9 @@ def test_a_second_run_changes_nothing(engines):
     assert ok, second
     assert (_counts(cc, dewin_cc), _counts(cc, kaveri_cc), _rows(cc, dewin_cc),
             _rows(cc, kaveri_cc)) == before
-    assert second[0].endswith("added=0 resolved=1 raised=0 deleted=0")
+    assert second[0].endswith("added=0 resolved=1 raised=0 deleted=0 skipped=0")
     assert second[1] == (f"AROH-CC-AI tenant={kaveri} console_org={kaveri_cc} placement=present "
-                         "members=2 added=0 resolved=2 raised=0 deleted=0")
+                         "members=2 added=0 resolved=2 raised=0 deleted=0 skipped=0")
 
 
 @pytest.mark.parametrize(("script", "tool"), [
@@ -908,3 +908,388 @@ def test_the_proof_asks_with_the_company_of_the_member(engines, monkeypatch, fla
         proven = [tool.resolved_count(c, deployment_id=dep, org_id=o, members=members)
                   for o in (left, home)]
     assert proven == [0, 1 if flag else 0]
+
+
+# ── Task 7300: the proof counts a member who has a second org ───────────────
+
+
+def _member_row(cc, org: str, email: str, status: str, *, joined: bool = True) -> None:
+    from customer_console import store
+    from sqlalchemy import text
+
+    with cc.begin() as c:
+        c.execute(text(
+            "INSERT INTO org_membership (organization_id, user_identity_id, role, status, joined_at)"
+            " VALUES (CAST(:o AS uuid), CAST(:i AS uuid), 'member', :s,"
+            " CASE WHEN :j THEN now() END)"),
+            {"o": org, "i": store.ensure_identity(c, email=email), "s": status, "j": joined})
+
+
+ALIASES = "GATEWAY_OPERATOR_ORG_ALIASES"
+
+
+def _name(monkeypatch, cc, console_org: str, tenant_org: str) -> None:
+    """The setting of the box that pairs the Console org with the tenant org."""
+    from sqlalchemy import text
+
+    with cc.begin() as c:
+        slug = c.execute(text("SELECT slug FROM organization WHERE id = CAST(:o AS uuid)"),
+                         {"o": console_org}).scalar()
+    monkeypatch.setenv(ALIASES, f"{slug}={tenant_org}")
+
+
+def _two_and_one(monkeypatch, cc, tenant, *, state: str = "active"):
+    """A key org with two plain members and one more, who gets a second org."""
+    label, dep = _box(cc)
+    owner, member, third = _emails(3)
+    home = _tenant_org(tenant, [(owner, "owner", "active"), (member, "member", "active"),
+                                (third, "member", state)])
+    home_cc, org_key = _console_org_with_key(cc, deployment_id=dep)
+    other_cc, _ = _console_org_with_key(cc, deployment_id=dep)
+    _name(monkeypatch, cc, home_cc, home)
+    return label, dep, home, home_cc, org_key, other_cc, third
+
+
+def _set_org_status(cc, org: str, status: str) -> None:
+    from sqlalchemy import text
+
+    with cc.begin() as c:
+        c.execute(text("UPDATE organization SET status = :s WHERE id = CAST(:o AS uuid)"),
+                  {"s": status, "o": org})
+
+
+@r8
+@pytest.mark.parametrize(("state", "other"), [
+    ("active", "removed"), ("active", "suspended"), ("active", "active"),
+    ("invited", "active"), ("invited", "invited"), ("invited", "removed"),
+])
+def test_mirror_counts_a_member_with_a_second_row_and_arms(engines, monkeypatch, state, other):
+    from customer_console import store
+
+    monkeypatch.setenv(store.REMOVED_ROW_YIELDS_FLAG, "")
+    tool, (cc, tenant) = _tool(), engines
+    label, _dep, home, _, org_key, other_cc, third = _two_and_one(monkeypatch, cc, tenant, state=state)
+    _member_row(cc, other_cc, third, other, joined=other != "invited")
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=home, org_key=org_key)
+    assert ok and lines[-1] == "armed", lines
+    assert "members=3 " in lines[0] and " resolved=2 " in lines[0]
+    assert lines[0].endswith(" skipped=1")
+    assert "@" not in "\n".join(lines)
+    assert _rows(cc, other_cc)[third] == f"member/{other}"  # the proof changes no other org
+
+
+@r8
+def test_mirror_counts_a_member_with_a_closed_second_company(engines, monkeypatch):
+    tool, (cc, tenant) = _tool(), engines
+    label, _dep, home, _, org_key, other_cc, third = _two_and_one(monkeypatch, cc, tenant)
+    _member_row(cc, other_cc, third, "active")
+    _set_org_status(cc, other_cc, "deleted")
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=home, org_key=org_key)
+    assert ok and lines[0].endswith(" skipped=1"), lines
+
+
+@r8
+def test_mirror_needs_the_pair_to_count_a_member(engines, monkeypatch):
+    """With no pair each member must resolve. With the pair, 1 of 2 is enough."""
+    tool, (cc, tenant) = _tool(), engines
+    label, dep = _box(cc)
+    owner, second = _emails(2)
+    home = _tenant_org(tenant, [(owner, "owner", "active"), (second, "member", "active")])
+    home_cc, org_key = _console_org_with_key(cc, deployment_id=dep)
+    other_cc, _ = _console_org_with_key(cc, deployment_id=dep)
+    _member_row(cc, other_cc, second, "removed")
+    monkeypatch.delenv(ALIASES, raising=False)
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=home, org_key=org_key)
+    assert not ok and lines[-1].startswith("held: 1 of 2 members"), lines
+    _name(monkeypatch, cc, home_cc, str(uuid.uuid4()))  # the pair names another tenant org
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=home, org_key=org_key)
+    assert not ok and lines[-1].startswith("held: 1 of 2 members"), lines
+    _name(monkeypatch, cc, home_cc, home)
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=home, org_key=org_key)
+    assert ok and lines[0].endswith(" skipped=1"), lines
+
+
+@r8
+def test_mirror_holds_when_no_member_resolves(engines, monkeypatch):
+    tool, (cc, tenant) = _tool(), engines
+    label, dep = _box(cc)
+    (only,) = _emails(1)
+    home = _tenant_org(tenant, [(only, "owner", "active")])
+    home_cc, org_key = _console_org_with_key(cc, deployment_id=dep)
+    other_cc, _ = _console_org_with_key(cc, deployment_id=dep)
+    _member_row(cc, other_cc, only, "active")
+    _name(monkeypatch, cc, home_cc, home)
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=home, org_key=org_key)
+    assert not ok and lines[-1].startswith("held: 1 of 1 members"), lines
+
+
+@r8
+@pytest.mark.parametrize("new", [1, 3])
+def test_mirror_holds_when_the_key_names_another_company(engines, monkeypatch, new):
+    """Two members have their own org. The others have no row yet, and resolve."""
+    tool, (cc, tenant) = _tool(), engines
+    label, dep = _box(cc)
+    old, fresh = _emails(2), _emails(new)
+    home = _tenant_org(tenant, [(old[0], "owner", "active"), (old[1], "member", "active"),
+                                *((e, "member", "active") for e in fresh)])
+    right_cc, _ = _console_org_with_key(cc, deployment_id=dep)
+    _, wrong_key = _console_org_with_key(cc, deployment_id=dep)
+    for email in old:
+        _member_row(cc, right_cc, email, "active")
+    _name(monkeypatch, cc, right_cc, home)
+    for _again in range(2):  # the first run keeps its rows
+        ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=home, org_key=wrong_key)
+        assert f" resolved={new} " in lines[0] and lines[0].endswith(" skipped=2")
+        assert not ok and lines[-1].startswith(f"held: 2 of {new + 2} members"), lines
+
+
+def test_the_box_step_gives_the_tool_the_pair():
+    assert re.search(r'export_names "\$1/\.env" [^\n]*\bGATEWAY_OPERATOR_ORG_ALIASES\b',
+                     _read(GCP / "cc_key.sh"))
+
+
+@r8
+@pytest.mark.parametrize("status", ["suspended", "cancelled", "deleted"])
+def test_mirror_holds_when_the_company_may_not_use_ai(engines, monkeypatch, status):
+    tool, (cc, tenant) = _tool(), engines
+    label, _dep, home, home_cc, org_key, other_cc, third = _two_and_one(monkeypatch, cc, tenant)
+    _member_row(cc, other_cc, third, "removed")
+    _set_org_status(cc, home_cc, status)
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=home, org_key=org_key)
+    assert not ok and lines[-1].startswith("held: "), lines
+    assert not lines[0].endswith(" skipped=1")
+
+
+@r8
+def test_the_router_still_refuses_a_counted_member(engines, monkeypatch):
+    from customer_console import auth, store
+    from fastapi import HTTPException
+
+    monkeypatch.setenv(store.REMOVED_ROW_YIELDS_FLAG, "")
+    tool, (cc, tenant) = _tool(), engines
+    label, dep, home, _home_cc, org_key, other_cc, third = _two_and_one(monkeypatch, cc, tenant)
+    _member_row(cc, other_cc, third, "removed")
+    assert _run_mirror(tool, cc, tenant, label=label, key_org=home, org_key=org_key)[0]
+    monkeypatch.setattr(auth, "get_engine", lambda: cc)
+    monkeypatch.setattr(auth, "_proven_member", lambda member, proven, *, prefix: member)
+    with pytest.raises(HTTPException) as refused:
+        auth._caller_for_member(deployment_id=dep, prefix="p", x_cc_member=third,
+                                x_cc_member_proven="1", x_cc_session_org=None)
+    assert refused.value.status_code == 409
+
+
+def test_the_box_step_reads_armed_beside_a_skipped_count():
+    """The verdict is a line of its own. The count is on the line of the org."""
+    line = _tool().OrgResult("t", "c", "present", 3, 0, 2, skipped=1).line()
+    pattern = re.search(r"grep -a -E '(\^\(armed[^']+)'", _read(GCP / "cc_key.sh")).group(1)
+    assert [x for x in (line, "armed") if re.match(pattern, x)] == ["armed"]
+    assert line.startswith("AROH-CC-AI ") and line.endswith(" skipped=1")
+
+
+@r8
+@pytest.mark.parametrize("why", ["second_org", "status", "placement", "error"])
+def test_a_slug_org_that_does_not_pass_never_holds_the_box(engines, monkeypatch, why):
+    from customer_console import store
+
+    tool, (cc, tenant) = _tool(), engines
+    label, dep = _box(cc)
+    owner, guest = _emails(2)
+    home = _tenant_org(tenant, [(owner, "owner", "active")])
+    demo = _tenant_org(tenant, [(guest, "owner", "active")])
+    home_cc, org_key = _console_org_with_key(cc, deployment_id=dep)
+    other_cc, _ = _console_org_with_key(cc, deployment_id=dep)
+    with cc.begin() as c:
+        slug = _tenant_slug(tenant, demo)
+        demo_cc = store.ensure_organization(c, slug=slug, name=slug)
+        store.place_organization(
+            c, org_id=demo_cc, deployment_id=_box(cc)[1] if why == "placement" else dep)
+    _member_row(cc, home_cc, guest, "active")  # an old guest row
+    if why == "second_org":
+        _member_row(cc, other_cc, guest, "active")
+    if why == "error":
+        def broken(*_a, **_k):
+            raise RuntimeError("no text of this error may leave")
+        monkeypatch.setattr(tool, "_mirror_slug_org", broken)
+    if why == "status":
+        _set_org_status(cc, demo_cc, "suspended")
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=home, slug_orgs=[demo],
+                            org_key=org_key)
+    assert ok and lines[-1] == "armed", lines
+    named = [x for x in lines if x.startswith("AROH-CC-AI not-proven: ")]
+    assert len(named) == 1 and "@" not in named[0] and "may leave" not in named[0]
+    assert " deleted=1 " in lines[1]
+    assert set(_rows(cc, home_cc)) == {owner}
+
+
+@r8
+def test_mirror_resolves_the_member_when_the_removed_row_yields(engines, monkeypatch):
+    from customer_console import store
+
+    monkeypatch.setenv(store.REMOVED_ROW_YIELDS_FLAG, "1")
+    tool, (cc, tenant) = _tool(), engines
+    label, _dep, home, _, org_key, other_cc, third = _two_and_one(monkeypatch, cc, tenant)
+    _member_row(cc, other_cc, third, "removed")
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=home, org_key=org_key)
+    assert ok and " resolved=3 " in lines[0] and lines[0].endswith(" skipped=0"), lines
+
+
+@r8
+@pytest.mark.parametrize("why", ["one_org", "delete"])
+def test_mirror_holds_when_the_key_org_keeps_the_members_of_a_slug_org(engines, monkeypatch, why):
+    from customer_console import store
+    from customer_console.keys import mint_key
+    from sqlalchemy import text
+
+    tool, (cc, tenant) = _tool(), engines
+    label, dep = _box(cc)
+    owner, guest = _emails(2)
+    home = _tenant_org(tenant, [(owner, "owner", "active")])
+    demo = _tenant_org(tenant, [(guest, "owner", "active")])
+    _, org_key = _console_org_with_key(cc, deployment_id=dep)
+    if why == "one_org":
+        minted, slug = mint_key(), _tenant_slug(tenant, demo)
+        with cc.begin() as c:
+            demo_cc = store.ensure_organization(c, slug=slug, name=slug)
+            c.execute(text(
+                "INSERT INTO llm_api_key (organization_id, prefix, key_hash, label) "
+                "VALUES (CAST(:o AS uuid), :p, :h, 'test')"),
+                {"o": demo_cc, "p": minted.prefix, "h": minted.key_hash})
+        org_key = minted.token
+    else:
+        def broken(*_a, **_k):
+            raise RuntimeError("no text of this error may leave")
+        monkeypatch.setattr(tool, "drop_slug_rows", broken)
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=home, slug_orgs=[demo],
+                            org_key=org_key)
+    assert not ok and lines[-1].startswith("held: "), lines
+    assert "may leave" not in "\n".join(lines)
+
+
+@r8
+def test_an_error_in_the_key_org_holds_with_one_verdict_line(engines, monkeypatch):
+    def broken(*_a, **_k):
+        raise RuntimeError("no text of this error may leave")
+
+    tool, (cc, tenant) = _tool(), engines
+    label, dep = _box(cc)
+    (owner,) = _emails(1)
+    home = _tenant_org(tenant, [(owner, "owner", "active")])
+    _, org_key = _console_org_with_key(cc, deployment_id=dep)
+    monkeypatch.setattr(tool, "add_memberships", broken)
+    ok, lines = _run_mirror(tool, cc, tenant, label=label, key_org=home, org_key=org_key)
+    assert not ok and lines[-1] == f"held: the job of {home} failed: RuntimeError"
+
+
+# ── The real cc_key.sh with the real tool and a real database (task 7300) ───
+
+#: Only the parts of the VM are fakes: the metadata, the user and the folders.
+_BOX_LIB = """
+GCP_DIR="$BOX/gcp"; AROH_ETC="$BOX/etc"; AROH_RUN="$BOX/run"; APP="$BOX/app"
+require_aroh_vm() { :; }
+note() { printf '    %s\\n' "$*"; }
+fail() { printf '!! %s\\n' "$*" >&2; exit 1; }
+val() { printf 'https://api.box.test'; }
+deployment_label() { printf '%s' "$LABEL"; }
+as_acb() { "$@"; }
+md_key() {
+  case "$1" in
+    */aroh-cc-deployment-key) printf 'on' ;;
+    */aroh-cc-key-org) printf '%s' "$KEY_ORG" ;;
+  esac
+}
+"""
+_BOX_UV = "/home/acb/.local/bin/uv run python"
+
+
+class _RealBox:
+    """A folder that looks like the VM to ``cc_key.sh``, with a live box key."""
+
+    def __init__(self, tmp: Path, cc, *, label: str, dep: str, key_org: str, org_key: str,
+                 aliases: str) -> None:
+        from tests.unit._customer_console_ladder import mint_deployment_key
+
+        self.dir, self.cc, self.label, self.key_org = tmp, cc, label, key_org
+        self.org_key = org_key
+        script = _read(GCP / "cc_key.sh")
+        assert script.count(_BOX_UV) >= 2
+        self.caps = re.search(r'^CC_KEY_BASE_CAPS="([a-z_,]+)"$', script, re.M).group(1).split(",")
+        console = tmp / "app" / "apps" / "services" / "customer_console"
+        for d in (tmp / "gcp", tmp / "etc", tmp / "run", console):
+            d.mkdir(parents=True)
+        (tmp / "app" / "scripts").symlink_to(ROOT / "scripts")
+        (tmp / "gcp" / "cc_key.sh").write_text(
+            script.replace(_BOX_UV, f'"{sys.executable}"'), encoding="utf-8")
+        (tmp / "gcp" / "lib.sh").write_text(_BOX_LIB, encoding="utf-8")
+        shutil.copy(GCP / "envfile.sh", tmp / "gcp" / "envfile.sh")
+        (tmp / "etc" / "stack.conf").write_text("", encoding="utf-8")
+        (console / ".env").write_text(f"CUSTOMER_CONSOLE_DATABASE_URL={_CC_URL}\n",
+                                      encoding="utf-8")
+        url = _APP["engine"].url
+        (tmp / "app" / ".env").write_text(
+            f"PGHOST={url.host}\nPGPORT={url.port}\nPGUSER={url.username}\n"
+            f"PGPASSWORD={url.password}\nPOSTGRES_DB={url.database}\nPGSSLMODE=disable\n"
+            f"{ALIASES}={aliases}\n",
+            encoding="utf-8")
+        with cc.begin() as c:
+            self.token = mint_deployment_key(c, deployment_id=dep, capabilities=self.caps)
+        (tmp / "etc" / "cc-deployment-key").write_text(self.token, encoding="utf-8")
+
+    def run(self, *args: str) -> str:
+        (self.dir / "run" / "cc-org-key").write_text(self.org_key, encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PG") and k != ALIASES}
+        env |= {"BOX": str(self.dir), "LABEL": self.label, "KEY_ORG": self.key_org}
+        r = subprocess.run(["bash", str(self.dir / "gcp" / "cc_key.sh"), *args], env=env,
+                           capture_output=True, text=True, encoding="utf-8", timeout=120)
+        assert r.returncode == 0, r.stderr
+        for secret in (self.token, self.org_key, "@"):
+            assert secret not in r.stdout + r.stderr
+        return r.stdout
+
+    def armed(self) -> bool:
+        return (self.dir / "run" / "cc-ai-arm").exists()
+
+    def key_is_the_first_one_and_live(self) -> bool:
+        with self.cc.begin() as c:
+            live = _tool().check_key(c, token=self.token, deployment_label=self.label,
+                                     capabilities=self.caps)
+        now = (self.dir / "etc" / "cc-deployment-key").read_text(encoding="utf-8")
+        return live and now == self.token
+
+
+def _real_box(tmp_path: Path, engines, *, plain: int, second: int, pair: bool) -> _RealBox:
+    """A key org with *plain* members, and *second* members with a second org."""
+    from sqlalchemy import text
+
+    cc, tenant = engines
+    label, dep = _box(cc)
+    people = _emails(plain + second)
+    home = _tenant_org(tenant, [(e, "owner" if i == 0 else "member", "active")
+                                for i, e in enumerate(people)])
+    home_cc, org_key = _console_org_with_key(cc, deployment_id=dep)
+    other_cc, _ = _console_org_with_key(cc, deployment_id=dep)
+    for email in people[plain:]:
+        _member_row(cc, other_cc, email, "removed")
+    with cc.begin() as c:
+        slug = c.execute(text("SELECT slug FROM organization WHERE id = CAST(:o AS uuid)"),
+                         {"o": home_cc}).scalar()
+    return _RealBox(tmp_path, cc, label=label, dep=dep, key_org=home, org_key=org_key,
+                    aliases=f"{slug}={home}" if pair else "")
+
+
+@r8
+@needs_bash
+@pytest.mark.parametrize(("plain", "second", "pair", "state", "line"), [
+    (2, 0, True, "armed", " resolved=2 "),
+    (2, 1, True, "armed", " skipped=1"),
+    (0, 1, True, "held", "held: 1 of 1 members"),
+    (2, 1, False, "held", "held: 1 of 3 members"),
+], ids=["plain", "second_org", "nobody_clear", "no_pair"])
+def test_the_real_box_step_keeps_its_key(tmp_path, engines, plain, second, pair, state, line):
+    box = _real_box(tmp_path, engines, plain=plain, second=second, pair=pair)
+    for _release in range(2):
+        out = box.run()
+        assert f"deployment={box.label} state={state} minted=0" in out, out
+        assert line in out, out
+        assert box.armed() == (state == "armed")
+        box.run("retire")
+        assert box.key_is_the_first_one_and_live()

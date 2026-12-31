@@ -33,7 +33,7 @@ from acb_common import db_busy, get_logger
 # must SET LOCAL `app.tenant_id` before its UPDATEs) — R5.
 from acb_common.db import current_tenant, tenant_session
 from acb_common.db import get_session_factory as _get_session_factory
-from acb_common.domain_join_flag import domain_join_orgs
+from acb_common.domain_join_flag import domain_join_allowed, domain_join_orgs
 
 from acb_auth.integration_access import narrow as _narrow_by_rules
 from acb_auth.permissions import (
@@ -685,6 +685,15 @@ _WITHDRAW_DOMAINS_SQL = """
 """
 
 
+#: Is the join of this company on for this one domain? Any session reads the
+#: table, so the company is a predicate here (SGN-4c).
+_DOMAIN_IS_OPEN_SQL = """
+    SELECT EXISTS (SELECT 1 FROM organization_domain
+                    WHERE organization_id = CAST(:org AS uuid)
+                      AND domain = :domain AND join_mode = 'on')
+"""
+
+
 class OpenCompany(TypedDict):
     """One company of the join list (§3.2 step 2)."""
 
@@ -731,6 +740,23 @@ async def companies_open_to_domain(email: str) -> list[OpenCompany]:
         if len(found) == JOIN_LIST_MAX:
             break
     return found
+
+
+async def domain_is_open(session: Any, org_id: str, email: str) -> bool:
+    """Can a person with this address join THIS company by its domain, now?
+
+    The list of :func:`companies_open_to_domain` is a read of before the press.
+    The join asks again in its own transaction, and a sign-in that finishes a
+    join asks too (SGN-4c). It reads the flag and the public list, as the list
+    does. A failure raises.
+    """
+    domain = domain_of(email)
+    if not domain or domain in PUBLIC_MAIL_DOMAINS or not domain_join_allowed(org_id):
+        return False
+    from sqlalchemy import text
+
+    row = await session.execute(text(_DOMAIN_IS_OPEN_SQL), {"org": org_id, "domain": domain})
+    return row.scalar() is True
 
 
 async def domain_claims(session: Any, org_id: str) -> dict[str, bool]:
@@ -886,6 +912,40 @@ async def _record_signin_request(email: str, display_name: str = "") -> None:
         _log.warning(
             "access_request_record_failed", email=email, error=str(exc)[:200],
         )
+
+
+_ACCESS_REQUEST_STATUS_SQL = """
+    SELECT status FROM access_request WHERE lower(email) = lower(:email)
+"""
+
+
+async def request_to_join(email: str, display_name: str, org_id: str) -> bool:
+    """File a request in the queue of ONE company, for the join past the limit.
+
+    ``signin_and_joining.md`` §4.4 (SGN-4c). The person picked the company, so
+    this does not guess it from the domain, as :func:`_record_signin_request`
+    must. The caller takes *org_id* from its own list, never from a request.
+
+    True ONLY when an admin of that company can see a pending request now. An
+    older answer (approved or denied) stays as it is, and the queue does not
+    show it. A row in the queue of ANOTHER company also stops the write,
+    because the address is unique over all companies. Each of those is False,
+    and so is a fault. The caller must then never say "request sent".
+    """
+    try:
+        from sqlalchemy import text  # noqa: PLC0415
+
+        async with tenant_session(org_id) as session:
+            await session.execute(
+                text(_ACCESS_REQUEST_UPSERT_SQL), {"email": email, "name": display_name},
+            )
+            status = (
+                await session.execute(text(_ACCESS_REQUEST_STATUS_SQL), {"email": email})
+            ).scalar()
+        return status == "pending"
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("join_request_failed", org=org_id, error=str(exc)[:200])
+        return False
 
 
 # ── Identity shadow mirror (WS-29 H6 slice 1, MT-1a-2) — DARK ────────────────

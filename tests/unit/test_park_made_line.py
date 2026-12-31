@@ -1067,6 +1067,9 @@ ACT_RAN_SITES: dict[str, set[str]] = {
     "apps/skills/skill-projects/skill_projects/writes.py": {
         "_act_ran", "create_project", "create_task", "set_reminder"},
     "apps/skills/skill-projects/skill_projects/forms.py": {"_write_batch", "_vocab_write"},
+    # WS-39 EM-5 (task 7177): `propose_plan`, only after the plan door answered
+    # with a saved plan. A refusal, a declined card and a lost answer return before it.
+    "apps/skills/skill-projects/skill_projects/milestones.py": {"_save"},
     "apps/agents/agent-crm/agents.py": {"update_deal_status"},
     # P-1b (task 3922): the task from a mail. `_made` reads the answer of the
     # write, and calls it only when the route made a new task.

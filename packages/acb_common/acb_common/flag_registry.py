@@ -1260,6 +1260,15 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_connector_answer_rules.py.
     connector_answer_rules_orgs: str = ""
 
+    # CONNECTOR_HEALTH_ORGS (task 7239, integrations_console.md §3.8.15.9): a
+    # comma list of organization ids, or `*`. Empty means off, the default. On,
+    # the box counts each answer of a local connector by one closed word, for
+    # each India day, in Redis. It keeps no text, name or argument. The one
+    # reader is `acb_common.connector_health.enabled`, on each call, so a
+    # SIGHUP reload applies a change. Fence:
+    # tests/unit/test_connector_health.py.
+    connector_health_orgs: str = ""
+
     # STU-E12a: CORE_EVENTS_ORGS lists the org ids where a core app emits its
     # events on the one event bus (`people.person.updated` first). `*` opens
     # every org. Empty opens none. Reader:
@@ -2285,8 +2294,11 @@ class FlagRegistry(BaseSettings):
     # the default. Off, `GET` and `PUT /projects/tasks/{id}/epic-contract`
     # answer 404, `get_task` carries `epic_contract: null`, a create with a
     # contract makes no task, and the chat tool makes no card. The one reader
-    # is `gateway.routes.projects.epic_contract.epic_contracts_allowed`. A
-    # SIGHUP reload applies a change. Fence: tests/unit/test_epic_contract_r8.py.
+    # is `acb_common.epic_contract_flag.epic_contracts_on`. A SIGHUP reload
+    # applies a change. Set it on together with `projects_plan_view_orgs`: with
+    # that flag alone, the plan card of the chat takes no outcome and no check
+    # (EM-5). Fences: tests/unit/test_epic_contract_r8.py and
+    # tests/unit/test_milestone_chat.py.
     epic_contract_orgs: str = ""
 
     # WS-FIND FIND-2: FIND_ORGS lists the org ids where each hit of
@@ -3229,14 +3241,26 @@ class FlagRegistry(BaseSettings):
     # (`enforcement-flip`). Fence: tests/unit/test_goal_rollup_r8.py.
     projects_goals_orgs: str = ""
 
+    # ── Project history (WS-39 LOG-1, project_management_app.md §3.8a) ─────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, the history route answers 404, the project tree
+    # carries no `history` key, so the line and the menu entry do not draw,
+    # and the chat tool says that the feature is off. The one reader is
+    # `gateway.routes.projects.project_history.history_allowed`. A SIGHUP
+    # reload applies a change. The flip is gate `enforcement-flip`. Fence:
+    # tests/unit/test_project_history_r8.py.
+    projects_history_orgs: str = ""
+
     # ── The plan of a project (WS-39 EM-2, project_management_app.md §13.10.5)
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
     # the default. Off, `POST /projects/plan/apply`, `POST /projects/plan/undo`
     # and `GET /projects/nodes/{project_id}/plan` answer 404 with no SQL. The
-    # one reader is `gateway.routes.projects.flags.plan_view_allowed`. A
-    # SIGHUP reload applies a change (`gateway/flag_reload.py`). A flip is
-    # OWNER-GATE (`enforcement-flip`, EM-10).
+    # one reader is `acb_common.plan_view_flag.plan_view_on`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). Set it on together with
+    # `epic_contract_orgs`, for the same orgs: a milestone has its outcome and
+    # its checks only with both. A flip is OWNER-GATE (`enforcement-flip`, EM-10).
     # Fence: tests/unit/test_projects_plan_apply_r8.py.
     projects_plan_view_orgs: str = ""
 
@@ -4549,6 +4573,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     app_requests_orgs
     assistant_chat_summary_orgs
     bc_connector_orgs
+    connector_health_orgs
     calendar_multi_account_orgs
     calendar_rsvp_orgs
     calendar_send_invites_orgs

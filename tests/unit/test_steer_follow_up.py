@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -265,6 +266,29 @@ def test_a_second_message_to_a_live_thread_steers_and_starts_no_run(world):
     # Durable before dispatch: the store holds it for the follow-up.
     stored = [json.loads(x) for x in world.redis.lists[f"cc:{_ORG}:steer:t-live"]]
     assert [s["text"] for s in stored] == ["Also add a due date"]
+
+
+@pytest.mark.parametrize(("sent", "names"), [
+    (True, ["example_ask", "steered"]), (None, ["steered"]),
+])
+def test_a_steered_example_keeps_its_mark_in_the_saved_row(world, monkeypatch, sent, names):
+    """Task 7135: a tapped example can steer a live run. The server saves its
+    mark too, so the Get started step is done when the tab closes at once.
+    Mutation: the steer branch that writes only its own mark."""
+    from gateway.routes import agent
+
+    saved: list[Any] = []
+    monkeypatch.setattr(agent, "_save_steered_prompt",
+                        lambda _thread, prompt, **_k: saved.append(prompt) or True)
+    monkeypatch.setattr(agent, "_resolve_room", lambda *_a, **_k: SimpleNamespace(can_send=True, is_shared=False, resolve_failed=False))
+    world.active = True
+    body = _body("t-tap", "What is late?")
+    body["payload"] |= {"user_message_id": "u-tap", "user_message_ts": 1_770_000_000_000}
+    if sent is not None:
+        body["payload"]["example_ask"] = sent
+    code, answer = _post(body)
+    assert code == 202 and answer["steered"] is True
+    assert [[e["name"] for e in p.custom_events] for p in saved] == [names]
 
 
 def test_a_steer_after_the_last_tool_call_still_gets_an_answer(world):

@@ -63,6 +63,7 @@ import { personChipId } from "./people";
 import { storedFormExtensions, type StoredFormViews } from "./storedForms";
 import { withHtmlTable } from "./htmlTable";
 import { withAlign } from "./textAlign";
+import { PasteGuard } from "@/lib/editor/pasteGuard";
 
 export { escapeLineStart, markdownDestination } from "./inline";
 
@@ -175,7 +176,9 @@ const KnowledgeCodeBlock = CodeBlock.extend({
   renderMarkdown: (node: JSONContent) => {
     const code = (node.content ?? []).map((c) => c.text ?? "").join("");
     const fence = codeFence(code);
-    const language = (node.attrs?.language as string | null) || "";
+    // Only a line break or a backtick can leave the fence. A stored page can hold more than a plain word
+    // (`js title="a"`), and a save keeps it. The strict rule is for a paste (`pasteGuard.ts`).
+    const language = String(node.attrs?.language ?? "").replace(/[\r\n`]+/g, "");
     return `${fence}${language}\n${code}\n${fence}`;
   },
 });
@@ -897,6 +900,8 @@ export function knowledgeExtensions(opts: KnowledgeSchemaOptions = {}): AnyExten
     Entities,
     // KB-2p: after the raw HTML nodes, so each exact shape wins (`storedForms.ts`).
     ...storedFormExtensions(views),
+    // Task 7378: a pasted slice sets no attribute of a wrong type.
+    PasteGuard,
   ];
   if (opts.placeholder) {
     list.push(
