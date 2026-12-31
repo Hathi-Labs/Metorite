@@ -21,6 +21,8 @@ pytest.importorskip("sqlalchemy")
 from acb_common import get_settings
 from acb_common.db import bind_tenant, release_tenant, tenant_session
 from acb_common.studio_access import SURFACE_SEARCH, Viewer
+from acb_common.studio_query import TIMEOUT as QUERY_TIMEOUT
+from acb_common.studio_query import QueryError
 from gateway.retrieval import sources
 from gateway.studio import objects_store, search, search_meaning
 from sqlalchemy import text
@@ -544,13 +546,14 @@ def test_r8_a_late_statement_gives_no_hit_and_keeps_the_session(m, monkeypatch) 
             "WHERE n.far <= :max_far", "WHERE (SELECT pg_sleep(3)) IS NOT NULL AND n.far <= :max_far"))
         monkeypatch.setattr(objects_store, "nearest_records", short)
         monkeypatch.setattr(search_meaning._log, "warning", lambda event, **kw: said.append(kw))
-        late = await _mean(m.a, OWEN)
+        with pytest.raises(TimeoutError):  # BRAIN-10e: no object answered
+            await _mean(m.a, OWEN)
         monkeypatch.setattr(objects_store, "_NEAREST_ALL_SQL", sql)
         monkeypatch.setattr(objects_store, "nearest_records", read)
-        return late, await _mean(m.a, OWEN)
+        return await _mean(m.a, OWEN)
 
-    late, after = _run(m, go)
-    assert late == [] and len(after) == 1
+    after = _run(m, go)
+    assert len(after) == 1
     assert said == [{"error": "QueryError", "timeout": True}]
     assert len(given) == 1 and 0 < given[0] <= 30.0 - search_meaning.READ_S
 
@@ -571,6 +574,96 @@ def test_r8_a_late_object_keeps_the_hits_of_the_others(m, monkeypatch, late) -> 
 
     other, hits = _run(m, go)
     assert _ids(hits) == {other}
+
+
+#: Each read of the search, and the pass that makes it: before the wait for the vector, or after it.
+STAGES = {"apps": 1, "object": 1, "apps_again": 2, "object_again": 2, "near": 2, "values": 2}
+
+
+def _break(monkeypatch: Any, stage: str, error: Exception, only: str = "") -> Any:
+    """Make the read of *stage* raise *error*, for the app *only* or for each app. The result is the
+    embed of the turn, which starts a break of the second pass."""
+    where, name = {"apps": (search, "_candidates"), "object": (objects_store, "get_object_by_name"),
+                   "near": (objects_store, "nearest_records"),
+                   "values": (objects_store, "read_records_by_id")}[stage.removesuffix("_again")]
+    real = getattr(where, name)
+
+    async def broken(*a: Any, **kw: Any) -> Any:
+        if only in ("", str(kw.get("package_id"))):
+            raise error
+        return await real(*a, **kw)
+
+    def start() -> None:
+        monkeypatch.setattr(where, name, broken)
+
+    async def step() -> None:
+        start()
+
+    if STAGES[stage] == 1:
+        start()
+        return Asked()
+    return Asked(step=step)
+
+
+@pytest.mark.parametrize("stage", STAGES)
+@pytest.mark.parametrize("late", [False, True])
+def test_r8_a_fault_that_stops_each_read_is_said(m, monkeypatch, stage, late) -> None:
+    """BRAIN-10e. Mutation: drop one ``reads.fault`` -> its stage is red."""
+    error = QueryError(QUERY_TIMEOUT, "late") if late else RuntimeError("down")
+
+    async def go() -> int:
+        await _note(m, await _live(m.a, OWEN), title=0.9)
+        asked = _break(monkeypatch, stage, error)
+        with pytest.raises(TimeoutError if late else search_meaning.MeaningFailed):
+            await _mean(m.a, OWEN, asked)
+        return len(asked.words)
+
+    assert _run(m, go) == STAGES[stage] - 1
+
+
+@pytest.mark.parametrize("stage", [s for s in STAGES if not s.startswith("apps")])
+def test_r8_a_fault_of_one_app_keeps_the_hits_of_the_other(m, monkeypatch, stage) -> None:
+    """BRAIN-10e. One app answered, so the search ran."""
+    async def go() -> Any:
+        pids = [await _live(m.a, OWEN) for _ in range(2)]
+        ids = [await _note(m, pid, title=0.9) for pid in pids]
+        return ids[1], await _mean(m.a, OWEN, _break(
+            monkeypatch, stage, RuntimeError("down"), only=pids[0]))
+
+    other, hits = _run(m, go)
+    assert _ids(hits) == {other}
+
+
+@pytest.mark.parametrize("near", [None, 0.1])
+def test_r8_an_app_that_answers_with_no_hit_is_no_fault(m, monkeypatch, near) -> None:
+    """BRAIN-10e. With no vector the search asks for none. With a far one, the other app that fails
+    changes nothing. Mutation: no ``answered`` in ``_near`` -> red."""
+    async def go() -> Any:
+        pids = [await _live(m.a, OWEN) for _ in range(2)]
+        for pid in pids:
+            await _note(m, pid, **({} if near is None else {"title": near}))
+        asked = Asked() if near is None else _break(
+            monkeypatch, "near", RuntimeError("down"), only=pids[0])
+        return await _mean(m.a, OWEN, asked), len(asked.words)
+
+    assert _run(m, go) == ([], 0 if near is None else 1)
+
+
+@pytest.mark.parametrize("second", [False, True])
+def test_r8_a_spent_clock_is_said(m, monkeypatch, second) -> None:
+    """BRAIN-10e. Mutation: drop ``reads.late`` in ``_spots`` -> red."""
+    async def go() -> None:
+        await _note(m, await _live(m.a, OWEN), title=0.9)
+
+        async def spend() -> None:
+            monkeypatch.setattr(search, "BUDGET_S", 0.0)
+
+        if not second:
+            await spend()
+        with pytest.raises(TimeoutError):
+            await _mean(m.a, OWEN, Asked(step=spend))
+
+    _run(m, go)
 
 
 def test_r8_a_long_text_is_the_snippet_and_not_the_title(m) -> None:
