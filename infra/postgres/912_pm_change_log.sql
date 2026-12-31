@@ -61,7 +61,8 @@
 -- find this file by CONTENT, never by number.
 --
 -- Fences: tests/unit/test_pm_change_log_r8.py and
--- tests/unit/test_pm_change_log_coverage_r8.py (R8, both).
+-- tests/unit/test_pm_change_log_coverage_r8.py (R8, both), and
+-- tests/unit/test_pm_change_log_writers.py (the source).
 -- ============================================================================
 
 BEGIN;

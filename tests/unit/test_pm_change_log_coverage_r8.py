@@ -1,32 +1,22 @@
-"""LOG-3 (task 7215, WS-39): no table and no writer goes round the change log.
+"""LOG-3 (task 7215, WS-39): no table and no column goes round the change log.
 
 Spec: ``project-docs/specs/project_management_app.md`` §3.8a.12, "The coverage
-fence". It fails in four cases:
+fence". It fails in four cases. This file holds cases 1 and 2, on a real
+database (R8). ``test_pm_change_log_writers.py`` holds cases 3 and 4, on the
+source.
 
-1. A ``pm_`` table of the real database has no log trigger for insert, update and
-   delete, and :data:`EXEMPT` gives no reason. (R8)
-2. A logged table has a column that is on neither list of :data:`COLUMNS`. (R8)
-3. A module writes a logged table and is not in :data:`WRITERS`.
-4. Code outside the migrations turns a trigger off, empties a ``pm_`` table, sets
-   ``session_replication_role``, or names the log outside the known files.
+1. A ``pm_`` table has no log trigger for insert, update and delete, and
+   :data:`EXEMPT` gives no reason.
+2. A logged table has a column that is on neither list of :data:`COLUMNS`.
 
 **When it fails.** A new table: add the triggers, or give a reason in
 :data:`EXEMPT`. A new column: put it in ``saved`` or ``left``. A ``left`` column
-also needs a new ``pm_change_log_write`` that names it. A new writer: name who
-acts (``bind_actor`` or ``acting_as``), then add the file. A job that binds
-another organization inside a request must name itself, or the log keeps the
-member of that request as the actor for a year.
-
-Cases 3 and 4 read the source. They see a table name in SQL text, and in a call
-of ``insert_row`` or ``update_row``. They cannot see a name that comes from a
-variable. A database with no URL skips cases 1 and 2, and a skip is not a pass.
+also needs a new ``pm_change_log_write`` that names it. With no database URL,
+both cases skip, and a skip is not a pass.
 """
 from __future__ import annotations
 
 import re
-import subprocess
-from functools import cache
-from pathlib import Path
 
 import pytest
 
@@ -36,8 +26,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from tests.unit import test_mcp_edge_writes as w
-
-_ROOT = Path(__file__).resolve().parents[2]
+from tests.unit.test_pm_change_log_writers import WRITERS
 
 #: Each logged table: the columns in the log, and the columns that stay out.
 COLUMNS: dict[str, dict[str, set[str]]] = {
@@ -105,113 +94,10 @@ EXEMPT: dict[str, str] = {
     "pm_answer_stand_ins": _OPEN,
 }
 
-_P = "apps/services/gateway/gateway/routes/projects"
-_REQUEST = "a request: the auth dependency binds the member"
-#: Each file that writes a logged table, and how the log learns who acts.
-WRITERS: dict[str, dict[str, str]] = {
-    "pm_projects": {
-        f"{_P}/admin.py": _REQUEST,
-        f"{_P}/authority.py": f"{_REQUEST}, and the import and the member switch bind",
-        f"{_P}/import_discard.py": f"{_REQUEST}, with acting_through('import')",
-        f"{_P}/import_writer.py": "a job: it binds the admin and the channel import",
-        f"{_P}/item_lens.py": _REQUEST,
-        f"{_P}/personal.py": f"{_REQUEST}, and each job that calls it binds a name",
-        f"{_P}/seal.py": _REQUEST,
-        f"{_P}/templates.py": _REQUEST,
-        f"{_P}/tree.py": _REQUEST,
-        "evals/search_company/seed.py": "exempt: it seeds a test organization",
-        "scripts/demo_seed/aroh_mfg/work.py": "exempt: it seeds a demo organization",
-        "scripts/seed_projects_local.sql": "exempt: it seeds a local database",
-    },
-    "pm_project_grants": {
-        f"{_P}/authority.py": f"{_REQUEST}, and the import and the member switch bind",
-        f"{_P}/core.py": f"{_REQUEST}, and each job that calls it binds a name",
-        f"{_P}/import_writer.py": "a job: it binds the admin and the channel import",
-        f"{_P}/item_lens.py": _REQUEST,
-        f"{_P}/member_switch.py": "a script: acting_as(the person who runs it)",
-        f"{_P}/tree.py": _REQUEST,
-        "evals/search_company/seed.py": "exempt: it seeds a test organization",
-        "scripts/seed_projects_local.sql": "exempt: it seeds a local database",
-    },
-}
-
-#: The files that may name a word of case 4, and the words that each one names.
-KNOWN: dict[str, set[str]] = {
-    "infra/staging/minimise.sql": {"session_replication_role", "TRUNCATE pm_", "pm_change_log"},
-    "scripts/aroh/sql_test.sh": {"session_replication_role"},
-    "apps/services/gateway/gateway/routes/admin/members.py": {"pm_change_log"},
-}
-_WORDS: dict[str, re.Pattern[str]] = {
-    "DISABLE TRIGGER": re.compile(r"\bDISABLE\s+TRIGGER\b", re.I),
-    "TRUNCATE pm_": re.compile(r"\bTRUNCATE\b[^;\"']*?\bpm_\w+", re.I),
-    "session_replication_role": re.compile(r"\bsession_replication_role\b"),
-    "pm_change_log": re.compile(r"\bpm_change_log\b"),
-    "app.change_log_all": re.compile(r"\bapp\.change_log_all\b"),
-}
-
-
-@cache
-def _sources() -> dict[str, str]:
-    """Each tracked source file that can send SQL. No test, and no migration."""
-    names = subprocess.run(
-        ["git", "ls-files", "-z", "--", "*.py", "*.sh", "*.sql", "*.mjs", "*.js", "*.ts",
-         "*.yml", "*.yaml", "*.service", "*.ps1"],
-        cwd=_ROOT, capture_output=True, check=True).stdout.decode().split("\0")
-    out = {}
-    for name in filter(None, names):
-        if name.startswith(("tests/", "infra/postgres/")) or ".test." in name:
-            continue
-        path = _ROOT / name
-        if path.is_file():
-            out[name] = path.read_text(encoding="utf-8", errors="replace")
-    return out
-
-
-def _writes(table: str, source: str) -> bool:
-    sql = (rf"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|MERGE\s+INTO|COPY)\s+(?:ONLY\s+)?"
-           rf"(?:public\.)?\"?{table}\b")
-    call = rf"\b(?:insert_row|update_row)\(\s*\w+,\s*[\"']{table}[\"']"
-    return bool(re.search(sql, source, re.I) or re.search(call, source))
-
-
-def _words(source: str) -> set[str]:
-    return {word for word, pattern in _WORDS.items() if pattern.search(source)}
-
-
-# ── Cases 3 and 4: the source ───────────────────────────────────────────────
-
-
 def test_the_lists_agree() -> None:
     assert set(WRITERS) == set(COLUMNS)
     assert not set(COLUMNS) & set(EXEMPT), "a logged table is not exempt"
     assert all(reason.strip() for reason in EXEMPT.values())
-
-
-@pytest.mark.parametrize("table", sorted(COLUMNS))
-def test_3_each_writer_of_a_logged_table_is_known(table) -> None:
-    found = {name for name, source in _sources().items() if _writes(table, source)}
-    assert found - set(WRITERS[table]) == set(), (
-        f"a new writer of {table}. Name who acts, then add the file to WRITERS")
-    assert set(WRITERS[table]) - found == set(), "this file writes the table no more"
-
-
-def test_4_no_code_goes_round_the_log() -> None:
-    found = {name: words for name, source in _sources().items() if (words := _words(source))}
-    assert found == KNOWN
-
-
-@pytest.mark.parametrize("source, writes, words", [
-    ('insert_row(\n    db, "pm_projects", {', True, set()),
-    ("await update_row(db, 'pm_projects', pid, v)", True, set()),
-    ("DELETE FROM public.pm_projects p WHERE", True, set()),
-    ("UPDATE pm_projects_old SET x", False, set()),
-    ("SELECT * FROM pm_projects", False, set()),
-    ("ALTER TABLE pm_projects DISABLE  TRIGGER x", False, {"DISABLE TRIGGER"}),
-    ("TRUNCATE organization, pm_tasks", False, {"TRUNCATE pm_"}),
-    ("SELECT set_config('app.change_log_all', 'on', true)", False, {"app.change_log_all"}),
-])
-def test_the_scan_sees_each_shape(source, writes, words) -> None:
-    assert (_writes("pm_projects", source), _words(source)) == (writes, words)
 
 
 # ── Cases 1 and 2: the real catalog ─────────────────────────────────────────
