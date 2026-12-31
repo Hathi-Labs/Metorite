@@ -1,5 +1,5 @@
 -- ============================================================================
--- 912_pm_change_log.sql — the permanent log of the projects and their sharing
+-- 915_pm_change_log.sql — the permanent log of the projects and their sharing
 -- (WS-39 LOG-3, Metorite task 7215, parent 7162, D288).
 --
 -- What: one new table, `pm_change_log`, its guard, one trigger function, and

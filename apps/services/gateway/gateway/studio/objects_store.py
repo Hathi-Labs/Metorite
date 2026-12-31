@@ -6579,6 +6579,17 @@ def set_core_follow(follow: CoreFollow | None) -> None:
     _CORE_FOLLOW = follow
 
 
+async def kept_core_records(db: Any, org: str, asked: Iterable[tuple[str, str]]
+                            ) -> dict[tuple[str, str], str]:
+    """BRAIN-12b. The live CRM record that stayed, for each ``(target, id)`` of *asked* that a
+    merge took away. For the names of the action door, which holds no lock of the store."""
+    follow = _CORE_FOLLOW
+    if follow is None:
+        return {}
+    pairs = sorted({(t, i) for t, i in asked if t in follow.targets and _plain_id(i)})
+    return dict(await follow.read(db, org, pairs)) if pairs else {}
+
+
 def _core_fields(held: _Held, targets: Collection[str]) -> list[tuple[FieldSpec, str]]:
     """Each relation field of *held* that names a CRM kind of *targets*, with that kind."""
     return [(f, to) for f in held.fields

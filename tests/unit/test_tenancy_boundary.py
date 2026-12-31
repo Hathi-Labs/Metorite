@@ -179,7 +179,7 @@ EXPECTED_SCOPED = {
     # WS-39 EM-2 (2026-12-30, task 7174): migration 899, the calls of the plan
     # door, keyed at CREATE time, FORCE RLS.
     "pm_plan_applies",
-    # WS-39 LOG-3 (2026-12-31, task 7215): migration 912, the change log of the
+    # WS-39 LOG-3 (2026-12-31, task 7215): migration 915, the change log of the
     # projects and their grants, keyed at CREATE time, FORCE RLS.
     "pm_change_log",
     # WS-STU D13b (2026-11-14): migration 523 (442 at build), the bytes of a file of a

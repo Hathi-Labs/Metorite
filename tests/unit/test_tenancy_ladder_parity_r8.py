@@ -77,7 +77,7 @@ _LAST_OLD = 899
 
 #: The one form of a tenant policy, for USING and for WITH CHECK.
 _TENANT = "(organization_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)"
-#: ``pm_change_log`` (migration 912, ``project_management_app.md`` §3.8a.7 item 6). It
+#: ``pm_change_log`` (migration 915, ``project_management_app.md`` §3.8a.7 item 6). It
 #: hides each private row from a read of the app, beside the tenant policy.
 _CHANGE_LOG = (
     "RESTRICTIVE", "SELECT", "{public}",
