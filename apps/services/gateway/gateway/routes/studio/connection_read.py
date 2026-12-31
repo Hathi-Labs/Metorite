@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/ai_studio_rows/CONN-1.md``. An installed Studio app
 reads a class A tool of an MCP server of its org, with the org account that an
 admin approved. The order of the checks stays in ``invoke.py``. The network
-call is ``connections/mcp_tools.call_read_tool``, the one path to a tool. This
+call stays in ``connections/mcp_tools.py``, the one path to a tool. This
 module opens no session and calls nothing.
 
 **The sentences.** A member of the org reads each one in the app, so each one
@@ -65,7 +65,8 @@ _CLOSED: dict[str, str] = {
     mcp_tools.LIVE_NO_TOOL: (
         "The connection {label} has no action {tool} now, so the owner must change this app."),
     mcp_tools.LIVE_NOT_A: (
-        "The action {tool} of {label} can change data, so this app cannot read with it."),
+        "The action {tool} of {label} can change data or asks each time, so this app cannot "
+        "read with it."),
     mcp_tools.LIVE_NEEDS_CARD: (
         "The connection {label} asks before each action, so this app cannot read from it."),
 }
