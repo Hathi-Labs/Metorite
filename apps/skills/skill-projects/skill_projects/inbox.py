@@ -20,8 +20,10 @@ from datetime import date, timedelta
 from typing import Any
 
 from acb_common.paging import bounds, page_line
+from acb_common.plan_view_flag import plan_view_on
 
 from skill_projects.client import GatewayRefusal, data, get, patch, post, uuid_of
+from skill_projects.milestone_word import milestone_words
 from skill_projects.priority import (
     Removed,
     level_note,
@@ -65,7 +67,8 @@ VIEW_TYPES = ("list", "board")
 #: gateway code, so ``tests/unit/test_projects_project_fields.py`` holds these
 #: copies equal to the route's (WS-46 P7).
 # WS-55 EA-13e: `agent` groups by the agent state of a row (EA3-43), as the board does.
-GROUP_BY = ("status", "category", "assignee", "project", "importance", "tag", "agent", "none")
+GROUP_BY = ("status", "category", "assignee", "project", "importance", "tag", "agent",
+            "milestone", "none")
 SUBTASK_MODES = ("nested", "separate", "hidden")
 #: The status categories a view may filter on: the route's
 #: ``filters.STATUS_CATEGORIES``, held equal by the same test.
@@ -621,6 +624,18 @@ async def _filter_value(key: str, text: str) -> str:
     return text
 
 
+def axis_refusal(name: str, axis: str) -> str | None:
+    """Why a view cannot take *axis*, or None. With the plan view off, the page
+    draws no milestone groups, so the chat must not say that it did (EM-7)."""
+    offered = GROUP_BY
+    if not plan_view_on():
+        if axis == "milestone":
+            return ("Grouping by milestone is not on for this organization. "
+                    f"Use another {name}.")
+        offered = tuple(a for a in GROUP_BY if a != "milestone")
+    return None if axis in offered else f"{name} is one of {', '.join(offered)}."
+
+
 def _view_config(
     filters: dict[str, Any] | None, group_by: str, subtasks: str, current: dict[str, Any]
 ) -> dict[str, Any] | str:
@@ -634,8 +649,9 @@ def _view_config(
         config["filters"] = filters
     axis = str(group_by or "").strip().lower()
     if axis:
-        if axis not in GROUP_BY:
-            return f"group_by is one of {', '.join(GROUP_BY)}."
+        refused = axis_refusal("group_by", axis)
+        if refused:
+            return refused
         config["group_by"] = axis
         if config.get("sub_group_by") == axis:
             config.pop("sub_group_by")
@@ -715,7 +731,7 @@ async def save_view(
     (one person), unassigned, overdue, watching, archived (true or false) and
     tags (comma-separated), for example {"overdue": true, "assignee": "Priya"}.
     A changed view takes the new filters as a whole. group_by is status,
-    category, assignee, project, importance, tag or none. subtasks is
+    category, assignee, project, importance, tag, milestone or none. subtasks is
     nested, separate or hidden. The app opens the view with the same filters.
     The card names the project. delete_view is the guarded undo."""
     pid, node = await _node(project_id)
@@ -958,7 +974,7 @@ def _verdict_line(row: dict[str, Any]) -> str:
     if suggested.get("project_id"):
         parts.append(f"suggested project {suggested.get('project_id')}")
     if suggested.get("epic_id"):
-        parts.append(f"suggested epic {suggested.get('epic_id')}")
+        parts.append(milestone_words("suggested epic ") + str(suggested.get('epic_id')))
     if suggested.get("rung") is not None:
         parts.append(f"suggested rung {suggested.get('rung')}")
     return "- " + " · ".join(parts)

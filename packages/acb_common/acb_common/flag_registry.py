@@ -1654,7 +1654,8 @@ class FlagRegistry(BaseSettings):
     # grammar of `crm_orgs`. Default empty means NO organization: the merge runs
     # no statement on a Studio table. It needs `crm_merge_orgs` too. A save of
     # an app record that names the merged record follows the merge too (BRAIN-12d,
-    # task 7258). The Undo reads no flag. The one reader is `gateway.routes.crm.flags.app_links_allowed`.
+    # task 7258), and an old link shows the name of the kept one (BRAIN-12b, task
+    # 7256). The Undo reads no flag. The one reader is `gateway.routes.crm.flags.app_links_allowed`.
     # A `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A
     # merge then writes records of the apps, so a flip on a box is gate
     # `enforcement-flip`. Fence: tests/unit/test_crm_merge_studio_links_r8.py.
@@ -1820,6 +1821,18 @@ class FlagRegistry(BaseSettings):
     # flip on a box is gate `enforcement-flip`. Fence:
     # tests/unit/test_crm_questions.py.
     crm_questions_orgs: str = ""
+
+    # `crm_quotes_orgs` (CRX rung 10g-1, task 7089, 2026-12-30) lists the
+    # organization ids whose members make a quote on a deal (`crm_complete.md`
+    # 10g), in the grammar of `crm_orgs`. An org needs a place on
+    # `crm_prices_orgs` and `crm_products_orgs` too. Default empty means NO
+    # organization (fail closed): each quote path answers 404, and
+    # `GET /crm/mode` leaves out `quotes`. The one reader is
+    # `gateway.routes.crm.flags.quotes_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_quotes_r8.py.
+    crm_quotes_orgs: str = ""
 
     # `crm_recycle_bin_orgs` (CRX rung 6d, task 6114, 2026-12-11) lists the
     # organization ids with a Recycle bin of the CRM (`crm_complete.md` §12 6d),
@@ -2282,8 +2295,11 @@ class FlagRegistry(BaseSettings):
     # the default. Off, `GET` and `PUT /projects/tasks/{id}/epic-contract`
     # answer 404, `get_task` carries `epic_contract: null`, a create with a
     # contract makes no task, and the chat tool makes no card. The one reader
-    # is `gateway.routes.projects.epic_contract.epic_contracts_allowed`. A
-    # SIGHUP reload applies a change. Fence: tests/unit/test_epic_contract_r8.py.
+    # is `acb_common.epic_contract_flag.epic_contracts_on`. A SIGHUP reload
+    # applies a change. Set it on together with `projects_plan_view_orgs`: with
+    # that flag alone, the plan card of the chat takes no outcome and no check
+    # (EM-5). Fences: tests/unit/test_epic_contract_r8.py and
+    # tests/unit/test_milestone_chat.py.
     epic_contract_orgs: str = ""
 
     # WS-FIND FIND-2: FIND_ORGS lists the org ids where each hit of
@@ -3242,9 +3258,10 @@ class FlagRegistry(BaseSettings):
     # A comma list of organization ids, or `*` for each one. Empty means off,
     # the default. Off, `POST /projects/plan/apply`, `POST /projects/plan/undo`
     # and `GET /projects/nodes/{project_id}/plan` answer 404 with no SQL. The
-    # one reader is `gateway.routes.projects.flags.plan_view_allowed`. A
-    # SIGHUP reload applies a change (`gateway/flag_reload.py`). A flip is
-    # OWNER-GATE (`enforcement-flip`, EM-10).
+    # one reader is `acb_common.plan_view_flag.plan_view_on`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). Set it on together with
+    # `epic_contract_orgs`, for the same orgs: a milestone has its outcome and
+    # its checks only with both. A flip is OWNER-GATE (`enforcement-flip`, EM-10).
     # Fence: tests/unit/test_projects_plan_apply_r8.py.
     projects_plan_view_orgs: str = ""
 

@@ -37,7 +37,9 @@ import type { FieldLayout } from "../lib/fieldLayout";
 import { recordKey, useCrmStore, type CrmRefusal } from "../lib/store";
 import { recordTabsFor, shownRecordTab, type CrmView, type RecordTab } from "../lib/urlState";
 import { useCrmModeValue } from "../lib/modeContext";
+import { quoteCurrency } from "../lib/quotes";
 import { useFieldDefs, useFieldLayout } from "../lib/useCrmMode";
+import { useDealQuotes } from "../lib/useDealQuotes";
 import { ENTITY_NOUN, sourceSingular, type SourceLabels } from "../lib/views";
 import { callAskNumber, offerFor, type PendingCall } from "../lib/callOffer";
 import CallOffer, { CallTap } from "./CallOffer";
@@ -45,6 +47,8 @@ import FieldsPanel from "./FieldsPanel";
 import JourneyStrip from "./JourneyStrip";
 import { RecordCard, RecordFacts, RecordLoadFailed, RecordTabBar } from "./RecordShell";
 import OwnRecordMenu from "./OwnRecordMenu";
+import QuoteEditor from "./QuoteEditor";
+import RecordQuotes from "./RecordQuotes";
 import RecordTasks from "./RecordTasks";
 import RecordTouch from "./RecordTouch";
 import RecordPlace from "./RecordPlace";
@@ -122,6 +126,7 @@ export default function RecordSheet({
   journey = false,
   tags = null,
   tasks = false,
+  quotes = false,
   map = false,
   pipelineName = null,
   onDelete,
@@ -154,6 +159,8 @@ export default function RecordSheet({
   tags?: ReactNode;
   /** CRX 8a: show the tasks of the record (`useTaskLinksFlag`). */
   tasks?: boolean;
+  /** CRX 10g-2: a deal shows its quotes (`useQuotesFlag`). */
+  quotes?: boolean;
   /** CRX 11e: the org has the Map layout, so a place draws its small map. */
   map?: boolean;
   /** CRX 6d: delete this record. Absent while the CRM has no Recycle bin. */
@@ -216,6 +223,10 @@ export default function RecordSheet({
       ? "Did not load"
       : "Loading…";
 
+  // CRX 10g-2: held here, so a look at another tab of the deal keeps the unsaved lines.
+  const dealQuotes = useDealQuotes(id, quotes && entity === "deals");
+  const openQuote = dealQuotes?.state.openId ?? null;
+
   const zoho = zohoLink(record);
   const steps = order ? <RecordSteps order={order} id={id} onStep={onStep} /> : null;
 
@@ -277,11 +288,13 @@ export default function RecordSheet({
           }
           related={related}
           tags={tags}
+          // ⚠️ `RecordPage` draws these parts side by side, so each key starts with the name of its
+          // part. Two parts with one key leave old copies on the screen (fence: `recordQuotes.live.test.tsx`).
           journey={
             journey && hasJourney(entity) ? (
               <JourneyStrip
                 // A key, so the next record of the list starts folded.
-                key={id}
+                key={`journey:${id}`}
                 entity={entity}
                 id={id}
                 stageId={typeof record.status_id === "string" ? record.status_id : null}
@@ -289,7 +302,13 @@ export default function RecordSheet({
               />
             ) : null
           }
-          tasks={tasks ? <RecordTasks key={`${entity}:${id}`} entity={entity} id={id} /> : null}
+          tasks={tasks ? <RecordTasks key={`tasks:${id}`} entity={entity} id={id} /> : null}
+          quotes={
+            dealQuotes ? (
+              <RecordQuotes key={`quotes:${id}`} quotes={dealQuotes} currency={quoteCurrency(record)} />
+            ) : null
+          }
+          quoteOpen={dealQuotes && openQuote !== null ? <QuoteEditor key={`quote:${openQuote}`} quotes={dealQuotes} /> : null}
           map={map}
           {...actions}
         />
@@ -392,6 +411,8 @@ export function RecordPage({
   journey = null,
   tags = null,
   tasks = null,
+  quotes = null,
+  quoteOpen = null,
   map = false,
   onNearby,
 }: {
@@ -424,6 +445,10 @@ export function RecordPage({
   tags?: ReactNode;
   /** The tasks that name the record (CRX 8a), at the end of the Overview tab. */
   tasks?: ReactNode;
+  /** The quotes of a deal (CRX 10g-2), over the tasks. */
+  quotes?: ReactNode;
+  /** The open quote. It stands in the place of the Overview, with its own scroller and save bar. */
+  quoteOpen?: ReactNode;
   /** The small map of the place (CRX 11e), on `CRM_MAP_ORGS`. */
   map?: boolean;
   /** Today, for the due dates and the next activities. A test passes a fixed one. */
@@ -469,12 +494,21 @@ export function RecordPage({
     onAttach,
   };
 
+  // In a window of a small laptop, the last touch and the tags leave their room to an open quote.
+  const beside = shown === "overview" && quoteOpen ? "contents [@media(max-height:740px)]:hidden" : "contents";
+
   // The mark of the record page (`RECORD_PAGE_ATTR`): `navStep` reads it to
   // tell the sheet's own dialog from a dialog over it.
   return (
     <CallTap.Provider value={(phone) => setPendingCall({ id: String(record.id), phone })}>
-    <div className="flex min-h-0 flex-1 flex-col" {...{ [RECORD_PAGE_ATTR]: "" }}>
-      <RecordTouch key={String(record.id)} record={record} />
+    {/* In a low window an open quote gets one scroller, from the stage row down, so its fields have room. */}
+    <div
+      className={`flex min-h-0 flex-1 flex-col ${shown === "overview" && quoteOpen ? "short:overflow-y-auto short:[&>*]:shrink-0" : ""}`}
+      {...{ [RECORD_PAGE_ATTR]: "" }}
+    >
+      <div className={beside}>
+        <RecordTouch key={`touch:${String(record.id)}`} record={record} />
+      </div>
       {/* The summary header (CRM-X4 item 1). It wraps in a narrow card. */}
       <div className="@container flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-4 py-3">
         {statuses.length > 0 && (
@@ -493,7 +527,7 @@ export function RecordPage({
         {imported && <span className="text-[11px] text-muted-foreground">{imported}</span>}
       </div>
 
-      {tags}
+      <div className={beside}>{tags}</div>
 
       {offer && (
         <CallOffer
@@ -509,6 +543,7 @@ export function RecordPage({
 
       <RecordTabBar tabs={recordTabsFor(entity)} active={shown} onTab={onTab} />
 
+      {shown === "overview" && quoteOpen ? quoteOpen : (
       <div className="pb-askbar min-h-0 flex-1 overflow-y-auto">
         {shown === "timeline" ? (
           <Timeline
@@ -530,7 +565,7 @@ export function RecordPage({
             {/* CRX 11a: the place. The gateway adds the key on the flag only. */}
             {hasPlaceKey(record) && (
               <RecordPlace
-                key={String(record.id)}
+                key={`place:${String(record.id)}`}
                 entity={entity}
                 record={record}
                 saving={saving}
@@ -564,10 +599,12 @@ export function RecordPage({
                 </ol>
               )}
             </section>
+            {quotes}
             {tasks}
           </>
         )}
       </div>
+      )}
     </div>
     </CallTap.Provider>
   );

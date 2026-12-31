@@ -242,6 +242,9 @@ def test_the_screen_lists_the_same_states() -> None:
               / "app" / "crm" / "lib" / "places.ts").read_text(encoding="utf-8")
     block = source.split("export const INDIA_STATES", 1)[1].split("];", 1)[0]
     assert re.findall(r'"([^"]+)"', block) == [name for name, _, _ in pd.INDIA_STATES]
+    # CRX 10g-2: the codes of the same list, in the same order (the address of a quote).
+    codes = source.split("export const INDIA_STATE_CODES", 1)[1].split('"')[1].split()
+    assert [pd.STATE_NAME[c] for c in codes] == [name for name, _, _ in pd.INDIA_STATES]
 
 
 def test_each_pin_names_a_state_of_the_list_and_each_state_has_a_pin() -> None:

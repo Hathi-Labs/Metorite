@@ -196,6 +196,9 @@ zdr_cand_health() {
 # The front ends stop first, then the gateway, which drains (its ExecStop).
 zdr_cand_stop() {
   local u
+  [ ! -f "$CAND/gw.env" ] || tell_stop "$CAND/gw.env" 18080
+  # In one call, so the two waits run together and stay inside the free time.
+  systemctl stop aroh-cand-op.service aroh-cand-wb.service 2>/dev/null || true
   for u in "${CAND_UNITS[@]}"; do
     systemctl stop "$u.service" 2>/dev/null || true
     systemctl reset-failed "$u.service" 2>/dev/null || true
@@ -216,6 +219,7 @@ zdr_cand_keep() {
 # candidate gateway. Then the gateway drains and stops (its ExecStop), and
 # Caddy sends api to the candidate gateway. The customer console stops last.
 zdr_live_stop() {
+  tell_stop "$APP_LINK/.env" 8080
   systemctl stop acb-workbench.service acb-operator-console.service || return 1
   systemctl stop acb-gateway.service || return 1
   systemctl stop acb-customer-console.service || return 1

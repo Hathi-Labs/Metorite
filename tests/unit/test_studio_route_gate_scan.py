@@ -341,16 +341,22 @@ def test_a_second_read_of_the_admin_right_fails() -> None:
 #: draft from a folder. Its fix round 1 adds the two folder checks, which read
 #: the code-right gate of the save (``tree_code_refusal``).
 #: Task 5554 (STU-CF-EX) adds ``_create_template_draft``, the save of the files of a reference app.
-_FILE_ROUTES = {"get_draft_files": "get_draft_files", "save_draft_files": "save_draft_files",
+_FILE_ROUTES = {"get_draft_files": "get_draft_files", "_put_files": "save_draft_files",
                 "_publish_draft": "publish_version", "_checked_draft": "get_draft_files",
-                "revert_draft_revision": "revert_to_revision",
-                "save_draft_tree": "save_draft_tree",
-                "create_package_from_folder": "save_draft_tree",
-                "check_draft_tree": "tree_code_refusal",
-                "check_folder": "tree_code_refusal",
+                "_reverted": "revert_to_revision",
+                "_put_tree": "save_draft_tree",
+                "_made_tree": "save_draft_tree",
+                "_checked_tree": "tree_code_refusal",
+                "_checked_folder": "tree_code_refusal",
                 "_create_template_draft": "save_draft_files",
                 # STU-MCP S3d: the prepared version, and the press on it.
                 "_store_prepared": "publish_version", "_publish_prepared": "make_live"}
+#: STU-ISO-1. A session function of ``_FILE_ROUTES`` that runs again after a check in a
+#: child, and the route that asks the feature for it, once, and passes the answer.
+_ASKED_BY = {"_put_files": "save_draft_files", "_reverted": "revert_draft_revision",
+             "_put_tree": "save_draft_tree", "_made_tree": "create_package_from_folder",
+             "_checked_tree": "check_draft_tree"}
+_SESSIONS = {"_tenant_session", "write_session"}
 
 
 def _held_names(fn: Any) -> set[str]:
@@ -366,6 +372,15 @@ def _held_names(fn: Any) -> set[str]:
         if isinstance(value, ast.Call) and getattr(value.func, "id", None) == "_studio_held":
             names.update(t.id for t in n.targets if isinstance(t, ast.Name))
     return names
+
+
+def _opened(fn: Any) -> list[int]:
+    """The lines on which *fn* opens a session."""
+    import ast
+
+    return [n.lineno for n in ast.walk(fn) if isinstance(n, ast.AsyncWith)
+            for i in n.items for c in ast.walk(i.context_expr)
+            if isinstance(c, ast.Call) and getattr(c.func, "id", None) in _SESSIONS]
 
 
 def file_route_order_gaps(src: str) -> list[str]:
@@ -385,13 +400,18 @@ def file_route_order_gaps(src: str) -> list[str]:
             continue
         asked = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
                  and getattr(n.func, "id", None) == "_studio_held"]
-        opened = [n.lineno for n in ast.walk(fn) if isinstance(n, ast.AsyncWith)
-                  and any(getattr(i.context_expr.func, "id", None) == "_tenant_session"
-                          for i in n.items if isinstance(i.context_expr, ast.Call))]
+        opened = _opened(fn)
         stored = [n for n in ast.walk(fn) if isinstance(n, ast.Call)
                   and getattr(n.func, "attr", None) == target]
         given = [k.value for n in stored for k in n.keywords if k.arg == "studio_held"]
         held = _held_names(fn)
+        if route := tops.get(_ASKED_BY.get(name, "")):
+            held = {a.arg for a in fn.args.args if a.arg == "held"} - held
+            answers = _held_names(route)
+            sent = any(isinstance(a, ast.Name) and a.id in answers for n in ast.walk(route)
+                       if isinstance(n, ast.Call) and getattr(n.func, "id", None) == name
+                       for a in n.args)
+            asked = [0] if sent and not asked and not _opened(route) else []
         if not asked or not opened or min(asked) >= min(opened):
             gaps.append(f"{name}: the session opens before the feature answer")
         if not given:
@@ -411,37 +431,25 @@ def test_the_file_routes_ask_the_feature_before_the_session() -> None:
 
 
 def test_a_file_route_that_asks_inside_its_session_fails_the_scan() -> None:
-    """Non-vacuity: move the ask of each route into its session. G8b: the
-    publish path too. Then drop ``studio_held`` from the publish call."""
+    """Non-vacuity: move the ask of each function into its session, and open a session in a
+    route that asks for one. G8b: the publish path too. Then drop ``studio_held`` from the
+    publish call."""
+    import re
+
     src = _studio_sources()["packages.py"].replace("\r\n", "\n")
-    ask = "    held = await _studio_held(user)\n    async with _tenant_session() as db:\n"
-    assert src.count(ask) == 11
-    moved = src.replace(ask, "    async with _tenant_session() as db:\n"
-                             "        held = await _studio_held(user)\n")
-    assert file_route_order_gaps(moved) == [
-        "get_draft_files: the session opens before the feature answer",
-        "save_draft_files: the session opens before the feature answer",
-        "_publish_draft: the session opens before the feature answer",
-        "_checked_draft: the session opens before the feature answer",
-        "revert_draft_revision: the session opens before the feature answer",
-        "save_draft_tree: the session opens before the feature answer",
-        "create_package_from_folder: the session opens before the feature answer",
-        "check_draft_tree: the session opens before the feature answer",
-        # Task 5554: the install of a reference app.
-        "_create_template_draft: the session opens before the feature answer",
-        # STU-MCP S3d.
-        "_store_prepared: the session opens before the feature answer",
-        "_publish_prepared: the session opens before the feature answer"]
-    # check_folder asks inside its `if`, one indent deeper.
-    deep = "        held = await _studio_held(user)\n        async with _tenant_session() as db:\n"
-    assert src.count(deep) == 1
-    moved = src.replace(deep, "        async with _tenant_session() as db:\n"
-                              "            held = await _studio_held(user)\n")
-    assert file_route_order_gaps(moved) == [
-        "check_folder: the session opens before the feature answer"]
-    keyword = "                                                  studio_held=held)"
-    assert src.count(keyword) == 1
-    dropped = src.replace(keyword, "                                                  )", 1)
+    late = "the session opens before the feature answer"
+    ask = re.compile(r"^( +)held = await _studio_held\(user\)\n"
+                     r"((?: +#[^\n]*\n)*)( +async with [^\n]* as db:\n)", re.M)
+    assert len(ask.findall(src)) == len(_FILE_ROUTES) - len(_ASKED_BY)
+    moved = ask.sub(r"\2\3\1    held = await _studio_held(user)\n", src)
+    assert sorted(file_route_order_gaps(moved)) == sorted(
+        f"{name}: {late}" for name in _FILE_ROUTES if name not in _ASKED_BY)
+    for name, route in _ASKED_BY.items():
+        at = src.index("    held = await _studio_held(user)\n", src.index(f"def {route}("))
+        opened = src[:at] + "    async with _tenant_session() as _db:\n        pass\n" + src[at:]
+        assert file_route_order_gaps(opened) == [f"{name}: {late}"]
+    at = src.index("studio_held=held)", src.index("def _publish_draft("))
+    dropped = src[:at] + ")" + src[at + len("studio_held=held)"):]
     assert file_route_order_gaps(dropped) == ["_publish_draft: no studio_held to the store"]
 
 

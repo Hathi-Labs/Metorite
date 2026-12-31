@@ -139,7 +139,7 @@ def test_the_check_takes_a_map_only_for_an_org_on_the_fact():
         src = {"screens/sites/index.tsx": f'import "{bad}";\nexport default () => null;\n'}
         ((_, line, text),) = _problems(src, maps=True)
         assert line == 1 and text.startswith(f'A screen may not import "{bad}".'), bad
-        assert "maplibre-gl, @cc/ui/maps." in text
+        assert "The map imports are maplibre-gl and @cc/ui/maps." in text
 
 
 def test_an_allowed_import_resolves():
@@ -426,7 +426,8 @@ def test_both_check_routes_and_no_save_run_the_import_check():
         return [c for c in ast.walk(node) if isinstance(c, ast.Call)
                 and isinstance(c.func, ast.Name) and c.func.id == name]
 
-    for name in ("check_draft_tree", "check_folder"):
+    # STU-ISO-1: the part of each route that a large check runs again.
+    for name in ("_checked_tree", "_checked_folder"):
         (call,) = calls(tops[name], "_check_out")
         assert [a.id for a in call.args if isinstance(a, ast.Name)][-1] == "files", name
         # P1-1: the check runs only on a folder that the join took.
@@ -439,16 +440,15 @@ def test_both_check_routes_and_no_save_run_the_import_check():
         # MAPS-4: the maps fact too.
         (maps,) = [k.value for k in call.keywords if k.arg == "maps"]
         assert ast.unparse(maps) == "maps_on(user.organization_id)", name
-    for name in ("save_draft_tree", "create_package_from_folder"):
+    for name in ("save_draft_tree", "_put_tree", "create_package_from_folder", "_made_tree"):
         assert not calls(tops[name], "_check_out"), name
     source = inspect.getsource(packages._check_out)
-    assert "screen_import_problems" in source
-    # P1-1: the lexer runs in a thread, never on the loop. The re-review: two at most at once.
-    assert "asyncio.to_thread(screen_import_check.screen_import_problems" in source
-    (guard,) = [n for n in ast.walk(ast.parse(textwrap.dedent(source))) if isinstance(n, ast.AsyncWith)]
-    assert ast.unparse(guard.items[0].context_expr) == "IMPORT_CHECK_SLOTS"
-    assert "to_thread" in ast.unparse(guard)
-    assert packages.IMPORT_CHECK_SLOTS._value == 2
+    # P1-1 and STU-ISO-1: the lexer runs through the gate, off the loop, and in a child for
+    # a large app. The gate holds the slots.
+    assert "await _import_problems(files, code_first=code_first, maps=maps)" in source
+    gate = inspect.getsource(packages._import_problems)
+    assert "studio_child.imports(files, screen_import_check.screen_import_problems" in gate
+    assert "to_thread" not in gate
     assert "code_first=code_first" in source and "maps=maps" in source
     assert packages.maps_on is maps_on
     assert packages.code_first_on is code_first_on

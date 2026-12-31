@@ -208,6 +208,17 @@ def test_the_distro_is_locked_down():
     assert re.search(r"\[interop\]\s*\nenabled = false", conf)
 
 
+@pytest.mark.parametrize("tool", ["jq", "shellcheck"])
+def test_the_job_image_holds_the_tool(tool: str) -> None:
+    """Task 7423: GitHub's runners have both tools, and the image had none. With
+    no ``jq``, 14 tests of ``test_release_alarm.py`` failed there on every full
+    run. Other tests skipped, which hid the gap."""
+    text = (_ROOT / "scripts/ci_pc/Dockerfile").read_text(encoding="utf-8")
+    code = " ".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    installs = re.findall(r"apt-get install ([^>&]*)", code)
+    assert any(tool in cmd.split() for cmd in installs), installs
+
+
 def test_the_local_run_is_full_for_the_selection_jobs() -> None:
     """CIV-3: pr-check's `test` and `unit-tests` read the `changes` job.
     The local CI tests the whole commit, so run_suite.sh passes a FULL

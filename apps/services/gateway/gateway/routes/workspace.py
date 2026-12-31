@@ -2115,7 +2115,7 @@ async def _file_as_preview(workspace: Path, rel: str, name: str, fmt: str) -> Re
         raise HTTPException(status_code=404, detail="File not found") from exc
     if raw is None:
         raise HTTPException(status_code=404, detail="File not found")
-    return await preview_response(fmt, raw, Path(name).suffix)
+    return await preview_response(fmt, raw, Path(name).suffix, chat=True)
 
 
 async def _file_as_pdf(
@@ -2318,7 +2318,35 @@ async def stream_artifact_events(
 
 from fastapi import UploadFile
 
-_MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB per file
+#: The cap of ONE chat file (task 7362). Keep it equal to
+#: ``acb_skills.attachment_text.CHAT_MAX_FILE_BYTES`` and to the browser's
+#: ``CHAT_UPLOAD_MAX_BYTES``. Fences: ``tests/unit/test_chat_file_cap.py`` and
+#: ``chatUpload.test.ts``.
+_MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB per file
+#: The cap of one file of ``/artifacts/upload``, the draft files of a mail rule.
+#: It is a limit of mail and not of a chat.
+_MAX_AGENT_UPLOAD_BYTES = 25 * 1024 * 1024
+#: The large chat files that the upload route holds in memory at one time, in the
+#: process. A file at or under :data:`_GATED_UPLOAD_BYTES` takes no slot. The
+#: others wait, and hold only the spool file of the parser. Advisory (R7) for
+#: the size of the threshold: ``test_chat_file_cap.py`` holds the bound.
+_LARGE_UPLOAD_SLOTS = 2
+_GATED_UPLOAD_BYTES = 10 * 1024 * 1024
+#: One gate for each event loop, because an ``asyncio.Semaphore`` binds to one.
+_UPLOAD_GATES: dict[int, asyncio.Semaphore] = {}
+
+
+def _upload_gate() -> asyncio.Semaphore:
+    loop = id(asyncio.get_running_loop())
+    gate = _UPLOAD_GATES.get(loop)
+    if gate is None:
+        gate = _UPLOAD_GATES[loop] = asyncio.Semaphore(_LARGE_UPLOAD_SLOTS)
+    return gate
+
+
+def _too_large_upload(name: str, cap: int) -> str:
+    """The sentence for a file above *cap*. It says the cap in MB."""
+    return f"File '{name}' is larger than {cap // (1024 * 1024)} MB. Attach a smaller file."
 #: Every kind that ``read_attachment`` reads must be here, ``.htm`` too
 #: (2026-10-09). The chat's file picker mirrors this list exactly
 #: (``CHAT_UPLOAD_ACCEPT``). Fences:
@@ -2422,9 +2450,7 @@ async def store_chat_upload(
     folder = _upload_folder(workspace, session_id, organization_id)
     safe_name, ext = _upload_name(name)
     if len(data) > _MAX_UPLOAD_BYTES:
-        raise UploadRefused(
-            "too_large", f"File '{safe_name}' too large "
-                         f"({len(data)} bytes). Max is {_MAX_UPLOAD_BYTES}.")
+        raise UploadRefused("too_large", _too_large_upload(safe_name, _MAX_UPLOAD_BYTES))
     try:
         check_legacy_office(data, ext)
     except AttachmentRefused as exc:
@@ -2501,10 +2527,18 @@ async def upload_files(
         _upload_folder(workspace, session_id, _user.organization_id)
         for f in files:
             name, _ext = _upload_name(f.filename or "untitled")
-            uploaded.append(await store_chat_upload(
-                workspace, session_id, name, await f.read(),
-                organization_id=_user.organization_id, owner_email=_user.email,
-            ))
+            # The parser knows the size, so a large file is refused with no
+            # byte of it in memory.
+            size = f.size or 0
+            if size > _MAX_UPLOAD_BYTES:
+                raise UploadRefused("too_large", _too_large_upload(name, _MAX_UPLOAD_BYTES))
+            gate = (contextlib.nullcontext() if 0 < size <= _GATED_UPLOAD_BYTES
+                    else _upload_gate())
+            async with gate:
+                uploaded.append(await store_chat_upload(
+                    workspace, session_id, name, await f.read(_MAX_UPLOAD_BYTES + 1),
+                    organization_id=_user.organization_id, owner_email=_user.email,
+                ))
     except UploadRefused as exc:
         raise HTTPException(
             status_code=_UPLOAD_STATUS.get(exc.reason, 400), detail=exc.detail,
@@ -2561,12 +2595,11 @@ async def upload_artifact(
                 detail=f"Unsupported file type: {ext}. "
                        f"Allowed: {', '.join(sorted(_ALLOWED_EXTENSIONS))}",
             )
-        content = await f.read()
-        if len(content) > _MAX_UPLOAD_BYTES:
+        content = await f.read(_MAX_AGENT_UPLOAD_BYTES + 1)
+        if len(content) > _MAX_AGENT_UPLOAD_BYTES:
             raise HTTPException(
                 status_code=413,
-                detail=f"File '{safe_name}' too large "
-                       f"({len(content)} bytes). Max is {_MAX_UPLOAD_BYTES}.",
+                detail=_too_large_upload(safe_name, _MAX_AGENT_UPLOAD_BYTES),
             )
         _refuse_legacy_office(ext, content)
         # WS-43d (§7.5 rule B): one exclusive create, with no link followed.

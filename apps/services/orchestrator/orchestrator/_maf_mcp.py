@@ -254,6 +254,7 @@ from acb_skills.permission_policy import MCP_HINT_NAMES
 
 from orchestrator import _mcp_busy
 from orchestrator import _mcp_link_lazy as link_lazy
+from orchestrator._connector_facts import OTHER, REFUSAL_CODES, answer_facts, refusal_code
 from orchestrator.mcp_op_class import (
     CONNECTION_ID_KEY,
     DESCRIBE_TOOL,
@@ -3069,6 +3070,26 @@ _CALL_NOTE: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextV
     "_mcp_call_note", default=None)
 
 
+#: Task 7226: the facts of a local connector's answer, for the ``mcp.call`` line
+#: of the call that the gate wraps now. A dict, as :data:`_CALL_NOTE`. It is a
+#: slot of its own, because :func:`note_call` clears its dict.
+_ANSWER_FACTS: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "_mcp_answer_facts", default=None)
+
+
+def _note_answer_facts(tool: Any, result: Any) -> None:
+    """Keep the row count and the "more" word of an answer of a ``link`` row
+    (``_connector_facts.answer_facts``). It reads the raw answer, before the spill
+    and the frame. No word of the answer is kept. Never raises."""
+    facts = _ANSWER_FACTS.get()
+    if facts is None or not server_is_link(tool):
+        return
+    try:
+        facts.update(answer_facts(result))
+    except Exception as exc:  # the class only: a fact never fails a call
+        _log.warning("mcp.answer_facts_failed", error=type(exc).__name__)
+
+
 def note_call(outcome: str, *, failure: str = "", status: int | None = None) -> None:
     """Give the ``mcp.call`` line of the call that the gate wraps now its true
     *outcome* (task 6024).
@@ -3108,6 +3129,7 @@ def _noting_answer(call: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitab
             return await wake.live.call_tool(tool_name, **kwargs)
         result = await call(self, tool_name, **kwargs)
         _note_server_answer()
+        _note_answer_facts(self, result)
         return result
 
     return call_tool
@@ -3773,10 +3795,16 @@ async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
 
     Task 7193: with ``MCP_CALL_PACE_ORGS`` on, the call takes a place of the
     server first (``_mcp_busy.Pace.slot``), and a 429 that no wait repaired
-    answers with :func:`_answer_busy`."""
+    answers with :func:`_answer_busy`.
+
+    Task 7226: for a ``link`` row the line also gets the row count and "more"
+    of the answer, or the code of the sentence of a refusal
+    (``_connector_facts``)."""
     link = server_is_link(owner)
     note: dict[str, Any] = {}
+    facts: dict[str, Any] = {}
     token = _CALL_NOTE.set(note)
+    facts_token = _ANSWER_FACTS.set(facts)
     codes = _status_codes(owner)
     seen = len(codes)
     faults = getattr(owner, "__dict__", {}).get(_LINK_FAULTS_KEY, [])
@@ -3797,6 +3825,9 @@ async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
                                           errors=errors)):
                 raise
             rec["outcome"] = "timeout" if isinstance(exc, TimeoutError) else "error"
+            said = server_tool_error(exc) if link else None
+            if said is not None:
+                facts["code"] = refusal_code(said.message)
             if link:
                 await _mark_link_answer(context, shown)
         finally:  # task 7239: what the count of this call reads
@@ -3809,8 +3840,10 @@ async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
                 elif not note.get("health") and _timed_out(exc):
                     note["health"] = "timed_out"
     finally:
+        _ANSWER_FACTS.reset(facts_token)
         _CALL_NOTE.reset(token)
         rec.update(note)
+        rec.update(facts)
 
 
 #: The value that takes the place of a sensitive argument on the card.
@@ -4440,11 +4473,15 @@ MCP_CALL_KINDS = ("mcp", "api")
 
 
 def log_mcp_call(*, server: str, tool: str, outcome: str, read_only: bool, ms: int,
-                 kind: str = "mcp", failure: str = "", status: int | None = None) -> None:
+                 kind: str = "mcp", failure: str = "", status: int | None = None,
+                 rows: int | None = None, more: bool | None = None, code: str = "") -> None:
     """Log the ``mcp.call`` line. An outcome outside the closed list is a bug.
 
     Task 6024: a call that gave no data also has its *failure* (a kind of
-    ``outside_failures.KINDS``) and its *status*, when it has them."""
+    ``outside_failures.KINDS``) and its *status*, when it has them.
+
+    Task 7226: a call of a local connector also has *rows* and *more* of its
+    answer, or the *code* of its refusal (``_connector_facts.REFUSAL_CODES``)."""
     if outcome not in MCP_CALL_OUTCOMES:
         outcome = "error"
     if kind not in MCP_CALL_KINDS:
@@ -4455,11 +4492,17 @@ def log_mcp_call(*, server: str, tool: str, outcome: str, read_only: bool, ms: i
         org = current_organization() if organization_bound() else ""
     except Exception:
         org = ""
-    more: dict[str, Any] = {"failure": failure} if failure else {}
+    extra: dict[str, Any] = {"failure": failure} if failure else {}
     if status is not None:
-        more["status"] = status
+        extra["status"] = status
+    if rows is not None:
+        extra["rows"] = rows
+    if more is not None:
+        extra["more"] = more
+    if code:
+        extra["code"] = code if code in REFUSAL_CODES else OTHER
     _log.info("mcp.call", server=server, tool=tool, outcome=outcome, ms=ms,
-              read_only=read_only, org=org, source=source, kind=kind, **more)
+              read_only=read_only, org=org, source=source, kind=kind, **extra)
 
 
 def _make_gate_class() -> type:
@@ -4531,7 +4574,8 @@ def _make_gate_class() -> type:
                                  outcome=rec["outcome"], read_only=bool(rec.get("read_only")),
                                  ms=int((time.monotonic() - started) * 1000), kind=kind,
                                  failure=str(rec.get("failure") or ""),
-                                 status=rec.get("status"))
+                                 status=rec.get("status"), rows=rec.get("rows"),
+                                 more=rec.get("more"), code=str(rec.get("code") or ""))
                     # CSY-8: the count follows the line, after the call ran.
                     await count_mcp_call(rec.get("server", ""), kind)
                     if rec.get("link"):

@@ -8,7 +8,9 @@ to serial port 2. Project VIEWERS read that port, so this filter keeps only:
   so the two products compare line for line), and of that line
 - each field with a number as its value,
 - the fields of TEXT_FIELDS, when the value is a short plain word, and
-- the short reference of a refused chat (`ref`, see REF_EVENTS).
+- the short reference of a refused chat (`ref`, see REF_EVENTS), and
+- the fixed words of one tool call of a connected system (`mcp.call`, see
+  MCP_CALL_FIELDS).
 
 Every other line and field goes: no message text, no prompt, no address, no
 id of a person or an organization. A line is printed as
@@ -57,6 +59,9 @@ EVENTS = frozenset({
     # state, the size and the sha256 leave. The path is not one plain word, so it
     # goes; the AROH-STREET-MAP line of the release names it.
     "maps.street_map.file", "maps.street_map.missing",
+    # Task 7226: one line for each tool call of a connected system. Only the
+    # fields of MCP_CALL_FIELDS leave. The server name, the org and the run go.
+    "mcp.call",
     # Task 6733: where a completed sign-in landed. Only the three fixed words of
     # SIGNIN_FIELDS leave. The line also binds the address (`user`), and it goes.
     "signin.landed",
@@ -112,6 +117,38 @@ SIGNIN_FIELDS = {
     "case": re.compile(r"[a-z]{1,16}(-[a-z]{1,16}){0,2}"),
     "source": re.compile(r"[a-z]{1,16}(-[a-z]{1,16}){0,3}"),
     "code": re.compile(r"[A-Z][A-Za-z]{1,39}"),
+}
+# Task 7226: the tools of the local connector program (TallyPrime, Business
+# Central). Metorite wrote each name, so it leaves. The tool of any other
+# server has a name that its owner chose, so it leaves as `other`. Fence:
+# tests/unit/test_connector_call_facts.py reads the names from the program.
+MCP_TOOLS = frozenset({
+    "bc_balance_at_date", "bc_companies", "bc_customer_ledger", "bc_customers", "bc_gl_entries",
+    "bc_items", "bc_sales_documents", "bc_vendor_documents", "bc_vendor_ledger", "bc_vendors",
+    "bc_document_lines", "bc_totals",
+    "find_ledgers", "get_voucher", "ledger_statement", "list_vouchers", "outstanding",
+    "profit_and_loss", "status", "stock_summary", "trial_balance",
+})
+# Task 7226: why a tool of that program refused. The same codes as
+# orchestrator/_connector_facts.py REFUSAL_CODES (same fence).
+MCP_CODES = frozenset({
+    "bad_date", "bad_input", "bad_limit", "bc_auth", "bc_busy", "bc_down", "bc_forbidden",
+    "bc_not_found", "bc_page_missing", "bc_service_off", "bc_timeout", "bc_tls", "bc_unreadable",
+    "before_books", "bridge_failed", "company_missing", "company_not_allowed", "company_not_named",
+    "copy_too_old", "many_match", "needs_bc_17", "no_company_allowed", "not_found", "other", "range_reversed",
+    "range_too_long", "rate_limited", "tally_closed", "tally_down", "tally_refused",
+    "text_too_long", "timeout", "too_large", "unreadable",
+})
+# Task 7226: the fields of an `mcp.call` line (_maf_mcp.py log_mcp_call), each
+# with the only form its value may have. A field that is not here goes, and so
+# does a value of another form.
+MCP_CALL_FIELDS = {
+    "outcome": re.compile(r"ok|error|timeout|refused|card_approved|card_denied|card_refused"),
+    "kind": re.compile(r"mcp|api"),
+    "source": re.compile(r"chat|job"),
+    "ms": re.compile(r"[0-9]{1,9}"),
+    "rows": re.compile(r"[0-9]{1,9}"),
+    "status": re.compile(r"[1-5][0-9]{2}"),
 }
 HTTP_ERROR = re.compile(r"HTTP ([1-5][0-9]{2})$")
 # Task 6420: the run line of a My Day feed provider (needs.py `_log_run`).
@@ -264,7 +301,23 @@ def _count(key: str, value: object) -> list[str]:
     return []
 
 
+def _mcp_call(key: str, value: object) -> list[str]:
+    """One field of an `mcp.call` line (task 7226), or nothing."""
+    text = str(value).strip("'\"") if isinstance(value, (str, int, bool)) else ""
+    if key == "tool":
+        return [f"tool={text if text in MCP_TOOLS else 'other'}"]
+    if key == "code":
+        return [f"code={text if text in MCP_CODES else 'other'}"]
+    if key == "more":
+        word = {"true": "yes", "false": "no"}.get(text.lower())
+        return [f"more={word}"] if word else []
+    form = MCP_CALL_FIELDS.get(key)
+    return [f"{key}={text}"] if form is not None and form.fullmatch(text) else []
+
+
 def _pairs(key: str, value: object, event: str = "") -> list[str]:
+    if event == "mcp.call":
+        return _mcp_call(key, value)
     if key == "ref":
         ok = (event in REF_EVENTS and isinstance(value, (str, int))
               and REF.fullmatch(str(value)))

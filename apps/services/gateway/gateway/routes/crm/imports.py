@@ -1024,6 +1024,10 @@ async def _take_out(db: Any, made: Mapping[tuple[str, str], str],
         await assert_writable(db, _org(), ENTITIES[slug], creating=True)
         await remove_moves(db, ENTITIES[slug], going)
         await tags.forget(db, slug, going)
+        # `quotes` reads the prices, and `prices` imports this module.
+        from gateway.routes.crm import quotes
+
+        await quotes.forget(db, slug, going)
         await db.execute(text(f"DELETE FROM {table} WHERE id = ANY(CAST(:ids AS uuid[]))"),
                          {"ids": going})
         out += len(going)

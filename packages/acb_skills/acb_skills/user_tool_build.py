@@ -157,7 +157,7 @@ from typing import Any
 from acb_common import get_logger, get_settings
 from acb_common.brand import branded
 
-from acb_skills import sandbox_meter
+from acb_skills import sandbox_meter, studio_child
 
 _log = get_logger("acb_skills.user_tool_build")
 
@@ -2664,7 +2664,6 @@ async def _persist(build: ToolBuild, *, org: str, member: str, gap: str, need: s
     to ``built`` only inside ``packages_store.persist_tool``, in the same
     transaction as the package and its version. *org* and *member* are of
     the run binding (R5)."""
-    from acb_common.db import tenant_session
     from gateway.studio import catalog as studio_catalog
     from gateway.studio import packages_store
 
@@ -2683,11 +2682,13 @@ async def _persist(build: ToolBuild, *, org: str, member: str, gap: str, need: s
     except studio_catalog.CatalogUnavailable:
         return None, CATALOG_UNAVAILABLE
     manifest = tool_manifest(gap, need, brief, pins)
+
     try:
-        async with tenant_session(org) as db:
-            _package, version = await packages_store.persist_tool(
+        # STU-ISO-1: a large check runs with no session open, and then this runs again.
+        _package, version = await studio_child.in_session(
+            org, lambda db: packages_store.persist_tool(
                 db, member, gap_id=gap, manifest=manifest, files=copy.files_to_keep(),
-                catalog=known)
+                catalog=known))
     except Exception as exc:
         _log.warning("user_tool_build.persist_failed", error=type(exc).__name__)
         return None, PERSIST_FAILED
@@ -3395,7 +3396,6 @@ async def _studio_merge(target: _StudioTarget, build: ToolBuild, started: float)
     ``based_on`` of the call, so a draft that changed during the build
     writes nothing. ``studio_held`` is asked again before the session, so a
     member who lost the right during the build writes nothing."""
-    from acb_common.db import tenant_session
     from gateway.studio import packages_store as store
 
     copy = build.checked
@@ -3410,11 +3410,13 @@ async def _studio_merge(target: _StudioTarget, build: ToolBuild, started: float)
                                     reason=plain_reason(refused or NO_PASS))
     held = await _studio_held(target.org, target.member)
     answer, outcome = STUDIO_WRITE_FAILED, "write_failed"
+
     try:
-        async with tenant_session(target.org) as db:
-            written = await store.merge_module_files(
+        # STU-ISO-1: a large check runs with no session open, and then this runs again.
+        written = await studio_child.in_session(
+            target.org, lambda db: store.merge_module_files(
                 db, target.member, target.package_id, target.module, copy.files_to_keep(),
-                based_on=target.based_on, studio_held=held)
+                based_on=target.based_on, studio_held=held))
     except store.DraftChanged:
         answer, outcome = STUDIO_DRAFT_CHANGED, "draft_changed"
     except store.ToolPublishRefused:
@@ -3424,6 +3426,8 @@ async def _studio_merge(target: _StudioTarget, build: ToolBuild, started: float)
         answer, outcome = STUDIO_WRITE_CODE.format(why=_studio_code_text(exc.code)), exc.code
     except (store.FilesLimitExceeded, store.PackageStoreError):
         answer, outcome = STUDIO_CAP, "too_large"
+    except studio_child.CheckStopped as exc:
+        answer, outcome = str(exc), exc.code
     except Exception as exc:
         _log.warning("user_tool_build.studio_merge_failed", error=type(exc).__name__)
     else:
@@ -4327,7 +4331,6 @@ async def _repair_persist(build: ToolBuild, *, org: str, member: str, package_id
     ``VIA_INSTALL``) calls ``persist_member_repair`` (SBX-12c), and its
     ``gates`` also read ``user_tool_repair_others`` under the row lock, and
     refuse a version with a write scope."""
-    from acb_common.db import tenant_session
     from gateway.studio import catalog as studio_catalog
     from gateway.studio import packages_store
 
@@ -4357,17 +4360,19 @@ async def _repair_persist(build: ToolBuild, *, org: str, member: str, package_id
                     and _repair_others_on() and not copy.package.write_scopes)
 
     try:
-        async with tenant_session(org) as db:
-            if via == packages_store.VIA_OWNER:
-                stored = await packages_store.persist_repair(
+        # STU-ISO-1: a large check runs with no session open, and then this runs again.
+        if via == packages_store.VIA_OWNER:
+            stored = await studio_child.in_session(
+                org, lambda db: packages_store.persist_repair(
                     db, member, package_id, base_version=version, base_sha256=copy.sha256,
                     files=new.files_to_keep(), catalog=known, gates=gates,
-                    repair_of=str(failed.row_id))
-            else:
-                stored = await packages_store.persist_member_repair(
+                    repair_of=str(failed.row_id)))
+        else:
+            stored = await studio_child.in_session(
+                org, lambda db: packages_store.persist_member_repair(
                     db, member, package_id, base_version=version, base_sha256=copy.sha256,
                     base_via=via, files=new.files_to_keep(), catalog=known,
-                    gates=member_gates, repair_of=str(failed.row_id))
+                    gates=member_gates, repair_of=str(failed.row_id)))
     except packages_store.ToolPersistRefused:
         return None, "repair_persist_refused"
     except Exception as exc:
