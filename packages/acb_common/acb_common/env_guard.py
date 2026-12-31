@@ -159,6 +159,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # H-363: the read credential of the agent clones. Only the operator sets it.
     "GITHUB_READ_TOKEN",
     "ENABLE_INSTRUMENTATION", "CI",
+    # GitHub Actions sets it on a runner. The Windows installer test of the daily sweep reads it.
+    "GITHUB_ACTIONS",
     # WS-45 (D90): the agents that the tier policy covers. It moves what an
     # organization pays, so only the operator writes it (ai_tier_routing.md).
     "AI_TIER_ROUTING",
