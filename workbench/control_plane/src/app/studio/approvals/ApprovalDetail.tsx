@@ -45,6 +45,7 @@ import {
   holdsCode,
   manifestText,
   moreLine,
+  needChip,
   needSentence,
   NO_RUNS,
   packageLines,
@@ -145,7 +146,7 @@ function Accounts({ needs, chosen, onChoose, act }: {
   act: boolean;
 }) {
   return (
-    <section aria-label={ACCOUNTS_TITLE} className="flex flex-col gap-2 border-t border-border pt-3">
+    <section aria-label={ACCOUNTS_TITLE} className="flex flex-col gap-2 border-y border-border py-3">
       <h3 className="text-xs font-bold text-foreground">{ACCOUNTS_TITLE}</h3>
       <p className="text-xs text-muted-foreground">{ACCOUNTS_HELP}</p>
       <ul className="flex flex-col gap-3">
@@ -157,7 +158,7 @@ function Accounts({ needs, chosen, onChoose, act }: {
             <li key={n.provider} className="flex flex-col items-start gap-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="break-words text-sm font-medium text-foreground">{clipSummary(n.label)}</span>
-                <Badge tone={ok ? "success" : "warning"} icon={ok ? "Check" : "Clock"}>{ok ? "Approved" : "Not approved"}</Badge>
+                <Badge tone={ok ? "success" : "warning"} icon={ok ? "Check" : "Clock"}>{needChip(n)}</Badge>
               </div>
               {!ok ? <p className="text-xs text-foreground">{needSentence(n)}</p> : null}
               {choice ? (

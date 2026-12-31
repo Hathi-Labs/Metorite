@@ -39,7 +39,9 @@ import {
   reloadsAfter,
   scrollsToDetail,
   doneWords,
+  needChip,
   needSentence,
+  STILL_CLOSED,
   NO_ACT_OWNER,
   NO_ACT_OWNER_ACCOUNT,
   NO_ACT_PUBLISHER,
@@ -491,6 +493,13 @@ describe("the accounts that an app reads with (CONN-2)", () => {
     const all = [acc("aaaa"), acc("bbbb")];
     expect(new Set(all.map((a) => accountName(a, all))).size).toBe(2);
     expect(accountName(all[0], [all[0]])).toBe("ada@x.io, own sign-in");
+  });
+  it("does not say that the app reads while another connection is closed", () => {
+    const row = { ...base, account_only: true, accounts: [need("new"), need("not_connected", [], "gmail")] };
+    expect(doneWords(row, "approved")).toContain(STILL_CLOSED);
+    expect(doneWords(row, "approved")).not.toContain("can read with it now");
+    expect(confirmCopy("approve", row).body).toContain(STILL_CLOSED);
+    expect(needChip(row.accounts[1])).toBe("Not connected");
   });
   it("says what the approve of the account did", () => {
     expect(doneWords({ ...base, account_only: true }, "approved"))

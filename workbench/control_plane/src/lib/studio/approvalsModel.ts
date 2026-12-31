@@ -344,7 +344,7 @@ export function confirmCopy(
     const first = row.account_only ? "" : `${app}, version ${row.version}, can then install for the organization.\n\n`;
     return {
       title: row.account_only ? "Approve this account?" : "Approve this version and its account?",
-      body: `${first}${app} can then read with this account, for each member who may use the connection.\n\n${accounts}`,
+      body: `${first}${app} can then read with this account, for each member who may use the connection.\n\n${accounts}${stillClosed(row) ? `\n\n${STILL_CLOSED}` : ""}`,
       confirmLabel: row.account_only ? "Approve account" : "Approve",
     };
   }
@@ -600,10 +600,24 @@ export function needSentence(need: AccountNeed): string {
   return "Waits for your approval.";
 }
 
-/** The words after the act, or null when the version has no account to name. */
-export function doneWords(row: Pick<PendingApproval, "name" | "version" | "account_only">, state: string): string {
+/** The short state of one need, for its chip. */
+export function needChip(need: Pick<AccountNeed, "state">): string {
+  if (need.state === "approved") return "Approved";
+  return need.state === "not_connected" ? "Not connected" : "Not approved";
+}
+
+/** True when a connection stays closed after this approve, so the app reads nothing yet. */
+export function stillClosed(row: Pick<PendingApproval, "accounts">): boolean {
+  return (row.accounts ?? []).some((n) => n.state === "not_connected" || n.state === "fewer_rights");
+}
+export const STILL_CLOSED = "The app reads nothing until its other connection works too.";
+
+/** The words after the act. */
+export function doneWords(
+  row: Pick<PendingApproval, "name" | "version" | "account_only" | "accounts">, state: string,
+): string {
   const app = clip(row.name) || "The app";
   return row.account_only
-    ? `${app}, version ${row.version}: account approved. The app can read with it now.`
+    ? `${app}, version ${row.version}: account approved. ${stillClosed(row) ? STILL_CLOSED : "The app can read with it now."}`
     : `${app}, version ${row.version}: ${state}.`;
 }
