@@ -2433,3 +2433,17 @@ DROP POLICY IF EXISTS crm_form_versions_tenant_isolation ON crm_form_versions;
 CREATE POLICY crm_form_versions_tenant_isolation ON crm_form_versions
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE crm_quotes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE crm_quotes FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS crm_quotes_tenant_isolation ON crm_quotes;
+CREATE POLICY crm_quotes_tenant_isolation ON crm_quotes
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
+ALTER TABLE crm_quote_lines ENABLE ROW LEVEL SECURITY;
+ALTER TABLE crm_quote_lines FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS crm_quote_lines_tenant_isolation ON crm_quote_lines;
+CREATE POLICY crm_quote_lines_tenant_isolation ON crm_quote_lines
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);

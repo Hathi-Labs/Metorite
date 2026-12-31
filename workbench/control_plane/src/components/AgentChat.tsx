@@ -2974,8 +2974,8 @@ export default function AgentChat({
     if (!receipt?.archive) return;
     let entry = archiveUndosRef.current.get(key);
     if (!entry) {
-      entry = archiveUndoEntry(browserArchiveIo(), receipt.archive, receipt.label, (state) =>
-        dispatchConfirmation({ type: "undoState", key, state }));
+      entry = archiveUndoEntry(browserArchiveIo(), receipt.archive, receipt.label, (state, said) =>
+        dispatchConfirmation({ type: "undoState", key, state, said }));
       archiveUndosRef.current.set(key, entry);
     }
     void entry.undo();

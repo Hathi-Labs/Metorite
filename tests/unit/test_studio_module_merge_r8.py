@@ -52,6 +52,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common.db import tenant_session
+from acb_skills import studio_child
 from fastapi import HTTPException
 from gateway.routes.studio import packages
 from gateway.studio import packages_store as store
@@ -147,7 +148,9 @@ def test_r8_a_fresh_merge_writes_the_module_and_one_mira_revision(
 # ── b. Each refusal writes nothing ─────────────────────────────────────────
 
 
-def test_r8_a_stale_or_bad_merge_writes_nothing(world) -> None:  # noqa: F811
+def test_r8_a_stale_or_bad_merge_writes_nothing(world, monkeypatch) -> None:  # noqa: F811
+    # The test calls the store in a session of its own, so the check runs here (STU-ISO-1).
+    monkeypatch.setattr(studio_child, "CHILD_AT", 1 << 40)
     ana = _user("ana", world.a)
     big = {"screens/App.tsx": "x" * (store.MAX_FILES_BYTES - 1500)}
 

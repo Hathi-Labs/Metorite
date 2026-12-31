@@ -2544,6 +2544,7 @@ The playbook (`orchestration_playbook.md` §7) runs beside this list. PB-1 first
 #### SW-31 · Agent guidance
 
 - **Status.** **SW-31a and SW-31b are built, dark**, behind `AGENT_GUIDANCE_ORGS`. SW-31a is the backend and the MCP return. SW-31b is the Settings → Agents screen at `/settings/agents`. It waits for the D145 owner preview before the merge. **SW-31c (task 1531, the chat tools) is built, dark, 2026-12-01, not merged.**
+- **Task 7329 (2026-12-30).** The screen is "Rules for AI agents". It shows the rules of one place, nearest first, from `GET /agent-guidance/effective`. That route uses the walk of the one reader (`read_place_guidance`). It has six examples, and a click saves nothing. The chat read of a project or of the org now ends with the built-in rules. Fence: `test_agent_guidance_r8.py` (`test_the_screen_read_*`).
 - **Split.** SW-31a: items 1, 3, 4 and 5 below, the routes `/agent-guidance`, and the flag. SW-31b: item 2, the Settings → Agents screen at the new route `/settings/agents`.
 - **Gate for SW-31b.** D145 owner preview. It is a new route and a new screen, so the owner approves the preview before the merge.
 - **Scope.**

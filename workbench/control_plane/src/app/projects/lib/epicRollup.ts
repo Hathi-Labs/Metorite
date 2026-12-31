@@ -34,6 +34,18 @@ function minutes(mins: number): string {
   return mins > 0 ? durationLabel(mins) : "0h";
 }
 
+/** "6h of 20h", or null with no estimate. */
+export function estimatePart(est: EpicRollup["estimate_mins"] | undefined): string | null {
+  if (!est || est.total <= 0) return null;
+  return `${minutes(est.done)} of ${minutes(est.total)}`;
+}
+
+/** "1 waits on a person", or null with no wait. */
+export function waitsPart(waits: EpicRollup["waits"] | undefined): string | null {
+  if (!waits || waits.count <= 0) return null;
+  return waits.count === 1 ? "1 waits on a person" : `${waits.count} wait on a person`;
+}
+
 /** The parts of the line, in order: progress, waits, hidden. A part with
  *  nothing to say is left out, so "no waits" draws no words. */
 export function rollupParts(rollup: EpicRollup): string[] {
@@ -43,12 +55,12 @@ export function rollupParts(rollup: EpicRollup): string[] {
     parts.push("No tasks yet");
   } else {
     let progress = `${slices.done} of ${slices.total} done`;
-    if (est.total > 0) progress += ` · ${minutes(est.done)} of ${minutes(est.total)}`;
+    const estimate = estimatePart(est);
+    if (estimate) progress += ` · ${estimate}`;
     parts.push(progress);
   }
-  if (waits.count > 0) {
-    parts.push(waits.count === 1 ? "1 waits on a person" : `${waits.count} wait on a person`);
-  }
+  const waiting = waitsPart(waits);
+  if (waiting) parts.push(waiting);
   if (hidden > 0) parts.push(`${hidden} hidden from you`);
   return parts;
 }
