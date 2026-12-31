@@ -48,7 +48,7 @@ export const BLOCK_COPY = {
   cancel: "Cancel",
   /** Task 7383: the same first words as the server's refusal of Cancel. */
   taken: "An agent has this task. Its first message is not here yet.",
-  /** Only for a person who may end the run. */
+  /** Only for a person who has Release. */
   endTaken: "To end it, open Details and press Release.",
   didNotStart: (name: string) => `${name} did not start it`,
   tryAgain: "Try again",
