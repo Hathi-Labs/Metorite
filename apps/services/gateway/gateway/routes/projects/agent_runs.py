@@ -651,11 +651,16 @@ class FinishIn(BaseModel):
 class ReleaseIn(BaseModel):
     """``POST /projects/agent-runs/{id}/release`` (EA-14a). The run is the
     path, and the actor is the context. SW-24: an optional ``handoff``, so an
-    old client that sends no body keeps working."""
+    old client that sends no body keeps working.
+
+    ``expected_status`` (FORGE-4c-3) is the Cancel of a start: ``created``
+    releases the run only while no agent holds it (:func:`_start_is_free`,
+    read under the lock of the run)."""
 
     model_config = ConfigDict(extra="forbid")
 
     handoff: HandoffIn | None = None
+    expected_status: Literal["created"] | None = None
 
 
 class SessionReleaseIn(BaseModel):
@@ -6306,6 +6311,9 @@ async def _read_run(
         # reads again every 2 seconds.
         if _agent_via(user) is None:
             out_run["results"] = await agent_results.results_of(db, run)
+            # FORGE-4c-3: the card draws Cancel of a start from the ONE end rule.
+            if run.status == "created":
+                out_run["may_end"] = await may_end_run(db, run, user)
         from gateway.routes.projects import agent_reach
 
         await agent_reach.decorate(db, user, [run], [out_run])
@@ -7699,6 +7707,24 @@ async def _after_release(user: UserContext, done: _Released, task_id: str | None
         await emit("pm.task.status_changed", done.move)
 
 
+#: The 409 of a release with ``expected_status`` when the start is not free.
+#: The task card shows it, so it uses the words of a person.
+RELEASE_MOVED = (
+    "An agent has this task, so nothing was stopped. To end it, open Details and "
+    "press Release."
+)
+
+
+def _start_is_free(run: Any) -> bool:
+    """True while no agent holds the start *run* (FORGE-4c-3). The status is not
+    enough: a claim or a start by an agent session adopts the run
+    (:data:`_ADOPT_SQL`), and the status stays ``created`` until the first act.
+    ``_TAKEABLE_SQL`` of ``agent_run_starts`` tests the same facts. Known limit:
+    a client with no MCP session writes neither fact before its first act."""
+    return (run.status == "created" and run.session_key is None
+            and run.last_agent_activity_at is None)
+
+
 @router.post("/agent-runs/{run_id}/release", dependencies=_ENABLED)
 async def release_agent_run(
     run_id: str, payload: ReleaseIn, user: UserContext = Depends(get_current_user),
@@ -7719,6 +7745,9 @@ async def release_agent_run(
       has no right to release gets 403.
     * A run that is already ``released`` answers 200 again, with no write.
       Any other terminal run is 409.
+    * FORGE-4c-3: with ``expected_status``, a run that an agent holds, or that
+      ended, is 409 with nothing written. A run that is already ``released``
+      keeps 200.
     * SW-118: ``handoff.to`` names who takes the work. :func:`handoff_to_of`
       checks it before any write, and a refused taker is 422 with nothing
       written.
@@ -7734,6 +7763,8 @@ async def release_agent_run(
                 status_code=403, detail="You may not release this agent run.",
             )
         await check_fix_run(db, run, user)  # FORGE-12 (§9 rule B4)
+        if payload.expected_status and run.status != "released" and not _start_is_free(run):
+            raise HTTPException(status_code=409, detail=RELEASE_MOVED)
         # SW-118: the taker rides into the one release body, which checks
         # it after the replay check and before any write.
         to = payload.handoff.to if payload.handoff is not None else None

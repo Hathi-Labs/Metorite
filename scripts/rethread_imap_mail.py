@@ -88,7 +88,7 @@ async def run_mailbox(org: str, aid: str, *, apply: bool, max_mails: int,
     """Read the headers of up to *max_mails* mails of one mailbox, then join
     its threads when no NULL row is left. *fetch* is the header read, so a
     test can stand in for the server."""
-    from acb_common.db import tenant_session
+    from acb_common.db import acting_as, tenant_session
     from email_ingestion import imap_threads
 
     out: dict[str, Any] = {"read": 0, "with_refs": 0, "no_answer": 0}
@@ -106,7 +106,7 @@ async def run_mailbox(org: str, aid: str, *, apply: bool, max_mails: int,
         out["with_refs"] += refs
         out["no_answer"] += missing
         out["read"] += len(batch)
-    async with tenant_session(org) as db:
+    async with acting_as("system:email"), tenant_session(org) as db:
         out["unread_after"] = await imap_threads.count_unread(db, aid)
         if out["unread_after"]:
             out["join"] = "waits for the headers"

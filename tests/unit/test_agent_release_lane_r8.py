@@ -497,3 +497,38 @@ async def test_the_agents_own_move_between_started_lanes_is_never_the_claim(w) -
     assert released.json()["task_status"]["moved"] is False
     assert released.json()["task_status"]["reason"] == "no_status_before_claim"
     assert _lane_of(w.p, task) == ("In review", "in_progress")
+
+
+# ── FORGE-4c-3: a release that expects a status ────────────────────────────
+
+
+async def test_a_release_of_a_start_never_ends_an_agent_that_took_the_task(w) -> None:
+    """The Cancel of a start sends ``expected_status: created``. An agent that
+    claimed in that moment keeps its run, and nothing is written.
+    Mutation: drop the test of the status in ``release_agent_run``."""
+    board = _board(w.p, w.org, w.email, STANDARD)
+    task = _task(w.p, board, "To do")
+    facts = "SELECT status, ended_at, last_agent_activity_at, (SELECT count(*) FROM pm_agent_run_activities a " \
+            "WHERE a.run_id = r.id) FROM pm_agent_runs r WHERE id = CAST(:r AS uuid)"
+    async with _session(w.p) as call:
+        claimed = await call(w.agent, "POST", f"/projects/tasks/{task}/claim", {})
+        run = claimed.json()["agent_run_id"]
+        path, body = f"/projects/agent-runs/{run}/release", {"expected_status": "created"}
+        before = _rows(w.p, facts, r=run)
+        assert before[0][0] == "in_progress"
+        refused = await call(w.agent, "POST", path, body)
+        assert refused.status_code == 409, refused.text
+        assert _rows(w.p, facts, r=run) == before
+        assert _lane_of(w.p, task) == ("In progress", "in_progress")
+        # The right comes first: a member who sees the task gets 403, and not the 409.
+        other = "other@release-r8.test"
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("INSERT INTO app_user (email, display_name, role, status, organization_id) "
+                           "VALUES (:s, :s, 'employee', 'active', CAST(:o AS uuid)) "
+                           "ON CONFLICT DO NOTHING"), {"o": w.org, "s": other})
+            c.execute(text("INSERT INTO pm_project_grants (organization_id, project_id, subject, "
+                           "created_by) VALUES (:o, :p, :s, :s)"),
+                      {"o": w.org, "p": board.project, "s": other})
+        assert (await call(_principal(other, w.org), "POST", path, body)).status_code == 403
+        # A value that no client sends is refused, and never ignored.
+        assert (await call(w.agent, "POST", path, {"expected_status": "awaiting"})).status_code == 422
