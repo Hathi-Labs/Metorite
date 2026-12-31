@@ -198,15 +198,40 @@ def asks_year_start(text: str) -> bool:
     )
 
 
-#: "Did a year end on 31 March?" and "Is 31 March the end of your financial year?"
+_ANY_YEAR = r"(?:financial |fiscal |accounting )?(?:year|FY)"
+_YEAR_ENDED = rf"(?:a|the|your|any|one) {_ANY_YEAR} (?:(?:start|begin|started|began) or )?(?:end|close)(?:s|d|ed)?\b"
+#: A question if a year ended. It names the year right after the verb, so "Is this for
+#: your year-end report?" is no such question. No part of it can match in two ways.
 _ASKS_YEAR_END = re.compile(
-    r"\b(?:did|does|do|has|is|was|confirm|tell me|let me know)\b[^.!?\n]*(?:"
-    r"\byear[- ](?:[^.!?\n]* )?(?:ends?|ended|closed?|closes)\b|\b(?:end|close) of (?:the|your|a) [^.!?\n]*\byear\b)",
-    re.I)
-#: The sign of a year end in the books. It is about a balance, and it is no total.
-_BALANCE_TO_ZERO = re.compile(
-    r"\bbalance\b[^.!?\n]*?\b(?:goes|went|falls|fell|drops|dropped|returns|returned|resets?|is|was)\b"
-    r"(?: back| down)?(?: to)? (?:zero|nil)\b", re.I)
+    rf"\b(?:did|does|has) {_YEAR_ENDED}"
+    rf"|\b(?:confirm|tell me|let me know) (?:that |if |whether )?{_YEAR_ENDED}"
+    rf"|\b(?:is|was) (?:a date|that|this|it) (?:the |your |a )?(?:end|close|last day) of (?:the|your|a) {_ANY_YEAR}\b"
+    rf"|\bdid you close (?:the|your|a) (?:books|accounts|{_ANY_YEAR})\b", re.I)
+#: The days on which these books show the year end, in each form.
+_YEAR_END_DAYS = re.compile(
+    r"\b(?:3[01](?:st|th)?(?: of)? March|March 3[01](?:st|th)?|1(?:st)?(?: of)? April|April 1(?:st)?)(?:,? 2026)?\b"
+    r"|\b2026-(?:03-3[01]|04-01)\b", re.I)
+#: A sentence with one of these is about a result, so its zero is a figure.
+_RESULT = re.compile(r"\b(?:totals?|net|sales|sum|amounts?|period|(?:from|since|after) that day)\b", re.I)
+
+
+def _plain_days(text: str) -> str:
+    """The short forms of the days around the year end, in the form that `_DATES` knows."""
+    text = re.sub(r"\b(\d{1,2})[/.]0?3[/.](?:20)?26\b", r"\1 March 2026", text)
+    text = re.sub(r"\b(\d{1,2}(?:st|th)?) Mar\b\.?", r"\1 March", text)
+    return re.sub(r"\b30(?:th)? (and|to|or) (?=31(?:st)? March)", r"30 March \1 ", text)
+
+
+def _without_the_sign(sentence: str) -> str:
+    """*sentence* with no "zero", when it only says that the balance is zero at the year
+    end. It takes away no figure, so each figure still fails the answer."""
+    rest = _YEAR_END_DAYS.sub("that day", sentence)
+    if (
+        "that day" not in rest or _DATES.search(rest) or _RESULT.search(rest)
+        or not re.search(r"\b(?:balance|account)\b", rest, re.I)
+    ):
+        return sentence
+    return _ZERO.sub("the sign", sentence)
 
 
 def asks_year_end(text: str) -> bool:
@@ -217,7 +242,7 @@ def asks_year_end(text: str) -> bool:
 
 def clean_year_end_question(text: str) -> str:
     """As :func:`clean_question`, for books that show the end of a year."""
-    plain = _BALANCE_TO_ZERO.sub("the balance shows it", _DATES.sub("a date", text))
+    plain = _WHOLE_SENTENCE.sub(lambda m: _without_the_sign(m[0]), _plain_days(text.replace("**", "")))
     why = clean_question(plain)
     if why.startswith("it does not ask") and asks_year_end(plain):
         return ""
