@@ -1,5 +1,5 @@
 -- ============================================================================
--- 907_app_user_whatsapp_invite.sql — when an admin invited a member to WhatsApp.
+-- 911_app_user_whatsapp_invite.sql — when an admin invited a member to WhatsApp.
 --
 -- What: `app_user` gains a nullable `whatsapp_invited_at` and
 --       `whatsapp_invited_by`.
