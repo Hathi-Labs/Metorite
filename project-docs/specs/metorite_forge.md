@@ -2653,8 +2653,9 @@ Not in APP-3a: a list of projects to choose from, the sign-in of Claude Code, th
 
 - The X closes the window and ends its browser, so a hidden app needs little memory. The tray icon stays. One time after each start, a notice says that Foreman still runs.
 - Minimize sends the window to the taskbar, as with each other program.
+- The service, the app and a command can start the screen at the same moment. The app waits for a screen that answers and did not save its file yet, and for a busy one. It shows an error only after that.
 - The tray icon has four states: ready, needs you, a problem, and paused. Its menu holds Open Foreman, Pause new agents and Quit Foreman.
-- Quit ends the app and the watcher starts no new agent. The agents that work go on to their end. The app ends only after the engine confirms the pause. If it does not, a dialog says so. The small local server of the screen goes on, and it starts no agent.
+- Quit asks first, and the first button is Cancel, so Enter changes nothing. Quit ends the app and the watcher starts no new agent. The agents that work go on to their end. The app ends only after the engine confirms the pause. If it does not, a dialog says so. The small local server of the screen goes on, and it starts no agent.
 - A second start of the app shows the first window.
 
 ### 22.5 The automatic update
@@ -2815,7 +2816,7 @@ Two limits that we accept:
 **APP-4d, the window, the button and the new start of the app. It is done when:**
 
 - **U26, the line in the window.** The part "This app" of Settings says one line about the update. No question comes up.
-  - The line says a version that is ready, how many agents it waits for, a trial, a return, and a version that is proven with its time. It also says why Foreman takes no version. After an install by hand, the last look no longer counts for its version and the older ones.
+  - The line says a version that is ready, and how many agents it waits for. It also says a trial, a return, and a proven version with its time. It says why Foreman takes no version. After an install by hand, the last look no longer counts for its version and the older ones.
   - In a trial and in a return, the first page says that new agents wait.
   - "This Foreman is old" comes when the newest verified date is more than 60 days ago.
   - The page only reads. An error of this line never takes the page away.
@@ -2879,7 +2880,7 @@ Three limits that we accept. In the first two, the person runs the install comma
 
 ## Changelog
 
-- 2026-12-31. APP-4d (task 7340): the line in the window, Update now and the new start of the app are built (U26). The row is HIGH now, and B2 holds five asks. A review then took the button away for a refused version, and it named a third limit. `foreman uninstall` on Node 24.11 left the link of a service whose unit was gone. It removes that link now. A review of APP-4c-2 gave eight repairs: a wrong "no" of the service manager, a return that cannot end, and six rules of the lock, the guard and the installer. The key list is still empty.
+- 2026-12-31. APP-4d (task 7340): the line in the window, Update now and the new start of the app are built (U26). The row is HIGH now, and B2 holds five asks. A review then took the button away for a refused version, and it named a third limit. `foreman uninstall` on Node 24.11 left the link of a service whose unit was gone. It removes that link now. A review of APP-4c-2 gave eight repairs. Two are a wrong "no" of the service manager and a return that cannot end. The other six are rules of the lock, the guard and the installer. The app now waits for a screen that starts or is busy. "Quit Foreman?" has Cancel first. The key list is still empty.
 - 2026-12-31. APP-4c-2 (task 7340): the lock, the swap, the guard, the proof and the return are built (U19 to U25). The key list is empty, so no machine swaps. The window of U26 is APP-4d. A review then gave a failed swap its own wait and a dead lock its end. It also gave a trial its longest time. `first.mjs` starts a guard that is gone, and a person who stops the service refuses no version.
 - 2026-12-31. APP-4c-1 (task 7340): the look, the state, the download to `app.new` and the setting `autoUpdate` are built (U12 to U18). The key list is empty, so a real run makes no request. The swap is APP-4c-2. A review then gave each failed look one wait, and a private folder to the download.
 - 2026-12-30. APP-4a (task 7340): §22.5 holds U1 to U6, and APP-4 is four slices. The check is built, and no program calls it.

@@ -67,6 +67,14 @@ def test_the_first_button_of_each_question_changes_nothing() -> None:
     ]
     for word in ("Folder: {real}", "Project in Metorite: {name}", "Name of the folder in Metorite: {label}"):
         assert word in asks, word
+    # The two questions of the tray, "Quit Foreman?" and "Foreman could not pause", go through one function.
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    assert re.findall(r"MessageButtons::\w+(?:\([^()]*(?:\(\)[^()]*)*\))?", main) == [
+        "MessageButtons::Ok",
+        "MessageButtons::OkCancelCustom(no.into(), yes.into())",
+    ]
+    assert "if r == MessageDialogResult::Custom(yes.into()) {" in main and "MessageDialogResult::Ok" not in main
+    assert re.findall(r'"([^"]+)",\n\s+"([^"]+)",\n\s+move \|\|', main) == [("Quit Foreman", "Cancel"), ("Quit anyway", "Keep it open")]
 
 
 def test_the_app_starts_itself_again_only_with_no_window_and_no_dialog() -> None:

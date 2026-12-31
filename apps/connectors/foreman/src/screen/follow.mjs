@@ -14,9 +14,9 @@
  * The app never gets the secret of the screen. Only a person at the tray sends a word: the page has no way to this input.
  */
 import readline from 'node:readline';
-import { openScreen, stopScreen } from './desktop.mjs';
+import { openCode, stopScreen } from './desktop.mjs';
 import { url } from './guard.mjs';
-import { launchCode, readTray, savedScreen, screenRests, visit } from './server.mjs';
+import { readTray, savedScreen, screenRests, visit } from './server.mjs';
 import { fileURLToPath } from 'node:url';
 import { FOREMAN_VERSION } from '../forge.mjs';
 import { pinnedKeys } from '../selfupdate/get.mjs';
@@ -52,8 +52,7 @@ export async function follow({ input = process.stdin, write = (l) => { process.s
   let ended = false;
   let first = true;
   const say = (o) => write(JSON.stringify(o));
-  const code = async () => { await openScreen({ show: false }); const f = savedScreen(); return f ? launchCode(f) : null; };
-  const enter = async () => { const c = await code(); cookie = c ? await visit(c) : null; return cookie ? readTray(cookie) : null; };
+  const enter = async () => { const c = await openCode(); cookie = c ? await visit(c) : null; return cookie ? readTray(cookie) : null; };
 
   /** @returns {Promise<any>} The words of the tray, or the line that says why there are none. */
   const ask = async () => {
@@ -98,7 +97,7 @@ export async function follow({ input = process.stdin, write = (l) => { process.s
 
   const act = async (word) => {
     if (word === 'open') {
-      try { const c = await code(); if (!c) throw new Error('The screen gave no code.'); say({ type: 'open', url: `${url()}?c=${c}` }); }
+      try { const c = await openCode(); if (!c) throw new Error('The screen gave no code.'); say({ type: 'open', url: `${url()}?c=${c}` }); }
       catch (e) { say({ type: 'open', error: String(e && /** @type {any} */ (e).message) }); }
     } else if (word === 'pause') { turnOff(); await look(); }
     else if (word === 'resume') { turnOn(); await look(); }

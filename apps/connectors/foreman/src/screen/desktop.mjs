@@ -181,34 +181,52 @@ export function spawnScreen() {
 
 /** A loaded machine can need more than 8 seconds to start a Node program. */
 const START_WAIT_MS = 30000;
+/** A screen that starts answers a moment before it saves its file. One that never does is of another person. */
+const OTHER_MS = 5000;
 
 /** `foreman open`: make sure that the server runs, then show the page. */
 /** @param {{show?:boolean,app?:boolean}} [o] `app` asks for an app window (the desktop entry does). Plain `foreman open` uses the default browser. */
 export async function openScreen({ show = true, app = false } = {}) {
   let up = await ownScreen();
   if (!up) {
-    if (await screenAnswers()) throw new Error('Another program answers on the address of the screen. Set FOREMAN_SCREEN_PORT to another port.');
-    const child = spawnScreen();
-    // Stop early when the new process ended: waiting longer cannot help then.
-    let ended = false;
-    child.on('exit', () => { ended = true; });
-    child.on('error', () => { ended = true; });
-    const until = performance.now() + START_WAIT_MS;
+    // The service, the app or a command can start the screen at the same moment, and a busy screen answers late. So an
+    // answer with no file, or a file with no answer, gets time. Our own start can also lose the port to that screen.
+    let started = false;
+    /** The time since when no start of ours can help. Null while one can. @type {number|null} */ let alone = performance.now();
+    /** @type {boolean|null} */ let answers = null;
+    let until = alone + START_WAIT_MS;
     while (!up && performance.now() < until) {
-      const last = ended;
+      let last = false;
+      if (alone !== null) {
+        answers = await screenAnswers();
+        if (!started && (answers === false || (answers === null && !savedScreen()))) {
+          started = true; alone = null; until = performance.now() + START_WAIT_MS;
+          const child = spawnScreen();
+          const end = () => { alone ??= performance.now(); };
+          child.on('exit', end); child.on('error', end);
+        } else last = answers === false || (!savedScreen() && performance.now() - alone > OTHER_MS); // waiting longer cannot help
+      }
       await new Promise((r) => setTimeout(r, 200));
       up = await ownScreen();
       if (last) break;
     }
+    if (!up && answers) throw new Error('Another program answers on the address of the screen. Set FOREMAN_SCREEN_PORT to another port.');
   }
   if (!up) throw new Error(`The screen did not start. Run: foreman screen`);
   if (show && process.env.FOREMAN_NO_BROWSER !== '1') {
-    const code = await launchCode(up);
+    const code = await launchCode(up, BUSY_MS);
     if (!code) throw new Error('The screen did not give a code. Run: foreman screen --stop, then foreman open. If that does not help, set FOREMAN_SCREEN_PORT to another port.');
     const b = browser(context(), `${url()}?c=${code}`, app);
     if (b) { const ch = spawn(b.cmd, b.args, { detached: true, stdio: 'ignore', windowsHide: true }); ch.on('error', () => {}); ch.unref(); }
   }
   return { url: url(), pid: up.pid };
+}
+
+/** A one-time code of the screen, for the app. It starts the screen when none runs, and it waits for a busy one. @returns {Promise<string|null>} */
+export async function openCode() {
+  await openScreen({ show: false });
+  const f = savedScreen();
+  return (f && await launchCode(f, BUSY_MS)) || null;
 }
 
 /**

@@ -187,10 +187,10 @@ fn trouble(text: &str) {
     ask(MessageLevel::Error, NAME, text, MessageButtons::Ok, |_| {});
 }
 
-/// Two named buttons. The first one is the act.
+/// Two named buttons. The first one changes nothing, because Enter presses it. Only the exact text of the second one acts.
 fn yes_or_no(level: MessageLevel, title: &str, text: &str, yes: &'static str, no: &str, act: impl FnOnce() + Send + 'static) {
-    ask(level, title, text, MessageButtons::OkCancelCustom(yes.into(), no.into()), move |r| {
-        if r == MessageDialogResult::Ok || r == MessageDialogResult::Custom(yes.into()) {
+    ask(level, title, text, MessageButtons::OkCancelCustom(no.into(), yes.into()), move |r| {
+        if r == MessageDialogResult::Custom(yes.into()) {
             act();
         }
     });

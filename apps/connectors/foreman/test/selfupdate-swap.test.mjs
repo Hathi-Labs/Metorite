@@ -1167,7 +1167,7 @@ world('U21 an old watcher whose start time does not read is gone when the PC sta
 
 world('U24 a return that cannot end stops after 30 minutes, when the new version has a good answer', async (w) => {
   const real = fs.renameSync; let tries = 0;
-  const kid = w.run(['-e', 'setInterval(() => {}, 1000)']);
+  let kid = w.run(['-e', 'setInterval(() => {}, 1000)']);
   const prove = (result) => fs.writeFileSync(w.at.proof, JSON.stringify({ trial: 'aa', version: '0.2.0', pid: kid.child.pid, start: startOf(kid.child.pid), result, good: true }));
   const go = async (o) => { tries = 0; fs.renameSync = (a, b) => { if (a !== w.at.app) return real(a, b); tries += 1; if (tries < 3) throw Object.assign(new Error('x'), { code: 'EBUSY' }); return real(a, b); };
     w.save({ refused: [], returns: { version: '0.2.0', n: 1 } }); w.trial({ outcome: 'back', why: 'down', refuse: false, count: true, ...o });
@@ -1185,6 +1185,13 @@ world('U24 a return that cannot end stops after 30 minutes, when the new version
   // A young return, a refused version and a last answer that is not good go back.
   prove('down');
   assert.deepEqual((await go({ backAt: Date.now() - age - 1000 })).slice(1, 3), ['back', 'down']);
+  again();
+  // One good look is not enough: the answer is good in the first look alone.
+  kid = w.run(['-e', 'setInterval(() => {}, 1000)']); prove('good');
+  const readFile = fs.readFileSync; let looks = 0;
+  fs.readFileSync = (f, ...a) => { const t = readFile(f, ...a); if (f === w.at.proof && ++looks === 1) prove('down'); return t; };
+  try { assert.deepEqual((await go({ backAt: Date.now() - age - 1000 })).slice(1, 3), ['back', 'down']); } finally { fs.readFileSync = readFile; }
+  assert.ok(looks > 1);
   again();
 });
 
@@ -1204,8 +1211,8 @@ world('U24 a young return and one that refused the version go on, whatever the n
 });
 
 world('U26 one press skips the waits of the swap one time, and it skips no other rule', async (w) => {
-  let asked = 0; let ours = true;
-  const make = () => { const s = newSwap({ base: w.base, current: '0.1.0', keys: KEYS, say: () => {}, service: async () => ours, homes: () => [w.home], times: { quiet: 0 }, unit: () => { asked += 1; return null; }, exit: () => assert.fail('no swap') }); s.result('good'); return s; };
+  let asked = 0; let ours = true; let questions = 0;
+  const make = (synced = true) => { const s = newSwap({ base: w.base, current: '0.1.0', keys: KEYS, say: () => {}, service: async () => { questions += 1; return ours; }, homes: () => [w.home], times: { quiet: 0 }, unit: () => { asked += 1; return null; }, exit: () => assert.fail('no swap') }); if (synced) s.result('good'); return s; };
   const go = async (s) => { asked = 0; await s.before(); return asked; };
   const press = (at) => fs.writeFileSync(w.at.press, JSON.stringify({ v: 1, at }));
   const lock = path.join(w.home, 'agents-update.lock');
@@ -1214,8 +1221,11 @@ world('U26 one press skips the waits of the swap one time, and it skips no other
   let s = make(); assert.equal(await go(s), 0, 'the wait of the version');
   press(5);
   fs.writeFileSync(lock, `${process.pid}\n${startOf(process.pid)}\n`);
+  questions = 0;
   assert.equal(await go(s), 0, 'an agent works, and the press stops none');
+  assert.equal(questions, 0, 'and it ends before the lock: a lock would hold each start of a job');
   fs.rmSync(lock);
+  assert.equal(await go(make(false)), 0, 'no good sync yet, and the press does not replace it');
   assert.equal(await go(s), 1, 'the press waited for it');
   assert.equal(await go(s), 0, 'one press, one time');
   press(4); assert.equal(await go(s), 1, 'another press, also with a clock that went back');

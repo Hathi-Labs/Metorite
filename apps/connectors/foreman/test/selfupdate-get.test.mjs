@@ -53,6 +53,8 @@ const world = (name, body) => test(name, { timeout: 60000 }, async () => {
   };
   const server = http.createServer((req, res) => {
     w.seen.push({ url: req.url, method: req.method, headers: req.headers });
+    // On a busy PC, this process can stand still for some seconds. The idle connection then closes, and the next request on it fails before it comes here.
+    res.shouldKeepAlive = false;
     const a = w.answers[req.url];
     if (typeof a === 'function') return a(res);
     res.writeHead(a ? 200 : 404); return res.end(a ?? '');

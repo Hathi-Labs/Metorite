@@ -40,7 +40,7 @@ const world = (name, body) => test(name, { timeout: 60000 }, async () => {
     },
     look: (o = {}) => getUpdate({ base, keys: KEYS, current: '0.1.0', now: () => AT, ...o }),
   };
-  const server = http.createServer((req, res) => { w.seen.push(req.url); const a = w.answers[req.url]; res.writeHead(a ? 200 : 404); res.end(a ?? ''); });
+  const server = http.createServer((req, res) => { res.shouldKeepAlive = false; w.seen.push(req.url); const a = w.answers[req.url]; res.writeHead(a ? 200 : 404); res.end(a ?? ''); });
   await new Promise((r) => { server.listen(0, '127.0.0.1', () => r(undefined)); });
   w.put('app/package.json', '{"version":"0.1.0"}');
   fs.mkdirSync(path.join(root, 'home'));

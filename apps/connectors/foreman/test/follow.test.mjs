@@ -110,6 +110,36 @@ test('a stopped screen stays stopped until the person opens it, and the app hear
   } finally { ch.stdin.end(); await new Promise((r) => { ch.on('exit', r); if (ch.exitCode !== null) r(0); }); stop(); sb.cleanup(); }
 });
 
+// The service and the app can start the screen at the same moment, and a busy PC answers late. Each case is one such moment.
+for (const [name, how] of Object.entries({
+  'answers before it saves its file': { file: 2 },
+  'gives no answer for some seconds': { file: 0, silent: 4000 },
+  'needs some seconds for the code': { file: 0, code: 4500 },
+  'took the port before our own start': { file: 3, refuse: 1 },
+  'is of another person': { file: Infinity, error: /Another program answers/ },
+})) test(`the app gets its address from a screen that ${name}`, { timeout: 60000 }, async () => {
+  const sb = sandbox(); let asked = 0; let from = 0; let port = 0;
+  const save = () => fs.writeFileSync(path.join(sb.home, 'screen.json'), JSON.stringify({ pid: process.pid, port, secret: 'x' }));
+  const server = http.createServer((q, res) => {
+    const answer = (o, ms = 0) => { const t = setTimeout(() => res.end(JSON.stringify(o)), ms); res.on('close', () => clearTimeout(t)); };
+    if (q.url === '/api/launch') return answer({ code: 'c0de' }, how.code);
+    asked += 1; from ||= performance.now();
+    if (asked <= (how.refuse ?? 0)) return q.socket.destroy();
+    if (performance.now() - from < (how.silent ?? 0)) return undefined;
+    if (asked === how.file) save();
+    return answer({ foreman: true });
+  });
+  await new Promise((r) => { server.listen(0, '127.0.0.1', () => r(undefined)); });
+  port = /** @type {any} */ (server.address()).port;
+  if (how.file === 0) save();
+  const ch = spawn(process.execPath, ['--input-type=module', '-e', `const { openCode } = await import(${JSON.stringify(new URL('../src/screen/desktop.mjs', import.meta.url).href)}); console.log(await openCode().catch((e) => e.message)); process.exit(0);`], { env: { ...sb.env, FOREMAN_SCREEN_PORT: String(port) }, stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+  try {
+    let out = ''; ch.stdout.on('data', (d) => { out += d; });
+    await new Promise((r) => { ch.on('close', r); });
+    if (how.error) assert.match(out, how.error); else assert.equal(out.trim(), 'c0de');
+  } finally { ch.kill(); server.closeAllConnections(); server.close(); sb.cleanup(); }
+});
+
 test('the tray question needs the cookie of a visit', { timeout: 60000 }, async () => {
   const { startScreen } = await import('../src/screen/server.mjs');
   const s = await startScreen({ port: 0, addons: [] });
