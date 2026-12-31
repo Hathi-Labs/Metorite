@@ -3885,6 +3885,17 @@ class FlagRegistry(BaseSettings):
     # section 6.9.
     studio_mcp_publish_orgs: str = ""
 
+    # STU-CAP-2 slice B1 (task 7360): STUDIO_LARGE_PUSH_ORGS lists the org ids
+    # where an outside agent may check and push a whole Studio app as one zip,
+    # through a one-time upload link of the MCP edge. `*` opens every org. Empty
+    # opens none: the tools take no `zip`, and `POST /files/studio-app` answers
+    # 404. Reader: `acb_auth.agent_oauth.studio_large_push_allowed`, which also
+    # needs STUDIO_MCP_PUBLISH_ORGS. A SIGHUP reload applies a change to the
+    # gateway, and the edge takes a restart (`scripts/flag_flip.py`). A flip in
+    # production is the gate `enforcement-flip` and OWNER-ONLY. Spec:
+    # ai_studio.md section 6.9.
+    studio_large_push_orgs: str = ""
+
     # STU-CE-4b (task 5045): STUDIO_MODULE_ACTIONS_ORGS lists the org ids where
     # `GET /studio/actions?modules=true` lists one `module:<package>.<name>`
     # row for each module of an approved version that reaches the member.
@@ -4646,6 +4657,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     spawn_subagents_orgs
     specialists_retired_orgs
     studio_mcp_publish_orgs
+    studio_large_push_orgs
     studio_data_handover_orgs
     studio_data_migrate_orgs
     studio_residency_orgs

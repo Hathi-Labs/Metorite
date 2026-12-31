@@ -3198,6 +3198,24 @@ until its member signs in again and turns it on. A reload applies a change. The 
 OWNER-GATE (`enforcement-flip`), and only the owner gives it, because an agent
 then changes apps that other members use.
 
+`STUDIO_LARGE_PUSH_ORGS` lets an outside agent check and push a whole Studio
+app as one zip (`ai_studio.md` §6.9, STU-CAP-2 slice B1). For each listed org,
+`studio_push` and `studio_check` of the MCP edge take `zip`, and
+`POST /files/studio-app` takes the file. `*` lists every org, and the default is
+empty. Empty means that the two tools show the schemas of before and the door
+answers 404. An organization off the list gets 403 at the door.
+
+The one reader is `acb_auth.agent_oauth.studio_large_push_allowed`, which also
+needs `STUDIO_MCP_PUBLISH_ORGS`. The edge reads both keys from its own env, so
+`flag_flip.py` refuses a flip while the two files hold different
+`STUDIO_MCP_PUBLISH_ORGS` values. That check compares the files only. So open
+publishing for the organization first, as a step of the flip.
+
+The gateway reads
+the flag for one text only: the app kit names the zip push to a listed org. A
+reload applies a change to the gateway, and `flag_flip.py` restarts the edge. The
+flip stays OWNER-GATE (`enforcement-flip`), and only the owner gives it.
+
 `STUDIO_MODULE_ACTIONS_ORGS` opens the module rows of the Studio action
 catalog (`ai_studio_rows/CE-4.md`, CE-4b). For each listed org,
 `GET /studio/actions?modules=true` lists one `module:<package>.<name>` row for
