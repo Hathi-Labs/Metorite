@@ -1520,7 +1520,8 @@ by D15/D16) — read their banners before citing either.
   3. **H3 (the RLS promotion) is a hard prerequisite for EXECUTING MT-1j against a real
      second organization — and blocks neither building nor R8-testing it.** Provisioning
      org #2 before promotion yields a tenant with **no database-level isolation**:
-     `infra/postgres/generated/04_policies.sql` has never been replayed and
+     `infra/postgres/generated/04_policies.sql` had not been replayed on 2026-08-19
+     (`scripts/dev_up.sh` now says that production applied the promotion once), and
      `tests/unit/test_tenancy_boundary.py:126`'s `BASELINE_UNSCOPED` names **114** tables
      carrying no `organization_id` (measured 2026-08-19). A scratch database applies the
      generated phases in-fixture, so the build is unblocked today. **Registered as an

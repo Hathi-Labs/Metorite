@@ -92,6 +92,10 @@ const FULL: Pick<
 
 const run = (s: RemovalState, ...events: RemovalEvent[]) => events.reduce(removalReducer, s);
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("email-storage-limit (A1)", () => {
   it("is false for a null or absent meter, and for an absent limit", () => {
     expect(atStorageLimit({ storedBytes: null, storageLimitBytes: LIMIT })).toBe(false);
@@ -143,6 +147,8 @@ describe("email-storage-copy (A2, A3, D4)", () => {
       kind: "gap",
       text: "Metorite imported this mailbox back to 14 Sep. It stopped there at the storage limit.",
     });
+    // The component reads the real clock, and a date of another year has its year.
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
     const html = renderToStaticMarkup(createElement(StorageNotice, { account: gap, named: false, onRemove: () => {} }));
     expect(html).toContain("Metorite imported this mailbox back to 14 Sep.");
     expect(html).not.toContain("<button");

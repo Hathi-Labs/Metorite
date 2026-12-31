@@ -1,12 +1,22 @@
 // The model table: a vendor over its own models.
 
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { AiCatalog, CatalogModel, ProviderAccount, Tier, VendorHealth } from "./contract";
 import { EMPTY_CATALOG } from "./contract";
 import { alertsIn, balanceText, dayText, filterVendors, istWhen, priceAge, vendorFacts, vendorRows } from "./modelTable";
 
 const NOW = new Date("2026-12-28T06:00:00Z");
+
+// A time of this year has no year, and the code reads the real clock. So the
+// clock stands still at NOW. Without this, the suite went red in 2027.
+beforeAll(() => {
+  vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+});
+afterAll(() => {
+  vi.useRealTimers();
+});
+
 const model = (id: string, over: Partial<CatalogModel> = {}): CatalogModel =>
   ({
     id, label: id, provider: id.split("/")[0], kinds: ["chat"], declared: true, description: "",

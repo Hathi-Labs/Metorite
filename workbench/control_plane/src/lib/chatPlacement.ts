@@ -241,6 +241,8 @@ const EVIDENCE: readonly string[] = [
   // CRX 10f-1 (task 6199): the reads of the products and their prices.
   "crm_list_products",
   "crm_list_prices",
+  // CRX 10g-4 (task 7297): the read of the quotes of a deal.
+  "crm_deal_quotes",
   // ── Every data agent (WS-48, `acb_skills/narrowing.py`) ────────────────
   // `narrow_and_read` searches, picks and reads, and changes nothing. One
   // name serves the email and the WhatsApp agents.
@@ -530,6 +532,8 @@ const WRITE: readonly string[] = [
   // CRX 10f-1 (task 6199): a price of a catalog product.
   "crm_add_price",
   "crm_change_price",
+  // CRX 10g-4 (task 7297): a draft quote of a deal.
+  "crm_make_quote",
   // ── The assistant profile (WS-63 PZ-6a): each acts at once, with Undo ──
   "profile_remember",
   "profile_forget",
