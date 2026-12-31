@@ -2660,7 +2660,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 - Send is a normal start: `POST /projects/tasks/{id}/agent-runs` with `new_run`. So the rule of §21.7 holds, and the server needs no change.
 - With no ready place, the line says "No computer can take this now", with the sentence and the step of each computer. It has no Start button, so it writes nothing. The card reads the list each minute while the box is open and a computer is not ready.
 - While the list loads, the box waits. When the list fails, it says so with Try again. With no connection, it shows the link that connects one. In none of these does it write on the old session.
-- Only a list with a connection and no `ready` key means that the flag is off.
+- The server says the mode at the top of the list: `ready_mode` is true while the flag holds the organization, and else the key is absent. An empty list can say it too. A list with no `ready_mode` means that the flag is off, and then the box of today opens. While the list fails, nobody knows the mode, so both modes show Try again. That is the one change with the flag off.
 - The old session stays finished. The new agent reads the change in the first prompt of its session. It reads the old summary in the comments of the task.
 
 **Resume of a stalled session.** The route stays `POST /projects/agent-runs/{id}/resume`. Its tests of today come first: who may press, the replay, the closed task, the open recovery record and the dead connection. Only an `in_progress` session has such a record. With the flag on, the server then locks the newest order of the session, and it reads its stored state:
@@ -2676,9 +2676,11 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 - **Ready.** One transaction does all of this. `_write_activity` writes the Resume prompt of today on the old session, with the key. Then `_hand_over` ends the old session with the line "A new agent goes on with this work." It makes the new session, the server prompt of §4.9 and the order. When no new session comes, the route raises, and nothing stays.
 - **The kind and the CLI.** The kind is `fix` when the newest order is a `fix`, else `answer`. The CLI of the newest order stays when it is ready. Else the order names none, and the take picks a ready one.
 - **The answer** holds the new session in `run`, its server prompt in `activity`, and the order in `start`.
-- **A replay of the key.** The key is on the Resume prompt of the old session, so the replay read finds it before each other test. The route then gives the session whose server prompt names the old one, or the old session when there is none. It writes nothing.
+- **A replay of the key.** The key is on the Resume prompt of the old session, so the replay read finds it before each other test. The route then gives the session whose server prompt names the old one, or the old session when there is none. It writes nothing. The replay reads no flag. So a replay after a later hand-over of the old session, such as an answer, gives that newer session. A screen makes a new key for each press.
 - **Not ready.** 409 with the code, the sentence and the step of §21.2. The server writes nothing. The row shows the sentence, the step and "Close the run to start on another computer." The Ask line shows on the task after that.
 - **A dead connection** of the session is as today: "Close the run" only. When only the machine of the order is gone, the code is `not_your_machine`. An archived project keeps its plain 409 with no code (§21.7).
+- **A machine that comes back.** With a live order, the machine can read silent and then ready in the same press. Resume then writes one prompt, as with a machine that is not silent.
+- **Try again** on the new start never sends the fixed text of Resume as the words of the person.
 - **The words.** With the flag on, no hint of Resume says "the same agent client".
 
 **The files.** `agent_runs.py` and `agent_run_starts.py` of the gateway. In `app/projects`: `AgentRunPanel.tsx`, `AgentFinished.tsx`, `AgentAskLine.tsx`, `NeedsAttentionList.tsx`, `needsAttention.ts` and `useAgentPlaces.ts`. The chat read of `skill_projects/reads.py` uses the same words.

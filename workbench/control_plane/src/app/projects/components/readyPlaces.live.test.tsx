@@ -14,7 +14,8 @@
  * - an answer shows for another task: "never shows for another";
  * - the Ask line drops `onRefused`: "reads the list again";
  * - `failureOf` drops the step: "shows the sentence and the step";
- * - READY-4: `readyOff` is true with a `ready` key: "starts a new session";
+ * - READY-4: `readyOff` is always true: "starts a new session";
+ * - READY-4: `readyOff` needs a connection: "with the flag off";
  * - READY-4: `start` takes an empty box of a change: "sends nothing";
  * - READY-4: the row drops the step: "a Resume that no computer can take";
  * - `room` counts in `awayStart`: "a machine that is only full";
@@ -87,6 +88,10 @@ const world = {
   /** The connections, by the query of the read. `""` answers each other one. */
   lists: {} as Record<string, Row[] | number>,
   cloud: undefined as Row[] | undefined,
+  /** `ready_mode` of the list (READY-4). */
+  mode: false,
+  /** The agent flag is off: the list answers 404. */
+  noList: false,
   runs: [] as Row[],
   next: {} as Row,
   acts: [] as Row[],
@@ -109,8 +114,9 @@ function answer(url: string, method: string, body: Row): Response {
   const no = (status: number, detail: unknown = "No.") => Response.json({ detail }, { status });
   if (url.includes("agent-access/connections")) {
     const rows = world.lists[url.split("?")[1] ?? ""] ?? world.lists[""];
+    if (world.noList) return no(404, "Not Found");
     if (typeof rows === "number") return no(rows, world.gone);
-    return Response.json({ connections: rows, quick_start: true, ...(world.cloud ? { cloud_places: world.cloud } : {}) });
+    return Response.json({ connections: rows, quick_start: true, ...(world.cloud ? { cloud_places: world.cloud } : {}), ...(world.mode ? { ready_mode: true } : {}) });
   }
   if (method === "POST" && /tasks\/[^/]+\/agent-runs$/.test(url)) {
     const refused = world.refusals.shift();
@@ -201,7 +207,7 @@ beforeEach(() => {
   calls.length = 0;
   ticks = [];
   store.clear();
-  Object.assign(world, { lists: { "": [] }, cloud: undefined, runs: [], next: {}, acts: [], refusals: [], held: false, silent: [], held_back: [], gone: "No." });
+  Object.assign(world, { lists: { "": [] }, cloud: undefined, mode: false, noList: false, runs: [], next: {}, acts: [], refusals: [], held: false, silent: [], held_back: [], gone: "No." });
   notices.length = 0;
   setHidden(false);
   Object.assign(window, {
@@ -894,7 +900,8 @@ describe("the Ask an agent dialog (Y10)", () => {
 
 describe("Ask for a change on a finished session (READY-4, Y18)", () => {
   const card = "[data-agent-ask-change]";
-  const finished = async (rows: Row[] | number) => {
+  const finished = async (rows: Row[] | number, mode = true) => {
+    world.mode = mode;
     world.runs = [theRun({ status: "completed", state: "completed", ended_at: new Date().toISOString() })];
     world.lists[""] = rows;
     await openPanel();
@@ -963,8 +970,13 @@ describe("Ask for a change on a finished session (READY-4, Y18)", () => {
     expect(sent()).toEqual([]);
   });
 
-  it("with the flag off: the reply on the old session, as before", async () => {
-    await finished([conn("a", "metorite-home")]);
+  it.each([
+    ["one connection", [conn("a", "metorite-home")], false],
+    ["no connection", [], false],
+    ["no list at all", [], true],
+  ] as [string, Row[], boolean][])("with the flag off: the reply on the old session, as before (%s)", async (_name, rows, noList) => {
+    world.noList = noList;
+    await finished(rows, false);
     await change();
     await type("Make it blue");
     await press(button("Send"));

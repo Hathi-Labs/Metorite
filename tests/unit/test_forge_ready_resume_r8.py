@@ -25,6 +25,7 @@ every test SKIPS, and a skip is not a pass.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import uuid
 from typing import Any
 
@@ -39,6 +40,7 @@ from sqlalchemy import text
 
 from tests.unit.test_agent_box_health_r8 import (  # noqa: F401 (two are fixtures)
     MEMBER_A2,
+    OWNER_A,
     _signed,
     live,
     live_app,
@@ -300,6 +302,28 @@ class TestAsBefore:
         assert body["activity"]["content"]["resume"] is True
         assert _runs(ws, task) == {run: "in_progress"} and _order(ws, sid).state == "running"
 
+    async def test_a_machine_that_comes_back_in_the_press(self, ready, monkeypatch) -> None:  # noqa: F811
+        """The order is live, the first read says silent, and the second says ready."""
+        from gateway.routes import box_health
+
+        ws = ready
+        task, run, _sid = await _stalled(ws, "")
+        real = box_health.seat_facts
+        reads: list[str] = []
+
+        async def first_silent(db: Any, me: str, seats: Any) -> Any:
+            got = await real(db, me, seats)
+            reads.append("read")
+            if len(reads) > 1:
+                return got
+            return {k: dataclasses.replace(v, silent=True) for k, v in got.items()}
+
+        monkeypatch.setattr(box_health, "seat_facts", first_silent)
+        got = await _resume(ws, run)
+        assert got.status_code == 200, got.text
+        assert reads and got.json()["run"]["id"] == run and "start" not in got.json()
+        assert _runs(ws, task) == {run: "in_progress"}
+
     async def test_with_the_flag_off(self, ready, monkeypatch) -> None:  # noqa: F811
         ws, key = ready, uuid.uuid4().hex
         task, run, _sid = await _stalled(ws)
@@ -329,6 +353,16 @@ class TestAsBefore:
 @_DB_GATE
 class TestAskForAChange:
     """Y18. The start that the finished card sends."""
+
+    async def test_the_list_says_the_mode(self, ready, monkeypatch) -> None:  # noqa: F811
+        """An empty list says it too. With the flag off, the key is absent."""
+        ws = ready
+        for email in (OWNER_A, MEMBER_A2):
+            got = await person(ws, "GET", "/agent-access/connections", email=email)
+            assert got.json()["ready_mode"] is True, got.text
+        monkeypatch.setattr(get_settings(), "forge_ready_orgs", "")
+        got = await person(ws, "GET", "/agent-access/connections")
+        assert "ready_mode" not in got.json()
 
     async def test_a_change_is_a_new_run(self, ready) -> None:  # noqa: F811
         ws = ready

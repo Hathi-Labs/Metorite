@@ -268,9 +268,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   /** FORGE-W5. Sessions before the one that shows. */
   const [earlier, setEarlier] = useState(0);
   /** FORGE-W5. After Try again or Change: the Ask state opens with this. */
+  const [seed, setSeed] = useState<{ text: string; picking: boolean; n: number; refused?: RefusedStart } | null>(null);
   /** READY-4: the box of "Ask for a change" under the finished card, with the session that it is of. */
   const [changeBox, setChangeBox] = useState<{ runId: string; text: string; open: boolean } | null>(null);
-  const [seed, setSeed] = useState<{ text: string; picking: boolean; n: number; refused?: RefusedStart } | null>(null);
   /** Failed sends of the question card's own answer. A bump gives the card a new exit gate. */
   const [retryToken, setRetryToken] = useState(0);
   /** FORGE-READY (§21.7): the place of a running "Start on <machine>", or null. */

@@ -2025,13 +2025,13 @@ async def resume_target(db: Any, user: UserContext, run: Any) -> ResumeTarget | 
     me = _member(user)
     if not _runs_member(run, me):
         raise _refusal(403, NOT_YOUR_RUN, NOT_YOUR_RUN_TEXT)
-    rid = str(run.id)
+    rid, live = str(run.id), False
     # A sync changes the order with no lock of the run. So lock it, then read.
     await db.execute(text(_LOCK_LAST_ORDER_SQL), {"rid": rid})
     last = (await db.execute(text(_LAST_ORDER_SQL), {"rid": rid})).fetchone()
     if last is not None and last.seat_connection_id is not None:
-        seat = str(last.seat_connection_id)
-        if last.state in _LIVE_ORDER_STATES:
+        seat, live = str(last.seat_connection_id), last.state in _LIVE_ORDER_STATES
+        if live:
             facts = (await seat_facts(db, me, [seat])).get(seat)
             if facts is not None and not facts.silent:
                 return None
@@ -2045,6 +2045,10 @@ async def resume_target(db: Any, user: UserContext, run: Any) -> ResumeTarget | 
     left: Mapping[str, Any] | None = None
     for wanted in dict.fromkeys((None if last is None else last.agent, None)):
         left = await _place_left(db, me, seat, Target((str(task.project_id),), wanted))
+        if left is None and live:
+            # The silent machine came back between the two reads, so the process
+            # of the order can still live there.
+            return None
         if left is None:
             fix = last is not None and last.kind == KIND_FIX
             return ResumeTarget(seat, via, wanted, KIND_FIX if fix else KIND_ANSWER)
