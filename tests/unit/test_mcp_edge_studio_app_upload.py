@@ -278,13 +278,16 @@ async def test_z1_the_second_shape_holds_the_contract(world):
     # A client can cut a long description, so an answer carries the commands.
     for entry in (push, check):
         assert len(entry["description"]) < 2048 and "zip as {}" in entry["description"]
-    assert await _ask("studio_check", {"zip": {}}) == {
-        "make_zip": {"posix": kit_zip.ZIP_POSIX, "powershell": kit_zip.ZIP_POWERSHELL}}
+    for empty in ({}, {"size_bytes": None, "sha256": None}):
+        assert await _ask("studio_check", {"zip": empty}) == {
+            "make_zip": {"posix": kit_zip.ZIP_POSIX, "powershell": kit_zip.ZIP_POWERSHELL}}
     assert world.redis.store == {} and world.gateway.requests == []
-    half = await _tool("studio_check", {"zip": {"size_bytes": 5}})
-    assert half["isError"] is True and _text(half) == tools.TEXT_STUDIO_ZIP_HALF
-    empty = await _tool("studio_push", {**_new(_zip()), "zip": {}})
-    assert empty["isError"] is True and world.redis.store == {}
+    for part in ({"size_bytes": 5}, {"size_bytes": 5, "sha256": None}, {"sha256": "a" * 64}):
+        half = await _tool("studio_check", {"zip": part})
+        assert half["isError"] is True and _text(half) == tools.TEXT_STUDIO_ZIP_HALF
+    for part in ({}, {"size_bytes": None, "sha256": None}, {"size_bytes": 5, "sha256": None}):
+        assert (await _tool("studio_push", {**_new(_zip()), "zip": part}))["isError"] is True
+    assert world.redis.store == {}
     size = push["inputSchema"]["properties"]["zip"]["properties"]["size_bytes"]
     assert size["maximum"] == app_release.MAX_ZIP_BYTES
 
@@ -841,6 +844,7 @@ def test_z19_the_posix_command_holds_the_one_rule(tmp_path):
     for _ in range(2):  # the second run must not zip the first zip
         done = subprocess.run(["sh", "-c", kit_zip.ZIP_POSIX], cwd=tmp_path, check=True,
                               capture_output=True, text=True, timeout=30)
+    assert "; unset l f; " in kit_zip.ZIP_POSIX
     data = (tmp_path / kit_zip.ZIP_NAME).read_bytes()
     size, sha = done.stdout.split()[:2]
     assert (int(size), sha) == (len(data), hashlib.sha256(data).hexdigest())

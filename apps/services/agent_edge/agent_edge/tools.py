@@ -10595,9 +10595,11 @@ async def _studio_check(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     is one upload link (:func:`_studio_zip_link`), or with an empty ``zip`` the
     commands that make one."""
     if _wants_zip(ctx, args):
-        if not args[ZIP_INPUT]:
+        # A client can send null for a field that it leaves out.
+        given = [name for name, value in args[ZIP_INPUT].items() if value is not None]
+        if not given:
             return {"make_zip": {"posix": ZIP_POSIX, "powershell": ZIP_POWERSHELL}}
-        if len(args[ZIP_INPUT]) < len(_ZIP_INPUT_SCHEMA["required"]):
+        if len(given) < len(_ZIP_INPUT_SCHEMA["required"]):
             raise ToolError(TEXT_STUDIO_ZIP_HALF)
         return await _studio_zip_link(ctx, args, studio_links.CHECK)
     replace = _studio_replace(ctx, args)

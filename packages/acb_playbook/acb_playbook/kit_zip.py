@@ -433,6 +433,7 @@ def zip_takes(path: str) -> bool:
 #: path. It walks the folders itself, because ``-Recurse`` of 5.1 follows a junction. It reads ``LinkType``, because
 #: a file of OneDrive is a reparse point too, and it is no link. A folder that does not open stops both commands. A
 #: link with no file behind it stops the POSIX command, because it can be a folder of the app.
+#: ``unset`` ends an exported name, because an exported long list is too long for the next program.
 _FIND = ("find . \\( -name '.?*'"
          + "".join(f" -o -name {name}" for name in ZIP_SKIP_FOLDERS)
          + "".join(f" -o -path ./{name}" for name in KIT_FOLDERS)
@@ -444,7 +445,7 @@ _FIND_NAMES = " -o ".join([
 #: the door cannot see it, so a push without its file would delete the stored one.
 ZIP_LINK_STOP = "No zip was made. Each path above is a link. Put the real file or folder in its place, then run this again."
 ZIP_POSIX = (
-    f"rm -f {ZIP_NAME}; l=$({_FIND}l \\( {_FIND_NAMES} -o ! -exec test -f {{}} \\; \\) -print) &&"
+    f"rm -f {ZIP_NAME}; unset l f; l=$({_FIND}l \\( {_FIND_NAMES} -o ! -exec test -f {{}} \\; \\) -print) &&"
     f" f=$({_FIND}f \\( {_FIND_NAMES} \\) -print) &&"
     f" if [ -n \"$l\" ]; then printf '%s\\n' \"$l\" '{ZIP_LINK_STOP}'; false;"
     f" else printf '%s\\n' \"$f\" | zip -q -X -D {ZIP_NAME} -@"
