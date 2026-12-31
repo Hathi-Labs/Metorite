@@ -170,7 +170,7 @@ world('U19 a disk with no hard links has the same lock, and the installer needs 
   assert.equal(takeLock(file, null), null, 'a swap needs a start time');
   const r = lockUpdate(w.base, ''); assert.ok(r); assert.equal(updateMoves(w.base), true); assert.equal(lockUpdate(w.base), null); r();
   if (WIN) { // no PowerShell answers, so no start time reads
-    const p = w.run([path.join(w.at.app, 'foreman.mjs'), 'folders'], { env: { SystemRoot: w.root, SYSTEMROOT: w.root } });
+    const p = w.run([path.join(w.at.app, 'foreman.mjs'), 'folders', w.root]);
     assert.equal(await p.ended, 0, p.out);
   }
   fs.rmSync(w.at.dir, { recursive: true }); fs.writeFileSync(w.at.dir, '');

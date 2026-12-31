@@ -55,7 +55,8 @@ if (mode === 'watch') {
     fs.mkdirSync(`${cfg.home}/jobs/0a1b2c3d`, { recursive: true });
     fs.writeFileSync(`${cfg.home}/jobs/0a1b2c3d/job.json`, JSON.stringify({ id: '0a1b2c3d', agent: 'claude', status: 'running', turn: 1, startedAt: at, turnStartedAt: at }));
   });
-} else if (mode === 'folders') { // the installer takes the folders
+} else if (mode === 'folders') { // the installer takes the folders, and no PowerShell is there
+  process.env.SystemRoot = String(process.argv[3]);
   const { takeFolders } = await import('./src/selfupdate/lock.mjs');
   const { ownStart } = await import('./src/selfupdate/guard.mjs');
   if (ownStart() !== null) throw new Error('a start time');
