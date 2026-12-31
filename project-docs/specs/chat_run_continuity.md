@@ -3058,7 +3058,8 @@ uv run pytest tests/unit/test_pending_ask_flow.py tests/unit/test_active_session
 - **The card.** It shows the question in quotes, the name of the chat and the ask time. The gateway sends the first two as `facts.ask` and `facts.chat` (`feed.py`, `_ask_facts`). The title and the why line stay fixed words, so WhatsApp, the brief and the AI reads never get the text of a model.
 - **What it never shows.** The payload of the card stays on the server. A chat where the member may not send gives no card and no name.
 - **An old question** (NDG-2) names its chat too. Its read holds no question text, so its card shows none.
-- **"See all".** On the new My Day look, the list shows five cards. When the card of a waiting chat is past the cut, its row in "AI waiting on you" stays (`FeedCard.tsx`).
+- **A cut list.** The new My Day look shows five cards before "See all", and each look shows 20 before "Show more". When the card of a waiting chat is past the cut, its row in "AI waiting on you" stays (`FeedCard.tsx`).
+- **The other lists.** The new-chat list and the "Do first" band show the question and the chat name too.
 - **One name.** The activity list, the phone pill, the toast of a finished run and the page "Waiting on me" say the product name. No flag gates these words. `agentLabel` of `runActivity.ts` is gone.
 - **Reach.** The log line `reach.read_incomplete` names each source that failed.
 

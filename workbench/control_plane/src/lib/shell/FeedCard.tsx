@@ -732,10 +732,11 @@ export function FeedColumn({
   const followUps = foldFollowUps<Card, RefreshGroup<Card>>(top.groups, followUpsOpen);
   const drawn = followUps.groups;
   const cutTop = top.hidden;
-  // WAIT-2: a card that "See all" hides takes no row, so the question of its
-  // chat stays in view. The tabs still count it once, as the card.
-  const cut = new Set(cutTop > 0 ? regrouped.flatMap((g) => g.cards.map((c) => c.signal_id)) : []);
-  for (const g of cutTop > 0 ? top.groups : []) for (const c of g.cards) cut.delete(c.signal_id);
+  // WAIT-2: a card that the All list cuts ("See all", or "Show more" past
+  // FEED_SHOWN) takes no row, so the question of its chat stays in view. The
+  // tabs still count it once, as the card. A tab other than All cuts nothing.
+  const cut = new Set(filtered ? [] : fullGroups.flatMap((g) => g.cards.map((c) => c.signal_id)));
+  for (const g of top.groups) for (const c of g.cards) cut.delete(c.signal_id);
   const aiShown = cut.size === 0 ? ai : aiRowsBeside(aiRuns, feed, { get: (id) => (cut.has(id) ? undefined : view.visit?.place.get(id)) });
   const tabBar =
     tabs.length > 0 ? (

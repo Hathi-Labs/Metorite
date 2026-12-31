@@ -101,7 +101,7 @@ function AskAgain({ of: { card, act } }: { of: NonNullable<NewChatItem["askAgain
       icon={tapIcon(act)}
       className="mr-1 shrink-0"
       data-new-chat-ask-again=""
-      aria-label={`${act.label}: ${card.title}`}
+      aria-label={`${act.label}: ${card.chat ?? card.title}`}
       onClick={(e) => {
         if (isSecondPress(e)) return;
         // The chat of the question takes the place of this empty chat, so the list hides nothing itself.

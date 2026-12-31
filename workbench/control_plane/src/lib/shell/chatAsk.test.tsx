@@ -6,6 +6,7 @@ import { cardTitle } from "./chatAsk";
 import { readFeedAnswer, sourceLine } from "./feed";
 import { FeedCard } from "./FeedCard";
 import { newChatItems } from "./newChatItems";
+import { todayBand } from "./todayBandModel";
 
 const wire = (id: string, facts: Record<string, unknown>, over: Record<string, unknown> = {}) => ({
   signal_id: `chat:${id}`, app: "chat", kind: "agent_asks", folded: [], group: "needs_you", score: 43,
@@ -22,7 +23,7 @@ describe("two waiting chats give two different rows", () => {
   const cards = read(PLAN, HIRING).cards;
 
   it("on My Day: the question in quotes, the chat and the time", () => {
-    const html = cards.map((card) => renderToStaticMarkup(<FeedCard card={card} layout="row" nowMs={null} />));
+    const html = cards.map((card) => renderToStaticMarkup(<FeedCard card={card} layout="row" nowMs={null} onAct={() => {}} />));
     expect(html[0]).toContain("“Send the plan to the team?”");
     expect(html[0]).toContain("Chat · Quarterly plan");
     expect(html[0]).toContain("Asked today at 09:10.");
@@ -38,11 +39,21 @@ describe("two waiting chats give two different rows", () => {
   });
 });
 
+describe("the other lists of My Day", () => {
+  it("the Do first band shows the two questions and their chats", () => {
+    const items = todayBand(read(PLAN, HIRING), new Set(), new Set());
+    expect(items.map((i) => [i.title, i.reason])).toEqual([
+      ["“Send the plan to the team?”", "Quarterly plan · Asked today at 09:10."],
+      ["“Which role comes first?”", "Hiring · Asked today at 09:10."],
+    ]);
+  });
+});
+
 describe("the text of a model is data", () => {
   it("draws markup as text, and a quote in it never ends ours", () => {
     const [card] = read(wire("a", { ask: 'Do it?" <img src=x> ” now', chat: "<b>x</b>" })).cards;
     expect(cardTitle(card)).toBe("“Do it?' <img src=x> ' now”");
-    const html = renderToStaticMarkup(<FeedCard card={card} layout="row" nowMs={null} />);
+    const html = renderToStaticMarkup(<FeedCard card={card} layout="row" nowMs={null} onAct={() => {}} />);
     expect(html).not.toContain("<img");
     expect(html).not.toContain("<b>x");
   });

@@ -59,6 +59,7 @@ from tests.unit.test_shell_needs import ME, ORG
 pending_ask = pytest.importorskip("orchestrator.pending_ask")
 
 from gateway.routes.agent import _resolve_room as _REAL_RESOLVE_ROOM  # noqa: E402
+from gateway.routes.chat import _my_chat_titles as _REAL_CHAT_TITLES  # noqa: E402
 
 #: The features of a member who holds both sources.
 EVERY = (*FULL, "people", "chat")
@@ -622,6 +623,24 @@ class TestTheChatNegatives:
         assert said == {"t-1": ("Quarterly plan", "Send the plan to the team?"),
                         "t-2": ("Hiring", "Which role comes first?")}
         assert asks.asked_titles == [["t-1", "t-2"]], "one read for all the chats"
+
+    def test_a_failed_read_of_the_names_costs_no_card(self, fakes, asks, monkeypatch):  # noqa: F811
+        """A partial answer stops Reach for the member, so a missing name must
+        not make one. The real read runs here, on a session that fails."""
+        import acb_graph
+        from gateway.routes import chat as chat_routes
+
+        def down(*_a, **_k):
+            raise RuntimeError("the pool is down")
+
+        _list(monkeypatch, "chat")
+        monkeypatch.setattr(chat_routes, "_my_chat_titles", _REAL_CHAT_TITLES)
+        monkeypatch.setattr(acb_graph, "tenant_session", down)
+        asks.add("t-ask")
+        answer = run_feed(hr(*EVERY))
+        assert answer["sources"]["chat"] == "ok" and "chat" not in answer["capped"]
+        facts = card(answer, "chat:t-ask")["facts"]
+        assert facts["ask"] == QUESTION and "chat" not in facts
 
     def test_the_card_never_carries_the_payload(self, fakes, asks, monkeypatch):  # noqa: F811
         _list(monkeypatch, "chat")

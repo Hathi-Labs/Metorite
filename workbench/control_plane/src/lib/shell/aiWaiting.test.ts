@@ -141,6 +141,12 @@ describe("the page", () => {
     // The same six cards with no cut, and the card in the first five.
     expect(column([...five, chatCard("a")], false)).not.toContain('data-testid="ai-waiting"');
     expect(column([chatCard("a"), taskCard(1)], true)).not.toContain('data-testid="ai-waiting"');
+    // Past the first 20 cards, in both layouts: "Show more" cuts the card too.
+    const many = Array.from({ length: 22 }, (_, n) => ({ ...taskCard(n + 1), kind: "due_today" }));
+    for (const refresh of [true, false]) {
+      expect(column([...many, chatCard("a")], refresh), String(refresh)).toContain('data-testid="ai-waiting"');
+      expect(column([chatCard("a"), ...many], refresh), String(refresh)).not.toContain('data-testid="ai-waiting"');
+    }
   });
 
   it("the count takes one question once", () => {

@@ -317,7 +317,8 @@ seconds after an act.
 ### 4.1 A signal
 
 A signal is one fact about one entity that a provider found with a bounded
-query. It holds no prose that a model wrote.
+query. It holds no prose that a model wrote. The one exception is `facts.ask` of
+`agent_asks` (§5.9 item 14, WAIT-2). The title and the why line never hold it.
 
 | Field | Meaning |
 |---|---|
@@ -1218,7 +1219,8 @@ The carry: none, because the source id is the app id.
   the chat. This is the one exception to §4.1. Each is one line with a cap, and
   it holds no double quote. My Day and the new-chat list draw the question
   in quotes, as text (`lib/shell/chatAsk.ts`). The payload of the card never
-  leaves the server. No state fingerprint reads the two facts.
+  leaves the server. No state fingerprint reads the two facts. The read cache
+  keeps them for 600 seconds at most, under the key of the member.
 - `signal_id` is `chat:<thread id>`. The provider skips a thread whose id
   fails `SIGNAL_ID_PATTERN`. `expires_at` is the `expires_at` of the row.
 - The rows come from `_my_waiting_asks(org, me)` (`chat.py:1217`), one for

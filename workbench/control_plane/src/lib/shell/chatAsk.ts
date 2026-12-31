@@ -26,6 +26,11 @@ export function readChatAsk(c: { kind?: unknown; facts?: unknown }): Pick<FeedCa
   return { ...(ask ? { ask } : {}), ...(chat ? { chat } : {}) };
 }
 
+/** The reason that a short list draws: the name of the chat first, then the card's own line. */
+export function cardReason(card: Pick<FeedCard, "why" | "chat">): string | null {
+  return [card.chat, card.why?.trim()].filter(Boolean).join(" · ") || null;
+}
+
 /** The title that the page draws: the question in quotes, else the card's own words. */
 export function cardTitle(card: Pick<FeedCard, "title" | "ask">): string {
   // The gateway sends no double quote. A quote here must still not end ours.
