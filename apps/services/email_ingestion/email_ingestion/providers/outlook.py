@@ -715,7 +715,7 @@ def _size_can_be(size: Any, content: Any) -> bool:
     another one, to save the read. The bytes decide."""
     if not isinstance(size, int) or not isinstance(content, (bytes, bytearray)):
         return True
-    return len(content) <= size <= len(content) * 3 // 2 + 65_536
+    return len(content) <= size <= len(content) * 3 // 2 + _SIZE_SLACK
 
 
 def _log_attachment_failure(stage: str, reason: str, size: int) -> None:
