@@ -22,6 +22,9 @@ You cannot review a screen you have not looked at. This skill renders any
 control-plane surface in Chromium, with no gateway and no database, and
 captures it in the contexts that break layouts.
 
+**This skill checks a surface. It does not design one.** For a new or a reshaped
+screen, load `product-design` first.
+
 ## Why the repo needs this
 
 `workbench/control_plane/DESIGN_SYSTEM.md` §0 states the risk directly. A

@@ -1953,6 +1953,24 @@ def test_a_staff_write_reads_the_session_again_after_the_wait(
     assert people() == before and _open_rows(eng, other)["operator_passkey"] == 1
 
 
+@pytest.mark.parametrize("status", ["suspended", "deactivated"])
+def test_a_staff_write_needs_an_active_writer(
+    client, eng, mail, status,
+) -> None:
+    """A staff write needs an active writer."""
+    who, other = _set_up(client, eng, mail, role="admin"), _set_up(client, eng, mail)
+    with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
+        act = conn.begin()
+        store.lock_staff_list(conn)
+        waiting = pool.submit(client.patch, f"/operators/{other.id}", headers=who.header,
+                              json={"role": "editor"})
+        _wait_for_the_staff_list(conn, 1)
+        store.operator_set_status(conn, operator_id=who.id, status=status)
+        act.commit()
+        assert _said(waiting.result(30)) == (401, {"detail": "Unauthorized"})
+    assert _one(eng, "SELECT role FROM operator WHERE id = CAST(:i AS UUID)", i=other.id) == "viewer"
+
+
 def test_a_reset_and_a_deactivation_of_each_other_leave_one_admin(client, eng, mail) -> None:
     """200 rounds. One admin resets the other one, who deactivates the first one. The
     call that is first in the queue wins, and the other call gets 401."""

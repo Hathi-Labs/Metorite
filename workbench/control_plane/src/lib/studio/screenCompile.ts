@@ -10,7 +10,7 @@
  * This module holds three parts:
  *
  *  - the policy, which the worker and the node tests share: the limits of the
- *    source (256 KiB in at most 100 files, `limits.ts`), the import plugin, and
+ *    source (5 MiB in at most 2,000 files, `limits.ts`), the import plugin, and
  *    the compile itself over an esbuild API ({@link compileWithEsbuild}). A screen
  *    imports a relative file of its map, `react`, `react/jsx-runtime`,
  *    `react-dom/client` or `@cc/ui/blocks`, and nothing else. The runtime in the
@@ -27,6 +27,7 @@
  */
 import type { BuildFailure, Message, Plugin, PluginBuild } from "esbuild";
 
+import { filesBytes } from "./filesSize";
 import { STUDIO_LIMITS } from "./limits";
 import { SCREEN_ERRORS, SOURCE_FACT_ERRORS, type ScreenErrorCode } from "./screenErrors";
 
@@ -101,6 +102,12 @@ export interface ScreenVendor {
   /** A stylesheet of the package, relative to the package. The vendor file puts it first in the head of the frame. */
   css?: string;
   /**
+   * STU-LIB-1 (task 7366). A repo stylesheet that follows {@link ScreenVendor.css}, relative to `workbench/control_plane`.
+   * It points the colours of the package at the app tokens. With a bridge, both sheets go into the `components`
+   * cascade layer, so a Tailwind class of a screen wins over a rule of the package.
+   */
+  bridge?: string;
+  /**
    * The worker of the package, relative to the package (MapLibre). The vendor file makes a `blob:` URL of it with the
    * suffix `#.cjs`, and gives it to `setWorkerUrl`, as the spike of task 6235 did. The frame has `worker-src blob:`
    * only with the `studio_maps` fact (`SCREEN_MAP_CSP`).
@@ -124,8 +131,13 @@ export const SCREEN_VENDOR_IMPORTS: readonly ScreenVendor[] = Object.freeze([
   { spec: "@react-three/fiber", version: "9.8.2", needs: ["three"] },
   { spec: "@react-three/drei", version: "10.7.9", needs: ["three", "@react-three/fiber"] },
   { spec: "mathjs", version: "15.3.0", needs: [] },
-  { spec: "@dnd-kit/core", version: "6.3.1", needs: [] },
-  { spec: "@dnd-kit/sortable", version: "10.0.0", needs: ["@dnd-kit/core"] },
+  // STU-LIB-1 (task 7366). `core` and `sortable` read `utilities` from the frame, so each one `needs` it.
+  { spec: "@dnd-kit/core", version: "6.3.1", needs: ["@dnd-kit/utilities"] },
+  { spec: "@dnd-kit/sortable", version: "10.0.0", needs: ["@dnd-kit/core", "@dnd-kit/utilities"] },
+  { spec: "@dnd-kit/utilities", version: "3.2.2", needs: [] },
+  // STU-LIB-1. Node and line diagrams. The bridge points the colours of the React Flow sheet at the app tokens.
+  { spec: "@xyflow/react", version: "12.11.2", needs: [], css: "dist/style.css", bridge: "src/lib/studio/kit/xyflow-bridge.css" },
+  { spec: "@dagrejs/dagre", version: "3.1.5", needs: [] },
   // STU-MAPS MAPS-1a D3 (task 6291), dark behind the `studio_maps` fact. The engine, with its worker and its CSS, and
   // the one map part for a screen (`kit/maps.tsx`, a build of `components/ui/MapView.tsx`).
   { spec: "maplibre-gl", version: "6.22.0", needs: [], dark: "maps" as const, css: "dist/maplibre-gl.css", worker: "dist/maplibre-gl-worker.mjs" },
@@ -224,23 +236,15 @@ export function problemLine(p: CompileProblem): string {
 
 const PATH_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\.(?:tsx|ts|jsx|js)$/;
 
-/** The UTF-8 bytes of the source of a screen: each path and each file. */
-export function sourceBytes(files: ScreenFiles): number {
-  const enc = new TextEncoder();
-  let n = 0;
-  for (const [p, src] of Object.entries(files)) n += enc.encode(p).length + enc.encode(src).length;
-  return n;
-}
-
 /**
- * A refusal of the source before any compile, or null. Over 256 KiB or over 100
- * files is `limit_exceeded`. A path that is not relative and posix, or a map with
+ * A refusal of the source before any compile, or null. Over 5 MiB or over 2,000
+ * files is `limit_exceeded`, counted as the server counts (`filesBytes`). A path that is not relative and posix, or a map with
  * no entry file, is `compile_failed` with the file.
  */
 export function sourceRefusal(files: ScreenFiles, entry: string = SCREEN_ENTRY): ScreenCodeError | null {
   const paths = Object.keys(files);
   const lim = STUDIO_LIMITS.browser;
-  if (paths.length > lim.source_files || sourceBytes(files) > lim.source_bytes) return codeError("limit_exceeded");
+  if (paths.length > lim.source_files || filesBytes(files) > lim.source_bytes) return codeError("limit_exceeded");
   for (const p of paths) {
     if (!PATH_RE.test(p) || p.split("/").some((seg) => seg === "." || seg === "..")) {
       return codeError("compile_failed", [{ file: p, line: 1, column: 1, text: "A file of a screen has a relative path that ends in .tsx, .ts, .jsx or .js." }]);

@@ -206,6 +206,9 @@ _INVOCATIONS: dict[str, list[dict[str, Any]]] = {
     # WS-39 LP-1a — the updates of a project, and an older page of them
     "list_project_updates": [{"project_id": UUID},
                              {"project_id": UUID, "limit": 2, "before": UUID}],
+    # WS-39 LOG-1 — the history of a project, and an older page of it
+    "project_history": [{"project_id": UUID},
+                        {"project_id": UUID, "limit": 2, "before": "WyJ4IiwgMV0"}],
     # WS-39 SP-5a — the cycles of a node, and one cycle with a page of its tasks
     "list_cycles": [{"project_id": UUID}, {"project_id": UUID, "limit": 1, "offset": 1}],
     "cycle_detail": [{"cycle_id": UUID}, {"cycle_id": UUID, "limit": 1}],

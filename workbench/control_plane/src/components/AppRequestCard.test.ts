@@ -687,6 +687,16 @@ describe("the card of a core write (BRAIN-8c)", () => {
     expect(text(html({ request: task("2027-01-05"), zone: "America/New_York" }))).toContain("2027-01-05");
   });
 
+  // Task 6940. Mutation: drop `zone` from `AppRequestChange` or from `expiryText`. One card then shows two clocks.
+  it("shows the times of a Studio change and the expiry in the zone of the member", () => {
+    const request = { ...studioRequest("Visits", "object:visit.update", "Change a record of visit.", { id: "v1", data: { when: "2026-12-24T20:15:00Z" } }), expires_at: "2099-11-05T20:00:00Z" };
+    const seen = (zone: string) => text(html({ request, zone }));
+    expect(seen("Asia/Kolkata")).toContain("25 Dec 2026, 01:45");
+    expect(seen("America/New_York")).toContain("24 Dec 2026, 15:15");
+    for (const zone of ["Asia/Kolkata", "America/New_York"]) expect(seen(zone)).toContain(expiryText(request.expires_at, NOW, zone));
+    expect(expiryText(request.expires_at, NOW, "Asia/Kolkata")).not.toBe(expiryText(request.expires_at, NOW, "America/New_York"));
+  });
+
   it("shows the Important flag of Projects, and no raw number", () => {
     for (const [n, word] of [[0, "Not flagged"], [1, "Not flagged"], [2, "Important"], [3, "Important"]] as const) {
       const out = text(html({ request: core({ kind: "create", place: { label: "Project", name: "Board" },

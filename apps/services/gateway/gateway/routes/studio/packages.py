@@ -529,16 +529,25 @@ from acb_common.studio_folder import (
     FolderRefused,
     file_sha,
     folder_path,
+    is_manifest_file,
     join_folder,
     other_paths,
     place_errors,
     tree_sha,
     unbound_views,
 )
-from acb_common.studio_limits import ERROR_CODES
+from acb_common.studio_limits import (
+    ERROR_CODES,
+    LIMIT_CODE,
+    LIMIT_EXCEEDED,
+    LIMIT_MANIFEST,
+    LIMITS,
+    source_limit_text,
+)
 from acb_common.studio_manifest import held_targets, manifest_hash
 from acb_common.studio_query import QueryError
 from acb_common.studio_sensitivity import field_reads
+from acb_skills.hidden_text import first_hidden
 from acb_skills.studio_tools import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -583,8 +592,8 @@ __all__ = ["ADMIN_RIGHT", "COUNTS_CHANGED", "DELETE_BUDGET_SECONDS", "DRAFT_CHAN
 
 _log = get_logger("gateway.studio.packages")
 
-#: The most bytes of one body (300 KiB). A manifest holds 256 KiB at most.
-MAX_BODY_BYTES = 300 * 1024
+#: The most bytes of one body (1.25 MiB). A manifest holds 1 MiB at most.
+MAX_BODY_BYTES = 1280 * 1024
 #: The most packages that one member holds in one org.
 MAX_PACKAGES_PER_MEMBER = 100
 #: The most errors or problems in one answer.
@@ -1164,7 +1173,7 @@ async def _create_draft(user: UserContext, manifest: dict[str, Any], *,
     """The create of the create route and the template route: the checks of
     the manifest, :func:`_create_checked` in one session, and the audit row."""
     with _store_errors():
-        encoded = store.check_manifest(manifest)
+        encoded = await asyncio.to_thread(store.check_manifest, manifest)
     async with _tenant_session() as db:
         with _store_errors():
             package, created = await _create_checked(db, user, manifest, resume=resume)
@@ -1241,7 +1250,7 @@ async def _create_template_draft(user: UserContext, manifest: dict[str, Any],
     that failed) must hold exactly the files of the template, or the answer is
     409 ``package_exists`` and nothing is written, as for a changed manifest."""
     with _store_errors():
-        encoded = store.check_manifest(manifest)
+        encoded = await asyncio.to_thread(store.check_manifest, manifest)
     held = await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():
@@ -1637,7 +1646,7 @@ async def get_screen_files(
 #: G8a. The cap of the body of a file save. The binding limit is the jsonb
 #: text of the files (``store.MAX_FILES_BYTES``). A client may escape each
 #: character that is not ASCII, so the body may be longer than that text.
-MAX_FILES_BODY_BYTES = 4 * store.MAX_FILES_BYTES
+MAX_FILES_BODY_BYTES = 2 * store.MAX_FILES_BYTES
 
 
 @router.put("/packages/{package_id}/files")
@@ -1679,7 +1688,7 @@ async def save_draft_files(
 
 #: ONE-3. The cap of the body of a folder save: the files of the draft and the
 #: parts of the manifest, with room for a client that escapes each character.
-MAX_TREE_BODY_BYTES = 4 * store.MAX_FILES_BYTES
+MAX_TREE_BODY_BYTES = 2 * store.MAX_FILES_BYTES
 #: ONE-3. The refusal of a folder save body that is not ``{base, files}``.
 BAD_TREE_BODY = ("The body is {\"base\": the tree_sha that you read, \"files\": {path: text or "
                  "null}}. null deletes a file. Send only the files that changed.")
@@ -1757,8 +1766,54 @@ def _encodable(value: Any) -> Any:
 
 
 def _folder_refused(problems: list[dict[str, Any]]) -> HTTPException:
+    """The 422 of a folder save. STU-CAP-4: over a size limit, the detail also
+    holds ``code`` and the numbers of the first problem in ``limit``."""
+    over = next((p for p in problems if p.get("code") == LIMIT_EXCEEDED), None)
     return HTTPException(status_code=422, detail=_encodable({
-        "message": FOLDER_NOT_VALID, "errors": problems[:MAX_PROBLEMS]}))
+        "message": FOLDER_NOT_VALID, "errors": problems[:MAX_PROBLEMS],
+        **({"code": LIMIT_EXCEEDED, "limit": over["limit"]} if over else {})}))
+
+
+#: STU-CAP-4. How many of the largest files a refusal over a limit names.
+LARGEST_NAMED = 3
+
+
+def _limit_problem(folder: Mapping[str, str], part: str, size: int, max_bytes: int
+                   ) -> dict[str, Any]:
+    """The problem of a folder over a size limit (STU-CAP-4, task 7368): the code,
+    the counted size, the limit, which files count, and the largest of them."""
+    manifest = part == LIMIT_MANIFEST
+    sizes = {p: len(t.encode("utf-8")) for p, t in folder.items()
+             if is_manifest_file(p) == manifest}
+    largest = sorted(sizes.items(), key=lambda kv: (-kv[1], kv[0]))[:LARGEST_NAMED]
+    max_files = LIMITS[store.FILES_LIMIT_KIND]["source_files"]
+    return {"file": None, "line": None, "path": "$", "code": LIMIT_EXCEEDED,
+            "message": source_limit_text(part, size, max_bytes, len(sizes), max_files, largest),
+            "limit": {"part": part, "bytes": size, "max_bytes": max_bytes,
+                      "files": len(sizes), "max_files": max_files,
+                      "largest": [{"file": p, "bytes": n} for p, n in largest]}}
+
+
+#: STU-CAP-4. The code of a problem for a character that no person sees.
+HIDDEN_CHARACTER = "hidden_character"
+
+
+def _hidden_problems(folder: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Each code file of *folder* that ``check_draft_files`` refuses for a hidden
+    character, with its file and the line of the first one (STU-CAP-4). It
+    reads the ONE rule, ``acb_skills.hidden_text``, and it echoes no text."""
+    out = []
+    for path in sorted(p for p in folder if not is_manifest_file(p)):
+        hit = first_hidden(folder[path], strict=True)
+        if hit is None:
+            continue
+        at, char = hit
+        before = folder[path][:at - 1]
+        out.append({"file": path, "line": before.count("\n") + 1, "path": "$",
+                    "code": HIDDEN_CHARACTER,
+                    "message": f"Column {at - 1 - before.rfind(chr(10))} of this line holds a "
+                    f"character that no person sees (U+{ord(char):04X}). Remove it."})
+    return out
 
 
 @router.get("/packages/{package_id}/tree")
@@ -1814,7 +1869,9 @@ def _join_checked(folder: Mapping[str, str], record: dict[str, Any], *,
     ``assets``, so the store keeps the stored ones.
 
     Answers ``(manifest, files, problems)``. Each problem is ``{file, line,
-    path, message}``, and the manifest is None when a problem exists. A path
+    path, message}``, and the manifest is None when a problem exists. A folder
+    over a size limit gives the problem of :func:`_limit_problem`, and a hidden
+    character the problems of :func:`_hidden_problems` (STU-CAP-4). A path
     that no round trip keeps raises ``FolderRefused``. The checks of the
     store that read the database run in the save, under its row lock, and
     :func:`_placed_save` places their refusals the same way."""
@@ -1832,13 +1889,24 @@ def _join_checked(folder: Mapping[str, str], record: dict[str, Any], *,
 
     manifest, files, problems = join_folder(folder, finish=complete)
     if problems or manifest is None:
+        size = 0 if manifest is None else store.manifest_size(manifest)
+        if size > store.MAX_MANIFEST_BYTES:
+            problems = [_limit_problem(folder, LIMIT_MANIFEST, size, store.MAX_MANIFEST_BYTES),
+                        *problems]
         return None, files, problems
     try:
         store.check_manifest(manifest, held=held_targets(manifest))
         if files and (stored is None or dict(files) != dict(stored)):
             store.check_draft_files(files)
+    except store.FilesLimitExceeded as exc:
+        return None, files, [_limit_problem(folder, LIMIT_CODE, exc.size, store.MAX_FILES_BYTES)]
     except store.PackageStoreError as exc:
-        return None, files, place_errors(folder, exc.errors, manifest)
+        if any(e.message == store.FILE_HIDDEN_TEXT for e in exc.errors):
+            return None, files, _hidden_problems(folder)
+        size = store.manifest_size(manifest)
+        over = [] if size <= store.MAX_MANIFEST_BYTES else [
+            _limit_problem(folder, LIMIT_MANIFEST, size, store.MAX_MANIFEST_BYTES)]
+        return None, files, [*over, *place_errors(folder, exc.errors, manifest)]
     return manifest, files, []
 
 
@@ -2053,8 +2121,9 @@ async def save_draft_tree(
             if base != current.tree_sha:
                 raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
             folder, kept, keep_id = _saved_folder(current, changes, replace)
-            manifest, files, problems = _join_checked(folder, record, stored=current.files,
-                                                      keep_id=keep_id)
+            manifest, files, problems = await asyncio.to_thread(
+                _join_checked, folder, record, stored=current.files,
+                keep_id=keep_id)
             if problems or manifest is None:
                 raise _folder_refused(problems)
             with _placed_save(folder, manifest):
@@ -2109,8 +2178,9 @@ async def check_draft_tree(
             if base is not None and base != current.tree_sha:
                 raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
             folder, kept, keep_id = _saved_folder(current, changes, replace)
-            _manifest, files, problems = _join_checked(folder, record, stored=current.files,
-                                                       keep_id=keep_id)
+            _manifest, files, problems = await asyncio.to_thread(
+                _join_checked, folder, record, stored=current.files,
+                keep_id=keep_id)
             problems = problems or _module_problems(files, current.files)
             if not problems:
                 refused = await store.tree_code_refusal(
@@ -2170,7 +2240,7 @@ async def check_folder(
     record = _record()
     _, folder = _whole_folder(_parse_json(raw), named=False)
     with _store_errors():
-        _manifest, files, problems = _join_checked(folder, record)
+        _manifest, files, problems = await asyncio.to_thread(_join_checked, folder, record)
     if not problems and files:
         # The code-right gate of the create from a folder. It opens a session
         # only for a folder with files.
@@ -2207,11 +2277,11 @@ async def create_package_from_folder(
     record = _record()
     name, folder = _whole_folder(_parse_json(raw), named=True)
     with _store_errors():
-        manifest, files, problems = _join_checked(folder, record, name=name)
+        manifest, files, problems = await asyncio.to_thread(_join_checked, folder, record, name=name)
     if problems or manifest is None:
         raise _folder_refused(problems)
     with _store_errors():
-        encoded = store.check_manifest(manifest)
+        encoded = await asyncio.to_thread(store.check_manifest, manifest)
     held = await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():
