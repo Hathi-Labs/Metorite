@@ -6888,23 +6888,28 @@ def _names_of(out: _Outcome) -> dict[str, Any]:
             **({} if out.files is None else {"files": out.files})}
 
 
-def _connection_way(request: Request, user: UserContext, ref: UsesRef | None, preview: bool,
-                    out: _Outcome) -> tuple[bool, bool]:
-    """CONN-1. ``(connects, other)`` of one call after the first check.
+async def _connection_call(request: Request, user: UserContext, pid: str, action: str,
+                           out: _Outcome, ref: UsesRef | None, direct: bool,
+                           preview: bool) -> bool:
+    """CONN-1. True when this call is answered here, after the first check.
 
-    *connects*: a published app of an org on ``STUDIO_CONNECTION_READS_ORGS``
-    reads its connection, and not by the class of the catalog. Off, or in a
-    preview, the catalog branch answers as before. *other*: the page means a
-    connection read, and the action names another source now. It is refused
-    here, and it runs nothing."""
+    A published app of an org on ``STUDIO_CONNECTION_READS_ORGS`` reads its
+    connection (:func:`_run_connection_read`), and not by the class of the
+    catalog. Off, or in a preview, the answer is False, and the catalog branch
+    answers as before. A page that means a connection read
+    (``connection_read.MARKER``) and whose action names another source now is
+    refused, and it runs nothing."""
     if ref is None:
-        return False, False
+        return False
     if ref.source != "mcp":
         other = connection_read.asks_connection(request.query_params)
         if other:
             out.refusal = out.refusal or SOURCE_NOT_OPEN
-        return False, other
-    return not preview and connection_reads_on(user.organization_id), False
+        return other
+    if preview or not connection_reads_on(user.organization_id):
+        return False
+    await _run_connection_read(request, user, pid, action, out, direct)
+    return True
 
 
 @router.post("/apps/{app_id}/actions/{action}", response_model=None)
@@ -6962,16 +6967,15 @@ async def invoke_action(
         _mark_click(out, ref, click, direct, preview, user.organization_id)
         # BRAIN-9a: an agent reads no export of another app.
         out.refusal = out.refusal or _export_refusal(user, ref)
-        connects, other = _connection_way(request, user, ref, preview, out)
         # E3-2a: a bound view that this action cannot submit stops the call here.
         fits = ref is None or out.refusal is not None or not _view_refused(
             package, action, None, out)
         # STU-L1e: a click call of another source keeps the refusal above, so it
         # never reaches the catalog class or a door op.
-        if connects:
-            await _run_connection_read(request, user, pid, action, out, direct)
-        elif ref is not None and fits and out.uses is not None and not out.click \
-                and not other and ref.source not in ("object", "logic", APP_EXPORT):
+        # CONN-1: a read of a published app's connection is answered here.
+        answered = await _connection_call(request, user, pid, action, out, ref, direct, preview)
+        if ref is not None and not answered and fits and out.uses is not None and not out.click \
+                and ref.source not in ("object", "logic", APP_EXPORT):
             try:
                 out.cls = await _catalog_class(out.uses, user)
             except Exception as exc:
@@ -7010,7 +7014,7 @@ async def invoke_action(
                     await _run_live(request, user, pid, action, out)
                 elif out.refusal is None:
                     _no_executor(out, preview)
-        elif ref is not None and fits and out.refusal is None:
+        elif ref is not None and not answered and fits and out.refusal is None:
             mode = _mode(ref, direct, delegated, request_id, preview)
             if mode in _DELEGATED_MODES and no_person_present():
                 # AUTO-7a: nobody sees the card of a run with no person present,
