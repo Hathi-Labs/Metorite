@@ -2,8 +2,8 @@
   "state": "published",
   "brand": "aroh",
   "link_url": "https://mcp.aroh.si",
-  "version": "0.1.0",
-  "asset_url": "https://github.com/Hathi-Labs/Metorite/releases/download/connector-0.1.0-aroh/ArohConnectorSetup-0.1.0.exe",
-  "sha256": "6085240f1f9841c14dea31125ac876ada6a0b9e1a44067b27ae271e87524a7aa",
-  "size": 43696503
+  "version": "0.1.1",
+  "asset_url": "https://github.com/Hathi-Labs/Metorite/releases/download/connector-0.1.1-aroh/ArohConnectorSetup-0.1.1.exe",
+  "sha256": "db43501b549577166f66b4f477403bc3f6a8028a176a60c8debeeed8562e5d1f",
+  "size": 43699964
 }

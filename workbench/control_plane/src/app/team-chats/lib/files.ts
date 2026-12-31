@@ -114,6 +114,12 @@ export type FilterId = (typeof FILTERS)[number]["id"];
 
 export const END_LINE = "Older photos and files are not here. Look for them in WhatsApp.";
 
+/** The last line of the tab. `filesOn` is true for an admin only, who can bring in an export. */
+export function endLine(filesOn: boolean): string {
+  if (!filesOn) return END_LINE;
+  return "An export with media can bring in older photos and files. Choose “Bring in a newer file” in the menu of the group.";
+}
+
 /** What the parts of a message need of a file of the list. */
 export function messageOf(f: ListedFile): FileOf {
   return { media_name: f.name, sender: f.sender, sent_at: f.sent_at ?? "" };

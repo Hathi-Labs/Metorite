@@ -215,6 +215,7 @@ METORITE_WEB: dict[str, tuple[str, str]] = {
     "NEXT_PUBLIC_MY_DAY": ("on", "JS: myDayOn returns !0"),
     "NEXT_PUBLIC_MY_DAY_FEED": ("on", "JS: myDayFeedOn returns !0"),
     "NEXT_PUBLIC_MY_DAY_PEEK": ("unknown", "signed-in chunk; work_plan.md says dark"),
+    "NEXT_PUBLIC_MY_DAY_REFRESH": ("off", "task 7137: new and dark, no build sets it"),
     "NEXT_PUBLIC_PIN_SUGGEST": ("off", "JS: the name stays in process.env"),
     "NEXT_PUBLIC_PROJECTS_CHAT": ("on", "prod_flags.env 2026-10-30; signed-in chunk"),
     "NEXT_PUBLIC_PROJECTS_COMPACT_CHROME": ("on", "one_projects_app.md: production .env.local 2026-10-25"),

@@ -963,6 +963,7 @@ COVERED_PROJECTS_TOOLS = frozenset({
     "nudge_task", "export_tasks", "attach_to_task",
     "grant_access", "revoke_access", "pin_authority", "unpin_authority", "project_authorities",
     "list_project_updates", "post_project_update", "delete_project_update",
+    "project_history",  # WS-39 LOG-1: a read of the gateway only
     "list_cycles", "cycle_detail", "create_cycle", "plan_cycle", "start_cycle", "close_cycle",
     "set_epic_contract",
     "answer_decision", "my_decisions",

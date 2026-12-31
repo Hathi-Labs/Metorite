@@ -189,6 +189,10 @@ export interface AgentPlace {
   computers?: AgentComputer[];
   /** Task 7328: the agent program of an editor sign-in. Absent for a box. */
   program?: string;
+  /** FORGE-READY (§21.6): can an agent start here now? Absent while `FORGE_READY_ORGS` is off. */
+  ready?: boolean;
+  /** Only when `ready` is false: why not. The words are the server's (§21.2). */
+  left?: PlaceLeft;
 }
 
 /** One computer of a sign-in, from its runs. A name is a claim of the agent: display data only. */
@@ -198,6 +202,13 @@ export interface AgentComputer {
   last_used_at: string;
   /** The sessions that work there now. */
   sessions: number;
+}
+
+/** Why no agent can start at a place now, and the next step (`agent_place_ready.words`). */
+export interface PlaceLeft {
+  code: string;
+  text: string;
+  step: string | null;
 }
 
 /**
@@ -344,9 +355,46 @@ async function readList(res: Response): Promise<AgentConnection[] | null> {
   return (await readBody(res))?.connections ?? null;
 }
 
-/** The member's own agents and the Change access flag. `null` when agent connections are off. */
-export async function listMyAgents(): Promise<MyAgents | null> {
-  return readBody(await fetch("/api/agent-access/connections", { cache: "no-store" }));
+/**
+ * FORGE-READY (§21.6). The work that a start is for: some tasks, or the project
+ * of a task that does not exist yet. A place is ready for each of them.
+ */
+export interface PlaceScope {
+  taskIds?: readonly string[];
+  projectId?: string;
+}
+
+/** The most tasks of one read: the cap of a bulk ask. The gateway refuses more. */
+export const MAX_SCOPE_TASKS = 20;
+
+/** The query of a read for *scope*, or "" with none. It is the key of a kept answer too. */
+export function placeScopeQuery(scope?: PlaceScope): string {
+  const tasks = (scope?.taskIds ?? []).slice(0, MAX_SCOPE_TASKS).map((id) => ["task_id", id]);
+  const parts = tasks.length ? tasks : scope?.projectId ? [["project_id", scope.projectId]] : [];
+  return parts.length ? `?${new URLSearchParams(parts)}` : "";
+}
+
+/** The 404 of a route that is off (`_require_enabled`). Each other 404 names what is not there. */
+const ROUTE_OFF = "Not Found";
+
+/**
+ * The member's own agents and the Change access flag. `null` when agent connections are off.
+ *
+ * With a *scope*, a 404 can also mean that the member cannot see the task any
+ * more. That is no empty list, so it throws. The words of the answer tell the two
+ * apart, so there is no second read.
+ */
+export async function listMyAgents(scope?: PlaceScope): Promise<MyAgents | null> {
+  const query = placeScopeQuery(scope);
+  const res = await fetch(`/api/agent-access/connections${query}`, { cache: "no-store" });
+  if (query && res.status === 404) {
+    const detail = ((await res.json().catch(() => null)) as { detail?: unknown } | null)?.detail;
+    if (typeof detail === "string" && detail !== ROUTE_OFF) {
+      throw new AgentsError("The list did not load (404).", 404);
+    }
+    return null;
+  }
+  return readBody(res);
 }
 
 /** The member's own agents. `null` when agent connections are off. */

@@ -419,6 +419,13 @@ def test_prompt_to_save_needs_an_id_a_room_and_the_right_to_send():
         assert prompt_to_save(**{**ok, "timestamp": bad}).timestamp_ms > _T0 - 10**12
     edit = prompt_to_save(**{**ok, "supersedes": "u0"})
     assert edit.custom_events == [{"name": "edited", "value": {"supersedes": "u0"}}]
+    # Task 7135: a tapped example question. It is never typed.
+    tap = prompt_to_save(**ok, example_ask=True)
+    assert tap.custom_events == [{"name": "example_ask", "value": {}}]
+    assert tap.member_typed is False
+    assert prompt_to_save(**ok, example_ask="true").custom_events == []
+    card = prompt_to_save(**ok, example_ask=True, card_answer={"question": "Send it?"})
+    assert {"name": "example_ask", "value": {}} not in card.custom_events
 
 
 # ── An edit replaces the server-saved prompt (#795) ─────────────────────────

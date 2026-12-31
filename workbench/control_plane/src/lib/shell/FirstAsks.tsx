@@ -53,7 +53,7 @@ export default function FirstAsks({
     <div className={className} data-testid="first-asks">
       <SuggestionPills
         suggestions={asks.map((a) => ({ label: a.label, message: a.message }))}
-        onPick={(text) => openAssistant({ text, fresh: true })}
+        onPick={(text) => openAssistant({ text, fresh: true, example: true })}
         align="start"
       />
     </div>

@@ -50,6 +50,18 @@ describe("what a message shows", () => {
     ["Offer.pdf", "Offer.pdf", ""],
     ["offer.pdf\nfinal price", "Offer.pdf", "final price"],
     ["", "Offer.pdf", ""],
+    // An export writes the line of the phone, and then the caption (§7.15.9).
+    ["IMG-1.jpg (file attached)", "IMG-1.jpg", ""],
+    ["IMG-1.jpg (file attached)\nthe damage", "IMG-1.jpg", "the damage"],
+    ["<attached: IMG-1.jpg>", "IMG-1.jpg", ""],
+    ["<attached: IMG-1.jpg>\nthe damage\ncall me", "IMG-1.jpg", "the damage\ncall me"],
+    ["Rates (new).pdf (file attached)\n \nfirst\nsecond", "Rates (new).pdf", "first\nsecond"],
+    // The words of a person stay whole.
+    ["IMG-1.jpg (file attached) is wrong", "IMG-1.jpg", "IMG-1.jpg (file attached) is wrong"],
+    ["IMG-2.jpg (file attached)", "IMG-1.jpg", "IMG-2.jpg (file attached)"],
+    ["<attached: >", null, "<attached: >"],
+    ["(file attached)", "", "(file attached)"],
+    ["the damage\nIMG-1.jpg (file attached)", "IMG-1.jpg", "the damage\nIMG-1.jpg (file attached)"],
   ])("a message with its file keeps the whole caption: %j", (body, media_name, text) => {
     const file = { id: "f", state: "stored" as const, kind: "document" as const, mime: "application/pdf", size: 9 };
     expect(messageView(msg({ kind: "media", body, media_name, file }))).toEqual({ quiet: null, icon: null, text });
