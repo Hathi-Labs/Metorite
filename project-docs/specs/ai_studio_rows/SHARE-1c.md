@@ -6,14 +6,15 @@ Gate: AGENT-SAFE. Each part names its own gate
 
 ## What
 
-**The chat half of C8b (task 6552).** The audit of 2026-12-23 split this row in three. Build from the parts, and not from this row.
+**The chat half of C8b (task 6552).** The audit of 2026-12-23 split this row in three, and the review of the first part added a fourth. Build from the parts, and not from this row.
 
 - [SHARE-1c-1](SHARE-1c-1.md): the door opens an ask and a spend for a member with a write role.
 - [SHARE-1c-2](SHARE-1c-2.md): Mira reads what the member may do, and offers the write.
 - [SHARE-1c-3](SHARE-1c-3.md): the chat twin of the dialog "Who can edit".
+- [SHARE-1c-4](SHARE-1c-4.md): the ask judges an update with an empty field as the store writes it.
 
-Two facts bind all three. Create and update are class B, and delete is class C. Only an approved org install loads a skill pack. A team install uses the general Studio tools.
+Two facts bind all four. Create and update are class B, and delete is class C. Only an approved org install loads a skill pack. A team install uses the general Studio tools.
 
 ## Done when
 
-Each of the three parts is on main with its own proof. A member with a write role asks Mira for a new record and approves the card. Then the record commits
+Each of the four parts is on main with its own proof. A member with a write role asks Mira for a new record and approves the card. Then the record commits

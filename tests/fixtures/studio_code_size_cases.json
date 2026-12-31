@@ -1,0 +1,70 @@
+{
+  "_why": "STU-CAP-4 (task 7368). folder: folder path to text. stored: the code files that the size limit counts, at their stored paths. bytes: their size as JSON text. test_studio_code_size.py and codeSize.test.ts read it.",
+  "cases": [
+    {
+      "name": "no code file",
+      "folder": {
+        "app.json": "{\"id\":\"visits\",\"name\":\"Visits\"}",
+        "data/visit.json": "{}",
+        "skill/SKILL.md": "x",
+        "skill/skill.json": "{}",
+        "workflows/a.json": "{}",
+        "pages/home.page.json": "{}"
+      },
+      "stored": {},
+      "bytes": 2
+    },
+    {
+      "name": "one screen",
+      "folder": {
+        "app.json": "{\"id\":\"visits\",\"name\":\"Visits\"}",
+        "pages/visits/index.tsx": "export default 1"
+      },
+      "stored": {
+        "screens/visits/index.tsx": "export default 1"
+      },
+      "bytes": 48
+    },
+    {
+      "name": "the tests of a page count",
+      "folder": {
+        "app.json": "{\"id\":\"visits\",\"name\":\"Visits\"}",
+        "pages/visits/index.tsx": "a",
+        "pages/visits/tests/calc.test.ts": "b\n"
+      },
+      "stored": {
+        "screens/visits/index.tsx": "a",
+        "screens/visits/tests/calc.test.ts": "b\n"
+      },
+      "bytes": 77
+    },
+    {
+      "name": "logic, the guide, the listing and another code file count",
+      "folder": {
+        "app.json": "{\"id\":\"visits\",\"name\":\"Visits\"}",
+        "logic/tax/main.py": "print(1)\n",
+        "AGENTS.md": "# A",
+        "listing.json": "{\"a\": 1}",
+        "lib/util.ts": "x"
+      },
+      "stored": {
+        "modules/tax/main.py": "print(1)\n",
+        "AGENTS.md": "# A",
+        "listing.json": "{\"a\": 1}",
+        "lib/util.ts": "x"
+      },
+      "bytes": 107
+    },
+    {
+      "name": "escapes and wide text",
+      "folder": {
+        "app.json": "{\"id\":\"visits\",\"name\":\"Visits\"}",
+        "pages/map/data.ts": "\"q\" \\ \t\r\n\b\f\u0001\u007f \u2028 \u00e9 \u0905 \ud83d\ude00"
+      },
+      "stored": {
+        "screens/map/data.ts": "\"q\" \\ \t\r\n\b\f\u0001\u007f \u2028 \u00e9 \u0905 \ud83d\ude00"
+      },
+      "bytes": 69
+    }
+  ]
+}

@@ -127,7 +127,7 @@ def open_agent_chat(monkeypatch: Any) -> None:
     from acb_skills import integrations_admin_tools
     from skill_projects import agent_starts
 
-    async def places() -> tuple[list[dict[str, Any]], str]:
+    async def places(**_work: str) -> tuple[list[dict[str, Any]], str]:
         return [{
             "id": AGENT_PLACE_ID, "client_name": "Claude Code", "scopes": ["projects:write"],
             "place": {"name": "metorite-home", "detail": "Server, Claude Code", "starts": "now",
