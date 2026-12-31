@@ -32,8 +32,16 @@ import { createVersionLedger, taskVersions } from "../lib/taskUndo";
 import { answeredPlan, heldKey, replayText } from "./planActions";
 import { usePlanRead } from "./usePlanRead";
 
+/** The versions that the writes of a milestone drag gave. */
+const dragVersions = createVersionLedger();
 /** The versions that only a move of the milestone Undo may send. */
 const readVersions = createVersionLedger();
+
+function newestOf(id: string, ...held: (string | null)[]): string | null {
+  const newest = createVersionLedger();
+  for (const version of held) newest.note(id, version);
+  return newest.get(id);
+}
 
 export interface MilestoneRead {
   on: boolean;
@@ -166,20 +174,30 @@ export function useMilestoneMove(
         version: mine?.version ?? null,
       };
     },
-    move: (parentId, ifMatch) => projectsApi.moveUnder(task.id, parentId, ifMatch),
+    move: async (parentId, ifMatch) => {
+      const row = await projectsApi.moveUnder(task.id, parentId, ifMatch);
+      // The task left its milestone, so the next plan of it needs a new key.
+      answeredPlan();
+      return row;
+    },
+    // The drag decides which of its versions the shared ledger gets.
     patch: (payload, ifMatch, includeSubtasks) =>
-      projectsApi.patchTask(task.id, payload, { ifMatch, includeSubtasks }),
+      projectsApi.patchTask(task.id, payload, { ifMatch, includeSubtasks, ledger: false }),
     read: (id) => projectsApi.task(id),
     writeStatus: (id, statusId, ifMatch) =>
-      projectsApi.patchTask(id, { status_id: statusId }, { ifMatch }),
-    version: () => taskVersions.get(task.id),
-    note: (version) => taskVersions.note(task.id, version),
-    moveVersion: () => {
-      const newest = createVersionLedger();
-      newest.note(task.id, taskVersions.get(task.id));
-      newest.note(task.id, readVersions.get(task.id));
-      return newest.get(task.id);
+      projectsApi.patchTask(id, { status_id: statusId }, { ifMatch, ledger: id !== task.id }),
+    shared: () => taskVersions.get(task.id),
+    version: () => newestOf(task.id, taskVersions.get(task.id), dragVersions.get(task.id)),
+    note: (version, chained) => {
+      dragVersions.note(task.id, version);
+      if (chained) taskVersions.note(task.id, version);
     },
+    moveVersion: () => newestOf(
+      task.id,
+      taskVersions.get(task.id),
+      dragVersions.get(task.id),
+      readVersions.get(task.id),
+    ),
     noteRead: (version) => readVersions.note(task.id, version),
   });
 

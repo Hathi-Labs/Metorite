@@ -29,6 +29,12 @@
  * next MOVE only (`io.noteRead`). It never enters the shared ledger, because
  * another step would then write over a teammate with it.
  *
+ * ⚠️ **A write of this drag enters the shared ledger only on an unbroken chain.**
+ * The write must stand on the newest version that the ledger holds, or the
+ * ledger holds none. Else somebody wrote between, and an older step with the
+ * new version would write over them. Then the version stays with the drags
+ * (`io.note(version, false)`), and the older step gets its 412.
+ *
  * Pure: the network is `DropIo`, so each rule is a node test.
  */
 
@@ -41,6 +47,7 @@ export interface DropRow {
   status_id: string;
   parent_task_id?: string | null;
   updated_at?: string | null;
+  archived_at?: string | null;
   subtask_changes?: CascadeChange[];
 }
 
@@ -67,10 +74,13 @@ export interface DropIo {
   read: (id: string) => Promise<DropRow>;
   /** A write of one status, for a subtask that a completion closed. */
   writeStatus: (id: string, statusId: string, ifMatch: string | null) => Promise<unknown>;
-  /** The newest version of the task that this session wrote: the shared ledger. */
+  /** The version that the other steps of the app send: the shared ledger. */
+  shared: () => string | null;
+  /** The newest version that a write gave: the shared ledger or a drag. */
   version: () => string | null;
-  note: (version: string | null | undefined) => void;
-  /** The If-Match of a move: the newer of the ledger and a read of this path. */
+  /** Keep a written version. *chained* also puts it in the shared ledger. */
+  note: (version: string | null | undefined, chained: boolean) => void;
+  /** The If-Match of a move: the newer of `version()` and a read of this path. */
   moveVersion: () => string | null;
   /** A version that a read gave, or that a move from one gave. Moves only. */
   noteRead: (version: string | null | undefined) => void;
@@ -161,6 +171,15 @@ export function inTurn<T>(taskId: string, job: () => Promise<T>): Promise<T> {
 
 const NO_UNDO = "The old milestone is archived, so there is no Undo.";
 
+/**
+ * Keep the version that a write gave. *base* is the version that the server
+ * held before that write.
+ */
+function wroteOn(io: DropIo, base: string | null | undefined, after: string | null | undefined) {
+  const shared = io.shared();
+  io.note(after, shared === null || sameInstant(base ?? null, shared));
+}
+
 /** Some rows are back and some are not. Its message says so. */
 class PartUndone extends Error {}
 
@@ -218,11 +237,16 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
   let text: string;
   let parent = before.parent_task_id ?? null;
   let moved = true;
+  // The version that the server holds, as far as this drag knows.
+  let held = before.updated_at ?? null;
   try {
     if (to) {
       const saved = await io.put();
       text = saved.text;
-      io.note(saved.version);
+      if (saved.version) {
+        wroteOn(io, held, saved.version);
+        held = saved.version;
+      }
       // The door does not name a parent that the member cannot see.
       moved = saved.moved;
       parent = moved ? saved.from ?? parent : to.id;
@@ -230,7 +254,9 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
       moved = false;
       text = `${name} is in no milestone already.`;
     } else {
-      io.note((await io.move(null, before.updated_at ?? null)).updated_at);
+      const out = (await io.move(null, held)).updated_at ?? null;
+      wroteOn(io, held, out);
+      held = out;
       const title = titleOf(parent);
       text = title ? `Took ${name} out of “${title}”.` : `Took ${name} out of its milestone.`;
     }
@@ -256,9 +282,9 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
           plan.includeSubtasks,
         );
         changes = done.changes;
-        io.note(done.fresh.updated_at);
+        wroteOn(io, held, done.fresh.updated_at);
       } else {
-        io.note((await io.patch(patch, null)).updated_at);
+        wroteOn(io, held, (await io.patch(patch, null)).updated_at);
       }
       const lane = status ? plan.statusName(status) : null;
       said = lane ? ` Status: ${lane}.` : " The other change is saved.";
@@ -366,7 +392,13 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
           };
           const outcome = await revertCascade(left, {
             read: (id) => watch(io.read(id), false),
-            write: (id, sid, ifMatch) => watch(io.writeStatus(id, sid, ifMatch), true),
+            write: async (id, sid, ifMatch) => {
+              const row = await watch(io.writeStatus(id, sid, ifMatch), true);
+              if (id === task.id) {
+                wroteOn(io, ifMatch, (row as DropRow | undefined)?.updated_at);
+              }
+              return row;
+            },
           });
           left = left.filter((c) => !outcome.restored.includes(c.task_id));
           const own = outcome.failed.find((f) => f.id === task.id);
@@ -388,7 +420,8 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
           note = summary ? ` ${summary}` : "";
         } else {
           const inverse = taskInverse(before, wrote);
-          io.note((await io.patch(inverse, io.version())).updated_at);
+          const match = io.version();
+          wroteOn(io, match, (await io.patch(inverse, match)).updated_at);
         }
         fieldBack = true;
       } catch (err) {
@@ -406,14 +439,27 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
       }
     }
     if (moved) {
+      const first = wrote ? `The ${word} is back. ` : "Nothing was undone. ";
+      // Somebody can have archived the old milestone after the drag.
+      if (parent !== null) {
+        let old: DropRow;
+        try {
+          old = await io.read(parent);
+        } catch (err) {
+          throw new Error(
+            `${first}The old milestone was not read, so ${name} stays ${place}. `
+            + `Try Undo again. ${reason(err)}`,
+          );
+        }
+        if (old.archived_at) return refused(`${first}${NO_UNDO} ${name} stays ${place}.`);
+      }
       try {
         const match = io.moveVersion();
         const after = (await io.move(parent, match)).updated_at;
         // From a read version comes a version for moves only.
-        if (match === io.version()) io.note(after);
+        if (match === io.version()) wroteOn(io, match, after);
         else io.noteRead(after);
       } catch (err) {
-        const first = wrote ? `The ${word} is back. ` : "Nothing was undone. ";
         if (isStale(err)) {
           return refused(`${first}Somebody changed ${name} after your move, so it stays ${place}.`);
         }

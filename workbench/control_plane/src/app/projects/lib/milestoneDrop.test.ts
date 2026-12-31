@@ -9,12 +9,14 @@ import { describe, expect, it, vi } from "vitest";
 import { type DropIo, type DropPlan, RACE_DETAILS, dropIntoMilestone } from "./milestoneDrop";
 import { milestoneDropRefusal } from "./milestoneGroups";
 import { eligibleTasks } from "./planView";
+import { createVersionLedger } from "./taskUndo";
 
 const stale = () => Object.assign(new Error("412"), { status: 412 });
 
 function world(over: Partial<DropIo> = {}, row = { status_id: "s0", parent_task_id: null as string | null }) {
   const log: string[] = [];
   let version: string | null = null;
+  let sharedVersion: string | null = null;
   let readVersion: string | null = null;
   const later = (a: string | null, b: string | null) =>
     Number((a ?? "v0").slice(1)) >= Number((b ?? "v0").slice(1)) ? a : b;
@@ -41,12 +43,14 @@ function world(over: Partial<DropIo> = {}, row = { status_id: "s0", parent_task_
       log.push(`writeStatus ${id} ${status}`);
     },
     version: () => version,
+    shared: () => sharedVersion,
     moveVersion: () => (readVersion ? later(readVersion, version) : version),
     noteRead: (v) => {
       if (v) readVersion = v;
     },
-    note: (v) => {
+    note: (v, chained) => {
       if (v) version = v;
+      if (v && chained) sharedVersion = v;
     },
     ...over,
   };
@@ -700,4 +704,155 @@ describe("the message after a lost answer", () => {
       expect(said).not.toContain("Nothing was undone");
     });
   }
+});
+
+// P2 of the last review. A rename of this member (A to B) is a step with the
+// shared ledger. A teammate renames to C. Then the member drags the card. The
+// older step must still get its 412, and not write A over C.
+describe("a teammate who wrote before the drag stays safe from an older step", () => {
+  type Row = { title: string; status_id: string; parent_task_id: string | null };
+
+  function realWorld(start: Partial<Row>) {
+    const row: Row = { title: "B", status_id: "s0", parent_task_id: null, ...start };
+    let v = 1;
+    // The server's rule: a token older than the last field change is a 412.
+    let fieldsAt = 1;
+    const stamp = () => `2026-12-31T00:00:0${v}+00:00`;
+    const at = (token: string) => Number(token.slice(18, 19));
+    const check = (ifMatch: string | null) => {
+      if (ifMatch !== null && at(ifMatch) < fieldsAt) throw stale();
+    };
+    const wrote = () => {
+      v += 1;
+      fieldsAt = v;
+      return stamp();
+    };
+    const shared = createVersionLedger();
+    const drag = createVersionLedger();
+    shared.note("t1", stamp());
+    const newest = () => {
+      const all = createVersionLedger();
+      all.note("t1", shared.get("t1"));
+      all.note("t1", drag.get("t1"));
+      return all.get("t1");
+    };
+    const read = createVersionLedger();
+    const io: DropIo = {
+      put: async () => {
+        const from = row.parent_task_id;
+        row.parent_task_id = "m2";
+        return { text: "Put.", from, moved: true, version: wrote() };
+      },
+      move: async (parent, ifMatch) => {
+        check(ifMatch);
+        row.parent_task_id = parent;
+        return { updated_at: wrote() };
+      },
+      patch: async (payload, ifMatch) => {
+        check(ifMatch);
+        Object.assign(row, payload);
+        return { ...row, updated_at: wrote() };
+      },
+      read: async () => ({ ...row, updated_at: stamp() }),
+      writeStatus: async (_id, status, ifMatch) => io.patch({ status_id: status }, ifMatch),
+      shared: () => shared.get("t1"),
+      version: newest,
+      note: (version, chained) => {
+        drag.note("t1", version);
+        if (chained) shared.note("t1", version);
+      },
+      moveVersion: () => {
+        read.note("t1", newest());
+        return read.get("t1");
+      },
+      noteRead: (version) => read.note("t1", version),
+    };
+    return {
+      io,
+      row,
+      /** The older step: it puts the title back to A, on the shared version. */
+      olderUndo: async () => {
+        await io.patch({ title: "A" }, shared.get("t1"));
+      },
+      teammate: () => {
+        row.title = "C";
+        wrote();
+      },
+    };
+  }
+
+  const drops: [string, Partial<Row>, Partial<DropPlan>][] = [
+    ["a drag into a milestone", {}, { patch: null }],
+    ["a drag with a status", {}, {}],
+    ["a drag with a status and its subtasks", {}, { includeSubtasks: false }],
+    ["a drag out", { parent_task_id: "m1" }, { ...outOf, patch: null }],
+    ["a drag out with a status", { parent_task_id: "m1" }, { ...outOf, patch: { status_id: "s1" } }],
+  ];
+
+  for (const [name, start, over] of drops) {
+    it(`${name}: the older step gets its 412, and the drag still undoes`, async () => {
+      const made = realWorld(start);
+      made.teammate();
+      const result = await dropIntoMilestone(plan(over), made.io);
+      const answer = await result.undo!();
+      expect(answer.done, answer.title).toBe(true);
+      expect(made.row.parent_task_id).toBe(start.parent_task_id ?? null);
+      expect(made.row.status_id).toBe("s0");
+      await expect(made.olderUndo()).rejects.toMatchObject({ status: 412 });
+      expect(made.row.title).toBe("C");
+    });
+
+    it(`${name}: with no other person, the older step goes through`, async () => {
+      const made = realWorld(start);
+      const result = await dropIntoMilestone(plan(over), made.io);
+      await result.undo!();
+      await made.olderUndo();
+      expect(made.row.title).toBe("A");
+    });
+  }
+
+  it("a teammate between the drag and its Undo stops the older step too", async () => {
+    const made = realWorld({});
+    const result = await dropIntoMilestone(plan({ includeSubtasks: false }), made.io);
+    made.teammate();
+    await result.undo!();
+    await expect(made.olderUndo()).rejects.toMatchObject({ status: 412 });
+    expect(made.row.title).toBe("C");
+  });
+});
+
+describe("the old milestone after the drag", () => {
+  const moved = async (old: () => Promise<{ status_id: string; archived_at?: string }>) => {
+    const made = world({}, { status_id: "s0", parent_task_id: "m1" });
+    const read = made.io.read;
+    made.io.read = async (id) => (id === "m1" ? old() : read(id));
+    const result = await dropIntoMilestone(plan(outOf), made.io);
+    made.log.length = 0;
+    return { ...made, result };
+  };
+
+  it("gives nothing back to a milestone that somebody archived", async () => {
+    const { result, log } = await moved(async () => ({ status_id: "s0", archived_at: "2026-12-31" }));
+    await expect(result.undo!()).resolves.toEqual({
+      variant: "error",
+      title:
+        "The status is back. The old milestone is archived, so there is no Undo. "
+        + "“Paint” stays with no milestone.",
+      done: false,
+    });
+    expect(log.filter((line) => line.startsWith("move"))).toEqual([]);
+  });
+
+  it("keeps the step when the old milestone cannot be read", async () => {
+    let fail = true;
+    const { result, log } = await moved(async () => {
+      if (fail) throw Object.assign(new Error("Not found."), { status: 404 });
+      return { status_id: "s0" };
+    });
+    await expect(result.undo!()).rejects.toThrow("Try Undo again.");
+    expect(log.filter((line) => line.startsWith("move"))).toEqual([]);
+    fail = false;
+    await expect(result.undo!()).resolves.toMatchObject({ done: true });
+    expect(log).toContain("move m1 v-patch");
+  });
 });

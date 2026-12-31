@@ -3306,7 +3306,8 @@ export const projectsApi = {
   patchTask: (
     taskId: string,
     payload: Record<string, unknown>,
-    opts?: { includeSubtasks?: boolean; ifMatch?: string | null },
+    /** `ledger: false`: the caller decides what enters `taskVersions`. */
+    opts?: { includeSubtasks?: boolean; ifMatch?: string | null; ledger?: boolean },
   ) =>
     call<TaskRow & CascadeReport>(
       `tasks/${taskId}${opts?.includeSubtasks ? "?include_subtasks=true" : ""}`,
@@ -3316,7 +3317,7 @@ export const projectsApi = {
         ...(opts?.ifMatch ? { headers: { "If-Match": opts.ifMatch } } : {}),
       },
     ).then((row) => {
-      taskVersions.note(taskId, row?.updated_at);
+      if (opts?.ledger !== false) taskVersions.note(taskId, row?.updated_at);
       return wrote(row, movesByPatch(payload));
     }),
 

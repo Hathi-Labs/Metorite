@@ -234,3 +234,36 @@ describe("a drag in and out before the first answer", () => {
     expect(parent).toBeNull();
   });
 });
+
+describe("what the hook keeps after a move", () => {
+  beforeEach(() => {
+    fake.toasts.length = 0;
+    fake.entries.length = 0;
+    fake.apply.mockReset();
+    fake.patch.mockReset();
+    fake.move.mockReset();
+    fake.move.mockResolvedValue({ updated_at: "u2" });
+  });
+
+  it("takes a new plan key after a drag out, when the last answer was lost", async () => {
+    fake.task.mockResolvedValue({ status_id: "s0", parent_task_id: "m1", updated_at: "u0" });
+    fake.apply.mockRejectedValue(new Error("Failed to fetch"));
+    const inside = { ...card, id: "t7", parent_task_id: "m1", milestone: { id: "m1", title: "Handover" } };
+    const move = mount(() => useMilestoneMove(read, vi.fn(), vi.fn(async () => {}), vi.fn())).now();
+    const loose = { ...card, id: "t7" };
+    await move(loose, "m1");
+    await move(inside as TaskRow, UNSET);
+    await move(loose, "m1");
+    const keys = fake.apply.mock.calls.map(([body]) => body.idempotency_key);
+    expect(keys[1]).not.toBe(keys[0]);
+  });
+
+  it("asks the status write to leave the shared ledger alone", async () => {
+    fake.task.mockResolvedValue({ status_id: "s0", parent_task_id: null, updated_at: "u0" });
+    fake.apply.mockResolvedValue({ plan_id: "pl", moved: [{ id: "t8", moved_from: null, version: "u1" }], unchanged: [], hidden: 0 });
+    fake.patch.mockResolvedValue({ updated_at: "u2" });
+    const move = mount(() => useMilestoneMove(read, vi.fn(), vi.fn(async () => {}), vi.fn())).now();
+    await move({ ...card, id: "t8" }, "m1", { status_id: "s1" });
+    expect(fake.patch).toHaveBeenCalledWith("t8", { status_id: "s1" }, expect.objectContaining({ ledger: false }));
+  });
+});

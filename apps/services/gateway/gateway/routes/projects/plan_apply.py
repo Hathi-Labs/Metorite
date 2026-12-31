@@ -153,7 +153,7 @@ NO_TYPE_TEXT = "This project has no milestone type. Contact support to restore i
 
 #: Why the undo left a row. The answer carries the code and the sentence.
 LEFT_TEXT = {
-    "changed": "Somebody changed it after the plan.",
+    "changed": "It changed after the plan.",
     "commented": "Somebody commented on it after the plan.",
     "linked": "Somebody linked other work to it after the plan.",
     "file_added": "Somebody added a file to it after the plan.",

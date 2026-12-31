@@ -280,7 +280,7 @@ describe("the Undo of a plan card", () => {
 
   // The join with EM-3. Mutation: a second fetch of the route in this file, or a second text → red.
   it("is the one client and the one text of the Projects screens", async () => {
-    const answer = { left: [{ id: TID, title: "Test it", reason: "changed", message: "Somebody changed it after the plan." }], hidden: 2 };
+    const answer = { left: [{ id: TID, title: "Test it", reason: "changed", message: "It changed after the plan." }], hidden: 2 };
     const client = vi.spyOn(projectsApi, "undoPlan").mockResolvedValue(answer as never);
     const heard: [ArchiveUndoState, string | undefined][] = [];
     try {
@@ -293,7 +293,7 @@ describe("the Undo of a plan card", () => {
     expect(heard).toEqual([["busy", undefined], ["partly", said]]);
     const lines = run([{ type: "undoOffered", requestId: RID, undo: PLAN }, { type: "undoState", key: RID, state: "partly", said }], approved).receipts.map(receiptText);
     expect(lines[0]).toBe(`${card.detail}. ${said}`);
-    expect(said).toContain("Test it: Somebody changed it after the plan.");
+    expect(said).toContain("Test it: It changed after the plan.");
   });
 
   // Mutation: undo with no drop of the cache → an open screen paints the old plan → red.
