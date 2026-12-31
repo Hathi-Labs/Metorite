@@ -103,12 +103,12 @@ async def _section(call: Any, user: Any, project: str | None, **more: Any) -> di
     return got.json()["sections"]["milestones"]
 
 
-def _seal(w: Any, project: str) -> None:
-    """Hide *project* from each member but ALICE."""
-    _exec(w, "INSERT INTO pm_project_grants (organization_id, project_id, subject, created_by, role)"
-             " VALUES (:o, :p, :e, :e, 'admin') ON CONFLICT DO NOTHING",
-          o=w.org_a, p=project, e=w.alice.email)
-    _exec(w, "UPDATE pm_projects SET sealed_at = now() WHERE id = CAST(:p AS uuid)", p=project)
+def _only_alice(w: Any, project: str) -> None:
+    """Hide *project* from each member but ALICE. A grant above it gives BOB
+    the parent, so only a personal node can hide a part of the subtree here.
+    (A sealed node hides it from ALICE too.)"""
+    _exec(w, "UPDATE pm_projects SET personal_owner = :e WHERE id = CAST(:p AS uuid)",
+          p=project, e=w.alice.email)
 
 
 @_DB_GATE
@@ -121,7 +121,9 @@ class TestTheReport:
             await _done(call, w, at.space, ids["Sign"], lease)
             _m, ids = await _make(call, w, at, "Design", _iso(-12), {
                 "Approve the plan": _iso(-13), "Secret audit": _iso(-200)})
-            await _patch(call, w.alice, ids["Approve the plan"], assignees=[w.bob.email])
+            put = await call(w.alice, "PUT", f"/tasks/{ids['Approve the plan']}/assignees",
+                             {"assignees": [w.bob.email]})
+            assert put.status_code == 200, put.text
             audit = ids["Secret audit"]
             fit, ids = await _make(call, w, at, "Fit out", _iso(10), {
                 "Install the counter": _iso(25), "Order the wood": _iso(12), "Paint": None})
@@ -139,7 +141,7 @@ class TestTheReport:
             # One task of a milestone that BOB sees is in a space that he cannot open.
             closed = await _place(call, w, closed=True)
             _put(w, audit, project_id=closed.id, root_project_id=closed.space)
-            _seal(w, dark)
+            _only_alice(w, dark)
 
             made = await call(w.alice, "POST", "/reports", {
                 "name": "Status", "project_id": at.id,
@@ -176,7 +178,7 @@ class TestTheReport:
             # What holds it up. The two tasks that BOB cannot see are a number.
             top = bob["holds_up"]["rows"][0]
             assert (top["title"], top["milestone"], top["owner"], top["note"], top["tone"]) == (
-                "Approve the plan", "Design", "Someone", "13 days late", "late")
+                "Approve the plan", "Design", "Bob", "13 days late", "late")
             assert [r["title"] for r in bob["holds_up"]["rows"]] == [
                 "Approve the plan", "Install the counter"]
             assert bob["holds_up"]["rows"][1]["tone"] == "after"
@@ -185,10 +187,10 @@ class TestTheReport:
 
             # What changed: one met, two moved, and the hidden one is a number.
             assert [(c["title"], c["text"]) for c in bob["changed"]["rows"]] == [
-                ("Lease signed", "Met"), ("Fit out", "Moved 10 days later"),
-                ("Opening", "Moved 7 days later")]
-            assert bob["changed"]["rows"][0]["detail"].endswith(", 5 days early.")
-            assert ". In 2 steps on " in bob["changed"]["rows"][1]["detail"]
+                ("Lease signed", "was met"), ("Fit out", "moved 10 days later"),
+                ("Opening", "moved 7 days later")]
+            assert bob["changed"]["rows"][0]["detail"].endswith(", 5 days early")
+            assert bob["changed"]["rows"][1]["detail"].startswith("In 2 steps on ")
             assert (bob["changed"]["hidden"], alice["changed"]["hidden"]) == (1, 0)
             assert len(alice["changed"]["rows"]) == 4
 

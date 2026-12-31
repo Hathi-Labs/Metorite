@@ -54,7 +54,8 @@ def _parts(section: dict[str, Any]) -> Iterable[tuple[str, list[str], list[list[
          _plain(r.get("note"))]
         for r in _rows(holds)], [_plain(x) for x in holds.get("lines") or []])
     yield ("What changed", ["Milestone", "Change", "Detail"], [
-        [_plain(r.get("title")), _plain(r.get("text")), _plain(r.get("detail"))]
+        [_plain(r.get("title")), _plain(r.get("text")),
+         ". ".join(_plain(r[k]) for k in ("span", "detail") if r.get(k))]
         for r in _rows(changed)], [_plain(x) for x in changed.get("lines") or []])
     said = [effort["line"]] if effort.get("line") else []
     yield ("Where the effort went", ["Milestone", "Finished tasks"], [

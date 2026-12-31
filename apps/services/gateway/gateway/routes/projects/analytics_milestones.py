@@ -270,12 +270,21 @@ def moves_of(rows: list[Any], zone: Any) -> tuple[date | None, list[Move], list[
     return first, every, recent
 
 
-def move_words(recent: list[Move], names: dict[str, str], today: date) -> tuple[str, str]:
-    """``("Moved 10 days later", "5 to 15 Jan. In 2 steps, on 6 and 21 Dec.")``
+def _days_words(days: list[date], today: date) -> str:
+    """"6 and 21 Dec", or "28 Nov and 6 Dec". *days* is in order."""
+    if len({(d.year, d.month) for d in days}) == 1:
+        return _and([*(str(d.day) for d in days[:-1]), day_words(days[-1], today)])
+    return _and([day_words(d, today) for d in days])
+
+
+def move_words(
+    recent: list[Move], names: dict[str, str], today: date,
+) -> tuple[str, str, str]:
+    """``("moved 10 days later", "In 2 steps, on 6 and 21 Dec", "5 to 15 Jan")``
     for the net move of the period. The caller sends one whose days differ."""
     old, new = recent[0].old, recent[-1].new
     days = (new - old).days
-    text_ = f"Moved {_s(abs(days), 'day')} {'later' if days > 0 else 'earlier'}"
+    text_ = f"moved {_s(abs(days), 'day')} {'later' if days > 0 else 'earlier'}"
     who = {m.by for m in recent}
     name = names.get(next(iter(who)).lower()) if len(who) == 1 else None
     by = f", by {name}" if name else ""
@@ -285,10 +294,10 @@ def move_words(recent: list[Move], names: dict[str, str], today: date) -> tuple[
     elif len(on) == 1:
         how = f"In {len(recent)} steps on {day_words(on[0], today)}{by}"
     elif len(on) <= 3:
-        how = f"In {len(recent)} steps, on {_and([day_words(d, today) for d in on])}{by}"
+        how = f"In {len(recent)} steps, on {_days_words(on, today)}{by}"
     else:
         how = f"In {len(recent)} steps, the last on {day_words(on[-1], today)}{by}"
-    return text_, f"{span_words(old, new, today)}. {how}."
+    return text_, how, span_words(old, new, today)
 
 
 # ── The reads ───────────────────────────────────────────────────────────────
@@ -492,13 +501,13 @@ def _plan_rows(facts: _Facts, seen: list[str], progress: dict[str, Any]) -> list
 
 
 def _met_words(on: date, due: date | None, today: date) -> str:
-    """"3 Dec, 1 day early." for a milestone that was closed on *on*."""
+    """"3 Dec, 1 day early" for a milestone that was closed on *on*."""
     if due is None:
-        return f"{day_words(on, today)}."
+        return day_words(on, today)
     gap = (on - due).days
     how = "on the day" if not gap else (
         f"{_s(abs(gap), 'day')} {'late' if gap > 0 else 'early'}")
-    return f"{day_words(on, today)}, {how}."
+    return f"{day_words(on, today)}, {how}"
 
 
 async def _changed(db: Any, facts: _Facts, period: tuple[date, date]) -> dict[str, Any]:
@@ -523,11 +532,12 @@ async def _changed(db: Any, facts: _Facts, period: tuple[date, date]) -> dict[st
         base = {"milestone_id": i, "title": row.title}
         if closed:
             on = rollup._day_of(facts.zone, row.completed_at)
-            met.append({**base, "kind": "met", "text": "Met",
+            met.append({**base, "kind": "met", "text": "was met", "span": None,
                         "detail": _met_words(on, facts.days[i], facts.today)})
         if facts.net(i):
-            words, detail = move_words(recent, names, facts.today)
-            moved.append({**base, "kind": "moved", "text": words, "detail": detail})
+            words, detail, span = move_words(recent, names, facts.today)
+            moved.append({**base, "kind": "moved", "text": words, "detail": detail,
+                          "span": span})
     rows = met + moved
     lines = _more(MAX_NAMED, len(rows), "change")
     if hidden:

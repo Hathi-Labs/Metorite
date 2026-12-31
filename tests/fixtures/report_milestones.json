@@ -27,8 +27,8 @@
       },
       "changed": {
         "rows": [
-          {"milestone_id": "a0000000-0000-4000-8000-000000000001", "title": "Lease signed", "kind": "met", "text": "Met", "detail": "14 Dec, 10 days late."},
-          {"milestone_id": "a0000000-0000-4000-8000-000000000003", "title": "Carpentry <complete>", "kind": "moved", "text": "Moved 10 days later", "detail": "5 to 15 Jan 2027. In 2 steps, on 14 and 16 Dec."}
+          {"milestone_id": "a0000000-0000-4000-8000-000000000001", "title": "Lease signed", "kind": "met", "text": "was met", "span": null, "detail": "14 Dec, 10 days late"},
+          {"milestone_id": "a0000000-0000-4000-8000-000000000003", "title": "Carpentry <complete>", "kind": "moved", "text": "moved 10 days later", "span": "5 to 15 Jan 2027", "detail": "In 2 steps, on 14 and 16 Dec"}
         ],
         "hidden": 0, "lines": []
       },

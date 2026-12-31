@@ -166,19 +166,20 @@ def test_a_value_that_is_no_date_is_no_move(bad: Any) -> None:
 def test_the_words_of_a_move() -> None:
     names = {"asha@x.test": "Asha Rao"}
 
-    def said(*moves: tuple[int, int, int], by: str = "asha@x.test") -> tuple[str, str]:
+    def said(*moves: tuple[int, int, int], by: str = "asha@x.test") -> tuple[str, str, str]:
         return am.move_words(
             [am.Move(_d(12, on), by, _d(1, old, 2027), _d(1, new, 2027))
              for on, old, new in moves], names, TODAY)
 
     assert said((16, 5, 15)) == (
-        "Moved 10 days later", "5 to 15 Jan 2027. 16 Dec, by Asha Rao.")
-    assert said((16, 5, 15), by="gone@x.test") == ("Moved 10 days later", "5 to 15 Jan 2027. 16 Dec.")
+        "moved 10 days later", "16 Dec, by Asha Rao", "5 to 15 Jan 2027")
+    assert said((16, 5, 15), by="gone@x.test")[1] == "16 Dec"
     assert said((14, 15, 16), (16, 16, 14)) == (
-        "Moved 1 day earlier", "15 to 14 Jan 2027. In 2 steps, on 14 Dec and 16 Dec, by Asha Rao.")
-    assert said((16, 5, 6), (16, 6, 8))[1] == "5 to 8 Jan 2027. In 2 steps on 16 Dec, by Asha Rao."
+        "moved 1 day earlier", "In 2 steps, on 14 and 16 Dec, by Asha Rao", "15 to 14 Jan 2027")
+    assert said((16, 5, 6), (16, 6, 8))[1] == "In 2 steps on 16 Dec, by Asha Rao"
     assert said(*[(d, d, d + 1) for d in range(10, 15)])[1] == (
-        "10 to 15 Jan 2027. In 5 steps, the last on 14 Dec, by Asha Rao.")
+        "In 5 steps, the last on 14 Dec, by Asha Rao")
+    assert am._days_words([_d(11, 28), _d(12, 6)], TODAY) == "28 Nov and 6 Dec"
 
 
 # ── The flag and the fallback ───────────────────────────────────────────────
