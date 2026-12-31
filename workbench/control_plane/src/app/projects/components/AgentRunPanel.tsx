@@ -122,6 +122,8 @@ import { hostSourceWord } from "../lib/agentPlace";
 import { type VerifiedBy, keepVerifiedBy, verifiedByOf, verifiedByText } from "../lib/runRole";
 import { hasOpenRunOf } from "../lib/askAgent";
 import {
+  type BlockPlace,
+  awayStart,
   blockRunOf,
   blockState,
   machineNameOf,
@@ -143,7 +145,8 @@ import { AgentBlockFrame } from "./AgentBlockFrame";
 import { AgentBlockHead } from "./AgentBlockHead";
 import { AgentFinished } from "./AgentFinished";
 import { AgentReplyBox } from "./AgentReplyBox";
-import { AgentStarting, useStartFrom, useStartingClock } from "./AgentStarting";
+import { leftText } from "../lib/agentPlaces";
+import { AgentStarting, useReread, useStartFrom, useStartingClock } from "./AgentStarting";
 import { SilentAgentView, useSilentAgent } from "./SilentAgent";
 import { StoppedAgentsView, useStoppedAgents } from "./StoppedAgents";
 import { useAgentPlaces } from "./useAgentPlaces";
@@ -167,6 +170,8 @@ export { AGENT_SUBMIT_HINT };
 const STOPPABLE = new Set(["created", "in_progress", "awaiting"]);
 /** The statuses that take a member's reply. */
 const REPLYABLE = new Set(["in_progress", "awaiting", "completed", "stale"]);
+
+const nothing = (): void => undefined;
 
 /** The host of an `https` link, or null for any other link. */
 function httpsHost(link?: string | null): string | null {
@@ -258,6 +263,15 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   const [seed, setSeed] = useState<{ text: string; picking: boolean; n: number } | null>(null);
   /** Failed sends of the question card's own answer. A bump gives the card a new exit gate. */
   const [retryToken, setRetryToken] = useState(0);
+  /** FORGE-READY (§21.7): "Start on <machine>" runs, and the machine that the next Ask line starts on. */
+  const [moving, setMoving] = useState(false);
+  const moveTo = useRef<string | null>(null);
+  const takeStart = useCallback(() => {
+    const id = moveTo.current;
+    moveTo.current = null;
+    setMoving(false);
+    return id;
+  }, []);
   /** SW-24. The newest handoff note of a task that has no open run. */
   const [idleNote, setIdleNote] = useState<AgentActivity | null>(null);
   /** CLD-3b: the member took the prompt to claude.ai, and no session claimed the task yet. */
@@ -301,6 +315,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     setPendingAnswer(null);
     setOtherOpenMine(false);
     setSeed(null);
+    setMoving(false);
+    moveTo.current = null;
     setEarlier(0);
     setIdleNote(null);
     setHandedOffFor(null);
@@ -400,7 +416,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
 
   // FORGE-W5. The places of the member, and the clock of the 90 seconds. Both
   // are hooks, so they stay above each early return.
-  const placesState = useAgentPlaces(enabled === true);
+  const placesState = useAgentPlaces(enabled === true, task.id);
+  /** FORGE-READY (§21.6). Null while the mode is off, and then the block is as before. */
+  const { ready } = placesState;
   // FORGE-10b: the member's own agent on an own machine can stop before it
   // finished, and the run still reads open. With the flag off, the block asks
   // nothing. A question or a stop keeps the run, so only a run at work can be one.
@@ -438,6 +456,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     runId: maySilent ? run.id : null,
     projectId: task.project_id,
     places: placesState.places,
+    ready,
     actAt: run?.last_agent_activity_at,
     onStarted: showNewRun,
     onReread: placesState.reload,
@@ -453,8 +472,19 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   useRunReport(task.id, lost, onRunStopped);
   useRunReport(task.id, silent !== null, onRunSilent);
   const startPlace = placesState.places?.find((p) => p.id === run?.connection_id) ?? null;
+  // FORGE-READY (§21.7): the machine of a start can go away after the press. So
+  // the card reads the machines each minute while a start waits, and also while
+  // no machine can take one. A start that an agent claimed is no start any more.
+  const wentAway = run?.status === "created" ? awayStart(run.connection_id, placesState.leftOf(run.connection_id), ready) : null;
+  // With another open session of the member here, the server refuses a new start.
+  const away = wentAway && otherOpenMine ? { ...wentAway, other: null } : wentAway;
+  const idle = run === null || !isOpenRun(run);
+  useReread(ready !== null && (run?.status === "created" || (idle && placesState.picker?.length === 0)), placesState.reload);
   const startFrom = useStartFrom(
-    run?.status === "created" ? run.id : null, run?.created_at, machineWaits(startPlace, task.project_id), placesState.reload,
+    run?.status === "created" ? run.id : null,
+    run?.created_at,
+    ready ? away !== null : machineWaits(startPlace, task.project_id),
+    ready ? nothing : placesState.reload,
   );
   const startingNow = useStartingClock(run?.status === "created", startFrom);
   /** The session that the member sent away with Try again, Change or Ask again. */
@@ -501,6 +531,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
 
   function started(result: AgentStartResult) {
     setSeed(null);
+    moveTo.current = null;
     setDismissed(null);
     setActivities([]);
     setOptimistic(null);
@@ -552,6 +583,9 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
             initialText={seed?.text}
             startOpen={Boolean(seed)}
             startPicking={seed?.picking}
+            ready={ready}
+            onRefused={placesState.reload}
+            takeStart={takeStart}
           />
         )
       ) : canAsk && placesState.failed ? (
@@ -865,6 +899,40 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     if (await giveUpStart()) setSeed({ text, picking, n: (seed?.n ?? 0) + 1 });
   }
 
+  /**
+   * FORGE-READY (§21.7). One press: read the list again, give up the start that
+   * waits, and start the same words on the machine of the button. The Ask line
+   * makes that start, because it is the one door of this panel (UX-1). So a
+   * refusal there shows with the words in the box. Nothing ends when the list or
+   * the words cannot be read, or when that machine is not ready any more.
+   */
+  async function startElsewhere(other: BlockPlace) {
+    setMoving(true);
+    setError(null);
+    const stay = (why: string | null) => {
+      setMoving(false);
+      setError(why);
+    };
+    let text: string;
+    let failed: string = BLOCK_COPY.listFailed;
+    try {
+      const now = await placesState.reread();
+      if (runRef.current?.id !== shownRunId) return;
+      if (!now.ready?.places.some((p) => p.id === other.id)) {
+        const left = now.leftOf(other.id);
+        return stay(left && leftText(left));
+      }
+      failed = BLOCK_COPY.wordsFailed;
+      text = await wordsToSend(activities.length ? activities : await allOf(shownRunId), allOf);
+    } catch {
+      return stay(failed);
+    }
+    if (runRef.current?.id !== shownRunId) return;
+    if (!(await giveUpStart())) return setMoving(false);
+    moveTo.current = other.id;
+    setSeed({ text, picking: false, n: (seed?.n ?? 0) + 1 });
+  }
+
   /** No agent is there to read a message, or nobody knows if one is. */
   const quiet = lost || silent !== null;
   const blk = blockState(live, cardOpen);
@@ -1049,7 +1117,10 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
           view={startingView({ created_at: startFrom }, place, machine ?? who, startingNow, task.project_id)}
           busy={busy}
           canEnd={canRelease}
-          canChange={(placesState.places?.length ?? 0) > 1}
+          canChange={ready ? ready.places.some((p) => p.id !== live.connection_id) : (placesState.places?.length ?? 0) > 1}
+          away={away}
+          moving={moving}
+          onStartOn={() => away?.other && void startElsewhere(away.other)}
           onCancel={() => void giveUpStart()}
           onTryAgain={() => void startOver(false)}
           onChange={() => void startOver(true)}

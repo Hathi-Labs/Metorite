@@ -12,13 +12,13 @@
  * from the run, and the rest of the file holds the facts of each.
  */
 
-import { CLAUDE_CLOUD, type AgentConnection, type CloudPlaceRow } from "@/app/integrations/lib/agents";
+import { CLAUDE_CLOUD, type AgentConnection, type CloudPlaceRow, type PlaceLeft } from "@/app/integrations/lib/agents";
 import { type PlaceFacts, STEP_WORDS, placeStepLeft } from "@/app/integrations/lib/runAgents";
 import { prChipTone, type PrChipTone } from "@/lib/statusAccent";
 
 import type { AgentActivity, AgentResultFile, AgentResultLink, AgentResults, AgentRun, AgentStartBody } from "./agentRuns";
 import { answerWords, handedFrom, isOpenRun, isServerPrompt } from "./agentRuns";
-import { offeredPlaces, placeOf } from "./agentPlaces";
+import { type NotReadyPlace, offeredPlaces, pickableRows, placeOf } from "./agentPlaces";
 import { MAX_INSTRUCTION, askableConnections, cleanInstruction } from "./askAgent";
 import { BLOCK_COPY } from "./agentBlockCopy";
 import { placeText } from "./agentPlace";
@@ -68,7 +68,8 @@ export function placesOf(rows: readonly AgentConnection[] | null | undefined): B
       id: row.id,
       name: view.name,
       detail: view.detail,
-      starts: row.place ? startsOf(row.place.starts) : "when_open",
+      // A ready place starts now, by the one rule of the server (FORGE-READY).
+      starts: row.place?.ready ? "now" : row.place ? startsOf(row.place.starts) : "when_open",
       startsText: view.startsText ?? "",
       order: index,
       group: row.place?.group,
@@ -118,8 +119,15 @@ export function pickKey(place: PickPlace): string {
   return isCloudPlace(place) ? `cloud:${place.cloudPlaceId}` : place.id;
 }
 
+/** The computers of the ready mode (FORGE-READY, §21.6): those to pick, and the known ones that are not ready. */
+export interface ReadyPlaces {
+  places: BlockPlace[];
+  notReady: NotReadyPlace[];
+}
+
 /**
- * The rows of the picker (§19.2). `cloud` is `undefined` while the server sends
+ * The rows of the picker (§19.2). In the ready mode it holds the ready places
+ * and the Claude cloud places, and nothing else (`pickableRows`). `cloud` is `undefined` while the server sends
  * no `cloud_places` key, and then this is `placesOf` and nothing more.
  *
  * With a Claude cloud place, a connection of the kind `claude_cloud` stays out:
@@ -131,9 +139,10 @@ export function pickerPlaces(
   cloud: readonly CloudPlaceRow[] | undefined,
 ): PickPlace[] {
   const claude = (cloud ?? []).filter((row) => row.kind === CLAUDE_CLOUD);
-  if (claude.length === 0) return placesOf(rows);
+  const may = pickableRows(rows ?? []);
+  if (claude.length === 0) return placesOf(may);
   return [
-    ...placesOf((rows ?? []).filter((row) => row.place?.kind !== CLAUDE_CLOUD)),
+    ...placesOf(may.filter((row) => row.place?.kind !== CLAUDE_CLOUD)),
     ...claude.map(
       (row): CloudPlace => ({
         cloudPlaceId: row.cloud_place_id,
@@ -377,6 +386,27 @@ export function startingView(
   if (age >= (offline || step ? OFFLINE_LIMIT_MS : STARTING_LIMIT_MS)) return { kind: "stalled", name };
   if (step) return { kind: "step", name, step, late: age >= STARTING_LIMIT_MS };
   return { kind: offline ? "offline" : "starting", name };
+}
+
+/** A start whose machine cannot take it any more (§21.7): why, and the first other ready place. */
+export interface AwayStart {
+  left: PlaceLeft;
+  other: BlockPlace | null;
+}
+
+/**
+ * The codes that say nothing about a start that waits. `room`: the machine can
+ * be full BECAUSE it runs this very agent, which did not claim the run yet. A
+ * press would then stop it. `not_checked`: the server could not read the machine.
+ */
+const NO_NEWS: ReadonlySet<string> = new Set(["room", "not_checked"]);
+
+/** FORGE-READY (§21.7). `left` is of the machine of the start. Null: the start goes on as before. */
+export function awayStart(
+  connectionId: string | null | undefined, left: PlaceLeft | null, ready: ReadyPlaces | null,
+): AwayStart | null {
+  if (!ready || !left || NO_NEWS.has(left.code)) return null;
+  return { left, other: ready.places.find((p) => p.id !== connectionId) ?? null };
 }
 
 /** How many sessions back `wordsToSend` looks. Each restart adds one. */

@@ -43,6 +43,10 @@ export const BLOCK_COPY = {
   failed: "The agent could not start. Try again.",
   listFailed: "Could not load your machines. Try again.",
 
+  // Task 7330. The reason and the next step of each computer are the server's words.
+  notReady: (n: number) => (n === 1 ? "1 computer is not ready" : `${n} computers are not ready`),
+  noneReady: "No computer can take this now",
+
   // Starting
   startingOn: (name: string) => `Starting on ${name}`,
   cancel: "Cancel",

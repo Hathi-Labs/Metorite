@@ -27,12 +27,18 @@
  * **Claude cloud (CLD-3b, §19.4).** Only the short dialog offers it. Start then
  * copies a prompt, opens claude.ai and starts no run here. Two or more tasks,
  * and the long dialog, never offer it.
+ *
+ * **Ready places (FORGE-READY, `metorite_forge.md` §21.6).** The read names the
+ * tasks of the ask. While the server sends `ready`, the list holds only places
+ * that take a start now, and one folded line holds the other computers. With no
+ * place at all, the dialog says why, and it has no Start. A refusal reads the
+ * list again and keeps the words.
  */
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
-import { listMyAgents, type AgentConnection, type CloudPlaceRow } from "@/app/integrations/lib/agents";
+import { listMyAgents, type AgentConnection, type CloudPlaceRow, type MyAgents } from "@/app/integrations/lib/agents";
 import { useAccess } from "@/components/AccessProvider";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
@@ -40,12 +46,12 @@ import { Textarea } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
 import SelectButton from "@/components/ui/SelectButton";
 
-import { ProjectsApiError, agentRunsApi } from "../lib/api";
+import { agentRunsApi } from "../lib/api";
 import type { AgentStartResult } from "../lib/agentRuns";
 import { isCloudPlace, pickerPlaces, waitsForMember } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { type Handoff, cloudPrompt, handOff } from "../lib/cloudHandoff";
-import { placeLine, placeOf } from "../lib/agentPlaces";
+import { leftText, notReadyPlaces, pickableRows, placeLine, placeOf, readyMode } from "../lib/agentPlaces";
 import {
   ASK_COPY,
   type AskOutcome,
@@ -56,6 +62,9 @@ import {
   askableConnections,
   bulkDescription,
   bulkLimitText,
+  bulkStarts,
+  failureOf,
+  notReadyOf,
   outcomeLine,
   startFailure,
   startMany,
@@ -67,7 +76,9 @@ import {
   isQuickAsk,
   keepPlaceOf,
   keepQuickStart,
+  keepReady,
   knownQuickStart,
+  knownReady,
   lastPlaceOf,
   opensShort,
   quickPlace,
@@ -75,7 +86,9 @@ import {
 } from "../lib/quickAsk";
 import { CloudHandoff } from "./CloudHandoff";
 import { StartNote } from "./AgentWhere";
+import { NoneReady, NotReadyFold } from "./NotReadyPlaces";
 import { QuickAskFields } from "./QuickAskFields";
+import { forgetPlaces } from "./useAgentPlaces";
 
 interface Props {
   open: boolean;
@@ -97,8 +110,12 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
   const overLimit = targets.length > MAX_BULK_ASK;
   /** The result of each task after a bulk Send. */
   const [outcomes, setOutcomes] = useState<AskOutcome[] | null>(null);
-  /** `null` while the list loads. */
-  const [rows, setRows] = useState<AgentConnection[] | null>(null);
+  /** The connections, or `null` while the list loads. */
+  const [found, setRows] = useState<AgentConnection[] | null>(null);
+  /** The ones that a member may pick. In the ready mode, only the ready ones. */
+  const rows = found && pickableRows(found);
+  /** A press was refused in this open dialog, so the typed words stay on the screen. */
+  const [refused, setRefused] = useState(false);
   const [listFailed, setListFailed] = useState(false);
   /** CLD-3b: the cloud places, or `undefined` while the server sends no such key. */
   const [cloud, setCloud] = useState<CloudPlaceRow[] | undefined>(undefined);
@@ -148,10 +165,12 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
     setNotice(null);
     setOutcomes(null);
     setHandoff(null);
-    void listMyAgents()
+    setRefused(false);
+    void listMyAgents({ taskIds: taskIds.split(",").filter(Boolean) })
       .then(async (found) => {
         const on = found?.quickStart === true;
         keepQuickStart(on);
+        keepReady(readyMode(found?.connections));
         const short = await opensShort({
           quickStart: on,
           taskIds: taskIds.split(","),
@@ -159,13 +178,8 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
           list: (id) => agentRunsApi.list(id, true),
         });
         if (!live) return;
-        const usable = askableConnections(found?.connections);
         setQuickStart(short);
-        setRows(usable);
-        setCloud(found?.cloudPlaces);
-        setConnectionId((current) =>
-          usable.some((row) => row.id === current) ? current : (usable[0]?.id ?? ""),
-        );
+        show(found);
       })
       .catch(() => {
         if (live) {
@@ -178,6 +192,26 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
       live = false;
     };
   }, [open, taskIds]);
+
+  function show(list: MyAgents | null) {
+    const usable = askableConnections(list?.connections);
+    const may = pickableRows(usable);
+    setRows(usable);
+    setCloud(list?.cloudPlaces);
+    setConnectionId((current) => (may.some((row) => row.id === current) ? current : (may[0]?.id ?? "")));
+  }
+
+  /** FORGE-READY (§21.7). A refusal of the place: the list is old, on this dialog and on each card. */
+  async function readAgain() {
+    forgetPlaces();
+    setRefused(true);
+    try {
+      const list = await listMyAgents({ taskIds: taskIds.split(",").filter(Boolean) });
+      if (shown.current) show(list);
+    } catch {
+      // The dialog keeps its list. The words of the refusal are on the screen.
+    }
+  }
 
   const payload = startPayload(connectionId, text);
   const quick = isQuickAsk(quickStart, targets.length);
@@ -224,6 +258,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
         return;
       }
       if (!done.ok) {
+        if (done.notReady) void readAgain();
         // The dialog keeps the text and the button, for a retry with the same key.
         setError(done.error);
         return;
@@ -244,6 +279,8 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
         const done = await startMany(tasks, connectionId, text, agentRunsApi.start);
         setOutcomes(done);
         if (done.every((o) => o.ok)) setText("");
+        // FORGE-READY: a refusal can say that a place is not ready any more.
+        else if (readyOn) forgetPlaces();
         onFinished?.(done);
       } finally {
         setBusy(false);
@@ -255,15 +292,23 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
       setText("");
       onStarted?.(result);
     } catch (err) {
-      const status = err instanceof ProjectsApiError ? err.status : undefined;
-      setError(startFailure(status, err instanceof Error ? err.message : undefined));
+      if (notReadyOf(err)) void readAgain();
+      setError(startFailure(...failureOf(err)));
     } finally {
       setBusy(false);
     }
   }
 
   const loading = rows === null;
-  const none = !loading && rows.length === 0 && places.length === 0;
+  /** FORGE-READY: the ready mode, and its known computers that take no start now. */
+  const readyOn = loading ? knownReady() : readyMode(found);
+  const notReady = notReadyPlaces(found);
+  const empty = !loading && rows.length === 0 && places.length === 0;
+  const stuck = empty && notReady.length > 0;
+  const none = empty && !stuck;
+  /** In the ready mode a press starts an agent, so no line says that the request waits. */
+  const startsNow: { description?: string } =
+    readyOn && !quick ? { description: targets.length > 1 && !stuck && !none ? bulkStarts(targets.length) : undefined } : {};
 
   return (
     <Modal
@@ -273,6 +318,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
       icon="Bot"
       size="md"
       description={quick ? undefined : tasks ? bulkDescription(targets.length) : ASK_COPY.description}
+      {...startsNow}
     >
       <div className="space-y-3 p-3 text-xs" data-ask-agent-dialog="">
         {handoff ? (
@@ -293,6 +339,20 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
               </Link>
             </p>
           </div>
+        ) : stuck ? (
+          <>
+            <NoneReady places={notReady} />
+            {refused ? (
+              <Textarea
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                aria-label={BLOCK_COPY.boxLabel}
+                rows={3}
+                inputSize="sm"
+                maxLength={MAX_INSTRUCTION}
+              />
+            ) : null}
+          </>
         ) : place ? (
           outcomes ? null : (
             <QuickAskFields
@@ -304,6 +364,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
               onPicking={setPicking}
               onPick={setPicked}
               addPlace={cloud !== undefined}
+              notReady={notReady}
               busy={busy}
             />
           )
@@ -322,6 +383,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
                 widthClass="max-w-full"
                 disabled={busy}
               />
+              <NotReadyFold places={notReady} />
             </div>
             <label className="block space-y-1">
               <span className="text-muted-foreground">{ASK_COPY.instructionLabel}</span>
@@ -357,7 +419,8 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
           </p>
         ) : null}
 
-        {error ? (
+        {/* With no place left, the list above can hold the same sentence. */}
+        {error && !(stuck && notReady.some((p) => leftText(p) === error)) ? (
           <p
             role="alert"
             className="rounded border border-destructive/40 bg-destructive/10 p-2 text-destructive"
@@ -403,7 +466,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
           <Button variant="ghost" size="sm" onClick={onClose} disabled={busy}>
             {outcomes || handoff ? ASK_COPY.done : "Cancel"}
           </Button>
-          {none || listFailed || outcomes || handoff ? null : (
+          {none || stuck || listFailed || outcomes || handoff ? null : (
             <Button
               size="sm"
               icon={quick && !waits ? "Play" : "Send"}

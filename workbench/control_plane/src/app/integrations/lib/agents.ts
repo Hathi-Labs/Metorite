@@ -185,6 +185,17 @@ export interface AgentPlace {
   projects?: string[];
   /** FORGE-8f: on an own machine with a Foreman, why no agent can start there. Absent when one can. */
   agent_left?: string;
+  /** FORGE-READY (§21.6): can an agent start here now? Absent while `FORGE_READY_ORGS` is off. */
+  ready?: boolean;
+  /** Only when `ready` is false: why not. The words are the server's (§21.2). */
+  left?: PlaceLeft;
+}
+
+/** Why no agent can start at a place now, and the next step (`agent_place_ready.words`). */
+export interface PlaceLeft {
+  code: string;
+  text: string;
+  step: string | null;
 }
 
 /**
@@ -330,9 +341,36 @@ async function readList(res: Response): Promise<AgentConnection[] | null> {
   return (await readBody(res))?.connections ?? null;
 }
 
-/** The member's own agents and the Change access flag. `null` when agent connections are off. */
-export async function listMyAgents(): Promise<MyAgents | null> {
-  return readBody(await fetch("/api/agent-access/connections", { cache: "no-store" }));
+/**
+ * FORGE-READY (§21.6). The work that a start is for: some tasks, or the project
+ * of a task that does not exist yet. A place is ready for each of them.
+ */
+export interface PlaceScope {
+  taskIds?: readonly string[];
+  projectId?: string;
+}
+
+/** The most tasks of one read: the cap of a bulk ask. The gateway refuses more. */
+export const MAX_SCOPE_TASKS = 20;
+
+/** The query of a read for *scope*, or "" with none. It is the key of a kept answer too. */
+export function placeScopeQuery(scope?: PlaceScope): string {
+  const tasks = (scope?.taskIds ?? []).slice(0, MAX_SCOPE_TASKS).map((id) => ["task_id", id]);
+  const parts = tasks.length ? tasks : scope?.projectId ? [["project_id", scope.projectId]] : [];
+  return parts.length ? `?${new URLSearchParams(parts)}` : "";
+}
+
+/**
+ * The member's own agents and the Change access flag. `null` when agent connections are off.
+ *
+ * With a *scope*, a 404 can also mean that the member cannot see the task any
+ * more. That is no empty list, so it throws when the same read with no scope answers.
+ */
+export async function listMyAgents(scope?: PlaceScope): Promise<MyAgents | null> {
+  const query = placeScopeQuery(scope);
+  const found = await readBody(await fetch(`/api/agent-access/connections${query}`, { cache: "no-store" }));
+  if (found !== null || !query || (await listMyAgents()) === null) return found;
+  throw new AgentsError("The list did not load (404).", 404);
 }
 
 /** The member's own agents. `null` when agent connections are off. */

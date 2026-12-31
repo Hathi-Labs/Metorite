@@ -1,0 +1,586 @@
+/**
+ * FORGE-READY, READY-1c (task 7330, `metorite_forge.md` §21.6 and §21.7): the
+ * picker, the "Ask an agent" dialog and the card after the press. Y10 and Y11.
+ *
+ * The REAL `AgentRunPanel` and `AskAgentDialog` run on the small DOM of
+ * `miniDom.ts`, with a `fetch` that answers as the gateway does. Each test
+ * presses the real buttons. The words of a reason are the server's, so the
+ * tests give words that no file of the app holds.
+ *
+ * Mutations, each one red here (run on 2026-12-31):
+ * - `pickableRows` gives each row: "offers the ready place only";
+ * - `readyMode` is true with no `ready` key: the group "the flag off";
+ * - a row under the fold is a button: "no row there is a button";
+ * - an answer shows for another task: "never shows for another";
+ * - the Ask line drops `onRefused`: "reads the list again";
+ * - `failureOf` drops the step: "shows the sentence and the step";
+ * - `room` counts in `awayStart`: "a machine that is only full";
+ * - the move does not read the list first, or goes on after a release that
+ *   failed: "ends nothing when", and "only while no agent took it".
+ */
+import { miniDocument, type MiniElement } from "@/lib/testing/miniDom";
+
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, describe, it, vi } from "vitest";
+
+vi.mock("@/components/AccessProvider", () => ({
+  useAccess: () => ({ access: { email: "ana@x.test", capabilities: [], organization: { id: "o" } } }),
+}));
+vi.mock("@/hooks/usePhone", () => ({ usePhone: () => false }));
+vi.mock("next/link", () => ({
+  default: ({ href, children }: { href: string; children?: unknown }) => createElement("a", { href }, children as never),
+}));
+vi.mock("@/components/ui/ConfirmDialog", () => ({ default: () => null }));
+// The chrome of the dialog needs a browser. Its content is the real one.
+vi.mock("@/components/ui/Modal", () => ({
+  default: (p: { open: boolean; description?: string; children?: unknown }) =>
+    p.open ? createElement("div", { "data-modal": "" }, p.description ?? null, p.children as never) : null,
+}));
+vi.mock("@/components/ui/SelectButton", () => ({
+  default: (p: { value: string; onChange: (v: string) => void; options: { value: string; label: string }[] }) =>
+    createElement("div", { "data-select": p.value }, p.options.map((o) =>
+      createElement("button", { key: o.value, "data-option": o.value, onClick: () => p.onChange(o.value) }, o.label))),
+}));
+
+import { MAX_SCOPE_TASKS, placeScopeQuery } from "@/app/integrations/lib/agents";
+
+import { BLOCK_COPY } from "../lib/agentBlockCopy";
+import { MAX_BULK_ASK, bulkStarts } from "../lib/askAgent";
+import { AgentRunPanel } from "./AgentRunPanel";
+import { AskAgentDialog } from "./AskAgentDialog";
+import { forgetPlaces } from "./useAgentPlaces";
+
+type Row = Record<string, unknown>;
+const ME = "ana@x.test";
+const RUN = "run-1";
+const NEXT = "run-2";
+const task = (id = "task-1", project = "p-1") => ({ id, title: "Fix pump", task_number: 41, project_id: project, assignees: [] });
+
+const conn = (id: string, name: string, place: Row = {}): Row => ({
+  id, client_name: name, created_at: "2026-12-01T08:00:00Z", scopes: ["projects:read", "projects:write"],
+  place: { name, detail: "Server", starts: "now", starts_text: "Starts right away", offer: true, order: 0, projects: ["p-1"], ...place },
+});
+const ready = (id: string, name: string, order = 0): Row => conn(id, name, { ready: true, order });
+const notReady = (id: string, name: string, code: string, order = 5, place: Row = {}): Row =>
+  conn(id, name, {
+    ready: false, order, left: { code, text: `${name} says ${code}.`, step: `Do the ${code} step.` },
+    starts_text: `${name} says ${code}.`, ...place,
+  });
+const EDITOR = notReady("editor", "Claude Code on Ingenuity", "not_a_place", 9, { starts: "when_open" });
+const CLOUD = { cloud_place_id: "cp-1", name: "Claude cloud", detail: "Your Claude plan", kind: "claude_cloud", starts_text: "You press send" };
+
+const theRun = (over: Row = {}): Row => ({
+  id: RUN, task_id: "task-1", member_email: ME, status: "created", state: "queued", may_end: true,
+  client_via: "mcp:claude.ai:claude-code", client_name: "Claude Code", connection_id: "a", created_at: new Date().toISOString(), ...over,
+});
+
+const world = {
+  /** The connections, by the query of the read. `""` answers each other one. */
+  lists: {} as Record<string, Row[] | number>,
+  cloud: undefined as Row[] | undefined,
+  runs: [] as Row[],
+  next: {} as Row,
+  acts: [] as Row[],
+  /** The answer of a start: a run, or the refusals in their order. */
+  refusals: [] as Row[],
+  held: false,
+  /** A read of the places waits on this one. */
+  gate: null as Promise<void> | null,
+  /** The silent machine of the agent, and the refusals of "Start again". */
+  silent: [] as Row[],
+};
+const calls: { method: string; url: string; body: Row }[] = [];
+const urls = (part: string, method = "GET") => calls.filter((c) => c.method === method && c.url.includes(part));
+
+function answer(url: string, method: string, body: Row): Response {
+  const no = (status: number, detail: unknown = "No.") => Response.json({ detail }, { status });
+  if (url.includes("agent-access/connections")) {
+    const rows = world.lists[url.split("?")[1] ?? ""] ?? world.lists[""];
+    if (typeof rows === "number") return no(rows);
+    return Response.json({ connections: rows, quick_start: true, ...(world.cloud ? { cloud_places: world.cloud } : {}) });
+  }
+  if (method === "POST" && /tasks\/[^/]+\/agent-runs$/.test(url)) {
+    const refused = world.refusals.shift();
+    if (refused) return no(409, refused);
+    world.next = theRun({ id: NEXT, connection_id: body.connection_id });
+    world.runs = [world.next];
+    return Response.json({ run: world.next, created: true });
+  }
+  if (method === "POST" && url.endsWith("/release")) {
+    const run = world.runs[0];
+    if (world.held || run.status !== "created") return no(409, "An agent took this task.");
+    world.runs = [{ ...run, status: "released", state: "released" }];
+    return Response.json({ run: world.runs[0], released: true });
+  }
+  if (url.includes("/silent-jobs")) return Response.json({ jobs: world.silent });
+  if (url.endsWith("/restart-silent")) {
+    const refused = world.refusals.shift();
+    if (refused) return no(409, refused);
+    world.runs = [theRun({ id: NEXT, connection_id: body.connection_id })];
+    return Response.json({ run_id: NEXT });
+  }
+  if (url.includes("/lost-jobs")) return no(403);
+  if (/tasks\/[^/]+\/agent-runs$/.test(url)) return Response.json({ rows: world.runs });
+  if (url.includes("/agent-runs/")) return Response.json({ run: world.runs[0], activities: world.acts });
+  return no(404);
+}
+
+let root: Root;
+let box: MiniElement;
+/** The timers of each interval, so a test lets a minute go by. */
+let ticks: { fn: () => void; ms: number }[] = [];
+const store = new Map<string, string>();
+
+const settle = async () => {
+  for (let i = 0; i < 8; i += 1) await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+};
+const minute = async () => {
+  await act(async () => ticks.filter((t) => t.ms === 60_000).forEach((t) => t.fn()));
+  await settle();
+};
+const text = () => box.textContent;
+const all = (selector: string) => box.querySelectorAll(selector);
+const button = (label: string | RegExp) =>
+  all("button").find((b) => (typeof label === "string" ? b.textContent.trim() === label : label.test(b.textContent)));
+const press = async (el: MiniElement | undefined) => {
+  if (!el) throw new Error(`no button: ${text()}`);
+  await act(async () => el.press());
+  await settle();
+};
+const openPanel = async (of = task()) => {
+  await act(async () => root.render(createElement(AgentRunPanel, { task: of as never })));
+  await settle();
+};
+const openDialog = async (ids = ["task-1"], props: Row = {}) => {
+  const tasks = ids.map((id) => ({ id, title: `Title ${id}`, projectId: "p-1" }));
+  await act(async () => root.render(createElement(AskAgentDialog, { open: true, tasks, email: ME, onClose: () => undefined, ...props })));
+  await settle();
+};
+/** The text of the box. React writes the first value of a textarea as its `defaultValue`. */
+const typed = () => {
+  const area = all("textarea")[0] as (MiniElement & { defaultValue?: string }) | undefined;
+  return area ? area.value || area.defaultValue : null;
+};
+const type = (words: string) => act(async () => all("textarea")[0].enter(words));
+
+beforeEach(() => {
+  forgetPlaces();
+  calls.length = 0;
+  ticks = [];
+  store.clear();
+  Object.assign(world, { lists: { "": [] }, cloud: undefined, runs: [], next: {}, acts: [], refusals: [], held: false, silent: [], gate: null });
+  Object.assign(window, {
+    localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) },
+    setInterval: (fn: () => void, ms: number) => { const t = { fn, ms }; ticks.push(t); return t; },
+    clearInterval: (t: { fn: () => void; ms: number }) => { ticks = ticks.filter((one) => one !== t); },
+  });
+  vi.stubGlobal("requestAnimationFrame", (fn: () => void) => setTimeout(fn, 0));
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    const body = init?.body ? (JSON.parse(String(init.body)) as Row) : {};
+    calls.push({ method, url: String(url), body });
+    if (world.gate && String(url).includes("agent-access/connections")) await world.gate;
+    return answer(String(url), method, body);
+  });
+  box = miniDocument.createElement("div");
+  miniDocument.body.appendChild(box);
+  root = createRoot(box as unknown as Element);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  miniDocument.body.removeChild(box);
+  vi.unstubAllGlobals();
+});
+
+const TWO_NOT = [notReady("out", "studio-box", "signed_out", 2), notReady("off", "old-laptop", "offline", 3, { starts: "offline" })];
+
+describe("the picker of the task card (Y10)", () => {
+  it("offers the ready place only, and starts there", async () => {
+    world.lists[""] = [...TWO_NOT, ready("a", "metorite-home", 4), EDITOR];
+    await openPanel();
+    expect(button(/^Start$/)).toBeDefined();
+    expect(text()).toContain("metorite-home");
+    expect(button("Change")).toBeUndefined();
+    expect(text()).not.toMatch(/Ingenuity|Send request|Nothing starts by itself|Waits until/);
+    await press(button("Start"));
+    expect(urls("agent-runs", "POST").map((c) => c.body.connection_id)).toEqual(["a"]);
+  });
+
+  it("folds the others into one line, with the server's words, and no row there is a button", async () => {
+    world.lists[""] = [ready("a", "metorite-home"), ready("b", "aroh-dev-1", 1), ...TWO_NOT, EDITOR];
+    world.cloud = [CLOUD];
+    await openPanel();
+    // With two ready places the line waits for the list.
+    expect(text()).not.toContain("not ready");
+    await press(button("Change"));
+    const list = all("[data-agent-places]")[0].querySelectorAll("button").map((b) => b.textContent);
+    expect(list).toHaveLength(3);
+    expect(list.join()).toMatch(/metorite-home.*aroh-dev-1.*Claude cloud/);
+    const fold = button("2 computers are not ready")!;
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(text()).not.toContain("studio-box");
+    await press(fold);
+    for (const words of ["studio-box says signed_out.", "Do the signed_out step.", "old-laptop says offline.", "Do the offline step."]) {
+      expect(text()).toContain(words);
+    }
+    expect(all("[data-agent-not-ready]")[0].querySelectorAll("button, a")).toHaveLength(0);
+    expect(text()).not.toContain("Ingenuity");
+  });
+
+  it("says 1 computer, and leaves out a row that the server does not offer", async () => {
+    world.lists[""] = [ready("a", "metorite-home"), TWO_NOT[0], notReady("twin", "metorite-home", "offline", 8, { offer: false })];
+    await openPanel();
+    expect(button("1 computer is not ready")).toBeDefined();
+  });
+
+  it("with no ready place: the reason of each computer, no Start and no order", async () => {
+    world.lists[""] = [...TWO_NOT, EDITOR];
+    await openPanel();
+    expect(text()).toContain("No computer can take this now");
+    expect(text()).toContain("studio-box says signed_out.Do the signed_out step.");
+    expect(text()).toContain("old-laptop says offline.");
+    expect(all("button")).toHaveLength(0);
+    expect(text()).not.toMatch(/Ingenuity|Connect a machine/);
+    // A computer that comes back shows with no press.
+    world.lists[""] = [ready("off", "old-laptop"), TWO_NOT[0]];
+    await minute();
+    expect(button("Start")).toBeDefined();
+    expect(urls("agent-runs", "POST")).toEqual([]);
+  });
+
+  it("with an editor sign-in only, no computer is known: the link that connects one", async () => {
+    world.lists[""] = [EDITOR];
+    await openPanel();
+    expect(text()).toBe("Connect a machine");
+  });
+
+  it("counts the last choice of the member only when it is ready", async () => {
+    store.set(`metorite.agent-ask:${ME}:p-1`, "out");
+    world.lists[""] = [ready("a", "metorite-home"), ready("b", "aroh-dev-1", 1), TWO_NOT[0]];
+    await openPanel();
+    await press(button("Start"));
+    expect(urls("agent-runs", "POST")[0].body.connection_id).toBe("a");
+  });
+
+  it("asks for the task, and the answer of one task never shows for another", async () => {
+    world.lists = { "task_id=task-1": [ready("a", "metorite-home")], "task_id=task-2": [notReady("a", "metorite-home", "no_folder")] };
+    await openPanel();
+    expect(button("Start")).toBeDefined();
+    let answered = () => undefined as void;
+    world.gate = new Promise((done) => { answered = done; });
+    await openPanel(task("task-2", "p-2"));
+    // The read of the second task waits, so nobody can press, and no name shows.
+    expect(button("Start")!.disabled).toBe(true);
+    expect(text()).not.toContain("metorite-home");
+    answered();
+    await settle();
+    expect(text()).toContain("metorite-home says no_folder.");
+    expect(button("Start")).toBeUndefined();
+    // The kept answer of the first task still stands for that task.
+    await openPanel();
+    expect(button("Start")).toBeDefined();
+    expect(urls("connections").map((c) => c.url.split("?")[1])).toEqual(["task_id=task-1", "task_id=task-2"]);
+  });
+
+  it("a refusal shows the sentence and the step, reads the list again and keeps the words", async () => {
+    world.lists[""] = [ready("a", "metorite-home"), ready("b", "aroh-dev-1", 1)];
+    world.refusals = [{ error: "room", message: "metorite-home is packed.", step: "Come back later." }];
+    await openPanel();
+    await press(button(/Ask an agent to do/));
+    await type("Fix the seal");
+    world.lists[""] = [notReady("a", "metorite-home", "room"), ready("b", "aroh-dev-1", 1)];
+    await press(button("Start on metorite-home"));
+    expect(all('[role="alert"]')[0].textContent).toBe("metorite-home is packed. Come back later.");
+    expect(typed()).toBe("Fix the seal");
+    expect(urls("connections")).toHaveLength(2);
+    expect(button("Start on aroh-dev-1")).toBeDefined();
+    expect(button("1 computer is not ready")).toBeDefined();
+  });
+
+  it("a refusal that leaves no place keeps the words, and says the sentence one time", async () => {
+    world.lists[""] = [ready("a", "metorite-home")];
+    world.refusals = [{ error: "offline", message: "metorite-home says offline.", step: "Do the offline step." }];
+    await openPanel();
+    await press(button(/Ask an agent to do/));
+    await type("Fix the seal");
+    world.lists[""] = [notReady("a", "metorite-home", "offline")];
+    await press(button("Start on metorite-home"));
+    expect(typed()).toBe("Fix the seal");
+    expect(text().split("metorite-home says offline.")).toHaveLength(2);
+    expect(all("button")).toHaveLength(0);
+  });
+});
+
+describe("the card after the press (Y11)", () => {
+  const away = async (rows: Row[], over: Row = {}) => {
+    world.lists[""] = rows;
+    world.runs = [theRun(over)];
+    world.acts = [{ id: "a1", seq: 1, type: "prompt", content: { body: "Fix the seal" } }];
+    await openPanel();
+  };
+
+  it("offers the first other ready place, and one press starts the same words there", async () => {
+    await away([ready("a", "metorite-home"), ready("b", "aroh-dev-1", 1), ready("c", "third-box", 2)]);
+    expect(text()).toContain("Starting on metorite-home");
+    // The machine goes away while the card is open.
+    world.lists[""] = [notReady("a", "metorite-home", "offline"), ready("b", "aroh-dev-1", 1), ready("c", "third-box", 2)];
+    await minute();
+    expect(text()).toContain("metorite-home says offline.Do the offline step.");
+    expect(text()).not.toMatch(/Starting on|third-box/);
+    calls.length = 0;
+    await press(button("Start on aroh-dev-1"));
+    // In this order: the list again, the release, the start.
+    const acts = calls.filter((c) => c.method === "POST" || c.url.includes("connections")).map((c) => [c.method, c.url.split("/").at(-1)]);
+    expect(acts).toEqual([["GET", "connections?task_id=task-1"], ["POST", "release"], ["POST", "agent-runs"]]);
+    expect(urls("release", "POST")[0].body).toEqual({ expected_status: "created" });
+    const start = urls("tasks/task-1/agent-runs", "POST")[0].body;
+    expect(start).toMatchObject({ connection_id: "b", body: "Fix the seal", new_run: true });
+    expect(text()).toContain("Starting on aroh-dev-1");
+  });
+
+  it("with no other ready place, only Cancel", async () => {
+    await away([notReady("a", "metorite-home", "signed_out"), notReady("b", "aroh-dev-1", "room")]);
+    expect(text()).toContain("metorite-home says signed_out.");
+    expect(all("button").map((b) => b.textContent.trim())).toEqual(["Details", "Cancel"].filter((l) => button(l)));
+    expect(button("Cancel")).toBeDefined();
+    expect(button(/^Start|^Try|^Change/)).toBeUndefined();
+    await press(button("Cancel"));
+    expect(world.runs[0].status).toBe("released");
+    expect(text()).toContain("No computer can take this now");
+  });
+
+  it("a refusal of the second step shows the Ask line with the words, and starts nothing more", async () => {
+    await away([notReady("a", "metorite-home", "offline"), ready("b", "aroh-dev-1", 1), ready("c", "third-box", 2)]);
+    world.refusals = [{ error: "room", message: "aroh-dev-1 is packed.", step: "Come back later." }];
+    await press(button("Start on aroh-dev-1"));
+    expect(all('[data-agent-block="ask"]')).toHaveLength(1);
+    expect(typed()).toBe("Fix the seal");
+    expect(all('[role="alert"]')[0].textContent).toBe("aroh-dev-1 is packed. Come back later.");
+    expect(urls("tasks/task-1/agent-runs", "POST")).toHaveLength(1);
+    // One press is one start: a later Ask line does not press again.
+    await openPanel(task("task-2"));
+    await openPanel();
+    expect(urls("/agent-runs", "POST").filter((c) => c.url.includes("tasks/"))).toHaveLength(1);
+  });
+
+  it("ends the start only while no agent took it", async () => {
+    await away([notReady("a", "metorite-home", "offline"), ready("b", "aroh-dev-1", 1)]);
+    world.held = true;
+    await press(button("Start on aroh-dev-1"));
+    expect(urls("tasks/task-1/agent-runs", "POST")).toEqual([]);
+    expect(all('[role="alert"]')[0].textContent).toContain("An agent took this task.");
+    expect(world.runs[0].status).toBe("created");
+    // The member then ends it. The press that failed starts nothing later.
+    world.held = false;
+    await press(button("Cancel"));
+    expect(all('[data-agent-block="ask"]')).toHaveLength(1);
+    expect(urls("tasks/task-1/agent-runs", "POST")).toEqual([]);
+  });
+
+  it("ends nothing when the other place is not ready any more, or the list cannot be read", async () => {
+    await away([notReady("a", "metorite-home", "offline"), ready("b", "aroh-dev-1", 1), ready("c", "third-box", 2)]);
+    world.lists[""] = 500;
+    await press(button("Start on aroh-dev-1"));
+    expect(text()).toContain("Could not load your machines. Try again.");
+    world.lists[""] = [notReady("a", "metorite-home", "offline"), notReady("b", "aroh-dev-1", "room"), ready("c", "third-box", 2)];
+    await press(button("Start on aroh-dev-1"));
+    expect(text()).toContain("aroh-dev-1 says room.");
+    expect(button("Start on third-box")).toBeDefined();
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+  });
+
+  // The agent of this very start can fill the machine before it claims the run.
+  it.each(["room", "not_checked"])("a machine that is only full does not trigger it: %s", async (code) => {
+    await away([notReady("a", "metorite-home", code), ready("b", "aroh-dev-1", 1)]);
+    expect(text()).toContain("Starting on metorite-home");
+    expect(button(/Start on/)).toBeUndefined();
+  });
+
+  it("an agent at work never shows it", async () => {
+    await away([notReady("a", "metorite-home", "offline"), ready("b", "aroh-dev-1", 1)], { status: "in_progress", state: "working" });
+    expect(text()).toContain("works on it");
+    expect(button(/Start on/)).toBeUndefined();
+  });
+
+  it("a request on an old sign-in shows no words of a place that waits", async () => {
+    await away([EDITOR, ready("b", "aroh-dev-1", 1)], { connection_id: "editor" });
+    expect(text()).toContain("Claude Code on Ingenuity says not_a_place.");
+    expect(text()).not.toMatch(/Not started yet|Copy the prompt/);
+    expect(button("Start on aroh-dev-1")).toBeDefined();
+  });
+
+  it("a person who may not end the start gets no button", async () => {
+    await away([notReady("a", "metorite-home", "offline"), ready("b", "aroh-dev-1", 1)], { may_end: false });
+    expect(text()).toContain("metorite-home says offline.");
+    expect(button(/Start on|Cancel/)).toBeUndefined();
+  });
+});
+
+describe("Start again of a silent machine", () => {
+  const seen = new Date().toISOString();
+  beforeEach(() => {
+    world.runs = [theRun({ status: "in_progress", state: "answered" })];
+    world.silent = [{ run_id: RUN, task_id: "task-1", title: "Fix pump", task_number: 41, seat_connection_id: "a", last_seen_at: seen }];
+  });
+  const SILENT = notReady("a", "metorite-home", "offline", 6, { starts: "offline" });
+
+  it("lists the ready machines only, and not the silent one", async () => {
+    world.lists[""] = [SILENT, ready("b", "aroh-dev-1", 1), ready("c", "third-box", 2), TWO_NOT[0]];
+    await openPanel();
+    await press(button("Change"));
+    expect(all("[data-agent-places]")[0].querySelectorAll("button")).toHaveLength(2);
+    expect(button("2 computers are not ready")).toBeDefined();
+    world.lists[""] = [SILENT, notReady("b", "aroh-dev-1", "room", 1), ready("c", "third-box", 2)];
+    world.refusals = [{ error: "room", message: "aroh-dev-1 is packed.", step: "Come back later." }];
+    await press(button("Start again"));
+    expect(all("[data-silent-error]")[0].textContent).toBe("aroh-dev-1 is packed. Come back later.");
+    await press(button("Start again"));
+    expect(urls("restart-silent", "POST").map((c) => c.body.connection_id)).toEqual(["b", "c"]);
+  });
+
+  it("with no ready machine: the reasons, and no Start again", async () => {
+    world.lists[""] = [SILENT, TWO_NOT[0]];
+    await openPanel();
+    expect(text()).toContain("No computer can take this now");
+    expect(text()).toContain("metorite-home says offline.");
+    expect(button("Start again")).toBeUndefined();
+  });
+
+  it("with the flag off it still offers the silent machine", async () => {
+    world.lists[""] = [conn("a", "metorite-home", { starts: "offline" })];
+    await openPanel();
+    expect(button("Start again")).toBeDefined();
+    expect(text()).toContain("The agent starts when metorite-home comes back.");
+  });
+});
+
+describe("the Ask an agent dialog (Y10)", () => {
+  it("one task: the ready place, the folded line, and Start", async () => {
+    world.lists[""] = [ready("a", "metorite-home"), ...TWO_NOT, EDITOR];
+    await openDialog();
+    expect(button("2 computers are not ready")).toBeDefined();
+    expect(text()).not.toMatch(/Ingenuity|Send request/);
+    await press(button("Start"));
+    expect(urls("tasks/task-1/agent-runs", "POST")[0].body.connection_id).toBe("a");
+  });
+
+  it("with no ready place: no Start. With no known computer: the link", async () => {
+    world.lists[""] = [...TWO_NOT, EDITOR];
+    await openDialog();
+    expect(text()).toContain("No computer can take this now");
+    expect(all("button").map((b) => b.textContent)).toEqual(["Cancel"]);
+    await act(async () => root.render(null));
+    world.lists[""] = [EDITOR];
+    await openDialog();
+    expect(text()).toContain("Connect an agent");
+    expect(all("button").map((b) => b.textContent)).toEqual(["Cancel"]);
+  });
+
+  it("a refusal shows the step, reads the list again and keeps the words", async () => {
+    world.lists[""] = [ready("a", "metorite-home")];
+    world.refusals = [{ error: "offline", message: "metorite-home went dark.", step: "Turn it on." }];
+    await openDialog();
+    await type("Fix the seal");
+    world.lists[""] = [TWO_NOT[0]];
+    await press(button("Start"));
+    expect(all('[role="alert"]')[0].textContent).toBe("metorite-home went dark. Turn it on.");
+    expect(typed()).toBe("Fix the seal");
+    expect(text()).toContain("studio-box says signed_out.");
+    expect(button("Start")).toBeUndefined();
+    expect(urls("connections")).toHaveLength(2);
+  });
+
+  it("a bulk ask names its tasks, lists the ready places only, and says that each press starts one", async () => {
+    const ids = Array.from({ length: 3 }, (_, i) => `task-${i}`);
+    world.lists[""] = [TWO_NOT[0], ready("a", "metorite-home", 4), EDITOR];
+    world.cloud = [CLOUD];
+    await openDialog(ids);
+    expect(urls("connections")[0].url.split("?")[1]).toBe(ids.map((id) => `task_id=${id}`).join("&"));
+    expect(all("[data-option]").map((o) => o.getAttribute("data-option"))).toEqual(["a"]);
+    expect(all("[data-select]")[0].getAttribute("data-select")).toBe("a");
+    expect(text()).toContain("An agent starts on each of these 3 tasks.");
+    expect(text()).not.toContain("at the start of its next session");
+    expect(button("1 computer is not ready")).toBeDefined();
+    world.refusals = [{ error: "room", message: "metorite-home is packed.", step: "Come back later." }];
+    await type("Fix the seal");
+    await press(button("Send to agent"));
+    expect(text()).toContain("metorite-home is packed. Come back later.");
+    expect(typed()).toBe("Fix the seal");
+  });
+
+  it("sends 20 task ids at most", async () => {
+    world.lists[""] = [ready("a", "metorite-home")];
+    await openDialog(Array.from({ length: 25 }, (_, i) => `task-${i}`));
+    expect(urls("connections")[0].url.match(/task_id=/g)).toHaveLength(20);
+  });
+
+  it("says that the list did not load when a task is gone, and never that no agent is connected", async () => {
+    world.lists = { "": [ready("a", "metorite-home")], "task_id=task-1": 404 };
+    await openDialog();
+    expect(text()).toContain("Could not load your agents.");
+    expect(text()).not.toContain("You have no connected agent");
+  });
+});
+
+describe("the flag off: no `ready` key", () => {
+  const OFF = [
+    conn("a", "metorite-home"),
+    conn("off", "old-laptop", { starts: "offline", starts_text: "Not connected since 8 Dec", order: 2 }),
+    conn("editor", "Claude Code on Ingenuity", { starts: "when_open", starts_text: "Waits until you open it", order: 1 }),
+  ];
+
+  it("the card lists each place, with the words of before and no folded line", async () => {
+    world.lists[""] = OFF;
+    await openPanel();
+    await press(button("Change"));
+    const list = all("[data-agent-places]")[0].querySelectorAll("button");
+    expect(list.map((b) => b.textContent)).toHaveLength(3);
+    await press(list.find((b) => b.textContent.includes("Ingenuity")));
+    expect(button("Send request")).toBeDefined();
+    expect(text()).toContain("Nothing starts by itself here.");
+    expect(text()).not.toContain("not ready");
+  });
+
+  it("each card uses the one kept answer, as before", async () => {
+    world.lists[""] = OFF;
+    await openPanel();
+    await openPanel(task("task-2"));
+    expect(button("Start")).toBeDefined();
+    expect(urls("connections")).toHaveLength(1);
+  });
+
+  it("a start on a machine that is off waits, and nothing offers another machine", async () => {
+    world.lists[""] = OFF;
+    world.runs = [theRun({ connection_id: "off" })];
+    await openPanel();
+    expect(text()).toContain("The agent starts when old-laptop comes back.");
+    expect(button(/Start on/)).toBeUndefined();
+    expect(button("Change")).toBeDefined();
+  });
+
+  it("the dialog of two tasks keeps its words", async () => {
+    world.lists[""] = OFF;
+    await openDialog(["task-1", "task-2"]);
+    expect(text()).toContain("Your agent finds these 2 requests at the start of its next session");
+    expect(all("[data-option]")).toHaveLength(3);
+    expect(text()).not.toContain("not ready");
+  });
+});
+
+describe("the words", () => {
+  it("UX-5: no new line holds a word of the machinery", () => {
+    for (const line of [BLOCK_COPY.notReady(1), BLOCK_COPY.notReady(3), BLOCK_COPY.noneReady, bulkStarts(3)]) {
+      expect(line).not.toMatch(/forge|foreman|lane|seat|\brun\b|job|runner|order/i);
+    }
+  });
+
+  it("the read holds the cap of a bulk ask", () => {
+    expect(MAX_SCOPE_TASKS).toBe(MAX_BULK_ASK);
+  });
+
+  it("names the project of a task that does not exist yet", () => {
+    expect(placeScopeQuery({ projectId: "p-1" })).toBe("?project_id=p-1");
+    expect(placeScopeQuery()).toBe("");
+  });
+});
