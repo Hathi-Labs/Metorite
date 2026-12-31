@@ -2760,7 +2760,7 @@ A session of another CLI has no link today. Its results still come to the card, 
 
 **F. Switches.** Text leaves only when all three say yes.
 - `FORGE_LOG_ORGS`: default empty, in `flag_registry.py` and `env_guard.py`, with one reader in `agent_oauth.py`.
-- The organization: `org_settings` key `agent_work_log`, `{on: false, days: 30}`. `days` is 1, 3, 7, 14 or 30. Only an admin changes it, and the audit log records it. Off stops new lines and hides the log. The rows still end after their days.
+- The organization: `org_settings` key `agent_work_log`, `{on: false, days: 30}`. `days` is 1, 3, 7, 14 or 30. Only an admin changes it, and the audit log records it. Off stops new lines and hides the log. The rows still end after their days, so On again shows the rows that are left. The switch says this. The log counts as on only while the daily delete can run.
 - The machine: `workLog` in the settings of Foreman, default on, because rule 6 says that a machine can say no. Off works for anyone. On again needs a person, as other settings do. The status and the screen show "Work log: on" or "off".
 
 ### 23.6 The slices
@@ -2788,7 +2788,7 @@ Each slice is in rung 4 (§14.4).
 | SRV-2 | R8: a code works one time, and a late code and a code of another organization open nothing. An installation with no terminal ends with the machine in the list | `tests/unit/test_foreman_enroll_r8.py` |
 | SRV-3 | Two test organizations run on one Linux machine. Neither user can read the home of the other. A job over its limit ends, and the other user goes on | `server-users.test.mjs`, in the same folder, on Linux |
 | SRV-4 | One press opens the session of a running job. A name that starts with a dash or holds a shell sign never reaches `ssh` | `server-open.test.mjs`, in the same folder |
-| SRV-5a | R8: no right, a private move, an admin with no right and an agent connection each get 404. Another tenant, seat or instance stores nothing. The same batch twice is one row. Each key form arrives masked. With 1 day set, a row of 2 days is gone from the read, and the prune deletes it. With a switch off, nothing is stored. The run row does not change | `tests/unit/test_forge_log_r8.py`, `tests/unit/test_foreman_log_wire.py` (pairs, limits, no MCP or chat reader) |
+| SRV-5a | R8: no right, a private move, an admin with no right and an agent connection each get 404. Another tenant, seat or member stores nothing. The same batch twice is one row. Each key form arrives masked. With 1 day set, a row of 2 days is gone from the read, and the prune deletes it. With a switch off, nothing is stored. The run row does not change | `tests/unit/test_forge_log_r8.py`, `tests/unit/test_foreman_log_wire.py` (pairs, limits, no MCP or chat reader) |
 | SRV-5b | Marker texts in a prompt, a thought, a file, a command, a tool result and a raw line never reach the fake server. Before `on: true`, no text leaves. A lost answer gives one row. A 404 or 422 of the log leaves the sync unchanged | `apps/connectors/foreman/test/worklog.test.mjs`, `worklogmask.test.mjs` |
 | SRV-5c | Old lines, sub-agent lines and lines after the turn never leave. A path outside `projects` is refused. No transcript gives one line | `worklog-bg.test.mjs` |
 | SRV-5d | Each kind shows its words. Text with HTML or a link stays plain. The switch shows the promise of C | vitest beside `AgentRunPanel.tsx` |
