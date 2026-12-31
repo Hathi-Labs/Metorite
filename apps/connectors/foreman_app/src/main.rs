@@ -1,4 +1,4 @@
-//! The Foreman app: one window and one tray icon (metorite_forge.md §21.2 and §21.4).
+//! The Foreman app: one window and one tray icon (metorite_forge.md §22.2 and §22.4).
 //!
 //! The engine is the Node program `foreman`. This app shows its screen. The page gets no access to this app: there is no
 //! command here and no capability, and each address goes through `gate`.

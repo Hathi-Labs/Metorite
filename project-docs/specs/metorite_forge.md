@@ -1,6 +1,6 @@
 # Metorite Forge: one session runs many coding agents, on one PC or on every machine of a company
 
-**Status: ACTIVE (D268, 2026-12-10). §21 is verified against the code on 2026-12-30, and the rest on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
+**Status: ACTIVE (D268, 2026-12-10). §22 is verified against the code on 2026-12-30, and the rest on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
 
 **Pull request 4287 merged FORGE-W3 (task 5992), and its draft pull request 4278 closed.** It holds `agent_places.py`, `place` on the connections list, the dialog, the session name on the read and the two watcher prompts.
 
@@ -855,7 +855,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 | Somebody copies a whole machine | Metorite sees two callers with one token. It pauses the seat and asks |
 | A PC has Windows and a Linux inside it | They share one memory and have two numbers. The person writes one line in the Foreman of the Linux to name its host. Until then the map shows two machines. Advisory (R7) |
 | A laptop is stolen | Revoke its token in Integrations |
-| The Foreman is old | Metorite gives it no order, and the row says "Update the Foreman". The page says that it updates itself. §21.5 holds the signed update |
+| The Foreman is old | Metorite gives it no order, and the row says "Update the Foreman". The page says that it updates itself. §22.5 holds the signed update |
 | The clock of a machine is wrong | No rule uses it. The database clock decides each lease and each limit |
 | **Trouble** | |
 | A PC goes down | Metorite asks, and a press moves its jobs to another machine of the project (§10) |
@@ -2359,26 +2359,26 @@ Verify:
 - CLI-4a, in `workbench/control_plane`: `npx tsc --noEmit && npx vitest run src/app/projects`
 - CLI-4b: `node --test apps/connectors/foreman/test/*.test.mjs`
 
-## 21. The Foreman app and its automatic update (FORGE-APP, task 7335)
+## 22. The Foreman app and its automatic update (FORGE-APP, task 7335)
 
 The owner approved the design on 2026-12-30: "approved, build it with Tauri, Windows first". The approved page is
 `project-docs/research/foreman_app_2026-12/index.html`. The owner also asked for an automatic update.
 
-### 21.1 The parts
+### 22.1 The parts
 
 - **The engine** is the Node program of today, in `apps/connectors/foreman`. It runs the agents on each machine, with or without a display.
 - **The app** is a small native program, in `apps/connectors/foreman_app`. It is built with Tauri 2. It holds the window and the tray icon, and no rule of the Foreman.
 - **A server gets the engine only.** The installer downloads the app only when `hasScreen()` is true and the system has an app.
 - **The browser page stays.** `foreman open` still works where no app exists.
 
-### 21.2 How the app talks to the engine
+### 22.2 How the app talks to the engine
 
 - The app starts one child, `foreman follow`, and it reads one JSON line for each change of state. It writes `open` to get an address with a one-time code.
 - The app never reads `screen.json`, and it holds no token.
 - **The page gets no access to the app.** The app registers no command and has no capability for a remote page. The add-on frame gets none either.
 - The window shows only the address of the screen. Each other address opens in the default browser, and only when it is `https`.
 
-### 21.3 Buttons that change something
+### 22.3 Buttons that change something
 
 `steps.mjs` says that the page only reads, because an agent with `--commands` can reach the page. That rule stays.
 
@@ -2389,7 +2389,7 @@ The owner approved the design on 2026-12-30: "approved, build it with Tauri, Win
 - In a browser, the page shows the command to type, as today.
 - **A limit that we accept:** an agent with `--commands` acts as the person, so it can change the files of that person. This rule stops a silent press. It is not a wall against such an agent.
 
-### 21.4 The window and the tray
+### 22.4 The window and the tray
 
 - The X closes the window and ends its browser, so a hidden app needs little memory. The tray icon stays. One time after each start, a notice says that Foreman still runs.
 - Minimize sends the window to the taskbar, as with each other program.
@@ -2397,7 +2397,7 @@ The owner approved the design on 2026-12-30: "approved, build it with Tauri, Win
 - Quit ends the app and the watcher starts no new agent. The agents that work go on to their end. The app ends only after the engine confirms the pause. If it does not, a dialog says so. The small local server of the screen goes on, and it starts no agent.
 - A second start of the app shows the first window.
 
-### 21.5 The automatic update
+### 22.5 The automatic update
 
 **One signed update for both parts, and the engine does it.** The updater of Tauri replaces only the app, so a server would stay old. A second scheme also breaks the one seam. The Foreman uses the scheme of LNK-5 (`integrations_console.md` §3.8.13). It has an Ed25519 signature over the exact bytes of the update file. It has a version that only moves forward, and the size and sha256 of each file.
 
@@ -2424,7 +2424,7 @@ Two limits that we accept:
 - **The pinned key ships empty, and an empty key turns updates off.** The private key is never in the repo and never on the server of Metorite.
 - The installs of today have no updater. Each needs the install command one last time.
 
-### 21.6 One repository
+### 22.6 One repository
 
 **The Foreman stays in this repository.** An update needs a signed release, and not a repository.
 
@@ -2433,19 +2433,19 @@ Two limits that we accept:
 - The private `forge` command and the Accounts add-on stay in the private repository `claude-hub`. A customer never gets them.
 - Ask again when people outside the company write code for the Foreman, or when this repository becomes private.
 
-### 21.7 The slices
+### 22.7 The slices
 
 | Slice | Task | What | Tier | Fence |
 |---|---|---|---|---|
 | APP-1 | 7337 | `foreman follow`, and the Windows app: window, tray, close to tray, one instance. No button that changes a right | STANDARD | `foreman/test/follow.test.mjs`, `cargo test` (by hand until APP-5), `tests/unit/test_foreman_app_fences.py`, and `foreman_app/test/drive.mjs` on a real Windows PC |
 | APP-2 | 7338 | The approved look of the four pages and the tray panel, in dark and light | STANDARD | `foreman/test/screen-look.test.mjs`, captures |
-| APP-3 | 7339 | The buttons of §21.3, with system dialogs, and the set-up with no typed command | HIGH | `foreman/test/asks.test.mjs` |
-| APP-4 | 7340 | The version and the signed automatic update of §21.5. It ships dark, with an empty key | HIGH | `foreman/test/selfupdate.test.mjs`, `tests/unit/test_foreman_release.py` |
+| APP-3 | 7339 | The buttons of §22.3, with system dialogs, and the set-up with no typed command | HIGH | `foreman/test/asks.test.mjs` |
+| APP-4 | 7340 | The version and the signed automatic update of §22.5. It ships dark, with an empty key | HIGH | `foreman/test/selfupdate.test.mjs`, `tests/unit/test_foreman_release.py` |
 | APP-5 | 7341 | The release workflow, the installer that adds the app, and the start at sign-in | HIGH | `tests/unit/test_foreman_release.py`, a clean Windows run |
 | APP-6 | 7342 | `foreman status`, `foreman pause`, `foreman resume` and `foreman log` for a server | LOW | `foreman/test/status.test.mjs` |
 | APP-7 | 7343 | The app for macOS and Linux | STANDARD | As APP-1. It needs a real Mac |
 
-### 21.8 Questions for the owner
+### 22.8 Questions for the owner
 
 | # | Question | Recommendation | Blocks |
 |---|---|---|---|
@@ -2454,7 +2454,7 @@ Two limits that we accept:
 
 ## Changelog
 
-- 2026-12-30. FORGE-APP (task 7335): §21, the app, the automatic update and the one-repository answer. The owner approved the design.
+- 2026-12-30. FORGE-APP (task 7335): §22, the app, the automatic update and the one-repository answer. The owner approved the design.
 - 2026-12-28. FORGE-4c-2 (task 6139): §14.2 holds the card and the chat tool of K12. FORGE-10d (task 6939): the agent block finds a claimed run. FORGE-4c-1, FORGE-10c and CLI-4a read merged. The review of FORGE-4c-2 added the 24 hours, the ready machine and the way of the saved answer. It also set the text of the machine row and the pill.
 - 2026-12-27. FORGE-4c (task 6139): the owner moved one press of FORGE-20 to rung 2. §14.2 holds K1 to K12. §10 says 3 minutes, as §4.10 does.
 - 2026-12-10. FORGE-0 (task 5931): the first text.
