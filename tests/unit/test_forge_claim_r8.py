@@ -68,6 +68,10 @@ not a pass.
 * K11. ``R`` :func:`take_seat_run` drops the call of ``_lease_over``.
   ``test_an_agent_that_comes_back_goes_on_with_its_run``. When ``_lease_over``
   is always true, ``test_after_the_claim_a_second_session_gets_task_held``.
+* K13. ``R`` ``_lease_over`` drops the test of the connection.
+  ``test_after_the_lease_another_connection_takes_the_task_over``.
+* K14. ``S`` :func:`_must_stop` leaves out ``stopping``, or the own session.
+  ``test_a_stop_during_the_sleep_opens_no_new_run``.
 * K12. ``R`` :func:`take_seat_run` moves ``last_agent_activity_at`` always.
   ``test_an_answer_during_the_sleep_stays_unread``.
 * K10. ``S`` :func:`_released_and_ended` is always false, or it drops one of
@@ -126,7 +130,6 @@ class TestTheShape:
         """§4.9 as agreed: only an order that a Foreman holds hides its run."""
         assert starts.HIDE_STATES == ("taken", "running", "stopping")
         assert starts.CLAIM_STATES == ("taken", "running")
-        assert starts.CLAIM_OVER_STATUSES == ("stopped", "abandoned", "released")
         assert "'waiting')" not in starts.ONE_STARTER_SQL.split("THEN 'cancelled'")[1]
         # The clause reads the derived state, never the stored column alone.
         assert starts._STATE_SQL in starts.ONE_STARTER_SQL
@@ -269,7 +272,8 @@ def _asleep(f: Any, run: str, status: str) -> None:
     with f.p.admin_engine.begin() as c:
         c.execute(text(
             "UPDATE pm_agent_runs SET status = :s, last_activity_at = now() - interval '30 hours',"
-            " last_agent_activity_at = now() - interval '30 hours'"
+            " last_agent_activity_at = now() - interval '30 hours', waiting_on = 'ci',"
+            " waiting_until = now() - interval '29 hours'"
             " WHERE id = CAST(:r AS uuid)"), {"s": status, "r": run})
 
 
@@ -486,7 +490,7 @@ class TestTheClaimWithAStartOrder:
         assert got.json()["detail"]["error"] == "start_order_refused"
 
     @pytest.mark.parametrize("status, code", [
-        ("stopped", 409), ("abandoned", 409), ("released", 409),
+        ("stopping", 409), ("stopped", 409), ("abandoned", 409), ("released", 409),
         ("completed", 200), ("failed", 200)])
     async def test_a_running_order_of_a_closed_run(self, f, status, code) -> None:
         """Task 7348. The claim is refused exactly when the next sync stops the
@@ -496,7 +500,8 @@ class TestTheClaimWithAStartOrder:
             run, order = await _start(f, call, task)
             _order_set(f, order, "state = 'running'")
             with f.p.admin_engine.begin() as c:
-                c.execute(text("UPDATE pm_agent_runs SET status = :s, ended_at = now()"
+                c.execute(text("UPDATE pm_agent_runs SET status = :s, ended_at ="
+                               " CASE WHEN :s = 'stopping' THEN NULL ELSE now() END"
                                " WHERE id = CAST(:r AS uuid)"), {"s": status, "r": run})
             got = await _claim(call, _worker(f), task, order)
         assert got.status_code == code, got.text
@@ -579,9 +584,47 @@ class TestTheClaimWithAStartOrder:
         assert _runs(f, task) == [(run, status)]
         assert _run(f, run).session_key == back.agent.session_key
         assert _order_row(f, order) == before
+        # The wait of the old session is over, so the run does not read stale.
+        [row] = _rows(f.p, "SELECT waiting_on, waiting_until FROM pm_agent_runs"
+                           " WHERE id = CAST(:r AS uuid)", r=run)
+        assert tuple(row) == (None, None)
         # The claim renewed the lease, so a third session finds a holder.
         assert other.status_code == 409, other.text
         assert other.json()["detail"]["error"] == "task_held"
+
+    async def test_after_the_lease_another_connection_takes_the_task_over(self, f) -> None:
+        """Task 7404, K13. Another sign-in is no proof of the same agent, and the
+        old session must read that it lost the task. So the old run is abandoned."""
+        task = _task(f)
+        other = _connection(f.p, f.org, ALICE, CLIENT_ID, "Claude Code")
+        async with _session(f.p) as call:
+            run, order = await _start(f, call, task)
+            _order_set(f, order, "state = 'running'")
+            assert (await _claim(call, _worker(f), task, order)).status_code == 200
+            _asleep(f, run, "in_progress")
+            got = await _claim(call, _worker(f, other), task, order)
+        assert got.status_code == 200, got.text
+        assert got.json()["agent_run_id"] != run
+        assert (run, "abandoned") in _runs(f, task)
+
+    @pytest.mark.parametrize("same", [True, False])
+    async def test_a_stop_during_the_sleep_opens_no_new_run(self, f, same) -> None:
+        """Task 7404, K14. The member pressed Stop, and then the laptop slept. The
+        agent that comes back reads stop. The session of the run itself still gets
+        its own run, so it can finish it."""
+        task, first = _task(f), _worker(f)
+        async with _session(f.p) as call:
+            run, order = await _start(f, call, task)
+            _order_set(f, order, "state = 'running'")
+            assert (await _claim(call, first, task, order)).status_code == 200
+            _asleep(f, run, "stopping")
+            got = await _claim(call, first if same else _worker(f), task, order)
+        assert _runs(f, task) == [(run, "stopping")]
+        if same:
+            assert got.status_code == 200 and got.json()["agent_run_id"] == run, got.text
+        else:
+            assert got.status_code == 409, got.text
+            assert got.json()["detail"]["error"] == "start_order_stopped"
 
     async def test_an_answer_during_the_sleep_stays_unread(self, f) -> None:
         """Task 7404, K12. The member answered while the laptop slept. The claim of

@@ -659,6 +659,16 @@ def _order_refused() -> HTTPException:
         "error": CLAIM_START_ORDER_REFUSED, "message": START_ORDER_REFUSED_TEXT})
 
 
+def _must_stop(run: Any, user: UserContext) -> bool:
+    """Tasks 7348 and 7404. The next sync stops the job of *run*
+    (:data:`STOP_RUN_STATUSES`). A ``stopping`` run of the caller's own
+    session is left to the gate: that agent reads it, and finishes it."""
+    own = (run.session_key is not None
+           and run.session_key == agent_runs._agent_session(user)
+           and str(run.connection_id or "") == agent_runs._agent_connection(user))
+    return run.status in STOP_RUN_STATUSES and not (run.status == "stopping" and own)
+
+
 def _released_and_ended(run: Any, order: Any) -> bool:
     """Task 7348. The agent gave its task back, and its job finished. No sync
     stops such a job, and its session can stay open (FORGE-7c). When a person
@@ -684,14 +694,14 @@ async def claim_with_order(db: Any, user: UserContext, task_id: str,
     3. 409 ``start_order_refused`` unless the order is of the session member
        (``_member``, never a body value) and of *task_id*. An unknown order,
        and an order of another organization, are the same 409. Then 409
-       ``start_order_stopped`` when the run is over and its job must stop
-       (:data:`CLAIM_OVER_STATUSES`, task 7348). A new run would lose its
+       ``start_order_stopped`` when the job of the run must stop
+       (:func:`_must_stop`, tasks 7348 and 7404). A new run would lose its
        agent at the next sync. :func:`_released_and_ended` names the one
        exception. Then 409 ``start_order_refused`` unless the derived state
        is in :data:`CLAIM_STATES`.
     4. ``agent_runs.take_seat_run``: a run that still holds the stamp of its
-       seat takes the caller's connection and session. So does a run whose
-       lease ended (task 7404). Any other run is left to the gate of the claim.
+       seat takes the caller's connection and session. So does a run of
+       the same connection whose lease ended (task 7404). Any other run is left to the gate of the claim.
 
     It never writes the order. ``write_order`` writes it, and the Foreman
     writes ``running`` (§4.3).
@@ -713,7 +723,7 @@ async def claim_with_order(db: Any, user: UserContext, task_id: str,
                 or order.member_email != _member(user) or str(order.task_id) != task_id):
             raise _order_refused()
         # Before the state: a Cancel makes the state `cancelled` or `stopping`.
-        if run.status in CLAIM_OVER_STATUSES and not _released_and_ended(run, order):
+        if _must_stop(run, user) and not _released_and_ended(run, order):
             raise HTTPException(status_code=409, detail={
                 "error": CLAIM_START_ORDER_STOPPED, "message": START_ORDER_STOPPED_TEXT})
         if order.state not in CLAIM_STATES:
@@ -1195,10 +1205,6 @@ JOB_REFUSALS: tuple[str, ...] = (
 #: the run back, or another agent took the task over. A ``completed`` run is
 #: not here, because its agent finished.
 STOP_RUN_STATUSES: tuple[str, ...] = ("stopping", "stopped", "abandoned", "released")
-#: Task 7348. The closed ones: a claim with the order of such a run is refused
-#: (:func:`claim_with_order`). ``stopping`` is open, and the gate decides it.
-CLAIM_OVER_STATUSES: tuple[str, ...] = tuple(
-    s for s in STOP_RUN_STATUSES if s not in AGENT_RUN_OPEN_STATUSES)
 #: FORGE-6b. The statuses of a run whose answer may start a new run: open,
 #: and not one whose job must stop. So a Stop of a person is never lost.
 ANSWER_RUN_STATUSES: tuple[str, ...] = tuple(

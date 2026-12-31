@@ -217,13 +217,15 @@ The server makes three checks of the order. The member of the order is the membe
 
 The run then takes the connection of the caller. Until then it holds the stamp of the seat. So the rule works for each CLI and for each kind of sign-in.
 
-An agent can come back after a long sleep with a new session key. When the lease of its run ended and nobody took the task, its claim with the order goes on with the same run (task 7404). A claim with no order is a takeover, as before.
+An agent can come back after a long sleep with a new session key. When the lease of its run ended and nobody took the task, its claim with the order goes on with the same run (task 7404). The connection must be the same. A claim over another connection is a takeover, as before. So is a claim with no order.
 
 Any other order gets 409 `start_order_refused` (FORGE-5).
 
-One case comes first (task 7348). The order is of the member and of the task, and its run is `stopped`, `abandoned` or `released`. Then the claim gets 409 `start_order_stopped`, and the agent reads that it must stop. The next sync stops a job that still runs.
+One case comes first (task 7348). The order is of the member and of the task, and its run is `stopping`, `stopped`, `abandoned` or `released`. Then the claim gets 409 `start_order_stopped`, and the agent reads that it must stop. The next sync stops a job that still runs.
 
 One exception stays `start_order_refused`: the run is `released`, and the order is `ended` with the result `done`. No sync stops that job, and a person can go on in its open session (FORGE-7c). Each other result, and no result, reads "stop", because the Foreman can still close that session.
+
+A session that claims its own `stopping` run gets that run, as before, and it ends the run itself (task 7404).
 
 Without this rule, a Cancel just before the claim left a new run with no agent.
 
