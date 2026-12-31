@@ -961,33 +961,39 @@ async def seal_of(
         draft_text_seal,
         held_form,
     )
-    from gateway.routes.email.core import provider_session
+    from gateway.routes.email.core import (
+        SIGN_IN_REFUSED,
+        _provider_for_account,
+        signed_in_provider,
+    )
     from gateway.routes.email.draft_body import draft_stale_body_on
 
+    # EM-T4a-4 slice 4c-1: the block closes before the sign-in.
     async with _tenant_session() as db:
         row = (await db.execute(text(SEAL_ROW_SQL), {
             "id": draft_id, "aid": account_id, "uid": owner})).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="Draft not found")
         forms = await _account_forms(db, account_id)
-        async with provider_session(db, owner, account_id=account_id) as sess:
-            row, live = await _live_draft_row(
-                sess.provider, row, None, detail=DRAFT_TEXT_READ_FAILED_DETAIL)
-            signature = held_form(
-                forms, row.body_text, spaced=draft_stale_body_on(), seal=True)
-            if shown is not None:
-                shown["text"] = str(row.body_text or "")
-                if live is not None:  # the text is the live read
-                    shown["live"] = "1"
-            try:
-                return await draft_text_seal(sess.provider, row.provider_message_id,
-                                             row.subject, row.body_text, signature,
-                                             live=live)
-            except DraftTextRefused as exc:  # §21 fix rounds 2 and 3
-                raise HTTPException(status_code=422, detail=exc.detail) from exc
-            except Exception as exc:  # nothing shows or goes that is not sealed
-                raise HTTPException(
-                    status_code=502, detail=DRAFT_TEXT_READ_FAILED_DETAIL) from exc
+        provider, store, _owner = await _provider_for_account(db, account_id, owner)
+    async with signed_in_provider(provider, store, account_id, refused=SIGN_IN_REFUSED):
+        row, live = await _live_draft_row(
+            provider, row, None, detail=DRAFT_TEXT_READ_FAILED_DETAIL)
+        signature = held_form(
+            forms, row.body_text, spaced=draft_stale_body_on(), seal=True)
+        if shown is not None:
+            shown["text"] = str(row.body_text or "")
+            if live is not None:  # the text is the live read
+                shown["live"] = "1"
+        try:
+            return await draft_text_seal(provider, row.provider_message_id,
+                                         row.subject, row.body_text, signature,
+                                         live=live)
+        except DraftTextRefused as exc:  # §21 fix rounds 2 and 3
+            raise HTTPException(status_code=422, detail=exc.detail) from exc
+        except Exception as exc:  # nothing shows or goes that is not sealed
+            raise HTTPException(
+                status_code=502, detail=DRAFT_TEXT_READ_FAILED_DETAIL) from exc
 
 
 #: The warning of a send card when a reply of the thread went out in the last

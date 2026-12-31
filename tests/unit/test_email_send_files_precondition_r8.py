@@ -45,6 +45,7 @@ from fastapi import Request
 from gateway.routes.email.automation import drafting as dr
 from sqlalchemy import text
 
+from tests.unit._attachment_provider import put_saver
 from tests.unit._tenant_ladder import tenant_engine_scope
 from tests.unit.test_email_scheduler_tenancy import _assert_non_priv, _purge
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -175,6 +176,7 @@ def box(promoted, app_engine, monkeypatch):  # noqa: F811 - fixtures
                               account_id=aid, authed=True)
 
     monkeypatch.setattr(dr, "provider_session", _provider_session)
+    put_saver(monkeypatch)
     try:
         yield SimpleNamespace(p=p, owner=owner, aid=aid, draft=draft, sent=sent)
     finally:
