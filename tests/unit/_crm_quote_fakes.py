@@ -20,6 +20,7 @@ QUOTE_ID = "2e3f4051-7297-4263-9b74-1b2c3d4e5f60"
 DEAL: dict[str, Any] = {"id": DEAL_ID, "name": "Asha printers", "currency": "INR",
                         "organization_name": "Asha Traders"}
 SEEN = "f" * 64
+NO_PARTY = dict.fromkeys(("name", "address", "state_code", "pin", "gstin"), "")
 
 
 def quote_row(version: int = 1, **more: Any) -> dict[str, Any]:
@@ -36,6 +37,7 @@ def draft_of(body: dict[str, Any], price: str | None = "1250.50",
               "needs_price": price is None} for x in body["lines"]]
     return {"deal": {"id": DEAL_ID, "name": DEAL["name"], "company": "Asha Traders"},
             "currency": body["currency"], "quote_date": body["quote_date"], "valid_until": None,
+            "bill_to": dict(NO_PARTY), "ship_to": dict(NO_PARTY),
             "state": "priced" if price else "needs_price", "subtotal": amount, "lines": lines,
             "seen": SEEN}
 

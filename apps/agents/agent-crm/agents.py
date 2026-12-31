@@ -13795,6 +13795,8 @@ _QUOTE_QTY_RE = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,3})?", re.ASCII)
 #: search by name reads. The catalog searches the SKU only.
 _QUOTE_MATCHES = 10
 _QUOTE_CATALOG_PAGES = 5
+#: The pages of 100 deals that a search by name reads.
+_QUOTE_DEAL_PAGES = 5
 #: The namespace of the ``idem_key`` of a request.
 _QUOTE_KEYS = UUID("5b0b1b9e-7297-4c1e-9d0a-6f1f6a7c10a4")
 
@@ -13809,6 +13811,18 @@ _QUOTE_UNSURE = (
 )
 
 
+def _quote_seen(value: Any) -> str:
+    """A value of a customer or a product, for a card or an answer: fenced, on one line,
+    and with each character that a person cannot see as its escape. A direction mark in
+    a name turns the digits after it, so a price can read as another one."""
+    return unseen_escaped(data(value))
+
+
+def _quote_day(value: Any) -> str:
+    """A day of the CRM as the screen writes it: 31 Dec 2026."""
+    return date.fromisoformat(str(value)).strftime("%d %b %Y").lstrip("0")
+
+
 def _quote_refusal(refused: GatewayRefusal, nothing: str) -> str:
     """The words of a refused quote route, and *nothing* for what did not happen. A
     refusal of another kind raises."""
@@ -13820,14 +13834,14 @@ def _quote_refusal(refused: GatewayRefusal, nothing: str) -> str:
     if "quote_not_as_shown" in str(refused):
         return _QUOTE_MOVED
     if refused.status in (409, 422):
-        said = f" The CRM said: {data(refused.detail)}." if refused.detail else ""
+        said = f" The CRM said: {_quote_seen(refused.detail)}." if refused.detail else ""
         return f"{nothing}{said}".strip()
     raise refused
 
 
 def _quote_money(currency: Any, amount: Any) -> str:
     """An amount of the CRM as text. It adds and rounds nothing."""
-    return f"{currency} {Decimal(str(amount)):,.2f}"
+    return f"{unseen_escaped(str(currency))} {Decimal(str(amount)):,.2f}"
 
 
 def _pick_one(head: str, rows: list[str], count: int) -> str:
@@ -13852,23 +13866,41 @@ async def _quote_deal(deal: str) -> tuple[dict[str, Any] | None, str]:
                 raise
             return None, _NO_QUOTE_DEAL
         return (row, "") if isinstance(row, dict) and row.get("id") else (None, _NO_QUOTE_DEAL)
-    got = await _get("/crm/deals", {"q": wanted, "near": "also", "page_size": 50})
-    got = got if isinstance(got, dict) else {}
-    rows = _rows_of(got.get("rows"))
-    exact = [r for r in rows if r.get("near") is not True]
+    exact, near, count = await _quote_deals(wanted)
     same = _matches_by_name(exact, "name", wanted)
-    count = max(_int(got.get("total")), len(exact))
     if len(same) == 1 and count == len(exact):
         return same[0], ""
-    found = same if len(same) > 1 else exact or rows
+    if len(same) == 1:
+        head = f"One deal has that name, but only {len(exact)} of {count} matches were read."
+    else:
+        head = f"{len(same)} deals have that name." if same else "No deal has exactly that name."
+    # The exact names come first, so the list never cuts one off.
+    found = [*same, *(r for r in exact if r not in same)] or near
     if not found:
         return None, _NO_QUOTE_DEAL
-    if found is not exact:
-        count = len(found)
-    shown = [f"- {data(r.get('name'))}"
-             + (f" of {data(r.get('organization_name'))}" if r.get("organization_name") else "")
+    shown = [f"- {_quote_seen(r.get('name'))}"
+             + (f" of {_quote_seen(r.get('organization_name'))}" if r.get("organization_name") else "")
              + f" (id={r.get('id')})" for n, r in enumerate(found) if n < _QUOTE_MATCHES]
-    return None, _pick_one("No single deal has that name.", shown, count)
+    return None, _pick_one(head, shown, count if exact else len(near))
+
+
+async def _quote_deals(wanted: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    """The deals that hold the words *wanted*, the near spellings, and the count of the
+    first ones. The search also reads the company, so one name can have many matches."""
+    exact: dict[str, dict[str, Any]] = {}
+    near: list[dict[str, Any]] = []
+    count = 0
+    for page in range(1, _QUOTE_DEAL_PAGES + 1):
+        got = await _get("/crm/deals", {"q": wanted, "near": "also", "page_size": 100,
+                                        "page": page})
+        got = got if isinstance(got, dict) else {}
+        rows = _rows_of(got.get("rows"))
+        near.extend(r for r in rows if r.get("near") is True)
+        exact.update({str(r.get("id")): r for r in rows if r.get("near") is not True})
+        count = max(_int(got.get("total")), len(exact))
+        if not rows or len(exact) >= count:
+            break
+    return list(exact.values()), near, count
 
 
 async def _quote_catalog() -> tuple[list[dict[str, Any]], bool]:
@@ -13909,12 +13941,12 @@ async def _quote_product(product: str, held: list[Any]) -> tuple[str, str]:
         r for r in every
         if all(w in f"{r.get('sku')} {r.get('name')}".casefold() for w in words)]
     if not found:
-        return "", (f"No product has the SKU or the name {data(wanted)}."
+        return "", (f"No product has the SKU or the name {_quote_seen(wanted)}."
                     + ("" if whole else " The search by name read the first "
                        f"{len(every)} products only, so ask for the SKU."))
-    shown = [f"- {_product_words(r)} (id={r.get('id')})"
+    shown = [f"- {_quote_seen(r.get('sku'))} · {_quote_seen(r.get('name'))} (id={r.get('id')})"
              for n, r in enumerate(found) if n < _QUOTE_MATCHES]
-    return "", _pick_one(f"No single product is {data(wanted)}.", shown, len(found))
+    return "", _pick_one(f"No single product is {_quote_seen(wanted)}.", shown, len(found))
 
 
 async def _quote_items(items: Any) -> tuple[list[dict[str, Any]], str]:
@@ -13949,7 +13981,8 @@ async def _quote_items(items: Any) -> tuple[list[dict[str, Any]], str]:
 def _quote_key(deal: str, currency: str, lines: list[dict[str, Any]]) -> str:
     """The ``idem_key`` of a request: the same deal, currency and lines in the same chat
     give the same key. So a second press, a retry and a replay of the chat find the quote
-    that is there. A run with no chat gets a new key, and it draws no card."""
+    that is there. With no chat to name, each call has a key of its own. Then only the
+    two tries of one call share a quote, and a second request makes a second one."""
     try:
         from orchestrator.executor import resolve_relay_thread_id
 
@@ -13979,12 +14012,15 @@ async def _quote_look(record: str, body: dict[str, Any]) -> dict[str, Any]:
     return await _post(f"/crm/deals/{record}/quotes", {**body, "dry_run": True})
 
 
-async def _send_quote(record: str, body: dict[str, Any]) -> dict[str, Any] | None:
+async def _send_quote(record: str, body: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
     """Send the create, and once more after no clear answer. The key of the body makes
-    the second one safe. None: still no clear answer."""
-    for _ in range(2):
+    the second one safe. The words say whose quote it is: ``new`` is of this call. ``old``
+    was there before. ``again`` is the answer of the second try, so the first try or an
+    older request made it. None: still no clear answer."""
+    for old in ("old", "again"):
         try:
-            made = await _post(f"/crm/deals/{record}/quotes", body)
+            answer = await _request("POST", f"/crm/deals/{record}/quotes", json=body)
+            made = answer.json()
         except GatewayRefusal as refused:
             if (refused.status or 0) < 500:
                 raise
@@ -13992,8 +14028,17 @@ async def _send_quote(record: str, body: dict[str, Any]) -> dict[str, Any] | Non
             pass
         else:
             if isinstance(made, dict) and made.get("id"):
-                return made
-    return None
+                return made, "new" if answer.status_code == 201 else old
+    return None, ""
+
+
+def _as_shown(made: dict[str, Any], draft: dict[str, Any]) -> bool:
+    """True when the quote *made* holds each value of the draft that the card showed."""
+    lines, shown = _rows_of(made.get("lines")), _rows_of(draft.get("lines"))
+    return (all(made.get(k) == v for k, v in draft.items() if k not in ("deal", "seen", "lines"))
+            and len(lines) == len(shown)
+            and all(got.get(k) == v for got, x in zip(lines, shown, strict=True)
+                    for k, v in x.items()))
 
 
 def _quote_state(row: dict[str, Any]) -> str:
@@ -14005,15 +14050,15 @@ def _quote_state(row: dict[str, Any]) -> str:
 
 
 def _quote_row(row: dict[str, Any]) -> str:
-    until = f", valid until {row.get('valid_until')}" if row.get("valid_until") else ""
-    return (f"quote {row.get('version')} of {row.get('quote_date')}, a draft{until}: "
+    until = f", valid until {_quote_day(row['valid_until'])}" if row.get("valid_until") else ""
+    return (f"quote {row.get('version')} of {_quote_day(row.get('quote_date'))}, a draft{until}: "
             f"{_quote_state(row)}")
 
 
 def _quote_line(line: dict[str, Any], currency: str) -> str:
     """One line of the card, with the price and the sum of the CRM."""
-    unit = f" {data(line.get('unit'))}" if line.get("unit") else ""
-    head = f"{data(line.get('name'))} (SKU {data(line.get('sku'))}) · {line.get('qty')}{unit}"
+    unit = f" {_quote_seen(line.get('unit'))}" if line.get("unit") else ""
+    head = f"{_quote_seen(line.get('name'))} (SKU {_quote_seen(line.get('sku'))}) · {line.get('qty')}{unit}"
     if line.get("needs_price"):
         return f"{head} · needs a price"
     return (f"{head} x {_quote_money(currency, line.get('price'))}"
@@ -14043,7 +14088,7 @@ async def crm_deal_quotes(deal: str) -> str:
         quotes = await _deal_quotes(record)
     except GatewayRefusal as refused:
         return _quote_refusal(refused, "")
-    who = data(row.get("name"))
+    who = _quote_seen(row.get("name"))
     if not quotes:
         return f"The deal {who} has no quote."
     count = "1 quote" if len(quotes) == 1 else f"{len(quotes)} quotes, the newest first"
@@ -14078,23 +14123,23 @@ async def crm_make_quote(deal: str, items: list[dict[str, Any]], currency: str =
         look = await _quote_look(record, body)
     except GatewayRefusal as refused:
         return _quote_refusal(refused, _QUOTE_NOTHING)
-    who = data(row.get("name"))
+    who = _quote_seen(row.get("name"))
     if look.get("made"):
         return (f"This request made a draft quote on {who} already, so nothing new was made. "
                 f"It is {_quote_row(look['made'])} (id={look['made'].get('id')}). The member "
                 "adds another one like it on the deal.")
     draft = look["draft"]
-    who = data(draft["deal"].get("name"))
+    who = _quote_seen(draft["deal"].get("name"))
     rows, cur = _rows_of(draft.get("lines")), str(draft.get("currency"))
     missing = _no_price_lines(rows)
     total = (_quote_money(cur, draft["subtotal"]) if draft.get("subtotal") is not None
              else f"none yet, because a product needs a price (line {missing})")
     card: dict[str, Any] = {
-        "deal": who, "company": data(draft["deal"].get("company") or "none"),
+        "deal": who, "company": _quote_seen(draft["deal"].get("company") or "none"),
         **{f"line {n}": _quote_line(x, cur) for n, x in enumerate(rows, 1)},
         "subtotal": total, "tax": "as applicable, not in this subtotal",
-        "quote day": draft.get("quote_date"),
-        **({"valid until": draft["valid_until"]} if draft.get("valid_until") else {}),
+        "quote day": _quote_day(draft.get("quote_date")),
+        **({"valid until": _quote_day(draft["valid_until"])} if draft.get("valid_until") else {}),
         "quotes on this deal": (f"{len(held)} now. The newest is {_quote_row(held[0])}"
                                 if held else "none yet"),
         "what changes": "The CRM keeps a new draft quote on this deal, with these prices.",
@@ -14107,7 +14152,7 @@ async def crm_make_quote(deal: str, items: list[dict[str, Any]], currency: str =
     from acb_skills.ask_tools import request_confirmation
 
     answer = await request_confirmation(
-        close_on_steer=True,
+        close_on_steer=True, fenced=True,
         title=f"Make a draft quote for {who}?",
         detail=(f"Draft quote in {cur} · a product needs a price" if missing else f"{total} · draft quote"),
         context=context,
@@ -14115,11 +14160,18 @@ async def crm_make_quote(deal: str, items: list[dict[str, Any]], currency: str =
     if not answer:
         return _not_written(answer, unchanged=_QUOTE_NOTHING)
     try:
-        made = await _send_quote(record, {**body, "seen": draft["seen"]})
+        made, whose = await _send_quote(record, {**body, "seen": draft["seen"]})
     except GatewayRefusal as refused:
         return _quote_refusal(refused, _QUOTE_NOTHING)
     if made is None:
         return _QUOTE_UNSURE
+    if whose != "new":
+        there = (f"The deal {who} had a quote of this request already, so nothing new was made."
+                 if whose == "old" else f"The quote of this request is on {who}.")
+        alike = ("It is the draft of the card." if _as_shown(made, draft) else
+                 "It is NOT the draft of the card: a price, a day or a line is different. "
+                 "Tell the member, with the subtotal of this quote.")
+        return f"{there} {alike} It is {_quote_row(made)} (id={made.get('id')})."
     tail = (f" Line {missing} needs a price, which a member adds in Products." if missing else "")
     return (f"Made a draft on {who}: {_quote_row(made)} (id={made.get('id')}).{tail} It has no "
             "address yet, and the member adds one on the deal. Nothing went to a customer.")

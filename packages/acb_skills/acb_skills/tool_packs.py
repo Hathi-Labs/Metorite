@@ -723,13 +723,15 @@ _PRICE_ACT = re.compile(
     r"\s+(?:a|the|its|our|my)\s+(?:new\s+)?prices?)\b"
 )
 
-#: "make a quote for the Acme deal", "does this deal have a quotation?". A quote of words
-#: ("a quote from the article") and an app of quotes are no match.
+#: "make a quote for the Acme deal", "make a quote for 3 printers", "does this deal have a
+#: quotation?". With no deal in the sentence, a verb and "quote for" need a number or a
+#: name after it, so "a quote for the homepage" and "a quote from the article" are no match.
+#: The case of the first letter tells a name. The words "quotation", "sales quote", "price
+#: quote" and "draft quote" of the pack load it alone (``Pack.words``).
 _QUOTE_ACT = re.compile(
-    r"(?i)\b(?:(?:make|create|prepare|draft|generate|write|raise)\s+"
+    r"(?i)\b(?:(?:make|create|prepare|draft|generate|raise)\s+"
     r"(?:(?:me|us|him|her|them)\s+)?(?:(?:a|an|the|another|one|new|draft|price|sales)\s+){1,3}"
-    r"(?:quotes?|quotations?)\b(?!\s+(?:from|by|of|about|cards?|apps?|builders?|forms?"
-    r"|templates?|pages?|trackers?|images?|blocks?)\b)"
+    r"(?:quotes?|quotations?)\s+for\s+(?:the\s+)?(?:[0-9]|(?-i:[A-Z]))"
     r"|deals?\b[^.?!\n]{0,60}\b(?:quotes?|quotations?)\b"
     r"|(?:quotes?|quotations?)\s+(?:(?:is|are)\s+)?(?:for|on|of|to)\b[^.?!\n]{0,60}\bdeals?\b)"
 )

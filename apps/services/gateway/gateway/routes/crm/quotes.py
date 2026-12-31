@@ -32,7 +32,7 @@ cannot save a quote that keeps such a line.
 
 **A look before the write** (CRX 10g-4). The create with ``dry_run`` answers the draft
 that the same body would make now, and writes no quote. Its ``seen`` names the deal,
-the days, each line and each sum of that draft. The create then carries ``seen``, and a
+the days, the two addresses, each line and each sum of that draft. The create then carries ``seen``, and a
 draft that is not the same in the transaction of the write is 409 ``quote_not_as_shown``.
 So a member who approved a card never gets other money. The body holds no price for it.
 
@@ -563,10 +563,12 @@ def quote_out(row: Any, *, lines: bool = True) -> dict[str, Any]:
 
 
 async def _draft_out(db: Any, deal: Any, currency: str, day: date, until: date | None,
+                     bill: dict[str, Any], ship: dict[str, Any],
                      lines: Sequence[_Line]) -> dict[str, Any]:
     """The quote that a create would make now, as the chat card shows it (CRX 10g-4).
 
-    ``seen`` is the hash of all of it. No id and no ``price_day`` is in it: a new day
+    ``seen`` is the hash of all of it, with the two addresses. No line id, ``price_id`` or
+    ``price_day`` is in it: a new day
     with the same price is the same draft. The create checks it in its own transaction."""
     company = None if deal.company_id is None else (await db.execute(text(
         "SELECT name FROM crm_companies WHERE organization_id = CAST(:org AS uuid) "
@@ -577,6 +579,8 @@ async def _draft_out(db: Any, deal: Any, currency: str, day: date, until: date |
     out: dict[str, Any] = {
         "deal": {"id": str(deal.id), "name": deal.name, "company": company},
         "currency": currency, "quote_date": day.isoformat(), "valid_until": wire(until),
+        "bill_to": {k: bill.get(k, "") for k in _PARTY},
+        "ship_to": {k: ship.get(k, "") for k in _PARTY},
         "state": sums.state, "subtotal": _money(sums.subtotal),
         "lines": [{k: v for k, v in _line_out(x, amounts.get(x.id)).items()
                    if k not in ("id", "price_id", "price_day")} for x in lines],
@@ -692,7 +696,7 @@ async def create_quote(
             until = (body.valid_until if "valid_until" in body.model_fields_set
                      else await _usual_end(db, day))
             if look or body.seen is not None:
-                draft = await _draft_out(db, deal, currency, day, until, lines)
+                draft = await _draft_out(db, deal, currency, day, until, bill, ship, lines)
                 if look:
                     response.status_code = 200
                     return {"made": None, "draft": draft}

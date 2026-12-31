@@ -56,7 +56,14 @@ from tests.unit._crm_quote_fakes import (
     quote_row,
 )
 from tests.unit.test_crm_form_write_tools import _StatusClient
-from tests.unit.test_crm_quotes_r8 import _member, _product, _stored, qs  # noqa: F401
+from tests.unit.test_crm_quotes_r8 import (  # noqa: F401
+    _details,
+    _member,
+    _product,
+    _stored,
+    qs,
+    usual,
+)
 from tests.unit.test_crm_recycle_r8 import _make, _run, ns  # noqa: F401
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
     _DB_GATE,
@@ -104,7 +111,7 @@ def _gateway(monkeypatch: Any, **over: Any) -> list[dict]:
         for fake, not_mine in ((quote_answer, NOT_MINE), (price_answer, NOT_PRICE)):
             got = fake(call)
             if got is not not_mine:
-                return 200, got
+                return 201 if kind == "make" else 200, got
         raise AssertionError(call)
 
     return fake_gateway(_M, monkeypatch, answer, client_class=_StatusClient)
@@ -163,7 +170,7 @@ async def test_one_card_holds_the_numbers_of_the_crm_and_one_write_follows(monke
     for words in ("«Asha printers»", "«Asha Traders»", "Nothing goes to a customer", "draft",
                   "line 1: «3D printer» (SKU «PRN-1») · 3 «NOS» x INR 1,250.50 = INR 3,751.50",
                   "subtotal: INR 3,751.50", "tax: as applicable, not in this subtotal",
-                  "quotes on this deal: 1 now. The newest is quote 1 of 2027-03-10"):
+                  "quotes on this deal: 1 now. The newest is quote 1 of 10 Mar 2027"):
         assert words in card, words
     sent = writes(calls)
     assert len(sent) == 1 and sent[0]["path"] == PATH and sent[0]["method"] == "POST"
@@ -172,6 +179,7 @@ async def test_one_card_holds_the_numbers_of_the_crm_and_one_write_follows(monke
     assert look["lines"] == [{"kind": "item", "product_id": PRODUCT_ID, "qty": "3"}]
     assert look["currency"] == "INR" and set(look) == {
         "idem_key", "currency", "quote_date", "lines", "dry_run"}
+    assert cards[0]["fenced"] is True
     assert "quote 2" in out and "INR 3,751.50" in out and "Nothing went to a customer" in out
 
 
@@ -251,13 +259,110 @@ async def test_an_unclear_deal_gives_the_matches(monkeypatch) -> None:
     for rows in ([DEAL], [{**DEAL, "near": True}]):
         _gateway(monkeypatch, deals=lambda _c, rows=rows: (200, {"rows": rows, "total": 1}))
         assert "Ask the member which one" in await _M.crm_deal_quotes("asha")
-    # Two deals with one name, and a name in a list that does not show each match.
+    # Two deals with one name, and a name in a list that was not read to its end.
     twins = [DEAL, {**DEAL, "id": TWO_DEALS[1]["id"]}]
-    for rows, total in ((twins, 2), ([DEAL], 60)):
+    for rows, total in ((twins, 2), ([DEAL], 600)):
         _gateway(monkeypatch,
                  deals=lambda _c, r=rows, t=total: (200, {"rows": r, "total": t}))
         assert "Ask the member which one" in await _M.crm_deal_quotes("Asha printers")
     assert cards == [] and writes(calls) == []
+
+
+async def test_one_exact_name_in_many_matches_is_that_deal(monkeypatch) -> None:
+    """The search reads the company too, so 120 deals can hold the words. Mutations: read
+    one page; list the matches in the order of the search."""
+    many = [{**DEAL, "id": f"{n:08d}-7297-4152-8a63-0a1b2c3d4e5f", "name": f"Order {n}"}
+            for n in range(120)]
+
+    def page(rows: list[dict]) -> Any:
+        def answer(call: dict) -> tuple[int, Any]:
+            at = (call["params"]["page"] - 1) * 100
+            return 200, {"rows": rows[at:at + 100], "total": len(rows)}
+        return answer
+
+    _gateway(monkeypatch, deals=page([*many, DEAL]))
+    assert "The deal «Asha printers» has 1 quote" in await _M.crm_deal_quotes("asha printers")
+    twin = {**DEAL, "id": TWO_DEALS[1]["id"]}
+    _gateway(monkeypatch, deals=page([*many, DEAL, twin]))
+    out = await _M.crm_deal_quotes("asha printers")
+    assert out.startswith("2 deals have that name.") and "112 more" in out
+    assert DEAL_ID in out.splitlines()[1] and twin["id"] in out.splitlines()[2]
+    _gateway(monkeypatch, deals=page(many))
+    assert (await _M.crm_deal_quotes("order")).startswith("No deal has exactly that name.")
+    # More matches than the tool reads: it says so, and it never says that no deal has it.
+    _gateway(monkeypatch, deals=lambda c: (200, {"rows": [DEAL], "total": 9999}))
+    out = await _M.crm_deal_quotes("asha printers")
+    assert out.startswith("One deal has that name, but only 1 of 9999") and DEAL_ID in out
+
+
+#: The marks that turn or hide text: overrides, isolates, RLM, a zero-width space, ALM.
+HIDDEN = [chr(n) for n in (0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0x200F, 0x200B, 0x061C)]
+
+
+@pytest.mark.parametrize("mark", HIDDEN, ids=lambda c: f"U+{ord(c):04X}")
+async def test_a_hidden_mark_shows_as_its_escape(monkeypatch, mark) -> None:
+    """In each value of a customer or a product, on the card and in each answer. Mutation:
+    ``data`` alone for one value -> the mark reaches the screen -> red."""
+    escape = f"\\u{ord(mark):04x}"
+    cards, said = approve(monkeypatch), []
+
+    def bad(word: str) -> str:
+        return f"{word} {mark}x"
+
+    def look(call: dict) -> tuple[int, Any]:
+        draft = draft_of(call["json"])
+        draft["deal"].update(name=bad("deal"), company=bad("company"))
+        draft["lines"][0].update(name=bad("name"), sku=bad("sku"), unit=bad("unit"))
+        draft["currency"] = f"INR{mark}"
+        return 200, {"made": None, "draft": draft}
+
+    deal = {**DEAL, "name": bad("Asha"), "organization_name": bad("Traders")}
+    one = {"deals": lambda _c: (200, {"rows": [deal, {**deal, "id": QUOTE_ID}], "total": 2}),
+           "products": lambda _c: (200, {"products": [
+               {**PRODUCT, "sku": bad("S1"), "name": bad("N1")},
+               {**PRODUCT, "sku": bad("S2"), "name": bad("N2")}]})}
+    _gateway(monkeypatch, look=look)
+    said.append(await _M.crm_make_quote(DEAL_ID, THREE))
+    text = "\n".join([*(_card(c) for c in cards)])
+    for word in ("deal", "company", "name", "sku", "unit"):
+        assert f"«{word} {escape}x»" in text, word
+    assert f"INR{escape} 1,250.50" in text and len(cards) == 1
+    _gateway(monkeypatch, **one)
+    for call in (_M.crm_deal_quotes("asha"), _M.crm_make_quote("asha", THREE),
+                 _M.crm_make_quote(DEAL_ID, [{"product": bad("S"), "quantity": 1}])):
+        said.append(await call)
+        assert escape in said[-1]
+    _gateway(monkeypatch, products=lambda _c: (200, {"products": []}))
+    said.append(await _M.crm_make_quote(DEAL_ID, [{"product": bad("S"), "quantity": 1}]))
+    _gateway(monkeypatch, look=lambda _c: (422, {"detail": f"The currency {bad('X')} is wrong."}))
+    said.append(await _M.crm_make_quote(DEAL_ID, THREE, currency=bad("X")))
+    _gateway(monkeypatch, look=lambda _c: (200, {"made": quote_row(currency=f"INR{mark}")}))
+    said.append(await _M.crm_make_quote(DEAL_ID, THREE))
+    assert mark not in text + "\n".join(said)
+
+
+async def test_an_older_quote_is_never_called_new(monkeypatch) -> None:
+    """A 200 is a quote that was there. Mutations: the tool reads the body only; it never
+    compares that quote with the card."""
+    approve(monkeypatch)
+    same: dict[str, Any] = {}
+
+    def look(call: dict) -> tuple[int, Any]:
+        draft = draft_of(call["json"])
+        same.update({**quote_row(4), **{k: v for k, v in draft.items() if k != "deal"}})
+        return 200, {"made": None, "draft": draft}
+
+    _gateway(monkeypatch, look=look, make=lambda _c: (200, same))
+    out = await _M.crm_make_quote(DEAL_ID, THREE)
+    assert "nothing new was made" in out and "It is the draft of the card." in out
+    assert "quote 4" in out and "Made a draft" not in out
+    other = [{"subtotal": "9.00"}, {"valid_until": "2027-05-01"}, {"lines": []},
+             {"bill_to": {"name": "Asha"}}]
+    for change in other:
+        _gateway(monkeypatch, look=look, make=lambda _c, c=change: (200, {**same, **c}))
+        out = await _M.crm_make_quote(DEAL_ID, THREE)
+        assert "It is NOT the draft of the card" in out and "nothing new was made" in out
+    assert "INR 3,751.50" in out
 
 
 async def test_a_product_by_its_name_and_an_unclear_one(monkeypatch) -> None:
@@ -323,9 +428,9 @@ async def test_the_read_says_plainly_if_the_deal_has_a_quote(monkeypatch) -> Non
     _gateway(monkeypatch, quotes=lambda _c: (200, {"quotes": rows}))
     out = await _M.crm_deal_quotes("Asha printers")
     assert out.splitlines()[0] == "The deal «Asha printers» has 2 quotes, the newest first."
-    assert ("quote 2 of 2027-03-10, a draft, valid until 2027-04-09: a product needs a price, "
+    assert ("quote 2 of 10 Mar 2027, a draft, valid until 9 Apr 2027: a product needs a price, "
             "so no subtotal yet") in out
-    assert "quote 1 of 2027-03-10, a draft: subtotal INR 3,751.50" in out
+    assert "quote 1 of 10 Mar 2027, a draft: subtotal INR 3,751.50" in out
     _gateway(monkeypatch, quotes=lambda _c: (200, {"quotes": []}))
     assert await _M.crm_deal_quotes(DEAL_ID) == "The deal «Asha printers» has no quote."
 
@@ -357,7 +462,7 @@ async def test_the_words_of_each_refusal(monkeypatch) -> None:
 async def test_a_lost_answer_sends_the_same_request_once_more(monkeypatch) -> None:
     """Mutation: a second try with a new key, or no second try -> red."""
     approve(monkeypatch)
-    answers = [(504, {"detail": "timeout"}), (200, quote_row(2))]
+    answers = [(504, {"detail": "timeout"}), (201, quote_row(2))]
     calls = _gateway(monkeypatch, make=lambda _c: answers.pop(0))
     assert "Made a draft" in await _M.crm_make_quote(DEAL_ID, THREE)
     one, two = writes(calls)
@@ -464,10 +569,14 @@ def test_the_pack_holds_the_two_tools_and_the_manifest_names_them() -> None:
 
 
 @pytest.mark.parametrize(("words", "match"), [
-    ("make a quote for the Acme deal", True), ("prepare a new quotation", True),
+    ("make a quote for the Acme deal", True), ("prepare a new quotation for Acme", True),
     ("does the Acme deal have a quote?", True), ("which quotes are on this deal?", True),
     ("make a quote from the article", False), ("write a quote about courage", False),
     ("make a quote app", False), ("build a quote template", False),
+    ("write a quote for the homepage", False), ("make a quote for the homepage", False),
+    ("generate a quote for my post", False), ("make a quote for our blog", False),
+    ("make a quote for 3 printers", True), ("make me a quote for Asha Traders", True),
+    ("Create a new quote for the Acme account", True),
     ("quote the second paragraph", False), ("deal with this. Then quote me.", False)])
 def test_the_cue_is_a_quote_of_a_deal(words, match) -> None:
     assert bool(tp._QUOTE_ACT.search(words)) is match
@@ -606,11 +715,13 @@ async def test_r8_a_draft_has_the_shape_of_the_fake(qs, app_engine) -> None:
 
 
 @_DB_GATE
-@pytest.mark.parametrize("change", ["price", "price_gone", "product", "deal", "company"])
+@pytest.mark.parametrize("change", ["price", "price_gone", "name", "sku", "unit", "hsn_sac",
+                                    "deal", "company", "valid_until"])
 async def test_r8_a_change_while_the_card_waits_makes_nothing(
-        qs, app_engine, monkeypatch, change) -> None:
-    """Mutations: the create drops the check of ``seen``; the hash leaves out the price or
-    the deal; the tool sends no ``seen``."""
+        usual, app_engine, monkeypatch, change) -> None:
+    """Each stored value of the hash. Mutations: the create drops the check of ``seen``;
+    the hash leaves out one of these; the tool sends no ``seen``."""
+    qs = usual.p
     member = _member(qs.org_a)
     company = _make(qs, qs.org_a, "crm_companies", name="Asha Traders")
     deal = _make(qs, qs.org_a, "crm_deals", name="Asha printers", company_id=company)
@@ -623,9 +734,14 @@ async def test_r8_a_change_while_the_card_waits_makes_nothing(
         elif change == "price_gone":
             assert _run(qs, "DELETE FROM studio_records WHERE data->'product'->>'id' = :x "
                             "RETURNING id", x=at["p"])
-        elif change == "product":
-            assert _run(qs, "UPDATE studio_records SET data = jsonb_set(data, '{name}', "
-                            "'\"Another\"') WHERE id = CAST(:x AS uuid) RETURNING id", x=at["p"])
+        elif change in ("name", "sku", "unit", "hsn_sac"):
+            word = {"unit": "KGS", "hsn_sac": "9999"}.get(change, "Another")
+            assert _run(qs, "UPDATE studio_records SET data = data || jsonb_build_object("
+                            "CAST(:k AS text), CAST(:v AS text)) WHERE id = CAST(:x AS uuid) "
+                            "RETURNING id", k=change, v=word, x=at["p"])
+        elif change == "valid_until":
+            doc = {**usual.doc, "defaults": {**usual.doc["defaults"], "validity_days": 31}}
+            _details(qs, qs.org_a, doc)
         elif change == "deal":
             _run(qs, "UPDATE crm_deals SET name = 'Another' WHERE id = CAST(:d AS uuid)",
                  d=at["d"])
@@ -670,7 +786,9 @@ async def test_r8_the_same_request_makes_one_quote(qs, app_engine, monkeypatch, 
             deal, [{"product": product, "quantity": qty}]), member, lose=lose)
 
     # The create landed and its answer was lost: the tool sends it again.
-    assert "Made a draft" in await ask(lose=1)
+    out = await ask(lose=1)
+    assert "The quote of this request is on" in out and "It is the draft of the card." in out
+    assert "nothing new" not in out and "quote 1 of" in out
     before = _stored(qs, qs.org_a)
     assert len(_quotes(qs, qs.org_a)) == 1 and len(cards) == 1
     # The chat runs again, also after a price changed: the same quote, and no card.
@@ -678,30 +796,41 @@ async def test_r8_the_same_request_makes_one_quote(qs, app_engine, monkeypatch, 
     for _ in range(2):
         out = await ask()
         assert "already, so nothing new was made" in out and "INR 100.00" in out
+    # The answer of the second try is a 200 of our own quote, so the words claim no more.
     assert _stored(qs, qs.org_a) == before and len(cards) == 1
     # Both answers lost: the words say so, and the next request finds the quote.
     assert await ask(lose=2, qty=2) == _M._QUOTE_UNSURE
     assert "already, so nothing new was made" in await ask(qty=2)
     assert len(_quotes(qs, qs.org_a)) == 2
     # Two cards of one request that both get a yes give one quote.
-    again: list[str] = []
-
-    async def twice(**kw: Any) -> bool:
-        cards.append(kw)
-        if not again:
-            again.append("")
-            again.append(await _M.crm_make_quote(deal, [{"product": product, "quantity": 3}]))
-        return True
-
     from acb_skills import ask_tools
-    monkeypatch.setattr(ask_tools, "request_confirmation", twice)
-    assert "Made a draft" in await ask(qty=3) and "Made a draft" in again[1]
-    assert len(_quotes(qs, qs.org_a)) == 3
+
+    for qty, new_price in ((3, None), (4, 77700)):
+        again: list[str] = []
+
+        async def twice(got=again, n=qty, price=new_price, **kw: Any) -> bool:
+            cards.append(kw)
+            if not got:
+                got.append("")
+                if price:
+                    _set_price(qs, product, price)
+                got.append(await _M.crm_make_quote(deal, [{"product": product, "quantity": n}]))
+            return True
+
+        monkeypatch.setattr(ask_tools, "request_confirmation", twice)
+        late = await ask(qty=qty)
+        # The first yes makes the quote. The late yes gets it, and never says "Made".
+        assert "Made a draft" in again[1] and "Made a draft" not in late
+        assert "already, so nothing new was made" in late and f"quote {qty} of" in late
+        sum_ = "INR 3,108.00" if new_price else "INR 0.15"
+        assert sum_ in late and sum_ in again[1]
+        assert ("It is NOT the draft of the card" in late) is bool(new_price)
+        assert len(_quotes(qs, qs.org_a)) == qty
     # Another chat is another request.
     _cards(monkeypatch)
     _chat.thread = "thread-other"
     assert "Made a draft" in await ask()
-    assert len(_quotes(qs, qs.org_a)) == 4
+    assert len(_quotes(qs, qs.org_a)) == 5
 
 
 @_DB_GATE
@@ -764,6 +893,59 @@ async def test_r8_the_write_names_the_member_and_the_chat(qs, app_engine, monkey
     assert rows == [(member.email.lower(), "chat", "chat:crm-assistant")]
     [quote] = _quotes(qs, qs.org_a)
     assert quote.created_by == quote.updated_by == member.email.lower()
+
+
+@_DB_GATE
+async def test_r8_each_value_of_the_body_is_in_the_hash(qs, app_engine) -> None:
+    """The look of one body never lets another body through. Mutation: the hash leaves out
+    the days, the currency, an address, or a value of a line."""
+    from tests.unit.test_crm_quotes_r8 import _item, _new, _no, _ok
+
+    member = _member(qs.org_a)
+    company = _make(qs, qs.org_a, "crm_companies", name="Asha Traders")
+    deal, twin = (_make(qs, qs.org_a, "crm_deals", name="Asha printers", company_id=company)
+                  for _ in range(2))
+    # No price: then only the line itself tells two lines apart, and no sum helps.
+    one, two = await _product(qs, qs.org_a, None), await _product(qs, qs.org_a, None)
+    _run(qs, "UPDATE studio_records a SET data = b.data FROM studio_records b "
+             "WHERE a.id = CAST(:a AS uuid) AND b.id = CAST(:b AS uuid)", a=two, b=one)
+    body = _new(_item(one), {"kind": "note", "text": "Kept"}, quote_date="2027-03-10",
+                valid_until="2027-04-10")
+    note = body["lines"][1]
+    path = f"/crm/deals/{deal}/quotes"
+    seen = (await _ok(qs, member, "POST", path, {**body, "dry_run": True}))["draft"]["seen"]
+    changes: list[dict[str, Any]] = [
+        {"currency": "USD"}, {"quote_date": "2027-03-09"}, {"valid_until": "2027-04-11"},
+        {"valid_until": None}, {"bill_to": {"name": "Asha"}}, {"ship_to": {"name": "Asha"}},
+        {"lines": [_item(one, "2"), note]}, {"lines": [{**_item(one), "discount_bp": 100}, note]},
+        {"lines": [_item(two), note]}, {"lines": [_item(one), {**note, "text": "Lost"}]},
+        {"lines": [_item(one), {**note, "kind": "section"}]}, {"lines": [note, _item(one)]},
+        {"lines": [_item(one)]}]
+    for change in changes:
+        await _no(qs, member, "POST", path, {**body, **change, "seen": seen}, 409,
+                  "quote_not_as_shown")
+    await _no(qs, member, "POST", f"/crm/deals/{twin}/quotes", {**body, "seen": seen}, 409,
+              "quote_not_as_shown")
+    assert _stored(qs, qs.org_a) == []
+    assert (await _ok(qs, member, "POST", path, {**body, "seen": seen}, 201))["version"] == 1
+
+
+@_DB_GATE
+async def test_r8_a_price_that_moves_no_sum_is_in_the_hash(qs, app_engine) -> None:
+    """0.001 of a product at 1.00 and at 2.00 both give 0.00. The state, the subtotal, the
+    sum of a line and ``needs_price`` follow from the values with a test of their own."""
+    from tests.unit.test_crm_quotes_r8 import _item, _new, _no, _ok
+
+    member, deal = _member(qs.org_a), _make(qs, qs.org_a, "crm_deals")
+    product, path = await _product(qs, qs.org_a, "1.00"), f"/crm/deals/{deal}/quotes"
+    body = _new(_item(product, "0.001"))
+    first = (await _ok(qs, member, "POST", path, {**body, "dry_run": True}))["draft"]
+    _set_price(qs, product, 200)
+    second = (await _ok(qs, member, "POST", path, {**body, "dry_run": True}))["draft"]
+    assert first["subtotal"] == second["subtotal"] == "0.00"
+    await _no(qs, member, "POST", path, {**body, "seen": first["seen"]}, 409,
+              "quote_not_as_shown")
+    assert _stored(qs, qs.org_a) == []
 
 
 @_DB_GATE
