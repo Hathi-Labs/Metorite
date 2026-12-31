@@ -67,7 +67,7 @@ foreman server add root@203.0.113.7 --repo https://example.com/team/app.git
 - One Linux user belongs to one person in one organization. For another user, give `--user`, such as `--user agents-acme`.
 - When that user is signed in to Metorite as another person or organization than your PC, Foreman shows both and asks one time. After a no, run `foreman disconnect` on the server as that user.
 - The end of each run names the email and the organization id of the server, and says if the links to its Claude sessions are on. Read that line when you have one email in two organizations.
-- The PC keeps four facts of each server in `servers.json`: the name, the ssh target, the Linux user, and if the server is complete. After a yes to another sign-in, it also keeps the email and the organization id of that sign-in. It keeps no key, no password and no code.
+- The PC keeps five facts of each server in `servers.json`: the name, the ssh target, the Linux user, if Foreman made that user, and if the server is complete. After a yes to another sign-in, it also keeps the email and the organization id of that sign-in. It keeps no key, no password and no code.
 - With a `sudo` that needs a password, the server asks for it again at each step. A sign-in as root asks less often.
 - A coding agent cannot run `foreman server add`. An agent that may run commands on your PC can still run `ssh` itself, with your keys.
 - During the sign-in and the installer, `ssh` has your whole terminal. Foreman cannot clean the text of the server at that time.

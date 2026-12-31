@@ -56,7 +56,8 @@ export function projectOf(text) {
 const serversFile = () => path.join(homeDir(), 'servers.json');
 /**
  * `seat` is there only when a person said yes to a server of another person or organization than the sign-in of this PC.
- * @typedef {{name:string,target:string,user:string,complete:boolean,seat?:{email:string,org:string}}} Server
+ * `made`: the user was not there at the first look of this PC, so Foreman makes it.
+ * @typedef {{name:string,target:string,user:string,complete:boolean,made?:true,seat?:{email:string,org:string}}} Server
  */
 const ORG = /^[0-9a-f-]{36}$/;
 const EMAIL = /^[^\s@\p{C}]{1,64}@[^\s@\p{C}]{1,250}$/u;
@@ -64,16 +65,16 @@ const EMAIL = /^[^\s@\p{C}]{1,64}@[^\s@\p{C}]{1,250}$/u;
 export function servers() {
   const list = readJson(serversFile(), []);
   return (Array.isArray(list) ? list : []).filter((s) => s && NAME.test(String(s.name)) && isTarget(s.target) && USER.test(String(s.user)))
-    .map((s) => ({ name: s.name, target: s.target, user: s.user, complete: s.complete === true, ...(EMAIL.test(String(s.seat?.email)) && ORG.test(String(s.seat?.org)) ? { seat: { email: s.seat.email, org: s.seat.org } } : {}) }));
+    .map((s) => ({ name: s.name, target: s.target, user: s.user, complete: s.complete === true, ...(s.made === true ? { made: /** @type {true} */ (true) } : {}), ...(EMAIL.test(String(s.seat?.email)) && ORG.test(String(s.seat?.org)) ? { seat: { email: s.seat.email, org: s.seat.org } } : {}) }));
 }
 const same = (/** @type {Server} */ a, /** @type {Server} */ b) => a.target === b.target && a.user === b.user;
 /** @param {Server} s */
 function keep(s) {
-  if (!s.seat && servers().some((x) => same(x, s) && x.complete === s.complete)) return; // a second run writes nothing
+  if (!s.seat && !s.made && servers().some((x) => same(x, s) && x.complete === s.complete)) return; // a second run writes nothing
   withLock(() => {
     const all = servers();
     const old = all.find((x) => same(x, s));
-    writeJson(serversFile(), old ? all.map((x) => (x === old ? { ...x, complete: s.complete, ...(s.seat ? { seat: s.seat } : {}) } : x)) : [...all, s]);
+    writeJson(serversFile(), old ? all.map((x) => (x === old ? { ...x, complete: s.complete, ...(s.made ? { made: s.made } : {}), ...(s.seat ? { seat: s.seat } : {}) } : x)) : [...all, s]);
   });
 }
 
@@ -340,9 +341,9 @@ const seatLine = (p) => (p.signin ? `Signed in to Metorite as ${clean(p.email) |
 /** Can the sessions there be opened from other devices? A stop in the middle can leave this off after a yes. @param {'on'|'off'|null} state @param {string} user */
 const linksLine = (state, user) => `Links that open its Claude sessions from your other devices: ${state ?? 'not known'}.${state ? ` To turn them ${state === 'on' ? 'off' : 'on'}, run on the server as "${user}": foreman config remoteControl ${state === 'on' ? 'off' : 'on'}` : ''}`;
 
-/** What a person must know before the yes. @param {Picture} p @param {string} user @param {Project} project */
-const warnings = (p, user, project) => [
-  ...(p.user ? [`The user "${user}" is there already. Agents get all its files, and each person who can sign in as "${user}" can read your sign-ins.`] : []),
+/** What a person must know before the yes. @param {Picture} p @param {string} user @param {Project} project @param {boolean} made did Foreman make that user? */
+const warnings = (p, user, project, made) => [
+  ...(p.user && !made ? [`The user "${user}" is there already. Agents get all its files, and each person who can sign in as "${user}" can read your sign-ins.`] : []),
   ...(!p.user && project.kind === 'folder' ? [`The user "${user}" is new, so it has no right to ${project.value} yet. If that user may not write there, Foreman stops after it made the user.`] : []),
 ];
 
@@ -365,7 +366,7 @@ async function samePerson(c, p, server) {
   c.say(`\nThe user "${server.user}" on that server is signed in to Metorite as another one than ${here ? 'this PC' : 'the one that you agreed to'}.\n  The server: ${clean(seat.email)}, organization ${clean(seat.org)}\n${here ? `  This PC:    ${clean(here.email)}, organization ${clean(here.org)}` : `  Before:     ${clean(old.seat?.email || '')}, organization ${clean(old.seat?.org || '')}`}`);
   if (yes(await c.line('Is the sign-in of the server right? Its agents work for that person and that organization. Type y for yes, or press Enter for no: '))) { keep({ ...old, seat }); return; }
   keep({ ...old, complete: false });
-  throw new Error(`The server is not complete. To sign that user out, run on the server as "${server.user}": foreman disconnect\nThen run the same command again, and give the right setup code.`);
+  throw new Error(`The server is not complete. To sign that user out, run on the server as "${server.user}": foreman disconnect. Then run the same command again, and give the right setup code.`);
 }
 
 /** @param {Ctx} c @param {string} target @param {{name?:string,user?:string,repo?:string,folder?:string}} v */
@@ -411,12 +412,12 @@ async function add(c, target, v) {
     if (p.user) p = await look(c, target, user, project, memo); // a folder that is not there stops here
   }
   const plan = changes(p, user, project);
-  if (plan.length) for (const t of warnings(p, user, project)) c.say(`\nWARNING: ${t}`);
+  if (plan.length) for (const t of warnings(p, user, project, old?.made === true)) c.say(`\nWARNING: ${t}`);
   c.say(plan.length ? `\nForeman changes this on ${target}:\n${plan.map((t, i) => `  ${i + 1}. ${t}`).join('\n')}\n` : '\nEach part is there. Foreman waits for a good sync.');
   if (plan.length && !yes(await c.line('Do you agree to all of this? Type y for yes, or press Enter for no: '))) throw new Error(`You did not agree. ${NOTHING}`);
   const allow = project.kind !== 'none' && !(p.folder && p.bound.includes(p.folder));
   const remote = !allow || p.bound.length ? 'keep' : yes(await c.line('May you open each Claude session of that server from your other devices? Claude then makes a link for each session. Type y for yes, or press Enter for no: ')) ? 'yes' : 'no';
-  keep({ ...server, complete: false }); // from here, the same command goes on
+  keep({ ...server, complete: false, ...(p.user ? {} : { made: true }) }); // from here, the same command goes on
 
   // Steps 3 to 6.
   const words = () => [user, project.kind, project.value, project.name];

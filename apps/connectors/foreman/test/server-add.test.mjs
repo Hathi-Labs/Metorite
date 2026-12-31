@@ -264,6 +264,12 @@ each('the plan warns of a user that exists, of a closed home and of a folder of 
   assert.match(fresh, /WARNING: The user "agents" is new, so it has no right to \/srv\/app yet\./);
   assert.ok(!/there already|web server/.test(fresh));
   assert.ok(!/WARNING/.test(await no({ repo: REPO }, {})));
+  // After a stop, the next run does not warn of the user that Foreman made.
+  w.set({ ...NEW, lose: 'after setup' });
+  await assert.rejects(w.add(), /Run the same command again/i);
+  w.shown = '';
+  assert.equal((await w.add()).code, 0);
+  assert.ok(!/WARNING/.test(w.shown), w.shown);
 });
 
 each('a person knows before the installer that server add does its last step', async (w) => {
@@ -278,7 +284,7 @@ for (const when of ['before', 'after']) for (const step of STEPS) {
   each(`a lost connection ${when} the step "${step}", then a second run, ends right`, async (w) => {
     w.set({ lose: `${when} ${step}` });
     await assert.rejects(w.add(), /Run the same command again|run the same command again/);
-    assert.deepEqual(servers(), [{ name: 'vps', target: 'root@vps', user: 'agents', complete: false }]);
+    assert.deepEqual(servers(), [{ name: 'vps', target: 'root@vps', user: 'agents', complete: false, made: true }]);
     const r = await w.add();
     assert.deepEqual([r.code, r.data.complete, r.data.left], [0, true, null]);
     assert.deepEqual(w.state(), { ...FULL, starts: 1, commands: 'yes', remote: true }, 'the same end as with no stop, and one installer');
@@ -326,10 +332,10 @@ each('a saved server of another person or organization is one question, one time
   const right = { ...YES, 'sign-in of the server right': 'y' };
   const count = () => w.asked.filter((/** @type {string} */ q) => /sign-in of the server right/.test(q)).length;
   // The first run asks right after the installer, before a folder is allowed.
-  await assert.rejects(w.add(), /is not complete\. To sign that user out, run on the server as "agents": foreman disconnect/);
+  await assert.rejects(w.add(), /^Error: The server is not complete\. To sign that user out, run on the server as "agents": foreman disconnect\. Then run the same command again, and give the right setup code\.$/, 'one line, because the command shows the first line of an error');
   assert.deepEqual([w.names().at(-1), w.names().includes('allow'), count()], ['look', false, 1]);
   for (const t of ['The server: me@example.com, organization 99999999-', 'This PC:    me@example.com, organization 88888888-']) assert.ok(w.shown.includes(t), w.shown);
-  assert.deepEqual(servers(), [{ name: 'vps', target: 'root@vps', user: 'agents', complete: false }]);
+  assert.deepEqual(servers(), [{ name: 'vps', target: 'root@vps', user: 'agents', complete: false, made: true }]);
   // The next run asks again. A yes stays, also when the run then stops.
   w.set({ lose: 'before allow' });
   await assert.rejects(w.add({ repo: REPO }, { answers: right }), /run the same command again/i);
@@ -417,7 +423,7 @@ each('a sudo with a password gets a terminal, and with none Foreman says so', as
 each('list and status say what is there, and status changes nothing', async (w) => {
   await w.add({ repo: REPO, name: 'my-box' });
   assert.equal((await w.run(['list'])).text, 'my-box  root@vps  user agents  complete');
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(w.home, 'servers.json'), 'utf8')), [{ name: 'my-box', target: 'root@vps', user: 'agents', complete: true }], 'four facts and no other');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(w.home, 'servers.json'), 'utf8')), [{ name: 'my-box', target: 'root@vps', user: 'agents', complete: true, made: true }], 'five facts and no other');
   const n = w.calls().length;
   const s = await w.run(['status', 'my-box']);
   assert.deepEqual(s.data, { name: 'my-box', target: 'root@vps', user: 'agents', complete: true, version: '0.1.0', running: 1, maxRunning: 4, left: null, email: 'me@example.com', org: ORG, remoteControl: 'on' });
@@ -565,6 +571,7 @@ test('a user that can use sudo, or that is in one more group, never runs agents'
   assert.equal(check({ first: 'users', gid: '100', groups: 'users' }), 'ok');
   assert.equal(check({ sudo: 'User agents may run the following commands on vps: (ALL) NOPASSWD: ALL' }), 'usersudo');
   assert.equal(check({ sudo: '' }), 'usersudo', 'no answer is no proof');
+  for (const user of ['Root', '-x', 'a b', '1a', 'a$b', 'a'.repeat(33)]) assert.deepEqual([bash(command(CHECK, [user]))].map((r) => [r.status, facts(r.stdout)]), [[3, { stop: 'word' }]], user);
   for (const o of [{ uid: '33' }, { uid: '65534' }, { gid: '0' }]) assert.equal(check(o), 'usersystem', JSON.stringify(o));
 });
 
@@ -575,7 +582,7 @@ const asRoot = (body, root) => {
   const text = `${s.slice(0, s.indexOf('export LC_ALL=C'))}export LC_ALL=C\n${s.slice(s.indexOf('find_user() {'), s.indexOf('exec 9>'))}ROOT=${at.startsWith('$') ? `"${at}"` : `'${at}'`}; U=agents; N=1001; H="$ROOT/home"\n${body}`;
   return bash(text, { dir: path.join(root, 'bin') });
 };
-const SWITCH = { setsid: '[ "$1" = -w ] || exit 9; shift; exec "$@"', runuser: '[ "$1 $2 $3" = "-u agents --" ] || exit 9; shift 3; exec "$@"' };
+const SWITCH = { setsid: '[ "$1" = -w ] || exit 9; echo own session >>"$0.log"; shift; exec "$@"', runuser: '[ "$1 $2 $3" = "-u agents --" ] || exit 9; shift 3; exec "$@"' };
 const hostile = `printf 'x\\nFM1 user YQ==\\nFM1 arch YQ==\\n'; (sleep 0.2; printf '\\nFM1 home YQ==\\n') &\nexit 0`;
 
 test('the output of a user program goes through own_facts, and it reads nothing of the terminal', { skip: noBash }, () => {
@@ -589,6 +596,9 @@ test('the output of a user program goes through own_facts, and it reads nothing 
       const r = asRoot(`exec < <(echo password)\n${text}`, root);
       assert.deepEqual([r.status, facts(r.stdout)], [7, { u_node: 'a' }], name + r.stdout + r.stderr);
       assert.match(r.stdout, /read:\./, 'the program found no input');
+      const own = path.join(root, 'bin', 'setsid.log');
+      assert.ok(fs.existsSync(own), 'it has its own session, so it cannot open the terminal');
+      fs.rmSync(own);
     }
   });
   // Each call of `apart` is one of the known ones. A new one must name where its output goes.
@@ -616,23 +626,26 @@ test('a hostile chmod of an existing user gives no fact of root, and root checks
 test('apt removes no package, and packages that wait stop Foreman before any change', { skip: noBash }, () => {
   const all = SCRIPTS.setup;
   const step = all.slice(all.indexOf('exec 9>'), all.indexOf('if ! linger'));
-  /** @param {string} status @param {string|null} update */
-  const run = (status, update) => {
+  /** @param {string} status @param {string|null} update @param {number} [lock] */
+  const run = (status, update, lock = 0) => {
     let got;
-    withTools({ ...SWITCH, flock: 'exit 0', sleep: 'exit 0', getent: 'echo "agents:x:1001:1001::$FAKE_HOME:/bin/bash"', id: 'case "$1" in -g) echo 1001 ;; *) echo agents ;; esac', sudo: 'echo "User agents is not allowed to run sudo on vps."', stat: '[ "$2" = %u ] && echo 1001 || echo 700', 'apt-get': 'echo "apt $*" >>"$0.log"', dpkg: 'echo "dpkg $*" >>"$0.log"', useradd: 'echo useradd >>"$0.log"' }, (dir, root) => {
+    withTools({ ...SWITCH, flock: `echo "$*" >"$ROOT/lock.txt"; exit ${lock}`, sleep: 'exit 0', getent: 'echo "agents:x:1001:1001::$FAKE_HOME:/bin/bash"', id: 'case "$1" in -g) echo 1001 ;; *) echo agents ;; esac', sudo: 'echo "User agents is not allowed to run sudo on vps."', stat: '[ "$2" = %u ] && echo 1001 || echo 700', 'apt-get': 'echo "apt $*" >>"$0.log"', dpkg: 'echo "dpkg $*" >>"$0.log"', useradd: 'echo useradd >>"$0.log"' }, (dir, root) => {
       fs.mkdirSync(path.join(root, 'home'));
       fs.mkdirSync(path.join(root, 'dpkg', 'updates'), { recursive: true });
       fs.writeFileSync(path.join(root, 'dpkg', 'status'), `Package: other\nStatus: ${status}\n`);
       if (update) fs.writeFileSync(path.join(root, 'dpkg', 'updates', update), '');
       const text = step.replace('/run/metorite-foreman-setup.lock', '"$ROOT/lock"').replaceAll('/var/lib/dpkg', '"$ROOT"/dpkg').replaceAll('/proc/[0-9]*/comm', '"$ROOT"/none');
-      const r = asRoot(`export FAKE_HOME="$H"; missing() { M=' git'; }\n${text}fact end ok\n`, root);
-      const log = fs.readdirSync(dir).filter((f) => f.endsWith('.log')).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('');
-      got = { ...facts(r.stdout), log, err: r.stderr };
+      const r = asRoot(`export FAKE_HOME="$H" ROOT; missing() { M=' git'; }\n${text}fact end ok\n`, root);
+      const log = fs.readdirSync(dir).filter((f) => f.endsWith('.log') && f !== 'setsid.log').map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('');
+      got = { ...facts(r.stdout), log, lock: fs.readFileSync(path.join(root, 'lock.txt'), 'utf8').trim(), err: r.stderr };
     });
     return /** @type {any} */ (got);
   };
   const good = run('install ok installed', null);
   assert.equal(good.end, 'ok', JSON.stringify(good));
+  assert.equal(good.lock, '-w 900 9');
+  const busy = run('install ok installed', null, 1);
+  assert.deepEqual([busy.stop, busy.log], ['busy', ''], 'two set-ups never run together');
   assert.match(good.log, /install --no-remove --no-install-recommends git/);
   assert.ok(!good.log.includes('dpkg '));
   for (const s of ['install ok unpacked', 'install ok half-configured', 'install reinstreq half-installed', 'install ok triggers-pending']) assert.deepEqual([run(s, null).stop, run(s, null).log], ['dpkg', ''], s);
@@ -762,6 +775,7 @@ test('a Node with a wrong sum is not installed, and a clone gets its address aft
     assert.equal(args[0], '0', 'git asks for no password');
     assert.deepEqual(args.slice(-3, -1), ['--', REPO]);
     assert.ok(args.includes('protocol.allow=never'));
+    assert.equal(args[args.indexOf('credential.helper=') - 1], '-c', 'git gives no saved sign-in away');
     assert.deepEqual(fs.readdirSync(path.join(root, 'code')), ['app'], 'no part stays');
     fs.rmSync(path.join(root, 'git.txt'));
     assert.match(run(REPO).u_folder, /\/code\/app$/);
