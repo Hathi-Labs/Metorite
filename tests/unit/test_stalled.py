@@ -9,6 +9,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -394,7 +395,7 @@ def test_the_report_asks_each_source_and_ends_with_the_slow_one(st, monkeypatch,
     monkeypatch.setattr(st.idle_work.Finder, "agents", lambda self: [])
     monkeypatch.setattr(st.sweep, "load_prs", lambda cwd: "the PRs")
     seen = {}
-    names = ("run_rows", "pr_rows", "job_rows", "local_rows", "branch_rows", "tree_rows")
+    names = ("run_rows", "pr_rows", "job_rows", "disk_rows", "local_rows", "branch_rows", "tree_rows")
     for name in names:
         monkeypatch.setattr(st, name, lambda *a, _n=name, **k: seen.update({_n: a}) or [st.Row("job", _n, "x", "continue")])
     monkeypatch.setenv("IDLE_WORK_MACHINE", "other")
@@ -414,7 +415,7 @@ def test_a_dry_run_writes_no_comment(st, monkeypatch, capsys):
     monkeypatch.setattr(st.idle_work, "run", lambda *a, **k: (1, ""))
     monkeypatch.setattr(st.idle_work.Finder, "agents", lambda self: None)
     monkeypatch.setattr(st.sweep, "load_prs", lambda cwd: None)
-    for name in ("tree_rows", "branch_rows", "local_rows", "pr_rows"):
+    for name in ("tree_rows", "branch_rows", "local_rows", "disk_rows", "pr_rows"):
         monkeypatch.setattr(st, name, lambda *a, **k: [])
     assert st.main(["--dry"]) == 0
     assert "dry run, no comment" in capsys.readouterr().out
@@ -446,3 +447,10 @@ def test_the_report_changes_nothing(st):
     for word in ("unlink", "rmtree", "os.remove", "release_task", "metorite_release", ".apply(", "Rescuer", "Stopper"):
         assert word not in src
     assert "--apply" not in " ".join(st.maint.JOBS["stalled"].argv)
+
+
+@pytest.mark.parametrize(("used", "free", "warns"), [(80, 20, True), (79, 21, False)])
+def test_a_disk_that_is_80_per_cent_full_is_a_row(st, monkeypatch, used, free, warns):
+    # The total holds 50 more that only root can use. `df` does not count it as free.
+    monkeypatch.setattr(st.shutil, "disk_usage", lambda p: SimpleNamespace(total=used + free + 50, used=used, free=free))
+    assert [r.kind for r in st.disk_rows(Path("/"))] == (["disk"] if warns else [])
