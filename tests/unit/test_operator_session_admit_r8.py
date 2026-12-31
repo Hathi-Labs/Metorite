@@ -740,6 +740,8 @@ def test_an_elevation_window_needs_a_live_session(client, eng, end) -> None:
     assert _one(eng, "SELECT count(*) FROM operator_elevation "
                      "WHERE operator_id = CAST(:i AS UUID)", i=who.id) == made
     assert len(_records(eng, "operator.elevate")) == made
+    # A refusal of a route writes one record, and a refusal of the door writes none.
+    assert len(_records(eng, "refused")) == 1 - made
 
 
 def test_ci_runs_this_suite() -> None:
