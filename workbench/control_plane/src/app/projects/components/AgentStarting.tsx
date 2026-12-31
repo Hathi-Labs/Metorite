@@ -12,6 +12,10 @@
  * missing or signed out gets the same 24 hours, and the block names that step.
  * A start that an agent took shows no button: the server refuses Cancel there,
  * and Release in the Details ends it.
+ *
+ * FORGE-READY (§21.7): with `away`, the machine cannot take the start any more.
+ * The block says why, in the words of the server. One press starts the same
+ * words on another ready machine. With no other one, only Cancel shows.
  */
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -19,7 +23,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 
-import { OFFLINE_LIMIT_MS, STARTING_LIMIT_MS, type StartingView, openNameOf } from "../lib/agentBlock";
+import { type AwayStart, OFFLINE_LIMIT_MS, STARTING_LIMIT_MS, type StartingView, openNameOf } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { AgentBlockFrame } from "./AgentBlockFrame";
 
@@ -43,9 +47,62 @@ interface Props {
   strand?: ReactNode;
   /** The Details fold, or null. */
   details?: ReactNode;
+  /** FORGE-READY: why the last press did nothing, or null. */
+  error?: ReactNode;
+  /** The machine cannot take the start any more, or null. */
+  away?: AwayStart | null;
+  /** The press "Start on <machine>" runs. */
+  moving?: boolean;
+  /** With `away`: the machine can still take this start when it is ready again (`canStillStart`). */
+  canReturn?: boolean;
+  onStartOn?: (placeId: string) => void;
 }
 
-export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canEnd, canChange, status, help = null, strand = null, details = null }: Props) {
+export function AgentStarting({
+  view, busy, onCancel, onTryAgain, onChange, canEnd, canChange, status, help = null, strand = null, details = null, error = null,
+  away = null, moving = false, canReturn = false, onStartOn,
+}: Props) {
+  if (away) {
+    const { left, other } = away;
+    return (
+      <AgentBlockFrame
+        state="away"
+        status={status}
+        tone="warn"
+        label={BLOCK_COPY.askLabel}
+        foot={
+          canEnd ? (
+            <>
+              {other ? (
+                <Button size="sm" icon="Play" loading={moving} disabled={busy} data-agent-start-other={other.id} onClick={() => onStartOn?.(other.id)}>
+                  {BLOCK_COPY.startOn(other.name)}
+                </Button>
+              ) : null}
+              <Button className="ml-auto" variant="ghost" size="sm" disabled={busy || moving} data-agent-cancel="" onClick={onCancel}>
+                {BLOCK_COPY.cancel}
+              </Button>
+            </>
+          ) : null
+        }
+      >
+        <div className="flex min-w-0 items-start gap-2 text-sm" role="status" data-agent-away={left.code}>
+          <Icon name="CircleAlert" size={14} className="mt-0.5 shrink-0 text-warning" aria-hidden />
+          <div className="min-w-0 space-y-1 break-words">
+            <p className="text-foreground">{left.text}</p>
+            {left.step ? <p className="text-xs text-muted-foreground">{left.step}</p> : null}
+            {canReturn ? (
+              <p className="text-xs text-muted-foreground" data-agent-can-return="">
+                {BLOCK_COPY.startsIfReady}
+              </p>
+            ) : null}
+          </div>
+        </div>
+        {error}
+        {strand}
+        {details}
+      </AgentBlockFrame>
+    );
+  }
   const stalled = view.kind === "stalled";
   const waits = view.kind === "waits" || view.kind === "offline" || view.kind === "step" || view.kind === "taken";
   const change = canChange && canEnd ? (
@@ -101,6 +158,7 @@ export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canE
           </Button>
         )}
       </div>
+      {error}
       {view.kind === "waits" ? help : null}
       {strand}
       {details}
@@ -142,6 +200,17 @@ export function useStartFrom(
     return undefined;
   }, [runId, made, waiting, reread]);
   return !waiting && ready !== null && ready.runId === runId ? ready.at : made;
+}
+
+/** FORGE-READY: read the machines again each minute while `on`, also when no start waits. */
+export function useReread(on: boolean, reread: () => void): void {
+  useEffect(() => {
+    if (!on) return undefined;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) reread();
+    }, WAIT_REREAD_MS);
+    return () => window.clearInterval(timer);
+  }, [on, reread]);
 }
 
 /** A clock that ticks at the two limits of the Starting state, only while `active`. */
