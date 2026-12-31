@@ -2602,6 +2602,107 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 ---
 
+## 23. Servers with no screen (FORGE-SERVER, tasks 7387 to 7391)
+
+**Status: DESIGN (2026-12-31).** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. §23.5 waits for a yes of the owner. §22 is the Foreman app (task 7335), and it lands in its own pull requests.
+
+### 23.1 The rule: one Foreman, one person, one organization
+
+**One Foreman belongs to one person in one organization. A server can serve several organizations, with one Linux user for each.**
+
+- **Why not one Foreman for several organizations.** An agent with the command right acts as its Linux user. It can read each file, each git sign-in and each Claude sign-in of that user. So two organizations in one user are not separate, whatever Foreman does.
+- **What exists.** The service, the sign-in and the folders are per Linux user today. `machine_key` (§6.1) differs per organization, so no organization learns about the other.
+- **The names.** The first user is `agents`. The next one has the name that the person gives, such as `agents-acme`.
+- **The memory.** Each organization sees the free memory of the whole server. So SRV-3 gives each user a limit in its systemd slice (`MemoryMax`, `CPUWeight`). The system holds that limit, and not a Foreman.
+- **Customers that do not trust each other get separate servers.** Linux users share one kernel. A server that HathiLabs offers to many customers is a sandbox, and `agent_sandbox.md` owns that.
+- **A PC of a person with two organizations** needs a second system user too. A switch between organizations inside one Foreman is not in this design.
+
+### 23.2 Install and configure from a PC (SRV-1)
+
+`foreman server add <ssh target>` runs on the PC of the person. It uses the `ssh` program and the keys of that PC. Metorite gets no key and no address, so D252 and D268.2 hold.
+
+1. It looks at the server and changes nothing: the system, the users, Node, git, Claude Code and the free memory.
+2. It shows each change that it will make. The person says yes one time.
+3. With root or `sudo`, it makes the ordinary user, installs what is missing and turns on linger.
+4. It runs the served installer as that user. The setup code goes through the standard input of `ssh`.
+5. It gets the project folder with `git clone` or takes one that exists, and it allows that folder. It asks for the command right, and the default is no.
+6. It opens the Claude Code sign-in and the trust question in the same terminal. The person answers both. No program reads or stores that sign-in.
+7. It ends when Metorite shows the server as ready, or it names the step that is left.
+
+| Command | What |
+|---|---|
+| `foreman server list` | The servers that this PC knows, each with its state |
+| `foreman server status <name>` | The state, the version, the jobs and the step that is left |
+| `foreman server set <name> <key> <value>` | One setting of the closed list of `foreman config` |
+| `foreman server allow <name> <folder>` | One more folder for a project |
+| `foreman server update <name>` | The newest Foreman now |
+| `foreman server remove <name>` | `foreman uninstall` there, after a question. The Linux user and its files stay |
+
+- **What the PC stores.** The name, the SSH target and the Linux user, in the home of Foreman. It stores no key, no password and no code.
+- **The code stays out of** each command line, each environment, each file and each log.
+- **The host key.** `ssh` checks it, and Foreman never turns that check off.
+- **A second run** repairs what is missing and doubles nothing.
+- **A server from SRV-1** starts with `remoteControl` on, so each Claude session has a link.
+- The app gets the same flow behind "Add a server", in a later slice of §22.
+
+### 23.3 Install with nobody at a terminal (SRV-2)
+
+A new VPS can set itself up from cloud-init or a script. Metorite makes a one-time code for it. This is the code of §19.5, so CLD-5 and SRV-2 share one door.
+
+- The code lives 10 minutes and works one time. Metorite stores only its hash. The trade gives the two tokens of the machine.
+- The installer reads the code from a file that only its user can read, and deletes the file before the trade. It refuses a code in an argument.
+- A file of cloud-init can stay readable on a server. So a used or late code opens nothing, and the text on the screen says so.
+- With no terminal, the installer asks nothing. It allows only the folder that the file names, and never the command right, unless the file says so.
+- **The Claude Code sign-in stays a step of a person.** Until then the machine reads "Claude Code is signed out".
+
+### 23.4 Reach a session (SRV-4)
+
+| From | How | What it needs |
+|---|---|---|
+| Metorite, also on a phone | "Open session" on the task card gives the Claude link (§11.9) | `FORGE_STEER_ORGS`, and `remoteControl` on that machine |
+| The task card | The steer box sends a message to the agent | The same flag |
+| The Foreman app or a terminal on the PC | "Open terminal", or `foreman server open <name> <job>`. It runs `ssh` and then `claude attach <id>` | A server from SRV-1 |
+
+**Metorite shows no SSH address and no key.** It shows the machine name and the command `claude attach <id>`. The PC of the person knows the address, so one press there is enough.
+
+A session of another CLI has no link today. Its results still come to the card, and its log is on its machine.
+
+### 23.5 The work log on the task card (SRV-5, waits for the owner)
+
+**Live today:** the newest line, the plan, the questions, the summary, the files and the pull requests of each session (§11.6, §11.7). **Missing:** the steps between them. §2 keeps the text of a log on its machine, so this slice needs a new decision.
+
+The proposal:
+1. Foreman sends what the agent said, and one line for each step, such as "Changed 3 files" or "Ran the tests: 41 passed".
+2. It sends no file content and no command output.
+3. It masks known secrets before the text leaves the machine. The server masks again.
+4. A reader of the task reads the log, and nobody else (D12).
+5. Metorite deletes a log after 30 days. An admin can choose a shorter time.
+6. It is off until an admin turns it on for the organization, and each machine can say no.
+
+### 23.6 The slices
+
+| Slice (task) | What | Tier | Flag | Depends on |
+|---|---|---|---|---|
+| SRV-1 (7387) | `foreman server add`, `list`, `status`, `set`, `allow`, `update` and `remove` | HIGH | none: a person runs it | The installer of APP-4 (task 7340) |
+| SRV-2 (7388) | The one-time code and the installer with no terminal | HIGH | `FORGE_ENROLL_ORGS` | SRV-1 |
+| SRV-3 (7389) | A second user for another organization, and the limits of each user | HIGH | none: a person runs it | SRV-1 |
+| SRV-4 (7390) | `foreman server open` and "Open terminal" in the app | STANDARD | none | SRV-1 |
+| SRV-5 (7391) | The work log | HIGH, OWNER-GATE | `FORGE_LOG_ORGS` | The yes of the owner |
+
+| Slice | Done when | Fence (new tests) |
+|---|---|---|
+| SRV-1 | A clean Ubuntu server runs one agent after one command and the sign-in. A second run changes nothing. No argument, environment, file or log of either machine holds the code. A refusal at step 2 changes nothing | `apps/connectors/foreman/test/server-add.test.mjs`, with a fake `ssh` |
+| SRV-2 | R8: a code works one time, and a late code and a code of another organization open nothing. An installation with no terminal ends with the machine in the list | `tests/unit/test_foreman_enroll_r8.py` |
+| SRV-3 | Two test organizations run on one Linux machine. Neither user can read the home of the other. A job over its limit ends, and the other user goes on | `apps/connectors/foreman/test/server-users.test.mjs`, on Linux |
+| SRV-4 | One press opens the session of a running job. A name that starts with a dash or holds a shell sign never reaches `ssh` | `apps/connectors/foreman/test/server-open.test.mjs` |
+| SRV-5 | R8: a reader with no right on the task gets 404. A text with a known secret form arrives masked. A log is gone after its days | `tests/unit/test_forge_log_r8.py` |
+
+### 23.7 Questions for the owner
+
+| # | Question | Recommendation |
+|---|---|---|
+| SRV-Q1 | May the steps of a session leave its machine and show on the task card, by the six rules of §23.5? | Yes. An organization turns it on for itself |
+
 ## Changelog
 
 - 2026-12-30. READY-1a (task 7330) is built and dark: the server half of §21. §21.7 holds three points that the build settled.
@@ -2647,3 +2748,4 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 - 2026-12-27. FORGE-8d-3 (task 6932): one row, one Rotate and one Revoke for the two tokens of a machine. §14.2 holds the criteria P1 to P14. FORGE-8d-1 reads merged.
 - 2026-12-27. CLI-4 (task 6655): §20.8, "needs an update" after a failed start. The owner chose "report", so there is no model list and no picker. The slices are CLI-4a (the server and the row) and CLI-4b (the Foreman). §20.6 now reads CLI-3c as merged.
 - 2026-12-29. FORGE-8g (task 7149): the section on AI agents, the entry of the installer, and the set-up list of the screen. §14.2 holds the criteria G1 to G3.
+- 2026-12-31. FORGE-SERVER (tasks 7387 to 7391): §23, servers with no screen. One Foreman belongs to one person in one organization, and a server holds one Linux user for each organization.
