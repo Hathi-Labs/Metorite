@@ -85,7 +85,7 @@ export function groupOfFile(chats: readonly TeamChat[], fileName: string): TeamC
 const PLACES: ReadonlyMap<string, ErrorPlace> = new Map([
   ...[
     "not_a_chat_file", "share_lost", "no_file", "no_messages", "too_large", "too_many_messages",
-    "zip_bad", "zip_encrypted", "zip_no_chat", "zip_many_chats",
+    "zip_bad", "zip_encrypted", "zip_no_chat", "zip_many_chats", "zip_format", "zip_gone",
   ].map((code): [string, ErrorPlace] => [code, "file"]),
   ["title_taken", "title"],
   ["bad_title", "title"],
