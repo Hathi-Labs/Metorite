@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { TeamChat } from "./api";
 import { dialogStep, groupOfFile, mayClose, missing, placeOf, ranOutOfTime, startDialog, startShared, stepNumber, type DialogAction, type DialogState } from "./dialog";
-import { MAX_FILE_BYTES, groupNameFromFile, refuseFile } from "./fileName";
+import { MAX_FILE_BYTES, MAX_ZIP_BYTES, groupNameFromFile, opensHere, refuseFile } from "./fileName";
 import { errorWords } from "./words";
 
 const ME = { email: "vijay@x.test", name: "Vijay" };
@@ -34,10 +34,18 @@ describe("the name from the file", () => {
   });
 
   it("refuses a file that no phone made, before it goes", () => {
-    expect(refuseFile({ name: "a.pdf", size: 10 })).toBe("not_a_chat_file");
-    expect(refuseFile({ name: "a.txt", size: 0 })).toBe("no_messages");
-    expect(refuseFile({ name: "a.zip", size: MAX_FILE_BYTES + 1 })).toBe("too_large");
-    expect(refuseFile({ name: "A.ZIP", size: MAX_FILE_BYTES })).toBeNull();
+    expect(refuseFile({ name: "a.pdf", size: 10 }, false)).toBe("not_a_chat_file");
+    expect(refuseFile({ name: "a.txt", size: 0 }, false)).toBe("no_messages");
+    expect(refuseFile({ name: "a.zip", size: MAX_FILE_BYTES + 1 }, false)).toBe("too_large");
+    expect(refuseFile({ name: "A.ZIP", size: MAX_FILE_BYTES }, false)).toBeNull();
+  });
+
+  it("takes a zip of 256 MB where the page opens it, and a .txt of 30 MB as before", () => {
+    expect(MAX_ZIP_BYTES).toBe(256 * 1024 * 1024);
+    expect(refuseFile({ name: "A.ZIP", size: MAX_ZIP_BYTES }, true)).toBeNull();
+    expect(refuseFile({ name: "a.zip", size: MAX_ZIP_BYTES + 1 }, true)).toBe("too_large");
+    expect(refuseFile({ name: "a.txt", size: MAX_FILE_BYTES + 1 }, true)).toBe("too_large");
+    expect([opensHere({ name: "a.zip" }, true), opensHere({ name: "a.txt" }, true), opensHere({ name: "a.zip" }, false)]).toEqual([true, false, false]);
   });
 });
 

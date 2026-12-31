@@ -597,6 +597,13 @@ describe("the card after the press (Y11)", () => {
     expect(button("Cancel")).toBeDefined();
   });
 
+  it("offers no move for a start that an agent took", async () => {
+    await away([notReady("a", "metorite-home", "offline"), ready("b", "aroh-dev-1", 1)], { agent_has_it: true });
+    expect(text()).toContain("An agent has this task.");
+    expect(all("[data-agent-away]")).toHaveLength(0);
+    expect(all("[data-agent-start-other]")).toHaveLength(0);
+  });
+
   it.each([
     ["offline", 0, true],
     ["foreman_old", 0, true],

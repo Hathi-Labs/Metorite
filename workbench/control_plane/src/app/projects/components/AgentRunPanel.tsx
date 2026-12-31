@@ -491,7 +491,8 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
   // the card reads the machines each minute while a start waits, and also while
   // the Ask line shows a machine that is not ready, because a person can repair
   // one. A start that an agent claimed is no start any more.
-  const wentAway = run?.status === "created" ? awayStart(run.connection_id, placesState.leftOf(run.connection_id), ready) : null;
+  // An agent that took the start holds it, so the server refuses a move (task 7383).
+  const wentAway = run?.status === "created" && !run.agent_has_it ? awayStart(run.connection_id, placesState.leftOf(run.connection_id), ready) : null;
   // With another open session of the member here, the server refuses a new start.
   const away = wentAway && otherOpenMine ? { ...wentAway, other: null } : wentAway;
   const asksHere = enabled === true && shownRun === null;
@@ -1183,7 +1184,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
     return (
       <>
         <AgentStarting
-          view={startingView({ created_at: startFrom }, place, machine ?? who, startingNow, task.project_id)}
+          view={startingView({ created_at: startFrom, agent_has_it: live.agent_has_it }, place, machine ?? who, startingNow, task.project_id)}
           busy={busy}
           canEnd={canRelease}
           canChange={ready ? ready.places.some((p) => p.id !== live.connection_id) : (placesState.places?.length ?? 0) > 1}
@@ -1332,11 +1333,12 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         )}
 
         {/* Task 7309: the way into the session, on its own line with its words.
-            With no link, the member reads where to look. Only for their own run:
+            With no link, the member reads where to look, once it is known that
+            the machine is not silent. Only for their own run:
             nobody else can open it. */}
         {quiet ? null : openControl ? (
           <div className="flex">{openControl}</div>
-        ) : mine && machine ? (
+        ) : mine && machine && !checking ? (
           <p className="break-words text-xs text-muted-foreground" data-agent-see-it="">
             {BLOCK_COPY.seeIt(client, machine)}
           </p>

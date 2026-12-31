@@ -105,6 +105,7 @@
     "project_access",
     "project_authorities",
     "list_project_updates",
+    "project_history",
     "list_cycles",
     "cycle_detail",
     "list_templates",

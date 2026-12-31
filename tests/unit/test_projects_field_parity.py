@@ -304,6 +304,8 @@ _BASE: dict[str, dict[str, Any]] = {
     # WS-39 LP-1a: the updates of one project. The page and the cursor are the
     # witnesses of the read. The post sends the health and the text.
     "list_project_updates": {"project_id": UUID},
+    # WS-39 LOG-1: the page and the cursor are the witnesses of the read.
+    "project_history": {"project_id": UUID},
     "post_project_update": {"project_id": UUID, "health": "at_risk",
                             "body": "The vendor slipped a week."},
     # WS-39 SP-5a: the cycles. The date, the name and the goal are the witnesses of a plan.

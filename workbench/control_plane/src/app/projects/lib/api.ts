@@ -7,6 +7,7 @@ import {
   parseStopped,
 } from "./stoppedAgents";
 import { describeFailure, detailText, readJsonBody } from "@/lib/apiError";
+import type { ProjectHistory } from "./projectHistory";
 import type { MemberRole, MembersRead } from "./projectMembers";
 import type { AgentSteerBody } from "./agentReach";
 import { cacheKey, invalidate } from "@/lib/dataCache";
@@ -2601,7 +2602,15 @@ export const projectsApi = {
       members_on?: boolean;
       /** WS-64 PJM-3 — "My projects" or "All projects". Only a person who sees each project gets it. */
       scope?: "mine" | "all";
+      /** LOG-1 — the history of a project is on here (`PROJECTS_HISTORY_ORGS`). */
+      history?: boolean;
     }>("tree"),
+
+  /** LOG-1 — who made a project, who leads it, and its changes, newest first. */
+  history: (projectId: string, before?: string) =>
+    call<ProjectHistory>(
+      `nodes/${projectId}/history${before ? `?before=${encodeURIComponent(before)}` : ""}`,
+    ),
 
   /** WS-64 PJM-3 — keep "My projects" or "All projects" for me, on each device. */
   setScope: (scope: "mine" | "all") =>

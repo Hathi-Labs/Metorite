@@ -13,10 +13,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import { STUDIO_CODE_ERRORS } from "./codeErrors";
 import {
-  FILES_BIG, FILES_CHANGED, FILE_EXISTS, FILE_MISSING, MODULE_READ_ONLY_LINE, addFile, moduleEntries, deleteFile, filesBranchShown, filesBytes, limitRefusal,
+  FILES_BIG, FILES_CHANGED, FILE_EXISTS, FILE_MISSING, MODULE_READ_ONLY_LINE, addFile, moduleEntries, deleteFile, filesBranchShown, limitRefusal,
   loadFiles, readOnlyLine, renameFile, safeSentence, saveFiles, sendScreenCheck, setText, sortedPaths, type LoadedFiles,
 } from "./draftFiles";
 import { MODULE_PATH_TEXT } from "./filePaths";
+import { filesBytes } from "./filesSize";
 
 const PKG = "11111111-2222-3333-4444-555555555555";
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
