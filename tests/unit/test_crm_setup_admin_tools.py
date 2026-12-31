@@ -570,9 +570,9 @@ def test_the_four_admin_acts_are_class_x_and_closed() -> None:
     # form requests of CRM-M10 S9 (task 4942) and the three Embed tab requests of
     # CRM-M10 S6 (task 4939). Task 4943 pays them. S10a (task 4943) paid the
     # four reads (12 to 8). S10b (task 5352) paid the writes of the forms, and
-    # the QR image became class X (8 to 0). The 2 are the quotes of a deal: list and
-    # make (task 7295). Task 7297 pays them.
-    assert cp.DEBT_CEILING["crm"] == 2
+    # the QR image became class X (8 to 0). Task 7297 paid the list and the make
+    # of the quotes of a deal (2 to 0).
+    assert cp.DEBT_CEILING["crm"] == 0
 
 
 def test_the_instructions_give_the_way_to_crm_settings() -> None:
