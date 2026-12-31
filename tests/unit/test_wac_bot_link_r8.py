@@ -111,7 +111,7 @@ def granted(promoted):  # noqa: F811
 
     The migration grants ``acb_app`` only when that role exists. The template
     database can be older than the role, and then a replay adds the grant
-    (task 7284). So the role and its grant are made here, before each test."""
+    (task 7284). So this makes the role and its grant before the first test."""
     with promoted.admin_engine.begin() as c:
         _make_role(c, "acb_app")
         for fn in (_PHONE_FN, _CODE_FN):
