@@ -29,6 +29,8 @@ from fastapi import HTTPException
 from gateway.routes.email import provider_errors as pe
 from gateway.routes.email.automation import drafting
 
+from tests.unit._attachment_provider import put_saver
+
 MEMBER = "member@example.test"
 RECIPIENT = "recipient@example.test"
 SUBJECT = "Synthetic subject words"
@@ -86,6 +88,7 @@ def route(monkeypatch):
             yield SimpleNamespace(provider=provider, owner_email=MEMBER)
 
         monkeypatch.setattr(drafting, "provider_session", _provider_session)
+        put_saver(monkeypatch)
 
     monkeypatch.setattr(drafting, "_tenant_session", _session)
     monkeypatch.setattr(drafting, "_assert_account_owner", _noop)
