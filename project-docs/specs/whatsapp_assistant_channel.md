@@ -1716,9 +1716,13 @@ record for it.
    `whatsapp_ui` image kind: chart, stats, table, board, timeline, gantt or
    agenda.
 2. **The visuals come from the existing renderers.** `acb_skills/documents.py`
-   checks the spec and draws each visual. A card or a table becomes SVG. A
+   checks the spec and draws each visual. A card becomes SVG. A
    chart goes through the chart engine in its light mode, or the old
    renderer. So a deck has the look of a chart on WhatsApp and on the web.
+   **A PDF cuts no text (task 7357).** A table is not an image: the layout
+   holds its rows, and `pdf_render` writes them as text that wraps. A card
+   wraps its text in print, and it grows. A chart with a long text uses the
+   old renderer where one exists. Fence: `test_pdf_text_not_cut.py`.
 3. **The layout goes through the one PDF seam.** `pdf_render` gets the source
    kind `document`: a JSON layout of text and drawn visuals. It lays out in
    the same child process, with the same limits. A deck is 16:9 slides. A
