@@ -29,11 +29,13 @@ The gate is ``TENANT_LADDER_DATABASE_URL``. A skip is not a pass. Run::
 
 * R1. ``T`` ``studio_zip_sent``: drop the claim.
   ``test_r8_one_key_makes_one_revision``.
-* R2. ``T`` ``_studio_zip_link``: send no ``base`` of the caller, and read a fresh
-  one. ``test_r8_a_stale_base_saves_nothing``.
+* R2. The gateway: drop the compare of ``base`` in ``save_draft_tree`` of
+  ``packages_store.py`` and in ``routes/studio/packages.py``.
+  ``test_r8_a_stale_base_saves_nothing``.
 * R3. ``studio_app_upload._serve``: make the caller from the record alone, with
-  the scopes of the call. ``test_r8_a_lost_scope_*`` stays green, because branch
-  0 refuses too. That is the point: the gateway is the wall.
+  no read of the connection. This file stays green, because branch 0 refuses a
+  revoked connection and a lost scope too. That is the point: the gateway is the
+  wall, and Z5 of the database-free half holds the read of the door.
 """
 from __future__ import annotations
 

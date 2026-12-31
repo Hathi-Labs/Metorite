@@ -359,6 +359,9 @@ async def test_z4_a_link_of_the_file_door_opens_nothing_here(world):
     is no wall, because a caller can change it."""
     data = _zip()
     foreign = file_links.new_link(KEY, ORG, CONN)
+    # The label is what holds, so the tag itself refuses the other kind.
+    assert file_links.read_link(foreign, [KEY]) is not None
+    assert links.read_link(links.PREFIX + foreign[4:], [KEY]) is None
     for link in (foreign, links.PREFIX + foreign[4:]):
         _refused(await _send(link, data), world, 404, studio_app_upload.TEXT_LINK_BAD)
     own = await _link("studio_push", _push(data))
@@ -425,6 +428,17 @@ async def test_the_link_of_another_org_sends_as_that_org(world):
 
 
 # ── The size, the SHA-256 and the zip ───────────────────────────────────────
+
+
+async def test_z6_a_wrong_declared_size_reads_no_byte(world, monkeypatch):
+    data = _zip()
+    link = await _link("studio_push", _push(data))
+
+    async def read(*_: Any) -> bytes:
+        raise AssertionError("the door read a body of the wrong size")
+
+    monkeypatch.setattr(file_upload, "_read", read)
+    _refused(await _send(link, data + b"x"), world, 400, studio_app_upload.TEXT_ZIP_SIZE)
 
 
 async def test_z6_a_wrong_size_or_sha256_saves_nothing(world):
