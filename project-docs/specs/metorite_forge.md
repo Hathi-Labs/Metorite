@@ -2753,6 +2753,7 @@ A session of another CLI has no link today. Its results still come to the card, 
 - The server keeps the newest 60 rows of a start. An insert never locks the run and never changes `last_activity_at`.
 - Read: `GET /projects/agent-runs/{run_id}/log?after=`, through `_load_visible_run` on each call. So the rule is "who can open the task now". After a move to a private project, others get 404. After a move to a wider project, its readers see the old log, as they see old comments.
 - An admin with no right on the task gets 404. A signed agent connection never reaches the read: the gateway answers 401. The route gives 404 to a caller that is no person.
+- A late batch can come after a reader passed its place. So when a run ends, the card waits 60 seconds and reads the whole log again.
 - The read filters by the days of the organization, so a shorter time works at once. The daily prune hook deletes the rows, as `member_action_prune.py` does.
 - The table has no person column. A purge of a member leaves the rows until their days end, because a purge deletes no `pm_` row (D63).
 - **The log is display data.** No MCP tool, chat tool, prompt, search, knowledge or notification reads it. `get_agent_run` and `get_task_context` never hold it. The card draws plain text, with no markdown and no link.
