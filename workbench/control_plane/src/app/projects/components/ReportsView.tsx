@@ -149,6 +149,7 @@ import {
   builderStateFromLink,
   builderStateFromTemplate,
   builderSubject,
+  classicPartsLine,
   configFor,
   createPayload,
   deleteShown,
@@ -504,6 +505,7 @@ export function RenderedBody({
   const done = statusAccent({ category: "done" });
   const late = statusAccent({ category: "cancelled" });
   const grid = layout === "grid";
+  const noPlan = classicPartsLine(body, useMilestoneFlag());
   // WS-27bn RA-3. The live Overview hides "Waiting on people" when the scope
   // has no agent run and nothing waits. A report and the builder keep it.
   const sections = grid ? overviewShown(body.sections) : body.sections;
@@ -595,6 +597,8 @@ export function RenderedBody({
 
       {/* §6.6 E item 2. The strip and the space table take the full width. */}
       {lead}
+
+      {noPlan ? <p className="text-xs text-muted-foreground">{noPlan}</p> : null}
 
       {clear.clear ? (
         <AllClear keys={clear.keys} scope={line.split(" · ").find((p) => !p.startsWith("About ")) ?? ""} />

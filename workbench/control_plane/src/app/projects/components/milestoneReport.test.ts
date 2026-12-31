@@ -11,11 +11,16 @@ import { resolve } from "node:path";
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { MilestoneReport, RenderedReportBody } from "../lib/api";
-import { REPORT_SECTIONS, sectionGroups } from "../lib/reportBuilder";
+import { classicPartsLine, REPORT_SECTIONS, sectionGroups } from "../lib/reportBuilder";
 import { MilestoneReportPanel } from "./MilestoneReportPanel";
+import { RenderedBody } from "./ReportsView";
+
+/** The hook reads false in a server render, so the test holds the answer. */
+const flag = vi.hoisted(() => ({ on: true }));
+vi.mock("@/lib/useMilestoneFlag", () => ({ useMilestoneFlag: () => flag.on }));
 
 const PLAN = (
   JSON.parse(
@@ -81,6 +86,37 @@ describe("the milestones section in the app", () => {
     } as MilestoneReport);
     expect(words(html)).toContain("This project has no milestone.");
     expect(html).not.toContain("data-today");
+  });
+});
+
+describe("a project with no milestone", () => {
+  const LINE = "This project has no milestone yet, so the report shows the classic parts.";
+  const body = (sections: string[], more: object = {}, project_id: string | null = "p1") =>
+    ({
+      report: { id: "r1", project_id, name: "Office status", config: { sections } },
+      period_start: "2026-12-01",
+      period_end: "2026-12-07",
+      sections: { conflicts: { total: 0, rows: [] }, ...more },
+    }) as unknown as RenderedReportBody;
+
+  it("says why the classic parts stand there", () => {
+    expect(classicPartsLine(body(["milestones"]), true)).toBe(LINE);
+  });
+
+  it("says nothing with the flag off, with a plan, or when nobody asked for one", () => {
+    expect(classicPartsLine(body(["milestones"]), false)).toBeNull();
+    expect(classicPartsLine(body(["milestones"], { milestones: PLAN }), true)).toBeNull();
+    expect(classicPartsLine(body(["conflicts"]), true)).toBeNull();
+    expect(classicPartsLine(body(["milestones"], {}, null), true)).toBeNull();
+  });
+
+  it("stands above the parts on screen, one time, and only with the flag on", () => {
+    const page = () =>
+      words(renderToStaticMarkup(createElement(RenderedBody, { body: body(["milestones"]) })));
+    flag.on = true;
+    expect(page().split(LINE)).toHaveLength(2);
+    flag.on = false;
+    expect(page()).not.toContain(LINE);
   });
 });
 

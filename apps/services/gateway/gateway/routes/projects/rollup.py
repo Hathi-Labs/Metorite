@@ -289,7 +289,7 @@ SELECT t.id, t.due_at, s.category, r.timezone, c.acceptance
 #: its own date can pass the milestone (task 7426). ``title`` and ``due_at`` are
 #: of the visible open task with the last date after the milestone. ``:afters``
 #: holds, for each root, the start of the day after its date, or NULL.
-_STATE_LEAVES_CTE = (
+_STATE_ROWS_CTE = (
     _DESCENDANTS_CTE
     + f"""
 , m AS (
@@ -310,7 +310,7 @@ _STATE_LEAVES_CTE = (
 """
 )
 _STATE_TASKS_SQL = (
-    _STATE_LEAVES_CTE
+    _STATE_ROWS_CTE
     + """
 SELECT root,
        count(*) FILTER (WHERE leaf AND NOT cancelled) AS live,
@@ -326,12 +326,13 @@ SELECT root,
 )
 
 
-#: The open tasks behind the late and at-risk milestones (EM-13a): each open
-#: task of a late one, and each open task after the date of one at risk. They
-#: are the rows that :data:`_STATE_TASKS_SQL` counts, so the list and the state
-#: cannot disagree. A hidden task gives only its count.
+#: The open tasks behind the late and at-risk milestones (EM-13a). They are the
+#: rows that :data:`_STATE_TASKS_SQL` counts, so the list and the state cannot
+#: disagree. A late one: ``open``, the open tasks with no subtask. One at risk:
+#: ``after``, the open tasks after its date, also one WITH subtasks (task 7426).
+#: A hidden task gives only its count.
 _OPEN_BEHIND_SQL = (
-    _STATE_LEAVES_CTE
+    _STATE_ROWS_CTE
     + """
 SELECT root, seen,
        CASE WHEN seen THEN id END AS id,
@@ -342,7 +343,8 @@ SELECT root, seen,
        count(*) FILTER (WHERE seen) OVER () AS seen_total,
        count(*) FILTER (WHERE NOT seen) OVER () AS hidden_total
   FROM x
- WHERE NOT closed AND (is_after OR root = ANY(CAST(:late AS uuid[])))
+ WHERE NOT closed
+   AND CASE WHEN root = ANY(CAST(:late AS uuid[])) THEN leaf ELSE is_after END
  ORDER BY seen DESC, root = ANY(CAST(:late AS uuid[])) DESC,
           x.due_at ASC NULLS LAST, x.task_number, x.id
  LIMIT :n

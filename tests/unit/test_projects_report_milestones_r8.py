@@ -24,6 +24,8 @@ Run::
 * M3. ``R`` ``_OPEN_BEHIND_SQL``: ``title`` with no ``seen`` -> the same test.
 * M4. ``R`` ``_OPEN_BEHIND_SQL``: each open task of a milestone at risk ->
   ``test_what_holds_it_up_is_what_the_state_counts``.
+  M4b. The same clause with ``leaf AND is_after`` ->
+  ``test_a_task_with_subtasks_holds_it_up_when_the_state_names_it``.
 * M5. ``A`` ``_effort``: no ``seen`` -> the first test.
 * M6. ``A`` ``stand_in``: always the plan ->
   ``test_a_project_with_no_milestone_keeps_the_report_of_before``.
@@ -251,6 +253,37 @@ class TestTheReport:
                 ("After", "Risky", "after", "No owner yet")]
             assert got["rows"][0]["note"] == "2 days late"
             assert got["rows"][2]["note"] == "No date"
+
+    async def test_a_task_with_subtasks_holds_it_up_when_the_state_names_it(self, w):
+        """Task 7426. At risk also counts the date of an open parent. Late does not."""
+        async with _session(w) as call:
+            at = await _place(call, w)
+            risky, ids = await _make(call, w, at, "Risky", _iso(6), {"Parent": _iso(9)})
+            leaf = await _add(call, w.alice, at.id, "Leaf", parent_task_id=ids["Parent"],
+                              due_at=_iso(4))
+            _m, ids_late = await _make(call, w, at, "Late one", _iso(-3), {"Above": _iso(9)})
+            await _add(call, w.alice, at.id, "Below", parent_task_id=ids_late["Above"],
+                       due_at=_iso(-4))
+
+            async def seen() -> tuple[str, list[tuple[str, str]]]:
+                got = await _section(call, w.alice, at.id)
+                state = {m["id"]: m["state"]["code"] for m in got["milestones"]}[risky]
+                return state, [(r["title"], r["milestone"]) for r in got["holds_up"]["rows"]]
+
+            assert await seen() == ("at_risk", [("Below", "Late one"), ("Parent", "Risky")])
+            # The state names the parent, and the report lists the same task.
+            plan = (await call(w.alice, "GET", f"/nodes/{at.id}/plan")).json()["milestones"]
+            line = next(m["state"]["line"] for m in plan if m["id"] == risky)
+            assert line.startswith("Parent is due on ")
+            # Both dates are after: the state counts two, and the report lists two.
+            await _patch(call, w.alice, leaf, due_at=_iso(8))
+            assert await seen() == (
+                "at_risk", [("Below", "Late one"), ("Leaf", "Risky"), ("Parent", "Risky")])
+            # A closed parent holds nothing up.
+            _put(w, ids["Parent"], status_id=_status(w, at.space, "done"))
+            assert await seen() == ("at_risk", [("Below", "Late one"), ("Leaf", "Risky")])
+            await _patch(call, w.alice, leaf, due_at=_iso(4))
+            assert await seen() == ("on_track", [("Below", "Late one")])
 
     async def test_the_subtree_setting_of_the_report_binds(self, w):
         async with _session(w) as call:

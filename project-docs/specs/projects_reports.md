@@ -376,7 +376,7 @@ next to each status, as `classify` already does.
 | **Has room** | The `idle` pill, or spare hours above a threshold in the window, and not on leave | `capacity` — exists |
 | **Today's focus** | Tasks in progress, plus tasks due today or tomorrow, plus tasks that the person scheduled today (`scheduled_start`) | The `pulse` section (R3) |
 | **Late**, **At risk**, **Ready to check**, **On track**, **Met**, **No tasks yet** (of a milestone) | The state of a milestone. It counts the hidden tasks too | `rollup.py` `milestone_states` (`project_management_app.md` §13.10.8). The report reads it and never computes it |
-| **Holds it up** | Each open task of a late milestone, and each open task after the date of one at risk. They are the tasks that the state counts | `rollup.py` `open_behind` (EM-13a) |
+| **Holds it up** | Each open task with no subtask of a late milestone, and each open task after the date of one at risk. That one can have subtasks (task 7426). They are the tasks that the state counts | `rollup.py` `open_behind` (EM-13a) |
 | **Moved** (of a milestone) | The due date changed from one day to another day, in the zone of the project. A first date and a new time on the same day are not moves | `analytics_milestones.py` `moves_of`, from the `due_at` changes in `pm_activities` (EM-13a) |
 | **Agent-finished** | A done task whose finish came from an agent: the activity carries `meta.via` = `mcp:…`, or the actor is `agent:<name>`. `system:workflow:<id>` is not an agent. The finish is the finish the window counts. | `analytics.py` `classify_finish` and `finish_label_sql` (RA-1) |
 | **Agent-assisted** | A done task that an agent worked before its finish, and that a person, a workflow or GitHub finished. "Worked" is the rule of `agent_worked.AGENT_WORKED_SQL`: a run of any status, a queued run too, or an act through MCP, made before the finish. The finish is the finish the window counts. | `analytics.py` `classify_finish` and `finish_label_sql` (RA-1) |
@@ -859,9 +859,13 @@ says the state as a word. The chat fences the answer, because it holds titles.
 **The effort count.** It is the set of `finished`, less each milestone and each
 Goal that closed. So it can be smaller than the total of `finished`.
 
-**Open question.** A project with no milestone draws the four classic panels,
-but the builder ticks only the tile "Milestones". The owner decides which tiles
-the builder shows there.
+**A project with no milestone** draws the four classic panels, and the builder
+ticks only the tile "Milestones". Decision, 2027-01-01: the tick stays, and one
+quiet line stands above the panels, in the builder and in the report on screen.
+"This project has no milestone yet, so the report shows the classic parts." The
+report does not save the classic parts. So a saved report shows the plan when
+the project gets its first milestone. The email, the download and the chat do
+not print the line.
 
 **Fences.** `test_projects_report_milestones.py` (each rule of the answer, the
 flag, the chat), `test_projects_report_milestones_r8.py` (two readers, two

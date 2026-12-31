@@ -1301,6 +1301,24 @@ export function initialShownKey(initialPreview: { key: string } | null | undefin
   return initialPreview?.key ?? null;
 }
 
+/**
+ * EM-13a (§6.9). The line of a status report whose project has no milestone:
+ * the report asks for the plan, and the server sent the classic parts. `on`
+ * is the milestone flag. Null when the report has nothing to explain.
+ */
+export function classicPartsLine(
+  body: {
+    report: { project_id: string | null; config: { sections: string[] } };
+    sections: { milestones?: unknown };
+  },
+  on: boolean,
+): string | null {
+  const { project_id, config } = body.report;
+  if (!on || !project_id || body.sections.milestones) return null;
+  if (!config.sections.includes("milestones")) return null;
+  return "This project has no milestone yet, so the report shows the classic parts.";
+}
+
 /** True when the address holds a key of a builder link. */
 export function linkPending(params: URLSearchParams): boolean {
   return REPORT_LINK_KEYS.some((k) => params.has(k));
