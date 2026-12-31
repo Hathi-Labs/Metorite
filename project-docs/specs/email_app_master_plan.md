@@ -2611,7 +2611,7 @@ uv run ruff check apps/services/gateway/gateway/routes/email tests/unit
 
 ✅ EM-T4d MERGED (#614, 2026-10-04, no migration, dark: `email_outlook_delta=off`). ✅ EM-T4b MERGED (#617, 2026-10-04, dark: cap 0, budget `log`). ✅ EM-T4a-2 PR-A MERGED (#621, 2026-10-04).
 
-✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). ✅ EM-T4a-3 PR 2 (the digest, the bulk apply and the subscription) MERGED (#4982, `55c5d37808`, task 6488, 2026-12-24). ✅ EM-T4a-3 PR 4a (the rule run in short blocks) MERGED (#5013, `c4eb1e810f`, task 6488). ✅ EM-T4a-3 PR 4b (the reply draft in short blocks) MERGED (#5035, `b6e3ba1a89`, task 6488). 🔨 EM-T4a-3 PR 5 (the cold check, the restore and the labels of the two jobs) BUILT (task 6488, 2026-12-25). EM-T4a-4 slices 1 and 2 MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ EM-T4a-4 slice 3 MERGED (#5112, `f2846a85f1`, 2026-12-26). 🔨 EM-T4a-4 slice 4a BUILT (task 599, 2026-12-26). Its other slices are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
+✅ EM-T4a-2 PR-B1 MERGED (#661, 2026-10-06), with review round 1. ✅ EM-T4a-2 PR-B2 MERGED (#685, 2026-10-06). ✅ EM-T4a-2 PR-B3 MERGED (#783, `19d3fd69a5`, 2026-10-09). ✅ EM-T4a-3 PR 1 (the follow-up scan) MERGED (#4800, `1197cee230`, 2026-12-23). ✅ EM-T4a-3 PR 3 (the label reconcile of the status writers) MERGED (#4808, `880e935bcd`, task 6488, 2026-12-23). ✅ EM-T4a-3 PR 2 (the digest, the bulk apply and the subscription) MERGED (#4982, `55c5d37808`, task 6488, 2026-12-24). ✅ EM-T4a-3 PR 4a (the rule run in short blocks) MERGED (#5013, `c4eb1e810f`, task 6488). ✅ EM-T4a-3 PR 4b (the reply draft in short blocks) MERGED (#5035, `b6e3ba1a89`, task 6488). 🔨 EM-T4a-3 PR 5 (the cold check, the restore and the labels of the two jobs) BUILT (task 6488, 2026-12-25). EM-T4a-4 slices 1 and 2 MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ EM-T4a-4 slice 3 MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ EM-T4a-4 slices 4a and 4b MERGED (#5177, #5428). 🔨 EM-T4a-4 slice 4c-1 BUILT (task 599, 2026-12-31). Slices 4c-2, 4d and 5 are not built. The audit of 2026-10-04 narrowed EM-T4a-2 to two PRs, and the audit of 2026-10-05 split PR-B in three (see its section). The audit of 2026-10-02 read each anchor below in the code at `ea9467a9`. EM-T4 has nine parts, and each part is one PR.
 
 **Gate.** 🟢 AGENT-SAFE: the code of each part, with each new setting at its default. 🔴 OWNER-GATE (`enforcement-flip`): `EMAIL_LLM_BUDGET_MODE=enforce` on a box, and any `EMAIL_OUTLOOK_DELTA` value other than `off` on a box. The dev-phase window of CLAUDE.md §3a does NOT open `EMAIL_LLM_BUDGET_MODE=enforce`. `enforce` holds back triage and drafts from a paying mailbox. So it is a product limit, and the owner decides it.
 
@@ -3820,27 +3820,44 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 - **The Reply-To of a reply card.** `_load_mail` reads the mail, the member, the signature and the mailbox in one block. The block closes before the sign-in. A fault still names no Reply-To.
 - **The seal of a draft.** `draft_seal` and `held_card.seal_of` read the row, the signature forms and the mailbox in one block. The sign-in and the read of the text come after it. The seal itself does not change.
 - **The Discard of a reply card.** `trash_chat_draft` opens its own sessions. One block reads the draft, the forms and the record of the chat. With no session open, it reads the live text and trashes the draft. A new block then deletes the row.
-- The Discard takes the turn of the draft (`_save_turn`), so a save of that draft does not run at the same time.
-- A Discard with nothing to trash calls no provider. Before, it signed in first.
+- The Discard takes the turn of the draft (`_save_turn`). A `PUT /email/drafts` of that draft waits for it, for 10 seconds at most. After that time the save goes on with no turn, as before. The chat writers and the send take no turn.
+- The Discard reads the row of the mail only, and not its Reply-To. So a Discard with nothing to trash calls no provider. Before, it signed in two times.
 
 **The crash rule of the Discard.** The trash at the provider comes first, and the row goes after it.
 
 - The delete names the row id and the provider id that the trash took. A row that names another draft stays.
 - When the delete loses the database, it runs one more time in a new session.
-- When it fails again, the answer still says that the draft went, because it did. The log names the class only. The row stays in Drafts until the next sync or the next delete by the member.
+- When it fails again, the answer still says that the draft went, because it did. The log names the class only.
+- On Gmail, the next sync then removes the row. On Outlook, a row with no Message-ID stays until the member deletes it.
+- A delete that fails for another reason than an outage goes up as an error. The trash is not undone.
 - No code calls the trash a second time.
 
 **Slice 4c-1 accepts when.** The tests are in `tests/unit/test_email_card_no_session_r8.py`.
 
 1. R8: the sign-in, the Reply-To read, the read of the text and the trash each see zero open sessions and zero connections out of the pool. A companion test proves that the fence can fail.
-2. R8: a rotated token is stored after a good read and after a failed one.
+2. R8: a rotated token is stored after a good call and after a failed one. The row of a Discard is gone when the token store starts. A token store that fails or hangs changes no answer.
 3. A refused sign-in, a failed read or a mailbox that does not load names no Reply-To, and the card still shows. For a seal, a refused sign-in is 401 and a failed read is 502.
-4. R8: a Discard deletes the row only while the stored text and the live text are the text of the chat. A draft that the member edited stays, at the provider too.
-5. R8: the first delete loses the database. The row is gone, with one trash. When both deletes lose it, the answer says that the draft went, and there is one trash.
-6. R8: a save of the same draft waits for the Discard, and it then gets 404. A row that took another provider id during the trash stays.
-7. R8: a mail or a draft of another member or of another organization gives 404, with no sign-in.
+4. R8: a Discard deletes the row only while the stored text and the live text are the text of the chat. A draft that the member edited stays, at the provider too. A trash that raises keeps the row.
+5. R8: the first delete loses the database. The row is gone, with one trash. When both deletes lose it, the answer says that the draft went, and there is one trash. A delete that fails for another reason goes up, with one trash.
+6. R8: a save of the same draft waits for the Discard, 10 seconds at most, and it then gets 404. A row that took another provider id during the trash stays.
+7. R8: a mail or a mailbox of another member or of another organization gives 404, with no sign-in. A Discard of the member's own mail with a foreign draft answers `trashed: false`, with no sign-in, and that draft stays.
 
-**Slice 4c-1 does not do this.** `draft_reply_smart` and `save_draft` still hold their session across `_load_mail`. Slice 4c-2 ends that.
+**Slice 4c-1 does not do this.** `draft_reply_smart` and `save_draft` still hold their session across `_load_mail`. The fetch of the mail body in `draft_reply_smart` can store a rotated token in that open session. The token store of `_load_mail` then waits for that row, for 35 seconds at most (`TOKEN_STORE_LIMIT_S`). Before, that wait had no limit. Slice 4c-2 ends it.
+
+**Verify with** (slice 4c-1, on a scratch database).
+
+```bash
+bash scripts/dev_db.sh && eval "$(bash scripts/dev_db.sh --export)"
+uv run pytest -q -rs tests/unit/test_email_card_no_session_r8.py \
+  tests/unit/test_email_draft_save_no_session_r8.py \
+  tests/unit/test_email_attachment_no_session_r8.py \
+  tests/unit/test_email_reply_draft_upsert.py tests/unit/test_email_reply_draft_upsert_r8.py \
+  tests/unit/test_email_chat_reply.py tests/unit/test_email_draft_kind_r8.py \
+  tests/unit/test_email_draft_stale_body.py tests/unit/test_email_imap_folder_ids.py \
+  tests/unit/test_email_signature_resolver.py tests/unit/test_held_text_seal.py \
+  tests/unit/test_held_send_card_record.py tests/unit/test_held_send_classes.py \
+  tests/unit/test_email_owner_scope_fence.py tests/unit/test_db_engine_seam.py
+```
 
 **Non-goals.** No change to what a job does, or to its progress tracker.
 
