@@ -303,6 +303,47 @@ test('no question leaves the raw mode while a read runs, so four answers in a ro
   assert.equal(bad, 0);
 });
 
+/** A terminal that types `keys` when it sees the question. @param {(input: any) => void} keys */
+const typed = (keys) => {
+  const input = Object.assign(/** @type {any} */ (new PassThrough()), { isTTY: true, raw: false, setRawMode: (/** @type {boolean} */ on) => { input.raw = on; } });
+  let seen = false;
+  const output = new PassThrough().on('data', (d) => { if (!seen && String(d).includes('Which? ')) { seen = true; setImmediate(() => keys(input)); } });
+  return { input, output };
+};
+
+test('Ctrl+Z at a question does nothing, so no shell gets a raw terminal', async (t) => {
+  const kill = t.mock.method(process, 'kill', () => true);
+  const real = /** @type {any} */ (Object.getOwnPropertyDescriptor(process, 'platform'));
+  Object.defineProperty(process, 'platform', { ...real, value: 'linux' });
+  try {
+    for (const ask of [readHidden, readLine]) {
+      const { input, output } = typed((i) => i.write('a\u001ab\r'));
+      assert.equal(await ask('Which? ', input, output), 'ab');
+      assert.equal(input.raw, false);
+    }
+    assert.equal(kill.mock.callCount(), 0, 'the process does not sleep');
+  } finally { Object.defineProperty(process, 'platform', real); }
+});
+
+test('the rest of a slow paste is dropped too, and never without an end', async () => {
+  const slow = typed((i) => { i.write('answer\r'); let n = 0; const go = setInterval(() => { i.write('rest'); if ((n += 1) === 6) clearInterval(go); }, 40); });
+  assert.equal(await readLine('Which? ', slow.input, slow.output), 'answer');
+  await new Promise((r) => { setTimeout(r, 300); }); // the paste ends after 240 ms
+  assert.equal(slow.input.read(), null, 'the shell gets nothing');
+  /** @type {any} */ let held;
+  const stuck = typed((i) => { i.write('answer\r'); held = setInterval(() => i.write('x'), 20); });
+  try { assert.equal(await readLine('Which? ', stuck.input, stuck.output), 'answer', 'a key that is held down ends too'); } finally { clearInterval(held); }
+});
+
+test('a terminal that is closed before the question gives no answer, and nobody waits', async () => {
+  const { input, output } = typed(() => {});
+  input.end();
+  input.resume();
+  await new Promise((r) => { input.once('end', r); });
+  assert.equal(await readLine('Which? ', input, output), null);
+  await assert.rejects(readHidden('Which? ', input, output), /You stopped the command/);
+});
+
 /** Type into a REAL console window of Windows. The window is hidden, and it belongs to the test. */
 const CONSOLE = String.raw`
 Add-Type -TypeDefinition @'

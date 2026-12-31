@@ -45,14 +45,18 @@ export async function whoIs(reader) {
 
 /**
  * Read a terminal for a moment, and drop what comes. True when one of the keys was Ctrl+C. The terminal is raw here.
- * @param {any} input @param {number} ms
+ * With `most`, it goes on until `ms` pass with no key, and `most` is the longest time. So a slow paste ends too.
+ * @param {any} input @param {number} ms @param {number} [most]
  */
-async function dropTyped(input, ms) {
+async function dropTyped(input, ms, most = 0) {
   let stop = false;
-  const drop = (chunk) => { if (/[\u0003\u0004]/.test(chunk.toString('utf8'))) stop = true; };
+  let last = Date.now();
+  const start = last;
+  const drop = (chunk) => { last = Date.now(); if (/[\u0003\u0004]/.test(chunk.toString('utf8'))) stop = true; };
   input.on('data', drop);
   input.resume();
   await new Promise((r) => { setTimeout(r, ms); });
+  while (last + ms > Date.now() && start + most > Date.now()) await new Promise((r) => { setTimeout(r, 10); });
   input.off('data', drop);
   return stop;
 }
@@ -66,7 +70,7 @@ async function dropTyped(input, ms) {
  * @param {any} input
  */
 async function giveBack(input) {
-  const stop = await dropTyped(input, 60);
+  const stop = await dropTyped(input, 60, 1000);
   input.pause();
   await new Promise((r) => { setImmediate(r); });
   try { input.setRawMode(false); } catch { /* the terminal is gone */ }
@@ -83,6 +87,7 @@ export function readHidden(prompt, input = process.stdin, output = process.stder
   if (!input.isTTY || typeof input.setRawMode !== 'function') {
     throw new Error('Foreman reads the token at a hidden prompt only. Run this command in a terminal, and on Windows in PowerShell or Windows Terminal.');
   }
+  if (input.readableEnded) return Promise.reject(new Error('You stopped the command. Foreman saved nothing.'));
   return new Promise((resolve, reject) => {
     let text = '';
     /** @param {boolean} stopped */
@@ -120,6 +125,7 @@ export class Stopped extends Error {
 const question = (prompt, input, output, terminal) => new Promise((resolve, reject) => {
   const rl = readline.createInterface({ input, output, terminal });
   rl.once('close', () => resolve(null));
+  rl.on('SIGTSTP', () => {}); // Ctrl+Z does nothing. Else the process sleeps, and the shell gets a raw terminal.
   rl.once('SIGINT', () => { output.write('\n'); reject(new Stopped()); rl.close(); });
   rl.question(prompt, (text) => { resolve(text); rl.close(); });
 });
@@ -133,6 +139,7 @@ const question = (prompt, input, output, terminal) => new Promise((resolve, reje
  * @param {string} prompt @param {any} [input] @param {any} [output] @returns {Promise<string|null>}
  */
 export async function readLine(prompt, input = process.stdin, output = process.stderr) {
+  if (input.readableEnded) return null; // no key can come any more
   if (!input.isTTY) return question(prompt, input, output, false);
   const keys = new PassThrough();
   const give = (/** @type {any} */ chunk) => { keys.write(chunk); };
