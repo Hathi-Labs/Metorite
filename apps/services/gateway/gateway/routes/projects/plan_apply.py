@@ -102,7 +102,7 @@ from gateway.routes.projects.relations import (
     insert_task_link_row,
     lock_block_graph,
 )
-from gateway.routes.projects.rollup import epic_progress
+from gateway.routes.projects.rollup import epic_progress, milestone_states
 from gateway.routes.projects.tasks import (
     AGENT_ASSIGNEE_REFUSED,
     MEMBER_KEY,
@@ -153,7 +153,7 @@ NO_TYPE_TEXT = "This project has no milestone type. Contact support to restore i
 
 #: Why the undo left a row. The answer carries the code and the sentence.
 LEFT_TEXT = {
-    "changed": "Somebody changed it after the plan.",
+    "changed": "It changed after the plan.",
     "commented": "Somebody commented on it after the plan.",
     "linked": "Somebody linked other work to it after the plan.",
     "file_added": "Somebody added a file to it after the plan.",
@@ -776,7 +776,10 @@ async def _answer(
     went = []
     for r in moved:
         source = seen.get(r["from"]) if r["from"] else None
-        went += shown(r["id"], milestone_id=r["milestone_id"], moved_from=(
+        # EM-7: ``version`` is the ``updated_at`` that THIS plan left on the
+        # task (:meth:`_Writer.settle`). The board drag chains its Undo on it,
+        # so it never takes a version from a later read.
+        went += shown(r["id"], milestone_id=r["milestone_id"], version=r.get("version"), moved_from=(
             {"id": r["from"], "title": source.row.title} if source is not None else None))
     unchanged = [x for tid in result["unchanged"] for x in shown(tid)]
     return {
@@ -1383,7 +1386,7 @@ async def get_project_plan(
 
     ``milestones`` comes with each page. A Goal and a task that waits in
     triage are in neither list. The counts come from ``rollup.epic_progress``,
-    so no client counts again."""
+    so no client counts again. ``state`` comes from ``rollup.milestone_states``."""
     after = _decode(cursor) if cursor else None
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
@@ -1410,6 +1413,7 @@ async def get_project_plan(
             {**binds, "n": MAX_READ_MILESTONES},
         )).fetchall()
         progress = await epic_progress(db, vis, [str(r.id) for r in found])
+        states = await milestone_states(db, vis, [str(r.id) for r in found])
         outcomes: dict[str, str] = {}
         if found and epic_contracts_allowed(org):
             outcomes = {str(r.task_id): r.outcome for r in (await db.execute(
@@ -1447,7 +1451,8 @@ async def get_project_plan(
         "project_id": str(project.id),
         "archived": project.archived_at is not None,
         "milestones": [
-            {**shown(r), "outcome": outcomes.get(str(r.id)), **progress[str(r.id)]}
+            {**shown(r), "outcome": outcomes.get(str(r.id)), **progress[str(r.id)],
+             "state": states[str(r.id)]}
             for r in found
         ],
         "milestones_total": counts.milestones,

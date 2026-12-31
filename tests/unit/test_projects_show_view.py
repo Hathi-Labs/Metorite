@@ -66,7 +66,33 @@ async def test_a_mode_and_a_grouping_dispatch_and_read_only_the_node(monkeypatch
     ]
     assert [c["path"] for c in calls] == [f"/projects/nodes/{UUID}"]
     assert all(c["method"] == "GET" for c in calls)
-    assert f"link: /projects?project={UUID}" in out
+    assert f"link: /projects?project={UUID}\n" in out
+
+
+@pytest.mark.parametrize("on", [True, False])
+async def test_the_plan_view_opens_only_where_the_flag_is_on(monkeypatch, on) -> None:
+    monkeypatch.setattr(nav, "plan_view_on", lambda *_a: on)
+    calls: list[dict[str, Any]] = []
+    _gateway(monkeypatch, calls)
+    sent = _sent(monkeypatch)
+    out = await skill_projects.show_view(UUID, mode="Plan")
+    if on:
+        assert sent == [("projects.show_view", {"project_id": UUID, "mode": "plan"})]
+        assert "the plan" in out
+        assert f"link: /projects?project={UUID}&view=plan\n" in out
+    else:
+        assert out == "The Plan view is not on for this organization. Use another mode."
+        assert sent == [] and calls == []
+
+
+@pytest.mark.parametrize("on", [True, False])
+async def test_a_bad_mode_names_plan_only_where_the_flag_is_on(monkeypatch, on) -> None:
+    monkeypatch.setattr(nav, "plan_view_on", lambda *_a: on)
+    _gateway(monkeypatch, [])
+    _sent(monkeypatch)
+    out = await skill_projects.show_view(UUID, mode="gantt")
+    assert out.startswith("mode is one of overview, ")
+    assert ("plan" in out) is on
 
 
 async def test_a_saved_view_goes_by_name_with_its_config(monkeypatch) -> None:

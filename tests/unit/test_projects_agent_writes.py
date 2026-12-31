@@ -1626,6 +1626,22 @@ async def test_every_class_b_route_of_a_built_tool_is_reached(monkeypatch) -> No
             row = m.route_for(call["method"], call["path"])
             assert row is not None
             reached.add((row.method, row.path))
+    # EM-5: an org on PROJECTS_PLAN_VIEW_ORGS holds the wide ``propose_plan``,
+    # and one press of its card saves the plan through the plan door.
+    from skill_projects import milestones
+
+    def door(call: dict) -> Any:
+        if call["path"] == "/projects/plan/apply":
+            return {"plan_id": UUID, "milestones": [], "tasks": []}
+        if call["path"] == f"/projects/nodes/{UUID}/plan":
+            return {"milestones": [], "tasks": []}
+        return responder(call)
+
+    calls = fake_gateway(monkeypatch, door)
+    await milestones.propose_plan(
+        into_project_id=UUID, milestones='[{"name": "Launch", "tasks": [{"title": "Do it"}]}]')
+    reached |= {(row.method, row.path) for c in calls
+                if (row := m.route_for(c["method"], c["path"])) is not None}
     expected = {(r.method, r.path) for r in m.MANIFEST if r.tool in _class_b_built()}
     unreached = sorted(expected - reached)
     assert not unreached, "class B or C rows no invocation reaches:\n  " + "\n  ".join(

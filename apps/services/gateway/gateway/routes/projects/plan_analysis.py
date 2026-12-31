@@ -34,6 +34,7 @@ from fastapi import Depends, HTTPException, Query
 from gateway.routes.projects.core import (
     MAX_DEPTH,
     _tenant_session,
+    epic_words,
     load_visible_task,
     resolve_visibility,
     router,
@@ -118,7 +119,9 @@ async def compute_plan(db: Any, vis: Any, root: str, start: date | None = None) 
     if len(rows) > MAX_PLAN_TASKS:
         raise HTTPException(
             status_code=422,
-            detail=f"This tree has more than {MAX_PLAN_TASKS} tasks. Plan a smaller epic.",
+            detail=epic_words(
+                f"This tree has more than {MAX_PLAN_TASKS} tasks. Plan a smaller epic.",
+                vis.organization_id),
         )
     ids = [str(r.id) for r in rows]
     link_rows = (await db.execute(
