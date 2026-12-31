@@ -2624,7 +2624,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 1. It looks at the server and changes nothing. It stops with no systemd, and with no root or `sudo`. It also stops on a system that is not Ubuntu 22.04, Ubuntu 24.04 or Debian 12.
 2. It shows each change and each download address. The person says yes one time. `remoteControl` is its own question, because it gives each Claude session a link.
 3. It makes the ordinary user with a home of mode 0700, in no other group. It never uses a user that can use `sudo`. A user that exists counts only when its Foreman has the same person and organization, or no sign-in.
-4. It installs git from the system. Node comes from `nodejs.org` with a checked sha256, and Claude Code from its vendor, as the new user.
+4. It installs git, curl and the certificates from the system. Node comes from `nodejs.org` with a checked sha256, and Claude Code from its vendor, as the new user.
 5. It turns on linger, and waits 30 seconds at most for `systemctl --user` to answer. Each command of the user gets `XDG_RUNTIME_DIR=/run/user/<uid>`.
 6. It clones a public repository, or takes a folder that exists. The person then signs in to Claude Code there and answers the trust question.
 7. It runs the served installer with `ssh -t`. The person pastes the setup code at the prompt of the server, and presses Enter at the folder question.
@@ -2651,10 +2651,18 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 - **A repository address** is `https`, with no user and no password in it. `git clone` gets it after `--`.
 - **A password question** of `ssh` or `sudo` stays in the terminal, and Foreman does not read it. It can come more than once.
 - **The host key.** `ssh` checks it, and Foreman never turns that check off.
-- **What the PC stores.** The name, the SSH target and the Linux user. It stores no key, no password and no code.
+- **What the PC stores.** The name, the SSH target, the Linux user and whether the server is complete. It stores no key, no password and no code.
 - **A stop in the middle.** Foreman saves the server as "not complete" before step 3. Each step first looks if it is done.
 - **A second run** on a complete server calls no installer and stops no service.
 - **A private repository (SRV-1b)** gets one deploy key of its own. The person adds it at the git host. An agent with the command right can read that key, and the screen says so.
+
+**What the build of SRV-1a settled.**
+- **The options** of `server add` are `--name`, `--user`, `--repo` and `--folder`. A port or a key needs a host name in the SSH settings of the person.
+- **The same person and organization** means the sign-in of the PC. A server that this PC saved for the same target and user needs no second comparison. With no sign-in and no saved server, Foreman refuses a user that exists.
+- **The group `users` is accepted.** Each other extra group refuses the user.
+- **A Node of version 20 or newer** on the server stays. Else Foreman installs its pinned version.
+- **The text of steps 6 and 7 goes direct to the terminal**, because `ssh` owns it then. So the rule on control characters does not reach it.
+- **The trust answer has no documented check.** Until the folder is allowed, a second run opens Claude Code again.
 
 **Known limits.** An agent with the command right on the PC can run `ssh` itself with the keys of the person. Two servers from one disk image can have the same machine number, and Metorite then reads them as one machine.
 
