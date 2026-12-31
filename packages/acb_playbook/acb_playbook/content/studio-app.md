@@ -1,6 +1,6 @@
 ---
 slug: studio-app
-version: 9
+version: 10
 title: Build a Studio app outside Metorite
 summary: The rules for a coding agent that builds a Studio app in a folder, outside Metorite. It is the AGENTS.md of the Studio app kit.
 audience: agent
@@ -149,14 +149,14 @@ The other rules of the table bind too. Each version obeys the limits of the tabl
 1. Run `npm install`, then `npm run check`. It compiles each screen as Studio does, with the same import list, then it checks the types of each screen. Each problem prints as `file:line:column message`. The compile runs first, so a refused import shows the words of Studio.
 2. Check each JSON file against its schema.
 3. Run `npm test`. It runs each file `pages/<name>/tests/*.test.ts`. Studio keeps these files, and does not run them.
-4. Read the line `Code size` of `npm run check`. Studio counts each `.ts` and `.tsx` file, also the tests of a page, with `logic/`, `AGENTS.md` and `listing.json`. It counts them as JSON text, so a quote or a new line takes two bytes. It does not count `app.json`, `data/`, `workflows/`, `skill/` and `pages/<name>.page.json` there, because the manifest has its own limit. Over a limit, `studio_check` and `studio_push` say `limit_exceeded`, with the size, the limit and the largest files.
+4. Read the line `Code size` of `npm run check`. Studio counts each `.ts` and `.tsx` file, also the tests of a page, with `logic/`, `AGENTS.md` and `listing.json`. It counts them as JSON text, so a quote or a new line takes two bytes. It does not count `app.json`, `data/`, `workflows/`, `skill/` and `pages/<name>.page.json` there, because the manifest has its own limit. It opens none of the folders of this kit: `check/`, `examples/`, `mock/`, `samples/`, `schemas/` and `types/`. So keep your own files out of them. Over a limit, `studio_check` and `studio_push` say `limit_exceeded`, with the size, the limit and the largest files.
 5. Save each file as UTF-8 with no byte order mark. In a code file, Studio refuses a character that no person sees, such as U+FEFF. `studio_check` then names the file and the line. Write it as an escape, `\uFEFF`, when your code needs it.
 
 ## Plug it in
 
 The Metorite MCP server gives these tools for this folder. Send only the paths of the folder table, not the files of this kit. One call holds at most 1 MiB.
 
-For a larger folder, first call `studio_push` with each JSON file of the folder table and `skill/`, because `app.json` may list them. Then push the code files under `pages/` in parts, each with `package_id` and the newest `tree_sha` as `base`. Leave `logic/` out, because a push cannot add or change a logic file. After that, call `studio_check` with `package_id`, and send `files` as `{}` when nothing changed since the last push.
+For a larger folder, first call `studio_push` with each JSON file of the folder table, `skill/` and `AGENTS.md`, because `app.json` may list them. Then push the code files under `pages/` in parts, each with `package_id` and the newest `tree_sha` as `base`. Leave `logic/` out, because a push cannot add or change a logic file. After that, call `studio_check` with `package_id`, and send `files` as `{}` when nothing changed since the last push.
 
 1. Call `studio_check` with the whole folder. It joins the files and runs the validator of Studio. It also checks the imports of each screen. Each problem names its file and its line. Fix each one, then check again.
 2. Call `studio_push` with `new_name`, the whole folder and a new `idempotency_key`. Send a new key for each push, and the same key again only when you send the same push again. It saves a new private draft and gives back `package_id`, `tree_sha` and `studio_url`. To change the draft later, call `studio_pull` for its `tree_sha`, then call `studio_push` with `package_id`, `base` and the changed files.

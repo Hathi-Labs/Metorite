@@ -27,7 +27,7 @@ import pytest
 pytest.importorskip("fastapi")
 
 from acb_common.studio_folder import is_manifest_file, join_folder, split_folder
-from acb_common.studio_limits import LIMITS
+from acb_common.studio_limits import LIMITS, source_limit_text
 from acb_playbook.kit_zip import build_studio_files
 from acb_skills import studio_checks
 from fastapi import HTTPException
@@ -84,6 +84,11 @@ def test_too_many_files_name_the_count() -> None:
     assert "2,001 code files" in problem["message"] and "2,000 files" in problem["message"]
 
 
+@pytest.mark.parametrize(("files", "words"), [(1, "holds 1 code file with"), (2, "holds 2 code files with")])
+def test_the_text_of_one_file_has_no_plural(files: int, words: str) -> None:
+    assert words in source_limit_text("code", 9, 8, files, 2000)
+
+
 def test_a_manifest_over_its_limit_names_the_size_and_its_files() -> None:
     folder = split_folder(_valid(), {})
     big = json.dumps({"views": ["x" * 2000] * 600})
@@ -134,3 +139,7 @@ def test_the_kit_folders_are_the_folders_of_the_zip() -> None:
     folders = set(re.findall(r'"([a-z]+)"', named.group(1)))
     kit = build_studio_files(code_first=True, maps=True)
     assert folders == {p.split("/")[0] for p in kit if "/" in p}
+    # The topic tells the author to keep other files out of each of these folders.
+    [told] = re.findall(r"It opens none of the folders of this kit: (.*?)\. ", kit["AGENTS.md"].decode()
+                        if isinstance(kit["AGENTS.md"], bytes) else kit["AGENTS.md"])
+    assert set(re.findall(r"`([a-z]+)/`", told)) == folders

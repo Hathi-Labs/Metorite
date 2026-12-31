@@ -10123,7 +10123,16 @@ TEXT_STUDIO_NOT_READ = (
     "Studio refused the folder and named no problem. Nothing was saved. Check that each"
     " JSON file is valid and is not nested very deep, then call studio_check again.")
 #: STU-CAP-4. The next step after a push over a size limit.
-TEXT_STUDIO_OVER_LIMIT = "limit_exceeded: Nothing was saved. {why} Make the files smaller, then push again."
+TEXT_STUDIO_OVER_LIMIT = "limit_exceeded: Nothing was saved. {why} {repair}, then push again."
+
+
+def _limit_repair(part: str, size: int, max_bytes: int, files: int, max_files: int) -> str:
+    """What to do about a size limit: the file count needs fewer files, and the
+    bytes need smaller ones. The manifest has no file count."""
+    if part == LIMIT_MANIFEST or files <= max_files:
+        return "Make the files smaller"
+    return ("Remove some files and make the files smaller" if size > max_bytes
+            else "Remove some files")
 
 
 def _over_limit_text(detail: Any) -> str | None:
@@ -10142,8 +10151,9 @@ def _over_limit_text(detail: Any) -> str | None:
     largest = [(row["file"], count) for row in _dicts(limit.get("largest"))
                if isinstance(row.get("file"), str) and _STUDIO_PATH_RE.fullmatch(row["file"])
                and (count := _whole(row.get("bytes"))) is not None]
-    return TEXT_STUDIO_OVER_LIMIT.format(why=source_limit_text(
-        limit["part"], size, max_bytes, files, max_files, largest[:3]))
+    return TEXT_STUDIO_OVER_LIMIT.format(
+        why=source_limit_text(limit["part"], size, max_bytes, files, max_files, largest[:3]),
+        repair=_limit_repair(limit["part"], size, max_bytes, files, max_files))
 
 
 #: The 409 codes of the Studio folder routes, each with its fixed text. The
