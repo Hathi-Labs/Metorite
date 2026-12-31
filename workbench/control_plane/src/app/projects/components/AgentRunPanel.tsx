@@ -1048,7 +1048,7 @@ export function AgentRunPanel({ task, personLabels, onTaskChanged, onActivity, o
         <AgentStarting
           view={startingView({ created_at: startFrom, agent_has_it: live.agent_has_it }, place, machine ?? who, startingNow, task.project_id)}
           busy={busy}
-          canEnd={canRelease && !live.agent_has_it}
+          canEnd={canRelease}
           canChange={(placesState.places?.length ?? 0) > 1}
           onCancel={() => void giveUpStart()}
           onTryAgain={() => void startOver(false)}

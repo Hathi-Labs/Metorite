@@ -31,7 +31,7 @@ interface Props {
   onTryAgain: () => void;
   /** Cancel, then open the Ask state with the list of machines. */
   onChange: () => void;
-  /** This person may end the start (`may_end` of the server, else `canReleaseRun`). Without it, no button shows. */
+  /** This person may end the start (`may_end` of the server, else `canReleaseRun`). Without it, no button shows, and a start that an agent took does not name Release. */
   canEnd: boolean;
   /** The place has more than one machine to pick from. */
   canChange: boolean;
@@ -90,12 +90,12 @@ export function AgentStarting({ view, busy, onCancel, onTryAgain, onChange, canE
               : view.kind === "offline"
                 ? BLOCK_COPY.waitsForMachine(view.name)
                 : view.kind === "taken"
-                  ? BLOCK_COPY.taken
+                  ? `${BLOCK_COPY.taken}${canEnd ? ` ${BLOCK_COPY.endTaken}` : ""}`
                   : view.kind === "step"
                     ? `${BLOCK_COPY.stepLeft(view.name, view.step)} ${BLOCK_COPY.canStartAfter}`
                     : BLOCK_COPY.startingOn(view.name)}
         </span>
-        {stalled || !canEnd ? null : (
+        {stalled || !canEnd || view.kind === "taken" ? null : (
           <Button className="shrink-0" variant="ghost" size="sm" disabled={busy} data-agent-cancel="" onClick={onCancel}>
             {BLOCK_COPY.cancel}
           </Button>

@@ -636,9 +636,11 @@ describe("a request that waits until the member opens the program", () => {
   it("says that an agent has it, with Release as the way out", async () => {
     const html = await waiting({ agent_has_it: true });
     expect(html).toContain('data-agent-block="taken"');
-    expect(html).toContain("An agent has this task. Its first message is not here yet.");
+    expect(html).toContain("An agent has this task. Its first message is not here yet. To end it, open Details and press Release.");
     expect(html).not.toMatch(/Not started yet|data-agent-copy-prompt|>Cancel<|>Try again<|>Change</);
     expect(elementOf((el) => "data-agent-release" in el.props, tree)?.props.disabled).toBe(false);
+    // Mutation caught: a person reads about a Release that the card does not give them.
+    expect(await waiting({ agent_has_it: true, may_end: false })).not.toMatch(/press Release/);
   });
 });
 
