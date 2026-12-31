@@ -1087,9 +1087,11 @@ def _package_exists(pid: str) -> HTTPException:
 def _draft_author(user: UserContext) -> store.Author:
     """The author of a draft revision (G17), from the session and the bound stamp.
 
-    ``capture_actor_via`` of ``routes/projects/core.py`` binds ``X-Actor-Via``
-    for the request, bounded by ``ACTOR_VIA_PATTERN``, and a request of the
-    sandbox door binds its ticket stamp. That is the one copy of the rule. A
+    The auth dependency (``acb_auth.deps.get_current_user``) binds the stamp for
+    each route. ``acb_auth.actor_via.actor_stamp`` is the one copy of the rule:
+    ``X-Actor-Via``, bounded by ``ACTOR_VIA_PATTERN``, or the ticket stamp of a
+    request of the sandbox door. So a route needs no ``capture_actor_via``, and
+    the restore of a backup has the same author rule as a save. A
     ``chat:`` stamp (Mira's ``studio_save`` sends ``chat:studio``) gives the
     Mira author. No stamp, or a malformed one, gives the session member. The
     store writes the session member as ``on_behalf_of`` in both cases, so the

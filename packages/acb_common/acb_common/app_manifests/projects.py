@@ -329,6 +329,13 @@ _SESSION_RELEASE = (
     "no chat tool releases a run, and the MCP tool release_task releases one "
     "run at a time."
 )
+#: EM-5 (task 7177) moves the three rows of the plan door to its chat tool.
+_PLAN_DOOR = (
+    "WS-39 EM-2: the dark plan door of Projects, behind PROJECTS_PLAN_VIEW_ORGS "
+    "(project_management_app.md §13.10.5). No chat tool reaches it yet. EM-5 "
+    "gives it to the plan card of propose_plan, and the door answers 404 until "
+    "the flag holds the organization."
+)
 #: PKG-14b adds the panel and the chat tool, and moves both rows.
 _PACKAGE_FIELDS = (
     "WS-PKG PKG-14a: the dark door of the extension values of a package "
@@ -864,6 +871,11 @@ PROJECTS_DOOR = App(
         # S7d — the plan preview (plan_preview.py). It writes nothing, so it is
         # in READ_ONLY_POSTS. Its class is the tool's: propose_plan is class B.
         Route("POST", "/projects/plan/preview", "propose_plan", "B", off_door=LATER),
+        # WS-39 EM-2 (plan_apply.py): save a plan, undo it, and read the plan of
+        # a project. EM-5 gives the three rows their chat tool.
+        Route("POST", "/projects/plan/apply", "", "X", reason=_PLAN_DOOR),
+        Route("POST", "/projects/plan/undo", "", "X", reason=_PLAN_DOOR),
+        Route("GET", "/projects/nodes/{project_id}/plan", "", "X", reason=_PLAN_DOOR),
         # PJP-6a: the plan engine's read. SP-12 gives it the chat tool `get_plan`
         # (class A), the same read that the MCP tool `get_plan` makes.
         Route("GET", "/projects/plan/analysis", "get_plan", "A", off_door=TYPED, sandbox=True),

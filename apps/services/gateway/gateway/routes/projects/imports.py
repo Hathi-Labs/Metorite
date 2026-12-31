@@ -42,6 +42,7 @@ from typing import Annotated, Any
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common.brand import product_name
 from fastapi import Depends, File, Form, HTTPException, UploadFile
+from gateway.db import acting_through
 from gateway.routes.projects import import_discard
 from gateway.routes.projects.core import (
     _TRUTHY,
@@ -506,7 +507,7 @@ async def discard_import_run(
     """Discard a run (§6.9). An open run is closed. A run that wrote removes
     exactly its own rows, or refuses with 409 and names what stops it. The
     409 carries ``{message, blocking}``."""
-    async with _tenant_session() as db:
+    async with acting_through("import"), _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         organization_id = require_organization(vis)
         row = await _load_run(db, run_id, organization_id)

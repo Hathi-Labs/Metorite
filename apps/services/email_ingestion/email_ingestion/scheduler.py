@@ -46,6 +46,7 @@ from typing import Any, NamedTuple
 
 from acb_common.db import (
     TenantUnbound,
+    bind_actor,
     bind_tenant,
     current_tenant,
     get_db,
@@ -2955,6 +2956,8 @@ async def _account_sync_loop(
     """
     token = bind_tenant(organization_id)
     try:
+        # LOG-2: the loop can hold the member of the request that started it.
+        bind_actor("system:email", via="")
         logger.info(
             "sync.loop_started account_id=%s interval=%s",
             account_id, interval_secs,

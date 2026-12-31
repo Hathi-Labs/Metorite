@@ -76,6 +76,7 @@ import uuid
 from types import SimpleNamespace
 from typing import Any
 
+from gateway.db import session_actor
 from gateway.routes.workflows import park, unattended
 from gateway.routes.workflows.core import MAX_WALK_BLOCKS
 from sqlalchemy import text
@@ -251,13 +252,14 @@ async def open_step(
         config=config, workflow_id=workflow_id, workflow_name=workflow_name,
         run_id=run_id, node_id=node_id,
     )
-    project = await ensure_personal_project(db, who)
-    project_id = str(project.id)
-    status = await load_default_status(db, project_id)
-    task = await create_personal_task(
-        db, who, project_id, project_id, str(status.id), values, announce=False,
-        actor=park.asker(workflow_id),
-    )
+    async with session_actor(db, park.asker(workflow_id)):
+        project = await ensure_personal_project(db, who)
+        project_id = str(project.id)
+        status = await load_default_status(db, project_id)
+        task = await create_personal_task(
+            db, who, project_id, project_id, str(status.id), values, announce=False,
+            actor=park.asker(workflow_id),
+        )
     task_id = str(task.id)
     pause_id = str(uuid.uuid4())
     await db.execute(
