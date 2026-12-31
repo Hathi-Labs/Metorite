@@ -2943,15 +2943,16 @@ Since I9b-1, a need that names `scopes` also fails closed when the connected row
 Before a flip, count five things with read-only SQL. Count the active org installs whose version is not `approved`. Count the private and group installs whose version names a `connections` list. Count the connected rows of each provider, as org rows and as member rows. Count the connected rows of each provider whose `scopes` is empty. Count the versions whose `connections` name `scopes`, with the scope names of each.
 
 `STUDIO_CONNECTION_READS_ORGS` lets an installed Studio app read a class A MCP
-action live (`ai_studio_rows/CONN-1.md`, task 7421). For each listed org, a
-person at a screen of an approved org install reads through the org account
-that an admin approved for that version. The credential stays in the gateway.
-`*` lists every org, and the default is empty. Empty means each MCP action of
-a published app stays `source_not_open`. Its one reader is
-`acb_common.studio_flags.connection_reads_on`, and each call asks it. The same
-flag opens the account part of `/studio/approvals` (CONN-2), and it makes a
-connection read count for the no-save rule of a member who does not own the
-app. The door also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload
+action live (`ai_studio_rows/CONN-1.md`, task 7421). The app must have an
+approved org install. The read uses the org account that an admin approved for
+that version. The credential stays in the gateway. `*` lists every org, and the
+default is empty. Empty means each MCP action of a published app stays
+`source_not_open`.
+
+Its one reader is `acb_common.studio_flags.connection_reads_on`, and each call
+asks it. The same flag opens the account part of `/studio/approvals` (CONN-2).
+With it on, a member who does not own the app saves nothing in an app that
+reads a connection. The door also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload
 applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
 `STUDIO_CORE_NAMES_ORGS` lets the Studio action door name a relation to a CRM

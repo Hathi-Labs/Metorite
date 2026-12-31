@@ -371,6 +371,55 @@ def test_r8_a_version_that_is_not_approved_reads_nothing(world, state: str) -> N
     _nothing_sent(w)
 
 
+@pytest.mark.parametrize("scope", ["private", "group"])
+def test_r8_an_install_that_is_not_of_the_org_reads_nothing(world, scope: str) -> None:
+    """The account is approved, and the install is not an ORG install."""
+    w = world
+
+    async def go() -> dict[str, Any]:
+        pid, server = await _ready(w)
+        with w.p.admin_engine.begin() as c:
+            assert c.execute(text(
+                "UPDATE package_install SET scope_kind = :k, scope_subject = :s "
+                "WHERE app_id = CAST(:p AS uuid) AND scope_kind = 'org'"),
+                {"p": pid, "k": scope,
+                 "s": OWEN if scope == "private" else "group:operations"}).rowcount == 1
+        return {"server": server, "owner": await _door(w.a, OWEN, pid),
+                "mel": await _door(w.a, MEL, pid)}
+
+    got = _run(w, go)
+    _is_unapproved(got["owner"], got["server"])
+    assert got["mel"][0] in (404, 409), got
+    _nothing_sent(w)
+
+
+def test_r8_a_run_as_member_and_a_workflow_read_nothing(world) -> None:
+    """The two entries with no screen. Neither one goes through the mark."""
+    w = world
+
+    async def go() -> dict[str, Any]:
+        pid, _ = await _ready(w)
+        with w.p.admin_engine.begin() as c:
+            install = c.execute(text(
+                "UPDATE package_install SET run_as = :m, run_as_set_by = :o, "
+                "run_as_set_at = now(), run_as_consented_at = now() "
+                "WHERE app_id = CAST(:p AS uuid) RETURNING CAST(id AS text)"),
+                {"m": MEL, "o": OWEN, "p": pid}).scalar_one()
+        out: dict[str, Any] = {"run_as": await invoke.run_as_read(
+            organization_id=w.a, install_id=install, action="peek", body={},
+            run_id="77777777-7777-4777-8777-777777777777")}
+        async with tenant_session(w.a) as db:
+            out["workflow"] = await invoke.plan_workflow_write(
+                db, member=OWEN, package_id=pid, action="peek", data={}, record_id=None)
+        return out
+
+    got = _run(w, go)
+    assert got["run_as"]["ok"] is False and got["run_as"]["result"] is None, got
+    assert got["run_as"]["code"] == "source_not_open", got
+    assert got["workflow"] is None
+    _nothing_sent(w)
+
+
 def test_r8_an_app_with_no_org_install_reads_nothing_for_its_owner(world) -> None:
     w = world
 
@@ -561,6 +610,27 @@ def test_r8_a_cached_answer_never_serves_after_a_reconnect(world) -> None:
     assert (got["calls"], got["calls_ada"], got["calls_after"]) == (1, 2, 3)
     _is_unapproved(got["asks"], got["server"], changed=True)
     assert got["live"] == ["called", "cached", "called", "account_changed", "called"]
+
+
+def test_r8_a_kept_answer_never_crosses_the_org(world) -> None:
+    """Org A read first. Org B has the same server name, the same tool and the
+    same arguments, and it gets its own call."""
+    w = world
+
+    async def go() -> list[Any]:
+        pid, server = await _ready(w)
+        assert (await _door(w.a, MEL, pid))[0] == 200
+        await _save(w.b, server)
+        await _approve_tools(w.b, server)
+        assert (await mcp_tools.refresh(w.b, server, may_use=lambda _p: True)).ok is True
+        pid_b = await _installed(w.b, ZED, server, by=YAN)
+        assert (await _approve_account(w, w.b, pid_b, 1, provider=f"mcp:{server}",
+                                       who=YAN))[0] == 200
+        before = len(w.calls)
+        got = await _door(w.b, YAN, pid_b)
+        return [got[0], before, len(w.calls), [a.get("live") for a in _audit(w, pid_b)]]
+
+    assert _run(w, go) == [200, 1, 2, ["called"]]
 
 
 # ── Attack 5: the tool changes ─────────────────────────────────────────────
