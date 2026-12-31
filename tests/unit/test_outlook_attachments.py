@@ -593,6 +593,30 @@ async def test_a_failed_save_answers_502_and_writes_no_local_row(
         client.delete.assert_awaited_once_with("/me/messages/draft-1")
 
 
+async def test_a_save_with_files_never_runs_beside_another_save(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 7315. Two saves at one time could each add the same file. So a
+    save with files that gets no turn answers 504 and calls no provider."""
+    client = _client()
+    _route_patches(monkeypatch, _ReplyRows(_draft_row("draft-7"), ""),
+                   _provider(client))
+    monkeypatch.setattr(drafting, "SAVE_TURN_WAIT_S", 0.05)
+    req = drafting.DraftUpsertRequest(
+        account_id="acc-1", to=["ravi@em-t9.test"], body="See the quote.",
+        draft_id=LOCAL_DRAFT_ID,
+        attachments=[SendAttachment(filename="quote.pdf", mime_type=PDF,
+                                    content_b64=base64.b64encode(SMALL).decode())])
+
+    async with drafting._save_turn(LOCAL_DRAFT_ID):
+        with pytest.raises(HTTPException) as caught:
+            await drafting.upsert_draft(req, user=_ME)
+
+    assert caught.value.status_code == 504
+    assert caught.value.detail == drafting.SAVE_TOO_SLOW_DETAIL
+    client.patch.assert_not_awaited()
+    client.post.assert_not_awaited()
+
+
 async def test_the_signed_send_adds_no_file(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """``drafts/send`` signs the draft in place and adds no file. The files

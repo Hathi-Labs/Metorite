@@ -407,7 +407,7 @@ async def test_r8_two_saves_of_one_draft_run_in_turn(w, kind) -> None:
 async def test_r8_the_turn_fence_can_fail(w) -> None:
     """The companion: with no turn, the two writes run at one time."""
     @asynccontextmanager
-    async def _no_turn(_draft_id: Any):
+    async def _no_turn(_draft_id: Any, **_kw: Any):
         yield
 
     w.patch.setattr(drafting, "_save_turn", _no_turn)

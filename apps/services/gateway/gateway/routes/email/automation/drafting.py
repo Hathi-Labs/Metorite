@@ -4464,14 +4464,19 @@ SAVE_TURN_WAIT_S = 10.0
 
 
 @asynccontextmanager
-async def _save_turn(draft_id: str | None) -> AsyncIterator[None]:
+async def _save_turn(
+        draft_id: str | None, *, files: bool = False) -> AsyncIterator[None]:
     """One save of one draft at a time (EM-T4a-4 slice 4b).
 
     No session is open across the provider call, so two saves of one draft
     could store their rows in the other order than Outlook took them, or name
     a dead id to Gmail. A turn covers the read, the provider call and the row
     store of one save. It holds no session. A first save has no id yet, so it
-    takes no turn."""
+    takes no turn.
+
+    A save that waits :data:`SAVE_TURN_WAIT_S` goes on without its turn. A
+    save with *files* does not: it answers 504. Two such saves at one time
+    could each add the same file (task 7315)."""
     if not draft_id:
         yield
         return
@@ -4485,6 +4490,9 @@ async def _save_turn(draft_id: str | None) -> AsyncIterator[None]:
             async with asyncio.timeout(SAVE_TURN_WAIT_S):
                 held = await turn.acquire()
         except TimeoutError:
+            if files:
+                raise HTTPException(
+                    status_code=504, detail=SAVE_TOO_SLOW_DETAIL) from None
             _log.warning("email.draft_save_turn_skipped", draft_id=draft_id)
         yield
     finally:
@@ -4739,7 +4747,8 @@ async def upsert_draft(
     pasted = await _pasted_files(req, user, mail_ids) if mail_ids else []
     cc = [c for c in (req.cc or []) if c]
     bcc = [b for b in (req.bcc or []) if b]
-    async with _save_turn(req.draft_id):
+    async with _save_turn(req.draft_id, files=bool(
+            req.attachments or workspace_refs or pasted)):
         async with _tenant_session() as db:
             await _assert_account_owner(
                 db, req.account_id, user.email or "anonymous", level="send")
