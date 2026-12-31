@@ -507,10 +507,10 @@ describe("Waits on cannot build a circle through an unticked row", () => {
   it("names a circle and holds the submit when one comes back", () => {
     const rs = planRowsFrom([base("t1", ["t3"]), base("t2", ["t1"]), base("t3", ["t2"]), base("t4")]);
     expect([...planCycle(rs)].sort()).toEqual(["t1", "t2", "t3"]);
-    expect(planBlocked("P", rs)).toContain("in a circle");
+    expect(planBlocked("P", rs)).toContain("wait on each other");
     // An unticked row breaks the circle, so the rest can go.
     expect(planCycle(keep(rs, new Set(["t2"]))).size).toBe(0);
-    expect(CYCLE_BADGE).toBe("Waits in a circle");
+    expect(CYCLE_BADGE).toBe("Cannot start");
   });
 });
 

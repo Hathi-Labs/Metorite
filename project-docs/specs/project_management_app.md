@@ -10517,7 +10517,7 @@ An archived project still answers this read, because it opens read-only.
 | **At risk** | An open task has a due date after the date of the milestone | "Payment test is due on 18 Feb, after the milestone date. 1 more like it." |
 | **On track** | No other row fits | None |
 
-1. **The tasks** are the tasks below the milestone with no subtask. A cancelled task counts as closed. An archived task does not count. The state reads all of them, and `rollup.py` counts only the visible ones, so EM-6 needs a read of its own.
+1. **The tasks** are the tasks below the milestone with no subtask. **At risk** also reads the date of an open task that has subtasks (task 7426). An open task whose subtasks are all closed does not hold back Met or Ready to check. A cancelled task counts as closed. An archived task does not count. The state reads all of them, and `rollup.py` counts only the visible ones, so EM-6 needs a read of its own.
 2. **A cancelled milestone** has no state, and it folds under "Closed".
 3. **A milestone with no check** is Met when its tasks are closed.
 4. **Nothing closes a milestone by itself.** Met by its tasks leaves the status open, and the page then offers "Mark it done".
