@@ -490,6 +490,25 @@ describe("a write that can move a milestone", () => {
   });
 });
 
+describe("the milestone types that the browser kept", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const load = async (stored: string) => {
+    vi.resetModules();
+    vi.stubGlobal("localStorage", { getItem: () => stored, setItem: () => {} });
+    return import("./milestonePage");
+  };
+
+  it.each(["{}", "5", "null", "not json"])("loads over the stored value %s", async (stored) => {
+    expect((await load(stored)).knownMilestoneType("t1")).toBe(false);
+  });
+
+  it("keeps only the text ids of a list", async () => {
+    const page = await load('["t1", 5, null]');
+    expect(page.knownMilestoneType("t1")).toBe(true);
+    expect(page.knownMilestoneType(5 as never)).toBe(false);
+  });
+});
+
 describe("the save request", () => {
   afterEach(() => vi.unstubAllGlobals());
 

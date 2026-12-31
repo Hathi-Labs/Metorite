@@ -29,6 +29,7 @@ interface Held {
 const server = vi.hoisted(() => ({
   contracts: new Map<string, { version: string; epic_contract: Record<string, unknown> }>(),
   puts: [] as unknown[],
+  entries: [] as unknown[],
   failRead: false,
   failTask: false as boolean | string,
   subtasks: [] as unknown[],
@@ -51,6 +52,18 @@ vi.mock("@/components/ui/Toast", async (load) => ({
     promise: <T,>(work: Promise<T>) => work,
   }),
 }));
+
+// The entries that the card records, so a test can run Undo and Redo.
+vi.mock("@/components/UndoProvider", async (load) => {
+  const actual = await load<typeof import("@/components/UndoProvider")>();
+  return {
+    ...actual,
+    useUndo: () => ({
+      ...actual.useUndo(),
+      record: (entry: unknown) => void server.entries.push(entry),
+    }),
+  };
+});
 
 vi.mock("../lib/api", async (load) => {
   const never = () => new Promise(() => {});
@@ -215,6 +228,7 @@ beforeEach(() => {
     ["B", contract("B")],
   ]);
   server.puts = [];
+  server.entries = [];
   server.patches = [];
   server.toasts = [];
   server.failRead = false;
@@ -526,6 +540,50 @@ describe("Undo of a removed check with typed evidence", () => {
   });
 });
 
+describe("Redo of a removed check", () => {
+  type Entry = { undo: () => Promise<void>; redo: () => Promise<void> };
+  const CHECK = "First check of A";
+  const box = () => field(`Evidence for ${CHECK}`);
+
+  /** Runs one act, and answers each save that it sends. */
+  let answered = 0;
+  const run = async (step: () => unknown) => {
+    let done: unknown;
+    await act(async () => void (done = step()));
+    await settle();
+    for (; answered < puts().length; answered += 1) await puts()[answered].answer();
+    await act(async () => void (await done));
+    await settle();
+  };
+  const removeThenUndo = async () => {
+    answered = 0;
+    const seeded = contract("A");
+    Object.assign(seeded.epic_contract.acceptance[0], { done: true, evidence: "Old" });
+    server.contracts.set("A", seeded);
+    await show(row("A"));
+    await run(() => field(`Remove the check ${CHECK}`).press());
+    const entry = server.entries[0] as Entry;
+    await run(() => entry.undo());
+    return entry;
+  };
+  const kept = () =>
+    (puts().at(-1)!.body.epic_contract.acceptance as { id: string; evidence: string }[]).find(
+      (c) => c.id === "A-c1",
+    )?.evidence;
+
+  it.each([
+    ["saved", true],
+    ["not saved yet", false],
+  ])("brings back evidence typed after the first Undo, %s", async (_name, saved) => {
+    const entry = await removeThenUndo();
+    await type(box(), "New");
+    if (saved) await run(() => box().dispatchEvent(new MiniEvent("keydown", { key: "Enter" })));
+    await run(() => entry.redo());
+    await run(() => entry.undo());
+    expect(kept()).toBe("New");
+  });
+});
+
 describe("a refused add after the member left", () => {
   it("names the text in a toast", async () => {
     await show(row("A"));
@@ -699,6 +757,8 @@ describe("a failed first read of a milestone", () => {
   });
 });
 
+const WAIT_WORDS = "You can add a task when this milestone has loaded.";
+
 describe("a milestone card draws its late parts together", () => {
   const body = () => miniDocument.querySelectorAll("[data-card-body]")[0]!;
   const hidden = () => body().hasAttribute("hidden");
@@ -776,8 +836,11 @@ describe("a milestone card draws its late parts together", () => {
       });
       await act(() => vi.advanceTimersByTimeAsync(14_000));
       expect(hidden()).toBe(true);
+      expect(miniDocument.body.textContent).not.toContain(WAIT_WORDS);
       await act(() => vi.advanceTimersByTimeAsync(1_500));
       expect(hidden()).toBe(false);
+      // The Task button is off, and the card says why.
+      expect(miniDocument.body.textContent).toContain(WAIT_WORDS);
     } finally {
       vi.useRealTimers();
     }

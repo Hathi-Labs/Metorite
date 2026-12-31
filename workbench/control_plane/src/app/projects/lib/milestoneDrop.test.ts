@@ -435,3 +435,135 @@ describe("a network fault does not use up the Undo", () => {
     await expect(result.undo?.()).rejects.toThrow("Failed to fetch");
   });
 });
+
+// A server with versions: If-Match is checked, and each write moves it. *lose*
+// names a write that the server takes and whose answer gets lost.
+function server(row: { status_id: string; parent_task_id: string | null }) {
+  let v = 0;
+  let lose = "";
+  const made = world({}, row);
+  const { current, io, log } = made;
+  const answer = (name: string) => {
+    if (lose !== name) return;
+    lose = "";
+    throw new Error("Failed to fetch");
+  };
+  const check = (ifMatch: string | null) => {
+    if (ifMatch !== null && ifMatch !== `v${v}`) throw stale();
+  };
+  io.read = async () => ({ ...current, updated_at: `v${v}` });
+  io.patch = async (payload, ifMatch) => {
+    check(ifMatch);
+    log.push(`patch ${String(payload.status_id)}`);
+    current.status_id = String(payload.status_id);
+    v += 1;
+    answer("patch");
+    return { ...current, updated_at: `v${v}` };
+  };
+  io.move = async (parent, ifMatch) => {
+    check(ifMatch);
+    log.push(`move ${parent}`);
+    current.parent_task_id = parent;
+    v += 1;
+    answer("move");
+    return { updated_at: `v${v}` };
+  };
+  io.writeStatus = async (_id, status, ifMatch) => {
+    await io.patch({ status_id: status }, ifMatch);
+  };
+  return {
+    ...made,
+    lose: (name: string) => (lose = name),
+    teammate: (over: Partial<typeof current>) => {
+      Object.assign(current, over);
+      v += 1;
+    },
+  };
+}
+
+const start = { status_id: "s0", parent_task_id: null };
+
+describe("a lost answer is not another person", () => {
+  async function dropped(over: Partial<DropPlan> = {}) {
+    const made = server({ ...start });
+    const result = await dropIntoMilestone(plan(over), made.io);
+    made.log.length = 0;
+    return { ...made, result };
+  }
+
+  for (const includeSubtasks of [undefined, false]) {
+    it(`finishes after a lost status answer (subtasks ${String(includeSubtasks)})`, async () => {
+      const made = await dropped({ includeSubtasks });
+      made.lose("patch");
+      await expect(made.result.undo?.()).rejects.toThrow("Failed to fetch");
+      await expect(made.result.undo?.()).resolves.toMatchObject({ done: true });
+      expect(made.current).toEqual(start);
+      expect(made.log).toEqual(["patch s0", "move null"]);
+    });
+  }
+
+  it("says that it is undone after a lost move answer", async () => {
+    const made = await dropped();
+    made.lose("move");
+    await expect(made.result.undo?.()).rejects.toThrow("Failed to fetch");
+    await expect(made.result.undo?.()).resolves.toMatchObject({
+      title: "Undone. “Paint” is back with no milestone.",
+      done: true,
+    });
+    expect(made.log).toEqual(["patch s0", "move null"]);
+  });
+
+  it("still stops at a real change after a write that was never taken", async () => {
+    const made = await dropped();
+    const patch = made.io.patch;
+    made.io.patch = async () => {
+      made.io.patch = patch;
+      throw new Error("Failed to fetch");
+    };
+    await expect(made.result.undo?.()).rejects.toThrow("Failed to fetch");
+    made.teammate({});
+    await expect(made.result.undo?.()).resolves.toMatchObject({ done: false });
+    expect(made.current).toEqual({ status_id: "s1", parent_task_id: "m2" });
+  });
+});
+
+describe("a refusal of the server ends the step", () => {
+  const refusal = (status: number) => async () => {
+    throw Object.assign(new Error("The project is archived."), { status });
+  };
+
+  for (const step of ["read", "patch", "move"] as const) {
+    for (const status of [404, 409]) {
+      it(`a ${status} of the ${step} does not throw, and says what stayed`, async () => {
+        const made = world();
+        const result = await dropIntoMilestone(plan(), made.io);
+        made.io[step] = refusal(status);
+        const answer = await result.undo!();
+        expect(answer.done).toBe(false);
+        expect(answer.title).toContain("The project is archived.");
+      });
+    }
+  }
+
+  it("ends the plan door Undo and the subtask Undo too", async () => {
+    const one = world();
+    const plain = await dropIntoMilestone(plan({ patch: null }), one.io);
+    one.io.undoPlan = refusal(409);
+    await expect(plain.undo?.()).resolves.toMatchObject({
+      done: false,
+      title: "Nothing was undone. “Paint” stays in “Handover”. The project is archived.",
+    });
+
+    const two = world();
+    const cascade = await dropIntoMilestone(plan({ includeSubtasks: false }), two.io);
+    two.io.writeStatus = refusal(404);
+    await expect(cascade.undo?.()).resolves.toMatchObject({ done: false });
+  });
+
+  it("keeps the step at a 429", async () => {
+    const made = world();
+    const result = await dropIntoMilestone(plan(), made.io);
+    made.io.patch = refusal(429);
+    await expect(result.undo?.()).rejects.toThrow("The project is archived.");
+  });
+});

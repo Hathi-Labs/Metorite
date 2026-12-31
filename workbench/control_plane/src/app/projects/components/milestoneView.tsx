@@ -22,6 +22,7 @@ import {
   type DropResult,
   type UndoAnswer,
   dropIntoMilestone,
+  inTurn,
 } from "../lib/milestoneDrop";
 import { UNSET } from "../lib/grouping";
 import { type MilestoneHead, milestoneKey, optimisticMilestone, planHeads } from "../lib/milestoneGroups";
@@ -202,6 +203,8 @@ export function useMilestoneMove(
           throw err;
         }
         applied = !answer.done;
+        // A refusal ends the step: it has no second Undo and no Redo.
+        if (!answer.done) undo = null;
         redo = answer.redo;
         toast.show({ key, variant: answer.variant, title: answer.title });
         changed();
@@ -264,7 +267,7 @@ export function useMilestoneMove(
       optimisticDrop(optimisticMilestone(current, task.id, head), task.id, patch),
     );
     const io = ioFor(task, head);
-    const result = await dropIntoMilestone(plan, io);
+    const result = await inTurn(task.id, () => dropIntoMilestone(plan, io));
     if (!result.moved) {
       toast.show(result.message);
       await reload();

@@ -1647,7 +1647,7 @@ function BandHeading({
           }`}
         >
           {band.count}
-          {partial ? "+" : ""}
+          {partial && band.count > 0 ? "+" : ""}
         </span>
       </button>
       )}

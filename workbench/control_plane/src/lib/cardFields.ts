@@ -196,6 +196,11 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "mailbox": { label: "Mailbox" },
   "marks read": { label: "Marks read" },
   "mode": { label: "Mode", kind: "words" },
+  // WS-39 EM-5 (task 7177): the milestones of the plan card of `propose_plan`.
+  "milestone N": { label: "Milestone" },
+  "milestone N check N": { label: "Done when", plural: "Done when" },
+  "milestone N outcome": { label: "Outcome" },
+  "milestone N task N": { label: "Task", kind: "task" },
   "move to": { label: "Move to", kind: "status" },
   "moves": { label: "Moves" },
   "name": { label: "Name" },

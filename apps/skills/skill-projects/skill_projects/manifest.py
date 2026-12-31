@@ -901,6 +901,15 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
     },
     # ── plans and reports ────────────────────────────────────────────────
     ("POST", "/projects/plan/preview"): {"rows": "propose_plan.tasks"},
+    # WS-39 EM-5: the wide propose_plan, for an org on PROJECTS_PLAN_VIEW_ORGS.
+    ("POST", "/projects/plan/apply"): {
+        "project_id": "propose_plan.into_project_id",
+        "milestones": "propose_plan.milestones",
+        "tasks": "propose_plan.tasks",
+        # The key of one press, and the people that the second card names.
+        "idempotency_key": "propose_plan",
+        "confirm_access": "propose_plan",
+    },
     ("POST", "/projects/reports"): {"payload": "report_save.name"},
     ("PATCH", "/projects/reports/{report_id}"): {"payload": "report_save.report_id"},
     ("POST", "/projects/reports/preview"): {"payload": "render_report.template"},
@@ -1088,6 +1097,12 @@ _MILESTONE_CHILDREN_REASON = (
 )
 
 FIELD_EXEMPT: dict[tuple[str, str], dict[str, str]] = {
+    # WS-39 EM-5. The read gives every milestone on the first page. Only the
+    # tasks in no milestone have more pages.
+    ("GET", "/projects/nodes/{project_id}/plan"): {
+        "cursor": "get_plan reads the first page, says how many tasks it leaves out, and "
+                  "names find_tasks, which lists them.",
+    },
     # WS-64 MW-2 (one_projects_app.md §9d.3 item 2): the list on the screen.
     ("POST", "/projects/my/tasks"): {
         "disposition": "The add row of My tasks sends the list on the screen. The chat has no "
@@ -1657,6 +1672,11 @@ UI_ACTIONS: dict[str, str] = {
     "projectsApi.githubRepo": "set_project_github_repo",
     "projectsApi.linkGithubRepo": "set_project_github_repo",
     "projectsApi.unlinkGithubRepo": "set_project_github_repo",
+    # WS-39 EM-5: the Plan tab, the New milestone dialog and "Put in a
+    # milestone". The tools reach the two routes for an org on
+    # PROJECTS_PLAN_VIEW_ORGS, as the screens do.
+    "projectsApi.projectPlan": "get_plan",
+    "projectsApi.applyPlan": "propose_plan",
     "projectsApi.summary": "project_summary",
     "projectsApi.node": "project_summary",
     "projectsApi.portfolio": "project_summary",
@@ -1871,10 +1891,9 @@ UI_ACTIONS: dict[str, str] = {
 #: exemption only where the route the method calls is class X. Where a tool
 #: reaches the route, the method names the tool in ``UI_ACTIONS``.
 UI_EXEMPT: dict[str, str] = {
-    # WS-39 EM-3 and EM-4: the plan door of the Plan tab, the New milestone
-    # dialog and "Put in a milestone". All three routes are class X.
-    "projectsApi.projectPlan": _x_reason("GET", "/projects/nodes/{project_id}/plan"),
-    "projectsApi.applyPlan": _x_reason("POST", "/projects/plan/apply"),
+    # WS-39 EM-3 and EM-4: the undo of a saved plan. The member presses Undo on
+    # the toast or on the receipt. The read and the save have a tool
+    # (``UI_ACTIONS``), so this route is the one class X route of the plan door.
     "projectsApi.undoPlan": _x_reason("POST", "/projects/plan/undo"),
     # WS-64 PF-3: the capture line asks which project a line belongs to.
     "projectsApi.guessProject": _x_reason("POST", "/projects/my/guess"),

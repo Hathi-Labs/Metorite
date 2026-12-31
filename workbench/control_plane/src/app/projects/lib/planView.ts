@@ -6,6 +6,7 @@
  * orders what it gave. It never computes a state.
  */
 import type { PlanApplyBody, PlanApplyResult, PlanMilestone, PlanRead, PlanUndoResult, TaskRow } from "./api";
+import { planUndoLeft, planUndoWords } from "@/lib/planUndo";
 import { dueDayOf } from "./quickAdd";
 import { planDay } from "./planCard";
 import { isResolved } from "./relations";
@@ -197,18 +198,13 @@ export function movedText(result: Pick<PlanApplyResult, "moved" | "unchanged" | 
 }
 
 /**
- * What the toast says after an undo. `hidden` counts the tasks of the plan that
- * the member cannot see, whether the undo took them back or not.
+ * What the toast says after an undo. `lib/planUndo.ts` holds the words, and the
+ * receipt of the chat says the same ones.
  */
 export function undoToast(
   result: Pick<PlanUndoResult, "left" | "hidden">,
 ): { variant: "success" | "error"; title: string } {
-  const unseen = result.hidden === 0
-    ? ""
-    : ` You cannot see ${tasksWord(result.hidden)} of this plan.`;
-  if (result.left.length === 0) return { variant: "success", title: `Undone.${unseen}` };
-  const rows = result.left.map((row) => (row.title ? `${row.title}: ${row.message}` : row.message));
-  return { variant: "error", title: `Some things stay. ${rows.join(" ")}${unseen}` };
+  return { variant: planUndoLeft(result) ? "error" : "success", title: planUndoWords(result) };
 }
 
 // ── The pages of the plan read ──────────────────────────────────────────────

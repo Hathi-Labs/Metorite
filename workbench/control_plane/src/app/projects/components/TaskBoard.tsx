@@ -444,6 +444,22 @@ export function TaskBoard({
     );
   };
 
+  /** The head of a milestone group, for its header and its quick add. */
+  const headOf = (key: string) => milestoneView.heads.find((h) => h.id === key);
+  /** True while a count of a milestone group is of the loaded rows only. */
+  const short = groupBy === "milestone" && Boolean(milestoneView.more);
+  /** "80+" in place of the count, where the server gives none and more can load. */
+  const shortCount = (column: { key: string; tasks: readonly unknown[] }) =>
+    short && column.tasks.length > 0 && columnTotals?.get(column.key) === undefined
+      ? { count: `${column.tasks.length}+` }
+      : {};
+
+  /** A lane counts its loaded cards, so it says "+" on either milestone axis. */
+  const laneMore = (total: number) =>
+    total > 0 && (groupBy === "milestone" || subBy === "milestone") && milestoneView.more
+      ? "+"
+      : "";
+
   // WS-64 OP-1 — the status tabs of the phone board, and the one status it shows.
   const [chosenTab, setChosenTab] = useState<string | null>(null);
   const tabs = useMemo<StatusTab[]>(
@@ -452,8 +468,11 @@ export function TaskBoard({
         key: column.key,
         label: column.label,
         count: columnTotals?.get(column.key) ?? column.tasks.length,
+        ...shortCount(column),
       })),
-    [columns, columnTotals]
+    // `shortCount` reads `short` and `columnTotals` only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [columns, columnTotals, short]
   );
   const shownTab = activeTabKey(tabs, chosenTab);
   const swipe = useRef<{ x: number; y: number } | null>(null);
@@ -556,16 +575,6 @@ export function TaskBoard({
     if (groupBy === "milestone") return colKey;
     return subBy === "milestone" && laneKey !== null ? laneKey : null;
   };
-
-  /** The head of a milestone group, for its header and its quick add. */
-  const headOf = (key: string) => milestoneView.heads.find((h) => h.id === key);
-  /** True while a count of a milestone group is of the loaded rows only. */
-  const short = groupBy === "milestone" && Boolean(milestoneView.more);
-  /** "80+" in place of the count, where the server gives none and more can load. */
-  const shortCount = (column: { key: string; tasks: readonly unknown[] }) =>
-    short && columnTotals?.get(column.key) === undefined
-      ? { count: `${column.tasks.length}+` }
-      : {};
 
   /**
    * WS-27ad — a drop lands where it was aimed.
@@ -1529,6 +1538,7 @@ export function TaskBoard({
                     <span className="truncate">{lane.label}</span>
                     <span className="text-xs font-normal text-muted-foreground">
                       {lane.total}
+                      {laneMore(lane.total)}
                     </span>
                   </button>
                   )}

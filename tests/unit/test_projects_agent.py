@@ -784,6 +784,14 @@ async def test_every_route_mapped_to_a_built_tool_is_reached_by_it(monkeypatch) 
             row = m.route_for(call["method"], call["path"])
             assert row is not None
             reached.add((row.method, row.path))
+    # EM-5: an org on PROJECTS_PLAN_VIEW_ORGS holds the wide ``get_plan``, and
+    # its ``project_id`` reads the plan of a project.
+    from skill_projects import milestones
+
+    calls = fake_gateway(monkeypatch, _detail_responder)
+    await milestones.get_plan(project_id=UUID)
+    reached |= {(row.method, row.path) for c in calls
+                if (row := m.route_for(c["method"], c["path"])) is not None}
     built = set(skill_projects.__all__) & m.tools_by_class("A")
     expected = {(r.method, r.path) for r in m.MANIFEST if r.tool in built}
     # RX-1: a held card reads this row, not a read tool. The fence that reaches

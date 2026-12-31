@@ -6,11 +6,23 @@ every org. Empty opens none. The default is OFF. :func:`plan_view_on` is THE
 one reader. It reads the settings on each call, so a reload of the settings
 (SIGHUP) takes effect with no restart.
 
-Two callers: ``gateway.routes.projects.flags.plan_view_allowed`` (the routes
-and the word of the server) and ``skill_projects.inbox`` (the chat). The org is
-the caller's session org, or the bound tenant of the run. It is never request
-input (R5). A fault reads as off. A flip on a box is gate ``enforcement-flip``
-(EM-10). Fence: ``tests/unit/test_projects_milestone_chat_axis.py``.
+The callers:
+
+* ``gateway.routes.projects.flags.plan_view_allowed``: the routes and the word
+  of the server.
+* ``skill_projects``: ``inbox`` (the milestone axis of a view), ``milestones``
+  (the plan tools), ``milestone_word`` (the word of the chat) and ``nav`` (the
+  Plan view and the milestone axis of ``show_view``).
+* ``acb_skills``: ``tool_packs`` (the rules and the words), ``egress`` (the pin
+  of the wide tool) and ``ask_tools`` (the plan form of a card).
+* ``apps/agents/agent-projects/agents.py``: the instructions.
+
+The org is the caller's session org, or the bound tenant of the run. It is
+never request input (R5). A fault reads as off. A flip on a box is gate
+``enforcement-flip`` (EM-10). Fences:
+``tests/unit/test_projects_milestone_chat_axis.py``,
+``tests/unit/test_milestone_chat.py`` and
+``tests/unit/test_projects_show_view.py``.
 """
 
 from __future__ import annotations

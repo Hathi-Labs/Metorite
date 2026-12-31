@@ -10286,7 +10286,7 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 
 ### 13.10 Milestones: group the work, and meet a date (EM, epic task 7172, 2026-12-29)
 
-**Status: ACTIVE.** The owner approved the clickable mock of the one-word design on 2026-12-29 (D285). EM-1 merged on 2026-12-30 (PR 5402). EM-2 is built and dark (PR 5459). EM-6 is built and dark (PR 5480). EM-3, EM-4 and SP-8b are built and dark (PR 5493), and the owner approved their screens on 2026-12-30. §13.10.11 holds the slices and the demos.
+**Status: ACTIVE.** The owner approved the clickable mock of the one-word design on 2026-12-29 (D285). EM-1 merged on 2026-12-30 (PR 5402). EM-2 is built and dark (PR 5459). EM-6 is built and dark (PR 5480). EM-3, EM-4 and SP-8b are built and dark (PR 5493), and the owner approved their screens on 2026-12-30. EM-5 is built and dark. §13.10.11 holds the slices and the demos.
 
 **EM-7.** EM-7 is built and dark behind `PROJECTS_PLAN_VIEW_ORGS`, and it waits for its review. EM-7 covers Board, lanes, List, Table and Timeline.
 

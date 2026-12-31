@@ -179,3 +179,83 @@ describe("the count of a milestone band in the timeline", () => {
     expect(draw(false, true)).toContain("1+");
   });
 });
+
+describe("a number that can be short, on the phone Board and in a lane", () => {
+  const many = { ...card, id: "t2", milestone: null } as unknown as TaskRow;
+  const render = (over: Record<string, unknown>, more: boolean) => {
+    const noop = () => {};
+    return renderToStaticMarkup(
+      createElement(
+        MilestoneViewProvider,
+        { value: { ...view, more } },
+        createElement(TaskBoard, {
+          groups: [{ key: "m", label: "Group", tasks: [many] }],
+          groupBy: "milestone",
+          subtasks: "separate",
+          filters: EMPTY_FILTERS,
+          onClearFilters: noop,
+          lanes: { subGroupBy: "none", collapsedLanes: [], showEmptyLanes: false },
+          onToggleLane: noop,
+          onShowEmptyLanes: noop,
+          statuses: [STATUS],
+          projectId: "p1",
+          shownFields: [],
+          onCreated: noop,
+          onSelect: noop,
+          onDrop: noop,
+          ...over,
+        } as never),
+      ),
+    );
+  };
+  // The strip only: the column below it has its own count.
+  const tabs = (html: string) =>
+    html.slice(
+      html.indexOf("data-status-tabs-board"),
+      html.indexOf('class="p-3', html.indexOf("data-status-tabs-board")),
+    );
+
+  it("puts + on a phone tab while more can load", () => {
+    expect(tabs(render({ phone: true }, true))).toContain(">1+</span>");
+    expect(tabs(render({ phone: true }, false))).toContain(">1</span>");
+  });
+
+  it("puts + on the lane with no milestone", () => {
+    const lanes = {
+      groupBy: "status",
+      groups: [{ key: "s1", label: "To do", tasks: [many] }],
+      lanes: { subGroupBy: "milestone", collapsedLanes: [], showEmptyLanes: false },
+    };
+    expect(render(lanes, true)).toMatch(/>1(<!-- -->)?\+<\/span>/);
+    expect(render(lanes, false)).not.toMatch(/>1(<!-- -->)?\+<\/span>/);
+  });
+});
+
+describe("a milestone with no loaded row", () => {
+  const head = (code: string) => ({
+    id: "m", title: "Handover", due_at: null, closed: false, project_id: "p1",
+    state: { code, word: code === "no_tasks" ? "No tasks yet" : "On track", line: null },
+  });
+  const draw = (code: string) =>
+    renderToStaticMarkup(
+      createElement(
+        MilestoneViewProvider,
+        { value: { ...view, more: true } },
+        createElement(MilestoneGroupTitle, {
+          head: head(code) as never,
+          count: 0,
+          onOpen: () => {},
+        }),
+      ),
+    );
+
+  it("never says 0+", () => {
+    expect(draw("no_tasks")).not.toContain("0+");
+    expect(draw("no_tasks")).toContain("0 tasks in Handover");
+  });
+
+  it("does not say that there are none when the server did not", () => {
+    expect(draw("on_track")).not.toContain("0 tasks in Handover");
+    expect(draw("on_track")).toContain("0 loaded in Handover. More tasks can load.");
+  });
+});

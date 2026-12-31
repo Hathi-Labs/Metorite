@@ -90,7 +90,8 @@ def plan_view_allowed(organization_id: str | None) -> bool:
     with no SQL. EM-6: it also sets the word of ``core.type_label``, and a
     milestone carries its state only while it is on. The org comes from the
     session, never from request input (R5). A flip on a box is gate
-    ``enforcement-flip`` (EM-10)."""
+    ``enforcement-flip`` (EM-10). EM-5: the read is
+    ``acb_common.plan_view_flag.plan_view_on``, so the chat reads the same one."""
     # With no org, the reader would take the bound tenant. A route never does.
     return bool(organization_id) and plan_view_on(organization_id)
 

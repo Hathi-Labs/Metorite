@@ -320,6 +320,12 @@ def both_words(details: Mapping[tuple[int, str], str]) -> dict[tuple[int, str], 
         for (status, detail), said in details.items()}}
 
 
+#: WS-39 EM-5 (``project_management_app.md`` §13.10.7, "An outside agent"). The
+#: wire keeps the word epic, and the app of a member can say Milestone. Each tool
+#: text that names an epic holds this sentence. The edge reads no flag, so it says
+#: "can". Fence: ``tests/unit/test_mcp_edge_coverage.py``.
+EPIC_IS_MILESTONE = " A member can read Milestone for an epic."
+
 #: SP-6. ``update_task`` sets an Epic type on a task that has a parent. The
 #: same gateway rule as :data:`TEXT_EPIC_PARENT`, with the next step.
 TEXT_EPIC_TYPE_HAS_PARENT = (
@@ -2086,7 +2092,9 @@ LIST_TASKS = Tool(
         "List the tasks this member can see, newest first, one page at a time."
         " Filter by project, status, status stage, tag, assignee, text, title"
         " prefix, dates (updated, created, due), parent, epic type, type (type_id"
-        " or type_name), task number or assigned. Send task_number to read one task"
+        " or type_name), task number or assigned."
+        f"{EPIC_IS_MILESTONE}"
+        " Send task_number to read one task"
         " by its number in one call. Send compact true for small rows with the"
         " type, tags and created date, and a page of up to 500. A project_id reads"
         " the project and every project under it, unless include_subtree is"
@@ -2246,6 +2254,7 @@ BOARD_STATS = Tool(
         " assignee, holder and updated_age to get a count for each group. A group key"
         " is null when the task has no value. It takes the filters of list_tasks."
         " Use it to audit a large board before you read rows." + _UNTRUSTED_NOTE
+        + EPIC_IS_MILESTONE
     ),
     required_scope=agent_oauth.PROJECTS_READ,
     input_schema=_BOARD_STATS_INPUT,
@@ -2492,7 +2501,9 @@ GET_PLAN = Tool(
     name="get_plan",
     title="Get the plan of a goal, epic or project",
     description=(
-        "Read the order of work under one goal, epic or project task. The server"
+        "Read the order of work under one goal, epic or project task."
+        f"{EPIC_IS_MILESTONE}"
+        " The server"
         " computes it from the open slices (tasks with no subtasks) and the"
         " blocks links. ready holds the slices that can start now. waves holds"
         " the slices in layers: wave 1 is ready now, and wave 2 is ready when"
@@ -5062,7 +5073,9 @@ GET_TASK = Tool(
         " short form for a branch name. For an epic, rollup counts the slices and"
         " the estimate done and total over every level below it, lists the"
         " questions that wait on a person, and gives hidden, the number of"
-        " tasks left out because this member cannot see them. cycle is the open"
+        " tasks left out because this member cannot see them."
+        ) + EPIC_IS_MILESTONE + branded(
+        " cycle is the open"
         " cycle (sprint) of the task, with its id, name, state and dates. It is"
         " null when the task is in no open cycle, or when cycles are not on for"
         " this organization. Put url in the"
@@ -6147,7 +6160,9 @@ GET_TASK_CONTEXT = Tool(
         " oldest 100, and attachments_truncated is true when more exist."
         " images counts the PNG, JPEG, GIF and WebP files of attachments."
         " epic_contract is the contract of an epic, as get_task gives it, or"
-        " null. Its acceptance checks say when the work is done. "
+        " null."
+        f"{EPIC_IS_MILESTONE}"
+        " Its acceptance checks say when the work is done. "
         + TEXT_LINKED_EMAIL + " " + prompts.IMAGE_RULE +
         branded(" A parent that this member cannot"
         " see shows as {\"hidden\": true}, and the parents above it do not"
@@ -7666,7 +7681,9 @@ MY_WORK = Tool(
         " says so. Third, the tasks assigned to"
         " this member that no AI session holds and that no open task blocks"
         " (assigned).[[CHECK_DUE]] When the organization has plan order on, a task under an"
-        " epic is ranked by the plan: a ready slice before a held one, then the least slack. Its plan field then says"
+        " epic is ranked by the plan: a ready slice before a held one, then the least slack."
+        f"{EPIC_IS_MILESTONE}"
+        " Its plan field then says"
         " ready, slack_mins and blocked_by (ids), and blocked_by_hidden counts"
         " the blockers you cannot see. A task under no epic keeps its place."
         " Take the top row. For a waiting run, read it with"
@@ -8832,6 +8849,7 @@ CREATE_TASK = Tool(
         " type ids and the tag names of the project. Send parent_task_id to"
         " make a subtask of a task in the same project. An Epic cannot have a"
         " parent, so do not send type_id of the Epic type with parent_task_id."
+        f"{EPIC_IS_MILESTONE}"
         " Leave status_id out to"
         " use the default status. A new task cannot start in a done or"
         " cancelled status. importance is 2 for Important or 0 for not"
@@ -9025,6 +9043,7 @@ UPDATE_TASK = Tool(
         " out stays as it is. type_id is a task type id from get_project, and"
         " null clears the type. An Epic type on a task that has a parent is"
         " refused: move the task to the top level first."
+        f"{EPIC_IS_MILESTONE}"
         " parent_task_id moves the task under another task of the same project,"
         " and null moves it to the top level. An Epic cannot have a parent."
         " Send parent_task_id in a call of"
@@ -9291,7 +9310,9 @@ UPDATE_TASKS = Tool(
         " title, description, importance, leveraged, due_at, start_date or"
         " estimate_mins. An item with any other field fails alone. Send tags,"
         " custom fields, a status, assignees, a type, a parent, a Check or an"
-        " epic contract with update_task. Metorite checks each item in one"
+        " epic contract with update_task."
+        ) + EPIC_IS_MILESTONE + branded(
+        " Metorite checks each item in one"
         " transaction, and each item has its own version. A failed item never"
         " stops the others. The result lists each item: ok true with the task and"
         " its new version, or ok false with the error. tried false means that"
@@ -11988,7 +12009,9 @@ CLAIM_TASK = Tool(
         " [[OWN]] that it found, or null when agent"
         " runs are off. A task with open subtasks still claims, and the result"
         " also has warning and open_subtasks, up to 5 ids: claim the slice,"
-        " not the epic. When the organization turned on app scope, a claim of a"
+        " not the epic."
+        ) + EPIC_IS_MILESTONE + branded(
+        " When the organization turned on app scope, a claim of a"
         " task with no assignee outside the apps that this member leads"
         " returns warning, which names the app lead, and the task timeline"
         " records the claim. Where the organization refuses such a claim, the"

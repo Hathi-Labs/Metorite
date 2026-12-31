@@ -858,6 +858,23 @@ export function receiptIdOf(result: string): string {
 }
 
 /**
+ * The writes of this card whose receipt can say "may or may not be saved"
+ * (an `unknown:` line and no id). The result text then speaks to the MODEL, so
+ * the member reads the two texts here (EM-5, as `BatchKind.maybe` does).
+ */
+const MAYBE_WRITES: Readonly<Record<string, { heading: string; next: string; open: string }>> = {
+  propose_plan: {
+    heading: "The plan may have been created",
+    next: "Metorite did not confirm the save. Open the plan to check before you try again.",
+    open: "Open the plan",
+  },
+};
+
+/** The `link:` line of a plan receipt (`milestones._plan_link`), or "". Only the Plan view of a project passes. */
+const planLinkOf = (result: string): string =>
+  result.match(/^\s*link:\s*(\/projects\?project=[0-9a-f-]{36}&view=plan)\s*$/m)?.[1] ?? "";
+
+/**
  * The receipt for a class B or class C write. Four states, each with its own
  * tone from the theme's tokens (`toneFor`): done (success, or warning for a
  * guarded act), refused by the tool in prose (muted), cancelled at the card
@@ -870,8 +887,12 @@ function ActionResultCard({ event: e }: { event: ToolEvent }) {
   // EM-3 — the one card that writes "epic" takes the word of the org.
   const milestones = useMilestoneProbe(e.name === "set_epic_contract");
   const meta = { ...stored, label: memberText(stored.label, milestones) };
-  const result = (e.result || "").trim();
-  const outcome = classifyActionResult(result, e.status, e.name);
+  const said = (e.result || "").trim();
+  const outcome = classifyActionResult(said, e.status, e.name);
+  // A write that may have landed: the text is for the model, so the card draws its own.
+  const maybe = outcome === "partial" && !receiptIdOf(said) ? MAYBE_WRITES[e.name] : undefined;
+  const result = maybe ? maybe.next : said;
+  const checkLink = maybe ? planLinkOf(said) : "";
   useEffect(() => {
     if ((outcome === "done" || outcome === "partial") && isFreshReceipt(e)) announceChange(e.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `endedAt` is read once, at the transition to done
@@ -902,7 +923,9 @@ function ActionResultCard({ event: e }: { event: ToolEvent }) {
   const heading =
     outcome === "failed"
       ? `${meta.label} — failed`
-      : outcome === "partial"
+      : maybe
+        ? maybe.heading
+        : outcome === "partial"
         ? `${meta.label} — stopped part way`
         : outcome === "cancelled"
         ? "Cancelled"
@@ -921,8 +944,10 @@ function ActionResultCard({ event: e }: { event: ToolEvent }) {
   // A receipt whose whole body is one short line draws it on the title row:
   // "Not done  Nothing was created." is one row, not two. A card outcome
   // (HRD-7) is a sentence or two, so it draws under the title: on a phone, a
-  // line beside the title cut "Cancelled" to "Ca…".
-  const aside = tasks.length === 0 && !linkOut && oneLine(detail) && cardOutcomeOf(result) === null ? detail : "";
+  // line beside the title cut "Cancelled" to "Ca…". The long titles ("… stopped
+  // part way", "… failed", "The plan may have been created") take a row too.
+  const longTitle = outcome === "partial" || outcome === "failed";
+  const aside = tasks.length === 0 && !linkOut && !longTitle && oneLine(detail) && cardOutcomeOf(result) === null ? detail : "";
   // A receipt is a card of the transcript: its arrival rolls up the long
   // cards above it (`components/RollupCard.tsx`). It is short, so it draws
   // no toggle of its own. Its title row is the header (`header="own"`).
@@ -940,7 +965,7 @@ function ActionResultCard({ event: e }: { event: ToolEvent }) {
       header="own"
     >
     <div className={`rounded-lg border px-2.5 py-2 ${tone} ${glassToneFrame(tone)}`}>
-      <RollupHeader aside={aside ? <FencedText text={aside} pills={false} links={false} /> : undefined} />
+      <RollupHeader wholeTitle aside={aside ? <FencedText text={aside} pills={false} links={false} /> : undefined} />
       <RollupBody>
         {tasks.length > 0 ? (
           <>
@@ -962,6 +987,13 @@ function ActionResultCard({ event: e }: { event: ToolEvent }) {
               <FencedText text={detail} pills={false} />
             </div>
           )
+        )}
+        {maybe && checkLink && (
+          <div className="mt-1">
+            <Button variant="text" size="none" icon="ExternalLink" href={checkLink} className="gap-1 text-[10px]">
+              {maybe.open}
+            </Button>
+          </div>
         )}
         {linkOut && (
           <div className="mt-1">
@@ -1179,7 +1211,7 @@ function BatchReceiptCard({ event: e }: { event: ToolEvent }) {
       header="own"
     >
     <div className={`rounded-lg border px-2.5 py-2 ${toneFor(outcome, e.name)} ${glassToneFrame(toneFor(outcome, e.name))}`}>
-      <RollupHeader aside={aside ? <FencedText text={aside} pills={false} links={false} /> : undefined} />
+      <RollupHeader wholeTitle aside={aside ? <FencedText text={aside} pills={false} links={false} /> : undefined} />
       <RollupBody>
           {head && !aside && (outcome !== "done" || rows.length === 0) && (
             <div className="mt-0.5 text-[10px] text-muted-foreground whitespace-pre-wrap">

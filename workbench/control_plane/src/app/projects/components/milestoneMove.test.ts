@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TaskRow } from "../lib/api";
+import { UNSET } from "../lib/grouping";
 import { useMilestoneMove } from "./milestoneView";
 import { mount } from "./testHooks";
 
@@ -195,5 +196,37 @@ describe("Ctrl+Shift+Z after the Undo of a drag, through the hook", () => {
     expect(fake.toasts.at(-1)?.title).toBe(
       "Somebody changed “Paint” after the Undo, so it was not done again.",
     );
+  });
+});
+
+describe("a drag in and out before the first answer", () => {
+  it("writes the second drop after the first one, so the task ends out", async () => {
+    let parent: string | null = null;
+    let release = () => {};
+    fake.apply.mockReset();
+    fake.apply.mockImplementation(async () => {
+      await new Promise<void>((resolve) => (release = resolve));
+      parent = "m1";
+      return { plan_id: "pl", moved: [{ id: "t1", moved_from: null }], unchanged: [], hidden: 0 };
+    });
+    fake.task.mockReset();
+    fake.task.mockImplementation(async () => (
+      { status_id: "s0", parent_task_id: parent, updated_at: "u0" }
+    ));
+    fake.move.mockReset();
+    fake.move.mockImplementation(async (_id: string, to: string | null) => {
+      parent = to;
+      return { updated_at: "u1" };
+    });
+    const move = mount(() => useMilestoneMove(read, vi.fn(), vi.fn(async () => {}), vi.fn())).now();
+    const inside = { ...card, parent_task_id: "m1", milestone: { id: "m1", title: "Handover" } };
+
+    const first = move(card, "m1");
+    const second = move(inside as TaskRow, UNSET);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release();
+    await Promise.all([first, second]);
+
+    expect(parent).toBeNull();
   });
 });

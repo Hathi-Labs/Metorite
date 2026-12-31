@@ -94,7 +94,10 @@ export function MilestoneGroupTitle({
 }) {
   // More can load: the count is of the loaded rows, and says so with "+".
   const view = useMilestoneView();
-  const short = more ?? view.more;
+  const short = Boolean(more ?? view.more);
+  // No "0+": the state chip can say "No tasks yet". With no row loaded, only
+  // the server's state may say that there are none.
+  const unsure = short && (count > 0 || head.state?.code !== "no_tasks");
   return (
     <span className="flex min-w-0 items-center gap-2" data-milestone-group={head.title}>
       {onToggle ? (
@@ -121,13 +124,13 @@ export function MilestoneGroupTitle({
       <span
         className="shrink-0 font-normal tabular-nums text-muted-foreground"
         title={
-          short
+          unsure
             ? `${count} loaded in ${head.title}. More tasks can load.`
             : `${count} task${count === 1 ? "" : "s"} in ${head.title}`
         }
       >
         {count}
-        {short ? "+" : ""}
+        {short && count > 0 ? "+" : ""}
       </span>
     </span>
   );
