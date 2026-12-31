@@ -271,7 +271,8 @@ def test_r8_the_gate_of_i1a_opens_for_the_owner_of_an_approved_install(world, mo
         return out
 
     got = _run(w, go)
-    assert got["before"][0] == 409 and got["before"][1]["reason"] == "org_approval"
+    # The gate says the same sentence as the read, and it names the connection.
+    _is_unapproved(got["before"], got["server"])
     assert got["peek"][0] == 200 and got["find"][0] == 200, got
     # With the flag of CONN-1 off, the gate is as before: the owner has no install.
     assert got["off"][0] == 409 and got["off"][1]["reason"] == "org_approval"

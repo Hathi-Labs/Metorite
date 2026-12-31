@@ -5465,7 +5465,14 @@ async def _run_connection_read(request: Request, user: UserContext, pid: str, ac
     first_uses = out.uses
     ref = parse_uses(str(out.uses or ""))
     if out.refusal is not None:
-        return  # the first check, a click or a form view refused the call
+        # The first check, a click or a form view refused the call. The gate of
+        # I1a speaks of the app, so an account that waits gets the same sentence
+        # with the gate on and off.
+        unmet = out.unmet
+        if (out.refusal == NEEDS_CONNECTION and unmet is not None and unmet.provider
+                and unmet.reason == _resolve.REASON_ORG_APPROVAL):
+            _account_unmet(out, unmet.provider, changed=False)
+        return
     if ref is None or not connection_read.is_person(user, direct):
         out.refusal = SOURCE_NOT_OPEN
         return
