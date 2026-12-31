@@ -130,7 +130,7 @@ Studio holds each app to the guardrails of the sandbox. The full table is sectio
 - **Rule 15.** The server stores the source of a screen, and never a bundle that a browser sent. Each viewer compiles the approved source. So send source only.
 - **Rule 18.** Member code runs only in the off-box sandbox (server code) or in the viewer's browser (screens).
 
-The other rules of the table bind too. Each version obeys the limits of the table: a version holds at most 256 KiB of source in at most 100 files. Each failure gives one code from a fixed set, with one sentence.
+The other rules of the table bind too. Each version obeys the limits of the table: a version holds at most 5 MiB of source in at most 2,000 files. Its manifest holds at most 1 MiB. Each failure gives one code from a fixed set, with one sentence.
 
 ## The examples
 
