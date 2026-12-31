@@ -152,6 +152,18 @@ describe("the values", () => {
     expect(read(update({ when: "2026-12-24T23:30:00+05:30" }))).toEqual([`When: ${at("2026-12-24T18:00:00Z")}`]);
   });
 
+  // Mutation: read the clock of the browser in `timeWords`. The Studio card and the CRM card then show two clocks (task 6940).
+  it("reads a time in the zone of the member, and names the zone when the browser shows another clock", () => {
+    const when = "2026-12-24T20:15:42Z";
+    const shown = (zone: string) => studioChange(update({ when, list: [when, "x"], items: [{ data: { when } }] }), null, null, zone).rows;
+    for (const [zone, clock] of [["Asia/Kolkata", "25 Dec 2026, 01:45:42"], ["America/New_York", "24 Dec 2026, 15:15:42"]] as const) {
+      const [one, list, line] = shown(zone) as [ChangeRow, ChangeRow, ChangeLine];
+      const all = [one.value, list.list?.[0], (line.rows[0] as ChangeRow).value];
+      const here = -new Date(when).getTimezoneOffset() === (zone === "Asia/Kolkata" ? 330 : -300);
+      for (const text of all) expect(text).toMatch(here ? new RegExp(`^${clock}$`) : new RegExp(`^${clock}, .*Standard Time$`));
+    }
+  });
+
   it("shows the seconds of a time when they are not zero, and says that the exact time is below", () => {
     const said = "The target, the record id and each exact time are below.";
     const [a, b] = ["2026-12-24T10:15:42Z", "2026-12-24T10:15:07.250Z"];

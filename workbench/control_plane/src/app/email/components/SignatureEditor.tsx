@@ -15,6 +15,7 @@ import { TableKit } from "@tiptap/extension-table";
 import TextAlign from "@tiptap/extension-text-align";
 import { TextStyleKit } from "@tiptap/extension-text-style";
 import { Placeholder } from "@tiptap/extensions";
+import { PasteGuard } from "@/lib/editor/pasteGuard";
 
 /**
  * Rich email-signature editor — Tiptap (MIT, ProseMirror) with a
@@ -177,6 +178,29 @@ export const SigImage = TiptapImage.extend({
   },
 }).configure({ inline: true, allowBase64: true });
 
+/** The extensions of the signature editor. `pasteGuard.test.ts` walks the schema that they build. */
+export function signatureExtensions() {
+  return [
+    StarterKit.configure({
+      heading: false,
+      blockquote: false,
+      code: false,
+      codeBlock: false,
+      link: { openOnClick: false, autolink: true, defaultProtocol: "https" },
+    }),
+    TextStyleKit, // colour + font size/family riding on <span style>
+    TextAlign.configure({ types: ["paragraph"] }),
+    TableKit.configure({ table: { resizable: true } }),
+    SigImage,
+    Placeholder.configure({
+      placeholder:
+        "Type your signature — format it, add tables, links or images…",
+    }),
+    // Task 7378: a pasted slice sets no attribute of a wrong type.
+    PasteGuard,
+  ];
+}
+
 // ── Toolbar chrome ────────────────────────────────────────────────────────────
 
 const TB_BTN =
@@ -248,23 +272,7 @@ export function SignatureEditor({
 
   const editor = useEditor({
     immediatelyRender: false, // SSR-safe under Next
-    extensions: [
-      StarterKit.configure({
-        heading: false,
-        blockquote: false,
-        code: false,
-        codeBlock: false,
-        link: { openOnClick: false, autolink: true, defaultProtocol: "https" },
-      }),
-      TextStyleKit, // colour + font size/family riding on <span style>
-      TextAlign.configure({ types: ["paragraph"] }),
-      TableKit.configure({ table: { resizable: true } }),
-      SigImage,
-      Placeholder.configure({
-        placeholder:
-          "Type your signature — format it, add tables, links or images…",
-      }),
-    ],
+    extensions: signatureExtensions(),
     content: cleanSignatureHtml(value),
     onUpdate: ({ editor: ed }) => {
       const html = ed.isEmpty ? "" : ed.getHTML();

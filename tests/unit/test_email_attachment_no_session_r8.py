@@ -47,6 +47,7 @@ from gateway.routes.email.transport import send as snd
 from sqlalchemy import text
 
 from tests.unit import _miq_mail_files as h
+from tests.unit._attachment_provider import put_saver
 from tests.unit.test_email_attachment_cache_tenancy import _BytesRedis
 from tests.unit.test_email_keep_separate import _assert_non_priv
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -481,7 +482,8 @@ async def test_r8_the_pool_half_of_the_fence_can_fail(post) -> None:
 @pytest.fixture
 def save(post, monkeypatch):
     """``save(...)`` saves a draft with the pasted file. The provider of the
-    draft call keeps its session (slice 4), so it is another fake."""
+    draft call is another fake: ``test_email_draft_save_no_session_r8`` holds
+    that part (slice 4b)."""
     w = post
     w.drafts = SimpleNamespace(create_draft=AsyncMock(return_value="pd-1"),
                                update_draft=AsyncMock(return_value="pd-1"))
@@ -491,6 +493,7 @@ def save(post, monkeypatch):
         yield SimpleNamespace(provider=w.drafts, owner_email=w.owner)
 
     monkeypatch.setattr(drafting, "provider_session", _draft_session)
+    put_saver(monkeypatch)
 
     async def _save(*, who: str | None = None, **fields: Any) -> Any:
         async with h.as_app(w.p, w.org):

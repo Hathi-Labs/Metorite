@@ -126,8 +126,8 @@ describe("AgentChat wiring", () => {
   it("intercepts Tab through the one rule, and accepts through the composer's filled mark", () => {
     expect(src).toMatch(/ghostKey\(/);
     expect(src).toMatch(/ghostAct === "accept"[\s\S]{0,80}e\.preventDefault\(\);[\s\S]{0,40}acceptGhost\(\)/);
-    expect(src).toMatch(/const acceptGhost = useCallback\(\(\) => \{[\s\S]{0,200}suggestToComposer\(ghost\.text\)/);
-    expect(src).toMatch(/const suggestToComposer = useCallback\(\(text: string\) => \{\s*boxMarkRef\.current = filled\(boxMarkRef\.current, false\)/);
+    expect(src).toMatch(/const acceptGhost = useCallback\(\(\) => \{[\s\S]{0,200}suggestToComposer\(ghost\.text, ghostIsExample\)/);
+    expect(src).toMatch(/const suggestToComposer = useCallback\(\(text: string, example = false\) => \{\s*boxMarkRef\.current = filled\(boxMarkRef\.current, false, example\)/);
   });
   it("hides on a change and a paste, and gives the box its description", () => {
     expect(src).toMatch(/onChange=\{\(e\) => \{\s*setInput\(e\.target\.value\);\s*if \(ghostBase\) setGhostHidden/);

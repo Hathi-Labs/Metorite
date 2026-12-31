@@ -151,6 +151,8 @@ describe("every NEXT_PUBLIC flag reaches the browser", () => {
       "NEXT_PUBLIC_STUDIO_SHARE",
       // AROH-8 (task 4947): the design refresh, stage by stage, dark until the owner approves.
       "NEXT_PUBLIC_DESIGN_REFRESH",
+      // Task 7137: the refreshed My Day layout alone, for Metorite.
+      "NEXT_PUBLIC_MY_DAY_REFRESH",
       // WS-54 IN-9b: the console draws the result card after an MCP connect.
       "NEXT_PUBLIC_INTEGRATIONS_RESULT_CARD",
       // OB-1b (task 1342): the Get started card at the top of My Day.
