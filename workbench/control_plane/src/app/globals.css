@@ -4468,6 +4468,8 @@ html:not([data-refresh]) div[data-design-refresh] {
   --rf-card-line: var(--surface-edge, var(--border));
   --rf-divider: color-mix(in srgb, var(--border) 70%, transparent);
   --rf-band: color-mix(in srgb, var(--border) 30%, transparent);
+  --rf-track: color-mix(in srgb, var(--border) 45%, transparent);
+  --rf-mail-line: var(--rf-divider);
   --rf-field-line: var(--border);
   --rf-card-shadow: var(--card-shadow);
   --rf-ink: var(--foreground);

@@ -353,22 +353,26 @@ export type StartingView =
   | { kind: "offline"; name: string }
   /** A step of the CLI is left on the machine. `late`: after 90 seconds, Try again shows too. */
   | { kind: "step"; name: string; step: string; late: boolean }
-  | { kind: "stalled"; name: string };
+  | { kind: "stalled"; name: string }
+  /** An agent took the start, and it wrote nothing yet (task 7383). */
+  | { kind: "taken"; name: string };
 
 /**
- * What the Starting state says. A place that starts when the member opens it
+ * What the Starting state says. A start that an agent took waits for no person
+ * and no clock, so it comes first. A place that starts when the member opens it
  * waits with no clock. A machine that is off gets 24 hours to come back, and so
  * does one whose CLI is missing or signed out (FORGE-4c-3). Any other place
  * stalls after 90 seconds, also one with no folder.
  */
 export function startingView(
-  run: Pick<AgentRun, "created_at">,
+  run: Pick<AgentRun, "created_at" | "agent_has_it">,
   place: (Pick<BlockPlace, "name" | "starts"> & PlaceFacts) | null,
   fallbackName: string,
   nowMs: number,
   projectId: string,
 ): StartingView {
   const name = place?.name || fallbackName;
+  if (run.agent_has_it) return { kind: "taken", name };
   if (place?.starts === "when_open") return { kind: "waits", name };
   const made = Date.parse(run.created_at ?? "");
   const age = Number.isFinite(made) ? nowMs - made : 0;
