@@ -899,14 +899,17 @@ class TestTheRepairRound:
             1 if end == "stopped" else 0)
 
     @pytest.mark.parametrize(("state", "held", "end"), [
-        ("waiting", False, "stopped"), ("cancelled", False, "stopped"),
-        ("taken", False, "stopping"), ("put_back", False, "stopping"),
-        ("waiting", True, "stopping")],
-        ids=["waiting", "cancelled", "taken", "put_back", "a_session_holds_it"])
+        ("waiting", None, "stopped"), ("cancelled", None, "stopped"),
+        ("refused", None, "stopped"),
+        ("taken", None, "stopping"), ("put_back", None, "stopping"),
+        ("waiting", "session_key = repeat('k', 22)", "stopping"),
+        ("waiting", "last_agent_activity_at = now()", "stopping")],
+        ids=["waiting", "cancelled", "refused", "taken", "put_back",
+             "a_session_holds_it", "an_agent_acted"])
     async def test_a_stop_before_any_machine_took_the_order(self, f, state, held, end) -> None:
         """Task 7432. The machine is off, so no Foreman reports. A put-back order had
         a Foreman, which may have started a process. A session with a key claimed
-        the run, also when it did not act yet."""
+        the run, also when it did not act yet. An agent with no key can act too."""
         task = _task(f)
         async with _session(f.p) as call:
             got = await call(f.alice, "POST", f"/projects/tasks/{task}/agent-runs",
@@ -914,11 +917,11 @@ class TestTheRepairRound:
             run, order = got.json()["run"]["id"], got.json()["start"]["id"]
             if state != "waiting":
                 _order_set(f, order, {
-                    "cancelled": CANCELLED, "taken": TAKEN,
+                    "cancelled": CANCELLED, "taken": TAKEN, "refused": REFUSED,
                     "put_back": "taken_by_instance = '0123456789abcdef'"}[state])
             if held:
                 with f.p.admin_engine.begin() as c:
-                    c.execute(text("UPDATE pm_agent_runs SET session_key = repeat('k', 22)"
+                    c.execute(text(f"UPDATE pm_agent_runs SET {held}"
                                    " WHERE id = CAST(:r AS uuid)"), {"r": run})
             assert await self._stop(call, f, run) == end
             again = await call(f.alice, "POST", f"/projects/tasks/{task}/agent-runs",
