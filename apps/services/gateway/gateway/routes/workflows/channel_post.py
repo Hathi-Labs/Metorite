@@ -142,6 +142,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from acb_common import get_logger, get_settings
+from gateway.db import acting_as, session_actor
 from gateway.routes.workflows import park, unattended
 from gateway.routes.workflows.core import _tenant_session
 from gateway.routes.workflows.engine.graph import (
@@ -963,7 +964,8 @@ async def _report_sent(facts: Any, post: PinnedPost, *, unsure: bool = False) ->
     from gateway.team_channels.store import resolve_channel
 
     try:
-        async with _tenant_session(facts.organization_id) as db:
+        who = park.asker(facts.workflow_id)
+        async with acting_as(who), _tenant_session(facts.organization_id) as db:
             if not await posts.claim_report(db, facts.run_id, facts.node_id):
                 _log.info("workflows.channel_post_report_taken", run_id=facts.run_id)
                 return
@@ -1113,7 +1115,8 @@ async def report_open_post(db: Any, row: Any) -> bool:
     else:
         name = (report_unsure_title if unsure else report_sent_title)(title, post.text)
         detail = report_sent_detail(title, post, unsure=unsure)
-    await park.file_owner_report(db, owner=str(row.reader), title=name, description=detail)
+    async with session_actor(db, park.asker(str(row.workflow_id))):
+        await park.file_owner_report(db, owner=str(row.reader), title=name, description=detail)
     _log.info("workflows.channel_post_report_swept", run_id=run_id, state=str(row.state),
               with_text=post is not None)
     return True
@@ -1187,7 +1190,11 @@ async def set_back(
               node_id=node_id, reason=reason)
     if owner:
         try:
-            async with db.begin_nested():
+            # A member who moved it is the actor already. Else the run acts.
+            async with db.begin_nested(), (
+                contextlib.nullcontext() if by
+                else session_actor(db, park.asker(workflow_id))
+            ):
                 await park.file_owner_report(
                     db, owner=owner, title=set_back_title(workflow_name),
                     description=set_back_detail(workflow_name, node_id, reason))

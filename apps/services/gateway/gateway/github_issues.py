@@ -83,9 +83,8 @@ from gateway import github_sync
 from gateway.connections import github as github_connection
 from gateway.connections import github_app
 from gateway.connections import store as connection_store
-from gateway.db import bind_tenant, release_tenant, tenant_session
+from gateway.db import bind_tenant, release_tenant, session_actor, tenant_session
 from gateway.routes.projects.core import (
-    ACTOR_VIA,
     COMPLETED_CATEGORY,
     TRIAGE_CATEGORY,
     apply_status_transition,
@@ -430,8 +429,7 @@ async def apply_issue(
         return IssueOutcome(org=org, word="off")
     name = full_name_of(full_name) or str(repo.full_name)
     key = {"o": org, "r": repo_id, "n": issue.number}
-    token = ACTOR_VIA.set(VIA)
-    try:
+    async with session_actor(db, ACTOR, via=VIA):
         peek = (await db.execute(text(_ISSUE_PEEK_SQL), key)).fetchone()
         if peek is None:
             if not _may_create(action, issue, repo.enabled_at):
@@ -444,8 +442,6 @@ async def apply_issue(
             if peek is None:
                 return IssueOutcome(org=org, word="skipped")
         return await _update(db, org, repo, name, issue, action, key, peek.task_id)
-    finally:
-        ACTOR_VIA.reset(token)
 
 
 async def _create(

@@ -169,6 +169,11 @@ PENDING_TOOL: dict[str, str] = {
     # FORGE-9 (task 5962) adds its chat twin. FORGE-9 deletes these lines.
     "POST /projects/tasks/{task_id}/starts": "FORGE-9",
     "GET /projects/tasks/{task_id}/starts": "FORGE-9",
+    # WS-39 EM-2 (task 7174) ships the plan door dark, and EM-5 (task 7177)
+    # gives it to the plan card of propose_plan. EM-5 deletes these lines.
+    "POST /projects/plan/apply": "EM-5",
+    "POST /projects/plan/undo": "EM-5",
+    "GET /projects/nodes/{project_id}/plan": "EM-5",
     # SW-121c (task 5039) built the chat tools of the stand-in record of
     # SW-121a, so its four routes are class A and C, and their lines left here.
     # SF-5b (task 4385) built the tool of the verdict read of SF-4d, so the
@@ -179,7 +184,7 @@ PENDING_TOOL: dict[str, str] = {
 SLICES: frozenset[str] = frozenset()
 
 #: The slices that may own a route of :data:`PENDING_TOOL`.
-TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10", "FORGE-9"})
+TOOL_SLICES: frozenset[str] = frozenset({"PKG-14b", "CC-10", "FORGE-9", "EM-5"})
 
 
 def _class_x() -> dict[str, str]:
@@ -257,11 +262,13 @@ def test_the_counts_the_spec_states() -> None:
     routes left class X: 46 stay, and 53 in all. FORGE-4c-1 (task 6139) added
     the read and the press of a silent machine, which waited for the chat tool of
     FORGE-4c-2: 46 stay, and 55 in all. FORGE-4c-2 (task 6139) built that tool,
-    restart_silent_agent, and both routes left class X: 46 stay, and 53 in all."""
+    restart_silent_agent, and both routes left class X: 46 stay, and 53 in all.
+    WS-39 EM-2 (task 7174) added the plan door, its undo and its read, which
+    wait for the plan card of EM-5: 46 stay, and 56 in all."""
     assert len(STAYS_X) == 46
     assert len(PENDING_OP6) == 0
-    assert len(PENDING_TOOL) == 7
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 53
+    assert len(PENDING_TOOL) == 10
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 56
 
 
 def test_the_routes_of_the_stopped_agents_left_class_x_for_their_tools() -> None:
