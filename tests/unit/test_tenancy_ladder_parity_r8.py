@@ -16,7 +16,9 @@ after 899 creates can never enter it:
 
 A policy that the ladder adds is on both sides, so a comparison cannot see it.
 Postgres ORs permissive policies, and one ``USING (true)`` opens the table to
-each tenant. So each policy must also have one of the three known forms.
+each tenant. So each policy must also have one of the known forms: the tenant form,
+the two reads of ``_unknown_policies``, or the one RESTRICTIVE policy of the change
+log. A restrictive policy only takes rows away, and it still needs its exact text.
 
 ⚠️ Two limits. This is the REPO's model of production, not production. And
 ``generated/04`` runs after the ladder here, so it repairs a migration that turns
@@ -75,6 +77,13 @@ _LAST_OLD = 899
 
 #: The one form of a tenant policy, for USING and for WITH CHECK.
 _TENANT = "(organization_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)"
+#: ``pm_change_log`` (migration 912, ``project_management_app.md`` §3.8a.7 item 6). It
+#: hides each private row from a read of the app, beside the tenant policy.
+_CHANGE_LOG = (
+    "RESTRICTIVE", "SELECT", "{public}",
+    "((NOT is_private) OR (COALESCE(current_setting('app.change_log_all'::text, true), "
+    "''::text) = 'on'::text))", None,
+)
 _POLICIES_SQL = """
 SELECT tablename, policyname, permissive, cmd, roles::text AS roles, qual, with_check
   FROM pg_catalog.pg_policies
@@ -145,7 +154,8 @@ def _baseline() -> dict[str, list[str]]:
 
 def _unknown_policies(conn: Connection) -> list[tuple[str, str]]:
     """The policies that are not the tenant form, the read of the definer role on
-    a table of ``_definer_lookups``, or the read of an OPEN_READ table."""
+    a table of ``_definer_lookups``, the read of an OPEN_READ table, or the
+    restrictive policy of ``pm_change_log``."""
     open_read = _generator().OPEN_READ
     out = []
     for r in conn.execute(text(_POLICIES_SQL), {"harness": HARNESS_POLICY}).mappings():
@@ -156,6 +166,8 @@ def _unknown_policies(conn: Connection) -> list[tuple[str, str]]:
             known.append(("PERMISSIVE", "SELECT", f"{{{DEFINER}}}", "true", None))
         if table in open_read:
             known.append(("PERMISSIVE", "SELECT", "{public}", "true", None))
+        if table == "pm_change_log":
+            known.append(_CHANGE_LOG)
         if form not in known:
             out.append((table, r["policyname"]))
     return sorted(out)
@@ -327,12 +339,25 @@ def test_r8_a_repaired_table_must_leave_the_baseline(schemas) -> None:
 
 
 @_DB_GATE
-@pytest.mark.parametrize("table", [_NEW, "pm_tasks", "email_accounts"],
-                         ids=["new table", "baseline table", "table with a definer read"])
+@pytest.mark.parametrize("table", [_NEW, "pm_tasks", "email_accounts", "pm_change_log"],
+                         ids=["new table", "baseline table", "table with a definer read",
+                              "table with a restrictive policy"])
 def test_r8_a_second_open_policy_is_red(schemas, table) -> None:
     sql = (_table() if table == _NEW else "") + (
         f"CREATE POLICY extra_read ON {table} FOR SELECT USING (true)"
     )
+    for engine in schemas:
+        assert _probe(engine, sql, _unknown_policies) == [(table, "extra_read")]
+
+
+@_DB_GATE
+@pytest.mark.parametrize(("table", "kind", "private"), [
+    ("pm_tasks", "RESTRICTIVE", "archived_at IS NULL"),
+    ("pm_change_log", "RESTRICTIVE", "true"),
+    ("pm_change_log", "PERMISSIVE", _CHANGE_LOG[3]),
+], ids=["another table", "another text", "the same text, permissive"])
+def test_r8_only_the_exact_restrictive_policy_is_known(schemas, table, kind, private) -> None:
+    sql = f"CREATE POLICY extra_read ON {table} AS {kind} FOR SELECT USING ({private})"
     for engine in schemas:
         assert _probe(engine, sql, _unknown_policies) == [(table, "extra_read")]
 
