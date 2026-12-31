@@ -2743,7 +2743,7 @@ Two limits that we accept:
   - These count as work: a job that holds a slot, a `lost` job whose supervisor lives, and a session that works. A journal entry `checking`, an update of a CLI and an open update order also count.
   - Two looks, 60 seconds apart, must both find no work. Foreman looks in its own home, in the home of the service and in the default home. It cannot know another home. After 7 days of waiting, the window says so.
   - `update/lock` holds the process id and the start time of its holder. With no start time, Foreman takes no lock and does not swap. The installer and `foreman uninstall` then take the lock with their process id alone. A lock whose process is gone holds nothing.
-  - A lock or a guard file from before the last start of the PC holds nothing. A process can live while its start time does not read. Its file then counts for 30 minutes. A guard touches its file each minute, so a true hold is never that old.
+  - A lock or a guard file from before the last start of the PC holds nothing. A process can live while its start time does not read. Its file then counts for 30 minutes. A guard touches its file each minute (a third of its limit), so a true hold is never that old.
   - A question to Windows about a process costs a second. So Foreman keeps each answer for 10 seconds. A start of a job also asks before it takes the store lock.
   - Some disks have no hard links. Foreman then makes the lock file with an exclusive write, and it reads the file again. An error of the disk is never "busy". The installer says the error at once.
   - The old watcher takes `update/lock` first. Then it takes the store lock of each home and looks for work again. `startJob` and `tellJob` read `update/lock` inside the store lock. The update of a CLI reads it after it took its own lock.
@@ -2764,7 +2764,7 @@ Two limits that we accept:
   - A watcher that finds another version in `app/package.json` ends itself before its next sync.
   - `foreman.mjs` first loads `src/selfupdate/first.mjs`, and that file uses only modules of Node and the guard. In an open trial with no living guard, it starts a guard before another module runs. So a new version that crashes in a later module still goes back at the next start of the service.
   - The watcher also looks for a living guard before each sync, and it starts a new one when none lives. The new guard has a new limit of time. A start of the guard needs `update/lock`, so two guards never start together.
-  - A start order is held only while a service is there. A trial that is 30 minutes old and has no living guard ends. The watcher closes it, and U18 gives the next try. A return that did not end goes on at each age.
+  - A start order is held only while a service is there. When the service manager gives no answer, the service file of the trial counts. A trial that is 30 minutes old and has no living guard ends. The watcher closes it, and U18 gives the next try. A return that did not end goes on at each age.
   - One read of the state can fail. The watcher then uses the last state that it read, and it reads again at the next sync.
   - When another version than the one of the trial runs, its watcher closes the trial. A saved outcome decides. With no saved outcome, the version is not refused, and U18 gives the next try.
   - A watcher that finds no folder `app` and no living guard takes the lock and puts `app.old` back. Then it ends itself.
