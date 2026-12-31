@@ -181,7 +181,7 @@ from gateway.routes.projects.forge_checks import (
     is_seat,
     member_sees_project,
 )
-from gateway.routes.projects.tasks import CLAIM_START_ORDER_REFUSED
+from gateway.routes.projects.tasks import CLAIM_START_ORDER_REFUSED, CLAIM_START_ORDER_STOPPED
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
@@ -554,6 +554,10 @@ async def order_of_run(db: Any, run_id: str, *, on: bool) -> dict[str, Any] | No
 START_ORDER_REFUSED_TEXT = (
     "This start order does not give this session the run. It is not yours,"
     " not of this task, or it does not run now.")
+#: Task 7348. The words of ``start_order_stopped``.
+START_ORDER_STOPPED_TEXT = (
+    "The run of this start order was ended, or another agent took it over."
+    " Stop the work on this task.")
 
 #: The run of one order. A plain read, before the lock of the run.
 _ORDER_RUN_SQL = "SELECT s.run_id FROM pm_agent_run_starts s WHERE s.id = CAST(:oid AS uuid)"
@@ -670,6 +674,10 @@ async def claim_with_order(db: Any, user: UserContext, task_id: str,
        (``_member``, never a body value), of *task_id*, and its derived state
        is in :data:`CLAIM_STATES`. An unknown order, and an order of another
        organization, are the same 409.
+       409 ``start_order_stopped`` when the run is over and its job must stop
+       (:data:`CLAIM_OVER_STATUSES`, task 7348). The order stays ``running``
+       until the next sync, which stops the agent. A claim before that sync
+       would leave a new run with no agent.
     4. ``agent_runs.take_seat_run``: a run that still holds the stamp of its
        seat takes the caller's connection and session. Any other run is left
        to the gate of the claim.
@@ -694,6 +702,9 @@ async def claim_with_order(db: Any, user: UserContext, task_id: str,
                 or order.member_email != _member(user) or str(order.task_id) != task_id
                 or order.state not in CLAIM_STATES):
             raise _order_refused()
+        if run.status in CLAIM_OVER_STATUSES:
+            raise HTTPException(status_code=409, detail={
+                "error": CLAIM_START_ORDER_STOPPED, "message": START_ORDER_STOPPED_TEXT})
         if order.seat_connection_id is not None:
             await agent_runs.take_seat_run(db, user, run,
                                            seat=str(order.seat_connection_id))
@@ -1171,6 +1182,10 @@ JOB_REFUSALS: tuple[str, ...] = (
 #: the run back, or another agent took the task over. A ``completed`` run is
 #: not here, because its agent finished.
 STOP_RUN_STATUSES: tuple[str, ...] = ("stopping", "stopped", "abandoned", "released")
+#: Task 7348. The closed ones: a claim with the order of such a run is refused
+#: (:func:`claim_with_order`). ``stopping`` is open, and the gate decides it.
+CLAIM_OVER_STATUSES: tuple[str, ...] = tuple(
+    s for s in STOP_RUN_STATUSES if s not in AGENT_RUN_OPEN_STATUSES)
 #: FORGE-6b. The statuses of a run whose answer may start a new run: open,
 #: and not one whose job must stop. So a Stop of a person is never lost.
 ANSWER_RUN_STATUSES: tuple[str, ...] = tuple(
