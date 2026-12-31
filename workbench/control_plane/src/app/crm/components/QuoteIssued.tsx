@@ -1,14 +1,15 @@
 "use client";
 
 /**
- * A downloaded quote, as text, and the Download of each quote (CRX 10g-3, task 7296,
- * crm_complete.md §16 10g).
+ * A version that does not change, as text, and the Download of each quote (CRX 10g-3 and 10g-5,
+ * tasks 7296 and 7298, crm_complete.md §16 10g).
  *
  * Interaction: a member opens a priced, saved quote, presses "Download" and gets an A4 PDF marked
- * DRAFT. The quote then shows as text, with the day of the download. A new quote takes a change.
+ * DRAFT. The quote then shows as text, with the day of the download. The next version takes a change
+ * (`QuoteNext.tsx`), and the older version then names it and opens it.
  *
- * ⚠️ Nothing here is a field. The gateway refuses each change of a downloaded quote (409
- * `quote_issued`). Each sum is a text of the gateway.
+ * ⚠️ Nothing here is a field. The gateway refuses each change of such a quote (409
+ * `quote_issued` or `quote_replaced`). Each sum is a text of the gateway.
  *
  * Fence: `recordQuotes.live.test.tsx`.
  */
@@ -26,6 +27,10 @@ import {
   DOWNLOADED,
   issuedText,
   LOAD_NEW,
+  momentDay,
+  NO_PRICE,
+  REPLACED,
+  replacedText,
   SAVE_FIRST,
   STATE_OPTIONS,
   sumText,
@@ -35,6 +40,7 @@ import {
   type QuoteLine,
 } from "../lib/quotes";
 import type { QuoteFormState, QuoteStore } from "../lib/quoteStore";
+import QuoteNext from "./QuoteNext";
 
 const HEAD = "text-[10px] uppercase tracking-wide text-muted-foreground";
 
@@ -84,6 +90,7 @@ export default function QuoteIssued({ store, state, quote, back }: {
   quote: Quote;
   back: ReactNode;
 }) {
+  const newer = quote.replaced_by;
   return (
     <>
       <div data-quote-issued="" className="@container min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-3 short:flex-none short:overflow-visible">
@@ -93,14 +100,22 @@ export default function QuoteIssued({ store, state, quote, back }: {
             <h3 tabIndex={-1} data-quote-title="" className="cc-link rounded text-sm font-semibold text-foreground outline-none">
               Quote, version {quote.version}
             </h3>
-            <Badge tone="neutral" size="sm">
-              {DOWNLOADED}
-            </Badge>
+            {quote.issued_at ? (
+              <Badge tone="neutral" size="sm">
+                {DOWNLOADED}
+              </Badge>
+            ) : null}
+            {newer ? (
+              <Badge tone="neutral" size="sm">
+                {REPLACED}
+              </Badge>
+            ) : null}
             <span className="ml-auto text-xs text-muted-foreground">Prices in {quote.currency}</span>
           </div>
           <p role="status" className="break-words text-xs text-foreground">
-            {quote.issued_at ? issuedText(quote.issued_at) : null}
+            {[quote.issued_at ? (newer ? `Downloaded on ${momentDay(quote.issued_at)}.` : issuedText(quote.issued_at)) : "", newer ? replacedText(newer.version) : ""].filter(Boolean).join(" ")}
           </p>
+          <QuoteNext store={store} quote={quote} dirty={false} off={state.download.running} />
         </div>
         <dl className="grid grid-cols-2 gap-3 text-xs">
           <Fact name="Date of the quote">{dayText(quote.quote_date)}</Fact>
@@ -121,17 +136,20 @@ export default function QuoteIssued({ store, state, quote, back }: {
         <section aria-label="Totals" data-quote-totals="" className="space-y-1 border-t border-border pt-3">
           <div className="flex items-baseline justify-between gap-3">
             <span className="text-xs font-medium text-foreground">Subtotal</span>
-            <span className="break-words text-right text-sm font-semibold tabular-nums text-foreground">{sumText(quote.subtotal, quote.currency)}</span>
+            <span className="break-words text-right text-sm font-semibold tabular-nums text-foreground">{sumText(quote.subtotal, quote.currency) || NO_PRICE}</span>
           </div>
           <p className="text-right text-[11px] text-muted-foreground">{TAX_LINE}</p>
         </section>
         <Address title="Invoice address" party={quote.bill_to} />
         <Address title="Delivery address" party={quote.ship_to} />
       </div>
-      <div className="pb-askbar shrink-0 short:pb-3! border-t border-border bg-background px-4 py-3 glass:bg-card">
-        <DownloadButton store={store} state={state} />
-        <DownloadWords store={store} state={state} dirty={false} />
-      </div>
+      {/* Nobody has this file, and the gateway gives no first file of a replaced version. */}
+      {quote.issued_at ? (
+        <div className="pb-askbar shrink-0 short:pb-3! border-t border-border bg-background px-4 py-3 glass:bg-card">
+          <DownloadButton store={store} state={state} />
+          <DownloadWords store={store} state={state} dirty={false} />
+        </div>
+      ) : null}
     </>
   );
 }
@@ -157,7 +175,8 @@ function Row({ line, currency }: { line: QuoteLine; currency: string }) {
         <p className="break-words text-[11px] tabular-nums text-muted-foreground">
           {[
             [line.qty, line.unit].filter(Boolean).join(" "),
-            `${sumText(line.price, currency)} for one`,
+            line.price === null ? NO_PRICE : `${sumText(line.price, currency)} for one`,
+            line.old_price ? `Old price of ${dayText(line.price_day)}` : "",
             off ? `${off}% discount` : "",
             line.hsn_sac ? `HSN ${line.hsn_sac}` : "",
           ].filter(Boolean).join(" · ")}

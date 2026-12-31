@@ -6,6 +6,7 @@
  * Interaction: a member opens a deal, presses "Make a quote" and lands in the new quote
  * (`QuoteEditor`). Back in the list, each quote shows its version, its date, its state and its
  * subtotal. A press on a row opens it. A downloaded quote says so, and has no Delete (10g-3).
+ * A quote with a next version says "Replaced", and has none too (10g-5).
  *
  * It shows only while `GET /crm/mode` says `quotes`. Each sum is a text of the gateway, and this
  * file adds nothing. `RecordQuotes` writes. `RecordQuotesView` draws from props.
@@ -33,6 +34,7 @@ import {
   OPEN_FIELD_FIRST,
   QUOTES_EMPTY,
   QUOTES_FAILED,
+  REPLACED,
   rowLine,
   STATE_TONES,
   STATE_WORDS,
@@ -218,9 +220,14 @@ export function RecordQuotesView({
               >
                 <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
                   <span className="text-xs text-foreground">Version {row.version}</span>
-                  <Badge tone={row.issued_at ? "neutral" : STATE_TONES[row.state]} size="xs">
-                    {row.issued_at ? DOWNLOADED : STATE_WORDS[row.state]}
+                  <Badge tone={row.issued_at || row.replaced_by ? "neutral" : STATE_TONES[row.state]} size="xs">
+                    {row.issued_at ? DOWNLOADED : row.replaced_by ? REPLACED : STATE_WORDS[row.state]}
                   </Badge>
+                  {row.issued_at && row.replaced_by ? (
+                    <Badge tone="neutral" size="xs">
+                      {REPLACED}
+                    </Badge>
+                  ) : null}
                   {ready?.made && ready.id === row.id ? (
                     <Badge tone="primary" size="xs">
                       New
@@ -232,8 +239,8 @@ export function RecordQuotesView({
                 </span>
                 <span className="block text-[11px] text-muted-foreground">{opening === row.id ? "Opening…" : rowLine(row)}</span>
               </Button>
-              {/* A downloaded quote stays, so its number never names another one. */}
-              {row.issued_at ? (
+              {/* A downloaded or a replaced quote stays, so its number never names another one. */}
+              {row.issued_at || row.replaced_by ? (
                 // The place of Delete, so the sums of all rows stand in one line.
                 <Button variant="ghost" size="icon-xs" icon="Trash2" className="invisible" data-quote-no-delete="" aria-hidden tabIndex={-1} disabled />
               ) : (

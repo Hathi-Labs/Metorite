@@ -30,6 +30,11 @@ vi.mock("@/components/ui/ConfirmDialog", () => ({
       : null,
 }));
 
+// The one dialog primitive has a focus trap, which the small DOM cannot run. A capture in a real browser checks it.
+vi.mock("@/components/ui/Modal", () => ({
+  default: (p: { open: boolean; onClose: () => void; title: string; description: string; children: unknown }) =>
+    p.open ? createElement("div", { "data-modal": "" }, p.title, p.description, p.children as never) : null,
+}));
 vi.mock("./RecordPlaceMap", () => ({ default: () => null }));
 const files = vi.hoisted(() => [] as string[]);
 vi.mock("@/lib/export", async (real) => ({ ...(await real<object>()), saveBlob: (_: Blob, name: string) => files.push(name) }));
@@ -52,11 +57,11 @@ import RecordTags from "./RecordTags";
 const NONE = { name: "", address: "", state_code: "", pin: "", gstin: "" };
 const LINE = {
   id: "a", kind: "item" as const, product_id: "p1", sku: "KITE-1", name: "Kite printer", hsn_sac: "8485", unit: "NOS",
-  qty: "3", price: "1250.50", price_day: "2027-03-10", discount_bp: 750, amount: "3470.14", needs_price: false,
+  qty: "3", price: "1250.50", price_day: "2027-03-10", old_price: false, discount_bp: 750, amount: "3470.14", needs_price: false,
 };
 const NOTE = { id: "n", kind: "note" as const, text: "Installation is included." };
 const quote = (more: Partial<Quote> = {}): Quote => ({
-  id: "q1", deal_id: "d1", version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", issued_at: null, state: "priced",
+  id: "q1", deal_id: "d1", version: 1, currency: "INR", quote_date: "2027-03-10", valid_until: "2027-04-09", issued_at: null, replaced_by: null, state: "priced",
   subtotal: "3470.14", item_count: 1, updated_by: "asha@example.com", updated_at: "2027-03-10T10:00:00+00:00",
   bill_to: NONE, ship_to: NONE, lines: [LINE, NOTE], ...more,
 });
@@ -1082,9 +1087,9 @@ it("holds the place of a field only while the member is in it", () => {
 });
 
 it("no other file of the quotes moves the focus or the view", () => {
-  const files = [...["QuoteEditor.tsx", "QuoteIssued.tsx", "RecordQuotes.tsx"].map((f) => join(__dirname, f)),
+  const files = [...["QuoteEditor.tsx", "QuoteIssued.tsx", "QuoteNext.tsx", "RecordQuotes.tsx"].map((f) => join(__dirname, f)),
     ...readdirSync(join(__dirname, "../lib")).filter((f) => /quote/i.test(f) && !f.includes(".test.") && f !== "quotePlace.ts").map((f) => join(__dirname, "../lib", f))];
-  expect(files.length).toBeGreaterThanOrEqual(6);
+  expect(files.length).toBeGreaterThanOrEqual(8);
   const moves = files.flatMap((f) => readFileSync(f, "utf-8").split("\n").filter((l) => /\.focus\b|\["focus"\]|scrollIntoView|scrollTo\b|scrollBy|scrollTop|autoFocus/.test(l)));
   expect(moves).toEqual([]);
 });
@@ -1114,7 +1119,10 @@ it("each caller of a sign-out or an account change asks first, or has no app pag
   const src = join(__dirname, "../../..");
   // A whole page of its own: no deal is open there, so nothing can hold text.
   const OWN_PAGE = ["app/signup/SignUpForm.tsx", "app/signup/SignupOffActs.tsx", "components/onboarding/accountActs.ts",
-    "components/onboarding/MembershipStateScreen.tsx", "components/onboarding/NoMembership.tsx", "components/OrgLinkGate.tsx"];
+    "components/onboarding/MembershipStateScreen.tsx", "components/onboarding/NoMembership.tsx"];
+  // Its notice draws in the place of the app page, so the deal is off the screen before that button shows. The
+  // link that led there asked `useLeaveGuard` first.
+  const COVERS_ALL = "components/OrgLinkGate.tsx";
   const callers = readdirSync(src, { recursive: true, encoding: "utf-8" })
     .map((f) => f.replaceAll("\\", "/"))
     .filter((f) => /\.tsx?$/.test(f) && !f.includes(".test.") && f !== "lib/accountSwitch.ts")
@@ -1123,7 +1131,8 @@ it("each caller of a sign-out or an account change asks first, or has no app pag
     .filter(([, code]) => code.includes("next-auth/react") || code.includes("@/lib/accountSwitch"))
     .filter(([, code]) => /import\s*\{[^}]*\b(?:signOut|signOutAll|signOutThis|addAccount|trySwitch|switchTo)\b[^}]*\}\s*from\s*"(?:next-auth\/react|@\/lib\/accountSwitch)"/.test(code))
     .map(([f]) => f);
-  expect(callers.filter((f) => !OWN_PAGE.includes(f)).sort()).toEqual(["components/AccountSwitcher.tsx", "components/Sidebar.tsx"]);
+  expect(callers.filter((f) => !OWN_PAGE.includes(f) && f !== COVERS_ALL).sort()).toEqual(["components/AccountSwitcher.tsx", "components/Sidebar.tsx"]);
+  expect(readFileSync(join(src, COVERS_ALL), "utf-8")).toMatch(/kind === "notice"\) return <OrgLinkNotice [^\n]*\n\s*return <>\{children\}<\/>;/);
   // The old foot of the sidebar: the question comes before the device is forgotten.
   const foot = readFileSync(join(src, "components/Sidebar.tsx"), "utf-8");
   expect([...foot.matchAll(/\bsignOut\(/g)]).toHaveLength(1);
@@ -1172,7 +1181,7 @@ describe("a download", () => {
     expect(files).toEqual(["Quote DRAFT.pdf"]);
     expect(count("data-quote-form")).toBe(0);
     expect(miniDocument.querySelectorAll("input, textarea")).toHaveLength(0);
-    expect(text()).toContain("Downloaded on 11 Mar 2027. This version does not change now. Make a new quote for a change.");
+    expect(text()).toContain("Downloaded on 11 Mar 2027. This version does not change now. Make the next version for a change.");
     for (const words of ["Kite printer", "3 NOS", "7.5% discount", "3,470.14", "Installation is included.", "9 Apr 2027"]) expect(text()).toContain(words);
     expect(text()).not.toContain(BEFORE_DOWNLOAD);
     expect(focusOn()!.getAttribute("data-quote-title")).toBe("");
@@ -1263,6 +1272,134 @@ it.each([
   const said = miniDocument.querySelectorAll('[role="status"]').map((e) => e.textContent).join("|");
   if (words) expect(said).toContain(words);
   else expect(said).not.toContain("Version 1");
+});
+
+// ── The next version, and a copy (CRX 10g-5, task 7298) ─────────────────────
+
+const { id: _id, price_day: _day, old_price: _old, ...ITEM } = LINE;
+const side = (price: string | null, sum: string | null) => ({
+  quote_date: "2027-03-10", valid_until: "2027-04-09", state: "priced", currency: "INR", subtotal: sum,
+  lines: [{ ...ITEM, price, amount: sum, needs_price: price === null }, { kind: "note", text: NOTE.text }],
+});
+const next = (more: Record<string, unknown> = {}) => ({
+  version: 2, ended: null, asks: true, notes: [{ changed: ["price"], gone: false }, { changed: [], gone: false }],
+  old: side("1250.50", "3470.14"), new: side("1400.00", "3885.00"), seen: "s1", ...more,
+});
+const looks = (draft: unknown, made: unknown = null) => ({ status: 200, body: { made, draft } });
+const modal = () => miniDocument.querySelector("[data-modal]");
+
+describe("the next version", () => {
+  /** Mutations: a write with no question; a price in the body; the old quote stays on the screen. */
+  it("shows old and new side by side, and the answer makes it and opens it", async () => {
+    await openQuote();
+    script.push(looks(next()));
+    await press("Make the next version");
+    expect(modal()!.textContent).toContain("Version 1 stays as it is.");
+    expect(modal()!.textContent).toMatch(/Price for one, old₹\s?1,250\.50Price for one, today₹\s?1,400/);
+    expect(modal()!.textContent).toMatch(/Subtotal, old₹\s?3,470\.14Subtotal, today₹\s?3,885/);
+    expect(sent.map((s) => [s.url, s.body!.dry_run])).toEqual([["/api/crm/quotes/q1/next", true]]);
+    script.push({ status: 201, body: quote({ id: "q2", version: 2, lines: [{ ...LINE, old_price: true }, NOTE] }) });
+    const keep = button("Keep the old prices")!;
+    await act(async () => { keep.press(); keep.press(); });
+    await settle();
+    const [look, write] = sent.filter((s) => s.method === "POST");
+    expect(sent.filter((s) => s.method === "POST")).toHaveLength(2);
+    expect(write.body).toEqual({ idem_key: look.body!.idem_key, today: look.body!.today, seen: "s1", prices: "old" });
+    expect([modal(), text().includes("Quote, version 2"), text().includes("Old price of 10 Mar 2027")]).toEqual([null, true, true]);
+    expect(focusOn()!.getAttribute("data-quote-title")).toBe("");
+  });
+
+  it("asks for a save first, and sends nothing", async () => {
+    await openQuote();
+    await type("Quantity of Kite printer, in NOS", "5");
+    await press("Make the next version");
+    expect([sent.length, modal(), text().includes("Save the quote first.")]).toEqual([0, null, true]);
+    expect(field("Quantity of Kite printer, in NOS").value).toBe("5");
+  });
+
+  it("names a product that is gone, a missing price and a last day that is past", async () => {
+    await openQuote();
+    script.push(looks(next({
+      ended: "2027-03-09", notes: [{ changed: ["price"], gone: true }, { changed: [], gone: false }], new: side(null, null),
+    })));
+    await press("Make the next version");
+    const words = modal()!.textContent;
+    expect(words).toContain("The last day, 9 Mar 2027, is past. The new version has the date 10 Mar 2027 and is valid until 9 Apr 2027.");
+    expect(words).toContain("This product is not in your Products now.");
+    expect(words).toMatch(/Price for one, todayNo price/);
+    expect(words).toContain("Subtotal, todayWaits for a price");
+    expect(words).not.toMatch(/₹\s?0/);
+  });
+
+  it("with nothing changed makes it with one answer", async () => {
+    await openQuote();
+    script.push(looks(next({ asks: false, notes: [{ changed: [], gone: false }, { changed: [], gone: false }] })));
+    await press("Make the next version");
+    expect(modal()!.textContent).toContain("Each price is the same today.");
+    expect([button("Use the new prices"), button("Keep the old prices")]).toEqual([undefined, undefined]);
+    script.push({ status: 201, body: quote({ id: "q2", version: 2 }) });
+    await press("Make version 2");
+    expect(sent.at(-2)?.body ?? {}).not.toHaveProperty("prices");
+    expect(text()).toContain("Quote, version 2");
+  });
+
+  /** Mutations: a field in the view of a replaced version; a Download that the gateway refuses. */
+  it.each([[null, false], [WHEN, true]])("a replaced version is read-only, and opens the newer one (downloaded: %s)", async (issued_at, file) => {
+    await openQuote(quote({ issued_at, replaced_by: { id: "q3", version: 3 } }));
+    expect(miniDocument.querySelectorAll("input, textarea")).toHaveLength(0);
+    expect(text()).toContain("Version 3 takes the place of this one, so this one does not change now.");
+    expect([Boolean(button("Download")), button("Make the next version")]).toEqual([file, undefined]);
+    script.push({ status: 200, body: quote({ id: "q3", version: 3 }) });
+    await press("Open version 3");
+    expect(text()).toContain("Quote, version 3");
+  });
+
+  it("copies to another deal, and shows the way to it", async () => {
+    await openQuote();
+    await press("Copy to another deal");
+    expect(sent).toEqual([]);
+    // The own deal of the quote is left out.
+    script[0] = { status: 200, body: { rows: [{ id: "d1", name: "This deal" }, { id: "d77", name: "Harbour office", organization_name: "Heron Tools" }], total: 2 } };
+    await type("The deal that gets the copy", "har");
+    await settle(60);
+    const options = miniDocument.querySelectorAll('[role="option"]');
+    expect(options.map((o) => o.textContent)).toEqual([expect.stringContaining("Harbour office")]);
+    script.push(looks(next({ version: 4 })));
+    await act(async () => { options[0].dispatchEvent(new MiniEvent("mousedown")); });
+    await settle();
+    expect(sent.at(-1)!.body).toMatchObject({ deal_id: "d77", dry_run: true });
+    script.push({ status: 201, body: quote({ id: "q9", version: 4, deal_id: "d77" }) });
+    await press("Use the new prices");
+    expect(text()).toContain("Copied to Harbour office as version 4.");
+    expect(text()).toContain("Quote, version 1");
+    const link = miniDocument.querySelectorAll("a").find((a) => a.textContent === "Open that deal")!;
+    expect(link.getAttribute("href")).toBe("/crm?tab=deals&deal=d77");
+  });
+});
+
+/** Mutations: a late refusal that takes the focus from a box around the form; one that leaves it on the mark. */
+it.each(["the box around the form", "All quotes", "the mark"])("a late refusal of a save moves the focus only from the mark or the page: %s", async (where) => {
+  await openQuote();
+  const name = "Discount on Kite printer, in percent";
+  await type(name, "25");
+  let go = () => {};
+  held = new Promise((r) => (go = r));
+  script.push({ status: 422, body: { detail: { code: "discount_needs_approval", message: "Ask an admin.", field: "lines.0.discount_bp" } } });
+  await press("Save quote");
+  const on = where === "the mark" ? null : (button(where) ?? miniDocument.querySelector("[data-quote-editor]")!);
+  if (on) await act(async () => on.focus());
+  go();
+  held = null;
+  await settle();
+  expect(text()).toContain("Ask an admin.");
+  expect(focusOn() === (on ?? field(name))).toBe(true);
+});
+
+it("the list marks a replaced quote, and offers no Delete for it", async () => {
+  list = [quote({ id: "q2", version: 2 }), quote({ replaced_by: { id: "q2", version: 2 } })];
+  await draw();
+  expect([row("q1").textContent.includes("Replaced"), row("q2").textContent.includes("Replaced")]).toEqual([true, false]);
+  expect([button("Delete version 1"), button("Delete version 2")].map(Boolean)).toEqual([false, true]);
 });
 
 /** Mutation: a Delete on a downloaded row. */
