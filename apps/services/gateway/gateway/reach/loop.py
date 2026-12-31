@@ -538,11 +538,15 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
         candidates = []
 
     # The requests of "Tell me on WhatsApp" (RE-5). A pass that sent a brief
-    # sends no request, so one pass sends one message at most.
-    if how == "none":
-        await _again_step(org, member, snap, reach, did, mine)
+    # sends no request, and so does a pass that sent the message of a LATER, so
+    # one pass sends one message at most.
+    again = how == "none" and await _again_step(org, member, snap, reach, did, mine)
+    if again and candidates:
+        # No plan and no log, so a later pass sends them.
+        did.append("batch_wait")
+        candidates = []
     asks = await _request_cards(org, member, snap, did)
-    if asks and how != "none":
+    if asks and (again or how != "none"):
         did.append("requests_wait")
         asks = []
     await _message_step(org, member, snap, reach, candidates, asks, did, mine)
@@ -767,8 +771,8 @@ async def _message_step(org: str, member: str, snap: Snapshot,
 
 async def _again_step(org: str, member: str, snap: Snapshot,
                       reach: tuple[str | None, bool], did: list[str],
-                      mine: settings.Settings) -> None:
-    """The one more message of a LATER (WN-4 part B, §20.9).
+                      mine: settings.Settings) -> bool:
+    """The one more message of a LATER (WN-4 part B, §20.9). True when it tried a send.
 
     It holds the cards of the first message that are open again, and no other. It
     counts in the limit of the day. It waits for the batch window, for the 24-hour
@@ -777,7 +781,7 @@ async def _again_step(org: str, member: str, snap: Snapshot,
     first message, so no second one can go, also after a failed send."""
     due = await outbox.due_again(org, member, snap.now)
     if not due:
-        return
+        return False
     working = snap.working_day if snap.quiet_day is None else snap.quiet_day
     budget = _Budget(org, member, snap)
     ended = (settings.quiet_now(mine, snap.day, snap.now, working)
@@ -794,7 +798,7 @@ async def _again_step(org: str, member: str, snap: Snapshot,
         if (reach[0] is None or not reach[1] or await budget.recent()
                 or await channel.number_waits(org, member)):
             did.append("again_wait")
-            return
+            return False
         body, kept = plan.compose_message(cards, app_url(), now=snap.now, hide=mine.hide,
                                           org=flags.link_org(org))
         body = plan.with_hint(body, kept, flags.link_org(org))
@@ -804,7 +808,8 @@ async def _again_step(org: str, member: str, snap: Snapshot,
                            record=body if mine.hide else plan.thread_record(kept, body),
                            mine=mine)
         did.append(f"again:{sent}")
-        return  # one message in one pass, and the batch window holds the next one
+        return True  # the batch window holds the next one
+    return False
 
 
 async def _request_cards(org: str, member: str, snap: Snapshot,

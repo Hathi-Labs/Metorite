@@ -1012,7 +1012,7 @@ Fence: `test_reach_report_r8.py`.
 | `REACH_MEMBERS` | empty | The members that may get a WhatsApp message. Empty allows nobody, and `*` is not a wildcard. It stays until the owner removes it |
 | `REACH_CHANNELS` | empty | `whatsapp` and `web_push`. D276 removed the planned `chat` channel |
 | `NEW_CHAT_ITEMS_ORGS` | empty | The orgs whose new chat lists the open items (NDG-1, NDG-2, §19.2) |
-| `REACH_LINK_ORGS` | empty | The orgs whose messages link each item (WN-4, §9.4) |
+| `REACH_LINK_ORGS` | empty | The orgs whose messages link each item (WN-4, §9.4) and name the words LATER and FEWER (§20.9) |
 | `ITEM_CHAT_ORGS` | empty | The orgs whose items open their own chat (NDG-3, NDG-4, §19.1) |
 | `REACH_CARD_PUSH_ORGS` | empty | The orgs whose interrupt cards send a web push (NDG-5) |
 | `REACH_PAUSE_ORGS` | empty | The orgs whose members can pause Reach (NDG-6, §19.4) |
@@ -1037,7 +1037,7 @@ is an owner gate (MD-10, CLAUDE.md §3a rule 3).
 | **RE-3** | The daily brief: the morning plan, the lines from card templates, one composition, the skip rule, the MD-7 card from the same brief | RE-2, MD-7 | AGENT-SAFE |
 | **RE-4** | The interrupt: `my_day.nudge` in the member pass, the gate of §5.1, `shadow` mode, and the cost report of §13.5 | RE-1, MD-6b | AGENT-SAFE. 🔴 Mode `on` is an owner flip |
 | **RE-5** | "Tell me on WhatsApp" for every app (§11): `reach_requests`, `tell_me()`, the email rule action, the assistant tool and the workflow step | RE-2a | AGENT-SAFE |
-| **RE-6** | ⚠️ WN-4 builds the buttons of this row (§20.8). The reply loop: buttons, card acts from WhatsApp, the feedback and the corrections | RE-2 | AGENT-SAFE |
+| **RE-6** | ⚠️ WN-4 built the words LATER and FEWER (§20.9), and no button (§20.8). The reply loop: buttons, card acts from WhatsApp, the feedback and the corrections | RE-2 | AGENT-SAFE |
 | **RE-7** | ⚠️ WN-3 builds the pane of this row (§20.8). Settings → Notifications, and the "Sent to WhatsApp" mark on a feed card | RE-1 | AGENT-SAFE |
 | **RE-8** | Scale out: the `acb-reach` unit, the spread morning, the lease shards, the bus on Redis, the tier alert, and a load test of 5,000 members | RE-4 | AGENT-SAFE to build. 🔴 A new unit on the box is a deploy act |
 | **RE-9** | Web push as a second channel. Split on 2026-10-30 into **RE-9a** (the push message and the hide setting, STANDARD) and **RE-9b** (the migration, the classes, the plan and send steps, HIGH). The rows are in `calendar_events_reminders.md` §10.1 | RE-1, PN-1 (built) | AGENT-SAFE |
@@ -1613,19 +1613,22 @@ more time on the same day, at the time that the items come back.
   member. A full limit, quiet hours or the end of the day end it. A pause, the
   batch window, a closed 24-hour window and a number that is down hold it.
 - **Late in the day** it does not go, because quiet hours start at the end of the
-  day. The items move, and the answer says so.
+  day. The items move, and the answer says so. A member with own quiet hours
+  gets it, when those hours start later.
 
 **A brief and a message that the member asked for** change nothing, and the answer
 points to My Day. A brief names more items than it shows, so LATER would hide items
-that the member did not see. A template message shows one item and a count, so LATER
-moves that one item.
+that the member did not see.
+
+**A template message** shows one item and a count, so LATER moves that one item. With
+the details hidden it shows only the count, so LATER moves all of them.
 
 | Case | The answer |
 |---|---|
 | LATER, one more message follows | OK. It is back in My Day at 15:10. I also send it here one more time then, if it is still open and your limit for the day allows it. |
 | LATER, no more message | OK. It is back in My Day at 09:00 on Friday. I do not send it here again. |
 | FEWER | Noted. You want fewer messages like this one here. |
-| A brief, a request, or a message of before migration 911 | Open My Day to move or change these items: the address |
+| A brief, a request, or LATER on a message of before migration 911 | Open My Day to move or change these items: the address |
 
 **Once.** The act comes first, and then the record of the message with its answer. So
 a fault makes the sender try again, and a repeat of one message acts once.

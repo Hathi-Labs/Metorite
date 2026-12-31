@@ -35,7 +35,7 @@ pytest.importorskip("gateway.routes.team_chats", reason="gateway not installed")
 
 from acb_common import get_settings
 from fastapi import FastAPI
-from gateway.reach import consent, loop, outbox, plan, replies, settings
+from gateway.reach import consent, loop, outbox, plan, replies, requests, settings, team_number
 from gateway.routes.shell import feed, state
 from gateway.routes.whatsapp_channel import inbound
 
@@ -369,6 +369,118 @@ async def test_late_in_the_day_only_the_card_moves(w: Any) -> None:
         assert _rows(w, w.asha)[0].remind_at is None
 
 
+async def test_a_later_on_the_nudge_of_yesterday_moves_the_card_only(w: Any) -> None:
+    async with _live(w):
+        line = await Line(w, "company").open()
+        quoted = await _seed_nudge(w, w.a, w.asha)
+        _run_admin(w.p, "UPDATE reach_outbox SET sent_at = now() - interval '1 day' "
+                        "WHERE member_email = :m", m=w.asha)
+        await line.say("LATER", to=quoted)
+        [answer] = line.got()
+        assert "I do not send it here again" in answer and len(_state(w, w.asha)) == 1
+        assert _rows(w, w.asha)[0].remind_at is None
+
+
+async def test_the_one_more_message_keeps_the_settings_and_its_own_items(
+        w: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The details stay hidden, and another open card does not join the message."""
+    mine = settings.Settings(hide=True)
+
+    async def of(_org: str, _member: str) -> settings.Settings:
+        return mine
+
+    monkeypatch.setattr(settings, "of", of)
+    async with _live(w):
+        line = await Line(w, "company").open()
+        await line.say("LATER", to=await line.nudge(_card(1)))
+        line.clear()
+        new = _card(7)
+        w.cards = [_card(1), new]
+        assert await line.run(190) == "again:sent,batch_wait"
+        [text] = line.got()
+        assert "Refund" not in text and _rows(w, line.member)[1].cards == [
+            {"id": "approvals:1", "kind": "approval", "fp": state.state_fp("approvals:1", {})}]
+        assert await line.run(230) == "interrupt:sent"
+
+
+async def test_the_own_limit_of_the_member_ends_it(
+        w: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def of(_org: str, _member: str) -> settings.Settings:
+        return settings.Settings(cap=1)
+
+    monkeypatch.setattr(settings, "of", of)
+    async with _live(w):
+        line = await Line(w, "company").open()
+        await line.say("LATER", to=await line.nudge(_card(1)))
+        assert await line.run(190) == "again_ended"
+
+
+async def test_it_waits_for_the_number_and_the_batch_window(w: Any) -> None:
+    from tests.unit.test_wa_direct_r8 import DEV_A, _device
+
+    async with _live(w):
+        line = await Line(w, "company").open()
+        await line.say("LATER", to=await line.nudge(_card(1)))
+        line.clear()
+        _device(w, w.a, DEV_A, state="disconnected")
+        assert await line.run(190) == "again_wait"
+        _device(w, w.a, DEV_A)
+        # Another nudge went a moment ago.
+        other = await _seed_nudge(w, w.a, w.asha, n=9)
+        _run_admin(w.p, "UPDATE reach_outbox SET created_at = now() + interval '185 minutes' "
+                        "WHERE provider_message_id = :x", x=other)
+        assert await line.run(190) == "again_wait" and line.got() == []
+        assert await line.run(230) == "again:sent"
+
+
+async def test_a_request_waits_one_pass_after_it(w: Any) -> None:
+    async with _live(w):
+        line = await Line(w, "company").open()
+        await line.say("LATER", to=await line.nudge(_card(1)))
+        line.clear()
+        await requests.tell_me(w.a, w.asha, source="chat", title="Buy milk",
+                               requested_by=w.asha)
+        _run_admin(w.p, "UPDATE reach_requests SET expires_at = now() + interval '5 days' "
+                        "WHERE member_email = :m", m=w.asha)
+        assert await line.run(190) == "again:sent,requests_wait"
+        assert len(line.got()) == 1
+        assert await line.run(191) == "request:sent"
+
+
+async def test_an_unsure_send_can_still_be_answered(
+        w: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The service gave no clear answer, and the message did arrive."""
+    async def unsure(*_a: Any, **_kw: Any) -> str:
+        return team_number.UNSURE
+
+    async with _live(w):
+        line = await Line(w, "company").open()
+        real = team_number.send
+        monkeypatch.setattr(team_number, "send", unsure)
+        w.cards = [_card(1)]
+        assert await line.run() == "interrupt:failed:send_unsure"
+        monkeypatch.setattr(team_number, "send", real)
+        await line.say("LATER", to=_rows(w, line.member)[0].provider_message_id)
+        assert len(line.got()) == 1 and len(_state(w, line.member)) == 1
+
+
+@pytest.mark.parametrize("hide", [False, True])
+async def test_a_template_stores_what_the_member_saw(
+        w: Any, monkeypatch: pytest.MonkeyPatch, hide: bool) -> None:
+    async def of(_org: str, _member: str) -> settings.Settings:
+        return settings.Settings(hide=hide)
+
+    async with _live(w):
+        line = await Line(w, "bot").open()
+        monkeypatch.setattr(settings, "of", of)
+        monkeypatch.setattr(get_settings(), "reach_needs_you_template", "needs_you")
+        _run_admin(w.p, "UPDATE whatsapp_bot_messages SET received_at = now() - interval "
+                        "'2 days' WHERE wa_id = :w", w=line.phone)
+        w.cards = [_card(1), _card(2)]
+        await line.run()
+        assert len(_rows(w, line.member)[0].cards) == (2 if hide else 1)
+
+
 # ── FEWER, and the messages that no word changes ────────────────────────────
 
 
@@ -443,6 +555,23 @@ async def test_the_company_of_the_nudge_gets_the_answer(w: Any) -> None:
         await _hook(w, phone, "FEWER", to=in_b)
         assert _rows(w, w.ben, w.b)[0].feedback == "not_here"
         assert len(w.bot.sent) == 3 and w.bot.agent.calls == []
+
+
+async def test_an_old_nudge_and_a_person_who_left_change_nothing(w: Any) -> None:
+    async with _live(w):
+        line = await Line(w, "bot").open()
+        quoted = await _seed_nudge(w, w.a, w.asha)
+        _run_admin(w.p, "UPDATE reach_outbox SET created_at = now() - interval '31 days' "
+                        "WHERE member_email = :m", m=w.asha)
+        await line.say("FEWER", to=quoted)
+        assert _rows(w, w.asha)[0].feedback is None and len(w.bot.agent.calls) == 1
+        _run_admin(w.p, "UPDATE reach_outbox SET created_at = now() WHERE member_email = :m",
+                   m=w.asha)
+        _run_admin(w.p, "UPDATE app_user SET status = 'suspended' WHERE email = :m", m=w.asha)
+        line.clear()
+        await line.say("FEWER", to=quoted)
+        assert _rows(w, w.asha)[0].feedback is None
+        assert replies.REPLY_FEWER not in line.got()
 
 
 async def test_a_member_off_reach_gets_the_assistant(

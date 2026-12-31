@@ -2495,8 +2495,9 @@ flip is owner-only, because it opens a surface with no sign-in to the internet.
 `GET /f/embed.js` (CRM-FORMS S6) reads no flag. It serves a static script and
 binds no org.
 
-`REACH_LINK_ORGS` puts the link of each item in a Reach message
-(`proactive_reach.md` §9.4, WN-4). Empty, the default, keeps the text of before.
+`REACH_LINK_ORGS` puts the link of each item in a Reach message, and a last line
+that names the words LATER and FEWER (`proactive_reach.md` §9.4 and §20.9, WN-4).
+Empty, the default, keeps the text of before.
 Its one reader is `gateway.reach.flags.links_allowed`. The loop asks it for each
 message, so a reload applies at once. The flip stays OWNER-GATE
 (`enforcement-flip`).
