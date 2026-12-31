@@ -564,7 +564,7 @@ const guard = (fn, other) => { try { return fn(); } catch { return other; } };
  * @param {Foreman} f
  * `acted` counts the start orders that started a job or failed to start one.
  * A refused or a dropped order does not count, so the wait stays normal.
- * `latest` is the word of the server on a new Foreman (§21.5 U9). Nothing here reads it, so a bad one costs no order.
+ * `latest` is the word of the server on a new Foreman (§22.5 U9). Nothing here reads it, so a bad one costs no order.
  * @returns {Promise<{waitMs:number,error?:string,acted:number,stopped:number,latest?:unknown}>}
  */
 export async function cycle(f) {

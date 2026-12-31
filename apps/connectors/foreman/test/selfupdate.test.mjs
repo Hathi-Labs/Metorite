@@ -1,4 +1,4 @@
-// APP-4a (task 7340, metorite_forge.md §21.5): the signed check of an update. It is pure, so it needs no network and no disk.
+// APP-4a (task 7340, metorite_forge.md §22.5): the signed check of an update. It is pure, so it needs no network and no disk.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';

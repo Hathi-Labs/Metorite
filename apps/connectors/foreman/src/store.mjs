@@ -75,7 +75,7 @@ function savedSettings() {
  * `dailyCliUpdate` (CLI-2b) is off unless a person turns it on: `foreman watch` then updates
  * Claude Code one time in 24 hours. It is not the consent for an update that Metorite asks for.
  * `cliUpdates` (CLI-3c) is that consent, and it is off unless a person turns it on.
- * `autoUpdate` (APP-4c, §21.5 U13) is on unless somebody turns it off. Each other value than true reads as off.
+ * `autoUpdate` (APP-4c, §22.5 U13) is on unless somebody turns it off. Each other value than true reads as off.
  * @returns {{maxRunning:number,maxLogBytes:number,maxLineBytes:number,agentsFolder:string|null,remoteControl:boolean,dailyCliUpdate:boolean,cliUpdates:boolean,autoUpdate:boolean}}
  */
 export function settings() {
@@ -142,7 +142,7 @@ const baseNear = (real) => [OWN_BASE, realOrNull(installBase())].find((b) => b !
 /**
  * An agent may not work in a folder that holds the files of Foreman, or that lies
  * inside them. They are the list of allowed folders, the jobs, the sign-in, and
- * the program itself, which an agent could change. A new program waits beside it (§21.5 U17).
+ * the program itself, which an agent could change. A new program waits beside it (§22.5 U17).
  * @param {string} real a real path @returns {string}
  */
 export function clearOfForeman(real) {

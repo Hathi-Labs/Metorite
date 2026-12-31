@@ -510,7 +510,7 @@ export function serviceStatus(o = {}) {
 const askBeside = (cmd, args, o) => new Promise((done) => { execFile(cmd, args, o, (e, stdout) => done({ status: e ? 1 : 0, stdout })); });
 
 /**
- * Is this process the watcher of the service (§21.5 U12)? Only the service manager can say it, and a variable alone is
+ * Is this process the watcher of the service (§22.5 U12)? Only the service manager can say it, and a variable alone is
  * nothing. Null: it gave no answer, and a service is set up here. The caller then takes nothing and advises nothing.
  * @param {Parameters<typeof context>[0]} [o] @returns {Promise<boolean|null>}
  */

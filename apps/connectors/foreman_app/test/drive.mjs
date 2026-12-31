@@ -75,7 +75,7 @@ try {
   assert.equal(b.contexts()[0].pages().length, 1);
   say('the window stays on the screen, and no second window opens');
 
-  // The buttons (§21.3). This test never says yes to the sign-in question: that one writes to the profile of the person.
+  // The buttons (§22.3). This test never says yes to the sign-in question: that one writes to the profile of the person.
   const off = path.join(home, 'watch', 'off');
   fs.mkdirSync(path.dirname(off), { recursive: true }); fs.writeFileSync(off, '');
   const ask = (word) => p.evaluate((w) => { setTimeout(() => { location.href = `foreman-ask:${w}`; }, 0); }, word);

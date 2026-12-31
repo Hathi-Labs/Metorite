@@ -33,7 +33,7 @@ const METORITE_URL = 'https://mcp.metorite.com/mcp';
  * The fixed paths of Metorite. `sync` is `agent_oauth.FOREMAN_SYNC_ROUTE` of
  * FORGE-4a (metorite_forge.md §4.2). `map` is the one read of the Machines view
  * (FORGE-W12): a GET on the same host as the sync. The last four are the public files of an update of
- * Foreman (agent_edge/foreman_update.py, §21.5 U7). No path comes from input.
+ * Foreman (agent_edge/foreman_update.py, §22.5 U7). No path comes from input.
  */
 export const ROUTES = Object.freeze({
   mcp: '/mcp', sync: '/foreman/sync', map: '/foreman/map',

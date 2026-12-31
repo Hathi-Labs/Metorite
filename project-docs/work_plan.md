@@ -8012,7 +8012,7 @@ and one thing that cannot be written until a second person exists.
 > at each deploy. So the flip there needs a pull request that adds both names to
 > `deploy/gcp/env/agent_edge.env.template` and to `EDGE_ALLOWED`. The unit of the
 > edge must also be able to read the folder. The files are public with no limit,
-> so decide on a limit of the proxy first. `specs/metorite_forge.md` §21.5 is the
+> so decide on a limit of the proxy first. `specs/metorite_forge.md` §22.5 is the
 > authority.
 >
 > **WS-MCP — `AGENT_ANSWER_ADDRESSEE_ORGS`, who may answer an addressed question.**

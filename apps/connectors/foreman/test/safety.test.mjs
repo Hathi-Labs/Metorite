@@ -164,7 +164,7 @@ test('rule 6: the one call goes to a fixed address, with no redirect and with a 
   // Only the two calls of an agent are a POST. The map (FORGE-W12) and the files of an update (APP-4c) are a GET. The method comes from the route, never from input.
   assert.match(text, /fetch\(metoriteUrl\(route\), \{ method: route === 'mcp' \|\| route === 'sync' \? 'POST' : 'GET', redirect: 'manual', headers, body, signal \}\)/);
   assert.match(text, /async function send\(route, token, headers, body, signal = AbortSignal\.timeout\(TIMEOUT_MS\)\) \{/);
-  // §21.5 U14: a token goes only to a route that is no update, and the one reader of an update has none and its own limits.
+  // §22.5 U14: a token goes only to a route that is no update, and the one reader of an update has none and its own limits.
   assert.equal(text.match(/Authorization/g)?.length, 1);
   assert.match(text, /if \(!Object\.hasOwn\(UPDATE_LIMITS, route\)\) headers = \{ \.\.\.headers, Authorization: `Bearer \$\{token\}` \};/);
   assert.match(text, /export async function readUpdate\(route, end, most = Infinity\) \{\r?\n  const \{ ms, bytes \} = UPDATE_LIMITS\[route\];/);

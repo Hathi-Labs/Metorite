@@ -1,4 +1,4 @@
-// APP-4c-1 (task 7340, metorite_forge.md §21.5, U12 to U18): the look for a new Foreman and its download to `app.new`.
+// APP-4c-1 (task 7340, metorite_forge.md §22.5, U12 to U18): the look for a new Foreman and its download to `app.new`.
 // Each case has a server of its own on 127.0.0.1, a throw-away key in memory, a temporary base folder and a Foreman home.
 import test from 'node:test';
 import assert from 'node:assert/strict';

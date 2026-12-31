@@ -25,7 +25,7 @@ const MAX_BYTES = 8 * 1024 * 1024;
 const TIMEOUT_MS = 20000;
 const LARGE_MS = 10 * 60 * 1000;
 /**
- * The files of an update (§21.5, U14): the most time, and the most bytes after the encoding of the server is removed.
+ * The files of an update (§22.5, U14): the most time, and the most bytes after the encoding of the server is removed.
  * A request for one of them never holds a token.
  */
 export const UPDATE_LIMITS = Object.freeze({
