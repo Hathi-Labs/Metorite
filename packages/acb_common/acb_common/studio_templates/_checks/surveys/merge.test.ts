@@ -15,6 +15,7 @@ export interface TestKit {
 }
 
 const NOW = new Date(2026, 11, 24, 10, 0).getTime();
+const ME = "asha@example.in";
 const EARLY = isoTime(NOW - 3_600_000);
 const ASHA = { name: "Asha Kulkarni", email: "asha@example.in", now: NOW };
 const BEN = { name: "Ben Dsouza", email: "ben@example.in", now: NOW + 5000 };
@@ -88,7 +89,7 @@ export function met(kind: string, change: string) {
   const plan = changePlan(v, draftOf(boxes, "save", v), ASHA)!;
   const fresh = THEIRS[change].act(v);
   const ends = settle([], fresh, null);
-  const { notice } = staleNotice({ plan, what: "The change", before: v, draft: draftOf(boxes, "save", v), boxes }, "before", ends, fresh);
+  const { notice } = staleNotice({ plan, what: "The change", before: v, me: ME, draft: draftOf(boxes, "save", v), boxes }, "before", ends, fresh);
   const left = settledBoxes(boxes, v, fresh, ends.clear);
   return { v, fresh, left, text: notice.text ?? "", next: takes(fresh, "work") && workCount(realWork(left.work, fresh)) ? store(fresh, changePlan(fresh, draftOf(left, "save", fresh), { ...ASHA, now: NOW + 9000 })) : null };
 }
@@ -231,7 +232,7 @@ export default function tests({ test, expect }: TestKit): void {
     const boxes = boxed(w);
     const draft = draftOf(boxes, "save", v);
     const ends = settle(sent, fresh, null);
-    const { notice } = staleNotice({ plan: changePlan(v, draft, ASHA)!, what: "The change", before: v, draft, boxes }, "before", ends, fresh);
+    const { notice } = staleNotice({ plan: changePlan(v, draft, ASHA)!, what: "The change", before: v, me: ME, draft, boxes }, "before", ends, fresh);
     return { text: notice.text ?? "", left: settledBoxes(boxes, v, fresh, ends.clear).work };
   };
   const rename = (v: SurveyForm, from: string, to: string) => edit(v, (f) => ({ ...f, checks: f.checks.map((c) => (c.label === from ? { ...c, label: to } : c)) }));
@@ -336,7 +337,7 @@ export default function tests({ test, expect }: TestKit): void {
     const plan = savePlan(mine, BEN, v)!;
     const fresh = act(v, "save", boxed({ ...say(v, noWork(), "Water", "ok"), items: [{ key: "k1", label: "Gutter", answer: "ok", note: "", at: EARLY }] }), ASHA);
     expect(sameStored(v, fresh)).toBe(true);
-    const { notice, keep } = staleNotice({ plan, what: "S-7K3QD", before: v }, "before", settle([], fresh, null), fresh);
+    const { notice, keep } = staleNotice({ plan, what: "S-7K3QD", before: v, me: ME }, "before", settle([], fresh, null), fresh);
     expect([keep, notice.text!.includes("This item has an answer now, so its words stay: Water.")]).toEqual([true, true]);
     const next = relocked(mine, fresh, v);
     expect([next.brief, next.checks.map((c) => c.label), Object.keys(editProblems(next, fresh))]).toEqual(["Look at the west side", ["Fence", "Ladder", "Water", "Gutter"], []]);
