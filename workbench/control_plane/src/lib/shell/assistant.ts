@@ -400,6 +400,8 @@ export interface AssistantAsk {
    * (`lib/typedMark.ts`). A start pill and "Get to know me" leave it unset.
    */
   typed?: boolean;
+  /** The member tapped an example question (task 7135, `lib/exampleAsk.ts`). */
+  example?: boolean;
   /**
    * STU-B2c-2c fix round 1: the words go into the chat that the open names, or
    * into no chat. The dock never opens a fresh chat for them: a room, an
@@ -534,6 +536,8 @@ export interface OpenOptions {
   /** WS-63 D-PZ-37: the member typed `text` or `draft` in a box of the
    *  shell. Leave it unset for words that a click sends. */
   typed?: boolean;
+  /** `text` is an example question that the member tapped (`lib/exampleAsk.ts`). */
+  example?: boolean;
   /** STU-B2c-2c: `text` joins the named chat or no chat (`AssistantAsk.joinOnly`). */
   joinOnly?: boolean;
 }
@@ -589,6 +593,7 @@ export function openAssistant(opts: OpenOptions = {}): number | null {
     ask: text && askSeq !== null
       ? {
         seq: askSeq, text, join: base.open && opts.fresh !== true, ...(opts.typed === true ? { typed: true } : {}),
+        ...(opts.example === true && opts.typed !== true ? { example: true } : {}),
         ...(opts.joinOnly === true ? { joinOnly: true } : {}),
       }
       : base.ask,
