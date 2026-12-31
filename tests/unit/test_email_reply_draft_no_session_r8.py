@@ -15,6 +15,10 @@ Mutations (R7). Each one turns the named tests red:
 * Drop ``parent`` from ``_read_reply_draft``: ``keeps_its_parent``.
 * Ignore ``held``: ``past_the_wait``.
 * Drop the second read: ``after_a_discard``.
+* Drop ``ours.id != first.id``: ``another_draft_after_the_wait``.
+* Drop ``refusal_route`` from ``save_draft``: ``a_refused_gmail_create``.
+* Drop the ``signed_in`` check of ``save_draft``: ``unchecked_after_the_sign_in``.
+* Store the record of a follow-up: ``a_follow_up``.
 * Drop the second run of ``_store_reply_draft``: ``loses_the_database``.
 * Drop ``outage_up``: ``the_connection_dies``.
 * Move ``_store_reply_draft`` below the block: ``before_the_token_store``.
@@ -270,6 +274,34 @@ async def test_r8_a_provider_with_no_answer_goes_up_and_stores_no_record(chat) -
     assert _record(chat) is None and _drafts(chat) == []
 
 
+async def test_r8_a_refused_gmail_create_keeps_its_words(chat) -> None:
+    """``save_draft`` names its route, or a refused create is a bare 500 (task 4965)."""
+    _forget(chat)
+    chat.sender.kind = "gmail"
+    ask = httpx.Request("POST", "https://gmail.googleapis.com/gmail/v1/users/me/drafts")
+    chat.sender.no_create = httpx.HTTPStatusError("400", request=ask, response=httpx.Response(
+        400, json={"error": {"message": "Invalid To header"}}, request=ask))
+    with pytest.raises(HTTPException) as err:
+        await _run(chat, "save")
+    assert err.value.status_code == 502 and "Invalid To header" in str(err.value.detail)
+
+
+async def test_r8_unchecked_after_the_sign_in_goes_up(chat) -> None:
+    """A fault of the write itself is never "auth failed"."""
+    _forget(chat)
+    chat.sender.no_create = ProviderSignInUnchecked("microsoft", "token", "no answer")
+    with pytest.raises(ProviderSignInUnchecked):
+        await _run(chat, "save")
+
+
+async def test_r8_a_follow_up_stores_no_record(chat) -> None:
+    async with h.as_app(chat.p, chat.org):
+        out = await drafting.draft_reply_smart(drafting.DraftReplyRequest(
+            account_id=chat.aid, message_id=chat.mid, create_draft=True, follow_up=True),
+            user=_me(chat))
+    assert out["created"] is True and _record(chat) == WROTE
+
+
 # ── 4: the database goes away after the provider write ──────────────────────
 
 
@@ -408,6 +440,23 @@ async def test_r8_a_chat_write_after_a_discard_makes_a_new_draft(chat) -> None:
     assert out[1] is False and out[0] == str(_drafts(chat)[0].id) != chat.draft
     assert _texts(chat) == [NEW]
     assert [c["call"] for c in chat.sender.writes] == ["trash", "create"]
+
+
+async def test_r8_another_draft_after_the_wait_stays(chat) -> None:
+    """The second read names a draft whose turn the chat does not hold."""
+    async with h.as_app(chat.p, chat.org):
+        async with drafting._save_turn(chat.draft):
+            card_ = asyncio.create_task(_card(chat))
+            await asyncio.wait({card_}, timeout=1.0)
+            assert not card_.done()
+            other = str(h.seed(
+                chat.p, "UPDATE email_messages SET id = gen_random_uuid(), "
+                "provider_message_id = 'another' WHERE id = CAST(:d AS uuid) RETURNING id",
+                d=chat.draft))
+        out = await card_
+    assert out[1] is True and out[0] != other
+    assert _row(chat, other).body_text == WROTE
+    assert [c["call"] for c in chat.sender.writes] == ["create"]
 
 
 async def test_r8_a_chat_write_past_the_wait_leaves_that_draft_alone(chat) -> None:
