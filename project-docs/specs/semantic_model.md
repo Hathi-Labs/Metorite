@@ -3239,7 +3239,7 @@ from the code, not from an older spec text.
 | `crm_sync/catalogue.py` `model_joins` (l.1699) and `shape_only` (l.1929) | The one reader of the joins of a model, and the pure check of a body |
 | `crm_sync/terms.py` (the module text) | PURE functions. It reads no database and calls no model. It holds the CRM terms, `link_field` (SEM-2a) and the tax id term (SEM-22). It holds no type and no family |
 | `connections/semantic_model.py` `read_approved` (l.425) | The approved row of ONE connection in the bound org. No reader gives the approved rows of all connections |
-| `packages/acb_common/acb_common/company_types.py` | Not on `main`. ONT-1a (task 5312) writes it |
+| `packages/acb_common/acb_common/company_types.py` | Built by ONT-1a (task 5312) after this audit. It holds `CORE_TYPES` and `validate_model` |
 | `packages/acb_common/acb_common/company_packs/` | Not on `main`. ONT-1c (task 5314) writes the Manufacturer pack |
 
 #### 10.13.1 The split
@@ -3249,7 +3249,7 @@ from the code, not from an older spec text.
 | SEM-20a | This design | LOW docs · spec-auditor | none | `test_doc_names_resolve.py`, ste-lint | SEM-19a | 4186 |
 | SEM-20b | **BUILT dark (2026-12-06).** The map request, the closed list through the reader seam, the checks, the part `types`, the reuse and the caps (§10.13.2 to §10.13.5, §10.13.8 and §10.13.9, with `map_gaps`) | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS`, and the mode of `connection.map_types` | `test_connection_object_map.py` (new), `test_semantic_shape_only.py` (extended), `test_connection_semantic_model_r8.py` (extended) | SEM-13b, SEM-19, a GO audit of SEM-20a | 5387 |
 | SEM-20c | **BUILT dark (2026-12-06).** The term family: a pure function in `crm_sync/terms.py` and one new tenant read of the approved rows (§10.13.6) | HIGH (tenancy: a new `SELECT` under RLS) · AGENT-SAFE dark, no caller | `CONNECTION_MODEL_ORGS` | `test_connection_term_family.py` (new), `test_connection_semantic_model_r8.py` (extended) | SEM-20b | 5388 |
-| SEM-20d | The real reader of the core and pack types, and the new map after a pack choice (§10.13.7) | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_object_map.py` (extended), `test_connection_profile_job.py` (extended) | SEM-20b, ONT-1a (task 5312), ONT-1c (task 5314), ONT-1f (task 5317). **Blocked by:** the store and reader of the pack choice (ONT-1f, task 5317), and the id and meaning text of a type (ONT-1a, task 5312, and ONT-1c, task 5314). NOT DISPATCHABLE | 5389 |
+| SEM-20d | The real reader of the core and pack types, and the new map after a pack choice (§10.13.7) | HIGH (model calls, credits) · AGENT-SAFE dark | `CONNECTION_MODEL_ORGS` | `test_connection_object_map.py` (extended), `test_connection_profile_job.py` (extended) | SEM-20b, ONT-1a (task 5312), ONT-1c (task 5314), ONT-1f (task 5317). **Blocked by:** the store and reader of the pack choice (ONT-1f, task 5317), and the id and meaning text of a pack type (ONT-1c, task 5314). ONT-1a (task 5312) built the core types, so that half no longer blocks. NOT DISPATCHABLE | 5389 |
 | SEM-20e | **BUILT (2026-12-06, task 5390). The live baseline is NOT written yet.** The map arm of the profiler eval, a precondition of the flip of `connection.map_types` (§15.8) | STANDARD (model calls in an eval) · AGENT-SAFE | none | The `--check` mode of the eval in CI | SEM-20b | 5390 |
 | The flips | `CONNECTION_MODEL_ORGS`, the mode of `connection.map_types`. The flip of the mode waits for the measure of SEM-20e | OWNER-GATE | | | | |
 
@@ -3257,10 +3257,10 @@ from the code, not from an older spec text.
 
 1. **The store and the reader of the pack choice.** No spec names where the
    admin's choice of a pack is kept. The owners are ONT-1b (task 5313, the store `company_models`) and ONT-1f (task 5317, the screen that writes and reads the choice).
-2. **The id and the meaning text of a type.** `company_model.md` §3.6 gives
+2. **The id and the meaning text of a pack type.** `company_model.md` §3.6 gives
    pack types as display names, with no slug id and no meaning text. The
-   owners are ONT-1a (task 5312) for a core type and ONT-1c (task 5314) for a
-   pack type.
+   owner is ONT-1c (task 5314). The core half is done: ONT-1a (task 5312)
+   gives each core type its id and meaning in `company_types.py`.
 
 SEM-20b and SEM-20c do not wait on these facts. Their tests give a fake list
 with slug ids and meaning texts.

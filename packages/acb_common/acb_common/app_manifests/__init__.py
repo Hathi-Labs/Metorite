@@ -137,6 +137,14 @@ def studio_read_op(app_id: object, op: object) -> DoorOp | None:
                  and (found := door_ops(one).get(op)) is not None), None)
 
 
+#: BRAIN-8b-2: the columns that a table view may show of each core list, by its
+#: ``uses``, for example ``crm.list_deals``. The twin of the page is
+#: ``coreColumns.ts``. Fence: ``tests/unit/test_studio_core_reads.py``.
+STUDIO_LIST_COLUMNS: Mapping[str, tuple[tuple[str, str, str], ...]] = {
+    f"{one.id}.{r.op}": r.studio_columns
+    for one in STUDIO_APPS for r in one.routes if r.studio_columns}
+
+
 # ── The core writes of a Studio app (BRAIN-8c) ──────────────────────────────
 #
 # A Studio app asks to change a CRM deal or to add a project task. The member
@@ -283,6 +291,7 @@ __all__ = [
     "SANDBOX_WRITE_ROUTES",
     "SANDBOX_WRITE_SCOPES",
     "STUDIO_APPS",
+    "STUDIO_LIST_COLUMNS",
     "STUDIO_WRITE_APPS",
     "TOOL_APPS",
     "UUID_PATTERN",

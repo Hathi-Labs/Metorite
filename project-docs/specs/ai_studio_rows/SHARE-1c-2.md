@@ -8,7 +8,7 @@ Gate: AGENT-SAFE to build dark. The flip of `STUDIO_APP_ROLES_ORGS` is OWNER-GAT
 
 ## What
 
-🔨 **Part a is BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-30, task 6697). Part b is open (task 7287).**
+🔨 **Parts a and b are BUILT, dark behind `STUDIO_APP_ROLES_ORGS` (2026-12-30, tasks 6697 and 7287).**
 
 **Mira knows what the member may do (task 6697).** Audited on 2026-12-30 at `23e9342d03`. The slice has two parts, and each part is one PR. Part b needs part a.
 
@@ -29,7 +29,7 @@ No new flag and no migration. With `STUDIO_APP_ROLES_ORGS` off, each answer, eac
 
 - The pack keeps `object:<name>.<verb>` of the skill when the verb is in `can`. A bare action id stays out.
 - One function in `viewer.py` gives `can` for the package route and for the pack. The turn calls it only for the apps that the words name. It runs in a SAVEPOINT, and a fault gives reads only.
-- The fixed line of the pack names the verbs and the closed keys. It says that the owner of the app wrote the text below. It also says to copy no value from mail, files or another app, unless the member asks.
+- The fixed line of the pack names the verbs and the closed keys. It says that the owner of the app wrote the name, the description and the text below. It also says to copy no value from mail, files or another app, unless the member asks.
 - `_keep_viewer_reads` keeps `studio_record_list` and the write tools that a pack of the turn names.
 
 **The scope.** The owner of the app writes the pack text, so it is the text of another person.
@@ -40,6 +40,25 @@ No new flag and no migration. With `STUDIO_APP_ROLES_ORGS` off, each answer, eac
 - The refusal tells the member to ask again in a message that names the app to change.
 - ⚠️ A resend is not in the scope. It runs only the stored call that the member approved.
 - ⚠️ The message of the card names no app, and a viewer turn makes no pack sticky. So the next turn must load `studio-more` for the resend. Do not make the pack sticky.
+
+**As built, part b.**
+
+- `viewer.rights_of` gives `can` and `core` for the package route and for the pack. `viewer.chat_rights` calls it for one skill row. It gives nothing when the installed version is not the version of that skill.
+- The scope key is `skill_packs.APP_SCOPE_KEY`. `tool_packs.app_scope_refusal` holds the check, and `_pack_call` asks it before the first card.
+- An own app in a mixed turn is in the scope with its four record tools. A named app whose pack does not load is in the scope too, and it brings no write tool.
+- The scope checks the package id only. It is no grant. The door tests the role before the card and again before the write.
+- The scope binds the three record write tools. `studio_record_list` and each other Studio tool stay outside it, as before.
+- A child run keeps the scope, because the scope only refuses.
+- ⚠️ At the edge of `MAX_RULES_TOKENS`, the longer line of a role can push a pack over. Then the pack of before loads, with reads only. A pack never vanishes when the flag goes on.
+- With `APP_REQUESTS_ORGS` or `AGENT_ACCESS_ENABLED` off, the pack reads only, and the turn does not read `can`.
+- In a turn with a scope, the answer to an ask says to load `studio-more` before the resend.
+- ⚠️ An app with a common word as its name, such as "Change", matches many messages. An ask in an app that the words do not name is then refused. A resend is not.
+- A verb can have a plain action and also a `set` action. `studio_package_get` then names the plain one only, for the owner too. That stays as it is.
+- When only a named action serves a verb, the plain ask is refused. So the line of the pack gives the ids of its actions, by `studio_tools.write_ways`, the rule of the note of part a. This holds for a `set` action and for an action past the read cut.
+- A verb whose actions all set a closed key gives no right. The pack does not name it, and it brings no tool for it.
+- Each own live app that the words name is in the scope, also with no skill. `packages_store.list_live_names` reads the names in one statement, in a SAVEPOINT. A fault keeps the narrow scope.
+- The fixed message of a card names no app while the flag is on (`skill_packs.is_card_message`). So a shared app with the name "Change" does not take the tool of a resend away. A test reads the text of `studioCardState.ts`.
+- The line says that the owner of the app wrote the name, the description and the text below. With a role, the description goes on one line.
 
 Not in this slice: a card with a second fact for two apps of one name, SHARE-1c-3, and task 7267 (SHARE-1c-4). A team install and a personal share load no pack.
 
