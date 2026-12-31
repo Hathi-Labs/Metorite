@@ -10,6 +10,7 @@ Mutations (R7). Each one turns the named tests red:
 * Put a ``signed_in_provider`` block inside the session above it: ``no_session``.
 * Take ``_save_turn`` out of ``trash_chat_draft``: ``waits_for_the_discard``.
 * Drop the second run of ``_drop_chat_draft``: ``loses_the_database``.
+* Drop ``account_id`` from ``_CARD_DRAFT_SQL``: ``of_another_mailbox``.
 * Move ``_drop_chat_draft`` below the block: ``before_the_token_store``.
 * Drop ``provider_message_id`` from its DELETE: ``another_provider_id_stays``.
 
@@ -348,6 +349,26 @@ async def test_r8_a_save_waits_for_the_discard_and_finds_no_draft(card) -> None:
     assert [c["call"] for c in card.sender.writes] == ["trash"]
 
 
+async def test_r8_a_save_past_the_wait_goes_on_beside_a_discard(card) -> None:
+    """The wait ends, as for two saves. The save then runs as it did before."""
+    card.may_overlap = True
+    card.patch.setattr(drafting, "SAVE_TURN_WAIT_S", 0.05)
+    inside, saved = asyncio.Event(), asyncio.Event()
+
+    async def _slow(kw: Any) -> None:
+        if not kw:  # the trash, and not the write of the save
+            inside.set()
+            await asyncio.wait_for(saved.wait(), 10)
+
+    card.sender.during = _slow
+    async with h.as_app(card.p, card.org):
+        gone = asyncio.create_task(_discard(card))
+        await asyncio.wait_for(inside.wait(), 10)
+        assert (await card.raw(draft_id=card.draft, body="Second."))["id"] == card.draft
+        saved.set()
+        assert await gone == GONE
+
+
 # ── 7: who may do it ────────────────────────────────────────────────────────
 
 
@@ -362,8 +383,12 @@ async def test_r8_a_foreign_card_is_404_with_no_sign_in(card, name, by) -> None:
 
 
 async def test_r8_a_draft_of_another_mailbox_is_not_trashed(card) -> None:
+    """Only the mailbox differs: the thread, the text and the organization are
+    those of the member's own draft."""
     noah = f"noah{h.SUFFIX}"
     theirs = h.mail(card.p, card.org, h.account(card.p, card.org, noah), folder="drafts")
+    h.seed(card.p, "UPDATE email_messages SET thread_id = :t, body_text = :b "
+           "WHERE id = CAST(:d AS uuid) RETURNING id", t=card.thread, b=WROTE, d=theirs)
     async with h.as_app(card.p, card.org):
         assert await _discard(card, draft=theirs) == KEPT
         assert await _discard(card, draft="not-an-id") == KEPT

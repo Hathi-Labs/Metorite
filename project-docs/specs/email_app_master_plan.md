@@ -3842,7 +3842,7 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 6. R8: a save of the same draft waits for the Discard, 10 seconds at most, and it then gets 404. A row that took another provider id during the trash stays.
 7. R8: a mail or a mailbox of another member or of another organization gives 404, with no sign-in. A Discard of the member's own mail with a foreign draft answers `trashed: false`, with no sign-in, and that draft stays.
 
-**Slice 4c-1 does not do this.** `draft_reply_smart` and `save_draft` still hold their session across `_load_mail`. The fetch of the mail body in `draft_reply_smart` can store a rotated token in that open session. The token store of `_load_mail` then waits for that row, for 35 seconds at most (`TOKEN_STORE_LIMIT_S`). Before, that wait had no limit. Slice 4c-2 ends it.
+**Slice 4c-1 does not do this.** `draft_reply_smart` and `save_draft` still hold their session across `_load_mail`. The fetch of the mail body in `draft_reply_smart` can store a rotated token in that open session. The token store of `_load_mail` then waits for that row, for 35 seconds at most (`TOKEN_STORE_LIMIT_S`). One request makes three such reads at most. Before, that wait had no limit. Slice 4c-2 ends it.
 
 **Verify with** (slice 4c-1, on a scratch database).
 
