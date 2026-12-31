@@ -319,7 +319,7 @@ async def test_a_push_saves_the_whole_app_with_one_request(world):
     assert made["upload"]["url"] == f"{ISSUER}/files/studio-app"
     r = await _send(link, data)
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store", r.text
-    assert r.json() == {"package_id": sf.PID, "tree_sha": sf.SHA2, "created": True,
+    assert r.json() == {"package_id": sf.PID, "tree_sha": sf.SHA2, "created": True, "removed": [], "removed_left_out": 0,
                         "studio_url": tools.studio_url(sf.PID)}
     assert world.gateway.sent() == [
         ("PUT", sf.TREE, {"base": sf.SHA, "files": APP, "replace": True})]
@@ -826,8 +826,9 @@ def test_z19_the_posix_command_holds_the_one_rule(tmp_path):
     for path in paths:
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_bytes(b"\xf3\x0d" if path.endswith(".pyc") else b"x\n")
-    (tmp_path / "lib/link.ts").symlink_to(tmp_path / "data/customers.csv")
-    (tmp_path / "linked").symlink_to(tmp_path / "lib")
+    # A link that is no path of the app, and one in a folder that stays out, stop nothing.
+    (tmp_path / "CLAUDE.md").symlink_to("AGENTS.md")
+    (tmp_path / "node_modules/linked").symlink_to(tmp_path / "lib")
     for _ in range(2):  # the second run must not zip the first zip
         done = subprocess.run(["sh", "-c", kit_zip.ZIP_POSIX], cwd=tmp_path, check=True,
                               capture_output=True, text=True, timeout=30)
@@ -839,12 +840,30 @@ def test_z19_the_posix_command_holds_the_one_rule(tmp_path):
     assert held == {p for p in paths if kit_zip.zip_takes(p)}
 
 
+@pytest.mark.skipif(not (shutil.which("zip") and shutil.which("sha256sum")),
+                    reason="the box has no zip command")
+@pytest.mark.parametrize(("path", "target"), [
+    ("lib/link.ts", "real.ts"), ("lib/gone.ts", "nowhere.ts"), ("shared", "lib"), ("lib/a b", "../data")])
+def test_z19_a_link_of_the_app_stops_the_posix_command(tmp_path, path, target):
+    """The door cannot see a link, so a zip without its file would delete the
+    stored one. Mutation: drop the first ``find`` -> red."""
+    for real in ("app.json", "lib/real.ts", "data/visit.json"):
+        (tmp_path / real).parent.mkdir(exist_ok=True)
+        (tmp_path / real).write_text("x")
+    (tmp_path / path).symlink_to(target)
+    done = subprocess.run(["sh", "-c", kit_zip.ZIP_POSIX], cwd=tmp_path, check=False,
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode != 0 and not (tmp_path / kit_zip.ZIP_NAME).exists()
+    assert done.stdout.splitlines() == [f"./{path}", kit_zip.ZIP_LINK_STOP]
+
+
 def test_z19_the_powershell_command_holds_the_same_two_texts():
-    """The command holds the texts that ``zip_takes`` reads. A folder is skipped
-    by the same text, and a link before it."""
+    """The command holds the texts that ``zip_takes`` reads. It holds no double
+    quote, because an agent can wrap it in ``powershell -Command "..."``."""
     command = kit_zip.ZIP_POWERSHELL
-    assert command.count(f"-cnotmatch '{kit_zip._SKIPS}'") == 2
-    assert command.count(f"-cmatch '{kit_zip._TAKES}'") == 1
+    assert command.count(f"-cnotmatch '{kit_zip._SKIPS}'") == 1
+    assert command.count(f"-cmatch '{kit_zip._TAKES}'") == 2
+    assert '"' not in command and kit_zip.ZIP_LINK_STOP in command
     assert "'SymbolicLink', 'Junction' -contains $_.LinkType" in command
     assert "-Recurse" not in command
 
@@ -903,9 +922,19 @@ async def test_z18_a_repeat_through_a_second_link_reads_no_draft(world):
 
 
 async def test_z18_a_file_that_the_command_takes_still_goes(world):
+    """The answer names it, whatever took it out of the zip. The gateway keeps the logic file."""
     _stored(world, "lib/old.ts", "logic/visit/main.py")
     data = _zip()
-    assert (await _send(await _link("studio_push", _push(data)), data)).status_code == 200
+    r = await _send(await _link("studio_push", _push(data)), data)
+    assert r.status_code == 200
+    assert (r.json()["removed"], r.json()["removed_left_out"]) == (["lib/old.ts"], 0)
+    world.gateway.answers[("POST", sf.CHECK)] = (200, {"ok": True, "problems": []})
+    args = {"package_id": sf.PID, "replace": True, "zip": _named(data)}
+    out = (await _send(await _link("studio_check", args), data)).json()
+    assert out["ok"] is True and out["removed"] == ["lib/old.ts"]
+    _stored(world, *(f"lib/f{i:03}.ts" for i in range(103)))
+    out = (await _send(await _link("studio_check", args), data)).json()
+    assert (len(out["removed"]), out["removed_left_out"]) == (100, 3)
 
 
 async def test_z18_a_dot_file_gets_no_zip_step(world):

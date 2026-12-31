@@ -428,31 +428,39 @@ def zip_takes(path: str) -> bool:
 
 
 #: The one command for each shell that makes the zip and prints its size and its SHA-256. Each one is an
-#: allow-list, it opens no hidden folder, and it takes no link. ``zip -D`` makes no folder entry, because each entry
+#: allow-list, it opens no hidden folder, and a link of the app stops it (:data:`ZIP_LINK_STOP`). ``zip -D`` makes no folder entry, because each entry
 #: counts. The PowerShell command names each entry itself: ``Compress-Archive`` of PowerShell 5.1 writes ``\\`` in a
 #: path. It walks the folders itself, because ``-Recurse`` of 5.1 follows a junction. It reads ``LinkType``, because
 #: a file of OneDrive is a reparse point too, and it is no link.
+_FIND = ("find . \\( -name '.?*'"
+         + "".join(f" -o -name {name}" for name in ZIP_SKIP_FOLDERS)
+         + "".join(f" -o -path ./{name}" for name in KIT_FOLDERS)
+         + " \\) -prune -o -type ")
+_FIND_NAMES = " -o ".join([
+    *(f"-path ./{name}" for name in ZIP_FILES), *(f"-path './{name}/*.json'" for name in ZIP_JSON_FOLDERS),
+    *(f"-path './logic/*/{name}'" for name in MODULE_FILES), "-name '*.ts'", "-name '*.tsx'"])
+#: What each command prints after the links that stop it. No zip is there then. A link is no file of the app, and
+#: the door cannot see it, so a push without its file would delete the stored one.
+ZIP_LINK_STOP = "No zip was made. Each path above is a link. Put the real file or folder in its place, then run this again."
 ZIP_POSIX = (
-    f"rm -f {ZIP_NAME}; find . \\( -name '.?*'"
-    + "".join(f" -o -name {name}" for name in ZIP_SKIP_FOLDERS)
-    + "".join(f" -o -path ./{name}" for name in KIT_FOLDERS)
-    + " \\) -prune -o -type f \\( "
-    + " -o ".join([*(f"-path ./{name}" for name in ZIP_FILES),
-                   *(f"-path './{name}/*.json'" for name in ZIP_JSON_FOLDERS),
-                   *(f"-path './logic/*/{name}'" for name in MODULE_FILES), "-name '*.ts'", "-name '*.tsx'"])
-    + f" \\) -print | zip -q -X -D {ZIP_NAME} -@ && wc -c < {ZIP_NAME}"
-    + f" && (sha256sum {ZIP_NAME} 2>/dev/null || shasum -a 256 {ZIP_NAME})")
+    f"rm -f {ZIP_NAME}; if {_FIND}l \\( {_FIND_NAMES} -o -exec test -d {{}} \\; \\) -print | grep .;"
+    f" then echo '{ZIP_LINK_STOP}'; false; else {_FIND}f \\( {_FIND_NAMES} \\) -print | zip -q -X -D {ZIP_NAME} -@"
+    f" && wc -c < {ZIP_NAME} && (sha256sum {ZIP_NAME} 2>/dev/null || shasum -a 256 {ZIP_NAME}); fi")
 ZIP_POWERSHELL = (
     f"$d = (Get-Location).ProviderPath; $z = Join-Path $d '{ZIP_NAME}'; Remove-Item $z -ErrorAction Ignore;"
     " Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem;"
-    " $a = [IO.Compression.ZipFile]::Open($z, 'Create'); $q = New-Object System.Collections.Queue; $q.Enqueue($d);"
+    " $a = [IO.Compression.ZipFile]::Open($z, 'Create'); $l = @();"
+    " $q = New-Object System.Collections.Queue; $q.Enqueue($d);"
     " while ($q.Count) { Get-ChildItem -Force -LiteralPath $q.Dequeue() | ForEach-Object {"
     " $n = $_.FullName.Substring($d.Length).TrimStart('\\', '/') -replace '\\\\', '/';"
-    " if ('SymbolicLink', 'Junction' -contains $_.LinkType) { }"
-    f" elseif ($_.PSIsContainer) {{ if (\"$n/\" -cnotmatch '{_SKIPS}') {{ $q.Enqueue($_.FullName) }} }}"
-    f" elseif ($n -cmatch '{_TAKES}' -and $n -cnotmatch '{_SKIPS}')"
-    " { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($a, $_.FullName, $n) } } };"
-    " $a.Dispose(); (Get-Item $z).Length; (Get-FileHash $z).Hash")
+    f" $s = $n; if ($_.PSIsContainer) {{ $s = $n + '/' }}; if ($s -cnotmatch '{_SKIPS}') {{"
+    " if ('SymbolicLink', 'Junction' -contains $_.LinkType)"
+    f" {{ if ($_.PSIsContainer -or $n -cmatch '{_TAKES}') {{ $l += $n }} }}"
+    " elseif ($_.PSIsContainer) { $q.Enqueue($_.FullName) }"
+    f" elseif ($n -cmatch '{_TAKES}')"
+    " { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($a, $_.FullName, $n) } } } };"
+    f" $a.Dispose(); if ($l) {{ Remove-Item $z; $l; '{ZIP_LINK_STOP}' }}"
+    " else { (Get-Item $z).Length; (Get-FileHash $z).Hash }")
 #: The start of the paragraph of the topic that :func:`with_zip_push` replaces.
 LARGE_FOLDER = "For a larger folder, first call `studio_push`"
 
@@ -466,7 +474,8 @@ def zip_push_section() -> str:
         f"For a larger folder, send the app as one zip of at most {MAX_ZIP_BYTES // MIB} MiB. One push saves it all.",
         "",
         f"1. In the app folder, run the command for your shell. It makes `{ZIP_NAME}` from the paths of the folder table"
-        " and the `.ts` and `.tsx` files. Then it prints the size in bytes and the SHA-256.",
+        " and the `.ts` and `.tsx` files. Then it prints the size in bytes and the SHA-256. When a path of the app is a link,"
+        " it prints the path and makes no zip.",
         "",
         "   It leaves out each file under " + ", ".join(f"`{name}/`" for name in KIT_FOLDERS) + ", because this kit has"
         " those folders. It also leaves out "
@@ -492,7 +501,8 @@ def zip_push_section() -> str:
         " send `package_id`, `base` and `replace` as `true`. Then run the command of `upload`. It prints `package_id` and"
         " `tree_sha`.",
         "4. A push with `replace` deletes each stored file that the zip does not hold, but it keeps the logic files. When"
-        " the draft holds a file that the command leaves out, the push saves nothing, and the answer names the file.",
+        " the draft holds a file that the command leaves out, the push saves nothing, and the answer names the file. The answer"
+        " to a check or a push lists the deleted files in `removed`.",
         "5. A link works one time, for 10 minutes. To try again, call the tool again and send the same zip file. A new zip has"
         " another SHA-256, so it needs a new `idempotency_key`.",
     ])

@@ -10880,18 +10880,20 @@ async def _studio_push(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _zip_loses(ctx: Context, ticket: studio_links.Ticket,
-                     files: Mapping[str, str]) -> list[str]:
-    """The stored files of the draft that a push of *files* deletes and that the
-    zip command leaves out (``kit_zip.zip_takes``), in path order. The member
-    never chose to delete such a file. A file that the command takes and the zip
-    does not hold goes, as with each ``replace``.
+                     files: Mapping[str, str]) -> tuple[list[str], list[str]]:
+    """The stored files of the draft that a push of *files* deletes, in path
+    order: those that the zip command leaves out (``kit_zip.zip_takes``), and the
+    others. The member never chose to delete one of the first list, so it stops
+    the push. The second list goes, as with each ``replace``, and the answer names
+    it. The gateway keeps each file under ``logic/``, so neither list holds one
+    that the command takes.
 
     The read of the draft ends before the claim of the key, so it takes no time of
     the slot. A push whose ``base`` is not the draft of now is stale here. A draft
     that moves after this read has another ``tree_sha``, so the gateway refuses
     the save."""
     if ticket.package_id is None:
-        return []
+        return [], []
     body = await _studio_get(ctx, STUDIO_TREE_ROUTE, {"package_id": ticket.package_id})
     stored = body.get("files") if isinstance(body, dict) else None
     if not isinstance(stored, list) or not isinstance(body.get("tree_sha"), str):
@@ -10899,7 +10901,16 @@ async def _zip_loses(ctx: Context, ticket: studio_links.Ticket,
     if ticket.act == studio_links.PUSH and body["tree_sha"] != ticket.base:
         raise ToolError(TEXT_STUDIO_STALE)
     paths = {f["path"] for f in stored if isinstance(f, dict) and isinstance(f.get("path"), str)}
-    return sorted(p for p in paths if p not in files and not zip_takes(p))
+    gone = sorted(paths - files.keys())
+    return ([p for p in gone if not zip_takes(p)],
+            [p for p in gone if zip_takes(p) and not p.startswith("logic/")])
+
+
+def _removed_out(removed: list[str]) -> dict[str, Any]:
+    """The stored files that a zip push deletes, for the answer of the door: at
+    most :data:`STUDIO_DOOR_PATHS_MAX` paths, and the count that it left out."""
+    return {"removed": [shaped(p, _STUDIO_PATH_RE) for p in removed[:STUDIO_DOOR_PATHS_MAX]],
+            "removed_left_out": max(0, len(removed) - STUDIO_DOOR_PATHS_MAX)}
 
 
 def _zip_loss_text(lost: list[str]) -> str:
@@ -10940,7 +10951,7 @@ async def studio_zip_sent(ctx: Context, ticket: studio_links.Ticket,
     check, the code right and the limits stay with the gateway. Raises
     :class:`ToolError` with one fixed text, or :class:`GatewayUnauthorized`."""
     if ticket.act != studio_links.PUSH or ticket.key_digest is None:
-        lost = await _zip_loses(ctx, ticket, files)
+        lost, removed = await _zip_loses(ctx, ticket, files)
         await _refuse_zip_body(ticket, files)
         out = await _check_files(ctx, ticket.package_id, files, ticket.replace,
                                  limit_s=STUDIO_DOOR_TIMEOUT_S, zipped=True)
@@ -10950,6 +10961,7 @@ async def studio_zip_sent(ctx: Context, ticket: studio_links.Ticket,
                 {"file": shaped(lost[0], _STUDIO_PATH_RE), "line": None, "path": None,
                  "message": untrusted(_zip_loss_text(lost)), "code": ZIP_LOSES_FILE},
                 *out["problems"]]
+        out.update(_removed_out(removed))
         _log.info("agent_edge.studio_zip_checked", package_id=ticket.package_id,
                   bytes=ticket.size_bytes, connection_id=ticket.connection_id)
         return out
@@ -10960,7 +10972,7 @@ async def studio_zip_sent(ctx: Context, ticket: studio_links.Ticket,
         raise ToolError(TEXT_BUSY) from None
     if earlier is not None:
         return _first_push(_earlier_id(earlier, ticket.fingerprint, _STUDIO_KEY_TEXTS))
-    lost = await _zip_loses(ctx, ticket, files)
+    lost, removed = await _zip_loses(ctx, ticket, files)
     if lost:
         raise ToolError(_zip_loss_text(lost))
     await _refuse_zip_body(ticket, files)
@@ -10981,7 +10993,8 @@ async def studio_zip_sent(ctx: Context, ticket: studio_links.Ticket,
         raise
     _log.info("agent_edge.studio_zip_saved", package_id=done["package_id"],
               bytes=ticket.size_bytes, connection_id=ticket.connection_id)
-    return {**done, "studio_url": studio_url(done["package_id"]), "created": True}
+    return {**done, **_removed_out(removed), "studio_url": studio_url(done["package_id"]),
+            "created": True}
 
 
 def _push_text(large: str) -> str:
@@ -11025,7 +11038,7 @@ STUDIO_PUSH = Tool(
         " upload in the answer, nothing is saved yet. With package_id, send base and replace"
         " true. The push then deletes each stored file that the zip does not hold, but it keeps"
         " the logic files. When the draft holds a file that these commands leave out, it saves"
-        " nothing and names the file. When the command failed, call this tool again"
+        " nothing and names the file. The answer lists the deleted files in removed. When the command failed, call this tool again"
         " with the same key and the same zip file. Make the zip in the app folder with one of"
         " these commands, which print its size and its SHA-256."
         f"\nPOSIX shell:\n{ZIP_POSIX}\nPowerShell:\n{ZIP_POWERSHELL}\n"),
