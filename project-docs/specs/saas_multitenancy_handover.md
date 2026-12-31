@@ -389,6 +389,15 @@ runner queued an `ACCESS EXCLUSIVE` behind it, and Postgres's FIFO lock queue pu
 later reader behind the *waiting* ALTER. Sending mail stopped. This is that shape, 135
 times over.
 
+**The gap between the ladder and these files (task 608, 2026-12-31).** A database
+that gets only the ladder lacks a part of this tenancy on the older tables.
+`tests/unit/tenancy_ladder_gap.json` lists each table and what it lacks. The fence
+`tests/unit/test_tenancy_ladder_parity_r8.py` builds both schemas and compares them.
+It refuses a new entry, so a new table must carry its key, its FORCE and its policy
+in its own migration. It also runs the whole-catalog check of
+`test_tenant_coverage.py` in CI (task 609). It compares with this folder and not
+with production. The comparison with a production schema dump is the next slice.
+
 **Before phase 1:** create the app role.
 ```sql
 CREATE ROLE acb_app LOGIN PASSWORD :'pw' NOINHERIT;   -- NOT superuser, NOT owner, NOT BYPASSRLS
