@@ -131,7 +131,7 @@ async def _near(db: Any, spots: list[_Spot], vector: list[float], total: int,
 
 
 async def _read(db: Any, near: list[tuple[_Spot, objects_store.NearRecord]],
-                until: float) -> list[search.Found]:
+                until: float, org: str | None) -> list[search.Found]:
     """The hits of *near*, in its order, as each viewer reads the records. A record that does not
     show the text that matched gives no hit."""
     groups: dict[tuple[str, str], tuple[_Spot, dict[str, str]]] = {}
@@ -161,7 +161,7 @@ async def _read(db: Any, near: list[tuple[_Spot, objects_store.NearRecord]],
             # The title, then the text that matched, then the other texts.
             title = next((k for k in titles if search._flat(rec.data.get(k))), None)
             hit = search._found(spot.package, spot.obj, rec, list(dict.fromkeys(
-                [*([title] if title else []), matched, *titles])))
+                [*([title] if title else []), matched, *titles])), org=org)
             if title is None:  # only a long text shows, and it can hold 20,000 characters
                 hit = dataclasses.replace(hit, title="", snippet=hit.title)
             found[(oid, str(rec.id))] = hit
@@ -199,4 +199,4 @@ async def search_by_meaning(
     until = clock()
     async with _tenant_session() as db:
         spots = await _spots(db, member, org, until - READ_S)
-        return await _read(db, await _near(db, spots, found, total, until - READ_S), until)
+        return await _read(db, await _near(db, spots, found, total, until - READ_S), until, org)

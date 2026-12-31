@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from acb_common.app_manifests import STUDIO_LIST_COLUMNS
 from acb_common.studio_manifest import (
     BLOCKS,
     FIELD_TYPES,
@@ -28,6 +29,7 @@ from acb_common.studio_manifest import (
     SOURCE_NOT_A_READ,
     Manifest,
     ManifestError,
+    outside_reads,
     parse_uses,
     validate_manifest,
 )
@@ -3101,3 +3103,87 @@ def test_a_broken_manifest_gives_the_same_problems_with_the_level_check(name, le
 def test_two_objects_with_one_name_say_used_twice():
     d = doc(objects=[*EXAMPLE["objects"], _pay_object(), _pay_object()])
     one(d, "$.objects[2]", contains="`pay` is used twice")
+
+
+# ── BRAIN-8b-2: a table view of CRM records or project tasks ──
+
+
+def _core_doc(view: dict | None = None, *, uses: str = "crm.list_deals", **patch) -> dict:
+    return {
+        "studio": 1, "id": "claims", "name": "Claims", "purpose": "See the deals.",
+        "objects": [{"name": "visit", "fields": [{"key": "title", "type": "text"}, {"key": "photo", "type": "file"}]}],
+        "actions": [{"id": "deals", "uses": uses}, {"id": "visits", "uses": "object:visit.list"},
+                    {"id": "visit_drop", "uses": "object:visit.delete"}],
+        "views": [{"id": "deals", "block": "table", "source": {"action": "deals"}, "columns": ["name", "amount"],
+                   **(view or {})}],
+        **patch}
+
+
+@pytest.mark.parametrize("uses", sorted(STUDIO_LIST_COLUMNS))
+def test_a_table_shows_each_core_list_with_known_columns(uses):
+    every = [key for key, _, _ in STUDIO_LIST_COLUMNS[uses]]
+    catalog = {uses: "A"}
+    assert validate_manifest(_core_doc({"columns": every}, uses=uses), catalog=catalog) == []
+    assert validate_manifest(_core_doc({"columns": every[:1]}, uses=uses), catalog=catalog) == []
+    one(_core_doc({"columns": []}, uses=uses), "$.views[0].columns", contains=every[0])
+    one(_core_doc({"columns": [every[0], "custom"]}, uses=uses), "$.views[0].columns[1]", contains=every[-1])
+    one(_core_doc({"columns": [every[0], every[0]]}, uses=uses), "$.views[0].columns[1]", contains="twice")
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("object", "visit"), ("fields", ["title"]), ("actions", ["visits"]), ("submit", "visit_drop"),
+    ("emphasis", "card"), ("cover", "photo"), ("card", {"title": "name"}), ("sort", "amount"),
+    ("group_by", "status_name"), ("start", "created_at"), ("end", "created_at"),
+    ("row_actions", [{"label": "Drop", "action": "visit_drop", "confirm": True, "args": {"id": "row.id"}}]),
+])
+def test_a_core_table_takes_no_key_of_an_object_view(key, value):
+    """Mutation: drop the key from ``_NO_CORE_KEYS``."""
+    found = [e for e in validate_manifest(_core_doc({key: value}))
+             if e.path == f"$.views[0].{key}" and "crm.list_deals" in e.message]
+    assert len(found) == 1, validate_manifest(_core_doc({key: value}))
+
+
+@pytest.mark.parametrize("extra", [{"object": "visit"}, {"args": {"include_archived": True}}])
+def test_the_source_of_a_core_table_holds_the_action_only(extra):
+    (key,) = extra
+    one(_core_doc({"source": {"action": "deals", **extra}}), f"$.views[0].source.{key}", contains="takes no")
+
+
+@pytest.mark.parametrize("block", ["board", "chart", "stat", "detail", "calendar", "form"])
+def test_no_other_block_shows_a_core_list(block):
+    one(_core_doc({"block": block}), "$.views[0].source.action", contains="Only a table view")
+
+
+def test_a_table_of_a_core_get_is_refused():
+    one(_core_doc(uses="crm.get_deal"), "$.views[0].source.action", contains="list read")
+
+
+def test_a_core_table_has_no_bulk_action_and_no_rail_count():
+    """Mutation: count the core table in ``_check_nav``."""
+    page = {"id": "p", "title": "Deals", "layout": "table_workspace", "regions": {"main": ["deals"]}}
+    assert validate_manifest(_core_doc(pages=[page])) == []
+    one(_core_doc(pages=[{**page, "bulk": ["visit_drop"]}]), "$.pages[0].bulk", contains="object of this app")
+    nav = [{"title": "Main", "rows": [{"page": "p", "label": "Deals", "count": True}]}]
+    one(_core_doc(pages=[page], nav=nav), "$.nav[0].rows[0].count", contains="to count")
+
+
+@pytest.mark.parametrize("layout", ["list_detail", "work_queue", "approval_queue"])
+def test_a_core_table_is_never_the_list_of_a_queue(layout):
+    """No row of it opens a record, so the `detail` region would stay empty."""
+    d = _core_doc()
+    d["views"].append({"id": "one", "block": "detail", "object": "visit"})
+    d["pages"] = [{"id": "q", "title": "Q", "layout": layout, "regions": {"list": ["deals"], "detail": ["one"]}}]
+    one(d, "$.pages[0].regions.list[0]", contains="table_workspace")
+
+
+def test_a_core_table_counts_as_an_outside_read():
+    """The no-save rule reads the declared actions, so a view names an action and never a list."""
+    assert outside_reads(_core_doc()).core is True
+    bare = _core_doc({"source": {"action": "crm.list_deals"}}, actions=[])
+    assert [e.path for e in validate_manifest(bare)] == ["$.views[0].source.action"]
+
+
+def test_a_view_of_an_object_keeps_its_answers():
+    """The check of BRAIN-8b-2 reads a core source only."""
+    view = {"source": {"action": "visits"}, "object": "visit", "columns": ["title"], "sort": "title"}
+    assert validate_manifest(_core_doc(view)) == []

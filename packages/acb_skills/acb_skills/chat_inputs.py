@@ -13,6 +13,11 @@ under the broker's dir lock and its quota, as ``package_artifacts`` writes.
 The file is mirrored to the blob store, as a chat upload is, and shown through
 ``write_artifact.announce_file``.
 
+**A chat that read a team chat** saves only where no other person reads
+(FILES-3c, ``team_chats.md`` §7.15.7 item 13). ``team_chat_write_refusal`` is the
+one rule, and it binds the save of a mail file too. Fence:
+``tests/unit/test_team_chats_files.py``.
+
 **Which folder.** The folder of a chat upload (``agent_paths.upload_dir_rel``,
 H-229). In a shared agent's tenant dir that is ``inputs/<thread slug>/``: no
 other chat can name the file, and the delete of the chat removes it. A
@@ -39,6 +44,13 @@ from typing import Any
 MAX_INPUT_BYTES = 25 * 1024 * 1024
 #: The most bytes of a saved file name. A file system allows 255.
 _MAX_NAME_BYTES = 180
+#: Why a chat that read a team chat saves nothing here. The words of the
+#: writers name ``outputs/``, and this save has one folder only.
+TEAM_CHAT_SAVE_REFUSED = (
+    "This chat used a team chat, and other people can read the folder that keeps the "
+    "files of this chat. So nothing was saved."
+)
+CHAT_SAVE_NOT_CHECKED = "This chat could not be checked, so nothing was saved. Try again."
 
 
 def save_attachment_on(org: object = None) -> bool:
@@ -131,10 +143,12 @@ async def save_chat_input(name: object, data: bytes) -> dict[str, Any]:
     from acb_skills import safe_open
     from acb_skills.agent_paths import is_blocked_rel, refused_write, upload_dir_rel
     from acb_skills.write_artifact import (
+        CHAT_NOT_CHECKED,
         _chat_dir_guard,
         announce_file,
         artifact_context,
         mirror_to_blob_store,
+        team_chat_write_refusal,
         workspace_agent_name,
     )
 
@@ -160,6 +174,10 @@ async def save_chat_input(name: object, data: bytes) -> dict[str, Any]:
     )
     if reason:
         return {"error": f"The file was refused: {reason}."}
+    held = await team_chat_write_refusal(rel, ctx)
+    if held:
+        return {"error": CHAT_SAVE_NOT_CHECKED if held == CHAT_NOT_CHECKED
+                else TEAM_CHAT_SAVE_REFUSED}
     try:
         async with _chat_dir_guard(root) as over_quota:
             if over_quota:

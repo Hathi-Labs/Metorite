@@ -96,6 +96,7 @@ import {
   type TaskMenuActions,
   type TaskMenuContext,
   taskMenuItems,
+  taskMenuKind,
   taskQuickActions,
 } from "../lib/taskMenu";
 import { CardInput } from "./CardInput";
@@ -899,6 +900,7 @@ export function TaskBoard({
             label: entry.label,
             icon: entry.icon ? themedIcon(entry.icon) : undefined,
             checked: entry.checked,
+            danger: taskMenuKind(entry.id) === "task.delete",
             onSelect: () => entry.run(menuActions, ctx),
           }
         : entry

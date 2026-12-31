@@ -222,7 +222,7 @@ One row for each workstream. State: 🟢 active, 🟡 gated or ⏸ after Phase 2
 | WS-CSY | **Connected systems in chat**: the chat knows what each connected MCP server holds, keeps it in reach beside mail, and reads it with no card (owner ask, 2026-11-15) | 🟢 active · M1 | `specs/chat_connected_systems.md` · `specs/agent_architecture.md` §12.2 WS-8c | Metorite: epic 3390 (AI Chat Interface), CSY-0 = task 3391, rung 0 = task 3399 (owner act), rung 1 demo = task 3396 · built: CSY-1, CSY-2, CSY-3 (scripted eval), CSY-5, CSY-6, CSY-7 (description), CSY-8, CSY-10 · CSY-4 (3403) built dark behind `MCP_MAIL_PRECEDENCE_ORGS`, an owner-only flag · next demo 3396 and CSY-9 (3409) · the owner said yes to D-CSY-2 on 2026-11-20, and D-CSY-4 is open |
 | WS-TOF | **Tools on the fly**: the chat saves, finds, repairs and shares chains of existing actions, and a tool failure becomes one task (D224, D225) | 🟢 active · M1 | `specs/agent_sandbox.md` §0b · `specs/tool_failure_log.md` (ACTIVE 2026-11-18) | Metorite: epic 3393 (AI Chat Interface), TOF-2a = task 3416, rung 2 demo = task 3417 · TOF-Q1 to TOF-Q4 answered 2026-11-18 · next TOF-2b to TOF-2e |
 | WS-SEM | **The semantic model**: one way for the chat to read any large data source, the CRM first, then a connection profiled at connect time (owner ask, 2026-11-17) | 🟢 active (accepted parts) · M2 | `specs/semantic_model.md` · `specs/crm_platform.md` §18.13 to §18.16 · `specs/chat_connected_systems.md` | Metorite: epic 3731 (CRM epic 3689) · CI rung 3 = task 4166 · rung 1 maps to CRM-Q34 (§10.3) · D-SEM answered by the owner (D226) · order (task 4964): first SEM-14 and SEM-15, which give the profiler its reader. SEM-VM runs before any D247 flag. Then the rows of §15.9 and §16.2 |
-| WS-ONT | **The company model (ontology)**: one model of each company, built with its members by role, that finds and forecasts risks and opportunities across functions (owner ask, 2026-12-05) | 🟢 active · not started | `specs/company_model.md` · base `specs/semantic_model.md`, `specs/knowledge_graph.md` §13, `specs/building_blocks.md` §10 | Metorite: project "Company Model (Ontology)", epic 5304, ONT-0 = task 5311, demos 5305 to 5310, slices 5311 to 5346 · D257 (owner confirmed 2026-12-06) · order: ONT-1a starts now, beside CI rung 2 (D276, 2026-12-28), in the place of CI rung 3 · D263 (2026-12-09): money measures, §3.9, FIN-1 to FIN-5 = tasks 5820 to 5824, demo 5825 · D281: rung 3 and 4 designs |
+| WS-ONT | **The company model (ontology)**: one model of each company, built with its members by role, that finds and forecasts risks and opportunities across functions (owner ask, 2026-12-05) | 🟢 active · ONT-1a built | `specs/company_model.md` · base `specs/semantic_model.md`, `specs/knowledge_graph.md` §13, `specs/building_blocks.md` §10 | Metorite: project "Company Model (Ontology)", epic 5304, ONT-0 = task 5311, demos 5305 to 5310, slices 5311 to 5346 · D257 (owner confirmed 2026-12-06) · order: ONT-1a starts now, beside CI rung 2 (D276, 2026-12-28), in the place of CI rung 3 · D263 (2026-12-09): money measures, §3.9, FIN-1 to FIN-5 = tasks 5820 to 5824, demo 5825 · D281: rung 3 and 4 designs |
 | WS-CT | **Contacts from mail**: the chat finds the people a member writes to by name, a People view in Email, then a Contacts app (owner ask, 2026-11-17) | 🟢 active · M1 | `specs/contacts.md` | Metorite: epic 3591 (My Email) · in build: CT-1 (3602) · next CT-2 (3607), then CT-3 (3608) and CT-4 (3609, rung 2 demo) · Q1 to Q3 wait for the owner |
 | WS-MIQ | **Mail intelligence**: find anything in a large mailbox, files included, and know each customer from the member's own mail (owner ask, 2026-12-08) | 🟢 active · rungs 1 and 2, the slices are in the spec §9 | `specs/mail_intelligence.md` · base `specs/email_app_master_plan.md` §13, `specs/knowledge_graph.md`, `specs/semantic_model.md` §15 | Metorite: epic 5650 (My Email), MIQ-0 = task 5651, demos 5652 and 5653, slices 5654 to 5665 · rung 1 first: 5643, 5644, 5648 · Q-MIQ-1 to Q-MIQ-4 wait for the owner |
 | WS-TKT | **Tickets and queues**: a support queue on the one task store, fed by chat, a shared mailbox, a workflow and a Studio app, with a round-robin rule over a team (owner ask, 2026-11-16) | 🟢 active · M2 | `specs/ticket_queues.md` · `specs/project_management_app.md` §9.1 | Metorite: epic 2202 (Projects/Tasks App), TKT-0 = task 3492, TKT-1 to TKT-14 = tasks 3518 to 3531, demos 3532 to 3535 |
@@ -5385,7 +5385,7 @@ The owner then answered four questions in chat.
 
 1. **Three or more related changes come on ONE card**, with a tick box for each change. One change is one card. Two changes are two cards that wait together, as a stack. **Amended by D173 (2026-11-03): the two cards show as ONE card with tabs, not as a stack.**
 2. **A status colour is one of the six hues** of `statusAccent.ts`. Any other colour, such as a hex code, maps to the nearest hue. A card shows a swatch, not the code.
-3. **The critical-chain buffer and the finish line are tasks**: a "Project buffer" task and a "Finish" milestone. No schema change. Project fields and a buffer chart may follow later, by a new decision.
+3. **The critical-chain buffer and the finish line are tasks**: a "Project buffer" task and a "Finish" milestone. ⚠️ *Amended by D285 (2026-12-29): the finish is a milestone, a task of the Epic type.* No schema change. Project fields and a buffer chart may follow later, by a new decision.
 4. **An eval for this work costs at most USD 0.50** unless the owner agrees to more.
 
 Fence: named per slice in `project_planning.md` §10. Advisory until each slice builds.
@@ -5985,6 +5985,8 @@ The owner accepted the recommendation of the plan audit session on 2026-11-08, i
 Fence: none new. Names in this record resolve under `tests/unit/test_doc_names_resolve.py`. The rules stay advisory until WM-5, SW-21 and WM-2 build their tests (R7).
 
 ⚠️ *Amended by D240 (2026-11-30): a Goal may hold measures, have a period and belong to a team. Point 2 still refuses a check-in record.*
+
+⚠️ *Points 2 and 3 amended by D285 (2026-12-29): a member sees Goal, Milestone and Task, and a milestone is for each project.*
 
 ### D200 — A small, low-risk screen change merges after the captures, and the owner reviews it afterwards (2026-11-08)
 
@@ -7661,6 +7663,29 @@ The owner asked for it in chat on 2026-12-29. Owning spec: `specs/proactive_agen
 4. **The quote comes first.** It waits for task 7089 and not for the company model. The RFQ and the purchase order wait for their app and for ONT-4d.
 
 **Fence.** Advisory until PW-4 builds `test_document_offers.py`. **Re-check this number at merge.**
+
+### D285 — People see one word for a group of tasks, Milestone, and never "epic". A name is enough, the date is optional, and Mira sets it up. It amends D199.2, D199.3 and D168.3 (DECIDED, owner, 2026-12-29)
+
+D285 (2026-12-29, owner, in chat and on task 7166). Owning spec: **`specs/project_management_app.md` §13.10**. Board: epic 7172.
+
+```text
+"I might want to group multiple tasks into one particular milestone or epic that needs to be executed on and met."
+"In my opinion, we can probably drop the terminology of epics and just call it milestones."
+"Yes, use only milestones, and update the mock first"
+```
+
+The owner approved the clickable mock with one word on 2026-12-29, on the task. It sets five rules.
+
+1. **The words.** A milestone is a result that needs several tasks, usually by a date. This amends D199.2: a member sees Goal, Milestone and Task. "Epic" stays in code, specs and agent text, as "Slice" does.
+2. **A milestone is the Epic-type task that exists.** Its date is the due date of that task. No new table, column or object exists. Existing epics become milestones, and keep their tasks, outcome and checks. One date for several milestones is not possible.
+3. **Milestones are for each project.** They no longer stay inside the Plan-driven preset (D199.3). The finish line of D168.3 is a milestone, and the project buffer stays a task.
+4. **A name is enough.** The date, the outcome, the tasks and the 0 to 7 checks are optional. No task needs a milestone, and capture never asks for one (D274). The server computes the state from the dates and the checks, and nobody sets it.
+5. **One door.** The app and Mira make a plan through one server call, all or nothing. Mira asks two questions at most and shows one card. One press makes it all, except when the plan gives a person new access. So the plan card is the consent for a project that exists, and the second confirm card goes there. A milestone may hold the tasks of a plan, and a phase still makes no parent task.
+
+**What does not change.** One task store (D52). A milestone sits inside no milestone (D195). One milestone serves one Goal (D199.6). Phase gates stay with LP-7 (D197). A typed "yes" never approves (D234). The assign rule of a project decides who may add a person (D-OP-18).
+
+Fence: `tests/unit/test_projects_plan_apply_r8.py` (new, EM-2) and `tests/unit/test_milestone_state_r8.py` (new, EM-6). Advisory until those slices build. **Re-check this number at merge.**
+
 ### D287 — Quotes and invoices move from Odoo to Metorite, one step at a time (DECIDED, owner, 2026-12-29)
 
 Asked and answered in chat on 2026-12-29. Task 7188. Plan: `research/odoo_sales_2026-12.md`. Owning specs: `specs/crm_complete.md` §16 and `specs/crm_connectors.md` §9.

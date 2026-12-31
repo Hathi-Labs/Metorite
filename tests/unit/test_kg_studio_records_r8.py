@@ -66,7 +66,7 @@ ALL_TARGETS = {"lead": "crm.lead", "contact": "crm.contact", "company": "crm.acc
 def _manifest(mid: str, *, customer: bool = True, read: bool = True,
               search_list: list[str] | None = None,
               connection: bool = False, every: bool = False,
-              quiet: bool = False) -> dict[str, Any]:
+              quiet: bool = False, rules: str = "") -> dict[str, Any]:
     fields: list[dict[str, Any]] = [{"key": "title", "type": "text"}]
     if customer:
         fields += [{"key": "customer", "type": "relation", "to": "crm.company"},
@@ -88,6 +88,8 @@ def _manifest(mid: str, *, customer: bool = True, read: bool = True,
     }
     if not quiet:  # BRAIN-6: a quiet app says nothing about search
         doc["shell"] = {"search": ["claim"] if search_list is None else search_list}
+    if rules:
+        doc["skill"] = {"description": "Claims.", "instructions": rules, "actions": ["claims"]}
     if connection:
         doc["connections"] = [f"mcp:tally-{base.TAG}"]
     return doc
@@ -528,6 +530,31 @@ def test_r8_a_slow_studio_form_loses_its_own_edges_only(
     rid, before, after, result = _run(world, go)
     assert before == after and result.failed == {"studio_relation"}
     assert _edges(world, world.a) == {(rid, "company", crm["one"])}
+
+def test_r8_a_related_record_carries_the_rules_of_its_app(
+        world, crm, monkeypatch) -> None:  # noqa: F811
+    """Task 6984. Mutation: drop ``rules=`` in ``open_records`` or ``_studio_opened`` -> red."""
+    from gateway.retrieval import sources
+
+    async def go() -> Any:
+        pid = await _app(world.a, OWEN, rules="Never tell a reason.")
+        rid = await base._write(world.a, OWEN, pid, "claim", {"title": "Claim"})
+
+        async def hits() -> list[Hit]:
+            token = bind_tenant(world.a)
+            try:
+                return await sources._studio_opened(
+                    base._user(world.a, OWEN), [f"studio_record:{rid}"])
+            finally:
+                release_tenant(token)
+
+        off = await hits()
+        monkeypatch.setattr(get_settings(), "studio_app_index_orgs", world.a)
+        return off, await hits()
+
+    [off], [on] = base._run(world, go)
+    assert "rules" not in off.as_dict() and on.as_dict()["rules"] == "Never tell a reason."
+
 
 def test_r8_the_flag_off_writes_no_edge_and_opens_no_record(
         world, crm, monkeypatch) -> None:  # noqa: F811
