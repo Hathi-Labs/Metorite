@@ -35,10 +35,12 @@ Run::
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
 import re
+import time
 import traceback
 from collections.abc import Callable
 from types import SimpleNamespace
@@ -593,11 +595,10 @@ async def test_a_failed_save_answers_502_and_writes_no_local_row(
         client.delete.assert_awaited_once_with("/me/messages/draft-1")
 
 
-async def test_a_save_with_files_never_runs_beside_another_save(
-        monkeypatch: pytest.MonkeyPatch) -> None:
-    """Task 7315. Two saves at one time could each add the same file. So a
-    save with files that gets no turn answers 504 and calls no provider."""
-    client = _client()
+def _file_save(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, Any]:
+    """An update with one file, on a Graph that refuses the file (502). So a
+    502 says that the save reached the provider."""
+    client = _client({"/attachments": _resp(500, {})})
     _route_patches(monkeypatch, _ReplyRows(_draft_row("draft-7"), ""),
                    _provider(client))
     monkeypatch.setattr(drafting, "SAVE_TURN_WAIT_S", 0.05)
@@ -606,15 +607,65 @@ async def test_a_save_with_files_never_runs_beside_another_save(
         draft_id=LOCAL_DRAFT_ID,
         attachments=[SendAttachment(filename="quote.pdf", mime_type=PDF,
                                     content_b64=base64.b64encode(SMALL).decode())])
+    return client, req
 
+
+async def _status(req: Any) -> int:
+    with pytest.raises(HTTPException) as caught:
+        await drafting.upsert_draft(req, user=_ME)
+    return caught.value.status_code
+
+
+async def test_a_send_during_a_slow_autosave_gets_no_new_error(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 7315. An autosave holds the save turn only. A save with files
+    goes on after the wait, as before."""
+    client, req = _file_save(monkeypatch)
     async with drafting._save_turn(LOCAL_DRAFT_ID):
-        with pytest.raises(HTTPException) as caught:
-            await drafting.upsert_draft(req, user=_ME)
+        assert await _status(req) == 502
+    client.post.assert_awaited()
 
-    assert caught.value.status_code == 504
-    assert caught.value.detail == drafting.SAVE_TOO_SLOW_DETAIL
+
+async def test_a_second_file_save_waits_for_the_first(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    client, req = _file_save(monkeypatch)
+    by = time.monotonic() + 5
+    first = drafting._file_turn(LOCAL_DRAFT_ID, by=by)
+    await first.__aenter__()
+    second = asyncio.create_task(_status(req))
+    await asyncio.sleep(0.2)
+    client.post.assert_not_awaited()
+    await first.__aexit__(None, None, None)
+    assert await second == 502
+    client.post.assert_awaited()
+
+
+async def test_a_second_file_save_never_runs_beside_the_first(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    client, req = _file_save(monkeypatch)
+    monkeypatch.setattr(drafting, "FILE_WRITE_ROOM_S", drafting.SAVE_MAX_S - 0.2)
+    async with drafting._file_turn(LOCAL_DRAFT_ID, by=time.monotonic() + 5):
+        assert await _status(req) == 504
     client.patch.assert_not_awaited()
     client.post.assert_not_awaited()
+
+
+async def test_a_stopped_file_save_frees_its_turn(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A save that fails, and one that is cancelled, leave no lock."""
+    _client_, req = _file_save(monkeypatch)
+    assert await _status(req) == 502
+
+    async def _hangs() -> None:
+        async with drafting._file_turn(LOCAL_DRAFT_ID, by=time.monotonic() + 5):
+            await asyncio.sleep(30)
+
+    task = asyncio.create_task(_hangs())
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await _status(req) == 502
 
 
 async def test_the_signed_send_adds_no_file(
