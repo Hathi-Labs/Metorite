@@ -392,6 +392,49 @@ async def test_r8_two_first_downloads_give_one_time(pq, app_engine, monkeypatch)
     assert len(times) == 2, "a download of an issued quote needs no write"
 
 
+async def test_r8_a_locked_crm_holds_no_slot_of_the_renderer(
+        pq, app_engine, monkeypatch) -> None:
+    """A write in one CRM holds ``crm_settings``, as a reset does. The other companies share
+    the one slot, and they still download. Mutation: the first session of the route reads
+    the mode with a lock."""
+    monkeypatch.setattr(pdf_render, "MAX_CONCURRENT_RENDERS", 1)
+    made = {}
+    for org in (pq.org_a, pq.org_b):
+        made[org] = await _quote(pq, org, _make(pq, org, "crm_deals"),
+                                 _item(await _product(pq, org)))
+    laid_out, real = asyncio.Event(), pdf_render._run_child
+    _run(pq, "INSERT INTO crm_settings (organization_id, mode) VALUES (CAST(:o AS uuid), "
+             "'native') ON CONFLICT (organization_id) DO NOTHING", o=pq.org_a)
+
+    async def child(*args: Any) -> bytes:
+        out = await real(*args)
+        laid_out.set()
+        return out
+
+    monkeypatch.setattr(pdf_render, "_run_child", child)
+
+    def path(org: str) -> tuple[str, str, Any]:
+        return "POST", f"/crm/quotes/{made[org]['id']}/pdf", _seen(made[org])
+
+    with pq.admin_engine.begin() as reset:
+        assert reset.execute(sa_text(
+            "SELECT 1 FROM crm_settings WHERE organization_id = CAST(:o AS uuid) FOR UPDATE"),
+            {"o": pq.org_a}).scalar() == 1
+        late = asyncio.create_task(_call(pq, _member(pq.org_a), *path(pq.org_a)))
+        await asyncio.wait_for(laid_out.wait(), 20)
+        for _ in range(100):
+            if waits := _run(pq, "SELECT count(*) FROM pg_stat_activity WHERE "
+                                 "wait_event_type = 'Lock' AND datname = current_database()"
+                                 )[0][0]:
+                break
+            await asyncio.sleep(0.1)
+        assert waits, "the last step reads the mode under the lock"
+        assert not pdf_render._orgs_rendering and not pdf_render._slot_semaphore().locked()
+        assert not late.done()
+    assert (await late).status_code == 200
+    assert (await _call(pq, _member(pq.org_b), *path(pq.org_b))).status_code == 200
+
+
 async def test_r8_a_download_names_the_version_that_the_page_shows(
         pq, app_engine, monkeypatch) -> None:
     """Mutation: the check of ``updated_at`` after the layout only."""

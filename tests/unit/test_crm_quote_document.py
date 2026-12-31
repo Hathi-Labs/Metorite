@@ -3,7 +3,7 @@
 Spec: ``project-docs/specs/crm_complete.md`` §16 10g. Code: ``quote_document.py`` and the
 format ``quote`` of ``gateway/pdf_render.py``. The route is ``test_crm_quote_pdf_r8.py``.
 
-What this proves: each page says DRAFT and has the head of the table and its number, no
+What this proves: each page says DRAFT and has its number, each page with lines has their head, no
 text meets another one or leaves the page, the letters of Devanagari, Tamil and Arabic
 join, no markup of a member works, and the format ``record`` draws as before.
 """
@@ -13,6 +13,8 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from collections import Counter
+from pathlib import Path
 from typing import Any
 
 import pymupdf
@@ -26,6 +28,7 @@ HINDI = "क्षत्रिय प्रिंटर की स्थाप�
 TAMIL = "அச்சுப்பொறி நிறுவல்"
 ARABIC = "تركيب الطابعة"
 SCRIPTS = {"hindi": HINDI, "tamil": TAMIL, "arabic": ARABIC}
+_MONEY = Path(__file__).resolve().parents[1] / "fixtures" / "crm_quote_money_cases.json"
 BLANK = dict.fromkeys(("name", "address", "state_code", "pin", "gstin"), "")
 
 
@@ -104,14 +107,26 @@ def test_a_page_has_each_part_of_a_quote() -> None:
     _is_clean(doc)
 
 
-@pytest.mark.parametrize(("amount", "currency", "said"), [
-    ("0.01", "INR", "0.01"), ("999.00", "INR", "999.00"), ("1000.00", "INR", "1,000.00"),
-    ("99999999999.90", "INR", "99,99,99,99,999.90"), ("100000.5", "INR", "1,00,000.5"),
-    ("1234567.89", "USD", "1,234,567.89"), ("2.335", "INR", "2.335"), ("12", "AED", "12"),
+@pytest.mark.parametrize(("amount", "said"), [
+    ("0.01", "0.01"), ("999.00", "999.00"), ("1000.00", "1,000.00"),
+    ("99999999999.90", "99,99,99,99,999.90"), ("100000.5", "1,00,000.5"),
+    ("2.335", "2.335"), ("12", "12"),
 ])
-def test_the_commas_change_no_digit(amount: str, currency: str, said: str) -> None:
-    assert quote_document._grouped(amount, currency) == said
+def test_the_commas_change_no_digit(amount: str, said: str) -> None:
+    assert quote_document._grouped(amount) == said
     assert said.replace(",", "") == amount
+
+
+def test_an_amount_has_the_figures_of_the_screen() -> None:
+    """``lib/quoteMoney.test.ts`` reads the same file. Mutation: groups of three."""
+    held = json.loads(_MONEY.read_text(encoding="utf-8"))
+    for currency in held["currencies"]:
+        for amount, figures in held["cases"]:
+            layout = quote_document.quote_layout(
+                _quote(_item(price=amount, amount=amount), currency=currency, subtotal=amount),
+                _details(), None)
+            line = layout["lines"][0]
+            assert [line["price"], line["amount"], layout["totals"][0]["value"]] == [figures] * 3
 
 
 def test_a_discount_keeps_its_digits() -> None:
@@ -186,6 +201,17 @@ def test_a_hundred_of_the_longest_lines_fit_and_nothing_meets(text: str) -> None
         one = pymupdf.open()
         one.insert_pdf(doc, from_page=page.number, to_page=page.number)
         _is_clean(one)
+
+
+@pytest.mark.parametrize("before", [12, 16, 19])
+def test_a_text_over_a_page_break_loses_no_word(before: int) -> None:
+    """Mutation: ``at + len(part) + 1`` in ``_QuoteCanvas._written``, which drops a line at
+    each break."""
+    words = [f"w{n:04}" for n in range(660)]
+    doc = _pdf(_quote(*[_item() for _ in range(before)], _note(" ".join(words))))
+    found = Counter(w for page in doc for _, w in _words(page) if w[0] == "w" and w[1:].isdigit())
+    assert sum(any(w in p.get_text() for w in words) for p in doc) >= 2, "it breaks"
+    assert found == Counter(words)
 
 
 def test_a_quote_of_too_many_pages_is_a_refusal() -> None:

@@ -686,8 +686,9 @@ async def create_quote(
                 f"WHERE {_MINE} AND deal_id = CAST(:deal AS uuid)"), args)).first()
             if n.n >= MAX_ALL_QUOTES:
                 raise _refused(409, "too_many_quotes",
-                               f"A deal has at most {MAX_ALL_QUOTES} quotes, and this one has "
-                               "them all.")
+                               f"A deal has at most {MAX_ALL_QUOTES} quotes. Delete a draft "
+                               "to make a new one." if n.drafts else
+                               f"This deal has reached the limit of {MAX_ALL_QUOTES} quotes.")
             if n.drafts >= MAX_QUOTES:
                 raise _refused(409, "too_many_quotes",
                                f"A deal has at most {MAX_QUOTES} quotes that nobody downloaded. "
@@ -808,7 +809,9 @@ async def quote_pdf(
     try:
         async with pdf_render.render_turn(member=actor(user), org=_org()) as lay_out:
             async with _tenant_session() as db:
-                await assert_writable(db, current_tenant(), CRM_QUOTES)
+                # ⚠️ All companies share the renderer. So this session waits for no lock,
+                # and a long write in one CRM never holds a slot.
+                await assert_writable(db, current_tenant(), CRM_QUOTES, lock=False)
                 row = await _open(db, quote_id)
                 if row.updated_at != body.updated_at:
                     raise _refused(409, "quote_changed", UNSEEN_TEXT)

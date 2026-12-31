@@ -1235,12 +1235,45 @@ describe("a download", () => {
   });
 });
 
+/** Mutation: a late answer of an older download that draws or moves the focus. */
+it.each([
+  ["file", { status: 200, body: "%PDF" }, ""],
+  ["refusal", { status: 503, body: { detail: { code: "pdf_failed", message: "The renderer is busy.", field: null } } }, "Version 1: The renderer is busy."],
+])("a late %s of version 1 leaves the focus in version 2, and the list has the reason", async (what, answer, words) => {
+  await openQuote();
+  const two = quote({ id: "q2", version: 2 });
+  list = [quote(), two];
+  let go = () => {};
+  held = new Promise((r) => (go = r));
+  script.push(answer);
+  await press("Download");
+  held = null;
+  await press("All quotes");
+  await settle();
+  script.push({ status: 200, body: two }, { status: 200, body: quote({ issued_at: WHEN }) });
+  await act(async () => row("q2").press());
+  await settle();
+  const qty = field("Quantity of Kite printer, in NOS");
+  await act(async () => qty.focus());
+  go();
+  await settle();
+  expect([focusOn() === qty, text().includes("Quote, version 2"), files.length]).toEqual([true, true, what === "file" ? 1 : 0]);
+  await press("All quotes");
+  await settle();
+  const said = miniDocument.querySelectorAll('[role="status"]').map((e) => e.textContent).join("|");
+  if (words) expect(said).toContain(words);
+  else expect(said).not.toContain("Version 1");
+});
+
 /** Mutation: a Delete on a downloaded row. */
 it("the list marks a downloaded quote, and offers no Delete for it", async () => {
   list = [quote({ issued_at: WHEN }), quote({ id: "q2", version: 2 })];
   await draw();
   expect([row("q1").textContent.includes("Downloaded"), row("q2").textContent.includes("Downloaded")]).toEqual([true, false]);
   expect([button("Delete version 1"), button("Delete version 2")].map(Boolean)).toEqual([false, true]);
+  // A hidden button keeps the place of Delete, so the sums stand in one line.
+  const place = miniDocument.querySelector("[data-quote-no-delete]")!;
+  expect([place.getAttribute("aria-hidden"), place.hasAttribute("disabled"), /\binvisible\b/.test(place.getAttribute("class")!)]).toEqual(["true", true, true]);
 });
 
 /** Mutations: a row that goes away with no words; a move of the focus. */

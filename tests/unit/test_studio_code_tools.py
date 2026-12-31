@@ -512,7 +512,7 @@ def test_the_pack_rules_carry_the_kit_the_libraries_the_design_bar_and_the_loop(
     # ART-5: a record shows a picture through a select option. No field holds a graphic name.
     assert "add NO field for it" in tp._STUDIO_ART_RULES
     libs = _vendor_specs()
-    assert len(libs) == 14 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
+    assert len(libs) == 17 and "three" in libs and "recharts" in libs and "xlsx" not in libs, libs
     # STU-MAPS (dark): the two map imports are in ``_STUDIO_MAP_RULES``, only for an org on MAPS_ORGS.
     assert [lib for lib in libs if lib not in rules] == ["maplibre-gl", "@cc/ui/maps"]
     assert len(tp._STUDIO_CODE_FIRST_RULES.split()) <= 1600, "the rules keep to 1600 words (1320 before the round 5 rules of tasks 6607, 6658 and 6681: list pages, forms, who may act, StudioBlockState and Badge, the write answer, totals, record actions and the history answer; 1300 before STU-PLAN-CARD added the NAME rule; 900, the STU-CF-R3 build flow, and the kit, money, now-and-me and save rules of rounds 3 and 4)"

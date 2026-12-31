@@ -42,12 +42,12 @@ def _day(raw: str | None) -> str:
     return f"{day.day} {_MONTHS[day.month - 1]} {day.year}"
 
 
-def _grouped(amount: str, currency: str) -> str:
-    """A decimal text with commas: ``12,34,567.50`` in rupees, else ``1,234,567.50``."""
+def _grouped(amount: str) -> str:
+    """A decimal text with commas: ``12,34,567.50``. Each currency gets the groups of
+    ``en-IN``, as ``money`` of the screen does. Fence: ``crm_quote_money_cases.json``."""
     whole, dot, rest = amount.partition(".")
-    size = 2 if currency == "INR" else 3
     head, tail = whole[:-3], whole[-3:]
-    parts = [head[max(0, end - size):end] for end in range(len(head), 0, -size)]
+    parts = [head[max(0, end - 2):end] for end in range(len(head), 0, -2)]
     return ",".join([*reversed(parts), tail]) + dot + rest
 
 
@@ -108,9 +108,9 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
         number += 1
         lines.append({
             "kind": "item", "no": str(number), "name": x["name"] or "",
-            "hsn_sac": x["hsn_sac"] or "", "qty": _grouped(x["qty"], currency),
-            "unit": x["unit"] or "", "price": _grouped(x["price"], currency),
-            "discount": _percent(x["discount_bp"]), "amount": _grouped(x["amount"], currency)})
+            "hsn_sac": x["hsn_sac"] or "", "qty": _grouped(x["qty"]),
+            "unit": x["unit"] or "", "price": _grouped(x["price"]),
+            "discount": _percent(x["discount_bp"]), "amount": _grouped(x["amount"])})
     parties = (_party("Invoice address", quote["bill_to"]),
                _party("Delivery address", quote["ship_to"]))
     facts = (("Date", _day(quote["quote_date"])), ("Valid until", _day(quote["valid_until"])),
@@ -127,7 +127,7 @@ def quote_layout(quote: Mapping[str, Any], details: Mapping[str, Any],
                   "amount": f"Amount ({currency})"},
         "lines": lines,
         "totals": [{"label": f"Subtotal ({currency})",
-                    "value": _grouped(quote["subtotal"], currency)},
+                    "value": _grouped(quote["subtotal"])},
                    {"label": TAX_LINE, "value": ""}],
         "blocks": _blocks(details),
     }

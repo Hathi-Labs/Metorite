@@ -1396,6 +1396,21 @@ def test_the_template_tables_are_tenant_scoped(table: str) -> None:
     assert f"ALTER TABLE {table} FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_plan_apply_table_is_tenant_scoped() -> None:
+    """WS-39 EM-2 (``project_management_app.md`` §13.10.5). A row names a
+    member, the key of the call and each task that the call made or moved.
+    The table may not be exempt, and the committed policy phase must carry it
+    (R5)."""
+    gen = _generator()
+    assert "pm_plan_applies" in gen.discover_tables()
+    assert "pm_plan_applies" not in gen.EXEMPT
+    assert "pm_plan_applies" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE pm_plan_applies FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_epic_contract_table_is_tenant_scoped() -> None:
     """SP-8a (``project_management_app.md`` §13.3). The contract of an epic
     holds the outcome and the checks of one org's work. The table may not be

@@ -1028,7 +1028,13 @@ async def test_r8_a_quote_has_its_bounds(qs, app_engine, monkeypatch) -> None:
     monkeypatch.setattr(quotes, "MAX_QUOTES", 50)
     monkeypatch.setattr(quotes, "MAX_ALL_QUOTES", 3)
     said = await _no(qs, member, "POST", path, _new(), 409, "too_many_quotes")
-    assert "at most 3 quotes" in said["message"]
+    assert said["message"] == "A deal has at most 3 quotes. Delete a draft to make a new one."
+    # With no draft left, a delete is no way out, so the words name the limit only.
+    for x in (await _ok(qs, member, "GET", path))["quotes"]:
+        if not x["issued_at"]:
+            _issue(qs, x["id"])
+    said = await _no(qs, member, "POST", path, _new(), 409, "too_many_quotes")
+    assert said["message"] == "This deal has reached the limit of 3 quotes."
     for bad in ("no-id", str(uuid.uuid4())):
         await _no(qs, member, "GET", f"/crm/quotes/{bad}", None, 404, "quote_not_found")
         assert (await _call(qs, member, "GET", f"/crm/deals/{bad}/quotes")).status_code == 404

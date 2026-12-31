@@ -205,11 +205,10 @@ def _hits(text: str, strict: bool = False) -> Iterator[tuple[int, str]]:
     """Each hidden character of *text*, in order, as (1-based position, char).
     With *strict*, a joiner next to an ASCII character is hidden too, but
     for a word-end joiner after a virama (:func:`_virama_end`)."""
-    first = _CANDIDATE.search(text)
-    if first is None:
-        return
-    for i in range(first.start(), len(text)):
-        ch = text[i]
+    # Each other character is printable ASCII or a legal control, so it is never
+    # hidden. A walk of each character took seconds for 5 MiB (STU-CAP-1).
+    for found in _CANDIDATE.finditer(text):
+        i, ch = found.start(), found.group()
         if ch in _SELECTORS:
             if not _selector_legal(text, i):
                 yield i + 1, ch

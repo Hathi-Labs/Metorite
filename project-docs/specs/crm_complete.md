@@ -1273,9 +1273,9 @@ A printed or sent version never gives its number again. A new quote takes the hi
 #### 10g-3, as built
 **The interaction.** A member opens a priced, saved quote on a deal and presses "Download". The member gets an A4 PDF marked DRAFT. The quote then shows as text, with the day of the download.
 - **Where.** `POST /crm/quotes/{id}/pdf` in `quotes.py`. `quote_document.py` makes the layout from the stored quote and the company details. The format `quote` of `gateway/pdf_render.py` draws it in the child process. The renderer computes no money: each amount is a text of `quote_money.py`. The format `record` draws as before.
-- **The page.** The logo, the company, the two addresses, the dates, the lines, the subtotal, the terms, the bank details and the page number. Each page has the DRAFT mark and the head of the table. The tax line says "Tax as applicable", with no sum. No code reads the tax rate of a product.
+- **The page.** The logo, the company, the two addresses, the dates, the lines, the subtotal, the terms, the bank details and the page number. Each page has the DRAFT mark. Each page with lines has the head of the table. An amount has the comma groups of the screen, in each currency. The tax line says "Tax as applicable", with no sum. No code reads the tax rate of a product.
 - **A member freezes only what they saw.** The request names the `updated_at` that the page shows. When the quote changed since then, the answer is 409 `quote_changed`. No file goes out and nothing is frozen. The screen offers "Load the new version".
-- **One order.** The route reads the quote and lays the page out, with no lock and no connection. Then it locks the deal and the quote, and compares `updated_at` again. It sets `issued_at`, commits, and then sends the first byte.
+- **One order.** The route reads the quote and lays the page out, with no lock and no connection. Then it locks the deal and the quote, and compares `updated_at` again. Only this last step waits for a lock, so a long write in one CRM holds no slot of the renderer. It sets `issued_at`, commits, and then sends the first byte.
 - **A write during the layout.** A save gives 409 `quote_changed`, and a delete or the bin gives 404. The page is dropped. When another download issued the same content meanwhile, the page goes out. A failure sets nothing. A download of an issued quote writes nothing.
 - **A downloaded quote does not change.** A save and a delete are 409 `quote_issued`, also when they waited for the last step of the download. The screen shows the quote as text. The list says "Downloaded" and offers no Delete.
 - **The two caps.** A deal has at most 50 quotes that nobody downloaded, and at most 200 quotes.
@@ -1287,6 +1287,8 @@ A printed or sent version never gives its number again. A new quote takes the hi
   - A second download prints the same lines. When the company details or the logo changed after the first one, the head and the terms change too.
   - Bold text in the three scripts is not bold. A copy of that text out of the PDF can give other characters, but the page looks right.
   - A quote of more than 300 pages is 413.
+  - When the read of the logo fails, the page has no logo, and the version is still frozen. The next download has the logo.
+  - A quote with many scripts uses up to about 490 MB of memory for some seconds.
   - The SKU and the signatory are not on the page.
 - **Fences:** `test_crm_quote_pdf_r8.py` (R8), `test_crm_quote_document.py`, `test_crm_quotes_r8.py`, `test_pdf_render.py`, `lib/quoteStore.test.ts` and `components/recordQuotes.live.test.tsx`.
 

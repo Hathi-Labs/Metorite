@@ -796,6 +796,54 @@ describe("a download", () => {
     expect(saved).toHaveLength(1);
   });
 
+  /** Mutations: `told` cleared by an open or a close before the member sees it; words that never go. */
+  it("keeps its reason until the member is back at the list, through a quote that opens meanwhile", async () => {
+    const words = `Version 1: ${DOWNLOAD_GONE}`;
+    for (const when of ["open", "opening"] as const) {
+      const store = await opened();
+      let go = () => {};
+      hold = new Promise((r) => (go = r));
+      script.push(refusal(404, "quote_not_found", "No."), json(200, quote({ id: "q2", version: 2 })));
+      const late = store.download();
+      store.close();
+      let show = () => {};
+      hold = when === "opening" ? new Promise((r) => (show = r)) : undefined;
+      const next = store.open("q2");
+      if (when === "open") await next;
+      go();
+      await late;
+      show();
+      hold = undefined;
+      await next;
+      expect([when, store.get().openId, store.get().told]).toEqual([when, "q2", words]);
+      expect(store.get().download.words).toBe("");
+      store.close();
+      expect(store.get().told).toBe(words);
+      // The member saw it, so the next open clears it.
+      script.push(json(200, quote({ id: "q2", version: 2 })));
+      await store.open("q2");
+      store.close();
+      expect(store.get().told).toBe("");
+    }
+  });
+
+  it("of a form that closed changes nothing in the quote that is open now, when its file comes late", async () => {
+    const store = await opened();
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    script.push(pdf());
+    const late = store.download();
+    store.close();
+    hold = undefined;
+    script.push(json(200, quote({ id: "q2", version: 2 })), json(200, quote({ issued_at: WHEN })));
+    await store.open("q2");
+    const before = store.get();
+    go();
+    await late;
+    expect(saved).toHaveLength(1);
+    expect(store.get()).toBe(before);
+  });
+
   it("of somebody else stops the save, and keeps the typed words", async () => {
     const store = await opened();
     store.setLine(keys(store)[0], { qty: "7" });

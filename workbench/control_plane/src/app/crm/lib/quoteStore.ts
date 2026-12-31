@@ -113,7 +113,7 @@ export type QuoteFormState = {
   download: { running: boolean; words: string; mend: "details" | "load" | null };
   /** It goes up as the member loads that version, so the title takes the focus. */
   loads: number;
-  /** Words for the list about a quote that is not open. */
+  /** Words for the list about a quote that is not open. They stay until the member saw the list with them. */
   told: string;
 };
 
@@ -350,10 +350,22 @@ export function createQuoteStore(dealId: string): QuoteStore {
   let form = 0;
   /** What went out with no clear answer. The gateway may hold any of these. */
   let unanswered: QuoteDraft[] = [];
+  /** `told` came while a quote was open or on its way, so the member did not see it yet. */
+  let unseen = false;
   const listeners = new Set<() => void>();
   const set = (patch: Partial<QuoteFormState>) => {
     state = { ...state, ...patch };
     for (const listener of listeners) listener();
+  };
+
+  /** The part of `told` that a fresh state keeps. */
+  const keep = () => (unseen ? { told: state.told } : {});
+  /** Add *words* to `told`. Older words that nobody saw stay in front. */
+  const withWords = (words: string) => (unseen && state.told ? `${state.told} ${words}` : words);
+  const tell = (words: string) => {
+    const told = withWords(words);
+    unseen = state.openId !== null || state.opening !== null || state.making === "running";
+    set({ told });
   };
 
   const show = (quote: Quote) => {
@@ -362,7 +374,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
     // A press with no clear answer stays, so the list still offers "Try again".
     const waits = press === null ? {} : { making: state.making, makingText: state.makingText };
     const ready = state.ready?.id === quote.id ? null : state.ready;
-    set({ ...FIRST, ...waits, loads: state.loads, ready, openId: quote.id, saved: quote, draft: draftOf(quote) });
+    set({ ...FIRST, ...waits, ...keep(), loads: state.loads, ready, openId: quote.id, saved: quote, draft: draftOf(quote) });
   };
 
   const send = async (gate: Gate = () => "open") => {
@@ -548,7 +560,8 @@ export function createQuoteStore(dealId: string): QuoteStore {
     // A file came, or its answer got lost: the quote can be downloaded now. Read it again.
     const now = saved.issued_at !== null || (error !== null && isClear(error)) ? null : await api.readQuote(saved.id).catch(() => null);
     if (saved.issued_at === null || error !== null) changed();
-    if (form !== at) return words ? set({ told: `Version ${saved.version}: ${words}` }) : undefined;
+    // The member is somewhere else now. A file that came needs no words, and nothing moves the focus.
+    if (form !== at) return words ? tell(`Version ${saved.version}: ${words}`) : undefined;
     const issued = now?.issued_at ? now : error === null && saved.issued_at === null ? { ...saved, issued_at: new Date().toISOString() } : null;
     if (issued) show(issued);
     const code = error instanceof CrmError ? error.code : undefined;
@@ -596,9 +609,11 @@ export function createQuoteStore(dealId: string): QuoteStore {
       if (state.opening === id) return;
       const at = ++form;
       // An editor that failed to load reads again in its place. The list stays until the answer.
-      set({ ...FIRST, making: state.making, makingText: state.makingText, ready: state.ready, opening: id, openId: state.openId });
-      const wait = (version: number | null, failed: string | null, form: boolean) =>
+      set({ ...FIRST, ...keep(), making: state.making, makingText: state.makingText, ready: state.ready, opening: id, openId: state.openId });
+      const wait = (version: number | null, failed: string | null, form: boolean) => {
+        unseen = false;
         set({ opening: null, ready: { id, version, made: state.ready?.id === id && state.ready.made, form, failed } });
+      };
       try {
         const quote = await api.readQuote(id);
         if (form !== at) return;
@@ -613,7 +628,9 @@ export function createQuoteStore(dealId: string): QuoteStore {
         if (gate() === "open") set({ opening: null, openId: id, openFailed: words, ready });
         else if (gone) {
           const known = version ?? (state.ready?.id === id ? state.ready.version : null);
-          set({ opening: null, ready, told: api.goneText(known) });
+          const told = withWords(api.goneText(known));
+          unseen = false;
+          set({ opening: null, ready, told });
           changed();
         }
         else wait(null, words, false);
@@ -623,7 +640,9 @@ export function createQuoteStore(dealId: string): QuoteStore {
       form++;
       closed = state.openId;
       unanswered = [];
-      set({ ...FIRST, making: state.making, makingText: state.makingText, ready: state.ready });
+      set({ ...FIRST, ...keep(), making: state.making, makingText: state.makingText, ready: state.ready });
+      // The list is back on the screen, with the words in it.
+      unseen = false;
       changed();
     },
     takeBack: () => {

@@ -233,7 +233,10 @@ export function RecordQuotesView({
                 <span className="block text-[11px] text-muted-foreground">{opening === row.id ? "Opening…" : rowLine(row)}</span>
               </Button>
               {/* A downloaded quote stays, so its number never names another one. */}
-              {row.issued_at ? null : (
+              {row.issued_at ? (
+                // The place of Delete, so the sums of all rows stand in one line.
+                <Button variant="ghost" size="icon-xs" icon="Trash2" className="invisible" data-quote-no-delete="" aria-hidden tabIndex={-1} disabled />
+              ) : (
                 <Button
                   variant="ghost"
                   size="icon-xs"

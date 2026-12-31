@@ -3249,6 +3249,7 @@ async def assert_writable(
     db: Any, organization_id: str | None, entity: Any,
     fields: dict[str, Any] | None = None, *,
     row: Any = None, record_id: str | None = None, creating: bool = False,
+    lock: bool = True,
 ) -> None:
     """Refuse a native write to data that a provider owns (CRM-Z6, Mirror mode).
 
@@ -3273,6 +3274,8 @@ async def assert_writable(
 
     It reads the mode ``FOR SHARE`` (CRM-Z10b), so the write that follows
     holds the mode until it commits, and the switch to Native waits for it.
+    ⚠️ ``lock=False`` is for a session that writes nothing. The session that writes
+    calls it again with the lock (``quotes.quote_pdf`` and ``quotes._issue``).
     """
     table = getattr(entity, "table", entity)
     guarded = (
@@ -3282,7 +3285,7 @@ async def assert_writable(
         or table in MIRROR_NATIVE_ONLY
         or table == CRM_QUOTES
     )
-    if not guarded or not await is_mirror_mode(db, organization_id, lock=True):
+    if not guarded or not await is_mirror_mode(db, organization_id, lock=lock):
         return
     if table == CRM_QUOTES:
         raise _conflict(
