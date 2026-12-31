@@ -1599,7 +1599,7 @@ phone. The word acts in the company that sent the nudge, and nowhere else.
 
 | Word | What it does |
 |---|---|
-| LATER | Each item that the message shows moves to later today in My Day, as the act "Later today" does. It comes back after 3 hours, or at the end of the day when that is sooner |
+| LATER | Each open item that the message shows moves to later today in My Day, as the act "Later today" does. It comes back after 3 hours, or at the end of the day when that is sooner |
 | FEWER | It stores `feedback = not_here` on the message. It hides no item, and it is no "Not useful" of My Day. The count of §10.3 is RE-6 |
 
 **One more message** *(owner, 2026-12-30)*. After a LATER, Reach sends the items one
@@ -1618,7 +1618,8 @@ more time on the same day, at the time that the items come back.
 
 **A brief and a message that the member asked for** change nothing, and the answer
 points to My Day. A brief names more items than it shows, so LATER would hide items
-that the member did not see.
+that the member did not see. An item that the member dismissed, or moved further
+away, stays where it is. With no open item left, the answer points to My Day too.
 
 **A template message** shows one item and a count, so LATER moves that one item. With
 the details hidden it shows only the count, so LATER moves all of them.
@@ -1629,6 +1630,9 @@ the details hidden it shows only the count, so LATER moves all of them.
 | LATER, no more message | OK. It is back in My Day at 09:00 on Friday. I do not send it here again. |
 | FEWER | Noted. You want fewer messages like this one here. |
 | A brief, a request, or LATER on a message of before migration 911 | Open My Day to move or change these items: the address |
+
+The first answer needs the yes of the member for that phone. After a STOP, the items
+still move, and the second answer goes.
 
 **Once.** The act comes first, and then the record of the message with its answer. So
 a fault makes the sender try again, and a repeat of one message acts once.

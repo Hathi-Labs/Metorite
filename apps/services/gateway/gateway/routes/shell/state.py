@@ -1214,8 +1214,22 @@ async def snooze_day(user: UserContext) -> Day:
         return Day(day.tz, day.start_hour, day.end_hour, await _working_days(db, user))
 
 
-async def write_state(user: UserContext, items: list[StateItem], now: datetime) -> int:
-    """Write each item for the session's member, in one transaction."""
+def _closed_past(old: dict[str, Any] | None, new: dict[str, Any], now: datetime) -> bool:
+    """True when the member already dismissed this card, or snoozed it for longer
+    than *new* does."""
+    if old is None or not held(old, str(new["fingerprint"]), now):
+        return False
+    if old.get("state") != "snoozed" or old.get("snooze_on_change"):
+        return True
+    until, wanted = _instant(old.get("snoozed_until")), _instant(new["snoozed_until"])
+    return until is not None and wanted is not None and until > wanted
+
+
+async def write_state(user: UserContext, items: list[StateItem], now: datetime, *,
+                      only_open: bool = False) -> int:
+    """Write each item for the session's member, in one transaction. *only_open*
+    leaves a card that the member closed since (:func:`_closed_past`). A reply on
+    WhatsApp needs it, because the message still shows that card (WN-4 part B)."""
     from sqlalchemy import text
 
     member = user.email or ""
@@ -1237,7 +1251,7 @@ async def write_state(user: UserContext, items: list[StateItem], now: datetime) 
         final: dict[str, dict[str, Any]] = {}
         for item in items:
             new = next_row(rows.get(item.signal_id), item, now, day)
-            if new is None:
+            if new is None or (only_open and _closed_past(rows.get(item.signal_id), new, now)):
                 continue
             rows[item.signal_id] = final[item.signal_id] = new
             written += 1

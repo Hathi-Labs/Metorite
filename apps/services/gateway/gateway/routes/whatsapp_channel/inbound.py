@@ -672,7 +672,7 @@ async def _handle_nudge_reply(links: list[Any], wa_id: str, msg: Any,
                               mtype: str) -> Reply | None:
     """Do what a LATER or a FEWER says about the nudge that it quotes, or answer
     :data:`NOT_HANDLED`. The company is the one that sent the nudge, also when it is
-    not the current link of the phone. None is a message that Meta sent again."""
+    not the current link of the phone. None is a message that got its answer."""
     word = replies.word_of(msg.body_text) if mtype == "text" else None
     quoted = str(msg.quoted_wa_message_id or "").strip()
     wamid = str(msg.wa_message_id or "").strip()
@@ -686,8 +686,10 @@ async def _handle_nudge_reply(links: list[Any], wa_id: str, msg: Any,
         token = bind_tenant(org)
         try:
             if await bot_run.is_known(org, wamid):
-                return None
-            said = await replies.act(org, email, word, quoted)
+                # Meta sent the batch again. The answer goes only when the first
+                # try did not send it (``_consent_due``), as for a STOP.
+                return handled_reply(wa_id, wamid)
+            said = await replies.act(org, email, wa_id, word, quoted)
             if said is None:
                 continue
             # After the act, so a fault makes Meta send the message again. The row
@@ -697,7 +699,11 @@ async def _handle_nudge_reply(links: list[Any], wa_id: str, msg: Any,
                 state="replied", session_id=None, context_wamid=quoted)
         finally:
             release_tenant(token)
-        return Reply(wa_id, said, word, wamid) if new is not None else None
+        if new is None:
+            return handled_reply(wa_id, wamid)
+        reply = Reply(wa_id, said, word, wamid)
+        remember_reply(wa_id, wamid, reply)
+        return reply
     return NOT_HANDLED
 
 

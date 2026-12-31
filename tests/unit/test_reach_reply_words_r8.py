@@ -355,16 +355,109 @@ async def test_a_pause_and_a_closed_window_hold_the_one_more_message(
         assert line.got() == [] and _rows(w, line.member)[0].remind_at is not None
 
 
+async def test_later_leaves_an_item_that_the_member_closed(w: Any) -> None:
+    async with _live(w):
+        line = await Line(w, "company").open()
+        quoted = await line.nudge(_card(1), _card(2), _card(3))
+        fp = {n: state.state_fp(f"approvals:{n}", {}) for n in (1, 2, 3)}
+        user = await loop.asyncio.create_task(loop.resolve(w.a, w.asha))
+        await state.write_state(user, [
+            state.StateItem(signal_id="approvals:1", kind="approval", state_fp=fp[1],
+                            action="dismiss"),
+            state.StateItem(signal_id="approvals:2", kind="approval", state_fp=fp[2],
+                            action="snooze", until="next_week")], w.now)
+        before = _state(w, w.asha)
+        await line.say("LATER", to=quoted)
+        after = _state(w, w.asha)
+        assert {k: after[k] for k in before} == before and after["approvals:3"][0] == "snoozed"
+        line.clear()
+        assert await line.run(190) == "again:sent"
+        [text] = line.got()
+        assert "Refund 3" in text and "Refund 1" not in text and "Refund 2" not in text
+        # Now each item is closed, so a word changes nothing and says so.
+        await state.write_state(user, [
+            state.StateItem(signal_id="approvals:3", kind="approval", state_fp=fp[3],
+                            action="dismiss")], w.now)
+        await line.say("LATER", to=quoted)
+        [answer] = line.got()
+        assert answer.startswith("Open My Day") and _state(w, w.asha)["approvals:3"][0] == "dismissed"
+
+
+@pytest.mark.parametrize("why", ["stop", "phone"])
+async def test_the_answer_promises_no_message_that_cannot_go(w: Any, why: str) -> None:
+    async with _live(w):
+        line = await Line(w, "bot").open()
+        quoted = await line.nudge(_card(1))
+        if why == "stop":
+            await line.say("STOP")
+        else:  # the member linked a newer phone, and Reach uses that one
+            _run_admin(w.p, "UPDATE whatsapp_member_links SET linked_at = now() - interval "
+                            "'1 day' WHERE wa_id = :w", w=line.phone)
+            _seed_link(w.p.admin_engine, org=w.a, email=w.asha, phone=_phone())
+        line.clear()
+        await line.say("LATER", to=quoted)
+        [answer] = line.got()
+        assert "I do not send it here again" in answer and len(_state(w, w.asha)) == 1
+
+
+async def test_an_answer_that_meta_dropped_comes_with_the_next_try(
+        w: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One batch holds a LATER and a message that fails once. Meta sends both again."""
+    from gateway.routes.whatsapp.transport.webhook import receive_webhook
+
+    real, fails = inbound._handle_message, [True]
+
+    async def once(msg: Any) -> Any:
+        if msg.body_text == "boom" and fails and fails.pop():
+            raise RuntimeError("down")
+        return await real(msg)
+
+    async with _live(w):
+        line = await Line(w, "bot").open()
+        quoted = await line.nudge(_card(1))
+        change = _change(line.phone, "LATER")
+        first = change["value"]["messages"][0]
+        first["context"] = {"id": quoted, "from": "919800000000"}
+        change["value"]["messages"].append({**first, "id": f"wamid.{uuid.uuid4().hex}",
+                                            "context": {}, "text": {"body": "boom"}})
+        monkeypatch.setattr(inbound, "_handle_message", once)
+        app = FastAPI()
+        app.post("/whatsapp/webhook")(receive_webhook)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://gateway.test") as client:
+            assert (await _post(client, change)).status_code == 500
+            assert not [t for t in line.got() if t.startswith("OK.")]
+            assert (await _post(client, change)).status_code == 200
+            await _settle(w)
+            assert len([t for t in line.got() if t.startswith("OK.")]) == 1
+            assert (await _post(client, change)).status_code == 200
+            await _settle(w)
+        assert line.got() == []
+
+
+async def test_a_member_that_no_try_can_resolve_gets_an_answer(w: Any) -> None:
+    """A second active membership of one address makes the identity ambiguous."""
+    async with _live(w):
+        line = await Line(w, "bot").open()
+        quoted = await line.nudge(_card(1))
+        _run_admin(w.p, "INSERT INTO org_membership (organization_id, user_id, status) "
+                        "SELECT CAST(:o AS uuid), id, 'active' FROM user_identity "
+                        "WHERE email = :e", o=w.b, e=w.asha)
+        await line.say("LATER", to=quoted)
+        [answer] = line.got()
+        assert answer.startswith("Open My Day") and _state(w, w.asha) == {}
+
+
 async def test_late_in_the_day_only_the_card_moves(w: Any) -> None:
     """The end of the snooze is the end of the day, and quiet hours start there."""
     async with _live(w):
-        await Line(w, "company").open()
+        phone = (await Line(w, "company").open()).phone
         quoted = await _seed_nudge(w, w.a, w.asha)
         late = w.day.at(w.day.feed_day(w.now), 17)
-        said = await replies.act(w.a, w.asha, "later", quoted, late)
+        said = await replies.act(w.a, w.asha, phone, "later", quoted, late)
         assert said == replies.REPLY_MOVED.format(time="18:00")
         after = w.day.at(w.day.feed_day(w.now), 19)
-        said = await replies.act(w.a, w.asha, "later", quoted, after)
+        said = await replies.act(w.a, w.asha, phone, "later", quoted, after)
         assert said is not None and "09:00 on " in said and "not send" in said
         assert _rows(w, w.asha)[0].remind_at is None
 
@@ -578,8 +671,9 @@ async def test_a_member_off_reach_gets_the_assistant(
         w: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     async with _live(w):
         quoted = await _seed_nudge(w, w.a, w.asha)
+        phone = _phone()
         monkeypatch.setattr(get_settings(), "reach_members", "")
-        assert await replies.act(w.a, w.asha, "fewer", quoted) is None
+        assert await replies.act(w.a, w.asha, phone, "fewer", quoted) is None
 
 
 def test_the_table_takes_the_known_answers_only(w: Any) -> None:

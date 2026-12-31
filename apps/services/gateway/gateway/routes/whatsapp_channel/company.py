@@ -219,7 +219,7 @@ async def _text(org: str, body: dict[str, Any], at: datetime) -> tuple[str, str]
         # LATER or FEWER about a nudge of this number (WN-4 part B). The act comes
         # first, so a fault makes the service send the message again.
         quoted = body.get("reply_to_id") or None
-        answer = await replies.act(org, email, word, quoted)
+        answer = await replies.act(org, email, wa_id, word, quoted)
         if answer is not None:
             new = await bot_run._insert(
                 org=org, email=email, wa_id=wa_id, wamid=key, direction="in",

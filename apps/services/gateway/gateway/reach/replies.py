@@ -9,7 +9,7 @@ message that the reply quotes must be a row of ``reach_outbox`` of that member i
 that organization. With no such row, :func:`act` answers None, and the message
 goes to the assistant as any other text.
 
-* **LATER** moves each card of the message to later today, with the writer of My
+* **LATER** moves each open card of the message to later today, with the writer of My
   Day (``shell/state.py``). It also sets ``remind_at``, and the loop then sends
   one more message (``loop._again_step``).
 * **FEWER** stores ``feedback = not_here``. Nothing changes yet: three of them in
@@ -52,9 +52,9 @@ def word_of(body: Any) -> str | None:
     return word if word in _WORDS else None
 
 
-async def act(org: str, member: str, word: str, quoted: str | None,
+async def act(org: str, member: str, wa_id: str, word: str, quoted: str | None,
               now: datetime | None = None) -> str | None:
-    """Do what *member* of *org* said about the nudge *quoted*. Answers the reply,
+    """Do what *member* of *org* said on *wa_id* about the nudge *quoted*. Answers the reply,
     or None when *quoted* is no nudge of this member. Raises when the database
     fails, so the sender of the message tries again."""
     if not quoted or not flags.member_allowed(org, member):
@@ -70,7 +70,7 @@ async def act(org: str, member: str, word: str, quoted: str | None,
     else:
         # Its own task, because member_context binds a tenant and never releases it.
         done, reply = await asyncio.get_running_loop().create_task(
-            _later(org, member, nudge, now or datetime.now(UTC)), name="reach-later")
+            _later(org, member, wa_id, nudge, now or datetime.now(UTC)), name="reach-later")
     _log.info("reach.reply", word=word, did=done, items=len(nudge.cards),
               organization_id=org)
     return reply
@@ -82,9 +82,9 @@ def _open_reply() -> str:
     return REPLY_OPEN.format(url=app_url().rstrip("/"))
 
 
-async def _later(org: str, member: str, nudge: outbox.Nudge,
+async def _later(org: str, member: str, wa_id: str, nudge: outbox.Nudge,
                  now: datetime) -> tuple[str, str]:
-    from gateway.reach import loop
+    from gateway.reach import loop, requests
     from gateway.routes.shell import cache, feed, state
 
     items = []
@@ -98,12 +98,15 @@ async def _later(org: str, member: str, nudge: outbox.Nudge,
     if not items:
         return "open", _open_reply()
     user = await loop.resolve(org, member)
+    if user == "identity_failed":
+        raise RuntimeError("reach.later: identity_failed")  # a short fault: try again
     if isinstance(user, str):
-        raise RuntimeError(f"reach.later: {user}")
+        return "open", _open_reply()  # no try can resolve this member here
     day = await state.snooze_day(user)
     until = state.snoozed_until("later_today", now, day)
     assert until is not None  # only ``on_change`` has no time
-    await state.write_state(user, items, now)
+    if not await state.write_state(user, items, now, only_open=True):
+        return "open", _open_reply()  # the member closed each item before
     await cache.bump_member(org, member)
 
     # One more message, on the day of the nudge only, and never in quiet hours.
@@ -113,7 +116,8 @@ async def _later(org: str, member: str, nudge: outbox.Nudge,
         mine = await settings.of(org, member)
         local = until.astimezone(day.tz)
         working = await feed._working_day(user, local.date())
-        if not settings.quiet_now(mine, day, until, working):
+        if (not settings.quiet_now(mine, day, until, working)
+                and await requests.may_nudge_phone(org, member, wa_id)):
             at = until
     again = not nudge.again and await outbox.remind(org, member, nudge.id, at)
     words = _time_words(until, now, day.tz)

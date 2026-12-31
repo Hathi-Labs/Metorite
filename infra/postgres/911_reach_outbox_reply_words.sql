@@ -13,8 +13,12 @@
 -- Expand only (R6): nullable, no default, no backfill. A row of before reads as
 -- "no items", so a LATER on it moves nothing. Old code names no new column.
 -- Idempotent per infra/postgres/README.md: a second run changes nothing.
+-- Check the number again at merge (R1).
 -- Fence: tests/unit/test_reach_reply_words_r8.py.
 -- ============================================================================
+
+-- The runner tries an idempotent file again, so a busy table never holds Reach.
+SET lock_timeout = '5s';
 
 BEGIN;
 
