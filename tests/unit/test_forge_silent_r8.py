@@ -557,7 +557,8 @@ class TestTheMachineComesBack:
             claim = await call(g.worker, "POST", f"/projects/tasks/{made.task_id}/claim",
                                {"start_order": order})
             assert claim.status_code == 409, claim.text
-            assert claim.json()["detail"]["error"] == "start_order_refused"
+            # Task 7348: the run went to another agent, so the text says stop.
+            assert claim.json()["detail"]["error"] == "start_order_stopped"
             before = _snapshot(g, run)
             done = await _sync(g, jobs=[_report(order, result="done")])
         assert done == {"start": [], "stop": []}
