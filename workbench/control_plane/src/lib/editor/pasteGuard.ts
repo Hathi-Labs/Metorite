@@ -73,10 +73,6 @@ export function guardSchema(schema: Schema): void {
   }
 }
 
-/** The language of a code block, or null. A line break here would end the fence of the saved Markdown. */
-export const codeLanguage = (value: unknown): string | null =>
-  typeof value === "string" && /^[A-Za-z0-9_+#.-]{1,40}$/.test(value) ? value : null;
-
 /**
  * A table span as a number from 1. A web page writes `colspan="100%"` or `rowspan=""`. A percent is no count of
  * cells, so it reads as 1. `100%` would make a table of 100 columns.
@@ -86,9 +82,13 @@ const span = (value: unknown): number => {
   return text.endsWith("%") ? 1 : Math.min(Math.max(Number.parseInt(text, 10) || 1, 1), 1000);
 };
 
-const PASTED: Record<string, (value: unknown) => unknown> = { colspan: span, rowspan: span, language: codeLanguage };
+/**
+ * The attributes that a paste repairs. A code language is not one: the save keeps it inside the fence
+ * (`schema.ts`), and a repair here dropped a stored language on a drag or a cut inside one page.
+ */
+const PASTED: Record<string, (value: unknown) => unknown> = { colspan: span, rowspan: span };
 
-/** The pasted content with each odd span and code language made valid, so the paste keeps its format. */
+/** The pasted content with each odd span made valid, so the paste keeps its format. */
 function tidy(fragment: Fragment): Fragment {
   const nodes: Node[] = [];
   fragment.forEach((node) => {
@@ -130,7 +130,10 @@ export function pasteGuardPlugin(): Plugin {
     props: {
       transformPastedHTML: (html: string) => html.replace(NULL_CONTEXT, "$1 []$2"),
       // Runs for a paste and for a drop, after ProseMirror adds the context.
-      transformPasted: (slice: Slice) => new Slice(tidy(slice.content), slice.openStart, slice.openEnd),
+      // `view.dragging` is set for a drag that started in this editor. That content is stored content, and not a
+      // web page, so it moves as it is.
+      transformPasted: (slice: Slice, view) =>
+        view?.dragging ? slice : new Slice(tidy(slice.content), slice.openStart, slice.openEnd),
       // A refused paste falls back to the plain text, or does nothing.
       handlePaste: (view, event, slice: Slice) => {
         if (fits(view.state, (tr) => tr.replaceSelection(slice))) return false;

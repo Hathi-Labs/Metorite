@@ -7,7 +7,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 
 import { Editor, getSchema, type AnyExtension } from "@tiptap/core";
-import { Fragment, Slice, type Schema } from "@tiptap/pm/model";
+import { Fragment, Slice, type Node, type Schema } from "@tiptap/pm/model";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { describe, expect, it, vi } from "vitest";
 
@@ -16,7 +16,7 @@ import { parseBody, writeBody } from "@/app/knowledge/lib/editor/markdown";
 import { knowledgeExtensions } from "@/app/knowledge/lib/editor/schema";
 import { mailExtensions, mailMarkdown } from "@/lib/mailRich";
 
-import { checked, codeLanguage, guardSchema, pasteGuardKey, pasteGuardPlugin } from "./pasteGuard";
+import { checked, guardSchema, pasteGuardKey, pasteGuardPlugin } from "./pasteGuard";
 
 const build = (extensions: AnyExtension[]): Schema => {
   const schema = getSchema(extensions);
@@ -102,23 +102,67 @@ describe("an odd value of a web page", () => {
       expect(tidied("tableCell", { colspan: from, rowspan: from })).toMatchObject({ colspan: to, rowspan: to });
     });
 
-  it("drops a code language that can leave the fence, and keeps a plain one", () => {
-    expect(tidied("codeBlock", { language: "js\n```\n<img>" }).language).toBeNull();
-    for (const ok of ["ts", "c++", "c#", "objective-c", "asp.net"]) expect(tidied("codeBlock", { language: ok }).language).toBe(ok);
-    expect(codeLanguage("a".repeat(41))).toBeNull();
-  });
+});
 
-  it("writes no forged language into the saved Markdown, and loads the stored one", () => {
-    const stored = { type: "codeBlock", attrs: { language: "js\n```\n# out" }, content: [{ type: "text", text: "code" }] };
-    expect(() => schema.nodeFromJSON(stored).check()).not.toThrow();
-    const block = knowledgeExtensions().find((e) => e.name === "codeBlock") as unknown as
-      { config: { renderMarkdown: (n: object) => string } };
-    // One line and no backtick, so it stays inside the fence.
-    expect(block.config.renderMarkdown(stored)).toBe("```js# out\ncode\n```");
-    // A stored page keeps what it holds, as on `main`.
-    for (const body of ['```js title="a"\ncode\n```', "```c++\ncode\n```"]) {
-      expect(writeBody(parseBody(body))).toBe(body);
-    }
+describe("a code language", () => {
+  const schema = SCHEMAS.knowledge;
+  const code = (language: string) => ({ type: "codeBlock", attrs: { language }, content: [{ type: "text", text: "code" }] });
+  const page = (block: object) => ({ type: "doc", content: [block] });
+  /** What a drag (`dragging` set) and a cut and paste (`dragging` null) do to a block, then the save. */
+  const moved = (block: object, dragging: object | null) => {
+    const doc = schema.nodeFromJSON(page(block));
+    const plugin = pasteGuardPlugin();
+    const out = plugin.props.transformPasted!.call(plugin, doc.slice(0, doc.content.size), { dragging } as never, false);
+    return writeBody(schema.topNodeType.create(null, out.content).toJSON());
+  };
+
+  it.each(['js title="a"', "js:app.js", "{r}", "ts {1,3}", "python linenos", "diff/js", "a".repeat(41), "\u043f\u0438\u0442\u043e\u043d"])(
+    "stays %j through a drag and through a cut and paste", (language) => {
+      for (const dragging of [{}, null]) expect(moved(code(language), dragging)).toBe(`\`\`\`${language}\ncode\n\`\`\``);
+    });
+
+  const item = (content: object) => ({ type: "bulletList", content: [{ type: "listItem", content: [{ type: "paragraph" }, content] }] });
+  const callout = (content: object) => ({ type: "callout", content: [content] });
+
+  it.each([["alone", (b: object) => b], ["in a list", item], ["in a callout", callout]])(
+    "cannot leave the fence when a forged one is pasted %s", (_name, wrap) => {
+      for (const forged of ["js\n```\n# out", "js\r# out", "```", "js`\n\n<img src=x>"]) {
+        for (const dragging of [{}, null]) {
+          const back = schema.nodeFromJSON(parseBody(moved(wrap(code(forged)), dragging)));
+          const blocks: string[] = [];
+          let headings = 0;
+          back.descendants((node) => {
+            if (node.type.name === "codeBlock") blocks.push(node.textContent);
+            if (node.type.name === "heading") headings += 1;
+          });
+          expect([blocks, headings], JSON.stringify(forged)).toEqual([["code"], 0]);
+        }
+      }
+    });
+
+  it("stays in a stored page, and a stored page loads", () => {
+    for (const body of ['```js title="a"\ncode\n```', "```c++\ncode\n```"]) expect(writeBody(parseBody(body))).toBe(body);
+  });
+});
+
+describe("an odd span inside other nodes", () => {
+  const cell = { type: "tableCell", attrs: { colspan: "2px" }, content: [{ type: "paragraph" }] };
+  const nested = { type: "callout", content: [{ type: "table", content: [{ type: "tableRow", content: [cell] }] }] };
+  const spanAfter = (dragging: object | null) => {
+    // `create` checks nothing, as the parse of a web page or of a stored signature does.
+    const make = (json: { type: string; attrs?: object; content?: object[] }): Node => SCHEMAS.knowledge.nodes[json.type]
+      .create(json.attrs, (json.content as (typeof json)[] | undefined)?.map(make));
+    const doc = make({ type: "doc", content: [nested] });
+    const plugin = pasteGuardPlugin();
+    const out = plugin.props.transformPasted!.call(plugin, doc.slice(0, doc.content.size), { dragging } as never, false);
+    let span: unknown;
+    out.content.descendants((node) => { if (node.type.name === "tableCell") span = node.attrs.colspan; });
+    return span;
+  };
+
+  it("is repaired by a paste, and kept by a drag inside the editor", () => {
+    expect(spanAfter(null)).toBe(2);
+    expect(spanAfter({})).toBe("2px");
   });
 });
 
