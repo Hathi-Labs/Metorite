@@ -16,7 +16,7 @@ import { parseBody } from "@/app/knowledge/lib/editor/markdown";
 import { knowledgeExtensions } from "@/app/knowledge/lib/editor/schema";
 import { mailExtensions, mailMarkdown } from "@/lib/mailRich";
 
-import { checked, guardSchema, pasteGuardKey, pasteGuardPlugin } from "./pasteGuard";
+import { checked, codeLanguage, guardSchema, pasteGuardKey, pasteGuardPlugin } from "./pasteGuard";
 
 const build = (extensions: AnyExtension[]): Schema => {
   const schema = getSchema(extensions);
@@ -75,6 +75,62 @@ describe("a number attribute", () => {
     expect(() => checked(list).checkAttrs({ start: "javascript:1" })).toThrow(RangeError);
     expect(() => checked(list).checkAttrs({ start: 3 })).not.toThrow();
     expect(() => checked(list).checkAttrs({ start: "3" })).not.toThrow();
+  });
+});
+
+describe("a copy from another editor of this app", () => {
+  it("takes the context when it names an attribute that this schema does not declare", () => {
+    for (const schema of [SCHEMAS.mail, SCHEMAS.signature]) {
+      expect(() => checked(schema.nodes.bulletList).checkAttrs({ bullet: "-", loose: false })).not.toThrow();
+      expect(() => checked(schema.nodes.listItem).checkAttrs({ loose: true, nope: {} })).not.toThrow();
+    }
+    // A declared attribute is still checked.
+    expect(() => checked(SCHEMAS.mail.nodes.orderedList).checkAttrs({ start: "javascript:1", bullet: "-" })).toThrow(RangeError);
+  });
+});
+
+describe("an odd value of a web page", () => {
+  const schema = SCHEMAS.knowledge;
+  const tidied = (name: string, attrs: object) => {
+    const node = schema.nodes[name].create(attrs);
+    const plugin = pasteGuardPlugin();
+    return plugin.props.transformPasted!.call(plugin, new Slice(Fragment.from(node), 0, 0), null as never, false).content.firstChild!.attrs;
+  };
+
+  it.each([["100%", 100], ["", 1], ["2px", 2], ["x", 1], ["-3", 1], ["999999", 1000], [3, 3]])(
+    "reads a span of %j as %i", (from, to) => {
+      expect(tidied("tableCell", { colspan: from, rowspan: from })).toMatchObject({ colspan: to, rowspan: to });
+    });
+
+  it("drops a code language that can leave the fence, and keeps a plain one", () => {
+    expect(tidied("codeBlock", { language: "js\n```\n<img>" }).language).toBeNull();
+    for (const ok of ["ts", "c++", "c#", "objective-c", "asp.net"]) expect(tidied("codeBlock", { language: ok }).language).toBe(ok);
+    expect(codeLanguage("a".repeat(41))).toBeNull();
+  });
+
+  it("writes no forged language into the saved Markdown, and loads the stored one", () => {
+    const stored = { type: "codeBlock", attrs: { language: "js\n```\n# out" }, content: [{ type: "text", text: "code" }] };
+    expect(() => schema.nodeFromJSON(stored).check()).not.toThrow();
+    const block = knowledgeExtensions().find((e) => e.name === "codeBlock") as unknown as
+      { config: { renderMarkdown: (n: object) => string } };
+    expect(block.config.renderMarkdown(stored)).toBe("```\ncode\n```");
+  });
+});
+
+describe("a drop", () => {
+  const schema = SCHEMAS.mail;
+  const paragraph = schema.node("paragraph", null, [schema.text("y")]);
+  const item = (content: never) => schema.nodes.listItem.create(null, content);
+  const drop = (slice: Slice, at: { pos: number } | null = { pos: 2 }) => {
+    const state = EditorState.create({ schema, doc: schema.node("doc", null, [paragraph]) });
+    const plugin = pasteGuardPlugin();
+    return plugin.props.handleDrop!.call(plugin, { state, posAtCoords: () => at } as never, {} as never, slice, false);
+  };
+
+  it("leaves a good slice to ProseMirror, and stops one that does not fit", () => {
+    expect(drop(new Slice(Fragment.from(paragraph), 1, 1))).toBe(false);
+    expect(drop(new Slice(Fragment.from(item(item(paragraph as never) as never)), 0, 0))).toBe(true);
+    expect(drop(new Slice(Fragment.from(paragraph), 1, 1), null)).toBe(false);
   });
 });
 
@@ -157,6 +213,9 @@ describe.each([
         Object.keys(attrs).filter((a) => !attrs[a].validate).map((a) => `${type.name}.${a}`))).toEqual([]);
       const plugins = editor.extensionManager.plugins;
       expect(plugins.map((p) => p.spec.key)).toContain(pasteGuardKey);
+      // It goes last, so the paste and drop handlers of a table, a link or an upload run first.
+      const handlers = plugins.filter((p) => p.props.handlePaste || p.props.handleDrop);
+      expect(handlers.at(-1)?.spec.key).toBe(pasteGuardKey);
     } finally {
       editor.destroy();
       vi.unstubAllGlobals();

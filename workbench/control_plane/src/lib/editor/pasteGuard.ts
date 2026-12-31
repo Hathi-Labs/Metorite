@@ -17,7 +17,7 @@
 // Pure: no DOM at import.
 
 import { Extension } from "@tiptap/core";
-import type { Schema, Slice } from "@tiptap/pm/model";
+import { Fragment, Slice, type Node, type Schema } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
 
 type Rule = (value: unknown) => void;
@@ -80,10 +80,39 @@ export function guardSchema(schema: Schema, starterOnly = false): void {
   // A copy of a node with only default attributes writes `null` for them in the
   // context. ProseMirror 1.42.3 reads `null[name]` when a rule exists, fails,
   // and drops the wrapper. So a copy from our own list would lose its list.
-  for (const type of Object.values(schema.nodes).map(checked)) {
+  // A copy from another of our editors can name an attribute that this schema does not declare (`bullet`, `loose`).
+  // 1.42.3 refuses the whole wrapper for it, so a list item lost its list. `create` ignores such a name, so the
+  // check ignores it too.
+  for (const node of Object.values(schema.nodes)) {
+    const type = checked(node);
     const check = type.checkAttrs.bind(type);
-    type.checkAttrs = (values) => check(values ?? {});
+    const declared = (node as unknown as { attrs: object }).attrs;
+    type.checkAttrs = (values) =>
+      check(Object.fromEntries(Object.entries(values ?? {}).filter(([name]) => Object.hasOwn(declared, name))));
   }
+}
+
+/** The language of a code block, or null. A line break here would end the fence of the saved Markdown. */
+export const codeLanguage = (value: unknown): string | null =>
+  typeof value === "string" && /^[A-Za-z0-9_+#.-]{1,40}$/.test(value) ? value : null;
+
+/** A table span as a number from 1. A web page writes `colspan="100%"` or `rowspan=""`. */
+const span = (value: unknown): number => Math.min(Math.max(Number.parseInt(String(value), 10) || 1, 1), 1000);
+
+const PASTED: Record<string, (value: unknown) => unknown> = { colspan: span, rowspan: span, language: codeLanguage };
+
+/** The pasted content with each odd span and code language made valid, so the paste keeps its format. */
+function tidy(fragment: Fragment): Fragment {
+  const nodes: Node[] = [];
+  fragment.forEach((node) => {
+    if (node.isText) return void nodes.push(node);
+    const attrs = { ...node.attrs };
+    for (const [name, fix] of Object.entries(PASTED)) {
+      if (Object.hasOwn(attrs, name) && attrs[name] !== null) attrs[name] = fix(attrs[name]);
+    }
+    nodes.push(node.type.create(attrs, tidy(node.content), node.marks));
+  });
+  return Fragment.fromArray(nodes);
 }
 
 /**
@@ -113,6 +142,8 @@ export function pasteGuardPlugin(): Plugin {
     key: pasteGuardKey,
     props: {
       transformPastedHTML: (html: string) => html.replace(NULL_CONTEXT, "$1 []$2"),
+      // Runs for a paste and for a drop, after ProseMirror adds the context.
+      transformPasted: (slice: Slice) => new Slice(tidy(slice.content), slice.openStart, slice.openEnd),
       // A refused paste falls back to the plain text, or does nothing.
       handlePaste: (view, event, slice: Slice) => {
         if (fits(view.state, (tr) => tr.replaceSelection(slice))) return false;

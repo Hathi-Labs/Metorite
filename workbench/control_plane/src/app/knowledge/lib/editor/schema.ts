@@ -63,7 +63,7 @@ import { personChipId } from "./people";
 import { storedFormExtensions, type StoredFormViews } from "./storedForms";
 import { withHtmlTable } from "./htmlTable";
 import { withAlign } from "./textAlign";
-import { PasteGuard } from "@/lib/editor/pasteGuard";
+import { PasteGuard, codeLanguage } from "@/lib/editor/pasteGuard";
 
 export { escapeLineStart, markdownDestination } from "./inline";
 
@@ -176,7 +176,8 @@ const KnowledgeCodeBlock = CodeBlock.extend({
   renderMarkdown: (node: JSONContent) => {
     const code = (node.content ?? []).map((c) => c.text ?? "").join("");
     const fence = codeFence(code);
-    const language = (node.attrs?.language as string | null) || "";
+    // A stored or a pasted language that is not a plain word writes none, so it cannot leave the fence.
+    const language = codeLanguage(node.attrs?.language) ?? "";
     return `${fence}${language}\n${code}\n${fence}`;
   },
 });
