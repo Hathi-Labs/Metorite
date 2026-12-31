@@ -2722,7 +2722,7 @@ Two limits that we accept:
   - The keys come only from `keys.mjs`. With `FOREMAN_TEST=1`, `foreman watch` looks for no update. A test calls the functions and gives its own keys, address and base folder. With no base folder given, each function then throws.
 - **U15, the state.** The state lives in `update/state.json` beside `app`, and never in a Foreman home. It holds the highest verified version, the newest verified date, the refused versions and the phase. It also holds the last look, the last hint, the number of failures and the time of the next try.
   - Foreman saves a verified version and its date before it does anything else. A state that cannot be saved stops the update.
-  - While a guard lives, only the guard writes the state. Without one, only the watcher of the service writes it. A watcher in a terminal writes no proof, closes no trial and starts no guard. The installer and `foreman uninstall` may write it after they ended the guard, while they hold `update/lock`. Each writer keeps the keys that it does not know.
+  - While a guard lives, only the guard writes the state. Without one, only the watcher of the service writes it. A watcher in a terminal writes no proof and closes no trial. It starts a guard only through `first.mjs`, on Linux and macOS (U21). The installer and `foreman uninstall` may write it after they ended the guard, while they hold `update/lock`. Each writer keeps the keys that it does not know.
   - After each request, Foreman reads the state again before it writes. It changes only the keys of the look. When updates are off by then, or a trial runs, it writes nothing and drops the download.
 - **U16, the files.** The answer of the engine route is `{"files": {"<path>": "<text>"}}`. Foreman compares the UTF-8 bytes of each text. It holds each file of the platform `any`.
   - Only `win32-x64` can have an app. Its offer has at most one platform file, with the path `foreman-app.exe`.
@@ -2762,7 +2762,7 @@ Two limits that we accept:
 - **U21, the trial.** The service starts the watcher again from the same path. Nothing changes a unit, a task or a launcher.
   - In a trial, the new watcher starts no job, looks for no update and writes no state. Its report names its folders as usual, and a start order is held.
   - A watcher that finds another version in `app/package.json` ends itself before its next sync.
-  - `foreman.mjs` first loads `src/selfupdate/first.mjs`, and that file uses only modules of Node and the guard. In an open trial with no living guard, it starts a guard before another module runs. So a new version that crashes in a later module still goes back at the next start of the service.
+  - `foreman.mjs` first loads `src/selfupdate/first.mjs`, and that file uses only modules of Node and the guard. In an open trial with no living guard, it starts a guard before another module runs. It does this only for the exact command of the service, `foreman.mjs watch`. On Windows, it also needs the variable of the launcher. On Linux and macOS, a terminal with the same command starts the guard too. So a new version that crashes in a later module still goes back at the next start of the service.
   - The watcher also looks for a living guard before each sync, and it starts a new one when none lives. The new guard has a new limit of time. A start of the guard needs `update/lock`, so two guards never start together.
   - A start order is held only while a service is there. When the service manager gives no answer, the service file of the trial counts. A trial that is 30 minutes old and has no living guard ends. The watcher closes it, and U18 gives the next try. A return that did not end goes on at each age.
   - One read of the state can fail. The watcher then uses the last state that it read, and it reads again at the next sync.
@@ -2785,7 +2785,7 @@ Two limits that we accept:
 | Metorite does not accept the report (`bad_body`) | The old program comes back at once, and this version is refused |
 | Another error on this machine | The old program comes back, and this version is refused |
 | No process wrote a proof, or the newest one ended with no result | The old program comes back, and this version is refused |
-| No watcher runs, because a person stopped the service | The old program comes back. The version is not refused, and nothing counts |
+| No watcher runs, because a person stopped the service. On Linux, only the state `inactive` says this | The old program comes back. The version is not refused, and nothing counts |
 
   - The trial ends after 180 seconds. While the newest process lives and has no result yet, it goes on, to 10 minutes at most. After a good answer, the guard waits 30 seconds more, also when the trial would end before that.
   - The state counts the returns that did not refuse the version. The third one that counts refuses it. A return counts only when the first sync of the old program after it gets a good answer. When that sync gets none, the cause is outside the version.

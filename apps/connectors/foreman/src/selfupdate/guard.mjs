@@ -179,9 +179,9 @@ export function decide({ proof, lives: on, clock, good }) {
 
 const ask = (/** @type {string} */ cmd, /** @type {string[]} */ args) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] });
 const agent = (/** @type {string} */ service) => ask('/bin/launchctl', ['print', `gui/${process.getuid?.()}/${path.basename(service, '.plist')}`]);
-/** A person stopped the service, so a watcher that is gone is no fault of the version. False also with no answer. @param {string} service @param {string} launcher */
+/** A person stopped the service, so a watcher that is gone is no fault of the version. False also with no answer. `failed` of systemd can be a crash, so it does not count. @param {string} service @param {string} launcher */
 function stopped(service, launcher) {
-  if (process.platform === 'linux') return /^ActiveState=(inactive|failed)$/m.test(ask('systemctl', ['--user', 'show', path.basename(service), '--property=ActiveState']).stdout ?? '');
+  if (process.platform === 'linux') return /^ActiveState=inactive$/m.test(ask('systemctl', ['--user', 'show', path.basename(service), '--property=ActiveState']).stdout ?? '');
   if (process.platform === 'darwin') { const r = agent(service); return !r.error && r.status !== null && r.status !== 0; }
   return launcher !== '' && match(launcher) === 'different';
 }

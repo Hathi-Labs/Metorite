@@ -96,7 +96,7 @@ const world = (name, body, { timeout = 120000, ...options } = {}) => test(name, 
   fs.writeFileSync(at.manifest, OFFER); fs.writeFileSync(at.signature, crypto.sign(null, OFFER, key.privateKey));
   fs.writeFileSync(at.state, JSON.stringify({ v: 1, floor: '0.2.0', date: '2027-01-05T10:00:00Z', refused: [], phase: 'ready', lastLook: Date.now(), lastHint: null, failures: 0, nextTry: null, waits: Date.now(), later: 'kept' }));
   // The guard of Linux asks this one for the process of the service.
-  if (!WIN) fs.writeFileSync(path.join(root, 'bin', 'systemctl'), `#!/bin/sh\necho "MainPID=$(cat '${w.pidFile}' 2>/dev/null || echo 0)"\nif [ -f '${root}/stopped' ]; then echo ActiveState=inactive; else echo ActiveState=active; fi\n`, { mode: 0o755 });
+  if (!WIN) fs.writeFileSync(path.join(root, 'bin', 'systemctl'), `#!/bin/sh\necho "MainPID=$(cat '${w.pidFile}' 2>/dev/null || echo 0)"\nif [ -f '${root}/stopped' ]; then echo "ActiveState=$(cat '${root}/stopped')"; else echo ActiveState=active; fi\n`, { mode: 0o755 });
   env.PATH = `${path.join(root, 'bin')}${path.delimiter}${env.PATH ?? env.Path}`; if (WIN) env.Path = env.PATH;
   w.cfg();
   for (const k of Object.keys(process.env)) if (!(k in env)) delete process.env[k];
@@ -644,7 +644,7 @@ world('U22 the guard changes no folder when the swap did not begin, when no serv
 });
 
 world('U23 a person stops the service in a trial: the old program comes back, and nothing counts', async (w) => {
-  fs.writeFileSync(path.join(w.root, 'stopped'), '');
+  fs.writeFileSync(path.join(w.root, 'stopped'), 'inactive');
   for (const proof of [null, { result: null, good: false }, { result: 'good', good: true }]) {
     w.trial(); w.swapped(); fs.rmSync(w.at.proof, { force: true });
     if (proof) fs.writeFileSync(w.at.proof, JSON.stringify({ trial: 'aa', version: '0.2.0', pid: 999999, start: 'linux:1', ...proof }));
@@ -657,6 +657,11 @@ world('U23 a person stops the service in a trial: the old program comes back, an
   w.trial(); w.swapped(); fs.writeFileSync(w.at.proof, JSON.stringify({ trial: 'aa', version: '0.2.0', pid: 999999, start: 'linux:1', result: 'bad_body', good: false }));
   assert.equal(await w.guard(3000, DEAD).ended, 0);
   assert.deepEqual([w.state().trial.why, w.state().refused], ['bad_body', ['0.2.0']]);
+  if (process.platform !== 'linux') return;
+  fs.rmSync(w.at.next, { recursive: true, force: true }); fs.renameSync(path.join(w.base, 'app.bad'), w.at.next);
+  w.trial(); w.save({ refused: [] }); w.swapped(); fs.rmSync(w.at.proof); fs.writeFileSync(path.join(w.root, 'stopped'), 'failed');
+  assert.equal(await w.guard(3000).ended, 0);
+  assert.deepEqual([w.state().trial.why, w.state().refused], ['no_proof', ['0.2.0']], 'a unit that crashed was not stopped');
 });
 
 world('U23 a new process with a good answer starts the 30 seconds again', async (w) => {
