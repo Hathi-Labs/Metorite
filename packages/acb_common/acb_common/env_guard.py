@@ -672,6 +672,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-39 WM-5: PROJECTS_GOALS_ORGS opens the Goals of Projects for an org.
     # A tenant must not open it for another org, so only the owner writes it.
     "PROJECTS_GOALS_ORGS",
+    # WS-39 EM-2: PROJECTS_PLAN_VIEW_ORGS opens the plan door of Projects for an
+    # org. A tenant must not open it for another org, so only the owner writes it.
+    "PROJECTS_PLAN_VIEW_ORGS",
     # WS-64 PF-2: PLAIN_FLOW_ORGS opens the guess of a capture for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "PLAIN_FLOW_ORGS",
@@ -831,6 +834,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # and lets a member store a cloud place. A tenant must not open it for
     # another org, so only the owner writes it.
     "FORGE_PLACES_ORGS",
+    # FORGE-READY: FORGE_READY_ORGS refuses a start on a machine that is not
+    # ready, for each member of an org. A tenant must not change it for another
+    # org, so only the owner writes it.
+    "FORGE_READY_ORGS",
     # FORGE-W12a: FOREMAN_MAP_ORGS lets the token of a machine read the Agents
     # map of its member. A tenant must not open it for another org, so only
     # the owner writes it.

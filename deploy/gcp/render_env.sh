@@ -227,7 +227,7 @@ fi
 # aroh-cc-deployment-key turns it on. deploy/gcp/cc_key.sh mints the key into
 # /etc/aroh/cc-deployment-key (root, 0600), mirrors the members of Dewin and
 # Kaveri onto the Console, and writes /run/aroh/cc-ai-arm with `armed` only
-# when each member resolves. Only then does this render present the
+# when its proof of the members passes. Only then does this render present the
 # deployment key, set CUSTOMER_CONSOLE_ROUTER_USES_DEPLOYMENT_KEY=true and
 # blank the org key (it wins a tie in router_credential()). In every other
 # case the org key stays as it was, so the flag is never armed with a blank

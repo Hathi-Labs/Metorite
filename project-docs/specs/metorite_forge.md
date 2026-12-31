@@ -2366,7 +2366,7 @@ Verify:
 
 ## 21. Ready places (FORGE-READY, task 7330)
 
-**Status: the design of 2026-12-30. No code.** The owner asked for it in chat on 2026-12-30. The words are the owner's:
+**Status (2026-12-30): READY-1a is built, dark behind `FORGE_READY_ORGS`.** The server holds the rule, and Metorite holds the state of each slice. The Foreman does not send the two keys yet (READY-1b). The owner asked for it in chat on 2026-12-30. The words are the owner's:
 
 ```text
 "We should only show the agent sessions that are actually live and running, or
@@ -2429,13 +2429,17 @@ One pure function holds conditions 1 to 4. It is in the new module `gateway/agen
 | `foreman_old` | "The Metorite program on aroh-dev-1 is old." | "Update it there." |
 | `no_folder` | "aroh-dev-1 has no folder for this project." | "Choose a folder on it." |
 | `agent_missing` | "No coding tool on aroh-dev-1 can take a task." | "Install one that can, and sign in." |
+| `agent_missing`, when the start names a CLI and another CLI there takes tasks | "Codex on aroh-dev-1 cannot take a task." | "Start it with another tool, or use another machine." |
 | `signed_out` | "Codex is signed out on aroh-dev-1." | "Sign in to Codex there." |
 | `sign_in` | "The sign-in of Codex on aroh-dev-1 is not clear." | "Sign in to Codex there." |
 | `account` | "The account of Codex on aroh-dev-1 is at its limit." | "Wait for the reset, or use another machine." |
 | `room` | "aroh-dev-1 is full." | "Wait until an agent there is done, or use another machine." |
 | `not_a_place` | "Metorite cannot start an agent in this sign-in." | "Pick a machine that is ready." |
 | `not_your_machine` | "You have no login on this machine." | "Pick a machine that is ready." |
+| `not_checked` | "Metorite cannot check aroh-dev-1 now." | "Try again in a minute." |
 | `archived` | The text of the 409 for an archived project, as today | None |
+
+**`not_checked` is of the list only.** The list gives it when its read of the machines fails, so the page still answers and no place is ready. The function of the rule never gives it. So no press answers with it, and no waiting order stores it.
 
 The name of a CLI in a sentence comes from a small table of display names. A CLI that the table does not hold shows its key (§7 rule 5). The table changes no decision.
 
@@ -2477,6 +2481,7 @@ With the flag on, the state `waits` and the words "Waits until you open it" do n
 | A machine that fails the rule | `false`, with its code | `not_ready`, or `asleep` for the code `offline` | The sentence of its code | In the folded line |
 | A box token of a machine that never ran the Foreman | `false`, `no_foreman` | `not_ready` | The sentence of its code | In the folded line |
 | The agent token of a machine whose Foreman is silent for 24 hours, when it stands for the machine (§11.4) | `false`, `offline` | `asleep` | The sentence of its code, with the last sync of the Foreman | In the folded line |
+| The agent token of a machine that has another row, `same_as` (§11.4) | `false`, `not_a_place` | `not_ready` | The sentence of its code | Nowhere, `offer` is false |
 | An editor sign-in | `false`, `not_a_place` | `not_ready` | The sentence of its code | Nowhere |
 | A Claude cloud place | No key | `hand_off`, no change | No change | In the list. The member sends the prompt there, so Metorite delegates nothing |
 
@@ -2526,6 +2531,12 @@ With the flag on, each `place` gets two keys. §21.5 names the values of the oth
 - **A machine that goes away after the press.** The card reads the list for the task. When the machine is not ready, the card shows its sentence. It offers the first other ready place: "Start on metorite-home". One press reads the list again, releases the waiting start with `expected_status` `created` (FORGE-4c-3), and starts there. When the second step is refused, the card shows the Ask line with the words kept. With no other ready place, the card shows Cancel only.
 - **A full machine gets no new order.** §8.4, §11.3 and §12 say that a job waits in a line. That line is FORGE-26, and it is not built. With the flag on, a press on a full machine is refused with `room`. An order that a machine cannot take after the press waits, with `room` as its reason. FORGE-26 must change this rule when it builds the line.
 - **Work that is already on a machine stays there.** An answer order (§4.9), the recover step (FORGE-10) and a restart on the same silent machine wait for that machine, as today. A restart on another machine (FORGE-4c) must pass the rule.
+
+**How READY-1a built three points that this section left open.**
+
+- **The press asks the function of the list** (`agent_places.make_places`) for the own connections, in its own transaction. So an agent token that stands for a gone Foreman reads `offline` in both places. The token of a machine that has another row reads `not_a_place` in both, because that machine is set up.
+- **An archived project keeps its 409 of today**, a plain text with no code. The list gives the code `archived` with the same text. The chat reads that text (`tool_refusals.py`).
+- **"Start again" with a CLI that is not ready** makes an order that names no CLI. The rule proved that another CLI is ready, and the take picks it.
 
 ### 21.8 The chat and the MCP
 
@@ -2858,8 +2869,9 @@ Two limits that we accept. In each one, the person runs the install command agai
 - 2026-12-31. APP-4c-1 (task 7340): the look, the state, the download to `app.new` and the setting `autoUpdate` are built (U12 to U18). The key list is empty, so a real run makes no request. The swap is APP-4c-2. A review then gave each failed look one wait, and a private folder to the download.
 - 2026-12-30. APP-4a (task 7340): §22.5 holds U1 to U6, and APP-4 is four slices. The check is built, and no program calls it.
 - 2026-12-30. APP-3 (task 7339): the audit of the spec found no "done when", so §22.3 now holds B1 to B20. The slice is split in two, and APP-Q3 is new.
-- 2026-12-30. FORGE-APP (task 7335): §22, the app, the automatic update and the one-repository answer. The owner approved the design.
+- 2026-12-30. READY-1a (task 7330) is built and dark: the server half of §21. §21.7 holds three points that the build settled.
 - 2026-12-30. FORGE-READY (task 7330): §21, one readiness rule for the list, the press and the take. It ends the state `waits` of §19.1 behind the flag `FORGE_READY_ORGS`. No code.
+- 2026-12-30. FORGE-APP (task 7335): §22, the app, the automatic update and the one-repository answer. The owner approved the design.
 - 2026-12-28. FORGE-4c-2 (task 6139): §14.2 holds the card and the chat tool of K12. FORGE-10d (task 6939): the agent block finds a claimed run. FORGE-4c-1, FORGE-10c and CLI-4a read merged. The review of FORGE-4c-2 added the 24 hours, the ready machine and the way of the saved answer. It also set the text of the machine row and the pill.
 - 2026-12-27. FORGE-4c (task 6139): the owner moved one press of FORGE-20 to rung 2. §14.2 holds K1 to K12. §10 says 3 minutes, as §4.10 does.
 - 2026-12-10. FORGE-0 (task 5931): the first text.

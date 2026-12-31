@@ -6,7 +6,8 @@ Spec ``project-docs/specs/integrations_console.md`` §2.2 (IN-D8) and §7.2
 - organizations A and B save different keys, and each Test sends its own;
 - an organization with no key gets "no key is saved", and nothing is sent, also
   while the deployment holds a key of its own;
-- a member with no ``integrations:manage`` gets 403, and nothing is sent.
+- a member with no ``integrations:manage`` gets 403, and nothing is sent;
+- a saved key that does not decrypt says so, and nothing is sent (task 6805).
 
 Mutations, each red when run: read the key from ``settings``, ask the store
 with ``organization_id=None``, and drop ``_REQUIRE_MANAGE`` from the route.
@@ -14,10 +15,12 @@ with ``organization_id=None``, and drop ``_REQUIRE_MANAGE`` from the route.
 
 from __future__ import annotations
 
+import base64
 from typing import Any
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
 
 pytest.importorskip("sqlalchemy")
 
@@ -154,3 +157,43 @@ async def test_a_member_who_does_not_manage_gets_403(ns, app_engine) -> None:  #
         res = await _test(ns, _user(ns.org_a), service)
         assert res.status_code == 403, (service, res.text)
     assert ns.sent == []
+
+
+#: A row that another master key wrote, and a row that is not even base64.
+_OTHER_SECRET = base64.urlsafe_b64encode(
+    Fernet(Fernet.generate_key()).encrypt(b"KEY-OF-ORG-A-0123456789")).decode()
+
+
+@pytest.mark.parametrize("stored", [_OTHER_SECRET, "x", ""], ids=["other-secret", "broken", "empty"])
+@pytest.mark.parametrize("service", KEYED)
+async def test_a_saved_key_that_does_not_decrypt_says_so(
+    ns, app_engine, monkeypatch, capsys, service: str, stored: str,  # noqa: F811
+) -> None:
+    from acb_llm import key_store
+
+    await _save(ns, ns.org_a, service, "KEY-OF-ORG-A-0123456789")
+    await _save(ns, ns.org_b, service, "KEY-OF-ORG-B-0123456789")
+    with ns.admin_engine.begin() as c:
+        changed = c.execute(
+            text("UPDATE provider_keys SET encrypted = :e WHERE provider = :p"
+                 " AND organization_id = CAST(:o AS uuid)"),
+            {"e": stored, "p": f"{service}:api_key", "o": ns.org_a})
+        assert changed.rowcount == 1
+    # A new process has an empty cache. The save above filled this one.
+    monkeypatch.setattr(key_store, "_store", None)
+    capsys.readouterr()
+
+    res = await _test(ns, _user(ns.org_a, "integrations:manage"), service)
+    assert res.status_code == 200, res.text
+    assert res.json()["ok"] is False
+    detail = res.json()["detail"]
+    assert "cannot be read" in detail and "Save the key again" in detail
+    assert "No " not in detail
+    assert ns.sent == [], "neither key may leave"
+    out = res.text + "".join(capsys.readouterr())
+    assert "KEY-OF-ORG" not in out and OPERATOR not in out
+    if len(stored) > 1:
+        assert stored not in out
+
+    # The broken row of A changes nothing for B.
+    assert (await _test(ns, _user(ns.org_b, "integrations:manage"), service)).json()["ok"] is True

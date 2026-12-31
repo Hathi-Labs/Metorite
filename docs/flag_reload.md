@@ -1849,6 +1849,19 @@ reader is `acb_auth.agent_oauth.forge_playbook_allowed`, and only the edge
 calls it. `scripts/flag_flip.py` writes the edge env and restarts the edge. A
 reload applies a change.
 
+`FORGE_READY_ORGS` shows a machine as ready only when an agent can start there
+now (`metorite_forge.md` §21, FORGE-READY). For a listed org, each place of
+`GET /agent-access/connections` gets `ready`, and `left` says what to do when it
+is false. A start on a place that is not ready gets 409, and it writes no run. A
+waiting start is taken only when the machine passes the same rule.
+
+The default of `FORGE_READY_ORGS` is empty, and `*` lists every org. It needs
+`FORGE_ORGS` too. Its one reader is
+`gateway.routes.projects.forge_checks.forge_ready_allowed`, and only the gateway
+reads it. A reload applies a change. The flip stays OWNER-GATE
+(`enforcement-flip`). Before the flip, each Foreman in use must send
+`takes_tasks`. Else it gets no order.
+
 `FORGE_STEER_ORGS` turns on the reach of a live session for each org
 (`metorite_forge.md` §11.9, FORGE-STEER). For a listed org, the program that
 started a session reports how to reach it with `report_session_reach`. A member
@@ -2455,6 +2468,16 @@ OWNER-GATE (`enforcement-flip`, task 6580).
 `gateway.routes.projects.core.goals_allowed`. While the list does not hold the
 org, a write that sends a Goal field gets 422 `goals_off`. A reload applies a
 change, and the flip stays OWNER-GATE (`enforcement-flip`).
+
+`PROJECTS_PLAN_VIEW_ORGS` opens the plan door of Projects
+(`project_management_app.md` §13.10.5, EM-2). For each listed org,
+`POST /projects/plan/apply` saves milestones and tasks in one transaction,
+`POST /projects/plan/undo` takes that save back, and
+`GET /projects/nodes/{project_id}/plan` reads the plan. `*` lists every org, and
+the default is empty. Its one reader is
+`gateway.routes.projects.flags.plan_view_allowed`. While the list does not hold
+the org, each of the three routes answers 404. A reload applies a change, and
+the flip stays OWNER-GATE (`enforcement-flip`, EM-10).
 
 `PROJECT_EDIT_CARD_ORGS` turns on the card of a new task that the member
 edits (`projects_ai_chat.md` §32, EAC-1). For each listed org, the card of

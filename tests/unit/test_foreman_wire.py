@@ -110,6 +110,21 @@ def test_with_no_needs_update_the_stored_item_is_as_before(sent: dict[str, Any])
         "agent": "claude", "version": None, "signed_in": "unknown", "proof": "untested"}
 
 
+@pytest.mark.parametrize(("sent", "stored"), [
+    ({}, {}), ({"takes_tasks": None, "blocked": None}, {}),
+    ({"takes_tasks": True}, {"takes_tasks": True}),
+    ({"takes_tasks": False, "blocked": "room"}, {"takes_tasks": False, "blocked": "room"}),
+    ({"blocked": "account"}, {"blocked": "account"}),
+    ({"blocked": "sign_in"}, {"blocked": "sign_in"})])
+def test_a_cli_says_if_it_takes_tasks_and_what_blocks_it(
+        sent: dict[str, Any], stored: dict[str, Any]) -> None:
+    """FORGE-READY (§21.3). An absent key stays out of the stored item, so the
+    row of an older Foreman is as before."""
+    got = foreman_sync.ForemanSyncIn.model_validate(_with(agents=[{"agent": "claude", **sent}]))
+    assert foreman_sync._agent(got.agents[0]) == {
+        "agent": "claude", "version": None, "signed_in": "unknown", "proof": "untested", **stored}
+
+
 @pytest.mark.parametrize("over", [
     {"instance": "0123456789ABCDEF"}, {"instance": "0" * 15}, {"instance": "0" * 16 + "\n"},
     {"machine": "0" * 31}, {"machine": "g" * 32},
@@ -121,6 +136,9 @@ def test_with_no_needs_update_the_stored_item_is_as_before(sent: dict[str, Any])
         "", "2.1", "2.1.326.1", "v2.1.326", "2.1.x", "Unknown", "soon", " 2.1.326",
         "2.1.326\n", "2.1.\u202e326", "unknown\x00", "\u0662.1.326", "1234567.0.0",
         "2.1." + "9" * 20, 2, True, ["2.1.326"])),
+    *({"agents": [{"agent": "claude", "takes_tasks": bad}]} for bad in ("true", 1, 0, "yes", [])),
+    *({"agents": [{"agent": "claude", "blocked": bad}]} for bad in (
+        "", "Room", "limit", "signed_out", True, ["room"], "room\n")),
     {"folders": [{"label": "a", "project_id": str(uuid.uuid4())}] * 33},
     {"folders": [{"label": "/home/vj", "project_id": str(uuid.uuid4())}]},
     {"folders": [{"label": "C:\\work", "project_id": str(uuid.uuid4())}]},
@@ -313,6 +331,15 @@ async def test_the_two_orders_hold_their_keys_and_no_other(monkeypatch) -> None:
     assert [set(o) for o in out["start"]] == [set(starts.START_KEYS)]
     assert [set(o) for o in out["stop"]] == [set(starts.STOP_KEYS)]
     assert out["start"][0]["agent"] == "claude" and out["start"][0]["folder"] == "L"
+    # FORGE-READY (§21.7): the same order, by the rule of a ready place. The
+    # report names no CLI that takes a task, so the order waits with the code.
+    monkeypatch.setattr(get_settings(), "forge_ready_orgs", "acme")
+    db.seen.clear()
+    assert (await starts.sync_orders(db, organization_id="acme", **args))["start"] == []
+    assert starts._WAIT_REASON_SQL in db.seen and starts._TAKE_SQL not in db.seen
+    takes = {**args, "agents": [{**a, "takes_tasks": True} for a in args["agents"]]}
+    ready = await starts.sync_orders(db, organization_id="acme", **takes)
+    assert ready["start"] == out["start"]
     # Off for the org: stops and nothing else, and no take statement runs.
     db.seen.clear()
     off = await starts.sync_orders(db, organization_id="other", **args)
