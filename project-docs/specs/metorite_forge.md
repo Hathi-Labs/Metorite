@@ -2652,7 +2652,7 @@ A new VPS can set itself up from cloud-init or a script. Metorite makes a one-ti
 - The code lives 10 minutes and works one time. Metorite stores only its hash. The trade gives the two tokens of the machine.
 - The installer reads the code from a file that only its user can read, and deletes the file before the trade. It refuses a code in an argument.
 - A file of cloud-init can stay readable on a server. So a used or late code opens nothing, and the text on the screen says so.
-- With no terminal, the installer asks nothing. It allows only the folder that the file names, and never the command right, unless the file says so.
+- With no terminal, the installer asks nothing. It allows only the folder that the file names. It gives the command right only when the file says so.
 - **The Claude Code sign-in stays a step of a person.** Until then the machine reads "Claude Code is signed out".
 
 ### 23.4 Reach a session (SRV-4)
@@ -2748,4 +2748,4 @@ The proposal:
 - 2026-12-27. FORGE-8d-3 (task 6932): one row, one Rotate and one Revoke for the two tokens of a machine. §14.2 holds the criteria P1 to P14. FORGE-8d-1 reads merged.
 - 2026-12-27. CLI-4 (task 6655): §20.8, "needs an update" after a failed start. The owner chose "report", so there is no model list and no picker. The slices are CLI-4a (the server and the row) and CLI-4b (the Foreman). §20.6 now reads CLI-3c as merged.
 - 2026-12-29. FORGE-8g (task 7149): the section on AI agents, the entry of the installer, and the set-up list of the screen. §14.2 holds the criteria G1 to G3.
-- 2026-12-31. FORGE-SERVER (tasks 7387 to 7391): §23, servers with no screen. One Foreman belongs to one person in one organization, and a server holds one Linux user for each organization.
+- 2026-12-31. FORGE-SERVER (tasks 7387 to 7391): §23, servers with no screen. One Foreman belongs to one person in one organization. A server holds one Linux user for each organization.
