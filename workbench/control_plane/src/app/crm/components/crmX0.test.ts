@@ -163,8 +163,9 @@ describe("the setup hub offers the actions of each state (§19.11 item 1)", () =
 
   it("counts the records in one line", () => {
     expect(countsSummary(COUNTS)).toBe(
-      "551 in all: 1 leads · 2 contacts · 1 companies · 547 deals",
+      "551 in all: 1 lead · 2 contacts · 1 company · 547 deals",
     );
+    expect(countsSummary({ counts: { quotes: 1 }, total: 1 })).toBe("1 in all: 1 quote");
     expect(countsSummary({ counts: {}, total: 0 })).toBe("No records");
     expect(countsSummary(null)).toBe("—");
   });

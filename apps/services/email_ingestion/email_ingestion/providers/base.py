@@ -1057,6 +1057,31 @@ class BaseEmailProvider(ABC):
     #: writes the later of the two (``scheduler._run_import``).
     import_floor: datetime | None = None
 
+    #: True when :meth:`import_batches` reads all mail in one list, whatever
+    #: the folder. Only Gmail does (WS-17 EM-T6h).
+    import_reads_all: bool = False
+
+    #: The stored folder names, in lower case, that the last :meth:`import_batches` found mail
+    #: in, once it gave its first batch (WS-17 EM-T6h). A Hard resync deletes
+    #: the mail of these folders only. So a folder that did not open, that was
+    #: empty, or whose name two folders share stays out. A provider with
+    #: ``import_reads_all`` leaves it empty.
+    import_folders: frozenset[str] = frozenset()
+
+    #: The mailbox that the last :meth:`import_batches` read for each name of
+    #: ``import_folders``, when the stored id of a mail names its mailbox. Only
+    #: IMAP does (``<mailbox>:<uid>``, task 4100). A server can have two Sent
+    #: folders over time, and both are ``sent`` here. So a Hard resync deletes
+    #: a mail only when its id names the mailbox that is read now.
+    import_mailboxes: dict[str, str] | None = None
+
+    #: True for the import of a Hard resync (WS-17 EM-T6h). That act deleted
+    #: the mail, so :meth:`import_batches` raises where another import skips a
+    #: folder or a mail that a later cycle can still read. The scheduler sets
+    #: it from ``_waits_for_folders``, and ``hard_resync`` sets it for the
+    #: first batch, before the delete.
+    import_waits_for_all: bool = False
+
     #: False when :meth:`estimate_window` gives a rough count, so the step
     #: says "about" (WS-17 EM-S7, §14.4.5 item 3). The estimate route reads it
     #: with ``getattr``.

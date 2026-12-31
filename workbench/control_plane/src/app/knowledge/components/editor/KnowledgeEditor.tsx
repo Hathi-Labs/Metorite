@@ -51,6 +51,7 @@ import { OptionList, optionId } from "@/components/ui/OptionList";
 import { isInAppPath } from "@/lib/inAppLink";
 
 import { KNOWLEDGE_CACHE, KnowledgeError, createPage, listPages } from "../../lib/api";
+import { endHandleDrag } from "@/lib/editor/dragHandle";
 import { dateLabel } from "../../lib/editor/date";
 import { MENTION_PREFIXES, buildMentionItems, type MentionItem } from "../../lib/editor/mention";
 import { personHref, personLinkText } from "../../lib/editor/people";
@@ -786,7 +787,7 @@ export default function KnowledgeEditor({
         <FindBar editor={editor} editable={editable} openCount={findOpen} onClose={closeFind} scroller={scroller} />
       ) : null}
       {editor && editable ? (
-        <DragHandle editor={editor} className="kb-drag-handle">
+        <DragHandle editor={editor} className="kb-drag-handle" onElementDragEnd={() => endHandleDrag(editor.view)}>
           <span className="kb-drag-grip" title="Drag to move this block">
             <Icon name="GripVertical" size={14} />
           </span>

@@ -18,6 +18,7 @@ import pytest
 pytest.importorskip("sqlalchemy")
 
 from acb_common.db import tenant_session
+from acb_skills.studio_child import in_session
 from gateway.studio import packages_store as store
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -91,24 +92,21 @@ def test_r8_b_an_app_of_3_mib_saves_publishes_reverts_and_rolls_back(world) -> N
     async def go() -> Any:
         pid = await _create(ana)
         first = await _put(ana, pid, BIG)
-        async with tenant_session(world.a) as db:
-            one = await store.publish_version(db, ana.email, pid, "First.", catalog={},
-                                              files_expected_hash=first["draft_files_sha256"],
-                                              studio_held=True)
+        # STU-ISO-1: a check of this size runs in a child, with no session open.
+        one = await in_session(world.a, lambda db: store.publish_version(
+            db, ana.email, pid, "First.", catalog={},
+            files_expected_hash=first["draft_files_sha256"], studio_held=True))
         small = await _put(ana, pid, APP, based_on=first["draft_files_sha256"])
-        async with tenant_session(world.a) as db:
-            await store.publish_version(db, ana.email, pid, "Second.", catalog={},
-                                        files_expected_hash=small["draft_files_sha256"],
-                                        studio_held=True)
-        async with tenant_session(world.a) as db:
-            back = await store.revert_to_revision(db, ana.email, pid, 2, author=who,
-                                                  studio_held=True)
+        await in_session(world.a, lambda db: store.publish_version(
+            db, ana.email, pid, "Second.", catalog={},
+            files_expected_hash=small["draft_files_sha256"], studio_held=True))
+        back = await in_session(world.a, lambda db: store.revert_to_revision(
+            db, ana.email, pid, 2, author=who, studio_held=True))
         async with tenant_session(world.a) as db:
             draft = await store.get_draft_files(db, ana.email, pid, studio_held=True)
             rev = await store.get_revision(db, ana.email, pid, 2)
-        async with tenant_session(world.a) as db:
-            rolled = await store.rollback(db, ana.email, pid, 1, catalog={}, author=who,
-                                          studio_held=True)
+        rolled = await in_session(world.a, lambda db: store.rollback(
+            db, ana.email, pid, 1, catalog={}, author=who, studio_held=True))
         return pid, one, back, draft, rev, rolled
 
     pid, one, back, draft, rev, rolled = _run(world, go)

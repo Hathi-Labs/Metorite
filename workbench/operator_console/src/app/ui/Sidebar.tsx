@@ -13,7 +13,7 @@ import Account from "./Account";
 import { Icon } from "./Icon";
 import s from "./ui.module.css";
 
-export default function Sidebar({ aiFault }: { aiFault?: ReactNode }) {
+export default function Sidebar({ aiFault, passkeys }: { aiFault?: ReactNode; passkeys?: boolean }) {
   const here = entryFor(usePathname() ?? "/");
   return (
     <aside className={s.side}>
@@ -32,7 +32,7 @@ export default function Sidebar({ aiFault }: { aiFault?: ReactNode }) {
           </a>
         ))}
       </nav>
-      <Account />
+      <Account passkeys={passkeys} />
     </aside>
   );
 }

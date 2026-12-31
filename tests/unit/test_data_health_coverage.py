@@ -29,6 +29,8 @@ _SERVICES = Path(__file__).resolve().parents[2] / "apps" / "services"
 #: ``apps/services`` of the code that fills the store.
 SYNCED: dict[str, tuple[str, ...]] = {
     "mail": ("email_ingestion/email_ingestion/post_sync.py",
+             # The Hard resync empties the store and starts its fill again.
+             "email_ingestion/email_ingestion/hard_resync.py",
              "gateway/gateway/routes/email/transport/sync.py"),
     "crm": ("gateway/gateway/crm_sync", "gateway/gateway/routes/crm/sync.py",
             "gateway/gateway/routes/crm/sync_zoho.py"),

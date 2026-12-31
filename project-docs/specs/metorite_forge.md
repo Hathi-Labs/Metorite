@@ -219,6 +219,12 @@ The run then takes the connection of the caller. Until then it holds the stamp o
 
 Any other order gets 409 `start_order_refused` (FORGE-5).
 
+One case comes first (task 7348). The order is of the member and of the task, and its run is `stopped`, `abandoned` or `released`. Then the claim gets 409 `start_order_stopped`, and the agent reads that it must stop. The next sync stops a job that still runs.
+
+One exception stays `start_order_refused`: the run is `released`, and the order is `ended` with the result `done`. No sync stops that job, and a person can go on in its open session (FORGE-7c). Each other result, and no result, reads "stop", because the Foreman can still close that session.
+
+Without this rule, a Cancel just before the claim left a new run with no agent.
+
 The id of an order is not a secret. Another session of the same member could send it, and it would act with the same authority (D140.2).
 
 ### 4.7 Stop
@@ -1119,7 +1125,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 
 **FORGE-5 · The claim with a start order.**
 - **Scope.** §4.6, on `claim_task` and its route. Until the claim, the run holds the stamp of the seat. The list of `needs_agent` leaves out a run whose order a Foreman holds (§4.9).
-- **Done when.** R8: the claim with the id of a `taken` or `running` order of the same member takes the run. The state is the derived state of `agent_run_starts._STATE_SQL`, never the stored column. An order of another member or of another task gets 409 `start_order_refused`. So does an unknown id, and an order that is `waiting`, `ended` or `cancelled`. An order stored `running` on a closed run gets no 409. The claim then goes on as a claim with no order. After the claim, a second session gets `task_held`, with or without the order. A run is not in `list_agent_runs` with `needs_agent` only when the derived state of its order is `taken`, `running` or `stopping`. A `waiting` order keeps the run on the list, because no Foreman may exist to take it. With `FORGE_ORGS` off, the claim and the list are as before.
+- **Done when.** R8: the claim with the id of a `taken` or `running` order of the same member takes the run. The state is the derived state of `agent_run_starts._STATE_SQL`, never the stored column. An order of another member or of another task gets 409 `start_order_refused`. So does an unknown id, and an order that is `waiting`, `ended` or `cancelled`. An order stored `running` on a run that is `completed` or `failed` gets no 409. The claim then goes on as a claim with no order. When the run is `stopped`, `abandoned` or `released`, an order of the member and of the task gets 409 `start_order_stopped`. §4.6 names the one exception (task 7348, 2026-12-31). After the claim, a second session gets `task_held`, with or without the order. A run is not in `list_agent_runs` with `needs_agent` only when the derived state of its order is `taken`, `running` or `stopping`. A `waiting` order keeps the run on the list, because no Foreman may exist to take it. With `FORGE_ORGS` off, the claim and the list are as before.
 - **Verify.** `uv run pytest tests/unit/test_forge_claim_r8.py tests/unit/test_mcp_edge_claim.py tests/unit/test_answer_watcher.py tests/unit/test_agent_label_fence.py -q`
 - **Fence.** `test_forge_claim_r8.py` (new).
 - **Status (2026-12-11).** Merged as `21f9eea7a1` (pull request 4433). It ships dark behind `FORGE_ORGS`.
@@ -2458,8 +2464,13 @@ Each row of `agents` in the sync (§4.2) gets two optional keys.
 - **`takes_tasks` is `false` on each row** when the program runs as an administrator, because it then refuses each order (`adminOf`).
 - **`blocked` is worked out at each sync.** The other values of a row are read again each 5 minutes.
 - **`room`:** the Foreman runs its maximum of jobs, or its free memory is under the reserve (`fullMachine`).
-- **`account`:** the last ended job of this CLI on this machine hit a limit. The block ends at the reset time that the CLI named, and with no reset time after 15 minutes. A later job that ended well ends it at once.
+- **`account`:** a job of this CLI on this machine hit a limit, with the account and the settings folder that the Foreman uses now. The block ends at the reset time that the CLI named, and with no reset time after 15 minutes. A reset time before the start of the job, or more than 8 days after its end, counts as no time. Paid credits are no limit, because the work goes on.
+- **Whose account.** Each turn of a job keeps two digests: one of the settings folder, and one of the account (`login.mjs`). The adapter says what identifies the account: for Claude Code, the address and the organization. A random key that stays on the machine makes the digests, and no report holds them. A limit of another account or of another folder does not block. When one of the two accounts is not known, the block ends after 15 minutes at most.
+- **What ends the block early.** A job of the same account ended well, and its turn started after the job with the limit ended. A job that a person stopped, that failed for another cause, or that waited too long for a person says nothing of the account.
 - **`sign_in`:** the CLI has a status command, and it gave no clear answer. A CLI with no status command sends `signed_in` `unknown` and no `blocked`. It sends `takes_tasks` `true` only after its proof of task 7331, so `unknown` alone does not block it.
+- **More than one holds.** The one word is the first step of a person: `sign_in`, then `account`, then `room`.
+- **The machine agrees with its report for `account` and `room`.** One function (`heldBy`) gives both words, for the report and for the check of an order. An order that arrives then waits. It starts no job, and it gets no refusal.
+- **`sign_in` is in the report only.** With the flag on, the server holds the order. The machine itself starts it, as before. With the flag off, the server does not read `blocked`, and a slow status command would hold an order with no end. A limit behind an unclear sign-in still holds the order.
 - **An unknown word** in `blocked` is a 422, as for each closed word of the wire.
 - **The store.** Both keys go into the `agents` column of `agent_box_health`. No migration.
 - **Known limits.** The Foreman cannot read a limit from each kind of session. Then it sends no `blocked`, and the job ends with its own result. A folder that is no git project holds one job at a time, and the report does not say that it is busy. The order then waits, as today.
@@ -2601,7 +2612,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 | Y6 | With the flag off, the list, the press and the take are as before, also for a report with the two new keys | `tests/unit/test_agent_place.py` and `tests/unit/test_forge_ready_r8.py` |
 | Y7 | No decision of `agent_place_ready.py` reads the key of a CLI | `tests/unit/test_agent_place_ready.py`, a structural case |
 | Y8 | A connection of another member, a connection of another organization and an unknown id give one and the same refusal | `tests/unit/test_forge_ready_r8.py` |
-| Y9 | The Foreman sends `true` only for an adapter with `mcp: true`, and `blocked` as §21.3 says | A test of the Foreman |
+| Y9 | The Foreman sends `true` only for an adapter with `mcp: true`, and `blocked` as §21.3 says | `apps/connectors/foreman/test/ready.test.mjs` and `forge.test.mjs`. The server model reads a real body in `tests/unit/test_foreman_wire.py` |
 | Y10 | The picker has no button for a place that is not ready. With no ready place there is no Start | A vitest of the picker and the dialog |
 | Y11 | The card of a start on a machine that went away offers another ready place | A vitest of the card |
 | Y12 | The two chat tools say the same sentence as the picker | `tests/unit/test_start_agent_tool.py`, extended |
@@ -2612,7 +2623,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 1. `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`.
 2. READY-1a: `uv run pytest tests/unit/test_agent_place_ready.py tests/unit/test_forge_ready_r8.py tests/unit/test_agent_place.py tests/unit/test_foreman_wire.py tests/unit/test_foreman_sync_r8.py tests/unit/test_forge_starts_r8.py tests/unit/test_forge_silent_r8.py tests/unit/test_agent_connections_r8.py -q -rs`. No test may skip.
-3. READY-1b: `npm test` in `apps/connectors/foreman`.
+3. READY-1b: `npm test` in `apps/connectors/foreman`, then `uv run pytest tests/unit/test_foreman_wire.py -q`.
 4. READY-1c: the named vitest files in `workbench/control_plane`, then the visual review.
 5. READY-1d: `uv run pytest tests/unit/test_start_agent_tool.py tests/unit/test_start_agent_tool_r8.py -q -rs`.
 
@@ -2622,6 +2633,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 - 2026-12-31. READY-1c (task 7330) is built and dark: the picker, the dialog and the card after the press. §21.7 holds what the build settled.
 - 2026-12-31. READY-1d (task 7330) is built and dark: the chat tools offer ready places only, and they say the sentence and the step of the server (§21.8).
+- 2026-12-30. READY-1b (task 7330) is built: the Foreman sends `takes_tasks` and `blocked`, and it holds an order for `account` and `room` (§21.3). It merges only after READY-1a is on production.
 - 2026-12-30. READY-1a (task 7330) is built and dark: the server half of §21. §21.7 holds three points that the build settled.
 - 2026-12-30. FORGE-READY (task 7330): §21, one readiness rule for the list, the press and the take. It ends the state `waits` of §19.1 behind the flag `FORGE_READY_ORGS`. No code.
 - 2026-12-28. FORGE-4c-2 (task 6139): §14.2 holds the card and the chat tool of K12. FORGE-10d (task 6939): the agent block finds a claimed run. FORGE-4c-1, FORGE-10c and CLI-4a read merged. The review of FORGE-4c-2 added the 24 hours, the ready machine and the way of the saved answer. It also set the text of the machine row and the pill.

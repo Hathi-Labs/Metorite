@@ -50,6 +50,7 @@ export class MiniNode extends MiniTarget {
   get firstChild(): MiniNode | null { return this.childNodes[0] ?? null; }
   get lastChild(): MiniNode | null { return this.childNodes.at(-1) ?? null; }
   get nextSibling(): MiniNode | null { const all = this.parentNode?.childNodes ?? []; return all[all.indexOf(this) + 1] ?? null; }
+  get children(): MiniElement[] { return this.childNodes.filter((c): c is MiniElement => c instanceof MiniElement); }
   get isConnected(): boolean { return miniDocument.contains(this); }
   get textContent(): string { return this.nodeType === 3 ? this.nodeValue ?? "" : this.childNodes.map((c) => c.textContent).join(""); }
   set textContent(text: string) {
@@ -112,7 +113,8 @@ export class MiniElement extends MiniNode {
   readonly localName: string;
   constructor(tag: string) { super(1, tag.toUpperCase()); this.localName = tag; }
   get tagName() { return this.nodeName; }
-  get type() { return this.getAttribute("type") ?? ""; }
+  /** As in a browser, an input with no type is a text field. React reads it to hear the typing. */
+  get type() { return this.getAttribute("type") ?? (this.localName === "input" ? "text" : ""); }
   set type(v: string) { this.setAttribute("type", v); }
   get id() { return this.getAttribute("id") ?? ""; }
   get disabled() { return this.hasAttribute("disabled"); }
@@ -145,6 +147,7 @@ export class MiniElement extends MiniNode {
   focus() { if (this.isConnected && !this.disabled) miniDocument.activeElement = this; }
   blur() { miniDocument.activeElement = miniDocument.body; }
   querySelectorAll(selector: string): MiniElement[] {
+    if (selector.startsWith(":scope > ")) return this.children.filter((c) => matches(c, selector.slice(9)));
     return this.childNodes.flatMap((c) => (c instanceof MiniElement ? [...(matches(c, selector) ? [c] : []), ...c.querySelectorAll(selector)] : []));
   }
   querySelector(selector: string) { return this.querySelectorAll(selector)[0] ?? null; }

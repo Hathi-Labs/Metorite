@@ -55,13 +55,13 @@ describe("the compile line of the strip", () => {
     expect(state.phase).toBe("ok");
   }, 60_000);
 
-  it("off the fact, the strip refuses the import, and its words name only the libraries that the org may import", async () => {
+  it("off the fact, the strip refuses the import, and its words name no map library", async () => {
     const compiler = createScreenCompiler({ workerFactory: factWorker });
     const state = await compileStrip([MAP_SCREEN], compiler, "v1", true, false);
     expect(state.phase).toBe("failed");
     expect(state.errors).toHaveLength(1);
     expect(state.errors[0]).toMatch(/^screens\/Sites\.tsx:1:\d+ A screen may not import "@cc\/ui\/maps"\. /);
-    expect(state.errors[0]).toContain("or one of these libraries: recharts,");
+    expect(state.errors[0]).toContain("or a library of the list.");
     expect(state.errors[0]).not.toContain("maplibre-gl");
   }, 60_000);
 

@@ -72,7 +72,7 @@ from functools import partial
 from typing import Any
 
 from acb_common import get_logger, get_settings
-from gateway.routes.crm import flags, recycle, tags, touch
+from gateway.routes.crm import flags, quotes, recycle, tags, touch
 from gateway.routes.crm.broker_handlers import broker_gate
 from gateway.routes.crm.core import (
     CONTACTS,
@@ -615,8 +615,10 @@ async def apply_zoho_deletes(
                 {"id": str(native.id)},
             )
             if kept is None:
-                # After the delete, so no new tag comes in between (CRX 6e).
+                # After the delete, so no new tag comes in between (CRX 6e). The
+                # quotes of a deal go too (CRX 10g-1).
                 await tags.forget(db, entity.slug, [str(native.id)])
+                await quotes.forget(db, entity.slug, [str(native.id)])
             applied += 1
         if applied:
             report.zoho_deletes.applied[module] = applied

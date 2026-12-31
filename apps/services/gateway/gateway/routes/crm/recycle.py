@@ -42,6 +42,9 @@ were left out. A record of more than :data:`MAX_RECORD` is deleted as it is toda
 **The tags** (CRX 6e). They stay while the record is in the bin, so a restore has them.
 The delete for good and the daily clean-up remove them.
 
+**The quotes** of a deal (CRX 10g-1) do the same. No route shows one while its deal is
+in the bin.
+
 **Not kept.** The links that a job writes again (:data:`REBUILT_LINKS`). The labels and
 the vectors of the notes (they are made again), and the
 values that an added app holds for a record. The delete of today drops both.
@@ -300,14 +303,15 @@ async def clean_up(org: str) -> None:
         for row in gone:
             ids[row.entity].append(str(row.record_id))
         for slug, some in ids.items():
-            await _forget_tags(db, org, slug, some)
+            await _forget_rest(db, org, slug, some)
 
 
-async def _forget_tags(db: Any, org: str | None, slug: str, record_ids: list[str]) -> None:
-    """Remove the tags (CRX 6e) of records that left the bin for good. A record that is
-    there again, or that has another row in the bin, keeps them."""
-    # ``tags`` imports ``records``, and that imports this module.
-    from gateway.routes.crm import tags
+async def _forget_rest(db: Any, org: str | None, slug: str, record_ids: list[str]) -> None:
+    """Remove the tags (CRX 6e) and the quotes (CRX 10g-1) of records that left the bin
+    for good. A record that is there again, or that has another row in the bin, keeps
+    them."""
+    # ``tags`` and ``quotes`` import ``records``, and that imports this module.
+    from gateway.routes.crm import quotes, tags
 
     dead = (await db.execute(text(
         "SELECT x.id FROM unnest(CAST(:ids AS uuid[])) AS x(id) WHERE NOT EXISTS "
@@ -316,6 +320,7 @@ async def _forget_tags(db: Any, org: str | None, slug: str, record_ids: list[str
         "AND d.entity = :entity AND d.record_id = x.id)"),
         {"ids": record_ids, "org": org, "entity": slug})).fetchall()
     await tags.forget(db, slug, [str(r.id) for r in dead], org=org)
+    await quotes.forget(db, slug, [str(r.id) for r in dead], org=org)
 
 
 # ── The restore ─────────────────────────────────────────────────────────────
@@ -995,7 +1000,7 @@ async def erase_record(
         await _forget_merges(db, str(entry.record_id))
         await db.execute(text(f"DELETE FROM crm_deleted_records WHERE {_MINE}"),
                          {"org": _org(), "id": entry_id})
-        await _forget_tags(db, _org(), entry.entity, [str(entry.record_id)])
+        await _forget_rest(db, _org(), entry.entity, [str(entry.record_id)])
     _log.info("crm.recycle.erased", entry_id=entry_id)
     return Response(status_code=204)
 
