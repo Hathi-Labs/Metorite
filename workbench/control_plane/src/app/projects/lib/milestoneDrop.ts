@@ -6,12 +6,14 @@
  * else is written. The other field comes second. Undo runs in the reverse
  * order: the field first, then the milestone.
  *
- * ⚠️ **A drop with a second field never calls the Undo of the plan door.** That
- * door leaves each task whose fields changed after the plan, and our own write
- * of the field is such a change. Its rule stays as it is. This Undo reads the
- * task, stops when somebody moved it, writes the field back with `If-Match`,
- * and puts the old parent back through the move door with `If-Match`. So a
- * write of another person is refused by the server, as in any other Undo.
+ * ⚠️ **One Undo path for each single-card drag.** It never calls the Undo of
+ * the plan door. That door leaves a task whose fields changed after the plan,
+ * and our own earlier Undo or status write is such a change. This Undo reads
+ * the task, stops when somebody moved it, writes the field back with
+ * `If-Match`, and puts the old parent back through the move door with
+ * `If-Match`. Each version comes from the answer of a write of this session, so
+ * our own writes never read as another person, and the server refuses the rest.
+ * The plan dialog and a bulk move keep the plan door.
  *
  * ⚠️ **What Undo puts back comes from the server, never from the row on
  * screen.** That row is as old as its last load, so somebody can have moved the
@@ -23,7 +25,9 @@
  *
  * ⚠️ **A lost answer is not another person.** The server can take a write and
  * the answer can get lost. So the next try reads the task first, and it does
- * not write again what is back already.
+ * not write again what is back already. A version that a read gave serves the
+ * next MOVE only (`io.noteRead`). It never enters the shared ledger, because
+ * another step would then write over a teammate with it.
  *
  * Pure: the network is `DropIo`, so each rule is a node test.
  */
@@ -31,7 +35,7 @@
 import { type CascadeChange, revertCascade, revertSummary } from "@/lib/subtaskCascade";
 
 import { writeCompletion } from "./cascadeAsk";
-import { taskInverse } from "./taskUndo";
+import { sameInstant, taskInverse } from "./taskUndo";
 
 export interface DropRow {
   status_id: string;
@@ -46,8 +50,13 @@ export interface DropIo {
    * that the door says the task left, and *moved* is false when the task was in
    * the milestone already.
    */
-  put: () => Promise<{ plan_id: string; text: string; from: string | null; moved: boolean }>;
-  undoPlan: (planId: string) => Promise<{ variant: "success" | "error"; title: string }>;
+  put: () => Promise<{
+    text: string;
+    from: string | null;
+    moved: boolean;
+    /** The version that the plan left on the task. */
+    version: string | null;
+  }>;
   /** The move door: *parentId* is the new parent, or null for the top level. */
   move: (parentId: string | null, ifMatch: string | null) => Promise<{ updated_at?: string | null }>;
   patch: (
@@ -58,9 +67,13 @@ export interface DropIo {
   read: (id: string) => Promise<DropRow>;
   /** A write of one status, for a subtask that a completion closed. */
   writeStatus: (id: string, statusId: string, ifMatch: string | null) => Promise<unknown>;
-  /** The newest version of the task that this session wrote. */
+  /** The newest version of the task that this session wrote: the shared ledger. */
   version: () => string | null;
   note: (version: string | null | undefined) => void;
+  /** The If-Match of a move: the newer of the ledger and a read of this path. */
+  moveVersion: () => string | null;
+  /** A version that a read gave, or that a move from one gave. Moves only. */
+  noteRead: (version: string | null | undefined) => void;
 }
 
 export interface DropPlan {
@@ -69,7 +82,6 @@ export interface DropPlan {
   to: { id: string; title: string } | null;
   /** The milestone that the task leaves, or null when it had none. */
   from: { id: string; title: string; projectId: string | null } | null;
-  projectId: string;
   /** The task leaves an archived milestone. Nothing offers to go back there. */
   fromArchived: boolean;
   /** The other field of the drop, or null. */
@@ -79,8 +91,6 @@ export interface DropPlan {
   statusName: (id: string) => string | null;
   /** The name of a milestone, or null when the screen does not know it. */
   titleOf: (id: string) => string | null;
-  /** The project of a milestone, or null when the screen does not know it. */
-  projectOf: (id: string) => string | null;
 }
 
 export interface DropMessage {
@@ -106,11 +116,30 @@ const reason = (err: unknown): string => (err instanceof Error ? err.message : S
 
 const isStale = (err: unknown): boolean => (err as { status?: number } | null)?.status === 412;
 
-/** A fault that a second try can mend: no answer, a busy server or a 5xx. */
+/**
+ * The two 409 texts of a deadlock or a lock timeout. The server rolled the write
+ * back and asks for it again. `TASK_RACE_DETAIL` (projects `core.py`) and
+ * `TREE_RACE_DETAIL` (`tree.py`). `milestoneDrop.test.ts` holds them equal.
+ */
+export const RACE_DETAILS = [
+  "Someone else changed these tasks at the same moment. Try again.",
+  "Someone else changed this part of the tree at the same moment. Try again.",
+];
+
+/** True when the write can be in, although the caller got no sure answer. */
+function noAnswer(err: unknown): boolean {
+  const status = (err as { status?: number } | null)?.status;
+  return status === undefined || status >= 500;
+}
+
+/** A fault that a second try can mend: no answer, a busy server or a race. */
 function mendable(err: unknown): boolean {
   const status = (err as { status?: number } | null)?.status;
-  return status === undefined || status === 429 || status >= 500;
+  return noAnswer(err) || status === 429
+    || (status === 409 && RACE_DETAILS.includes(reason(err)));
 }
+
+const LOST = "The answer did not arrive";
 
 const turns = new Map<string, Promise<unknown>>();
 
@@ -139,6 +168,9 @@ class PartUndone extends Error {}
 async function redoable(answer: UndoAnswer, plan: DropPlan, io: DropIo): Promise<UndoAnswer> {
   if (!answer.done) return answer;
   const left = await io.read(plan.task.id).catch(() => null);
+  // What our drop writes. A Redo must find it as the Undo left it.
+  const fields = Object.keys(plan.patch ?? {});
+  const holds = (row: DropRow, key: string) => (row as unknown as Record<string, unknown>)[key];
   return {
     ...answer,
     redo: async () => {
@@ -148,9 +180,14 @@ async function redoable(answer: UndoAnswer, plan: DropPlan, io: DropIo): Promise
       };
       if (!left) return refuse(`“${plan.task.title}” was not read after the Undo`);
       const now = await io.read(plan.task.id);
+      // A later step of our own can have written since: its version is ours.
+      const version = now.updated_at ?? null;
+      const ours = version === (left.updated_at ?? null)
+        || sameInstant(version, io.moveVersion());
       if (
-        (now.parent_task_id ?? null) !== (left.parent_task_id ?? null)
-        || (now.updated_at ?? null) !== (left.updated_at ?? null)
+        !ours
+        || (now.parent_task_id ?? null) !== (left.parent_task_id ?? null)
+        || fields.some((key) => holds(now, key) !== holds(left, key))
       ) {
         return refuse(`Somebody changed “${plan.task.title}” after the Undo`);
       }
@@ -178,15 +215,14 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
   }
 
   // 1. The milestone.
-  let planId: string | null = null;
   let text: string;
   let parent = before.parent_task_id ?? null;
   let moved = true;
   try {
     if (to) {
       const saved = await io.put();
-      planId = saved.plan_id;
       text = saved.text;
+      io.note(saved.version);
       // The door does not name a parent that the member cannot see.
       moved = saved.moved;
       parent = moved ? saved.from ?? parent : to.id;
@@ -244,36 +280,6 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
   const wrote = patch && !failed ? patch : null;
   if (lost || (!moved && !wrote)) return { moved: true, message, undo: null };
 
-  // Nothing but the plan wrote the task, and its old milestone is one that the
-  // plan door can give back. That door does the Undo.
-  const planAlone = planId !== null && moved && !wrote;
-  if (planAlone && (parent === null || plan.projectOf(parent) === plan.projectId)) {
-    const id = planId as string;
-    return {
-      moved: true,
-      message,
-      undo: async () => {
-        let answer: DropMessage;
-        try {
-          answer = await io.undoPlan(id);
-        } catch (err) {
-          if (mendable(err)) throw err;
-          const title = `Nothing was undone. ${name} stays ${place}. ${reason(err)}`;
-          return { variant: "error", title, done: false };
-        }
-        return redoable({ ...answer, done: answer.variant === "success" }, plan, io);
-      },
-    };
-  }
-
-  // The move door gives back the old parent, also one of another project.
-  if (planAlone) {
-    try {
-      io.note((await io.read(task.id)).updated_at);
-    } catch {
-      return { moved: true, message, undo: null };
-    }
-  }
   const oldTitle = parent === null ? null : titleOf(parent);
   const back = !moved
     ? null
@@ -318,14 +324,17 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
     };
     const at = now.parent_task_id ?? null;
     // Our own move back can be in, with its answer lost.
-    if (unsure && moved && at === parent && isBack(now)) return finished();
+    if (unsure && moved && at === parent && isBack(now)) {
+      io.noteRead(now.updated_at);
+      return finished();
+    }
     // Somebody moved it: the milestone of another person is never replaced.
     if (at !== (to?.id ?? null)) {
       return refused(`${changed} It stays where it is now${stays}.`);
     }
     if (wrote && !fieldBack) {
-      // Our own write can be in. Its version is then the one on the server.
-      if (unsure && isBack(now)) io.note(now.updated_at);
+      // Our own write can be in. Its version serves the next move only.
+      if (unsure && isBack(now)) io.noteRead(now.updated_at);
       if (unsure && !left && isBack(now)) fieldBack = true;
     }
     if (wrote && !fieldBack) {
@@ -342,6 +351,7 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
           // A refusal of the server stays in the summary, so it cannot hold
           // the parent in the new milestone for ever.
           let lost = false;
+          let silent = false;
           const watch = async <T>(call: Promise<T>, writes: boolean): Promise<T> => {
             try {
               return await call;
@@ -349,6 +359,7 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
               if (mendable(err)) {
                 lost = true;
                 unsure = unsure || writes;
+                silent = silent || (writes && noAnswer(err));
               }
               throw err;
             }
@@ -365,7 +376,10 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
           }
           if (lost) {
             // Not "nothing was undone": some rows can be back already.
-            throw new PartUndone(`Not all of the status change was undone. ${outcome.failed[0].reason}`);
+            const head = silent
+              ? `${LOST}, so a part of the status change can be back. Try Undo again.`
+              : "Not all of the status change was undone.";
+            throw new PartUndone(`${head} ${outcome.failed[0].reason}`);
           }
           if (outcome.movedSince.includes(task.id)) {
             return refused(`${changed} It stays ${place}${stays}.`);
@@ -385,12 +399,19 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
         }
         // A read of the cascade says nothing about a write.
         if (!left) unsure = true;
-        throw new Error(`Nothing was undone. ${name} stays ${place}${stays}. ${reason(err)}`);
+        const head = noAnswer(err)
+          ? `${LOST}, so the ${word} can be back already. Try Undo again.`
+          : `Nothing was undone. ${name} stays ${place}${stays}.`;
+        throw new Error(`${head} ${reason(err)}`);
       }
     }
     if (moved) {
       try {
-        io.note((await io.move(parent, io.version())).updated_at);
+        const match = io.moveVersion();
+        const after = (await io.move(parent, match)).updated_at;
+        // From a read version comes a version for moves only.
+        if (match === io.version()) io.note(after);
+        else io.noteRead(after);
       } catch (err) {
         const first = wrote ? `The ${word} is back. ` : "Nothing was undone. ";
         if (isStale(err)) {
@@ -398,7 +419,10 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
         }
         if (!mendable(err)) return refused(`${first}${name} stays ${place}. ${reason(err)}`);
         unsure = true;
-        throw new Error(`${first}${name} stays ${place}. ${reason(err)}`);
+        const head = noAnswer(err)
+          ? `${wrote ? first : ""}${LOST}, so ${name} can be back already. Try Undo again.`
+          : `${first}${name} stays ${place}.`;
+        throw new Error(`${head} ${reason(err)}`);
       }
     }
     return finished();

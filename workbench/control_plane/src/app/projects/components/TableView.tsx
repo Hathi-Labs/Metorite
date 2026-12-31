@@ -719,9 +719,11 @@ export function TableView({
                         made the group look smaller than it is. */}
                     <span
                       className="ml-2 font-normal text-muted-foreground"
-                      title={`${section.count} task${
-                        section.count === 1 ? "" : "s"
-                      } in ${section.label}`}
+                      title={
+                        groupBy === "milestone" && milestoneView.more && section.count > 0
+                          ? `${section.count} loaded, more tasks can load`
+                          : `${section.count} task${section.count === 1 ? "" : "s"} in ${section.label}`
+                      }
                     >
                       {section.count}
                       {groupBy === "milestone" && milestoneView.more && section.count > 0 ? "+" : ""}

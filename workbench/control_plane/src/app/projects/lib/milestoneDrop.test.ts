@@ -2,9 +2,11 @@
  * One drag, one message, one Undo (WS-39 EM-7). The server half of the same
  * steps is `tests/unit/test_projects_milestone_rows_r8.py`.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { type DropIo, type DropPlan, dropIntoMilestone } from "./milestoneDrop";
+import { type DropIo, type DropPlan, RACE_DETAILS, dropIntoMilestone } from "./milestoneDrop";
 import { milestoneDropRefusal } from "./milestoneGroups";
 import { eligibleTasks } from "./planView";
 
@@ -13,17 +15,16 @@ const stale = () => Object.assign(new Error("412"), { status: 412 });
 function world(over: Partial<DropIo> = {}, row = { status_id: "s0", parent_task_id: null as string | null }) {
   const log: string[] = [];
   let version: string | null = null;
+  let readVersion: string | null = null;
+  const later = (a: string | null, b: string | null) =>
+    Number((a ?? "v0").slice(1)) >= Number((b ?? "v0").slice(1)) ? a : b;
   const current = { ...row } as { status_id: string; parent_task_id: string | null };
   const io: DropIo = {
     put: async () => {
       log.push("put");
       const from = current.parent_task_id;
       current.parent_task_id = "m2";
-      return { plan_id: "plan1", text: "1 task is in “Handover”.", from, moved: from !== "m2" };
-    },
-    undoPlan: async (id) => {
-      log.push(`undoPlan ${id}`);
-      return { variant: "success", title: "Undone." };
+      return { text: "1 task is in “Handover”.", from, moved: from !== "m2", version: "v-put" };
     },
     move: async (parent, ifMatch) => {
       log.push(`move ${parent} ${ifMatch}`);
@@ -40,6 +41,10 @@ function world(over: Partial<DropIo> = {}, row = { status_id: "s0", parent_task_
       log.push(`writeStatus ${id} ${status}`);
     },
     version: () => version,
+    moveVersion: () => (readVersion ? later(readVersion, version) : version),
+    noteRead: (v) => {
+      if (v) readVersion = v;
+    },
     note: (v) => {
       if (v) version = v;
     },
@@ -56,12 +61,10 @@ function plan(over: Partial<DropPlan> = {}): DropPlan {
     task: { id: "t1", title: "Paint", status_id: "s0", parent_task_id: null },
     to: { id: "m2", title: "Handover" },
     from: null,
-    projectId: "p",
     fromArchived: false,
     patch: { status_id: "s1" },
     statusName: (id) => names[id] ?? null,
     titleOf: (id) => titles[id] ?? null,
-    projectOf: (id) => (titles[id] ? "p" : null),
     ...over,
   };
 }
@@ -138,10 +141,11 @@ describe("what was saved, when a write fails", () => {
       variant: "error",
       title: "“Paint” is now in “Handover”. The status did not change: The status is gone.",
     });
-    // Nothing but the plan wrote the task, so the plan door takes it back.
+    // Only the plan wrote the task. The move door takes it back, on the version
+    // that the plan left.
     log.length = 0;
     await result.undo?.();
-    expect(log).toEqual(["undoPlan plan1"]);
+    expect(log).toEqual(["move null v-put"]);
   });
 });
 
@@ -191,12 +195,12 @@ describe("another person wrote on the task", () => {
 });
 
 describe("a drop with no other field", () => {
-  it("keeps the Undo of the plan door", async () => {
+  it("undoes through the move door, on the version that the plan left", async () => {
     const { io, log } = world();
     const result = await dropIntoMilestone(plan({ patch: null }), io);
     log.length = 0;
     await result.undo?.();
-    expect(log).toEqual(["undoPlan plan1"]);
+    expect(log).toEqual(["move null v-put"]);
   });
 
   it("offers no Undo from an archived milestone", async () => {
@@ -265,7 +269,7 @@ describe("the row on screen is old", () => {
   it("takes the old milestone from the plan door, which saw it last", async () => {
     const { io, current, log } = world({
       // The teammate writes between our read and our plan.
-      put: async () => ({ plan_id: "plan1", text: "Put.", from: "m9", moved: true }),
+      put: async () => ({ text: "Put.", from: "m9", moved: true, version: "v-put" }),
     }, { status_id: "s0", parent_task_id: "m1" });
     const result = await dropIntoMilestone(plan({ task: oldRow }), io);
     current.parent_task_id = "m2";
@@ -305,10 +309,6 @@ describe("Redo", () => {
     const made = world(over);
     made.io.read = async () => ({ ...made.current, updated_at: version });
     const result = await dropIntoMilestone(plan({ patch: null }), made.io);
-    made.io.undoPlan = async () => {
-      made.current.parent_task_id = null;
-      return { variant: "success" as const, title: "Undone." };
-    };
     const answer = await result.undo!();
     made.log.length = 0;
     return { ...made, answer, write: (v: string) => (version = v) };
@@ -372,15 +372,6 @@ describe("a network fault does not use up the Undo", () => {
     });
   }
 
-  it("throws when the plan door fails, and goes through on the next try", async () => {
-    const made = world();
-    const result = await dropIntoMilestone(plan({ patch: null }), made.io);
-    made.io.undoPlan = failOnce(made.io.undoPlan);
-    await expect(result.undo?.()).rejects.toThrow("Failed to fetch");
-    await expect(result.undo?.()).resolves.toMatchObject({ done: true });
-    expect(made.log).toContain("undoPlan plan1");
-  });
-
   async function withSubtask(fault: Error) {
     const made = world({
       patch: async () => ({
@@ -411,7 +402,7 @@ describe("a network fault does not use up the Undo", () => {
 
   it("keeps the step when a subtask fails, and the next try finishes it", async () => {
     const { result, written, log } = await withSubtask(offline());
-    await expect(result.undo?.()).rejects.toThrow("Not all of the status change was undone.");
+    await expect(result.undo?.()).rejects.toThrow("so a part of the status change can be back");
     expect(log.filter((line) => line.startsWith("move"))).toEqual([]);
     await expect(result.undo?.()).resolves.toMatchObject({ done: true });
     expect(written).toEqual(["t1", "c1"]);
@@ -452,6 +443,12 @@ function server(row: { status_id: string; parent_task_id: string | null }) {
     if (ifMatch !== null && ifMatch !== `v${v}`) throw stale();
   };
   io.read = async () => ({ ...current, updated_at: `v${v}` });
+  io.put = async () => {
+    const from = current.parent_task_id;
+    current.parent_task_id = "m2";
+    v += 1;
+    return { text: "Put.", from, moved: from !== "m2", version: `v${v}` };
+  };
   io.patch = async (payload, ifMatch) => {
     check(ifMatch);
     log.push(`patch ${String(payload.status_id)}`);
@@ -545,10 +542,10 @@ describe("a refusal of the server ends the step", () => {
     }
   }
 
-  it("ends the plan door Undo and the subtask Undo too", async () => {
+  it("ends a plain move Undo and the subtask Undo too", async () => {
     const one = world();
     const plain = await dropIntoMilestone(plan({ patch: null }), one.io);
-    one.io.undoPlan = refusal(409);
+    one.io.move = refusal(409);
     await expect(plain.undo?.()).resolves.toMatchObject({
       done: false,
       title: "Nothing was undone. “Paint” stays in “Handover”. The project is archived.",
@@ -566,4 +563,141 @@ describe("a refusal of the server ends the step", () => {
     made.io.patch = refusal(429);
     await expect(result.undo?.()).rejects.toThrow("The project is archived.");
   });
+});
+
+// Each single-card drag undoes through one path, so two steps chain: our own
+// writes never read as another person.
+describe("two drags of one card, then Undo, Redo and Undo again", () => {
+  type Step = { to: string | null; status?: string };
+  const cases: [string, string | null, Step, Step][] = [
+    ["M1 to M2 to M9", "m1", { to: "m2" }, { to: "m9" }],
+    ["into, then out", null, { to: "m2" }, { to: null }],
+    ["out, then in", "m1", { to: null }, { to: "m2" }],
+    ["a status, then none", null, { to: "m2", status: "s1" }, { to: "m9" }],
+    ["none, then a status", null, { to: "m2" }, { to: "m9", status: "s1" }],
+    ["out with a status, then in", "m1", { to: null, status: "s1" }, { to: "m2" }],
+  ];
+
+  async function chain(first: string | null, steps: Step[], between = () => {}) {
+    const made = server({ status_id: "s0", parent_task_id: first });
+    const states = [{ ...made.current }];
+    const results = [];
+    for (const step of steps) {
+      // The plan door of the fake puts the task in the milestone of this step.
+      const from = made.current.parent_task_id;
+      let version = "";
+      const io: DropIo = {
+        ...made.io,
+        put: async () => {
+          const before = made.current.parent_task_id;
+          await made.io.move(step.to, null);
+          version = (await made.io.read("t1")).updated_at!;
+          return { text: "Put.", from: before, moved: before !== step.to, version };
+        },
+      };
+      results.push(await dropIntoMilestone(plan({
+        task: { id: "t1", title: "Paint", status_id: made.current.status_id, parent_task_id: from },
+        to: step.to ? { id: step.to, title: titles[step.to] } : null,
+        patch: step.status ? { status_id: step.status } : null,
+      }), io));
+      states.push({ ...made.current });
+      between();
+    }
+    return { made, states, results };
+  }
+
+  for (const [name, first, one, two] of cases) {
+    it(name, async () => {
+      const { made, states, results } = await chain(first, [one, two]);
+      const [a, b] = results;
+      const undoB = await b.undo!();
+      expect(undoB.done, undoB.title).toBe(true);
+      expect(made.current).toEqual(states[1]);
+      const undoA = await a.undo!();
+      expect(undoA.done, undoA.title).toBe(true);
+      expect(made.current).toEqual(states[0]);
+
+      const redoA = await undoA.redo!();
+      expect(redoA.moved, redoA.message.title).toBe(true);
+      const redoB = await undoB.redo!();
+      expect(redoB.moved, redoB.message.title).toBe(true);
+      expect(made.current).toEqual(states[2]);
+
+      const againB = await redoB.undo!();
+      expect(againB.done, againB.title).toBe(true);
+      const againA = await redoA.undo!();
+      expect(againA.done, againA.title).toBe(true);
+      expect(made.current).toEqual(states[0]);
+    });
+  }
+
+  it("stops when another person writes between the two Undo steps", async () => {
+    const { made, results } = await chain("m1", [{ to: "m2" }, { to: "m9" }]);
+    await results[1].undo!();
+    made.teammate({});
+    await expect(results[0].undo!()).resolves.toMatchObject({ done: false });
+    expect(made.current.parent_task_id).toBe("m2");
+  });
+});
+
+describe("a version that was only read", () => {
+  it("serves the next move, and never enters the shared ledger", async () => {
+    const made = server({ ...start });
+    const result = await dropIntoMilestone(plan(), made.io);
+    made.lose("patch");
+    await expect(result.undo?.()).rejects.toThrow();
+    // A teammate renames the task before the second try.
+    made.teammate({});
+    const theirs = (await made.io.read("t1")).updated_at;
+    await expect(result.undo?.()).resolves.toMatchObject({ done: true });
+    const held = made.io.version();
+    expect(held).not.toBe(theirs);
+    expect(held).not.toBe((await made.io.read("t1")).updated_at);
+  });
+});
+
+describe("the two race texts of the server", () => {
+  const source = (file: string) => readFileSync(
+    join(__dirname, "../../../../../../apps/services/gateway/gateway/routes/projects", file),
+    "utf8",
+  );
+  const pinned = (file: string, name: string) =>
+    new RegExp(`^${name} = \\(\\s*"([^"]+)"\\s*\\)`, "m").exec(source(file))?.[1];
+
+  it("are the strings that the server sends", () => {
+    expect(RACE_DETAILS).toEqual([
+      pinned("core.py", "TASK_RACE_DETAIL"),
+      pinned("tree.py", "TREE_RACE_DETAIL"),
+    ]);
+  });
+
+  for (const detail of RACE_DETAILS) {
+    it(`keeps the step at: ${detail}`, async () => {
+      const made = world();
+      const result = await dropIntoMilestone(plan(), made.io);
+      const patch = made.io.patch;
+      made.io.patch = async () => {
+        made.io.patch = patch;
+        throw Object.assign(new Error(detail), { status: 409 });
+      };
+      await expect(result.undo?.()).rejects.toThrow("Nothing was undone.");
+      await expect(result.undo?.()).resolves.toMatchObject({ done: true });
+    });
+  }
+});
+
+describe("the message after a lost answer", () => {
+  for (const [name, patch, lost, words] of [
+    ["status", { status_id: "s1" }, "patch", "so the status can be back already. Try Undo again."],
+    ["move", null, "move", "so “Paint” can be back already. Try Undo again."],
+  ] as const) {
+    it(`never says that nothing was undone (${name})`, async () => {
+      const made = server({ ...start });
+      const result = await dropIntoMilestone(plan({ patch }), made.io);
+      made.lose(lost);
+      const said = await result.undo!().then(() => "", (err: Error) => err.message);
+      expect(said).toContain(`The answer did not arrive, ${words}`);
+      expect(said).not.toContain("Nothing was undone");
+    });
+  }
 });

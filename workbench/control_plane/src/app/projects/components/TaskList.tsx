@@ -439,9 +439,11 @@ export function TaskList({
                     <span className="truncate">{group.label}</span>
                     <span
                       className="shrink-0 rounded-full bg-background/60 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground"
-                      title={`${group.count} task${
-                        group.count === 1 ? "" : "s"
-                      } in ${group.label}`}
+                      title={
+                        groupBy === "milestone" && milestoneView.more && group.count > 0
+                          ? `${group.count} loaded, more tasks can load`
+                          : `${group.count} task${group.count === 1 ? "" : "s"} in ${group.label}`
+                      }
                     >
                       {group.count}
                       {groupBy === "milestone" && milestoneView.more && group.count > 0 ? "+" : ""}
@@ -735,9 +737,11 @@ export function TaskList({
                         table's B7 rule, from the same `count`. */}
                     <span
                       className="shrink-0 rounded-full bg-background/60 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground"
-                      title={`${group.count} task${
-                        group.count === 1 ? "" : "s"
-                      } in ${group.label}`}
+                      title={
+                        groupBy === "milestone" && milestoneView.more && group.count > 0
+                          ? `${group.count} loaded, more tasks can load`
+                          : `${group.count} task${group.count === 1 ? "" : "s"} in ${group.label}`
+                      }
                     >
                       {group.count}
                       {groupBy === "milestone" && milestoneView.more && group.count > 0 ? "+" : ""}

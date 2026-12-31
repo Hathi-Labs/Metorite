@@ -776,7 +776,10 @@ async def _answer(
     went = []
     for r in moved:
         source = seen.get(r["from"]) if r["from"] else None
-        went += shown(r["id"], milestone_id=r["milestone_id"], moved_from=(
+        # EM-7: ``version`` is the ``updated_at`` that THIS plan left on the
+        # task (:meth:`_Writer.settle`). The board drag chains its Undo on it,
+        # so it never takes a version from a later read.
+        went += shown(r["id"], milestone_id=r["milestone_id"], version=r.get("version"), moved_from=(
             {"id": r["from"], "title": source.row.title} if source is not None else None))
     unchanged = [x for tid in result["unchanged"] for x in shown(tid)]
     return {

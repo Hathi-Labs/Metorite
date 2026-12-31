@@ -413,7 +413,8 @@ class TestTheApply:
             assert loose.importance == 0 and b.importance is None
             assert got["moved"] == [{
                 "id": old, "task_number": _task(w, old).task_number, "title": "Old work",
-                "milestone_id": milestone["id"], "moved_from": None}]
+                "milestone_id": milestone["id"], "moved_from": None,
+                "version": _task(w, old).updated_at.isoformat()}]
             assert str(_task(w, old).parent_task_id) == milestone["id"]
             # The numbers are one block of the space.
             assert sorted(t.task_number for t in (top, a, b, loose)) == list(

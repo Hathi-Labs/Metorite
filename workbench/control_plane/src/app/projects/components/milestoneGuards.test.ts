@@ -12,7 +12,9 @@ import { EMPTY_FILTERS } from "../lib/grouping";
 import { HIDDEN_MILESTONE, drawsAsRow } from "../lib/milestoneGroups";
 import { MilestoneGroupTitle } from "./MilestoneHeading";
 import { MilestoneViewProvider, type MilestoneView } from "./milestoneView";
+import { TableView } from "./TableView";
 import { TaskBoard } from "./TaskBoard";
+import { TaskList } from "./TaskList";
 import { TimelineView } from "./TimelineView";
 
 const STATUS = {
@@ -276,4 +278,46 @@ describe("a milestone with no loaded row", () => {
     expect(draw("on_track")).not.toContain("0 tasks in Handover");
     expect(draw("on_track")).toContain("0 loaded in Handover. More tasks can load.");
   });
+});
+
+// The number says "N+", so its tooltip must not say "N tasks in X".
+describe("the tooltip of a short group count in List and Table", () => {
+  const rows = [{ ...card, id: "t9", milestone: null }] as unknown as TaskRow[];
+  const noop = () => {};
+  const shared = {
+    groups: [{ key: "__unset__", label: "No milestone", tasks: rows }],
+    groupBy: "milestone",
+    subtasks: "separate",
+    statuses: [STATUS],
+    projectId: "p1",
+    shownFields: [],
+    onCreated: noop,
+    onSelect: noop,
+    filters: EMPTY_FILTERS,
+    onClearFilters: noop,
+    fields: [],
+    sort: null,
+    onSort: noop,
+    onSaved: noop,
+  };
+  const draw = (component: unknown, more: boolean, over: object = {}) =>
+    renderToStaticMarkup(
+      createElement(
+        MilestoneViewProvider,
+        { value: { ...view, more } },
+        createElement(component as never, { ...shared, ...over } as never),
+      ),
+    );
+
+  for (const [name, component, over] of [
+    ["List", TaskList, {}],
+    ["List on a phone", TaskList, { phone: true }],
+    ["Table", TableView, {}],
+  ] as const) {
+    it(`says loaded in ${name}`, () => {
+      expect(draw(component, true, over)).toContain('title="1 loaded, more tasks can load"');
+      expect(draw(component, true, over)).not.toContain("1 task in No milestone");
+      expect(draw(component, false, over)).toContain('title="1 task in No milestone"');
+    });
+  }
 });

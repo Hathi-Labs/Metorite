@@ -278,6 +278,51 @@ class TestOneDragOneUndo:
             assert put.status_code == 200, put.text
             assert _held(w, task) == (first, milestone)
 
+    async def test_two_drags_undo_on_the_versions_of_their_own_writes(self, w):
+        async with _session(w) as call:
+            at, milestone, task, _first, _second = await self._ready(call, w)
+            next_ = (await _ok(call, w.alice, at.id, milestones=[{"name": "Next"}]))
+            next_ = next_["milestones"][0]["id"]
+
+            async def drop(home: str) -> str:
+                got = await _ok(call, w.alice, at.id, milestones=[
+                    {"milestone_id": home, "tasks": [{"task_id": task}]}])
+                return got["moved"][0]["version"]
+
+            await drop(milestone)
+            second = await drop(next_)
+            back = await _send(call, w.alice, "POST", f"/tasks/{task}/move",
+                               {"parent_task_id": milestone}, second)
+            assert back.status_code == 200, back.text
+            out = await _send(call, w.alice, "POST", f"/tasks/{task}/move",
+                              {"parent_task_id": None}, back.json()["updated_at"])
+            assert out.status_code == 200, out.text
+            assert _held(w, task)[1] is None
+
+    async def test_the_undo_of_a_drag_never_reaches_a_hidden_parent(self, w):
+        async with _session(w) as call:
+            closed = await _place(call, w, closed=True)
+            parent = await _add(call, w.alice, closed.id, "Secret plan")
+            child = await _add(call, w.alice, closed.id, "Shown", parent_task_id=parent,
+                               assignees=[w.bob.email])
+            _exec(w, "INSERT INTO pm_project_grants (organization_id, project_id, subject,"
+                     " created_by) VALUES (:o, :p, :e, :e)",
+                  o=w.org_a, p=closed.id, e=w.bob.email)
+            other = await _place(call, w, closed=True)
+            _exec(w, "UPDATE pm_tasks SET project_id = CAST(:p AS uuid), root_project_id ="
+                     " CAST(:r AS uuid), task_number = 9002 WHERE id = CAST(:t AS uuid)",
+                  p=other.id, r=other.space, t=parent)
+            # Bob takes the task out. The server lets him, as before EM-7.
+            out = await _send(call, w.bob, "POST", f"/tasks/{child}/move",
+                              {"parent_task_id": None})
+            assert out.status_code == 200, out.text
+            # His Undo asks for the hidden parent: 404, and nothing is written.
+            back = await _send(call, w.bob, "POST", f"/tasks/{child}/move",
+                               {"parent_task_id": parent}, out.json()["updated_at"])
+            assert back.status_code == 404, back.text
+            assert "Secret" not in back.text
+            assert _held(w, child)[1] is None
+
     async def test_the_write_of_another_person_stops_the_undo(self, w):
         async with _session(w) as call:
             _at, milestone, task, first, second = await self._ready(call, w)

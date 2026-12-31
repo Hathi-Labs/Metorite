@@ -16,7 +16,6 @@ const fake = vi.hoisted(() => ({
   entries: [] as unknown[],
   task: vi.fn(),
   move: vi.fn(),
-  undoPlan: vi.fn(),
   undoEntry: vi.fn(async (_entry: unknown) => {}),
 }));
 
@@ -41,7 +40,6 @@ vi.mock("../lib/api", async (original) => {
       patchTask: fake.patch,
       task: fake.task,
       moveUnder: fake.move,
-      undoPlan: fake.undoPlan,
     },
   };
 });
@@ -159,20 +157,26 @@ describe("the Undo of a drag, through the hook", () => {
 
 describe("Ctrl+Shift+Z after the Undo of a drag, through the hook", () => {
   type Entry = { undo: () => Promise<void>; redo: () => Promise<void> };
-  const row = { status_id: "s0", parent_task_id: null, updated_at: "u0" };
+  const row = { status_id: "s0", parent_task_id: null as string | null, updated_at: "u0" };
 
+  // A small server: the plan door puts the task in M1, the move door moves it.
   async function undone() {
+    let now = { ...row };
     fake.toasts.length = 0;
     fake.entries.length = 0;
     fake.apply.mockReset();
-    fake.apply.mockResolvedValue({
-      plan_id: "pl",
-      moved: [{ id: "t1", moved_from: null }],
-      unchanged: [],
-      hidden: 0,
+    fake.apply.mockImplementation(async () => {
+      now = { ...now, parent_task_id: "m1", updated_at: "u1" };
+      const moved = [{ id: "t1", moved_from: null, version: "u1" }];
+      return { plan_id: "pl", moved, unchanged: [], hidden: 0 };
     });
-    fake.undoPlan.mockResolvedValue({ left: [], hidden: 0 });
-    fake.task.mockResolvedValue(row);
+    fake.move.mockReset();
+    fake.move.mockImplementation(async (_id: string, parent: string | null) => {
+      now = { ...now, parent_task_id: parent, updated_at: "u2" };
+      return { updated_at: "u2" };
+    });
+    fake.task.mockReset();
+    fake.task.mockImplementation(async () => now);
     const move = mount(() => useMilestoneMove(read, vi.fn(), vi.fn(async () => {}), vi.fn())).now();
     await move(card, "m1");
     const step = fake.entries[0] as Entry;
@@ -190,7 +194,7 @@ describe("Ctrl+Shift+Z after the Undo of a drag, through the hook", () => {
 
   it("writes nothing when somebody wrote on the task", async () => {
     const step = await undone();
-    fake.task.mockResolvedValue({ ...row, parent_task_id: "m9", updated_at: "u7" });
+    fake.task.mockImplementation(async () => ({ ...row, parent_task_id: "m9", updated_at: "u7" }));
     await step.redo();
     expect(fake.apply).toHaveBeenCalledTimes(1);
     expect(fake.toasts.at(-1)?.title).toBe(

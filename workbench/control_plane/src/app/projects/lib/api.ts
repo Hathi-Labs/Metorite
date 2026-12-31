@@ -1957,7 +1957,13 @@ export interface PlanApplyResult {
   replayed: boolean;
   milestones: { id: string; title: string; task_number: number | null; made: boolean }[];
   tasks: { id: string; title: string }[];
-  moved: { id: string; title: string; moved_from: { id: string; title: string } | null }[];
+  moved: {
+    id: string;
+    title: string;
+    moved_from: { id: string; title: string } | null;
+    /** The `updated_at` that this plan left on the task (EM-7). */
+    version?: string | null;
+  }[];
   unchanged: { id: string; title: string }[];
   hidden: number;
 }

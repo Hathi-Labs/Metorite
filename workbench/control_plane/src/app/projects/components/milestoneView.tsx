@@ -26,11 +26,14 @@ import {
 } from "../lib/milestoneDrop";
 import { UNSET } from "../lib/grouping";
 import { type MilestoneHead, milestoneKey, optimisticMilestone, planHeads } from "../lib/milestoneGroups";
-import { movedText, undoToast } from "../lib/planView";
+import { movedText } from "../lib/planView";
 import { isEpicTask } from "../lib/taskEpic";
-import { taskVersions } from "../lib/taskUndo";
+import { createVersionLedger, taskVersions } from "../lib/taskUndo";
 import { answeredPlan, heldKey, replayText } from "./planActions";
 import { usePlanRead } from "./usePlanRead";
+
+/** The versions that only a move of the milestone Undo may send. */
+const readVersions = createVersionLedger();
 
 export interface MilestoneRead {
   on: boolean;
@@ -157,16 +160,11 @@ export function useMilestoneMove(
       answeredPlan();
       const mine = result.moved.find((m) => m.id === task.id);
       return {
-        plan_id: result.plan_id,
         text: result.replayed ? replayText(target.title) : movedText(result, target.title),
         from: mine?.moved_from?.id ?? null,
         moved: result.moved.some((m) => m.id === task.id),
+        version: mine?.version ?? null,
       };
-    },
-    undoPlan: async (planId) => {
-      const result = await projectsApi.undoPlan(planId);
-      answeredPlan();
-      return undoToast(result);
     },
     move: (parentId, ifMatch) => projectsApi.moveUnder(task.id, parentId, ifMatch),
     patch: (payload, ifMatch, includeSubtasks) =>
@@ -176,6 +174,13 @@ export function useMilestoneMove(
       projectsApi.patchTask(id, { status_id: statusId }, { ifMatch }),
     version: () => taskVersions.get(task.id),
     note: (version) => taskVersions.note(task.id, version),
+    moveVersion: () => {
+      const newest = createVersionLedger();
+      newest.note(task.id, taskVersions.get(task.id));
+      newest.note(task.id, readVersions.get(task.id));
+      return newest.get(task.id);
+    },
+    noteRead: (version) => readVersions.note(task.id, version),
   });
 
   /** One toast with Undo, and the same step for Ctrl+Z. */
@@ -255,13 +260,11 @@ export function useMilestoneMove(
               title: old?.title ?? task.milestone?.title ?? "its milestone",
               projectId: old?.project_id ?? null,
             },
-      projectId: task.project_id,
       fromArchived: Boolean(task.milestone?.archived),
       patch: patch && Object.keys(patch).length ? patch : null,
       includeSubtasks: open && extras ? await extras.ask(open, task.title) : undefined,
       statusName: (id) => statuses.find((s) => s.id === id)?.name ?? null,
       titleOf: (id) => read.heads.find((h) => h.id === id)?.title ?? null,
-      projectOf: (id) => read.heads.find((h) => h.id === id)?.project_id ?? null,
     };
     setTasks((current) =>
       optimisticDrop(optimisticMilestone(current, task.id, head), task.id, patch),
