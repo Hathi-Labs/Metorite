@@ -95,11 +95,27 @@ def _migration() -> Path:
     return hits[0]
 
 
+def _make_role(c, role: str) -> None:
+    """A role is cluster-wide, so two R8 runs on one scratch server can race
+    here. The loser catches the error and goes on."""
+    c.execute(text(
+        f"DO $$ BEGIN CREATE ROLE {role} NOLOGIN; "
+        f"EXCEPTION WHEN duplicate_object OR unique_violation "
+        f"THEN NULL; END $$;"))
+
+
 @pytest.fixture(scope="module")
 def granted(promoted):  # noqa: F811
     """The functions go to ``acb_app`` only. The rehearsal role has a
-    suite-private name, so it gets the same grant here, as the superuser."""
+    suite-private name, so it gets the same grant here, as the superuser.
+
+    The migration grants ``acb_app`` only when that role exists. The template
+    database can be older than the role, and then a replay adds the grant
+    (task 7284). So the role and its grant are made here, before each test."""
     with promoted.admin_engine.begin() as c:
+        _make_role(c, "acb_app")
+        for fn in (_PHONE_FN, _CODE_FN):
+            c.execute(text(f"GRANT EXECUTE ON FUNCTION {fn} TO acb_app"))
         for fn in (_PHONE_FN, _CODE_FN, _WS20_FN):
             c.execute(text(f"GRANT EXECUTE ON FUNCTION {fn} TO {_APP_ROLE}"))
     return promoted
@@ -287,20 +303,16 @@ def test_a_second_run_of_the_migration_changes_nothing(granted) -> None:
 # ── wac-lookup-acb-app-only ─────────────────────────────────────────────────
 
 def test_only_acb_app_may_run_the_two_functions(granted) -> None:
-    """The scratch server has no Supabase roles and maybe no ``acb_app``.
-    This creates them, grants the Supabase roles EXECUTE as a default
+    """The scratch server has no Supabase roles. This creates them, grants the Supabase roles EXECUTE as a default
     privilege does, and replays the migration, which must revoke them."""
     with granted.admin_engine.begin() as c:
-        for r in (*_SUPABASE_ROLES, "acb_app"):
-            # A role is cluster-wide, so two R8 runs on one scratch server
-            # can race here. The loser catches the error and goes on.
-            c.execute(text(
-                f"DO $$ BEGIN CREATE ROLE {r} NOLOGIN; "
-                f"EXCEPTION WHEN duplicate_object OR unique_violation "
-                f"THEN NULL; END $$;"))
         for r in _SUPABASE_ROLES:
+            _make_role(c, r)
             for fn in (_PHONE_FN, _CODE_FN):
                 c.execute(text(f"GRANT EXECUTE ON FUNCTION {fn} TO {r}"))
+        # ``granted`` gave this one. The replay must give it again by itself.
+        for fn in (_PHONE_FN, _CODE_FN):
+            c.execute(text(f"REVOKE EXECUTE ON FUNCTION {fn} FROM acb_app"))
     _replay(granted.admin_engine)
 
     with granted.admin_engine.connect() as c:
