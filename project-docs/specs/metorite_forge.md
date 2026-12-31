@@ -2732,7 +2732,7 @@ A session of another CLI has no link today. Its results still come to the card, 
 
 **C. What the agent said.** Foreman does these steps in this order, on the whole text:
 1. Drop a text over 64 KB. Replace each fenced code block with "[code removed]". A fence with no end goes to the end of the text.
-2. Replace each value of 8 or more characters from an environment variable with a secret name, and each token of Foreman.
+2. Replace each value of 8 or more characters from an environment variable with a secret name. Replace each token of Foreman.
 3. Replace the forms of `REDACTION_SHAPES` and `REDACTION_BEARER`.
 4. Remove links, email addresses and absolute paths. A path in the project becomes relative.
 5. Make one line and cut it to 1,000 characters. The cut is last, so no half of a key stays.
