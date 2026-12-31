@@ -129,6 +129,13 @@ world('U19 a lock of a gone process or a used process id holds nothing, and one 
     if (free) assert.deepEqual(fs.readdirSync(w.at.dir).filter((n) => n.startsWith('lock')), [], 'no second lock stays');
     fs.rmSync(file, { force: true });
   }
+  // One other process removes this dead lock now: it holds the second lock, which has its name from the text of the dead one.
+  fs.writeFileSync(file, DEAD);
+  const second = `${file}.${crypto.createHash('sha256').update(DEAD).digest('hex').slice(0, 12)}`;
+  fs.writeFileSync(second, `${process.pid}\n${mine}\n`);
+  assert.equal(takeLock(file), null, 'the lock that comes next could be of another holder');
+  assert.equal(read(file), DEAD);
+  fs.rmSync(second); fs.rmSync(file);
   assert.equal(updateMoves(null), false, 'a checkout has no such lock');
   const other = w.program('hold');
   await until(() => other.out.includes('held'), 20000);
