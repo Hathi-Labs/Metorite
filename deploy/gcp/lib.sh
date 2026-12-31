@@ -246,3 +246,21 @@ opens_an_org() {
   done
   return 1
 }
+
+# tell_stop ENV-FILE PORT: the gateway on PORT tells the Console that we stop
+# something now, so an AI answer that this cuts is free (task 7069). Call it
+# before a stop of a front end or of Caddy. The gateway says it again in its own
+# stop step. 3 s at most, and a failure never stops a release.
+tell_stop() {
+  local out
+  out="$(
+    # shellcheck source=deploy/gcp/envfile.sh
+    . "$GCP_DIR/envfile.sh"
+    export_names "$1" GATEWAY_INTERNAL_TOKEN
+    GATEWAY_DRAIN_URL="http://127.0.0.1:$2/internal/drain" bash "$GCP_DIR/../hostinger/gateway-drain.sh" cut
+  )" 2>/dev/null || true
+  case "$out" in
+    *"the Console knows"*) note "the Console knows that we stop: a cut answer is free" ;;
+    *) note "the Console did NOT take the stop notice from port $2: a cut answer takes the estimate" ;;
+  esac
+}

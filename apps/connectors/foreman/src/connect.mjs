@@ -5,6 +5,7 @@
  */
 import fs from 'node:fs';
 import readline from 'node:readline';
+import { PassThrough } from 'node:stream';
 import { TOKEN_RE, connectionInfo, forgetConnection, forgetRunner, hasRunner, redact, saveConnection, savePair, saveRunner, savedOrganization } from './connection.mjs';
 import { serviceFile } from './store.mjs';
 import { MetoriteError, createReader } from './metorite.mjs';
@@ -43,6 +44,41 @@ export async function whoIs(reader) {
 }
 
 /**
+ * Read a terminal for a moment, and drop what comes. True when one of the keys was Ctrl+C. The terminal is raw here.
+ * With `most`, it goes on until `ms` pass with no key, and `most` is the longest time. So a slow paste ends too. The clock
+ * is not the one of the day, because a new server can set that one back.
+ * @param {any} input @param {number} ms @param {number} [most]
+ */
+async function dropTyped(input, ms, most = 0) {
+  let stop = false;
+  let last = performance.now();
+  const start = last;
+  const drop = (chunk) => { last = performance.now(); if (/[\u0003\u0004]/.test(chunk.toString('utf8'))) stop = true; };
+  input.on('data', drop);
+  input.resume();
+  await new Promise((r) => { setTimeout(r, ms); });
+  while (last + ms > performance.now() && start + most > performance.now()) await new Promise((r) => { setTimeout(r, 10); });
+  input.off('data', drop);
+  return stop;
+}
+
+/**
+ * Give the terminal back after a question. First it drops the rest of a paste, so that no later prompt and no shell gets it.
+ *
+ * The order is the point. On Windows, a terminal that leaves the raw mode while a read runs starts a read of one whole
+ * line in the console. A later raw mode cannot take that read back, so it eats the next answer. So the read ends first,
+ * and Node ends it one turn after `pause`.
+ * @param {any} input
+ */
+async function giveBack(input) {
+  const stop = await dropTyped(input, 60, 1000);
+  input.pause();
+  await new Promise((r) => { setImmediate(r); });
+  try { input.setRawMode(false); } catch { /* the terminal is gone */ }
+  return stop;
+}
+
+/**
  * Read one line from a terminal with nothing shown.
  * @param {string} prompt
  * @param {any} [input] @param {any} [output]
@@ -52,23 +88,23 @@ export function readHidden(prompt, input = process.stdin, output = process.stder
   if (!input.isTTY || typeof input.setRawMode !== 'function') {
     throw new Error('Foreman reads the token at a hidden prompt only. Run this command in a terminal, and on Windows in PowerShell or Windows Terminal.');
   }
+  if (input.readableEnded || input.destroyed) return Promise.reject(new Error('You stopped the command. Foreman saved nothing.'));
   return new Promise((resolve, reject) => {
     let text = '';
-    const end = (fn, value) => {
+    /** @param {boolean} stopped */
+    const end = async (stopped) => {
       input.off('data', onData);
-      input.off('end', onEnd);
-      try { input.setRawMode(false); } catch { /* the terminal is gone */ }
-      input.pause();
+      input.off('end', stop);
       output.write('\n');
-      fn(value);
+      if (await giveBack(input) || stopped) reject(new Error('You stopped the command. Foreman saved nothing.'));
+      else resolve(text);
     };
-    const stop = () => end(reject, new Error('You stopped the command. Foreman saved nothing.'));
-    const onEnd = stop;
+    const stop = () => { end(true); };
     const onData = (chunk) => {
       const clean = chunk.toString('utf8').replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, ''); // arrow keys and paste marks
       for (const ch of clean) {
-        if (ch === '\r' || ch === '\n') return end(resolve, text);
-        if (ch === '\u0003' || ch === '\u0004') return stop();
+        if (ch === '\r' || ch === '\n') { end(false); return; }
+        if (ch === '\u0003' || ch === '\u0004') { stop(); return; }
         if (ch === '\u007f' || ch === '\b') text = text.slice(0, -1);
         else if (ch >= ' ' && text.length < 512) text += ch;
       }
@@ -76,7 +112,7 @@ export function readHidden(prompt, input = process.stdin, output = process.stder
     input.setRawMode(true); // hidden first, and only then the prompt
     output.write(prompt);
     input.on('data', onData);
-    input.on('end', onEnd);
+    input.on('end', stop);
     input.resume();
   });
 }
@@ -86,36 +122,44 @@ export class Stopped extends Error {
   constructor() { super('You stopped the installation before its end. To finish it, run the install command again, type n, and paste the same code again.'); }
 }
 
-/**
- * Drop the keys that a person pressed before a visible question, such as a second Enter after the hidden prompt.
- * Else that Enter answers a question that the person did not see yet. True when one of them was Ctrl+C.
- * @param {any} input
- */
-async function dropTyped(input) {
-  let stop = false;
-  const drop = (chunk) => { if (/[\u0003\u0004]/.test(chunk.toString('utf8'))) stop = true; };
-  input.setRawMode(true); // no echo of the dropped keys
-  input.on('data', drop);
-  input.resume();
-  await new Promise((r) => { setTimeout(r, 150); });
-  input.off('data', drop);
-  input.pause();
-  input.setRawMode(false);
-  return stop;
-}
+/** One question of `readline`. @param {string} prompt @param {any} input @param {any} output @param {boolean} terminal @returns {Promise<string|null>} */
+const question = (prompt, input, output, terminal) => new Promise((resolve, reject) => {
+  const rl = readline.createInterface({ input, output, terminal });
+  rl.once('close', () => resolve(null));
+  rl.on('SIGTSTP', () => {}); // Ctrl+Z does nothing. Else the process sleeps, and the shell gets a raw terminal.
+  rl.once('SIGINT', () => { output.write('\n'); reject(new Stopped()); rl.close(); });
+  rl.question(prompt, (text) => { resolve(text); rl.close(); });
+});
 
 /**
  * Read one line that a person sees, or null when the terminal closes. Ctrl+C throws `Stopped`. Never for a token.
+ *
+ * It first drops the keys from before the question, such as a second Enter after the hidden prompt. Else that Enter
+ * answers a question that the person did not see yet. `readline` gets the keys, and not the terminal: it would leave the
+ * raw mode at a wrong time (`giveBack`).
  * @param {string} prompt @param {any} [input] @param {any} [output] @returns {Promise<string|null>}
  */
 export async function readLine(prompt, input = process.stdin, output = process.stderr) {
-  if (input.isTTY && await dropTyped(input)) throw new Stopped();
-  return new Promise((resolve, reject) => {
-    const rl = readline.createInterface({ input, output, terminal: Boolean(input.isTTY) });
-    rl.once('close', () => resolve(null));
-    rl.once('SIGINT', () => { output.write('\n'); reject(new Stopped()); rl.close(); });
-    rl.question(prompt, (text) => { resolve(text); rl.close(); });
-  });
+  if (input.readableEnded || input.destroyed) return null; // no key can come any more
+  if (!input.isTTY) return question(prompt, input, output, false);
+  const keys = new PassThrough();
+  const give = (/** @type {any} */ chunk) => { keys.write(chunk); };
+  const end = () => { keys.end(); };
+  input.once('end', end);
+  let stopped = false;
+  let answer = null;
+  try {
+    input.setRawMode(true); // no echo of the dropped keys
+    if (await dropTyped(input, 150)) throw new Stopped();
+    input.on('data', give);
+    answer = await question(prompt, keys, output, true);
+  } finally {
+    input.off('data', give);
+    input.off('end', end);
+    stopped = await giveBack(input);
+  }
+  if (stopped) throw new Stopped();
+  return answer;
 }
 
 /**

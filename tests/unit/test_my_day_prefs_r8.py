@@ -542,12 +542,14 @@ async def test_the_read_opens_the_standup_switch_for_a_listed_org_only(
 
 
 def _web_push_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Web push serves, so `phone_push` is in the list (task 7135)."""
+    """Web push serves and the assistant profile is on, so `phone_push` and
+    `know_me` are in the list (tasks 7135 and 7399)."""
     from gateway.push import flags
 
     monkeypatch.setattr(flags, "enabled", lambda: True)
     monkeypatch.setattr(flags, "public_key", lambda: "key")
     monkeypatch.setattr(flags, "subject", lambda: "mailto:ops@push.test")
+    monkeypatch.setattr("acb_common.assistant_profile.enabled_for", lambda org: True)
 
 
 def _ahead(days: int) -> str:
