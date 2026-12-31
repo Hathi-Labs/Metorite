@@ -33,6 +33,9 @@ Routes, all under the issuer ``https://mcp.metorite.com``:
 * ``GET /foreman/map`` — the read of the Foreman screen (FORGE-W12a),
   :mod:`agent_edge.foreman_map_door`. A ``box:runner`` token is the bearer.
   It answers 404 while a flag of the map or of the machines is off.
+* ``POST /foreman/log`` — the work log of the sessions of a machine (SRV-5a),
+  :mod:`agent_edge.foreman_log_door`. A ``box:runner`` token is the bearer.
+  It answers 404 while ``FORGE_LOG_ORGS`` leaves the organization out.
 
 ⚠️ **The flag.** While ``agent_access_enabled`` is false, EVERY request
 answers 404 and does nothing else: every path, every method, ``OPTIONS`` and
@@ -66,6 +69,7 @@ from agent_edge import (
     connector_pairing,
     file_upload,
     foreman_door,
+    foreman_log_door,
     foreman_map_door,
     mcp,
     metadata,
@@ -193,6 +197,9 @@ def create_app() -> FastAPI:
     # FORGE-W12a: the read of the Foreman screen, the map and the machines.
     # Fences: tests/unit/test_foreman_map_door.py and its R8 half.
     app.add_api_route(foreman_map_door.PATH, foreman_map_door.read, methods=["GET"])
+    # SRV-5a: the work log of the sessions of a machine. Fences:
+    # tests/unit/test_foreman_log_wire.py and tests/unit/test_forge_log_r8.py.
+    app.add_api_route(foreman_log_door.PATH, foreman_log_door.log, methods=["POST"])
     return app
 
 

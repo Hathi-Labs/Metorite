@@ -130,6 +130,13 @@ NAMED_EXCEPTIONS: dict[tuple[str, str], str] = {
         "FORGE-4a. The Foreman of a machine reports and takes its start orders."
         " Only a box token with box:runner reaches it. It is not a Projects route."
     ),
+    # SRV-5a (metorite_forge.md §23.5): the work log of a machine. It has no MCP
+    # tool, and the edge door `foreman_log_door` sends it.
+    ("POST", "/foreman/log"): (
+        "SRV-5a. The Foreman of a machine sends what its agents said and their"
+        " steps. Only a box token with box:runner reaches it. It gives no log"
+        " back, and it is not a Projects route."
+    ),
     # FORGE-W12a (metorite_forge.md §4.2): the read of the Foreman screen. It
     # has no MCP tool, and the edge door `foreman_map_door` sends it.
     ("GET", "/foreman/map"): (
@@ -436,6 +443,8 @@ def test_the_write_pairs_are_those_of_ea_6a_ea_6d_and_ea_12a():
         ("POST", "/agent-box-health"),
         # FORGE-4a: the call of the Foreman, for the same token. No tool.
         ("POST", "/foreman/sync"),
+        # SRV-5a: the work log of a machine, for the same token. No tool.
+        ("POST", "/foreman/log"),
         # STU-ONE-5: `studio_push` and `studio_check` (ai_studio.md §6.5).
         ("PUT", "/studio/packages/{package_id}/tree"),
         ("POST", "/studio/packages/tree"),

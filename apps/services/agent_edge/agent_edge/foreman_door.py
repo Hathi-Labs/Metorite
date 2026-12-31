@@ -119,11 +119,12 @@ async def _caller(request: Request) -> bearer.Caller:
     raise _Refused(401, INVALID_TOKEN)
 
 
-async def _body(request: Request) -> dict[str, Any]:
-    """The JSON object of the request, or raise 400, 408 or 413 (C6)."""
+async def _body(request: Request, cap: int = BODY_BYTES) -> dict[str, Any]:
+    """The JSON object of the request, or raise 400, 408 or 413 (C6). *cap*
+    is the longest body in bytes. ``foreman_log_door`` has its own."""
     try:
         body = _parse(await _read_capped(
-            request, BODY_BYTES, _declared(request, BODY_BYTES)))
+            request, cap, _declared(request, cap)))
         # The signed call sends these bytes. A lone surrogate, a NaN or a
         # deep value fails HERE as a 400. In the call it would read as an
         # outage, and the Foreman would send the same body for ever.
@@ -174,13 +175,19 @@ def _orders(body: Any) -> dict[str, Any] | None:
 def _mapped(answer: Answer) -> Response:
     """The answer of the door for an answer of the gateway (C8). No text of
     the gateway goes out (edge rule 13)."""
-    status, body = answer.status, answer.body
-    if status == 200:
-        orders = _orders(body)
+    if answer.status == 200:
+        orders = _orders(answer.body)
         if orders is not None:
             return _answer(orders)
         _log.warning("agent_edge.foreman_answer_shape")
-    elif status == 401:
+    return _refusal(answer)
+
+
+def _refusal(answer: Answer) -> Response:
+    """The answer of the door for each other answer of the gateway, a 200 of
+    a bad shape too. ``foreman_log_door`` uses it."""
+    status, body = answer.status, answer.body
+    if status == 401:
         # ⚠️ Never `revoked`. See the module docstring.
         return _answer({"error": INVALID_TOKEN}, 401)
     elif status == 403:
