@@ -653,7 +653,7 @@ async def test_a_second_file_save_never_runs_beside_the_first(
 async def test_a_stopped_file_save_frees_its_turn(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """A save that fails, and one that is cancelled, leave no lock."""
-    _client_, req = _file_save(monkeypatch)
+    _, req = _file_save(monkeypatch)
     assert await _status(req) == 502
 
     async def _hangs() -> None:
