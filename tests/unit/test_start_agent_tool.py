@@ -106,6 +106,12 @@ READY-1d (``metorite_forge.md`` §21.8), all with ``FORGE_READY_ORGS`` on:
   ``test_the_refusal_of_the_route_shows_its_sentence_and_its_step``.
 * M45. ``_why_not``: words of the tool, or no step.
   ``test_a_machine_that_is_not_ready_gets_the_words_of_the_server``.
+* M48. ``restart_agents``: answer with the machine of the card.
+  ``test_a_restart_says_what_the_machine_is_after_the_press``.
+* M49. ``_restart_target``: ask through ``_pick_place`` with the rule on.
+  ``test_a_restart_asks_which_machine_of_the_stopped_agents``.
+* M50. ``_not_ready``: drop the test of ``why``.
+  ``test_a_failed_read_after_the_refusal_says_nothing_of_other_machines``.
 * M46. ``_silent_target``: drop the ready branch.
   ``test_a_silent_job_goes_to_a_ready_machine_only``.
 """
@@ -1755,14 +1761,19 @@ def test_the_list_of_the_chat_offers_the_ready_machines(monkeypatch, code) -> No
     assert lines[at + 1:] == [
         "- «metorite-home» · «Server» · «Starts right away»", f"    place_id: {HOME}",
         "Machines that are not ready: 1.",
-        f"- «aroh-vj» · «Server» · «{left['text']} {left['step']}»"]
+        f"- «aroh-vj» · «Server» · «{left['text']} {left['step']}»", st.FOLDER_NOT_CHECKED]
 
 
 def test_the_list_of_the_chat_tests_no_folder(monkeypatch) -> None:
-    """§21.6. No task is named, so a machine with no folder reads as ready."""
+    """§21.6. No task is named, so a machine with no folder reads as ready. The tool
+    says that nobody checked it. With the rule off, that line is not there."""
     gw = Ruled(monkeypatch, [_facts(HOME, "metorite-home", "no_folder")])
     said = _run(skill_projects.agent_places())
     assert f"place_id: {HOME}" in said and "not ready" not in said and gw.work == [None]
+    assert said.split("\n")[-1] == (
+        "This list does not check if a machine has a folder for the project.")
+    Gateway(monkeypatch)
+    assert st.FOLDER_NOT_CHECKED not in _run(skill_projects.agent_places())
 
 
 @pytest.mark.parametrize("last", [HOME, VPS], ids=["the ready one", "the full one"])
@@ -1957,6 +1968,83 @@ def test_a_silent_job_stops_when_its_new_machine_is_not_ready(monkeypatch) -> No
     Ruled(monkeypatch, *good_3, full, silent_again=_refusal_409("room"))
     assert _run(_restart_silent()) == (
         f"Refused: {words} No machine is ready now. Nothing was started.")
+
+
+def test_a_restart_says_what_the_machine_is_after_the_press(monkeypatch) -> None:
+    """M48. The machine filled up while the card was open. The restart goes on, and
+    the answer has the words of the last read. The other way round too."""
+    good, full = [_facts(HOME, "metorite-home")], [_facts(HOME, "metorite-home", "room")]
+    left = _left("room", HOME, "metorite-home")
+    approve(monkeypatch)
+    for before, after, words in ((good, full, f"«{left['text']} {left['step']}»"),
+                                 (full, good, "Starts right away.")):
+        gw = Ruled(monkeypatch, before, after)
+        assert _run(skill_projects.restart_agents()) == (
+            f"Asked «metorite-home» to start 1 agent again. {words}")
+        assert len(_posts(gw)) == 1
+
+
+def test_a_restart_asks_which_machine_of_the_stopped_agents(monkeypatch) -> None:
+    """M49 and §21.7. A restart goes to its own machine, ready or not. So each row
+    has an id, and only a machine with stopped agents is an answer."""
+    machines = [_facts(VPS, "box one", "room"), _facts(OFF, "box two", "room"),
+                _facts(HOME, "metorite-home")]
+    asked = approve(monkeypatch)
+    calls = []
+
+    def ask(place: str, stopped: dict[str, Any]) -> str:
+        gw = Ruled(monkeypatch, machines, stopped=stopped)
+        said = _run(skill_projects.restart_agents(place=place))
+        calls.extend(writes(gw.calls))
+        assert "nothing was started" not in said and "Ready now" not in said
+        assert HOME not in said and "«metorite-home»" not in said
+        return said
+
+    one, both = {VPS: [_lost(1)]}, {VPS: [_lost(1)], OFF: [_lost(2)]}
+    said = ask("box", one)
+    assert said.startswith("Which machine? More than one fits «box».")
+    assert f"place_id: {VPS}" in said and "box two" not in said
+    said = ask("box", both)
+    assert said.startswith("Which machine?") and VPS in said and OFF in said
+    assert (said := ask("", both)).startswith("Agents stopped on more than one machine.")
+    assert VPS in said and OFF in said
+    assert (said := ask("mars", one)).startswith("No connected machine is called «mars».")
+    assert f"place_id: {VPS}" in said and "box two" not in said
+    assert ask("box", {}) == st.NONE_STOPPED
+    assert asked == [] and calls == []
+    # No agent stopped on the two that fit, or on the one that the member named.
+    for place, words in (("box", "No agent stopped on a machine that fits «box»."),
+                         ("box one", "No agent stopped on «box one».")):
+        Ruled(monkeypatch, machines, stopped={HOME: [_lost(3)]})
+        said = _run(skill_projects.restart_agents(place=place))
+        assert said.startswith(words) and f"place_id: {HOME}" in said and VPS not in said
+    # The id of the question starts the agents there.
+    gw = Ruled(monkeypatch, machines, stopped=both)
+    assert _run(skill_projects.restart_agents(place=VPS)).startswith("Asked «box one»")
+    assert _posts(gw)[0][0] == f"/projects/agent-seats/{VPS}/lost-jobs"
+
+
+@pytest.mark.parametrize("silent", [False, True])
+def test_a_failed_read_after_the_refusal_says_nothing_of_other_machines(
+        monkeypatch, silent) -> None:
+    """M50. A start, and the restart of a silent agent. The list does not answer after
+    the 409, so nobody knows if another machine is ready."""
+    machines = [_facts(HOME, "metorite-home"), _facts(OFF, "VJ PC", "offline")]
+    gw = Ruled(monkeypatch, machines, **{"silent_again" if silent else "start":
+                                         _refusal_409("room")})
+    read = ia._get
+
+    async def get(path: str, params: Any = None) -> Any:
+        if writes(gw.calls):
+            return ia._Reply(503, None)
+        return await read(path, params)
+
+    monkeypatch.setattr(ia, "_get", get)
+    approve(monkeypatch)
+    left = _left("room", HOME, "metorite-home")
+    assert _run(_restart_silent() if silent else _start()) == (
+        f"Refused: «{left['text']} {left['step']}» Nothing was started.")
+    assert len(writes(gw.calls)) == 1
 
 
 def test_the_restart_on_the_same_machine_waits_as_before(monkeypatch) -> None:

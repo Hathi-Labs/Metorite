@@ -131,6 +131,8 @@ HELD_NO_PROJECT = (
 SENT_FIRST = (
     "Started from the Metorite chat. The assistant wrote this text, and the member approved it."
 )
+#: READY-1d: ``agent_places`` names no task, so the server tests no folder (§21.6).
+FOLDER_NOT_CHECKED = "This list does not check if a machine has a folder for the project."
 SESSIONS_OFF = "Agents are switched off in this organization, so there is no agent session."
 #: The answer of a start whose connection broke.
 START_UNKNOWN = (
@@ -369,9 +371,10 @@ def _place_line(place: _Place) -> str:
     return f"- {data(place.name)}{detail} · {begins}{group}"
 
 
-def _place_list(places: list[_Place]) -> str:
-    """Each place, with its id when an agent can start there."""
-    return "\n".join(_place_line(p) if p.ready is False
+def _place_list(places: list[_Place], *, each_id: bool = False) -> str:
+    """Each place, with its id when a new agent can start there. *each_id* is of a
+    restart: work that is on a machine stays there, ready or not (§21.7)."""
+    return "\n".join(_place_line(p) if p.ready is False and not each_id
                      else f"{_place_line(p)}\n    place_id: {p.id}" for p in places)
 
 
@@ -436,9 +439,11 @@ async def _pick_ready(wanted: str, places: list[_Place]) -> _Place | str:
 
 async def _not_ready(exc: NotReady, task_id: str) -> str:
     """The refusal of the route, and the names of the places that are ready now.
-    It reads the list again (§21.7)."""
-    places, _why = await _places(task_id=task_id)
-    return f"{_server_words(exc.detail, exc.step)} {_ready_names(places)}"
+    It reads the list again (§21.7). When that read fails, nobody knows the other
+    machines, so the answer says nothing of them."""
+    said = _server_words(exc.detail, exc.step)
+    places, why = await _places(task_id=task_id)
+    return said if why else f"{said} {_ready_names(places)}"
 
 
 def _moved(was: _Place, now: _Place | None) -> str:
@@ -927,6 +932,21 @@ def _restarted(place: _Place, written: Any) -> str:
     return f"{said}{more}"
 
 
+def _restart_question(wanted: str, named: list[_Place],
+                      stopped: list[_Place]) -> str:
+    """READY-1d: the question of a restart when *wanted* names no machine, or two
+    (*named*). Only a machine with *stopped* agents is an answer, and a machine that
+    is not ready is one too (§21.7)."""
+    hits = [p for p in stopped if p in named]
+    if hits:
+        return (f"Which machine? More than one fits {data(wanted)}. Agents stopped on:\n"
+                f"{_place_list(hits, each_id=True)}")
+    what = ("No agent stopped on a machine that fits" if named
+            else "No connected machine is called")
+    return (f"{what} {data(wanted)}. Ask the member which one, and do not guess. Agents "
+            f"stopped on:\n{_place_list(stopped, each_id=True)}")
+
+
 async def _restart_target(wanted: str) -> tuple[_Place, list[dict[str, Any]]] | str:
     """The one machine of a restart with its stopped agents, or the sentence that
     ends the call. Two machines give a question (C4), and one that is off starts
@@ -935,7 +955,8 @@ async def _restart_target(wanted: str) -> tuple[_Place, list[dict[str, Any]]] | 
     if why:
         return why
     named = _matching(places, wanted) if wanted else []
-    if wanted and len(named) != 1:
+    clear = not wanted or len(named) == 1
+    if not clear and not _ruled(places):
         # No machine fits, or two do. The question of a start fits here too.
         asked = await _pick_place(wanted, places)
         return asked if isinstance(asked, str) else NONE_STOPPED
@@ -944,16 +965,18 @@ async def _restart_target(wanted: str) -> tuple[_Place, list[dict[str, Any]]] | 
         return RESTART_OFF
     if not found:
         return NONE_STOPPED
+    if not clear:
+        return _restart_question(wanted, named, [p for p, _rows in found])
     if named:
         here = [f for f in found if f[0].id == named[0].id]
         if not here:
             return (f"No agent stopped on {data(named[0].name)}. Agents stopped on:\n"
-                    f"{_place_list([p for p, _rows in found])}\n"
+                    f"{_place_list([p for p, _rows in found], each_id=True)}\n"
                     "Nothing was started. Ask the member if one of these is right.")
         found = here
     if len(found) > 1:
         return ("Agents stopped on more than one machine. Ask the member which one:\n"
-                + _place_list([p for p, _rows in found]))
+                + _place_list([p for p, _rows in found], each_id=True))
     at = found[0][0]
     if at.starts == _OFFLINE and at.ready is False:
         return f"{data(at.name)} is not ready, so nothing was started: {_why_not(at)}"
@@ -999,7 +1022,7 @@ async def restart_agents(place: str = "") -> str:
         return f"{REFUSED} {said.rstrip('.')}. Nothing was started."
     except httpx.TransportError:
         return RESTART_UNKNOWN
-    return _restarted(at, written)
+    return _restarted(now, written)
 
 
 # ── The agent of a silent machine (FORGE-4c-2, §14.2 K12) ───────────────────
@@ -1240,6 +1263,8 @@ async def agent_places() -> str:
         out += [f"{_place_line(place)}{mark}", f"    place_id: {place.id}"]
     if left:  # READY-1d
         out += [f"Machines that are not ready: {len(left)}.", _place_list(left)]
+    if _ruled(places):  # READY-1d: no task is named, so the server tests no folder
+        out.append(FOLDER_NOT_CHECKED)
     return "\n".join(out)
 
 

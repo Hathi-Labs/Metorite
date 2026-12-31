@@ -2541,7 +2541,8 @@ With the flag on, each `place` gets two keys. §21.5 names the values of the oth
 ### 21.8 The chat and the MCP
 
 - Two readers must pass the keys on. They are the relay `api/agent-access/connections/relay.ts` (READY-1c) and `my_agent_connections` of `integrations_admin_tools.py` (READY-1d).
-- `agent_places` and `start_agent` read the same list, with the task, or with the project of a new task. They offer ready places only. For a machine that is not ready, they say the sentence and the next step of the server.
+- `agent_places` and `start_agent` read the same list. `start_agent` names the task, or the project of a new task. `agent_places` names neither, so the server tests no folder (§21.6), and the tool says so.
+- Both offer ready places only. For a machine that is not ready, they say the sentence and the next step of the server.
 - After the press on the card, `start_agent` reads the list again, and the route tests the rule.
 - **The MCP has no start tool today.** `start_job` of §11.3 is not built. When a slice builds it, it posts to the one start route, so it gets the same answer.
 
