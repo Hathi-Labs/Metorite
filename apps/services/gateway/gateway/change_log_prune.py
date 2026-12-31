@@ -4,7 +4,7 @@
 days. The prune job of the job worker runs :func:`prune_hook` once a day for each
 org, on the tenant session of that org. It runs only where ``JOB_QUEUE`` is on.
 
-⚠️ **The private rows.** The restrictive policy of migration 912 hides them from
+⚠️ **The private rows.** The restrictive policy of migration 915 hides them from
 each read of the app, and a DELETE that names a column needs the read right. So
 the hook opens ``app.change_log_all`` for its own statements only. All prune hooks
 share one transaction, so it closes the setting again before it returns. A failure
@@ -27,7 +27,7 @@ from sqlalchemy import text
 
 _log = get_logger(__name__)
 
-#: The days that a row stays. ``pm_change_log_guard`` (912) holds the same number.
+#: The days that a row stays. ``pm_change_log_guard`` (915) holds the same number.
 RETENTION_DAYS = 365
 #: The most rows that one statement deletes.
 BATCH_ROWS = 5000

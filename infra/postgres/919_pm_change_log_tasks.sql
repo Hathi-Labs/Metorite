@@ -2,10 +2,10 @@
 -- 919_pm_change_log_tasks.sql -- WS-39 LOG-4, task 7216
 --
 -- project-docs/specs/project_management_app.md §3.8a.5 to §3.8a.7 (D288).
--- pm_change_log (912) now also holds each change of a task and of its people.
+-- pm_change_log (915) now also holds each change of a task and of its people.
 --
--- 1. The three pure helpers of 912, with the same answers and less time.
--- 2. pm_change_log_write (912) again. ONE thing is new: the `delete` row of a
+-- 1. The three pure helpers of 915, with the same answers and less time.
+-- 2. pm_change_log_write (915) again. ONE thing is new: the `delete` row of a
 --    project also carries its statuses and its types.
 -- 3. The read helpers for a parent that can be gone in the same transaction.
 -- 4. pm_change_log_write_task, and the triggers of pm_tasks and pm_task_assignees.
@@ -37,7 +37,7 @@ BEGIN;
 
 SET LOCAL lock_timeout = '5s';
 
--- ── 1. The three pure helpers of 912, faster ───────────────────────────────
+-- ── 1. The three pure helpers of 915, faster ───────────────────────────────
 -- The same answers. A bulk edit of tasks writes one statement for each task, so the
 -- time of one log row counts here. An SQL function starts a query for each call, and
 -- a plpgsql function returns at once when there is nothing to cut. For one task the
@@ -296,7 +296,7 @@ $fn$;
 -- ── 3. Parents that can be gone ────────────────────────────────────────────
 -- The `delete` rows of the projects that THIS transaction deleted. The task trigger
 -- calls it two or three times for each task of a project delete, so it needs its own
--- index. ⚠️ idx_pm_change_log_deletes (912) also holds the rows of the tasks that are
+-- index. ⚠️ idx_pm_change_log_deletes (915) also holds the rows of the tasks that are
 -- gone already. With that one, a delete takes time that grows with the SQUARE of the
 -- number of tasks. The organization test stays: inside a cascade the function runs
 -- below row security (§3.8a.5 item 3).
@@ -382,7 +382,7 @@ LANGUAGE sql STABLE SET search_path = public, pg_temp AS $fn$
 $fn$;
 
 -- ── 4. The writer of tasks and of their people ─────────────────────────────
--- The rules of pm_change_log_write (912) hold here too: the rights of the writer,
+-- The rules of pm_change_log_write (915) hold here too: the rights of the writer,
 -- no RETURNING, and `jit = off`.
 CREATE OR REPLACE FUNCTION pm_change_log_write_task() RETURNS trigger
 LANGUAGE plpgsql SET search_path = public, pg_temp SET jit = off AS $fn$
