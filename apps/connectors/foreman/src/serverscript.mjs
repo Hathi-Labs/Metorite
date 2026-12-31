@@ -14,6 +14,7 @@
  *
  * Keep the bash free of `$` with a brace, because these are template texts, and in ASCII. `server-add.test.mjs` checks it.
  */
+import { gzipSync } from 'node:zlib';
 import { INSTALL } from './connection.mjs';
 import { testOn } from './store.mjs';
 
@@ -37,9 +38,10 @@ export function sources() {
     : { claude: CLAUDE_URL, install: INSTALL.posix };
 }
 
-/** `$0` is the script in base64. With no field separator and no file patterns, the text stays one word. */
-export const BOOT = 'set -f;IFS=;eval $(printf %s $0|base64 -d)';
-const b64 = (/** @type {string} */ text) => Buffer.from(text, 'utf8').toString('base64');
+/** `$0` is the script, as gzip in base64. With no field separator and no file patterns, the text stays one word. */
+export const BOOT = 'set -f;IFS=;eval $(printf %s $0|base64 -d|gzip -dc)';
+/** Small on purpose: the ssh of Git for Windows cuts a command after about 8000 characters. */
+export const pack = (/** @type {string} */ text) => gzipSync(Buffer.from(text, 'utf8'), { level: 9 }).toString('base64');
 
 /** One free word for the server. @param {string} text */
 export function word(text) {
@@ -48,7 +50,11 @@ export function word(text) {
 }
 
 /** The one command text for `ssh`. @param {string} script @param {string[]} [words] */
-export const command = (script, words = []) => ['exec bash -c', `'${BOOT}'`, b64(script), ...words.map(word)].join(' ');
+export function command(script, words = []) {
+  const text = ['exec bash -c', `'${BOOT}'`, pack(script), ...words.map(word)].join(' ');
+  if (text.length > 8000) throw new Error('That folder has a name that is too long for Foreman. Give a shorter one.');
+  return text;
+}
 
 // ---- The parts ----
 
@@ -78,7 +84,7 @@ O=$(. /etc/os-release; printf '%s %s' "$ID" "$VERSION_ID")
 fact os "$O"
 case "$O" in 'ubuntu 22.04' | 'ubuntu 24.04' | 'debian 12') ;; *) die os ;; esac
 case "$(uname -m)" in x86_64) fact arch x64 ;; aarch64) fact arch arm64 ;; *) die arch ;; esac
-[ -d /run/systemd/system ] && command -v loginctl >/dev/null && command -v systemctl >/dev/null && command -v runuser >/dev/null || die systemd
+[ -d /run/systemd/system ] && command -v loginctl >/dev/null && command -v systemctl >/dev/null || die systemd
 `;
 
 /** The way to root. `exec` gives the words on as a list. */
@@ -86,6 +92,8 @@ const BECOME = String.raw`if [ "$(id -u)" != 0 ]; then
   command -v sudo >/dev/null || die nosudo
   exec sudo -- bash -c "$BOOT" "$0" "$@"
 fi
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+command -v runuser >/dev/null || die systemd
 cd /
 `;
 /** The first look asks for no password. With one, the PC looks again on a terminal. */
@@ -278,19 +286,19 @@ fi
 // ---- The scripts ----
 
 /** Run a text as the ordinary user, with no terminal, and show its lines. @param {string} text */
-const beside = (text) => `set -o pipefail\napart bash -c "$BOOT" ${b64(text)} "$@" 2>&1 | own_facts\nexit $?\n`;
+const beside = (text) => `set -o pipefail\napart bash -c "$BOOT" ${pack(text)} "$@" 2>&1 | own_facts\nexit $?\n`;
 const userLook = `${head('u_')}${PLAIN}${LOOK_USER}${WORDS_USER}look\n`;
 
 /**
  * Each script by name. `tty`: a person types there, so it has the whole terminal and it prints no fact.
  * The words of `look` and `setup` are: user, kind (`none`, `repo` or `folder`), value, name, seconds.
- * The words of `allow` are the same, then `bind`, and then the folder, `yes` or `no` for commands, and `yes` or `no` for remoteControl.
+ * The words of `allow` are the same, and then the folder, `yes` or `no` for commands, and `yes` or `no` for remoteControl.
  * The words of `claude` are: user, folder. The one word of `install` is the user.
  */
 export function scripts() {
   const src = sources();
   const look = (/** @type {string} */ quiet) => `${head('')}${PLAIN}${SYSTEM}${quiet}${BECOME}${USER}${LOOK_ROOT}${beside(userLook)}`;
-  const typed = (/** @type {string} */ text) => `${head('')}${BECOME}${USER}find_user || die useradd\ncheck_user\nas_user bash -c "$BOOT" ${b64(`${head('u_')}${text}`)} "$@"\n`;
+  const typed = (/** @type {string} */ text) => `${head('')}${BECOME}${USER}find_user || die useradd\ncheck_user\nas_user bash -c "$BOOT" ${pack(`${head('u_')}${text}`)} "$@"\n`;
   return Object.freeze({
     look: look(QUIET),
     /** The same look on a terminal, for a `sudo` that asks for a password. */

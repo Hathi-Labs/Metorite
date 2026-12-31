@@ -47,7 +47,7 @@ export function projectOf(text) {
     if (t.length > 500 || !REPO.test(t) || !/^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$/.test(name)) throw new Error('Give the https address of a public repository, with no name and no password in it, such as https://example.com/team/app.git');
     return { kind: 'repo', value: t, name };
   }
-  if (t.length > 1000 || HIDDEN.test(t) || !/^(?:\/|~\/)./.test(t)) throw new Error('Give the full path of a folder on the server, such as /srv/app or ~/app, or the https address of a public repository.');
+  if (Buffer.byteLength(t) > 1000 || HIDDEN.test(t) || !/^(?:\/|~\/)./.test(t)) throw new Error('Give the full path of a folder on the server, such as /srv/app or ~/app, or the https address of a public repository.');
   return { kind: 'folder', value: t, name: 'none' };
 }
 
