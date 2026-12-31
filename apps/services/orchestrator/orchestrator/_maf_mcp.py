@@ -2605,7 +2605,8 @@ def _arm_link_wakes(tools: list[Any], servers: list[McpServer], opened: Opened, 
     The live connect is the connect of an attach: the same guard, budgets and
     faults, and with *retry* the one more try of CSY-11. Its tool goes into
     *opened*, so the run closes it. A fault logs and records what a failed
-    attach logs and records, and it drops the kept answers. *health_org* is
+    attach logs and records, and it drops the kept answers. It also adds one
+    ``not_connected`` to the count of task 7239. *health_org* is
     the org that CSY-12 counts for, or "" with that flag off."""
     rows = {s.name: s for s in servers}
     out: list[Any] = []
@@ -2633,6 +2634,11 @@ def _arm_link_wakes(tools: list[Any], servers: list[McpServer], opened: Opened, 
                               getattr(c.tool, "__dict__", {}).get(_LIST_COUNT_KEY))
             _record_mcp_failure(exc, server.name)
             await _close_one(c.tool, c.client, client_first=True)
+            # Task 7327: the attach left no server out, so nothing counted this
+            # one. The wake tries once in a run, so it counts once. Never raises.
+            from acb_common import connector_health
+
+            await connector_health.count(server.organization_id, "not_connected")
             return None
 
         def _adopt(live: Any) -> None:
@@ -2641,6 +2647,9 @@ def _arm_link_wakes(tools: list[Any], servers: list[McpServer], opened: Opened, 
             # the run reaches the gate, as it does for a live attach.
             tool.__dict__["_ws8c_tool_meta"] = live.__dict__.setdefault("_ws8c_tool_meta", {})
             tool.__dict__[_CODES_KEY] = _status_codes(live)
+            # Task 7327: the same list too, so the count of a call names its fault.
+            if _LINK_FAULTS_KEY in live.__dict__:
+                tool.__dict__[_LINK_FAULTS_KEY] = live.__dict__[_LINK_FAULTS_KEY]
 
         tool.__dict__[link_lazy.WAKE] = link_lazy.LinkWake(
             server.name, tool.__dict__[link_lazy.KEPT], _live, _adopt,
