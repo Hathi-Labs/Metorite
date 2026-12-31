@@ -56,18 +56,22 @@ foreman server add root@203.0.113.7 --repo https://example.com/team/app.git
 2. It asks if you may open the Claude sessions of that server from your other devices. Press Enter for no.
 3. It makes the Linux user `agents`, with a closed home folder and no `sudo`. It installs Git, Node and Claude Code, and it clones the repository.
 4. Claude Code opens on the server. Sign in, answer the question about trust, and type `/exit`.
-5. The installer asks for the setup code at a hidden prompt of the server. Paste it there. At the question about a folder, press Enter.
+5. The installer asks for the setup code at a hidden prompt of the server. Paste it there. At the question about a folder, press Enter. At its end, the installer says that one step is left. Foreman does that step next.
 6. Foreman asks if agents may run commands in the folder. Press Enter for no.
 7. It waits for a good sync with Metorite. If a step is left, it names that step.
 
 - After a stop or a lost connection, run the same command again. Foreman looks again and goes on. On a complete server it changes nothing.
 - The setup code goes from your terminal to `ssh`. No program of Foreman on the PC reads it.
 - The repository must be public. For a folder that is on the server, use `--folder <path>` in place of `--repo`. The user `agents` must be able to write there.
+- For a Linux user that is there already, agents get all its files. Each person who can sign in as that user can read your sign-ins. Foreman closes the home folder of that user, so a web server that reads it stops working.
 - One Linux user belongs to one person in one organization. For another user, give `--user`, such as `--user agents-acme`.
 - The PC keeps four facts of each server in `servers.json`: the name, the ssh target, the Linux user, and if the server is complete. It keeps no key, no password and no code.
 - With a `sudo` that needs a password, the server asks for it again at each step. A sign-in as root asks less often.
 - A coding agent cannot run `foreman server add`. An agent that may run commands on your PC can still run `ssh` itself, with your keys.
 - During the sign-in and the installer, `ssh` has your whole terminal. Foreman cannot clean the text of the server at that time.
+- When packages wait for an installation that is not finished, Foreman stops and names the command. It installs with `--no-remove`, so it removes no package.
+- Foreman cannot use a proxy to set up a server.
+- A stop at the hidden prompt can leave a folder `/tmp/metorite-foreman-*` on the server. It holds no code, and you can delete it.
 
 From a checkout, install it in its own place, so that no agent can change it. Run these two commands in this folder:
 

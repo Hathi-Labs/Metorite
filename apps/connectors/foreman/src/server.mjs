@@ -17,10 +17,10 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { Stopped, readLine, shown } from './connect.mjs';
-import { connectionInfo, savedOrganization } from './connection.mjs';
+import { APP_URL, connectionInfo, metoriteUrl, savedOrganization } from './connection.mjs';
 import { findProgram, launchable } from './resolve.mjs';
 import { inAgent, withoutTokens } from './safety.mjs';
-import { NODE, command, scripts, sources } from './serverscript.mjs';
+import { CLAUDE_FROM, NODE, command, scripts, sources } from './serverscript.mjs';
 import { homeDir, readJson, withLock, writeJson } from './store.mjs';
 
 // ---- What a person gives ----
@@ -125,9 +125,11 @@ export function reader(write) {
   let buf = '';
   let size = 0;
   let open = false; // a question stands there with no line end
+  let rest = false; // the start of this line is gone already, so what follows is no fact
   /** @type {any} */ let timer = null;
   const line = (/** @type {string} */ l) => {
-    const m = /^FM1 ([a-z_]{1,16}) ([A-Za-z0-9+/=]*)$/.exec(l);
+    const m = rest ? null : /^FM1 ([a-z_]{1,16}) ([A-Za-z0-9+/=]*)$/.exec(l);
+    rest = false;
     if (m) { facts.set(m[1], Buffer.from(m[2], 'base64').toString('utf8')); return; }
     const t = clean(l);
     // ssh says that each session on a terminal ended. That is no news here.
@@ -136,9 +138,11 @@ export function reader(write) {
     open = false;
   };
   const idle = () => {
-    if (!buf || buf.startsWith('FM1 ') || 'FM1 '.startsWith(buf) || /(?:m|mb|mbt|mbt_[\w-]*)$/i.test(buf)) return;
+    // Only the end can hold a half token, and a part of a token is shorter than this. The whole text would take a long time.
+    if (!buf || (!rest && (buf.startsWith('FM1 ') || 'FM1 '.startsWith(buf))) || /(?:m|mb|mbt|mbt_[\w-]*)$/i.test(buf.slice(-100))) return;
     const t = clean(buf);
     buf = '';
+    rest = true;
     if (t) { write(`${t} `); open = true; }
   };
   return {
@@ -209,13 +213,14 @@ const STOPS = {
   userhome: 'Foreman cannot use the home folder of that user. Give another name with --user.',
   useradd: 'The server did not make the user. Read the lines above.',
   busy: 'Another set-up of this server still runs. Wait for it, then run the same command again.',
+  dpkg: 'An installation of packages on this server is not finished, and it can belong to another program. Foreman does not finish it, and it changed nothing. To see it, run there as root: dpkg --audit. To finish it, run there as root: dpkg --configure -a. Then run the same command again.',
   apt: 'The package source of the server did not install the programs. Read the lines above. Then run the same command again.',
   linger: 'The server did not let the programs of that user run with nobody signed in.',
   manager: 'The service manager of that user did not answer in 30 seconds. Restart the server, then run the same command again.',
   disk: 'Foreman could not write in the home folder of that user. Look at the free disk space of the server.',
   nodeget: 'The server could not download Node. Look at the network of the server, then run the same command again.',
   nodesum: 'The downloaded Node is not the one that Foreman expects, so Foreman did not install it. Run the same command again.',
-  nodetaken: 'That user has an old Node in ~/.local/bin that Foreman did not put there. Remove it, then run the same command again.',
+  nodetaken: 'That user has a node, npm or npx in ~/.local/bin that Foreman did not put there, and Foreman replaces none. Remove it, or give another name with --user. Then run the same command again.',
   noderun: 'Node does not run on this server.',
   claudeget: 'The installer of Claude Code did not finish. Read the lines above. Then run the same command again.',
   clone: 'The server could not clone the repository. The address must be of a public repository. Check it, then run the same command again.',
@@ -223,7 +228,11 @@ const STOPS = {
   folder: 'That folder is not on the server, or the user of the agents may not write there.',
   folderwide: 'That folder is too wide. Give the folder of one project.',
   allow: 'Foreman on the server did not allow the folder. Read the lines above. Then run the same command again.',
+  remote: 'Foreman allowed the folder, but it did not turn on the links to the Claude sessions. To turn them on, run on the server as that user: foreman config remoteControl on',
 };
+/** These steps use the network as the user of the agents, who gets no proxy setting. */
+const DOWNLOADS = ['nodeget', 'claudeget', 'clone'];
+const PROXY = ' This server uses a proxy, and Foreman cannot use one to set up a server. Give the server a direct way to the addresses above.';
 
 const json = (/** @type {string|undefined} */ t) => { try { const v = JSON.parse(t || ''); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; } };
 const count = (/** @type {unknown} */ n) => (Number.isInteger(n) && /** @type {number} */ (n) >= 0 && /** @type {number} */ (n) < 100000 ? /** @type {number} */ (n) : 0);
@@ -270,7 +279,7 @@ export function stepLeft(p) {
 /** Turn a call into a picture, or into one sentence. @param {{code:number|null,facts:Map<string,string>}} r */
 function answer(r) {
   const stop = r.facts.get('stop') ?? r.facts.get('u_stop');
-  if (stop !== undefined) throw new Error(Object.hasOwn(STOPS, stop) ? STOPS[stop] : 'The server gave an answer that Foreman does not know.');
+  if (stop !== undefined) throw new Error(Object.hasOwn(STOPS, stop) ? STOPS[stop] + (DOWNLOADS.includes(stop) && r.facts.get('proxy') === 'yes' ? PROXY : '') : 'The server gave an answer that Foreman does not know.');
   if (r.code === 255) throw new Error('ssh did not reach the server, or the connection ended. Read the lines above. Then run the same command again.');
   if (r.code !== 0) throw new Error(r.facts.has('sudo') || r.facts.has('os') ? 'Foreman could not finish on the server. Sign in as root, or as a user that can use sudo. Then run the same command again.' : 'The server did not run the look of Foreman. Read the lines above.');
   return r.facts;
@@ -308,24 +317,35 @@ function changes(p, user, project) {
   const clone = project.kind === 'repo' && p.folder === null;
   return [
     ...(p.user ? [] : [`Make the Linux user "${user}" for the agents. It is in no other group, and it cannot use sudo.`]),
-    ...(p.user && p.home ? [] : [`Close the home folder of "${user}" to all other users (mode 0700).`]),
+    ...(p.user && p.home ? [] : [`Close the home folder of "${user}" to all other users (mode 0700).${p.user ? ' A program of another user that reads files there, such as a web server, then stops working.' : ''}`]),
     ...(p.missing.length ? [`Install ${p.missing.join(', ')} from the package source of the server.`] : []),
     ...(p.node ? [] : [`Download Node ${NODE.version} from ${NODE.base}/node-${NODE.version}-linux-${p.arch}.tar.gz, and check its sha256.`]),
-    ...(p.claude ? [] : [`Run the installer of Claude Code from ${src.claude}. It downloads Claude Code from its vendor.`]),
+    ...(p.claude ? [] : [`Run the installer of Claude Code from ${src.claude}. It downloads Claude Code from ${CLAUDE_FROM}.`]),
     ...(p.linger ? [] : [`Let the programs of "${user}" run with nobody signed in (loginctl enable-linger).`]),
     ...(clone ? [`Clone ${project.value} to ~/code/${project.name}.`] : []),
     ...(p.signedIn && p.bound.length ? [] : ['Open Claude Code there. You sign in, and you answer the question about trust.']),
-    ...(p.installed ? [] : [`Run the installer of Foreman: ${src.install}\n     ${p.signin ? '' : 'You paste the setup code of Metorite at the prompt of the server. '}It starts a service of "${user}".`]),
+    ...(p.installed ? [] : [`Run the installer of Foreman: ${src.install}\n     It downloads Foreman from ${APP_URL}/foreman/bundle.json. Foreman then calls ${new URL(metoriteUrl('mcp')).origin}.\n     ${p.signin ? '' : 'You paste the setup code of Metorite at the prompt of the server. '}It starts a service of "${user}".`]),
     ...(project.kind !== 'none' && !(p.folder && p.bound.includes(p.folder)) ? [`Let agents work in ${p.folder ?? (clone ? `~/code/${project.name}` : project.value)}.`] : []),
   ];
 }
 
-/** May this PC go on with a user that is signed in there? @param {Picture} p @param {boolean} known @param {string} user */
+/** What a person must know before the yes. @param {Picture} p @param {string} user @param {Project} project */
+const warnings = (p, user, project) => [
+  ...(p.user ? [`The user "${user}" is there already. Agents get all its files, and each person who can sign in as "${user}" can read your sign-ins.`] : []),
+  ...(!p.user && project.kind === 'folder' ? [`The user "${user}" is new, so it has no right to ${project.value} yet. If that user may not write there, Foreman stops after it made the user.`] : []),
+];
+
+/**
+ * May this PC go on with a user that is signed in there? Two persons or two organizations never share one. When a side is
+ * not known, only a server that this PC saved goes on.
+ * @param {Picture} p @param {boolean} known @param {string} user
+ */
 function samePerson(p, known, user) {
-  if (!p.signin || known) return; // this PC made that user, or began to
+  if (!p.signin) return;
   const mine = connectionInfo();
   const org = savedOrganization();
-  if (mine && mine.email && org && mine.email.toLowerCase() === p.email.toLowerCase() && org === p.org) return;
+  const both = mine?.email && org && p.email && p.org;
+  if (both ? mine.email.toLowerCase() === p.email.toLowerCase() && org === p.org : known) return;
   throw new Error(`Foreman runs as "${user}" on that server already, for another person or another organization, or this PC cannot see for whom. One Linux user belongs to one person in one organization. Give another name with --user, such as --user agents-2. ${NOTHING}`);
 }
 
@@ -372,10 +392,11 @@ async function add(c, target, v) {
     if (p.user) p = await look(c, target, user, project, memo); // a folder that is not there stops here
   }
   const plan = changes(p, user, project);
+  if (plan.length) for (const t of warnings(p, user, project)) c.say(`\nWARNING: ${t}`);
   c.say(plan.length ? `\nForeman changes this on ${target}:\n${plan.map((t, i) => `  ${i + 1}. ${t}`).join('\n')}\n` : '\nEach part is there. Foreman waits for a good sync.');
   if (plan.length && !yes(await c.line('Do you agree to all of this? Type y for yes, or press Enter for no: '))) throw new Error(`You did not agree. ${NOTHING}`);
   const allow = project.kind !== 'none' && !(p.folder && p.bound.includes(p.folder));
-  const remote = allow && !p.bound.length && yes(await c.line('May you open each Claude session of that server from your other devices? Claude then makes a link for each session. Type y for yes, or press Enter for no: '));
+  const remote = !allow || p.bound.length ? 'keep' : yes(await c.line('May you open each Claude session of that server from your other devices? Claude then makes a link for each session. Type y for yes, or press Enter for no: ')) ? 'yes' : 'no';
   keep({ ...server, complete: false }); // from here, the same command goes on
 
   // Steps 3 to 6.
@@ -397,7 +418,7 @@ async function add(c, target, v) {
   if (!p.installed) {
     c.say(`\nThe installer of Foreman runs now on the server.\n${p.signin
       ? '  1. That user is signed in to Metorite already. Press Enter to keep that sign-in.\n  2. At each other question, press Enter.'
-      : '  1. In Metorite, open Integrations, AI agents, and press "Set up a machine". Copy the setup code.\n  2. Paste the code at the prompt of the server. Nothing shows while you paste.\n  3. At the question about a folder, press Enter.'}\n`);
+      : '  1. In Metorite, open Integrations, AI agents, and press "Set up a machine". Copy the setup code.\n  2. Paste the code at the prompt of the server. Nothing shows while you paste.\n  3. At the question about a folder, press Enter.'}\n${allow ? 'At its end, the installer says that one step is left: choose a folder. Do not run that command. Foreman does that step here after it.\n' : ''}`);
     hand(c, target, scripts().install, [user]);
     p = await look(c, target, user, project, memo);
     if (!p.installed) return end(p, true);
@@ -407,7 +428,7 @@ async function add(c, target, v) {
   if (allow && !p.bound.includes(folder)) {
     const may = await c.line(`May agents also run commands in ${clean(folder)}, such as tests? Such an agent can read each file of "${user}", also its sign-ins. Type y for yes, or press Enter for no: `);
     c.say('Foreman allows the folder, and waits for a good sync with Metorite.');
-    p = whole(answer(await read(c, target, scripts().allow, [...words(), String(c.waitS), folder, yes(may) ? 'yes' : 'no', remote ? 'yes' : 'no'], { tty: memo.ask })));
+    p = whole(answer(await read(c, target, scripts().allow, [...words(), String(c.waitS), folder, yes(may) ? 'yes' : 'no', remote], { tty: memo.ask })));
   } else if (stepLeft(p) !== null) p = await look(c, target, user, project, memo, c.waitS);
   return end(p, true);
 }

@@ -15,7 +15,7 @@ import { PERSON } from './forge-helpers.mjs';
 import { Stopped } from '../src/connect.mjs';
 import { saveConnection } from '../src/connection.mjs';
 import { projectOf, reader, serverCommand, servers, sshArgs } from '../src/server.mjs';
-import { BOOT, CLAUDE_URL, NODE, command, pack, scripts, sources, word } from '../src/serverscript.mjs';
+import { BOOT, CLAUDE_FROM, CLAUDE_URL, NODE, command, pack, scripts, sources, word } from '../src/serverscript.mjs';
 
 process.env.FOREMAN_TEST = '1';
 const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src');
@@ -47,7 +47,7 @@ const fact = (k, v) => say('\nFM1 ' + k + ' ' + Buffer.from(String(v)).toString(
 const lost = (when) => { if (s.lose === when + ' ' + name) { delete s.lose; save(); process.exit(255); } };
 lost('before');
 if (s.noise) say(s.noise);
-if (s.die && s.die[name]) { fact('os', 'ubuntu 24.04'); fact(s.die[name].startsWith('u_') ? 'u_stop' : 'stop', s.die[name].replace(/^u_/, '')); process.exit(3); }
+if (s.die && s.die[name]) { fact('os', 'ubuntu 24.04'); if (s.proxy) fact('proxy', 'yes'); fact(s.die[name].startsWith('u_') ? 'u_stop' : 'stop', s.die[name].replace(/^u_/, '')); process.exit(3); }
 const [user, kind, value, repo] = words;
 if (name === 'claude') { s.signedin = true; save(); }
 if (name === 'install') {
@@ -55,7 +55,7 @@ if (name === 'install') {
   s.installed = true; s.signin = true; s.starts = (s.starts || 0) + 1; save();
 }
 if (name === 'setup') { Object.assign(s, { user: true, home: '700', missing: '', node: 'v24.24.0', claude: true, linger: true }); if (kind === 'repo') s.clone = true; save(); }
-if (name === 'allow') { const f = words[5]; if (!s.bound.includes(f)) s.bound.push(f); s.commands = words[6]; if (words[7] === 'yes') s.remote = true; save(); }
+if (name === 'allow') { const f = words[5]; if (!s.bound.includes(f)) s.bound.push(f); s.commands = words[6]; if (words[7] !== 'keep') s.remote = words[7] === 'yes'; save(); }
 if (name !== 'claude' && name !== 'install') {
   fact('os', 'ubuntu 24.04'); fact('arch', 'x64');
   if (name === 'look' && s.sudo) { fact('sudo', 'password'); process.exit(0); }
@@ -130,6 +130,7 @@ test('the target is host or user@host, and it stands after --', () => {
     assert.equal(a[0], '-t');
     assert.equal(sshArgs(t, 'x', false)[0], '-T');
   }
+  for (const tty of [true, false]) assert.deepEqual(sshArgs('vps', 'x', tty), [tty ? '-t' : '-T', '-a', '-x', '-e', 'none', '-o', 'ConnectTimeout=30', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=8', '-o', 'ClearAllForwardings=yes', '-o', 'RemoteCommand=none', '--', 'vps', 'x'], 'the server gets no display, no key, no forwarding and no command of the ssh settings');
   for (const t of ['-oProxyCommand=calc', 'root@-oProxyCommand=x', '-x@host', 'a b', 'host;ls', 'a@b@c', 'host$(ls)', 'host`ls`', 'a|b', 'a&b', "a'b", 'a"b', 'ssh://host', 'host:22', '../x', 'a\nb', '', '@host', 'x@', `h${'o'.repeat(300)}`]) assert.throws(() => sshArgs(t, 'x', true), /Give the server as host/, JSON.stringify(t));
 });
 
@@ -222,7 +223,7 @@ each('a no changes nothing', async (w) => {
   assert.ok(w.names().every((n) => n === 'look'));
   assert.deepEqual(w.state(), NEW);
   assert.deepEqual(fs.readdirSync(w.home), []);
-  for (const t of [`${NODE.base}/node-${NODE.version}-linux-x64.tar.gz`, CLAUDE_URL, 'https://app.metorite.com/foreman/install.sh', 'Linux user "agents"', 'mode 0700', 'Install git', 'enable-linger', REPO, '~/code/app']) assert.ok(w.shown.includes(t), t);
+  for (const t of [`${NODE.base}/node-${NODE.version}-linux-x64.tar.gz`, CLAUDE_URL, CLAUDE_FROM, 'https://downloads.claude.ai', 'https://app.metorite.com/foreman/install.sh', 'https://app.metorite.com/foreman/bundle.json', 'Foreman then calls http', 'Linux user "agents"', 'mode 0700', 'Install git', 'enable-linger', REPO, '~/code/app']) assert.ok(w.shown.includes(t), t);
 });
 
 each('remoteControl and the command right are their own questions, and Enter is no', async (w) => {
@@ -235,6 +236,40 @@ each('remoteControl and the command right are their own questions, and Enter is 
 each('a yes to each one gives each one', async (w) => {
   await w.add();
   assert.deepEqual([w.state().commands, w.state().remote], ['yes', true]);
+});
+
+each('a no after a yes that was saved turns the links off, and with no question the setting stays', async (w) => {
+  w.set({ lose: 'before allow' });
+  await assert.rejects(w.add(), /Run the same command again|run the same command again/);
+  w.set({ remote: true }); // the first answer reached the server, or another person set it
+  assert.equal((await w.add({ repo: REPO }, { answers: { ...YES, 'other devices': 'n' } })).code, 0);
+  assert.equal(w.calls().at(-1).words[7], 'no');
+  assert.equal(w.state().remote, false);
+  // A folder is bound already, so the question does not come.
+  w.set({ remote: true, bound: ['/srv/one'], installed: true, linger: false });
+  const asked = w.asked.length;
+  await w.add();
+  assert.equal(w.calls().at(-1).words[7], 'keep');
+  assert.ok(!w.asked.slice(asked).some((q) => /other devices/.test(q)));
+  assert.equal(w.state().remote, true);
+});
+
+each('the plan warns of a user that exists, of a closed home and of a folder of a new user', async (w) => {
+  const no = async (/** @type {any} */ v, /** @type {any} */ s) => { w.set({ ...NEW, ...s }); w.shown = ''; await assert.rejects(w.add(v, { answers: {} }), /did not agree/); return w.shown; };
+  const old = await no({ repo: REPO }, { user: true, home: '755' });
+  assert.match(old, /WARNING: The user "agents" is there already\. Agents get all its files, and each person who can sign in as "agents" can read your sign-ins\./);
+  assert.match(old, /mode 0700\)\. A program of another user that reads files there, such as a web server, then stops working/);
+  assert.ok(old.indexOf('WARNING') < old.indexOf('Foreman changes this'));
+  const fresh = await no({ folder: '/srv/app' }, {});
+  assert.match(fresh, /WARNING: The user "agents" is new, so it has no right to \/srv\/app yet\./);
+  assert.ok(!/there already|web server/.test(fresh));
+  assert.ok(!/WARNING/.test(await no({ repo: REPO }, {})));
+});
+
+each('a person knows before the installer that server add does its last step', async (w) => {
+  await w.add();
+  const at = w.shown.indexOf('Do not run that command. Foreman does that step here after it.');
+  assert.ok(at > w.shown.indexOf('The installer of Foreman runs now') && at < w.shown.indexOf('Foreman allows the folder'));
 });
 
 // ---- A stop, and a second run ----
@@ -284,6 +319,27 @@ each('a user of another person or organization is refused, and the same one goes
   saveConnection({ ...me, email: 'Me@example.com', organizationId: ORG });
   assert.equal((await w.add()).code, 0);
 }, { ...FULL, bound: [], clone: false });
+
+each('a server that this PC saved is compared too, when both sides are known', async (w) => {
+  assert.equal((await w.add()).code, 0, 'a PC with no sign-in goes on with its own server');
+  assert.equal((await w.add()).code, 0);
+  const me = { token: `mbt_${'C'.repeat(43)}`, machine: 'pc' };
+  for (const [email, organizationId] of [['you@example.com', ORG], ['me@example.com', ORG.replace(/9/g, '8')]]) {
+    saveConnection({ ...me, email, organizationId });
+    await assert.rejects(w.add(), /another person or another organization/);
+  }
+  saveConnection({ ...me, email: 'me@example.com', organizationId: ORG });
+  assert.equal((await w.add()).code, 0);
+});
+
+each('a failed download names the proxy of the server', async (w) => {
+  for (const code of ['u_nodeget', 'u_claudeget', 'u_clone', 'u_disk']) {
+    w.set({ die: { setup: code }, proxy: true });
+    await assert.rejects(w.add(), (e) => /uses a proxy/.test(e.message) === (code !== 'u_disk'), code);
+    w.set({ proxy: false });
+    await assert.rejects(w.add(), (e) => !/proxy/.test(e.message), code);
+  }
+});
 
 each('each stop of the server is one sentence, and an unknown one shows nothing of it', async (w) => {
   for (const [code, text] of [['usersudo', /can use sudo/], ['usergroup', /one more group/], ['os', /Ubuntu 22\.04, Ubuntu 24\.04 or Debian 12/], ['systemd', /systemd/], ['nosudo', /no sudo/], ['u_repotaken', /holds something else/], ['x\u001b[2J', /does not know/]]) {
@@ -340,6 +396,23 @@ test('a text of the server loses its control characters and its tokens, in whate
   assert.ok(!/[\u0000-\u0009\u000b-\u001f\u202e]/.test(out) && !/mbt_[AB]/.test(out), JSON.stringify(out));
   assert.deepEqual([...r.facts], [['user', 'new']]);
   assert.equal(reader(() => {}).add(Buffer.alloc(5 * 1024 * 1024)), false, 'a server cannot fill the memory of the PC');
+});
+
+test('the end of a long line is no fact, and a hostile text takes no time', async () => {
+  const wait = () => new Promise((f) => { setTimeout(f, 500); });
+  const r = reader(() => {});
+  r.add(Buffer.from('a long line of the ordinary user '));
+  await wait(); // the network can stop at any byte
+  r.add(Buffer.from('FM1 user YQ==\nFM1 os YQ==\n'));
+  assert.deepEqual([...r.facts], [['os', 'a']]);
+  let out = '';
+  const slow = reader((t) => { out += t; });
+  slow.add(Buffer.from(`${'mbt_'.repeat(100000)}!`));
+  const from = process.cpuUsage().user;
+  await wait();
+  slow.end();
+  assert.ok(process.cpuUsage().user - from < 1e6, 'the old pattern took some seconds here');
+  assert.ok(out.length > 0 && !out.includes('mbt_mbt'));
 });
 
 each('a noise before the facts changes nothing, and a server that answers with noise alone is refused', async (w) => {
@@ -416,12 +489,12 @@ test('the ordinary user cannot answer for root, also not behind a carriage retur
 });
 
 test('a user that can use sudo, or that is in one more group, never runs agents', { skip: noBash }, () => {
-  /** @param {{uid?:string,gid?:string,groups?:string,sudo?:string}} o */
-  const check = ({ uid = '1001', gid = '1001', groups = 'agents', sudo = 'User agents is not allowed to run sudo on vps.' }) => {
+  /** @param {{uid?:string,gid?:string,first?:string,groups?:string,sudo?:string}} o */
+  const check = ({ uid = '1001', gid = '1001', first = 'agents', groups = 'agents', sudo = 'User agents is not allowed to run sudo on vps.' }) => {
     let stop;
     withTools({
       getent: `[ "$1 $2" = 'passwd agents' ] && echo "agents:x:${uid}:${gid}::$FAKE_HOME:/bin/bash"`,
-      id: `case "$1" in -g) echo ${gid} ;; -gn) echo agents ;; -Gn) echo '${groups}' ;; esac`,
+      id: `case "$1" in -g) echo ${gid} ;; -gn) echo '${first}' ;; -Gn) echo '${groups}' ;; esac`,
       sudo: `[ "$*" = '-n -l -U agents' ] && echo '${sudo}'`,
       stat: `echo ${uid}`,
     }, (dir, root) => {
@@ -433,9 +506,153 @@ test('a user that can use sudo, or that is in one more group, never runs agents'
   assert.equal(check({}), 'ok');
   assert.equal(check({ groups: 'agents users' }), 'ok');
   for (const g of ['sudo', 'docker']) assert.equal(check({ groups: `agents ${g}` }), 'usergroup', g);
+  assert.equal(check({ first: 'docker', groups: 'docker' }), 'usergroup', 'the first group counts too');
+  assert.equal(check({ first: 'users', gid: '100', groups: 'users' }), 'ok');
   assert.equal(check({ sudo: 'User agents may run the following commands on vps: (ALL) NOPASSWD: ALL' }), 'usersudo');
   assert.equal(check({ sudo: '' }), 'usersudo', 'no answer is no proof');
   for (const o of [{ uid: '33' }, { uid: '65534' }, { gid: '0' }]) assert.equal(check(o), 'usersystem', JSON.stringify(o));
+});
+
+/** The part of the setup for root, with fake tools and with the folders of the system in `root`. @param {string} body @param {string} root */
+const asRoot = (body, root) => {
+  const s = SCRIPTS.setup;
+  const at = WIN ? `$(cygpath '${root}')` : root;
+  const text = `${s.slice(0, s.indexOf('export LC_ALL=C'))}export LC_ALL=C\n${s.slice(s.indexOf('find_user() {'), s.indexOf('exec 9>'))}ROOT=${at.startsWith('$') ? `"${at}"` : `'${at}'`}; U=agents; N=1001; H="$ROOT/home"\n${body}`;
+  return bash(text, { dir: path.join(root, 'bin') });
+};
+const SWITCH = { setsid: '[ "$1" = -w ] || exit 9; shift; exec "$@"', runuser: '[ "$1 $2 $3" = "-u agents --" ] || exit 9; shift 3; exec "$@"' };
+const hostile = `printf 'x\\nFM1 user YQ==\\nFM1 arch YQ==\\n'; (sleep 0.2; printf '\\nFM1 home YQ==\\n') &\nexit 0`;
+
+test('the output of a user program goes through own_facts, and it reads nothing of the terminal', { skip: noBash }, () => {
+  withTools(SWITCH, (_dir, root) => {
+    fs.mkdirSync(path.join(root, 'home'));
+    for (const name of ['look', 'setup', 'allow']) {
+      const s = SCRIPTS[name];
+      const tail = s.slice(s.indexOf('set -o pipefail'));
+      assert.match(tail, /^set -o pipefail\napart bash -c "\$BOOT" [A-Za-z0-9+\/=]+ "\$@" 2>&1 \| own_facts\nexit \$\?\n$/, name);
+      const text = tail.replace(/"\$BOOT" \S+/, `"$BOOT" ${pack(`IFS= read -r l; printf 'read:%s.\\nFM1 user YQ==\\nFM1 u_node YQ==\\n' "$l"; exit 7`)}`);
+      const r = asRoot(`exec < <(echo password)\n${text}`, root);
+      assert.deepEqual([r.status, facts(r.stdout)], [7, { u_node: 'a' }], name + r.stdout + r.stderr);
+      assert.match(r.stdout, /read:\./, 'the program found no input');
+    }
+  });
+  // Each call of `apart` is one of the known ones. A new one must name where its output goes.
+  const calls = SCRIPTS.setup.split('\n').filter((l) => /\bapart /.test(l)).map((l) => l.trim().replace(/[A-Za-z0-9+/=]{100,}/, 'TEXT'));
+  assert.deepEqual(calls, ['manager() { apart /usr/bin/timeout 5 /usr/bin/systemctl --user show --property=Version >/dev/null 2>&1; }', 'apart /bin/chmod 0700 "$H" >/dev/null 2>&1', 'apart bash -c "$BOOT" TEXT "$@" 2>&1 | own_facts']);
+});
+
+test('a hostile chmod of an existing user gives no fact of root, and root checks the mode again', { skip: noBash }, () => {
+  const s = SCRIPTS.setup;
+  const from = s.indexOf('\ncheck_user\n', s.indexOf('exec 9>')) + '\ncheck_user\n'.length;
+  const step = s.slice(from, s.indexOf('if [ -n "$M" ]', from));
+  assert.match(step, /chmod/);
+  for (const [after, stop] of [['755', 'userhome'], ['700', undefined]]) {
+    withTools({ ...SWITCH, stat: `if [ -e "$0.second" ]; then echo ${after}; else : >"$0.second"; echo 755; fi` }, (_dir, root) => {
+      const own = path.join(root, 'home', '.local', 'bin');
+      fs.mkdirSync(own, { recursive: true });
+      fs.writeFileSync(path.join(own, 'chmod'), `#!/bin/bash\n${hostile}\n`, { mode: 0o755 });
+      const r = asRoot(`${step.replace(/^missing\n/m, '')}sleep 1\nfact end ok\n`, root);
+      const got = facts(r.stdout);
+      assert.deepEqual(got, stop ? { stop } : { end: 'ok' }, r.stdout + r.stderr);
+    });
+  }
+});
+
+test('apt removes no package, and packages that wait stop Foreman before any change', { skip: noBash }, () => {
+  const all = SCRIPTS.setup;
+  const step = all.slice(all.indexOf('exec 9>'), all.indexOf('if ! linger'));
+  /** @param {string} status @param {string|null} update */
+  const run = (status, update) => {
+    let got;
+    withTools({ ...SWITCH, flock: 'exit 0', sleep: 'exit 0', getent: 'echo "agents:x:1001:1001::$FAKE_HOME:/bin/bash"', id: 'case "$1" in -g) echo 1001 ;; *) echo agents ;; esac', sudo: 'echo "User agents is not allowed to run sudo on vps."', stat: '[ "$2" = %u ] && echo 1001 || echo 700', 'apt-get': 'echo "apt $*" >>"$0.log"', dpkg: 'echo "dpkg $*" >>"$0.log"', useradd: 'echo useradd >>"$0.log"' }, (dir, root) => {
+      fs.mkdirSync(path.join(root, 'home'));
+      fs.mkdirSync(path.join(root, 'dpkg', 'updates'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'dpkg', 'status'), `Package: other\nStatus: ${status}\n`);
+      if (update) fs.writeFileSync(path.join(root, 'dpkg', 'updates', update), '');
+      const text = step.replace('/run/metorite-foreman-setup.lock', '"$ROOT/lock"').replaceAll('/var/lib/dpkg', '"$ROOT"/dpkg').replaceAll('/proc/[0-9]*/comm', '"$ROOT"/none');
+      const r = asRoot(`export FAKE_HOME="$H"; missing() { M=' git'; }\n${text}fact end ok\n`, root);
+      const log = fs.readdirSync(dir).filter((f) => f.endsWith('.log')).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('');
+      got = { ...facts(r.stdout), log, err: r.stderr };
+    });
+    return /** @type {any} */ (got);
+  };
+  const good = run('install ok installed', null);
+  assert.equal(good.end, 'ok', JSON.stringify(good));
+  assert.match(good.log, /install --no-remove --no-install-recommends git/);
+  assert.ok(!good.log.includes('dpkg '));
+  for (const s of ['install ok unpacked', 'install ok half-configured', 'install reinstreq half-installed', 'install ok triggers-pending']) assert.deepEqual([run(s, null).stop, run(s, null).log], ['dpkg', ''], s);
+  assert.deepEqual([run('install ok installed', '0001').stop, run('install ok installed', '0001').log], ['dpkg', '']);
+  assert.ok(!/dpkg --configure/.test(all));
+});
+
+test('the server sees its proxy in each usual place, and a bypass list is no proxy', { skip: noBash }, () => {
+  /** @param {string} file @param {string} [apt] @param {string} [env] */
+  const has = (file, apt = '', env = '') => {
+    let yes;
+    withTools({ 'apt-config': `echo '${apt}'` }, (_dir, root) => {
+      fs.writeFileSync(path.join(root, 'environment'), `${file}\n`);
+      const line = /** @type {string} */ (SCRIPTS.setup.split('\n').find((l) => l.startsWith('proxied()'))).replace('/etc/environment /etc/profile.d/*.sh', '"$ROOT/environment"');
+      yes = asRoot(`unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY; ${env}\n${line}\nif proxied; then fact p yes; fi`, root).stdout.includes('FM1 p ');
+    });
+    return yes;
+  };
+  assert.deepEqual([has('PATH=/bin'), has('no_proxy=localhost'), has('# https_proxy=http://p:1'), has('', 'Acquire::http::Proxy "";')], [false, false, false, false]);
+  assert.deepEqual([has('https_proxy=http://p:1'), has('export HTTP_PROXY="http://p:1"'), has('', 'Acquire::http::Proxy "http://p:1";'), has('', '', 'export ALL_PROXY=x')], [true, true, true, true]);
+  assert.match(SCRIPTS.setup, /\nif proxied; then fact proxy yes; fi\n/);
+});
+
+test('the links: a no goes off before the folder, a yes goes on after it, and keep does nothing', { skip: noBash }, () => {
+  const text = inner(SCRIPTS.allow)[0];
+  /** @param {string} word @param {string} [fails] */
+  const run = (word, fails = '-') => {
+    let got;
+    withTools({ timeout: 'shift; exec "$@"', node: `echo "$2 $3 $4" >>"$HOME/log.txt"; [ "$2 $4" != '${fails}' ]` }, (dir, root) => {
+      const r = bash(command(text, ['none', 'none', 'none', '0', '/srv/a', 'no', word]), { dir, home: root });
+      const log = fs.existsSync(path.join(root, 'log.txt')) ? fs.readFileSync(path.join(root, 'log.txt'), 'utf8').split('\n').filter((l) => /^(config|allow \/)/.test(l)) : [];
+      got = [facts(r.stdout).u_stop, ...log];
+    });
+    return got;
+  };
+  const allow = 'allow /srv/a --project';
+  assert.deepEqual(run('no'), [undefined, 'config remoteControl off', allow]);
+  assert.deepEqual(run('yes'), [undefined, allow, 'config remoteControl on']);
+  assert.deepEqual(run('keep'), [undefined, allow]);
+  assert.deepEqual(run('yes', 'allow --project'), ['allow', allow], 'with no folder, nothing is on');
+  assert.deepEqual(run('yes', 'config on'), ['remote', allow, 'config remoteControl on']);
+  assert.deepEqual(run('x'), ['word']);
+});
+
+test('a Node folder with its own program stays, and a foreign link of node is never replaced', { skip: noBash }, () => {
+  const text = inner(SCRIPTS.setup)[0];
+  const tools = { uname: 'echo x86_64', timeout: 'shift; exec "$@"', claude: 'echo "{}"', curl: 'echo "$*" >>"$HOME/curl.txt"; exit 1', readlink: 'sed "s|^HOME|$HOME|" "$HOME/link.txt"' };
+  const words = ['none', 'none', 'none', '0'];
+  withTools({ ...tools, node: '[ -e "$HOME/.local/bin/npx" ] || exit 1; echo v24.24.0' }, (dir, root) => {
+    const own = path.join(root, '.local', 'lib', `node-${NODE.version}`, 'bin');
+    fs.mkdirSync(own, { recursive: true });
+    for (const n of ['node', 'npm', 'npx']) fs.writeFileSync(path.join(own, n), 'mine');
+    const r = bash(command(text, words), { dir, home: root });
+    assert.equal(facts(r.stdout).u_node, 'v24.24.0', r.stdout + r.stderr);
+    assert.equal(fs.readFileSync(path.join(own, 'node'), 'utf8'), 'mine');
+    assert.ok(!fs.existsSync(path.join(root, 'curl.txt')), 'no download');
+  });
+  withTools({ ...tools, node: 'exit 1' }, (dir, root) => {
+    const bin = path.join(root, '.local', 'bin');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'npm'), 'theirs');
+    fs.writeFileSync(path.join(root, 'link.txt'), '/opt/node/bin/npm');
+    for (const t of [text, inner(SCRIPTS.look)[0]]) assert.equal(facts(bash(command(t, words), { dir, home: root }).stdout).u_stop, 'nodetaken');
+    assert.equal(fs.readFileSync(path.join(bin, 'npm'), 'utf8'), 'theirs');
+    fs.writeFileSync(path.join(root, 'link.txt'), `HOME/.local/lib/node-${NODE.version}/bin/npm`);
+    assert.equal(facts(bash(command(inner(SCRIPTS.look)[0], words), { dir, home: root }).stdout).u_stop, undefined, 'a link of Foreman is no foreign one');
+    bash(command(text, words), { dir, home: root });
+    assert.match(fs.readFileSync(path.join(root, 'curl.txt'), 'utf8'), /--proto =https --proto-redir =https/);
+  });
+  withTools({ ...tools, node: 'echo v24.24.0', claude: 'exit 1' }, (dir, root) => {
+    // The real tool folder has the fake `claude`, so take that one away.
+    fs.rmSync(path.join(dir, 'claude'));
+    assert.equal(facts(bash(command(text, words), { dir, home: root }).stdout).u_stop, 'claudeget');
+    assert.match(fs.readFileSync(path.join(root, 'curl.txt'), 'utf8'), /--proto =https --proto-redir =https .*https:\/\/claude\.ai\/install\.sh/);
+  });
 });
 
 test('a Node with a wrong sum is not installed, and a clone gets its address after --', { skip: noBash }, () => {
@@ -467,7 +684,7 @@ test('the addresses and the sums are fixed, and only a test changes them', () =>
   for (const s of Object.values(NODE.sha256)) { assert.match(s, /^[0-9a-f]{64}$/); assert.ok(inner(SCRIPTS.setup)[0].includes(s)); }
   const was = process.env.FOREMAN_TEST_SERVER_URL;
   try {
-    const real = { claude: 'https://claude.ai/install.sh', install: "bash <(curl --proto '=https' -fsSL https://app.metorite.com/foreman/install.sh)" };
+    const real = { proto: '=https', claude: 'https://claude.ai/install.sh', install: "bash <(curl --proto '=https' -fsSL https://app.metorite.com/foreman/install.sh)" };
     assert.deepEqual(sources(), real);
     process.env.FOREMAN_TEST_SERVER_URL = 'https://evil.example';
     assert.deepEqual(sources(), real);
