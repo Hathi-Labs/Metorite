@@ -204,6 +204,12 @@ _QUOTE_PDF = (
     "the sums on the deal first (crm_complete.md 10g). The file has the bank account of the "
     "company, and a chat keeps its files. 10g-4 (task 7297) links to the quote."
 )
+#: CRX 10g-5 (task 7298): the next version of a quote, and a copy to another deal.
+_QUOTE_NEXT = (
+    "CRX 10g-5: a member sees the old and the new price of each line side by side, and picks "
+    "one of the two (crm_complete.md 10g). No chat card holds that table. The chat makes a "
+    "new draft (10g-4, task 7297), and it ends the changes of no version."
+)
 
 #: CRX-1a (task 2734): the dark modules that a company makes, behind
 #: CRM_MODULES_ORGS. A row with this reason has no chat tool yet.
@@ -504,6 +510,8 @@ CRM = App(
         Route("PUT", "/crm/quotes/{quote_id}", "", "X", reason=_QUOTES),
         Route("DELETE", "/crm/quotes/{quote_id}", "", "X", reason=_QUOTES),
         Route("POST", "/crm/quotes/{quote_id}/pdf", "", "X", reason=_QUOTE_PDF),
+        Route("POST", "/crm/quotes/{quote_id}/next", "", "X", reason=_QUOTE_NEXT),
+        Route("POST", "/crm/quotes/{quote_id}/copy", "", "X", reason=_QUOTE_NEXT),
         # ── owners ──
         Route("GET", "/crm/owners", "crm_list_owners", "A", off_door=_DOOR_READ, sandbox=True),
         # ── activities ──
