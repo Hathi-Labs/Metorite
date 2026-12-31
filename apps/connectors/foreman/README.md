@@ -330,6 +330,7 @@ The window opens on **Machines**. It has three tabs: **Machines**, **Accounts** 
 | Command | What it does |
 |---|---|
 | `foreman open` | Starts the screen server if it does not run. Then it shows the page in your default browser. |
+| `foreman follow` | The Foreman app runs this. It writes what the tray icon shows, and it reads `open`, `pause`, `resume` and `quit`. |
 | `foreman open --app` | Shows the page in an app window (Edge or Chrome with no address bar) when one is on this PC. The desktop entry uses it. |
 | `foreman screen` | Runs the server with no window. `foreman screen --stop` ends it. It waits up to 20 seconds for a busy screen. |
 | `foreman app install` | Sets up the Start menu or desktop entry, and the start at sign-in. No console window shows. |
