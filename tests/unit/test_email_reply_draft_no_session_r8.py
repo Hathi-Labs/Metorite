@@ -13,7 +13,7 @@ Mutations (R7). Each one turns the named tests red:
 * Read ``prior`` in place of the stored record: ``two_cards_leave_one_draft``.
 * Drop the turn of the draft: ``waits_for_a_save``.
 * Ignore ``held``: ``past_the_wait``.
-* Drop the second read: ``waits_for_a_save``.
+* Drop the second read: ``after_a_discard``.
 * Drop the second run of ``_store_reply_draft``: ``loses_the_database``.
 * Drop ``outage_up``: ``the_connection_dies``.
 * Move ``_store_reply_draft`` below the block: ``before_the_token_store``.
@@ -376,6 +376,27 @@ async def test_r8_a_chat_write_waits_for_a_save(chat) -> None:
     assert _texts(chat) == sorted([MINE, NEW])
     assert _row(chat, chat.draft).body_text == MINE
     assert [c["call"] for c in chat.sender.writes] == ["update", "create"]
+
+
+async def test_r8_a_chat_write_after_a_discard_makes_a_new_draft(chat) -> None:
+    """The Discard ends during the wait, so the chat never writes into the trash."""
+    inside = asyncio.Event()
+
+    async def _during(kw: Any) -> None:
+        if not kw:  # the trash
+            inside.set()
+            await asyncio.sleep(0.5)
+
+    chat.sender.during = _during
+    async with h.as_app(chat.p, chat.org):
+        gone = asyncio.create_task(rc.reply_card_discard(rc.ReplyCardDiscardRequest(
+            message_id=chat.mid, draft_id=chat.draft), user=_me(chat)))
+        await asyncio.wait_for(inside.wait(), 10)
+        out = await _card(chat)
+        assert (await gone)["trashed"] is True
+    assert out[1] is False and out[0] == str(_drafts(chat)[0].id) != chat.draft
+    assert _texts(chat) == [NEW]
+    assert [c["call"] for c in chat.sender.writes] == ["trash", "create"]
 
 
 async def test_r8_a_chat_write_past_the_wait_leaves_that_draft_alone(chat) -> None:
