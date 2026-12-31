@@ -1308,6 +1308,20 @@ def _watermark_outcome(
     return _CatchUp(keep_null, _abandon_note(folders), False)
 
 
+def _waits_for_folders(row: Any) -> bool:
+    """True while the import after a Hard resync is open (WS-17 EM-T6h).
+
+    That act deleted the mail of each folder that it could read. An import
+    that ends without one of them loses its mail for good, so it waits for
+    each folder, however long (``import_waits_for_all``). The row tells it: a first import is
+    open, and ``history_before`` is set. So a restart keeps the answer. Two
+    other rows look the same, when an extend or a Hard resync came before: an
+    import that goes on after the storage limit, and a new import range. They
+    wait too, and they lose nothing."""
+    return (not getattr(row, "initial_sync_done", False)
+            and getattr(row, "history_before", None) is not None)
+
+
 def _count_missing_folders(
     account_id: str, sync_result: Any, *, counts: bool,
 ) -> None:
@@ -1315,7 +1329,8 @@ def _count_missing_folders(
 
     An import waits for a full folder list. After ``CATCH_UP_MAX_MISSES`` such
     cycles it goes on without the missing folders
-    (``take_short_folder_list``). The count is not the one of the abandon,
+    (``take_short_folder_list``), but not after a Hard resync
+    (``_waits_for_folders``). The count is not the one of the abandon,
     because a mailbox can reach that one for its inbox alone."""
     key = _lock_key(account_id)
     if USER_FOLDERS_NAME not in (
@@ -2198,7 +2213,7 @@ async def hold_mailbox(account_id: str, *, wait_secs: float) -> AsyncIterator[No
 async def _sync_account(
     account_id: str, *, organization_id: str | None = None,
     deep: bool | None = None, since: datetime | None = None,
-    if_busy: str = "wait", purge: bool = False, reset_cursor: bool = False,
+    if_busy: str = "wait", reset_cursor: bool = False,
     from_loop: bool = False, background: bool = False,
 ) -> dict[str, Any]:
     """Run one sync cycle of a mailbox, and never two at once (EM-T4f part 2).
@@ -2224,9 +2239,9 @@ async def _sync_account(
     caller waits, the holder runs ONE more shallow cycle (``_rerun_once``).
     The rerun keeps the tenant binding of the holder.
 
-    ``purge`` (the resync) runs in phase (a) of the cycle, and
-    ``reset_cursor`` after its import (``_reset_cursor_after_import``). Both
-    run under the lock, so a running tick cannot write the cursor back.
+    ``reset_cursor`` (the resync) runs after the import of the cycle
+    (``_reset_cursor_after_import``), under the lock, so a running tick
+    cannot write the cursor back.
 
     ``from_loop`` is true for the background loop only. Only a loop cycle
     adds to the count of short catch-ups (fix round 4,
@@ -2266,7 +2281,7 @@ async def _sync_account(
             try:
                 result = await _sync_cycle(
                     account_id, organization_id=organization_id,
-                    deep=deep, since=since, purge=purge,
+                    deep=deep, since=since,
                     reset_cursor=reset_cursor, from_loop=from_loop)
             finally:
                 release_background(bg)
@@ -2328,14 +2343,11 @@ async def _rerun_once(
     return merged
 
 
-async def _apply_resync(
-    db: Any, account_id: str, row: Any, *, purge: bool, reset_cursor: bool,
-) -> bool:
-    """The purge of a resync, inside phase (a), and whether its cursor reset
-    runs after the import (``_reset_cursor_after_import``, task 6952).
-
-    The caller passes the open block of phase (a), so the purge runs under
-    the mailbox lock. The cursor stays as it is here.
+def _apply_resync(row: Any, *, reset_cursor: bool) -> bool:
+    """Whether the cursor reset of a plain resync runs after its import
+    (``_reset_cursor_after_import``, task 6952). It writes nothing and it
+    deletes no mail. The Hard resync has its own act (``hard_resync.run``,
+    EM-T6h).
 
     After a pause longer than the window, the stored cursor stays, whatever
     the caller asks (WS-17 EM-T6i). The import of the resync reads the window
@@ -2343,11 +2355,6 @@ async def _apply_resync(
     and it never reads the rest. The cursor also holds the point of a catch-up
     in shares. A cursor that Gmail no longer knows gives the sweep back to the
     watermark."""
-    if purge:
-        await db.execute(
-            text("DELETE FROM email_messages WHERE account_id = :id"),
-            {"id": account_id},
-        )
     return bool(reset_cursor and row.last_history_id
                 and not import_window.long_pause(
                     _catch_up_watermark(row), import_window.sync_floor(
@@ -2393,21 +2400,33 @@ async def _record_cycle_failure(
                              {"id": account_id, "creds": creds_blob})
 
 
+def open_provider(row: Any) -> tuple[Any, Any]:
+    """The provider of one account row, and the store that opened its sign-in.
+
+    The one place of this package that opens ``credentials_encrypted``. It is
+    sealed with the master key of the deployment, so ``decrypt`` takes no
+    organization. The caller read *row* inside ``tenant_session``, under RLS."""
+    from acb_llm.key_store import get_key_store
+
+    store = get_key_store()
+    creds = json.loads(store.decrypt(row.credentials_encrypted))
+    return build_provider(row.provider, creds), store
+
+
 async def _sync_cycle(
     account_id: str, *, organization_id: str | None = None,
     deep: bool | None = None, since: datetime | None = None,
-    purge: bool = False, reset_cursor: bool = False, from_loop: bool = False,
+    reset_cursor: bool = False, from_loop: bool = False,
 ) -> dict[str, Any]:
     """Run a full sync cycle for a single account.  Returns sync summary.
 
     Call ``_sync_account``, never this, so one cycle runs for each mailbox at
     a time (EM-T4f part 2).
 
-    ``purge`` deletes the local messages of the account, in phase (a), after
-    the row read. ``reset_cursor`` replaces ``last_history_id`` when the import
-    of phase (b) read everything (``_reset_cursor_after_import``), but not
-    after a long pause (``_apply_resync``). A cycle with no import resets
-    nothing. Both run under the mailbox lock.
+    ``reset_cursor`` replaces ``last_history_id`` when the import of phase (b)
+    read everything (``_reset_cursor_after_import``), but not after a long
+    pause (``_apply_resync``). A cycle with no import resets nothing. It runs
+    under the mailbox lock.
 
     This is the same logic as POST /email/sync but usable from background tasks.
 
@@ -2503,13 +2522,11 @@ async def _sync_cycle(
                 if not row:
                     return dict(ACCOUNT_GONE)
 
-            # The resync (EM-T4f fix round 2): the purge runs here, and the
-            # cursor reset after the import, both under the mailbox lock. So
-            # a tick that ran before it cannot write the old cursor back.
+            # The resync (EM-T4f fix round 2): the cursor reset runs after the
+            # import, under the mailbox lock. So a tick that ran before it
+            # cannot write the old cursor back.
             history_id = row.last_history_id
-            resets = await _apply_resync(
-                db, account_id, row,
-                purge=purge, reset_cursor=reset_cursor)
+            resets = _apply_resync(row, reset_cursor=reset_cursor)
 
             await db.execute(
                 text(
@@ -2537,13 +2554,9 @@ async def _sync_cycle(
         provider_name = row.provider
 
         # ── (b) the provider, with no session open ──────────────────────────
-        from acb_llm.key_store import get_key_store
-        store = get_key_store()
-        creds = json.loads(store.decrypt(row.credentials_encrypted))
-
-        # Instantiate provider (raises ValueError for an unknown provider,
-        # surfaced as a sync failure by the outer handler).
-        provider = build_provider(provider_name, creds)
+        # An unknown provider raises ValueError, surfaced as a sync failure
+        # by the outer handler.
+        provider, store = open_provider(row)
         # A cycle runs in the background, so it paces its Gmail calls. The
         # call of a member builds no cycle, so it never waits (EM-G4b-f3).
         provider.quota_mailbox = _lock_key(account_id)
@@ -2579,10 +2592,13 @@ async def _sync_cycle(
         # window keeps 180 days. The IMAP import reads the same value.
         max_days = window_policy.window_max_days(row)
         provider.window_max_days = max_days
+        # After a Hard resync, no provider skips a folder or a mail (EM-T6h).
+        provider.import_waits_for_all = _waits_for_folders(row)
         # Outlook only (task 6952): a folder that never answers does not stop
         # the import for good.
         provider.take_short_folder_list = (
-            _folder_list_misses.get(_lock_key(account_id), 0)
+            not _waits_for_folders(row)
+            and _folder_list_misses.get(_lock_key(account_id), 0)
             >= CATCH_UP_MAX_MISSES)
         floor = import_window.sync_floor(
             since=since, import_since=getattr(row, "import_since", None),

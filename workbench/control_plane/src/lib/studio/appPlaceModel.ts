@@ -86,7 +86,7 @@ export interface PlaceFacts {
   /** The roles are on. Null while that is not known, and then no sentence speaks of a role. */
   rolesOn: boolean | null;
   ways: readonly RoleWay[];
-  /** Nobody but the owner changes records in this app. */
+  /** Nobody but the owner changes records in this app. The server says it for all people at once (`copy_rule(...).closed`), and not for one person. */
   core: boolean;
   /** The terms, for an add and an update. */
   answer: ConsentAnswer | null;
@@ -152,6 +152,15 @@ export function placeFacts(act: PlaceAct, p: Place, a: Audience, f: PlaceFacts):
   ];
 }
 
+/**
+ * SHARE-3a-2e. When a team or the company gets a new version. A plain publish moves no such install. A publish that also
+ * moves the data moves each one that has another version (`packages.py::_move_installs`), and so does a restore that makes an
+ * old version live again. The chat says the same two sentences (`studio_tools.py::_PPL_DATA_MOVE`), so a change goes in both.
+ */
+export const laterWords = (p: Place, version: number | null | undefined): string =>
+  `When you publish a new version, ${placeName(p)} stays on version ${version} until you press Update here. `
+  + `But a publish that also moves the data of the app gives ${placeName(p)} the new version at once. A restore of a backup from an older version does this too.`;
+
 /** What is true of each act, under the facts. */
 export function placeNotes(act: PlaceAct, p: Place, answer: ConsentAnswer | null): string[] {
   const quiet = `${productName()} sends no message about this.`;
@@ -159,7 +168,7 @@ export function placeNotes(act: PlaceAct, p: Place, answer: ConsentAnswer | null
   if (placeDone(answer)) return [];
   const reads = answer?.consent.app_reads;
   return [
-    `When you publish a new version, ${placeName(p)} stays on version ${answer?.version} until you press Update here.`,
+    laterWords(p, answer?.version),
     ...(Array.isArray(reads) && reads.length > 0 ? [READS_APPS_LINE] : []),
     quiet,
   ];

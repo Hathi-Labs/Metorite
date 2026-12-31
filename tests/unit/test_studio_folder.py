@@ -439,6 +439,15 @@ _TS_ALLOWED: dict[str, str] = {
         "entries are layout paths, and it stubs the check answer of the server with "
         "two problem lines. It reads no folder and joins nothing."
     ),
+    "workbench/control_plane/src/lib/studio/outsideKit/codeSize.ts": (
+        "STU-CAP-4 (task 7368). The outside kit counts the code files on the disk of "
+        "the author, where no Python runs, so it must know which files are parts of "
+        "the manifest. It joins nothing. studio_code_size_cases.json holds its choice "
+        "equal to join_folder, in test_studio_code_size.py and codeSize.test.ts."
+    ),
+    "workbench/control_plane/src/lib/studio/outsideKit/codeSize.test.ts": (
+        "STU-CAP-4 (task 7368). The test of codeSize.ts writes files at layout paths."
+    ),
 }
 #: Python modules that may name the layout, each with its reason. A new entry
 #: needs a reason here.

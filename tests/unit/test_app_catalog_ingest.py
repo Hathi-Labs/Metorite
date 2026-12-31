@@ -252,7 +252,7 @@ def test_a_header_that_says_the_file_is_larger_than_its_bytes_is_refused() -> No
 
 
 def test_zip_unpacked_too_large_stops_a_zip_bomb() -> None:
-    """2 MiB of spaces deflate to a few KiB. The read stops at the cap."""
+    """Twice the cap in spaces deflates to a few KiB. The read stops at the cap."""
     bomb = _zip([("lib/a.ts", b" " * (2 * ar.MAX_UNPACKED_BYTES))])
     assert len(bomb) < 16 * 1024
     _refused("zip_unpacked_too_large", ar.read_zip, bomb)
@@ -264,7 +264,7 @@ def test_zip_unpacked_too_large_counts_across_files() -> None:
 
 
 def test_a_header_that_lies_small_cannot_unpack_more() -> None:
-    """A header that says 10 bytes over a deflate stream of 2 MiB: the read
+    """A header that says 10 bytes over a deflate stream of twice the cap: the read
     stops at 11 bytes, and refuses the header."""
     data = _zip([("lib/a.ts", b" " * (2 * ar.MAX_UNPACKED_BYTES))])
     data = _patch_size(data, 10, local=True, central=True)

@@ -172,6 +172,12 @@ OWNER_SCOPE_EXEMPT: dict[str, str] = {
         "forward_card joins mailbox_predicate, and draft_card calls "
         "_assert_account_owner (test_late_forward_draft_send.py)."
     ),
+    "reply_card_discard": (
+        "A thin wrapper. _reply_row reads the mail with REPLY_ROW_SQL, whose "
+        "WHERE holds ea.user_id = :uid. trash_chat_draft then loads the mailbox "
+        "of the caller and takes a draft of that mailbox only "
+        "(R8: test_email_card_no_session_r8.py)."
+    ),
     "reply_card_draft_state": (
         "A thin wrapper (task 1526, 2026-11-03). draft_in_drafts reads the one "
         "draft row with _DRAFT_STATE_SQL, whose join holds mailbox_predicate("

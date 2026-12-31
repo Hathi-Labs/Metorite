@@ -17,6 +17,7 @@ import { personDisplayName } from "@/lib/personName";
 
 import { AGENT_LANES, agentLaneKey } from "./agentRuns";
 import type { StatusRow, TaskRow } from "./api";
+import { type MilestoneHead, milestoneGroups } from "./milestoneGroups";
 import { MATRIX_LEVELS, cellLabel, taskCell } from "./matrix";
 import {
   DEFAULT_SHOWN,
@@ -34,6 +35,9 @@ export type GroupBy =
   // WS-55 EA-13e (EA3-43): the agent state of a row, in the lanes of
   // `agentRuns.AGENT_LANES`. A drop between two of them writes nothing.
   | "agent"
+  // WS-39 EM-7: the milestone of a task, in `milestoneGroups`. It is offered
+  // only while the plan view is on for the org (`drawnAxis`).
+  | "milestone"
   | "none";
 
 /** Mirrors the gateway's `filters.GROUP_BY`. */
@@ -45,6 +49,7 @@ export const GROUP_OPTIONS: GroupBy[] = [
   "importance",
   "tag",
   "agent",
+  "milestone",
   "none",
 ];
 
@@ -64,11 +69,23 @@ export const GROUP_OPTIONS: GroupBy[] = [
  */
 export const DEFAULT_GROUP_BY: GroupBy = "status";
 
+/**
+ * The axis a canvas draws. With the plan view off, a stored `milestone` draws
+ * as *fallback*, and the stored value stays as it is (WS-39 EM-7).
+ */
+export function drawnAxis(axis: GroupBy, planOn: boolean, fallback: GroupBy = DEFAULT_GROUP_BY): GroupBy {
+  return axis === "milestone" && !planOn ? fallback : axis;
+}
+
 export interface TaskGroup {
   /** Stable identity — a status id, an address, a project id, or a sentinel. */
   key: string;
   label: string;
   tasks: TaskRow[];
+  /** WS-39 EM-7: the header of a milestone group. */
+  milestone?: MilestoneHead;
+  /** Draw the group with no task in it, so that work can be added to it. */
+  keepEmpty?: boolean;
 }
 
 /** The bucket for "this task has no value for the thing we grouped by". */
@@ -638,6 +655,16 @@ function orderPeople(people: readonly string[]): string[] {
   );
 }
 
+/** What `groupTasks` needs beside the tasks. */
+export interface GroupContext {
+  statuses: StatusRow[];
+  projectName?: (id: string) => string;
+  /** WS-39 EM-7: the heads of the Plan read, in its order. */
+  milestones?: readonly MilestoneHead[];
+  /** True for a task that is a milestone itself. */
+  isMilestone?: (task: TaskRow) => boolean;
+}
+
 /**
  * Split tasks into groups.
  *
@@ -654,8 +681,12 @@ function orderPeople(people: readonly string[]): string[] {
 export function groupTasks(
   tasks: TaskRow[],
   by: GroupBy,
-  ctx: { statuses: StatusRow[]; projectName?: (id: string) => string },
+  ctx: GroupContext,
 ): TaskGroup[] {
+  if (by === "milestone") {
+    return milestoneGroups(tasks, ctx.milestones ?? [], ctx.isMilestone);
+  }
+
   if (by === "none") {
     return [{ key: "all", label: `${tasks.length} tasks`, tasks }];
   }

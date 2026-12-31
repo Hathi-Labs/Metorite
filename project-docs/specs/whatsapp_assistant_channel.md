@@ -3612,7 +3612,7 @@ Today a linked member who sends a photo, a file or a voice note gets one plain l
 **After the 200.** The run of the row fetches the file first.
 
 1. The run waits for its turn, 120 s at most. Then `resolve_media` gives the address and the size. A size over the cap ends the fetch before a byte comes.
-2. The caps are 5 MB for a photo and 25 MB for a document. The second one is the cap of a web upload.
+2. The caps are 5 MB for a photo and 25 MB for a document. The second one is the channel's own cap. A web upload takes 50 MB.
 3. The kinds are the kinds of a web upload (`_ALLOWED_EXTENSIONS`). A photo or a document with no name gets a name from its type and a digest of the message id, such as `photo-1a2b3c4d.jpg`. So a long chat never runs out of names. A name with no file ending, such as "Offer 2.10", gets the ending of its type.
 4. One file at a time comes in, over all members. A late store keeps its bytes, so the gateway holds the bytes of three files at most. With three late stores, no file comes in.
 5. The hash of Meta must match the bytes.

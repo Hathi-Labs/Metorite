@@ -45,6 +45,7 @@ from email_ingestion.providers.gmail import GmailProvider
 from gateway.routes.email.automation import drafting
 from gateway.routes.email.automation import reply_card as rc
 
+from tests.unit._attachment_provider import put_saver
 from tests.unit._email_fakes import bind_db
 
 ACC = "acc-1"
@@ -426,12 +427,19 @@ async def test_a_failed_card_draft_still_shows_the_card(monkeypatch) -> None:
 # ── 7. Discard: the member's click, the card's own unedited draft only ──────
 
 
+def _wire_discard(monkeypatch, db: _Db, box: Any) -> None:
+    monkeypatch.setattr(drafting, "_tenant_session", bind_db(db))
+    monkeypatch.setattr(drafting, "provider_session", _session(box))
+    put_saver(monkeypatch)
+
+
 async def _discard(monkeypatch, db: _Db, box: Any, draft_id: str) -> dict[str, Any]:
-    async def load_mail(message_id: str, owner: str) -> Any:
-        return _mail()
+    async def reply_row(_db: Any, _message_id: str, _owner: str) -> Any:
+        return types.SimpleNamespace(account_id=ACC, thread_id=THREAD)
 
     _wire_rc(monkeypatch, db, box)
-    monkeypatch.setattr(rc, "_load_mail", load_mail)
+    _wire_discard(monkeypatch, db, box)
+    monkeypatch.setattr(rc, "_reply_row", reply_row)
     return await rc.reply_card_discard(
         rc.ReplyCardDiscardRequest(message_id="m", draft_id=draft_id),
         types.SimpleNamespace(email=ME))
@@ -565,5 +573,6 @@ async def test_a_live_text_that_wraps_after_the_name_is_still_the_chats(
         db.record[THREAD] = _WRAP_TEXT
         rid = db.add("pm-1", body=_WRAP_TEXT)
         box.live["pm-1"] = text_
-        assert await drafting.trash_chat_draft(db, box, ACC, THREAD, rid) is goes
+        _wire_discard(monkeypatch, db, box)
+        assert await drafting.trash_chat_draft(ME, ACC, THREAD, rid) is goes
         assert bool(db.drafts()) is not goes

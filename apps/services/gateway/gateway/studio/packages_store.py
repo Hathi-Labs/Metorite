@@ -306,39 +306,30 @@ import dataclasses
 import hashlib
 import inspect
 import json
-import math
 import re
 import unicodedata
 import uuid
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from acb_common import get_logger
 from acb_common.app_manifests import crm_objects
-from acb_common.bounded_diff import Budget, TooFar, unified_diff
 from acb_common.brand import branded
 from acb_common.secret_shapes import (
-    CODE_KEY_SHAPES,
-    holds_code_key_shape,
     looks_like_secret,
 )
-from acb_common.studio_fields import RESTRICTED
 from acb_common.studio_folder import split_folder, tree_sha
-from acb_common.studio_limits import LIMIT_EXCEEDED, check_source_size
 from acb_common.studio_manifest import (
     SCREEN_NAME,
     ManifestError,
     OutsideReads,
     copy_allowed,
-    core_read_problems,
     ever_exported,
     held_targets,
     manifest_hash,
     outside_reads,
-    validate_manifest,
 )
 
 # PUB-2a. The path and size rules live in ``acb_common.studio_paths``. The
@@ -359,10 +350,8 @@ from acb_common.studio_paths import (
     MODULES_DIR,
     SCREENS_DIR,  # noqa: F401
     WINDOWS_RESERVED,  # noqa: F401
-    StudioPathError,
     _good_module_name,
     check_file_paths,
-    check_files_text,
     code_paths,
     is_module_path,
     is_screen_source,
@@ -370,8 +359,40 @@ from acb_common.studio_paths import (
     only_code_files,
     only_module_files,  # noqa: F401
 )
-from acb_common.studio_sensitivity import field_reads, levels_over, read_problems
-from acb_skills.hidden_text import hidden_problem
+from acb_common.studio_sensitivity import field_reads, levels_over
+from acb_skills import studio_child
+
+# STU-ISO-1. The pure checks live in ``acb_skills.studio_checks``, because a child process
+# runs them for a large app. The store keeps each name, as for the paths above. An
+# ``async def`` never calls one: it awaits its gate of ``studio_child``.
+from acb_skills.studio_checks import (
+    _CODE_KEY_SHAPES,  # noqa: F401
+    DIFF_FILE_TOO_LARGE,  # noqa: F401
+    DIFF_TOO_LARGE,  # noqa: F401
+    FILE_HIDDEN_TEXT,  # noqa: F401
+    FILE_SECRET_TEXT,  # noqa: F401
+    FILES_LIMIT_KIND,  # noqa: F401
+    MAX_DIFF_BYTES,  # noqa: F401
+    MAX_FLOAT,  # noqa: F401
+    FilesLimitExceeded,  # noqa: F401
+    PackageStoreError,
+    _bad_files,
+    _bad_path,
+    _check_publishable,  # noqa: F401
+    _files_size,  # noqa: F401
+    _manifest_text,
+    _path_refusal,
+    _refuse,
+    _sha256,
+    check_draft_files,  # noqa: F401
+    check_files,  # noqa: F401
+    check_manifest,  # noqa: F401
+    files_text,  # noqa: F401
+    first_bad_value,  # noqa: F401
+    holds_key_shape,  # noqa: F401
+    manifest_size,  # noqa: F401
+    revision_diff,  # noqa: F401
+)
 from sqlalchemy import text
 
 from gateway.package_host.sharing import OTHERS_SEE_THE_INSTALL
@@ -385,10 +406,8 @@ FORMAT = "manifest"
 #: L1b D1. The ``screen`` of a ``code`` view. ``acb_common.studio_manifest``
 #: owns the grammar. The client finds its file (L1b-2 D9).
 SCREEN_NAME_RE = re.compile(SCREEN_NAME, re.ASCII)
-#: G8a. The kind of the limits of ``acb_common.studio_limits`` for a draft file.
-FILES_LIMIT_KIND = "browser"
-#: A float of this size or more is refused. See :func:`first_bad_value`.
-MAX_FLOAT = 1e15
+
+
 #: The tries of a new id when the slug is taken.
 SLUG_TRIES = 3
 #: The hex digits of the new id in the slug.
@@ -1011,23 +1030,6 @@ OWNER_ACTIVE_TEXT = ("The owner of this app is an active member, so only the own
                      "delete it. Nothing was deleted.")
 
 
-class PackageStoreError(ValueError):
-    """A write or a read that the store refuses before it reaches the database.
-
-    ``errors`` holds each refusal as a JSON path and one sentence, in the
-    shape of A2's :class:`~acb_common.studio_manifest.ManifestError`.
-    """
-
-    def __init__(self, message: str, errors: list[ManifestError] | None = None) -> None:
-        super().__init__(message)
-        self.errors: list[ManifestError] = list(errors or [])
-
-    @property
-    def paths(self) -> list[str]:
-        """The JSON path of each refusal."""
-        return [e.path for e in self.errors]
-
-
 #: The refusal of a plain publish of a stored tool (SBX-5b1).
 TOOL_PUBLISH_REFUSED_TEXT = (
     "This package is a stored tool, so a publish from the Studio cannot make its next "
@@ -1097,6 +1099,32 @@ class DraftFilesUnnamed(DraftChanged):
     (G8b review, P2). It is a :class:`DraftChanged`, so the route still
     answers 409 ``draft_changed``. Its body adds ``reason: files_unnamed``,
     so a chat tool can tell it from a race (G16a, task 4887)."""
+
+
+#: STU-ISO-1. The longest lock wait, and the longest statement, of a write of a draft or
+#: of a version. A migration and a restore have their own, longer limits
+#: (``data_publish.limit_time``).
+WRITE_LOCK_WAIT_MS = 5_000
+WRITE_STATEMENT_MS = 30_000
+_WRITE_BOUNDS_SQL = ("SELECT set_config('lock_timeout', :lock, true), "
+                     "set_config('statement_timeout', :statement, true)")
+#: The SQLSTATE of a lock wait past its bound, and of a statement past its bound.
+_WRITE_BOUND_STATES = frozenset({"55P03", "57014"})
+
+
+async def bound_writes(db: Any) -> None:
+    """Bound each lock wait and each statement of this transaction (STU-ISO-1). Both are
+    ``SET LOCAL``, so the next user of the connection does not get them. A write of 6 MiB
+    takes less than a second. The bound is for a row that another write holds."""
+    await db.execute(text(_WRITE_BOUNDS_SQL), {
+        "lock": str(WRITE_LOCK_WAIT_MS), "statement": str(WRITE_STATEMENT_MS)})
+
+
+def past_bound(exc: BaseException) -> bool:
+    """True when the database stopped a statement at a bound of :func:`bound_writes`."""
+    orig = getattr(exc, "orig", None)
+    return bool(_WRITE_BOUND_STATES & {
+        getattr(orig, "sqlstate", None), getattr(orig, "pgcode", None)})
 
 
 def _expect(manifest: dict[str, Any], expected_hash: str | None) -> None:
@@ -1175,107 +1203,6 @@ def _package_id(package_id: object) -> str:
         return str(uuid.UUID(str(package_id)))
     except (ValueError, TypeError, AttributeError) as exc:
         raise PackageStoreError("package_id must be a UUID") from exc
-
-
-def _refuse(path: str, message: str) -> PackageStoreError:
-    return PackageStoreError(
-        "The manifest is not valid.", [ManifestError(path=path, message=message)])
-
-
-def _path(loc: list[Any]) -> str:
-    """A JSON path in the form of A2: ``$``, ``.key`` and ``[index]``."""
-    out = "$"
-    for part in loc:
-        out += f"[{part}]" if isinstance(part, int) else f".{part}"
-    return out
-
-
-def first_bad_value(doc: Any) -> ManifestError | None:
-    """The first value, a key too, that jsonb refuses or writes longer.
-
-    jsonb refuses the NUL character. A key that is not text is not JSON, and
-    JSON would turn it into text. Postgres writes each jsonb number with all
-    its digits, so a float in exponent form (1e308 becomes 309 digits) grows
-    past the measured size. A lone surrogate has no UTF-8 form, and
-    :func:`_manifest_text` refuses it when it encodes the text.
-
-    Iterative. :func:`validate_manifest` runs first and bounds the depth.
-
-    This is the ONE copy of the check. The install store of the package host
-    (``package_host/store.py``) calls it for each contribution payload. That
-    caller runs no :func:`validate_manifest`, so it bounds the depth first.
-    """
-    stack: list[tuple[Any, list[Any]]] = [(doc, [])]
-    while stack:
-        node, loc = stack.pop()
-        if isinstance(node, str):
-            if "\x00" in node:
-                return ManifestError(
-                    path=_path(loc), message="This text holds a NUL character. Remove it.")
-        elif isinstance(node, bool) or node is None or isinstance(node, int):
-            continue
-        elif isinstance(node, float):
-            if (not math.isfinite(node) or abs(node) >= MAX_FLOAT
-                    or "e" in float.__repr__(node)):
-                return ManifestError(
-                    path=_path(loc),
-                    message="A number must be finite and below 10^15, with no exponent.")
-        elif isinstance(node, dict):
-            for k, v in node.items():
-                if not isinstance(k, str):
-                    return ManifestError(path=_path(loc), message="Each key must be text.")
-                if "\x00" in k:
-                    return ManifestError(
-                        path=_path(loc), message="A key holds a NUL character. Remove it.")
-                stack.append((v, [*loc, k]))
-        elif isinstance(node, list):
-            stack.extend((v, [*loc, i]) for i, v in enumerate(node))
-        else:
-            return ManifestError(
-                path=_path(loc), message="This value is not JSON. Use text, numbers, lists and objects.")
-    return None
-
-
-def _manifest_text(doc: dict[str, Any]) -> str:
-    """The JSON text of a valid manifest, with the length of its jsonb text.
-
-    The separators are those of the jsonb text form. With the value checks of
-    :func:`first_bad_value`, the byte count is the count that the CHECK
-    ``apps_manifest_package`` makes.
-    """
-    bad = first_bad_value(doc)
-    if bad is not None:
-        raise PackageStoreError("The manifest is not valid.", [bad])
-    try:
-        encoded = json.dumps(doc, ensure_ascii=False, allow_nan=False)
-    except (TypeError, ValueError) as exc:
-        raise _refuse("$", "The manifest must be plain JSON.") from exc
-    try:
-        size = len(encoded.encode("utf-8"))
-    except UnicodeEncodeError as exc:
-        raise _refuse("$", "The manifest holds a lone surrogate. Remove it.") from exc
-    if size > MAX_MANIFEST_BYTES:
-        raise _refuse(
-            "$", f"The manifest is larger than {MAX_MANIFEST_BYTES // 1048576} MiB. Shorten it.")
-    return encoded
-
-
-def check_manifest(doc: object, *, held: Collection[tuple[str, str, str]] = (),
-                   package_id: str | None = None) -> str:
-    """Validate *doc* as a package manifest. Answers its JSON text.
-
-    The order: an object, then :func:`validate_manifest` with no catalog
-    (structure only), then the checks of the JSON text. Each refusal raises
-    one :class:`PackageStoreError` with every path that A2 names. *held* is
-    the held targets of the stored app (REL-R4a), as A2 reads them. *package_id*
-    is the stored package of *doc*, so A2 refuses a read of its own exports (BRAIN-9a).
-    """
-    if not isinstance(doc, dict):
-        raise _refuse("$", "A manifest is a JSON object.")
-    errors = validate_manifest(doc, held=held, package_id=package_id)
-    if errors:
-        raise PackageStoreError("The manifest is not valid.", errors)
-    return _manifest_text(doc)
 
 
 def _package(row: Any) -> Package:
@@ -1438,7 +1365,7 @@ async def create_package(db: Any, member: str, manifest: dict[str, Any], *,
     if m.startswith(SYSTEM_OWNER_PREFIX):
         raise PackageStoreError(RESERVED_OWNER_TEXT)
     who = _author(author)
-    encoded = await asyncio.to_thread(check_manifest, manifest)
+    encoded = await studio_child.manifest(manifest)
     _refuse_new_dark_keys(manifest, None, open_keys)
     await _check_pictures(db, None, manifest, None)  # a new package holds no picture
     params = {"name": manifest["name"], "desc": manifest["purpose"], "m": m,
@@ -1689,7 +1616,7 @@ async def add_org_object(db: Any, actor: str, package: str,
     manifest = _system_manifest(package)
     made = {**entry, "name": f"{ORG_OBJECT_PREFIX}{uuid.uuid4().hex[:12]}"}
     try:
-        await asyncio.to_thread(check_manifest, {**manifest, "objects": [made]})
+        await studio_child.manifest({**manifest, "objects": [made]})
     except PackageStoreError as exc:
         raise OrgObjectRefused(str(exc), exc.errors) from None
     # The code objects first, as the system owner makes them.
@@ -1740,7 +1667,7 @@ async def _sync_system(db: Any, package: str, manifest: dict[str, Any], *,
     All of it is in one SAVEPOINT. So a caller that catches a refusal and then
     commits keeps no row, no manifest and no object of a half sync."""
     owner = system_owner(package)
-    encoded = await asyncio.to_thread(check_manifest, dict(manifest))
+    encoded = await studio_child.manifest(dict(manifest))
     async with db.begin_nested():
         async with objects_store.bounded_wait(db, ROW_LOCK_WAIT_MS):
             await db.execute(text(_SYSTEM_INSERT_SQL), {
@@ -2193,7 +2120,7 @@ async def update_manifest(db: Any, member: str, package_id: str,
     # Before the database, each check but the held targets (REL-R4a): the
     # manifest may keep each dotted target that it names, for now.
     asked = held_targets(manifest) if isinstance(manifest, dict) else frozenset()
-    encoded = await asyncio.to_thread(check_manifest, manifest, held=asked, package_id=pid)
+    encoded = await studio_child.manifest(manifest, held=asked, package_id=pid)
     current = await get_package(db, m, pid, for_update=True)
     if current is None:
         return None
@@ -2210,7 +2137,7 @@ async def update_manifest(db: Any, member: str, package_id: str,
         kept = _stored_pictures(kept, current.manifest)
     if kept is not manifest:
         manifest = kept
-        encoded = await asyncio.to_thread(check_manifest, manifest, held=asked, package_id=pid)
+        encoded = await studio_child.manifest(manifest, held=asked, package_id=pid)
     if asked:
         await _check_held(db, m, current, manifest, asked)
     row = (await db.execute(text(_UPDATE_SQL), {
@@ -2301,130 +2228,11 @@ async def _check_held(db: Any, m: str, current: Package, manifest: dict[str, Any
         if live is not None and live.manifest is not None:
             stored |= held_targets(live.manifest)
     if not asked <= stored:
-        await asyncio.to_thread(check_manifest, manifest, held=stored)  # raises with the path of each new target
+        await studio_child.manifest(manifest, held=stored)  # raises with the path of each new target
         raise PackageStoreError("The manifest is not valid.")  # pragma: no cover - A2 raised
 
 
-def _view_refusals(doc: Mapping[str, Any]) -> set[tuple[str, str]]:
-    """The path and the text of each refusal that a view of *doc* can get, because it reads a
-    restricted field (SHARE-2c-2), or because it names a core read in a shape that the check
-    took before BRAIN-8b-2. The page draws no row for such a view."""
-    reads = field_reads(doc.get("views"), doc.get("actions"))
-    levels: dict[str, dict[str, str]] = {}
-    for r in reads:
-        levels.setdefault(r.object, {})[r.field] = RESTRICTED
-    return {(r.path, said) for r, said in read_problems(reads, levels)} | {
-        (e.path, e.message) for e in core_read_problems(doc)}
-
-
-def _check_publishable(doc: dict[str, Any], catalog: Mapping[str, str], package_id: str, *,
-                       old_views: bool = False) -> str:
-    """The JSON text of *doc* after :func:`check_manifest` and A2's checks WITH the catalog.
-
-    *doc* is a stored manifest: the stored draft, or an old version for a
-    rollback. So A2 takes each held target that *doc* holds (REL-R4a).
-
-    *old_views* (STU-MCP S3c) takes a view that reads a restricted field. The field can be
-    restricted since the version, and the view must not stop an undo. The door refuses that
-    read, so no value opens. The next save or publish names each such view."""
-    held = held_targets(doc)
-    if not old_views:
-        check_manifest(doc, held=held, package_id=package_id)
-    errors = validate_manifest(doc, catalog=catalog, held=held, package_id=package_id)
-    if errors and old_views:
-        taken = _view_refusals(doc)
-        errors = [e for e in errors if (e.path, e.message) not in taken]
-    if errors:
-        raise PackageStoreError("The manifest is not valid.", errors)
-    return _manifest_text(doc)
-
-
-def _sha256(encoded: str) -> str:
-    """The SHA-256 of the manifest JSON text, as UTF-8 bytes."""
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
-def _bad_files(path: str, message: str) -> PackageStoreError:
-    return PackageStoreError(
-        "The files are not valid.", [ManifestError(path=path, message=message)])
-
-
-def files_text(files: Mapping[str, str]) -> str:
-    """The canonical JSON of *files*: sorted keys, no whitespace, UTF-8 text
-    as it is. ``files_sha256`` is the SHA-256 of this text. The caller
-    checks *files* with :func:`check_files` first."""
-    return json.dumps(dict(files), sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False, allow_nan=False)
-
-
-def check_files(files: object) -> tuple[str, str]:
-    """Validate the files of a tool version (SBX-5a). Answers the JSON text
-    for the database and its SHA-256 (of :func:`files_text`).
-
-    ``acb_common.studio_paths.check_files_text`` holds the rules: a map of
-    path to text, no NUL character, no lone surrogate, and at most
-    :data:`MAX_FILES_BYTES` bytes of jsonb text. Each refusal has the path
-    ``$.files``. It names no file path and no file text.
-    """
-    with _path_refusal():
-        encoded = check_files_text(files)
-    if not isinstance(files, Mapping):  # pragma: no cover - check_files_text refused it
-        raise _bad_files("$.files", "The files are a JSON object of path to text.")
-    return encoded, _sha256(files_text(files))
-
-
-@contextmanager
-def _path_refusal() -> Iterator[None]:
-    """Put a refusal of ``acb_common.studio_paths`` in a
-    :class:`PackageStoreError` at ``$.files``, with the same sentence (PUB-2a)."""
-    try:
-        yield
-    except StudioPathError as exc:
-        raise _bad_files("$.files", exc.message) from exc
-
-
 # --- the draft files of a package (WS-STU G8a) ------------------------------
-
-#: G8a. The shapes of a key in code: ``CODE_KEY_SHAPES`` of the one list
-#: (``acb_common.secret_shapes``). The bearer rule and the ``password=`` rule
-#: of ``looks_like_secret`` are left out on purpose, because ordinary
-#: TypeScript such as ``{ token: string }`` matches them. The release ingest
-#: (``acb_common.app_release``) reads the same tuple. ``routes/apps/_conformance.py``
-#: and ``routes/workflows/engine/graph.py`` scan code the same way.
-_CODE_KEY_SHAPES = CODE_KEY_SHAPES
-
-
-def holds_key_shape(text: str) -> bool:
-    """True when *text* holds a key shape of :data:`_CODE_KEY_SHAPES` (G8a)."""
-    return holds_code_key_shape(text)
-
-
-def _paths_hold_key_shape(files: Mapping[Any, Any]) -> bool:
-    """True when a path holds a key shape (G8a). The scan reads the paths as
-    sent, one path to a line."""
-    return holds_key_shape("\n".join(str(p) for p in files))
-
-
-#: The refusal of a file body or a path with the shape of a credential. It
-#: names no path and no file text.
-FILE_SECRET_TEXT = ("A file or its path holds text with the shape of a key or a token. Remove "
-                    "it, and keep the secret in a connection.")
-
-
-#: R2 of the G16a review. The refusal of a file body with a character that no
-#: person sees: a bidi control, a zero-width character or a TAG character
-#: ("Trojan Source"). The ONE rule is ``acb_skills.hidden_text``. It names no
-#: path and no file text.
-FILE_HIDDEN_TEXT = ("A file holds a character that no person sees, such as a bidi control, a "
-                    "zero-width space or a tag character. Nothing was saved. Remove it.")
-
-
-class FilesLimitExceeded(Exception):
-    """The draft files pass a limit of ``acb_common.studio_limits``: more
-    files, or more bytes of jsonb text, than the ``browser`` kind holds.
-    Nothing was written. The route answers 422 ``limit_exceeded``."""
-
-    code = LIMIT_EXCEEDED
 
 
 class CodeRefused(Exception):
@@ -2468,22 +2276,9 @@ class DraftFiles:
         return self.refusal is None
 
 
-def _bad_path(message: str) -> PackageStoreError:
-    return _bad_files("$.files", message)
-
-
 def module_entries(files: Mapping[Any, Any]) -> dict[Any, Any]:
     """The entries of *files* whose path is a module file (CE-3a)."""
     return {k: v for k, v in files.items() if is_module_path(k)}
-
-
-def _files_size(files: Mapping[Any, Any]) -> int | None:
-    """The bytes of the jsonb text of *files*, or None when the text does not
-    encode. Then :func:`check_files` gives the refusal."""
-    try:
-        return len(json.dumps(dict(files), ensure_ascii=False).encode("utf-8"))
-    except (TypeError, ValueError, UnicodeEncodeError):
-        return None
 
 
 def _files_doc(value: Any) -> dict[str, str]:
@@ -2492,32 +2287,6 @@ def _files_doc(value: Any) -> dict[str, str]:
     if isinstance(value, str | bytes):
         value = json.loads(value)
     return {str(k): str(v) for k, v in dict(value).items()}
-
-
-def check_draft_files(files: object) -> tuple[str, str]:
-    """The checks of the TS and TSX files of a draft, in their fixed order
-    (G8a, and again at publish in G8b). The path rules
-    (:func:`check_file_paths`), the limits (``check_source_size`` of the
-    ``browser`` kind on the jsonb text, :class:`FilesLimitExceeded`),
-    :func:`check_files`, and the key shapes (:func:`holds_key_shape`) on each
-    file body and each path. Answers the JSON text and its SHA-256, as
-    :func:`check_files` does. It reads no gate: the caller calls the gate
-    first."""
-    with _path_refusal():
-        check_file_paths(files)
-    if not isinstance(files, Mapping):  # pragma: no cover - check_file_paths refused it
-        raise _bad_path("The files are a JSON object of path to text.")
-    size = _files_size(files)
-    if size is not None and check_source_size(size, len(files), FILES_LIMIT_KIND):
-        raise FilesLimitExceeded(LIMIT_EXCEEDED)
-    encoded, sha = check_files(files)
-    if any(holds_key_shape(body) for body in files.values()) or _paths_hold_key_shape(files):
-        raise _bad_files("$.files", FILE_SECRET_TEXT)
-    # G16b decision F: code files take the strict mode, so a joiner next to an
-    # ASCII character is refused too. The skill store keeps the plain rule.
-    if any(hidden_problem(body, "$.files", strict=True) is not None for body in files.values()):
-        raise _bad_files("$.files", FILE_HIDDEN_TEXT)
-    return encoded, sha
 
 
 async def get_draft_files(db: Any, member: str, package_id: str, *,
@@ -2609,8 +2378,7 @@ async def _write_draft_files(db: Any, member: str, package_id: str, files: objec
         refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
         if refusal is not None:
             raise CodeRefused(refusal)
-    # STU-CAP-1: in a thread, because the files hold up to 5 MiB. The function is pure.
-    encoded, sha = await asyncio.to_thread(check_draft_files, files)
+    encoded, sha = await studio_child.files(files)
     if not isinstance(files, Mapping):  # pragma: no cover - check_draft_files refused it
         raise _bad_path("The files are a JSON object of path to text.")
     params: dict[str, Any] = {"m": m, "id": pid, "files": encoded, "sha": sha}
@@ -2854,7 +2622,7 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
     pid = _package_id(package_id)
     note = _notes(notes)
     known = _catalog(catalog)
-    stored = None if files is None else check_files(files)
+    stored = None if files is None else await studio_child.tool_files(files)
     current = await get_package(db, m, pid, for_update=True)
     if current is None:
         return None
@@ -2876,13 +2644,13 @@ async def publish_version(db: Any, member: str, package_id: str, notes: str, *,
                 refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
                 if refusal is not None:
                     raise CodeRefused(refusal)
-            stored = await asyncio.to_thread(check_draft_files, draft_doc)
+            stored = await studio_child.files(draft_doc)
         if current.live_version is not None:
             paths = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
                 "m": m, "id": pid, "v": current.live_version})).first()
             if paths is not None and is_tool_version(paths[0]):
                 raise ToolPublishRefused(TOOL_PUBLISH_REFUSED_TEXT)
-    encoded = await asyncio.to_thread(_check_publishable, current.manifest, known, pid)
+    encoded = await studio_child.publishable(current.manifest, known, pid)
     revision: int | None = None
     if name_revision:
         if draft_files is None:
@@ -2925,7 +2693,7 @@ async def make_live(db: Any, member: str, package_id: str, version: int, *,
     found = await get_version(db, m, pid, v)
     if found is None or found.manifest is None:
         return None
-    await asyncio.to_thread(_check_publishable, found.manifest, _catalog(catalog), pid)
+    await studio_child.publishable(found.manifest, _catalog(catalog), pid)
     paths = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {"m": m, "id": pid, "v": v})).first()
     if paths is not None and holds_screen_files(paths[0]):
         refusal = await code_right.code_refusal(db, m, studio_held=studio_held)
@@ -2936,6 +2704,32 @@ async def make_live(db: Any, member: str, package_id: str, version: int, *,
         "version": v, "sha256": found.bundle_sha256, "notes": found.release_notes,
         "prepared": True})
     return found
+
+
+async def check_rollback(db: Any, member: str, package_id: str, version: int, *,
+                         catalog: Mapping[str, str], fitted: dict[str, Any]) -> None:
+    """Run the large checks of a :func:`rollback` with *fitted* early (STU-ISO-1). It
+    writes nothing, and it takes no lock.
+
+    A restore writes the rows of the app and then calls :func:`rollback`. A large check
+    there takes the whole transaction back and runs it again (``studio_child.replay``).
+    So the restore calls this first, with the manifest that it expects. The outcome counts
+    only for the same bytes. Another manifest then costs one more round, and never a
+    wrong answer."""
+    m, pid = _member(member), _package_id(package_id)
+    current = await get_package(db, m, pid)
+    if current is None:
+        return
+    restored = await _held_pictures(
+        db, pid, _keep_logo(fitted, current.manifest, stored_wins=True))
+    await studio_child.publishable(restored, _catalog(catalog), pid, old_views=True)
+    got = (await db.execute(text(_ROLLBACK_TARGET_FILES_SQL), {
+        "m": m, "id": pid, "v": _version_number(version)})).first()
+    files = (_NO_FILES if got is None
+             else _draft_snap(got[0], None if got[1] is None else str(got[1])))
+    if is_tool_version(files.doc):
+        files = await _draft_files_now(db, m, pid)
+    await _diff_from(await _latest_revision(db, pid), restored, files)
 
 
 async def rollback(db: Any, member: str, package_id: str, version: int, *,
@@ -3013,7 +2807,7 @@ async def rollback(db: Any, member: str, package_id: str, version: int, *,
     restored = await _held_pictures(
         db, pid, _keep_logo(old.manifest if fitted is None else fitted, current.manifest,
                        stored_wins=True))
-    encoded = await asyncio.to_thread(_check_publishable, restored, known, pid, old_views=fitted is not None)
+    encoded = await studio_child.publishable(restored, known, pid, old_views=fitted is not None)
     found = (await db.execute(text(_VERSION_FILE_PATHS_SQL), {
         "m": m, "id": pid, "v": version})).first()
     paths = None if found is None else found[0]
@@ -3081,7 +2875,7 @@ async def persist_tool(db: Any, member: str, *, gap_id: str, manifest: dict[str,
     known = _catalog(catalog)
     if files is None:
         raise _bad_files("$.files", "A stored tool needs its files.")
-    check_files(files)
+    await studio_child.tool_files(files)
     # A stored tool keeps no draft (D187), so it writes no draft revision (G17).
     package = await create_package(db, m, manifest, author=NO_HISTORY)
     version = await publish_version(db, m, package.id, TOOL_NOTES, catalog=known, files=files,
@@ -3156,7 +2950,7 @@ async def persist_repair(db: Any, member: str, package_id: str, *, base_version:
         raise PackageStoreError("repair_of must be the id of the failed run") from None
     if files is None:
         raise _bad_files("$.files", "A stored tool needs its files.")
-    stored = check_files(files)
+    stored = await studio_child.tool_files(files)
     row = (await db.execute(text(_REPAIR_BASE_SQL), {"m": m, "id": pid, "v": base})).first()
     if row is None:
         raise ToolPersistRefused("not_found")
@@ -3174,7 +2968,7 @@ async def persist_repair(db: Any, member: str, package_id: str, *, base_version:
         answer = await answer
     if answer is not True:
         raise ToolPersistRefused("gates_off")
-    encoded = await asyncio.to_thread(_check_publishable, _json_doc(manifest), known, pid)
+    encoded = await studio_child.publishable(_json_doc(manifest), known, pid)
     version = await _append_version(db, m, pid, encoded, REPAIR_NOTES, files=stored)
     await db.execute(text(_PUBLISH_POINT_SQL), {"m": m, "id": pid, "v": version.version})
     await _audit(db, m, pid, version.version, "publish", {
@@ -3343,7 +3137,7 @@ async def persist_member_repair(db: Any, member: str, package_id: str, *, base_v
         raise PackageStoreError("repair_of must be the id of the failed run") from None
     if files is None:
         raise _bad_files("$.files", "A stored tool needs its files.")
-    stored = check_files(files)
+    stored = await studio_child.tool_files(files)
     row = (await db.execute(text(_MEMBER_REPAIR_BASE_SQL), {"id": pid, "v": base})).first()
     if row is None:
         raise ToolPersistRefused("not_found")
@@ -3367,7 +3161,7 @@ async def persist_member_repair(db: Any, member: str, package_id: str, *, base_v
         answer = await answer
     if answer is not True:
         raise ToolPersistRefused("gates_off")
-    encoded = await asyncio.to_thread(_check_publishable, _json_doc(row[3]), known, pid)
+    encoded = await studio_child.publishable(_json_doc(row[3]), known, pid)
     version = await _append_version(db, m, pid, encoded, MEMBER_REPAIR_NOTES, files=stored)
     if pin is None:
         await install_store.install(
@@ -4658,8 +4452,8 @@ MIRA = "mira"
 SYSTEM_AUTHOR = "metorite"
 #: The longest message, in characters. The CHECK of the migration holds the same number.
 MAX_MESSAGE_CHARS = 500
-#: The longest stored diff, in UTF-8 bytes. The CHECK of the migration holds the same number.
-MAX_DIFF_BYTES = 262144
+
+
 #: The most revisions in one page of :func:`list_revisions`.
 MAX_REVISIONS_PAGE = 100
 #: The message of revision 1 of a new package.
@@ -4674,11 +4468,8 @@ REVERT_TEXT = "Reverted to revision {seq}."
 ROLLBACK_TEXT = "Rolled back to version {version}."
 #: The refusal of a revert to the draft that the draft holds now.
 REVERT_SAME = "The draft already holds that revision. Nothing was written."
-#: The diff text of a diff that is too large to store.
-DIFF_TOO_LARGE = ("The diff is larger than 256 KiB, so it is not stored. Compare the two "
-                  "revisions.")
-#: The text of a file whose change has no line diff (task 5988).
-DIFF_FILE_TOO_LARGE = "This change is too large to list here. Compare the two revisions."
+
+
 #: The message of a file save (G17b).
 FILES_SAVED_TEXT = "Saved the draft files."
 #: The message of a file save that clears the files (G17b).
@@ -4890,69 +4681,6 @@ _REVISION_GET_SQL = (
 )
 
 
-def _file_diff(path: str, before: str | None, after: str | None, seq: int,
-               budget: Budget | None = None) -> str:
-    """The unified diff of one file of the draft (G17b). An added file comes
-    from ``/dev/null``, and a removed file goes to it. A change of the line
-    ends only, which the line diff cannot show, gives a short note."""
-    old = f"revision {seq}/{path}" if before is not None else "/dev/null"
-    new = f"revision {seq + 1}/{path}" if after is not None else "/dev/null"
-    try:
-        out = "\n".join(unified_diff(
-            [] if before is None else before.splitlines(),
-            [] if after is None else after.splitlines(),
-            old, new, budget or Budget(), 3))
-    except TooFar:  # task 5988: no line diff, and the text says so
-        return f"--- {old}\n+++ {new}\n@@ {DIFF_FILE_TOO_LARGE} @@"
-    return out or f"--- {old}\n+++ {new}\n@@ The line ends changed. @@"
-
-
-def revision_diff(before: dict[str, Any] | None, after: dict[str, Any],
-                  before_seq: int | None, *,
-                  before_files: Mapping[str, str] | None = None,
-                  after_files: Mapping[str, str] | None = None) -> str:
-    """The unified diff of *before* to *after*, as text. "" when *before* is
-    None (revision 1). Each side is the JSON of the manifest with sorted keys
-    and an indent of 2, so a diff names lines that a person can read.
-
-    G17b: then one unified diff for each draft file that changed, in the
-    order of the paths. *before_files* of None (a revision from before G17b)
-    reads as no files. The whole text has the one cap: a diff over
-    :data:`MAX_DIFF_BYTES` gives :data:`DIFF_TOO_LARGE`. The two revisions
-    still hold their whole manifests and files."""
-    if before is None:
-        return ""
-
-    def lines(doc: dict[str, Any]) -> list[str]:
-        return json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False).splitlines()
-
-    seq = before_seq or 0
-    parts: list[str] = []
-    budget = Budget()  # task 5988: one stop for the manifest and every file
-    try:
-        head = "\n".join(unified_diff(
-            lines(before), lines(after), f"revision {seq}", f"revision {seq + 1}", budget, 3))
-    except TooFar:
-        head = f"--- revision {seq}\n+++ revision {seq + 1}\n@@ {DIFF_FILE_TOO_LARGE} @@"
-    if head:
-        parts.append(head)
-    size = len(head.encode("utf-8", "surrogatepass"))
-    old_files, new_files = dict(before_files or {}), dict(after_files or {})
-    for path in sorted(old_files.keys() | new_files.keys()):
-        a, b = old_files.get(path), new_files.get(path)
-        if a == b:
-            continue
-        part = _file_diff(path, a, b, seq, budget)
-        size += len(part.encode("utf-8", "surrogatepass")) + 1
-        if size > MAX_DIFF_BYTES:
-            return DIFF_TOO_LARGE
-        parts.append(part)
-    out = "\n".join(parts)
-    if len(out.encode("utf-8", "surrogatepass")) > MAX_DIFF_BYTES:
-        return DIFF_TOO_LARGE
-    return out
-
-
 @dataclass(frozen=True)
 class _Latest:
     seq: int
@@ -4984,20 +4712,23 @@ async def _latest_revision(db: Any, pid: str) -> _Latest | None:
                    files=files)
 
 
+async def _diff_from(before: _Latest | None, manifest: dict[str, Any], files: _Files) -> str:
+    return await studio_child.diff(
+        None if before is None else before.manifest, manifest,
+        None if before is None else before.seq,
+        before_files=None if before is None or before.files is None else before.files.doc,
+        after_files=files.doc)
+
+
 async def _insert_revision(db: Any, m: str, pid: str, manifest: dict[str, Any], encoded: str,
                            who: Author, message: str, *, files: _Files,
                            before: _Latest | None,
                            restores: int | None = None) -> DraftRevision:
     """Append one revision. *before* is the newest revision, or None. *files*
     are the full draft files of the revision (G17b)."""
-    # Task 5988: in a thread, so a slow diff never stops the event loop. The function is
+    # Task 5988 and STU-ISO-1: in a thread, or in a child for a large change. The function is
     # pure: it touches no session and no context variable.
-    diff = await asyncio.to_thread(
-        revision_diff,
-        None if before is None else before.manifest, manifest,
-        None if before is None else before.seq,
-        before_files=None if before is None or before.files is None else before.files.doc,
-        after_files=files.doc)
+    diff = await _diff_from(before, manifest, files)
     row = (await db.execute(text(_REVISION_INSERT_SQL), {
         "id": pid, "manifest": encoded, "hash": manifest_hash(manifest), "diff": diff,
         "message": message, "kind": who.kind, "author": who.name, "m": m,
@@ -5180,7 +4911,8 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
         db, pid, _keep_logo(old.manifest, current.manifest, stored_wins=True))
     # A stored revision holds its own dotted targets (REL-R4a), as a rollback
     # holds those of its version (_check_publishable).
-    encoded = await asyncio.to_thread(check_manifest, restored, held=held_targets(restored), package_id=pid)
+    encoded = await studio_child.manifest(
+        restored, held=held_targets(restored), package_id=pid)
     if current.manifest.get("id") != old.manifest.get("id"):  # pragma: no cover - the id is fixed
         raise PackageStoreError(ID_FIXED, [ManifestError(path="$.id", message=ID_FIXED)])
     now_files = await _draft_files_now(db, m, pid)
@@ -5198,7 +4930,7 @@ async def revert_to_revision(db: Any, member: str, package_id: str, seq: int, *,
             raise CodeRefused(refusal)
     if back.doc:
         await _check_restored_files(db, m, pid, current.live_version, back.doc)
-        files_encoded, files_sha = await asyncio.to_thread(check_draft_files, back.doc)
+        files_encoded, files_sha = await studio_child.files(back.doc)
         back = _Files(back.doc, files_encoded, files_sha)
     await _check_keeps_live(db, pid, current.manifest, old.manifest)
     row = (await db.execute(text(_UPDATE_SQL), {
@@ -5438,7 +5170,7 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
     pid = _package_id(package_id)
     who = _author(author)
     asked = held_targets(manifest) if isinstance(manifest, dict) else frozenset()
-    encoded = await asyncio.to_thread(check_manifest, manifest, held=asked, package_id=pid)
+    encoded = await studio_child.manifest(manifest, held=asked, package_id=pid)
     if not isinstance(files, Mapping):
         raise _bad_path("The files are a JSON object of path to text.")
     row = (await db.execute(text(_DRAFT_TREE_LOCK_SQL), {"m": m, "id": pid})).first()
@@ -5457,7 +5189,7 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
     kept = _stored_pictures(_keep_logo(manifest, current.manifest), current.manifest)
     if kept is not manifest:
         manifest = kept
-        encoded = await asyncio.to_thread(check_manifest, manifest, held=asked, package_id=pid)
+        encoded = await studio_child.manifest(manifest, held=asked, package_id=pid)
     if asked:
         await _check_held(db, m, current, manifest, asked)
     after = stored
@@ -5471,7 +5203,7 @@ async def save_draft_tree(db: Any, member: str, package_id: str, manifest: dict[
             if refused is not None:
                 raise CodeRefused(refused)
         if files:
-            files_encoded, files_sha = await asyncio.to_thread(check_draft_files, files)
+            files_encoded, files_sha = await studio_child.files(files)
             after = _Files(dict(files), files_encoded, files_sha)
     manifest_changed = (manifest_hash(manifest) != manifest_hash(current.manifest)
                         or not _same_pictures(manifest, current.manifest))
