@@ -653,6 +653,10 @@ world('U23 a person stops the service in a trial: the old program comes back, an
     assert.deepEqual([s.trial.outcome, s.trial.why, s.trial.count, s.refused, s.swaps ?? null, versionIn(w.at.app)], ['back', 'stopped', false, [], null, '0.1.0']);
     fs.rmSync(w.at.next, { recursive: true, force: true }); fs.renameSync(path.join(w.base, 'app.bad'), w.at.next);
   }
+  // A fault that the version showed before the stop still refuses it.
+  w.trial(); w.swapped(); fs.writeFileSync(w.at.proof, JSON.stringify({ trial: 'aa', version: '0.2.0', pid: 999999, start: 'linux:1', result: 'bad_body', good: false }));
+  assert.equal(await w.guard(3000, DEAD).ended, 0);
+  assert.deepEqual([w.state().trial.why, w.state().refused], ['bad_body', ['0.2.0']]);
 });
 
 world('U23 a new process with a good answer starts the 30 seconds again', async (w) => {
