@@ -74,7 +74,9 @@ export function newSwap({ say, base = installedBase(), current = FOREMAN_VERSION
   }
   /** The service file, or null with no service. When the service manager does not say it, the one of the trial counts. */
   const file = (/** @type {import('./state.mjs').Trial|null|undefined} */ trial) => { try { return unit(); } catch { return trial && there(trial.service) ? trial.service : null; } };
-  const prove = () => { try { writeJson(/** @type {any} */ (at).proof, proof); } catch { /* disk: the guard reads no proof */ } };
+  /** @type {NodeJS.Timeout|undefined} */ let later;
+  /** A disk or a scanner can stop this write, and the next sync can be 15 minutes away. So it tries again each second. */
+  const prove = () => { clearTimeout(later); if (proof) try { writeJson(/** @type {any} */ (at).proof, proof); } catch { later = setTimeout(prove, 1000).unref(); } };
 
   const old = (/** @type {import('./state.mjs').Trial|null|undefined} */ trial) => Math.abs(Date.now() - Number(trial?.at)) > TRIAL_MS;
   /** No job starts in a trial. It ends for this question when no service is here to decide it, or when nobody decides it any more. */

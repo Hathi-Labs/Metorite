@@ -606,7 +606,7 @@ world('U15 a watcher in a terminal writes nothing of an update', async (w) => {
   assert.deepEqual([read(w.at.state), fs.existsSync(path.join(w.base, 'app.gone-0a1b2c3d'))], [was, true]);
 });
 
-world('U23 one read of the state that fails does not end the proof', async (w) => {
+world('U23 one read of the state or one write of the proof that fails does not end the proof', async (w) => {
   const make = () => newSwap({ base: w.base, current: '0.2.0', keys: KEYS, say: () => {}, homes: () => [w.home], service: async () => true, unit: () => w.unit });
   const word = () => JSON.parse(read(w.at.proof) || '{}').result;
   w.trial(); w.swapped(); const text = read(w.at.state);
@@ -614,6 +614,8 @@ world('U23 one read of the state that fails does not end the proof', async (w) =
   fs.writeFileSync(w.at.state, text); s.result('down'); assert.equal(word(), 'down', 'the start did not read it');
   fs.writeFileSync(w.at.state, '{'); s.result('busy'); fs.writeFileSync(w.at.state, text); s.result('good');
   assert.equal(word(), 'good', 'and a later read did not');
+  fs.rmSync(w.at.proof); fs.mkdirSync(w.at.proof); s.result('bad_body'); fs.rmdirSync(w.at.proof); assert.equal(word(), undefined);
+  await until(() => word() === 'bad_body', 10000);
 });
 
 world('U21 another version in the folder ends the watcher, and a folder that is gone comes back', async (w) => {
@@ -924,7 +926,7 @@ world('U19 U21 U23 foreman watch: in a trial it names its folders, proves itself
   w.trial({ limit: 180000 }); w.swapped(); // no proof before the end of the first part
   const o = order(); const journal = path.join(w.home, 'forge', 'journal', `${o.start_id}.json`);
   f.answer({ start: [o] });
-  const p = w.program('watch');
+  const p = w.run([path.join(w.at.app, 'foreman.mjs'), 'watch'], { env: WIN ? { FOREMAN_SERVICE: w.unit } : {} });
   await until(() => f.proof().result === 'good' && f.log().includes(`${o.start_id} did not start: nothing may start here now`), 40000);
   assert.deepEqual([f.proof().trial, f.proof().version, f.proof().pid, match(`${f.proof().pid}\n${f.proof().start}`)], ['aa', '0.2.0', p.child.pid, 'same']);
   assert.deepEqual(f.syncs()[0].body.folders.map((x) => x.label), ['Work']);
