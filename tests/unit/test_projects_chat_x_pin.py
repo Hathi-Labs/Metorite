@@ -48,6 +48,7 @@ GROUPS = frozenset({
     "card-answer",    # the answer to an agent request, given on the task card only
     "map-dock",       # a member act in the dock of the Agents map, until its chat tool exists
     "map-read",       # a read of figures that only the Agents map draws
+    "card-log",       # the work log of an agent session: display data, and never a tool
     "card-mark",      # a member marks an agent run seen, from the board card only
 })
 
@@ -144,6 +145,10 @@ STAYS_X: dict[str, str] = {
     # the board card stops saying Ready. The route refuses an agent caller,
     # and the chat has no card to mark. Dark behind AGENT_READY_ORGS.
     "POST /projects/agent-runs/{run_id}/seen": "card-mark",
+    # SRV-5a (task 7391): the work log of an agent session. An agent wrote the
+    # text, so it is display data for the card, and no tool may ever read it
+    # (metorite_forge.md §23.5 E). Dark behind FORGE_LOG_ORGS.
+    "GET /projects/agent-runs/{run_id}/log": "card-log",
 }
 
 #: Routes that later slices of OP-6 move out of class X. Each value is the slice.
@@ -264,11 +269,13 @@ def test_the_counts_the_spec_states() -> None:
     FORGE-4c-2: 46 stay, and 55 in all. FORGE-4c-2 (task 6139) built that tool,
     restart_silent_agent, and both routes left class X: 46 stay, and 53 in all.
     WS-39 EM-2 (task 7174) added the plan door, its undo and its read, which
-    wait for the plan card of EM-5: 46 stay, and 56 in all."""
-    assert len(STAYS_X) == 46
+    wait for the plan card of EM-5: 46 stay, and 56 in all. SRV-5a (task 7391)
+    added the work log of an agent session, which only the card may read: 47
+    stay, and 57 in all."""
+    assert len(STAYS_X) == 47
     assert len(PENDING_OP6) == 0
     assert len(PENDING_TOOL) == 10
-    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 56
+    assert len(_class_x()) == len(STAYS_X) + len(PENDING_TOOL) == 57
 
 
 def test_the_routes_of_the_stopped_agents_left_class_x_for_their_tools() -> None:
