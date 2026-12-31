@@ -2666,7 +2666,7 @@ Not in APP-3a: a list of projects to choose from, the sign-in of Claude Code, th
 3. **A machine learns of it.** The answer of each sync holds `latest`, a version and nothing more. A machine with no sync looks one time in 24 hours. The server can only say "look now".
 4. **A machine checks it.** The public keys are in the program that already runs, and they sign no other product. A wrong signature or a wrong hash changes nothing.
 5. **It waits for a quiet moment.** The swap happens only when no agent works. A person can press Update now.
-6. **It swaps and proves.** The old program stays in `app.old`. The new one must start and get a good answer from Metorite in 3 minutes, or in 10 on a slow machine. If not, the old one comes back. A version with a fault of its own is not tried again. A failed sync with no network is no such fault, so Foreman tries later.
+6. **It swaps and proves.** The old program stays in `app.old`. The new one must start and get a good answer from Metorite in 3 minutes. A slow machine gets 10. If not, the old one comes back. A version with a fault of its own is not tried again. A failed sync with no network is no such fault, so Foreman tries later.
 7. **It tells the person.** One line in the window says the version and the time. No question comes up.
 
 The signed update file must hold these facts, and a machine refuses it without them:
@@ -2722,7 +2722,7 @@ Two limits that we accept:
   - The keys come only from `keys.mjs`. With `FOREMAN_TEST=1`, `foreman watch` looks for no update. A test calls the functions and gives its own keys, address and base folder. With no base folder given, each function then throws.
 - **U15, the state.** The state lives in `update/state.json` beside `app`, and never in a Foreman home. It holds the highest verified version, the newest verified date, the refused versions and the phase. It also holds the last look, the last hint, the number of failures and the time of the next try.
   - Foreman saves a verified version and its date before it does anything else. A state that cannot be saved stops the update.
-  - While a guard lives, only the guard writes the state. Without one, only the watcher of the service writes it. The installer and `foreman uninstall` may write it after they ended the guard, while they hold `update/lock`. Each writer keeps the keys that it does not know.
+  - While a guard lives, only the guard writes the state. Without one, only the watcher of the service writes it. A watcher in a terminal writes no proof, closes no trial and starts no guard. The installer and `foreman uninstall` may write it after they ended the guard, while they hold `update/lock`. Each writer keeps the keys that it does not know.
   - After each request, Foreman reads the state again before it writes. It changes only the keys of the look. When updates are off by then, or a trial runs, it writes nothing and drops the download.
 - **U16, the files.** The answer of the engine route is `{"files": {"<path>": "<text>"}}`. Foreman compares the UTF-8 bytes of each text. It holds each file of the platform `any`.
   - Only `win32-x64` can have an app. Its offer has at most one platform file, with the path `foreman-app.exe`.
@@ -2734,7 +2734,7 @@ Two limits that we accept:
   - Foreman keeps the update file and its signature in `update/`, beside the state. A newer verified offer replaces `app.new`, and never while a trial runs.
   - No agent may work in the base folder of an installed Foreman, or in a folder inside it. `foreman uninstall` also removes `update/`.
 - **U18, the next try.** A failed download never refuses the version. Each failed look starts the same wait, or makes it longer. The next try waits 10 minutes, then two times as long at each failure, to 24 hours at most.
-  - The step of the failure does not matter. A good look clears the wait. It found nothing to take, or `app.new` is ready. A new start of the watcher does not reset the wait.
+  - The step of the failure does not matter. A good look clears the wait. It found nothing to take, or `app.new` is ready. A new start of the watcher does not reset the wait. A swap that fails has its own wait (U20).
   - A verified update file that is older than this program, or than the highest verified version, is a good answer. The look did not fail. It clears the wait and follows the 24 hours of U12.
 
 **APP-4c-2, the swap and the proof. It is done when:**
@@ -2742,30 +2742,37 @@ Two limits that we accept:
 - **U19, the quiet moment.** Foreman swaps only when its last sync, at most 5 minutes ago, had a good answer. A watcher with no runner token never swaps. The swap runs between two syncs of the loop, and never beside one.
   - These count as work: a job that holds a slot, a `lost` job whose supervisor lives, and a session that works. A journal entry `checking`, an update of a CLI and an open update order also count.
   - Two looks, 60 seconds apart, must both find no work. Foreman looks in its own home, in the home of the service and in the default home. It cannot know another home. After 7 days of waiting, the window says so.
-  - `update/lock` holds the process id and the start time of its holder. With no start time, Foreman takes no lock and does not swap. A lock whose process is gone holds nothing.
+  - `update/lock` holds the process id and the start time of its holder. With no start time, Foreman takes no lock and does not swap. The installer and `foreman uninstall` then take the lock with their process id alone. A lock whose process is gone holds nothing.
+  - A lock or a guard file from before the last start of the PC holds nothing. A process can live while its start time does not read. Its file then counts for 30 minutes. A guard touches its file each minute, so a true hold is never that old.
+  - A question to Windows about a process costs a second. So Foreman keeps each answer for 10 seconds. A start of a job also asks before it takes the store lock.
+  - Some disks have no hard links. Foreman then makes the lock file with an exclusive write, and it reads the file again. An error of the disk is never "busy". The installer says the error at once.
   - The old watcher takes `update/lock` first. Then it takes the store lock of each home and looks for work again. `startJob` and `tellJob` read `update/lock` inside the store lock. The update of a CLI reads it after it took its own lock.
   - A start order that meets the lock is held. It is never `failed` and never refused. The guard, the installer and `foreman uninstall` take the same lock before they move or delete a folder.
   - The download takes the lock too, but only when it has all the bytes. It holds the lock from the cleanup of `update/next-*` to the save of `ready`. It never holds the lock during a request, because a held lock holds each start order.
-  - The installer holds the lock from before its first delete of `app.new` until the old service has ended.
+  - The installer holds the lock from before its first delete of `app.new` until the old service has ended. The installer and `foreman uninstall` ask each question before they take the lock. So no lock waits for a person.
   - A key is pinned only in a version that already has this lock.
 - **U20, the swap.** Foreman first checks the saved signature again, and each file of `app.new`. Only `command.txt` and `engine.json` may be extra.
   - It checks the version again with the present floor and the present refused versions. An older `app.new` then counts as not ready. That is no fault of its version, so nothing refuses it.
   - The state then says `trial`, the version and a new random number. If that save fails, nothing is swapped.
   - An old `app.old` first gets a name of its own, `app.gone-<number>`. Foreman deletes it later, when no program uses it. So an old app that still runs does not stop an update.
-  - The old watcher does the two renames as its last act, and then it ends at once with `process.exit`. So it never loads a new file into the old program. A rename that fails with `EPERM`, `EBUSY` or `EACCES` is tried again for 5 seconds. After that, the old watcher puts the old folder back and ends the guard. Then it closes the trial and saves the next try of U18.
+  - The old watcher does the two renames as its last act, and then it ends at once with `process.exit`. So it never loads a new file into the old program. A rename that fails with `EPERM`, `EBUSY` or `EACCES` is tried again for 5 seconds. After that, the old watcher puts the old folder back and ends the guard. Then it closes the trial.
+  - **The wait of the swap.** Each swap that fails, and each return, makes a second wait longer. It is 10 minutes, then two times as long, to 24 hours at most. A good look does not clear it. A new version has no such wait, and a proof clears it. A return after a person stopped the service adds nothing (U23).
+  - After a swap that failed, `app.new` stays there and the phase stays `ready`. So the next try needs no download.
   - Measured on Windows on 2026-12-30: the rename works while a program of the folder runs. It fails while a process has its current folder inside.
 - **U21, the trial.** The service starts the watcher again from the same path. Nothing changes a unit, a task or a launcher.
   - In a trial, the new watcher starts no job, looks for no update and writes no state. Its report names its folders as usual, and a start order is held.
   - A watcher that finds another version in `app/package.json` ends itself before its next sync.
-  - A watcher that finds an open trial and no living guard starts the guard again, with a new limit of time. It looks for a living guard before each sync, and not only at its start. A start of the guard needs `update/lock`, so two guards never start together.
-  - A guard whose start time cannot be read counts as living, and the watcher looks again at the next sync.
+  - `foreman.mjs` first loads `src/selfupdate/first.mjs`, and that file uses only modules of Node and the guard. In an open trial with no living guard, it starts a guard before another module runs. So a new version that crashes in a later module still goes back at the next start of the service.
+  - The watcher also looks for a living guard before each sync, and it starts a new one when none lives. The new guard has a new limit of time. A start of the guard needs `update/lock`, so two guards never start together.
+  - A start order is held only while a service is there. A trial that is 30 minutes old and has no living guard ends. The watcher closes it, and U18 gives the next try. A return that did not end goes on at each age.
+  - One read of the state can fail. The watcher then uses the last state that it read, and it reads again at the next sync.
   - When another version than the one of the trial runs, its watcher closes the trial. A saved outcome decides. With no saved outcome, the version is not refused, and U18 gives the next try.
   - A watcher that finds no folder `app` and no living guard takes the lock and puts `app.old` back. Then it ends itself.
 - **U22, the guard.** Before the swap, the old program copies a small guard to `update/` and starts it. The guard uses only modules of Node and loads nothing later. The old watcher swaps only after it reads the process id, the start time and the trial number that the guard wrote.
-  - Its arguments are the base folder, the Foreman home, the path of the service file and the limit of time. None has a default. Its current folder is the home folder of the person.
+  - It has five arguments: the base folder, the Foreman home, the service file, the limit of time and the launcher. None has a default. Only Windows gives a launcher. Its current folder is the home folder of the person.
   - The time of the trial starts after the second rename. Each step of the clock adds at most 2 seconds, so a PC that sleeps does not use up the time.
-  - When `app` is missing, the guard puts `app.old` back. When the old watcher ended before the first rename, or the service file is gone, the guard changes no folder and ends. It moves no folder while the process of the old watcher lives.
-  - The last act of the guard is to save the end of the trial. Then it ends, and the watcher may write again.
+  - When `app` is missing, the guard puts `app.old` back. That is so also when the service file is gone. When `app` is there and the service file is gone, the guard changes no folder and ends. It does the same when the old watcher ended before the first rename. It moves no folder while the process of the old watcher lives.
+  - The last act of the guard is to save the end of the trial. Then it removes its own file `update/guard` and ends, and the watcher may write again.
 - **U23, the proof.** The new watcher writes `update/proof.json` as its first act, with its version, process id, start time and trial number. It writes the result of each sync there, before it handles an order of that answer. The guard ignores a proof with another number or another version.
 
 | The last result of the newest process | What happens |
@@ -2778,6 +2785,7 @@ Two limits that we accept:
 | Metorite does not accept the report (`bad_body`) | The old program comes back at once, and this version is refused |
 | Another error on this machine | The old program comes back, and this version is refused |
 | No process wrote a proof, or the newest one ended with no result | The old program comes back, and this version is refused |
+| No watcher runs, because a person stopped the service | The old program comes back. The version is not refused, and nothing counts |
 
   - The trial ends after 180 seconds. While the newest process lives and has no result yet, it goes on, to 10 minutes at most. After a good answer, the guard waits 30 seconds more, also when the trial would end before that.
   - The state counts the returns that did not refuse the version. The third one that counts refuses it. A return counts only when the first sync of the old program after it gets a good answer. When that sync gets none, the cause is outside the version.
@@ -2785,19 +2793,30 @@ Two limits that we accept:
 - **U24, the return.** The guard saves the outcome and the reason first. If that save fails, it still goes back. Then it renames `app` to `app.bad` and `app.old` to `app`. Only then does it end the new watcher, so the service can start only the old program.
   - The guard ends one process, and never its tree. It ends nothing when the start time does not match. It repeats this until no process with a proof of that version lives, for 30 seconds at most.
   - A guard that finds a saved outcome of a return does not wait. It finishes the return. The log and the state hold the reason.
-  - An old `app.bad` first gets a name of its own, `app.gone-<number>`. When the second rename fails, the guard puts `app.bad` back as `app` and tries again for 10 minutes. After that, it saves the end of the trial and the new version stays. The window says to run the install command again.
+  - An old `app.bad` first gets a name of its own, `app.gone-<number>`. When the second rename fails, the guard puts `app.bad` back as `app`.
+  - A program can hold the folder. The guard then tries again after 1 second, and each gap is two times as long, to 10 minutes at most. It does not stop. It holds no lock between two tries. The first save of the return also holds the refused version, so no later error loses it.
+  - The new version stays only when `app.old` is gone. The window then says to run the install command again.
+  - The watcher, `foreman follow` and the app leave the program folder at their start. The app also starts the engine in another folder. So no part of Foreman stops a rename on Windows.
   - The next try downloads the program again. The watcher deletes `app.bad` and each `app.gone-*` when no program uses them.
   - A new program can hang before its first act. On Linux and macOS, the guard asks the service manager for the process, and it ends that one. On Windows, the guard gets the process id and the start time of the launcher, and it ends the `node` child of that launcher. It does this only after the return.
 - **U25, after the end.** After a proof and also after a return, the watcher that runs stops the old screen, and starts it again when it ran. `foreman follow` ends when the version on the disk is not its own, and the app starts it again. The old program stays in `app.old` until the next update.
   - The installer and `foreman uninstall` first take `update/lock`. Then they end the guard by its process id and start time, close the trial and move folders. They wait 60 seconds at most for the lock. When they do not get it, or the guard does not end, they change nothing and say so.
-  - `foreman service install` refuses in a trial. `foreman service uninstall` works, and the trial goes on at the next install of the service.
+  - `foreman service install` refuses in a trial, but only while a service is there. With no service, it works, and the trial goes on. `foreman service uninstall` works, and the trial goes on at the next install of the service.
   - `foreman uninstall` also removes `app.old`, `app.bad` and each `app.gone-*`.
+  - Before a delete, the installer and `foreman uninstall` give `app.old` a name of its own, `app.gone-<number>`. So a folder that is deleted in part never comes back as the program.
 
 **APP-4d also holds U26.** The Windows app runs its old program until it starts again. After a proof, it starts itself again when its window is closed.
 
-One limit that we accept: no guard is left when the power fails between two renames of the swap or of the return. That is also so when the new program cannot start after a power failure. The person then runs the install command again.
+Two limits that we accept. In each one, the person runs the install command again:
 
-**Two rules for each release (APP-5).** A version writes no file of the Foreman home that the version before it cannot read. An update that adds a file or a key keeps the old keys.
+- No guard is left when the power fails between two renames of the swap or of the return. The folder `app` is then not there, so nothing starts.
+- No guard is left, and a file of the new version does not load at all, because its text is broken or an import is not there. Node then runs no line of it, so `first.mjs` starts no guard.
+
+**Three rules for each release (APP-5):**
+
+- A version writes no file of the Foreman home that the version before it cannot read.
+- An update that adds a file or a key keeps the old keys.
+- The workflow starts the built program one time before it signs, on Windows and Linux. A program that does not start gets no signature.
 
 ### 22.6 One repository
 
@@ -2835,7 +2854,7 @@ One limit that we accept: no guard is left when the power fails between two rena
 
 ## Changelog
 
-- 2026-12-31. APP-4c-2 (task 7340): the lock, the swap, the guard, the proof and the return are built (U19 to U25). The key list is empty, so no machine swaps. The window of U26 is APP-4d.
+- 2026-12-31. APP-4c-2 (task 7340): the lock, the swap, the guard, the proof and the return are built (U19 to U25). The key list is empty, so no machine swaps. The window of U26 is APP-4d. A review then gave a failed swap its own wait and a dead lock its end. It also gave a trial its longest time. `first.mjs` starts a guard that is gone, and a person who stops the service refuses no version.
 - 2026-12-31. APP-4c-1 (task 7340): the look, the state, the download to `app.new` and the setting `autoUpdate` are built (U12 to U18). The key list is empty, so a real run makes no request. The swap is APP-4c-2. A review then gave each failed look one wait, and a private folder to the download.
 - 2026-12-30. APP-4a (task 7340): §22.5 holds U1 to U6, and APP-4 is four slices. The check is built, and no program calls it.
 - 2026-12-30. APP-3 (task 7339): the audit of the spec found no "done when", so §22.3 now holds B1 to B20. The slice is split in two, and APP-Q3 is new.
