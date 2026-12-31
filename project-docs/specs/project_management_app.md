@@ -14,7 +14,8 @@
 > **Product:** Metorite · **Feature:** Projects (the primary work-management
 > module, sliced into every other Center) · **Created:** 2026-08-05 · **Updated: 2026-12-29**
 > 📋 **LOG PLANNED 2026-12-29** (§3.8a, D288, task 7162). A change log that the database writes, and it survives a delete for one year.
-> LOG-1 to LOG-8 are open. LOG-1 shows the project history that is already saved, and it needs no migration.
+> 🟢 **LOG-1 BUILT 2026-12-30, not merged** (§3.8a.9, §3.8a.10, task 7213). It shows the project history that is already saved.
+> It has no migration, and it is dark behind `PROJECTS_HISTORY_ORGS`. LOG-2 is on main (PR 5479), and LOG-3 to LOG-8 are open.
 > 🟢 **Task 7122 BUILT 2026-12-29, not merged** (§9.8.5a, no flag, no migration). A Done or Stopped project takes its
 > open tasks off each member's lists. The paused half of §9.8.5 stays open.
 > 🟢 **Task 6850 BUILT 2026-12-25, not merged** (§12.4, no flag). Two first captures of a member at once make one personal project.
@@ -614,7 +615,7 @@ the task or the project. §3.8a owns the change log, which stays for one year af
 
 ### 3.8a The change log: who changed a project or a task, kept for one year (LOG, task 7162, 2026-12-29)
 
-**Status: ACTIVE (D288).** The owner approved the plan in chat on 2026-12-29 with "approve the change log plan". LOG-2 is built (task 7214, 2026-12-30). The other slices are not. §3.8a.12 holds the slices, and §3.8a.14 the non-goals. Verified against code on 2026-12-29 (main c232db4142).
+**Status: ACTIVE (D288).** The owner approved the plan in chat on 2026-12-29 with "approve the change log plan". LOG-1 (dark) and LOG-2 are built (2026-12-30). The other slices are not. §3.8a.12 holds the slices, and §3.8a.14 the non-goals. Verified against code on 2026-12-29 (main c232db4142).
 
 **Intent page.** `project-docs/research/project_change_log_2026-12/README.md`.
 
@@ -631,7 +632,7 @@ the task or the project. §3.8a owns the change log, which stays for one year af
 
 | Part | Today | Missing |
 |---|---|---|
-| Project history | `create_node`, `patch_node`, `move_node`, convert, archive and the Share routes write project rows to `pm_activities` | No route lists them. The task timeline reads rows of one task only |
+| Project history | `create_node`, `patch_node`, `move_node`, convert, archive and the Share routes write project rows to `pm_activities` | LOG-1 lists them behind its flag (2026-12-30). Before it, no route did |
 | A delete | `pm_activities` goes with its task or project (`ON DELETE CASCADE`). `delete_node` (`tree.py`) and `delete_task_in` (`tasks.py`) write no row | Who deleted it, and what it held |
 | The tombstone | `pm_task_tombstones` keeps the task id, the number and the time | `deleted_by` is always empty. Migration 168 reads `app.actor`, and nothing sets it |
 | Tags | `bulk.py` and the rename, merge and delete of `tags.py` change `pm_tasks.tags` with no row | Each changed task |
@@ -748,7 +749,7 @@ After LOG-2, migration 168 fills `pm_task_tombstones.deleted_by` for new deletes
 
 All three are reads, so no write contract exists. A call of an outside agent or of a dispatched run gets 404 on the two lookup routes. The one reader of the table is `routes/projects/change_log.py` (new).
 
-**The chat twin.** `project_history` (LOG-1) and `find_deleted_work` (LOG-6) are class A tools with a row in `acb_common/app_manifests/projects.py`. The routes decide who may read. Both are class X at the MCP door, because nobody asked for them there. Names and text go to the model as `untrusted_text`.
+**The chat twin.** `project_history` (LOG-1) and `find_deleted_work` (LOG-6) are class A tools with a row in `acb_common/app_manifests/projects.py`. The routes decide who may read. Neither is open at the MCP door (`off_door`), because nobody asked for them there. Names and text go to the model as `untrusted_text`.
 
 **The flags.** `PROJECTS_HISTORY_ORGS` opens step 1. `PROJECTS_DELETED_LOOKUP_ORGS` opens the lookup. Both are empty by default, and both reload with no restart. The project flag of the router still applies.
 
@@ -784,7 +785,7 @@ Every part comes from `DESIGN_SYSTEM.md`: `Modal`, `Input`, `SelectButton`, `Sea
 
 | Slice | Task | Scope | Risk | Depends on | Fence |
 |---|---|---|---|---|---|
-| **LOG-1** | 7213 | Step 1. The history route, the line, the dialog and `project_history`. No migration. Dark behind `PROJECTS_HISTORY_ORGS` | STANDARD UI | None | `tests/unit/test_project_history_r8.py` (new), `projects/lib/projectHistory.test.ts` (new) |
+| **LOG-1** | 7213 | Step 1. The history route, the line, the dialog and `project_history`. No migration. Dark behind `PROJECTS_HISTORY_ORGS` | STANDARD UI | None | `tests/unit/test_project_history_r8.py`, `projects/lib/projectHistory.test.ts` |
 | **LOG-2** | 7214 | Step 2. §3.8a.4: the actor and the channel on each transaction, and the name of each job that writes a logged table. No migration | HIGH | None | `tests/unit/test_session_actor_r8.py` (new) |
 | **LOG-3** | 7215 | Step 2. The table, its two policies, the guard, the write function, and the triggers of `pm_projects` and `pm_project_grants`. Also `minimise.sql`, `_PURGE_KEEPS` and the coverage fence | HIGH, migration | LOG-2 live in an earlier release | `tests/unit/test_pm_change_log_r8.py` (new), `tests/unit/test_pm_change_log_coverage_r8.py` (new) |
 | **LOG-4** | 7216 | Step 2. The triggers of `pm_tasks` and `pm_task_assignees`, the statuses and types on the `delete` row of a project, the privacy rules on a move and on a cascade, and the script | HIGH, migration | LOG-3 | `tests/unit/test_pm_change_log_privacy_r8.py` (new) |
@@ -10286,7 +10287,7 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 
 ### 13.10 Milestones: group the work, and meet a date (EM, epic task 7172, 2026-12-29)
 
-**Status: ACTIVE.** The owner approved the clickable mock of the one-word design on 2026-12-29 (D285). EM-1 merged on 2026-12-30 (PR 5402). Nothing else is built. §13.10.11 holds the slices and the demos.
+**Status: ACTIVE.** The owner approved the clickable mock of the one-word design on 2026-12-29 (D285). EM-1 merged on 2026-12-30 (PR 5402). EM-2 is built and dark (PR 5459). §13.10.11 holds the slices and the demos.
 
 **Intent page.** `project-docs/research/projects_epics_milestones_2026-12/README.md` holds the owner's words and the mock. The mock sets the look and the flow. Where this section and the mock disagree, this section wins.
 
@@ -10373,9 +10374,15 @@ A survey for task 4069 read the vendor pages below. A claim that no page confirm
 5. **No change of parent by accident.** A task whose parent is a normal task is refused in words. "This is a subtask of Launch plan. Move it out first." A task that leaves another milestone is named on the card and in the toast: "Moved from Launch."
 6. **One project.** The milestone and its tasks sit in the project of the call. An old task of another project is refused in words.
 7. **Who may do it.** The rule of a task write in that project. The door checks each old task with the same visibility read. A hidden, foreign or unknown id answers 404. An archived project refuses the write with 409, by `one_projects_app.md` §9b.6 rule 2.
-8. **Caps.** 10 milestones, 100 tasks and 7 checks for each milestone in one call.
+8. **Caps.** One call holds 10 milestones, 100 tasks and 100 `after` links. Each milestone holds 7 checks, and each task waits for at most 20 tasks. A call over a cap answers 422 and writes nothing.
 9. **The record.** Each made or moved task writes its normal activity row, with one plan id in `meta`. So the history shows what one press made, and Undo can find it.
 10. **Undo is one server call.** `POST /projects/plan/undo` takes the plan id, for 24 hours and for the member who made the plan. One transaction archives the new tasks, and gives each old task its old parent. It leaves a task that somebody changed since then, and it says so. The revert of the timeline works on one field of one task, so it cannot do this.
+    - **It decides on every row before its first write.** It archives the new tasks, and then the new milestones.
+    - **It leaves a row that a person touched after the plan.** That is a change of a field, a comment, a file, or a link that another person made. A run of an assigned agent does not count, because the agent starts by itself.
+    - **It leaves a new task or milestone that holds other live work.** It also leaves an old task whose old milestone is gone or closed to the member.
+    - **The answer names each row that stays, with the reason in words.** Work that the member cannot see is counted and never named.
+    - A new task that stays loses the `blocks` links that the plan made from an archived new task.
+    - A signed agent cannot undo a plan.
 11. **New access follows the assign rule that exists.** The door is one more door of `one_projects_app.md` PJM rule 10, and it asks `authority.assign_scope`. It makes no second access rule.
     - A project admin may add a person who cannot open the project. The first call answers 409 `needs_access` with the names, and it writes nothing. The member confirms the names. The second call sends them in `confirm_access`, and the door adds them in the same transaction.
     - A plain member gets 403, and a signed agent never adds a person.
@@ -10548,6 +10555,8 @@ An archived project still answers this read, because it opens read-only.
 | **EM-7** | 7180 | The milestone on the Board and the Timeline (§13.10.6) | STANDARD UI, owner preview | EM-4, EM-6 |
 | **EM-8** | 7181 | Mira changes a milestone, and the MCP reads its state (§13.10.7) | HIGH | EM-5, EM-6 |
 | **EM-11** | 7189 | The flip of rung 2: `PROJECTS_MILESTONES_ORGS` | OWNER-GATE `enforcement-flip` | EM-7, EM-8, EM-10 |
+| **EM-14a** | 7358 | The MCP reads milestones: the list with state and counts, and the tasks of one milestone | HIGH, no migration, R8 | EM-2, EM-6 |
+| **EM-14b** | 7359 | The MCP makes and edits milestones and puts tasks in them, through the one door of §13.10.5 | HIGH, R8 | EM-14a |
 | **EM-9** | 7183 | The plan speaks up (§13.10.9) | STANDARD | EM-8 |
 | **EM-12** | 7190 | The flip of rung 3: `PROJECTS_MILESTONE_NUDGES_ORGS` | OWNER-GATE `enforcement-flip` | EM-9, EM-11 |
 

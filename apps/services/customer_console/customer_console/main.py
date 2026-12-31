@@ -3101,6 +3101,23 @@ def _admin_refusal(exc: Exception) -> HTTPException:
     return HTTPException(status_code=status, detail=str(exc))
 
 
+def _live_caller(conn: Any, staff: StaffIdentity) -> None:
+    """Read the session of the caller again, and answer **401** when it is over.
+
+    A route that makes a key calls it after the write of the credential, in the same
+    transaction. Another write calls it after its last lock.
+    The shared key has no session, so there is nothing to read.
+    """
+    if staff.session_id is None:
+        return
+    try:
+        operator_sessions.verify_again(
+            store.operator_session_by_id(conn, staff.session_id), now=datetime.now(UTC)
+        )
+    except operator_sessions.SessionRejected:
+        raise HTTPException(status_code=401, detail="Unauthorized") from None
+
+
 def _staff_writer(conn: Any, staff: StaffIdentity) -> operators.StaffWriter:
     """Take the lock of the staff list, and say who writes. **403** when not allowed,
     and **401** when the session ended while this call waited.
@@ -3111,13 +3128,7 @@ def _staff_writer(conn: Any, staff: StaffIdentity) -> operators.StaffWriter:
     person (:func:`patch_operator_scope`) is a staff write too.
     """
     store.lock_staff_list(conn)
-    if staff.session_id is not None:
-        try:
-            operator_sessions.verify_again(
-                store.operator_session_by_id(conn, staff.session_id), now=datetime.now(UTC)
-            )
-        except operator_sessions.SessionRejected:
-            raise HTTPException(status_code=401, detail="Unauthorized") from None
+    _live_caller(conn, staff)
     me = store.operator_by_id(conn, staff.operator_id) if staff.operator_id else None
     writer = operators.StaffWriter(
         role=str(me["role"]) if me and me["status"] == "active" else None,
@@ -4952,9 +4963,12 @@ class HealthFixRequest(BaseModel):
     entries: list[HealthFixEntry] = Field(min_length=1, max_length=100)
 
 
+#: The SQLSTATE of a lock wait past `lock_timeout`.
+_LOCK_NOT_AVAILABLE = "55P03"
+
 #: The SQLSTATEs a fix answers 409 "try again": a deadlock, a serialization
 #: failure, and a lock wait past `_FIX_LOCK_TIMEOUT`. Never a 500.
-_FIX_RETRY_SQLSTATES = frozenset({"40P01", "40001", "55P03"})
+_FIX_RETRY_SQLSTATES = frozenset({"40P01", "40001", _LOCK_NOT_AVAILABLE})
 
 #: How long a fix waits for the chain lock. A test sets it shorter.
 _FIX_LOCK_TIMEOUT = "5s"
@@ -5991,7 +6005,8 @@ def fix_alias_key(req: MoveKeyRequest, staff: Operator) -> dict[str, Any]:
                     status_code=409,
                     detail=f"The key under '{alias}' changed. Read the health list again",
                 )
-            if store.live_credential_id(conn, provider=target, lock=True) is not None:
+            taken = store.live_credential_id(conn, provider=target, lock=True) is not None
+            if taken:
                 action = "revoked_alias"
             elif sealed is None:
                 raise HTTPException(
@@ -6009,6 +6024,7 @@ def fix_alias_key(req: MoveKeyRequest, staff: Operator) -> dict[str, Any]:
                 )
                 action = "copied"
             store.provider_credential_revoke(conn, provider=alias, organization_id=None)
+            _live_caller(conn, staff)
             _audit(
                 conn,
                 None,
@@ -7039,6 +7055,7 @@ def _store_credential(
         label=label,
         organization_id=org_id,
     )
+    _live_caller(conn, staff)
     # ⚠️ The audit row records the PROVIDER and the LABEL, never the key
     # and never a fragment of it. `key.issue` set that precedent and
     # `test_operator_activity.py` fences the trail as a whole.
@@ -7628,6 +7645,7 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
                             conn, req, caller, org_id=existing[0],
                             deployment_id=deployment_id, actor=actor, changed=False,
                         )
+                    _live_caller(conn, request.state.staff)
                 return _provision_answer(existing[0], req.slug, created=False, minted=minted)
 
         org_id = store.ensure_organization(
@@ -7771,10 +7789,10 @@ def provision(req: ProvisionRequest, caller: ProvisionCaller, request: Request) 
         # seats (D-SEAT-4) — recorded as a handoff, not faked here.
         #
         # ⚠️ Idempotent on LIVE keys, because provisioning is re-run by design.
-        minted = (
-            None if caller is not None
-            else _mint_missing_key(conn, org_id=org_id, actor=actor)
-        )
+        minted = None
+        if caller is None:
+            minted = _mint_missing_key(conn, org_id=org_id, actor=actor)
+            _live_caller(conn, request.state.staff)
 
     return _provision_answer(
         org_id, req.slug, created=existing is None, minted=minted
@@ -7927,6 +7945,10 @@ def _audit_ticket(conn, ticket: dict[str, Any], step: str, *, staff: Operator) -
     )
 
 
+#: How long an ask waits for one lock. Then it answers 503, and it holds nothing.
+_ASK_LOCK_TIMEOUT = "2s"
+
+
 @app.post("/orgs/tickets")
 def ask_operator_ticket(req: TicketAsk, staff: Operator) -> dict[str, Any]:
     """Make the ticket of ONE act at the gateway door, for the person who asks.
@@ -7944,26 +7966,36 @@ def ask_operator_ticket(req: TicketAsk, staff: Operator) -> dict[str, Any]:
     if staff.is_session and operator_roles.rank(staff.role) < operator_roles.rank(rule.min_role):
         raise HTTPException(status_code=403, detail="Forbidden")
     minted = mint_key(env=ENV_TICKET)
-    with get_engine().begin() as conn:
-        org_id = _org_id(conn, req.org_slug, staff)
-        if staff.is_session and rule.elevated and not _window_is_open(conn, staff.operator_id):
-            raise HTTPException(status_code=403, detail="Forbidden")
-        if not store.hold_organization(conn, org_id, slug=req.org_slug):
-            raise _no_such_org(req.org_slug)
-        row = {
-            "prefix": minted.prefix,
-            "key_hash": minted.key_hash,
-            "kind": staff.actor_kind,
-            "operator_id": staff.operator_id,
-            "organization_id": org_id,
-            "act": req.act,
-            "target": target,
-            "value": value,
-            "label": req.label,
-        }
-        store.act_ticket_sweep(conn)
-        ticket_id = store.act_ticket_insert(conn, **row, ttl=operator_tickets.TTL)
-        _audit_ticket(conn, row | {"id": ticket_id}, "asked", staff=staff)
+    try:
+        with get_engine().begin() as conn:
+            conn.execute(text("SELECT set_config('lock_timeout', :t, true)"), {"t": _ASK_LOCK_TIMEOUT})
+            org_id = _org_id(conn, req.org_slug, staff)
+            if staff.is_session and rule.elevated and not _window_is_open(conn, staff.operator_id):
+                raise HTTPException(status_code=403, detail="Forbidden")
+            # The lock order of `store`: the person, then the customer.
+            if staff.operator_id is not None:
+                store.operator_hold(conn, staff.operator_id)
+            if not store.hold_organization(conn, org_id, slug=req.org_slug):
+                raise _no_such_org(req.org_slug)
+            _live_caller(conn, staff)
+            row = {
+                "prefix": minted.prefix,
+                "key_hash": minted.key_hash,
+                "kind": staff.actor_kind,
+                "operator_id": staff.operator_id,
+                "organization_id": org_id,
+                "act": req.act,
+                "target": target,
+                "value": value,
+                "label": req.label,
+            }
+            store.act_ticket_sweep(conn)
+            ticket_id = store.act_ticket_insert(conn, **row, ttl=operator_tickets.TTL)
+            _audit_ticket(conn, row | {"id": ticket_id}, "asked", staff=staff)
+    except DBAPIError as exc:
+        if _sqlstate(exc) != _LOCK_NOT_AVAILABLE:
+            raise
+        raise HTTPException(status_code=503, detail="another act runs now. Try again") from None
     return {
         "record": ticket_id,
         "ticket": minted.token,
@@ -10222,6 +10254,7 @@ def save_app_connection(req: AppConnectionSettingsRequest, staff: Operator) -> d
             operator_token_last4=last4,
             actor=staff.actor,
         )
+        _live_caller(conn, staff)
         _audit(
             conn,
             None,
@@ -10264,6 +10297,7 @@ def connect_app(req: AppConnectRequest, staff: Operator) -> dict[str, Any]:
             )
         except deployment_keys.KeyRefused as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
+        _live_caller(conn, staff)
         old_prefix = row["key_prefix"]
 
     try:
@@ -12367,6 +12401,7 @@ def issue_key(req: IssueKeyRequest, staff: Operator) -> dict[str, Any]:
             label=req.label,
             created_by=staff.audit_actor.name,
         )
+        _live_caller(conn, staff)
         # The audit row records the PREFIX, never the token.
         _audit(
             conn,
@@ -19354,6 +19389,7 @@ def issue_discount(req: IssueDiscountRequest, staff: Operator) -> dict[str, Any]
             expires_at=req.expires_at,
             created_by="operator",
         )
+        _live_caller(conn, staff)
         # The audit row records the PREFIX, never the token.
         _audit(
             conn,

@@ -32,6 +32,7 @@ import { SelectButton } from "@/components/ui/SelectButton";
 import { Skeleton, SkeletonRows } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
 import { peopleApi } from "@/app/people/lib/api";
+import { useRevealOnHash } from "@/lib/revealOnHash";
 import { formatCardDate } from "@/lib/cardFields";
 import { saveBlob } from "@/lib/export";
 import { startGetToKnowMe } from "@/lib/shell/interviewMessage";
@@ -1324,6 +1325,8 @@ const STATE_TONES: Record<InterviewState | "open", BadgeTone> = {
 
 function InterviewSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
   const areas = p.interview?.areas ?? {};
+  // The Get started card links here (task 7135), and the section draws after a read.
+  useRevealOnHash("assistant-interview", true);
   return (
     <Section
       id="assistant-interview"

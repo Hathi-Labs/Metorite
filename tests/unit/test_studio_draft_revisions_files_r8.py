@@ -31,7 +31,7 @@ c. A publish after a files-only save names the new revision, and that
 d. An authored rollback to a version with files writes a revision that holds
    the restored files. A rollback that the code-right gate refuses writes no
    revision.
-e. The 100-file and the 256 KiB limits refuse a save, and it writes no
+e. The 2,000-file and the 5 MiB limits refuse a save, and it writes no
    revision.
 f. A manifest save and a file save at once give two revisions in order, and
    the newest holds the full draft.
@@ -267,7 +267,7 @@ def test_r8_d_a_rollback_that_the_gate_refuses_writes_no_revision(world) -> None
 
 def test_r8_e_the_limits_refuse_a_save_and_it_writes_no_revision(world) -> None:  # noqa: F811
     ana = _user("ana", world.a)
-    many = {f"f{i}.ts": "x" for i in range(101)}
+    many = {f"f{i}.ts": "x" for i in range(2001)}
     big = {"a.ts": "x" * (store.MAX_FILES_BYTES - 11)}
 
     async def go() -> Any:

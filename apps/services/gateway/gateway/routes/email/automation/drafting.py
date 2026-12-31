@@ -14,11 +14,13 @@ from datetime import UTC, datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Literal, NamedTuple
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 import httpx
 from acb_auth import UserContext, get_current_user
 from acb_common import honorifics, member_actions
 from acb_common.brand import branded
+from acb_common.db_busy import is_db_outage
 from acb_llm.context import StreamTimeout
 from acb_llm.voice import voice_prompt
 from acb_skills.card_revise import draft_digest, draft_files_digest
@@ -61,6 +63,7 @@ from gateway.routes.email.automation.identity import (
 )
 from gateway.routes.email.core import (
     BODY_FETCH_TIMEOUT_S,
+    SIGN_IN_REFUSED,
     BodyFetch,
     mail_refused,
     _account_scope,
@@ -70,6 +73,7 @@ from gateway.routes.email.core import (
     _llm_json,
     _log,
     _persist_rotated_creds,
+    _provider_for_account,
     _provider_for_message,
     _row_to_message,
     _savepoint,
@@ -78,6 +82,7 @@ from gateway.routes.email.core import (
     email_memory_scope,
     provider_session,
     router,
+    signed_in_provider,
 )
 from gateway.routes.email.draft_body import (
     DRAFT_BODY_UNREAD_DETAIL,
@@ -3669,7 +3674,7 @@ def _file_not_attached() -> Iterator[None]:
 #: The sign-in, the read of the HTML and the send itself take the rest of the 120 s.
 SIGN_MAX_S = 60.0
 #: The most seconds that a draft save may take, with the read of its pasted
-#: files. The request holds a database connection during the provider call.
+#: files. The Next proxy gives up at 120 s, and the store of the row comes after.
 SAVE_MAX_S = 100.0
 #: "Refresh", because the provider can take the write and then answer late. The
 #: draft then has a new id, and the next sync finds it. A save must not say it:
@@ -3791,7 +3796,49 @@ async def _update_provider_draft(
     draft, and the old one goes to the trash. Gmail returns a new message id
     at each update, and the IMAP fallback a new draft, so the local row moves
     to it by its row id (EM-G3a item 8, E-A2). Outlook keeps its id. Returns
-    the provider id that the draft has now."""
+    the provider id that the draft has now.
+
+    ``PUT /email/drafts`` calls :func:`_write_provider_draft` itself, because
+    it holds no session across the provider (EM-T4a-4 slice 4b)."""
+
+    async def _parent() -> str | None:
+        # A failed read never stops the save: the draft then threads by the
+        # rule of task 4965.
+        try:
+            refs = (await db.execute(text(
+                "SELECT thread_refs FROM email_messages WHERE id = :id "
+                "AND account_id = :aid"), {"id": local_id, "aid": account_id},
+            )).scalar_one_or_none()
+        except Exception:
+            return None
+        return _last_ref(refs)
+
+    provider_id = await _write_provider_draft(
+        provider, provider_message_id, to=to, subject=subject, body=body,
+        thread_id=thread_id, cc=cc, bcc=bcc, attachments=attachments,
+        parent=_parent, keep_body=keep_body, html_kw=html_kw)
+    if provider_id and provider_id != provider_message_id:
+        await _move_local_draft(db, account_id, local_id, provider_id)
+    return provider_id
+
+
+def _last_ref(refs: Any) -> str | None:
+    """The parent of a draft: the last entry of its ``thread_refs``."""
+    return refs[-1] if isinstance(refs, list) and refs else None
+
+
+async def _write_provider_draft(
+    provider: Any, provider_message_id: str, *,
+    to: list[str], subject: str, body: str, thread_id: str | None,
+    cc: list[str], bcc: list[str], attachments: list[dict[str, Any]] | None,
+    parent: Callable[[], Awaitable[str | None]],
+    keep_body: bool = False, html_kw: dict[str, str] | None = None,
+) -> str:
+    """The provider half of :func:`_update_provider_draft`. It takes no ``db``.
+
+    *parent* gives the Message-ID that a fresh draft names as its parent. Only
+    a provider with no update primitive needs it. Returns the provider id
+    that the draft has now, and the caller moves the row to it."""
     try:
         with (_draft_changed_upstream(), _file_not_attached(),
               _mail_too_large(),
@@ -3815,20 +3862,9 @@ async def _update_provider_draft(
         # Task 5648 (verify D3): the old draft names its parent as its last
         # reference. A thread key of D-EM-76 is no Message-ID, so the new
         # draft names that parent, not the key.
-        # A failed read never stops the save: the draft then threads by the
-        # rule of task 4965.
-        try:
-            refs = (await db.execute(text(
-                "SELECT thread_refs FROM email_messages WHERE id = :id "
-                "AND account_id = :aid"), {"id": local_id, "aid": account_id},
-            )).scalar_one_or_none()
-        except Exception:
-            refs = None
-        if not isinstance(refs, list):
-            refs = None
         provider_id = await provider.create_draft(
             to=to, subject=subject, body_text=body,
-            reply_to_message_id=(refs[-1] if refs else None),
+            reply_to_message_id=await parent(),
             thread_id=thread_id or None, cc=cc, bcc=bcc,
             attachments=attachments or None, exact_to=True,
         )
@@ -3838,8 +3874,6 @@ async def _update_provider_draft(
             await provider.trash_message(provider_message_id)
         except Exception:  # noqa: BLE001
             pass
-    if provider_id and provider_id != provider_message_id:
-        await _move_local_draft(db, account_id, local_id, provider_id)
     return provider_id
 
 
@@ -4213,9 +4247,10 @@ async def _refuse_changed_draft(db: Any, req: DraftUpsertRequest) -> None:
     another mailbox, or a row that is not a draft, gets the 404 of the update,
     so no 412 shows a message of another mailbox (D-EM-4). The read runs
     before any provider call, and a 412 writes nothing. It takes no ``FOR
-    UPDATE``, because the route keeps its session open across the provider
-    call. ``current`` holds the subject, the three address lists and the
-    first :data:`PRECONDITION_TEXT_MAX` characters of the text."""
+    UPDATE``: the route closes its session before the provider call, and
+    :func:`_save_turn` puts two saves of one draft in turn. ``current`` holds
+    the subject, the three address lists and the first
+    :data:`PRECONDITION_TEXT_MAX` characters of the text."""
     row = await _fetch_message_dict(db, str(req.draft_id))
     same_box = str(row.get("account_id") or "").lower() == str(req.account_id).strip().lower()
     if (not row or not same_box
@@ -4265,9 +4300,10 @@ async def _html_to_keep(
     """The HTML that a Gmail save with ``keep_html`` sends, and its state.
 
     WS-17 EM-G3a-f7 (D-G3a-f7-6, -6a and -10). The row HTML wins. With none,
-    the draft HTML comes from Gmail through ``get_message_body``. The read
-    runs inside the session of the route. A failed read answers ``lost``, so
-    the save sends the text only. A read with no HTML answers ``none``. The
+    the draft HTML comes from Gmail through ``get_message_body``. Here that
+    read runs inside the session of the signed send. ``PUT /email/drafts``
+    calls the two halves itself, with no session open for the second one.
+    A failed read answers ``lost``, so the save sends the text only. A read with no HTML answers ``none``. The
     log names the class of the error only, never a subject or an address.
 
     Review round 1: the sync cuts a large body and ends it with
@@ -4275,11 +4311,26 @@ async def _html_to_keep(
     would write the cut HTML back into Gmail and drop each cid after the
     cut. The read waits ``BODY_FETCH_TIMEOUT_S`` at most, and a timeout
     answers ``lost``."""
+    stored = await _stored_draft_html(db, account_id, draft_id)
+    if stored:
+        return stored, HTML_KEPT
+    return await _provider_draft_html(provider, provider_message_id)
+
+
+async def _stored_draft_html(db: Any, account_id: str, draft_id: str) -> str:
+    """The HTML of the row, or ``""`` when it holds none or a cut one."""
     row = (await db.execute(text(_DRAFT_HTML_SQL),
                             {"id": draft_id, "aid": account_id})).fetchone()
     stored = (row.body_html or "") if row is not None else ""
     if stored.strip() and not stored.endswith(TRUNCATION_MARKER):
-        return stored, HTML_KEPT
+        return stored
+    return ""
+
+
+async def _provider_draft_html(
+    provider: Any, provider_message_id: str,
+) -> tuple[str | None, str]:
+    """The HTML that Gmail holds for the draft, and its state. No ``db``."""
     try:
         message = await asyncio.wait_for(
             provider.get_message_body(provider_message_id), BODY_FETCH_TIMEOUT_S)
@@ -4404,6 +4455,261 @@ async def _pasted_files(
         held=sum(len(a.content_b64) * 3 // 4 for a in req.attachments or []))
 
 
+#: The turn of each draft that a save writes now, for each event loop. The
+#: gateway runs one process, so one lock in it covers each save of a draft.
+_SAVE_TURNS: WeakValueDictionary[tuple[int, str], asyncio.Lock] = WeakValueDictionary()
+#: The longest wait for the save before it. After it, the save goes on with no
+#: turn, as each save did before. It never answers a new error.
+SAVE_TURN_WAIT_S = 10.0
+
+
+@asynccontextmanager
+async def _save_turn(draft_id: str | None) -> AsyncIterator[None]:
+    """One save of one draft at a time (EM-T4a-4 slice 4b).
+
+    No session is open across the provider call, so two saves of one draft
+    could store their rows in the other order than Outlook took them, or name
+    a dead id to Gmail. A turn covers the read, the provider call and the row
+    store of one save. It holds no session. A first save has no id yet, so it
+    takes no turn."""
+    if not draft_id:
+        yield
+        return
+    key = (id(asyncio.get_running_loop()), _as_uuid(draft_id) or str(draft_id))
+    turn = _SAVE_TURNS.get(key)
+    if turn is None:
+        turn = _SAVE_TURNS[key] = asyncio.Lock()
+    held = False
+    try:
+        try:
+            async with asyncio.timeout(SAVE_TURN_WAIT_S):
+                held = await turn.acquire()
+        except TimeoutError:
+            _log.warning("email.draft_save_turn_skipped", draft_id=draft_id)
+        yield
+    finally:
+        if held:
+            turn.release()
+
+
+class _DraftSave(NamedTuple):
+    """What a draft save read in its first block. The provider half and the
+    store use it with that block closed."""
+
+    provider: Any
+    store: Any
+    owner_email: str
+    gmail: bool
+    keep_body: bool
+    to: list[str]
+    subject: str
+    body: str
+    thread_id: str | None = None
+    #: The provider id of the draft, on an update.
+    draft_pmid: str | None = None
+    #: The Message-ID that a fresh draft of an IMAP update names as its parent.
+    parent: str | None = None
+    #: The HTML of the row that a Gmail save with ``keep_html`` sends.
+    stored_html: str = ""
+    #: The provider id of the mail that a new reply answers.
+    reply_pmid: str | None = None
+
+
+async def _read_draft_save(
+    db: Any, req: DraftUpsertRequest, user: UserContext,
+) -> _DraftSave:
+    """Each read of :func:`upsert_draft`, which checked the owner on *db*. It
+    calls no provider."""
+    if req.draft_id and req.expect_digest:
+        # HRD-10d-1: before the provider sign-in. With no ``expect_digest``
+        # the route runs the statements of before.
+        await _refuse_changed_draft(db, req)
+    # The signature lives IN the draft body so the upstream (provider)
+    # draft shows it too. The composer normally seeds it already — this is
+    # the idempotent backstop for bodies that arrived without it.
+    # Task 6416 fix round 7: a save that keeps the body is the narrowed
+    # held send, whose text is a live read. Under the flag its dedupe
+    # reads the signature in the forms of such a read.
+    spaced = bool(
+        req.keep_body
+        and draft_stale_body_on(getattr(user, "organization_id", None)))
+    forms = await _account_forms(db, req.account_id)
+    # SG-5b: the kind of the draft picks the form.
+    body = _signed_draft(
+        forms, req.body, await _put_sign_kind(db, req, forms), spaced=spaced)
+    if req.from_chat:
+        # §21 fix round 3: the signature can carry NBSP or a line-end
+        # space ("-- "). A chat draft keeps none, so its send is clean.
+        from acb_skills.reply_card import strip_invisible_spacing
+
+        body = strip_invisible_spacing(body)
+    provider, store, owner_email = await _provider_for_account(
+        db, req.account_id, user.email or "anonymous")
+    # EM-G3a-f7: only a Gmail save answers ``html``, and only a Gmail
+    # save with ``keep_html`` sends HTML (D-G3a-f7-5).
+    gmail = _is_gmail(provider)
+    read = _DraftSave(
+        provider=provider, store=store, owner_email=owner_email, gmail=gmail,
+        keep_body=False, to=[t for t in (req.to or []) if t],
+        subject=req.subject or "", body=body)
+    if req.draft_id:
+        return await _read_saved_draft(db, req, read)
+    if req.reply_to_message_id:
+        return await _read_reply_target(db, req, read)
+    return read
+
+
+async def _read_saved_draft(
+    db: Any, req: DraftUpsertRequest, read: _DraftSave,
+) -> _DraftSave:
+    """The draft row that an update writes over. The caller checked the owner."""
+    drow = (await db.execute(text(
+        "SELECT provider_message_id, thread_id, subject, body_text, thread_refs"
+        " FROM email_messages"
+        " WHERE id = :id AND account_id = :aid"
+        " AND LOWER(folder) IN ('drafts', 'draft')"
+    ), {"id": req.draft_id, "aid": req.account_id})).fetchone()
+    if not drow:
+        raise HTTPException(status_code=404, detail="Draft not found")
+    if req.keep_body and read.gmail and not (req.body or "").strip():
+        raise HTTPException(
+            status_code=422,
+            detail="A Gmail draft is saved whole, so it needs its text.")
+    keep_body = req.keep_body and not read.gmail
+    return read._replace(
+        keep_body=keep_body,
+        # The provider keeps the body. The row keeps its own copy.
+        body=(drow.body_text or "") if keep_body else read.body,
+        thread_id=drow.thread_id,
+        subject=read.subject or (drow.subject or ""),
+        draft_pmid=drow.provider_message_id,
+        # Task 5648 (verify D3), as in :func:`_update_provider_draft`.
+        parent=_last_ref(getattr(drow, "thread_refs", None)),
+        stored_html=(await _stored_draft_html(db, req.account_id, req.draft_id)
+                     if read.gmail and req.keep_html else ""))
+
+
+async def _read_reply_target(
+    db: Any, req: DraftUpsertRequest, read: _DraftSave,
+) -> _DraftSave:
+    """The mail that a new reply draft answers. The caller checked the owner."""
+    # Accept either the local message id (inline reply) or the provider
+    # message id (full composer pop-out passes providerMessageId).
+    match, params = reply_row_match(req.reply_to_message_id)
+    rrow = (await db.execute(text(
+        "SELECT provider_message_id, thread_id, subject, from_address"
+        f" FROM email_messages WHERE account_id = :aid AND {match}"
+        " ORDER BY (provider_message_id = :rid) DESC LIMIT 1"
+    ), {**params, "aid": req.account_id})).fetchone()
+    if not rrow:
+        raise HTTPException(status_code=404, detail="Reply target not found")
+    to, subject = read.to, read.subject
+    if not subject:
+        s0 = rrow.subject or ""
+        subject = s0 if s0.lower().startswith("re:") else f"Re: {s0}"
+    if not to:
+        frm = rrow.from_address \
+            if isinstance(rrow.from_address, dict) \
+            else json.loads(rrow.from_address or "{}")
+        if frm.get("email"):
+            to = [frm["email"]]
+    return read._replace(to=to, subject=subject, thread_id=rrow.thread_id,
+                         reply_pmid=rrow.provider_message_id)
+
+
+async def _write_draft_save(
+    req: DraftUpsertRequest, read: _DraftSave, *,
+    cc: list[str], bcc: list[str], atts: list[dict[str, Any]],
+) -> tuple[str, str]:
+    """The provider half of a draft save, with NO session open. It answers the
+    provider id that the draft has now, and the state of its HTML."""
+    provider = read.provider
+    if read.draft_pmid is not None:
+        html_kw: dict[str, str] = {}
+        html_state = HTML_NONE
+        if read.gmail and req.keep_html:
+            kept, html_state = (
+                (read.stored_html, HTML_KEPT) if read.stored_html
+                else await _provider_draft_html(provider, read.draft_pmid))
+            html_kw = {"body_html": kept} if kept else {}
+
+        async def _parent() -> str | None:
+            return read.parent
+
+        return await _write_provider_draft(
+            provider, read.draft_pmid, to=read.to, subject=read.subject,
+            body=read.body, thread_id=read.thread_id, cc=cc, bcc=bcc,
+            attachments=atts, parent=_parent, keep_body=read.keep_body,
+            html_kw=html_kw), html_state
+    # The member typed this To, so a reply keeps each address. Outlook's
+    # createReply sets only the sender (EM-T10 item 6).
+    threaded = {} if read.reply_pmid is None else {
+        "reply_to_message_id": read.reply_pmid,
+        "thread_id": read.thread_id or None}
+    with (_file_not_attached(), _mail_too_large(),
+          _gmail_refused(provider, route="draft_create", updating=False)):
+        return await provider.create_draft(
+            to=read.to, subject=read.subject, body_text=read.body, cc=cc, bcc=bcc,
+            attachments=atts or None, exact_to=True, **threaded,
+        ), HTML_NONE
+
+
+def _store_again(exc: BaseException) -> bool:
+    """A second run of the store can end well. The database did not answer, or
+    the sync committed the new id of the draft after ``_DROP_SYNC_COPY_SQL`` ran
+    (a unique violation), and the next run drops that copy. A mailbox that is
+    gone is a foreign key error, and it does not run again."""
+    return (is_db_outage(exc)
+            or getattr(getattr(exc, "orig", None), "sqlstate", None) == "23505")
+
+
+async def _store_draft_save(
+    req: DraftUpsertRequest, read: _DraftSave, provider_id: str, *,
+    cc: list[str], bcc: list[str], has_files: bool,
+) -> dict[str, Any]:
+    """Store the row of a draft that the provider took, and read it back.
+
+    The crash rule of slice 4b (§10.4.6): the move, the upsert and the read
+    are ONE block. A block that loses the database, or that meets the copy
+    of the sync, runs once more in a new session. Its writes key on the row id and on ``(account_id,
+    provider_message_id)``, so a second run changes nothing. A second loss
+    goes up. Nothing calls the provider again. :func:`upsert_draft`
+    checked the member, and access that ends during the provider call still
+    stores the row of that write."""
+    async def _once() -> dict[str, Any]:
+        async with _tenant_session() as db:
+            if read.draft_pmid is not None and provider_id \
+                    and provider_id != read.draft_pmid:
+                await _move_local_draft(
+                    db, req.account_id, req.draft_id, provider_id)
+            # Each To address goes into the row, because the signed send reads
+            # them back (EM-G3a review round 1, F2). A Gmail save with no
+            # ``keep_html`` sent the text only, so the row keeps no stale HTML
+            # (D-G3a-f7-8).
+            local_id = await _upsert_local_draft(
+                db, req.account_id, provider_id, kind=_put_draft_kind(req),
+                thread_id=read.thread_id, owner_email=read.owner_email,
+                to_email=(read.to[0] if read.to else ""),
+                subject=read.subject, body=read.body, cc=cc, bcc=bcc,
+                has_attachments=has_files, to_addresses=read.to,
+                clear_html=read.gmail and not req.keep_html,
+            )
+            return await _fetch_message_dict(db, local_id)
+
+    try:
+        return await _once()
+    except Exception as exc:
+        if not _store_again(exc):
+            raise
+        # The class only: a driver error can hold the values of the row.
+        _log.warning("email.draft_store_again", error=type(exc).__name__)
+    try:
+        return await _once()
+    except Exception as exc:
+        _log.error("email.draft_not_stored", error=type(exc).__name__)
+        raise
+
+
 @router.put("/drafts")
 async def upsert_draft(
     req: DraftUpsertRequest,
@@ -4415,7 +4721,11 @@ async def upsert_draft(
     the editor saves as you type. ``draft_id`` updates the same provider draft in
     place (no duplicates); ``reply_to_message_id`` threads a new reply draft;
     neither → a standalone draft. Returns the persisted message so the UI can show
-    it in the Drafts folder and in-thread at once."""
+    it in the Drafts folder and in-thread at once.
+
+    EM-T4a-4 slice 4b (task 599): one block reads, then NO session is open while
+    the provider signs in and takes the draft, and a new block stores the row.
+    :func:`_save_turn` puts two saves of one draft in turn."""
     save_by = time.monotonic() + SAVE_MAX_S  # the read of pasted files counts
     _refuse_bad_draft_id(req.draft_id)
     if req.from_chat:
@@ -4427,141 +4737,28 @@ async def upsert_draft(
 
     mail_ids, workspace_refs = split_email_attachment_refs(req.artifacts)
     pasted = await _pasted_files(req, user, mail_ids) if mail_ids else []
-    async with _tenant_session() as db:
-        await _assert_account_owner(db, req.account_id, user.email or "anonymous", level="send")
-        if req.draft_id and req.expect_digest:
-            # HRD-10d-1: before the provider session opens. With no
-            # ``expect_digest`` the route runs the statements of before.
-            await _refuse_changed_draft(db, req)
-        # The signature lives IN the draft body so the upstream (provider)
-        # draft shows it too. The composer normally seeds it already — this is
-        # the idempotent backstop for bodies that arrived without it.
-        # Task 6416 fix round 7: a save that keeps the body is the narrowed
-        # held send, whose text is a live read. Under the flag its dedupe
-        # reads the signature in the forms of such a read.
-        spaced = bool(
-            req.keep_body
-            and draft_stale_body_on(getattr(user, "organization_id", None)))
-        forms = await _account_forms(db, req.account_id)
-        # SG-5b: the kind of the draft picks the form.
-        body = _signed_draft(
-            forms, req.body, await _put_sign_kind(db, req, forms), spaced=spaced)
-        if req.from_chat:
-            # §21 fix round 3: the signature can carry NBSP or a line-end
-            # space ("-- "). A chat draft keeps none, so its send is clean.
-            from acb_skills.reply_card import strip_invisible_spacing
-
-            body = strip_invisible_spacing(body)
-        async with provider_session(
-            db, user.email or "anonymous", account_id=req.account_id,
-        ) as sess:
-            provider = sess.provider
-
-            to = [t for t in (req.to or []) if t]
-            cc = [c for c in (req.cc or []) if c]
-            bcc = [b for b in (req.bcc or []) if b]
-            subject = req.subject or ""
-            atts = _resolve_draft_attachments(req.attachments, workspace_refs, user.email)
-            atts = atts + pasted
-            _refuse_files_no_draft_holds(provider, atts)
-            thread_id: str | None = None
-            # EM-G3a-f7: only a Gmail save answers ``html``, and only a Gmail
-            # save with ``keep_html`` sends HTML (D-G3a-f7-5).
-            gmail = _is_gmail(provider)
-            html_state = HTML_NONE
-
-            if req.draft_id:
-                drow = (await db.execute(text(
-                    "SELECT provider_message_id, thread_id, subject, body_text"
-                    " FROM email_messages"
-                    " WHERE id = :id AND account_id = :aid"
-                    " AND LOWER(folder) IN ('drafts', 'draft')"
-                ), {"id": req.draft_id, "aid": req.account_id})).fetchone()
-                if not drow:
-                    raise HTTPException(status_code=404, detail="Draft not found")
-                keep_body = req.keep_body and not gmail
-                if req.keep_body and gmail and not (req.body or "").strip():
-                    raise HTTPException(
-                        status_code=422,
-                        detail="A Gmail draft is saved whole, so it needs its text.")
-                if keep_body:
-                    # The provider keeps the body. The row keeps its own copy.
-                    body = drow.body_text or ""
-                thread_id = drow.thread_id
-                subject = subject or (drow.subject or "")
-                html_kw: dict[str, str] = {}
-                if gmail and req.keep_html:
-                    kept, html_state = await _html_to_keep(
-                        db, provider, req.account_id, req.draft_id,
-                        drow.provider_message_id)
-                    html_kw = {"body_html": kept} if kept else {}
-                async with _in_time(save_by - time.monotonic(), SAVE_TOO_SLOW_DETAIL):
-                    provider_id = await _update_provider_draft(
-                        db, provider, req.account_id, req.draft_id,
-                        drow.provider_message_id, to=to, subject=subject,
-                        body=body, thread_id=thread_id, cc=cc, bcc=bcc,
-                        attachments=atts, keep_body=keep_body, html_kw=html_kw,
-                    )
-            elif req.reply_to_message_id:
-                # Accept either the local message id (inline reply) or the
-                # provider message id (full composer pop-out passes
-                # providerMessageId).
-                match, params = reply_row_match(req.reply_to_message_id)
-                rrow = (await db.execute(text(
-                    "SELECT provider_message_id, thread_id, subject, from_address"
-                    f" FROM email_messages WHERE account_id = :aid AND {match}"
-                    " ORDER BY (provider_message_id = :rid) DESC LIMIT 1"
-                ), {**params, "aid": req.account_id})).fetchone()
-                if not rrow:
-                    raise HTTPException(
-                        status_code=404, detail="Reply target not found")
-                thread_id = rrow.thread_id
-                if not subject:
-                    s0 = rrow.subject or ""
-                    subject = s0 if s0.lower().startswith("re:") else f"Re: {s0}"
-                if not to:
-                    frm = rrow.from_address \
-                        if isinstance(rrow.from_address, dict) \
-                        else json.loads(rrow.from_address or "{}")
-                    if frm.get("email"):
-                        to = [frm["email"]]
-                # The member typed this To, so the reply keeps each address.
-                # Outlook's createReply sets only the sender (EM-T10 item 6).
-                with (_file_not_attached(), _mail_too_large(),
-                      _gmail_refused(provider, route="draft_create", updating=False)):
-                    async with _in_time(save_by - time.monotonic(), SAVE_TOO_SLOW_DETAIL):
-                        provider_id = await provider.create_draft(
-                            to=to, subject=subject, body_text=body,
-                            reply_to_message_id=rrow.provider_message_id,
-                            thread_id=thread_id or None, cc=cc, bcc=bcc,
-                            attachments=atts or None, exact_to=True,
-                        )
-            else:
-                with (_file_not_attached(), _mail_too_large(),
-                      _gmail_refused(provider, route="draft_create", updating=False)):
-                    async with _in_time(save_by - time.monotonic(), SAVE_TOO_SLOW_DETAIL):
-                        provider_id = await provider.create_draft(
-                            to=to, subject=subject, body_text=body, cc=cc, bcc=bcc,
-                            attachments=atts or None, exact_to=True,
-                        )
-
-            # Each To address goes into the row, because the signed send reads
-            # them back (EM-G3a review round 1, F2). A Gmail save with no
-            # ``keep_html`` sent the text only, so the row keeps no stale HTML
-            # (D-G3a-f7-8).
-            local_id = await _upsert_local_draft(
-                db, req.account_id, provider_id, kind=_put_draft_kind(req),
-                thread_id=thread_id,
-                owner_email=sess.owner_email, to_email=(to[0] if to else ""),
-                subject=subject, body=body, cc=cc, bcc=bcc,
-                has_attachments=bool(atts), to_addresses=to,
-                clear_html=gmail and not req.keep_html,
-            )
-        if gmail:
-            return {**await _fetch_message_dict(db, local_id), "html": html_state,
-                    **formatting}
-        saved = await _fetch_message_dict(db, local_id)
-        return {**saved, **formatting} if formatting else saved
+    cc = [c for c in (req.cc or []) if c]
+    bcc = [b for b in (req.bcc or []) if b]
+    async with _save_turn(req.draft_id):
+        async with _tenant_session() as db:
+            await _assert_account_owner(
+                db, req.account_id, user.email or "anonymous", level="send")
+            read = await _read_draft_save(db, req, user)
+        atts = _resolve_draft_attachments(req.attachments, workspace_refs, user.email)
+        atts = atts + pasted
+        _refuse_files_no_draft_holds(read.provider, atts)
+        async with signed_in_provider(
+            read.provider, read.store, req.account_id, refused=SIGN_IN_REFUSED,
+        ):
+            async with _in_time(save_by - time.monotonic(), SAVE_TOO_SLOW_DETAIL):
+                provider_id, html_state = await _write_draft_save(
+                    req, read, cc=cc, bcc=bcc, atts=atts)
+            # Inside this block: its end can wait for the token store.
+            saved = await _store_draft_save(
+                req, read, provider_id, cc=cc, bcc=bcc, has_files=bool(atts))
+    if read.gmail:
+        return {**saved, "html": html_state, **formatting}
+    return {**saved, **formatting} if formatting else saved
 
 
 async def save_chat_draft(

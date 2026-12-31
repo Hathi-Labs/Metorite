@@ -144,6 +144,10 @@ _ROOT = Path(__file__).resolve().parents[2]
 _MIGRATION = next(
     p for p in (_ROOT / "infra" / "postgres").glob("*.sql")
     if "COMMENT ON COLUMN apps.format IS" in p.read_text(encoding="utf-8"))
+#: STU-CAP-1. The file that raised the caps of the files and of the manifest. Found by content (R1).
+_SIZE_MIGRATION = next(
+    p for p in (_ROOT / "infra" / "postgres").glob("*.sql")
+    if "$studio_app_size$" in p.read_text(encoding="utf-8"))
 
 TAG = uuid.uuid4().hex[:8]
 #: The two members of this suite. The tag lets teardown find their rows.
@@ -241,7 +245,8 @@ def test_the_migration_holds_the_column_the_checks_and_the_trigger() -> None:
     assert "format IS NULL OR format IN ('code', 'manifest')" in sql
     assert "CONSTRAINT apps_manifest_package CHECK" in sql
     assert "jsonb_typeof(manifest -> 'studio') IS NOT DISTINCT FROM 'number'" in sql
-    assert f"octet_length(manifest::text) <= {store.MAX_MANIFEST_BYTES}" in sql
+    assert (f"octet_length(manifest::text) <= {store.MAX_MANIFEST_BYTES}"
+            in _SIZE_MIGRATION.read_text(encoding="utf-8"))
     assert "BEFORE UPDATE OF format ON apps" in sql
     # Expand only: no new table, no rename, no drop of a column.
     assert "CREATE TABLE" not in sql
@@ -310,7 +315,7 @@ def test_r8_an_insert_of_the_old_shape_reads_as_code(world) -> None:
     pytest.param("manifest", '{"studio": "1"}', "apps_manifest_package", id="studio_text"),
     pytest.param("manifest", '{"studio": null}', "apps_manifest_package", id="studio_null"),
     pytest.param("manifest", "[1]", "apps_manifest_package", id="not_object"),
-    pytest.param("manifest", json.dumps({"studio": 1, "x": "y" * 262144}),
+    pytest.param("manifest", json.dumps({"studio": 1, "x": "y" * store.MAX_MANIFEST_BYTES}),
                  "apps_manifest_package", id="too_big"),
 ])
 def test_r8_the_checks_refuse_a_bad_package(world, fmt: str, manifest: str,

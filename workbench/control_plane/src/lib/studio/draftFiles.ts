@@ -14,6 +14,7 @@
  */
 import { STUDIO_CODE_ERRORS, type StudioCodeError } from "./codeErrors";
 import { checkFilePaths, isModulePath } from "./filePaths";
+import { filesBytes } from "./filesSize";
 import { STUDIO_LIMITS } from "./limits";
 import type { CheckBody } from "./draftScreens";
 import { serverMessage } from "./draftSave";
@@ -58,13 +59,6 @@ export function readOnlyLine(refusal: CodeRefusal | null): string | null {
 export function filesBranchShown(loaded: LoadedFiles | null): boolean {
   if (!loaded) return false;
   return Object.keys(loaded.files).length > 0 || (loaded.writable && loaded.refusal === null);
-}
-
-/** The bytes of the jsonb text that the server counts: `json.dumps` with its default separators, UTF-8. */
-export function filesBytes(files: FilesMap): number {
-  const n = Object.keys(files).length;
-  const compact = new TextEncoder().encode(JSON.stringify(files)).length;
-  return n === 0 ? compact : compact + (n - 1) + n;
 }
 
 /** The sentence for a map over the limits of the browser kind, or null. */

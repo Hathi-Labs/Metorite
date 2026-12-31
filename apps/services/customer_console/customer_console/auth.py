@@ -446,9 +446,14 @@ def _staff_session(token: str) -> StaffIdentity:
             raise HTTPException(
                 status_code=401, detail="Unauthorized"
             ) from None
-        # Only an ADMITTED request moves the idle clock. Touching on refusal
-        # would let a holder of a revoked token keep the row warm.
-        store.operator_session_touch(conn, str(row["id"]))
+        # The write admits: it changes the row only while the session is live, and
+        # 0 rows is the same refusal. So only an ADMITTED request moves the idle
+        # clock. Touching on refusal would let a holder of a revoked token keep
+        # the row warm.
+        if store.operator_session_touch(
+            conn, str(row["id"]), idle=operator_sessions.idle_ttl()
+        ) != 1:
+            raise HTTPException(status_code=401, detail="Unauthorized")
 
     return StaffIdentity(
         actor=str(row["email"]),

@@ -306,7 +306,7 @@ describe("a chip puts its words in the chat box and sends nothing", () => {
   it("the chat fills its box, focuses it, and never sends from a chip", () => {
     // AgentChat is the one composer seam. Mutation: call submitText → red.
     const chat = read("components/AgentChat.tsx");
-    const seam = /const suggestToComposer = useCallback\(\(text: string\) => \{([\s\S]*?)\n {2}\}, \[\]\);/.exec(chat);
+    const seam = /const suggestToComposer = useCallback\(\(text: string, example = false\) => \{([\s\S]*?)\n {2}\}, \[\]\);/.exec(chat);
     expect(seam, "AgentChat defines suggestToComposer").not.toBeNull();
     expect(seam![1]).toContain("setInput(");
     expect(seam![1]).toContain("inputRef.current?.focus()");
