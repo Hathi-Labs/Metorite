@@ -263,8 +263,8 @@ def test_no_conf_in_the_repo_sets_a_key() -> None:
     confs = list(GCP.glob("*.conf"))
     assert {p.name for p in confs} >= {"gcp.conf", "gcp.prod.conf"}
     for conf in confs:
-        # The Clean start page is no sign-in key, and only production has it on
-        # (test_aroh_operator_clean_start_setting.py pins that).
+        # The Clean start page is no sign-in key, and production names it to keep
+        # it closed (test_aroh_operator_clean_start_setting.py pins that).
         allowed = {"AROH_OPERATOR_ORG_ALIASES"}
         if conf.name == "gcp.prod.conf":
             allowed.add("AROH_OPERATOR_CLEAN_START")
