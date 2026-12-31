@@ -17,8 +17,12 @@ With ``CUSTOMER_CONSOLE_BILL_CUT_ANSWERS`` on, the row takes an estimate:
 "the caller left", and nobody should pay for silence. An answer that stood still
 for :data:`STALL_SECONDS` before the end is free too.
 
-⚠️ A release of the app also cuts an open answer, and it looks the same from
-here. The customer then pays for the text that arrived.
+🔴 **An answer that OUR restart cut is free** (task 7069). It looks the same from
+here, so the two stops tell us: :func:`watch_own_stop` sees the stop signal of
+this process, and the gateway says it before its own stop (:func:`note_restart`).
+From then on, an answer that ends with no counts bills zero. A person who leaves
+in that short time is free too, and that error is in the customer's favour.
+⚠️ A process that dies with no stop (a crash) is not seen.
 
 ⚠️ The row keeps ``metering_fault = 'client_left'``. With a charge above zero,
 that word says "this number is an estimate". No other row has the two together.
@@ -30,6 +34,8 @@ from __future__ import annotations
 
 import json
 import os
+import signal
+import threading
 import time
 from decimal import Decimal
 from typing import Any
@@ -44,6 +50,15 @@ BILL_CUT_ANSWERS_ENV = "CUSTOMER_CONSOLE_BILL_CUT_ANSWERS"
 #: A provider that sends nothing for this long hangs. A normal gap is under 10 s.
 STALL_SECONDS = 30.0
 
+#: How long one notice of the gateway holds. It covers the longest time from one
+#: notice to the next, so an answer that is cut in the last second of a wait is
+#: free: the front ends stop (90 s at most), then the gateway drains (66 s) and
+#: says it again, then the gateway stops (75 s). Our own stop signal holds until
+#: this process ends. Fence: ``test_gateway_drain.py``.
+RESTART_SECONDS = 180.0
+
+_restart_until = 0.0
+
 #: The parts of a delta that the vendor bills as output.
 _TEXT_FIELDS = ("content", "reasoning_content", "refusal")
 
@@ -52,6 +67,38 @@ def bill_cut_answers() -> bool:
     """Read for each call, as the spend gate is."""
     return os.environ.get(BILL_CUT_ANSWERS_ENV, "").strip().lower() in (
         "1", "true", "yes", "on")
+
+
+def note_restart(seconds: float = RESTART_SECONDS) -> None:
+    """A restart of ours starts now, so a cut answer is not the caller's doing."""
+    global _restart_until
+    _restart_until = max(_restart_until, time.monotonic() + seconds)
+
+
+def restarting() -> bool:
+    return time.monotonic() < _restart_until
+
+
+def watch_own_stop() -> None:
+    """Note the stop signal, then do what the server does with it.
+
+    uvicorn sets its handlers before the app starts, so ours goes in front.
+    Python takes a handler in the main thread only. Elsewhere (a test) it stays.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        server = signal.getsignal(sig)
+        if callable(server):
+            signal.signal(sig, _in_front_of(server))
+
+
+def _in_front_of(server: Any) -> Any:
+    def _stop(sig: int, frame: Any) -> None:
+        note_restart(float("inf"))
+        server(sig, frame)
+
+    return _stop
 
 
 def _get(obj: Any, key: str) -> Any:

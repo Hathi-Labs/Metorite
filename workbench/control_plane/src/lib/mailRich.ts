@@ -25,6 +25,7 @@ import { MarkdownManager } from "@tiptap/markdown";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import StarterKit from "@tiptap/starter-kit";
 
+import { PasteGuard } from "@/lib/editor/pasteGuard";
 import { LINK_SCHEMES } from "@/lib/mailBody";
 
 /**
@@ -62,6 +63,7 @@ export function mailExtensions() {
       isAllowedUri: (url: string) => LINK_SCHEMES.test(url),
       HTMLAttributes: { target: "_blank", rel: "noopener noreferrer nofollow" },
     }),
+    PasteGuard,
   ];
 }
 

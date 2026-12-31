@@ -234,6 +234,34 @@ export interface StatusCounts {
   categories: Readonly<Record<string, string | null>>;
 }
 
+/** The counts of one task read, as the gateway sends them. */
+export function countsOf(res: {
+  status_counts?: Record<string, number> | null;
+  status_categories?: Record<string, string | null> | null;
+  milestone_status_counts?: Record<string, number> | null;
+}): StatusCounts | null {
+  if (!res.status_counts) return null;
+  // WS-39 EM-7: the Board draws no card for a milestone, so no lane counts one.
+  const counts = { ...res.status_counts };
+  for (const [status, n] of Object.entries(res.milestone_status_counts ?? {})) {
+    if (status in counts) counts[status] = Math.max(0, counts[status] - n);
+  }
+  return { counts, categories: res.status_categories ?? {} };
+}
+
+/**
+ * The rows that one column holds, for the page of its next read. It counts
+ * each loaded row, also a milestone that the Board does not draw: the server
+ * pages those rows too, so a count of the cards asks for page 1 for ever.
+ */
+export function heldInColumn<T>(
+  rows: readonly T[],
+  columnKey: string,
+  keyOf: (row: T) => string | null,
+): number {
+  return rows.filter((row) => keyOf(row) === columnKey).length;
+}
+
 /**
  * The true size of each column on a board grouped by status or by stage.
  *

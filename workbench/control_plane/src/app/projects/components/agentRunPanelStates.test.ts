@@ -71,6 +71,7 @@ vi.mock("react", async (original) => {
 });
 vi.mock("@/components/AccessProvider", () => ({ useAccess: () => ({ access: { email: ME, capabilities: [], organization: { id: "o" } } }) }));
 vi.mock("@/hooks/usePhone", () => ({ usePhone: () => false }));
+vi.mock("@/components/ui/Toast", () => ({ useToast: () => ({ show: () => "" }) }));
 
 const ME = "ana@x.test";
 const SEAT = "seat-1";

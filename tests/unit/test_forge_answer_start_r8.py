@@ -850,7 +850,8 @@ class TestTheRepairRound:
     async def test_a_stop_of_the_person_is_never_lost(self, f) -> None:
         """R1. Alice answers while the process runs, then presses Stop. The
         run is ``stopping``. The report ``ended`` makes no new run, and the
-        hook does not abandon the run."""
+        hook does not abandon the run. Task 7430: the report moves it to
+        ``stopped``."""
         async with _session(f.p) as call:
             run, order, _ = await _asked(f, call, work=RUNNING)
             got = await _answer(call, f.alice, run)
@@ -863,8 +864,9 @@ class TestTheRepairRound:
             await _sync(f, jobs=[_job(order, "stopping")])
             await _sync(f, jobs=[_job(order)])
         assert len(_runs_of(f, run)) == 1
-        assert _status(f, run) == "stopping"
-        assert [a for a in _acts(f, run, "response") if a.content.get("system")] == []
+        assert _status(f, run) == "stopped"
+        assert [a.content["body"] for a in _acts(f, run, "response")
+                if a.content.get("system")] == [agent_runs.JOB_STOPPED_BODY]
 
     @pytest.mark.parametrize("acted", [True, False], ids=["agent_acted", "no_act"])
     async def test_the_unread_test_needs_no_flag(self, f, monkeypatch, acted) -> None:

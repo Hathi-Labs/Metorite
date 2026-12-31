@@ -188,9 +188,22 @@ export function stylePickerOffered(sprintsOn: boolean | null): boolean {
   return sprintsOn === true;
 }
 
-/** The canvases a node offers, in the order of `all`. */
-export function canvasesFor<T extends { id: string }>(all: readonly T[], backlog: boolean): T[] {
-  return all.filter((canvas) => canvas.id !== BACKLOG_CANVAS || backlog);
+/** The id of the Plan canvas (WS-39 EM-4, `commands.VIEW_MODES`). */
+export const PLAN_CANVAS = "plan";
+
+/**
+ * The canvases a node offers, in the order of `all`. `plan` is true where
+ * `PROJECTS_PLAN_VIEW_ORGS` holds the org. An unknown answer is false, so a
+ * dark org never sees the tab flash.
+ */
+export function canvasesFor<T extends { id: string }>(
+  all: readonly T[],
+  backlog: boolean,
+  plan = false,
+): T[] {
+  return all.filter(
+    (canvas) => (canvas.id !== BACKLOG_CANVAS || backlog) && (canvas.id !== PLAN_CANVAS || plan),
+  );
 }
 
 /**

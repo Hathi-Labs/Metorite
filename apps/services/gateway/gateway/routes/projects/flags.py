@@ -21,6 +21,7 @@ from __future__ import annotations
 import functools
 
 from acb_common import get_settings
+from acb_common.plan_view_flag import plan_view_on
 
 
 @functools.lru_cache(maxsize=16)
@@ -83,14 +84,16 @@ def plain_flow_allowed(organization_id: str | None) -> bool:
 
 def plan_view_allowed(organization_id: str | None) -> bool:
     """True when ``PROJECTS_PLAN_VIEW_ORGS`` holds the org, or holds ``*``.
-    Default OFF (WS-39 EM-2, ``project_management_app.md`` §13.10.5). The one
-    reader of the flag. Off, the three routes of ``plan_apply.py`` answer 404
-    with no SQL. The org comes from the session, never from request input
-    (R5). A flip on a box is gate ``enforcement-flip`` (EM-10)."""
-    if not organization_id:
-        return False
-    listed = _parse_orgs(str(getattr(get_settings(), "projects_plan_view_orgs", "") or ""))
-    return "*" in listed or str(organization_id).strip().lower() in listed
+    Default OFF (WS-39 EM-2, ``project_management_app.md`` §13.10.5). The flag
+    has one reader, :func:`acb_common.plan_view_flag.plan_view_on`, which the
+    chat tools call too. Off, the three routes of ``plan_apply.py`` answer 404
+    with no SQL. EM-6: it also sets the word of ``core.type_label``, and a
+    milestone carries its state only while it is on. The org comes from the
+    session, never from request input (R5). A flip on a box is gate
+    ``enforcement-flip`` (EM-10). EM-5: the read is
+    ``acb_common.plan_view_flag.plan_view_on``, so the chat reads the same one."""
+    # With no org, the reader would take the bound tenant. A route never does.
+    return bool(organization_id) and plan_view_on(organization_id)
 
 
 def project_members_allowed(organization_id: str | None) -> bool:

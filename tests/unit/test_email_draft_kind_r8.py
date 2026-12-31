@@ -74,7 +74,7 @@ from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from tests.unit._attachment_provider import put_sender
+from tests.unit._attachment_provider import put_saver, put_sender
 from tests.unit._tenant_ladder import exec_ladder_files
 from tests.unit.test_email_drafts_keep_html import _box, _drop, _save, _seed_mail
 from tests.unit.test_email_reply_draft_upsert_r8 import _Box, _chat_draft, _wire
@@ -188,6 +188,7 @@ def m(promoted, app_engine, monkeypatch) -> Iterator[SimpleNamespace]:
     m.box = box
     m.mail = _seed_mail(m.admin, org=m.org, account_id=m.aid, pmid="i-1")
     monkeypatch.setattr(reply_card, "provider_session", drafting.provider_session)
+    put_saver(monkeypatch)
     try:
         yield m
     finally:
@@ -608,8 +609,8 @@ async def test_a_second_chat_draft_updates_the_first(m, monkeypatch, mode) -> No
     [row] = _drafts(m)
     assert (row.id, row.body_text, out["kept_draft"]) == (
         first.id, _signed("Second.", _FORM[mode]), False)
-    async with _as_member(m), drafting._tenant_session() as db:
-        assert await drafting.trash_chat_draft(db, m.box.provider(), m.aid, "t-r", row.id)
+    async with _as_member(m):
+        assert await drafting.trash_chat_draft(m.owner, m.aid, "t-r", row.id)
     assert _drafts(m) == []
 
 

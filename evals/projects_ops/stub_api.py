@@ -49,6 +49,7 @@ from evals.projects_ops.dataset import (
     AGENT_NAME,
     AGENT_QUESTION,
     AREAS,
+    AT_RISK_LINE,
     BUG_REASON,
     CLOSED,
     DELEGATED,
@@ -56,6 +57,8 @@ from evals.projects_ops.dataset import (
     FOLDER_PROJECTS,
     KNOWN_BUG,
     LED_PROJECTS,
+    MILESTONE_AT_RISK,
+    MILESTONE_CALM,
     REPORT_BOARD,
     REPORT_WEEKLY,
     Dataset,
@@ -159,6 +162,9 @@ class OpsStub:
     folders: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: WS-SF SF-5b: the intake wrapper of each capture, by task id (PO-29).
     intake: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: WS-39 EM-5: the milestones of Launch, and each plan that the door saved.
+    milestones: list[dict[str, Any]] = field(default_factory=list)
+    plans: list[dict[str, Any]] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def __post_init__(self) -> None:
@@ -173,6 +179,12 @@ class OpsStub:
         self.recipients = {ident("report", REPORT_WEEKLY): [self._recipient(me.email, me.email)],
                            ident("report", REPORT_BOARD): []}
         self.agent_runs = self._seed_agent_runs()
+        self.milestones = [
+            self._milestone(name, {"code": code, "word": word, "line": line})
+            for name, code, word, line in (
+                (MILESTONE_AT_RISK, "at_risk", "At risk", AT_RISK_LINE),
+                (MILESTONE_CALM, "on_track", "On track", None))
+        ]
         folder_id = ident("folder", FOLDER)
         self.folders = {folder_id: {
             "id": folder_id, "name": FOLDER, "kind": "folder",
@@ -249,6 +261,9 @@ class OpsStub:
              lambda i, _q, _b: self._exists(i, {"rows": [], "total": 0})),
             ("GET", f"/projects/nodes/{_ID}", lambda i, _q, _b: self.node(i)),
             ("POST", f"/projects/nodes/{_ID}/convert", lambda i, _q, b: self.convert(i, b)),
+            # WS-39 EM-5 (PO-30 to PO-34): the plan read and the plan door.
+            ("GET", f"/projects/nodes/{_ID}/plan", lambda i, _q, _b: self.plan(i)),
+            ("POST", "/projects/plan/apply", lambda _i, _q, b: self.apply_plan(b)),
             # WS-SF SF-5b (PO-29): the capture, its stored verdict and the attach.
             ("POST", "/projects/intake", lambda _i, _q, b: self.capture(b)),
             ("GET", "/projects/intake/verdicts", lambda _i, q, _b: self.verdicts(q)),
@@ -346,6 +361,78 @@ class OpsStub:
                     "parent_id": self.dataset.space_id, "status": "active",
                     "can_convert": folder["kind"] == "folder"}
         raise StubError(404, NOT_VISIBLE)
+
+    # ── the plan of a project (WS-39 EM-5) ──────────────────────────────────
+
+    def _milestone(self, name: str, state: dict[str, Any], *, due: Any = None,
+                   total: int = 0) -> dict[str, Any]:
+        launch = self.dataset.project("Launch")
+        return {
+            "id": ident("milestone", name), "title": name, "project_id": launch.id,
+            "project_name": launch.name, "category": "todo", "status": "To do",
+            "task_number": 100 + len(getattr(self, "milestones", None) or []), "due_at": due,
+            "outcome": None, "hidden": 0, "slices": {"done": 0, "total": total}, "state": state,
+        }
+
+    def plan(self, node_id: str) -> dict[str, Any]:
+        """``GET /projects/nodes/{id}/plan``: the milestones with the state of the
+        server, and the open tasks in none of them."""
+        project = self._project_of(node_id)
+        rows = [m for m in self.milestones if m["project_id"] == project.id]
+        loose = [self._public(t) for t in self.tasks.values()
+                 if t["project_id"] == project.id and not t.get("parent_task_id")
+                 and self._category(t) not in CLOSED]
+        return {"project_id": node_id, "archived": False, "today": self.dataset.today.isoformat(),
+                "milestones": copy.deepcopy(rows), "milestones_total": len(rows),
+                "milestones_hidden": 0, "tasks": loose, "tasks_total": len(loose),
+                "next_cursor": None}
+
+    def apply_plan(self, body: dict[str, Any]) -> dict[str, Any]:
+        """``POST /projects/plan/apply``. The door's own ``read_plan`` checks the
+        shape, so a body that the real door refuses is refused here too."""
+        from fastapi import HTTPException
+        from gateway.routes.projects.plan_apply import PlanApplyIn, read_plan
+        from pydantic import ValidationError
+
+        try:
+            read_plan(PlanApplyIn.model_validate(body))
+        except HTTPException as exc:
+            raise StubError(exc.status_code, exc.detail) from None
+        except ValidationError as exc:
+            raise StubError(422, json.loads(exc.json())) from None
+        self._project_of(str(body.get("project_id") or ""))
+        made, tasks, moved = [], [], []
+
+        def put(row: dict[str, Any], home: str | None) -> None:
+            if row.get("task_id"):
+                old = self._task(str(row["task_id"]))
+                old["parent_task_id"] = home
+                moved.append({"id": old["id"], "title": old["title"], "milestone_id": home,
+                              "moved_from": None})
+            else:
+                tasks.append({"id": ident("plan-task", row["key"], str(len(tasks))),
+                              "key": row["key"], "title": row["title"], "milestone_id": home})
+
+        for m in body.get("milestones") or []:
+            new = not m.get("milestone_id")
+            row = self._milestone(m["name"], {"code": "on_track", "word": "On track", "line": None},
+                                  due=m.get("date"), total=len(m.get("tasks") or [])
+                                  ) if new else next(
+                (x for x in self.milestones if x["id"] == m["milestone_id"]), None)
+            if row is None:
+                raise StubError(404, NOT_VISIBLE)
+            if new:
+                self.milestones.append(row)
+            made.append({"id": row["id"], "title": row["title"], "made": new})
+            for t in m.get("tasks") or []:
+                put(t, row["id"])
+        for t in body.get("tasks") or []:
+            put(t, None)
+        plan = {"plan_id": ident("plan", str(len(self.plans))), "milestones": made,
+                "tasks": tasks, "moved": moved, "unchanged": [], "members_added": [],
+                "replayed": False}
+        self.plans.append(plan)
+        return plan
 
     # ── intake (WS-SF SF-5b, PO-29) ─────────────────────────────────────────
 

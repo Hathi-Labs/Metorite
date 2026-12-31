@@ -10,6 +10,7 @@ Gate: AGENT-SAFE. After PR 5091. Verified against code on 2026-12-25
 
 - [SHARE-3a-2a](SHARE-3a-2a.md) (task 6861): people, in the window "Who can use this app".
 - [SHARE-3a-2b](SHARE-3a-2b.md) (task 6862): teams and Everyone.
+- [SHARE-3a-2e](SHARE-3a-2e.md) (task 7211): two sentences of the cards that were not always true.
 
 Both parts use one flag, `NEXT_PUBLIC_STUDIO_SHARE`, default off. It is a build switch of the web app. The flip is the owner's act, after 2b.
 

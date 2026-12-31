@@ -484,7 +484,7 @@ async def test_a_check_writes_nothing(edge):
 
 def test_the_check_routes_write_nothing():
     """Rule 1, the gateway half. The two check routes and their code-right
-    read call no store write. ``check_folder`` opens a session only to read
+    read call no store write. ``_checked_folder`` opens a session only to read
     the code right (review P2b)."""
     from gateway.routes.studio import packages
     from gateway.studio import packages_store
@@ -492,10 +492,11 @@ def test_the_check_routes_write_nothing():
     writes = ("save_draft_tree", "create_package", "update_manifest", "save_draft_files",
               "publish_version", "_create_checked")
     for fn in (packages.check_draft_tree, packages.check_folder, packages._code_problems,
+               packages._checked_tree, packages._checked_folder,
                packages_store.tree_code_refusal):
         src = inspect.getsource(fn)
         assert not any(f"{name}(" in src for name in writes), fn.__name__
-    folder_src = inspect.getsource(packages.check_folder)
+    folder_src = inspect.getsource(packages._checked_folder)
     assert folder_src.count("_tenant_session()") == 1
     assert "if not problems and files:" in folder_src
 
@@ -687,9 +688,9 @@ async def test_a_refused_check_with_no_problem_says_what_to_do(edge, detail):
 
 
 def test_the_check_routes_share_the_join_of_put_tree():
-    """§6.5 rule 1. The four folder routes call ONE helper, ``_join_checked``,
-    for the join and the checks. ``join_folder`` has one call in the module,
-    inside that helper, and only ``PUT /tree`` and the create save."""
+    """§6.5 rule 1. The four folder routes call ONE helper, ``studio_child.join``,
+    for the join and the checks. The module never calls ``join_folder``, and only
+    ``PUT /tree`` and the create save."""
     from gateway.routes.studio import packages
 
     tree = ast.parse(textwrap.dedent(inspect.getsource(packages)))
@@ -702,17 +703,21 @@ def test_the_check_routes_share_the_join_of_put_tree():
             or (getattr(n.func, "attr", None) == "to_thread"
                 and getattr(n.args[0], "id", None) == name)))
 
-    joins = {name for name, fn in tops.items() if calls(fn, "join_folder")}
-    assert joins == {"_join_checked"}
-    routes = ("save_draft_tree", "check_draft_tree", "check_folder",
-              "create_package_from_folder")
-    for name in routes:
-        assert calls(tops[name], "_join_checked") == 1, name
-    savers = {name for name in routes if calls(tops[name], "save_draft_tree")}
-    assert savers == {"save_draft_tree", "create_package_from_folder"}
+    assert not {name for name, fn in tops.items() if calls(fn, "join_folder")}
+    # STU-ISO-1: the part of each route that a large check runs again.
+    parts = {"save_draft_tree": "_put_tree", "check_draft_tree": "_checked_tree",
+             "check_folder": "_checked_folder", "create_package_from_folder": "_made_tree"}
+    for name, part in parts.items():
+        assert calls(tops[name], part) == 1, name
+        assert ast.unparse(tops[part]).count("studio_child.join(") == 1, name
+    savers = {name for name in parts.values() if calls(tops[name], "save_draft_tree")}
+    assert savers == {"_put_tree", "_made_tree"}
     placed = {name for name, fn in tops.items() if calls(fn, "place_errors")}
     # S3e (task 6739): the answer of a check places the views that name no object.
-    assert placed == {"_join_checked", "_placed_save", "_check_out"}
+    # A refusal of the store gets its place in ``_Unplaced``, after the session.
+    # STU-ISO-1: its part ``_view_problems`` does it in a thread of the company.
+    assert placed == {"_view_problems"}
+    assert {n for n, fn in tops.items() if calls(fn, "_view_problems")} == {"_check_out"}
 
 
 def test_the_create_route_reuses_the_checks_of_create():
@@ -720,8 +725,23 @@ def test_the_create_route_reuses_the_checks_of_create():
     its save, so one copy of the checks stays."""
     from gateway.routes.studio import packages
 
-    src = inspect.getsource(packages.create_package_from_folder)
+    src = inspect.getsource(packages._made_tree)
     assert "_create_checked(db, user, manifest)" in src
-    assert src.count("_tenant_session()") == 1
+    assert src.count("write_session()") == 1
     params = list(inspect.signature(packages._create_checked).parameters)
     assert params[:3] == ["db", "user", "manifest"]
+
+
+async def test_a_check_with_no_answer_is_no_invalid_folder(edge):
+    """STU-ISO-1. The 422 of a check that stopped names no problem of the folder, and the
+    save frees its key, because nothing was saved."""
+    route = ("PUT", f"/studio/packages/{PID}/tree")
+    for code, status in (("app_check_too_large", 422), ("app_check_busy", 503)):
+        edge.gateway.answers[route] = (status, {"detail": {"code": code, "message": "x"}})
+        edge.gateway.answer_headers[route] = {"Retry-After": "15"} if status == 503 else {}
+        args = {"package_id": PID, "base": SHA, "files": {"app.json": "{}"},
+                "idempotency_key": f"{KEY}{status}"}
+        for _ in range(2):
+            refused = await _tool("studio_push", args)
+            assert _text(refused) == tools._CHECK_STOPS[code]
+        assert ("structuredContent" in refused) is (status == 503)

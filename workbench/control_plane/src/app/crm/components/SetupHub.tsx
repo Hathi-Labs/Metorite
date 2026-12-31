@@ -33,6 +33,7 @@ import {
   SETUP_ANCHOR,
   connectionLabel,
   countLines,
+  countNoun,
   formatCount,
   hubActions,
   hubNote,
@@ -66,13 +67,13 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
-/** "547 deals · 1 lead …", the non-zero entities only. */
+/** "547 deals · 1 lead", the non-zero entities only. */
 export function countsSummary(counts: RecordCounts | null): string {
   if (!counts) return "—";
   if (counts.total === 0) return "No records";
   const parts = countLines(counts.counts)
     .filter((line) => line.count > 0)
-    .map((line) => `${formatCount(line.count)} ${line.label.toLowerCase()}`);
+    .map((line) => `${formatCount(line.count)} ${countNoun(line)}`);
   return `${formatCount(counts.total)} in all: ${parts.join(" · ")}`;
 }
 

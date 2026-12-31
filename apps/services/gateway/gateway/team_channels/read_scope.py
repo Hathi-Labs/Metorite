@@ -223,7 +223,9 @@ async def channel_read_scope(db: Any, channel_id: Any, reader: str) -> ChannelRe
     # Task 6073: the Projects router needs `feature:projects`. A reader with
     # no such grant reads no task, and the CRM half of the scope stays.
     if "projects" in apps and named and await _has_permission(db, who, "feature:projects"):
-        both =await _readable(db, group.visibility, named) & await _readable(db, mine, named)
+        # An archived project leaves the page of the admin, so it leaves the run.
+        both = (await group_projects(db, group.visibility, named, live=True)
+                & await _readable(db, mine, named))
         projects = frozenset(p for p in named if p in both)
     kinds: frozenset[str] = frozenset()
     wanted = [k for k in scope.get("crm_kinds") or () if k in CRM_KINDS]

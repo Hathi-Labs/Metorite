@@ -49,7 +49,8 @@ WRAPPERS = {"in_words_of_mark", "_in_words", "_in_words_of_mark"}
 #: function that holds it inline. Each place must be inside a call of
 #: :data:`WRAPPERS`, so one place with no words is red, and so is a new place.
 WORDED = {
-    (EMAIL_AGENT, "_OLDER_HELD"): 2,
+    # The removal, the load of older mail, and the Hard resync (EM-T6h).
+    (EMAIL_AGENT, "_OLDER_HELD"): 3,
     (EMAIL_AGENT, "_HELD_REPLY_CC_REFUSED"): 1,
     (EMAIL_AGENT, "_held_settings"): 1,
     (EMAIL_AGENT, "edit_draft"): 1,
