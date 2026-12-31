@@ -22,7 +22,7 @@
  * in `gateway/studio/packages_store.py`, equal to `MAX_DOC_BYTES` in
  * `acb_common/studio_manifest.py`. It counts the compact JSON as UTF-8.
  */
-export const SERVER_MANIFEST_BYTES = 262_144;
+export const SERVER_MANIFEST_BYTES = 1_048_576;
 /**
  * The worst growth of one stored byte in the compact text of the page. U+007F
  * is one byte as UTF-8, and the page shows it as a six-character escape. A C1

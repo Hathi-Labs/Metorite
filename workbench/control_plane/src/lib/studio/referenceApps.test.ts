@@ -73,7 +73,7 @@ const suites = import.meta.glob<{ default: (kit: TestKit) => void }>(
   "../../../../../packages/acb_common/acb_common/studio_templates/*/screens/*/tests/*.test.ts",
   { eager: true },
 );
-/** Tests of an app that stand outside its folder: an installed app holds at most 256 KiB of files, and its own tests count. */
+/** Tests of an app that stand outside its folder: an installed app holds at most 5 MiB of files, and its own tests count. */
 const moreSuites = import.meta.glob<{ default: (kit: TestKit) => void }>(
   "../../../../../packages/acb_common/acb_common/studio_templates/_checks/*/*.test.ts",
   { eager: true },
