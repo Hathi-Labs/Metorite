@@ -639,6 +639,8 @@ def test_the_area_of_the_jobs_is_apart_from_every_feature() -> None:
     decide_policy.start_cooldown(ORG, area=area)
     assert decide_policy.cooling(ORG, area=area)
     assert not decide_policy.cooling(ORG) and not decide_policy.cooling(ORG, area="projects.")
+    # An embed costs nothing, so a 402 of the digest does not stop a vector.
+    assert not decide_policy.cooling(ORG, area=decide_policy.EMBED_JOBS_AREA)
     decide_policy.ISOLATED_UNTIL[area].clear()
     decide_policy.start_cooldown(ORG)
     assert not decide_policy.cooling(ORG, area=area)

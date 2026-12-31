@@ -511,7 +511,7 @@ def no_pause() -> Any:
     """The end of the 15 minutes after a refusal: the table is empty again."""
     from acb_llm import decide_policy
 
-    table = decide_policy.ISOLATED_UNTIL[decide_policy.JOBS_AREA]
+    table = decide_policy.ISOLATED_UNTIL[decide_policy.EMBED_JOBS_AREA]
     table.clear()
     yield table.clear
     table.clear()
@@ -575,6 +575,34 @@ def test_r8_one_refusal_answers_for_the_whole_batch(
     assert fake.calls == 7 and all(rows[t][3] and rows[t][5] == 0 for t in tids)
 
 
+def test_r8_tasks_that_wait_for_credits_keep_no_other_work_out(
+    w: Any, monkeypatch: Any, no_pause: Any,
+) -> None:
+    """The limit of the daily pass is full of tasks that wait for credits. The
+    close of a task and the clear of an outdated vector still go first."""
+    p = w.p
+    fake = _console(monkeypatch)
+    fake.status = 200
+    shut = _create(w, w.a, w.team_a, "Belt slips", type_id=w.bug_a)
+    edited = _create(w, w.a, w.team_a, "Pump leaks", type_id=w.bug_a)
+    _drain(p, p.org_a)
+    fake.status = 402
+    for n in range(4):
+        _create(w, w.a, w.team_a, f"Fan {n} stops", type_id=w.bug_a)
+    _drain(p, p.org_a)
+    # Two edits that no hook saw, as a bulk edit or an import makes them.
+    with p.admin_engine.begin() as c:
+        c.execute(text("UPDATE pm_tasks SET archived_at = now() WHERE id = CAST(:t AS uuid)"),
+                  {"t": shut})
+        c.execute(text("UPDATE pm_tasks SET title = 'Valve sticks' WHERE id = CAST(:t AS uuid)"),
+                  {"t": edited})
+    monkeypatch.setattr(task_vectors, "RECONCILE_LIMIT", 2)
+    _prune(p, p.org_a)
+    _drain(p, p.org_a)
+    rows = _rows(p)
+    assert rows[shut][4] is not None and rows[edited][3] is None
+
+
 def test_r8_three_other_refusals_still_park_the_task(
     w: Any, monkeypatch: Any, no_pause: Any,
 ) -> None:
@@ -608,6 +636,11 @@ def test_r8_a_refusal_for_credits_clears_only_an_outdated_vector(
     _drain(p, p.org_a)
     row = _rows(p)[tid]
     assert row[3] is None and row[5] == 0 and row[2] == before[tid][2]
+    # The statement itself keeps the vector of a task with the same text.
+    with p.admin_engine.begin() as c:
+        done = c.execute(text(task_vectors._OUTDATED_SQL), {
+            "task_id": other, "o": p.org_a, "md5": before[other][2]})
+        assert done.rowcount == 0
     assert _rows(p)[other] == before[other]
     no_pause()
     fake.status = 200

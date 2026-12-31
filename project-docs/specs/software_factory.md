@@ -249,8 +249,9 @@ reader.
    maximum failures. It waits for an edit, so the reconcile goes on to the
    next tasks. A failed identity read parks nothing. A refusal for credits
    (402) counts no failure (task 7289). It only clears the vector of an older
-   text, and the org makes no call for 15 minutes. So the daily reconcile
-   makes the vector after a top-up.
+   text, and this job makes no call for the org for 15 minutes. The daily
+   reconcile takes the work that needs no credits first. After a top-up it
+   makes the vectors, at 500 tasks a day.
 8. The read joins `pm_tasks` and puts `core.task_visibility_clause` in its
    WHERE. A task in the personal tree of another member never matches. Its
    assignee still matches it.

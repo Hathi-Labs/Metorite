@@ -44,9 +44,10 @@ the job of that edit writes its own vector. A failed vector counts one
 failure. After :data:`MAX_FAILURES` the task waits until its text changes. A
 refusal for credits (402) is no failure (task 7289). The job only clears the
 vector of an older text, and the daily reconcile finds the task again. So the
-vector comes at most one day after a top-up. For 15 minutes after the refusal
-each job of the org makes no call (``acb_llm.decide_policy``, the area
-``jobs.``), so one refusal answers for a whole batch.
+vectors come after a top-up, at :data:`RECONCILE_LIMIT` tasks a day. For 15
+minutes after the refusal each job of this kind makes no call for the org
+(``acb_llm.decide_policy``, the area ``jobs.embed.``), so one refusal answers
+for a whole batch.
 
 **The payer.** The door needs a proven member (H-152). The job takes the
 task's ``created_by``, then each assignee, and binds the first one that is an
@@ -378,7 +379,9 @@ _PRUNE_SQL = (
 )
 
 #: The tasks whose row is missing, stale or in the wrong state: the rule of
-#: :func:`decide`, in SQL, so the reconcile enqueues only work.
+#: :func:`decide`, in SQL, so the reconcile enqueues only work. The work that
+#: needs no credits goes first, then a vector of an older text. So the tasks
+#: that wait for credits never keep the other work out of the limit (task 7289).
 _CLOSED = "(s.category = ANY(:closing) OR t.archived_at IS NOT NULL)"
 _STALE_SQL = (
     "SELECT t.id::text AS task_id FROM pm_tasks t "
@@ -394,7 +397,12 @@ _STALE_SQL = (
     f"  OR (NOT {_CLOSED} AND ("
     f"   v.closed_at IS NOT NULL OR v.content_md5 <> {_MD5}"
     "   OR (v.embedding IS NULL AND v.failures < :max_failures))))))"
-    " ORDER BY t.id LIMIT :n"
+    " ORDER BY CASE"
+    "  WHEN v.task_id IS NULL THEN 2"
+    f"  WHEN ty.name IS NULL OR NOT (lower(btrim(ty.name)) = ANY(:types)) OR {_CLOSED} THEN 0"
+    f"  WHEN v.content_md5 = {_MD5}"
+    "   AND (v.embedding IS NOT NULL OR v.failures >= :max_failures) THEN 0"
+    "  WHEN v.embedding IS NOT NULL THEN 1 ELSE 2 END, t.id LIMIT :n"
 )
 
 
@@ -530,7 +538,7 @@ async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None
                   reason="no_text" if not words else
                   ("identity_failed" if read_failed else "no_member"))
         return
-    if decide_policy.cooling(org, area=decide_policy.JOBS_AREA):
+    if decide_policy.cooling(org, area=decide_policy.EMBED_JOBS_AREA):
         await _wait_for_credits(org, claim, params)
         return
     refused: list[int] = []
@@ -544,7 +552,7 @@ async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None
         params["vec"] = vector_literal(list(vector))
         wrote = await _settle(org, claim, _VECTOR_SQL, params)
     elif 402 in refused:
-        decide_policy.start_cooldown(org, area=decide_policy.JOBS_AREA)
+        decide_policy.start_cooldown(org, area=decide_policy.EMBED_JOBS_AREA)
         await _wait_for_credits(org, claim, params)
         return
     else:

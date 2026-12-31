@@ -325,7 +325,7 @@ def test_only_a_refusal_for_credits_counts_no_failure(
         return [None]
 
     monkeypatch.setattr(task_vectors.embed_door, "embed", refused)
-    pause = decide_policy.ISOLATED_UNTIL[decide_policy.JOBS_AREA]
+    pause = decide_policy.ISOLATED_UNTIL[decide_policy.EMBED_JOBS_AREA]
     pause.clear()
     try:
         asyncio.run(task_vectors.run_job(ORG, {"task_id": TASK}, SimpleNamespace()))
@@ -339,11 +339,11 @@ def test_a_paused_org_makes_no_embed_call(monkeypatch: Any) -> None:
     """One refusal answers for the whole batch of the reconcile."""
     _gate(monkeypatch, orgs=ORG)
     door, settled = _job_world(monkeypatch, _state())
-    decide_policy.start_cooldown(ORG, area=decide_policy.JOBS_AREA)
+    decide_policy.start_cooldown(ORG, area=decide_policy.EMBED_JOBS_AREA)
     try:
         asyncio.run(task_vectors.run_job(ORG, {"task_id": TASK}, SimpleNamespace()))
     finally:
-        decide_policy.ISOLATED_UNTIL[decide_policy.JOBS_AREA].clear()
+        decide_policy.ISOLATED_UNTIL[decide_policy.EMBED_JOBS_AREA].clear()
     assert door.calls == [] and [s[0] for s in settled] == [task_vectors._OUTDATED_SQL]
 
 
