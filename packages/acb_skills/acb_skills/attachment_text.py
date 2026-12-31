@@ -152,8 +152,15 @@ __all__ = [
     "unsupported_sentence",
 ]
 
-#: The upload cap of ``gateway/routes/workspace.py`` (``_MAX_UPLOAD_BYTES``).
+#: The cap of a read in the small child: mail, Knowledge, team chats and a chat
+#: file. A chat file above it reads on the large path (``attachment_tools``).
 MAX_FILE_BYTES = 25 * 1024 * 1024
+#: The cap of ONE chat file (task 7362): the upload
+#: (``gateway.routes.workspace._MAX_UPLOAD_BYTES``), a file that a tool saves
+#: into a chat (``chat_inputs.MAX_INPUT_BYTES``) and the read of it. The browser
+#: holds the same number (``chatUpload.ts``). Fences: ``chatUpload.test.ts`` and
+#: ``tests/unit/test_chat_file_cap.py``.
+CHAT_MAX_FILE_BYTES = 50 * 1024 * 1024
 #: The main document part of a ``.docx``, decompressed. The zip-bomb cap.
 MAX_DOCX_XML_BYTES = 20 * 1024 * 1024
 #: The package relationships part, which names the main part.
@@ -368,6 +375,14 @@ def too_large_sentence() -> str:
     """The refusal for a file over :data:`MAX_FILE_BYTES`."""
     return (
         f"This file is too large. I read files of at most {MAX_FILE_BYTES // 1_048_576} "
+        "MB. Attach a smaller file, or a part of it."
+    )
+
+
+def chat_too_large_sentence() -> str:
+    """The refusal for a CHAT file over :data:`CHAT_MAX_FILE_BYTES`."""
+    return (
+        f"This file is too large. I read chat files of at most {CHAT_MAX_FILE_BYTES // 1_048_576} "
         "MB. Attach a smaller file, or a part of it."
     )
 

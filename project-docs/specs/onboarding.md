@@ -1,6 +1,6 @@
 # Onboarding — the first hour of a founder and of a member
 
-**Status: ACTIVE, 2026-11-02. OB-1b and OB-1c are built dark, 2026-12-04. OB-4 and OB-10 are built dark, 2026-12-24. OB-5 is built dark, 2026-12-25.** Verified against code on 2026-11-02, at
+**Status: ACTIVE, 2026-11-02. OB-1b and OB-1c are built dark, 2026-12-04. OB-4 and OB-10 are built dark, 2026-12-24. OB-5 is built dark, 2026-12-25. The card repairs of task 7135 are built, 2026-12-29.** Verified against code on 2026-11-02, at
 `origin/main` `a5cbbdee2`. Board row: **WS-OB** (`work_plan.md` §2). Metorite:
 the Onboarding project, epics 669 and 1351. The owner accepted §9 on 2026-11-02,
 recorded as **D150**. The owner accepted §12.10 the same day, recorded as
@@ -95,14 +95,14 @@ it:
 | `invite_team` | Invite your team | Addresses on the card, then Send (OB-1c) | The org has a member other than the founder, invited or active |
 | `connect_email` | Connect your email | Opens the email connect flow (`email/components/ConnectChoices.tsx`) | The member has one row or more in `email_accounts` |
 | `first_project` | Start your first project | Opens the new project form. A second link opens the file import (`specs/project_import.md`) | The org has one `pm_projects` row or more with `personal_owner` null |
-| `ask_assistant` | Ask the assistant something | Opens the assistant with three example asks | `user_settings.shell_prefs.chat_first_message_at` is set |
+| `ask_assistant` | Ask the assistant something | Opens the assistant with three example asks | The member asked one question in a chat: typed, edited, or a tapped example (task 7135) |
 
 Under "More steps", for an admin:
 
 | Id | Step | Done when |
 |---|---|---|
 | `org_profile` | Add your logo and company details | The org settings row has a logo (`234_org_settings_per_org.sql`) |
-| `phone_push` | Get notifications on your phone | The member has a `push_subscriptions` row |
+| `phone_push` | Get notifications on your phone | The member has a `push_subscriptions` row. It shows only where web push is on |
 | `know_me` | Tell the assistant how you work (PZ-27) | `assistant_profile.interview.started_at` is set |
 | `connect_calendar` | Connect your calendar | Waits on CE-10 (`calendar_events_reminders.md`). Hidden until then |
 
@@ -131,6 +131,18 @@ the open setup items" of `personalization.md` §12.5. It is not a second card. T
 - Each step: an icon, the title, one line on why, and one button for its act.
 - A done step shows a tick and moves to the foot of the list, muted.
 - Each open step has "Skip" in its row menu.
+
+**The acts (task 7135).**
+
+- A link lands on the control of its step, not only on its page.
+- "Choose" brings "Connect your work" into view and gives it the focus.
+- After a clean invite send, one toast says "Added to your team."
+- **An example question counts.** A tap on a pill of the empty chat, a first
+  ask of My Day, a start pill of the Ask field, the question of the hello or the
+  gray example in the empty box finishes `ask_assistant`. The row carries the mark `example_ask` in
+  `custom_events`, and `member_typed` stays false.
+- **What does not count:** the interview, a card answer, a choice in a reply,
+  Continue, a brief, a turn of another member and a forwarded message.
 
 **When it shows.** It shows while one step or more is open and the member has
 not hidden it. When the last step is done, it says "You're set up" once, and

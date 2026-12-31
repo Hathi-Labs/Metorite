@@ -28,6 +28,7 @@ import subprocess
 
 import pytest
 
+from tests.unit._data_folder import below, names
 from tests.unit.test_h3_rls_promotion_rehearsal import _DB_GATE, promoted  # noqa: F401
 from tests.unit.test_staging_minimise_r8 import clone  # noqa: F401
 
@@ -212,9 +213,9 @@ def test_the_export_holds_the_kept_organization_and_safe_switches(
     res = _run(tmp_path, clone.dsn, "h3rls-a")
     assert res.returncode == 0, res.stdout + res.stderr
     cur = tmp_path / "out/current"
-    files = sorted(p.name for p in cur.iterdir())
+    files = names(cur)
     assert files == ["SHA256SUMS", "extensions.txt", "flags.env", "roles.txt", "staging.dump"]
-    for p in cur.iterdir():
+    for p in below(cur):
         assert (p.stat().st_mode & 0o777) == 0o640, p.name
     check = subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=cur, capture_output=True, text=True)
     assert check.returncode == 0, check.stdout + check.stderr
@@ -243,7 +244,7 @@ def test_a_refusal_keeps_the_previous_export(tmp_path: pathlib.Path, clone) -> N
     assert bad.returncode == 1
     assert "REFUSED" in bad.stderr
     assert (tmp_path / "out/current/SHA256SUMS").read_text(encoding="utf-8") == before
-    assert len(list((tmp_path / "out").glob("r.*"))) == 1, "a refused export left its scratch"
+    assert len([n for n in names(tmp_path / "out") if n.startswith("r.")]) == 1, "a refused export left its scratch"
     assert (tmp_path / "out/current").is_symlink()
 
 
@@ -261,7 +262,7 @@ def test_a_symlinked_export_folder_refuses(tmp_path: pathlib.Path) -> None:
     res = _run(tmp_path, "postgresql://unused", "h3rls-a")
     assert res.returncode == 2
     assert "symlink" in res.stderr
-    assert list((tmp_path / "elsewhere").iterdir()) == []
+    assert names(tmp_path / "elsewhere") == []
 
 
 def test_the_export_is_capped_in_time() -> None:
