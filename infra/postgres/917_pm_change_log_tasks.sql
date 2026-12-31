@@ -462,6 +462,10 @@ BEGIN
              CROSS JOIN LATERAL pm_change_log_place(n.organization_id, n.project_id) p
              ORDER BY n.id;
         ELSE
+            -- A statement that touched no task still starts this trigger.
+            IF NOT EXISTS (SELECT 1 FROM new_rows) THEN
+                RETURN NULL;
+            END IF;
             -- ⚠️ One statement can change a task TWICE. Three keys of pm_tasks point at
             -- pm_tasks with ON DELETE SET NULL (parent, goal, merged into), and a delete
             -- can use two of them on one task. Then both versions are in the two

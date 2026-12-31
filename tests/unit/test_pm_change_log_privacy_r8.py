@@ -19,7 +19,8 @@ security decides what that role reads.
    into it gives the opposite. M5: no ``became_shared``, or no ``assignees``.
 6. A direct unassign writes a row, and a cascade writes none. M6: no parent test.
 7. With no project to read, a row is private. M7: ``private := false``.
-8. A large statement writes its rows at once. M8: a row trigger.
+8. A large statement writes its rows at once. M8: a row trigger. An edit does not
+   stamp its task a second time. M9: no ``IS DISTINCT FROM now()`` in ``touch_task``.
 9. The script reads only, and it shows no private row without ``--private``.
 """
 from __future__ import annotations
@@ -423,6 +424,34 @@ async def test_8_a_tag_delete_over_500_tasks_is_one_act(live) -> None:
                                 " WHERE oid = 'pm_change_log_write_task'::regproc")).scalar_one()
     assert each == {"trg_pm_tasks_log_delete", "trg_pm_task_assignees_log_delete"}
     assert "jit=off" in config
+
+
+async def test_8_an_edit_does_not_stamp_its_task_a_second_time(live) -> None:
+    """A bulk edit of 500 tasks sent 500 stamps that changed nothing, and each one
+    started the trigger. A new row version has a new ``ctid``."""
+    from acb_common.db import tenant_session
+    from gateway.routes.projects.core import touch_task
+
+    pid = _mine(live, "Log4 stamp")
+    lane = live.seeder.status(pid, "To do", "todo", 0)
+    edited, quiet = (_task(live, pid, live.seeder.root(pid), lane, n) for n in ("E", "Q"))
+    _sql(live, "UPDATE pm_tasks SET updated_at = now() - interval '1 day'"
+               " WHERE project_id = CAST(:p AS uuid)", p=pid)
+
+    async def state(db) -> dict[str, tuple[str, bool]]:
+        return {str(r.id): (r.v, r.fresh) for r in await db.execute(text(
+            "SELECT id, ctid::text AS v, updated_at = now() AS fresh FROM pm_tasks"
+            " WHERE project_id = CAST(:p AS uuid)"), {"p": pid})}
+
+    async with tenant_engine_scope(live.app_dsn), tenant_session(live.org) as db:
+        await db.execute(text("UPDATE pm_tasks SET estimate_mins = 5, updated_at = now()"
+                              " WHERE id = CAST(:t AS uuid)"), {"t": edited})
+        before = await state(db)
+        await touch_task(db, edited, quiet)
+        after = await state(db)
+    assert before[edited][1] and not before[quiet][1]
+    assert after[edited] == before[edited]
+    assert after[quiet][1], "a task that nobody stamped must still get its stamp"
 
 
 # ── 9. The script ───────────────────────────────────────────────────────────
