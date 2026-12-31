@@ -514,6 +514,50 @@ def test_a_server_error_after_the_second_card_is_unsure_too(on, monkeypatch) -> 
     assert _says_unsure(out) and len(got) == 2
 
 
+class _NotJson(FakeResponse):
+    """A 200 with a page in place of the plan, as a proxy can send."""
+
+    def json(self) -> Any:
+        return json.loads("<html>")
+
+
+def _unsure_after_one_call(monkeypatch: pytest.MonkeyPatch, first: Any) -> None:
+    door, got = _answers(first)
+    _cards, out, _sent = _drive(monkeypatch, _call(), YES, gateway=_gateway(door))
+    assert _says_unsure(out), out
+    assert len(got) == 1  # The door answered, so no second call goes.
+
+
+def test_a_body_that_is_not_json_is_unsure(on, monkeypatch) -> None:
+    """Mutation: drop ``ValueError`` of the first try. The tool then fails."""
+    _unsure_after_one_call(monkeypatch, _NotJson({}, 200))
+
+
+def test_a_body_that_does_not_decode_is_unsure(on, monkeypatch) -> None:
+    """Mutation: drop ``RequestError`` of the first try. The tool then fails."""
+    _unsure_after_one_call(monkeypatch, httpx.DecodingError("bad gzip"))
+
+
+@pytest.mark.parametrize("body", [
+    {}, {"plan_id": "", "milestones": [], "tasks": []}, [],
+], ids=["empty", "blank id", "a list"])
+def test_an_answer_with_no_plan_id_never_says_done(on, monkeypatch, body) -> None:
+    """Mutation: give back an answer with no ``plan_id``. It then says "Done."."""
+    _unsure_after_one_call(monkeypatch, FakeResponse(body, 200))
+
+
+@pytest.mark.parametrize("second", [
+    _NotJson({}, 200), httpx.DecodingError("bad gzip"), FakeResponse({}, 200),
+], ids=["not json", "not decoded", "no plan id"])
+def test_a_bad_answer_to_the_second_call_is_unsure_too(on, monkeypatch, second) -> None:
+    """One press keeps one key, and no third call goes. Mutation: the second
+    try catches a ``TransportError`` only."""
+    door, got = _answers(httpx.ReadTimeout("gone"), second)
+    _cards, out, _sent = _drive(monkeypatch, _call(), YES, gateway=_gateway(door))
+    assert _says_unsure(out), out
+    assert len(got) == 2 and got[0] == got[1]
+
+
 @pytest.mark.parametrize("status", [404, 409, 422])
 def test_a_clean_refusal_of_the_first_call_says_that_nothing_was_saved(
     on, monkeypatch, status,
@@ -776,7 +820,7 @@ def test_undo_is_on_the_receipt_of_the_plan_and_is_told_only_when_it_is_there(
 
     undos.clear()
     _cards, out, _sent = _drive(monkeypatch, _call(), YES, gateway=_gateway(no_plan_id), undos=undos)
-    assert undos == [] and out.startswith("Done.") and "Undo" not in out
+    assert undos == [] and _says_unsure(out) and "Undo" not in out
 
 
 def test_the_instructions_do_not_argue_with_the_milestone_rules(on) -> None:

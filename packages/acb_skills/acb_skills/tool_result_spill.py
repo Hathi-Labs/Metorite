@@ -65,6 +65,7 @@ from acb_skills.egress import (
     mark_untrusted_answer,
     session_is_marked,
 )
+from acb_skills.ruled_steps import DERIVED, from_ruled
 from acb_skills.tool_guard import tool_name
 from acb_skills.untrusted import (
     FRAME_LABELS,
@@ -909,13 +910,15 @@ async def read_tool_result(ref: str, offset: int = 0) -> str:
     end = min(start + PAGE_CHARS, stored)
     page = entry.text[start:end]
     footer = _page_footer(key, start, end, entry.total)
+    # Task 6984: the step of this page shows no value of an app with rules.
+    lead = f"{DERIVED}\n" if from_ruled(entry.text) else ""
     if not entry.untrusted:
-        return f"{page}\n{footer}"
+        return f"{lead}{page}\n{footer}"
     # Stranger text: hold the chat first, then frame the page afresh.
     await mark_untrusted_answer()
     frame = UntrustedFrame.new()
     note = frame.note(branded("This page of a stored tool result comes from outside Metorite."))
-    return f"{note}\n{frame.wrap(FRAME_LABEL, page)}\n{footer}"
+    return f"{lead}{note}\n{frame.wrap(FRAME_LABEL, page)}\n{footer}"
 
 
 def _risk(name: str) -> dict[str, bool]:

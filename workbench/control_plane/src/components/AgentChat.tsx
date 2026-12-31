@@ -307,6 +307,12 @@ interface AgentChatProps {
    * that ends in it marks it unread and may raise a toast. Default true.
    */
   visible?: boolean;
+  /**
+   * The page that this chat stands over, or null while the phone strip covers
+   * the chat. The open items of a new chat read again when it changes
+   * (WAIT-1a). It is not `visible`: a chat under the strip is still open.
+   */
+  over?: string | null;
   agentDescription?: string;
   /** Integration statuses passed from the parent. If absent, fetched on mount. */
   integrationStatuses?: IntegrationStatus[];
@@ -526,6 +532,7 @@ export default function AgentChat({
   agentName,
   sessionId,
   visible = true,
+  over = "",
   agentDescription,
   integrationStatuses: externalStatuses,
   availableAgents: externalAgents,
@@ -916,7 +923,7 @@ export default function AgentChat({
     // The pills are examples, so they need no newer read. The list says what still waits.
     { revalidateOnFocus: newItemsFeedWanted },
   );
-  useReadOnShow(visible, newItemsFeedWanted, starterFeed.refresh);
+  useReadOnShow(visible ? over : null, newItemsFeedWanted, starterFeed.refresh);
   const starterFeedCards = starterFeed.data?.cards;
   // OB-10: a new member's fixed list is the three asks of their welcome answer.
   // Undefined while their layout loads, and then no fixed pill shows.
@@ -3495,6 +3502,9 @@ export default function AgentChat({
   const openItems = newItemsFeedWanted && !isRoom && interviewOffer.state === "none"
     ? newChatItems(starterFeed.data)
     : null;
+  // WAIT-1a: the "Get to know me" card is the one thing of the empty state. Under
+  // it the pills were cut at 1440x900. With the flag off, nothing changes.
+  const pillsGiveWay = newItemsFeedWanted && interviewOffer.state === "shows";
   const openItemsPending = newChatItemsPending({
     wanted: newItemsFeedWanted && !isRoom, offer: interviewOffer.state, feed: starterFeed,
   });
@@ -3625,8 +3635,9 @@ export default function AgentChat({
               {/* NDG-1: the open items of "Needs you". None, or no answer yet, draws nothing. */}
               <NewChatItemsList items={openItems} />
               {/* CF-4: the feed's headlines with the flag on, else the fixed list (`starters`).
-                  NDG-1: the list says the same items, so the pills step aside for it. */}
-              {!openItems && !openItemsPending && (
+                  NDG-1: the list says the same items, so the pills step aside for it.
+                  WAIT-1a: they step aside for the "Get to know me" card too. */}
+              {!openItems && !openItemsPending && !pillsGiveWay && (
                 <SuggestionPills
                   suggestions={starters}
                   onPick={handleChoice}

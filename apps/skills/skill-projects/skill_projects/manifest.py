@@ -1634,7 +1634,7 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
     ("POST", "/projects/agent-runs/{run_id}/finish"): {
         "summary": "G23", "idempotency_key": "G23", "handoff": "G23",
     },
-    ("POST", "/projects/agent-runs/{run_id}/release"): {"handoff": "G23"},
+    ("POST", "/projects/agent-runs/{run_id}/release"): {"handoff": "G23", "expected_status": "G23"},
     # WS-55 EA-6g (EA3-40): the archive request. Its approval is class X (D-OP-13).
     ("POST", "/projects/tasks/{task_id}/archive-request"): {"idempotency_key": "G23"},
     # WS-55 SW-11a: the resume of a stalled run, with the other run tools.

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 /**
  * The plan card of Mira (WS-39 EM-5, `project_management_app.md` §13.10.7,
@@ -10,6 +10,8 @@ import { expect, test, type Page } from "@playwright/test";
 
 const REQ = "b".repeat(32);
 const PLAN = "99999999-2222-4333-8444-555555555555";
+const SPACE = "77777777-2222-4333-8444-555555555555";
+const TASK = "88888888-2222-4333-8444-555555555555";
 /** The receipt of `milestones._receipt` for a saved plan. */
 const DONE = `Done. «Online booking works» has 2 tasks.\n  plan_id: ${PLAN}`;
 const own = { owner: "", after: [] as string[], description: "" };
@@ -41,10 +43,15 @@ declare global {
   interface Window { __planAnswers: string[]; __planCalls: { url: string; body: string }[] }
 }
 
-async function open(page: Page, width = 1440, light = false, result = DONE) {
+/** Where the chat is: the page `/chat`, or the assistant over `/projects`. */
+type Place = "page" | "dock" | "dock, chat first";
+
+async function open(page: Page, width = 1440, light = false, result = DONE, place: Place = "page") {
   await page.setViewportSize({ width, height: 900 });
-  await page.addInitScript(({ form, req, plan, context, light, result }) => {
+  await page.addInitScript(({ form, req, plan, context, light, result, place }) => {
     window.localStorage.clear();
+    if (place !== "page") for (const k of ["cc-shell-chat", "cc-shell-bar", "cc-shell-nav"]) window.localStorage.setItem(k, "1");
+    if (place === "dock, chat first") window.localStorage.setItem("cc-shell-chat-first", "1");
     if (light) window.localStorage.setItem("theme", "light");
     window.__planAnswers = [];
     window.__planCalls = [];
@@ -106,11 +113,17 @@ async function open(page: Page, width = 1440, light = false, result = DONE) {
       }
       return orig(input, init);
     };
-  }, { form: FORM, req: REQ, plan: PLAN, context: CONTEXT, light, result });
+  }, { form: FORM, req: REQ, plan: PLAN, context: CONTEXT, light, result, place });
   await page.route("**/api/agent/list", (r) => r.fulfill({ json: [] }));
   await page.route("**/api/models/all", (r) => r.fulfill({ json: { models: [], source: "mock" } }));
   await page.route(/.*\/api\/integrations\/status.*/, (r) => r.fulfill({ json: [] }));
   await page.route("**/api/memory/**", (r) => r.fulfill({ json: [] }));
+  if (place !== "page") {
+    await stubProjects(page);
+    await page.goto("/projects");
+    await openDock(page, width);
+    return;
+  }
   await page.goto("/chat");
   const picker = page.getByText("New session", { exact: true });
   const box = page.getByRole("textbox", { name: /^Message / });
@@ -118,10 +131,67 @@ async function open(page: Page, width = 1440, light = false, result = DONE) {
   if (await picker.isVisible()) {
     await page.getByRole("button", { name: /General-purpose AI company brain/i }).click();
   }
+  await ask(page, box);
+}
+
+async function ask(page: Page, box: Locator) {
   await expect(box).toBeEnabled({ timeout: 30_000 });
   await box.fill("Plan the online booking.");
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(page.locator("[data-plan-edit-card]")).toBeVisible({ timeout: 15_000 });
+}
+
+const panel = (page: Page) => page.locator("section[data-assistant]");
+
+/** Open the assistant over the page: the Ask tab of a phone, or the side panel. */
+async function openDock(page: Page, width: number) {
+  const phone = width < 640;
+  const opener = phone ? page.locator("[data-ask-tab]") : page.getByRole("button", { name: "Open the chat beside the page" });
+  await expect(opener).toBeVisible({ timeout: 60_000 });
+  // A press before the bar hydrates does nothing, so press again until it opens.
+  await expect(async () => {
+    const shut = phone ? (await opener.getAttribute("aria-pressed")) !== "true" : await opener.isVisible();
+    if (shut) await opener.click();
+    await expect(panel(page)).toHaveAttribute("data-panel-phase", "open", { timeout: 4_000 });
+  }).toPass({ timeout: 60_000 });
+  await ask(page, panel(page).getByRole("textbox", { name: /^Message / }));
+}
+
+/** One project with a plan, and one task in it. */
+async function stubProjects(page: Page) {
+  const status = { id: "s1", project_id: PLAN, name: "To do", color: "blue", position: 10, category: "todo", is_default: true };
+  const ref = {
+    task_number: 7, project_id: PLAN, project_name: "Website", due_at: null, status: "To do",
+    category: "todo", updated_at: "2026-12-30T10:00:00Z",
+  };
+  const task = {
+    ...ref, id: TASK, root_project_id: SPACE, status_id: "s1", title: "Build the form", description: "", tags: [],
+    assignees: [], custom_fields: {}, subtasks: { done: 0, total: 0 }, blocked_by_count: 0,
+  };
+  const plan = {
+    project_id: PLAN, archived: false, milestones_total: 1, milestones_hidden: 0, tasks: [], tasks_total: 0,
+    tasks_hidden: 0, next_cursor: null,
+    milestones: [{
+      ...ref, id: "m1", title: "Online booking works", outcome: "Guests book a table online.",
+      slices: { done: 0, total: 2 }, estimate_mins: { done: 0, total: 0 }, hidden: 0, state: null,
+    }],
+  };
+  const types = [{ id: "ty1", name: "Epic", label: "Milestone", is_system: true, is_epic: true }];
+  const empty = { rows: [], items: [], total: 0, links: [], subtasks: [], children: [], buckets: [] };
+  await page.route("**/api/projects/**", (r) => {
+    const path = new URL(r.request().url()).pathname;
+    if (path.endsWith(`/nodes/${PLAN}/plan`)) return r.fulfill({ json: plan });
+    if (path.endsWith("/tree")) {
+      // A root is a space, and a space has no Plan view. So the project is under one.
+      const site = { id: PLAN, name: "Website", parent_project_id: SPACE, kind: "project", children: [] };
+      return r.fulfill({ json: { rows: [{ id: SPACE, name: "Cafe", parent_project_id: null, kind: "project", children: [site] }], total: 1 } });
+    }
+    if (path.endsWith("/types")) return r.fulfill({ json: { rows: types, total: 1 } });
+    if (path.endsWith("/statuses")) return r.fulfill({ json: { rows: [status], total: 1 } });
+    if (path.endsWith(`/tasks/${TASK}`)) return r.fulfill({ json: task });
+    if (path.endsWith("/projects/tasks")) return r.fulfill({ json: { rows: [task], total: 1 } });
+    return r.fulfill({ json: empty });
+  });
 }
 
 const answers = (page: Page) => page.evaluate(() => window.__planAnswers);
@@ -190,6 +260,75 @@ test.describe("the receipt of a plan that was not saved whole", () => {
         });
       }
     }
+  }
+});
+
+// The receipt links in the assistant over `/projects`. A phone's assistant is
+// a sheet over the page, so a link that only navigates looks dead.
+const LOST = RECEIPTS[0].result;
+const plan = (page: Page) => page.locator("[data-plan] [data-milestone='Online booking works']");
+const task = (page: Page) => page.getByRole("button", { name: "Start focus" });
+const LINKS = [
+  { name: "Open the plan", role: "link", result: LOST, shows: plan },
+  // An id with no row of its own draws the link. A listed task draws as a row with a button.
+  { name: "Open in Projects", role: "link", result: `Created.\n  full_id: ${TASK}\nstopped: one more task was refused.`, shows: task },
+  { name: "Open in Projects", role: "button", result: `Created:\n- #7 «Build the form» · status To do\n  full_id: ${TASK}\nstopped: one more task was refused.`, shows: task },
+] as const;
+
+async function follow(page: Page, role: "link" | "button", name: string) {
+  await press(page);
+  const target = panel(page).getByRole(role, { name });
+  await expect(target).toBeVisible();
+  await target.scrollIntoViewIfNeeded();
+  return target;
+}
+
+/** The element at that point is not of the assistant, so no sheet covers the target. */
+const onTop = (target: Locator) =>
+  target.evaluate((el) => {
+    const b = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(b.x + Math.min(b.width / 2, 100), b.y + b.height / 2);
+    return hit !== null && !hit.closest("section[data-assistant]");
+  });
+
+test.describe("a receipt link in the assistant on a phone", () => {
+  test.describe.configure({ timeout: 180_000 });
+  test.use({ hasTouch: true, isMobile: true });
+
+  for (const { name, role, result, shows } of LINKS) {
+    for (const place of ["dock", "dock, chat first"] as const) {
+      test(`${name} (${role}): the tap folds the sheet and shows the page (${place})`, async ({ page }) => {
+        await open(page, 390, true, result, place);
+        const target = await follow(page, role, name);
+        expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(39.5);
+        if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/tap-${name}-${role}-${place}-before.png` });
+        await target.tap();
+        // Chat first drops the sheet to its strip. The other one closes it.
+        if (place === "dock") await expect(panel(page)).not.toBeVisible({ timeout: 15_000 });
+        else await expect(panel(page)).toHaveAttribute("data-panel-form", "peek", { timeout: 15_000 });
+        await expect(shows(page)).toBeVisible({ timeout: 30_000 });
+        await expect.poll(() => onTop(shows(page))).toBe(true);
+        if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/tap-${name}-${role}-${place}-after.png` });
+      });
+    }
+  }
+});
+
+test.describe("a receipt link in the assistant on a desktop", () => {
+  test.describe.configure({ timeout: 180_000 });
+
+  for (const { name, role, result, shows } of LINKS) {
+    test(`${name} (${role}): the page opens beside the chat, and the chat stays`, async ({ page }) => {
+      await open(page, 1440, true, result, "dock");
+      const target = await follow(page, role, name);
+      // The pointer look is a line of text, as before.
+      if (role === "link") expect((await target.boundingBox())!.height).toBeLessThan(24);
+      await target.click();
+      await expect(shows(page)).toBeVisible({ timeout: 30_000 });
+      await expect(panel(page)).toHaveAttribute("data-panel-phase", "open");
+      await expect(target).toBeVisible();
+      if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/click-${name}-${role}-1440.png` });
+    });
   }
 });
 

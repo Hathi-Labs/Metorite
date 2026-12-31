@@ -38,7 +38,6 @@ import functools
 import json
 import re
 from collections.abc import Awaitable, Callable, Iterable, Sequence
-from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -47,11 +46,17 @@ from typing import Any
 from uuid import UUID
 
 from acb_auth import AgentScope, UserContext, get_current_user, require_feature_router
-from acb_auth.agent_oauth import ACTOR_VIA_PATTERN
+from acb_auth.actor_via import (
+    DISPATCH_VIA_PATTERN,  # noqa: F401 - a re-export
+    DISPATCH_VIA_PREFIX,
+    actor_stamp,
+)
+from acb_auth.agent_oauth import ACTOR_VIA_PATTERN  # noqa: F401 - a re-export
 from acb_auth.permissions import normalize_grant_subject
 from acb_common import get_logger, get_settings
 from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL as _ARCHIVED_PROJECT_REFUSAL
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from gateway.db import ACTOR_VIA
 from gateway.db import tenant_session as _tenant_session  # noqa: F401
 from gateway.routes.projects.flags import plan_view_allowed, project_members_allowed
 
@@ -70,36 +75,24 @@ from sqlalchemy import text
 
 _log = get_logger("gateway.projects")
 
-#: D-PM-36 (`specs/projects_ai_chat.md` §6) — THROUGH WHAT the member acted.
-#:
-#: A chat write is the member's own write: `created_by` stays their address,
-#: so authorship rules (comment edit, revert) keep working. What the timeline
-#: could not say was that the assistant prepared it. The skill sends
-#: ``X-Actor-Via: chat:projects-assistant`` on every call, the dependency
-#: below binds it for the request, and :func:`record_activity` copies it into
-#: ``meta.via``. One header, one field, no new column and no new actor shape.
-#:
-#: The value is bounded by :data:`ACTOR_VIA_PATTERN` so a header cannot put a
-#: sentence into a JSONB column the timeline renders. An absent or malformed
-#: header binds ``""``, which stamps nothing — the human path is unchanged.
-#: The pattern lives in ``acb_auth.agent_oauth`` (WS-55 EA-3a), because branch
-#: 0 of the auth dependency checks the ``mcp:`` stamp with it. One copy.
-ACTOR_VIA: ContextVar[str] = ContextVar("projects_actor_via", default="")
-
-#: H-444 gap 5 (D-PM-9, ``project_management_app.md`` §6.4). The via of a
-#: call of a dispatched run: ``dispatch:<agent>``. Only
-#: :func:`capture_actor_via` binds it, from ``UserContext.run_agent``. A
-#: header cannot bind it, because the agent comes from the user and not from
-#: ``X-Actor-Via``. :func:`record_activity` then puts the agent in
-#: ``created_by`` and the member in ``meta.on_behalf_of``.
-DISPATCH_VIA_PREFIX = "dispatch:"
-
-#: The one shape of a dispatch via: the prefix and a name of
-#: ``acb_common.settings.RUN_AGENT_PATTERN`` (64 characters at most). It is
-#: wider than :data:`ACTOR_VIA_PATTERN` for this prefix only, because a
-#: registry name of 64 characters must fit. Only :func:`capture_actor_via`
-#: binds it, from ``UserContext.run_agent``, and never from a header.
-DISPATCH_VIA_PATTERN = re.compile(r"dispatch:[a-z0-9][a-z0-9._-]{0,63}")
+# D-PM-36 (`specs/projects_ai_chat.md` §6) — THROUGH WHAT the member acted.
+#
+# A chat write is the member's own write: `created_by` stays their address,
+# so authorship rules (comment edit, revert) keep working. What the timeline
+# could not say was that the assistant prepared it. The skill sends
+# ``X-Actor-Via: chat:projects-assistant`` on every call, the dependency
+# below binds it for the request, and :func:`record_activity` copies it into
+# ``meta.via``. One header, one field, no new column and no new actor shape.
+#
+# The value is bounded by :data:`ACTOR_VIA_PATTERN` so a header cannot put a
+# sentence into a JSONB column the timeline renders. An absent or malformed
+# header binds ``""``, which stamps nothing — the human path is unchanged.
+# The pattern lives in ``acb_auth.agent_oauth`` (WS-55 EA-3a), because branch
+# 0 of the auth dependency checks the ``mcp:`` stamp with it. One copy.
+#
+# LOG-2 (§3.8a.4): the variable lives in ``acb_common.db`` now, so each session
+# can send it, and the rule of the value is ``acb_auth.actor_via``. The auth
+# dependency binds it for every route. This module re-exports the names.
 
 
 async def capture_actor_via(
@@ -112,40 +105,18 @@ async def capture_actor_via(
     refuses: a bad value is dropped, because provenance is a courtesy on the
     row, not a gate on the act.
 
-    SBX-3a (``agent_sandbox.md`` §12.5 decision 5): a request of the sandbox
-    door (``user.sandbox`` set) binds ``user.sandbox.stamp``, the stamp of
-    its ticket, and ignores the header. The door refuses an ``X-Actor-Via``
-    header anyway. ``get_current_user`` is the cached dependency of the
-    request, so the identity step runs once.
+    The rule is :func:`acb_auth.actor_via.actor_stamp`: a sandbox call and a
+    dispatched run ignore the header. ``get_current_user`` already bound the
+    same value (LOG-2). It is the cached dependency of the request, so the
+    identity step runs once. This dependency stays, because a test that
+    replaces ``get_current_user`` still needs the stamp.
 
     ⚠️ ``async``, and that is load-bearing. Starlette runs a SYNC dependency
     in a threadpool with a COPY of the request context, so a ContextVar set
     there never reaches the async handler. Measured 2026-09-22 by the fence
     in ``test_projects_actor_via.py``: the sync form bound nothing.
     """
-    sandbox = getattr(user, "sandbox", None)
-    if sandbox is not None:
-        stamp = sandbox.stamp
-        ACTOR_VIA.set(stamp if ACTOR_VIA_PATTERN.fullmatch(stamp) else "")
-        return
-    # H-444 gap 5 (D-PM-9): a call of a dispatched run binds
-    # ``dispatch:<agent>`` and ignores the header, by the sandbox rule above.
-    # Only branch 1a sets ``run_agent``, after the internal bearer checked.
-    agent = getattr(user, "run_agent", None)
-    if isinstance(agent, str) and agent:
-        stamp = f"{DISPATCH_VIA_PREFIX}{agent}"
-        if DISPATCH_VIA_PATTERN.fullmatch(stamp):
-            ACTOR_VIA.set(stamp)
-        else:
-            _log.warning("projects.dispatch_via_refused", agent=agent[:80])
-            ACTOR_VIA.set("")
-        return
-    value = x_actor_via.strip().lower() if isinstance(x_actor_via, str) else ""
-    # Only ``run_agent`` binds a dispatch via. A header that says one is
-    # forged, and it would move ``created_by`` to the agent. Drop it.
-    if value.startswith(DISPATCH_VIA_PREFIX):
-        value = ""
-    ACTOR_VIA.set(value if ACTOR_VIA_PATTERN.match(value) else "")
+    ACTOR_VIA.set(actor_stamp(user, x_actor_via))
 
 
 router = APIRouter(
