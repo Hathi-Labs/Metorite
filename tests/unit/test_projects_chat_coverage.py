@@ -32,18 +32,12 @@ import skill_projects
 import skill_projects.client as client
 from skill_projects import manifest as m
 
-from tests.unit._projects_agent_fakes import fake_gateway
+from tests.unit._projects_agent_fakes import fake_gateway, served_project_routes
 
 
 def _router_routes() -> set[tuple[str, str]]:
-    from gateway.routes import foreman_log
-    from gateway.routes.projects import router
-
     out: set[tuple[str, str]] = set()
-    # SRV-5a (task 7391): the read of the work log has its own router, because its
-    # module imports the Projects package. It serves a `/projects` path, so both
-    # directions of the fence hold it too.
-    for route in (*router.routes, *foreman_log.read_router.routes):
+    for route in served_project_routes():
         methods = getattr(route, "methods", None) or set()
         path = getattr(route, "path", "")
         for method in methods:
