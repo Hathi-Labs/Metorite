@@ -99,6 +99,7 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "close_after_months": { label: "Close after (months)" },
   "color": { label: "Colour", kind: "color" },
   "comment": { label: "Comment" },
+  "company": { label: "Company" },
   "config": { label: "Settings" },
   "contact": { label: "Contact" },
   "context": { label: "Context" },
@@ -184,6 +185,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "lead": { label: "Lead" },
   "lead_name": { label: "Lead" },
   "leveraged": { label: "Leveraged", kind: "flag" },
+  // CRX 10g-4 (task 7297): the card of `crm_make_quote`, one line for each product.
+  "line N": { label: "Line", plural: "Lines" },
   "link": { label: "Link" },
   "link_id": { label: "Link" },
   "link_type": { label: "Link type", kind: "words" },
@@ -257,6 +260,8 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "project": { label: "Project", kind: "project" },
   "project_id": { label: "Project" },
   "question": { label: "Question" },
+  "quote day": { label: "Quote date", kind: "date" },
+  "quotes on this deal": { label: "Quotes on this deal" },
   // Task 4894: the question of an agent run, with its marks and breaks. The
   // `question` of another card is text that goes out as written.
   "agent question": { label: "Question", kind: "markdown" },
@@ -323,6 +328,7 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   // WS-64 OP-10: the projects inside the folder, which become its subprojects.
   "subprojects": { label: "Become subprojects" },
   "subtasks": { label: "Subtasks" },
+  "subtotal": { label: "Subtotal" },
   "survivor": { label: "Keeps", kind: "task" },
   "tag": { label: "Tag", kind: "tag" },
   "tags": { label: "Tags", kind: "tag", many: true },
@@ -336,6 +342,7 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "task status": { label: "Status" },
   "tasks": { label: "Tasks" },
   "tasks renamed": { label: "Tasks renamed" },
+  "tax": { label: "Tax" },
   "timezone": { label: "Time zone" },
   "title": { label: "Title" },
   "to": { label: "To", kind: "task" },
@@ -345,6 +352,7 @@ export const CARD_FIELDS: Record<string, FieldSpec> = {
   "unfinished": { label: "Unfinished tasks" },
   "until": { label: "Until", kind: "date" },
   "updated_at": { label: "Updated", kind: "date" },
+  "valid until": { label: "Valid until", kind: "date" },
   // WS-SF SF-5b: the word of a triage verdict.
   "verdict": { label: "Verdict", kind: "words" },
   "view": { label: "View" },

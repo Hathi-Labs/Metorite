@@ -10,6 +10,7 @@ Rung 11 (places and the map, §18) is ACTIVE by the owner's words of 2026-12-12
 (task 6236). Slice 11f-1 is built, dark, on 2026-12-21.
 
 Slice 10g-1, the store and the routes of a quote, is built, dark, on 2026-12-30 (task 7089). Slice 10g-2, the quotes on the deal, is built, dark, on 2026-12-30 (task 7295).
+Slice 10g-4, the quotes in the chat, is built, dark, on 2026-12-31 (task 7297).
 
 This spec is the **single owner** of the rungs of the full CRM. Metorite holds
 the state of each slice (D118). This spec holds the scope, the order and the
@@ -1123,7 +1124,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10e. WhatsApp on the record | HIGH, R8 | `CRM_RECORD_WHATSAPP_ORGS` | Whose chats, with a safe default |
 | 10f-1. Prices on products (CRX-3a), no cost. **Built, dark** | HIGH, R8 (money), no migration | `CRM_PRICES_ORGS` | Where the prices are, with a safe default |
 | 10f-2. The cost that named people read | HIGH, R8 (money) | `CRM_PRICES_ORGS` | No. It waits for C8b |
-| 10g. A quote, as a draft (CRX-3b), slices 10g-1 to 10g-6. **10g-1 built, dark** | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The flip, and the questions of 10g |
+| 10g. A quote, as a draft (CRX-3b), slices 10g-1 to 10g-6. **10g-1, 10g-2 and 10g-4 built, dark** | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The flip, and the questions of 10g |
 | 10h. Send a quote, and "I accept" | HIGH | not named yet | **Yes.** Mail to a customer, a public page |
 | 10i. Campaigns (CRM-M8) and scopes (CRM-M6) | HIGH | owned by `crm_conversational.md` | Scopes: the word of each org |
 | 10j. Quote templates and optional lines (task 7200) | HIGH, migration, R8 | `CRM_QUOTES_ORGS` | No |
@@ -1215,7 +1216,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10g-1 | 7089 | The store, the routes and the money rule. No screen | HIGH, migration, R8 | ◐ built 2026-12-30 on branch `crm-quotes-631522fc`, dark |
 | 10g-2 | 7295 | Quotes on the deal screen. The screen makes a new `idem_key` for each press of "Make a quote", because the same key with another body gives the old quote (200) | HIGH, R8 | ◐ built 2026-12-30 on branch `crm-quote-screen-fff5af5d`, dark |
 | 10g-3 | 7296 | The PDF marked DRAFT. It needs OI-6a. It adds `issued_at`, so a printed version never gives its number again (see below) | HIGH, R8 | 🔴 |
-| 10g-4 | 7297 | The chat makes and reads a quote | HIGH, R8 | 🔴 |
+| 10g-4 | 7297 | The chat makes and reads a quote | HIGH, R8 | ◐ built 2026-12-31 on branch `crm-quote-chat-405f6f1f`, dark |
 | 10g-5 | 7298 | The next version, a duplicate, and a changed price that asks. A change of an issued version makes the next version | HIGH, R8 | 🔴 |
 | 10g-6 | 7299 | The tax sums. Blocked by OI-6b (task 7251). It needs its own audit | HIGH, R8 | 🔴 |
 
@@ -1268,11 +1269,24 @@ A printed or sent version never gives its number again. Today, a new quote takes
 - **Each part of the card has its own key.** `RecordPage` draws the parts side by side, and two parts with one key leave old copies on the screen. The live tests of the quotes also run in the whole card with each record flag on.
 - **The focus after a save** goes to the mark beside Save, whose live region says the result. Save is off then, and a button that is off drops the focus.
 - **The product search reads the SKU only,** as the catalog does, and the box says so.
-- **The chat.** The list and the new quote are planned rows for 10g-4 (task 7297). A change and a delete of a quote have no chat tool.
+- **The chat.** 10g-4 built the list and the new quote. A change and a delete of a quote have no chat tool.
 - **Fences:** `lib/quotes.test.ts` (no arithmetic on a sum), `lib/quoteStore.test.ts`, `lib/quoteGuard.test.ts`, `components/recordQuotes.live.test.tsx` (the rule of a late answer too) and `test_crm_quotes_r8.py`.
 
+#### 10g-4, as built
+- **The pack.** `crm-quotes` holds `crm_deal_quotes`, a read, and `crm_make_quote`, which shows one card. It follows `crm-records`. The run has it only for an org that `flags.quotes_allowed` lets in. A Mirror org and a held chat get no make tool.
+- **No money in the request.** The make tool takes a deal, and a product and a quantity for each line. `currency` is the one of the deal when the member names none. Each other key of an item is refused before a card. So is a price in the text of a product or of a quantity.
+- **⚠️ The card is what gets saved.** The tool sends the create with `dry_run`. The server works out the draft and its `seen`, and it writes no quote. The card shows that draft: the deal, the company, each line, each price, each sum and the days. After the yes, the tool sends the same body with `seen`. The server works out the draft again in the transaction of the write. With another `seen`, the answer is 409 `quote_not_as_shown`, and nothing is made. The tool then says so, and it shows no second card. The member asks again to see the new numbers.
+- **What `seen` holds.** The deal, its name and its company. The currency, the two days, the state and the subtotal. The product, the SKU, the name, the unit, the HSN code, the quantity, the price, the discount and the sum of each line. It does not hold the id or the day of the price, so a new day with the same price is the same draft.
+- **One request, one quote.** The `idem_key` comes from the chat, the deal, the currency and the lines. A second press, a retry and a replay of the chat find the quote that is there, with no second card. After an answer that is not clear, the tool sends the same request once more. After a second one, it says that the quote may be there.
+- **The read.** It says if the deal has a quote, with the version, the day, the state and the subtotal of each. A deal in the Recycle bin, a deal of another company and an id of nothing give one and the same answer.
+- **A question, never a guess.** Only a whole name, a whole SKU or an id picks a deal or a product, and only when one row has it. Each other text gives the matches, at most 10, and the count of the rest.
+- **The day.** The tool sends the local day of the member, as the screen does.
+- **Limits.** A second equal quote in the same chat gives the first one, so the member adds it on the deal. A quote that does not fit on one card is refused, and that is at about 40 lines with short names. A search by name reads the first 500 products. The number of quotes on the card is not in `seen`, because it changes no money. A discount, an address, a note, a change and a delete are on the deal page only. The PDF is 10g-3.
+- **Who and through what.** The transaction names the member and the channel `chat` (LOG-2), and `created_by` is the member.
+- **Fence:** `test_crm_quote_tools.py`, with a database for its R8 part.
+
 **Verify with** the scratch databases up (`scripts/dev_db.sh`). A skip is not a pass.
-`uv run pytest tests/unit/test_crm_quotes_r8.py tests/unit/test_crm_quote_money.py tests/unit/test_crm_recycle_r8.py tests/unit/test_crm_reset_r8.py tests/unit/test_org_purge_tenant.py tests/unit/test_tenant_coverage.py`
+`uv run pytest tests/unit/test_crm_quote_tools.py tests/unit/test_crm_quotes_r8.py tests/unit/test_crm_quote_money.py tests/unit/test_crm_recycle_r8.py tests/unit/test_crm_reset_r8.py tests/unit/test_org_purge_tenant.py tests/unit/test_tenant_coverage.py`
 
 #### Questions that are open for the owner
 Each default is in the code, or in the plan of its slice. Question 4 blocks the flip and not the build.

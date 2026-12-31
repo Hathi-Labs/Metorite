@@ -2301,6 +2301,8 @@ MIRROR_RECORD_WRITES: frozenset[str] = frozenset({
     # CRX 10f-1 (task 6199): Zoho owns the products of a Mirror org, so each price write
     # is 409 `mirror_mode_create` there. A Mirror run keeps the two price reads.
     "crm_add_price", "crm_change_price",
+    # CRX 10g-4 (task 7297): and the quotes, so the make is 409 `mirror_mode_quote`.
+    "crm_make_quote",
 })
 
 #: The CRM write that ``CRM_PIPELINES_ORGS`` keeps out of a run (WS-CRM
@@ -2349,6 +2351,23 @@ def _crm_prices_open() -> bool:
         return bool(prices_allowed(org) and products_allowed(org))
     except Exception as exc:  # fail closed
         _log.info("executor.crm_prices_flag_unread", error=str(exc)[:200])
+        return False
+
+
+#: The CRM tools that ``CRM_QUOTES_ORGS`` keeps out of a run (CRX 10g-4, task 7297). An org
+#: off the list gets 404 from the routes, so a flag-off run is the run of before.
+QUOTE_TOOLS: frozenset[str] = frozenset({"crm_deal_quotes", "crm_make_quote"})
+
+
+def _crm_quotes_open() -> bool:
+    """True when ``CRM_QUOTES_ORGS`` holds the org of this run (CRX 10g-4). The reader is
+    ``gateway.routes.crm.flags.quotes_allowed``, which needs the prices and the products
+    too. The org is the run's own, never an argument (R5). It fails closed."""
+    try:
+        from gateway.routes.crm.flags import quotes_allowed
+        return bool(quotes_allowed(_run_org_or_none()))
+    except Exception as exc:  # fail closed
+        _log.info("executor.crm_quotes_flag_unread", error=str(exc)[:200])
         return False
 
 
@@ -2468,6 +2487,10 @@ async def _drop_mirror_record_writes(agents: list[Any]) -> None:
     if held & PRICE_TOOLS and not _crm_prices_open():
         _drop_own_tools(agents, PRICE_TOOLS)
         _log.info("executor.crm_price_tools_dropped", tools=sorted(PRICE_TOOLS))
+    # CRX 10g-4: the same for the quote tools, off CRM_QUOTES_ORGS.
+    if held & QUOTE_TOOLS and not _crm_quotes_open():
+        _drop_own_tools(agents, QUOTE_TOOLS)
+        _log.info("executor.crm_quote_tools_dropped", tools=sorted(QUOTE_TOOLS))
     if covered_chain() or (no_egress_for_this_run() and not held_card_writes_on()):
         return
     if not held & MIRROR_RECORD_WRITES:
@@ -5061,6 +5084,12 @@ async def _drop_pack_mirror_writes(
         tools = [t for t in tools if _tool_name(t) not in PRICE_TOOLS]
         dropped = [*dropped, *gone]
         _log.info("executor.crm_price_tools_dropped", tools=gone, source="pack")
+    # CRX 10g-4: an org off `CRM_QUOTES_ORGS` builds no quote tool.
+    if any(_tool_name(t) in QUOTE_TOOLS for t in tools) and not _crm_quotes_open():
+        gone = [_tool_name(t) for t in tools if _tool_name(t) in QUOTE_TOOLS]
+        tools = [t for t in tools if _tool_name(t) not in QUOTE_TOOLS]
+        dropped = [*dropped, *gone]
+        _log.info("executor.crm_quote_tools_dropped", tools=gone, source="pack")
     if ((held and not held_card_writes_on())
             or not any(_tool_name(t) in MIRROR_RECORD_WRITES for t in tools)):
         return tools, dropped

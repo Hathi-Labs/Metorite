@@ -2009,6 +2009,29 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "scope_governed": True,
         "dynamic": False,
     },
+    # CRX 10g-4 (task 7297): the two tools of the quotes of a deal. A dark pack, as
+    # ``crm-prices`` is: no surface, and it follows ``crm-records`` (FOLLOWS).
+    # ``tool_packs.packs_on`` adds it only for an org on CRM_QUOTES_ORGS, CRM_PRICES_ORGS
+    # and CRM_PRODUCTS_ORGS that already has ``crm-records``.
+    "crm-quotes": {
+        "label": "CRM quotes",
+        "summary": "See if a deal has a quote, and make a draft quote for it.",
+        "description": (
+            "A tool pack: the CRM Assistant's two tools for the quotes of a deal. One "
+            "reads them. One makes a draft from products and quantities, with the "
+            "prices of the CRM, and it asks the member first. A run loads a pack only "
+            "where tool packs are on, and this one only for a company on the quotes "
+            "switch."
+        ),
+        "tools": (
+            "crm_deal_quotes",
+            "crm_make_quote",
+        ),
+        "owner": "crm-assistant",
+        "core": False,
+        "scope_governed": True,
+        "dynamic": False,
+    },
     # RSA-2a (task 4564, one_assistant_context.md §10.7): the tools of the CRM assistant
     # that no other pack holds. Four dark packs: ``tool_packs.packs_on`` adds them only for
     # an org on SPECIALISTS_RETIRED_ORGS that already has ``crm-records``. Fence:
