@@ -43,6 +43,8 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
   ``test_r8_a_triage_task_matches_only_when_asked`` goes red.
 * M9. ``task_vectors.run_job``: count a 402 as a failure.
   ``test_r8_refusals_for_credits_never_park_a_task`` goes red.
+* M10. ``task_vectors.run_job``: drop the ``cooling`` check.
+  ``test_r8_one_refusal_answers_for_the_whole_batch`` goes red.
 """
 
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments
@@ -504,6 +506,17 @@ def test_r8_the_reconcile_catches_a_task_that_no_hook_saw(w: Any) -> None:
     assert _rows(p)[tid][2] == _md5("Seeded with no job\n")
 
 
+@pytest.fixture
+def no_pause() -> Any:
+    """The end of the 15 minutes after a refusal: the table is empty again."""
+    from acb_llm import decide_policy
+
+    table = decide_policy.ISOLATED_UNTIL[decide_policy.JOBS_AREA]
+    table.clear()
+    yield table.clear
+    table.clear()
+
+
 def _console(monkeypatch: Any) -> SimpleNamespace:
     """The REAL embed door over a fake Router, so the status takes its real way."""
     from acb_auth import console_resolve
@@ -522,17 +535,21 @@ def _console(monkeypatch: Any) -> SimpleNamespace:
     return fake
 
 
-def test_r8_refusals_for_credits_never_park_a_task(w: Any, monkeypatch: Any) -> None:
+def test_r8_refusals_for_credits_never_park_a_task(
+    w: Any, monkeypatch: Any, no_pause: Any,
+) -> None:
     """Task 7289: 5 refusals, then a top-up. The daily pass makes the vector."""
     p = w.p
     fake = _console(monkeypatch)
     tid = _create(w, w.a, w.team_a, "Pump leaks", type_id=w.bug_a)
     _drain(p, p.org_a)
     for _day in range(4):
+        no_pause()
         _prune(p, p.org_a)
         _drain(p, p.org_a)
-    assert fake.calls == 5, "one call for each daily pass, and no tight loop"
+    assert fake.calls == 5, "one call for each daily pass"
     assert tid not in _rows(p)
+    no_pause()
     fake.status = 200
     _prune(p, p.org_a)
     _drain(p, p.org_a)
@@ -540,7 +557,27 @@ def test_r8_refusals_for_credits_never_park_a_task(w: Any, monkeypatch: Any) -> 
     assert row[3] == _vec_text(word_vector("Pump leaks\n")) and row[5] == 0
 
 
-def test_r8_three_other_refusals_still_park_the_task(w: Any, monkeypatch: Any) -> None:
+def test_r8_one_refusal_answers_for_the_whole_batch(
+    w: Any, monkeypatch: Any, no_pause: Any,
+) -> None:
+    """The daily pass can enqueue 500 tasks. An org with no credits sends one
+    call, and each task gets its vector after the top-up."""
+    p = w.p
+    fake = _console(monkeypatch)
+    tids = {_create(w, w.a, w.team_a, f"Pump {n} leaks", type_id=w.bug_a) for n in range(6)}
+    _drain(p, p.org_a)
+    assert fake.calls == 1 and not tids & set(_rows(p))
+    no_pause()
+    fake.status = 200
+    _prune(p, p.org_a)
+    _drain(p, p.org_a)
+    rows = _rows(p)
+    assert fake.calls == 7 and all(rows[t][3] and rows[t][5] == 0 for t in tids)
+
+
+def test_r8_three_other_refusals_still_park_the_task(
+    w: Any, monkeypatch: Any, no_pause: Any,
+) -> None:
     p = w.p
     fake = _console(monkeypatch)
     fake.status = 503
@@ -552,18 +589,27 @@ def test_r8_three_other_refusals_still_park_the_task(w: Any, monkeypatch: Any) -
     assert fake.calls == 3 and _rows(p)[tid][5] == 3
 
 
-def test_r8_a_refusal_for_credits_keeps_the_older_vector(w: Any, monkeypatch: Any) -> None:
+def test_r8_a_refusal_for_credits_clears_only_an_outdated_vector(
+    w: Any, monkeypatch: Any, no_pause: Any,
+) -> None:
+    """The search must not serve the old words of an edited task. A task with
+    the same text keeps its vector."""
     p = w.p
     fake = _console(monkeypatch)
     fake.status = 200
     tid = _create(w, w.a, w.team_a, "Pump leaks", type_id=w.bug_a)
     _drain(p, p.org_a)
-    before = _rows(p)[tid]
+    other = _create(w, w.a, w.team_a, "Belt slips", type_id=w.bug_a)
+    _drain(p, p.org_a)
+    before = _rows(p)
     fake.status = 402
     assert _call(p, w.a, "PATCH", f"/projects/tasks/{tid}",
                  {"title": "Valve sticks"}).status_code == 200
     _drain(p, p.org_a)
-    assert _rows(p)[tid] == before
+    row = _rows(p)[tid]
+    assert row[3] is None and row[5] == 0 and row[2] == before[tid][2]
+    assert _rows(p)[other] == before[other]
+    no_pause()
     fake.status = 200
     _prune(p, p.org_a)
     _drain(p, p.org_a)

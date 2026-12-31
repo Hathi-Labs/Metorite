@@ -42,9 +42,11 @@ embed, the job closes its session, calls the door inside
 on the md5 that the job read, so an edit during the call writes nothing, and
 the job of that edit writes its own vector. A failed vector counts one
 failure. After :data:`MAX_FAILURES` the task waits until its text changes. A
-refusal for credits (402) is no failure (task 7289): the job writes nothing,
-and the daily reconcile finds the task again. So the vector comes at most one
-day after a top-up.
+refusal for credits (402) is no failure (task 7289). The job only clears the
+vector of an older text, and the daily reconcile finds the task again. So the
+vector comes at most one day after a top-up. For 15 minutes after the refusal
+each job of the org makes no call (``acb_llm.decide_policy``, the area
+``jobs.``), so one refusal answers for a whole batch.
 
 **The payer.** The door needs a proven member (H-152). The job takes the
 task's ``created_by``, then each assignee, and binds the first one that is an
@@ -323,6 +325,16 @@ _FAILED_SQL = (
     "content_md5 = EXCLUDED.content_md5"
 )
 
+#: A task that waits for credits (task 7289): the vector of an older text goes
+#: away, so the search never serves the old words. No failure counts, and the
+#: md5 of the row stays, so the reconcile finds the task again.
+_OUTDATED_SQL = (
+    "UPDATE pm_task_vectors v SET embedding = NULL, embedded_at = NULL "
+    "FROM pm_tasks t WHERE t.id = v.task_id "
+    "AND v.task_id = CAST(:task_id AS uuid) AND v.organization_id = CAST(:o AS uuid) "
+    f"AND v.embedding IS NOT NULL AND v.content_md5 <> :md5 AND {_MD5} = :md5"
+)
+
 #: A task with no text or no payer: the row says "wait for an edit". It holds
 #: :data:`MAX_FAILURES` failures and no vector, so :func:`decide` and the
 #: reconcile skip it until the md5 changes. Without it, the reconcile would
@@ -466,9 +478,18 @@ async def _payer(org: str, candidates: Iterable[str]) -> tuple[str | None, bool]
     return None, failed
 
 
+async def _wait_for_credits(org: str, claim: queue.Claim, params: dict[str, Any]) -> None:
+    """Settle a job of an org with no credits. No model ran, so no failure
+    counts."""
+    await _settle(org, claim, _OUTDATED_SQL, params)
+    _log.info("task_vectors.job", task_id=params["task_id"], action="skipped",
+              reason="no_credits")
+
+
 async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None:
     """The detached handler of :data:`KIND` (see the module text)."""
     from acb_common._log import job_member_scope
+    from acb_llm import decide_policy
 
     task_id = _task_id(payload)
     if task_id is None:
@@ -509,6 +530,9 @@ async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None
                   reason="no_text" if not words else
                   ("identity_failed" if read_failed else "no_member"))
         return
+    if decide_policy.cooling(org, area=decide_policy.JOBS_AREA):
+        await _wait_for_credits(org, claim, params)
+        return
     refused: list[int] = []
     # No session is open here: the read above has closed, and the write
     # below opens its own.
@@ -520,9 +544,8 @@ async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None
         params["vec"] = vector_literal(list(vector))
         wrote = await _settle(org, claim, _VECTOR_SQL, params)
     elif 402 in refused:
-        # No credits. No failure counts, and an older row stays as it is.
-        await _settle(org, claim)
-        _log.info("task_vectors.job", task_id=task_id, action="skipped", reason="no_credits")
+        decide_policy.start_cooldown(org, area=decide_policy.JOBS_AREA)
+        await _wait_for_credits(org, claim, params)
         return
     else:
         wrote = await _settle(org, claim, _FAILED_SQL, params)

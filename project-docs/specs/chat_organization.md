@@ -206,7 +206,8 @@ paying org past its grace. The owner accepted the same for `tier-embed`
 (`work_plan.md` §6, row A2). A gate that skips an absorbed card changes the
 money gate, so only the owner can choose it.
 
-For that org, the pass gives up with `OutOfCredits`, as the built job does.
+For that org, the pass gives up with `OutOfCredits`. The built summary job
+differs since task 7289: it puts its earlier mark back.
 The mark and the dedupe key (`summary:<session_id>:<through>`) stay. So the
 seed does not try those rows again, and no retry storm starts. The chat gets
 no title, no topic and no digest until a new typed row comes, and the org has

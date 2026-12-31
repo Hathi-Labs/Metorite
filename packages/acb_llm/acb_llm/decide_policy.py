@@ -18,9 +18,9 @@ email, My Day or CRM call never pauses them. So the typed choices of a skill
 (area ``projects.``) read and write only their own table. Only a 402 starts
 the cool-down of an isolated area.
 
-``jobs.`` (:data:`JOBS_AREA`, task 7289) is the second. The weekly CRM digest
-and the chat summary read and start it: a 402 pauses these two jobs of the
-organization, and no feature of a person waits for it. A 403 of an email call
+``jobs.`` (:data:`JOBS_AREA`, task 7289) is the second. The weekly CRM digest,
+the chat summary and the task vector read and start it: a 402 pauses these
+three jobs of the organization, and no feature of a person waits for it. A 403 of an email call
 never stops them.
 
 The clock is a parameter. A caller that tests a window passes ``at``.

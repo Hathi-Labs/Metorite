@@ -50,7 +50,7 @@ feature as production does, and a 402 is the real ``RoutedRefusal``.
 - item 2: two seeds give one live job (the dedupe key), and a second tick
   and a retry make no second call;
 - item 3: a mark with no result gives up ``SummaryUncertain``, and so does
-  the claim that loses the mark. A 402 gives up ``OutOfCredits``, another
+  the claim that loses the mark. A 402 takes its mark back, another
   fault and a call over the limit give up ``SummaryFailed``, and the mark
   stays. With the Router off the seed enqueues nothing, and a job gives up
   ``RouterOff`` with no call;
@@ -1243,8 +1243,8 @@ async def test_3_a_402_takes_its_mark_back_and_a_top_up_makes_the_summary(job) -
     """Task 7289. No new message comes, and the summary comes after the top-up."""
     sid, newest = _job_chat(job, org=job.org_a)
     job.console.status = 402
-    assert await _tick(job, job.org_a) == Counter(failed=1)
-    _given_up(job, sid, "OutOfCredits")
+    assert await _tick(job, job.org_a) == Counter(done=1)
+    assert [r.state for r in _jobs(job, sid)] == ["done"], "not failed for good"
     assert len(job.console.calls) == 1
     assert _summary(job, sid) is None, "the chat reads as before the job"
     # Inside the 15 minutes the next pass sends nothing and sets no mark.
@@ -1271,7 +1271,7 @@ async def test_3_a_402_puts_the_earlier_mark_and_its_waterline_back(job) -> None
     _row_at(job, job.org_a, sid, "m10", "user", "Book the review with Priya.",
             day - timedelta(hours=1))
     job.console.status = 402
-    assert await _tick(job, job.org_a, day) == Counter(failed=1)
+    assert await _tick(job, job.org_a, day) == Counter(done=1)
     assert _summary(job, sid) == paid
     # The new typed row still buys its call after the top-up, with no new row.
     job.end_pause()
@@ -1288,7 +1288,7 @@ async def test_3_a_402_keeps_the_stored_summary(job) -> None:
     _row_at(job, job.org_a, sid, "m10", "user", "Book the review with Priya.",
             day - timedelta(hours=1))
     job.console.status = 402
-    assert await _tick(job, job.org_a, day) == Counter(failed=1)
+    assert await _tick(job, job.org_a, day) == Counter(done=1)
     assert _summary(job, sid) == before and before["through"] == first
 
 
@@ -1304,7 +1304,7 @@ async def test_3_a_forget_during_a_refused_call_wins(job) -> None:
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(console_resolve, "chat_completion_on_console", forget_then_refuse)
-        assert await _tick(job, job.org_a) == Counter(failed=1)
+        assert await _tick(job, job.org_a) == Counter(done=1)
     stored = _summary(job, sid)
     assert stored["through"] == newest and "mark" not in stored and "text" not in stored
 

@@ -42,10 +42,11 @@ with the id of a chat of another org finds no row.
    (``acb_common._log.job_member_scope``, app ``chat``), with
    ``feature="assistant.chat_summary"`` and with no reasoning
    (:data:`NO_THINKING`), for at most :data:`CALL_TIMEOUT_S` seconds. A
-   Router refusal for credits (402) gives up with ``OutOfCredits``. No model
-   ran, so the mark goes back to the earlier one (``assistant_summaries.unmark``,
-   task 7289), and a later seed tries again. The org then makes no summary call
-   for 15 minutes (``acb_llm.decide_policy``, the area ``jobs.``). Any other
+   Router refusal for credits (402) is ``done`` with the reason
+   ``no_credits``: no model ran, so nothing failed for good. The mark goes back
+   to the earlier one (``assistant_summaries.unmark``, task 7289), and a later
+   seed tries again while the chat is in its 7 days. The org then makes no
+   summary call for 15 minutes (``acb_llm.decide_policy``, the area ``jobs.``). Any other
    fault gives up with ``SummaryFailed``. Its mark stays, so the seed does
    not try these rows again.
 9. ``check_answer`` checks the answer. An answer that keeps nothing is
@@ -132,7 +133,6 @@ NO_THINKING: dict[str, str] = {"type": "disabled"}
 #: holds the text before the first colon only.
 ROUTER_OFF = "RouterOff: the Router is off, so no model call runs"
 UNCERTAIN = "SummaryUncertain: a mark with no result, so the model call possibly ran"
-NO_CREDITS = "OutOfCredits: the Router refused the call for credits (402)"
 FAILED = "SummaryFailed: the model call or the room check failed"
 BAD_PAYLOAD = "SummaryFailed: the payload is not {session_id, through}"
 
@@ -325,10 +325,13 @@ async def _marked(org: str, claim: queue.Claim, sid: str, through: str, chat: Jo
 async def _refused_for_credits(org: str, claim: queue.Claim, sid: str, through: str,
                                chat: JobChat, now: datetime) -> None:
     """The Router refused the call for credits, so no model ran. The earlier
-    mark comes back and the job gives up, in one session."""
+    mark comes back and the job is ``done``, in one session. It is not
+    ``failed``: ``jobs.failed`` tells a person, and a later seed tries again."""
+    _log.info("assistant.chat_summary_skipped", reason="no_credits")
     async with tenant_session(org) as db:
         await unmark(db, sid, through=through, at=now, earlier=chat.stored)
-        await queue.give_up(db, claim, NO_CREDITS, now=now)
+        if await queue.hold(db, claim):
+            await queue.complete(db, claim, now=now)
 
 
 async def _turned_off(db: Any, org: str, member: str) -> str | None:
