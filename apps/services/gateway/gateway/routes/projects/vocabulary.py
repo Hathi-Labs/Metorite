@@ -35,7 +35,6 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from gateway.routes.projects.core import (
     ORG_VOCABULARY_WRITE,
-    TypeModel,
     _tenant_session,
     governed_tasks_scope,
     is_org_wide,
@@ -46,7 +45,7 @@ from gateway.routes.projects.core import (
     require_same_tenant,
     resolve_visibility,
     router,
-    row_to_dict,
+    type_wire,
     vocabulary_reach,
 )
 from gateway.routes.projects.custom_fields import _definition_row
@@ -131,7 +130,9 @@ async def org_vocabulary(user: UserContext = Depends(get_current_user)) -> dict:
         types = (await db.execute(text(ORG_TYPES_SQL), params)).fetchall()
     out["tags"] = [_with_count(_tag_row(r), r.task_count, can_edit) for r in tags]
     out["fields"] = [_with_count(_definition_row(r), r.task_count, can_edit) for r in fields]
-    out["types"] = [_with_count(row_to_dict(r, TypeModel), r.task_count, can_edit) for r in types]
+    out["types"] = [
+        _with_count(type_wire(r, vis.organization_id), r.task_count, can_edit) for r in types
+    ]
     return out
 
 

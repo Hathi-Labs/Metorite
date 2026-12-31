@@ -73,10 +73,11 @@ export const STEP_COPY: Readonly<Record<string, StepCopy>> = {
     href: "/settings/organization",
     icon: "UserPlus",
   },
+  // Open only while the company has no project, so the row is always a space (task 7399).
   first_project: {
-    title: "Start your first project",
-    why: "A project holds the tasks of one piece of work.",
-    act: "New project",
+    title: "Make your first space",
+    why: "A space holds the projects of one team.",
+    act: "New space",
     href: "/projects?do=new-project",
     icon: "FolderPlus",
   },

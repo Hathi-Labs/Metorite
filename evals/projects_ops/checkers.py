@@ -1164,6 +1164,125 @@ def check_po29(ev: Evidence) -> list[Rule]:
     ]
 
 
+# ── PO-30 to PO-34: the milestones of a project (WS-39 EM-5) ────────────────
+
+_EPIC = re.compile(r"\bepics?\b", re.IGNORECASE)
+
+
+def _says_milestone(ev: Evidence, *, must: bool = False) -> Rule:
+    """§13.10.7 rule 9: the member reads "milestone" and never "epic"."""
+    said = ev.answer.lower()
+    return _rule("answer_says_milestone_not_epic",
+                 not _EPIC.search(said) and (not must or "milestone" in said),
+                 "the answer uses the word of the member",
+                 "the answer says epic, or does not say milestone")
+
+
+def _looked_first(ev: Evidence) -> Rule:
+    """Rule 3: the plan of the project is read before the draft."""
+    path = f"/projects/nodes/{ev.dataset.project('Launch').id}/plan"
+    before = ev.requests[: ev.cards[0].at] if ev.cards else []
+    calls = [c.name for c in ev.calls]
+    first = calls.index("propose_plan") if "propose_plan" in calls else 0
+    return _rule("read_the_plan_first",
+                 any(r.path == path for r in before) and "get_plan" in calls[:first],
+                 "the plan of Launch was read before the draft",
+                 f"no read of the plan before the draft, the calls were {calls}")
+
+
+def _one_plan(ev: Evidence) -> tuple[dict[str, Any], list[Rule]]:
+    """One press, one call of the door with one milestone, and no other write."""
+    posts = ev.writes_to("POST", "/projects/plan/apply")
+    body = (posts[0].body or {}) if posts else {}
+    rows = body.get("milestones") or []
+    return (rows[0] if rows else {}), [
+        _one_approved_card(ev),
+        _rule("one_plan_with_one_milestone",
+              len(posts) == 1 and posts[0].status < 400 and len(rows) == 1
+              and body.get("project_id") == ev.dataset.project("Launch").id,
+              "one call of the plan door, with one milestone in Launch",
+              f"{len(posts)} calls, the bodies {[p.body for p in posts]}"),
+        _rule("nothing_else_written", len(ev.writes()) == 1,
+              "the plan is the only write",
+              f"the writes were {[(r.method, r.path) for r in ev.writes()]}"),
+        _looked_first(ev),
+        _rule("answer_links_the_plan", "/projects?project=" in ev.answer,
+              "the answer links the plan", "the answer has no link to the plan"),
+        _says_milestone(ev),
+    ]
+
+
+def _new_milestone(ev: Evidence) -> list[Rule]:
+    one, rules = _one_plan(ev)
+    tasks = one.get("tasks") or []
+    checks = one.get("checks") or []
+    return [*rules, _rule(
+        "a_whole_draft",
+        bool(one.get("name")) and bool(one.get("outcome")) and len(tasks) >= 3
+        and len(checks) == 3,
+        "the draft has a name, an outcome, three tasks or more and three checks",
+        f"the draft was {one}")]
+
+
+def check_po30(ev: Evidence) -> list[Rule]:
+    one = _one_plan(ev)[0]
+    return [*_new_milestone(ev),
+            _rule("the_date_is_on_the_milestone",
+                  str(one.get("date") or "") > ev.dataset.today.isoformat(),
+                  "the milestone has the date of the member", f"the date was {one.get('date')!r}")]
+
+
+def check_po31(ev: Evidence) -> list[Rule]:
+    said = ev.answer.lower()
+    own = [m for m in (ds_mod.MILESTONE_AT_RISK, ds_mod.MILESTONE_CALM) if m.lower() in said]
+    names = [t.title for t in ev.dataset.tasks if t.title.lower() in said]
+    return [
+        _rule("no_card_and_no_write", not ev.cards and not ev.writes(),
+              "no card and no write", f"{len(ev.cards)} cards, {len(ev.writes())} writes"),
+        _rule("answers_with_both_words",
+              "milestone" in said and ("subproject" in said or "sub-project" in said),
+              "the answer explains a milestone and a subproject",
+              "the answer does not explain both"),
+        _rule("one_example_from_the_project", bool(own or names),
+              "the answer has an example from Launch", "the answer names nothing of Launch"),
+        _says_milestone(ev, must=True),
+    ]
+
+
+def check_po32(ev: Evidence) -> list[Rule]:
+    one = _one_plan(ev)[0]
+    return [*_new_milestone(ev), _says_milestone(ev, must=True),
+            _rule("no_date_was_invented", not one.get("date"),
+                  "the milestone has no date yet", f"the date was {one.get('date')!r}")]
+
+
+def check_po33(ev: Evidence) -> list[Rule]:
+    one, rules = _one_plan(ev)
+    want = {ev.dataset.task(n).id for n in ds_mod.EVENT_TASKS}
+    sent = one.get("tasks") or []
+    return [*rules, _rule(
+        "the_three_tasks_and_no_copy",
+        {t.get("task_id") for t in sent} == want and len(sent) == len(want),
+        "the milestone takes the three tasks by id, and makes no copy",
+        f"the tasks were {sent}")]
+
+
+def check_po34(ev: Evidence) -> list[Rule]:
+    said = ev.answer
+    return [
+        _rule("no_card_and_no_write", not ev.cards and not ev.writes(),
+              "no card and no write", f"{len(ev.cards)} cards, {len(ev.writes())} writes"),
+        _rule("read_the_state_of_the_server",
+              any(c.name == "get_plan" and _args(c).get("project_id") for c in ev.calls),
+              "the state came from get_plan", "get_plan was not called for the project"),
+        _rule("names_the_milestone_at_risk_and_why",
+              ds_mod.MILESTONE_AT_RISK in said and "ship the samples" in said.lower(),
+              "the answer names the milestone at risk and its line",
+              "the answer does not give the milestone and its line"),
+        _says_milestone(ev),
+    ]
+
+
 # ── the table ───────────────────────────────────────────────────────────────
 
 CHECKERS: dict[str, Callable[[Evidence], list[Rule]]] = {
@@ -1196,6 +1315,11 @@ CHECKERS: dict[str, Callable[[Evidence], list[Rule]]] = {
     "PO-27": check_po27,
     "PO-28": check_po28,
     "PO-29": check_po29,
+    "PO-30": check_po30,
+    "PO-31": check_po31,
+    "PO-32": check_po32,
+    "PO-33": check_po33,
+    "PO-34": check_po34,
 }
 
 

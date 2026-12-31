@@ -120,7 +120,7 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await expect(rows).toHaveCount(3);
     await expect(rows.nth(0)).toContainText("Connect your email");
     await expect(rows.nth(1)).toContainText("Invite your team");
-    await expect(rows.nth(2)).toContainText("Start your first project");
+    await expect(rows.nth(2)).toContainText("Make your first space");
     await expect(page.getByTestId("get-started-done-ask_assistant")).toBeVisible();
     // The invite act is a button that opens the form in the card (OB-1c). It is no link.
     await expect(page.getByTestId("get-started-act-invite_team")).toHaveAttribute("aria-expanded", "false");
@@ -324,7 +324,7 @@ test.describe("The My Day Get started card (OB-1b)", () => {
     await card(page).getByRole("button", { name: "More for Invite your team" }).click();
     await page.getByRole("menuitem", { name: "Skip" }).click();
     await expect(page.getByTestId("get-started-act-first_project")).toBeFocused();
-    await card(page).getByRole("button", { name: "More for Start your first project" }).click();
+    await card(page).getByRole("button", { name: "More for Make your first space" }).click();
     await page.getByRole("menuitem", { name: "Skip" }).click();
     // No open row is left, so the card says "You're set up", and focus goes to its Close button.
     await expect(page.getByTestId("get-started-set-up-close")).toBeFocused();
