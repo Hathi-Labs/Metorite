@@ -9,7 +9,7 @@ Rung 5 is ACTIVE by the owner's words of 2026-12-10: "make CRM fully featured".
 Rung 11 (places and the map, §18) is ACTIVE by the owner's words of 2026-12-12
 (task 6236). Slice 11f-1 is built, dark, on 2026-12-21.
 
-Slice 10g-1, the store and the routes of a quote, is built, dark, on 2026-12-30 (task 7089). Slice 10g-2, the quotes on the deal, is built, dark, on 2026-12-30 (task 7295).
+Slice 10g-1, the store and the routes of a quote, is built, dark, on 2026-12-30 (task 7089). Slice 10g-2, the quotes on the deal, is built, dark, on 2026-12-30 (task 7295). Slice 10g-3, the quote as a PDF marked DRAFT, is built, dark, on 2026-12-30 (task 7296).
 Slice 10g-4, the quotes in the chat, is built, dark, on 2026-12-31 (task 7297).
 
 This spec is the **single owner** of the rungs of the full CRM. Metorite holds
@@ -1124,7 +1124,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10e. WhatsApp on the record | HIGH, R8 | `CRM_RECORD_WHATSAPP_ORGS` | Whose chats, with a safe default |
 | 10f-1. Prices on products (CRX-3a), no cost. **Built, dark** | HIGH, R8 (money), no migration | `CRM_PRICES_ORGS` | Where the prices are, with a safe default |
 | 10f-2. The cost that named people read | HIGH, R8 (money) | `CRM_PRICES_ORGS` | No. It waits for C8b |
-| 10g. A quote, as a draft (CRX-3b), slices 10g-1 to 10g-6. **10g-1, 10g-2 and 10g-4 built, dark** | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The flip, and the questions of 10g |
+| 10g. A quote, as a draft (CRX-3b), slices 10g-1 to 10g-6. **10g-1 to 10g-4 built, dark** | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The flip, and the questions of 10g |
 | 10h. Send a quote, and "I accept" | HIGH | not named yet | **Yes.** Mail to a customer, a public page |
 | 10i. Campaigns (CRM-M8) and scopes (CRM-M6) | HIGH | owned by `crm_conversational.md` | Scopes: the word of each org |
 | 10j. Quote templates and optional lines (task 7200) | HIGH, migration, R8 | `CRM_QUOTES_ORGS` | No |
@@ -1215,19 +1215,18 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 |---|---|---|---|---|
 | 10g-1 | 7089 | The store, the routes and the money rule. No screen | HIGH, migration, R8 | ◐ built 2026-12-30 on branch `crm-quotes-631522fc`, dark |
 | 10g-2 | 7295 | Quotes on the deal screen. The screen makes a new `idem_key` for each press of "Make a quote", because the same key with another body gives the old quote (200) | HIGH, R8 | ◐ built 2026-12-30 on branch `crm-quote-screen-fff5af5d`, dark |
-| 10g-3 | 7296 | The PDF marked DRAFT. It needs OI-6a. It adds `issued_at`, so a printed version never gives its number again (see below) | HIGH, R8 | 🔴 |
+| 10g-3 | 7296 | The PDF marked DRAFT. It needs OI-6a. It adds `issued_at`, so a printed version never gives its number again (see below) | HIGH, migration, R8 | ◐ built 2026-12-30 on branch `crm-quote-pdf-2e912050`, dark |
 | 10g-4 | 7297 | The chat makes and reads a quote | HIGH, R8 | ◐ built 2026-12-31 on branch `crm-quote-chat-405f6f1f`, dark |
 | 10g-5 | 7298 | The next version, a duplicate, and a changed price that asks. A change of an issued version makes the next version | HIGH, R8 | 🔴 |
 | 10g-6 | 7299 | The tax sums. Blocked by OI-6b (task 7251). It needs its own audit | HIGH, R8 | 🔴 |
 
 #### The number of a printed or sent version
-A printed or sent version never gives its number again. Today, a new quote takes the highest version of the deal and adds 1. So a deleted newest quote gives its number again. That is safe now, because 10g-1 prints nothing.
-- **10g-3** adds the nullable column `crm_quotes.issued_at` with its own migration. The route that gives the PDF sets it, with the row of the quote locked, and before it gives the first byte. After that, `DELETE /crm/quotes/{id}` is 409 `quote_issued`. The row stays, so its number stays taken.
-- **10g-5** makes a save of an issued version 409 `quote_issued`. The member makes the next version, and the old one stays as it was.
+A printed or sent version never gives its number again. A new quote takes the highest version of the deal and adds 1. So a deleted newest draft gives its number again. That is safe, because nobody printed it.
+- **10g-3** adds the nullable column `crm_quotes.issued_at` (migration 916). The route that gives the PDF sets it after the layout, with the row of the quote locked, and before it gives the first byte. After that, a save and a delete are 409 `quote_issued`. The row stays, so its number stays taken.
+- **10g-5** makes the next version from an issued one. The old one stays as it was.
 - **10h** sets `issued_at` before the mail goes out.
 - **Fence:** each of these slices adds its case to `test_crm_quotes_r8.py`: print or send, delete, then a new quote.
 - A deal that goes for good takes its issued quotes too. No later quote can have that deal.
-- 10g-1 has no such column, because no code of 10g-1 can set it.
 
 #### The money contract of a quote
 - Money is a whole number of minor units. A quantity has up to three decimals. No float is in the code. The API sends each amount as a decimal text.
@@ -1259,7 +1258,7 @@ A printed or sent version never gives its number again. Today, a new quote takes
 - **A removed line has an Undo. A delete of a quote asks first,** because no route brings the quote back.
 - **The way out.** `lib/quoteGuard.ts` asks once before a move away from the deal. `useLeaveGuard` asks for a link and a reload, and `onAccountAsk` asks before a change of account. An act that fails calls `stayInAccount`, and the form asks again. After the account changed, no quote of that page can be made, saved or deleted (`accountHasLeft`).
 - **⚠️ The limit of the guard.** The Back button of the browser asks nothing, as on each form with `useLeaveGuard`. A command of the command bar that opens another app asks nothing too. Both drop the unsaved lines. When a member loses the right to the CRM during an edit, the page closes and the typed lines go. That rule of the page is older than this form.
-- **A low window.** At a height of 580 px or less (`short:` in `globals.css`), the stage row, the tabs, the form and the save bar share one scroller. While the box of a 409 shows, that limit is 840 px. Both limits come from measurements with each CRM flag on, at widths from 390 to 1440 px. Above them, three whole fields stay in view. A window about 844 px wide and 585 to 620 px high shows two.
+- **A low window.** At a height of 600 px or less (`short:` in `globals.css`), the stage row, the tabs, the form and the save bar share one scroller. While the box of a 409 shows, that limit is 840 px. 10g-3 raised the first limit by 20 px, the height of the line under "Download". Both limits come from measurements with each CRM flag on, at widths from 390 to 1440 px. Above them, three whole fields stay in view. A window about 844 px wide and 605 to 640 px high shows two.
 - **Room for the form.** At a height of 740 px or less, an open quote hides the last touch and the tags of the deal. They come back with "All quotes".
 - **⚠️ A late answer moves nothing under a member who types.** `lib/quotePlace.ts` holds the one rule. An answer moves the focus or the view only while the focus waits on Save, on its mark, or on nothing. In each other case the refused field keeps its mark, and the save bar says the reason. "Show the problem" goes to the field. When the save bar is off the screen, a toast says the reason and has the same button.
 - **A quote opens only for a member who still waits for it.** "Make a quote" and a press on a row keep the list until the answer comes. The quote does not open when the member works in another control, has an open edit on the card, or went to another tab or deal. On the same deal, the list then says "Quote 2 is ready.", with "Open it", and a new quote has the mark "New". With an open edit, the words also say to save or cancel it first.
@@ -1271,6 +1270,31 @@ A printed or sent version never gives its number again. Today, a new quote takes
 - **The product search reads the SKU only,** as the catalog does, and the box says so.
 - **The chat.** 10g-4 built the list and the new quote. A change and a delete of a quote have no chat tool.
 - **Fences:** `lib/quotes.test.ts` (no arithmetic on a sum), `lib/quoteStore.test.ts`, `lib/quoteGuard.test.ts`, `components/recordQuotes.live.test.tsx` (the rule of a late answer too) and `test_crm_quotes_r8.py`.
+
+#### 10g-3, as built
+**The interaction.** A member opens a priced, saved quote on a deal and presses "Download". The member gets an A4 PDF marked DRAFT. The quote then shows as text, with the day of the download.
+- **Where.** `POST /crm/quotes/{id}/pdf` in `quotes.py`. `quote_document.py` makes the layout from the stored quote and the company details. The format `quote` of `gateway/pdf_render.py` draws it in the child process. The renderer computes no money: each amount is a text of `quote_money.py`. The format `record` draws as before.
+- **The page.** The logo, the company, the two addresses, the dates, the lines, the subtotal, the terms, the bank details and the page number. Each page has the DRAFT mark. Each page with lines has the head of the table. An amount has the comma groups of the screen, in each currency. The tax line says "Tax as applicable", with no sum. No code reads the tax rate of a product.
+- **A member freezes only what they saw.** The request names the `updated_at` that the page shows. When the quote changed since then, the answer is 409 `quote_changed`. No file goes out and nothing is frozen. The screen offers "Load the new version".
+- **One order.** The route reads the quote and lays the page out, with no lock and no connection. Then it locks the deal and the quote, and compares `updated_at` again. Only this last step waits for a lock, so a long write in one CRM holds no slot of the renderer. It sets `issued_at`, commits, and then sends the first byte.
+- **A write during the layout.** A save gives 409 `quote_changed`, and a delete or the bin gives 404. The page is dropped. When another download issued the same content meanwhile, the page goes out. A failure sets nothing. A download of an issued quote writes nothing.
+- **A downloaded quote does not change.** A save and a delete are 409 `quote_issued`, also when they waited for the last step of the download. The screen shows the quote as text. The list says "Downloaded" and offers no Delete.
+- **The two caps.** A deal has at most 50 quotes that nobody downloaded, and at most 200 quotes.
+- **The refusals.** 409 `quote_needs_price`, `quote_empty`, `company_details_missing` (no legal name) and `company_details_off`. 503 `company_details_unread` for a fault of the read. 422 `logo_type` for a GIF or a WebP logo. A fault of the renderer has its own status and the code `pdf_failed`. No answer and no log line holds a bank detail.
+- **The letters.** The page draws Devanagari, Tamil and Arabic through the shaper of MuPDF, so the letters join. All text of a member is escaped. The page has no link, and its one image is the logo of the organization.
+- **The screen.** With unsaved changes, "Download" asks for a save and sends nothing. The form is off while the page is made. A lost answer reads the quote again, because the download can have landed. After a lost save, the read also says if that save landed.
+- **The ZIP export** reads all its files in one snapshot, and `quotes.csv` has the column `issued_at`.
+- **⚠️ Limits.**
+  - A second download prints the same lines. When the company details or the logo changed after the first one, the head and the terms change too.
+  - Bold text in the three scripts is not bold. A copy of that text out of the PDF can give other characters, but the page looks right.
+  - A quote of more than 300 pages is 413.
+  - When the read of the logo fails, the page has no logo, and the version is still frozen. The next download has the logo.
+  - A quote with many scripts used about 490 MB more memory in one measured case, for some seconds.
+  - The SKU and the signatory are not on the page.
+- **Fences:** `test_crm_quote_pdf_r8.py` (R8), `test_crm_quote_document.py`, `test_crm_quotes_r8.py`, `test_pdf_render.py`, `lib/quoteStore.test.ts` and `components/recordQuotes.live.test.tsx`.
+
+**Verify with** the scratch databases up (`scripts/dev_db.sh`). A skip is not a pass.
+`uv run pytest tests/unit/test_crm_quotes_r8.py tests/unit/test_crm_quote_pdf_r8.py tests/unit/test_crm_quote_document.py tests/unit/test_pdf_render.py tests/unit/test_crm_quote_money.py tests/unit/test_crm_recycle_r8.py tests/unit/test_crm_reset_r8.py tests/unit/test_org_purge_tenant.py tests/unit/test_tenant_coverage.py`
 
 #### 10g-4, as built
 - **The pack.** `crm-quotes` holds `crm_deal_quotes`, a read, and `crm_make_quote`, which shows one card. It follows `crm-records`. The run has it only for an org that `flags.quotes_allowed` lets in. A Mirror org and a held chat get no make tool.
@@ -1300,7 +1324,7 @@ Each default is in the code, or in the plan of its slice. Question 4 blocks the 
 4. **Which organizations get the flag?** D280 says all. D287 says one owner of the quotes for each company, and ODO-3 is not built. Default: named organizations only, and none that still quotes in Odoo.
 5. **A Mirror organization.** Default: no quotes (409 `mirror_mode_quote`). This narrows D280.
 6. **The bank details on a draft.** Each CRM member can then download them. Default: print them, as OI-6a plans.
-7. **A contact who asks to be erased.** The name and the address of the buyer stay on a quote after the contact is erased. Default: they stay, as on a printed quote. The delete of the quote or of the deal removes them.
+7. **A contact who asks to be erased.** The name and the address of the buyer stay on a quote after the contact is erased. Default: they stay, as on a printed quote. The delete of a draft quote or of the deal removes them. A downloaded quote has no delete, so only the end of its deal removes them.
 
 ### 10h. Send a quote, and "I accept". Task 7090. HIGH. **OWNER**
 - It sends mail to a customer and opens a public page. Both stay with the owner (CLAUDE.md §3a rule 3).
