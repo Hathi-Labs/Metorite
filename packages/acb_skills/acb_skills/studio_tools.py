@@ -7150,7 +7150,7 @@ async def studio_record_list(
         pid, name, filter=filter, sort=sort, offset=offset, limit=limit, history_of=history_of,
         next=next, runs_of=runs_of, after_run=after_run, measures=measures, group_by=group_by,
         open_record=open_record)
-    return {**out, **ruled} if out.get("ok") else out
+    return _with_rules(out, ruled) if out.get("ok") else out
 
 
 #: Task 6645. The most characters of the rules of an app: the cap of a skill in a chat
@@ -7180,7 +7180,7 @@ async def _app_rules(pid: str, name: str, rules_read: bool) -> tuple[dict[str, A
 
     ⚠️ The model says *rules_read*, so this is no access rule. The member can open each of these
     records. A value that must reach no model takes a ``sensitivity`` (SHARE-2)."""
-    from acb_common.studio_manifest import skill_reads
+    from acb_common.studio_manifest import skill_reads, skill_rules
 
     from acb_skills.hidden_text import strip_hidden
     from acb_skills.untrusted import UntrustedFrame
@@ -7192,9 +7192,7 @@ async def _app_rules(pid: str, name: str, rules_read: bool) -> tuple[dict[str, A
     if not package.ok:
         return _record_read_fail(package), {}
     manifest = _package_of(package).get("manifest")
-    skill = manifest.get("skill") if isinstance(manifest, dict) else None
-    raw = skill.get("instructions") if isinstance(skill, dict) else None
-    text = strip_hidden(raw).strip() if isinstance(raw, str) else ""
+    text = strip_hidden(skill_rules(manifest)).strip()
     if not text:
         return None, {}
     keys = {"app_rules": UntrustedFrame.new().wrap(
@@ -7203,7 +7201,41 @@ async def _app_rules(pid: str, name: str, rules_read: bool) -> tuple[dict[str, A
     used = skill_reads(manifest)
     if used is None or name in used or rules_read:
         return None, keys
-    return _refusal(_RULES_FIRST, **keys), {}
+    return _refusal(_RULES_FIRST, rules_first=True, **keys), {}
+
+
+#: Task 6984. The keys of an answer that hold no value of a record. They come before the
+#: rules, and each other key comes after them. ``ruled_steps.step_text`` ends the details of
+#: the step after the rules, so a key that is not here never shows there.
+_NO_VALUE_KEYS = ("ok", "errors", "diff", "saved", "status", "request_id", "package_id",
+                  "object", "record_id", "file_id", "size_bytes")
+_RULES_UNREAD_NOTE = (
+    "The approved change is saved. The rules of this app could not be read, so this answer leaves "
+    "the record out. Say that it is saved, and that the member can read it in the app.")
+
+
+def _with_rules(out: dict[str, Any], ruled: dict[str, Any]) -> dict[str, Any]:
+    """The good answer *out* with the keys *ruled* of :func:`_app_rules`, before each value."""
+    if not ruled:
+        return out
+    first = {k: out[k] for k in _NO_VALUE_KEYS if k in out}
+    return {**first, **ruled, **{k: v for k, v in out.items() if k not in first}}
+
+
+async def _saved_with_rules(out: dict[str, Any], pid: str, name: str) -> dict[str, Any]:
+    """Task 6984. *out*, the answer of a write, with the rules of the app ``pid``, as a read
+    gives them. A delete, a refusal and an org off ``STUDIO_APP_INDEX_ORGS`` stay as they are.
+
+    The write is saved already, so rules that cannot be read never turn it into a failure.
+    The answer then leaves the values out."""
+    values = [k for k in ("record", "file_name") if k in out]
+    if not values or out.get("saved") is not True or not _app_index():
+        return out
+    stop, ruled = await _app_rules(pid, name, True)
+    if stop is None:
+        return _with_rules(out, ruled)
+    kept = {k: v for k, v in out.items() if k not in values and k != "note"}
+    return {**kept, "note": _RULES_UNREAD_NOTE}
 
 
 async def _read_records(pid: str, name: str, *, filter: Any, sort: Any, offset: int, limit: int,
@@ -8255,7 +8287,8 @@ async def _resend_by_request(verb: str, rid: str, package_id: Any,
             return _not_saved(said, sent, _detail_code(sent)[0])
     except _Refused as exc:
         return _not_saved(str(exc))
-    return _resent(sent, verb, rid) if pdf is None else _rendered(sent, subject, pdf, rid)
+    out = _resent(sent, verb, rid) if pdf is None else _rendered(sent, subject, pdf, rid)
+    return await _saved_with_rules(out, subject, name or "")
 
 
 def _named_problem(named: dict[str, Any] | None, action: str, verb: str,
@@ -8377,7 +8410,8 @@ async def _record_write(verb: str, package_id: Any, object: Any, request_id: Any
             return _not_saved(said, reply, _detail_code(reply)[0])
     except _Refused as exc:
         return _not_saved(str(exc))
-    return _asked(reply) if rid is None else _resent(reply, verb, rid)
+    out = _asked(reply) if rid is None else _resent(reply, verb, rid)
+    return await _saved_with_rules(out, pid, name)
 
 
 @annotate(read_only=False, idempotent=False, open_world=False)

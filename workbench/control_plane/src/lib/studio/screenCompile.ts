@@ -27,6 +27,7 @@
  */
 import type { BuildFailure, Message, Plugin, PluginBuild } from "esbuild";
 
+import { filesBytes } from "./filesSize";
 import { STUDIO_LIMITS } from "./limits";
 import { SCREEN_ERRORS, SOURCE_FACT_ERRORS, type ScreenErrorCode } from "./screenErrors";
 
@@ -289,23 +290,15 @@ export function problemLine(p: CompileProblem): string {
 
 const PATH_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\.(?:tsx|ts|jsx|js)$/;
 
-/** The UTF-8 bytes of the source of a screen: each path and each file. */
-export function sourceBytes(files: ScreenFiles): number {
-  const enc = new TextEncoder();
-  let n = 0;
-  for (const [p, src] of Object.entries(files)) n += enc.encode(p).length + enc.encode(src).length;
-  return n;
-}
-
 /**
  * A refusal of the source before any compile, or null. Over 5 MiB or over 2,000
- * files is `limit_exceeded`. A path that is not relative and posix, or a map with
+ * files is `limit_exceeded`, counted as the server counts (`filesBytes`). A path that is not relative and posix, or a map with
  * no entry file, is `compile_failed` with the file.
  */
 export function sourceRefusal(files: ScreenFiles, entry: string = SCREEN_ENTRY): ScreenCodeError | null {
   const paths = Object.keys(files);
   const lim = STUDIO_LIMITS.browser;
-  if (paths.length > lim.source_files || sourceBytes(files) > lim.source_bytes) return codeError("limit_exceeded");
+  if (paths.length > lim.source_files || filesBytes(files) > lim.source_bytes) return codeError("limit_exceeded");
   for (const p of paths) {
     if (!PATH_RE.test(p) || p.split("/").some((seg) => seg === "." || seg === "..")) {
       return codeError("compile_failed", [{ file: p, line: 1, column: 1, text: "A file of a screen has a relative path that ends in .tsx, .ts, .jsx or .js." }]);

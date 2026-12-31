@@ -215,6 +215,9 @@ SENTENCES = {
     "mail": am._NOT_MAIL,
     "mail parts": am._TOO_COMPLEX,
     "size": at.too_large_sentence(),
+    "chat size": at.chat_too_large_sentence(),
+    "chat large scan": tools._LARGE_NO_TEXT,
+    "chat hand on": tools._HAND_ON_TOO_LARGE,
     "wrong content": at._wrong_content(".pdf"),
     **{f"{f.__name__} {fmt}": f(fmt) for fmt in (at._WORD, at._EXCEL)
        for f in (at._not_readable, at._not_utf8, at._too_complex, at._too_large)},

@@ -86,7 +86,7 @@ import unicodedata
 from collections.abc import Iterator, Mapping
 from typing import Any
 
-__all__ = ["body_hidden_problem", "find_hidden", "hidden_problem", "strip_hidden"]
+__all__ = ["body_hidden_problem", "find_hidden", "first_hidden", "hidden_problem", "strip_hidden"]
 
 #: A new line, a tab and a carriage return. Never hidden.
 _LEGAL_CONTROLS = frozenset((chr(0x0A), chr(0x09), chr(0x0D)))
@@ -229,6 +229,11 @@ def find_hidden(text: str, *, strict: bool = False) -> list[tuple[int, str]]:
     return list(_hits(text, strict))
 
 
+def first_hidden(text: str, *, strict: bool = False) -> tuple[int, str] | None:
+    """The first item of :func:`find_hidden`, or None. It reads no further."""
+    return next(_hits(text, strict), None) if isinstance(text, str) else None
+
+
 def strip_hidden(text: str) -> str:
     """*text* with each character that :func:`find_hidden` finds removed, and
     nothing else. A legal joiner or selector stays. The result holds no hidden
@@ -252,7 +257,7 @@ def hidden_problem(value: object, path: str, *, strict: bool = False) -> str | N
     is the mode of code files (see the module text)."""
     if not isinstance(value, str):
         return None
-    hit = next(_hits(value, strict), None)
+    hit = first_hidden(value, strict=strict)
     if hit is None:
         return None
     at, ch = hit

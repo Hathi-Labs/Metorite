@@ -60,6 +60,7 @@ import asyncio
 
 from acb_common import get_logger
 from fastapi import HTTPException
+from gateway.db import acting_as
 from gateway.routes.workflows import park
 from gateway.routes.workflows.channel_post import after_send_window
 from gateway.routes.workflows.core import _tenant_session
@@ -159,7 +160,7 @@ async def _offer(
     from gateway.team_channels import post_levels, posts
     from gateway.team_channels.store import resolve_channel
 
-    async with _tenant_session(org) as db:
+    async with acting_as(park.asker(workflow_id)), _tenant_session(org) as db:
         streak = posts.approved_streak(await posts.recent_posts(db, workflow_id, node_id))
         if streak is None or streak.digest != digest:
             return None

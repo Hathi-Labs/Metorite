@@ -66,7 +66,7 @@ from typing import Any
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common import get_logger
 from fastapi import Depends, HTTPException
-from gateway.db import bind_tenant, release_tenant, tenant_session
+from gateway.db import acting_as, bind_tenant, release_tenant, tenant_session
 from gateway.routes.integrations import MANAGE_PERMISSION
 from gateway.routes.whatsapp import org_events
 from gateway.routes.whatsapp.core import _tenant_session, router
@@ -880,14 +880,8 @@ async def _apply_rules(db: Any, org: str, row: Any) -> Reply | FlowStart | None:
 
 async def handle_row(org: str, row: Any) -> Reply | FlowStart | None:
     """One ledger row in ONE short transaction of the bound org."""
-    from gateway.routes.projects.core import ACTOR_VIA
-
-    async with tenant_session(org) as db:
-        token = ACTOR_VIA.set(VIA)
-        try:
-            return await _apply_rules(db, org, row)
-        finally:
-            ACTOR_VIA.reset(token)
+    async with acting_as(ACTOR, via=VIA), tenant_session(org) as db:
+        return await _apply_rules(db, org, row)
 
 
 async def _note_failure(org: str, row: Any, exc: BaseException) -> None:
@@ -1003,15 +997,11 @@ async def _fallback(flow: FlowStart) -> str | None:
     A delete of the hand-over task can deadlock with it. Postgres then rolled
     the transaction back, so one second try repeats no write. The poison-row
     rule does not cover this row, because it is ``running``."""
-    from gateway.routes.projects.core import ACTOR_VIA, is_transient
+    from gateway.routes.projects.core import is_transient
 
     async def once() -> str | None:
-        async with tenant_session(flow.organization_id) as db:
-            token = ACTOR_VIA.set(VIA)
-            try:
-                return await _apply_fallback(db, flow)
-            finally:
-                ACTOR_VIA.reset(token)
+        async with acting_as(ACTOR, via=VIA), tenant_session(flow.organization_id) as db:
+            return await _apply_fallback(db, flow)
 
     try:
         return await once()

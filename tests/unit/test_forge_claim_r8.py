@@ -462,3 +462,52 @@ class TestTheClaimWithAStartOrder:
         assert other.json()["detail"]["error"] == "task_held"
         assert unknown.status_code == 200, unknown.text
         assert unknown.json()["agent_run_id"] == run
+
+
+# ── FORGE-4c-3: the Cancel of a start ──────────────────────────────────────
+
+
+@_DB_GATE
+async def test_cancel_ends_a_free_start_and_never_one_that_an_agent_holds(f) -> None:
+    """A claim adopts the run of a member, and the status stays ``created`` until
+    the first act of the agent. Mutation: test the status only."""
+    cancel = {"expected_status": "created"}
+    async with _session(f.p) as call:
+        for claimed in (False, True):
+            task = _task(f)
+            got = await call(f.alice, "POST", f"/projects/tasks/{task}/agent-runs",
+                             {"connection_id": f.work, "body": "Fix it."})
+            assert got.status_code == 201, got.text
+            run = got.json()["run"]["id"]
+            path = f"/projects/agent-runs/{run}"
+            read = await call(f.alice, "GET", path)
+            assert read.json()["run"]["may_end"] is True
+            assert read.json()["run"]["agent_has_it"] is False
+            if claimed:
+                worker = _worker(f)
+                assert (await _claim(call, worker, task)).status_code == 200
+                assert not {"may_end", "agent_has_it"} & set((await call(worker, "GET", path)).json()["run"])
+                # Task 7383: the card says so, and it shows no Cancel.
+                assert (await call(f.alice, "GET", path)).json()["run"]["agent_has_it"] is True
+                held = _run(f, run)
+                assert held.status == "created" and held.session_key is not None
+                refused = await call(f.alice, "POST", f"{path}/release", cancel)
+                assert refused.status_code == 409, refused.text
+                assert _run(f, run) == held
+                # Release in the Details of the card still ends it.
+                assert (await call(f.alice, "POST", f"{path}/release", {})).status_code == 200
+                continue
+            for _press in range(2):  # the same press again is no error
+                done = await call(f.alice, "POST", f"{path}/release", cancel)
+                assert done.status_code == 200, done.text
+            assert done.json()["task_status"]["reason"] == "already_released"
+            assert _run(f, run).status == "released"
+        # An agent that acted holds the start too, also with no session key.
+        got = await call(f.alice, "POST", f"/projects/tasks/{_task(f)}/agent-runs",
+                         {"connection_id": f.work, "body": "Fix it."})
+        run = got.json()["run"]["id"]
+        with f.p.admin_engine.begin() as c:
+            c.execute(text("UPDATE pm_agent_runs SET last_agent_activity_at = now()"
+                           " WHERE id = CAST(:r AS uuid)"), {"r": run})
+        acted = await call(f.alice, "POST", f"/projects/agent-runs/{run}/release", cancel)
+        assert acted.status_code == 409, acted.text

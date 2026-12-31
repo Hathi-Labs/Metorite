@@ -806,6 +806,9 @@ COVERED: dict[str, str | tuple[str, str]] = {
     # Fence: tests/unit/test_guidance_chat_tools.py.
     "GET /api/agent-guidance/history": "agent_guidance",
     "POST /api/agent-guidance": "set_agent_guidance",
+    # Task 7329: "Rules an agent gets here". The chat read ends with the
+    # built-in rules of the same route.
+    "GET /api/agent-guidance/effective": "agent_guidance",
     # ── AI Studio (STU-F2d) ──
     "GET /api/studio/actions": "studio_list_actions",
     # STU-D2b: the READ side of a package page. The door POST of a package page is a list,
@@ -1293,6 +1296,11 @@ EXEMPT: dict[str, tuple[str, str]] = {
     "POST /api/team-chats/{}/import": (
         "file-upload",
         "The admin picks a newer file of the same group on the device. A model cannot hold the bytes.",
+    ),
+    # FILES-6b (task 6840, section 7.15.9): the page opens the zip and sends each file by itself.
+    "POST /api/team-chats/{}/files/{}": (
+        "file-upload",
+        "One photo or file of an export that the admin picks on the device. A model cannot hold the bytes.",
     ),
     # TC-WA-3 (task 6218, team_chats.md section 7.12.6): the pairing of the company number.
     "GET /api/team-chats/whatsapp": (

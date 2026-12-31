@@ -16,6 +16,7 @@
  * - POST   /api/team-chats/insights/{id}/not-needed   hide one of them
  * - POST   /api/team-chats/insights/{id}/task         make a task from one (JSON)
  * - POST   /api/team-chats/{id}/import     add a later file (multipart)
+ * - POST   /api/team-chats/{id}/files/{message}   one file of an export (multipart)
  * - PATCH  /api/team-chats/{id}            the title, the readers, the period
  * - DELETE /api/team-chats/{id}            remove the group
  * - GET    /api/team-chats/whatsapp                 the state of the number (TC-WA-3)
@@ -67,6 +68,9 @@ const FILE_HEADERS = [
 /** `MAX_BODY_BYTES` of the gateway's `routes/team_chats/upload.py`. */
 const MAX_UPLOAD_BYTES = 30 * 1024 * 1024 + 512 * 1024;
 
+/** One file of an export: `MAX_BYTES` of the gateway's `team_channels/files.py`, and its form. */
+const MAX_FILE_UPLOAD_BYTES = 16 * 1024 * 1024 + 512 * 1024;
+
 /** `MAX_CHANGE_BYTES` of the gateway's `routes/team_chats/changes.py`. */
 const MAX_JSON_BYTES = 128 * 1024;
 
@@ -90,6 +94,11 @@ function upstreamUrl(path: string[], req: NextRequest): string {
 /** True for `{chat}/files/{file}/content`, the one path that answers bytes. */
 function isFilePath(method: Method, path: string[]): boolean {
   return method === "GET" && path.length === 4 && path[1] === "files" && path[3] === "content";
+}
+
+/** True for `POST {chat}/files/{message}`, one file of an export (§7.15.9). */
+function isFileUpload(method: Method, path: string[]): boolean {
+  return method === "POST" && path.length === 3 && path[1] === "files";
 }
 
 /** The bytes of a file, not read here. */
@@ -116,11 +125,14 @@ function fileWordsAnswer(code: unknown, status: number): NextResponse {
 }
 
 /** The bytes of an upload, with its boundary, or a refusal. */
-async function upload(req: NextRequest): Promise<ArrayBuffer | NextResponse> {
+async function upload(req: NextRequest, oneFile: boolean): Promise<ArrayBuffer | NextResponse> {
   // With no Content-Length, `arrayBuffer()` would buffer a body of any size.
   const length = req.headers.get("content-length");
   if (length === null || !/^\d+$/.test(length)) {
     return refusal(411, "bad_form", "The upload did not arrive. Try again.");
+  }
+  if (oneFile && Number(length) > MAX_FILE_UPLOAD_BYTES) {
+    return refusal(413, "too_large", "This file is over 16 MB, so it does not come in.");
   }
   if (Number(length) > MAX_UPLOAD_BYTES) {
     return refusal(413, "too_large", "The file is too large. Export the group without media.");
@@ -149,14 +161,15 @@ async function forward(method: Method, req: NextRequest, ctx: Ctx): Promise<Next
 
   const isSearch = method === "POST" && path.length === 1 && path[0] === "search";
   // A new group, or a later file of one. Each other POST is JSON.
+  const oneFile = isFileUpload(method, path);
   const isUpload =
-    method === "POST" && (path.length === 0 || (path.length === 2 && path[1] === "import"));
+    oneFile || (method === "POST" && (path.length === 0 || (path.length === 2 && path[1] === "import")));
   const isFile = isFilePath(method, path);
   const inTab = isFile && req.headers.get("sec-fetch-dest") === "document";
   const extra: Record<string, string> = {};
   let body: BodyInit | undefined;
   if (isUpload) {
-    const bytes = await upload(req);
+    const bytes = await upload(req, oneFile);
     if (bytes instanceof NextResponse) return bytes;
     // Byte-exact, with the boundary of the browser.
     extra["Content-Type"] = req.headers.get("content-type") ?? "";
@@ -176,8 +189,9 @@ async function forward(method: Method, req: NextRequest, ctx: Ctx): Promise<Next
       body,
       cache: "no-store",
       // The page stops a photo that leaves the screen. The gateway call must
-      // stop with it, or it holds a place of the member for two minutes.
-      signal: isFile ? AbortSignal.any([req.signal, wait]) : wait,
+      // stop with it, or it holds a place of the member for two minutes. A Stop
+      // of the files of an export ends its call too, for the same reason.
+      signal: isFile || oneFile ? AbortSignal.any([req.signal, wait]) : wait,
     };
     // A search changes nothing, so a second try is harmless.
     const res = await gatewayFetch(upstreamUrl(path, req), init, isSearch ? { retry: true } : {});
@@ -193,6 +207,7 @@ async function forward(method: Method, req: NextRequest, ctx: Ctx): Promise<Next
     return NextResponse.json(answer, { status: res.status, headers: NO_STORE });
   } catch (err) {
     if (isUpload && err instanceof Error && err.name === "TimeoutError") {
+      if (oneFile) return refusal(504, "timeout", "The file did not arrive in time. Try again.");
       // The gateway stops an import before this wait ends, so nothing runs on.
       return refusal(
         504,

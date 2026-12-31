@@ -1712,9 +1712,13 @@ record for it.
    `whatsapp_ui` image kind: chart, stats, table, board, timeline, gantt or
    agenda.
 2. **The visuals come from the existing renderers.** `acb_skills/documents.py`
-   checks the spec and draws each visual. A card or a table becomes SVG. A
+   checks the spec and draws each visual. A card becomes SVG. A
    chart goes through the chart engine in its light mode, or the old
    renderer. So a deck has the look of a chart on WhatsApp and on the web.
+   **A PDF cuts no text (task 7357).** A table is not an image: the layout
+   holds its rows, and `pdf_render` writes them as text that wraps. A card
+   wraps its text in print, and it grows. A chart with a long text uses the
+   old renderer where one exists. Fence: `test_pdf_text_not_cut.py`.
 3. **The layout goes through the one PDF seam.** `pdf_render` gets the source
    kind `document`: a JSON layout of text and drawn visuals. It lays out in
    the same child process, with the same limits. A deck is 16:9 slides. A
@@ -3578,7 +3582,7 @@ Today a linked member who sends a photo, a file or a voice note gets one plain l
 **After the 200.** The run of the row fetches the file first.
 
 1. The run waits for its turn, 120 s at most. Then `resolve_media` gives the address and the size. A size over the cap ends the fetch before a byte comes.
-2. The caps are 5 MB for a photo and 25 MB for a document. The second one is the cap of a web upload.
+2. The caps are 5 MB for a photo and 25 MB for a document. The second one is the channel's own cap. A web upload takes 50 MB.
 3. The kinds are the kinds of a web upload (`_ALLOWED_EXTENSIONS`). A photo or a document with no name gets a name from its type and a digest of the message id, such as `photo-1a2b3c4d.jpg`. So a long chat never runs out of names. A name with no file ending, such as "Offer 2.10", gets the ending of its type.
 4. One file at a time comes in, over all members. A late store keeps its bytes, so the gateway holds the bytes of three files at most. With three late stores, no file comes in.
 5. The hash of Meta must match the bytes.

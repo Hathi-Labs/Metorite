@@ -13,7 +13,7 @@
  */
 
 import { CLAUDE_CLOUD, type AgentConnection, type CloudPlaceRow } from "@/app/integrations/lib/agents";
-import type { PlaceFacts } from "@/app/integrations/lib/runAgents";
+import { type PlaceFacts, STEP_WORDS, placeStepLeft } from "@/app/integrations/lib/runAgents";
 import { prChipTone, type PrChipTone } from "@/lib/statusAccent";
 
 import type { AgentActivity, AgentResultFile, AgentResultLink, AgentResults, AgentRun, AgentStartBody } from "./agentRuns";
@@ -336,29 +336,50 @@ export const STARTING_LIMIT_MS = 90_000;
 /** The same for a machine that is off: the server drops the start then (`ORDER_TTL_HOURS`). */
 export const OFFLINE_LIMIT_MS = 24 * 3_600_000;
 
+/** The step of the CLI that a start waits for on a machine that calls, or null. */
+function cliStep(place: (Pick<BlockPlace, "starts"> & PlaceFacts) | null, projectId: string): string | null {
+  const left = place?.starts === "now" ? placeStepLeft(place, projectId) : null;
+  return left && left !== "folder" ? STEP_WORDS[left].step : null;
+}
+
+/** True while the machine cannot start the agent yet: it is off, or a step of the CLI is left. */
+export function machineWaits(place: (Pick<BlockPlace, "starts"> & PlaceFacts) | null, projectId: string): boolean {
+  return place?.starts === "offline" || cliStep(place, projectId) !== null;
+}
+
 export type StartingView =
   | { kind: "starting"; name: string }
   | { kind: "waits"; name: string }
   | { kind: "offline"; name: string }
-  | { kind: "stalled"; name: string };
+  /** A step of the CLI is left on the machine. `late`: after 90 seconds, Try again shows too. */
+  | { kind: "step"; name: string; step: string; late: boolean }
+  | { kind: "stalled"; name: string }
+  /** An agent took the start, and it wrote nothing yet (task 7383). */
+  | { kind: "taken"; name: string };
 
 /**
- * What the Starting state says. A place that starts when the member opens it
- * waits with no clock. A machine that is off gets 24 hours to come back. Any
- * other place stalls after 90 seconds.
+ * What the Starting state says. A start that an agent took waits for no person
+ * and no clock, so it comes first. A place that starts when the member opens it
+ * waits with no clock. A machine that is off gets 24 hours to come back, and so
+ * does one whose CLI is missing or signed out (FORGE-4c-3). Any other place
+ * stalls after 90 seconds, also one with no folder.
  */
 export function startingView(
-  run: Pick<AgentRun, "created_at">,
-  place: Pick<BlockPlace, "name" | "starts"> | null,
+  run: Pick<AgentRun, "created_at" | "agent_has_it">,
+  place: (Pick<BlockPlace, "name" | "starts"> & PlaceFacts) | null,
   fallbackName: string,
   nowMs: number,
+  projectId: string,
 ): StartingView {
   const name = place?.name || fallbackName;
+  if (run.agent_has_it) return { kind: "taken", name };
   if (place?.starts === "when_open") return { kind: "waits", name };
   const made = Date.parse(run.created_at ?? "");
   const age = Number.isFinite(made) ? nowMs - made : 0;
   const offline = place?.starts === "offline";
-  if (age >= (offline ? OFFLINE_LIMIT_MS : STARTING_LIMIT_MS)) return { kind: "stalled", name };
+  const step = cliStep(place, projectId);
+  if (age >= (offline || step ? OFFLINE_LIMIT_MS : STARTING_LIMIT_MS)) return { kind: "stalled", name };
+  if (step) return { kind: "step", name, step, late: age >= STARTING_LIMIT_MS };
   return { kind: offline ? "offline" : "starting", name };
 }
 

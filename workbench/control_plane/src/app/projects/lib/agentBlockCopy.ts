@@ -46,6 +46,10 @@ export const BLOCK_COPY = {
   // Starting
   startingOn: (name: string) => `Starting on ${name}`,
   cancel: "Cancel",
+  /** Task 7383: the same first words as the server's refusal of Cancel. */
+  taken: "An agent has this task. Its first message is not here yet.",
+  /** Only for a person who has Release. */
+  endTaken: "To end it, open Details and press Release.",
   didNotStart: (name: string) => `${name} did not start it`,
   tryAgain: "Try again",
   waitsForOpen: (name: string) => `Not started yet. Open ${name} to start it.`,
@@ -56,6 +60,10 @@ export const BLOCK_COPY = {
   // The 24 hours are the limit of the server (`OFFLINE_LIMIT_MS`).
   waitsForMachine: (name: string) =>
     `The agent starts when ${name} comes back. If that takes more than 24 hours, the agent does not start.`,
+  stepLeft: (name: string, step: string) => `${name} is not ready. One step is left: ${step}.`,
+  afterStep: "The agent starts after that step. If that takes more than 24 hours, it does not start.",
+  /** The start is not known to wait still, so this promises less than `afterStep`. */
+  canStartAfter: "The agent can start after that step, for 24 hours at most.",
   wordsFailed: "Could not read your saved answer, so nothing changed. Try again.",
 
   // Works

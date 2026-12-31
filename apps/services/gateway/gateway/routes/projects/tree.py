@@ -121,6 +121,7 @@ from gateway.routes.projects.cycles import detach_moved_tasks
 from gateway.routes.projects.due_day import not_overdue_sql, overdue_sql
 from gateway.routes.projects.filters import BOUND_ORG_SQL
 from gateway.routes.projects.notifications import project_audience
+from gateway.routes.projects.project_history import history_allowed
 from gateway.routes.projects.scope import tree_facts
 from gateway.routes.projects.tasks import _narrow_agent_body
 from gateway.routes.projects.team_scope import TeamScope, TeamsReach, resolve_team_scope
@@ -766,6 +767,10 @@ async def get_tree(
     _attach_progress(roots, counts)
     personal_roots = _nest(personal)
     _attach_progress(personal_roots, counts)
+    # LOG-1 (§3.8a.10): the key opens the history line and its menu entry. A
+    # dark org gets no key, and so the answer that it got before.
+    if history_allowed(getattr(user, "organization_id", None)):
+        facts = {**facts, "history": True}
     # WS-64 PJM-2 and PJM-3: `members_on`, and `scope` for a person who can see
     # each project. Empty with the flag off.
     return {"rows": roots, "total": len(nodes), "personal": personal_roots, **facts}
@@ -2709,8 +2714,61 @@ async def create_grant(
             body=f"Granted to {subject}" + (
                 " as a project admin" if role == "admin" else ""
             ),
+            # The undo of a plan keeps an access that somebody gave by hand
+            # (``plan_apply._HELD_SQL``). The upsert above keeps the row id.
+            meta={"granted": subject},
         )
         return _grant_echo(user, row)
+
+
+async def revoke_grant_in(
+    db: Any, user: UserContext, node: Any, grant_id: str, *,
+    only_if_unused: bool = False,
+) -> str:
+    """The ONE core of a revoke, inside the caller's transaction. It returns
+    the subject.
+
+    Two callers: :func:`delete_grant`, and the undo of a plan
+    (``plan_apply.py``, WS-39 EM-2). *node* is a row that the caller loaded
+    through ``load_visible_project``. Each refusal comes before the delete,
+    except the last-admin rule, whose raise rolls the delete back.
+    """
+    project_id = str(node.id)
+    # WS-64 OP-8 (D-OP-11) and OP-6b. The owner's own grant on a
+    # personal tree never goes; a stray grant there may be removed,
+    # because a revoke only makes the tree more private.
+    await lock_grants(db, user, project_id)
+    found = (await db.execute(
+        text(
+            "SELECT subject, role, created_at FROM pm_project_grants "
+            "WHERE id = CAST(:gid AS uuid) AND project_id = CAST(:pid AS uuid)"
+        ),
+        {"gid": grant_id, "pid": project_id},
+    )).fetchone()
+    if found is None:
+        raise HTTPException(status_code=404, detail="Grant not found")
+    await assert_may_revoke_grant(db, user, node, found.subject)
+    if only_if_unused and (
+        found.role == "admin"
+        or await got_tasks(db, user, project_id, found.subject, found.created_at)
+    ):
+        raise HTTPException(status_code=409, detail=GRANT_IN_USE)
+    row = (await db.execute(
+        text(
+            "DELETE FROM pm_project_grants "
+            "WHERE id = CAST(:gid AS uuid) AND project_id = CAST(:pid AS uuid) "
+            "RETURNING subject"
+        ),
+        {"gid": grant_id, "pid": project_id},
+    )).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Grant not found")
+    await assert_admin_remains(db, user, project_id, getattr(found, "role", None))
+    await record_activity(
+        db, activity_type="system", created_by=actor(user),
+        project_id=project_id, body=f"Revoked {row.subject}",
+    )
+    return str(row.subject)
 
 
 @router.delete("/nodes/{project_id}/grants/{grant_id}")
@@ -2727,38 +2785,6 @@ async def delete_grant(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         node = await load_visible_project(db, vis, project_id)
-        # WS-64 OP-8 (D-OP-11) and OP-6b. The owner's own grant on a
-        # personal tree never goes; a stray grant there may be removed,
-        # because a revoke only makes the tree more private.
-        await lock_grants(db, user, project_id)
-        found = (await db.execute(
-            text(
-                "SELECT subject, role, created_at FROM pm_project_grants "
-                "WHERE id = CAST(:gid AS uuid) AND project_id = CAST(:pid AS uuid)"
-            ),
-            {"gid": grant_id, "pid": project_id},
-        )).fetchone()
-        if found is None:
-            raise HTTPException(status_code=404, detail="Grant not found")
-        await assert_may_revoke_grant(db, user, node, found.subject)
-        if only_if_unused and (
-            found.role == "admin"
-            or await got_tasks(db, user, project_id, found.subject, found.created_at)
-        ):
-            raise HTTPException(status_code=409, detail=GRANT_IN_USE)
-        row = (await db.execute(
-            text(
-                "DELETE FROM pm_project_grants "
-                "WHERE id = CAST(:gid AS uuid) AND project_id = CAST(:pid AS uuid) "
-                "RETURNING subject"
-            ),
-            {"gid": grant_id, "pid": project_id},
-        )).fetchone()
-        if row is None:
-            raise HTTPException(status_code=404, detail="Grant not found")
-        await assert_admin_remains(db, user, project_id, getattr(found, "role", None))
-        await record_activity(
-            db, activity_type="system", created_by=actor(user),
-            project_id=project_id, body=f"Revoked {row.subject}",
-        )
-        return {"deleted": grant_id, "subject": row.subject}
+        subject = await revoke_grant_in(
+            db, user, node, grant_id, only_if_unused=only_if_unused)
+        return {"deleted": grant_id, "subject": subject}
