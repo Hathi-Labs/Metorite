@@ -3709,6 +3709,7 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 | 4c-1 | The card reads: `reply_card._read_reply_to`, `reply_card_discard`, `held_card.seal_of` and `draft_seal` | 🔨 Built |
 | 4c-2 | The reply draft of the chat: `_upsert_reply_draft` and its callers `draft_reply_smart`, `reply_card._write_draft` and `save_draft`. It needs its own crash rule | Not built |
 | 4d | `send_plain_to_many_as_owner`. It needs a seam change in `channel_post` first, because the post gives its session to the adapter | Not built |
+| 4e | The filters of a sender: `senders._create_block_filter`, `_remove_block_filter`, the mailto branch of `unsubscribe_sender`, and the provider read of `rules.rule_policies`. The review of slice 4c-1 found them | Not built |
 | 5 | `send_draft_endpoint`. ⚠️ It needs a durable send claim first, with a written crash rule. `_lock_draft_send` is a transaction lock, so a split releases it before the send | Not built |
 
 **What waits for EM-T4a-3.** Only the request jobs that reach the action tail wait for it. "Process past emails" is one of them. Item 5 does not reach the tail, so it did not wait.
