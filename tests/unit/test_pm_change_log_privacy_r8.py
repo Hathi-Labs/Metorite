@@ -396,17 +396,21 @@ async def test_7_a_shared_task_takes_no_status_name_from_private_work(live) -> N
 
 
 async def test_7_a_shared_task_takes_no_name_from_a_live_private_project(live) -> None:
-    """A direct fix can move a task and leave its status behind."""
+    """A direct fix can move a task and leave its status and its type behind."""
     mine, lane = _personal(live, "Log4 own", "own@mcpwrites.test")
     team = live.seeder.project("Log4 team")
-    task = _task(live, mine, mine, lane, "Moves")
+    kind = str(live.seeder.one(
+        "INSERT INTO pm_task_types (project_id, name, organization_id)"
+        " VALUES (CAST(:p AS uuid), 'My type', CAST(:o AS uuid)) RETURNING id",
+        p=mine, o=live.org))
+    task = _task(live, mine, mine, lane, "Moves", type_id=kind)
     seq = _last(live)
     _sql(live, "UPDATE pm_tasks SET project_id = CAST(:p AS uuid), root_project_id ="
                " CAST(:p AS uuid) WHERE id = CAST(:t AS uuid)", p=team, t=task)
     rows = {r.is_private: r for r in _rows(live, seq, "task")}
     assert rows[False].action == "became_shared"
-    assert "status" not in rows[False].labels and "Mine" not in json.dumps(rows[False].labels)
-    assert rows[True].labels["status"] == "Mine"
+    assert not {"status", "type"} & set(rows[False].labels)
+    assert (rows[True].labels["status"], rows[True].labels["type"]) == ("Mine", "My type")
 
 
 
@@ -493,7 +497,7 @@ async def test_7_the_gone_projects_are_of_this_act_and_this_organization(live) -
 
 async def test_8_a_project_delete_reads_no_task_row_for_each_task(live) -> None:
     """Each task asks for the `delete` row of its project. If that read passes the rows
-    of the tasks that are gone already, 5,000 tasks took 9.5 s and not 3.3 s."""
+    of the tasks that are gone already, 5,000 tasks took 9.5 s and not about 4 s."""
     pid = live.seeder.project("Log4 large")
     lane = live.seeder.status(pid, "To do", "todo", 0)
     _sql(live, "INSERT INTO pm_tasks (title, project_id, root_project_id, status_id, created_by,"
