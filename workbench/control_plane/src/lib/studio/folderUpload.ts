@@ -6,8 +6,8 @@
  *
  * 1. `readAppFolder` reads the zip through the one zip reader
  *    (`src/lib/zipRead.ts`) with the limits of an upload. It refuses, with
- *    words and no network call: a duplicate entry name, more than 200 entries,
- *    more than 1 MiB compressed or uncompressed, an entry whose real size is
+ *    words and no network call: a duplicate entry name, more than 2,500 entries,
+ *    more than 6 MiB compressed or uncompressed, an entry whose real size is
  *    not its declared size, text that is not UTF-8, and no `app.json` at the
  *    root or under one common top folder. It drops the files of the desktop
  *    (`__MACOSX/`, `.DS_Store`, `Thumbs.db`, `desktop.ini`) and lists each

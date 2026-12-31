@@ -139,14 +139,16 @@ Q4: "Load from GitHub" for org admins, off by default, with an unreviewed warnin
 
 | Item | Cap |
 |---|---|
-| The zip | 1 MiB |
+| The zip | 6 MiB |
 | `release.json` | 16 KiB |
 | `release.json.sig` | 256 bytes |
-| The entries of the zip | 400 |
-| The unpacked bytes, counted while the bytes are read | 1 MiB |
+| The entries of the zip | 2,500 |
+| The unpacked bytes, counted while the bytes are read | 6 MiB |
 | The JSON text of the joined manifest | `MAX_MANIFEST_BYTES` of `acb_common/studio_paths.py` |
 | The code files | `check_files_text` of `studio_paths.py`, then `check_source_size` of the `browser` kind |
 | The nesting of a JSON file | 32 levels. A whole number has at most 15 digits |
+
+**Why these numbers (STU-CAP-2, task 7360).** An app of the full size of the draft store must fit in a release. The bytes are the code cap (5 MiB) plus the manifest cap (1 MiB). The entries are the code file cap (2,000) plus 500 for the files of the manifest. `app_release.py` computes them from `studio_limits.py` and `studio_paths.py`. The zip upload of Studio (`folderUpload.ts`) holds the same three numbers. Fence: `tests/unit/test_app_release_size.py`.
 
 ### 5.2 `release.json`
 
