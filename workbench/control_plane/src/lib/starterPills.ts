@@ -176,6 +176,11 @@ export const KIND_TEMPLATES: Readonly<Record<string, Template>> = {
     message: () => "An agent asked me a question. Show me the question.",
     nameless: true,
   },
+  agent_ask_expired: {
+    plain: "Find the question I missed",
+    message: () => "I did not answer one of your questions in time. Help me find the chat that holds it.",
+    nameless: true,
+  },
   digest_ready: {
     plain: "Summarize my weekly CRM digest",
     message: () => "Summarize my weekly CRM digest, and tell me what needs action.",

@@ -188,6 +188,8 @@ EXPECTED_OPEN_WORLD = frozenset({
     "crm_publish_form_changes", "crm_restore_form",
     # crm-assistant, CRX 10f-1 (task 6199): so do the two writes of a price.
     "crm_add_price", "crm_change_price",
+    # crm-assistant, CRX 10g-4 (task 7297): so does the make of a draft quote.
+    "crm_make_quote",
     # task-manager (skill_my_tasks)
     "my_tasks_delegate",
     # projects-assistant, FORGE-W4 (metorite_forge.md §11.5): the instruction of
