@@ -69,6 +69,15 @@ from gateway.routes.projects.analytics_agents import (
 )
 from gateway.routes.projects.analytics_capacity import capacity_body
 from gateway.routes.projects.analytics_conflicts import conflicts_body
+from gateway.routes.projects.analytics_milestones import (
+    SECTION as MILESTONES,
+)
+from gateway.routes.projects.analytics_milestones import (
+    STATUS_TEMPLATE,
+    load_plan,
+    milestones_body,
+    stand_in,
+)
 from gateway.routes.projects.analytics_pulse import pulse_body
 from gateway.routes.projects.analytics_quality import quality_body
 from gateway.routes.projects.analytics_rebalance import rebalance_body
@@ -92,6 +101,7 @@ from gateway.routes.projects.core import (
     triage_exclusion_clause,
     update_row,
 )
+from gateway.routes.projects.flags import plan_view_allowed
 from gateway.routes.projects.report_scope import (
     NO_SUBJECT_REASON,
     NO_SUBJECT_SECTIONS,
@@ -138,8 +148,10 @@ from sqlalchemy import text
 #: both read the agent runs of the scope, and agent_runs says how they end.
 #: RA-5 adds `quality` after `agent_runs`: runs say how the work ran, and
 #: quality says whether the speed is real (pull requests, rework, CI red).
+#: EM-13a adds `milestones` FIRST: it opens with the answer of the report. It
+#: lives behind ``PROJECTS_PLAN_VIEW_ORGS`` (:func:`known_sections`).
 SECTIONS: tuple[str, ...] = (
-    "finished", "throughput", "outlook", "load", "capacity", "pulse",
+    "milestones", "finished", "throughput", "outlook", "load", "capacity", "pulse",
     "stuck", "waiting", "agent_runs", "quality", "hygiene", "conflicts", "rebalance",
 )
 
@@ -151,6 +163,15 @@ SECTIONS: tuple[str, ...] = (
 #: never asked for it — and capacity carries hours, which is not what a
 #: weekly delivery report was saved to say.
 DEFAULT_SECTIONS: tuple[str, ...] = ("finished", "throughput", "load", "stuck")
+
+
+def known_sections(organization_id: str | None) -> tuple[str, ...]:
+    """The sections that this org may ask for. With ``PROJECTS_PLAN_VIEW_ORGS``
+    off, `milestones` is an unknown word, as it was before EM-13a."""
+    if plan_view_allowed(organization_id):
+        return SECTIONS
+    return tuple(s for s in SECTIONS if s != MILESTONES)
+
 
 #: What a definition means when it does not say.
 #:
@@ -338,7 +359,9 @@ def delivery_armed() -> bool:
 MAX_NAME = 120
 
 
-def normalise_report_config(raw: Any) -> dict[str, Any]:
+def normalise_report_config(
+    raw: Any, known: tuple[str, ...] = SECTIONS,
+) -> dict[str, Any]:
     """Validate a saved definition, and fill what it leaves out.
 
     ⚠️ **It REJECTS rather than repairs an unknown section.** The instinct is
@@ -350,6 +373,10 @@ def normalise_report_config(raw: Any) -> dict[str, Any]:
 
     Every bound is re-checked here rather than trusted from the row, because a
     definition saved before a limit changed is still in the table.
+
+    EM-13a. ``known`` is what a WRITE and a preview may ask for
+    (:func:`known_sections`). A read takes the default, so a report that was
+    saved while a flag was on still opens after the flag goes off.
     """
     config = dict(_DEFAULTS)
     if raw is None:
@@ -366,13 +393,13 @@ def normalise_report_config(raw: Any) -> dict[str, Any]:
                 status_code=422,
                 detail="config.sections must be a non-empty list.",
             )
-        unknown = [s for s in asked if s not in SECTIONS]
+        unknown = [s for s in asked if s not in known]
         if unknown:
             raise HTTPException(
                 status_code=422,
                 detail=(
                     f"Unknown report section(s): {', '.join(map(str, unknown))}."
-                    f" Known sections: {', '.join(SECTIONS)}."
+                    f" Known sections: {', '.join(known)}."
                 ),
             )
         # Declared order, de-duplicated. See SECTIONS.
@@ -733,10 +760,16 @@ async def list_report_templates(
     `test_projects_report_templates.py` calls this path through the app
     router to prove it.
 
-    It opens no session: the catalogue is code, the same for every tenant.
+    It opens no session: the catalogue is code. EM-13a: with
+    ``PROJECTS_PLAN_VIEW_ORGS`` on, a NEW project status report asks for the
+    plan. A saved report keeps the sections that it holds, and the render puts
+    the four sections of ``TEMPLATES`` in place of the plan for a project with
+    no milestone.
     """
-    del user  # The app-wide gate authenticates. The answer is the same.
-    return {"templates": copy.deepcopy(list(TEMPLATES.values()))}
+    templates = copy.deepcopy(TEMPLATES)
+    if plan_view_allowed(getattr(user, "organization_id", None)):
+        templates[STATUS_TEMPLATE]["sections"] = [MILESTONES]
+    return {"templates": list(templates.values())}
 
 
 @router.get("/reports/subjects")
@@ -775,7 +808,9 @@ async def create_report(
         if project_id is not None:
             # Seeing the node is required to report on it.
             await load_visible_project(db, vis, str(project_id))
-        config = normalise_report_config(payload.get("config"))
+        config = normalise_report_config(
+            payload.get("config"), known_sections(vis.organization_id),
+        )
         # WS-27bn R5b. T2's subject is the reader, before §7.1.
         require_template_subject(user, config)
         # WS-27bn R5a. The directory (422), then §7.1's rule (403).
@@ -833,7 +868,10 @@ async def update_report(
         if "name" in payload:
             values["name"] = _clean_name(payload["name"])
         if "config" in payload:
-            values["config"] = normalise_report_config(payload["config"])
+            # EM-13a. An edit may keep a section that the report already has.
+            kept = (stored.config or {}).get("sections") or []
+            known = SECTIONS if MILESTONES in kept else known_sections(vis.organization_id)
+            values["config"] = normalise_report_config(payload["config"], known)
             # WS-27bn R5b. T2's subject is its AUTHOR, before §7.1. An
             # admin who edits a member's T2 keeps it about the member.
             author = stored.created_by or ""
@@ -958,12 +996,30 @@ async def render_body(  # noqa: C901 - one branch for each section, which the lo
     # WS-27bn RA-1. `finished` and `throughput` read ONE split: the same
     # predicate, binds and window, so the render runs the query once.
     actor_split: dict[str, int] | None = None
-    for name in config["sections"]:
+    # EM-13a. The plan is read first, because a project with no milestone keeps
+    # the project status report of before.
+    asked, plan = config["sections"], []
+    if MILESTONES in asked:
+        plan = await load_plan(
+            db, vis, project_id, bool(config["include_subtree"]),
+        )
+        asked = stand_in(
+            asked, config.get("template"), plan,
+            TEMPLATES[STATUS_TEMPLATE]["sections"], SECTIONS,
+            plan_view_allowed(vis.organization_id),
+        )
+    for name in asked:
         if name in ("finished", "throughput") and actor_split is None:
             actor_split = await actor_split_body(
                 db, past_where, params, skip_current_week=skip,
             )
-        if name == "finished":
+        if name == "milestones":
+            sections[name] = await milestones_body(
+                db, vis, plan, project_id=project_id, scope_sql=scope_sql,
+                params=params, period=(window.period_start, window.period_end),
+                skip_current_week=skip,
+            )
+        elif name == "finished":
             rows = (
                 await db.execute(
                     text(finished_sql(past_where, skip_current_week=skip)),
@@ -1363,7 +1419,9 @@ async def preview_report(
     ``READ_ONLY_POSTS``. The ``report`` in the answer is a stub with no
     ``id``, because no row exists.
     """
-    config = normalise_report_config(payload.get("config"))
+    config = normalise_report_config(
+        payload.get("config"), known_sections(getattr(user, "organization_id", None)),
+    )
     # WS-27bn R5b. T2's subject is the reader, before the §7.1 check that
     # `render_body` runs.
     require_template_subject(user, config)

@@ -1,0 +1,47 @@
+{
+  "report": {"id": null, "name": "Café, status", "project_id": "11111111-1111-4111-8111-111111111111", "scope": "node", "config": {"template": "project_status", "sections": ["milestones"], "weeks": 1, "skip_current_week": false}},
+  "period_start": "2026-12-14",
+  "period_end": "2026-12-20",
+  "sections": {
+    "milestones": {
+      "total": 6, "met": 1, "hidden": 1,
+      "answer": "“Design signed off” is 12 days late. “Carpentry <complete>” is at risk.",
+      "summary": "1 of 6 milestones is met. The last one that you can see, “Café opens”, moved from 13 to 20 February. The count includes 1 milestone that you cannot see.",
+      "today": "2026-12-17",
+      "period": "14 to 20 Dec",
+      "milestones": [
+        {"id": "a0000000-0000-4000-8000-000000000001", "task_number": 1, "title": "Lease signed", "project_id": "11111111-1111-4111-8111-111111111111", "state": {"code": "met", "word": "Met"}, "due_on": "2026-12-04", "due_words": "4 Dec", "first_on": null, "first_words": null, "done": 3, "tasks": 3, "progress": "3 of 3 tasks done", "facts": "4 Dec. 3 of 3 tasks done."},
+        {"id": "a0000000-0000-4000-8000-000000000002", "task_number": 2, "title": "Design signed off", "project_id": "11111111-1111-4111-8111-111111111111", "state": {"code": "late", "word": "Late"}, "due_on": "2026-12-05", "due_words": "5 Dec", "first_on": null, "first_words": null, "done": 1, "tasks": 3, "progress": "1 of 3 tasks done", "facts": "5 Dec. 1 of 3 tasks done."},
+        {"id": "a0000000-0000-4000-8000-000000000003", "task_number": 3, "title": "Carpentry <complete>", "project_id": "11111111-1111-4111-8111-111111111111", "state": {"code": "at_risk", "word": "At risk"}, "due_on": "2027-01-15", "due_words": "15 Jan 2027", "first_on": "2027-01-05", "first_words": "5 Jan 2027", "done": 2, "tasks": 6, "progress": "2 of 6 tasks done and 1 that you cannot see", "facts": "15 Jan 2027, first 5 Jan 2027. 2 of 6 tasks done and 1 that you cannot see."},
+        {"id": "a0000000-0000-4000-8000-000000000004", "task_number": 4, "title": "Staff hired", "project_id": "11111111-1111-4111-8111-111111111111", "state": null, "due_on": null, "due_words": "No date", "first_on": null, "first_words": null, "done": 0, "tasks": 2, "progress": "0 of 2 tasks done", "facts": "No date. 0 of 2 tasks done."},
+        {"id": "a0000000-0000-4000-8000-000000000005", "task_number": 5, "title": "Café opens", "project_id": "11111111-1111-4111-8111-111111111111", "state": {"code": "no_tasks", "word": "No tasks yet"}, "due_on": "2027-02-20", "due_words": "20 Feb 2027", "first_on": "2027-02-13", "first_words": "13 Feb 2027", "done": 0, "tasks": 0, "progress": "No tasks", "facts": "20 Feb 2027, first 13 Feb 2027. No tasks."}
+      ],
+      "lines": ["1 milestone is not shown, because you cannot see it."],
+      "holds_up": {
+        "total": 2, "hidden": 1,
+        "rows": [
+          {"id": "b0000000-0000-4000-8000-000000000001", "task_number": 11, "title": "Approve the floor plan", "project_id": "11111111-1111-4111-8111-111111111111", "milestone": "Design signed off", "milestone_words": "Design signed off", "owner": "Asha Rao", "note": "12 days late", "tone": "late"},
+          {"id": "b0000000-0000-4000-8000-000000000002", "task_number": 12, "title": "Install the counter", "project_id": "11111111-1111-4111-8111-111111111111", "milestone": null, "milestone_words": "A milestone that you cannot see", "owner": "No owner yet", "note": "Due 28 Jan 2027, after the milestone", "tone": "after"}
+        ],
+        "lines": ["1 open task that you cannot see also holds it up."]
+      },
+      "changed": {
+        "rows": [
+          {"milestone_id": "a0000000-0000-4000-8000-000000000001", "title": "Lease signed", "kind": "met", "text": "Met", "detail": "14 Dec, 10 days late."},
+          {"milestone_id": "a0000000-0000-4000-8000-000000000003", "title": "Carpentry <complete>", "kind": "moved", "text": "Moved 10 days later", "detail": "5 to 15 Jan 2027. In 2 steps, on 14 and 16 Dec."}
+        ],
+        "hidden": 0, "lines": []
+      },
+      "effort": {
+        "total": 13, "hidden": 2, "none": 4,
+        "line": "4 of the 13 finished tasks belong to no milestone.",
+        "rows": [
+          {"kind": "milestone", "milestone_id": "a0000000-0000-4000-8000-000000000003", "title": "Carpentry <complete>", "count": 6},
+          {"kind": "hidden", "milestone_id": null, "title": "Milestones that you cannot see", "count": 3},
+          {"kind": "none", "milestone_id": null, "title": "No milestone", "count": 4}
+        ],
+        "lines": ["2 more finished tasks that you cannot see are not in these counts."]
+      }
+    }
+  }
+}

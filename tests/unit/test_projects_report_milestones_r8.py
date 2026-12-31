@@ -1,0 +1,327 @@
+"""WS-39 EM-13a: the report section ``milestones`` on a real database (task 7352).
+
+Spec: ``project-docs/specs/projects_reports.md`` §6.9. The pure rules are in
+``test_projects_report_milestones.py``.
+
+**R8.** The real ``/projects`` router on a promoted catalog of its own, as a
+NON-privileged role, with two organizations. ALICE makes each space. BOB is a
+plain member: a sealed sub-project and a closed space hide work from him. EVE
+is in the other organization. The dates are relative to the real day, because
+the state reads the clock of Python and the period reads the clock of Postgres.
+Each move of a date goes through the real ``PATCH``.
+
+Run::
+
+    eval "$(METORITE_SCRATCH_SLOT=<slot> bash scripts/dev_db.sh --export)"
+    uv run pytest tests/unit/test_projects_report_milestones_r8.py -v -rs
+
+**The mutations (R7).** Commit first, and restore from HEAD. ``A`` is
+``analytics_milestones.py``, ``R`` is ``rollup.py``, ``P`` is ``plan_apply.py``.
+
+* M1. ``P`` ``report_milestones``: ``title`` with no ``seen`` ->
+  ``test_each_reader_gets_a_report_of_their_own``.
+* M2. ``P`` ``report_milestones``: only seen milestones -> the same test.
+* M3. ``R`` ``_OPEN_BEHIND_SQL``: ``title`` with no ``seen`` -> the same test.
+* M4. ``R`` ``_OPEN_BEHIND_SQL``: each open task of a milestone at risk ->
+  ``test_what_holds_it_up_is_what_the_state_counts``.
+* M5. ``A`` ``_effort``: no ``seen`` -> the first test.
+* M6. ``A`` ``stand_in``: always the plan ->
+  ``test_a_project_with_no_milestone_keeps_the_report_of_before``.
+* M7. ``reports.preview_report``: the default of ``known`` ->
+  ``test_with_the_flag_off_each_reply_is_the_one_of_before``.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+import pytest
+
+pytest.importorskip("sqlalchemy")
+pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
+
+from acb_common import get_settings
+from gateway.routes.projects import reports as rep
+
+from tests.unit import test_h3_rls_promotion_rehearsal as h3
+from tests.unit import test_milestone_state_r8 as em6
+from tests.unit.test_milestone_state_r8 import _make, _put, _status, world  # noqa: F401
+from tests.unit.test_projects_plan_apply_r8 import _add, _exec, _node, _place, _session
+
+_DB_GATE = h3._DB_GATE
+CLASSIC = ["finished", "outlook", "stuck", "conflicts"]
+
+
+@pytest.fixture
+def w(world, monkeypatch):  # noqa: F811
+    settings = get_settings()
+    monkeypatch.setattr(settings, "projects_plan_view_orgs", "*")
+    monkeypatch.setattr(settings, "epic_contract_orgs", "*")
+    monkeypatch.setattr(settings, "projects_goals_orgs", "*")
+    monkeypatch.setattr(settings, "project_members_orgs", "")
+
+    async def quiet(kind: str, payload: dict[str, Any]) -> None:
+        return None
+
+    monkeypatch.setattr(em6.plan_apply, "emit", quiet)
+    return world
+
+
+def _off(days: int) -> date:
+    return datetime.now(UTC).date() + timedelta(days=days)
+
+
+def _iso(days: int) -> str:
+    return _off(days).isoformat()
+
+
+async def _patch(call: Any, user: Any, task: str, **values: Any) -> None:
+    got = await call(user, "PATCH", f"/tasks/{task}", values)
+    assert got.status_code == 200, got.text
+
+
+async def _done(call: Any, w: Any, space: str, *tasks: str) -> None:
+    """Finish *tasks* through the real status move."""
+    for task in tasks:
+        await _patch(call, w.alice, task, status_id=_status(w, space, "done"))
+
+
+async def _preview(call: Any, user: Any, project: str | None, sections: list[str] | None = None,
+                   template: str | None = "project_status", **more: Any) -> Any:
+    return await call(user, "POST", "/reports/preview", {
+        **({"project_id": project} if project else {}),
+        "config": {"sections": sections or ["milestones"], "weeks": 1, "skip_current_week": False,
+                   **({"template": template} if template else {}), **more}})
+
+
+async def _section(call: Any, user: Any, project: str | None, **more: Any) -> dict[str, Any]:
+    got = await _preview(call, user, project, **more)
+    assert got.status_code == 200, got.text
+    assert list(got.json()["sections"]) == ["milestones"]
+    return got.json()["sections"]["milestones"]
+
+
+def _seal(w: Any, project: str) -> None:
+    """Hide *project* from each member but ALICE."""
+    _exec(w, "INSERT INTO pm_project_grants (organization_id, project_id, subject, created_by, role)"
+             " VALUES (:o, :p, :e, :e, 'admin') ON CONFLICT DO NOTHING",
+          o=w.org_a, p=project, e=w.alice.email)
+    _exec(w, "UPDATE pm_projects SET sealed_at = now() WHERE id = CAST(:p AS uuid)", p=project)
+
+
+@_DB_GATE
+class TestTheReport:
+    async def test_each_reader_gets_a_report_of_their_own(self, w):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            dark = await _node(call, w.alice, "Secret part", at.id)
+            lease, ids = await _make(call, w, at, "Lease signed", _iso(5), {"Sign": None})
+            await _done(call, w, at.space, ids["Sign"], lease)
+            _m, ids = await _make(call, w, at, "Design", _iso(-12), {
+                "Approve the plan": _iso(-13), "Secret audit": _iso(-200)})
+            await _patch(call, w.alice, ids["Approve the plan"], assignees=[w.bob.email])
+            audit = ids["Secret audit"]
+            fit, ids = await _make(call, w, at, "Fit out", _iso(10), {
+                "Install the counter": _iso(25), "Order the wood": _iso(12), "Paint": None})
+            await _patch(call, w.alice, fit, due_at=_iso(15))
+            await _patch(call, w.alice, fit, due_at=_iso(20))
+            await _done(call, w, at.space, ids["Paint"])
+            opens, _ = await _make(call, w, at, "Opening", _iso(33), {"Invite": None})
+            await _patch(call, w.bob, opens, due_at=_iso(40))
+            merger, hidden = await _make(call, w, at, "Secret merger", _iso(-301), {
+                "Secret deal": None, "Secret memo": None}, project=dark)
+            await _patch(call, w.alice, merger, due_at=_iso(-300))
+            await _done(call, w, at.space, hidden["Secret memo"])
+            loose = await _add(call, w.alice, at.id, "Loose end")
+            await _done(call, w, at.space, loose)
+            # One task of a milestone that BOB sees is in a space that he cannot open.
+            closed = await _place(call, w, closed=True)
+            _put(w, audit, project_id=closed.id, root_project_id=closed.space)
+            _seal(w, dark)
+
+            made = await call(w.alice, "POST", "/reports", {
+                "name": "Status", "project_id": at.id,
+                "config": {"template": "project_status", "sections": ["milestones"],
+                           "weeks": 1, "skip_current_week": False}})
+            assert made.status_code == 201, made.text
+            path = f"/reports/{made.json()['id']}/render"
+            # One render for each recipient: the same saved report, two readers.
+            mine, his = [(await call(u, "GET", path)) for u in (w.alice, w.bob)]
+            assert (mine.status_code, his.status_code) == (200, 200), his.text
+            alice, bob = (r.json()["sections"]["milestones"] for r in (mine, his))
+
+            assert alice["answer"] == ("“Secret merger” is 300 days late, and 1 more milestone is"
+                                       " late. “Fit out” is at risk.")
+            assert bob["answer"] == ("“Design” is 12 days late, and 1 more milestone is late."
+                                     " “Fit out” is at risk.")
+            assert (alice["total"], alice["met"], alice["hidden"]) == (5, 1, 0)
+            assert (bob["total"], bob["met"], bob["hidden"]) == (5, 1, 1)
+            assert bob["summary"].startswith(
+                "1 of 5 milestones is met. The last one that you can see, “Opening”, moved from ")
+            assert bob["summary"].endswith(" The count includes 1 milestone that you cannot see.")
+            assert alice["summary"].count("The last one, “Opening”, moved from ") == 1
+
+            # The plan. The ghost is the first date.
+            lanes = {m["title"]: m for m in bob["milestones"]}
+            assert list(lanes) == ["Design", "Lease signed", "Fit out", "Opening"]
+            assert (lanes["Fit out"]["due_on"], lanes["Fit out"]["first_on"]) == (
+                _iso(20), _iso(10))
+            assert lanes["Design"]["first_on"] is None
+            assert lanes["Design"]["state"] == {"code": "late", "word": "Late"}
+            assert lanes["Design"]["progress"] == "0 of 1 task done and 1 that you cannot see"
+            assert bob["lines"] == ["1 milestone is not shown, because you cannot see it."]
+
+            # What holds it up. The two tasks that BOB cannot see are a number.
+            top = bob["holds_up"]["rows"][0]
+            assert (top["title"], top["milestone"], top["owner"], top["note"], top["tone"]) == (
+                "Approve the plan", "Design", "Someone", "13 days late", "late")
+            assert [r["title"] for r in bob["holds_up"]["rows"]] == [
+                "Approve the plan", "Install the counter"]
+            assert bob["holds_up"]["rows"][1]["tone"] == "after"
+            assert (bob["holds_up"]["total"], bob["holds_up"]["hidden"]) == (2, 2)
+            assert (alice["holds_up"]["total"], alice["holds_up"]["hidden"]) == (4, 0)
+
+            # What changed: one met, two moved, and the hidden one is a number.
+            assert [(c["title"], c["text"]) for c in bob["changed"]["rows"]] == [
+                ("Lease signed", "Met"), ("Fit out", "Moved 10 days later"),
+                ("Opening", "Moved 7 days later")]
+            assert bob["changed"]["rows"][0]["detail"].endswith(", 5 days early.")
+            assert ". In 2 steps on " in bob["changed"]["rows"][1]["detail"]
+            assert (bob["changed"]["hidden"], alice["changed"]["hidden"]) == (1, 0)
+            assert len(alice["changed"]["rows"]) == 4
+
+            # Where the effort went.
+            assert [(r["kind"], r["title"], r["count"]) for r in bob["effort"]["rows"]] == [
+                ("milestone", "Fit out", 1), ("milestone", "Lease signed", 1),
+                ("none", "No milestone", 1)]
+            assert (bob["effort"]["total"], bob["effort"]["hidden"]) == (3, 1)
+            assert (alice["effort"]["total"], alice["effort"]["hidden"]) == (4, 0)
+            assert bob["effort"]["line"] == "1 of the 3 finished tasks belongs to no milestone."
+
+            # Nothing of the hidden work is anywhere in his reply.
+            whole = his.text
+            for secret in ("Secret", merger, dark, audit, closed.id, *hidden.values(),
+                           _iso(-300), _iso(-301), _iso(-200)):
+                assert secret not in whole, secret
+            assert "Secret merger" in mine.text
+
+            # The other organization has no way in.
+            assert (await call(w.eve, "GET", path)).status_code == 404
+            assert (await _preview(call, w.eve, at.id)).status_code == 404
+
+    async def test_what_holds_it_up_is_what_the_state_counts(self, w):
+        """A task before the date of a milestone at risk does not hold it up."""
+        async with _session(w) as call:
+            at = await _place(call, w)
+            _m, ids = await _make(call, w, at, "Late one", _iso(-3), {
+                "No day": None, "Later": _iso(9), "Parent": _iso(-1), "Done": "done"})
+            await _add(call, w.alice, at.id, "Leaf", parent_task_id=ids["Parent"], due_at=_iso(-2))
+            await _make(call, w, at, "Risky", _iso(6), {"Before": _iso(5), "After": _iso(8)})
+            await _make(call, w, at, "Fine", _iso(30), {"Quiet": None})
+            got = (await _section(call, w.alice, at.id))["holds_up"]
+            assert [(r["title"], r["milestone"], r["tone"], r["owner"]) for r in got["rows"]] == [
+                ("Leaf", "Late one", "late", "No owner yet"),
+                ("Later", "Late one", "after", "No owner yet"),
+                ("No day", "Late one", "none", "No owner yet"),
+                ("After", "Risky", "after", "No owner yet")]
+            assert got["rows"][0]["note"] == "2 days late"
+            assert got["rows"][2]["note"] == "No date"
+
+    async def test_the_subtree_setting_of_the_report_binds(self, w):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            sub = await _node(call, w.alice, "Part", at.id)
+            await _make(call, w, at, "Here", _iso(5), {"a": None})
+            await _make(call, w, at, "Below", _iso(3), {"b": None}, project=sub)
+            assert [m["title"] for m in (await _section(call, w.alice, at.id))["milestones"]] == [
+                "Below", "Here"]
+            one = await _section(call, w.alice, at.id, include_subtree=False)
+            assert [m["title"] for m in one["milestones"]] == ["Here"]
+            assert one["answer"].startswith("The next milestone, “Here”, is on track for ")
+
+    async def test_a_dropped_milestone_is_not_in_the_plan(self, w):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            m, _ = await _make(call, w, at, "Dropped", _iso(-5), {"a": None})
+            await _make(call, w, at, "Kept", _iso(5), {"b": None})
+            _put(w, m, status_id=_status(w, at.space, "cancelled"))
+            got = await _section(call, w.alice, at.id)
+            assert (got["total"], [x["title"] for x in got["milestones"]]) == (1, ["Kept"])
+
+
+@_DB_GATE
+class TestTheReportOfBefore:
+    async def test_a_project_with_no_milestone_keeps_the_report_of_before(self, w):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            task = await _add(call, w.alice, at.id, "Plain", due_at=_iso(-2))
+            await _done(call, w, at.space, await _add(call, w.alice, at.id, "Done one"))
+            assert task
+            for project in (at.id, None):
+                plan = await _preview(call, w.alice, project)
+                before = await _preview(call, w.alice, project, sections=CLASSIC)
+                assert plan.status_code == before.status_code == 200, plan.text
+                assert list(plan.json()["sections"]) == CLASSIC
+                for body in (plan.json(), before.json()):
+                    assert body.pop("report")
+                assert _still(plan.json()["sections"]) == _still(before.json()["sections"])
+            # Another report says why the part is empty.
+            one = await _section(call, w.alice, at.id, template=None)
+            assert (one["answer"], one["milestones"]) == ("This project has no milestone yet.", [])
+            none = await _section(call, w.alice, None, template=None)
+            assert none["answer"] == (
+                "Milestones belong to one project. Choose a project for this report.")
+
+    async def test_with_the_flag_off_each_reply_is_the_one_of_before(self, w, monkeypatch):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            await _make(call, w, at, "Late one", _iso(-3), {"a": None})
+            config = {"template": "project_status", "sections": ["milestones"], "weeks": 1,
+                      "skip_current_week": False}
+            saved = await call(w.alice, "POST", "/reports", {
+                "name": "Plan", "project_id": at.id, "config": config})
+            assert saved.status_code == 201, saved.text
+            rid = saved.json()["id"]
+            old = await _preview(call, w.alice, at.id, sections=CLASSIC)
+
+            monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", str(w.org_b))
+            now = await _preview(call, w.alice, at.id, sections=CLASSIC)
+            assert _still(now.json()["sections"]) == _still(old.json()["sections"])
+            refused = (
+                "Unknown report section(s): milestones. Known sections: finished, throughput,"
+                " outlook, load, capacity, pulse, stuck, waiting, agent_runs, quality, hygiene,"
+                " conflicts, rebalance.")
+            for got in (
+                await _preview(call, w.alice, at.id),
+                await call(w.alice, "POST", "/reports", {
+                    "name": "x", "project_id": at.id, "config": config}),
+            ):
+                assert (got.status_code, got.json()["detail"]) == (422, refused)
+            shelf = await call(w.alice, "GET", "/reports/templates")
+            assert shelf.json() == {"templates": list(rep.TEMPLATES.values())}
+            # The report that was saved while the flag was on still opens, and
+            # it reads as the status report of before. Its name can change.
+            kept = await call(w.alice, "GET", f"/reports/{rid}/render")
+            assert kept.status_code == 200, kept.text
+            assert _still(kept.json()["sections"]) == _still(old.json()["sections"])
+            again = await call(w.alice, "PATCH", f"/reports/{rid}", {"name": "P", "config": config})
+            assert again.status_code == 200, again.text
+            assert rid in [r["id"] for r in (await call(w.alice, "GET", "/reports")).json()["reports"]]
+
+    async def test_a_saved_status_report_never_changes_by_itself(self, w):
+        async with _session(w) as call:
+            at = await _place(call, w)
+            await _make(call, w, at, "Late one", _iso(-3), {"a": None})
+            saved = await call(w.alice, "POST", "/reports", {
+                "name": "Old", "project_id": at.id, "config": {
+                    "template": "project_status", "sections": CLASSIC, "weeks": 1,
+                    "skip_current_week": False}})
+            got = await call(w.alice, "GET", f"/reports/{saved.json()['id']}/render")
+            assert list(got.json()["sections"]) == CLASSIC
+
+
+def _still(sections: dict[str, Any]) -> str:
+    """The sections as text. Two renders a moment apart differ in no figure."""
+    return json.dumps(sections, sort_keys=True)

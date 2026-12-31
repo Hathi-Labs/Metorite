@@ -287,14 +287,14 @@ SELECT t.id, t.due_at, s.category, r.timezone, c.acceptance
 #: hidden, and only counts leave for a hidden one. ``title`` and ``due_at`` are
 #: of the visible open task with the last date after the milestone. ``:afters``
 #: holds, for each root, the start of the day after its date, or NULL.
-_STATE_TASKS_SQL = (
+_STATE_LEAVES_CTE = (
     _DESCENDANTS_CTE
     + f"""
 , m AS (
     SELECT * FROM unnest(CAST(:roots AS uuid[]), CAST(:afters AS timestamptz[]))
         AS u (root, day_after)
 ), x AS (
-    SELECT d.root, t.id, t.task_number, t.title, t.due_at,
+    SELECT d.root, t.id, t.task_number, t.title, t.due_at, t.project_id,
            ({{visible}}) AS seen,
            coalesce(s.category = ANY(:closed), false) AS closed,
            coalesce(s.category = 'cancelled', false) AS cancelled,
@@ -305,6 +305,11 @@ _STATE_TASKS_SQL = (
       LEFT JOIN pm_task_statuses s ON s.id = t.status_id
      WHERE NOT {_HAS_CHILD_SQL}
 )
+"""
+)
+_STATE_TASKS_SQL = (
+    _STATE_LEAVES_CTE
+    + """
 SELECT root,
        count(*) FILTER (WHERE NOT cancelled) AS live,
        count(*) FILTER (WHERE NOT closed) AS open,
@@ -315,6 +320,30 @@ SELECT root,
            FILTER (WHERE seen AND NOT closed AND is_after))[1] AS due_at
   FROM x
  GROUP BY root
+"""
+)
+
+
+#: The open tasks behind the late and at-risk milestones (EM-13a): each open
+#: task of a late one, and each open task after the date of one at risk. They
+#: are the rows that :data:`_STATE_TASKS_SQL` counts, so the list and the state
+#: cannot disagree. A hidden task gives only its count.
+_OPEN_BEHIND_SQL = (
+    _STATE_LEAVES_CTE
+    + """
+SELECT root, seen,
+       CASE WHEN seen THEN id END AS id,
+       CASE WHEN seen THEN task_number END AS task_number,
+       CASE WHEN seen THEN title END AS title,
+       CASE WHEN seen THEN project_id END AS project_id,
+       CASE WHEN seen THEN due_at END AS due_at,
+       count(*) FILTER (WHERE seen) OVER () AS seen_total,
+       count(*) FILTER (WHERE NOT seen) OVER () AS hidden_total
+  FROM x
+ WHERE NOT closed AND (is_after OR root = ANY(CAST(:late AS uuid[])))
+ ORDER BY seen DESC, root = ANY(CAST(:late AS uuid[])) DESC,
+          x.due_at ASC NULLS LAST, x.task_number, x.id
+ LIMIT :n
 """
 )
 
@@ -409,8 +438,11 @@ async def milestone_states(
 
     THE one place that decides a state (EM-6, §13.10.8). The plan read, the
     task read, the chat, the MCP and the job of EM-9 call it, and no client
-    computes it again. The caller loaded each root through the visibility seam,
-    knows that each one is a milestone, and checked ``flags.plan_view_allowed``.
+    computes it again. The caller knows that each root is a milestone of this
+    tenant, and checked ``flags.plan_view_allowed``. It loaded each root through
+    the visibility seam. One caller also sends milestones that the reader cannot
+    see: the status report (EM-13a) counts them. It takes only the ``code`` of
+    such a one, and never its ``line``, name, date or id.
 
     ⚠️ ``line`` can hold the title of a task, so it is text that a person
     wrote. A model or an outside agent gets it as untrusted text.
@@ -441,6 +473,29 @@ async def milestone_states(
         out[str(m.id)] = _state_of(
             m, sum(1 for c in checks if not c["done"]), tasks.get(str(m.id)))
     return out
+
+
+async def open_behind(
+    db: Any, vis: Any, late: list[str], at_risk: list[str], limit: int,
+) -> list[Any]:
+    """The open tasks that make each milestone of *late* late, and each one of
+    *at_risk* at risk (EM-13a, the report part "What holds it up"). At most
+    *limit* rows, with ``seen_total`` and ``hidden_total`` on each. A hidden row
+    holds no name, no id and no date. *late* and *at_risk* are the answer of
+    :func:`milestone_states`, and both functions read one set of tasks."""
+    roots = [*late, *at_risk]
+    if not roots:
+        return []
+    found = (await db.execute(
+        text(_MILESTONES_SQL), {"roots": roots, **vis.params},
+    )).fetchall()
+    return list((await db.execute(
+        text(_OPEN_BEHIND_SQL.format(visible=task_visibility_clause(vis, "t"))),
+        {"roots": [str(m.id) for m in found],
+         "afters": [_day_after(m.timezone, m.due_at) for m in found],
+         "late": list(late), "n": limit, "closed": list(CLOSED_CATEGORIES),
+         **vis.params},
+    )).fetchall())
 
 
 # ── WS-39 WM-5 — the roll-up of a Goal ──────────────────────────────────────
