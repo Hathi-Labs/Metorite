@@ -48,6 +48,14 @@ const offerOf = (dir, o = {}) => Buffer.from(JSON.stringify({ product: 'foreman'
 const OFFER = offerOf(path.join(kit, 'app.new'));
 after(() => fs.rmSync(kit, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
+// The guard of Windows ends the newest node child of the launcher, and this process gives its parent as the launcher. That
+// parent is the test runner, so its children are the test files. An idle process of this file takes its place.
+if (WIN) {
+  const idle = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  Object.defineProperty(process, 'ppid', { value: idle.pid });
+  after(() => { idle.kill('SIGKILL'); });
+}
+
 /** End one process of a case, and only the one that has this start time. @param {string} text */
 const endOne = (text) => { if (Number(text.split('\n')[0]) !== process.pid && match(text) === 'same') process.kill(Number(text.split('\n')[0]), 'SIGKILL'); };
 
