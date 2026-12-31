@@ -66,6 +66,7 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 - ⚠️ **The static schemas of both tools never change for this feature.** `Tool.shape` picks the second schemas and the second description by the flag. `describe` and `call` both read it, so a listed input is an accepted input.
 - `app_release.read_zip` is the only zip reader. Give each new reason code a sentence in `ZIP_TEXTS`.
 - `STUDIO_DOOR_TIMEOUT_S` plus two store acts must stay under `idempotency.PENDING_TTL_S`. Otherwise a second call can take the key of a save that still runs.
+- ⚠️ **A push through a zip never deletes a stored file in silence.** `kit_zip.zip_takes` is the ONE rule of what the zip command takes. Both commands hold its texts, and `tools._zip_loses` reads it before the claim of the key. Change the rule there only.
 - The two commands that make the zip are in `acb_playbook.kit_zip`. `playbook_gate.topics` and the kit route name them only with the flag on.
 - Fences: `tests/unit/test_mcp_edge_studio_app_upload.py` and `tests/unit/test_studio_app_upload_r8.py`.
 
