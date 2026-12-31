@@ -1,0 +1,10 @@
+/* STU-LIB-2 (task 7367). The package draws the drop place in red. The place and the resize handle read the tokens. */
+.react-grid-item.react-grid-placeholder {
+  background: var(--primary);
+  border-radius: var(--radius);
+}
+
+.react-grid-item > .react-resizable-handle::after {
+  border-right-color: var(--muted-foreground);
+  border-bottom-color: var(--muted-foreground);
+}

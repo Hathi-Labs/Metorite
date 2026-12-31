@@ -380,6 +380,8 @@ The owner suggested on 2026-10-11 that the Integrations app should list inbound 
 
 **The decision.** Integrations opens to all members. Each member sees an "AI agents" view. The view holds the connect card and the member's own agents, with Revoke. A member with `integrations:manage` also sees the org views and every agent connection of the organization, with Revoke. EA-4b builds this.
 
+**Task 7328 (owner, 2026-12-30): "Connected computers".** The member's list shows one row for each computer in use now, or in the last 30 minutes. A new sign-in with no use yet also shows for 30 minutes. All else is in one folded line, "Not active now". The computers come from the runs, not from the name of a sign-in. That line holds the computers of the last 14 days, then the sign-ins with no use for 14 days, with Remove all. Each one stays reachable. A computer name is display data, so each act names a connection id. Rules: `integrations/lib/computers.ts`.
+
 **What exists today.** The Integrations app is `live` since 2026-10-13, in the Admin section, at `/integrations`. It has a rail of views: Connections, API keys, Plugins and Skills (WS-54, `integrations_console.md` §7.2). Connections is the admin console over one registry, `integration_connections`. That registry holds the connections that Metorite makes to a service.
 
 **One app, two directions, two stores.**

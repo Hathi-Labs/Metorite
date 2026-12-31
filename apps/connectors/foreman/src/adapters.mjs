@@ -16,7 +16,7 @@
  *   help      the installed `--help` lists the flag. We did not run it.
  *   untested  we could not confirm it. Treat it as a guess.
  *
- * @typedef {{text?:string,chunk?:boolean,sessionId?:string,mode?:string,done?:boolean,error?:string,limit?:string,question?:string}} Event
+ * @typedef {{text?:string,chunk?:boolean,sessionId?:string,mode?:string,done?:boolean,error?:string,limit?:string,limitReset?:number,question?:string}} Event
  * @typedef {string|{if?:string,args:string[]}} Item
  * @typedef {{args:Item[],stdin:boolean}} Launch
  * @typedef {{id:string,label:string,programs:string[],versionArgs:string[],
@@ -25,9 +25,10 @@
  *   parse:(line:string)=>Event|null,
  *   proof:{start:string,resume:string,parse:string},
  *   source:{url:string,date:string},notes:string,custom?:boolean,allowUnsafe?:boolean,mcp?:boolean,
- *   commandsMode?:string}} Adapter
+ *   commandsMode?:string,account?:{folder:(env?:NodeJS.ProcessEnv)=>string,id:(out:string)=>string|null}}} Adapter
  */
 import path from 'node:path';
+import { claudeHome } from './bg.mjs';
 import { homeDir, readJson } from './store.mjs';
 import { findUnsafeArg, validSessionId } from './safety.mjs';
 
@@ -47,13 +48,25 @@ function fail(msg, ev = {}) {
   return e;
 }
 
+/**
+ * The reset time that a CLI names, in milliseconds, or undefined for a value that is no
+ * time. Claude Code gives Unix seconds. `limits.mjs` holds the bounds, because they
+ * need the time of the job. @param {unknown} v
+ */
+function resetTime(v) {
+  const ms = typeof v === 'string' ? Date.parse(v) : typeof v === 'number' ? (v < 1e11 ? v * 1000 : v) : NaN;
+  return ms > 0 && ms < 8.64e15 ? Math.round(ms) : undefined;
+}
+
 /** Claude Code stream-json. Confirmed by a live call on this PC. */
 function parseClaude(line) {
   const o = json(line);
   if (!o) return line.trim() ? { text: line } : null;
   if (o.type === 'system' && o.session_id && o.subtype === 'init') return { sessionId: o.session_id, ...(typeof o.permissionMode === 'string' ? { mode: o.permissionMode } : {}) };
-  if (o.type === 'rate_limit_event' && o.rate_limit_info && o.rate_limit_info.status && o.rate_limit_info.status !== 'allowed') {
-    return { limit: `Claude rate limit: ${o.rate_limit_info.status}` };
+  // `allowed` and `allowed_warning` both let the work go on, and so do paid credits (`isUsingOverage`). None is a limit.
+  if (o.type === 'rate_limit_event' && o.rate_limit_info && o.rate_limit_info.status && !String(o.rate_limit_info.status).startsWith('allowed') && o.rate_limit_info.isUsingOverage !== true) {
+    const reset = resetTime(o.rate_limit_info.resetsAt);
+    return { limit: `Claude rate limit: ${o.rate_limit_info.status}`, ...(reset ? { limitReset: reset } : {}) };
   }
   if (o.type === 'assistant' && o.message && Array.isArray(o.message.content)) {
     const out = {};
@@ -74,6 +87,20 @@ function parseClaude(line) {
     return ev;
   }
   return null;
+}
+
+/**
+ * The account in the answer of `claude auth status`, or null when it names no address: the
+ * address, with the organization when it is there. It is plain text, so only `login.mjs`
+ * takes it, and that file makes a keyed digest of it. Metorite gets `accountId`, never this.
+ * @param {string} out
+ */
+function claudeAccountId(out) {
+  try {
+    const o = JSON.parse(out);
+    const name = o && o.loggedIn === true && [o.email, o.account].find((v) => typeof v === 'string' && v.includes('@'));
+    return name ? JSON.stringify([name.trim().toLowerCase(), typeof o.orgId === 'string' ? o.orgId : null]) : null;
+  } catch { return null; }
 }
 
 /** Codex `exec --json` events. Shapes from the vendor page. */
@@ -171,6 +198,8 @@ export const ADAPTERS = [
     start: { stdin: true, args: ['-p', ...claudeModes, '--output-format', 'stream-json', '--verbose', { if: 'session', args: ['--session-id', '{session}'] }, claudeMcp, model('--model')] },
     resume: { stdin: true, args: ['-p', ...claudeModes, '--output-format', 'stream-json', '--verbose', '--resume', '{session}', claudeMcp, model('--model')] },
     newSessionId: true, parse: parseClaude, mcp: true, commandsMode: 'auto',
+    // What identifies the account: the folder of its settings, and a digest from the status command (login.mjs).
+    account: { folder: claudeHome, id: claudeAccountId },
     // FORGE-STEER: the start of a session that a person can open. `-p` has no Remote Control.
     // `{rc}` is one whole argument, `--remote-control=<name>`, and it comes before each list flag.
     bg: { stdin: true, args: ['--bg', claudeName, ...claudeModes, claudeMcp, model('--model')] },
@@ -260,6 +289,13 @@ export function allAdapters() {
   const problems = [...c.problems, ...c.adapters.filter((a) => builtIn.has(a.id)).map((a) => `Custom agent "${a.id}" has the id of a built-in agent. Choose another id.`)];
   return { adapters: [...ADAPTERS, ...extra], problems };
 }
+
+/**
+ * Can this CLI take a task of Metorite (metorite_forge.md §21.3)? It starts with no person
+ * at the screen, and it signs in to Metorite as this machine. The report and the check of an
+ * order ask this one function. @param {Adapter|null|undefined} a @returns {boolean}
+ */
+export const takesTasks = (a) => Boolean(a && a.start && a.mcp === true);
 
 /** @param {string} id @returns {Adapter} */
 export function getAdapter(id) {

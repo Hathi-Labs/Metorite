@@ -77,15 +77,29 @@ export async function usePasskey(o: GetJson): Promise<object> {
   };
 }
 
+/** The name of a new passkey, so that a person knows which one to remove: "Chrome on
+ *  Windows". A phone or a key at the computer is not that computer, so it says so. */
+export function deviceName(credential: object, agent: string, touches = 0): string {
+  if ((credential as { authenticatorAttachment?: unknown }).authenticatorAttachment === "cross-platform") return "Phone or security key";
+  const pick = (list: [RegExp, string][]) => list.find(([mark]) => mark.test(agent))?.[1];
+  // Safari on an iPad says that it is a Mac, and no Mac has a touch screen.
+  // Each browser also names the ones before it, so the order decides.
+  const browser = pick([[/Edg/, "Edge"], [/Firefox|FxiOS/, "Firefox"], [/Chrome|CriOS/, "Chrome"], [/Safari/, "Safari"]]);
+  const system = pick([[/iPhone/, "iPhone"], [/iPad/, "iPad"], [/Android/, "Android"], [/Windows/, "Windows"], [/Mac OS/, touches > 1 ? "iPad" : "Mac"], [/CrOS/, "ChromeOS"], [/Linux/, "Linux"]]);
+  return browser && system ? `${browser} on ${system}` : (browser ?? system ?? "Passkey");
+}
+
 /** Why the browser gave no passkey.
  *
  * ⚠️ A cancel, a time-out and a device with no passkey give the SAME error, on
  * purpose: a page must not learn which passkeys a device holds. So one line
  * serves the three. */
-export function promptWords(e: unknown, act: "use" | "make"): string {
+export function promptWords(e: unknown, act: "use" | "make" | "more"): string {
   const name = e instanceof Error || (typeof e === "object" && e !== null) ? (e as { name?: unknown }).name : null;
-  if (act === "make") {
-    if (name === "InvalidStateError") return "This device has your passkey already. Sign in with it.";
+  if (act !== "use") {
+    if (name === "InvalidStateError") {
+      return `This device has your passkey already. ${act === "make" ? "Sign in with it." : "Add one on another device."}`;
+    }
     return name === "NotAllowedError" ? "No passkey was made. Try again." : "This browser could not make a passkey. Try again.";
   }
   return name === "NotAllowedError"

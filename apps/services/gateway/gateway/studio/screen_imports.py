@@ -151,7 +151,9 @@ def refusal(spec: str, importer: str, files: Mapping[str, Any], policy: ImportPo
         *head, last = policy.runtime
         return f'A screen may not import "{spec}". A screen imports a file of its own, {", ".join(head)} or {last}.{hint}'
     return (f'A screen may not import "{spec}". A screen imports a file of its own, '
-            f"{', '.join(policy.runtime)}, or one of these libraries: {', '.join(libraries)}.{hint}")
+            f"{', '.join(policy.runtime)}, or a library of the list."
+            f"{' The map imports are ' + ' and '.join(policy.map_vendors) + '.' if maps else ''} "
+            f"Mira reads the list with studio_describe(part=\"libraries\"), and the outside kit has it in AGENTS.md.{hint}")
 
 
 # --- the lexer ----------------------------------------------------------------

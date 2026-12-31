@@ -4054,32 +4054,66 @@ _CARD_DRAFT_SQL = (
     " AND LOWER(COALESCE(folder, '')) IN ('drafts', 'draft')")
 
 
+async def _drop_chat_draft(row: Any) -> None:
+    """Delete the row of a draft that the provider took to its trash.
+
+    The crash rule of slice 4c-1 (§10.4.6): a block that loses the database
+    runs once more in a new session. A second loss does not raise, because
+    the draft IS gone at the provider. The next sync of Gmail then removes the
+    row. On Outlook it can stay until the member deletes it. Another fault goes
+    up. A row that names another provider draft now is not this one."""
+    for last in (False, True):
+        try:
+            async with _tenant_session() as db:
+                await db.execute(text(
+                    "DELETE FROM email_messages"
+                    " WHERE id = :id AND provider_message_id = :pmid"),
+                    {"id": row.id, "pmid": row.provider_message_id})
+            return
+        except Exception as exc:
+            if not is_db_outage(exc):
+                raise
+            # The class only: a driver error can hold the values of the row.
+            _log.warning("email.chat_draft_row_kept" if last
+                         else "email.chat_draft_drop_again", error=type(exc).__name__)
+
+
 async def trash_chat_draft(
-    db: Any, provider: Any, account_id: str, thread_id: str, local_id: str,
+    owner: str, account_id: str, thread_id: str, local_id: str,
 ) -> bool:
     """Trash ONE draft that the chat wrote, while it still holds that text.
 
     The member pressed Discard on the reply card that wrote *local_id*. The
     draft goes only while its stored body AND its live body are the text
     that Metorite recorded for the thread. A draft that the member edited
-    stays, and so does each other draft of the thread. True when it went."""
+    stays, and so does each other draft of the thread. True when it went.
+
+    EM-T4a-4 slice 4c-1: one block reads, then NO session is open while the
+    provider answers, and :func:`_drop_chat_draft` deletes the row. The turn
+    keeps a save of the same draft out until the end."""
     if _as_uuid(local_id) is None:
         return False
-    row = (await db.execute(text(_CARD_DRAFT_SQL), {
-        "id": local_id, "aid": account_id, "tid": thread_id})).fetchone()
-    if row is None:
-        return False
-    forms = await _account_forms(db, account_id)
-    wrote = {_fold_own(forms, t)
-             for t in await chat_draft_record(db, account_id, thread_id)}
-    if _fold_own(forms, row.body_text) not in wrote:
-        return False
-    if not await _live_is_chat_text(provider, row.provider_message_id, wrote, forms):
-        return False
-    # Task 4100: the draft's own Message-ID. ``thread_id`` names the parent
-    # when the draft has no Message-ID, and the IMAP check must not match it.
-    await trash_checked(provider, row.provider_message_id, row.internet_message_id)
-    await db.execute(text("DELETE FROM email_messages WHERE id = :id"), {"id": row.id})
+    async with _save_turn(local_id):
+        async with _tenant_session() as db:
+            provider, store, _owner = await _provider_for_account(db, account_id, owner)
+            row = (await db.execute(text(_CARD_DRAFT_SQL), {
+                "id": local_id, "aid": account_id, "tid": thread_id})).fetchone()
+            if row is None:
+                return False
+            forms = await _account_forms(db, account_id)
+            wrote = {_fold_own(forms, t)
+                     for t in await chat_draft_record(db, account_id, thread_id)}
+        if _fold_own(forms, row.body_text) not in wrote:
+            return False
+        async with signed_in_provider(provider, store, account_id, refused=SIGN_IN_REFUSED):
+            if not await _live_is_chat_text(
+                    provider, row.provider_message_id, wrote, forms):
+                return False
+            # Task 4100: the draft's own Message-ID. ``thread_id`` names the parent
+            # when the draft has no Message-ID, and the IMAP check must not match it.
+            await trash_checked(provider, row.provider_message_id, row.internet_message_id)
+            # Inside this block: its end can wait for the token store.
+            await _drop_chat_draft(row)
     return True
 
 
@@ -5133,27 +5167,28 @@ async def draft_seal(
             raise HTTPException(status_code=404, detail="Draft not found")
         # SG-5a decision 9: the seal of the send, from the one helper.
         forms = await _account_forms(db, account_id)
-        async with provider_session(
-            db, user.email or "anonymous", account_id=account_id,
-        ) as sess:
-            # Task 6416: the card shows the text at the provider now. The
-            # seal folds that same read, so it makes no second one.
-            drow, live = await _live_draft_row(
-                sess.provider, drow, getattr(user, "organization_id", None),
-                detail=DRAFT_TEXT_READ_FAILED_DETAIL)
-            # Task 6457: by the flag, as at the send. An IMAP draft makes no
-            # live read, and its chat save changed the spacing too.
-            signature = held_form(forms, drow.body_text, seal=True, spaced=draft_stale_body_on(
-                getattr(user, "organization_id", None)))
-            try:
-                seal = await draft_text_seal(sess.provider, drow.provider_message_id,
-                                             drow.subject, drow.body_text, signature,
-                                             live=live)
-            except DraftTextRefused as exc:
-                raise HTTPException(status_code=422, detail=exc.detail) from exc
-            except Exception as exc:  # the card shows nothing it cannot seal
-                raise HTTPException(
-                    status_code=502, detail=DRAFT_TEXT_READ_FAILED_DETAIL) from exc
+        provider, store, _owner = await _provider_for_account(
+            db, account_id, user.email or "anonymous")
+    # EM-T4a-4 slice 4c-1: no session is open from here.
+    async with signed_in_provider(provider, store, account_id, refused=SIGN_IN_REFUSED):
+        # Task 6416: the card shows the text at the provider now. The
+        # seal folds that same read, so it makes no second one.
+        drow, live = await _live_draft_row(
+            provider, drow, getattr(user, "organization_id", None),
+            detail=DRAFT_TEXT_READ_FAILED_DETAIL)
+        # Task 6457: by the flag, as at the send. An IMAP draft makes no
+        # live read, and its chat save changed the spacing too.
+        signature = held_form(forms, drow.body_text, seal=True, spaced=draft_stale_body_on(
+            getattr(user, "organization_id", None)))
+        try:
+            seal = await draft_text_seal(provider, drow.provider_message_id,
+                                         drow.subject, drow.body_text, signature,
+                                         live=live)
+        except DraftTextRefused as exc:
+            raise HTTPException(status_code=422, detail=exc.detail) from exc
+        except Exception as exc:  # the card shows nothing it cannot seal
+            raise HTTPException(
+                status_code=502, detail=DRAFT_TEXT_READ_FAILED_DETAIL) from exc
     return {"text_digest": seal, "subject": drow.subject or "",
             "body_text": drow.body_text or ""}
 

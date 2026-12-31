@@ -2,8 +2,8 @@
 
 import { useEffect, useState } from "react";
 
-import { post } from "@/lib/signinPost";
-import { type GetJson, hasPasskeys, promptWords, usePasskey } from "@/lib/webauthn";
+import { signInWithPasskey } from "@/lib/passkeySetup";
+import { hasPasskeys } from "@/lib/webauthn";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Layout";
 import s from "./login.module.css";
@@ -26,24 +26,10 @@ export default function PasskeyIn() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  /** The words of a refusal, or null when the person is in. */
-  async function attempt(): Promise<string | null> {
-    const asked = await post<{ options: GetJson }>("/api/operator/signin/passkey/options");
-    if (!asked.ok) return asked.error;
-    let credential: object;
-    try {
-      credential = await usePasskey(asked.body.options);
-    } catch (e) {
-      return promptWords(e, "use");
-    }
-    const said = await post("/api/operator/signin/passkey/verify", { credential });
-    return said.ok ? null : said.error;
-  }
-
   async function go() {
     setBusy(true);
     setError(null);
-    const refused = await attempt();
+    const refused = await signInWithPasskey();
     // The button stays off while the next page loads.
     if (refused === null) return void (window.location.href = "/");
     setError(refused);

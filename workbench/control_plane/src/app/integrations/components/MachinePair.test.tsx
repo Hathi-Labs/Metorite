@@ -328,17 +328,17 @@ describe("the wiring in AgentsView", () => {
       "invalidate(AGENTS_KEY_PREFIX);",
       "if (last.done) {",
       "setAskingPair(null);",
-      'title: "Machine revoked"',
+      'title: "Machine disconnected"',
       "} else {",
-      "setAskingPair({ pair, last });",
+      "setAskingPair({ ...askingPair, last });",
       "freeLock(rotateLock.current, ids);",
     ]);
-    // "revoked" stands in the branch of `done` only.
-    expect(body.match(/revoked"/g)).toHaveLength(1);
+    // "disconnected" stands in the branch of `done` only.
+    expect(body.match(/disconnected"/g)).toHaveLength(1);
     has(view, [
       "open={askingPair !== null}",
       "subject={askingPair ? machineName(askingPair.pair) : null}",
-      'confirmLabel={askingPair?.last ? "Try again" : "Revoke"}',
+      'confirmLabel={askingPair?.last ? "Try again" : "Disconnect"}',
       "onConfirm={() => void confirmRevokePair()}",
       'role="alert"',
       "{askingPair.last.message}",
@@ -346,8 +346,8 @@ describe("the wiring in AgentsView", () => {
   });
 
   it("gives the row of the machine its acts, on the own list only", () => {
+    expect(view).toContain("listItems(rows, machines?.pairs ?? [], machines?.gone ?? NONE)");
     has(view, [
-      "listItems(rows, machines?.pairs ?? [], machines?.gone ?? NONE)",
       "row={machineRow(item.pair)}",
       "pair={item.pair}",
       "onRevoke={() => machines!.onRevoke(item.pair)}",
@@ -357,11 +357,11 @@ describe("the wiring in AgentsView", () => {
     ]);
     has(view, [
       "alone: (row) => runnerAlone(row, pairs, quickStart),",
-      "onRevoke: (pair) => setAskingPair({ pair, last: null }),",
+      "onRevoke: (pair) => setAskingPair({ pair, last: null, note }),",
       "onRotate: askRotateBoth,",
-      "onRevokeToken: (row, kind) => setAsking({ row, admin: false, kind }),",
+      "onRevokeToken: (row, kind) => setAsking({ row, admin: false, kind, note }),",
     ]);
-    expect(view.match(/machines=\{\{/g)).toHaveLength(1);
+    expect(view.match(/machines: \{/g)).toHaveLength(1);
   });
 
   it("rotates a runner token alone into the dialog of the Foreman, one at a time", () => {
@@ -381,7 +381,7 @@ describe("the wiring in AgentsView", () => {
   });
 
   it("gives an administrator the note, and one token its own words", () => {
-    expect(view).toContain("note={asking?.admin ? twinNote(asking.row, shownRows(org.data, gone), quickStart) : null}");
+    expect(view).toContain("note={asking?.admin ? twinNote(asking.row, shownRows(org.data, gone), quickStart) : (asking?.note ?? null)}");
     expect(view).toContain("asking.kind ? tokenRevokeCopy(asking.kind) : revokeCopy(asking.row, asking.admin)");
   });
 });

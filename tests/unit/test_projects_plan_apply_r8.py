@@ -413,7 +413,8 @@ class TestTheApply:
             assert loose.importance == 0 and b.importance is None
             assert got["moved"] == [{
                 "id": old, "task_number": _task(w, old).task_number, "title": "Old work",
-                "milestone_id": milestone["id"], "moved_from": None}]
+                "milestone_id": milestone["id"], "moved_from": None,
+                "version": _task(w, old).updated_at.isoformat()}]
             assert str(_task(w, old).parent_task_id) == milestone["id"]
             # The numbers are one block of the space.
             assert sorted(t.task_number for t in (top, a, b, loose)) == list(
@@ -1211,8 +1212,8 @@ class TestTheRead:
             assert got["milestones"][1]["project_name"] == "Website content"
             assert [t["title"] for t in got["tasks"]] == ["Task y", "Task s", "Task z"]
             assert (got["tasks_total"], got["milestones_total"], got["next_cursor"]) == (3, 4, None)
-            # EM-6 adds the state and the word.
-            assert not {"state", "label"} & set(late)
+            # EM-6. `test_milestone_state_r8.py` holds each state and each line.
+            assert set(late["state"]) == {"code", "word", "line"}
             alone = await self._plan(call, w.alice, sub)
             assert [m["title"] for m in alone["milestones"]] == ["In the sub"]
 

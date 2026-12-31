@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 
 import pytest
 from acb_common import bounded_diff as bd
+from acb_skills import studio_checks
 from acb_skills import studio_tools as st
 
 
@@ -141,7 +142,7 @@ def test_a_revision_names_a_file_that_is_too_large_in_words(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = pytest.importorskip("gateway.studio.packages_store")
-    monkeypatch.setattr(store, "Budget", lambda: bd.Budget(150_000))
+    monkeypatch.setattr(studio_checks, "Budget", lambda: bd.Budget(150_000))
     a, b = _attack()
     out = store.revision_diff({}, {}, 1, before_files={"a.txt": _text(a), "z.js": "1\n"},
                               after_files={"a.txt": _text(b), "z.js": "2\n"})

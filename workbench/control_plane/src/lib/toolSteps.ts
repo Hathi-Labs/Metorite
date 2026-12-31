@@ -22,6 +22,8 @@
 
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import { agentName } from "@/lib/agentName";
+import { memberText } from "@/lib/memberWords";
+import { milestoneFlagOn } from "@/lib/planFlag";
 import { isComputeRunTool, isTerminalCodeTool, parseRunResult, runFailed } from "@/lib/computeRun";
 import { askedLabel, askedResult, callFailed, couldNotLabel, describeStudioStep, didNotLabel, notApproved, rulesFirst, type StudioCheckView, type StudioFileChange } from "@/lib/studio/studioSteps";
 
@@ -799,7 +801,7 @@ export function describeToolStep(
     return {
       kind: named.kind,
       status,
-      label: phrase(named.verb, status, named.object),
+      label: phrase(named.verb, status, memberText(named.object, milestoneFlagOn())),
       ...(q ? { target: oneLine(q) } : {}),
       ...(terminal ? { terminal } : {}),
     };

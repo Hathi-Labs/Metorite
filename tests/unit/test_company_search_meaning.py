@@ -334,7 +334,8 @@ class TestASlowEmbed:
 
         async def pages(**kw: Any) -> dict[str, Any]:
             out = await real(**kw)
-            seen.append((kw["hybrid"], turn_vector.outcome() == "ran"))
+            embed = turn_vector._EMBED.get()
+            seen.append((kw["hybrid"], embed is not None and embed.result == "ok"))
             return out
 
         import gateway.routes.knowledge.search as kb_search
@@ -462,8 +463,9 @@ class TestTheWaitHoldsNothing:
         answer, took = _timed()
         assert "m-word" in _ids(answer)
         assert took < company.EMBED_BUDGET_S
-        # No source asked for the vector, so the line is no real time-out.
-        assert answer["meaning"] == "timed_out"
+        # No source asked for the vector, so nothing was late (BRAIN-10d).
+        # Mutation: give `timed_out` without the look at `waited` in `outcome`.
+        assert answer["meaning"] == "ran"
         assert log.embed()["waited"] is False and log.embed()["read_fault"] is None
 
     def test_a_page_found_by_meaning_alone_is_no_gap(self, world, monkeypatch):

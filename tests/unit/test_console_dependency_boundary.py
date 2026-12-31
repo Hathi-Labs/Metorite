@@ -561,7 +561,18 @@ _THE_LANDING_CALLER = "packages/acb_auth/acb_auth/landing.py"
 #: 📌 The name and the owner come from the Console, never from the request. The
 #: entry is NARROWED by ``test_the_operator_door_touches_only_the_placed_org``.
 _THE_OPERATOR_DOOR_CALLER = "apps/services/gateway/gateway/routes/operator.py"
+#: The join by a mail domain (SGN-4c, ``signin_and_joining.md`` §4.4), two files.
+#:
+#: ``acb_auth/domain_join.py`` calls the join door and allocates no seat. Its two
+#: callers are the press on **Join** and the landing, which finishes a join that
+#: the Console did not hear. Each one completes a proved sign-in, so nothing
+#: farms it. ``routes/signin_join.py`` reads two refusal words and calls nothing.
+#: ``test_the_join_touches_only_its_door`` narrows both.
+_THE_JOIN_CALLER = "packages/acb_auth/acb_auth/domain_join.py"
+_THE_JOIN_PRESS = "apps/services/gateway/gateway/routes/signin_join.py"
 _ALLOWED_CALLERS = (
+    _THE_JOIN_CALLER,
+    _THE_JOIN_PRESS,
     _THE_IN_PRODUCT_AI_CALLER,
     _THE_ONE_CALLER,
     _THE_SIGNUP_CALLER,
@@ -776,6 +787,26 @@ def test_the_landing_touches_only_the_resolve() -> None:
         "CONSOLE_UNAVAILABLE", "SEAT_WAITING", "ResolveDecision", "is_wired",
         "resolve_for_signin",
     }
+
+
+def test_the_join_touches_only_its_door() -> None:
+    """Neither file of the join may reach the resolve, which allocates a seat."""
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_JOIN_CALLER))
+    assert (used | imported) == {
+        "DomainJoinResult", "is_wired", "join_by_domain_on_console",
+    }
+    used, imported = _console_resolve_names(_tree(_REPO / _THE_JOIN_PRESS))
+    assert (used | imported) == {"CONSOLE_UNAVAILABLE", "SEAT_WAITING"}
+
+
+def test_the_join_door_has_one_caller() -> None:
+    """One file calls the Console door for a join, so one file limits the calls."""
+    callers = sorted(
+        str(p.relative_to(_REPO)).replace("\\", "/")
+        for p in _python_files()
+        if "join_by_domain_on_console" in p.read_text(encoding="utf-8")
+    )
+    assert callers == sorted([_RESOLVE_CLIENT, _THE_JOIN_CALLER])
 
 
 def test_the_operator_door_touches_only_the_placed_org() -> None:

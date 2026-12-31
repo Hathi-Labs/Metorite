@@ -36,6 +36,7 @@ from email_ingestion.providers.outlook import OutlookProvider
 from gateway.routes.email.automation import drafting
 from sqlalchemy import text
 
+from tests.unit._attachment_provider import put_saver
 from tests.unit.test_email_drafts_keep_html import _box, _drop, _seed_mail
 from tests.unit.test_email_scheduler_tenancy import _assert_non_priv
 from tests.unit.test_gmail_send_and_drafts import RAVI, _as_member
@@ -201,11 +202,10 @@ async def test_discard_trashes_the_cards_unedited_draft_only(
         _wire(monkeypatch, m, ["The chat text."])
         await _chat_draft(m, mail)
         ours = next(r.id for r in _thread_drafts(m.admin, m.aid) if r.id != mine)
-        async with _as_member(m), drafting._tenant_session() as db:
-            assert not await drafting.trash_chat_draft(
-                db, box.provider(), m.aid, "t-r", mine)
-            assert await drafting.trash_chat_draft(
-                db, box.provider(), m.aid, "t-r", ours)
+        put_saver(monkeypatch)
+        async with _as_member(m):
+            assert not await drafting.trash_chat_draft(m.owner, m.aid, "t-r", mine)
+            assert await drafting.trash_chat_draft(m.owner, m.aid, "t-r", ours)
         assert [r.id for r in _thread_drafts(m.admin, m.aid)] == [mine]
     finally:
         _drop(m)
