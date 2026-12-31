@@ -83,6 +83,7 @@ import {
   labelWith,
   personLabel,
 } from "../lib/grouping";
+import { HIDDEN_MILESTONE, milestoneDropRefusal, milestoneKey } from "../lib/milestoneGroups";
 import { mergePlans, quickAddPrefill } from "../lib/quickAdd";
 import { columnCountTitle, visibleTasks } from "../lib/subtaskView";
 import { columnMoreCount } from "../lib/paging";
@@ -96,9 +97,12 @@ import {
   type TaskMenuActions,
   type TaskMenuContext,
   taskMenuItems,
+  taskMenuKind,
   taskQuickActions,
 } from "../lib/taskMenu";
 import { CardInput } from "./CardInput";
+import { MilestoneCardChip, MilestoneColumnLine, MilestoneGroupTitle } from "./MilestoneHeading";
+import { useMilestoneView } from "./milestoneView";
 import ScrollStrip from "@/components/ScrollStrip";
 import {
   LONG_PRESS_MS,
@@ -113,6 +117,8 @@ import { TaskCardActions } from "./TaskCardActions";
 import { useFlash } from "./useFlash";
 import { useTaskUndo } from "./useTaskUndo";
 import { useToast } from "@/components/ui/Toast";
+import { milestoneWord } from "@/lib/memberWords";
+import { useMilestoneFlag } from "@/lib/useMilestoneFlag";
 import { epicTypeOf, isEpicTask, makeEpicTarget, typeRefusal } from "../lib/taskEpic";
 import { useAccess } from "@/components/AccessProvider";
 
@@ -198,6 +204,8 @@ interface Props {
   onToggle?: (id: string, shift: boolean) => void;
   /** WS-27bl §9.13.4 — raise the move card for one task. */
   onMoveTask?: (taskId: string) => void;
+  /** EM-3 — open the milestone picker for one task. Absent = not offered. */
+  onPutInMilestone?: (taskId: string) => void;
   /** Open the merge card for one task. Absent = not offered. */
   onMergeTask?: (taskId: string) => void;
   /**
@@ -304,6 +312,7 @@ export function TaskBoard({
   selected,
   onToggle,
   onMoveTask,
+  onPutInMilestone,
   onMergeTask,
   onAskAgent,
   onWaitOnSomeone,
@@ -345,6 +354,10 @@ export function TaskBoard({
   // UNDO-1 — an inline rename offers Undo.
   const taskUndo = useTaskUndo();
   const toast = useToast();
+  const milestones = useMilestoneFlag();
+  const word = milestoneWord(milestones);
+  // WS-39 EM-7: the milestone headers, the chip and the drag between groups.
+  const milestoneView = useMilestoneView();
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(
     null
   );
@@ -431,6 +444,39 @@ export function TaskBoard({
     );
   };
 
+  /** The head of a milestone group, for its header and its quick add. */
+  const headOf = (key: string) => milestoneView.heads.find((h) => h.id === key);
+  /** True while a count of a milestone group is of the loaded rows only. */
+  const short = groupBy === "milestone" && Boolean(milestoneView.more);
+  /** "80+" in place of the count, where the server gives none and more can load. */
+  const shortCount = (column: { key: string; tasks: readonly unknown[] }) =>
+    short && column.tasks.length > 0 && columnTotals?.get(column.key) === undefined
+      ? { count: `${column.tasks.length}+` }
+      : {};
+
+  /**
+   * The words of a short count. With no card loaded, only the state from the
+   * server may say that there are none. The hidden group has no state.
+   */
+  const shortTitle = (column: { key: string; label: string; tasks: readonly unknown[] }) =>
+    short
+    && columnTotals?.get(column.key) === undefined
+    && (column.tasks.length > 0 || headOf(column.key)?.state?.code !== "no_tasks")
+      ? { countTitle: `${column.tasks.length} loaded in ${column.label}. More tasks can load.` }
+      : {};
+
+  /** The words of an empty column: "none" only when that is sure. */
+  const nothingHere = (column: { key: string }) =>
+    short && headOf(column.key)?.state?.code !== "no_tasks"
+      ? "More tasks can load"
+      : "Nothing here";
+
+  /** A lane counts its loaded cards, so it says "+" on either milestone axis. */
+  const laneMore = (total: number) =>
+    total > 0 && (groupBy === "milestone" || subBy === "milestone") && milestoneView.more
+      ? "+"
+      : "";
+
   // WS-64 OP-1 — the status tabs of the phone board, and the one status it shows.
   const [chosenTab, setChosenTab] = useState<string | null>(null);
   const tabs = useMemo<StatusTab[]>(
@@ -439,8 +485,11 @@ export function TaskBoard({
         key: column.key,
         label: column.label,
         count: columnTotals?.get(column.key) ?? column.tasks.length,
+        ...shortCount(column),
       })),
-    [columns, columnTotals]
+    // `shortCount` reads `short` and `columnTotals` only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [columns, columnTotals, short]
   );
   const shownTab = activeTabKey(tabs, chosenTab);
   const swipe = useRef<{ x: number; y: number } | null>(null);
@@ -452,8 +501,13 @@ export function TaskBoard({
 
   const swimlanes = useMemo<Swimlane[] | null>(
     () =>
-      laned ? buildSwimlanes(columns, subBy, { statuses, projectName }) : null,
-    [laned, columns, subBy, statuses, projectName]
+      laned ? buildSwimlanes(columns, subBy, {
+        statuses,
+        projectName,
+        milestones: milestoneView.heads,
+        isMilestone: milestoneView.isMilestone,
+      }) : null,
+    [laned, columns, subBy, statuses, projectName, milestoneView]
   );
   const shownLanes = useMemo(
     () => (swimlanes ? visibleLanes(swimlanes, lanes.showEmptyLanes) : null),
@@ -526,8 +580,18 @@ export function TaskBoard({
 
   /** The refusal for the target under the drag, or null. One rule for column
    *  and cell targets: a cell involves the lane axis, a plain column does not. */
-  const refusalFor = (laneKey: string | null): string | null =>
-    dropRefusal(groupBy, laneKey === null ? null : subBy, dragging ?? undefined);
+  const refusalFor = (laneKey: string | null, colKey: string): string | null => {
+    const refused = dropRefusal(groupBy, laneKey === null ? null : subBy, dragging ?? undefined);
+    const target = milestoneTarget(colKey, laneKey);
+    if (refused || target === null || !dragging) return refused;
+    return milestoneDropRefusal(dragging, target, milestoneView.ids, milestoneView.heads);
+  };
+
+  /** The milestone group a target stands for, or null on another axis. */
+  const milestoneTarget = (colKey: string, laneKey: string | null): string | null => {
+    if (groupBy === "milestone") return colKey;
+    return subBy === "milestone" && laneKey !== null ? laneKey : null;
+  };
 
   /**
    * WS-27ad — a drop lands where it was aimed.
@@ -548,7 +612,7 @@ export function TaskBoard({
     setDropAt(null);
     const task = dragging;
     setDragging(null);
-    if (!task || refusalFor(laneKey)) return;
+    if (!task || refusalFor(laneKey, colKey)) return;
     const index =
       gapIndex === undefined
         ? cellTasks.length
@@ -565,6 +629,16 @@ export function TaskBoard({
       statuses
     );
     flash(task.id);
+    const target = milestoneTarget(colKey, laneKey);
+    if (target !== null && milestoneKey(task, milestoneView.ids) !== target) {
+      // One gesture: the move writes the milestone and then the other field,
+      // with one message and one Undo. The order of the cards is written only
+      // after the server took the milestone.
+      void milestoneView.move(task, target, patch).then((moved) => {
+        if (moved) onDrop(task, writes, null);
+      });
+      return;
+    }
     onDrop(task, writes, patch);
   }
 
@@ -579,7 +653,7 @@ export function TaskBoard({
       // events or the overlay could never show; the refusal is enforced in
       // `applyDrop`, and the cursor says "no" via dropEffect.
       event.preventDefault();
-      event.dataTransfer.dropEffect = refusalFor(laneKey) ? "none" : "move";
+      event.dataTransfer.dropEffect = refusalFor(laneKey, colKey) ? "none" : "move";
       setOver((current) =>
         current?.col === colKey && current?.lane === laneKey
           ? current
@@ -637,8 +711,11 @@ export function TaskBoard({
   async function quickAdd(title: string, colKey: string, laneKey: string | null) {
     const plan =
       laneKey === null
-        ? quickAddPrefill(groupBy, colKey)
-        : mergePlans(quickAddPrefill(groupBy, colKey), quickAddPrefill(subBy, laneKey));
+        ? quickAddPrefill(groupBy, colKey, headOf(colKey)?.project_id)
+        : mergePlans(
+            quickAddPrefill(groupBy, colKey, headOf(colKey)?.project_id),
+            quickAddPrefill(subBy, laneKey, headOf(laneKey)?.project_id),
+          );
     const created = await projectsApi.createTask({
       project_id: projectId,
       title,
@@ -661,13 +738,13 @@ export function TaskBoard({
   /** A card hovers over this target, and the target accepts it (CRM-C2 ring). */
   const isDropTarget = (laneKey: string | null, colKey: string) =>
     Boolean(
-      dragging && over?.col === colKey && over?.lane === laneKey && !refusalFor(laneKey),
+      dragging && over?.col === colKey && over?.lane === laneKey && !refusalFor(laneKey, colKey),
     );
 
   const refusalOverlay = (laneKey: string | null, colKey: string) =>
     over?.col === colKey && over?.lane === laneKey && dragging ? (
       (() => {
-        const reason = refusalFor(laneKey);
+        const reason = refusalFor(laneKey, colKey);
         return reason ? (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-lg bg-background/85 p-3 text-center text-xs font-medium text-destructive">
             {reason}
@@ -709,6 +786,7 @@ export function TaskBoard({
     // not, because a right-click has no anchor to extend a range from.
     toggleSelect: (task, shift) => onToggle?.(task.id, shift ?? false),
     moveToProject: (task) => onMoveTask?.(task.id),
+    putInMilestone: (task) => onPutInMilestone?.(task.id),
     mergeInto: (task) => onMergeTask?.(task.id),
     askAgent: (task) => onAskAgent?.(task.id),
     waitOnSomeone: (task) => onWaitOnSomeone?.(task.id),
@@ -749,6 +827,8 @@ export function TaskBoard({
     // presence of `onToggle`, so a surface that cannot select cannot offer it.
     canSelect: Boolean(onToggle),
     canMoveToProject: Boolean(onMoveTask),
+    canPutInMilestone: Boolean(onPutInMilestone) && !task.archived_at,
+    milestones,
     // ⚠️ Not offered on a task that has already been merged away:
     // the gateway refuses it, so the entry would only ever produce an
     // error. On the Archived shelf the useful verbs are Restore and
@@ -783,7 +863,7 @@ export function TaskBoard({
   async function makeEpic(task: TaskRow) {
     const epic = makeEpicTarget(task, taskTypes);
     if (!epic) return;
-    const refusal = typeRefusal(task, epic);
+    const refusal = typeRefusal(task, epic, milestones);
     if (refusal) {
       toast.show({ variant: "error", title: refusal });
       return;
@@ -791,15 +871,15 @@ export function TaskBoard({
     try {
       const fresh = await projectsApi.patchTask(task.id, { type_id: epic.id });
       taskUndo.edited(task, { type_id: epic.id }, fresh, {
-        label: `made ${task.title} an epic`,
-        receipt: "Now an epic",
+        label: `made ${task.title} ${word.a}`,
+        receipt: `Now ${word.a}`,
         after: () => onRenamed?.(),
       });
       onRenamed?.();
     } catch (err) {
       toast.show({
         variant: "error",
-        title: "Couldn't make this an epic",
+        title: `Couldn't make this ${word.a}`,
         description: `${String((err as Error).message)} Check the task and try again.`,
       });
     }
@@ -899,6 +979,7 @@ export function TaskBoard({
             label: entry.label,
             icon: entry.icon ? themedIcon(entry.icon) : undefined,
             checked: entry.checked,
+            danger: taskMenuKind(entry.id) === "task.delete",
             onSelect: () => entry.run(menuActions, ctx),
           }
         : entry
@@ -943,6 +1024,7 @@ export function TaskBoard({
     // in the card's own action pill, which stays lit once the card is in the
     // selection. The card is full width at all times.
     <li
+      data-task-row={task.id}
       key={task.id}
       data-card
       data-agent-edge={agentLook.edge ?? undefined}
@@ -1001,7 +1083,9 @@ export function TaskBoard({
         // D-PM-38 — the "↳ Parent" line. Every subtask card carries it, so a
         // subtask never reads as a top-level task. A top-level card has
         // `parent: null` and the shell draws nothing.
-        parent={task.parent}
+        // WS-39 EM-7: a milestone parent has its chip or its column, so the
+        // card never names it twice.
+        parent={task.milestone?.direct && task.milestone.id ? null : task.parent}
         draggable={!editing}
         completed={Boolean(task.completed_at)}
         selected={selected?.has(task.id) ?? false}
@@ -1149,6 +1233,14 @@ export function TaskBoard({
           </p>
         ) : null}
         <TaskMeta chips={visibleChips(task, shownFields, undefined, tagHues, typeHues)} />
+        {/* With no provider there is nothing to open, so there is no chip. */}
+        {milestoneView.on && groupBy !== "milestone" && subBy !== "milestone" && task.milestone?.id ? (
+          <MilestoneCardChip
+            id={task.milestone.id}
+            title={task.milestone.title ?? "Milestone"}
+            onOpen={milestoneView.open}
+          />
+        ) : null}
         {/* WS-64 OP-11 — My tasks names the project of each card. */}
         {projectPath ? (
           <div className="mt-1 flex min-w-0">
@@ -1327,6 +1419,11 @@ export function TaskBoard({
                   as="ul"
                   {...(DESIGN_REFRESH ? { "data-rf-lane": "" } : {})}
                   header={null}
+                  totals={
+                    column.milestone ? (
+                      <MilestoneColumnLine head={column.milestone} onOpen={milestoneView.open} />
+                    ) : undefined
+                  }
                   aria-label={column.label}
                   dropTarget={false}
                   empty={
@@ -1338,10 +1435,14 @@ export function TaskBoard({
                           ? WAITING_ON_ME_EMPTY
                           : agentWork
                             ? AGENT_WORK_EMPTY
-                            : "Nothing here"
+                            : nothingHere(column)
                   }
                   addLabel={`Add to ${column.label}`}
-                  onAdd={shelf || !canQuickAdd ? undefined : (title) => quickAdd(title, column.key, null)}
+                  onAdd={
+                shelf || !canQuickAdd || column.key === HIDDEN_MILESTONE
+                  ? undefined
+                  : (title) => quickAdd(title, column.key, null)
+              }
                 >
                   {cellCards(column.key, column.tasks, null)}
                   {columnMore(column.key, column.tasks.length)}
@@ -1365,8 +1466,16 @@ export function TaskBoard({
                 title: column.label,
                 // #918: the server's count of the lane, not the rows held.
                 count: columnTotals?.get(column.key) ?? column.tasks.length,
+                ...shortCount(column),
                 countTitle: columnCountTitle(column.tasks, column.label),
+                ...shortTitle(column),
+                icon: column.milestone ? "Diamond" : undefined,
               }}
+              totals={
+                column.milestone ? (
+                  <MilestoneColumnLine head={column.milestone} onOpen={milestoneView.open} />
+                ) : undefined
+              }
               dropTarget={isDropTarget(null, column.key)}
               overlay={refusalOverlay(null, column.key)}
               empty={
@@ -1380,11 +1489,15 @@ export function TaskBoard({
                         ? AGENT_WORK_EMPTY
                         : droppable
                         ? "Drop here"
-                        : "Nothing here"
+                        : nothingHere(column)
               }
               // No composer on the shelf — see `shelf` above.
               addLabel={`Add to ${column.label}`}
-              onAdd={shelf || !canQuickAdd ? undefined : (title) => quickAdd(title, column.key, null)}
+              onAdd={
+                shelf || !canQuickAdd || column.key === HIDDEN_MILESTONE
+                  ? undefined
+                  : (title) => quickAdd(title, column.key, null)
+              }
             >
               {cellCards(column.key, column.tasks, null)}
               {columnMore(column.key, column.tasks.length)}
@@ -1405,8 +1518,16 @@ export function TaskBoard({
                     accent: columnAccents[columnIndex],
                     title: column.label,
                     count: columnTotals?.get(column.key) ?? column.tasks.length,
+                    ...shortCount(column),
                     countTitle: columnCountTitle(column.tasks, column.label),
+                    ...shortTitle(column),
+                    icon: column.milestone ? "Diamond" : undefined,
                   }}
+                  totals={
+                    column.milestone ? (
+                      <MilestoneColumnLine head={column.milestone} onOpen={milestoneView.open} />
+                    ) : undefined
+                  }
                 />
               ))}
             </div>
@@ -1415,6 +1536,17 @@ export function TaskBoard({
               const folded = collapsed.has(lane.key);
               return (
                 <section key={lane.key} className="mb-2">
+                  {lane.milestone ? (
+                    <div className="px-1.5 py-1 text-sm">
+                      <MilestoneGroupTitle
+                        head={lane.milestone}
+                        count={lane.total}
+                        folded={folded}
+                        onToggle={() => onToggleLane(lane.key)}
+                        onOpen={milestoneView.open}
+                      />
+                    </div>
+                  ) : (
                   <button
                     type="button"
                     onClick={() => onToggleLane(lane.key)}
@@ -1425,8 +1557,10 @@ export function TaskBoard({
                     <span className="truncate">{lane.label}</span>
                     <span className="text-xs font-normal text-muted-foreground">
                       {lane.total}
+                      {laneMore(lane.total)}
                     </span>
                   </button>
+                  )}
                   {folded ? null : (
                     <div className="mt-1 flex gap-3">
                       {lane.cells.map((cell, columnIndex) => {
@@ -1454,7 +1588,7 @@ export function TaskBoard({
                             }
                             addLabel={`Add to ${column.label} · ${lane.label}`}
                             onAdd={
-                              shelf || !canQuickAdd
+                              shelf || !canQuickAdd || column.key === HIDDEN_MILESTONE || lane.key === HIDDEN_MILESTONE
                                 ? undefined
                                 : (title) => quickAdd(title, column.key, lane.key)
                             }

@@ -4,6 +4,7 @@
 // change of your own row, never the last admin, a known role). A copy of them
 // here would go stale and then lie.
 
+import { formatWhen } from "./format";
 import type { StatusTone } from "./tone";
 
 export type StaffRow = {
@@ -13,6 +14,10 @@ export type StaffRow = {
   status: string;
   has_signed_in: boolean;
   live_sessions: number;
+  /** Live passkeys. Absent while the passkey sign-in is off. */
+  passkeys?: number;
+  /** The end of the time in which a code by mail lets the person set one up. */
+  setup_open_until?: string | null;
 };
 
 /** The choices of the picker. ⚠️ `super_admin` is not one of them: the Console
@@ -37,7 +42,14 @@ export const capital = (word: string): string => (word.charAt(0).toUpperCase() +
 
 /** The state of a person. ⚠️ A row that is not active is sealed, and it is
  *  never deleted: the activity log still names this person. */
-export function staffState(r: StaffRow): { tone: StatusTone; text: string; tip: string } {
+export function staffState(r: StaffRow, now = new Date()): { tone: StatusTone; text: string; tip: string } {
+  // Who has no passkey cannot come in with one. The reason can be a new person or a
+  // reset, and this answer does not say which. So the words name neither.
+  if (r.status === "active" && r.passkeys === 0) {
+    return Date.parse(r.setup_open_until ?? "") > now.getTime()
+      ? { tone: "off", text: `Set-up open until ${formatWhen(r.setup_open_until, now)}`, tip: "A code by mail lets them make a passkey" }
+      : { tone: "warn", text: "Set-up closed", tip: "Cannot sign in. Reset passkeys opens it again" };
+  }
   if (r.status === "active") {
     return r.has_signed_in
       ? { tone: "ok", text: "Active", tip: "" }
@@ -72,4 +84,20 @@ export function staffRefusal(status: number, said: string): string {
   if (status === 403 && /^(forbidden|The Console answered 403\.)$/i.test(said)) return "Only an admin can do that.";
   if (status === 500) return `${said} On a new Console, the staff list may not be set up.`;
   return said;
+}
+
+/** With the setting of THIS app off, the list is the list of before. The two settings
+ *  change one after the other, and a Reset without a route would only fail. */
+export const withoutPasskeys = (rows: StaffRow[]): StaffRow[] =>
+  rows.map(({ passkeys: _passkeys, setup_open_until: _until, ...row }) => row);
+/** The passkeys show only while the Console has that sign-in on. */
+export const showsPasskeys = (rows: StaffRow[]): boolean => rows.some((r) => r.passkeys !== undefined);
+/** Reset is for another person who may sign in. The Console decides again. */
+export const mayReset = (r: StaffRow, me: string | null | undefined): boolean =>
+  r.passkeys !== undefined && r.status === "active" && r.id !== me;
+/** The Console has one text for each act on the own row, and it names the role. */
+export function resetRefusal(status: number, said: string): string {
+  // The session of the writer can end during the write.
+  if (status === 401) return "You are signed out. Sign in again.";
+  return status === 409 && /their own role/.test(said) ? "You cannot reset your own passkeys. Ask another admin." : staffRefusal(status, said);
 }

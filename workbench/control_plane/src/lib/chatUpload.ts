@@ -35,8 +35,13 @@ export const CHAT_UPLOAD_ACCEPT: readonly string[] = [
 /** The `accept` attribute of the chat's file input. */
 export const CHAT_UPLOAD_ACCEPT_ATTR = CHAT_UPLOAD_ACCEPT.join(",");
 
-/** The gateway's cap of one file (`_MAX_UPLOAD_BYTES`, 25 MB). */
-export const CHAT_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
+/**
+ * The gateway's cap of one file (`_MAX_UPLOAD_BYTES`, and
+ * `attachment_text.CHAT_MAX_FILE_BYTES`). Each sentence below takes its
+ * number from here.
+ */
+export const CHAT_UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
+const CHAT_UPLOAD_MAX_TEXT = `${CHAT_UPLOAD_MAX_BYTES / (1024 * 1024)} MB`;
 
 function kindOf(name: string): string {
   const dot = name.lastIndexOf(".");
@@ -52,7 +57,7 @@ function kindOf(name: string): string {
 export function refuseUpload(files: ReadonlyArray<{ name: string; size: number }>): string | null {
   for (const f of files) {
     if (f.size > CHAT_UPLOAD_MAX_BYTES) {
-      return `${f.name} is larger than 25 MB. Attach a smaller file.`;
+      return `${f.name} is larger than ${CHAT_UPLOAD_MAX_TEXT}. Attach a smaller file.`;
     }
     if (!CHAT_UPLOAD_ACCEPT.includes(kindOf(f.name))) {
       return (
@@ -92,6 +97,31 @@ export async function postUpload(
   return send();
 }
 
+/**
+ * Upload *files* one request at a time. Several large files in one request can
+ * pass the 100 MB body limit of the proxy (`next.config.ts`). It stops at the
+ * first refusal, and `uploaded` holds the entries of the files before it.
+ */
+export async function uploadEach(
+  sessionId: string,
+  files: ReadonlyArray<File>,
+  delayMs: number = UPLOAD_SESSION_RETRY_MS,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ uploaded: unknown[]; failed: { status: number; body: unknown } | null }> {
+  const uploaded: unknown[] = [];
+  for (const file of files) {
+    const form = new FormData();
+    form.append("files", file);
+    const res = await postUpload(sessionId, form, delayMs, fetchImpl);
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      return { uploaded, failed: { status: res.status, body } };
+    }
+    uploaded.push(...((await res.json()) as unknown[]));
+  }
+  return { uploaded, failed: null };
+}
+
 /** The gateway's own sentence from a body, or `null`. */
 function detailOf(body: unknown): string | null {
   if (!body || typeof body !== "object") return null;
@@ -120,7 +150,7 @@ export function uploadErrorMessage(status: number, body: unknown): string {
     const detail = detailOf(body);
     if (detail) return detail;
   }
-  if (status === 413) return "The file is too large. Attach a file of 25 MB or less.";
+  if (status === 413) return `The file is too large. Attach a file of ${CHAT_UPLOAD_MAX_TEXT} or less.`;
   return `The upload failed (HTTP ${status}). Try again.`;
 }
 

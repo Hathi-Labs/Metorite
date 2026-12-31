@@ -775,10 +775,10 @@ describe("the source keeps the flag's two sides apart", () => {
     // The typed words of the field keep the typed mark (WS-63 D-PZ-37).
     const chat = read("components/AgentChat.tsx");
     expect(chat).toContain(
-      "const sent = submitText(autoSend.text, askTyped ? { typed: true, onKept } : { onKept });",
+      "const sent = submitText(autoSend.text, askTyped ? { typed: true, onKept } : autoSend.example === true ? { example: true, onKept } : { onKept });",
     );
     expect(chat).toMatch(
-      /if \(!sent\) \{\s*boxMarkRef\.current = filled\(boxMarkRef\.current, askTyped\);\s*setInput\(\(prev\) => mergeCappedText\(prev, autoSend\.text\)\);\s*\}/,
+      /if \(!sent\) \{\s*boxMarkRef\.current = filled\(boxMarkRef\.current, askTyped, autoSend\.example === true\);\s*setInput\(\(prev\) => mergeCappedText\(prev, autoSend\.text\)\);\s*\}/,
     );
   });
 
@@ -1191,21 +1191,22 @@ describe("the starter pills come from the feed (WS-62 CF-4, chat_first_surface.m
     expect(src).toMatch(/starterPills\(\{\s*chatFirst: starterFeedWanted,\s*cards: starterFeedCards,/);
     // The empty state draws the rule's answer. Task 4419 removed the "Follow up" pills,
     // so two starter blocks remain: the empty chat and the day's brief.
-    expect(src).toMatch(/<SuggestionPills\s+suggestions=\{starters\}\s+onPick=\{handleChoice\}\s*\/>/);
+    expect(src).toMatch(/<SuggestionPills\s+suggestions=\{starters\}\s+onPick=\{handleExample\}\s*\/>/);
     expect(src).not.toMatch(/smartSuggestions/);
     expect((src.match(/<SuggestionPills\b/g) ?? []).length).toBe(2);
   });
 
   it("the pills show under a phone chat that holds only the brief, and the gray line gives way (CF-4b)", () => {
     const src = chat();
-    // A tap goes through the SAME call as the old starter pills: `handleChoice`, with the message.
+    // A tap goes through the SAME call as the old starter pills, with the message and the example mark (task 7135).
     expect(src).toMatch(
-      /\{briefOnly && starterFeedWanted && !isLoading && \(\s*<SuggestionPills\s+suggestions=\{starters\}\s+onPick=\{handleChoice\}/,
+      /\{briefOnly && starterFeedWanted && !isLoading && \(\s*<SuggestionPills\s+suggestions=\{starters\}\s+onPick=\{handleExample\}/,
     );
     // Task 4419: the "Follow up" pills are gone. The suggestion request skips the brief-only chat,
     // and the gray line shows the first starter there (`starting`).
     expect(src).toContain("if (isHelloRow(last.id) || (briefOnly && starterFeedWanted)) return;");
-    expect(src).toContain("starting: messages.length === 0 || (briefOnly && starterFeedWanted),");
+    expect(src).toContain("const ghostIsExample = messages.length === 0 || (briefOnly && starterFeedWanted);");
+    expect(src).toContain("starting: ghostIsExample,");
     // Only the brief's own row counts (id `brief-<date>`), never a reminder's first row.
     expect(src).toContain('import { holdsOnlyBrief } from "@/lib/shell/briefTurn";');
     // The icon is the one My Day draws for the card's app. No second icon map.
@@ -1216,8 +1217,10 @@ describe("the starter pills come from the feed (WS-62 CF-4, chat_first_surface.m
 
   it("the feed comes through the key My Day reads, so the chat adds no second fetch and no route", () => {
     const src = chat();
-    const hook = "useCachedResource<FeedAnswer>(starterFeedWanted ? feedKey() : null, () => fetchFeed()";
-    expect(src).toContain(hook);
+    // NDG-1: the starter pills and the open items share this ONE hook.
+    const hook = /useCachedResource<FeedAnswer>\(\s*starterFeedWanted \|\| newItemsFeedWanted \? feedKey\(\) : null,\s*\(\) => fetchFeed\(\)/;
+    expect(src).toMatch(hook);
+    expect(src.match(/useCachedResource<FeedAnswer>/g)).toHaveLength(1);
     // The same key and the same fetcher as My Day's `useFeed` (AGENTS.md rule 9).
     expect(read("lib/shell/FeedCard.tsx")).toContain(
       "useCachedResource<FeedAnswer>(enabled ? feedKey() : null, () => fetchFeed())",

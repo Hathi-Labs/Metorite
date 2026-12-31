@@ -21,6 +21,7 @@ import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
 import SelectButton from "@/components/ui/SelectButton";
 import CommitInput from "./CommitInput";
+import { CORE_LIST_WORDS, coreListOf } from "@/lib/studio/coreColumns";
 import { VIEW_BLOCKS, addView, objectsFor, removeView, updateView, viewUses, type ViewBlock } from "@/lib/studio/draftEdit";
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -41,6 +42,8 @@ export default function ViewsTab({ manifest, onChange, locked, only }: ViewsTabP
   const views = only === undefined ? every : every.filter((v) => str(v.id) === only);
   const objects = isObject(manifest) && Array.isArray(manifest.objects) ? manifest.objects.filter(isObject).filter((o) => str(o.name)) : [];
   const label = (name: string) => str(objects.find((o) => str(o.name) === name)?.label) || name;
+  const actions = (isObject(manifest) && Array.isArray(manifest.actions) ? manifest.actions.filter(isObject) : [])
+    .map((a) => ({ id: str(a.id), uses: str(a.uses) }));
   const [block, setBlock] = useState<ViewBlock>("table");
   const [object, setObject] = useState("");
   const [title, setTitle] = useState("");
@@ -83,7 +86,9 @@ export default function ViewsTab({ manifest, onChange, locked, only }: ViewsTabP
             const id = str(v.id);
             const own = str(v.object) || (isObject(v.source) ? str(v.source.object) : "");
             const fits = objectsFor(manifest, str(v.block));
-            const editable = VIEW_BLOCKS.includes(str(v.block) as ViewBlock);
+            // BRAIN-8b-2: a table of a core list names no object of the app, and a pick here would add one.
+            const core = coreListOf(v as { source?: { action?: string } }, actions);
+            const editable = core === null && VIEW_BLOCKS.includes(str(v.block) as ViewBlock);
             return (
               <li key={`${id}-${i}`} className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-3 py-2">
                 <Badge tone="neutral" size="xs">{BLOCK_LABEL[str(v.block)] ?? (str(v.block) || "no block")}</Badge>
@@ -95,7 +100,7 @@ export default function ViewsTab({ manifest, onChange, locked, only }: ViewsTabP
                     onChange={(x) => onChange(updateView(manifest, id, { object: x }))} />
                 ) : (
                   <span className="min-w-0 break-words text-xs text-muted-foreground" title="Mira sets this block. Change it in the Code tab.">
-                    shows {own || "nothing yet"}
+                    shows {core ? CORE_LIST_WORDS[core] : own || "nothing yet"}
                   </span>
                 )}
                 <span className="text-xs text-muted-foreground">{id}</span>

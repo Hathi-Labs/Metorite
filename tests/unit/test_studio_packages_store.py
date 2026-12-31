@@ -54,12 +54,17 @@ from tests.unit import _r8_lists as r8_lists
 pytest.importorskip("sqlalchemy")
 
 from acb_common import studio_manifest
+from acb_skills import studio_checks, studio_child
 from gateway.studio import packages_store as store
 
 _ROOT = Path(__file__).resolve().parents[2]
 _MIGRATION = next(
     p for p in (_ROOT / "infra" / "postgres").glob("*.sql")
     if "COMMENT ON COLUMN apps.format IS" in p.read_text(encoding="utf-8"))
+#: STU-CAP-1. The file that raised the caps of the files and of the manifest. Found by content (R1).
+_SIZE_MIGRATION = next(
+    p for p in (_ROOT / "infra" / "postgres").glob("*.sql")
+    if "$studio_app_size$" in p.read_text(encoding="utf-8"))
 
 MANIFEST: dict[str, Any] = {
     "studio": 1,
@@ -208,12 +213,15 @@ def test_a_missing_studio_key_is_refused() -> None:
 
 
 def test_the_size_cap_is_the_number_of_a2_and_of_the_check() -> None:
-    assert store.MAX_MANIFEST_BYTES == studio_manifest.MAX_DOC_BYTES == 262144
-    sql = _MIGRATION.read_text(encoding="utf-8")
-    assert f"octet_length(manifest::text) <= {store.MAX_MANIFEST_BYTES}" in sql
+    assert store.MAX_MANIFEST_BYTES == studio_manifest.MAX_DOC_BYTES == 1048576
+    assert (f"octet_length(manifest::text) <= {store.MAX_MANIFEST_BYTES}"
+            in _SIZE_MIGRATION.read_text(encoding="utf-8"))
 
 
-def test_a_manifest_of_exactly_the_limit_passes_and_one_byte_more_is_refused() -> None:
+def test_a_manifest_of_exactly_the_limit_passes_and_one_byte_more_is_refused(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # The size is of the check here. ``test_studio_child.py`` holds the child (STU-ISO-1).
+    monkeypatch.setattr(studio_child, "CHILD_AT", 1 << 40)
     at = manifest_of_size(store.MAX_MANIFEST_BYTES)
     assert len(store.check_manifest(at).encode("utf-8")) == store.MAX_MANIFEST_BYTES
     over = manifest_of_size(store.MAX_MANIFEST_BYTES + 1)
@@ -223,7 +231,7 @@ def test_a_manifest_of_exactly_the_limit_passes_and_one_byte_more_is_refused() -
     with pytest.raises(store.PackageStoreError) as exc:
         _run(store.create_package(db, "ana@x.test", over, author=store.NO_HISTORY))
     assert exc.value.paths == ["$"]
-    assert "256 KiB" in exc.value.errors[0].message
+    assert "1 MiB" in exc.value.errors[0].message
     assert db.calls == []
 
 
@@ -799,7 +807,7 @@ def test_publish_and_rollback_run_check_manifest_on_the_stored_manifest(
         seen.append(str(doc.get("name") if isinstance(doc, dict) else doc))
         return real(doc, **kw)
 
-    monkeypatch.setattr(store, "check_manifest", spy)
+    monkeypatch.setattr(studio_checks, "check_manifest", spy)
     doc = _manifest(name="Stored")
     _run(store.publish_version(
         _FakeDb(_pkg_row(doc), _NO_DRAFT, _ver_row(doc)), "ana@x.test", str(uuid.uuid4()), "",
@@ -905,7 +913,9 @@ def test_publish_writes_the_files() -> None:
     ["main.py"], "main.py", {"": "x"}, {"main.py": 5}, {"main.py": {"a": 1}}, {5: "x"},
     {"main.py": "a\x00b"}, {"ma\x00in.py": "x"}, {"main.py": "ok " + chr(0xD800)},
     {"main.py": "x" * store.MAX_FILES_BYTES}])
-def test_bad_files_are_refused_before_the_db(files: Any) -> None:
+def test_bad_files_are_refused_before_the_db(files: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The size is of the check here. ``test_studio_child.py`` holds the child (STU-ISO-1).
+    monkeypatch.setattr(studio_child, "CHILD_AT", 1 << 40)
     db = _FakeDb()
     with pytest.raises(store.PackageStoreError) as exc:
         _run(store.publish_version(

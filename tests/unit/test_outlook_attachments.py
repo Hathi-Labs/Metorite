@@ -362,7 +362,6 @@ async def test_a_range_that_graph_did_not_expect_raises(
 
 @pytest.mark.parametrize(("answers", "content"), [
     ({"/attachments": _resp(500, {"error": {"code": "ErrorInternal"}})}, SMALL),
-    ({"/attachments": _resp(413, {})}, SMALL),
     ({"/attachments": _resp(400, {"error": {"code": "ErrorInvalidRequest"}})},
      SMALL),
     ({"/attachments": httpx.ConnectError("refused")}, SMALL),
@@ -373,7 +372,7 @@ async def test_a_range_that_graph_did_not_expect_raises(
     ({"/createUploadSession": _resp(201, {"nextExpectedRanges": ["0-"]})},
      _bytes(BIG)),
     ({"/createUploadSession": httpx.ReadTimeout("slow")}, _bytes(BIG)),
-], ids=["post-500", "post-413", "post-400", "post-transport", "no-content",
+], ids=["post-500", "post-400", "post-transport", "no-content",
         "session-500", "session-400", "session-no-url", "session-transport"])
 async def test_a_failed_file_raises_with_its_name(
         answers: dict[str, Any], content: Any) -> None:

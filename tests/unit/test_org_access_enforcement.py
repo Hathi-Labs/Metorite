@@ -385,6 +385,13 @@ DELEGATED_ROUTERS: dict[str, dict[str, str]] = {
             "the providers of `/shell/feed`, each behind its own app's gate. Fence: "
             "tests/unit/test_item_chat_r8.py."
         ),
+        "/shell/feed/open-item": (
+            "WN-4. `open_item._require_on` answers 404 with Reach and ITEM_CHAT_ORGS off "
+            "for the org, and for a signed agent. The key counts only in a message to "
+            "the session's member, and the item is read again with the providers of "
+            "`/shell/feed`, each behind its own app's gate. Fence: "
+            "tests/unit/test_reach_open_link_r8.py."
+        ),
         "/shell/feed/decide-measure": (
             "WS-58 MD-6a-3. It needs `ADMIN_PERMISSION` through "
             "`require_permission`, and a member without it gets 403 "
@@ -402,6 +409,21 @@ DELEGATED_ROUTERS: dict[str, dict[str, str]] = {
             "caller only, in the bound tenant, and a signed agent gets 404. The "
             "route takes no member and no org from the request "
             "(`test_setup_status_r8.py`, `test_setup_status_source.py`)."
+        ),
+        "/shell/setup/company": (
+            "SH-12. `SETUP_HEALTH_ORGS` off gives 404, and so does a signed agent. "
+            "Then it needs `admin:members:read`, or 403. Each row checks the access "
+            "rule of its own app (`Step.app_rule`): `user.can_use_feature`, and for "
+            "the CRM also `require_crm_access`. It answers states, dates and counts "
+            "of the bound org, never content and never an address of a connection "
+            "(`test_setup_company.py`, `test_setup_company_r8.py`)."
+        ),
+        "/shell/setup/company/{item_id}": (
+            "SH-12. The gates of `/shell/setup/company`, then the permission of the "
+            "act of the item, or `admin:settings:manage` for an item with none. A "
+            "row that the admin may not see is 404. It writes only the one key "
+            "`setup` of `org_settings`, in the bound org, and the body names no "
+            "member and no org (`test_setup_company.py`, `test_setup_company_r8.py`)."
         ),
         "/shell/connect": (
             "OB-15a. `CONNECT_SURFACES_ORGS` off gives 404, and so does a signed "

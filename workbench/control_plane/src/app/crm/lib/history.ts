@@ -20,11 +20,16 @@
  * `history.test.ts`.
  */
 
+import { mayLeaveQuote } from "./quoteGuard";
+
 type HistoryLike = Pick<History, "pushState" | "replaceState">;
 
-/** A new history entry, so Back returns to the previous view. */
+/**
+ * A new history entry, so Back returns to the previous view. A move away from a quote
+ * with unsaved lines asks first (`quoteGuard.ts`), and a no changes nothing.
+ */
 export function pushView(href: string, history: HistoryLike = window.history): void {
-  history.pushState(null, "", href);
+  if (mayLeaveQuote(href)) history.pushState(null, "", href);
 }
 
 /** The parts of a click that decide who handles it. */
@@ -48,11 +53,12 @@ export function pushOnPlainClick(
     return false;
   }
   event.preventDefault();
-  pushView(href, history);
+  // `useLeaveGuard` heard this click first and asked, so nothing asks a second time.
+  history.pushState(null, "", href);
   return true;
 }
 
-/** The same entry, rewritten. For a URL the page corrects by itself. */
+/** The same entry, rewritten. For a URL the page corrects by itself. It asks as `pushView` does. */
 export function replaceView(href: string, history: HistoryLike = window.history): void {
-  history.replaceState(null, "", href);
+  if (mayLeaveQuote(href)) history.replaceState(null, "", href);
 }

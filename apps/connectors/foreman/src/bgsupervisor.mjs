@@ -68,7 +68,8 @@ function stopSession() {
   });
 }
 
-function finish(status, error, text = '') {
+/** `waited`: the turn did not end, it only waited too long for a person. Such an end proves nothing of the account (limits.mjs). */
+function finish(status, error, text = '', waited = false) {
   if (ended) return;
   ended = true;
   if (current()) {
@@ -76,7 +77,7 @@ function finish(status, error, text = '') {
   }
   if (text) emit(`${text}\n`);
   if (error) emit(`\n[error] ${error}\n`);
-  update({ status, endedAt: new Date().toISOString(), ...(sessionId ? { sessionId } : {}) });
+  update({ status, endedAt: new Date().toISOString(), ...(sessionId ? { sessionId } : {}), ...(waited ? { waited } : {}) });
   process.exit(0);
 }
 
@@ -124,7 +125,7 @@ function poll() {
   if (STATES.has(st.state)) knownAt = Date.now();
   else if (Date.now() - knownAt > silentMs) { end('failed', 'The background session shows a state that Foreman does not know, so the job ended.'); return; }
   blockedAt = st.state === 'blocked' ? blockedAt || Date.now() : 0;
-  if (blockedAt && Date.now() - blockedAt > blockedMs) { finish('done', null, st.result || 'The session waits for a person. Open it to answer.'); return; }
+  if (blockedAt && Date.now() - blockedAt > blockedMs) { finish('done', null, st.result || 'The session waits for a person. Open it to answer.', true); return; }
   if (st.state === 'working' && st.changedAt && Date.now() - st.changedAt > stallMs) { end('failed', 'The background session did not move for a long time, so the job ended.'); return; }
   // Two looks: a session that only starts can read as done for a moment.
   doneSeen = st.state === 'done' ? doneSeen + 1 : 0;

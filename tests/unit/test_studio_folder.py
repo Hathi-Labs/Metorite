@@ -364,12 +364,16 @@ def test_a_record_view_of_app_json_with_no_object_is_named() -> None:
     ({"block": "table", "source": {"action": "mk"}}, None), ({"block": "table", "submit": "mk"}, None),
     ({"block": "form", "submit": "run"}, None), ({"block": "table", "source": {"action": "gone"}}, None),
     ({"block": "stat", "source": {"action": "mk"}}, None), ({"block": ["table"]}, None),
+    # BRAIN-8b-2: a table of a core list has its records from the CRM. No other block shows one.
+    ({"block": "table", "source": {"action": "deals"}}, None), ({"block": "board", "source": {"action": "deals"}}, ".object"),
+    ({"block": "table", "source": {"action": "deal"}}, ".object"), ({"block": "table", "submit": "deals"}, ".object"),
     ({"block": "table", "source": "x"}, None), ({"block": "code", "screen": "Main"}, None),
 ])
 def test_the_check_finds_an_object_where_the_page_finds_it(view: dict[str, Any], path: str | None) -> None:
     """The places of ``viewObjectName`` (``pageModel.ts``) and ``aggregateSourceOf``."""
     actions = [{"id": "mk", "uses": "object:visit.create"}, {"id": "run", "uses": "logic:total"},
-               {"id": "mail", "uses": "integration:google.send"}]
+               {"id": "mail", "uses": "integration:google.send"},
+               {"id": "deals", "uses": "crm.list_deals"}, {"id": "deal", "uses": "crm.get_deal"}]
     found = [e.path for e in sf.unbound_views({"views": [view], "actions": actions})]
     assert found == ([] if path is None else [f"$.views[0]{path}"])
 
@@ -434,6 +438,15 @@ _TS_ALLOWED: dict[str, str] = {
         "STORE-2 (task 5573). The capture of the upload panel builds one zip whose "
         "entries are layout paths, and it stubs the check answer of the server with "
         "two problem lines. It reads no folder and joins nothing."
+    ),
+    "workbench/control_plane/src/lib/studio/outsideKit/codeSize.ts": (
+        "STU-CAP-4 (task 7368). The outside kit counts the code files on the disk of "
+        "the author, where no Python runs, so it must know which files are parts of "
+        "the manifest. It joins nothing. studio_code_size_cases.json holds its choice "
+        "equal to join_folder, in test_studio_code_size.py and codeSize.test.ts."
+    ),
+    "workbench/control_plane/src/lib/studio/outsideKit/codeSize.test.ts": (
+        "STU-CAP-4 (task 7368). The test of codeSize.ts writes files at layout paths."
     ),
 }
 #: Python modules that may name the layout, each with its reason. A new entry

@@ -24,6 +24,8 @@ import { type Rights, hiddenWords, hidesRecords, maySet, mayWrite, readOnlyWords
 import {
   detailFields, fieldSpecs, formFields, noBoardReason, objectBoardBlock, tableFields,
 } from "./packagePreview";
+import { coreColumnsOf, coreListOf, type CoreColumn } from "./coreColumns";
+import { isCoreRead } from "./doorVet";
 import { viewObjectName } from "./pageModel";
 import { hierarchyField, MAX_TREE_NODES } from "./treeModel";
 import { RECORD_PDF_FIELD_SENTENCE } from "./recordPdfModel";
@@ -181,8 +183,23 @@ export interface ViewCode {
   screen: string;
 }
 
+/**
+ * BRAIN-8b-2. A read-only table of a core list: CRM records or project tasks. It reads no object of the app, so it is a kind
+ * of its own. No path of an object table (edit, bulk, filter bar, layout switch) reaches it.
+ */
+export interface ViewCoreTable {
+  kind: "core";
+  title: string;
+  /** The core list, for example `crm.list_deals`. The door finds the declared action that uses it. */
+  action: string;
+  columns: CoreColumn[];
+}
+
+/** What a view of a core read says when it is no table, or when it names no known column. */
+export const CORE_VIEW_SENTENCE = "This view cannot show these records. Ask Mira to name the columns of the table.";
+
 export type ViewModel =
-  | ViewNode | ViewForm | ViewDetail | ViewCalendar | ViewProblem | ViewLoading | ViewTree | ViewRecordPdf | ViewCode;
+  | ViewCoreTable | ViewNode | ViewForm | ViewDetail | ViewCalendar | ViewProblem | ViewLoading | ViewTree | ViewRecordPdf | ViewCode;
 
 /** What a code view says when it names no screen (L1b D1). The server refuses such a manifest. */
 export const CODE_SCREEN_SENTENCE = "This code view names no screen.";
@@ -299,6 +316,14 @@ export function mapView(view: ViewDef, ctx: ViewMapContext): ViewModel | null {
   if (view.block === "form" && view.submit && !ctx.actions.some((a) => a.id === view.submit)) {
     // SHARE-1f-2: with `can`, the page dropped each write that the member may not do, so the reason is the role.
     return problem(ctx.can ? readOnlyWords(ctx, viewObjectName(view) ?? undefined) : NOT_DECLARED_SENTENCE);
+  }
+
+  // BRAIN-8b-2: a core read. A view that also names an object would show the rows of the app under a CRM title.
+  const coreUses = sourceAction ? ctx.actions.find((a) => a.id === sourceAction)?.uses : undefined;
+  if (isCoreRead(coreUses)) {
+    const list = coreListOf(view, ctx.actions);
+    const columns = list && view.block === "table" && !view.object && !view.source?.object ? coreColumnsOf(list, view.columns) : [];
+    return list && columns.length ? { kind: "core", title: label, action: list, columns } : problem(CORE_VIEW_SENTENCE);
   }
 
   // STU task 4848: a form whose submit is a logic action reads no object. It draws its own inputs.

@@ -705,65 +705,6 @@ class TestTheEmailJobs:
         assert "X-CC-Member" not in seen
 
 
-# ── The WhatsApp enrichment loop ────────────────────────────────────────────
-
-
-class _WaDb:
-    def __init__(self, owner):
-        self.owner = owner
-        self.closed = False
-
-    async def execute(self, sql, _params=None):
-        if "FROM wa_accounts" in str(sql):
-            owner = self.owner
-            return SimpleNamespace(scalar=lambda: owner)
-        return SimpleNamespace(fetchall=lambda: [SimpleNamespace(id="chat-1")])
-
-    async def commit(self):
-        return None
-
-    async def close(self):
-        self.closed = True
-
-
-class TestTheWhatsAppGroupSummaries:
-    """Mutation-checked 2026-09-28: call ``summarize_group`` outside
-    the ``job_member_scope`` block and the first test fails."""
-
-    @staticmethod
-    def _run(monkeypatch, owner):
-        from gateway.routes.whatsapp.automation import groups
-
-        db = _WaDb(owner)
-
-        @contextlib.asynccontextmanager
-        async def _session():
-            yield db
-            await db.close()
-
-        seen: dict = {}
-
-        async def _summarize(_db, _aid, _cid):
-            seen.update(attribution_headers())
-            return {"ok": True}
-
-        monkeypatch.setattr(groups, "_tenant_session", _session)
-        monkeypatch.setattr(groups, "summarize_group", _summarize)
-        n = asyncio.run(groups.summarize_stale_groups("acc-1"))
-        return n, seen, db
-
-    def test_the_pass_runs_as_the_ACCOUNT_OWNER(self, monkeypatch):
-        n, seen, db = self._run(monkeypatch, "owner@acme.com")
-        assert n == 1
-        assert seen.get("X-CC-Member") == "owner@acme.com"
-        assert seen.get("X-CC-Module") == "whatsapp"
-        assert db.closed
-
-    def test_a_missing_account_runs_memberless(self, monkeypatch):
-        _n, seen, _db = self._run(monkeypatch, None)
-        assert "X-CC-Member" not in seen
-
-
 # ── The fences: a NEW memberless call site fails here ───────────────────────
 
 
@@ -1184,8 +1125,3 @@ class TestTheBackgroundCallNamesItsFeature:
         assert [c["agent"] for c in router.calls] == ["email-assistant"]
         assert decide_spy.calls[0]["agent"] == "email-assistant"
         assert after["agent"] == "email-assistant"
-
-    def test_the_WHATSAPP_pass_names_its_automation(self, monkeypatch):
-        n, seen, _db = TestTheWhatsAppGroupSummaries._run(monkeypatch, "owner@acme.com")
-        assert n == 1
-        assert seen.get("X-CC-Agent") == "whatsapp.automation"

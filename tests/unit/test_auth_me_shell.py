@@ -907,6 +907,39 @@ class TestTheChatMoveOfferFlag:
         assert "chat_move_offer" not in json.loads(params["shell_prefs"])
 
 
+# ── Open items in a new chat (NDG-1, `proactive_reach.md` §19.2) ────────────
+
+
+class TestTheNewChatItemsFlag:
+    """The new chat lists the open items only when the read says
+    `new_chat_items: true`. The org is the session's. Mutation: send
+    `move_allowed(bound)` as `new_chat_items` -> red."""
+
+    @pytest.mark.parametrize(("raw", "org", "on"), [
+        ("*", "org-a", True),
+        ("org-b, ORG-A", "org-a", True),
+        ("org-b", "org-a", False),
+        ("", "org-a", False),
+        ("*", None, False),
+    ])
+    def test_the_read_says_the_flag(
+        self, fake: _FakeDB, monkeypatch: pytest.MonkeyPatch,
+        raw: str, org: str | None, on: bool,
+    ) -> None:
+        from acb_common import get_settings
+
+        monkeypatch.setattr(get_settings(), "new_chat_items_orgs", raw, raising=False)
+        body = _client(_in_org(org)).get("/auth/me/shell").json()
+        assert body["new_chat_items"] is on
+
+    def test_a_save_never_stores_it(self, fake: _FakeDB) -> None:
+        body = {"pins": ["/tasks"], "new_chat_items": True}
+        res = _client(_in_org("org-a")).put("/auth/me/shell", json=body)
+        assert res.status_code == 200, res.text
+        [(_, params)] = _writes(fake)
+        assert "new_chat_items" not in json.loads(params["shell_prefs"])
+
+
 # ── The chat topics flag (WS-CO CO-2b, `chat_organization.md` §6) ───────────
 
 
@@ -1281,7 +1314,7 @@ class TestTheWrite:
         assert res.json() == {**me.EMPTY_SHELL, "guide": False, "module_runs": False,
                               "skill_offer": False, "chat_pin": False,
                               "chat_topics": False, "chat_move": False,
-                              "chat_move_offer": False,
+                              "chat_move_offer": False, "new_chat_items": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,
@@ -1352,7 +1385,7 @@ class TestTheRead:
         assert res.json() == {**me.EMPTY_SHELL, "guide": False, "module_runs": False,
                               "skill_offer": False, "chat_pin": False,
                               "chat_topics": False, "chat_move": False,
-                              "chat_move_offer": False,
+                              "chat_move_offer": False, "new_chat_items": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,
@@ -1378,7 +1411,7 @@ class TestTheRead:
                         "module_runs": False,
                         "skill_offer": False, "chat_pin": False,
                         "chat_topics": False, "chat_move": False,
-                        "chat_move_offer": False,
+                        "chat_move_offer": False, "new_chat_items": False,
                               "agent_lenses": False,
                               "integrations_catalog": False,
                               "app_home": False, "studio_code_first": False,

@@ -68,7 +68,7 @@ describe("the wiring", () => {
   const read = (p: string) => readFileSync(join(__dirname, p), "utf8");
 
   it("🔴 the menu mounts the row, and the row judges through this module", () => {
-    expect(read("../app/ui/Sidebar.tsx")).toContain("<Account />");
+    expect(read("../app/ui/Sidebar.tsx")).toContain("<Account ");
     const account = read("../app/ui/Account.tsx");
     expect(account).toContain("showable(");
     expect(account).toContain("readWhoami(");

@@ -122,7 +122,7 @@ PREF_KEYS: tuple[str, ...] = ("mutes", "open_in_app", "corrections", "hide_push_
                               "push_prompt", "rule_mutes", "block_notify", "setup",
                               "calendar_offer_later", "team_digest_line_off")
 #: The longest list of kinds that ``mutes`` and ``open_in_app`` take.
-MAX_KINDS = 43
+MAX_KINDS = 44
 #: The most lines that ``corrections`` takes.
 MAX_CORRECTIONS = 10
 #: The longest correction line.
@@ -149,7 +149,8 @@ def feed_kinds() -> frozenset[str]:
     ``connection_attention``, and 39 after PW-1 added ``followup_offer``,
     40 after CRM-M7 item 3 added ``deals_waiting``, 41 after CSY-12
     added ``server_down``, 42 after ORG-USAGE-4a added ``usage_week``,
-    and 43 after BRAIN-11 added ``record_late``, which is ``MAX_KINDS``
+    43 after BRAIN-11 added ``record_late``, and 44 after WN-5 added
+    ``email_notify``, which is ``MAX_KINDS``
     (§5.9 item 10.6: a ticket that adds a kind raises the cap)."""
     return frozenset(feed_rank.BASE)
 
@@ -251,10 +252,11 @@ SETUP_MAX_SKIPPED = 20
 
 
 def setup_step_ids() -> frozenset[str]:
-    """The ids of the setup steps: the rows of ``setup_status.REGISTRY``."""
-    from gateway.setup_status import REGISTRY
+    """The ids of the setup steps of a member: the ``start`` rows of
+    ``setup_status.REGISTRY``. A company row has its own store (SH-12)."""
+    from gateway.setup_status import START, rows_of
 
-    return frozenset(s.id for s in REGISTRY)
+    return frozenset(s.id for s in rows_of(START))
 
 
 def _setup_time(key: str, value: Any) -> str | None:

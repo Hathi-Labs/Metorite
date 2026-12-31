@@ -397,8 +397,8 @@ async def stream_read_check(
     The read door's sibling of :func:`run_control_verdict` (task 4838).
     Since slice 2b-2b (task 4923) the stream is ``cc:<org>:stream:<t>``, so
     the caller reads its OWN org's stream only, and only a run of the
-    caller's org can write it. The org mark of task 4838 is not read any
-    more. Slice 2b-3 deletes it. The rows (2b-2 audit §5b):
+    caller's org can write it. So the stream needs no mark of its org
+    (slice 2b-3, task 4924, deleted it). The rows (2b-2 audit §5b):
 
     1. A caller with no org: :data:`RUN_FOREIGN`.
     2. A control verdict of :data:`RUN_FOREIGN` or :data:`RUN_UNKNOWN`:
@@ -741,11 +741,6 @@ async def interrupt_run(
             await persist(rec)
         except Exception:
             _log.warning("run_liveness.persist_failed", thread_id=thread_id[:12])
-    # Task 4838: the run died before its drain could mark its stream at the
-    # end. The run is still marked active here, so no new run has reset the
-    # stream, and its head is this run's.
-    if record.get("org"):
-        await stream_relay.mark_stream_org(thread_id, str(record["org"]))
     with contextlib.suppress(Exception):
         await stream_relay.mark_inactive(thread_id, organization_id=key_org)
     org = record.get("org")

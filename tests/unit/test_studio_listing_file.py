@@ -61,6 +61,7 @@ from acb_common.studio_paths import (
     is_source_file,
     only_code_files,
 )
+from acb_skills import studio_child
 from gateway.studio import code_right
 from gateway.studio import packages_store as store
 
@@ -326,7 +327,10 @@ def test_a_draft_of_code_becomes_listing_json_alone_as_a_clear_does(
     assert gate["calls"] == 0 and db.files == LISTING
 
 
-def test_the_scans_and_the_cap_still_read_listing_json(gate: dict[str, Any]) -> None:
+def test_the_scans_and_the_cap_still_read_listing_json(gate: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # The size is of the check here. ``test_studio_child.py`` holds the child (STU-ISO-1).
+    monkeypatch.setattr(studio_child, "CHILD_AT", 1 << 40)
     key = "sk-" + "A1b2C3d4E5f6G7h8J9k0"
     with pytest.raises(store.PackageStoreError) as exc:
         _save(FakeDB(), {"listing.json": json.dumps({"support": key})})

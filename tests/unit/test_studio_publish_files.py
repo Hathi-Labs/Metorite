@@ -341,7 +341,7 @@ def test_runnable_tool_files_ignores_a_version_that_is_not_a_tool() -> None:
 @pytest.mark.parametrize("draft", [
     {"../App.tsx": "x"},
     {"lib/conf.ts": "export const k = 'sk-" + "A1b2C3d4E5f6G7h8J9k0" + "'\n"},
-    {f"f{i}.ts": "x" for i in range(101)},
+    {f"f{i}.ts": "x" for i in range(2001)},
 ])
 def test_a_stored_draft_that_fails_a_check_is_refused_at_publish(
         gate: dict[str, Any], draft: dict[str, str]) -> None:

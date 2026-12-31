@@ -28,7 +28,7 @@ R7 fence named here: ``email-one-sync-per-mailbox``.
   stops when its row is gone. It drops its entry only while the entry is its
   own task.
 * The manual sync and the resync answer 409 at once while a sync runs, and
-  the resync purges nothing then.
+  the resync writes nothing then.
 * Structure: only ``_sync_account`` reaches ``_sync_cycle``, the wrapper opens
   no session, each call of ``_sync_account`` in the code has a constant busy
   mode, and no caller holds a block across the call.
@@ -36,8 +36,8 @@ R7 fence named here: ``email-one-sync-per-mailbox``.
 **R8.** On the promoted two-org catalog as ``acb_app_h3rls``: sync A parks
 inside phase (c), with an uncommitted row in its open transaction. Sync B of
 the same mailbox does not fetch until A is done, and a skip call returns busy.
-Both then finish, with no duplicate rows. A resync purges the old rows and
-clears the cursor inside the cycle, so the provider gets no cursor.
+Both then finish, with no duplicate rows. A resync clears the
+cursor inside the cycle, so the provider gets no cursor.
 
 Run (real Postgres)::
 
@@ -515,9 +515,8 @@ class TestTheManualSyncNeverWaits:
         assert err.value.status_code == 409
         assert err.value.detail == sync_mod.FULL_SYNC_BUSY_DETAIL
 
-    async def test_a_busy_resync_purges_nothing(self, cycle, monkeypatch):
-        """Fix round 2: the purge and the cursor reset run inside the cycle,
-        under the lock. While another sync holds the mailbox, the resync
+    async def test_a_busy_resync_writes_nothing(self, cycle, monkeypatch):
+        """Fix round 2: the cursor reset runs inside the cycle, under the lock. While another sync holds the mailbox, the resync
         answers 409 and writes nothing."""
         statements: list[str] = []
 
@@ -535,7 +534,6 @@ class TestTheManualSyncNeverWaits:
             yield _DB()
 
         monkeypatch.setattr(sync_mod, "_tenant_session", _session)
-        monkeypatch.setattr(sync_mod, "HARD_RESYNC_READY", True)
         gate = cycle.park(_BOX_ID)
         holder = asyncio.create_task(sched._sync_account(_BOX_ID))
         await _until(cycle.started[_BOX_ID])
@@ -543,16 +541,15 @@ class TestTheManualSyncNeverWaits:
         with pytest.raises(HTTPException) as err:
             # A bound, so a resync that waits fails here and hangs nothing.
             await asyncio.wait_for(sync_mod.resync_account(
-                _BOX_ID, BackgroundTasks(), purge=True, user=user), timeout=1)
+                _BOX_ID, BackgroundTasks(), purge=False, user=user), timeout=1)
         assert err.value.status_code == 409
         assert err.value.detail == sync_mod.FULL_SYNC_BUSY_DETAIL
         assert all(s.startswith("SELECT") for s in statements), (
             f"the busy resync wrote before the lock: {statements}")
         gate.set()
         await holder
-        assert not any(c.get("purge") for c in cycle.calls)
 
-    async def test_a_free_resync_passes_the_purge_and_the_reset_into_the_cycle(
+    async def test_a_free_resync_passes_the_reset_into_the_cycle(
         self, cycle, monkeypatch,
     ):
         class _Owned:
@@ -568,55 +565,11 @@ class TestTheManualSyncNeverWaits:
             yield _DB()
 
         monkeypatch.setattr(sync_mod, "_tenant_session", _session)
-        monkeypatch.setattr(sync_mod, "HARD_RESYNC_READY", True)
         user = type("U", (), {"email": "owner@em-t4f.test"})()
         await sync_mod.resync_account(
-            _BOX_ID, BackgroundTasks(), purge=True, user=user)
-        assert cycle.calls[0]["purge"] is True
+            _BOX_ID, BackgroundTasks(), purge=False, user=user)
         assert cycle.calls[0]["reset_cursor"] is True
         assert cycle.calls[0]["deep"] is True
-
-    @pytest.mark.parametrize("owned", [True, False])
-    async def test_a_hard_resync_is_refused_before_the_cycle(
-        self, cycle, monkeypatch, owned,
-    ):
-        """Task 6919 (owner answer, 2026-12-27): the route refuses it, so an
-        old browser tab deletes nothing. A plain Resync still runs. A mailbox
-        of another person stays a 404."""
-        statements: list[str] = []
-
-        class _Row:
-            def fetchone(self):
-                return ("acc-1",) if owned else None
-
-        class _DB:
-            async def execute(self, stmt, params=None):
-                statements.append(" ".join(str(stmt).split()))
-                return _Row()
-
-        @asynccontextmanager
-        async def _session(*_a):
-            yield _DB()
-
-        async def _same(_db, account_id, *_a, **_k):
-            return account_id
-
-        monkeypatch.setattr(sync_mod, "_tenant_session", _session)
-        monkeypatch.setattr(sync_mod, "resolve_account_filter", _same)
-        user = type("U", (), {"email": "owner@em-t4f.test"})()
-        with pytest.raises(HTTPException) as err:
-            await sync_mod.resync_account(
-                _BOX_ID, BackgroundTasks(), purge=True, user=user)
-        assert err.value.status_code == (409 if owned else 404)
-        if owned:
-            assert err.value.detail == sync_mod.HARD_RESYNC_OFF_TEXT
-        assert cycle.calls == []
-        assert all(s.startswith("SELECT") for s in statements)
-        if owned:
-            await sync_mod.resync_account(
-                _BOX_ID, BackgroundTasks(), purge=False, user=user)
-            assert cycle.calls[0]["purge"] is False
-            assert cycle.calls[0]["deep"] is True
 
 
 # ── hermetic: structure ─────────────────────────────────────────────────────
@@ -1031,14 +984,14 @@ class _RecordsCursor(_SameKeys):
 
 
 @_DB_GATE
-class TestTheResyncPurgesUnderTheLock:
+class TestTheResyncResetsUnderTheLock:
 
-    async def test_the_purge_and_the_reset_run_inside_the_cycle(
+    async def test_the_reset_runs_inside_the_cycle(
         self, promoted, app_engine, monkeypatch,  # noqa: F811
     ):
-        """Fix round 2: the resync passes ``purge`` and ``reset_cursor`` into
-        the cycle. Phase (a) deletes the old rows and clears the cursor, so
-        the provider gets no cursor, under the lock of the mailbox."""
+        """Fix round 2: the resync passes ``reset_cursor`` into the cycle.
+        Phase (a) clears the cursor, so the provider gets no cursor, under the
+        lock of the mailbox. It deletes no mail (task 6919)."""
         _assert_non_priv(app_engine)
         p = promoted
         account_id = _seed_account(p.admin_engine, org=p.org_b,
@@ -1066,7 +1019,7 @@ class TestTheResyncPurgesUnderTheLock:
             async with tenant_engine_scope(app_dsn):
                 res = await sched._sync_account(
                     account_id, organization_id=p.org_b, deep=True,
-                    if_busy="skip", purge=True, reset_cursor=True)
+                    if_busy="skip", reset_cursor=True)
             assert {k: v for k, v in res.items() if k != "changed"} == {"synced": 3, "history_id": "h-1"}, res
             assert cursors == [None], "the provider got the old cursor"
             with p.admin_engine.connect() as c:
@@ -1078,8 +1031,7 @@ class TestTheResyncPurgesUnderTheLock:
                 cursor = c.execute(text(
                     "SELECT last_history_id FROM email_accounts "
                     "WHERE id = CAST(:a AS uuid)"), {"a": account_id}).scalar_one()
-            assert "pm-stale" not in ids, "the purge left the old rows"
-            assert ids == ["pm-shared-0", "pm-shared-1", "pm-shared-2"]
+            assert ids == ["pm-shared-0", "pm-shared-1", "pm-shared-2", "pm-stale"]
             assert cursor == "h-1"
         finally:
             release_tenant(token)

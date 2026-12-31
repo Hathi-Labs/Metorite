@@ -11,11 +11,12 @@ import { describe, expect, it } from "vitest";
 
 import type { ChatFile, ChatMessage, Insight, TeamChat } from "../lib/api";
 import { MAX_FILE_BYTES, refuseFile } from "../lib/fileName";
-import { FileLoader } from "../lib/files";
+import { END_LINE, FileLoader, endLine } from "../lib/files";
 import { CREDITS_LINE } from "../lib/words";
+import { FileStep, Files } from "./FileDialog";
 import MessageFile, { type FileWorld } from "./MessageFile";
 import PeoplePicker, { keepEnter } from "./PeoplePicker";
-import { PickForm, RiskStep, StateBlock } from "./WhatsAppDialog";
+import { Groups, PickForm, RiskStep, StateBlock } from "./WhatsAppDialog";
 import { Hit } from "./SearchResults";
 import { Item } from "./WhatHappened";
 
@@ -206,6 +207,18 @@ describe("a shorter time to keep", () => {
   });
 });
 
+describe("the copies of files that a person saved (FILES-3c, D275 point 3)", () => {
+  it("both erase confirms show the words that name them", () => {
+    const dialog = read("GroupDialogs.tsx");
+    const [keep, remove] = [
+      dialog.slice(dialog.indexOf("function KeepDialog"), dialog.indexOf("function RemoveDialog")),
+      dialog.slice(dialog.indexOf("function RemoveDialog")),
+    ];
+    expect(keep).toMatch(/<ConfirmDialog[\s\S]*body=\{erases\}/);
+    expect(remove).toMatch(/<ConfirmDialog[\s\S]*body=\{removeWords\(chat\.message_count\)\}/);
+  });
+});
+
 describe("the cost of What happened (TC-L5, task 6165)", () => {
   it("the details step says that Mira reads the messages and that it uses AI credits", () => {
     expect(CREDITS_LINE).toBe(
@@ -220,8 +233,8 @@ describe("the cost of What happened (TC-L5, task 6165)", () => {
   });
 
   it("a file over 30 MiB is refused before the upload, and the words say what to do", () => {
-    expect(refuseFile({ name: "a.zip", size: MAX_FILE_BYTES + 1 })).toBe("too_large");
-    expect(read("FileDialog.tsx")).toMatch(/const code = refuseFile\(picked\);\s*if \(code\) \{\s*dispatch\(\{ type: "refused", code \}\)/);
+    expect(refuseFile({ name: "a.zip", size: MAX_FILE_BYTES + 1 }, false)).toBe("too_large");
+    expect(read("FileDialog.tsx")).toMatch(/const code = refuseFile\(picked, filesOn\);\s*if \(code\) \{\s*dispatch\(\{ type: "refused", code \}\)/);
     expect(read("../lib/words.ts")).toContain("Export the chat again, and choose Without media.");
   });
 });
@@ -263,12 +276,40 @@ describe("Connect WhatsApp (team_chats.md §7.12.6)", () => {
   });
 });
 
+describe("the words of the files (team_chats.md §7.15.9)", () => {
+  const line = (on: boolean) => renderToStaticMarkup(<Groups filesOn={on} onPick={() => {}} />);
+
+  it("the line of Unlink says what it deletes, on the flag only", () => {
+    const today = "Unlink stops new messages. The messages that are here stay until you remove the group.";
+    expect(line(false)).toContain(`<p class="text-xs text-muted-foreground">${today}</p>`);
+    expect(line(true)).toContain(
+      `${today} The photos and files that the number brought to the group are deleted. The ones from an exported ` +
+        "file stay. Copies of files that a person saved stay with that person.</p>",
+    );
+  });
+
+  it("each notice and each question gets the flag of the list", () => {
+    const page = read("TeamChats.tsx");
+    expect(page).toContain("const filesOn = list.data?.on === true && list.data.filesOn;");
+    for (const dialog of ["FileDialog", "WhatsAppDialog"]) {
+      expect(page).toMatch(new RegExp(`<${dialog}\\b[^>]*?filesOn=\\{filesOn\\}`));
+    }
+    expect(read("FileDialog.tsx")).toContain("groupNotice(result.readers, me, filesOn)");
+    const wa = read("WhatsAppDialog.tsx");
+    expect(wa).toMatch(/<PickForm\b[^>]*?filesOn=\{filesOn\}/);
+    expect(wa).toContain("<Groups filesOn={filesOn}");
+    expect(wa).toContain("pickNotice(allReaders(stay, people), me, filesOn)");
+    expect(wa).toMatch(/<ConfirmDialog[\s\S]*body=\{disconnectWords\(filesOn\)\}/);
+  });
+});
+
 describe("the pick form of a WhatsApp group (TC-WA-3)", () => {
   it("shows the short line, no notice, and a Link group that is off, with no reader", () => {
     const html = renderToStaticMarkup(
       <PickForm
         group={{ id: "g1@g.us", title: "Dispatch team", size: 4, linked: false, file_channel_id: null }}
         me={{ email: "asha@x.test", name: "Asha Rao" }}
+        filesOn={false}
         chats={[]}
         onBack={() => {}}
         onLinked={() => {}}
@@ -286,6 +327,7 @@ describe("the pick form of a WhatsApp group (TC-WA-3)", () => {
       <PickForm
         group={{ id: "g1@g.us", title: "Dispatch team", size: 4, linked: false, file_channel_id: null, kept_channel_id: "c1" }}
         me={{ email: "asha@x.test", name: "Asha Rao" }}
+        filesOn={false}
         chats={chats}
         onBack={() => {}}
         onLinked={() => {}}
@@ -310,5 +352,60 @@ describe("the pick form of a WhatsApp group (TC-WA-3)", () => {
     const html = again([]);
     expect(html).toContain("did not load");
     expect(html).not.toContain("Pick at least one reader first");
+  });
+});
+
+describe("the files of an export (FILES-6b, team_chats.md §7.15.9)", () => {
+  const step = (on: boolean) => renderToStaticMarkup(<FileStep filesOn={on} error={null} onPick={() => {}} />);
+
+  it("off the flag, the first step says what it says today", () => {
+    expect(step(false)).toContain("Choose Without media, and send the file to yourself.");
+    expect(step(false)).toContain("It ends in .txt or .zip. You do not need the photos.");
+    expect(step(false)).not.toMatch(/Include media|256/);
+  });
+
+  it("on the flag, it asks for the media and says the two limits", () => {
+    expect(step(true)).toContain("Choose Include media, and send the file to yourself.");
+    expect(step(true)).toContain("It ends in .txt or .zip. A zip can have 256 MB. A photo or file over 16 MB does not come in.");
+    expect(step(true)).not.toMatch(/Without media|You do not need/);
+  });
+
+  it("shows the count to the eye, and speaks a quarter at a time", () => {
+    const html = renderToStaticMarkup(<Files run={{ done: 25, total: 80, waiting: false }} ended={null} heard />);
+    expect(html).toContain("Files: 25 of 80");
+    const status = html.slice(html.indexOf('role="status"'));
+    expect(status).toContain("Files: 20 of 80");
+    expect(status).not.toContain("Files: 25 of 80");
+    expect(html).toContain("Keep this window open.");
+    expect(html).not.toContain("Waiting to try again.");
+    expect(renderToStaticMarkup(<Files run={{ done: 25, total: 80, waiting: true }} ended={null} heard />)).toContain("Waiting to try again.");
+  });
+
+  it("the spoken region stands empty first, so a screen reader hears the start", () => {
+    const run = { done: 0, total: 80, waiting: false };
+    expect(renderToStaticMarkup(<Files run={run} ended={null} heard={false} />)).toMatch(/<div role="status"[^>]*><\/div>/);
+    expect(renderToStaticMarkup(<Files run={null} ended={["1 file came in."]} heard={false} />)).toMatch(/<div role="status"[^>]*><\/div>/);
+    expect(read("FileDialog.tsx")).toContain("<LiveFiles run={run} ended={ended} />");
+  });
+
+  it("speaks the end from the same region", () => {
+    const html = renderToStaticMarkup(<Files run={null} ended={["2 files came in.", "You stopped it."]} heard />);
+    expect(html).toMatch(/role="status"[^>]*><p[^>]*>2 files came in\.<\/p><p[^>]*>You stopped it\.<\/p>/);
+  });
+
+  it("the tab Files tells an admin on the flag how older files come in, and nobody else", () => {
+    expect(endLine(false)).toBe(END_LINE);
+    expect(endLine(true)).toBe(
+      "An export with media can bring in older photos and files. Choose “Bring in a newer file” in the menu of the group.",
+    );
+    expect(read("TeamChats.tsx")).toMatch(/<GroupPane\b[\s\S]*?filesOn=\{filesOn\}/);
+    expect(read("GroupPane.tsx")).toMatch(/<GroupFiles\b[^>]*?filesOn=\{filesOn\}/);
+  });
+
+  it("the dialog sends the text of the chat, and never the zip it opened", () => {
+    const code = read("FileDialog.tsx");
+    expect(code).toContain("const open = opensHere(file, filesOn) ? await openExport(file) : null;");
+    expect(code).toContain("bringInFile(chat.id, open?.text ?? file, dateOrder)");
+    expect(code).toContain("file: open?.text ?? file,");
   });
 });

@@ -12,12 +12,14 @@ from __future__ import annotations
 import ast
 import copy
 import json
+import random
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from acb_common import studio_access as sa
+from acb_common import studio_sensitivity as ss
 from acb_common.studio_consent import consent, widens
 from acb_common.studio_fields import (
     FieldError,
@@ -176,6 +178,8 @@ GATEWAY = "apps/services/gateway/gateway"
 VIEWERS: dict[tuple[str, str], list[str]] = {
     ("package_host/role_facts.py", "role_rights"): ["none"],
     ("package_host/share_check.py", "_roles"): ["none"],
+    # SHARE-1c-2b: it gives the rights of the member and no value, for the package route and the chat.
+    ("package_host/viewer.py", "rights_of"): ["none"],
     ("package_host/viewer.py", "row_viewer"): ["surface", "surface"],
     ("routes/crm/form_module.py", ""): ["none"],
     ("routes/crm/own_modules.py", "_viewer"): ["none"],
@@ -200,7 +204,6 @@ VIEWERS: dict[tuple[str, str], list[str]] = {
     ("routes/studio/invoke.py", "_run_logic"): ["SURFACE_LOGIC"],
     ("routes/studio/invoke.py", "_run_read"): ["out.surface"],
     ("routes/studio/invoke.py", "workflow_titles"): ["none"],
-    ("routes/studio/packages.py", "get_package"): ["none"],
     ("routes/studio/views.py", "_readable"): ["none"],
     ("studio/app_exports.py", "reach"): ["SURFACE_EXPORT", "SURFACE_EXPORT"],
     ("routes/workflows/record_values.py", "RecordValues"): ["none"],
@@ -988,3 +991,88 @@ def test_the_package_read_says_which_field_the_store_fills() -> None:
     at, due = _object_out(obj)["fields"]
     assert at["fill"] == "created"
     assert list(at) == [*due, "fill"]
+
+
+def _full_rounds(objects: Any) -> Any:
+    """The levels by full rounds: each rule runs again until a round changes nothing. The slow
+    form of ``_taint``, and the oracle of the test below."""
+    levels: dict[str, dict[str, str]] = {}
+    for o in objects:
+        own = levels.setdefault(o.name, {})
+        for f in o.fields:
+            own[f.key] = max(own.get(f.key, "normal"),
+                             f.sensitivity or o.stored.get(f.key, "normal"), key=ss.rank)
+    filled = [(o.name, r, False) for o in objects for r in o.rules]
+    filled += [(o.name, r, True) for o in objects for r in o.was if r not in o.rules]
+    filled = [x for x in filled if x[1].kind in (ss.FORMULA, ss.ROLLUP, ss.LOOKUP)]
+    dropped: dict[tuple[str, str], str] = {}
+    grown = True
+    while grown:
+        grown = False
+        for name, rule, gone in filled:
+            own, source = levels[name], levels.get(str(rule.source), {})
+            target = str(rule.target)
+            if target not in own:
+                continue
+            reads = [(own.get(k, "normal"), f"{name}.{k}") for k in sorted(ss.rule_reads(rule))]
+            reads += [(source.get(k, "normal"), f"{rule.source}.{k}") for k in ss.source_reads(rule)]
+            most, where = max(reads, key=lambda r: ss.rank(r[0]), default=("normal", ""))
+            if ss.rank(most) > ss.rank(own[target]):
+                own[target], grown = most, True
+                dropped.pop((name, target), None)
+                if gone:
+                    dropped[name, target] = where
+    return levels, dropped
+
+
+def _random_package(rnd: random.Random) -> list[LevelObject]:
+    names = [f"o{i}" for i in range(rnd.randint(1, 5))]
+    keys = [f"f{i}" for i in range(6)]
+    levels = [None, None, None, "personal", "restricted"]
+
+    def rules() -> Any:
+        out: list[dict[str, Any]] = []
+        for n in range(rnd.randint(0, 6)):
+            a, b, target = rnd.sample(keys, k=3)
+            if rnd.random() < 0.6:
+                out.append({"name": f"r{n}", "kind": "formula", "target": target, "rounding": "half_up",
+                            "expr": {"fn": "add", "args": [{"ref": a}, {"ref": b}]}})
+            else:
+                out.append({"name": f"r{n}", "kind": "rollup", "target": target, "via": "up",
+                            "source": rnd.choice([*names, "gone"]), "agg": "sum", "field": a})
+        return parse_rules(out)
+
+    return [LevelObject(o, [_field(k, rnd.choice(levels)) for k in keys],
+                        rules(), stored={rnd.choice(keys): rnd.choice(ss.SENSITIVITIES)}, was=rules())
+            for o in names]
+
+
+def test_the_levels_equal_the_ones_of_full_rounds() -> None:
+    """Task 7349. ``_taint`` visits only the rules that a change reaches. Its answer, with the name of a
+    dropped source, is the one of full rounds. Mutation: queue only ``j > i`` -> red."""
+    rnd, raised = random.Random(7349), 0
+    for _ in range(400):
+        objects = _random_package(rnd)
+        assert ss._taint(objects) == _full_rounds(objects)
+        raised += len(ss._taint(objects)[1])
+    assert raised > 50  # the cases reach a dropped rule
+
+
+def test_a_long_chain_of_rules_costs_a_visit_for_each_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 7349. A chain in the worst order took a full round for each step: 143 s at 480 KB. The count
+    is of the comparisons, so a slow machine does not change it. Mutation: full rounds -> red."""
+    n = 400
+    last = f"f{n}"
+    fields = [_field(f"f{i}") for i in range(n)] + [_field(last, "restricted")]
+    chain = [parse_rules([{"name": f"r{i}", "kind": "formula", "target": f"f{i}", "rounding": "half_up",
+                           "expr": {"fn": "add", "args": [{"ref": f"f{i + 1}"}] * 2}}])[0] for i in range(n)]
+    calls, real = [0], ss.rank
+
+    def counted(level: str) -> int:
+        calls[0] += 1
+        return real(level)
+
+    monkeypatch.setattr(ss, "rank", counted)
+    levels, _ = ss._taint([LevelObject("o", fields, chain)])
+    assert set(levels["o"].values()) == {"restricted"}
+    assert calls[0] < 40 * n

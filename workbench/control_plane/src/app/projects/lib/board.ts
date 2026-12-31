@@ -276,7 +276,9 @@ export function dropRefusal(
     // person does not set it by a drop.
     agent: "An agent state comes from the agent's run — a drop cannot set it.",
   };
-  const WRITABLE = new Set(["status", "category", "type", "none"]);
+  // WS-39 EM-7: a milestone move goes through the plan door, not a PATCH.
+  // `milestoneGroups.milestoneDropRefusal` holds its refusals.
+  const WRITABLE = new Set(["status", "category", "type", "milestone", "none"]);
 
   for (const axis of [columnBy, laneBy]) {
     if (!axis || axis === "none" || WRITABLE.has(axis)) continue;

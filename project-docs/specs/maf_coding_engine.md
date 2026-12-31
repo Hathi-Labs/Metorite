@@ -1974,7 +1974,7 @@ control. A check of the answer is the second.
 
 | Setting | Default | What it bounds |
 |---|---|---|
-| `data_toolkit_max_file_mb` | 25 | The bytes of one source. The upload cap of `gateway/routes/workspace.py` is 25 MB too |
+| `data_toolkit_max_file_mb` | 25 | The bytes of one source. A chat upload takes 50 MB (task 7362), so a larger file goes to `compute_run` |
 | `data_toolkit_load_timeout_seconds` | 120 | One load |
 | `data_toolkit_query_timeout_seconds` | 30 | One query, profile, preview or export |
 | `data_toolkit_max_result_rows` | 100 | The rows of one answer. The setting refuses a value over 500 |
@@ -5734,6 +5734,16 @@ fold, byte for byte. A fold that it changes never ends in `<`. Each load
 also sends each cut fold of the stored session through the same close
 (`repair_stored_folds`, task 4423). So a fold that a save before task 3849
 stored gives no open block. Fence: `test_fold_keeps_frames_whole.py`.
+
+**A large tool answer becomes a handle** (task 7228, behind
+`CHAT_RESULT_SHRINK_ORGS`, default empty). Before the compaction, the save
+keeps the start of each tool answer above 4,000 characters, and a handle. The
+answer of the newest tool call stays whole up to 8,000 characters.
+`read_tool_result` reads the rest for 4 hours in the same process. Outside text
+keeps its untrusted frame. The answers of the five
+delegation tools stay whole. A run without
+that tool keeps each answer whole. Fence:
+`test_session_result_shrink.py`.
 
 **A byte backstop.** If `session_json` is still larger than
 `maf_session_max_bytes` (default 8 MiB) after the compaction, the store

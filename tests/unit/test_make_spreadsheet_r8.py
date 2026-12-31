@@ -38,6 +38,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit._data_folder import below
+
 pytest.importorskip("sqlalchemy")
 
 import httpx
@@ -447,7 +449,7 @@ async def _data_file(ns: Any, tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *,
                 out = await documents.make_document(spec)
             finally:
                 data_tools._RUN_BINDINGS.reset(token)
-    return out, sorted(folder.rglob("*.*"))
+    return out, [p for p in below(folder) if "." in p.name]
 
 
 def _yes(_perm: str) -> bool:
