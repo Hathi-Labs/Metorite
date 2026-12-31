@@ -88,7 +88,7 @@ export function PlaceList({
               className="w-full gap-2 px-2 py-2 text-left"
               onClick={(e) => {
                 // The list closes, so the focus goes back to the button that opened it.
-                e.currentTarget.closest("[data-agent-block]")?.querySelector<HTMLElement>("[data-agent-change-place]")?.focus();
+                e.currentTarget.closest("[data-agent-block], [data-quick-ask]")?.querySelector<HTMLElement>("[data-agent-change-place]")?.focus();
                 onPick(pickKey(p));
               }}
             >
