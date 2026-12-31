@@ -15,6 +15,11 @@
  * review read. Approve stays off until that read is in, and when it failed
  * (`toolBlock`).
  *
+ * CONN-2: a version that reads from a connection of the company shows each
+ * connection and whose account it is (`Accounts`), and the approve covers
+ * them. A version that is approved already, whose account waits, has "Approve
+ * account" and no Reject.
+ *
  * ⚠️ The manifest and the files are untrusted text. They draw as plain text in
  * a `<pre>` and `<span>`. They never go through HTML or markdown.
  *
@@ -22,15 +27,25 @@
  */
 
 import { PageHeader } from "@/components/PageHeader";
+import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import { CollapsibleSection } from "@/components/ui/Collapsible";
+import SelectButton from "@/components/ui/SelectButton";
 import {
+  accountBlock,
+  accountLine,
+  accountName,
+  ACCOUNTS_HELP,
+  ACCOUNTS_TITLE,
   accountWords,
   approveBlock,
+  CHOOSE_ACCOUNT,
+  chosenAccount,
   clipSummary,
   holdsCode,
   manifestText,
   moreLine,
+  needSentence,
   NO_RUNS,
   packageLines,
   runLine,
@@ -41,6 +56,8 @@ import {
   toolFiles,
   toolRetry,
   TOOL_RETRY_LABEL,
+  type AccountNeed,
+  type Chosen,
   type ConnectionLine,
   type PendingApproval,
   type ToolLoad,
@@ -119,7 +136,52 @@ function ToolCode({ review }: { review: ToolReview }) {
   );
 }
 
-export function ApprovalDetail({ row, me, onAct, tool, onRetryTool }: {
+/** The connections that the app reads with: which one, whose account, and its state. */
+function Accounts({ needs, chosen, onChoose, act }: {
+  needs: AccountNeed[];
+  chosen: Chosen;
+  onChoose?: (provider: string, connectionId: string) => void;
+  /** False for a member who cannot approve: the page shows the accounts and no choice. */
+  act: boolean;
+}) {
+  return (
+    <section aria-label={ACCOUNTS_TITLE} className="flex flex-col gap-2 border-t border-border pt-3">
+      <h3 className="text-xs font-bold text-foreground">{ACCOUNTS_TITLE}</h3>
+      <p className="text-xs text-muted-foreground">{ACCOUNTS_HELP}</p>
+      <ul className="flex flex-col gap-3">
+        {needs.map((n) => {
+          const ok = n.state === "approved";
+          const picked = chosenAccount(n, chosen);
+          const choice = act && !ok && n.accounts.length > 1;
+          return (
+            <li key={n.provider} className="flex flex-col items-start gap-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="break-words text-sm font-medium text-foreground">{clipSummary(n.label)}</span>
+                <Badge tone={ok ? "success" : "warning"} icon={ok ? "Check" : "Clock"}>{ok ? "Approved" : "Not approved"}</Badge>
+              </div>
+              {!ok ? <p className="text-xs text-foreground">{needSentence(n)}</p> : null}
+              {choice ? (
+                <SelectButton
+                  label={`Account for ${clipSummary(n.label)}`}
+                  prompt={CHOOSE_ACCOUNT}
+                  value={picked?.connection_id ?? ""}
+                  widthClass="max-w-full"
+                  options={n.accounts.map((a) => ({
+                    value: a.connection_id, label: accountName(a, n.accounts), description: accountLine(a),
+                  }))}
+                  onChange={(id) => onChoose?.(n.provider, id)}
+                />
+              ) : null}
+              {picked && !ok ? <p className="break-words text-xs text-foreground">{accountLine(picked)}</p> : null}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+export function ApprovalDetail({ row, me, onAct, tool, onRetryTool, chosen = {}, onChoose }: {
   row: PendingApproval;
   me: string | null;
   onAct: (move: "approve" | "reject") => void;
@@ -127,22 +189,28 @@ export function ApprovalDetail({ row, me, onAct, tool, onRetryTool }: {
   tool: ToolLoad;
   /** Reads the code of this version again, after a failed read. */
   onRetryTool?: () => void;
+  /** The account that the member chose for each connection (CONN-2). */
+  chosen?: Chosen;
+  onChoose?: (provider: string, connectionId: string) => void;
 }) {
   const sum = summarizeManifest(row.manifest);
   const raw = manifestText(row.manifest);
   const who = standing(row, me);
-  const block = approveBlock(row.manifest, raw) ?? toolBlock(tool);
+  const block = approveBlock(row.manifest, raw) ?? toolBlock(tool) ?? accountBlock(row, chosen);
+  const needs = row.accounts ?? [];
   return (
     <section aria-label="Pending version" className="flex flex-col gap-3 p-3 sm:p-4">
       <PageHeader
         wrapTitle
         title={clipSummary(row.name) || "An app"}
-        subtitle={`Version ${row.version}. Asked by ${clipSummary(row.requested_by) || "unknown"} on ${when(row.requested_at)}.`}
+        subtitle={row.account_only
+          ? `Version ${row.version} is approved. Its account waits for an approval.`
+          : `Version ${row.version}. Asked by ${clipSummary(row.requested_by) || "unknown"} on ${when(row.requested_at)}.`}
         actions={
           who.act ? (
             <>
-              <Button variant="secondary" size="sm" icon="X" onClick={() => onAct("reject")}>Reject</Button>
-              <Button variant="primary" size="sm" icon="Check" disabled={block !== null} onClick={() => onAct("approve")}>Approve</Button>
+              {row.account_only ? null : <Button variant="secondary" size="sm" icon="X" onClick={() => onAct("reject")}>Reject</Button>}
+              <Button variant="primary" size="sm" icon="Check" disabled={block !== null} onClick={() => onAct("approve")}>{row.account_only ? "Approve account" : "Approve"}</Button>
             </>
           ) : null
         }
@@ -157,6 +225,7 @@ export function ApprovalDetail({ row, me, onAct, tool, onRetryTool }: {
         <div><dt className="text-muted-foreground">Owner</dt><dd className="break-words text-foreground">{clipSummary(row.owner_email)}</dd></div>
         <div><dt className="text-muted-foreground">Published by</dt><dd className="break-words text-foreground">{clipSummary(row.published_by) || "unknown"}</dd></div>
       </dl>
+      {needs.length > 0 ? <Accounts needs={needs} chosen={chosen} onChoose={onChoose} act={who.act} /> : null}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <div className="flex flex-col gap-2">
           <h3 className="text-xs font-bold text-foreground">Objects and fields</h3>

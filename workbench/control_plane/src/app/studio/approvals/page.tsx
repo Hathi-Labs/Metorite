@@ -19,6 +19,11 @@
  * failure shows "Try again", which moves `seq`: the list and the code read
  * load again, and Approve waits for the new read.
  *
+ * CONN-2: with `STUDIO_CONNECTION_READS_ORGS` on, the list also names the
+ * accounts of each version, and the approved versions whose account waits. The
+ * approve of a version with an open account is `POST .../approval/account`,
+ * which approves the version and the account in one step on the server.
+ *
  * ⚠️ The manifest and the files are untrusted text. They draw as plain text in
  * a `<pre>` and `<span>`. They never go through HTML or markdown.
  */
@@ -34,6 +39,7 @@ import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import {
+  approveAccount,
   approveVersion,
   listApprovals,
   readToolVersion,
@@ -42,14 +48,18 @@ import {
   type ReviewAnswer,
 } from "@/lib/studio/approvalsApi";
 import {
+  accountPicks,
+  approvalRows,
   approveHash,
   clip,
   confirmCopy,
+  doneWords,
   parseSelection,
   pickRow,
   reloadsAfter,
   scrollsToDetail,
   selectionHref,
+  type Chosen,
   type PendingApproval,
   type ToolLoad,
 } from "@/lib/studio/approvalsModel";
@@ -82,7 +92,7 @@ function Approvals() {
     let live = true;
     void listApprovals().then((r) => {
       if (!live) return;
-      if (r.ok) setLoad({ kind: "ready", rows: r.data.approvals, truncated: r.data.truncated });
+      if (r.ok) setLoad({ kind: "ready", rows: approvalRows(r.data), truncated: r.data.truncated || r.data.accounts_truncated === true });
       else if (r.status === 403 || r.status === 404) setLoad({ kind: "refused", detail: r.detail });
       else setLoad({ kind: "error", detail: r.detail });
     });
@@ -98,6 +108,7 @@ function Approvals() {
   const [tool, setTool] = useState<{ key: string; load: ToolLoad } | null>(null);
   const rowPkg = row?.package_id ?? null;
   const rowV = row?.version ?? null;
+  const accountOnly = row?.account_only === true;
   const toolKey = rowPkg && rowV ? `${rowPkg}:${rowV}:${seq}` : null;
   useEffect(() => {
     if (!rowPkg || !rowV) return;
@@ -106,6 +117,8 @@ function Approvals() {
     void readToolVersion(rowPkg, rowV).then((r) => {
       if (!live) return;
       if (r.ok) setTool({ key, load: { kind: "ready", review: r.data } });
+      // An approved version has no code that waits, so a 404 is the normal answer.
+      else if (accountOnly && r.status === 404) setTool({ key, load: { kind: "none" } });
       else {
         setTool({ key, load: { kind: "error", detail: r.detail } });
         // A 404 means that the version is decided or gone. The list loads
@@ -114,7 +127,7 @@ function Approvals() {
       }
     });
     return () => { live = false; };
-  }, [rowPkg, rowV, seq]);
+  }, [rowPkg, rowV, accountOnly, seq]);
   const toolLoad: ToolLoad = tool && tool.key === toolKey ? tool.load : { kind: "loading" };
 
   // Below lg the detail sits under the list. A deep link or a pick brings it
@@ -129,27 +142,45 @@ function Approvals() {
     detailRef.current?.scrollIntoView({ block: "start" });
   }, [rowKey]);
 
+  // The account that the member chose, for the open row only.
+  const [picks, setPicks] = useState<{ key: string | null; chosen: Chosen }>({ key: null, chosen: {} });
+  const chosen: Chosen = picks.key === rowKey ? picks.chosen : {};
+
+  /** The approve of the open row: the version alone, or each open account of it. */
+  async function approve(r: PendingApproval): Promise<ApprovalReply<ReviewAnswer>> {
+    const hash = approveHash(toolLoad);
+    const accounts = accountPicks(r, chosen);
+    if (accounts.length === 0) return approveVersion(r.package_id, r.version, hash);
+    let last: ApprovalReply<ReviewAnswer> | null = null;
+    for (const pick of accounts) {
+      last = await approveAccount(r.package_id, r.version, pick, hash);
+      if (!last.ok) return last;
+    }
+    return last as ApprovalReply<ReviewAnswer>;
+  }
+
   async function confirm() {
     if (!row || !asking) return;
     setBusy(true);
     const r: ApprovalReply<ReviewAnswer> = asking === "approve"
-      ? await approveVersion(row.package_id, row.version, approveHash(toolLoad))
+      ? await approve(row)
       : await rejectVersion(row.package_id, row.version);
     setBusy(false);
     setAsking(null);
     if (r.ok) {
       setRefusal(null);
-      setDone(`${clip(row.name) || "The app"}, version ${row.version}: ${r.data.review_status}.`);
+      setDone(doneWords(row, r.data.review_status));
       router.replace("/studio/approvals");
     } else {
       setRefusal(r.detail);
     }
     // A 409 means another member decided first. The list loads again, so the
     // decided row and its buttons go.
-    if (reloadsAfter(r)) setSeq((n) => n + 1);
+    // An approve of two accounts can stop after the first, so it always loads again.
+    if (reloadsAfter(r) || (asking === "approve" && accountPicks(row, chosen).length > 0)) setSeq((n) => n + 1);
   }
 
-  const copy = row && asking ? confirmCopy(asking, row) : null;
+  const copy = row && asking ? confirmCopy(asking, row, chosen) : null;
 
   return (
     <div className="flex h-full flex-col">
@@ -183,7 +214,7 @@ function Approvals() {
                       className={`cc-control flex flex-col gap-0.5 px-3 py-2 hover:bg-secondary sm:px-4 ${on ? "bg-secondary" : ""}`}
                     >
                       <span className="truncate text-sm font-medium text-foreground">{clip(r.name) || "An app"}, version {r.version}</span>
-                      <span className="truncate text-xs text-muted-foreground">Asked by {clip(r.requested_by) || "unknown"}</span>
+                      <span className="truncate text-xs text-muted-foreground">{r.account_only ? "Its account waits" : `Asked by ${clip(r.requested_by) || "unknown"}`}</span>
                     </Link>
                   </li>
                 );
@@ -194,7 +225,7 @@ function Approvals() {
             </ul>
             <div ref={detailRef} className="scroll-mt-2 lg:col-span-2">
               {row ? (
-                <ApprovalDetail row={row} me={me} tool={toolLoad} onRetryTool={() => setSeq((n) => n + 1)} onAct={(m) => { setRefusal(null); setDone(null); setAsking(m); }} />
+                <ApprovalDetail row={row} me={me} tool={toolLoad} onRetryTool={() => setSeq((n) => n + 1)} chosen={chosen} onChoose={(provider, id) => setPicks({ key: rowKey, chosen: { ...chosen, [provider]: id } })} onAct={(m) => { setRefusal(null); setDone(null); setAsking(m); }} />
               ) : (
                 <EmptyState
                   icon="MousePointerClick"

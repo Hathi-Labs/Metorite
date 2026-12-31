@@ -76,6 +76,10 @@ export interface PendingApproval {
   requested_at: string | null;
   manifest: unknown;
   manifest_hash?: string;
+  /** The organization accounts that this version reads with (CONN-2). Absent while the server switch is off. */
+  accounts?: AccountNeed[];
+  /** True for a version that is approved, and only its account waits (CONN-2). */
+  account_only?: boolean;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -310,14 +314,40 @@ const same = (a: unknown, b: unknown) =>
  * never reaches a row: the list answers 403 and the page shows that sentence.
  */
 export function standing(row: PendingApproval, me: string | null | undefined): Standing {
-  if (same(row.owner_email, me)) return { act: false, reason: NO_ACT_OWNER };
-  if (same(row.published_by, me)) return { act: false, reason: NO_ACT_PUBLISHER };
+  const account = row.account_only === true;
+  if (same(row.owner_email, me)) return { act: false, reason: account ? NO_ACT_OWNER_ACCOUNT : NO_ACT_OWNER };
+  if (same(row.published_by, me)) {
+    return { act: false, reason: account ? NO_ACT_PUBLISHER_ACCOUNT : NO_ACT_PUBLISHER };
+  }
   return { act: true };
 }
 
+/** The accounts that this approve covers, one line each, for the dialog. */
+function accountNote(row: Pick<PendingApproval, "accounts">, chosen: Chosen): string {
+  return openNeeds(row)
+    .flatMap((n) => {
+      const a = chosenAccount(n, chosen);
+      return a ? [`${clip(n.label, 80)}: ${accountLine(a)}`] : [];
+    })
+    .join("\n");
+}
+
 /** The words of the two confirm dialogs. They say what the act does, as it happens. */
-export function confirmCopy(move: "approve" | "reject", row: Pick<PendingApproval, "name" | "version">) {
+export function confirmCopy(
+  move: "approve" | "reject",
+  row: Pick<PendingApproval, "name" | "version" | "accounts" | "account_only">,
+  chosen: Chosen = {},
+) {
   const app = clip(row.name, 80) || "this app";
+  const accounts = accountNote(row, chosen);
+  if (move === "approve" && accounts) {
+    const first = row.account_only ? "" : `${app}, version ${row.version}, can then install for the organization.\n\n`;
+    return {
+      title: row.account_only ? "Approve this account?" : "Approve this version and its account?",
+      body: `${first}${app} can then read with this account, for each member who may use the connection.\n\n${accounts}`,
+      confirmLabel: row.account_only ? "Approve account" : "Approve",
+    };
+  }
   return move === "approve"
     ? {
         title: "Approve this version?",
@@ -369,8 +399,9 @@ export interface ToolReview {
   runs: ToolRun[];
 }
 
-/** The state of the review read of the selected version. */
+/** The state of the review read of the selected version. `none`: it is approved, so no code waits. */
 export type ToolLoad =
+  | { kind: "none" }
   | { kind: "loading" }
   | { kind: "ready"; review: ToolReview }
   | { kind: "error"; detail: string };
@@ -459,4 +490,120 @@ export function approveHash(load: ToolLoad): string | undefined {
   return load.kind === "ready" && holdsCode(load.review) && load.review.files_sha256
     ? load.review.files_sha256
     : undefined;
+}
+
+// ── The accounts that an app reads with (CONN-2, `ai_studio_rows/CONN-2.md`) ──
+//
+// A Studio app can read from a connection of the company, such as an MCP
+// server under Integrations. An admin approves WHICH connection it is and
+// WHOSE account it is, for one version. The approval names the `consent_id`
+// on screen, so a connect after that asks again.
+
+/** One connected account of the company, as the list names it. It holds no secret. */
+export interface AccountChoice {
+  connection_id: string;
+  consent_id: string;
+  connected_by: string | null;
+  /** `account`: the person signed in. `key`: a key that the person typed. */
+  sign_in: string;
+}
+
+/** One connection that a version reads with, and its state now. */
+export interface AccountNeed {
+  provider: string;
+  label: string;
+  /** `approved`, `new`, `changed`, `not_connected` or `fewer_rights`. */
+  state: string;
+  accounts: AccountChoice[];
+}
+
+/** What the approve of one account sends. */
+export interface AccountPick {
+  provider: string;
+  connection_id: string;
+  consent_id: string;
+}
+
+/** The pick of the member for each provider: a `connection_id`. */
+export type Chosen = Readonly<Record<string, string>>;
+
+export const ACCOUNTS_TITLE = "Accounts this app uses";
+export const ACCOUNTS_HELP =
+  "The app reads from these connections of your company. You approve the connection and the account together.";
+export const CHOOSE_ACCOUNT = "Choose an account";
+export const CHOOSE_BLOCKS_APPROVE = "Choose which account the app uses first.";
+export const CONNECT_BLOCKS_APPROVE = "Nobody has connected this account. Connect it under Integrations first.";
+export const NO_ACT_OWNER_ACCOUNT = "You own this app, so another member with the right approves its account.";
+export const NO_ACT_PUBLISHER_ACCOUNT =
+  "You published this version, so another member with the right approves its account.";
+
+/** The rows of the page: the versions that wait, then the approved versions whose account waits. */
+export function approvalRows(data: {
+  approvals: PendingApproval[];
+  account_approvals?: PendingApproval[];
+}): PendingApproval[] {
+  return [...data.approvals, ...(data.account_approvals ?? []).map((r) => ({ ...r, account_only: true }))];
+}
+
+/** The needs that this approve can end: a new account, or one that somebody connected again. */
+export function openNeeds(row: Pick<PendingApproval, "accounts">): AccountNeed[] {
+  return (row.accounts ?? []).filter((n) => (n.state === "new" || n.state === "changed") && n.accounts.length > 0);
+}
+
+/** The account of one need: the only one, or the one that the member chose. */
+export function chosenAccount(need: AccountNeed, chosen: Chosen): AccountChoice | null {
+  if (need.accounts.length === 1) return need.accounts[0];
+  return need.accounts.find((a) => a.connection_id === chosen[need.provider]) ?? null;
+}
+
+/** What the approve sends for each open need. A need with no choice is not in it. */
+export function accountPicks(row: Pick<PendingApproval, "accounts">, chosen: Chosen): AccountPick[] {
+  return openNeeds(row).flatMap((n) => {
+    const a = chosenAccount(n, chosen);
+    return a ? [{ provider: n.provider, connection_id: a.connection_id, consent_id: a.consent_id }] : [];
+  });
+}
+
+/**
+ * The sentence that turns Approve off for the accounts, or null. A pending
+ * version with an account that nobody connected can still be approved: its
+ * account then waits here after the connect.
+ */
+export function accountBlock(row: Pick<PendingApproval, "accounts" | "account_only">, chosen: Chosen): string | null {
+  const open = openNeeds(row);
+  if (open.some((n) => chosenAccount(n, chosen) === null)) return CHOOSE_BLOCKS_APPROVE;
+  return row.account_only && open.length === 0 ? CONNECT_BLOCKS_APPROVE : null;
+}
+
+/** Whose account it is, and how it signs in, in plain words. */
+export function accountLine(a: AccountChoice): string {
+  const who = clip(a.connected_by) || "a member";
+  return a.sign_in === "account"
+    ? `The account of ${who}. The app sees what that person sees there.`
+    : `A key that ${who} added. The app sees what that key can read.`;
+}
+
+/** The short name of one account in the list. Two accounts of one person get the end of their id. */
+export function accountName(a: AccountChoice, all: readonly AccountChoice[]): string {
+  const base = (x: AccountChoice) =>
+    `${clip(x.connected_by) || "A member"}, ${x.sign_in === "account" ? "own sign-in" : "a key"}`;
+  const twin = all.some((x) => x.connection_id !== a.connection_id && base(x) === base(a));
+  return twin ? `${base(a)} (${a.connection_id.slice(-4)})` : base(a);
+}
+
+/** The state of one need, as one sentence. */
+export function needSentence(need: AccountNeed): string {
+  if (need.state === "approved") return "Approved.";
+  if (need.state === "changed") return "Connected again since the last approval, so it needs a new one.";
+  if (need.state === "not_connected") return "Nobody has connected it. Connect it under Integrations first.";
+  if (need.state === "fewer_rights") return "The account gives less than the app asks for. Connect it again under Integrations.";
+  return "Waits for your approval.";
+}
+
+/** The words after the act, or null when the version has no account to name. */
+export function doneWords(row: Pick<PendingApproval, "name" | "version" | "account_only">, state: string): string {
+  const app = clip(row.name) || "The app";
+  return row.account_only
+    ? `${app}, version ${row.version}: account approved. The app can read with it now.`
+    : `${app}, version ${row.version}: ${state}.`;
 }

@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 
-import { approveVersion, listApprovals, readToolVersion, refusalOf, rejectVersion } from "./approvalsApi";
+import { approveAccount, approveVersion, listApprovals, readToolVersion, refusalOf, rejectVersion } from "./approvalsApi";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -39,6 +39,16 @@ describe("the approval client", () => {
     await approveVersion("p", 2, "a".repeat(64));
     expect(f.mock.calls[0][1]?.method).toBe("POST");
     expect(JSON.parse(String(f.mock.calls[0][1]?.body))).toEqual({ files_sha256: "a".repeat(64) });
+  });
+  it("approves the account of one version by POST, with the consent on screen (CONN-2)", async () => {
+    const f = answer(200, { package_id: "p", version: 2, review_status: "approved" });
+    const pick = { provider: "mcp:erp", connection_id: "c1", consent_id: "k1" };
+    await approveAccount("p", 2, pick);
+    expect(f.mock.calls[0][0]).toBe("/api/studio/packages/p/versions/2/approval/account");
+    expect(f.mock.calls[0][1]?.method).toBe("POST");
+    expect(JSON.parse(String(f.mock.calls[0][1]?.body))).toEqual(pick);
+    await approveAccount("p", 2, pick, "a".repeat(64));
+    expect(JSON.parse(String(f.mock.calls[1][1]?.body))).toEqual({ ...pick, files_sha256: "a".repeat(64) });
   });
   it("rejects by POST, with no reason", async () => {
     const f = answer(200, { package_id: "p", version: 2, review_status: "rejected" });
@@ -76,6 +86,10 @@ describe("the page source", () => {
   it("asks through ConfirmDialog, and the buttons come from standing()", () => {
     expect(src).toContain("ConfirmDialog");
     expect(src).toMatch(/who\.act \? \(/);
+  });
+  it("sends the account approve for each open account (CONN-2)", () => {
+    expect(src).toMatch(/approveAccount\(r\.package_id, r\.version, pick, hash\)/);
+    expect(src).toMatch(/accountOnly && r\.status === 404/);
   });
   it("draws the cut note from the model", () => {
     expect(src).toContain("raw.note");

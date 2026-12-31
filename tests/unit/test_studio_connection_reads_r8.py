@@ -709,8 +709,9 @@ def test_r8_the_queue_names_the_connection_and_whose_account_it_is(world) -> Non
     w = world
 
     async def go() -> dict[str, Any]:
-        server = await w.server(w.a)
+        server = f"pv-{TAG}-queue"
         await _save(w.a, server, by=ADA)
+        await _approve_tools(w.a, server)
         assert (await mcp_tools.refresh(w.a, server, may_use=lambda _p: True)).ok is True
         pid, _ = await _published(w.a, OWEN, server)
         assert (await _ask(w.a, pid, 1))[0] == 202

@@ -6,6 +6,7 @@
  *   GET  /api/studio/approvals/{id}/versions/{n}   (SBX-6d: the code of one version)
  *   POST /api/studio/packages/{id}/versions/{n}/approval/approve
  *   POST /api/studio/packages/{id}/versions/{n}/approval/reject
+ *   POST /api/studio/packages/{id}/versions/{n}/approval/account   (CONN-2: the account of the company)
  *
  * A reject takes no body, so it sends no reason. An approve sends a body only
  * for a code version: `{files_sha256}` of the files that the page showed
@@ -17,7 +18,7 @@
  * call answers a value and never throws. The detail is the server's own
  * sentence, unchanged.
  */
-import type { PendingApproval, ToolReview } from "./approvalsModel";
+import type { AccountPick, PendingApproval, ToolReview } from "./approvalsModel";
 
 export type ApprovalReply<T> =
   | { ok: true; status: number; data: T }
@@ -53,6 +54,9 @@ export interface ApprovalList {
   state: string;
   approvals: PendingApproval[];
   truncated: boolean;
+  /** CONN-2: approved versions whose account waits. Absent while the server switch is off. */
+  account_approvals?: PendingApproval[];
+  accounts_truncated?: boolean;
 }
 
 export interface ReviewAnswer {
@@ -83,6 +87,27 @@ export function approveVersion(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       ...(filesSha256 ? { body: JSON.stringify({ files_sha256: filesSha256 }) } : {}),
+    }),
+  );
+}
+
+/**
+ * Approve the account that one version reads with (CONN-2). A version that
+ * still waits is approved by the same call, in one step on the server. The
+ * pick holds the `consent_id` on screen, so a connect after that gives a 409
+ * `account_changed`. *filesSha256* is as for {@link approveVersion}.
+ */
+export function approveAccount(
+  packageId: string,
+  version: number,
+  pick: AccountPick,
+  filesSha256?: string,
+): Promise<ApprovalReply<ReviewAnswer>> {
+  return send(() =>
+    fetch(`/api/studio/packages/${encodeURIComponent(packageId)}/versions/${version}/approval/account`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...pick, ...(filesSha256 ? { files_sha256: filesSha256 } : {}) }),
     }),
   );
 }
