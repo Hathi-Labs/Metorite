@@ -3047,7 +3047,9 @@ class FlagRegistry(BaseSettings):
     # NEW_CHAT_ITEMS_ORGS: a comma list of organization ids, or `*`. Empty:
     # off, the default. On, the empty state of a new chat shows the count and
     # at most 3 items of the "Needs you" group of My Day. It reads
-    # `GET /shell/feed` and calls no model. The one reader is
+    # `GET /shell/feed` and calls no model. It also shows a chat question that
+    # got too old, with "Ask again" (NDG-2), where the `chat` source of My Day
+    # is on. The one reader is
     # `acb_common.chat_continue_flag.new_chat_items_allowed`, which fails
     # closed, and `GET /auth/me/shell` asks it. A SIGHUP reload applies a
     # change (`gateway/flag_reload.py`). A flip is gate `enforcement-flip`.
