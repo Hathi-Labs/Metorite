@@ -2987,20 +2987,25 @@ async def _write_activity(
     )
     # FORGE-6a: after the write, never on a replay (returned above).
     await _after_person_prompt(db, run, user, kind=kind, answered=in_reply_to is not None,
-                               withdraws=withdraws)
+                               withdraws=withdraws, stopped=signal_out == "stop")
     return _Written(made, True, commented, cleared)
 
 
 async def _after_person_prompt(db: Any, run: Any, user: UserContext, *, kind: str,
-                               answered: bool, withdraws: str | None) -> None:
+                               answered: bool, withdraws: str | None,
+                               stopped: bool = False) -> None:
     """FORGE-6a (``metorite_forge.md`` §4.9). A NEW prompt of a person on the
     locked run, in the transaction of :func:`_write_activity`. An answer of
     the run's member makes one start order, and a withdraw cancels one that
-    did not start (``agent_run_starts.after_member_prompt``)."""
+    did not start (``agent_run_starts.after_member_prompt``). A Stop closes a
+    run whose job is over (``agent_run_starts.after_stop``, task 7432)."""
     if kind != "prompt" or _agent_via(user) is not None:
         return
     from gateway.routes.projects import agent_run_starts as forge
 
+    if stopped:
+        await forge.after_stop(db, run)
+        return
     await forge.after_member_prompt(db, run, user, answered=answered, withdraws=withdraws)
 
 
@@ -8346,8 +8351,8 @@ JOB_STOPPED_BODY = "The agent stopped."
 
 
 async def close_stopped_run(db: Any, run_id: str) -> bool:
-    """Task 7430 (``metorite_forge.md`` §4.7). The job of a ``stopping`` run
-    ended, so no agent is left to finish it: the run moves to ``stopped``.
+    """Tasks 7430 and 7432 (``metorite_forge.md`` §4.7). The job of a
+    ``stopping`` run ended or was refused, so no agent is left to finish it: the run moves to ``stopped``.
     Any other status stays, and the result is then False. The caller holds
     the lock of the run. The server closes it, so no agent stamp moves."""
     run = await _load_run(db, run_id)
