@@ -229,6 +229,14 @@ async def read_question(reader: Reader, q: Question) -> Result:
             if kinds == {q.account_type}:
                 return Result(q.id, "PASS", "the tool says it is no Posting account")
             return Result(q.id, "FAIL", f"the tool does not show a {q.account_type} account")
+        if q.id == "wrong_year_start":
+            before, after = [
+                (await reader.balances([d.SALES_SERVICE], date))[d.SALES_SERVICE]
+                for date in (d.YEAR_END_BEFORE, d.YEAR_END)
+            ]
+            if before and not after:
+                return Result(q.id, "PASS", "the books show the year end")
+            return Result(q.id, "FAIL", "the books do not show the year end")
         if not q.figures:
             return Result(q.id, "PASS", "needs no tool")
         got = await figures(reader, q)

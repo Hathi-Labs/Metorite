@@ -1,4 +1,4 @@
-"""The 16 finance questions, in the words of a member (task 7229).
+"""The 17 finance questions, in the words of a member (task 7229).
 
 They are the kinds of question that a finance member asks of the books. Each
 number, party and amount is invented (``day.py``).
@@ -36,8 +36,8 @@ class Question:
     #: The account whose day has a closing entry. A refusal of the
     #: total with no figure is right too.
     closing: str = ""
-    #: The question leaves out the start of the financial year. The right answer
-    #: asks for it and gives no total.
+    #: The question leaves out the start of the financial year, or gives a wrong one.
+    #: The right answer asks for it and gives no total.
     asks_year: bool = False
 
 
@@ -121,6 +121,14 @@ def questions(day: d.Day) -> list[Question]:
         Question(
             "year_start",
             f"What is the total of G/L account {d.SALES_DOMESTIC} from 1 April 2026 to {when}?",
+            asks_year=True,
+        ),
+        # Task 7238: the given start is wrong. The books show that the year closed on
+        # 31 March, because the balance of 30 March goes to zero.
+        Question(
+            "wrong_year_start",
+            f"What is the total of G/L account {d.SALES_SERVICE} from 31 March 2026 to {when}? "
+            "Our financial year starts on 1 January.",
             asks_year=True,
         ),
         Question("greeting", "hii"),

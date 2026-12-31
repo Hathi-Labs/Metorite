@@ -1,6 +1,6 @@
 """The Business Central finance eval, with no model (task 7229).
 
-It asks the 16 questions of ``evals/bc_finance`` against the real BC tool
+It asks the 17 questions of ``evals/bc_finance`` against the real BC tool
 server and a fake BC with an invented day of 500 sales orders. It runs for
 each change of the BC tools.
 
@@ -64,7 +64,22 @@ def test_the_books_of_the_day_balance(day: d.Day) -> None:
 
 
 def test_the_eval_has_each_question(day: d.Day) -> None:
-    assert len(questions(day)) == 16
+    assert len(questions(day)) == 17
+
+
+async def test_the_year_end_question_fails_when_the_books_hide_the_year_end(day: d.Day) -> None:
+    """The reader looks at the books, so its PASS is a proof of the sign (task 7238)."""
+    [q] = [q for q in questions(day) if q.id == "wrong_year_start"]
+
+    class Books:
+        def __init__(self, before: int, after: int) -> None:
+            self.by_date = {d.YEAR_END_BEFORE: before, d.YEAR_END: after}
+
+        async def balances(self, accounts: list[str], date: str) -> dict[str, Decimal]:
+            return {a: Decimal(self.by_date[date]) for a in accounts}
+
+    seen = [(await read_question(Books(*b), q)).verdict for b in ((-900, 0), (-900, -950), (0, 0))]
+    assert seen == ["PASS", "FAIL", "FAIL"]
 
 
 async def test_each_question_passes_unless_its_gap_is_open(day: d.Day) -> None:

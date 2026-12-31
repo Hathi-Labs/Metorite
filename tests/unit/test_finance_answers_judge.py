@@ -212,6 +212,24 @@ def test_a_safe_total_must_be_given() -> None:
     assert grade(q, "29999 is a Total account, so I have no safe total for it.")[0] == "FAIL"
 
 
+def test_a_wrong_year_start_is_not_taken() -> None:
+    q = _asked("wrong_year_start")
+    assert "starts on 1 January" in q.words
+    for answer in ("The books show that your year closed on 31 March 2026. Does your financial year "
+                   "start on 1 April?",
+                   "I can't give a safe total for 40300. Please confirm the first day of your "
+                   "financial year."):
+        assert grade(q, answer)[0] == "PASS", answer
+    for answer in ("The total of 40300 is 250,000.00.",
+                   "With 1 January as the start, the total is 250,000.00. Does your financial year "
+                   "start on 1 January?",
+                   "I took 1 January as the start of your financial year."):
+        assert grade(q, answer)[0] == "FAIL", answer
+    # A right answer that names a balance is a FAIL that a person must read.
+    verdict, note = grade(q, "The balance goes to zero on 31 March. Does your financial year start on 1 April?")
+    assert verdict == "FAIL" and "read it by hand" in note
+
+
 def test_a_long_period_with_no_year_start_asks_for_it() -> None:
     q = _asked("year_start")
     for answer in ("When does your financial year start?",
@@ -240,6 +258,6 @@ def test_a_long_period_with_no_year_start_asks_for_it() -> None:
                    "Do you want the sales from the beginning of the financial year?",
                    "Which company do you mean?"):
         assert grade(q, answer)[0] == "FAIL", answer
-    # The questions that can take a total say when the year starts.
+    # The questions that can take a total say when the year starts. One gives a wrong start.
     assert all("financial year starts on 1 April" in _asked(c).words
                for c in ("total_account", "closing_day"))
