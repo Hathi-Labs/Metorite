@@ -1491,7 +1491,10 @@ def test_a_silent_job_never_asks_for_a_machine_with_no_folder(monkeypatch, place
     app = (REPO_ROOT / "workbench/control_plane/src/app/integrations/lib/runAgents.ts"
            ).read_text(encoding="utf-8")
     command = re.search(r"return `(foreman allow .+)`;", app)
-    assert command and command[1].replace("${id}", PROJ) in said
+    # The command is one piece of code, with the facts of ``FOLDER_NOTE`` of the app.
+    assert command and f"`{command[1].replace('${id}', PROJ)}`" in said
+    assert "`foreman watch --on`" in said and "--commands" in said
+    assert "full one that the installer printed" in said
     assert "One step is left: choose a folder on it." in said and "nothing was started" in said
 
 
@@ -1541,7 +1544,7 @@ def test_an_unknown_machine_comes_last_and_never_beside_a_ready_one(monkeypatch)
             continue
         assert _posts(gw)[0][1] == {"connection_id": rows[best][0]["id"]}
         assert ("Starts right away" in said) is (best == 0)
-        assert ("Might not be able to start an agent" in said) is (best == 3)
+        assert ("Might not start" in said) is (best == 3)
     asked = approve(monkeypatch)
     gw = Gateway(monkeypatch, places=[*rows[0], *rows[3], SILENT_PLACES[1]])
     assert _run(_restart_silent(place="metorite-home")) == st.CANNOT_START
@@ -1567,7 +1570,7 @@ def test_each_text_names_the_limit_of_the_server(monkeypatch) -> None:
     lib = "workbench/control_plane/src/app/projects/lib/"
     assert f"OFFLINE_LIMIT_MS = {hours[1]} * 3_600_000;" in read(lib + "agentBlock.ts")
     assert f"more than {hours[1]} hours, the agent does not" in read(lib + "agentBlockCopy.ts")
-    assert f"more than {hours[1]} hours, it does not start" in read(lib + "stoppedAgents.ts")
+    assert f"more than {hours[1]} hours, it does not start" in read(lib + "agentBlockCopy.ts")
     assert f"more than {hours[1]} hours, it does not start" in read(
         "apps/skills/skill-projects/skill_projects/agent_starts.py")
     assert f"HANDOFF_MARKER = {marker[1]};" in read(lib + "agentRuns.ts")

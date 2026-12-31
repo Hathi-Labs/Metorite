@@ -265,6 +265,13 @@ export interface FeedAnswer {
   reminders_ahead: AheadReminder[];
   /** The linked object of each reminder on the band, by reminder id (RX-3). */
   reminder_subjects: Record<string, ReminderSubject>;
+  /**
+   * The chats whose question still waits, and whose card the member's own
+   * snooze or dismiss hides now (WAIT-1a), as `chat:<thread>` ids. Its one
+   * reader is `aiRowsBeside`. An older gateway sends none, and it reads as
+   * empty, so no row hides.
+   */
+  hidden_chats?: readonly string[];
   /** The needs view of the same run, or null from a gateway that sent none. */
   needs: NeedsFeed | null;
   /** Keyed by SOURCE id, as the server sends it: `reminders` is a source, not an app. */
@@ -460,6 +467,12 @@ function readSubjects(raw: unknown): Record<string, ReminderSubject> {
   return out;
 }
 
+/** The `hidden_chats` ids, with each entry that names no chat dropped. */
+function readHiddenChats(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((id): id is string => typeof id === "string" && id.startsWith("chat:") && id.length > "chat:".length);
+}
+
 /** The `source_apps` map, with each entry that is not text dropped. */
 function readSourceApps(raw: unknown): Record<string, string> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
@@ -502,6 +515,7 @@ export function readFeedAnswer(raw: unknown): FeedAnswer {
     handled_ok: Array.isArray(body.handled) && body.handled_ok === true,
     reminders_ahead: readAhead(body.reminders_ahead),
     reminder_subjects: readSubjects(body.reminder_subjects),
+    hidden_chats: readHiddenChats(body.hidden_chats),
     needs: body.needs && typeof body.needs === "object" ? readFeed(body.needs) : null,
     sources: body.sources && typeof body.sources === "object" ? (body.sources as FeedAnswer["sources"]) : {},
     source_apps: readSourceApps(body.source_apps),
@@ -1234,6 +1248,8 @@ export const FEED_KIND_LABELS: Readonly<Record<string, string>> = {
   absent_on_due: "Due while you are away",
   promise_due: "You promised",
   no_answer: "No answer yet",
+  // WN-5: a mail in my own mailbox that I must know about now, or today.
+  email_notify: "Important mail",
   // PW-1: the one offer "Draft follow-ups for me".
   followup_offer: "Follow-up drafts",
   crm_followup_due: "Follow-up due",

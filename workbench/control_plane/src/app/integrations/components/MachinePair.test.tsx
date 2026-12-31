@@ -79,10 +79,12 @@ describe("the one row (P2, P3, P4)", () => {
 
   it("offers no Change access on a machine or on its tokens, and each other row keeps it", () => {
     // The gateway answers 404 for the id of a box. Mutation: give `onChanged` to the row of the pair.
-    const { mine } = page([runner, agent, row("other", { client_name: "Old VPS" })], true);
-    expect(idsIn(mine)).toEqual(["a", "other"]);
+    // A machine with no pair ("lone") is a box too. Mutation: draw the button for it.
+    const { mine } = page([runner, agent, row("lone", { client_name: "Lone box" }), row("other", { client_name: "Old VPS", client_origin: "https://old.example", credential: "oauth" })], true);
+    expect(idsIn(mine)).toEqual(["a", "lone", "other"]);
+    expect(mine).not.toContain("Change access for Lone box");
     expect(mine).not.toContain("Change access for Ingenuity");
-    expect(mine).toContain("Change access for Old VPS");
+    expect(mine).toContain("Change access for old.example");
     expect(mine.match(/Change access for/g)).toHaveLength(1);
     const open = renderToStaticMarkup(createElement(PairTokens, { pair: { agent, runner }, onRevoke: noop, initialOpen: true }));
     expect(open).not.toContain("Change access");

@@ -69,8 +69,17 @@ export function isResync(path: readonly string[]): boolean {
  * forward reads up to 25 MB of files from the provider and then sends them.
  * At 30 s the proxy answered 502 while the gateway still sent the mail, so a
  * member who tried again sent it twice.
+ *
+ * Task 7265: a mail holds up to 18 MB of files. `send` carries them, and
+ * `drafts/send` of a signed Gmail draft reads them from Google and sends them
+ * back before the mail goes.
  */
-export const FILE_SEND_POST_PATHS: ReadonlySet<string> = new Set(["forward"]);
+export const FILE_SEND_POST_PATHS: ReadonlySet<string> = new Set([
+  "forward", "send", "drafts/send",
+]);
+
+/** The save of a draft carries its files, and Gmail takes each one again. */
+export const FILE_SAVE_PUT_PATHS: ReadonlySet<string> = new Set(["drafts"]);
 
 /**
  * "Fix it" of a signature (WS-17 SG-3c). It hosts up to five pictures one
@@ -86,4 +95,9 @@ export function postTimeoutMs(path: readonly string[]): number {
     || IMAGE_HOST_POST_PATHS.has(joined) || isStorageRemoval(path) || isResync(path)
     ? AI_SLOW_TIMEOUT_MS
     : DEFAULT_POST_TIMEOUT_MS;
+}
+
+/** The abort budget of one PUT, by the path segments after `/email/`. */
+export function putTimeoutMs(path: readonly string[]): number {
+  return FILE_SAVE_PUT_PATHS.has(path.join("/")) ? AI_SLOW_TIMEOUT_MS : DEFAULT_POST_TIMEOUT_MS;
 }

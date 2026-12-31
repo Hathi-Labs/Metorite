@@ -270,6 +270,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # OB-5 (onboarding.md): the orgs whose chat reads the setup steps. The owner
     # approves the flip, so only the operator writes it.
     "SETUP_CHAT_ORGS",
+    # SH-12 (personalization.md §18.15): the orgs whose admins read the setup list
+    # of the company. The owner approves the flip, so only the operator writes it.
+    "SETUP_HEALTH_ORGS",
     # AP-10b (waiting_on_me.md §8): the orgs whose chat reads what waits on the
     # member. The owner approves the flip, so only the operator writes it.
     "WAITING_CHAT_ORGS",
@@ -301,6 +304,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # proactive_reach.md §19.2 NDG-1: the orgs whose new chat lists the open
     # items of My Day. Only the operator writes it.
     "NEW_CHAT_ITEMS_ORGS",
+    # chat_run_continuity.md §8 WAIT-1a: the orgs whose My Day shows a chat
+    # question that waits. Only the operator writes it.
+    "MY_DAY_CHAT_ORGS",
     # projects_ai_chat.md §31 VOX-1: the orgs whose chat shows the mic. Each
     # clip draws AI credits, so only the operator writes it.
     "CHAT_VOICE_ORGS",
@@ -462,6 +468,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the admin's text about each server to the context, so only the operator
     # writes it.
     "CONNECTED_SYSTEMS_ORGS",
+    # Task 7193: the orgs whose chat limits its calls to an MCP server, and
+    # sends a read again after a 429. It changes what each turn sends to the
+    # server, so only the operator writes it.
+    "MCP_CALL_PACE_ORGS",
     # Task 7226: the orgs whose block also says how to use an answer. It adds text
     # to the context of each turn, so only the operator writes it.
     "CONNECTOR_ANSWER_RULES_ORGS",
@@ -658,6 +668,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # WS-39 WM-5: PROJECTS_GOALS_ORGS opens the Goals of Projects for an org.
     # A tenant must not open it for another org, so only the owner writes it.
     "PROJECTS_GOALS_ORGS",
+    # WS-39 EM-2: PROJECTS_PLAN_VIEW_ORGS opens the plan door of Projects for an
+    # org. A tenant must not open it for another org, so only the owner writes it.
+    "PROJECTS_PLAN_VIEW_ORGS",
     # WS-64 PF-2: PLAIN_FLOW_ORGS opens the guess of a capture for an org. A
     # tenant must not open it for another org, so only the owner writes it.
     "PLAIN_FLOW_ORGS",
@@ -817,6 +830,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # and lets a member store a cloud place. A tenant must not open it for
     # another org, so only the owner writes it.
     "FORGE_PLACES_ORGS",
+    # FORGE-READY: FORGE_READY_ORGS refuses a start on a machine that is not
+    # ready, for each member of an org. A tenant must not change it for another
+    # org, so only the owner writes it.
+    "FORGE_READY_ORGS",
     # FORGE-W12a: FOREMAN_MAP_ORGS lets the token of a machine read the Agents
     # map of its member. A tenant must not open it for another org, so only
     # the owner writes it.
@@ -980,8 +997,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # never save it.
     "METORITE_WT_ROOT",
     # MAINT (task 7194): the end time that scripts/home_server/maint.py gives to
-    # its jobs. A tenant must never save it.
-    "METORITE_DEADLINE",
+    # its jobs, and the task that gets the comment of stalled.py. A tenant must never save these.
+    "METORITE_DEADLINE", "MAINT_TASK_ID",
     # LANE-LIFE-2: the session id of the caller, which exempts only that one
     # session in a self-release of its lane. A tenant must never save it.
     "CLAUDE_CODE_SESSION_ID",

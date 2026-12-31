@@ -59,6 +59,7 @@ describe("every Projects door routes a status change through the prompt", () => 
     ["the board (tick, status menu, drag)", "page.tsx"],
     ["the task panel", "components/TaskBody.tsx"],
     ["the table's status cell", "components/TableView.tsx"],
+    ["the subtask row of the card", "components/TaskCardMenu.tsx"],
   ])("%s", (_door, file) => {
     const src = read(file);
     expect(src).toMatch(/subtaskComplete\.changeStatus\(/);

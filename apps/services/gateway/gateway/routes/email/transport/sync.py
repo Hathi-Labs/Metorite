@@ -15,7 +15,7 @@ from acb_auth import UserContext, get_current_user
 from acb_common import get_settings
 from fastapi import BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
-from gateway.db import bind_tenant, current_tenant, release_tenant
+from gateway.db import bind_actor, bind_tenant, current_tenant, release_tenant
 from gateway.routes.email.account_ref import resolve_account_filter
 from gateway.routes.email.core import (
     _instantiate_provider,
@@ -490,6 +490,7 @@ async def _webhook_sync(account_id: str, organization_id: str) -> None:
     """
     token = bind_tenant(organization_id)
     try:
+        bind_actor("system:email", via="")  # LOG-2: no member asked for this
         from email_ingestion.scheduler import _sync_account
         from gateway.routes.email.scheduler_hooks import process_new_mail
         # A sync that runs now fetches the new mail, or the next tick of the

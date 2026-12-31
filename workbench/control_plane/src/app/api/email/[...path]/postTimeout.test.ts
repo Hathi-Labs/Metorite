@@ -18,7 +18,9 @@ import {
   isResync,
   IMAGE_HOST_POST_PATHS,
   isStorageRemoval,
+  FILE_SAVE_PUT_PATHS,
   postTimeoutMs,
+  putTimeoutMs,
 } from "./postTimeout";
 
 vi.mock("@/auth", () => ({
@@ -66,11 +68,20 @@ describe("email-storage-proxy-budget (A12)", () => {
 
   // Follow-up 4 of #766: a forward fetches its files, then sends. At 30 s
   // the proxy answered 502 while the gateway still sent the mail.
-  it("gives a forward 120,000 ms, and a send keeps its budget", () => {
-    expect([...FILE_SEND_POST_PATHS]).toEqual(["forward"]);
+  // Task 7265: a send and a draft send move up to 18 MB of files too.
+  it("gives each send of files 120,000 ms", () => {
+    expect([...FILE_SEND_POST_PATHS]).toEqual(["forward", "send", "drafts/send"]);
     expect(postTimeoutMs(["forward"])).toBe(120_000);
-    expect(postTimeoutMs(["send"])).toBe(30_000);
+    expect(postTimeoutMs(["send"])).toBe(120_000);
+    expect(postTimeoutMs(["drafts", "send"])).toBe(120_000);
     expect(postTimeoutMs(["forward", "x"])).toBe(30_000);
+  });
+
+  it("gives the save of a draft 120,000 ms, and every other PUT 30,000 ms", () => {
+    expect([...FILE_SAVE_PUT_PATHS]).toEqual(["drafts"]);
+    expect(putTimeoutMs(["drafts"])).toBe(120_000);
+    expect(putTimeoutMs(["drafts", "x"])).toBe(30_000);
+    expect(putTimeoutMs(["accounts", ID, "signature"])).toBe(30_000);
   });
 
   it("gives the repair of a signature 120,000 ms, and one upload keeps its budget", () => {
@@ -89,8 +100,9 @@ describe("email-storage-proxy-budget (A12)", () => {
 
   it("the route reads the rule from this module and keeps no copy of its own", () => {
     const route = readFileSync(join(__dirname, "route.ts"), { encoding: "utf-8" });
-    expect(route).toContain('import { postTimeoutMs } from "./postTimeout";');
+    expect(route).toContain('import { postTimeoutMs, putTimeoutMs } from "./postTimeout";');
     expect(route).toContain("signal: AbortSignal.timeout(postTimeoutMs(path)),");
+    expect(route).toContain("signal: AbortSignal.timeout(putTimeoutMs(path)),");
     expect(route).not.toMatch(/new Set\(|120_000\b.*POST|AI_SLOW/);
   });
 });
