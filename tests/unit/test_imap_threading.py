@@ -225,11 +225,49 @@ async def test_a_failed_read_falls_back_to_the_rule_of_task_4965() -> None:
 
 
 async def test_the_draft_send_names_the_parent_not_the_key() -> None:
+    from gateway.routes.email.automation import drafting
+
     src = (ROOT / "apps/services/gateway/gateway/routes/email/automation/"
            "drafting.py").read_text(encoding="utf-8")
     assert 'drow.thread_refs[-1] if getattr(drow, "thread_refs", None)' in src
     # Verify D3: the IMAP draft update names the parent of the old draft.
-    assert "reply_to_message_id=(refs[-1] if refs else None)" in src
+    # EM-T4a-4 slice 4b: both update paths name it through ``_last_ref``.
+    assert "return refs[-1] if isinstance(refs, list) and refs else None" in src
+    assert "reply_to_message_id=await parent()," in src
+    assert drafting._last_ref(["<root@x>", "<P@x>"]) == "<P@x>"
+    assert drafting._last_ref(None) is None and drafting._last_ref([]) is None
+
+
+@pytest.mark.parametrize(("stored", "parent"), [
+    (["<root@x>", "<P@x>"], "<P@x>"), ([], None), (None, None), (OSError("gone"), None)])
+async def test_the_update_with_a_session_names_the_stored_parent(
+    monkeypatch: pytest.MonkeyPatch, stored: object, parent: str | None,
+) -> None:
+    """``_update_provider_draft`` (the reply drafts) reads the parent of the old
+    draft when the provider has no update. A failed read never stops the save.
+    Mutation: pass a ``parent`` that answers None."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from gateway.routes.email.automation import drafting
+
+    db = SimpleNamespace(execute=AsyncMock(
+        side_effect=stored if isinstance(stored, Exception) else None,
+        return_value=SimpleNamespace(scalar_one_or_none=lambda: stored)))
+    provider = SimpleNamespace(
+        update_draft=AsyncMock(side_effect=NotImplementedError),
+        create_draft=AsyncMock(return_value="draft-Drafts"), trash_message=AsyncMock())
+    moved = AsyncMock()
+    monkeypatch.setattr(drafting, "_move_local_draft", moved)
+    got = await drafting._update_provider_draft(
+        db, provider, "acc", "local-1", "old-id", to=["ravi@acme.example"], subject="Re: Q",
+        body="Hi", thread_id="root@x", cc=[], bcc=[], attachments=None)
+    assert got == "draft-Drafts"
+    [call] = provider.create_draft.await_args_list
+    assert call.kwargs["reply_to_message_id"] == parent
+    [read] = db.execute.await_args_list
+    assert "thread_refs" in str(read.args[0]) and read.args[1] == {"id": "local-1", "aid": "acc"}
+    moved.assert_awaited_once_with(db, "acc", "local-1", "draft-Drafts")
 
 
 def test_thread_refs_is_not_counted_by_the_storage_meter() -> None:

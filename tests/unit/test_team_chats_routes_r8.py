@@ -65,6 +65,7 @@ The build ran each one on 2026-12-11, and each one went red.
 | M41 | a time with no zone reads as UTC | ``test_dw7_a_bad_search_is_a_typed_error`` |
 | M42 | FastAPI answers a bad value | ``test_a_row_of_a_page_and_the_limits`` |
 | M43 | one request holds the people and the title | ``test_a_change_of_each_field`` |
+| M44 | each member, or each org, gets ``files_on`` | ``test_the_list_tells_only_an_admin_that_the_files_are_on`` |
 
 Run (real Postgres)::
 
@@ -1312,6 +1313,28 @@ async def test_the_list_shows_a_member_what_they_read_and_an_admin_all(ns) -> No
     assert (r.status_code, r.json()["chat"]["can_read"]) == (200, True)
     assert len(await _texts(ns, "admin", f"/team-chats/{mine}/messages")) == 3
     assert (await _http(ns, "owner", "GET", f"/team-chats/{mine}/messages")).status_code == 404
+
+
+@_DB_GATE
+async def test_the_list_tells_only_an_admin_that_the_files_are_on(ns, monkeypatch) -> None:
+    """FILES-6b (§7.15.9). Off the flag, the answer has the two keys of today."""
+    await _add(ns, _export(*_day(1)))
+    settings = get_settings()
+
+    async def answer(who: str) -> dict[str, Any]:
+        return (await _http(ns, who, "GET", "/team-chats")).json()
+
+    before = {who: await answer(who) for who in ("admin", "owner", "asha")}
+    assert all(set(b) == {"chats", "can_manage"} for b in before.values())
+    # The files need Connect WhatsApp too, and another org on the flag opens nothing here.
+    for connect, orgs in (("", ns.a), (ns.a, ""), (f"{ns.a},{ns.b}", ns.b)):
+        monkeypatch.setattr(settings, "team_chats_connect_orgs", connect, raising=False)
+        monkeypatch.setattr(settings, "team_chats_files_orgs", orgs, raising=False)
+        assert {who: await answer(who) for who in before} == before, (connect, orgs)
+    monkeypatch.setattr(settings, "team_chats_files_orgs", ns.a, raising=False)
+    assert await answer("asha") == before["asha"], "a member who is no admin"
+    for who in ("admin", "owner"):
+        assert await answer(who) == {**before[who], "files_on": True}, who
 
 
 @_DB_GATE

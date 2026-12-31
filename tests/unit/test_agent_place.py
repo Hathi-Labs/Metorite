@@ -474,7 +474,8 @@ class TestTheRoutes:
         extra = {"group", "kind", "state", "price"}
         assert extra <= set(place) if on else not extra & set(place)
 
-    async def test_the_list(self, monkeypatch, on: bool) -> None:
+    async def places_of_both_routes(self, monkeypatch, on: bool) -> list[dict]:
+        """The place of the list, and the place of the change."""
         user = self.stub(monkeypatch, on)
 
         class Body:
@@ -485,8 +486,30 @@ class TestTheRoutes:
                 return {"connections": [{"place": c.place.model_dump()} for c in self.connections]}
 
         monkeypatch.setattr(agent_access, "AgentConnectionsOut", Body)
-        answer = await agent_access.list_my_connections(user)
-        self.check(json.loads(answer.body)["connections"][0]["place"], on)
+        listed = await agent_access.list_my_connections(user)
+        changed = await agent_access.change_my_connection(uuid.uuid4(), None, user)
+        return [json.loads(listed.body)["connections"][0]["place"],
+                json.loads(changed.body)["place"]]
+
+    async def test_the_list(self, monkeypatch, on: bool) -> None:
+        self.check((await self.places_of_both_routes(monkeypatch, on))[0], on)
+
+    @pytest.mark.parametrize("ready", ["", org])
+    async def test_ready_is_there_only_with_both_flags(self, monkeypatch, on, ready) -> None:
+        """FORGE-READY (§21.9), Y6. Off, a place has the keys of before."""
+        monkeypatch.setattr(get_settings(), "forge_orgs", self.org)
+        off = await self.places_of_both_routes(monkeypatch, on)
+        assert not any({"ready", "left"} & set(p) for p in off)
+        monkeypatch.setattr(get_settings(), "forge_ready_orgs", ready)
+        now = await self.places_of_both_routes(monkeypatch, on)
+        if not ready:
+            assert now == off
+            return
+        for place in now:
+            assert (place["ready"], place["left"]["code"]) == (False, "no_foreman")
+            assert place.get("state") == ("not_ready" if on else None)
+        monkeypatch.setattr(get_settings(), "forge_orgs", "")
+        assert await self.places_of_both_routes(monkeypatch, on) == off
 
     async def test_the_change(self, monkeypatch, on: bool) -> None:
         user = self.stub(monkeypatch, on)

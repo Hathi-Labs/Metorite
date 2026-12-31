@@ -115,7 +115,13 @@ export interface Insight {
 /** The list, or the words of an answer that shows no group at all. */
 export type ChatList =
   | { on: false; code: string; words: string }
-  | { on: true; chats: TeamChat[]; canManage: boolean };
+  | {
+      on: true;
+      chats: TeamChat[];
+      canManage: boolean;
+      /** Metorite keeps the photos and the files of the groups (§7.15.9). For an admin only. */
+      filesOn: boolean;
+    };
 
 /** The key of the list in the read cache. */
 export const LIST_KEY = "/api/team-chats";
@@ -196,7 +202,7 @@ export function newestFirst(chats: readonly TeamChat[]): TeamChat[] {
 
 /** The groups that I see, newest first. */
 export async function listTeamChats(): Promise<ChatList> {
-  let body: { chats?: TeamChat[]; can_manage?: boolean };
+  let body: { chats?: TeamChat[]; can_manage?: boolean; files_on?: boolean };
   try {
     body = (await send(() => fetch("/api/team-chats", { cache: "no-store" }))) as typeof body;
   } catch (err) {
@@ -208,7 +214,12 @@ export async function listTeamChats(): Promise<ChatList> {
     }
     throw err;
   }
-  return { on: true, chats: newestFirst(body.chats ?? []), canManage: body.can_manage === true };
+  return {
+    on: true,
+    chats: newestFirst(body.chats ?? []),
+    canManage: body.can_manage === true,
+    filesOn: body.files_on === true,
+  };
 }
 
 /** A place in a group. With none, the page holds the newest messages. */
@@ -370,11 +381,26 @@ export function newGroupForm(group: NewGroup): FormData {
   return form;
 }
 
-export async function addGroup(group: NewGroup): Promise<{ chat: TeamChat; counts: CameIn }> {
+/** A message that wants a file of the export that came in now (§7.15.9). */
+export interface WantedFile {
+  message_id: string;
+  name: string;
+}
+
+/**
+ * The answer of a file. `files` is absent when Metorite keeps no files, and for
+ * an admin who does not read the group.
+ */
+export interface BroughtIn {
+  counts: CameIn;
+  files?: WantedFile[];
+  files_more?: boolean;
+}
+
+export async function addGroup(group: NewGroup): Promise<BroughtIn & { chat: TeamChat }> {
   const body = newGroupForm(group);
-  return (await send(() => fetch("/api/team-chats", { method: "POST", body }))) as {
+  return (await send(() => fetch("/api/team-chats", { method: "POST", body }))) as BroughtIn & {
     chat: TeamChat;
-    counts: CameIn;
   };
 }
 
@@ -389,13 +415,30 @@ export async function bringInFile(
   chatId: string,
   file: File,
   dateOrder?: DateOrder,
-): Promise<{ counts: CameIn }> {
+): Promise<BroughtIn> {
   const body = new FormData();
   body.append("file", file, file.name);
   if (dateOrder) body.append("date_order", dateOrder);
   return (await send(() =>
     fetch(`/api/team-chats/${chatId}/import`, { method: "POST", body }),
-  )) as { counts: CameIn };
+  )) as BroughtIn;
+}
+
+/**
+ * Send one file of an export to its message (§7.15.9 item 5). The name goes in
+ * the body only. The server finds the type in the bytes, so the page names none.
+ */
+export async function sendExportFile(
+  chatId: string,
+  messageId: string,
+  name: string,
+  bytes: Uint8Array,
+  signal: AbortSignal,
+): Promise<void> {
+  const body = new FormData();
+  body.append("name", name);
+  body.append("file", new Blob([bytes as BlobPart], { type: "application/octet-stream" }), "file");
+  await send(() => fetch(`/api/team-chats/${chatId}/files/${messageId}`, { method: "POST", body, signal }));
 }
 
 /**

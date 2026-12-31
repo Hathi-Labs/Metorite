@@ -159,8 +159,8 @@ var PROBE_START = Object.freeze({ outcome: null, render: null, runtime: Object.f
 // src/lib/studio/limits.ts
 var STUDIO_LIMITS = {
   browser: {
-    source_bytes: 262144,
-    source_files: 100,
+    source_bytes: 5242880,
+    source_files: 2e3,
     compile_seconds: 10,
     input_bytes: 1048576,
     output_bytes: 4194304,
@@ -171,8 +171,8 @@ var STUDIO_LIMITS = {
     map_tile_bytes: 524288
   },
   server: {
-    source_bytes: 262144,
-    source_files: 100,
+    source_bytes: 5242880,
+    source_files: 2e3,
     build_seconds: 180,
     memory_bytes: 268435456,
     call_seconds: 30,
@@ -209,8 +209,13 @@ var SCREEN_VENDOR_IMPORTS = Object.freeze([
   { spec: "@react-three/fiber", version: "9.8.2", needs: ["three"] },
   { spec: "@react-three/drei", version: "10.7.9", needs: ["three", "@react-three/fiber"] },
   { spec: "mathjs", version: "15.3.0", needs: [] },
-  { spec: "@dnd-kit/core", version: "6.3.1", needs: [] },
-  { spec: "@dnd-kit/sortable", version: "10.0.0", needs: ["@dnd-kit/core"] },
+  // STU-LIB-1 (task 7366). `core` and `sortable` read `utilities` from the frame, so each one `needs` it.
+  { spec: "@dnd-kit/core", version: "6.3.1", needs: ["@dnd-kit/utilities"] },
+  { spec: "@dnd-kit/sortable", version: "10.0.0", needs: ["@dnd-kit/core", "@dnd-kit/utilities"] },
+  { spec: "@dnd-kit/utilities", version: "3.2.2", needs: [] },
+  // STU-LIB-1. Node and line diagrams. The bridge points the colours of the React Flow sheet at the app tokens.
+  { spec: "@xyflow/react", version: "12.11.2", needs: [], css: "dist/style.css", bridge: "src/lib/studio/kit/xyflow-bridge.css" },
+  { spec: "@dagrejs/dagre", version: "3.1.5", needs: [] },
   // STU-MAPS MAPS-1a D3 (task 6291), dark behind the `studio_maps` fact. The engine, with its worker and its CSS, and
   // the one map part for a screen (`kit/maps.tsx`, a build of `components/ui/MapView.tsx`).
   { spec: "maplibre-gl", version: "6.22.0", needs: [], dark: "maps", css: "dist/maplibre-gl.css", worker: "dist/maplibre-gl-worker.mjs" },

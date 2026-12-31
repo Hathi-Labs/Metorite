@@ -7,16 +7,19 @@ outside ``_ALLOWED`` below. Each allow-list row carries its reason.
 
 from __future__ import annotations
 
+import random
 import re
 import time
 from pathlib import Path
 
 import pytest
 from acb_common.secret_shapes import (
+    CODE_KEY_SHAPES,
     KEY_SHAPES,
     REDACTION_BEARER,
     REDACTION_SHAPES,
     SECRET_SHAPES,
+    holds_code_key_shape,
     looks_like_secret,
 )
 
@@ -639,3 +642,34 @@ def test_a_quoted_whole_marker_stays_in_the_named_row() -> None:
     text = 'api_key="<secret removed>" next'
     assert not looks_like_secret(text)
     assert ar._scrub(text) == text
+
+
+def test_the_fast_scan_finds_what_the_patterns_find() -> None:
+    """STU-CAP-1. ``holds_code_key_shape`` tries a pattern only where one of its starts stands.
+    It must give the answer of a full search. Mutation: drop one start -> red."""
+    tail = "A1B2C3D4E5F6G7H8J9K0L1M2N3P4Q5R6S7T8U9V0"
+    heads = ["sk-", *(f"{a}k_{b}_" for a in "spr" for b in ("live", "test")), "AKIA", "ASIA", "AIza",
+             *(f"gh{c}_" for c in "pousr"), "github_pat_", *(f"xox{c}-" for c in "abprs"),
+             "cc_live_", "cc_depl_", *(f"{v}{s}" for v in ("gsk", "xai", "pplx", "csk") for s in "-_")]
+    keys = [h + tail[:16 if h in ("AKIA", "ASIA") else 35] for h in heads]
+    keys += ["eyJ" + tail + "." + tail + "." + tail, "-----BEGIN " + "RSA PRIVATE KEY-----"]
+    for key in keys:
+        assert any(rx.search(key) for rx in CODE_KEY_SHAPES), key[:8]
+        assert holds_code_key_shape(f"const k = '{key}'"), key[:8]
+    rng = random.Random(7349)
+    parts = [*heads, *keys, "eyJ", ".", "-", "_", " ", "a", "Z9", "-----BEGIN ", "PRIVATE KEY-----", "\n", "x" * 9]
+    seen = set()
+    for _ in range(20_000):
+        text = "".join(rng.choices(parts, k=rng.randint(1, 5)))
+        want = any(rx.search(text) for rx in CODE_KEY_SHAPES)
+        assert holds_code_key_shape(text) is want, text
+        seen.add(want)
+    assert seen == {True, False}
+
+
+def test_the_code_scan_of_5_mib_is_quick() -> None:
+    """STU-CAP-1. 11 full searches took 4 seconds for 5 MiB, and no other request ran meanwhile."""
+    text = "export const total = rows.map((row) => row.amount * 2);\n" * (5 * 1024 * 1024 // 57)
+    before = time.thread_time()
+    assert not holds_code_key_shape(text)
+    assert time.thread_time() - before < 1.5

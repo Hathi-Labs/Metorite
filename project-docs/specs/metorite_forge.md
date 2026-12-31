@@ -715,7 +715,7 @@ The drawing is `project-docs/research/forge_task_card_2026-12/index.html`. **One
 | State | What it shows |
 |---|---|
 | Ask | One line: "Ask an agent to do this task…" and Start. Under it, the machine, its `starts_text`, and Change. A click in the line opens a text box, and the chips "Do this task", "Plan it first" and "Review it". No text means "Work on this task" |
-| Starting | "Starting on metorite-home", with Cancel. After 90 seconds: "metorite-home did not start it", with Try again and Change. A machine that is off gets 24 hours, with Cancel and Change (FORGE-4c-2, §14.2) |
+| Starting | "Starting on metorite-home", with Cancel. After 90 seconds: "metorite-home did not start it", with Try again and Change. A machine that is off, or whose CLI is missing or signed out, gets 24 hours, with Cancel and Change (FORGE-4c-2, §14.2) |
 | Works | Who, how long, on which machine, the newest line, the steps of the plan, Stop, and a box to tell it something |
 | Asks | The question, its answers as buttons, and a box to type one |
 | Finished | The summary, then one tile for each result, then "Looks good, close the task" and "Ask for a change". Earlier sessions are one folded line |
@@ -1405,14 +1405,14 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - The head reads "VJ PC is silent since 14:05. Your answer is saved, but no agent read it." The name comes from the place whose id is `seat_connection_id`. A revoked machine has no place, so it reads "The machine".
   - One press, with the machine above it, and no second dialog. The first choice is a machine that starts now, in the order below. The list also holds the silent machine, where the new agent waits. It holds no editor and no other machine that is off.
   - **A machine that is not ready.** `placeStepLeft` of `runAgents.ts` is the one rule, on `place.projects` and `place.agent_left` (FORGE-8f). The chat tool cannot import it, so `_step_left` holds the same rule, and a test holds its words equal. The card names the step that is left. An absent key means "not known".
-  - **The text of the machine row.** Only a ready machine reads "Starts right away". When a step is left, the row of the chosen machine holds the name only, and the line below names the step. Its row in the list reads "Not ready". A machine that is not known reads "Might not be able to start an agent". The chat card uses the same words (`_silent_starts`).
-  - **Start again with no folder.** The server refuses that press, so the button is off. The line above it says what to do first. Below it is the command of `allowCommand` with its copy button, as the installer dialog shows it (`Command` of `RunAgentsHere.tsx`). A note asks for the own folder and a short name. With a second machine in the list, the note also says that the person can pick another one. No other state shows the command. The card reads the machines again each minute, so the button then turns on.
+  - **The text of the machine row.** Only a ready machine reads "Starts right away". When a step is left, the row of the chosen machine holds the name only, and the line below names the step. Its row in the list reads "Not ready". A machine that is not known reads "Might not start". The chat card uses the same words (`_silent_starts`).
+  - **Start again with no folder.** The server refuses that press, so the button is off. The line above it says what to do first. Below it is the command of `allowCommand` with its copy button, as the installer dialog shows it (`Command` of `RunAgentsHere.tsx`). A note asks for the own folder and a short name. It is `FOLDER_NOTE`, the note of the installer dialog, so it also names the full command and `--commands`. After `foreman watch --off` the machine reports no folder, so the card also shows `foreman watch --on`. The chat gives the same facts. With a second machine in the list, the note also says that the person can pick another one. No other state shows the command. The card reads the machines again each minute, so the button then turns on.
   - **Start again with a step of the CLI.** With a CLI that is missing or signed out, the button stays on, because the server takes the press. The order then waits, and `_TAKEABLE_SQL` stops it after `ORDER_TTL_HOURS`. So the card and the chat say that the agent does not start after 24 hours.
-  - **The pill and the names.** The run panel reports the silent machine to the task panel (`useRunReport`), as it does for a stopped agent. The pill in the header then reads "Machine is silent". A row of the board or of a list does not hold this fact, so its pill keeps the state of the run. A screen reader reads "Change machine" for the first "Change". The second button reads "Change answer". After a pick, the focus goes back to the button that opened the list. The Ask line has the same list, so it does the same.
+  - **The pill and the names.** The run panel reports the silent machine to the task panel (`useRunReport`), as it does for a stopped agent. The pill in the header then reads "Machine is silent". A row of the board or of a list does not hold this fact, so its pill keeps the state of the run. A screen reader reads "Change machine" for the first "Change". The second button reads "Change answer". After a pick, the focus goes back to the button that opened the list. The Ask line and the Ask dialog have the same list, so they do the same.
   - **The order of the first choice.** The card (`targetRank`) and the chat (`_rank`) use one order. First is a ready machine. Next is one whose CLI is missing or signed out, because the server takes the press and the agent waits. Next is one with no folder, because the server refuses until a person chooses one. The silent machine is fourth, because the server takes that press and the agent waits. The chat skips it. Last is one that names no folders at all. The server refuses it when no Foreman called from it. Beside a ready machine, the card does not offer it, and the chat starts nothing on it.
-  - **The 24 hours.** An order that waits 24 hours reads `cancelled` (`ORDER_TTL_HOURS`), and no machine takes it. The card says so before the press. After the press, the Starting state waits for a machine that is off, with no error at 90 seconds. After 24 hours it says that the machine did not start it, and it offers Try again.
+  - **The 24 hours.** An order that waits 24 hours reads `cancelled` (`ORDER_TTL_HOURS`), and no machine takes it. The card says so before the press. After the press, the Starting state waits for a machine that is off, with no error at 90 seconds. After 24 hours it says that the machine did not start it, and it offers Try again. A machine that calls, and whose CLI is missing or signed out, gets the same 24 hours. The Starting state then names that step, and Try again shows after 90 seconds (FORGE-4c-3). While a start waits for its machine, an open card reads the machines each minute. When the wait ends, the 90 seconds count from that moment. Known limit: a card that opens after that moment counts from the start.
   - **Try again and Change.** The first prompt of the new run is text of the server, so the card never offers it. `wordsToSend` reads back to the old run. It puts the saved answer, the question and the first instruction of the person in the box, in that order. So a long text never loses the answer. When that read fails, the card ends nothing.
-  - **Cancel, Try again and Change release the run.** A Stop on a `created` run gives `stopping`, and only an act of an agent ends that. No agent is there. A release ends the run at once, and its order reads `cancelled`. The card reads the run first, and it releases nothing when an agent took it. When a Foreman took the order but no agent claimed the run, the next sync stops that job (`STOP_RUN_STATUSES`).
+  - **Cancel, Try again and Change release the run.** A Stop on a `created` run gives `stopping`, and only an act of an agent ends that. No agent is there. A release ends the run at once, and its order reads `cancelled`. The press sends `expected_status: created`. Under the lock of the run, the server tests that no agent holds it: the status, the session key and the last act of an agent (FORGE-4c-3). Else it answers 409 and writes nothing. The card then reads the run again. It shows an agent at work, and it keeps the words of the person when the start ended in another way. Known limit: a client with no MCP session sets none of the three before its first act. A release can also move the task to another lane (`_settle_task_lane`, task 3648). A person who may not end the run gets none of the three buttons. The read of one `created` run says so in `may_end`, from the end rule of the server. When a Foreman took the order but no agent claimed the run, the next sync stops that job (`STOP_RUN_STATUSES`).
   - The card reads the machines again when the silent row first shows. So a machine that went silent does not read "Starts right away".
   - The text never says that the machine is off. A machine that signed in again has a new id, and it can be alive.
   - While the job is in the list, the block shows no work, no Stop and no reply box. Release stays in the Details.
@@ -1439,7 +1439,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 - **Verify.** `uv run pytest tests/unit/test_forge_silent_r8.py tests/unit/test_forge_silent_writer.py tests/unit/test_forge_recover_r8.py tests/unit/test_forge_answer_start_r8.py tests/unit/test_forge_claim_r8.py tests/unit/test_forge_fix_r8.py tests/unit/test_foreman_sync_r8.py tests/unit/test_foreman_wire.py tests/unit/test_forge_server_prompt_fence.py -q`
 - **Verify (FORGE-4c-2).** `uv run pytest tests/unit/test_start_agent_tool.py tests/unit/test_projects_ui_actions.py tests/unit/test_projects_chat_x_pin.py tests/unit/test_held_card_writes.py -q`, and in `workbench/control_plane`: `npx vitest run src/app/projects`
 - **Fence.** `test_forge_silent_r8.py`, `test_forge_silent_writer.py`, `test_start_agent_tool.py`, `agentRunPanelStates.test.ts` and `stoppedAgents.test.ts`.
-- **Status (2026-12-28).** FORGE-4c-1 is merged as `4973755a02` (pull request 5245). FORGE-4c-2 is built on branch `forge-4c2`, and not merged. Both are behind `FORGE_ORGS`, and the chat tool also needs `AGENT_CHAT_START_ORGS`. The flag `FORGE_ORGS` is on for each organization since 2026-12-28, 06:01 UTC. So each merged part is live after its release. `AGENT_ANSWER_CHANGE_ENABLED` is on in production, so that release condition is met. There is no migration and no change of the Foreman. No real machine ran them.
+- **Status (2026-12-28).** FORGE-4c-1 is merged as `4973755a02` (pull request 5245). FORGE-4c-2 is merged as `9e82af09b8` (pull request 5308). FORGE-4c-3 (task 7050) holds the open points of its review. Both are behind `FORGE_ORGS`, and the chat tool also needs `AGENT_CHAT_START_ORGS`. The flag `FORGE_ORGS` is on for each organization since 2026-12-28, 06:01 UTC. So each merged part is live after its release. `AGENT_ANSWER_CHANGE_ENABLED` is on in production, so that release condition is met. There is no migration and no change of the Foreman. No real machine ran them.
 
 **FORGE-11 · Flip.** The owner flips the flag, makes the two tokens and installs the Foreman on one PC. **Done when** the machine row shows on production with its CLIs, and one test job runs. The evidence is a comment on the task.
 
@@ -2366,7 +2366,7 @@ Verify:
 
 ## 21. Ready places (FORGE-READY, task 7330)
 
-**Status: the design of 2026-12-30. No code.** The owner asked for it in chat on 2026-12-30. The words are the owner's:
+**Status (2026-12-30): READY-1a is built, dark behind `FORGE_READY_ORGS`.** The server holds the rule, and Metorite holds the state of each slice. The Foreman does not send the two keys yet (READY-1b). The owner asked for it in chat on 2026-12-30. The words are the owner's:
 
 ```text
 "We should only show the agent sessions that are actually live and running, or
@@ -2429,13 +2429,17 @@ One pure function holds conditions 1 to 4. It is in the new module `gateway/agen
 | `foreman_old` | "The Metorite program on aroh-dev-1 is old." | "Update it there." |
 | `no_folder` | "aroh-dev-1 has no folder for this project." | "Choose a folder on it." |
 | `agent_missing` | "No coding tool on aroh-dev-1 can take a task." | "Install one that can, and sign in." |
+| `agent_missing`, when the start names a CLI and another CLI there takes tasks | "Codex on aroh-dev-1 cannot take a task." | "Start it with another tool, or use another machine." |
 | `signed_out` | "Codex is signed out on aroh-dev-1." | "Sign in to Codex there." |
 | `sign_in` | "The sign-in of Codex on aroh-dev-1 is not clear." | "Sign in to Codex there." |
 | `account` | "The account of Codex on aroh-dev-1 is at its limit." | "Wait for the reset, or use another machine." |
 | `room` | "aroh-dev-1 is full." | "Wait until an agent there is done, or use another machine." |
 | `not_a_place` | "Metorite cannot start an agent in this sign-in." | "Pick a machine that is ready." |
 | `not_your_machine` | "You have no login on this machine." | "Pick a machine that is ready." |
+| `not_checked` | "Metorite cannot check aroh-dev-1 now." | "Try again in a minute." |
 | `archived` | The text of the 409 for an archived project, as today | None |
+
+**`not_checked` is of the list only.** The list gives it when its read of the machines fails, so the page still answers and no place is ready. The function of the rule never gives it. So no press answers with it, and no waiting order stores it.
 
 The name of a CLI in a sentence comes from a small table of display names. A CLI that the table does not hold shows its key (§7 rule 5). The table changes no decision.
 
@@ -2477,6 +2481,7 @@ With the flag on, the state `waits` and the words "Waits until you open it" do n
 | A machine that fails the rule | `false`, with its code | `not_ready`, or `asleep` for the code `offline` | The sentence of its code | In the folded line |
 | A box token of a machine that never ran the Foreman | `false`, `no_foreman` | `not_ready` | The sentence of its code | In the folded line |
 | The agent token of a machine whose Foreman is silent for 24 hours, when it stands for the machine (§11.4) | `false`, `offline` | `asleep` | The sentence of its code, with the last sync of the Foreman | In the folded line |
+| The agent token of a machine that has another row, `same_as` (§11.4) | `false`, `not_a_place` | `not_ready` | The sentence of its code | Nowhere, `offer` is false |
 | An editor sign-in | `false`, `not_a_place` | `not_ready` | The sentence of its code | Nowhere |
 | A Claude cloud place | No key | `hand_off`, no change | No change | In the list. The member sends the prompt there, so Metorite delegates nothing |
 
@@ -2526,6 +2531,12 @@ With the flag on, each `place` gets two keys. §21.5 names the values of the oth
 - **A machine that goes away after the press.** The card reads the list for the task. When the machine is not ready, the card shows its sentence. It offers the first other ready place: "Start on metorite-home". One press reads the list again, releases the waiting start with `expected_status` `created` (FORGE-4c-3), and starts there. When the second step is refused, the card shows the Ask line with the words kept. With no other ready place, the card shows Cancel only.
 - **A full machine gets no new order.** §8.4, §11.3 and §12 say that a job waits in a line. That line is FORGE-26, and it is not built. With the flag on, a press on a full machine is refused with `room`. An order that a machine cannot take after the press waits, with `room` as its reason. FORGE-26 must change this rule when it builds the line.
 - **Work that is already on a machine stays there.** An answer order (§4.9), the recover step (FORGE-10) and a restart on the same silent machine wait for that machine, as today. A restart on another machine (FORGE-4c) must pass the rule.
+
+**How READY-1a built three points that this section left open.**
+
+- **The press asks the function of the list** (`agent_places.make_places`) for the own connections, in its own transaction. So an agent token that stands for a gone Foreman reads `offline` in both places. The token of a machine that has another row reads `not_a_place` in both, because that machine is set up.
+- **An archived project keeps its 409 of today**, a plain text with no code. The list gives the code `archived` with the same text. The chat reads that text (`tool_refusals.py`).
+- **"Start again" with a CLI that is not ready** makes an order that names no CLI. The rule proved that another CLI is ready, and the take picks it.
 
 ### 21.8 The chat and the MCP
 
@@ -2593,6 +2604,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 ## Changelog
 
+- 2026-12-30. READY-1a (task 7330) is built and dark: the server half of §21. §21.7 holds three points that the build settled.
 - 2026-12-30. FORGE-READY (task 7330): §21, one readiness rule for the list, the press and the take. It ends the state `waits` of §19.1 behind the flag `FORGE_READY_ORGS`. No code.
 - 2026-12-28. FORGE-4c-2 (task 6139): §14.2 holds the card and the chat tool of K12. FORGE-10d (task 6939): the agent block finds a claimed run. FORGE-4c-1, FORGE-10c and CLI-4a read merged. The review of FORGE-4c-2 added the 24 hours, the ready machine and the way of the saved answer. It also set the text of the machine row and the pill.
 - 2026-12-27. FORGE-4c (task 6139): the owner moved one press of FORGE-20 to rung 2. §14.2 holds K1 to K12. §10 says 3 minutes, as §4.10 does.

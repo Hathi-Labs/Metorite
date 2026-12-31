@@ -239,6 +239,8 @@ COMPOSITE: dict[str, frozenset[str]] = {
     # WS-39 LP-1a: both tools read the node to name the project. The post
     # also reads the newest update first, so a dark flag shows no card.
     "list_project_updates": frozenset({"project_summary"}),
+    # WS-39 LOG-1: the tool reads the node to name the project.
+    "project_history": frozenset({"project_summary"}),
     "post_project_update": frozenset({"project_summary", "list_project_updates"}),
     "delete_project_update": frozenset({"project_summary", "list_project_updates"}),
     # WS-39 SP-5a: the cycle tools read the node, the cycle and the task
@@ -717,6 +719,11 @@ SENDS: dict[tuple[str, str], dict[str, str | tuple[str, ...]]] = {
     ("GET", "/projects/nodes/{project_id}/updates"): {
         "limit": "list_project_updates.limit",
         "before": "list_project_updates.before",
+    },
+    # WS-39 LOG-1: the page of the history.
+    ("GET", "/projects/nodes/{project_id}/history"): {
+        "limit": "project_history.limit",
+        "before": "project_history.before",
     },
     ("POST", "/projects/nodes/{project_id}/updates"): {
         "health": "post_project_update.health",
@@ -1610,7 +1617,7 @@ FIELD_PLANNED: dict[tuple[str, str], dict[str, str]] = {
     ("POST", "/projects/agent-runs/{run_id}/finish"): {
         "summary": "G23", "idempotency_key": "G23", "handoff": "G23",
     },
-    ("POST", "/projects/agent-runs/{run_id}/release"): {"handoff": "G23"},
+    ("POST", "/projects/agent-runs/{run_id}/release"): {"handoff": "G23", "expected_status": "G23"},
     # WS-55 EA-6g (EA3-40): the archive request. Its approval is class X (D-OP-13).
     ("POST", "/projects/tasks/{task_id}/archive-request"): {"idempotency_key": "G23"},
     # WS-55 SW-11a: the resume of a stalled run, with the other run tools.
@@ -1648,6 +1655,7 @@ UI_ACTIONS: dict[str, str] = {
     "projectsApi.githubRepo": "set_project_github_repo",
     "projectsApi.linkGithubRepo": "set_project_github_repo",
     "projectsApi.unlinkGithubRepo": "set_project_github_repo",
+    "projectsApi.history": "project_history",
     "projectsApi.summary": "project_summary",
     "projectsApi.node": "project_summary",
     "projectsApi.portfolio": "project_summary",
