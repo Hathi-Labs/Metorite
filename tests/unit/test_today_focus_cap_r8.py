@@ -500,3 +500,43 @@ class TestTheMarkOnARealDatabase:
                 assert done.status_code == 200, done.text
             assert (await _state(call, w.member))["focus_count"] == 0
             assert (await _mark(call, w.member, d)).status_code == 200
+
+
+@_DB_GATE
+class TestTheOneThingOfAnotherOrg:
+    """Task 4114. One address has a day state in two orgs. The role bypasses RLS, so only
+    the statement keeps the day state of the other org out. The row of org A
+    names a task of org B, because ``pm_tasks`` keeps every other task out."""
+
+    def _tasks_in_b(self, w: Any) -> list[str]:
+        proj = h.project(w.p, w.p.org_b, B_MEMBER, grants=(B_MEMBER,))
+        return [h.task(w.p, w.p.org_b, proj, by=B_MEMBER) for _ in range(2)]
+
+    async def _day_state(self, w: Any, org: str, tid: str) -> None:
+        with w.p.admin_engine.begin() as c:
+            c.execute(text("DELETE FROM calendar_day_state"))
+        h.one_thing(w.p, org, B_MEMBER, TODAY, tid)
+
+    async def test_the_set_reads_the_day_state_of_the_bound_org_only(self, w):
+        me_in_b, tid = h.person(B_MEMBER, w.p.org_b), self._tasks_in_b(w)[0]
+        h.settings(w.p, w.p.org_b, B_MEMBER, zone=ZONE)
+        async with h.session(w.p, as_owner=True) as call:
+            await self._day_state(w, w.p.org_b, tid)
+            own = h.rows_by_task(await _state(call, me_in_b))
+            await self._day_state(w, w.p.org_a, tid)
+            other = h.rows_by_task(await _state(call, me_in_b))
+        assert own[tid]["why"] == ["one_thing"], "the twin: the row of this org counts"
+        assert tid not in other
+
+    async def test_a_full_day_ignores_the_one_thing_of_another_org(self, w, monkeypatch):
+        monkeypatch.setattr(get_settings(), "today_rule_orgs", w.p.org_b)
+        me_in_b, (first, second) = h.person(B_MEMBER, w.p.org_b), self._tasks_in_b(w)
+        h.settings(w.p, w.p.org_b, B_MEMBER, zone=ZONE, cap=1)
+        async with h.session(w.p, as_owner=True) as call:
+            assert (await _mark(call, me_in_b, first)).status_code == 200
+            await self._day_state(w, w.p.org_a, second)
+            refused = await _mark(call, me_in_b, second)
+            await self._day_state(w, w.p.org_b, second)
+            allowed = await _mark(call, me_in_b, second)
+        assert refused.status_code == 409, refused.text
+        assert allowed.status_code == 200, "the twin: today's One Thing adds nothing"

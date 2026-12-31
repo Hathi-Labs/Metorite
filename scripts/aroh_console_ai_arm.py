@@ -42,8 +42,14 @@ Three commands:
     writes the trial, the core seats and the starter credits once. Then each
     member mirrors with their own tenant role. Last, the tool deletes each row
     of a slug org member in the Console org of the key org, unless that person
-    is also a key org member (Ishaan, task 6350). Then it proves each member
-    resolves to exactly one Console org, with AI. Print one ``AROH-CC-AI``
+    is also a key org member (Ishaan, task 6350). Then it proves that the
+    members resolve to exactly one Console org, with AI. A member who also has
+    a second Console org on this box is counted as ``skipped`` (task 7300), and
+    the Router decides about that person at each call. The key org may have such
+    members only when ``GATEWAY_OPERATOR_ORG_ALIASES`` pairs it with the Console
+    org of the org key. Else each member must resolve. Only the key org decides about the key. A slug org that
+    does not pass is named on a ``not-proven`` line, and the box still arms.
+    Print one ``AROH-CC-AI``
     line for each tenant organization, then ``armed`` or ``held: <reason>``
     as the last line. The other writes: a placement where none exists, a
     membership where none exists, and a RAISE of a membership to the tenant's
@@ -57,6 +63,7 @@ Each value it prints is an id or a count. It prints no email and no token.
 Env: ``CUSTOMER_CONSOLE_DATABASE_URL`` for the Console, and the libpq names
 (``PGHOST``, ``PGUSER``, ``PGPASSWORD``, ``PGSSLMODE``, ``PGSSLROOTCERT``) with
 ``POSTGRES_DB`` for the tenant database, as ``deploy.sh`` step 8c reads it.
+``GATEWAY_OPERATOR_ORG_ALIASES`` names the Console org of the key org.
 
 Fence: ``tests/unit/test_aroh_console_ai_arm.py``.
 """
@@ -67,7 +74,7 @@ import os
 import re
 import sys
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TextIO
 
 from sqlalchemy import create_engine, text
@@ -117,12 +124,14 @@ class OrgResult:
     resolved: int
     raised: int = 0
     deleted: int = 0
+    skipped: int = 0
 
     def line(self) -> str:
         return (
             f"AROH-CC-AI tenant={self.tenant_org} console_org={self.console_org or 'none'} "
             f"placement={self.placement} members={self.members} added={self.added} "
-            f"resolved={self.resolved} raised={self.raised} deleted={self.deleted}"
+            f"resolved={self.resolved} raised={self.raised} deleted={self.deleted} "
+            f"skipped={self.skipped}"
         )
 
 
@@ -392,20 +401,37 @@ def drop_slug_rows(conn: Connection, *, key_console_org: str, members: Iterable[
 
 def resolved_count(conn: Connection, *, deployment_id: str, org_id: str,
                    members: Iterable[TenantMember]) -> int:
-    """How many members resolve to exactly *org_id*, with AI allowed.
+    """How many members resolve to exactly *org_id*, with AI allowed."""
+    return proof_counts(conn, deployment_id=deployment_id, org_id=org_id, members=members)[0]
 
-    The predicate is the Router's own read (``store.deployment_visible_orgs``)
+
+def proof_counts(conn: Connection, *, deployment_id: str, org_id: str,
+                 members: Iterable[TenantMember]) -> tuple[int, int]:
+    """``(resolved, skipped)`` of the members, for *org_id*.
+
+    **Resolved:** the member resolves to exactly *org_id*, with AI allowed. The
+    predicate is the Router's own read (``store.deployment_visible_orgs``)
     and its own lifecycle gate (``lifecycle.capabilities_of``) for a box with
     no app. ``mirror`` holds on an app box, where the Router reads app seats.
+
+    **Skipped** (task 7300): the member has a row in *org_id*, and also a second
+    org on this box. That is a fact about one person, and not about the key. The
+    Router and the landing decide about that person at each call. No member is
+    skipped when *org_id* itself may not use AI.
     """
     from customer_console import store
     from customer_console.lifecycle import capabilities_of
 
     # The box sends the slug of the org of the person with each call.
-    slug = conn.execute(
-        text("SELECT slug FROM organization WHERE id = CAST(:org AS uuid)"), {"org": org_id}
-    ).scalar_one_or_none()
-    ok = 0
+    row = conn.execute(
+        text("SELECT slug, status FROM organization WHERE id = CAST(:org AS uuid)"),
+        {"org": org_id},
+    ).first()
+    if row is None:
+        return 0, 0
+    slug = str(row[0])
+    org_has_ai = capabilities_of(str(row[1] or "trial")).can_use_ai
+    ok = skipped = 0
     for m in members:
         visible = store.deployment_visible_orgs(
             conn, deployment_id=deployment_id, email=m.email, works_in=slug
@@ -416,7 +442,107 @@ def resolved_count(conn: Connection, *, deployment_id: str, org_id: str,
             and capabilities_of(str(visible[0].get("status") or "trial")).can_use_ai
         ):
             ok += 1
-    return ok
+        elif (
+            org_has_ai
+            and any(v["organization_id"] != org_id for v in visible)
+            and store.has_membership_row(
+                conn, deployment_id=deployment_id, email=m.email, slug=slug)
+        ):
+            skipped += 1
+    return ok, skipped
+
+
+def key_is_named(conn: Connection, *, console_org: str, tenant_org_id: str) -> bool:
+    """True when ``GATEWAY_OPERATOR_ORG_ALIASES`` pairs the two orgs.
+
+    It is the setting that the landing reads too. The proof does not trust equal
+    slugs, because the Console can hold another company with that slug.
+    """
+    from acb_auth.org_aliases import console_org_aliases
+
+    slug = conn.execute(
+        text("SELECT slug FROM organization WHERE id = CAST(:org AS uuid)"), {"org": console_org}
+    ).scalar_one_or_none()
+    return console_org_aliases().get(str(slug)) == tenant_org_id
+
+
+def _fault(res: OrgResult, *, named: bool) -> str | None:
+    """Why the counts of an org do not prove it, or ``None`` when they do.
+
+    🔴 A member is passed over only when *named* is true, so the setting of the
+    box confirms the org. A wrong org key adds each member to a wrong org, and
+    the counts alone cannot show that. With no such pair, each member must resolve.
+    """
+    if not res.members:
+        return f"the tenant org {res.tenant_org} has no active member to prove"
+    if res.resolved == res.members:
+        return None
+    if named and res.resolved and res.resolved + res.skipped == res.members:
+        return None
+    return (
+        f"{res.members - res.resolved} of {res.members} members of {res.tenant_org} do not "
+        f"resolve to exactly one Console org with AI ({res.skipped} have a second org)"
+    )
+
+
+def _mirror_key_org(console: Engine, *, org: str, dep: str, org_key: str,
+                    members: list[TenantMember]) -> tuple[OrgResult, bool]:
+    """Mirror and count the key org. Also: does the setting of the box name it?"""
+    with console.begin() as cc:
+        console_org = org_of_org_key(cc, org_key)
+    with console.begin() as cc:
+        named = key_is_named(cc, console_org=console_org, tenant_org_id=org)
+    return _mirror_org(console, org=org, console_org=console_org, placement=None,
+                       dep=dep, members=members), named
+
+
+def _reason(org: str, exc: Exception) -> str:
+    """The text of a ``Held``. Of any other error only the type name leaves."""
+    return str(exc) if isinstance(exc, Held) else f"the job of {org} failed: {type(exc).__name__}"
+
+
+def _clear_key_org(console: Engine, *, org_key: str, slug: str, members: list[TenantMember],
+                   keep_emails: set[str]) -> int:
+    """Take the members of a slug org out of the org of the key. Returns the count.
+
+    🔴 It runs first, in its own transaction, and a failure HOLDS the box. A slug
+    org that fails later holds nothing, so its members must not stay in the org
+    of the key, which would then pay for them. The two orgs may not be one.
+    """
+    with console.begin() as cc:
+        key_console_org = org_of_org_key(cc, org_key)
+        if console_org_by_slug(cc, slug) == key_console_org:
+            raise Held(f"the org key of the box is the key of {slug}")
+        return drop_slug_rows(cc, key_console_org=key_console_org, members=members,
+                              keep_emails=keep_emails)
+
+
+def _mirror_slug_org(console: Engine, *, org: str, dep: str, facts: tuple[str, str],
+                     members: list[TenantMember]) -> OrgResult:
+    """Mirror and count a slug org. The provision door makes it when it is missing."""
+    placement = None
+    with console.begin() as cc:
+        console_org = console_org_by_slug(cc, facts[0])
+    if console_org is None:
+        # Its own transaction, as on the door. A second run finds it.
+        console_org = provision_console_org(
+            deployment_id=dep, slug=facts[0], name=facts[1], members=members)
+        placement = "provisioned"
+    return _mirror_org(console, org=org, console_org=console_org, placement=placement,
+                       dep=dep, members=members)
+
+
+def _mirror_org(console: Engine, *, org: str, console_org: str, placement: str | None,
+                dep: str, members: list[TenantMember]) -> OrgResult:
+    """One transaction for each org: its writes and its proof."""
+    with console.begin() as cc:
+        now = ensure_placed(cc, org_id=console_org, deployment_id=dep)
+        added, raised = add_memberships(cc, org_id=console_org, members=members)
+        resolved, skipped = proof_counts(
+            cc, deployment_id=dep, org_id=console_org, members=members
+        )
+    return OrgResult(org, console_org, placement or now, len(members), added, resolved,
+                     raised, 0, skipped)
 
 
 # ── The commands ────────────────────────────────────────────────────────────
@@ -448,8 +574,12 @@ def mirror(console: Engine, tenant: Engine, *, deployment_label: str,
     jobs: list[tuple[str, str]] = [("key", key_org)]
     jobs.extend(("slug", o) for o in slug_orgs if o != key_org)
     keep_emails: set[str] | None = None
+    # What a slug org fails. The output names that org, and only the key org
+    # decides about the key of the box (task 7300).
+    apart: list[str] = []
 
     for kind, org in jobs:
+        failed = held if kind == "key" else apart
         with tenant.begin() as tc:
             facts = tenant_org(tc, org)
             members = tenant_members(tc, org) if facts else []
@@ -462,44 +592,31 @@ def mirror(console: Engine, tenant: Engine, *, deployment_label: str,
             continue
         deleted = 0
         try:
-            if kind == "key":
-                with console.begin() as cc:
-                    console_org = org_of_org_key(cc, org_key)
-                placement = None
-            else:
-                with console.begin() as cc:
-                    console_org = console_org_by_slug(cc, facts[0])
-                placement = None
-                if console_org is None:
-                    # Its own transaction, as on the door. A second run finds it.
-                    console_org = provision_console_org(
-                        deployment_id=dep, slug=facts[0], name=facts[1], members=members)
-                    placement = "provisioned"
-            # One transaction for each org: its writes and its proof.
-            with console.begin() as cc:
-                now = ensure_placed(cc, org_id=console_org, deployment_id=dep)
-                placement = placement or now
-                added, raised = add_memberships(cc, org_id=console_org, members=members)
-                if kind == "slug" and keep_emails is not None:
-                    deleted = drop_slug_rows(cc, key_console_org=org_of_org_key(cc, org_key),
-                                             members=members, keep_emails=keep_emails)
-                resolved = resolved_count(
-                    cc, deployment_id=dep, org_id=console_org, members=members
-                )
-        except Held as exc:
-            held.append(str(exc))
+            if kind == "slug" and keep_emails is not None:
+                deleted = _clear_key_org(console, org_key=org_key, slug=facts[0],
+                                         members=members, keep_emails=keep_emails)
+        except Exception as exc:
+            held.append(_reason(org, exc))
             print(OrgResult(org, None, "held", len(members), 0, 0).line(), file=out)
             continue
-        print(OrgResult(org, console_org, placement, len(members), added, resolved,
-                        raised, deleted).line(), file=out)
-        if not members:
-            held.append(f"the tenant org {org} has no active member to prove")
-        elif resolved != len(members):
-            held.append(
-                f"{len(members) - resolved} of {len(members)} members of {org} do not "
-                "resolve to exactly one Console org with AI"
-            )
+        try:
+            if kind == "key":
+                res, named = _mirror_key_org(console, org=org, dep=dep, org_key=org_key,
+                                             members=members)
+            else:
+                res, named = _mirror_slug_org(console, org=org, dep=dep, facts=facts,
+                                              members=members), True
+        except Exception as exc:
+            failed.append(_reason(org, exc))
+            print(OrgResult(org, None, "held", len(members), 0, 0, 0, deleted).line(), file=out)
+            continue
+        print(replace(res, deleted=deleted).line(), file=out)
+        why_not = _fault(res, named=named)
+        if why_not:
+            failed.append(why_not)
 
+    for why in apart:
+        print(f"AROH-CC-AI not-proven: {why}", file=out)
     if held:
         print("held: " + "; ".join(held), file=out)
         return False
