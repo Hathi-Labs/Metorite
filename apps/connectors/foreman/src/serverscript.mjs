@@ -160,7 +160,7 @@ look() {
   hash -r
   V=$(timeout 20 node --version 2>/dev/null </dev/null) && fact node "$V"
   case "$V" in v[2-9][0-9].*) ;; *) ours ;; esac
-  if command -v claude >/dev/null; then
+  if [ -x "$(command -v claude)" ]; then
     fact claude yes
     timeout 60 claude auth status 2>/dev/null </dev/null | tr -d '\n' | grep -Eq '"loggedIn"[[:space:]]*:[[:space:]]*true' && fact signedin yes
   fi
@@ -239,12 +239,12 @@ if ! node_ok; then
   for G in node npm npx; do ln -sfn "$D/bin/$G" "$HOME/.local/bin/$G" || die disk; done
   node_ok || die noderun
 fi
-if ! command -v claude >/dev/null; then
+if [ ! -x "$(command -v claude)" ]; then
   echo 'Step 4: Foreman runs the installer of Claude Code.'
   curl --proto '${src.proto}' --proto-redir '${src.proto}' -fsSL --connect-timeout 30 --max-time 300 -o "$T/claude.sh" '${src.claude}' || die claudeget
   timeout 1200 bash "$T/claude.sh" </dev/null || die claudeget
   hash -r
-  command -v claude >/dev/null || die claudeget
+  [ -x "$(command -v claude)" ] || die claudeget
 fi
 if [ "$K" = repo ] && [ ! -e "$HOME/code/$B" ] && [ ! -L "$HOME/code/$B" ]; then
   echo 'Step 6: Foreman clones the repository.'

@@ -648,8 +648,9 @@ test('a Node folder with its own program stays, and a foreign link of node is ne
     assert.match(fs.readFileSync(path.join(root, 'curl.txt'), 'utf8'), /--proto =https --proto-redir =https/);
   });
   withTools({ ...tools, node: 'echo v24.24.0', claude: 'exit 1' }, (dir, root) => {
-    // The real tool folder has the fake `claude`, so take that one away.
-    fs.rmSync(path.join(dir, 'claude'));
+    // A file that nobody can run is no Claude Code.
+    fs.writeFileSync(path.join(dir, 'claude'), 'text');
+    fs.chmodSync(path.join(dir, 'claude'), 0o644);
     assert.equal(facts(bash(command(text, words), { dir, home: root }).stdout).u_stop, 'claudeget');
     assert.match(fs.readFileSync(path.join(root, 'curl.txt'), 'utf8'), /--proto =https --proto-redir =https .*https:\/\/claude\.ai\/install\.sh/);
   });
