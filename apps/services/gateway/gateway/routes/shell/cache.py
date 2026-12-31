@@ -36,8 +36,9 @@ JSON with sorted keys. A hit answers 304 only when ``If-None-Match`` holds the
 stored tag. A recompute answers 304 only when its own body has that hash.
 
 **What is not stored** (item 18): an answer with a source that ``failed``,
-with ``handled_ok`` false, or whose state read failed. Each is served, and the
-next poll runs the providers again.
+with ``handled_ok`` false, or whose state read failed. Also one with a source
+that is ``partial`` (WAIT-1a). Each is served, and the next poll runs the
+providers again.
 
 **Fail open** (item 6). A Redis outage serves the answer the providers give,
 as before MD-5a. The sink and the bumps log the failure and go on.
@@ -150,9 +151,10 @@ def features_hash(user: Any) -> str:
     it too (STU-B6c-3b). While ``EMAIL_APPROVAL_ASK_ORGS`` lists it,
     ``approval=1`` joins it too (APR-4, ``approval_ask.approval_ask_on``).
     While ``org_usage`` is listed, the ``MEMBER_USAGE_ORGS`` gate of the
-    member's org joins it too (ORG-USAGE-4a). While ``email_notify`` is listed
-    and ``email.notify`` is ``on`` for the bound org, ``notify=1`` joins it too
-    (WN-5)."""
+    member's org joins it too (ORG-USAGE-4a). While ``chat`` is listed, the
+    ``MY_DAY_CHAT_ORGS`` gate of the member's org joins it too (WAIT-1a). While
+    ``email_notify`` is listed and ``email.notify`` is ``on`` for the bound org,
+    ``notify=1`` joins it too (WN-5)."""
     from acb_auth.permissions import FEATURES
     from gateway.routes.shell import needs
     from gateway.routes.shell.intent import ADMIN_PERMISSION
@@ -174,6 +176,13 @@ def features_hash(user: Any) -> str:
 
         allowed = crm_org_allowed(getattr(user, "organization_id", None))
         held.append(f"crm_org={int(allowed)}")
+    if "chat" in listed:
+        # WAIT-1a: the per-org gate of `chat` is read here too, so a flip of
+        # MY_DAY_CHAT_ORGS misses at once. Only while `chat` is listed.
+        from acb_common.chat_continue_flag import my_day_chat_allowed
+
+        allowed = my_day_chat_allowed(getattr(user, "organization_id", None))
+        held.append(f"chat_org={int(allowed)}")
     if "knowledge" in listed:
         # KB-9b: the Knowledge kill switch gates the `knowledge` source per
         # org, as the CRM one does. Only while `knowledge` is listed.

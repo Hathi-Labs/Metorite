@@ -40,6 +40,7 @@ import weakref
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar, Token
+from dataclasses import dataclass
 from typing import Any
 
 from acb_common.settings import get_settings
@@ -575,36 +576,248 @@ async def _end_aborted(session: Any, conn: Any, tenant: str) -> None:
     ) from aborted
 
 
-def bind_tenant(organization_id: str) -> Token[str | None]:
+# ── The actor of a transaction (LOG-2) ──────────────────────────────────────
+#
+# ``project_management_app.md`` §3.8a.4. Each ``tenant_session`` tells the
+# server who acts, for whom and through what, beside the tenant. A trigger
+# reads the four settings. They are transaction-local, as the tenant is.
+#
+# The rules that a change here must keep:
+#
+# * The actor comes from the signed-in identity or from a job's own name. It
+#   never comes from a header, a body or a query (R5).
+# * Nobody known gives an EMPTY actor and the channel ``automation``. The value
+#   never guesses a member. An empty CHANNEL means a direct SQL write, so a
+#   session of ours never sends one.
+# * Fence: ``tests/unit/test_session_actor_r8.py``.
+
+#: The raw ``X-Actor-Via`` stamp of the current act (D-PM-36). It moved here
+#: from ``gateway.routes.projects.core``, which re-exports it. The variable
+#: keeps its old name.
+ACTOR_VIA: ContextVar[str] = ContextVar("projects_actor_via", default="")
+
+#: The channels that a session of ours can send. A direct write sends none.
+ACTOR_CHANNELS: frozenset[str] = frozenset({"app", "chat", "agent", "import", "automation"})
+
+#: The longest value of one setting. A longer one is not an address or a name.
+_ACTOR_VALUE_MAX = 400
+
+
+@dataclass(frozen=True, slots=True)
+class BoundActor:
+    """Who acts in this async context. ``channel`` is ``None`` when the actor
+    and the stamp decide it (:func:`current_actor`)."""
+
+    actor: str = ""
+    on_behalf_of: str = ""
+    channel: str | None = None
+
+
+_ACTOR: ContextVar[BoundActor | None] = ContextVar("acb_actor", default=None)
+
+
+@dataclass(frozen=True, slots=True)
+class TenantScope:
+    """The reset token of :func:`bind_tenant` and :func:`clear_tenant`.
+
+    It holds the tenant token, and the actor and the stamp of the OUTER scope.
+    So the release of a nested bind gives the outer actor back (pin 1)."""
+
+    tenant: Token[str | None]
+    actor: BoundActor | None
+    via: str
+
+
+def _actor_value(value: object) -> str:
+    """*value* as Postgres can store it, or ``""``.
+
+    A NUL, a lone surrogate or a very long text would fail the setup statement,
+    and then the request. An unknown actor is honest, and a failed write is not.
+    """
+    text_ = str(value or "").strip()
+    if len(text_) > _ACTOR_VALUE_MAX or "\x00" in text_:
+        return ""
+    try:
+        text_.encode("utf-8")
+    except UnicodeEncodeError:
+        return ""
+    return text_
+
+
+def _channel_of(bound: BoundActor | None, stamp: str) -> str:
+    """The channel of §3.8a.4 item 3. Never empty.
+
+    ``github`` and ``whatsapp`` read as ``automation`` through the ``system:``
+    actor that their writers bind. A member with one of those two stamps sent
+    it in a header, so it reads as ``app`` as each unknown stamp does.
+    """
+    if bound is not None and bound.channel in ACTOR_CHANNELS:
+        return str(bound.channel)
+    actor = bound.actor if bound is not None else ""
+    if not actor or actor.startswith("system:"):
+        return "automation"
+    if actor.startswith("agent:") or stamp.startswith(("mcp:", "dispatch:")):
+        return "agent"
+    return "chat" if stamp.startswith("chat:") else "app"
+
+
+def current_actor() -> dict[str, str]:
+    """The four values that the next session sends, by their parameter name."""
+    bound = _ACTOR.get()
+    stamp = _actor_value(ACTOR_VIA.get(""))
+    return {
+        "actor": _actor_value(bound.actor) if bound is not None else "",
+        "on_behalf_of": _actor_value(bound.on_behalf_of) if bound is not None else "",
+        "channel": _channel_of(bound, stamp),
+        "stamp": stamp,
+    }
+
+
+def bind_actor(actor: str | None, *, on_behalf_of: str | None = None,
+               channel: str | None = None, via: str | None = None) -> None:
+    """Name who acts for the rest of the current tenant scope.
+
+    It sits beside :func:`bind_tenant`, and :func:`release_tenant` ends it. The
+    auth dependency calls it with the signed-in address, and a job with its own
+    name. **Never pass a value from a header, a body or a query (R5).** Leave
+    *channel* out unless the actor and the stamp cannot say it, as an import.
+    *via* sets the stamp too. A job passes ``""``, because its context can hold
+    the stamp of a request.
+
+    A writer that binds for a part of a scope uses :func:`acting_as`.
+    """
+    if channel is not None and channel not in ACTOR_CHANNELS:
+        raise ValueError(f"no such channel: {channel!r}")
+    _ACTOR.set(BoundActor(str(actor or "").strip(), str(on_behalf_of or "").strip(), channel))
+    if via is not None:
+        ACTOR_VIA.set(via)
+
+
+@asynccontextmanager
+async def acting_as(actor: str | None, *, channel: str | None = None,
+                    via: str = "") -> AsyncIterator[None]:
+    """Bind a job's own name for one block, then give the outer actor back.
+
+    A task that ``create_task`` starts copies the context of its caller, so a
+    job would inherit the member of a request (pin 5). *via* is the stamp of
+    the block. It is empty by default, because the stamp of that request does
+    not belong to the job.
+
+    Enter it BEFORE the session: ``async with acting_as(X), tenant_session(o)
+    as db``. A session that is already open does not see the change. Use
+    :func:`session_actor` there.
+    """
+    outer, outer_via = _ACTOR.get(), ACTOR_VIA.get("")
+    bind_actor(actor, channel=channel, via=via)
+    try:
+        yield
+    finally:
+        _ACTOR.set(outer)
+        ACTOR_VIA.set(outer_via)
+
+
+@asynccontextmanager
+async def acting_through(channel: str) -> AsyncIterator[None]:
+    """Keep the bound actor and the stamp, and set *channel* for one block."""
+    outer = _ACTOR.get()
+    kept = outer or BoundActor()
+    bind_actor(kept.actor, on_behalf_of=kept.on_behalf_of, channel=channel)
+    try:
+        yield
+    finally:
+        _ACTOR.set(outer)
+
+
+_ACTOR_SETTINGS = (
+    "set_config('app.actor', :actor, true), "
+    "set_config('app.on_behalf_of', :on_behalf_of, true), "
+    "set_config('app.channel', :channel, true), "
+    "set_config('app.stamp', :stamp, true)"
+)
+
+
+async def set_session_actor(db: Any) -> None:
+    """Send the bound actor to a session that is already open.
+
+    It changes the current transaction only. A savepoint that rolls back also
+    takes back a change that this made inside it.
+    """
+    from sqlalchemy import text
+
+    await db.execute(text(f"SELECT {_ACTOR_SETTINGS}"), current_actor())
+
+
+@asynccontextmanager
+async def session_actor(db: Any, actor: str | None, *, channel: str | None = None,
+                        via: str = "") -> AsyncIterator[None]:
+    """:func:`acting_as` for a block of a session that is already open.
+
+    At the end the session gets the outer actor back, also after an error that
+    the caller may catch. Neither statement can fail the caller. When the
+    transaction is aborted, the server refuses the statement, and the first
+    error stays the one that the caller sees. A cancelled block sends nothing.
+    """
+    async def send() -> None:
+        with contextlib.suppress(Exception):
+            await set_session_actor(db)
+
+    try:
+        async with acting_as(actor, channel=channel, via=via):
+            await send()
+            yield
+    except Exception:
+        await send()
+        raise
+    await send()
+
+
+def bind_tenant(organization_id: str) -> TenantScope:
     """Bind *organization_id* for this async context. Returns a reset token.
 
     Request handlers bind from the authenticated session; jobs bind from their
     own record (MT-1d). **Never from a header, query parameter or body field** —
     `user_management_contract.md` **R11**.
+
+    It keeps the bound actor: a nested bind inside a request is still an act of
+    that member.
     """
-    return _TENANT.set(str(organization_id))
+    scope = _ACTOR.get(), ACTOR_VIA.get("")
+    return TenantScope(_TENANT.set(str(organization_id)), *scope)
 
 
-def clear_tenant() -> Token[str | None]:
+def clear_tenant() -> TenantScope:
     """Open a fresh, empty tenant scope. Returns a reset token.
 
     The gateway's request middleware calls this at the top of every HTTP
     request and :func:`release_tenant` after the response, so one request can
     never inherit another's binding — whatever the server's task model does
     with context propagation. Inside the scope, the auth dependency's
-    :func:`bind_tenant` is what fills it in.
+    :func:`bind_tenant` is what fills it in. It empties the actor and the
+    stamp too, so a refused request keeps no actor.
     """
-    return _TENANT.set(None)
+    outer = _ACTOR.get(), ACTOR_VIA.get("")
+    _ACTOR.set(None)
+    ACTOR_VIA.set("")
+    return TenantScope(_TENANT.set(None), *outer)
 
 
-def release_tenant(token: Token[str | None] | None) -> None:
-    """Undo :func:`bind_tenant` / :func:`clear_tenant`. Never raises."""
+def release_tenant(token: TenantScope | None) -> None:
+    """Undo :func:`bind_tenant` / :func:`clear_tenant`. Never raises.
+
+    The tenant, the actor and the stamp go back to the values from before the
+    bind. A token that is used up or that comes from another context gives no
+    tenant and no actor."""
     if token is None:
         return
     try:
-        _TENANT.reset(token)
+        _TENANT.reset(token.tenant)
     except (ValueError, RuntimeError):
         _TENANT.set(None)
+        _ACTOR.set(None)
+        ACTOR_VIA.set("")
+    else:
+        _ACTOR.set(token.actor)
+        ACTOR_VIA.set(token.via)
 
 
 def current_tenant() -> str | None:
@@ -637,6 +850,9 @@ async def tenant_session(organization_id: str | None = None, *,
 
         async with tenant_session(org_id) as db:    # explicit, e.g. a job
             ...
+
+    The same statement names the actor (:func:`current_actor`, LOG-2). A writer
+    that changes the actor inside a session calls :func:`set_session_actor`.
 
     *isolation* sets the isolation level of this one transaction, and only
     ``REPEATABLE READ`` is legal (STU-MCP S3a: a backup reads one state of the
@@ -681,9 +897,11 @@ async def tenant_session(organization_id: str | None = None, *,
             # same lesson as WS-27r's CAST). Interpolating the id into the
             # statement instead would be the injection seam this module exists to
             # avoid handing out.
+            # LOG-2: the actor goes in the SAME statement, so a session costs no
+            # more round trips. Each value is sent, empty ones too.
             await session.execute(
-                text("SELECT set_config('app.tenant_id', :tenant, true)"),
-                {"tenant": str(tenant)},
+                text("SELECT set_config('app.tenant_id', :tenant, true), " + _ACTOR_SETTINGS),
+                {"tenant": str(tenant), **current_actor()},
             )
             # H-249: watch for an aborted transaction. Only a real session has
             # one. A hermetic test double runs as before.

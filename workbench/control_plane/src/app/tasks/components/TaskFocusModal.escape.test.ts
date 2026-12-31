@@ -24,4 +24,9 @@ describe("TaskFocusModal Escape (TC-1)", () => {
   it("ignores other keys", () => {
     expect(shouldCloseOnEscape({ key: "a", defaultPrevented: false, target: null }, inside)).toBe(false);
   });
+
+  it("an Escape in a menu or a dialog leaves the card open", () => {
+    const target = { tagName: "BUTTON", closest: (s: string) => (s.includes('[role="menu"]') ? {} : null) };
+    expect(shouldCloseOnEscape({ key: "Escape", defaultPrevented: false, target: target as unknown as EventTarget }, inside)).toBe(false);
+  });
 });

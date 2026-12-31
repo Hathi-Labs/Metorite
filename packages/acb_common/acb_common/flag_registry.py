@@ -1643,8 +1643,9 @@ class FlagRegistry(BaseSettings):
     # organization ids where a merge of two CRM records also moves the links of
     # the Studio apps to the kept record (`ai_studio_rows/BRAIN-12.md`), in the
     # grammar of `crm_orgs`. Default empty means NO organization: the merge runs
-    # no statement on a Studio table. It needs `crm_merge_orgs` too. The Undo
-    # reads no flag. The one reader is `gateway.routes.crm.flags.app_links_allowed`.
+    # no statement on a Studio table. It needs `crm_merge_orgs` too. A save of
+    # an app record that names the merged record follows the merge too (BRAIN-12d,
+    # task 7258). The Undo reads no flag. The one reader is `gateway.routes.crm.flags.app_links_allowed`.
     # A `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A
     # merge then writes records of the apps, so a flip on a box is gate
     # `enforcement-flip`. Fence: tests/unit/test_crm_merge_studio_links_r8.py.
@@ -2935,6 +2936,21 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_module_runs_off.py.
     module_run_orgs: str = ""
 
+    # ── A chat question on My Day (chat_run_continuity.md §8, WAIT-1a) ──────
+    #
+    # MY_DAY_CHAT_ORGS: a comma list of organization ids, or `*`. Empty: off,
+    # the default. On, the feed of My Day shows a card for each chat whose
+    # question waits on the member. It also needs CHAT_DURABLE_ASKS, and
+    # MY_DAY_PROVIDERS must list `chat`. The one reader is
+    # `acb_common.chat_continue_flag.my_day_chat_allowed`, which fails closed.
+    # `feed._chat` and the read cache of My Day ask it. A SIGHUP reload applies
+    # a change. A flip is gate `enforcement-flip`. It also opens Reach for
+    # these cards: `reach/loop.py` reads the same feed, and `agent_asks` has the
+    # class `interrupt`, so a member with Reach on can get a WhatsApp message.
+    # Fences:
+    # tests/unit/test_feed_people_chat_kinds.py, tests/unit/test_flag_reload.py.
+    my_day_chat_orgs: str = ""
+
     # ── My Day's `decide` org list and ceiling (WS-58 MD-6a-1) ──────────────
     #
     # `my_day_decide_orgs` lists the organization ids that may run a
@@ -3380,6 +3396,17 @@ class FlagRegistry(BaseSettings):
     #
     # The owner approves the flip (D218). Fence: tests/unit/test_home_tools.py.
     setup_chat_orgs: str = ""
+
+    # ── The company setup list (personalization.md §18.15, SH-12, task 7114) ─
+    #
+    # `setup_health_orgs` lists the organization ids whose admins read the list
+    # of what the company has not set up, and snooze an item for the company, or
+    # `*` for each one. Empty means off: `GET` and `PUT /shell/setup/company`
+    # answer 404. The one reader is `gateway.setup_company.setup_health_on`. A
+    # SIGHUP applies a change at the next call.
+    #
+    # The owner approves the flip (D218). Fence: tests/unit/test_setup_company.py.
+    setup_health_orgs: str = ""
 
     # ── Similar tasks (WS-SF SF-2, task 4308, software_factory.md §3.2) ─────
     #
@@ -4541,6 +4568,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     seamless_tools_orgs
     seat_waiting_orgs
     setup_chat_orgs
+    setup_health_orgs
     spawn_subagents_orgs
     specialists_retired_orgs
     studio_mcp_publish_orgs

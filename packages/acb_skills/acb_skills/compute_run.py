@@ -483,6 +483,7 @@ async def compute_run(
     """
     from acb_skills import tool_result_spill as spill
     from acb_skills.egress import mark_untrusted_answer
+    from acb_skills.ruled_steps import DERIVED, from_ruled
     from acb_skills.untrusted import UntrustedFrame
 
     owner = spill._owner_key()
@@ -554,6 +555,8 @@ async def compute_run(
         "ok": ok,
         "exit_code": result.exit_code,
         "timed_out": bool(result.timed_out),
+        # Task 6984: the mark stands before the output, so the step hides the output.
+        **({"app_rules_note": DERIVED} if any(from_ruled(e.text) for _, e in held) else {}),
         "note": frame.note("The output of the code that ran comes below."),
         "stdout": frame.wrap(FRAME_STDOUT, out),
         "stderr": frame.wrap(FRAME_STDERR, err),

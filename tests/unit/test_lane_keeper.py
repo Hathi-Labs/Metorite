@@ -2555,6 +2555,8 @@ def test_task_7141_a_wake_that_always_fails_makes_three_copies_at_most(keeper, m
     calls: list = []
     monkeypatch.setattr(mod.uuid, "uuid4", lambda: COPY)
     monkeypatch.setattr(mod.subprocess, "run", _copying(home, calls, fail=fail))
+    # A real process 42 is there on one machine and not on the next.
+    monkeypatch.setattr(mod, "pid_alive", lambda pid: pid == 42)
     # Claude can still list the copy whose start failed. The old session then stays.
     agents = json.dumps(
         [
