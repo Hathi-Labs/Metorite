@@ -697,33 +697,6 @@ async def _draft_out(db: Any, deal: Any, currency: str, day: date, until: date |
     return out
 
 
-async def _draft_out(db: Any, deal: Any, currency: str, day: date, until: date | None,
-                     bill: dict[str, Any], ship: dict[str, Any],
-                     lines: Sequence[_Line]) -> dict[str, Any]:
-    """The quote that a create would make now, as the chat card shows it (CRX 10g-4).
-
-    ``seen`` is the hash of all of it, with the two addresses. No line id, ``price_id`` or
-    ``price_day`` is in it: a new day
-    with the same price is the same draft. The create checks it in its own transaction."""
-    company = None if deal.company_id is None else (await db.execute(text(
-        "SELECT name FROM crm_companies WHERE organization_id = CAST(:org AS uuid) "
-        "AND id = CAST(:id AS uuid)"), {"org": _org(), "id": str(deal.company_id)})).scalar()
-    items = [x for x in lines if x.kind == "item"]
-    sums = quote_money.add_up([x.item() for x in items])
-    amounts = {x.id: n for x, n in zip(items, sums.lines, strict=True)}
-    out: dict[str, Any] = {
-        "deal": {"id": str(deal.id), "name": deal.name, "company": company},
-        "currency": currency, "quote_date": day.isoformat(), "valid_until": wire(until),
-        "bill_to": {k: bill.get(k, "") for k in _PARTY},
-        "ship_to": {k: ship.get(k, "") for k in _PARTY},
-        "state": sums.state, "subtotal": _money(sums.subtotal),
-        "lines": [{k: v for k, v in _line_out(x, amounts.get(x.id)).items()
-                   if k not in ("id", "price_id", "price_day")} for x in lines],
-    }
-    out["seen"] = hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest()
-    return out
-
-
 # ── "Download a copy" ───────────────────────────────────────────────────────
 
 _QUOTE_KEYS = ("id", "deal_id", "version", "replaces_id", "currency", "quote_date",

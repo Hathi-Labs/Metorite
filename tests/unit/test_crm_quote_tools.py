@@ -610,7 +610,7 @@ async def test_a_replaced_quote_with_no_price_waits_for_nothing(monkeypatch) -> 
 def test_the_rules_say_which_quote_is_no_draft() -> None:
     from acb_skills.tool_packs import _CRM_QUOTES_RULES
 
-    assert "A downloaded or replaced quote is not a draft, and it does not change." in _CRM_QUOTES_RULES
+    assert "A downloaded or replaced quote is not a draft, and it does not change now." in _CRM_QUOTES_RULES
 
 
 async def test_the_words_of_each_refusal(monkeypatch) -> None:

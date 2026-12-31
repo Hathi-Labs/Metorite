@@ -203,7 +203,7 @@ _QUOTE_PDF = (
     "CRX 10g-3: the download of a quote ends its changes, so a member reads the lines and "
     "the sums on the deal first (crm_complete.md 10g). The file has the bank account of the "
     "company, and a chat keeps its files. The chat gives the version and the id of a quote "
-    "(crm_deal_quotes), and says when somebody downloaded it."
+    "(crm_deal_quotes), and says that somebody downloaded it."
 )
 #: CRX 10g-5 (task 7298): the next version of a quote, and a copy to another deal.
 _QUOTE_NEXT = (
