@@ -2,12 +2,14 @@
 
 Spec: ``project-docs/specs/ai_studio.md`` §19.10. R7: this file is the fence, with
 ``src/lib/studio/outsideKit/codeSize.test.ts`` over the same fixture. The database
-half is ``test_mcp_edge_studio_folder_r8.py``. This file is database-free.
+half is ``test_mcp_edge_studio_folder_r8.py``. This file is database-free. STU-ISO-1: a
+large folder is checked in a child, and ``test_studio_child.py`` holds that the child
+gives the same problems.
 
 Mutations, each turns a named test red:
 
 * S1. ``_files_size`` counts raw text: ``test_the_store_counts_each_case_of_the_shared_fixture``.
-* S2. ``_join_checked`` lets ``FilesLimitExceeded`` escape:
+* S2. ``studio_checks.join_checked`` lets ``FilesLimitExceeded`` escape:
   ``test_a_folder_over_the_code_limit_names_the_size_the_limit_and_the_files``.
 * S3. ``_hidden_problems`` leaves the line out: ``test_a_hidden_character_names_its_file_and_line``.
 * S4. A folder joins the kit zip and not ``KIT_FOLDERS``: ``test_the_kit_folders_are_the_folders_of_the_zip``.
@@ -27,6 +29,7 @@ pytest.importorskip("fastapi")
 from acb_common.studio_folder import is_manifest_file, join_folder, split_folder
 from acb_common.studio_limits import LIMITS
 from acb_playbook.kit_zip import build_studio_files
+from acb_skills import studio_checks
 from fastapi import HTTPException
 from gateway.routes.studio import packages as routes
 from gateway.studio import packages_store as store
@@ -43,7 +46,7 @@ SCREEN = "export default function App() { return null }\n"
 def _join(files: dict[str, str]) -> list[dict[str, Any]]:
     """The problems that the four folder routes give for a good manifest and *files*."""
     folder = {**split_folder(_valid(), {}), **files}
-    _, _, problems = routes._join_checked(folder, routes._record())
+    _, _, problems, _ = studio_checks.join_checked(folder)
     return problems
 
 
@@ -85,7 +88,7 @@ def test_a_manifest_over_its_limit_names_the_size_and_its_files() -> None:
     folder = split_folder(_valid(), {})
     big = json.dumps({"views": ["x" * 2000] * 600})
     folder["data/big.json"] = big
-    _, _, problems = routes._join_checked(folder, routes._record())
+    _, _, problems, _ = studio_checks.join_checked(folder)
     first = problems[0]
     assert first["code"] == "limit_exceeded" and first["limit"]["part"] == "manifest"
     assert first["limit"]["max_bytes"] == store.MAX_MANIFEST_BYTES < first["limit"]["bytes"]
@@ -97,7 +100,7 @@ def test_a_manifest_nested_too_deep_keeps_its_own_problem() -> None:
     """The size read must not turn a problem with a place into a general refusal."""
     folder = split_folder(_valid(), {})
     folder["data/deep.json"] = '{"fields": ' + "[" * 400 + "]" * 400 + "}"
-    _, _, problems = routes._join_checked(folder, routes._record())
+    _, _, problems, _ = studio_checks.join_checked(folder)
     assert problems and "nesting" in problems[0]["message"]
 
 

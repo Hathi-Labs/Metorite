@@ -2432,6 +2432,29 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **The limits.** The CSP does not change. A screen imports no stylesheet, because the frame holds it. React Flow draws its credit link, and the frame opens no window from it.
 - **Fences.** `screenVendors.test.ts` ("each vendor file") and `e2e/studio-flow-frame.spec.ts`.
 
+**STU-LIB-2 (task 7367).** 🔨 **BUILT** (2026-12-31, branch `stu-lib-2`), dark behind `STUDIO_CODE_FIRST_ORGS`. Twenty-three more libraries for rich screens (owner request). `SCREEN_VENDOR_IMPORTS` holds each one at an exact pin.
+
+- **The list on demand.** Mira reads it with `studio_describe(part="libraries")`. The pack rules and the refusal of an import name that call, and no library. `lib/studio/libraryHints.ts` holds the one line for each library.
+- **One seam.** A vendor file says that it is an ES module, so a default import works. It shares a package only at the same version. `provides` registers the subpaths of FullCalendar and Konva for the other files.
+- **Not taken then.** tiptap, because the version of the app had known advisories. STU-LIB-3 adds it.
+- **echarts is version 6.** The app keeps version 5, which has a known advisory.
+- **Fences.** `screenVendors.test.ts` and `e2e/studio-library-frame.spec.ts`.
+
+**STU-LIB-3 (task 7378).** 🔨 **BUILT** (2026-12-31, branch `stu-lib-3b`), dark behind `STUDIO_CODE_FIRST_ORGS`. A screen can build a rich text field.
+
+- **Libraries.** `@tiptap/react` and `@tiptap/starter-kit`, both 3.30.6 and MIT. No paid part and no part that needs a server.
+- **One core.** The vendor file of `@tiptap/react` holds Tiptap and ProseMirror for the frame. The starter kit reads them.
+- **Paste guard.** `kit/tiptap-guard.ts` adds `PasteGuard` to each editor of the frame (GHSA-c8x8-7fp4-3x9w). Here the
+  rules apply only to the nodes and marks of the starter kit. A declared `validate` wins, and a node of the app gets no rule.
+- **A text that does not load.** The editor is read-only and says so, and `getJSON` and `getHTML` throw. So a save cannot
+  write an empty text over the record. `isEmpty` gives `false` and `getText` gives the stored words, so a render is safe.
+  A later text that loads and holds something opens the editor. A clear or an empty document does not.
+- **Saved text.** A screen saves `JSON.stringify(editor.getJSON())` in a `longText` field, and shows it with a read-only
+  editor. The field holds 20,000 characters, about 6,000 of text. No field type holds more.
+- **Links.** A click on a link does not move the frame. The page opens an in-app path and refuses each other target
+  (`ccBridge.test.ts`). No test clicks a link inside the editor.
+- **Fences.** `screenVendors.test.ts`, `pasteGuard.test.ts`, `kit/tiptapGuard.test.ts` and `e2e/studio-library-frame.spec.ts`.
+
 ### Group BRAIN — Studio apps join the company brain (task 6529)
 
 The owner (2026-12-23): Mira must know that the apps exist, read their data beside the other apps, and run and configure them from the chat. **The demo that ends the group:** a member asks "how many open claims over ₹10,000 do we have, and which customers are they for?". Mira answers from a Studio app joined with CRM, and the member does not name the app.
@@ -3018,6 +3041,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | 16 | Each version obeys the limits table below | L6 | New with L6: one refusal test for each limit |
 | 17 | Each failure gives one code from a fixed set, with one sentence | L6 | New with L6: `tests/unit/test_studio_code_error_codes.py` and `src/lib/studio/codeErrors.test.ts`, both golden |
 | 18 | Member code runs only in the off-box sandbox (server code) or in the viewer's browser (screens). A capture of a screen (G13) and a compile (L1, L3) run in the member's browser | D127.2, D146.1 as D202.4 amends it | Advisory. The review of each code slice checks it |
+| 19 | **A large app of one organization does not hold another one (STU-ISO-1).** Each check of a large app runs in a confined child process, with limits, a share for each organization and a total for the box. A check with no answer never counts as a pass | "The check of a large app" below | `test_studio_child.py`, `test_studio_checks_off_the_loop.py` and `test_studio_app_isolation_r8.py` |
 
 **The limits for each version (proposed).** Dynamic Apps sets 64 MB of heap, a 30 s run, a 1 MiB request and a 4 MiB response. It also sets 4 MiB of source, 2,000 files and 256 dependencies. The numbers below stay inside the ceilings that the spec already holds. They stay proposals until L6 measures them.
 
@@ -3037,6 +3061,39 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | Packages | The standard set only (§5.4) | 20 direct and 150 in all | §19.5 |
 
 **The unit of the source limit (G8a, task 4857).** The binding unit is the text of the files as jsonb, because the database CHECK counts that text. JSON escapes make it larger than the raw source. One file has no limit of its own. It stays inside the limit of the version. The same limit holds for the draft files of a package.
+
+**The check of a large app (STU-ISO-1, task 7363).** Status: 🔨 BUILT, 2026-12-30. The gateway is one process for all organizations, so a long check in it slows each of them. `acb_skills.studio_child` holds the numbers and the gates. There is no flag.
+
+| Limit | Value |
+|---|---|
+| An app is large | More than 128 KiB of manifest, or more than 1 MiB of files, or the same weight of both. For the import check of the screens, more than 256 KiB of files. A folder weighs its JSON text with the paths, and 64 bytes more for each file |
+| Files of one folder | 3,503: the 2,000 stored files, and 1,503 parts of the manifest. A folder over it cannot pass. The check refuses it by the count, with the numbers, and names no other paths |
+| Small checks at the same time | 4 threads for each process, and at most 2 of them for one organization. A small check waits at most 15 s, and at most 50 of them wait for each organization |
+| Problems of one folder | The join places the first 500. A route shows 25, and one more line that says how many more there are |
+| Memory and CPU time of one check | 320 MiB and 12 s, on Linux. The largest legal app needs at most 128 MiB |
+| Deadline of one check | 20 s, and then the gateway kills the child |
+| Checks at the same time | 1 for each organization, and 3 for each process. On production the orchestrator runs in the gateway process, so 3 is the total |
+| Wait for a slot | 15 s, with at most 4 waiting checks for each organization |
+| All checks of one save or publish | 45 s, with each wait for a slot |
+| One write | 5 s of wait for a lock, and 30 s for a statement |
+
+1. A small app stays in the gateway process, in a thread pool of the Studio checks only. The time of a bad small app is linear in its weight: at most 0.3 s on Linux for the worst input found. Work that only visits each file runs in the same threads when the folder is over the number of files. A thread has no deadline, because nothing can stop it.
+2. No database session is open while a large check waits or runs, or while a small check waits for a thread. The store stops at the check and closes its session. Then the child runs, and the store starts again. It compares the revision of the draft again under the row lock.
+3. The outcome belongs to the hash of the whole input. So a draft that changed in between is checked again.
+4. The organization comes from the session, never from the request.
+5. Each refusal saves nothing, and nothing tries again by itself.
+6. An outside agent waits at most 22 s for a Studio save or publish. After that it reads that Metorite is busy, and the gateway can still end the write. `tree_sha` refuses a second save, and a second publish of the same draft makes no version.
+7. On Windows and macOS the memory, CPU and file limits do not exist. A dev box uses the deadline only, as for the attachment readers. A Linux box with no Landlock refuses each large app.
+
+| Code | Status | When |
+|---|---|---|
+| `app_check_busy` | 503 | The organization has its share of the slots or of the threads, or the box is full |
+| `app_check_timeout` | 503 | A check, or all checks of a save, ran past the deadline |
+| `app_check_stopped` | 503 | The child ended with no answer |
+| `app_check_unavailable` | 503 | The child cannot start, or it cannot confine itself |
+| `app_check_too_long` | 422 | The check used its CPU time |
+| `app_check_too_large` | 422 | The check used its memory |
+| `store_busy` | 503 | A write waited too long for a lock, or ran too long |
 
 **A refusal over a limit says why (STU-CAP-4, task 7368, 🔨 BUILT 2026-12-30).**
 

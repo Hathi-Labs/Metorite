@@ -18,6 +18,7 @@
 
 import { dayKey } from "./calendar";
 import { UNSET, type GroupBy } from "./grouping";
+import { HIDDEN_MILESTONE } from "./milestoneGroups";
 import { flagsForCell, flagsPatch } from "./matrix";
 
 /** The axes a quick-add can sit inside: any grouping, plus a calendar day. */
@@ -70,12 +71,20 @@ export function dueDayOf(value: string): string {
  */
 export function quickAddPrefill(
   axis: QuickAddAxis | string,
-  key: string
+  key: string,
+  /** WS-39 EM-7: the project of the milestone, when it is in a sub-project. */
+  home?: string | null
 ): QuickAddPlan {
   if (key === UNSET) return EMPTY_PLAN;
   switch (axis) {
     case "status":
       return { create: { status_id: key } };
+    case "milestone":
+      // WS-39 EM-7. A task of a milestone is its subtask. The hidden group
+      // names no milestone, so an add there is a plain add.
+      return key === HIDDEN_MILESTONE
+        ? EMPTY_PLAN
+        : { create: { parent_task_id: key, ...(home ? { project_id: home } : {}) } };
     case "project":
       // The one axis where the fragment overrides the surface's own
       // project_id — a quick-add in the "Firmware" column creates IN Firmware.

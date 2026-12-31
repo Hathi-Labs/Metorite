@@ -297,6 +297,36 @@ TEXT_EPIC_PARENT = ("An Epic cannot have a parent. Leave out type_id or"
 #: The ``detail`` of that 422. ``test_mcp_edge_write_clarity.py`` pins it equal
 #: to the gateway's own text, so a changed detail fails the test.
 EPIC_PARENT_DETAIL = "An Epic cannot have a parent task; it is the top level."
+_EPIC_WORD = re.compile(r"\b(?:(an) )?(epic)(s?)\b", re.IGNORECASE)
+
+
+def milestone_words(detail: str) -> str:
+    """The form of a gateway refusal where ``PROJECTS_PLAN_VIEW_ORGS`` is on
+    (EM-6): "a milestone" for "an epic". A copy of ``core.epic_words`` of the
+    gateway, and ``test_milestone_state_r8.py`` pins the two equal."""
+    def said(match: re.Match[str]) -> str:
+        article, noun, plural = match.groups()
+        lead = f"{article[0]} " if article else ""
+        return f"{lead}{'Milestone' if noun[0].isupper() else 'milestone'}{plural}"
+
+    return _EPIC_WORD.sub(said, detail)
+
+
+def both_words(details: Mapping[tuple[int, str], str]) -> dict[tuple[int, str], str]:
+    """*details* with each gateway refusal in both forms (EM-6). The edge
+    never reads the flag, so it maps the text of "epic" and the text of
+    "milestone" to the one fixed text of its own."""
+    return {**details, **{
+        (status, milestone_words(detail)): said
+        for (status, detail), said in details.items()}}
+
+
+#: WS-39 EM-5 (``project_management_app.md`` §13.10.7, "An outside agent"). The
+#: wire keeps the word epic, and the app of a member can say Milestone. Each tool
+#: text that names an epic holds this sentence. The edge reads no flag, so it says
+#: "can". Fence: ``tests/unit/test_mcp_edge_coverage.py``.
+EPIC_IS_MILESTONE = " A member can read Milestone for an epic."
+
 #: SP-6. ``update_task`` sets an Epic type on a task that has a parent. The
 #: same gateway rule as :data:`TEXT_EPIC_PARENT`, with the next step.
 TEXT_EPIC_TYPE_HAS_PARENT = (
@@ -2063,7 +2093,9 @@ LIST_TASKS = Tool(
         "List the tasks this member can see, newest first, one page at a time."
         " Filter by project, status, status stage, tag, assignee, text, title"
         " prefix, dates (updated, created, due), parent, epic type, type (type_id"
-        " or type_name), task number or assigned. Send task_number to read one task"
+        " or type_name), task number or assigned."
+        f"{EPIC_IS_MILESTONE}"
+        " Send task_number to read one task"
         " by its number in one call. Send compact true for small rows with the"
         " type, tags and created date, and a page of up to 500. A project_id reads"
         " the project and every project under it, unless include_subtree is"
@@ -2223,6 +2255,7 @@ BOARD_STATS = Tool(
         " assignee, holder and updated_age to get a count for each group. A group key"
         " is null when the task has no value. It takes the filters of list_tasks."
         " Use it to audit a large board before you read rows." + _UNTRUSTED_NOTE
+        + EPIC_IS_MILESTONE
     ),
     required_scope=agent_oauth.PROJECTS_READ,
     input_schema=_BOARD_STATS_INPUT,
@@ -2469,7 +2502,9 @@ GET_PLAN = Tool(
     name="get_plan",
     title="Get the plan of a goal, epic or project",
     description=(
-        "Read the order of work under one goal, epic or project task. The server"
+        "Read the order of work under one goal, epic or project task."
+        f"{EPIC_IS_MILESTONE}"
+        " The server"
         " computes it from the open slices (tasks with no subtasks) and the"
         " blocks links. ready holds the slices that can start now. waves holds"
         " the slices in layers: wave 1 is ready now, and wave 2 is ready when"
@@ -4435,18 +4470,20 @@ TEXT_CREATE_NOT_EPIC = (
 TEXT_CREATE_CONTRACTS_OFF = (
     "Epic contracts are not on for this organization. No task was made. Leave"
     " epic_contract out.")
-_EPIC_DETAILS: Mapping[tuple[int, str], str] = {
+_EPIC_DETAILS: Mapping[tuple[int, str], str] = both_words({
     (422, NOT_EPIC_DETAIL): TEXT_NOT_EPIC,
     (422, EPIC_CHECK_COUNT_DETAIL): TEXT_EPIC_CHECK_COUNT,
     (422, EPIC_ACCEPTANCE_REQUIRED_DETAIL): TEXT_EPIC_ACCEPTANCE_REQUIRED,
     (422, EPIC_DUPLICATE_CHECK_DETAIL): TEXT_EPIC_DUPLICATE_CHECK,
     (404, EPIC_CONTRACTS_OFF_DETAIL): TEXT_EPIC_CONTRACTS_OFF,
-}
+})
 #: The same refusals for ``create_task``, which made no task.
 _CREATE_EPIC_DETAILS: Mapping[tuple[int, str], str] = {
     **_EPIC_DETAILS,
-    (422, NOT_EPIC_DETAIL): TEXT_CREATE_NOT_EPIC,
-    (404, EPIC_CONTRACTS_OFF_DETAIL): TEXT_CREATE_CONTRACTS_OFF,
+    **both_words({
+        (422, NOT_EPIC_DETAIL): TEXT_CREATE_NOT_EPIC,
+        (404, EPIC_CONTRACTS_OFF_DETAIL): TEXT_CREATE_CONTRACTS_OFF,
+    }),
 }
 
 
@@ -5037,7 +5074,9 @@ GET_TASK = Tool(
         " short form for a branch name. For an epic, rollup counts the slices and"
         " the estimate done and total over every level below it, lists the"
         " questions that wait on a person, and gives hidden, the number of"
-        " tasks left out because this member cannot see them. cycle is the open"
+        " tasks left out because this member cannot see them."
+        ) + EPIC_IS_MILESTONE + branded(
+        " cycle is the open"
         " cycle (sprint) of the task, with its id, name, state and dates. It is"
         " null when the task is in no open cycle, or when cycles are not on for"
         " this organization. Put url in the"
@@ -6122,7 +6161,9 @@ GET_TASK_CONTEXT = Tool(
         " oldest 100, and attachments_truncated is true when more exist."
         " images counts the PNG, JPEG, GIF and WebP files of attachments."
         " epic_contract is the contract of an epic, as get_task gives it, or"
-        " null. Its acceptance checks say when the work is done. "
+        " null."
+        f"{EPIC_IS_MILESTONE}"
+        " Its acceptance checks say when the work is done. "
         + TEXT_LINKED_EMAIL + " " + prompts.IMAGE_RULE +
         branded(" A parent that this member cannot"
         " see shows as {\"hidden\": true}, and the parents above it do not"
@@ -7641,7 +7682,9 @@ MY_WORK = Tool(
         " says so. Third, the tasks assigned to"
         " this member that no AI session holds and that no open task blocks"
         " (assigned).[[CHECK_DUE]] When the organization has plan order on, a task under an"
-        " epic is ranked by the plan: a ready slice before a held one, then the least slack. Its plan field then says"
+        " epic is ranked by the plan: a ready slice before a held one, then the least slack."
+        f"{EPIC_IS_MILESTONE}"
+        " Its plan field then says"
         " ready, slack_mins and blocked_by (ids), and blocked_by_hidden counts"
         " the blockers you cannot see. A task under no epic keeps its place."
         " Take the top row. For a waiting run, read it with"
@@ -8558,7 +8601,7 @@ async def _create(ctx: Context, args: dict[str, Any],
     # contract lands in that transaction too, so a refused one makes no task.
     _, row = await _write(ctx, "POST", CREATE_ROUTE, TEXT_PROJECT_NOT_FOUND,
                           json_body=payload,
-                          details={(422, EPIC_PARENT_DETAIL): TEXT_EPIC_PARENT,
+                          details={**both_words({(422, EPIC_PARENT_DETAIL): TEXT_EPIC_PARENT}),
                                    **_CREATE_EPIC_DETAILS,
                                    **_CHECK_WRITE_DETAILS},
                           coded=_assignee_codes(args.get("assignees") or ()))
@@ -8807,6 +8850,7 @@ CREATE_TASK = Tool(
         " type ids and the tag names of the project. Send parent_task_id to"
         " make a subtask of a task in the same project. An Epic cannot have a"
         " parent, so do not send type_id of the Epic type with parent_task_id."
+        f"{EPIC_IS_MILESTONE}"
         " Leave status_id out to"
         " use the default status. A new task cannot start in a done or"
         " cancelled status. importance is 2 for Important or 0 for not"
@@ -8860,13 +8904,13 @@ MOVE_ROUTE = "/projects/tasks/{task_id}/move"
 #: detail to choose a text, and never sends it. The R8 tests of
 #: ``test_mcp_edge_assignees.py`` meet each one through the real gateway, so
 #: a changed detail fails them.
-_MOVE_DETAILS: Mapping[tuple[int, str], str] = {
+_MOVE_DETAILS: Mapping[tuple[int, str], str] = both_words({
     (422, "The parent task is in another project."): TEXT_MOVE_OTHER_PROJECT,
     (422, "A task cannot be its own parent."): TEXT_MOVE_OWN_PARENT,
     (422, "That move would put the task inside its own subtree."): TEXT_MOVE_CYCLE,
     (422, "Task hierarchy is deeper than the supported maximum."): TEXT_MOVE_TOO_DEEP,
     (422, EPIC_PARENT_DETAIL): TEXT_MOVE_EPIC,
-}
+})
 
 
 async def _updated(ctx: Context, after: Any) -> dict[str, Any]:
@@ -8978,7 +9022,7 @@ async def _update_task(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         ctx, "PATCH", TASK_ROUTE, TEXT_TASK_NOT_FOUND,
         path_params={"task_id": str(args["task_id"])}, json_body=payload,
         if_match=str(args["expected_version"]),
-        details={(422, EPIC_PARENT_DETAIL): TEXT_EPIC_TYPE_HAS_PARENT,
+        details={**both_words({(422, EPIC_PARENT_DETAIL): TEXT_EPIC_TYPE_HAS_PARENT}),
                  **_CHECK_WRITE_DETAILS})
     return await _updated(ctx, after)
 
@@ -9000,6 +9044,7 @@ UPDATE_TASK = Tool(
         " out stays as it is. type_id is a task type id from get_project, and"
         " null clears the type. An Epic type on a task that has a parent is"
         " refused: move the task to the top level first."
+        f"{EPIC_IS_MILESTONE}"
         " parent_task_id moves the task under another task of the same project,"
         " and null moves it to the top level. An Epic cannot have a parent."
         " Send parent_task_id in a call of"
@@ -9266,7 +9311,9 @@ UPDATE_TASKS = Tool(
         " title, description, importance, leveraged, due_at, start_date or"
         " estimate_mins. An item with any other field fails alone. Send tags,"
         " custom fields, a status, assignees, a type, a parent, a Check or an"
-        " epic contract with update_task. Metorite checks each item in one"
+        " epic contract with update_task."
+        ) + EPIC_IS_MILESTONE + branded(
+        " Metorite checks each item in one"
         " transaction, and each item has its own version. A failed item never"
         " stops the others. The result lists each item: ok true with the task and"
         " its new version, or ok false with the error. tried false means that"
@@ -10108,6 +10155,41 @@ _STUDIO_CODES: Mapping[str, str] = {
     "package_limit": TEXT_STUDIO_LIMIT,
 }
 
+#: STU-ISO-1. The limit of one Studio write. The gateway checks a large app in its own
+#: process, and that takes some seconds. It stays under :data:`TOOL_TIMEOUT_S`.
+STUDIO_WRITE_TIMEOUT_S = 22.0
+
+#: The codes of ``acb_skills.studio_child``: the check of a large app gave no answer.
+#: None of them says that the folder is wrong, and nothing was saved.
+_CHECK_STOPS: Mapping[str, str] = {
+    "app_check_busy": "Studio checks other apps now. Nothing was saved.",
+    "app_check_timeout": (
+        "The check of this app did not end in time. Nothing was saved. If it stops again,"
+        " make the app smaller."),
+    "app_check_stopped": (
+        "The check of this app stopped before its end. Nothing was saved. If it stops again,"
+        " tell the member."),
+    "app_check_unavailable": (
+        "Studio cannot check a large app now. Nothing was saved. If it stops again, tell the"
+        " member."),
+    "app_check_too_long": (
+        "The check of this app takes too long. Nothing was saved. Make app.json and the files"
+        " under data/ smaller, or split the app into two apps. The same folder stops again."),
+    "app_check_too_large": (
+        "The check of this app needs too much memory. Nothing was saved. Make the app smaller,"
+        " or split it into two apps. The same folder stops again."),
+}
+
+
+def _refuse_check_stop(answer: Answer) -> None:
+    """Raise the fixed text of a check that gave no answer (STU-ISO-1). Such an answer is
+    a 503 or a 422, and its 422 is no problem of the folder."""
+    detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
+    code = detail.get("code") if isinstance(detail, dict) else None
+    if isinstance(code, str) and code in _CHECK_STOPS:
+        raise ToolError(_CHECK_STOPS[code], answer.retry_after)
+
+
 _PACKAGE_ID_INPUT: dict[str, Any] = {
     "type": "string", "pattern": _UUID_PATTERN,
     "description": "The id of a draft of this member. An id from studio_pull."}
@@ -10233,13 +10315,15 @@ async def _studio_write(ctx: Context, method: str, template: str, json_body: Map
     try:
         answer = await gateway_write(
             ctx.key, ctx.caller.lookup, method, template, json_body=json_body,
-            path_params=path_params, query=[], session=ctx.session)
+            path_params=path_params, query=[], session=ctx.session,
+            timeout_s=STUDIO_WRITE_TIMEOUT_S)
     except GatewayNotSent:
         raise _NotSent(TEXT_BUSY) from None
     except GatewayUnreachable:
         raise ToolError(TEXT_BUSY) from None
     except RouteRefused:
         raise ToolError(TEXT_BAD_REQUEST) from None
+    _refuse_check_stop(answer)
     return _studio_answer(answer, saves=saves, checks=checks, replace=REPLACE_INPUT in json_body)
 
 
@@ -10889,11 +10973,13 @@ async def _studio_publish(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     try:
         answer = await gateway_write(
             ctx.key, ctx.caller.lookup, "POST", STUDIO_VERSIONS_ROUTE, json_body=body,
-            path_params={"package_id": pid}, query=[], session=ctx.session)
+            path_params={"package_id": pid}, query=[], session=ctx.session,
+            timeout_s=STUDIO_WRITE_TIMEOUT_S)
     except GatewayUnreachable:
         raise ToolError(TEXT_BUSY) from None
     except RouteRefused:
         raise ToolError(TEXT_BAD_REQUEST) from None
+    _refuse_check_stop(answer)
     detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
     code = detail.get("code") if isinstance(detail, dict) else None
     if answer.status == 422 and isinstance(detail, dict):
@@ -11529,11 +11615,13 @@ async def _studio_restore_data(ctx: Context, args: dict[str, Any]) -> dict[str, 
         answer = await gateway_write(
             ctx.key, ctx.caller.lookup, "POST", STUDIO_RESTORE_ROUTE,
             json_body={"tree_sha": str(args["tree_sha"]), "key": str(args["idempotency_key"])},
-            path_params={"package_id": pid, "backup_id": bid}, query=[], session=ctx.session)
+            path_params={"package_id": pid, "backup_id": bid}, query=[], session=ctx.session,
+            timeout_s=STUDIO_WRITE_TIMEOUT_S)
     except GatewayUnreachable:
         raise ToolError(TEXT_BUSY) from None
     except RouteRefused:
         raise ToolError(TEXT_BAD_REQUEST) from None
+    _refuse_check_stop(answer)
     detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
     code = detail.get("code") if isinstance(detail, dict) else None
     known = {**_BACKUP_CODES, **_RESTORE_CODES}.get(code) if isinstance(code, str) else None
@@ -11702,6 +11790,11 @@ CLAIM_TEXTS: Mapping[str, str] = {
     "start_order_refused": (
         "This start order does not give you this run. It is not of your member or"
         " of this task, or it does not run now. Claim again without start_order."),
+    # Task 7348: the other 409. A claim with no order would open a run that loses
+    # its agent at the next sync of the machine.
+    "start_order_stopped": (
+        "This start was ended, or another agent took it over. Stop the work on"
+        " this task. Do not claim it again."),
     # FORGE-12 (metorite_forge.md §9 rule B4): the 403 of the claim of a fix.
     "fix_needs_pinned_connection": (
         "This task has a fix order. Only a machine connection that reaches this one"
@@ -11844,10 +11937,11 @@ def skipped_slice_note(written: Any) -> str | None:
 
 
 #: The fixed SW-63 sentence at the start of a claim ``warning``. It ends at a
-#: space or at the end of the text (SW-107 matches it so on main).
+#: space or at the end of the text (SW-107 matches it so on main). EM-6: the
+#: gateway says "milestone" where ``PROJECTS_PLAN_VIEW_ORGS`` is on.
 _SUBTASKS_WARNING_RE = re.compile(
     r"This task has [0-9]{1,9} open subtasks\. Claim the slice, not"
-    r" the epic\.(?= |$)")
+    r" the (?:epic|milestone)\.(?= |$)")
 
 _CLAIM_INPUT: dict[str, Any] = {
     "type": "object",
@@ -12018,7 +12112,9 @@ CLAIM_TASK = Tool(
         " [[OWN]] that it found, or null when agent"
         " runs are off. A task with open subtasks still claims, and the result"
         " also has warning and open_subtasks, up to 5 ids: claim the slice,"
-        " not the epic. When the organization turned on app scope, a claim of a"
+        " not the epic."
+        ) + EPIC_IS_MILESTONE + branded(
+        " When the organization turned on app scope, a claim of a"
         " task with no assignee outside the apps that this member leads"
         " returns warning, which names the app lead, and the task timeline"
         " records the claim. Where the organization refuses such a claim, the"

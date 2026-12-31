@@ -27,7 +27,7 @@
  * Fence: `useTaskById.test.ts`.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useState } from "react";
 
 import { lensMyTaskLanes } from "@/app/tasks/lib/lens";
 
@@ -112,8 +112,9 @@ export interface TaskById {
   tags: TagRow[];
   /** The message of a failed task read, else null. */
   error: string | null;
-  /** Put the row a write answered with in place. */
-  setTask: (task: TaskRow) => void;
+  /** Put the row a write answered with in place. A host that changes its `id`
+   *  passes `onlyOpen`, so a late answer of the last task does not land. */
+  setTask: Dispatch<SetStateAction<TaskRow | null>>;
   /** Read it all again, after a failure. */
   retry: () => void;
 }

@@ -85,8 +85,8 @@ from decimal import Decimal
 from typing import Annotated, Any
 
 from acb_auth import UserContext, get_current_user
-from acb_common import get_settings
 from acb_common.brand import branded, product_name
+from acb_common.epic_contract_flag import epic_contracts_on
 from fastapi import Depends, Header, HTTPException
 from gateway.routes.projects.core import (
     _tenant_session,
@@ -94,6 +94,7 @@ from gateway.routes.projects.core import (
     assert_task_is_epic,
     assert_task_project_open,
     emit,
+    epic_words,
     from_jsonb,
     load_visible_task,
     lock_task,
@@ -138,6 +139,8 @@ _VALUE_PARTS: frozenset[str] = frozenset(
     {"risk_tier", "appetite_credits", "appetite_review_hours"})
 
 #: The fixed texts of a refusal. The edge maps each one to a text of its own.
+#: EM-6: a person reads each one through ``core.epic_words``, so it says
+#: "milestone" where ``PROJECTS_PLAN_VIEW_ORGS`` is on.
 CHECK_COUNT_DETAIL = (
     f"An epic contract takes at most {MAX_CHECKS} acceptance checks. "
     f"Nothing changed. Send {MAX_CHECKS} checks or fewer."
@@ -167,21 +170,19 @@ def epic_contracts_allowed(organization_id: str | None) -> bool:
     Default OFF.
 
     The org comes from the session or from a row that the session bound,
-    never from request input (R5). It reads ``get_settings()`` on each call,
-    so a flag reload needs no restart.
+    never from request input (R5). The one reader of the flag is
+    ``acb_common.epic_contract_flag.epic_contracts_on``, because the chat asks
+    it too (EM-5). A reload of the flag needs no restart.
     """
-    org = str(organization_id or "").strip().lower()
-    if not org:
-        return False
-    raw = str(getattr(get_settings(), "epic_contract_orgs", "") or "")
-    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
-    return "*" in listed or org in listed
+    # None means "the bound tenant" to the reader. A route with no org is off.
+    return epic_contracts_on(organization_id or "")
 
 
 def refuse_when_off(organization_id: str | None) -> None:
     """404 with :data:`CONTRACTS_OFF_DETAIL` while the org is off."""
     if not epic_contracts_allowed(organization_id):
-        raise HTTPException(status_code=404, detail=CONTRACTS_OFF_DETAIL)
+        raise HTTPException(
+            status_code=404, detail=epic_words(CONTRACTS_OFF_DETAIL, organization_id))
 
 
 async def require_epic_contracts(user: UserContext = Depends(get_current_user)) -> None:
@@ -263,16 +264,21 @@ def check_id(text_: str) -> str:
     return "c" + hashlib.sha256(text_.encode("utf-8")).hexdigest()[:8]
 
 
-def clean_contract(payload: EpicContractIn) -> dict[str, Any]:
+def clean_contract(
+    payload: EpicContractIn, organization_id: str | None = None,
+) -> dict[str, Any]:
     """The stored values of a contract, or a 422 with a fixed text.
 
     The rules run before any read, so a refusal touches nothing.
+    *organization_id* comes from the session, for the word of a refusal. The
+    plan door sends none, because its own caps answer before the two texts
+    that name an epic.
     """
     if payload.acceptance is None:
-        raise _refuse(ACCEPTANCE_REQUIRED_DETAIL)
+        raise _refuse(epic_words(ACCEPTANCE_REQUIRED_DETAIL, organization_id))
     raw = payload.acceptance
     if not MIN_CHECKS <= len(raw) <= MAX_CHECKS:
-        raise _refuse(CHECK_COUNT_DETAIL)
+        raise _refuse(epic_words(CHECK_COUNT_DETAIL, organization_id))
     checks: list[dict[str, Any]] = []
     for item in raw:
         body = _text(item.text, "check text", MAX_CHECK_CHARS)
@@ -515,7 +521,8 @@ async def put_epic_contract(
     """Replace the whole contract of an epic. Each part that the body leaves
     out is cleared. Returns the contract, the new version, ``changed`` (the
     ``field_change`` fields) and ``task``, the task row after the save."""
-    values = clean_contract(payload.epic_contract)
+    values = clean_contract(
+        payload.epic_contract, getattr(user, "organization_id", None))
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         # 404 first, so a caller who cannot see the task learns nothing more.
@@ -527,7 +534,8 @@ async def put_epic_contract(
         # The lock holds the version check and the save together.
         task = await lock_task(db, task_id)
         await _require_version(db, task, if_match, user)
-        await assert_task_is_epic(db, getattr(task, "type_id", None))
+        await assert_task_is_epic(
+            db, getattr(task, "type_id", None), vis.organization_id)
         contract, changes = await save_contract(db, user, task, values)
         after = await lock_task(db, task_id)
         result = _reply(after, contract, epic=True)

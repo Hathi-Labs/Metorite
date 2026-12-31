@@ -256,6 +256,12 @@ export interface CollapsibleCardHeaderProps {
    */
   aside?: React.ReactNode;
   /**
+   * The title keeps its width beside the `aside`, which wraps. For a card
+   * whose titles are short and fixed: on a phone the line beside it cut
+   * "Not done" to "N…" (EM-5). Not used while shut, as the summary is there.
+   */
+  wholeTitle?: boolean;
+  /**
    * The icon slot, when the card draws its own icon (a generative-UI
    * template names a Lucide icon of its own). It takes the place of the
    * fold state's `icon`, after the chevron, so a card has one icon.
@@ -280,6 +286,7 @@ export function CollapsibleCardHeader({
   className = "text-[11px]",
   titleClassName = "font-medium text-foreground",
   aside,
+  wholeTitle = false,
   lead,
 }: CollapsibleCardHeaderProps) {
   const fold = useCardFold();
@@ -302,7 +309,7 @@ export function CollapsibleCardHeader({
       ) : null}
       <span
         data-rollup-title=""
-        className={`flex min-w-0 items-baseline gap-1 ${shut && summary ? "max-w-[60%] shrink-0" : ""}`}
+        className={`flex min-w-0 items-baseline gap-1 ${shut && summary ? "max-w-[60%] shrink-0" : wholeTitle ? "max-w-full shrink-0" : ""}`}
       >
         {/* The title cuts to one line, so its whole words are its tooltip
             (review of #1012). A rich title gives the plain label. */}

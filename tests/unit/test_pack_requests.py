@@ -1062,3 +1062,65 @@ def test_a_plain_read_of_mail_history_does_not_add_email_setup() -> None:
     ``email-setup`` -> red."""
     assert "email-setup" not in _chosen("show my email history with Anita")
     assert "email-setup" in _chosen("extend the mail history of my mailbox")
+
+
+#: WS-39 EM-5 (project_management_app.md §13.10.7): each sentence that names an
+#: epic or a milestone, for an org on ``PROJECTS_PLAN_VIEW_ORGS``.
+MILESTONE_REQUESTS: tuple[str, ...] = (
+    "Make an epic for the launch",
+    "Put these three tasks in a milestone",
+    "Which milestones are late?",
+    "Change the outcome of the Online booking milestone",
+    "Delete the launch milestone",
+    "Add a task to the epic",
+    "Are our epics on track?",
+)
+
+
+@pytest.fixture
+def milestones_on(monkeypatch):
+    from acb_common import get_settings
+    from acb_common.db import bind_tenant, release_tenant
+
+    monkeypatch.setattr(get_settings(), "projects_plan_view_orgs", ORG)
+    token = bind_tenant(ORG)
+    yield
+    release_tenant(token)
+
+
+@pytest.mark.parametrize("words", MILESTONE_REQUESTS)
+def test_an_epic_or_a_milestone_loads_the_plan_and_the_contract_packs(
+    milestones_on, words: str,
+) -> None:
+    """Both packs load: the card of propose_plan, and set_epic_contract.
+    Mutation: drop one word of ``MILESTONE_WORDS``, or one of the two packs."""
+    assert holders("propose_plan") == {"projects-plan"}
+    assert holders("set_epic_contract") == {"projects-authority"}
+    assert {"projects-plan", "projects-authority"} <= set(_chosen(words)), _chosen(words)
+
+
+def test_milestone_or_subproject_loads_the_pack_that_holds_the_answer(milestones_on) -> None:
+    """"subproject" is a word of two more packs, so the authority pack has no
+    room here. It needs none: the answer is a rule of the plan pack, and no
+    write follows. Mutation: drop "milestone" from ``MILESTONE_WORDS``."""
+    assert "projects-plan" in _chosen("Milestone or subproject?")
+    assert "Milestone or subproject?" in tp.pack_rules(tp.PACKS["projects-plan"])
+
+
+@pytest.mark.parametrize("words", [
+    "We want online booking on the website", "What is at risk?",
+    "Move the launch to 20 February", "The payment test passed",
+])
+def test_a_sentence_with_no_such_word_loads_no_plan_pack(milestones_on, words: str) -> None:
+    """The words are too common, so §13.10.7 adds none. The model loads the pack:
+    the catalog line of the pack names the act."""
+    assert not {"projects-plan", "projects-authority"} & set(_chosen(words))
+    line = tp.pack_when(tp.PACKS["projects-plan"])
+    assert "milestone" in line and "at risk" in line
+
+
+@pytest.mark.parametrize(("words", "slugs"), CONTROLS)
+def test_an_ordinary_turn_keeps_its_packs_with_milestones_on(
+    milestones_on, words: str, slugs: tuple[str, ...],
+) -> None:
+    assert _chosen(words) == slugs

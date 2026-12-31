@@ -2295,8 +2295,11 @@ class FlagRegistry(BaseSettings):
     # the default. Off, `GET` and `PUT /projects/tasks/{id}/epic-contract`
     # answer 404, `get_task` carries `epic_contract: null`, a create with a
     # contract makes no task, and the chat tool makes no card. The one reader
-    # is `gateway.routes.projects.epic_contract.epic_contracts_allowed`. A
-    # SIGHUP reload applies a change. Fence: tests/unit/test_epic_contract_r8.py.
+    # is `acb_common.epic_contract_flag.epic_contracts_on`. A SIGHUP reload
+    # applies a change. Set it on together with `projects_plan_view_orgs`: with
+    # that flag alone, the plan card of the chat takes no outcome and no check
+    # (EM-5). Fences: tests/unit/test_epic_contract_r8.py and
+    # tests/unit/test_milestone_chat.py.
     epic_contract_orgs: str = ""
 
     # WS-FIND FIND-2: FIND_ORGS lists the org ids where each hit of
@@ -3255,9 +3258,10 @@ class FlagRegistry(BaseSettings):
     # A comma list of organization ids, or `*` for each one. Empty means off,
     # the default. Off, `POST /projects/plan/apply`, `POST /projects/plan/undo`
     # and `GET /projects/nodes/{project_id}/plan` answer 404 with no SQL. The
-    # one reader is `gateway.routes.projects.flags.plan_view_allowed`. A
-    # SIGHUP reload applies a change (`gateway/flag_reload.py`). A flip is
-    # OWNER-GATE (`enforcement-flip`, EM-10).
+    # one reader is `acb_common.plan_view_flag.plan_view_on`. A SIGHUP reload
+    # applies a change (`gateway/flag_reload.py`). Set it on together with
+    # `epic_contract_orgs`, for the same orgs: a milestone has its outcome and
+    # its checks only with both. A flip is OWNER-GATE (`enforcement-flip`, EM-10).
     # Fence: tests/unit/test_projects_plan_apply_r8.py.
     projects_plan_view_orgs: str = ""
 
