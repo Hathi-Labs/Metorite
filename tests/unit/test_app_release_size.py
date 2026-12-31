@@ -5,11 +5,13 @@ Code: the caps of ``packages/acb_common/acb_common/app_release.py``. Spec:
 
 1. The caps follow ``studio_limits.py`` and ``studio_paths.py``.
 2. The table of the spec and the zip upload of Studio hold the same numbers.
-3. A release with the most code files, and one at the code size, each pass
-   the unzip and the folder check.
+3. A release with the most code files, one at the code size, and one at the
+   code size with a manifest near its own cap each pass the unzip and the
+   folder check.
 4. The sentences of the refusals name the real numbers.
 
-Mutation: put 1 MiB or 400 back in ``app_release.py`` -> red.
+Mutation: put 1 MiB or 400 back in ``app_release.py``, or count the manifest
+one time -> red.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from pathlib import Path
 
 import pytest
 from acb_common import app_release as ar
+from acb_common.studio_folder import join_folder, split_folder
 from acb_common.studio_limits import LIMITS, MIB
 from acb_common.studio_paths import MAX_FILES_BYTES, MAX_MANIFEST_BYTES
 
@@ -35,9 +38,9 @@ _SPEC = _ROOT / "project-docs/specs/app_store.md"
 def test_the_caps_follow_the_limits_of_a_studio_app() -> None:
     code = LIMITS["browser"]
     assert code["source_bytes"] == MAX_FILES_BYTES
-    assert code["source_bytes"] + MAX_MANIFEST_BYTES == ar.MAX_UNPACKED_BYTES
+    assert code["source_bytes"] + 2 * MAX_MANIFEST_BYTES == ar.MAX_UNPACKED_BYTES
     assert ar.MAX_ZIP_BYTES == ar.MAX_UNPACKED_BYTES
-    assert code["source_files"] + 500 == ar.MAX_ENTRIES
+    assert code["source_files"] + 600 == ar.MAX_ENTRIES
 
 
 def test_the_zip_upload_of_studio_holds_the_same_numbers() -> None:
@@ -74,6 +77,10 @@ def test_the_refusals_name_the_real_numbers() -> None:
     assert f"{ar.MAX_ENTRIES:,} entries" in ar.REASONS["zip_too_many_entries"]
 
 
+#: The options of each field in the large manifest: they bring it near its cap.
+OPTIONS = 14
+
+
 def _passes(files: dict[str, bytes]) -> None:
     data = ingest._zip(sorted(files.items()))
     release = dataclasses.replace(
@@ -107,3 +114,25 @@ def test_an_app_at_the_code_size_passes() -> None:
     with pytest.raises(ar.ReleaseRefused) as info:
         _passes(files)
     assert info.value.code == "files_too_large"
+
+
+def test_an_app_at_both_caps_passes() -> None:
+    """Full code with a manifest near its own cap. The manifest cap counts compact
+    JSON, and Studio writes the folder with an indent of 2, so its files are larger."""
+    files = ingest._golden_files()
+    manifest, stored, problems = join_folder({p: b.decode() for p, b in files.items()})
+    assert manifest is not None and not problems
+    fields = [{"key": f"f{j}", "type": "select", "label": f"Field number {j}",
+               "options": [f"Option number {k}" for k in range(OPTIONS)]} for j in range(60)]
+    objects = [{"name": f"o{i}", "label": f"Object {i}", "fields": fields} for i in range(49)]
+    manifest = {**manifest, "objects": [*manifest["objects"], *objects]}
+    compact = len(json.dumps(manifest, ensure_ascii=False).encode("utf-8"))
+    assert 0.9 * MAX_MANIFEST_BYTES < compact <= MAX_MANIFEST_BYTES
+
+    empty = json.dumps({**stored, "lib/big.ts": ""}, ensure_ascii=False)
+    room = MAX_FILES_BYTES - len(empty.encode("utf-8"))
+    folder = split_folder(manifest, {**stored, "lib/big.ts": "// " + "x" * (room - 3)})
+    whole = {path: text.encode("utf-8") for path, text in folder.items()}
+    # One time the manifest cap is not enough for these files. The cap of now is.
+    assert sum(map(len, whole.values())) > MAX_FILES_BYTES + MAX_MANIFEST_BYTES
+    _passes(whole)

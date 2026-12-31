@@ -125,14 +125,16 @@ FORMAT = 1
 #: The asset names of §5.1.
 RELEASE_FILE = "release.json"
 SIGNATURE_FILE = "release.json.sig"
-#: The caps of §5.1a (G7). An app of the full size of the draft store must fit
-#: (STU-CAP-2, task 7360). So the bytes are the code cap plus the manifest cap,
-#: and the entries are the file cap plus 500 for the files of the manifest. The
-#: zip upload of Studio holds the same numbers (``folderUpload.ts``).
+#: The caps of §5.1a (G7). An app at both caps of the draft store fits
+#: when the files of its manifest hold 2 MiB at most (STU-CAP-2, task 7360). The
+#: manifest cap counts compact JSON, and Studio writes the files with an indent
+#: of 2, so they are larger. The bytes are the code cap plus two times the manifest cap. The
+#: entries are the code file cap plus 600, for ``app.json``, 50 objects, 8 pages,
+#: 500 workflows and 2 skill files. ``folderUpload.ts`` holds the same numbers.
 #: Fence: ``tests/unit/test_app_release_size.py``.
-MAX_UNPACKED_BYTES = LIMITS["browser"]["source_bytes"] + MAX_MANIFEST_BYTES
+MAX_UNPACKED_BYTES = LIMITS["browser"]["source_bytes"] + 2 * MAX_MANIFEST_BYTES
 MAX_ZIP_BYTES = MAX_UNPACKED_BYTES
-MAX_ENTRIES = LIMITS["browser"]["source_files"] + 500
+MAX_ENTRIES = LIMITS["browser"]["source_files"] + 600
 MAX_RELEASE_BYTES = 16 * 1024
 MAX_SIGNATURE_BYTES = 256
 MAX_JSON_DEPTH = 32
