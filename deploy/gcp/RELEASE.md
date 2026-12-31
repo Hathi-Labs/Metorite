@@ -463,7 +463,10 @@ release when you can. Report each production restart with its line.
 Metorite eval. A field that lists names, such as `servers` or `tools`, leaves
 only its count and its sum, because a tenant chooses those names. Of each event it keeps the fields with a number. It also keeps
 a few named fields, such as `model` and `tier`, when the value is one plain word. An address, an id of a person and free text never
-pass. `sql` runs as `acb`, with only the `PG*` names of the app `.env`, in a
+pass. The line `mcp.call` (task 7226) is one tool call of a connected system. It keeps the
+outcome, the ms, the kind, the source, the HTTP status, the rows, `more=yes` for a part, and the reason code of a refusal.
+`outcome=ok` with no `rows` does not prove an answer: a call that the member stopped prints so too. It names only
+a tool of our own connector program. The tool of another server prints as `tool=other`, except when it has the same name as one of ours, such as `status`. `sql` runs as `acb`, with only the `PG*` names of the app `.env`, in a
 read-only session and a `BEGIN READ ONLY` block.
 
 `agent_run` has FORCE row level security, so the

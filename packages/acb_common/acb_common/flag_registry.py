@@ -1654,7 +1654,8 @@ class FlagRegistry(BaseSettings):
     # grammar of `crm_orgs`. Default empty means NO organization: the merge runs
     # no statement on a Studio table. It needs `crm_merge_orgs` too. A save of
     # an app record that names the merged record follows the merge too (BRAIN-12d,
-    # task 7258). The Undo reads no flag. The one reader is `gateway.routes.crm.flags.app_links_allowed`.
+    # task 7258), and an old link shows the name of the kept one (BRAIN-12b, task
+    # 7256). The Undo reads no flag. The one reader is `gateway.routes.crm.flags.app_links_allowed`.
     # A `*_ORGS` key, so a SIGHUP reload applies it (`docs/flag_reload.md`). A
     # merge then writes records of the apps, so a flip on a box is gate
     # `enforcement-flip`. Fence: tests/unit/test_crm_merge_studio_links_r8.py.
