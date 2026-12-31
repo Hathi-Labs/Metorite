@@ -63,7 +63,7 @@ def test_only_listed_names_print_and_never_a_value(tmp_path: Path) -> None:
     assert [row.split()[0] for row in rows] == NAMES
     assert {row.split()[1] for row in rows} <= {"on", "off", "report", "enforce"}
     assert "OPERATOR_IDENTITY_ENABLED off" in rows
-    assert last.startswith("AROH-CONSOLE-FLAGS-SUMMARY settings=10 ")
+    assert last.startswith("AROH-CONSOLE-FLAGS-SUMMARY settings=12 ")
     assert mark not in r.stdout
 
 
@@ -115,13 +115,15 @@ def test_it_takes_no_name_to_look_up(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("value", VALUES)
 def test_the_state_is_what_the_console_does(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, value: str) -> None:
-    from customer_console import main, operators, prompt_cache
+    from customer_console import cut_answer, main, operators, prompt_cache
 
     def word(on: bool) -> str:
         return "on" if on else "off"
 
     served = {
         "CUSTOMER_CONSOLE_APP_RESOLVE_ACTIVATES_INVITED": lambda: word(main._app_resolve_activates_invited()),
+        "CUSTOMER_CONSOLE_BILL_CUT_ANSWERS": lambda: word(cut_answer.bill_cut_answers()),
+        "CUSTOMER_CONSOLE_SPEND_TO_LAST_CREDIT": lambda: word(main._to_last_credit()),
         "CUSTOMER_CONSOLE_PROMPT_CACHE": lambda: word(prompt_cache.prompt_cache_on()),
         "CUSTOMER_CONSOLE_SPEND_GATE": lambda: word(main._spend_gate_enabled()),
         "OPERATOR_CLEAN_START": lambda: word(main._clean_start_on()),
