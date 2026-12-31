@@ -18,7 +18,8 @@ and the limits. This door copies none of these checks.
 **The order.** The flag, no query string, the tag and the end of the link, the
 flags of the organization, the writes switch, the signing key, the declared
 length, the slot, the spend of the link, the size, the connection, the read of
-the body, the SHA-256, the zip, the slot of the key and the one save. Each check
+the body, the SHA-256, the zip, the read of the stored draft, the slot of the
+key and the one save. Each check
 before the spend leaves the link alive. A refusal of the zip comes before the
 claim, so it never takes a key.
 
@@ -90,6 +91,12 @@ TEXT_NO_APP = (
     " folder in the zip. Make the zip inside the folder that holds app.json.")
 _NOT_SAVED = " Nothing was saved."
 
+#: The reason codes that are about one entry, so the sentence names its path.
+_ONE_FILE = frozenset({
+    "zip_path_unsafe", "zip_link", "zip_special_file", "zip_nested_archive",
+    "zip_duplicate_name", "zip_encrypted", "zip_method", "zip_header_mismatch", "zip_not_text",
+    "zip_flag_unknown", "zip_name_ambiguous"})
+
 #: One sentence for each reason code of ``read_zip``.
 ZIP_TEXTS: Mapping[str, str] = {
     "zip_too_large": f"The zip is larger than {MAX_ZIP_BYTES // MIB} MiB.",
@@ -129,6 +136,14 @@ def slots_free() -> bool:
     return not _HELD
 
 
+def _refusal(exc: ReleaseRefused) -> str:
+    """The sentence of *exc*. For a code of :data:`_ONE_FILE`, it names the
+    entry, only when the path has the shape of a file of an app."""
+    text = ZIP_TEXTS.get(exc.code, ZIP_TEXTS["zip_invalid"])
+    named = tools.studio_path(exc.entry) if exc.code in _ONE_FILE else None
+    return text + (f" The file: {named}" + "." if named else "") + _NOT_SAVED
+
+
 def files_of(data: bytes, sha256: str) -> dict[str, str]:
     """The files of the zip *data*, path to text, or raise. Pure, and slow for a
     large zip, so the door runs it in a thread."""
@@ -137,8 +152,7 @@ def files_of(data: bytes, sha256: str) -> dict[str, str]:
     try:
         files = read_zip(data, skip_folders=True)
     except ReleaseRefused as exc:
-        text = ZIP_TEXTS.get(exc.code, ZIP_TEXTS["zip_invalid"])
-        raise door._Refused(400, text + _NOT_SAVED) from None
+        raise door._Refused(400, _refusal(exc)) from None
     if "app.json" not in files:
         raise door._Refused(400, TEXT_NO_APP)
     return {path: body.decode("utf-8") for path, body in files.items()}

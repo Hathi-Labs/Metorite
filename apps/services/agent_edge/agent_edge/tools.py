@@ -128,8 +128,9 @@ from acb_common.studio_limits import (
     MIB,
     source_limit_text,
 )
+from acb_common.studio_paths import MAX_FILES_BYTES
 from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL
-from acb_playbook.kit_zip import ZIP_NAME, ZIP_POSIX, ZIP_POWERSHELL
+from acb_playbook.kit_zip import ZIP_NAME, ZIP_POSIX, ZIP_POWERSHELL, zip_takes
 
 from agent_edge import cursor as cursor_mod
 from agent_edge import idempotency, prompts
@@ -141,6 +142,7 @@ from agent_edge.gateway_client import (
     GatewayUnreachable,
     RouteRefused,
     actor_via,
+    encode_json,
     send_call,
 )
 from agent_edge.gateway_client import get as gateway_get
@@ -10177,8 +10179,15 @@ STUDIO_DOOR_TIMEOUT_S = 50.0
 STUDIO_DOOR_PATHS_MAX = 100
 TEXT_STUDIO_ONE_FORM = "Send files or zip, and not both."
 TEXT_STUDIO_ZIP_REPLACE = (
-    "A zip holds the whole app. With package_id, send replace true, and base in a push."
+    "A zip replaces the whole app. With package_id, send replace true, and base in a push."
     " Without package_id, leave replace out. Nothing was saved.")
+#: STU-CAP-2 slice B1. The gateway reads at most this many bytes of a folder body
+#: (``MAX_TREE_BODY_BYTES`` of its ``packages.py``).
+STUDIO_TREE_BODY_MAX = 2 * MAX_FILES_BYTES
+#: The code of the problem that a check of a zip gives for a file that it loses.
+ZIP_LOSES_FILE = "zip_leaves_out"
+#: The most file names in the text of :func:`_zip_loss_text`.
+ZIP_LOSS_NAMES = 3
 TEXT_STUDIO_LINKS = "This connection asked for too many upload links, so wait ten minutes."
 
 #: STU-CAP-4. A check with a refusal that names no problem.
@@ -10424,6 +10433,17 @@ def _problem_out(problem: Any) -> dict[str, Any] | None:
 #: A plain path of the folder, such as ``data/visit.json``. Any other text
 #: leaves as ``untrusted_text``.
 _STUDIO_PATH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,299}")
+
+
+#: The same shape, and the first part may start with a dot, as in the store.
+_STUDIO_FILE_RE = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_./-]{0,299}")
+
+
+def studio_path(value: object) -> str | None:
+    """*value* when it has the shape of a path of a Studio file, else ``None``.
+    A text that names a file reads it, so no other text gets into a refusal."""
+    return value if isinstance(value, str) and _STUDIO_FILE_RE.fullmatch(value) else None
+
 #: STU-CAP-4. The code of a problem, such as ``limit_exceeded``.
 _PROBLEM_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 #: A JSON path of a problem, such as ``$.objects[2].fields``.
@@ -10733,7 +10753,7 @@ STUDIO_CHECK = Tool(
     large_description=(
         _STUDIO_CHECK_TEXT + _ZIP_NOTE + "the answer of the check, with at most"
         f" {STUDIO_DOOR_PATHS_MAX} other_paths. studio_push gives the command that makes the"
-        " zip. With package_id, send replace true, because a zip is the whole app."
+        " zip. With package_id, send replace true, because a zip replaces the whole app."
         + _UNTRUSTED_NOTE),
     # It writes nothing, so it keeps the hints of a read (READ_ONLY_POST_TOOLS).
     annotations=dict(READ_ANNOTATIONS),
@@ -10859,6 +10879,55 @@ async def _studio_push(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     return {**done, "studio_url": studio_url(done["package_id"]), "created": True}
 
 
+async def _zip_loses(ctx: Context, ticket: studio_links.Ticket,
+                     files: Mapping[str, str]) -> list[str]:
+    """The stored files of the draft that a push of *files* deletes and that the
+    zip command leaves out (``kit_zip.zip_takes``), in path order. The member
+    never chose to delete such a file. A file that the command takes and the zip
+    does not hold goes, as with each ``replace``.
+
+    The read of the draft ends before the claim of the key, so it takes no time of
+    the slot. A push whose ``base`` is not the draft of now is stale here. A draft
+    that moves after this read has another ``tree_sha``, so the gateway refuses
+    the save."""
+    if ticket.package_id is None:
+        return []
+    body = await _studio_get(ctx, STUDIO_TREE_ROUTE, {"package_id": ticket.package_id})
+    stored = body.get("files") if isinstance(body, dict) else None
+    if not isinstance(stored, list) or not isinstance(body.get("tree_sha"), str):
+        raise ToolError(TEXT_BUSY)
+    if ticket.act == studio_links.PUSH and body["tree_sha"] != ticket.base:
+        raise ToolError(TEXT_STUDIO_STALE)
+    paths = {f["path"] for f in stored if isinstance(f, dict) and isinstance(f.get("path"), str)}
+    return sorted(p for p in paths if p not in files and not zip_takes(p))
+
+
+def _zip_loss_text(lost: list[str]) -> str:
+    """What to do about the files of :func:`_zip_loses`. The zip reader refuses a
+    name that starts with a dot, so the text then does not offer the zip."""
+    named = [p for p in map(studio_path, lost) if p][:ZIP_LOSS_NAMES]
+    more = len(lost) - len(named)
+    what = ", ".join(named) + (f" and {more} more" if more else "") if named else "stored files"
+    dotted = any(part.startswith(".") for path in lost for part in path.split("/"))
+    return (
+        f"Nothing was saved. The zip command leaves out {what}, so this push"
+        " would delete files of the draft. First keep or delete them. To delete them, call"
+        " studio_push with files, and send null for each path. To keep them, send each one with"
+        " files at a new path, such as lib/, and null at its old path. Then use the new tree_sha"
+        " as base."
+        + ("" if dotted else " Or add them to the zip, and call the tool again with its new size"
+                             " and SHA-256."))
+
+
+async def _refuse_zip_body(ticket: studio_links.Ticket, files: Mapping[str, str]) -> None:
+    """Refuse a body over the cap of the gateway, before the claim of a key. The
+    JSON of a file can be larger than the file. The count holds each other field
+    of a push too, so it is never too small."""
+    body = {"base": ticket.base, "name": ticket.new_name, "files": files, REPLACE_INPUT: True}
+    if await asyncio.to_thread(lambda: len(encode_json(body))) > STUDIO_TREE_BODY_MAX:
+        raise ToolError(TEXT_STUDIO_ZIP_TOO_LARGE)
+
+
 async def studio_zip_sent(ctx: Context, ticket: studio_links.Ticket,
                           files: Mapping[str, str]) -> dict[str, Any]:
     """The check or the ONE save of the files of a zip (STU-CAP-2 slice B1).
@@ -10871,14 +10940,31 @@ async def studio_zip_sent(ctx: Context, ticket: studio_links.Ticket,
     check, the code right and the limits stay with the gateway. Raises
     :class:`ToolError` with one fixed text, or :class:`GatewayUnauthorized`."""
     if ticket.act != studio_links.PUSH or ticket.key_digest is None:
+        lost = await _zip_loses(ctx, ticket, files)
+        await _refuse_zip_body(ticket, files)
         out = await _check_files(ctx, ticket.package_id, files, ticket.replace,
                                  limit_s=STUDIO_DOOR_TIMEOUT_S, zipped=True)
+        if lost:
+            out["ok"] = False
+            out["problems"] = [
+                {"file": shaped(lost[0], _STUDIO_PATH_RE), "line": None, "path": None,
+                 "message": untrusted(_zip_loss_text(lost)), "code": ZIP_LOSES_FILE},
+                *out["problems"]]
         _log.info("agent_edge.studio_zip_checked", package_id=ticket.package_id,
                   bytes=ticket.size_bytes, connection_id=ticket.connection_id)
         return out
-    claim = await _claimed(
-        idempotency.Slot.of_digest(ctx.caller.lookup, ticket.key_digest, tool="studio_push"),
-        ticket.fingerprint, _STUDIO_KEY_TEXTS)
+    slot = idempotency.Slot.of_digest(ctx.caller.lookup, ticket.key_digest, tool="studio_push")
+    try:
+        earlier = await slot.peek()
+    except idempotency.StoreUnavailable:
+        raise ToolError(TEXT_BUSY) from None
+    if earlier is not None:
+        return _first_push(_earlier_id(earlier, ticket.fingerprint, _STUDIO_KEY_TEXTS))
+    lost = await _zip_loses(ctx, ticket, files)
+    if lost:
+        raise ToolError(_zip_loss_text(lost))
+    await _refuse_zip_body(ticket, files)
+    claim = await _claimed(slot, ticket.fingerprint, _STUDIO_KEY_TEXTS)
     if claim.earlier is not None:
         return _first_push(claim.earlier)
     sent = _Sent()
@@ -10937,7 +11023,9 @@ STUDIO_PUSH = Tool(
         _push_text("One call holds at most 1 MiB, so send a larger app as one zip.")
         + _ZIP_NOTE + "package_id and tree_sha, or one sentence that says what is wrong. With"
         " upload in the answer, nothing is saved yet. With package_id, send base and replace"
-        " true, because a zip is the whole app. When the command failed, call this tool again"
+        " true. The push then deletes each stored file that the zip does not hold, but it keeps"
+        " the logic files. When the draft holds a file that these commands leave out, it saves"
+        " nothing and names the file. When the command failed, call this tool again"
         " with the same key and the same zip file. Make the zip in the app folder with one of"
         " these commands, which print its size and its SHA-256."
         f"\nPOSIX shell:\n{ZIP_POSIX}\nPowerShell:\n{ZIP_POWERSHELL}\n"),
