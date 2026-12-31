@@ -26,7 +26,7 @@ SGN-4b, the Console door for a join by domain, is built and dark in pull request
 capability, and SGN-4c is its one caller.
 
 SGN-4c, the join on the server, is BUILT and dark behind `SIGNIN_LANDING_ENABLED`
-and `DOMAIN_JOIN_ORGS` (task 6946, 2026-12-28, migration 901). It builds on
+and `DOMAIN_JOIN_ORGS` (task 6946, 2026-12-28, migration 906). It builds on
 SGN-4b and SGN-5. No screen and no workbench route calls it before SGN-4d. §4.4
 holds what it built. The tests are `tests/unit/test_domain_join_r8.py` (R8),
 `tests/unit/test_domain_join_route.py` and `tests/unit/test_member_writers.py`.
@@ -395,7 +395,7 @@ and the gateway checks its signature.
 - **Two landings hold one press.** The first one lets a person through only with a proof, with no row, and with no company on the Console. So a person with an invite in any company, and a person whom the Console still lists, never reaches the write. The second one is the seat step of a sign-in, so the join copies neither the seat rule nor the promotion.
 - **The seat step compares the company.** The Console hides an open invitation of a person who is active in another company (task 7052). So its answer can name the other company. The landing passes the company of the member row, and an answer for another one refuses the sign-in (reading A4 of §4.1).
 - **The write is new or nothing.** `provision_member` takes `joined_by`, and its INSERT then does nothing when a row exists. So an admin invite of the same moment keeps its role. For a join it accepts the status `invited` and the role `member` only.
-- **One column**, `app_user.joined_by`, with the value `domain` (migration 901). `invited_by` stays empty, because nobody invited the person.
+- **One column**, `app_user.joined_by`, with the value `domain` (migration 906). `invited_by` stays empty, because nobody invited the person.
 - **An address that can join** is in visible ASCII, with no dot at the end. The Console refuses an unseen character. This rule is stricter, so a letter of another script never passes as a removed person. Another address reads `ask-admin`.
 - **A denied request blocks the join too**, with the plus tag rule. An admin of that company gave that answer.
 - **The request at the limit is honest.** `requested` shows only when a pending row exists in the queue of that company. An older answer, a row in the queue of another company and a fault each read `ask-admin`.

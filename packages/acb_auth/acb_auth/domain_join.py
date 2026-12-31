@@ -43,7 +43,7 @@ __all__ = [
 
 _log = get_logger("acb_auth.domain_join")
 
-#: The one value of ``app_user.joined_by`` (migration 901).
+#: The one value of ``app_user.joined_by`` (migration 906).
 JOINED_BY_DOMAIN = "domain"
 
 #: The most joins by domain that one company takes in 24 hours (§4.4, answer 2A).
