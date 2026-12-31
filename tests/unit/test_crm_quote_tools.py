@@ -352,7 +352,7 @@ ZWJ, ZWNJ, VS16 = chr(0x200D), chr(0x200C), chr(0xFE0F)
 JOINED = {
     "sinhala": f"ශ්{ZWJ}රී ලංකා", "marathi": f"दुसऱ्{ZWJ}या", "malayalam": f"അവന്{ZWJ}",
     "malayalam_words": f"അവന്{ZWJ} പമ്പ്", "persian": f"می{ZWNJ}خواهم",
-    "emoji": f"Team \U0001f469{ZWJ}\U0001f4bb", "heart": f"Pump \u2764{VS16}"}
+    "flag": f"Pride \U0001f3f3{VS16}{ZWJ}\U0001f308", "emoji": f"Team \U0001f469{ZWJ}\U0001f4bb", "heart": f"Pump \u2764{VS16}"}
 
 
 @pytest.mark.parametrize("name", JOINED.values(), ids=JOINED)
@@ -381,12 +381,19 @@ async def test_a_joiner_of_a_real_word_stays(monkeypatch, name) -> None:
 
 @pytest.mark.parametrize("name", [
     f"Pump{ZWJ}s", f"Pump 1{ZWJ}2", f"é{ZWJ}é", f"ക{ZWJ}5", f"می{ZWNJ}{chr(0x06F5)}", f"अ{ZWJ}ش", f"क{ZWJ}",
-    f"ක{ZWJ}{ZWJ}ර", f"漢{ZWJ}字", f"5{VS16}", f"€{VS16}", f"{ZWJ}ശ", f"©{ZWJ}ശ"])
+    f"ක{ZWJ}{ZWJ}ර", f"漢{ZWJ}字", f"5{VS16}", f"€{VS16}", f"{ZWJ}ശ", f"©{ZWJ}ശ",
+    f"₹{VS16}{ZWJ}\u2764", f"\u2764{ZWJ}{VS16}\u2764"])
 def test_each_other_joiner_shows_as_its_escape(name) -> None:
     """Beside a digit, a Latin letter, another script or nothing. Mutation: keep each
     joiner that ``hidden_text`` allows -> red."""
     seen = _M._quote_seen(name)
     assert not {ZWJ, ZWNJ, VS16} & set(seen) and "\\u" in seen
+
+
+def test_a_joiner_after_an_escaped_selector_is_escaped_too() -> None:
+    """The first selector of the emoji stays, and the second one hides."""
+    heart = f"\u2764{VS16}"
+    assert _M._quote_seen(f"{heart}{VS16}{ZWJ}\u2764") == f"«{heart}\\ufe0f\\u200d\u2764»"
 
 
 async def test_the_escaped_name_of_an_answer_finds_its_deal(monkeypatch) -> None:
@@ -401,7 +408,24 @@ async def test_the_escaped_name_of_an_answer_finds_its_deal(monkeypatch) -> None
     given = re.search("«(.*?)»", await _M.crm_deal_quotes(deal["name"]))[1]
     assert given == "Factory \\u202eline"
     assert "Made a draft" in await _M.crm_make_quote(given, THREE)
-    assert await _M.crm_deal_quotes("No \\ud800 \\u202e") == _M._NO_QUOTE_DEAL
+    deal["name"] = f"Factory {chr(0xE0041)} line"
+    given = re.search("«(.*?)»", await _M.crm_deal_quotes(deal["name"]))[1]
+    assert given == "Factory \\U000e0041 line"
+    assert "Made a draft" in await _M.crm_make_quote(given, THREE)
+
+
+@pytest.mark.parametrize("name", [
+    "\\u0000", "No \\u0007", "No \\ud800 \\u202e", "\\U00000000", "\\U0000d800", "\\Uffffffff",
+    "\\u0020", "\\u005cu005cu202e"])
+async def test_an_escape_is_read_back_once_and_never_as_a_control(monkeypatch, name) -> None:
+    """The gateway answers 422 to a NUL. Mutations: read each escape back; read twice."""
+    def deals(call: dict) -> tuple[int, Any]:
+        assert not re.search("[\x00-\x1f\ud800-\udfff]", call["params"]["q"])
+        return 200, {"rows": [], "total": 0}
+
+    calls = _gateway(monkeypatch, deals=deals)
+    assert await _M.crm_deal_quotes(name) == _M._NO_QUOTE_DEAL
+    assert len(calls) <= 2
 
 
 async def test_a_long_name_is_cut_and_the_real_total_is_last(monkeypatch) -> None:
@@ -427,6 +451,14 @@ async def test_a_long_name_is_cut_and_the_real_total_is_last(monkeypatch) -> Non
     assert len(cards[0]["title"]) <= 120 and cards[0]["title"].endswith("…»?")
     # A cut never leaves a joiner at the end, where nothing shows it.
     assert _M._quote_seen(f"අක්{ZWJ}රර", 5) == "«අක්…»"
+
+
+def test_a_cut_of_a_long_name_costs_no_more_than_its_length(monkeypatch) -> None:
+    """It stops at the bound. Mutation: read the whole name first -> 20,000 calls -> red."""
+    calls, real = [], _M.unseen_escaped
+    monkeypatch.setattr(_M, "unseen_escaped", lambda ch: calls.append(ch) or real(ch))
+    assert _M._quote_seen("N" * 20_000, 120) == f"«{'N' * 119}…»"
+    assert len(calls) <= 121
 
 
 async def test_too_many_items_read_nothing(monkeypatch) -> None:
@@ -684,7 +716,7 @@ def test_the_pack_holds_the_two_tools_and_the_manifest_names_them() -> None:
         ("POST", "/crm/deals/{deal_id}/quotes"): ("crm_make_quote", (), "B", "")}
 
 
-@pytest.mark.parametrize(("words", "match"), [
+CUES = [
     ("make a quote for the Acme deal", True), ("prepare a new quotation for Acme", True),
     ("does the Acme deal have a quote?", True), ("which quotes are on this deal?", True),
     ("make a quote from the article", False), ("write a quote about courage", False),
@@ -705,9 +737,31 @@ def test_the_pack_holds_the_two_tools_and_the_manifest_names_them() -> None:
     ("make a quote for the website deal", True), ("make a quote for 3 linear slides", True),
     ("make a quote for 3 printers", True), ("make me a quote for Asha Traders", True),
     ("Create a new quote for the Acme account", True),
-    ("quote the second paragraph", False), ("deal with this. Then quote me.", False)])
+    ("quote the second paragraph", False), ("deal with this. Then quote me.", False),
+    # A deal, a number of things, or a second "for" with a name wins over a refused word.
+    ("make a quote for a website for Acme", True), ("make a quote for Acme for a banner", True),
+    ("make a quote for books, 20 pieces", True),
+    ("make a quote for the Page Industries deal", True),
+    ("show the quote by Priya on the Acme deal", True),
+    ("the quote from Ravi for the Acme deal", True), ("can you quote 3 printers for Asha", True),
+    ("a quote for my post for Instagram", False), ("write 3 quotes for the homepage", False),
+    ("a quote for slide 3 of the deck", False)]
+
+
+@pytest.mark.parametrize(("words", "match"), CUES)
 def test_the_cue_is_a_quote_of_a_deal(words, match) -> None:
     assert bool(tp._QUOTE_ACT.search(words)) is match
+
+
+@pytest.mark.parametrize(("words", "match"), CUES)
+def test_the_whole_choice_of_a_turn_follows_the_cue(box, monkeypatch, words, match) -> None:
+    """With the word list of the pack, not only the pattern. Mutation: "draft quote" as a
+    word of the pack -> red."""
+    monkeypatch.setattr(box, "crm_quotes_orgs", "*")
+    turn = tp.PackTurn(ORG, "chat-7297", tp._member_part("asha@org.test"), 1, (), words, True)
+    chosen = tp.choose(turn, allowed=tp.packs_on(ORG), base_tools=55)
+    assert tp.QUOTES_PACK in tp.packs_on(ORG)
+    assert (tp.QUOTES_PACK in chosen.slugs) is match
 
 
 # ── R8. The real routes ─────────────────────────────────────────────────────

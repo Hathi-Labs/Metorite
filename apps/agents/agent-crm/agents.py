@@ -13809,7 +13809,7 @@ _JOINER_SCRIPTS = frozenset((
     "ARABIC", "SYRIAC", "DEVANAGARI", "BENGALI", "GURMUKHI", "GUJARATI", "ORIYA", "TAMIL",
     "TELUGU", "KANNADA", "MALAYALAM", "SINHALA", "KHMER", "MYANMAR", "MONGOLIAN"))
 #: The escape of :func:`_quote_seen` in a name that an answer gave.
-_QUOTE_ESCAPE = re.compile(r"\\u((?!d[89a-f])[0-9a-f]{4})")
+_QUOTE_ESCAPE = re.compile(r"\\u([0-9a-f]{4})|\\U([0-9a-f]{8})")
 #: The namespace of the ``idem_key`` of a request.
 _QUOTE_KEYS = UUID("5b0b1b9e-7297-4c1e-9d0a-6f1f6a7c10a4")
 
@@ -13835,14 +13835,28 @@ def _quote_seen(value: Any, most: int = 0) -> str:
 
     text = data(value)[1:-1]
     hidden = {at - 1 for at, _ in find_hidden(text, strict=True)}
-    parts = [ch if i not in hidden and _quote_joins(text, i) else unseen_escaped(ch)
-             for i, ch in enumerate(text)]
-    if most and sum(map(len, parts)) > most:
-        room = most - 1
-        while sum(map(len, parts)) > room or (parts and parts[-1] in _QUOTE_JOINERS):
-            parts.pop()
-        parts.append("…")
+    parts: list[str] = []
+    size = 0
+    for i, ch in enumerate(text):
+        parts.append(ch if i not in hidden and _quote_joins(text, i) else unseen_escaped(ch))
+        size += len(parts[-1])
+        if most and size > most:
+            while size > most - 1 or (parts and parts[-1] in _QUOTE_JOINERS):
+                size -= len(parts.pop())
+            parts.append("…")
+            break
     return f"«{''.join(parts)}»"
+
+
+def _quote_unescaped(name: str) -> str:
+    """*name* with each escape of :func:`_quote_seen` read back, once. An escape of a
+    control character or of half a pair stays as text, because no search takes one."""
+    def char(found: re.Match[str]) -> str:
+        code = int(found[1] or found[2], 16)
+        ch = chr(code) if code <= 0x10FFFF else ""
+        return ch if ch and unicodedata.category(ch) not in ("Cc", "Cs") else found[0]
+
+    return " ".join(_QUOTE_ESCAPE.sub(char, name).split())
 
 
 def _quote_joins(text: str, i: int) -> bool:
@@ -13851,7 +13865,10 @@ def _quote_joins(text: str, i: int) -> bool:
     beside it: never a digit, a Latin letter or a letter of another script."""
     if text[i] not in _QUOTE_JOINERS:
         return False
-    beside = [text[i - 1]] if text[i] == _EMOJI_SELECTOR else [text[i - 1], *text[i + 1:i + 2]]
+    # The selector of an emoji can stand between the emoji and its joiner. After any other
+    # character the selector is escaped, and so is the joiner.
+    before = text[i - 2] if text[i - 1] == _EMOJI_SELECTOR else text[i - 1]
+    beside = [before] if text[i] == _EMOJI_SELECTOR else [before, *text[i + 1:i + 2]]
     kinds = {_joiner_kind(ch) for ch in beside if not (ch.isspace() or ch.isascii())}
     return len(kinds) == 1 and None not in kinds and (
         text[i] != _EMOJI_SELECTOR or kinds == {"emoji"})
@@ -13860,7 +13877,7 @@ def _quote_joins(text: str, i: int) -> bool:
 def _joiner_kind(ch: str) -> str | None:
     """The script of a letter that takes a joiner, ``emoji``, or None."""
     kind = unicodedata.category(ch)
-    if kind in ("So", "Sk") or ch == _EMOJI_SELECTOR:
+    if kind in ("So", "Sk"):
         return "emoji"
     script = unicodedata.name(ch, "").split(" ")[0]
     return script if kind[0] in "LM" and script in _JOINER_SCRIPTS else None
@@ -13915,6 +13932,12 @@ async def _quote_deal(deal: str) -> tuple[dict[str, Any] | None, str]:
             return None, _NO_QUOTE_DEAL
         return (row, "") if isinstance(row, dict) and row.get("id") else (None, _NO_QUOTE_DEAL)
     exact, near, count = await _quote_deals(wanted)
+    # An answer writes a hidden mark as its escape. The name of that answer finds the deal.
+    raw = _quote_unescaped(wanted)
+    if not exact and raw not in ("", wanted):
+        again = await _quote_deals(raw)
+        if again[0] or not near:
+            wanted, (exact, near, count) = raw, again
     same = _matches_by_name(exact, "name", wanted)
     if len(same) == 1 and count == len(exact):
         return same[0], ""
@@ -13929,9 +13952,7 @@ async def _quote_deal(deal: str) -> tuple[dict[str, Any] | None, str]:
     # The exact names come first, so the list never cuts one off.
     found = [*same, *(r for r in exact if r not in same)] or near
     if not found:
-        # An answer writes a hidden mark as its escape. The name of that answer finds it.
-        raw = _QUOTE_ESCAPE.sub(lambda m: chr(int(m[1], 16)), wanted)
-        return (None, _NO_QUOTE_DEAL) if raw == wanted else await _quote_deal(raw)
+        return None, _NO_QUOTE_DEAL
     shown = [f"- {_quote_seen(r.get('name'))}"
              + (f" of {_quote_seen(r.get('organization_name'))}" if r.get("organization_name") else "")
              + f" (id={r.get('id')})" for n, r in enumerate(found) if n < _QUOTE_MATCHES]

@@ -727,6 +727,8 @@ _PRICE_ACT = re.compile(
 #: quote", "which quotes are on this deal?". It matches wide, one sentence at a time, and it
 #: refuses the known words of a quote that is a saying: "a quote for the homepage", "a quote
 #: from Gandhi", "quote of the day". An extra load costs tokens, and a miss costs the answer.
+#: Three signs of a sale win over the refused words: a deal, a number of things, and a second
+#: "for" with a name ("a quote for a website for Acme").
 _QUOTE_NO_PLACE = (
     r"(?:home\s?page|web\s?sites?|web\s?pages?|pages?|posts?|blogs?|articles?|slides?|decks?"
     r"|presentations?|speech(?:es)?|newsletters?|posters?|banners?|captions?|books?|essays?"
@@ -737,19 +739,29 @@ _QUOTE_NO_DATE = (
     r"(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tomorrow|(?:jan|febr)uary|march|april"
     r"|may|june|july|august|(?:septem|octo|novem|decem)ber)\b"
 )
+_QUOTE_NAME_FOR = (
+    r"for\s+(?!" + _QUOTE_NO_PLACE + r"\b|" + _QUOTE_NO_DATE + r")(?-i:[A-Z]|[^\x00-\x7f])"
+)
+_QUOTE_SALE = (
+    r"(?:deals?\b(?!\s+with\b)"
+    r"|[0-9]+\s+(?!(?:\w+\s+){0,2}quot|(?:of|on|in|for|from|and|to|at|by|words?|lines?|sentences?"
+    r"|characters?|paragraphs?)\b)[^\W\d_]"
+    r"|for\b[^.?!\n]{1,80}\b" + _QUOTE_NAME_FOR + r"|" + _QUOTE_NAME_FOR + r"[^.?!\n]{0,80}\bfor\b)"
+)
 _QUOTE_ACT = re.compile(
     r"(?i)(?:^|[.?!\n])(?=[^.?!\n]*\b(?:"
     r"(?:a|an|the|another|one|new|draft|price|sales|this|that|our|my|any|no|which|all|each|every"
     r"|last|latest|newest|updated|revised|formal|make|create|prepare|raise|generate|send|need"
     r"|show|list|get|me|[0-9]+)\s+quotes?|quotes?\s+(?:for|on|of|to|with)|quotations?"
+    r"|quote\s+[0-9]+\s+(?!(?:words?|lines?|sentences?|characters?|paragraphs?)\b)[^\W\d_]\w*"
     r"|deals?\b[^.?!\n]{0,60}\bquotes?)\b)"
-    r"(?![^.?!\n]*\b(?:"
+    r"(?:(?=[^.?!\n]*\b" + _QUOTE_SALE + r")|(?![^.?!\n]*\b(?:"
     r"quot(?:e|ation)s?\s+(?:of\s+the\s+(?:day|week|month)|about|marks?|cards?|apps?|builders?|forms?"
     r"|templates?|trackers?|images?|blocks?"
     r"|(?:from|by)\s+(?!" + _QUOTE_NO_DATE + r")(?:(?-i:[A-Z])\w*|" + _QUOTE_NO_AUTHOR + r"\b))"
     r"|(?:famous|funny|inspiring|inspirational|motivational|" + _QUOTE_NO_PLACE + "|" + _QUOTE_NO_AUTHOR
     + r")\s+quot(?:e|ation)s?"
-    r"|(?:for|from|in|on|to|of)\s+(?:[a-z']+\s+){0,2}" + _QUOTE_NO_PLACE + r"(?!\s+(?:deals?|projects?)))\b)"
+    r"|(?:for|from|in|on|to|of)\s+(?:[a-z']+\s+){0,2}" + _QUOTE_NO_PLACE + r"(?!\s+(?:deals?|projects?)))\b))"
 )
 
 #: "publish the changes of the contact form", "update the live form".
