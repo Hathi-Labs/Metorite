@@ -21,10 +21,19 @@ const LOGIN_MS = 5000;
 
 const KEY = /^[0-9a-f]{64}$/;
 
-/** The key of this machine. The first call makes it, inside the lock, so two calls at once get one key. @returns {string} */
+/**
+ * The key of this machine. The first call makes it, inside the lock, so two calls at once
+ * get one key. A file that is there but cannot be read now, such as a locked one on
+ * Windows, throws. A new key would make each account look like another one.
+ * @returns {string}
+ */
 function loginKey() {
   const file = path.join(homeDir(), 'login.key');
-  const read = () => { try { const k = fs.readFileSync(file, 'utf8').trim(); return KEY.test(k) ? k : null; } catch { return null; } };
+  const read = () => {
+    let k = '';
+    try { k = fs.readFileSync(file, 'utf8').trim(); } catch (e) { if (/** @type {any} */ (e).code !== 'ENOENT') throw e; }
+    return KEY.test(k) ? k : null;
+  };
   return read() ?? withLock(() => {
     const now = read();
     if (now) return now;

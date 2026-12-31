@@ -3,7 +3,7 @@
 // with them. Fake programs and a sandbox home. No live call. The path from the
 // output of a CLI to the report is in forge.test.mjs, and the server model reads
 // a real body in tests/unit/test_foreman_wire.py.
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -184,6 +184,22 @@ machine('the digests need the key of this machine, which one person can read and
   assert.equal(accountOf('sam@example.invalid'), one);
   fs.writeFileSync(file, 'f'.repeat(64));
   assert.notEqual(accountOf('sam@example.invalid'), one, 'another machine makes another digest');
+});
+
+machine('a key file that cannot be read for a moment keeps its key, and nothing is known until then', (w) => {
+  const file = path.join(w.home, 'login.key');
+  accountOf('sam@example.invalid');
+  const key = fs.readFileSync(file, 'utf8');
+  const real = fs.readFileSync;
+  const locked = mock.method(fs, 'readFileSync', (/** @type {any[]} */ ...a) => {
+    if (a[0] === file) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+    return /** @type {any} */ (real)(...a);
+  });
+  try { assert.equal(CLAUDE_LOGIN(process.env.CLAUDE_CONFIG_DIR ?? w.root), null); } finally { locked.mock.restore(); }
+  assert.equal(fs.readFileSync(file, 'utf8'), key);
+  fs.writeFileSync(file, 'not a key');
+  accountOf('sam@example.invalid');
+  assert.match(fs.readFileSync(file, 'utf8'), /^[0-9a-f]{64}$/, 'a file with no key gets one');
 });
 
 machine('a good end of a clock that was wrong clears nothing', (w) => {
