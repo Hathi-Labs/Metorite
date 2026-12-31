@@ -306,11 +306,12 @@ async def test_a_record_that_the_run_may_not_read_now_stops_the_answer(w, monkey
         channel_run.pin.returned[deal] = "deals"
         return "Acme is worth 12 lakh."
 
-    async def share(kinds: list[str]) -> None:
+    async def share(kinds: list[str], *details: str) -> None:
         async with t._as(w) as db:
             await t.policy.save_policy(
                 db, w.cid, group_subject=f"group:{slug}", actions=[], updated_by=t._email("admin"),
-                scope={"apps": ["crm"], "crm_kinds": kinds} if kinds else {})
+                scope={"apps": ["crm"], "crm_kinds": kinds,
+                       "fields": {"deals": list(details)}} if kinds else {})
 
     async def open_crm(*_a: Any) -> bool:
         return True
@@ -325,6 +326,22 @@ async def test_a_record_that_the_run_may_not_read_now_stops_the_answer(w, monkey
     t._tag(w)
     await _work(w, run)
     assert w.ends == ["record_changed"] and len(w.svc.posts) == 1
+
+    # An admin takes one detail away while the model writes, and keeps the deals.
+    # Mutation: ``send_check`` drops ``_lost_a_detail`` -> red.
+    def during(*details: str) -> Any:
+        async def late(*args: Any) -> str:
+            said = await run(*args)
+            await share(["deals"], *details)
+            return said
+        return late
+
+    for left, end, posts in (((), "record_changed", 1), (("next_step",), "record_changed", 1),
+                             (("amount", "next_step"), "sent", 2)):
+        await share(["deals"], "amount")
+        t._tag(w)
+        await _work(w, during(*left))
+        assert w.ends == [end] and len(w.svc.posts) == posts, left
 
 
 @pytest.mark.parametrize("said,left", (

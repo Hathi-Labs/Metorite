@@ -81,6 +81,9 @@ from tests.unit._crm_form_fakes import form_answer
 from tests.unit._crm_price_fakes import LATER_ID as _LATER_PRICE
 from tests.unit._crm_price_fakes import NOT_MINE as NOT_PRICE
 from tests.unit._crm_price_fakes import price_answer
+from tests.unit._crm_quote_fakes import DEAL_ID as _QUOTE_DEAL
+from tests.unit._crm_quote_fakes import NOT_MINE as NOT_QUOTE
+from tests.unit._crm_quote_fakes import quote_answer
 from tests.unit._crm_module_fakes import NOT_MINE as NOT_MODULE
 from tests.unit._crm_module_fakes import module_answer
 from tests.unit._crm_record_fakes import NOT_MINE as NOT_RECORD
@@ -225,7 +228,8 @@ def test_build_agents_constructs_one_native_maf_agent() -> None:
     # WF-3c (task 6092) adds the two of the changes of a live form.
     # CRX 10f-1 (task 6199) adds the four of the products and their prices.
     # CRM-SET SET-1a (task 6263) adds crm_apply_setup.
-    assert len(tools) == len(_M._TOOLS) == 90 + len(_T.CRM_TOOLS)
+    # CRX 10g-4 (task 7297) adds the two of the quotes of a deal.
+    assert len(tools) == len(_M._TOOLS) == 92 + len(_T.CRM_TOOLS)
 
 
 def test_the_advertised_description_does_not_still_say_read_only() -> None:
@@ -303,6 +307,8 @@ def test_register_agent_tools_maps_names() -> None:
         "crm_funnel",
         # CRX 10f-1 (task 6199): the products and their prices.
         "crm_list_products", "crm_list_prices", "crm_add_price", "crm_change_price",
+        # CRX 10g-4 (task 7297): the quotes of a deal.
+        "crm_deal_quotes", "crm_make_quote",
     } | set(_T.CRM_TOOL_NAMES)
     assert all(reg[n] is getattr(_T, n) for n in _T.CRM_TOOL_NAMES)
     assert reg["search_crm"] is _M.search_crm
@@ -423,7 +429,7 @@ def _question_routes(call: dict) -> Any:
 _SHARED_FAKES = ((studio_answer, NOT_STUDIO), (rules_views_answer, NOT_MINE),
                  (record_answer, NOT_RECORD), (sync_answer, NOT_SYNC),
                  (setup_answer, NOT_SETUP), (form_answer, NOT_FORM),
-                 (module_answer, NOT_MODULE), (price_answer, NOT_PRICE))
+                 (module_answer, NOT_MODULE), (quote_answer, NOT_QUOTE), (price_answer, NOT_PRICE))
 
 
 def _shared_answer(call: dict) -> Any:
@@ -600,6 +606,10 @@ _INVOCATIONS: dict[str, Any] = {
     "crm_list_prices": lambda: _M.crm_list_prices("PRN-1"),
     "crm_add_price": lambda: _M.crm_add_price("PRN-1", "1400"),
     "crm_change_price": lambda: _M.crm_change_price("PRN-1", _LATER_PRICE, amount="1350"),
+    # CRX 10g-4 (task 7297): the quotes of a deal.
+    "crm_deal_quotes": lambda: _M.crm_deal_quotes(_QUOTE_DEAL),
+    "crm_make_quote": lambda: _M.crm_make_quote(
+        _QUOTE_DEAL, [{"product": "PRN-1", "quantity": "3"}]),
     # CRM-C7: the shared read tools, one call each.
     "crm_list_records": lambda: _T.crm_list_records("deals", q="acme"),
     "crm_get_record": lambda: _T.crm_get_record("deals", _ID),
@@ -1370,6 +1380,8 @@ def test_every_tool_declares_its_risk_and_the_write_half_declares_it_destructive
     writers |= {"crm_publish_form_changes", "crm_restore_form"}
     # CRX 10f-1 (task 6199): the two writes of a price.
     writers |= {"crm_add_price", "crm_change_price"}
+    # CRX 10g-4 (task 7297): the make of a draft quote.
+    writers |= {"crm_make_quote"}
     seen: set[str] = set()
     for fn in _M._TOOLS:
         hints = annotations.TOOL_ANNOTATIONS.get(fn.__name__)

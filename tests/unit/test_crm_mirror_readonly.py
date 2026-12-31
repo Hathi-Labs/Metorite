@@ -175,8 +175,8 @@ _EXEMPT = {
     # no record table, and each write route refuses Mirror mode by itself.
     "tags.py",
     # CRX 6d (task 6114): the Recycle bin. The delete for good, and the daily
-    # clean-up, write `crm_deleted_records` only, in each mode: they erase personal
-    # data. The restore calls `refuse_in_mirror_mode` and `assert_writable` first,
+    # clean-up, write `crm_deleted_records` and `crm_merged_ids` only, in each mode:
+    # they erase personal data. The restore calls `refuse_in_mirror_mode` and `assert_writable` first,
     # and `test_crm_recycle_r8.py` proves it.
     "recycle.py",
     # CRM-M10-UX-7b (task 5017, owner answer D1): the delete of one form

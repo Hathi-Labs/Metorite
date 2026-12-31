@@ -2415,6 +2415,13 @@ report stops its reads before its time limit, so it always gets out. An
 unread pushed branch is an `UNKNOWN` line of the finder, and the Machines
 counts include it. Fence: `tests/unit/test_stalled.py`.
 
+**A Windows PC.** `laptop_maint.ps1` registers a daily scheduled task for the
+sweep and for the stalled report. Both start `maint.py`, so each rule here
+binds there too. `maint.py ready` refuses a job with no good dry run on that
+PC. The uninstall removes its two tasks and nothing else. Fence:
+`laptop_maint.test.ps1`, on a GitHub Windows runner
+(`laptop-maint-windows.yml`).
+
 **The never rules.** A timer never removes these things. When a tool cannot
 tell, it keeps the thing.
 

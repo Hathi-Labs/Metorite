@@ -172,6 +172,15 @@ def _phone_push_offered(org: str, member: str, feature: Callable[[str], bool]) -
     )
 
 
+def _know_me_offered(org: str, member: str, feature: Callable[[str], bool]) -> bool:
+    """True where the assistant profile is on for the org (task 7399).
+
+    With it off, the page of the step has no interview. It adds no flag."""
+    from acb_common.assistant_profile import enabled_for
+
+    return enabled_for(org)
+
+
 def _connect_surfaces_offered(org: str, member: str, feature: Callable[[str], bool]) -> bool:
     from gateway.connect_surfaces import step_offered
 
@@ -291,6 +300,7 @@ REGISTRY: tuple[Step, ...] = (
         "SELECT count(*) AS n, min(stamp) AS done_at FROM ("
         "SELECT NULLIF(assistant_profile->'interview'->>'started_at', '') AS stamp "
         f"{_MY_SETTINGS}) s WHERE stamp IS NOT NULL",
+        offered=_know_me_offered,
     ),
     Step(
         "connect_surfaces", "settings", None, None,
