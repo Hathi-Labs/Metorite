@@ -24,8 +24,9 @@ export const THREE = [
 ];
 
 type Frame = Record<string, unknown>;
-/** A frame of the stream, or a wait for the answer of one card. */
-export type Step = { ev: Frame } | { wait: string };
+/** A frame of the stream, a wait for the answer of one card, or that many pieces of
+ *  text with no pause between them, as the replay of a long run sends them. */
+export type Step = { ev: Frame } | { wait: string } | { burst: number };
 export type Row = Record<string, unknown>;
 
 export interface Srv {
@@ -47,6 +48,8 @@ export interface Srv {
   replyId?: string;
   startedAt: number;
   saved?: Row | null;
+  /** The chat list of the server names this chat, so a new browser finds it. */
+  listed?: boolean;
 }
 
 const custom = (name: string, value: unknown): Step => ({ ev: { type: "custom", name, value } });
@@ -92,6 +95,21 @@ export const OLD_STEPS: Step[] = [
   custom("confirmation_requested", confirmation(OLD, "Old plan")),
   { wait: "go" },
   ...said("m-2", "I build the app now."),
+  { wait: "never" },
+];
+
+/** Task 6032: a long reply, then an approval card. The run waits on it. */
+export const LONG_PIECES = 1500;
+export const LONG_STEPS: Step[] = [
+  { ev: { type: "message_start", messageId: "m-1" } },
+  { burst: LONG_PIECES },
+  { ev: { type: "message_end", messageId: "m-1" } },
+  tool("t-plan", "studio_plan"),
+  custom("confirmation_requested", confirmation(PLAN)),
+  { wait: PLAN },
+  custom("confirmation_resolved", { request_id: PLAN, answer: "APPROVE" }),
+  toolEnd("t-plan", "studio_plan"),
+  ...said("m-2", "The run went on."),
   { wait: "never" },
 ];
 
@@ -195,6 +213,10 @@ export async function install(page: Page, initial: Partial<Srv> & { steps: Step[
             }
             continue;
           }
+          if ("burst" in step) {
+            for (let i = 0; i < step.burst; i += 1) c.enqueue(frame({ type: "delta", content: `piece${i} `, messageId: "m-1" }));
+            continue;
+          }
           c.enqueue(frame(step.ev));
           await sleep(20);
           if (step.ev.type === "done") break;
@@ -250,6 +272,11 @@ export async function install(page: Page, initial: Partial<Srv> & { steps: Step[
             { id: s.userId, role: "user", content: "Build a quote tracker", timestamp: s.startedAt },
             { id: s.replyId, role: "assistant", timestamp: s.startedAt + 1, ...s.saved },
           ]);
+        }
+        if (method === "GET" && s.listed && s.threadId && new URL(url, location.href).pathname === "/api/chat/sessions") {
+          const at = new Date(s.startedAt).toISOString();
+          return json([{ id: s.threadId, agentName: "orchestrator", title: "Quote Tracker", isOwner: true,
+            hasUserMessage: true, messageCount: 2, createdAt: at, updatedAt: at }]);
         }
         return method === "GET" ? json([]) : json({ ok: true, saved: 1, unchanged: [] });
       }

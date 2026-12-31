@@ -2527,7 +2527,7 @@ async def _read_or_save_email_attachment(
     ``attachment_id``) or its file name.
 
     save_file=True: save the original file, byte for byte, one file for each
-    call, at most 25 MB. Use it when the member wants the file itself: to zip
+    call, at most 50 MB. Use it when the member wants the file itself: to zip
     it, download it or keep it. Any file type. The chat shows its card. To zip
     saved files, call package_artifacts with the paths that this tool gave.
 
