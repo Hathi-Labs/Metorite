@@ -89,6 +89,23 @@ this file holds one test for each way past the card.
   ``test_the_list_of_a_silent_job_never_promises_an_unready_machine``.
 * M34. ``ORDER_TTL_HOURS``: another limit, with the old texts.
   ``test_each_text_names_the_limit_of_the_server``.
+
+READY-1d (``metorite_forge.md`` §21.8), all with ``FORGE_READY_ORGS`` on:
+
+* M40. ``_pick_ready``: take the first place, ready or not.
+  ``test_a_start_takes_a_ready_machine_and_no_other``.
+* M41. ``_moved``: drop the test of ``ready``, and compare ``starts``.
+  ``test_a_machine_that_is_not_ready_after_the_press_starts_nothing``.
+* M42. ``start_agent`` or ``_changed``: read the list with no task.
+  ``test_the_tools_read_the_list_for_the_work_of_the_start``.
+* M43. ``_place_of``: keep a sign-in where no agent ever starts.
+  ``test_an_editor_is_no_place_while_the_rule_is_on``.
+* M44. ``client._next_step``: return None.
+  ``test_the_refusal_of_the_route_shows_its_sentence_and_its_step``.
+* M45. ``_why_not``: words of the tool, or no step.
+  ``test_a_machine_that_is_not_ready_gets_the_words_of_the_server``.
+* M46. ``_silent_target``: drop the ready branch.
+  ``test_a_silent_job_goes_to_a_ready_machine_only``.
 """
 
 from __future__ import annotations
@@ -1618,6 +1635,339 @@ def test_a_refusal_of_a_silent_restart_comes_back_as_one_sentence(
     approve(monkeypatch)
     said = _run(_restart_silent())
     assert words in said and "Foreman" not in said
+
+
+# ── The ready places (READY-1d, §21.8, Y12) ─────────────────────────────────
+
+
+def _cli(key: str = "claude", **over: Any) -> dict[str, Any]:
+    return {"agent": key, "signed_in": "yes", "takes_tasks": True, **over}
+
+
+#: The facts of a machine, by the code of the server that they give (§21.1). ``None``
+#: is a ready one.
+FACTS: dict[str | None, dict[str, Any]] = {
+    None: {},
+    "offline": {"silent": True},
+    "no_foreman": {"seat": False},
+    "foreman_old": {"clis": ({"agent": "claude", "signed_in": "yes"},)},
+    "no_folder": {"projects": ()},
+    "agent_missing": {"clis": ()},
+    "signed_out": {"clis": (_cli("custom:zz-9", signed_in="no"),)},
+    "sign_in": {"clis": (_cli("codex", blocked="sign_in"),)},
+    "account": {"clis": (_cli("custom:zz-9", blocked="account"),)},
+    "room": {"clis": (_cli(blocked="room"),)},
+}
+CODES = [code for code in FACTS if code]
+#: UX-5 (§11.1). No screen text says one of these.
+UX5 = re.compile(r"\b(forge|foreman|seats?|runs?|jobs?|runners?|orders?)\b", re.I)
+
+
+def _facts(cid: str, name: str, code: str | None = None, **over: Any) -> dict[str, Any]:
+    """One machine for :func:`_ruled_rows`: it fails the condition of *code*."""
+    return {"id": cid, "name": name, **FACTS[code], **over}
+
+
+EDITOR = {"id": LAPTOP, "name": "Claude Code (claude.ai)", "editor": True}
+
+
+def _ruled_rows(machines: Any, project: str | None) -> list[dict[str, Any]]:
+    """The rows of the route with ``FORGE_READY_ORGS`` on. The function of the
+    server makes each ``place``, and ``_as_before`` of the route drops the empty
+    keys. So the words here are those of the picker."""
+    ap = pytest.importorskip("gateway.agent_places", reason="gateway not installed")
+    from gateway.agent_place_ready import Target
+    from gateway.routes.agent_access import AgentPlaceOut, _as_before
+
+    now = datetime.now(UTC)
+    rows, seats, uses = [], {}, {}
+    for order, m in enumerate(machines):
+        editor, seat = m.get("editor", False), m.get("seat", not m.get("editor", False))
+        rows.append(SimpleNamespace(
+            id=m["id"], client_name=m["name"], credential="oauth" if editor else "box",
+            scopes=("box:runner",) if seat else ("projects:read", "projects:write"),
+            created_at=now - timedelta(days=30), last_used_at=now - _JUST * (order + 1)))
+        if editor:
+            uses[m["id"]] = [ap.RunUse("Ingenuity", "computer", now - timedelta(days=1))]
+        elif seat:
+            off = m.get("silent", False)
+            seats[m["id"]] = ap.SeatUse(
+                now - (timedelta(days=2) if off else _JUST * (order + 1)),
+                projects=m.get("projects", (PROJ,)), silent=off,
+                clis=m.get("clis", (_cli(),)))
+    places = ap.make_places(rows, uses, now, seats=seats,
+                            ready=Target((project,) if project else ()))
+    return [{**_conn(r.id, r.client_name), "scopes": list(r.scopes), **_as_before(
+        {"place": AgentPlaceOut(**places[r.id]).model_dump()}, False)} for r in rows]
+
+
+class Ruled(Gateway):
+    """The gateway with the rule on. *machines* is one list, or one list for each
+    read of the connections, and the last one stays. ``work`` holds the keys of
+    each read."""
+
+    def __init__(self, monkeypatch: Any, *machines: Any, **kw: Any) -> None:
+        super().__init__(monkeypatch, places=[], **{"runs": [], **kw})
+        self.reads_of = [list(m) for m in machines]
+        self.work: list[Any] = []
+
+        async def get(path: str, params: Any = None) -> Any:
+            assert path == "/agent-access/connections"
+            self.work.append(params)
+            now = self.reads_of.pop(0) if len(self.reads_of) > 1 else self.reads_of[0]
+            return ia._Reply(200, {"connections": _ruled_rows(now, PROJ if params else None)})
+
+        monkeypatch.setattr(ia, "_get", get)
+
+
+def _left(code: str, cid: str = VPS, name: str = "aroh-vj") -> dict[str, str]:
+    """``left`` of the route for a machine with that code."""
+    (row,) = _ruled_rows([_facts(cid, name, code)], PROJ)
+    assert row["place"]["ready"] is False and row["place"]["left"]["code"] == code
+    return row["place"]["left"]
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_a_machine_that_is_not_ready_gets_the_words_of_the_server(monkeypatch, code) -> None:
+    """Y12 and M45. The sentence and the step of the route, word for word. The
+    member hears where an agent can start, and nothing starts."""
+    machines = [_facts(VPS, "aroh-vj", code), _facts(HOME, "metorite-home")]
+    gw, left = Ruled(monkeypatch, machines), _left(code)
+    asked = approve(monkeypatch)
+    words = f"«{left['text']} {left['step']}»"
+    for wanted in ("aroh-vj", VPS):
+        said = _run(_start(place=wanted))
+        assert said == (f"«aroh-vj» is not ready, so nothing was started: {words} "
+                        "Ready now: «metorite-home». Ask the member if one of these is right.")
+        assert UX5.search(said) is None
+    assert asked == [] and writes(gw.calls) == []
+
+
+@pytest.mark.parametrize("code", [c for c in CODES if c != "no_folder"])
+def test_the_list_of_the_chat_offers_the_ready_machines(monkeypatch, code) -> None:
+    """Y12. The other ones get the words of the server, and no id to start at."""
+    Ruled(monkeypatch, [_facts(VPS, "aroh-vj", code), _facts(HOME, "metorite-home")])
+    left = _left(code)
+    lines = _run(skill_projects.agent_places()).split("\n")
+    at = lines.index("Machines where the member can start an agent: 1.")
+    assert lines[at + 1:] == [
+        "- «metorite-home» · «Server» · «Starts right away»", f"    place_id: {HOME}",
+        "Machines that are not ready: 1.",
+        f"- «aroh-vj» · «Server» · «{left['text']} {left['step']}»"]
+
+
+def test_the_list_of_the_chat_tests_no_folder(monkeypatch) -> None:
+    """§21.6. No task is named, so a machine with no folder reads as ready."""
+    gw = Ruled(monkeypatch, [_facts(HOME, "metorite-home", "no_folder")])
+    said = _run(skill_projects.agent_places())
+    assert f"place_id: {HOME}" in said and "not ready" not in said and gw.work == [None]
+
+
+@pytest.mark.parametrize("last", [HOME, VPS], ids=["the ready one", "the full one"])
+def test_a_start_takes_a_ready_machine_and_no_other(monkeypatch, last) -> None:
+    """M40. The one that is not ready is the first of the server, and it can be the
+    last one of the member. The card is that of before."""
+    gw = Ruled(monkeypatch, [_facts(VPS, "aroh-vj", "room"), _facts(HOME, "metorite-home"),
+                             _facts(NEVER, "new-box")],
+               runs=[_session(connection_id=last, started_by=MEMBER)])
+    asked = approve(monkeypatch)
+    said = _run(_start())
+    ((_path, body),) = _posts(gw)
+    assert body["connection_id"] == HOME and said.startswith("Asked «metorite-home»")
+    assert "machine: «metorite-home» («Starts right away»)" in asked[0]["context"].split("\n")
+
+
+@pytest.mark.parametrize("kw", [{"task": TASK}, {"new_task_title": "Pay", "project": PROJ}])
+def test_with_no_ready_machine_the_chat_says_why_for_each(monkeypatch, kw) -> None:
+    """No card, no task and no start."""
+    names = {code: (str(uuid.uuid4()), f"box-{i}") for i, code in enumerate(CODES)}
+    gw = Ruled(monkeypatch, [*(_facts(*names[c], c) for c in CODES), EDITOR])
+    asked = approve(monkeypatch)
+    said = _run(_start(**kw))
+    assert said.startswith("No machine can take this now, so nothing was started:\n")
+    for code, (cid, name) in names.items():
+        left = _left(code, cid, name)
+        assert f"«{left['text']} {left['step']}»" in said, code
+        assert cid not in said
+    assert "Ingenuity" not in said and "/integrations?view=agents" in said
+    assert UX5.search(said) is None
+    assert asked == [] and writes(gw.calls) == []
+
+
+def test_an_editor_is_no_place_while_the_rule_is_on(monkeypatch) -> None:
+    """M43 and §21.5. No agent ever starts in an editor sign-in."""
+    gw = Ruled(monkeypatch, [_facts(HOME, "metorite-home"), EDITOR])
+    asked = approve(monkeypatch)
+    assert "Ingenuity" not in _run(skill_projects.agent_places())
+    for wanted in ("ingenuity", LAPTOP):
+        said = _run(_start(place=wanted))
+        assert "No connected machine is called" in said and f"place_id: {HOME}" in said
+        assert "Ingenuity" not in said
+    Ruled(monkeypatch, [EDITOR])
+    assert _run(skill_projects.agent_places()) == st.NO_PLACE == _run(_start())
+    assert asked == [] and writes(gw.calls) == []
+
+
+def test_two_machines_of_one_word_still_give_a_question(monkeypatch) -> None:
+    """C4. Only the ready ones have an id."""
+    gw = Ruled(monkeypatch, [_facts(VPS, "box one", "room"), _facts(HOME, "box two")])
+    asked = approve(monkeypatch)
+    said = _run(_start(place="box"))
+    assert said.startswith("Which machine?") and f"place_id: {HOME}" in said and VPS not in said
+    assert said.index("box two") < said.index("box one")
+    gw2 = Ruled(monkeypatch, [_facts(VPS, "box one", "room"), _facts(OFF, "box two", "offline"),
+                              _facts(HOME, "metorite-home")])
+    said = _run(_start(place="box"))
+    assert said.startswith("No machine that fits «box» is ready, so nothing was started:\n")
+    assert _left("room", VPS, "box one")["text"] in said and "Ready now: «metorite-home»." in said
+    assert asked == [] and writes(gw.calls) == [] == writes(gw2.calls)
+
+
+@pytest.mark.parametrize(("kw", "work"), [
+    ({"task": TASK}, {"task_id": TASK}),
+    ({"new_task_title": "Pay", "project": PROJ}, {"project_id": PROJ})])
+def test_the_tools_read_the_list_for_the_work_of_the_start(monkeypatch, kw, work) -> None:
+    """M42 and §21.6. The task, or the project of a task that does not exist yet.
+    The read after the press names it too."""
+    gw = Ruled(monkeypatch, [_facts(HOME, "metorite-home")])
+    approve(monkeypatch)
+    assert _run(_start(**kw)).startswith("Asked «metorite-home»")
+    assert gw.work == [work, work]
+
+
+@pytest.mark.parametrize("kw", [{"task": TASK}, {"new_task_title": "Pay", "project": PROJ}])
+@pytest.mark.parametrize("code", ["offline", "no_folder", "room"])
+def test_a_machine_that_is_not_ready_after_the_press_starts_nothing(monkeypatch, kw, code) -> None:
+    """M41. A full machine still calls, so its ``starts`` is "now" before and after."""
+    gw = Ruled(monkeypatch, [_facts(HOME, "metorite-home")], [_facts(HOME, "metorite-home", code)])
+    asked = approve(monkeypatch)
+    said, left = _run(_start(**kw)), _left(code, HOME, "metorite-home")
+    assert len(asked) == 1 and writes(gw.calls) == []
+    assert said == ("«metorite-home» is not ready now, so nothing was started: "
+                    f"«{left['text']} {left['step']}»")
+
+
+@pytest.mark.parametrize("on_first", [True, False])
+def test_a_rule_that_went_on_or_off_while_the_card_was_open_starts_nothing(
+        monkeypatch, on_first) -> None:
+    """The press is for what the card promised."""
+    gw = Ruled(monkeypatch, [_facts(HOME, "metorite-home")])
+    ruled = _ruled_rows([_facts(HOME, "metorite-home")], PROJ)
+    before = [_conn(HOME, "metorite-home")]
+    answers = [ruled, before] if on_first else [before, ruled]
+
+    async def get(_path: str, _params: Any = None) -> Any:
+        return ia._Reply(200, {"connections": answers.pop(0)})
+
+    monkeypatch.setattr(ia, "_get", get)
+    approve(monkeypatch)
+    said = _run(_start())
+    assert said == "«metorite-home» changed while the card was open, so nothing was started."
+    assert writes(gw.calls) == []
+
+
+def _refusal_409(code: str, name: str = "metorite-home") -> FakeResponse:
+    """The 409 of ``agent_run_starts._not_ready``."""
+    left = _left(code, HOME, name)
+    return FakeResponse({"detail": {"error": code, "message": left["text"],
+                                    "step": left["step"]}}, 409)
+
+
+@pytest.mark.parametrize("other", [True, False])
+@pytest.mark.parametrize("kw", [{"task": TASK}, {"new_task_title": "Pay", "project": PROJ}])
+def test_the_refusal_of_the_route_shows_its_sentence_and_its_step(monkeypatch, kw, other) -> None:
+    """M44 and §21.7. The machine filled up after the last read. The chat reads the
+    list again, so the member hears which machine is ready now."""
+    good, full = _facts(HOME, "metorite-home"), _facts(HOME, "metorite-home", "room")
+    gw = Ruled(monkeypatch, [good], [good],
+               [full, *([_facts(VPS, "aroh-vj")] if other else [])], start=_refusal_409("room"))
+    approve(monkeypatch)
+    said, left = _run(_start(**kw)), _left("room", HOME, "metorite-home")
+    words = f"«{left['text']} {left['step']}» "
+    words += ("Ready now: «aroh-vj». Ask the member if one of these is right." if other
+              else "No machine is ready now.")
+    if "task" in kw:
+        assert said == f"Refused: {words} Nothing was started."
+    else:
+        assert said.startswith(f"The agent did not start: {words} The task exists: ")
+    assert gw.work[-1] == {"task_id": TASK if "task" in kw else MADE}
+
+
+@pytest.mark.parametrize(("status", "detail"), [
+    (409, {"error": "task_held", "message": "Another agent holds this task."}),
+    (409, "The project is archived."), (422, {"message": "No.", "step": "Do it."})])
+def test_another_refusal_has_no_step(monkeypatch, status, detail) -> None:
+    from skill_projects import client
+
+    with pytest.raises(client.GatewayRefusal) as got:
+        client._raise_if_error(FakeResponse({"detail": detail}, status), "POST", "/x")
+    assert type(got.value) is client.GatewayRefusal
+
+
+def test_the_read_of_the_connections_sends_no_key_without_a_work(monkeypatch) -> None:
+    seen: list[Any] = []
+
+    async def get(_path: str, params: Any = None) -> Any:
+        seen.append(params)
+        return ia._Reply(200, {"connections": []})
+
+    monkeypatch.setattr(ia, "_get", get)
+    for kw in ({}, {"task_id": TASK}, {"project_id": PROJ}, {"task_id": TASK, "project_id": PROJ}):
+        assert asyncio.run(ia.my_agent_connections(**kw)) == ([], "")
+    assert seen == [None, {"task_id": TASK}, {"project_id": PROJ}, {"task_id": TASK}]
+
+
+@pytest.mark.parametrize("code", ["signed_out", "agent_missing", "no_folder", "room"])
+def test_a_silent_job_goes_to_a_ready_machine_only(monkeypatch, code) -> None:
+    """M46. §21.2: a restart on another machine passes the same rule. The tool says
+    the words of the server, and none of its own."""
+    silent = _facts(OFF, "VJ PC", "offline")
+    gw = Ruled(monkeypatch, [_facts(VPS, "aroh-vj", code), silent,
+                             _facts(HOME, "metorite-home")])
+    asked = approve(monkeypatch)
+    said, left = _run(_restart_silent(place="aroh-vj")), _left(code)
+    assert f"«{left['text']} {left['step']}»" in said and "Ready now: «metorite-home»." in said
+    assert "One step is left" not in said and "Claude Code" not in said
+    assert asked == [] and writes(gw.calls) == []
+    said = _run(_restart_silent())
+    assert _posts(gw)[0][1] == {"connection_id": HOME} and gw.work[-1] == {"task_id": TASK}
+    assert "machine: «metorite-home» («Starts right away»)" in asked[0]["context"].split("\n")
+    assert "not ready" not in asked[0]["context"] + said
+    gw = Ruled(monkeypatch, [_facts(VPS, "aroh-vj", code), silent])
+    said = _run(_restart_silent())
+    assert f"«{left['text']} {left['step']}»" in said and "VJ PC" not in said
+    assert writes(gw.calls) == []
+
+
+def test_a_silent_job_stops_when_its_new_machine_is_not_ready(monkeypatch) -> None:
+    good, silent = _facts(HOME, "metorite-home"), _facts(OFF, "VJ PC", "offline")
+    left = _left("room", HOME, "metorite-home")
+    words = f"«{left['text']} {left['step']}»"
+    full = [_facts(HOME, "metorite-home", "room"), silent]
+    approve(monkeypatch)
+    gw = Ruled(monkeypatch, [good, silent], [good, silent], full)
+    assert f"is not ready now, so nothing was started: {words}" in _run(_restart_silent())
+    assert writes(gw.calls) == []
+    good_3 = [[good, silent]] * 3
+    Ruled(monkeypatch, *good_3, full, silent_again=_refusal_409("room"))
+    assert _run(_restart_silent()) == (
+        f"Refused: {words} No machine is ready now. Nothing was started.")
+
+
+def test_the_restart_on_the_same_machine_waits_as_before(monkeypatch) -> None:
+    """§21.7: work that is on a machine stays there. A machine that does not answer
+    starts nothing, and the words are those of the server."""
+    gw = Ruled(monkeypatch, [_facts(HOME, "metorite-home", "room")])
+    approve(monkeypatch)
+    left = _left("room", HOME, "metorite-home")
+    assert _run(skill_projects.restart_agents()) == (
+        f"Asked «metorite-home» to start 1 agent again. «{left['text']} {left['step']}»")
+    assert len(_posts(gw)) == 1
+    gw = Ruled(monkeypatch, [_facts(HOME, "metorite-home", "offline")])
+    left = _left("offline", HOME, "metorite-home")
+    assert _run(skill_projects.restart_agents()) == (
+        f"«metorite-home» is not ready, so nothing was started: «{left['text']} {left['step']}»")
+    assert writes(gw.calls) == []
 
 
 # ── The flag ────────────────────────────────────────────────────────────────

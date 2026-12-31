@@ -46,6 +46,12 @@ its card:
    task, the project or the machine that changed while the card was open gives
    no start.
 
+**Ready places (FORGE-READY, §21).** While the server sends ``ready`` for each
+place, an agent starts at a ready place only. The server holds the rule and the
+words: the sentence and the next step of a machine that is not ready
+(:func:`_why_not`). This module repeats them and adds no reason. With no ``ready``,
+each answer is as before.
+
 The tool writes no rule of the server a second time. The route decides who may
 start and who may stop, and its refusal comes back as one sentence. The one
 narrower rule is here: ``stop_agent`` stops the member's own sessions only.
@@ -68,7 +74,7 @@ from acb_common.no_person import NO_PERSON_TEXT, no_person_present
 from acb_common.paging import bounds, first_names, page_line, paged
 
 from skill_projects import client
-from skill_projects.client import GatewayRefusal, data, get, post, uuid_of
+from skill_projects.client import GatewayRefusal, NotReady, data, get, post, uuid_of
 from skill_projects.reads import _age, legend
 from skill_projects.refusals import REFUSED
 from skill_projects.writes import (
@@ -151,6 +157,8 @@ _RUNS_READ = 50
 #: The values of ``place.starts`` that the tool reads (``gateway.agent_places``). The
 #: third one, ``when_open``, starts an agent when the member opens the editor.
 _NOW, _OFFLINE = "now", "offline"
+#: READY-1d: the code of a sign-in where no agent ever starts (``left.code``, §21.5).
+_NOT_A_PLACE = "not_a_place"
 
 #: The state of a session (``filters.AGENT_RUN_STATE_SQL``) in plain words.
 STATE_WORDS = {
@@ -273,6 +281,17 @@ class _Place(NamedTuple):
     projects: frozenset[str] | None = None
     #: FORGE-8f: why no agent can start there (``signed_out`` or another word), or empty.
     agent_left: str = ""
+    #: READY-1d: the answer of the server (§21.6). None while ``FORGE_READY_ORGS``
+    #: is off. *starts* then decides, and else it decides nothing for a start.
+    ready: bool | None = None
+    #: READY-1d: the sentence and the next step of a place that is not ready.
+    left_text: str = ""
+    left_step: str = ""
+
+    def begins(self) -> str:
+        """What the card promised of the start here. Another value after the
+        press starts nothing."""
+        return self.starts if self.ready is None else str(self.ready)
 
     def holds(self, connection_id: str) -> bool:
         """True when a run of *connection_id* ran on this machine."""
@@ -282,9 +301,13 @@ class _Place(NamedTuple):
 def _place_of(row: dict[str, Any]) -> _Place | None:
     """The place of one connection, or None when the server does not offer it
     (``offer``): a sign-in that may not write, one with no use, or an older twin.
-    The route gives each row a place, so a row with none starts nothing."""
+    The route gives each row a place, so a row with none starts nothing.
+    READY-1d: a sign-in where no agent ever starts is not a place either (§21.5)."""
     place = row.get("place")
     if not isinstance(place, dict) or place.get("offer") is not True:
+        return None
+    left = place["left"] if isinstance(place.get("left"), dict) else {}
+    if left.get("code") == _NOT_A_PLACE:
         return None
     return _Place(str(row.get("id") or ""), str(place.get("name") or ""),
                   str(place.get("detail") or ""), str(place.get("starts") or ""),
@@ -292,7 +315,9 @@ def _place_of(row: dict[str, Any]) -> _Place | None:
                   str(place.get("group") or ""),
                   projects=(frozenset(str(p).lower() for p in found)
                             if isinstance(found := place.get("projects"), list) else None),
-                  agent_left=str(place.get("agent_left") or ""))
+                  agent_left=str(place.get("agent_left") or ""),
+                  ready=None if (ready := place.get("ready")) is None else ready is True,
+                  left_text=str(left.get("text") or ""), left_step=str(left.get("step") or ""))
 
 
 def _with_twins(place: _Place, twins: list[dict[str, Any]]) -> _Place:
@@ -307,11 +332,13 @@ def _with_twins(place: _Place, twins: list[dict[str, Any]]) -> _Place:
     return place._replace(twins=frozenset(str(row.get("id") or "") for row in twins))
 
 
-async def _places() -> tuple[list[_Place], str]:
-    """The places of the member, the first one first. Or none, and why."""
+async def _places(*, task_id: str = "", project_id: str = "") -> tuple[list[_Place], str]:
+    """The places of the member, the first one first. Or none, and why. The task,
+    or the project of a new one, says for which work each place is ready
+    (§21.6). With neither, the server tests no folder."""
     from acb_skills.integrations_admin_tools import my_agent_connections
 
-    rows, why = await my_agent_connections()
+    rows, why = await my_agent_connections(task_id=task_id, project_id=project_id)
     if why:
         return [], why
     twins: dict[str, list[dict[str, Any]]] = {}
@@ -338,11 +365,91 @@ async def _last_place() -> str:
 def _place_line(place: _Place) -> str:
     detail = f" · {data(place.detail)}" if place.detail else ""
     group = f" · {_GROUPS[place.group]}" if place.group in _GROUPS else ""
-    return f"- {data(place.name)}{detail} · {data(place.starts_text)}{group}"
+    begins = _why_not(place) if place.ready is False else data(place.starts_text)
+    return f"- {data(place.name)}{detail} · {begins}{group}"
 
 
 def _place_list(places: list[_Place]) -> str:
-    return "\n".join(f"{_place_line(p)}\n    place_id: {p.id}" for p in places)
+    """Each place, with its id when an agent can start there."""
+    return "\n".join(_place_line(p) if p.ready is False
+                     else f"{_place_line(p)}\n    place_id: {p.id}" for p in places)
+
+
+# ── The ready places (READY-1d, §21.8) ──────────────────────────────────────
+
+
+def _server_words(sentence: str, step: str) -> str:
+    """The sentence and the next step of the server, word for word. A machine
+    claims its own name in them, so they are data."""
+    return data(f"{sentence} {step}")
+
+
+def _why_not(place: _Place) -> str:
+    """Why no agent can start at *place*, and what to do (§21.2)."""
+    return _server_words(place.left_text or place.starts_text, place.left_step)
+
+
+def _ruled(places: list[_Place]) -> bool:
+    """True while the server says which place is ready (``FORGE_READY_ORGS``)."""
+    return any(p.ready is not None for p in places)
+
+
+def _ready_first(places: list[_Place]) -> list[_Place]:
+    """The ready places, then the other ones. Each part keeps its order."""
+    return sorted(places, key=lambda p: not p.ready)
+
+
+def _ready_names(places: list[_Place]) -> str:
+    """The names of the ready places. The server gives no name two times."""
+    names = ", ".join(data(p.name) for p in places if p.ready)
+    return (f"Ready now: {names}. Ask the member if one of these is right." if names
+            else "No machine is ready now.")
+
+
+def _refused_place(place: _Place, places: list[_Place]) -> str:
+    """The answer for a machine that is not ready, with the names of the ready ones."""
+    return (f"{data(place.name)} is not ready, so nothing was started: {_why_not(place)} "
+            f"{_ready_names(places)}")
+
+
+async def _pick_ready(wanted: str, places: list[_Place]) -> _Place | str:
+    """:func:`_pick_place` while the server says which place is ready. Only a ready
+    one comes back. C4 and C5 of §11.5 hold as before."""
+    if wanted:
+        hits = _matching(places, wanted)
+        if len(hits) == 1:
+            return hits[0] if hits[0].ready else _refused_place(hits[0], places)
+        if not hits:
+            return (f"No connected machine is called {data(wanted)}. Ask the member which "
+                    f"one, and do not guess:\n{_place_list(_ready_first(places))}")
+        if any(p.ready for p in hits):
+            return (f"Which machine? More than one fits {data(wanted)}:\n"
+                    f"{_place_list(_ready_first(hits))}")
+        return (f"No machine that fits {data(wanted)} is ready, so nothing was started:\n"
+                f"{_place_list(hits)}\n{_ready_names(places)}")
+    if ready := [p for p in places if p.ready]:
+        last = await _last_place() if len(ready) > 1 else ""
+        return next((p for p in ready if p.holds(last)), ready[0])
+    return (f"No machine can take this now, so nothing was started:\n{_place_list(places)}\n"
+            f"Tell the member. {HOW_TO_CONNECT}")
+
+
+async def _not_ready(exc: NotReady, task_id: str) -> str:
+    """The refusal of the route, and the names of the places that are ready now.
+    It reads the list again (§21.7)."""
+    places, _why = await _places(task_id=task_id)
+    return f"{_server_words(exc.detail, exc.step)} {_ready_names(places)}"
+
+
+def _moved(was: _Place, now: _Place | None) -> str:
+    """The sentence of a start whose machine changed while the card was open, or
+    ``""``. *now* is the same place, read after the press."""
+    if now is not None and now.ready is False and was.ready:
+        return (f"{data(was.name)} is not ready now, so nothing was started: "
+                f"{_why_not(now)}")
+    if now is None or (now.name, now.begins()) != (was.name, was.begins()):
+        return f"{data(was.name)} changed while the card was open, so nothing was started."
+    return ""
 
 
 def _matching(places: list[_Place], wanted: str) -> list[_Place]:
@@ -358,6 +465,8 @@ def _matching(places: list[_Place], wanted: str) -> list[_Place]:
 
 async def _pick_place(wanted: str, places: list[_Place]) -> _Place | str:
     """The one place of a start, or the question to ask the member (C4, C5)."""
+    if _ruled(places):
+        return await _pick_ready(wanted, places)
     if wanted:
         hits = _matching(places, wanted)
         if len(hits) == 1:
@@ -552,6 +661,10 @@ class _Target(NamedTuple):
             self.tid, self.project_id, self.shown, self.project) == (
             other.tid, other.project_id, other.shown, other.project)
 
+    def work(self) -> dict[str, str]:
+        """What :func:`_places` reads of it: the task, or the project of a new one."""
+        return {"task_id": self.tid} if self.tid else {"project_id": self.project_id}
+
 
 async def _existing(wanted: str) -> _Target | str:
     found = await _find_task(wanted)
@@ -619,10 +732,11 @@ async def _changed(target: _Target, place: _Place, wanted: tuple[str, str]) -> s
         again = await (_made(*wanted) if target.new is not None else _existing(target.tid))
         if not target.same(again):
             return f"{what} changed while the card was open, so nothing was started."
-        places, _why = await _places()
+        places, _why = await _places(**target.work())
         now = next((p for p in places if p.id == place.id), None)
-        if now is None or (now.name, now.starts) != (place.name, place.starts) or (
-                target.project_id and not await _may_open(now, target.project_id)):
+        if stop := _moved(place, now):
+            return stop
+        if target.project_id and not await _may_open(now, target.project_id):
             return (f"{data(place.name)} changed while the card was open, so nothing was "
                     "started.")
     except GatewayRefusal:
@@ -651,6 +765,8 @@ async def _post_start(tid: str, place: _Place, text: str) -> tuple[Any, str]:
             "idempotency_key": f"chat-start-{uuid.uuid4().hex}"}
     try:
         return await post(f"/projects/tasks/{tid}/agent-runs", body), ""
+    except NotReady as exc:
+        return None, await _not_ready(exc, tid)
     except GatewayRefusal as exc:
         said = str(getattr(exc, "detail", "") or "").strip() or "The server refused it"
         return None, f"{said.rstrip('.')}."
@@ -698,7 +814,7 @@ async def start_agent(instruction: str, task: str = "", new_task_title: str = ""
         return HELD_NO_PROJECT
     if target.tid and (stop := await _holder(target.tid)):
         return stop
-    places, why = await _places()
+    places, why = await _places(**target.work())
     if why:
         return why
     chosen = await _pick_place(place.strip(), places)
@@ -803,7 +919,8 @@ def _restarted(place: _Place, written: Any) -> str:
     """The sentence of a press that the route took."""
     started = len((written or {}).get("starts") or [])
     left = int((written or {}).get("left") or 0)
-    said = (f"Asked {data(place.name)} to start {_agents(started)} again. {place.starts_text}."
+    begins = _why_not(place) if place.ready is False else f"{place.starts_text}."
+    said = (f"Asked {data(place.name)} to start {_agents(started)} again. {begins}"
             if started else "No agent was started." if left else
             "No agent was started. Each one is at work again, or its task is closed.")
     more = f" {_agents(left)} of that machine still wait for a new try." if left else ""
@@ -838,6 +955,8 @@ async def _restart_target(wanted: str) -> tuple[_Place, list[dict[str, Any]]] | 
         return ("Agents stopped on more than one machine. Ask the member which one:\n"
                 + _place_list([p for p, _rows in found]))
     at = found[0][0]
+    if at.starts == _OFFLINE and at.ready is False:
+        return f"{data(at.name)} is not ready, so nothing was started: {_why_not(at)}"
     if at.starts == _OFFLINE:
         return (f"{data(at.name)} is off, so nothing was started: {data(at.starts_text)}. "
                 "Ask the member to turn it on.")
@@ -927,7 +1046,10 @@ def _silent_lines(row: dict[str, Any], places: list[_Place]) -> str:
 def _step_left(place: _Place, project_id: str) -> str:
     """The one step that is left on a machine that calls, or empty. The facts and the
     words are those of the app (``runAgents.ts`` ``placeStepLeft`` and ``STEP_WORDS``).
-    A machine that names no folders gives no answer."""
+    A machine that names no folders gives no answer. READY-1d: the step of the
+    server, while it says which place is ready."""
+    if place.ready is not None:
+        return place.left_step
     if place.starts != _NOW or place.projects is None:
         return ""
     if project_id.lower() not in place.projects:
@@ -956,7 +1078,7 @@ def _rank(place: _Place, project_id: str) -> int:
 def _silent_starts(place: _Place, project_id: str) -> str:
     """When the new agent starts on *place*. Only a ready machine keeps the words
     "Starts right away" of the server, as on the task (``silentTargets``)."""
-    if place.starts != _NOW or not (rank := _rank(place, project_id)):
+    if place.ready is not None or place.starts != _NOW or not (rank := _rank(place, project_id)):
         return place.starts_text
     return "Might not start" if rank == _UNKNOWN else "Not ready"
 
@@ -997,6 +1119,9 @@ async def _silent_target(row: dict[str, Any], wanted: str, places: list[_Place],
                 "member for another machine. On the task, the member can also pick the silent "
                 "one. The agent then starts when that machine comes back within 24 hours, "
                 "and not later.")
+    if _ruled(machines):  # READY-1d: another machine must be ready (§21.2)
+        others = [p for p in machines if p.id != str(row.get("seat_connection_id"))]
+        return await _pick_ready(wanted, machines if wanted else others or machines)
     ranks = {p.id: _rank(p, project_id) for p in machines
              if p.starts == _NOW and p.id != str(row.get("seat_connection_id"))}
     best = min(ranks.values(), default=0)
@@ -1006,6 +1131,22 @@ async def _silent_target(row: dict[str, Any], wanted: str, places: list[_Place],
     if isinstance(at, _Place) and best == 0 and ranks.get(at.id) == _UNKNOWN:
         return CANNOT_START
     return at
+
+
+async def _silent_job(rid: str) -> tuple[dict[str, Any], str, str, list[_Place]] | str:
+    """The silent job of the run, its task, the project of it and the machines. Or
+    the sentence that ends the call. READY-1d: while the server says which place
+    is ready, the machines are read again for the task."""
+    places, why = await _places()
+    if why:
+        return why
+    row = next((r for r in await _silent() if str(r.get("run_id")) == rid), None)
+    if row is None:
+        return NOT_SILENT
+    tid, task = await _task(str(row.get("task_id")))
+    if _ruled(places):
+        places, why = await _places(task_id=tid)
+    return why or (row, tid, str(task.get("project_id") or ""), places)
 
 
 @_annotate(read_only=False, destructive=False, idempotent=False, open_world=True, card_write=True)
@@ -1018,14 +1159,10 @@ async def restart_silent_agent(run_id: str, place: str = "") -> str:
     if stop := _closed(press=True):
         return stop
     rid = uuid_of(run_id, "run_id of the agent")
-    places, why = await _places()
-    if why:
-        return why
-    row = next((r for r in await _silent() if str(r.get("run_id")) == rid), None)
-    if row is None:
-        return NOT_SILENT
-    _tid, task = await _task(str(row.get("task_id")))
-    project_id = str(task.get("project_id") or "")
+    job = await _silent_job(rid)
+    if isinstance(job, str):
+        return job
+    row, tid, project_id, places = job
     # Each list and each line below reads this text, so no unready machine "Starts right away".
     places = [p._replace(starts_text=_silent_starts(p, project_id)) for p in places]
     at = await _silent_target(row, place.strip(), places, project_id)
@@ -1060,11 +1197,13 @@ async def restart_silent_agent(run_id: str, place: str = "") -> str:
     again = next((r for r in await _silent() if str(r.get("run_id")) == rid), None)
     if again is None or _silent_facts(again) != _silent_facts(row):
         return "The agent changed while the card was open, so nothing was started."
-    now = next((p for p in (await _places())[0] if p.id == at.id), None)
-    if now is None or (now.name, now.starts) != (at.name, at.starts):
-        return f"{data(at.name)} changed while the card was open, so nothing was started."
+    now = next((p for p in (await _places(task_id=tid))[0] if p.id == at.id), None)
+    if stop := _moved(at, now):
+        return stop
     try:
         await post(f"/projects/agent-runs/{rid}/restart-silent", {"connection_id": at.id})
+    except NotReady as exc:
+        return f"{REFUSED} {await _not_ready(exc, tid)} Nothing was started."
     except GatewayRefusal as exc:
         if getattr(exc, "status", None) not in (403, 404, 409, 422):
             raise
@@ -1093,10 +1232,14 @@ async def agent_places() -> str:
     if why:
         return why
     last = await _last_place()
-    out = [legend(), f"Machines where the member can start an agent: {len(places)}."]
-    for place in places:
+    left = [p for p in places if p.ready is False]
+    offered = [p for p in places if p.ready is not False]
+    out = [legend(), f"Machines where the member can start an agent: {len(offered)}."]
+    for place in offered:
         mark = " · used last" if place.holds(last) else ""
         out += [f"{_place_line(place)}{mark}", f"    place_id: {place.id}"]
+    if left:  # READY-1d
+        out += [f"Machines that are not ready: {len(left)}.", _place_list(left)]
     return "\n".join(out)
 
 
