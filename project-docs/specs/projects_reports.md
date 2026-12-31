@@ -864,8 +864,8 @@ ticks only the tile "Milestones". Decision, 2027-01-01: the tick stays, and one
 quiet line stands above the panels, in the builder and in the report on screen.
 "This project has no milestone yet, so the report shows the classic parts." The
 report does not save the classic parts. So a saved report shows the plan when
-the project gets its first milestone. The email, the download and the chat do
-not print the line.
+the project gets its first milestone. The line carries no action. The email, the
+download and the chat do not print the line. Fence: `milestoneReport.test.ts`.
 
 **Fences.** `test_projects_report_milestones.py` (each rule of the answer, the
 flag, the chat), `test_projects_report_milestones_r8.py` (two readers, two
