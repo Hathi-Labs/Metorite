@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { type DropIo, type DropPlan, RACE_DETAILS, dropIntoMilestone } from "./milestoneDrop";
+import { type DropIo, type DropPlan, type DropRow, RACE_DETAILS, dropIntoMilestone } from "./milestoneDrop";
 import { milestoneDropRefusal } from "./milestoneGroups";
 import { eligibleTasks } from "./planView";
 import { createVersionLedger } from "./taskUndo";
