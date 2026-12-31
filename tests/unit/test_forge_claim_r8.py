@@ -482,10 +482,13 @@ async def test_cancel_ends_a_free_start_and_never_one_that_an_agent_holds(f) -> 
             path = f"/projects/agent-runs/{run}"
             read = await call(f.alice, "GET", path)
             assert read.json()["run"]["may_end"] is True
+            assert read.json()["run"]["agent_has_it"] is False
             if claimed:
                 worker = _worker(f)
                 assert (await _claim(call, worker, task)).status_code == 200
-                assert "may_end" not in (await call(worker, "GET", path)).json()["run"]
+                assert not {"may_end", "agent_has_it"} & set((await call(worker, "GET", path)).json()["run"])
+                # Task 7383: the card says so, and it shows no Cancel.
+                assert (await call(f.alice, "GET", path)).json()["run"]["agent_has_it"] is True
                 held = _run(f, run)
                 assert held.status == "created" and held.session_key is not None
                 refused = await call(f.alice, "POST", f"{path}/release", cancel)
