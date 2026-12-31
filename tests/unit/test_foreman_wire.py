@@ -253,7 +253,7 @@ console.log(JSON.stringify([...got.keys()]));
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 def test_the_engine_of_an_update_is_the_bundle_of_the_installer() -> None:
-    """APP-4c-1 (§21.5 U16). ``/foreman/update/engine`` serves the file that the
+    """APP-4c-1 (§22.5 U16). ``/foreman/update/engine`` serves the file that the
     install command gets, and the program that already runs must read it."""
     foreman = _REPO / "apps/connectors/foreman"
     update = foreman / "src/selfupdate"

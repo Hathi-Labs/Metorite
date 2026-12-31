@@ -602,7 +602,7 @@ export async function watchCommand(values, rest, out, parts = {}) {
   if (values.off) { turnOff(); out({ on: false }, 'Watching is off. No new agent starts here. Jobs that run go on. Run: foreman stop --all'); return 0; }
   if (values.on) { turnOn(); out({ on: true }, 'Watching is on. Run: foreman watch'); return 0; }
   if (values.once) return await watch(values, out, null);
-  // The first act: a new version on trial says that it lives, and then what stopped it (§21.5 U23).
+  // The first act: a new version on trial says that it lives, and then what stopped it (§22.5 U23).
   const swap = (await import('./selfupdate/swap.mjs')).newSwap({ say: (t) => { const line = log(t); if (!values.json) console.log(line); }, ...parts });
   swap.begin();
   try { return await watch(values, out, swap); } catch (e) { swap.failed(e); throw e; }

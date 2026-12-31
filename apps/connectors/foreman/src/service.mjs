@@ -441,7 +441,7 @@ export function installService(o = {}) {
   const c = context(o);
   const s = systemOf(c);
   const base = o.base === undefined ? installedBase() : o.base;
-  // §21.5 U25. With no service, the trial waits for one, so an install must go on then.
+  // §22.5 U25. With no service, the trial waits for one, so an install must go on then.
   if (base && s.files().length && readState(base)?.phase === 'trial') throw new Error('Foreman checks its new version now, so it changed nothing. Wait 15 minutes, then run the command again.');
   refuse(c);
   c.path = pathOf(c);
@@ -517,7 +517,7 @@ export function serviceStatus(o = {}) {
 const askBeside = (cmd, args, o) => new Promise((done) => { execFile(cmd, args, o, (e, stdout) => done({ status: e ? 1 : 0, stdout })); });
 
 /**
- * Is this process the watcher of the service (§21.5 U12)? Only the service manager can say it, and a variable alone is
+ * Is this process the watcher of the service (§22.5 U12)? Only the service manager can say it, and a variable alone is
  * nothing. Null: it gave no answer, and a service is set up here. The caller then takes nothing and advises nothing.
  * @param {Parameters<typeof context>[0]} [o] @returns {Promise<boolean|null>}
  */

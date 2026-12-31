@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * What this machine knows of the updates of Foreman (APP-4c-1, metorite_forge.md §21.5, U12, U13, U15 and U18).
+ * What this machine knows of the updates of Foreman (APP-4c-1, metorite_forge.md §22.5, U12, U13, U15 and U18).
  *
  * It lives in `update/state.json` beside `app`, and never in a Foreman home. No function here has a default for the base
  * folder: the caller names it, so a test cannot reach the Foreman of a person.

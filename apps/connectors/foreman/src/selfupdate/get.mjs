@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * The look for a new Foreman, and its download to `app.new` (APP-4c-1, metorite_forge.md §21.5, U12 to U18).
+ * The look for a new Foreman, and its download to `app.new` (APP-4c-1, metorite_forge.md §22.5, U12 to U18).
  *
  * It swaps nothing: swap.mjs does. The key list ships empty, so a real run makes no request and writes no file. The rules are in
  * check.mjs, the state is in state.mjs, and the one network call is in metorite.mjs. Nothing here has a default for the

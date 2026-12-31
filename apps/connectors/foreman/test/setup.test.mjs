@@ -501,7 +501,7 @@ each('A6 uninstall removes the service, the entries, the tokens and the program,
   fs.mkdirSync(copy, { recursive: true });
   fs.writeFileSync(path.join(copy, 'mine.txt'), 'work');
   saveCopy(copy, { repo: root, task: 't', branch: 'b', ready: true });
-  for (const n of ['app.new/foreman.mjs', 'update/state.json', 'update/update.json']) { fs.mkdirSync(path.dirname(path.join(base, n)), { recursive: true }); fs.writeFileSync(path.join(base, n), 'x'); } // §21.5 U17
+  for (const n of ['app.new/foreman.mjs', 'update/state.json', 'update/update.json']) { fs.mkdirSync(path.dirname(path.join(base, n)), { recursive: true }); fs.writeFileSync(path.join(base, n), 'x'); } // §22.5 U17
   assert.ok(connectionInfo() && hasRunner() && m.known);
 
   let said = '';

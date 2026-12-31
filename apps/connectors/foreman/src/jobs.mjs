@@ -131,7 +131,7 @@ export function startJob(o) {
   const session = adapter.newSessionId ? crypto.randomUUID() : undefined;
   // The count and the new record are one step. Two starts at once cannot both pass the limit.
   const { id, job } = withLock(() => {
-    noMove(); // the swap of an update takes its own lock first, and then it looks for jobs under this one (§21.5 U19)
+    noMove(); // the swap of an update takes its own lock first, and then it looks for jobs under this one (§22.5 U19)
     checkLimit();
     const id = newJobId();
     fs.mkdirSync(jobDir(id), { mode: 0o700 });

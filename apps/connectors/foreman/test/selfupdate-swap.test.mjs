@@ -1,4 +1,4 @@
-// APP-4c-2 (task 7340, metorite_forge.md §21.5, U19 to U25): the swap of an installed Foreman, its guard and the return.
+// APP-4c-2 (task 7340, metorite_forge.md §22.5, U19 to U25): the swap of an installed Foreman, its guard and the return.
 // Each case has a scratch profile: a home of the person, a base folder with two whole programs, and a Foreman home. The
 // processes are real. The service manager is a fixture. A case ends only processes that it started, by their start time.
 import test, { after } from 'node:test';

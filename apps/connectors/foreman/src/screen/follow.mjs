@@ -21,7 +21,7 @@ import { versionIn } from '../selfupdate/guard.mjs';
 import { isOff, quitPaused, turnOff, turnOn } from '../watch.mjs';
 
 const PROGRAM = fileURLToPath(new URL('../..', import.meta.url));
-/** Another version is in the folder of this program. The app then starts that one (§21.5 U25). */
+/** Another version is in the folder of this program. The app then starts that one (§22.5 U25). */
 const replaced = () => { const v = versionIn(PROGRAM); return v !== null && v !== FOREMAN_VERSION; };
 
 /** The page asks more often while it is open. The tray needs less. */

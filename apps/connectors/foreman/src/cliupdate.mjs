@@ -199,7 +199,7 @@ export async function updateCli(id, { say = () => {} } = {}) {
   const release = takeLock();
   const runner = makeRunner();
   try {
-    if (updateMoves()) throw busy(); // read under our own lock, which the swap of Foreman looks for (§21.5 U19)
+    if (updateMoves()) throw busy(); // read under our own lock, which the swap of Foreman looks for (§22.5 U19)
     await endOrphan();
     const before = versionOf(await runner.run(program, ['--version'], checkMs()));
     if (!before) throw refuse('no_version', 'Foreman could not read the version of Claude Code, so it did not start an update. Run: claude --version');

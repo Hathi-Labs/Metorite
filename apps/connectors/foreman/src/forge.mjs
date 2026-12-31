@@ -242,7 +242,7 @@ const goodFolders = (list) => list.filter((x) => LABEL_OK(x.label) && uuid(x.pro
  * one organization never gets the jobs of another one. `reader` gives a reader for
  * the first token of this machine, because the runner token reads nothing. `mayUpdate`
  * is the consent for an update of one CLI (§20.6), and without it no update runs.
- * `answered` gets the word of each sync before an order of it (§21.5 U23): `good`, or a word of `trialWord`.
+ * `answered` gets the word of each sync before an order of it (§22.5 U23): `good`, or a word of `trialWord`.
  * @param {{machine:string,folders:Folder[],agents?:AgentRow[],instance?:string,syncer?:Foreman['syncer'],token?:()=>string,
  *   now?:()=>number,random?:()=>number,accounts?:Foreman['accounts'],accountsTimeoutMs?:number,sleep?:Foreman['sleep'],say?:(t:string)=>void,sys?:any,
  *   org?:string,readFolders?:()=>Folder[],readAgents?:()=>AgentRow[],reader?:()=>any,mayStart?:()=>boolean,signedIn?:()=>boolean,mayUpdate?:(agent:string)=>boolean,changed?:()=>boolean,answered?:(word:string)=>void}} o
@@ -472,7 +472,7 @@ export async function handleStart(f, order) {
     job = startJob({ agent: order.agent, folder: place.folder, job: prompt, name: `forge-${sid.slice(0, 8)}`, task: facts.taskId ?? undefined, mcp: mcpConfig(), politeMs: politeStopMs(), ...(title ? { background: true, title } : {}) });
     if (title) rememberRun(job.id, { run: /** @type {string} */ (facts.runId), task: /** @type {string} */ (facts.taskId), title, org: f.org, order: sid });
   } catch (e) {
-    if (/** @type {any} */ (e)?.code === 'updating') return hold('a new Foreman is being put in its place'); // §21.5 U19: no process started
+    if (/** @type {any} */ (e)?.code === 'updating') return hold('a new Foreman is being put in its place'); // §22.5 U19: no process started
     save({ ...entry, ...facts, state: 'ended', result: 'failed', endedAt: new Date(f.now()).toISOString() });
     f.say(`Start ${sid} did not start. ${String(e && /** @type {any} */ (e).message).split('\n')[0]}`);
     return 'failed';
@@ -549,7 +549,7 @@ export function handleUpdate(f, order) {
 }
 
 /**
- * An error in one word, for the proof of a new version (§21.5 U23). The code that throws says `trial` when the cause is
+ * An error in one word, for the proof of a new version (§22.5 U23). The code that throws says `trial` when the cause is
  * outside the version: `changed` for the sign-in, `token` for one that did not open, `held` for another loop.
  * @param {any} e
  */
@@ -575,7 +575,7 @@ const guard = (fn, other) => { try { return fn(); } catch { return other; } };
  * @param {Foreman} f
  * `acted` counts the start orders that started a job or failed to start one.
  * A refused or a dropped order does not count, so the wait stays normal.
- * `latest` is the word of the server on a new Foreman (§21.5 U9). Nothing here reads it, so a bad one costs no order.
+ * `latest` is the word of the server on a new Foreman (§22.5 U9). Nothing here reads it, so a bad one costs no order.
  * @returns {Promise<{waitMs:number,error?:string,acted:number,stopped:number,latest?:unknown}>}
  */
 export async function cycle(f) {
@@ -766,7 +766,7 @@ function takeLock(f) {
  * The loop. It ends only when `signal` aborts. Each wait is at least 2 seconds.
  * A second loop on the same machine ends at once (the lock).
  * `once` does one sync and ends, with one or two more when an order got a refusal. `onCycle` gets the result of each sync.
- * `before` runs between two syncs, and true ends the loop (§21.5 U19 and U21).
+ * `before` runs between two syncs, and true ends the loop (§22.5 U19 and U21).
  * @param {Foreman} f @param {{signal?:AbortSignal,once?:boolean,before?:()=>Promise<boolean>,onCycle?:(r:{waitMs:number,error?:string,latest?:unknown})=>void}} [o]
  */
 export async function runForeman(f, o = {}) {

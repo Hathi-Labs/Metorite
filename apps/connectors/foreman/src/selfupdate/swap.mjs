@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * The swap of an installed Foreman, and what a watcher does in a trial and after it (APP-4c-2, metorite_forge.md §21.5,
+ * The swap of an installed Foreman, and what a watcher does in a trial and after it (APP-4c-2, metorite_forge.md §22.5,
  * U19 to U25). `foreman watch` makes one of these, and it asks `before` between two syncs. guard.mjs watches the new
  * program from outside, and it alone goes back. A program that the install command did not make does nothing here.
  */

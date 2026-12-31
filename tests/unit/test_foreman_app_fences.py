@@ -1,4 +1,4 @@
-"""Fences of the Foreman app (metorite_forge.md §21.2 and §21.3, task 7337).
+"""Fences of the Foreman app (metorite_forge.md §22.2 and §22.3, task 7337).
 
 An agent with the right to run commands can reach the page of the Foreman. So the page must reach nothing of the app.
 """

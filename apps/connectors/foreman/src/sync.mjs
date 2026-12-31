@@ -43,13 +43,13 @@ export const mayUpdate = (agent, o) => !o.once && settings().cliUpdates && (!o.l
  * Read the inputs, and make the loop. It throws one sentence when an input is not there.
  * `limit` is what the person gave to `foreman watch`: it can only make the report smaller.
  * @param {{limit:{agent:string|null,folder:string|null},once:boolean,quiet:boolean,save:(state:string,waitS:number,refused:'revoked'|'later'|null)=>void,heard?:(latest:unknown)=>void,swap?:ReturnType<import('./selfupdate/swap.mjs').newSwap>|null}} o
- *   `heard` gets the `latest` of each good answer (§21.5 U12). It starts a look beside this loop, and it never throws.
- *   `swap` runs between two syncs, and in a trial nothing starts (§21.5 U19 to U21).
+ *   `heard` gets the `latest` of each good answer (§22.5 U12). It starts a look beside this loop, and it never throws.
+ *   `swap` runs between two syncs, and in a trial nothing starts (§22.5 U19 to U21).
  */
 export async function prepareSync(o) {
   const stamp = seatStamp(); // first: each later read is of these two files, or nothing is sent
   if (!connectionInfo()) throw outside(new Error(NOT_CONNECTED), 'changed');
-  /** A file that does not open is no fault of this version (§21.5 U23). @template T @param {() => T} fn @returns {T} */
+  /** A file that does not open is no fault of this version (§22.5 U23). @template T @param {() => T} fn @returns {T} */
   const opened = (fn) => { try { return fn(); } catch (e) { throw outside(e, 'token'); } };
   opened(loadRunner); // a file that does not open says so before any call
   const org = savedOrganization() ?? (await whoIs(createReader(opened(loadToken)))).organizationId;

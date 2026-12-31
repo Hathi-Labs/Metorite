@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * The guard of an update (APP-4c-2, metorite_forge.md §21.5, U22 to U24).
+ * The guard of an update (APP-4c-2, metorite_forge.md §22.5, U22 to U24).
  *
  * The old program copies this ONE file to `update/` and starts it there, before it swaps the folders. It watches the new
  * program from outside. When that one gives no proof, it puts the old program back. So it uses only modules of Node, it

@@ -91,7 +91,7 @@ function place(c, from) {
   fs.mkdirSync(c.base, { recursive: true, mode: 0o700 });
   drop(next);
   fs.cpSync(from, next, { recursive: true });
-  // An app that still runs can hold the folder of before, so that one gets a name of its own (§21.5 U20).
+  // An app that still runs can hold the folder of before, so that one gets a name of its own (§22.5 U20).
   if (fs.existsSync(c.app)) { try { drop(old); } catch { aside(old, c.base, 5000); } fs.renameSync(c.app, old); }
   try { fs.renameSync(next, c.app); } catch (e) { if (fs.existsSync(old)) fs.renameSync(old, c.app); throw e; }
   try { drop(old); } catch { /* a program still uses it: the watcher deletes it later */ }
@@ -226,7 +226,7 @@ export async function install({ from, ...o }) {
   personOnly(c, 'install');
   for (const name of ['claude', 'git']) if (!c.find(name)) throw new Error(`Foreman needs "${name}", and it is not on the PATH of this terminal, so nothing was installed. Install it, open a new terminal, then run the command again.`);
   const before = fs.existsSync(c.app) || fs.existsSync(`${c.app}.old`);
-  // From here to the end of the old service, no update moves a folder, and no job starts (§21.5 U25).
+  // From here to the end of the old service, no update moves a folder, and no job starts (§22.5 U25).
   const release = await takeFolders(c.base, 'installed nothing', c.lockMs);
   try { return await installHere(c, from, before, release); } finally { release(); }
 }

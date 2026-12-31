@@ -2378,7 +2378,7 @@ class Settings(FlagRegistry):
     link_download_macos_on: bool = False
     connector_dist_dir: str = ""
 
-    # APP-4b (metorite_forge.md §21.5, U7 to U11): the update files of the
+    # APP-4b (metorite_forge.md §22.5, U7 to U11): the update files of the
     # Foreman. `foreman_update_on` is ONE plain on/off flag, default OFF. While
     # it is off, the four public routes of the agent edge (`/foreman/update*`)
     # answer 404, and the answer of a sync holds no `latest`.

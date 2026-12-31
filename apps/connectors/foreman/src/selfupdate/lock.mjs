@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * `update/lock`: one process at a time moves the folders of an installed Foreman (APP-4c-2, metorite_forge.md §21.5, U19).
+ * `update/lock`: one process at a time moves the folders of an installed Foreman (APP-4c-2, metorite_forge.md §22.5, U19).
  *
  * The swap, the guard, the download, the installer and `foreman uninstall` take it. The start of a job reads it inside
  * the store lock. A program that the install command did not make has no such lock.
