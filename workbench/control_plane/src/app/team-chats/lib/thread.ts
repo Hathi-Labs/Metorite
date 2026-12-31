@@ -60,6 +60,21 @@ function voiceLine(state: string | null | undefined): string {
   return state && Object.hasOwn(VOICE_LINES, state) ? VOICE_LINES[state] : "Voice note, not brought in";
 }
 
+/**
+ * True when the first line is the one of a phone, and no word of a person.
+ * An export writes `IMG-1.jpg (file attached)` on Android and
+ * `<attached: IMG-1.jpg>` on an iPhone. The live number sends the caption
+ * alone, and some phones send the name again as the caption.
+ */
+function phoneLine(first: string, mediaName: string | null): boolean {
+  const name = mediaName?.trim().toLowerCase();
+  if (!name) return false;
+  const line = first.trim().toLowerCase();
+  if (line === name) return true;
+  const named = /^<attached:(.*)>$/.exec(line)?.[1] ?? line.replace(/ \(file attached\)$/, "");
+  return named.trim() === name;
+}
+
 export function messageView(m: ChatMessage): MessageView {
   if (m.kind === "deleted") return { quiet: "Deleted", icon: null, text: "" };
   if (m.kind === "voice") {
@@ -70,10 +85,8 @@ export function messageView(m: ChatMessage): MessageView {
   const [first, ...rest] = m.body.split("\n");
   const line = first.trim().toLowerCase();
   if (m.file) {
-    // The live number sends the caption alone, and no line of the phone. Some
-    // phones send the name again as the caption, and only that line goes.
-    const again = line !== "" && line === m.media_name?.trim().toLowerCase();
-    return { quiet: null, icon: null, text: (again ? rest.join("\n") : m.body).trim() };
+    const text = phoneLine(first, m.media_name) ? rest.join("\n") : m.body;
+    return { quiet: null, icon: null, text: text.trim() };
   }
   const placeholder = Object.hasOwn(PLACEHOLDERS, line) ? PLACEHOLDERS[line] : null;
   // The phone writes the name of the file on the first line. The rest is a caption.

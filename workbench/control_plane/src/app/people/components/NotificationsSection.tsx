@@ -43,8 +43,12 @@ import {
 // browser subscription, so one failed read never ends another account's pushes.
 import { otherAccountsStay } from "@/lib/accountSwitch";
 import { productName } from "@/lib/brand";
+import { useRevealOnHash } from "@/lib/revealOnHash";
 
 export type Note = { ok: boolean; message: string; copy?: string } | null;
+
+/** The anchor of the section. The Get started card links to it (task 7135). */
+export const NOTIFICATIONS_ANCHOR = "notifications-on-this-device";
 
 /** The title the gateway sends when the member hides details (`HIDDEN_TITLE` in `reach/push_message.py`). */
 const HIDDEN_PUSH_TITLE = `${productName()}: a reminder`;
@@ -81,6 +85,8 @@ export function NotificationsSection() {
       else setHideDetails(prefs[HIDE_KEY] === true);
     });
   }, [reload]);
+  // The section draws after its read, so the browser cannot find the anchor itself.
+  useRevealOnHash(NOTIFICATIONS_ANCHOR, view.kind !== "hidden" && view.kind !== "loading");
 
   // The tap saves at once. The box shows what the server stored, and a failed
   // save leaves the old value with a named error under the box.
@@ -171,7 +177,12 @@ export function NotificationsPanel({
   if (view.kind === "hidden" || view.kind === "loading") return null;
 
   return (
-    <section className="rounded-xl border border-border p-3" aria-labelledby="notifications-heading">
+    <section
+      id={NOTIFICATIONS_ANCHOR}
+      tabIndex={-1}
+      className="scroll-mt-4 rounded-xl border border-border p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      aria-labelledby="notifications-heading"
+    >
       <div id="notifications-heading" className="flex items-center gap-2 text-xs font-medium text-foreground">
         <Icon name="BellRing" className="h-4 w-4" />
         Notifications on this device

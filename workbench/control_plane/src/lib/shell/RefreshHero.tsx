@@ -2,8 +2,9 @@
 
 /**
  * The head of the refreshed My Day (AROH-8 stage 8b, Metorite task 4947).
- * `MyDayPage` draws it only when `NEXT_PUBLIC_DESIGN_REFRESH=1`. With the
- * flag off, the page keeps its `PageHeader` and summary line.
+ * `MyDayPage` draws it only when `MY_DAY_REFRESH` is true (`designRefresh.ts`,
+ * task 7137). With the flags off, the page keeps its `PageHeader` and summary
+ * line.
  *
  * One rounded band holds the greeting and the date on the card surface, and
  * a calm brand picture on the right that fades into the card (`homePictures`). The picture is
