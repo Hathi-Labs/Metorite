@@ -555,6 +555,30 @@ def test_r8_each_fact_of_the_card_moves_the_hash(rworld, name: str) -> None:
     assert first and first == same and moved != first
 
 
+def test_r8_the_hash_holds_each_part_that_the_docstring_names(rworld, monkeypatch) -> None:
+    """One fact often moves two parts, so the moves above cannot tell a part that is gone.
+    This test names each part, with the value of the answer."""
+    w, real, seen = rworld, role_check._hash, []
+
+    def spy(shown: Any) -> str:
+        seen.append(json.loads(json.dumps(shown)))
+        return real(shown)
+
+    monkeypatch.setattr(role_check, "_hash", spy)
+
+    async def go() -> Any:
+        await aud._install(w, SALES)
+        _admin(w, "UPDATE package_install SET role_map = CAST(:m AS jsonb) WHERE app_id = "
+                  "CAST(:p AS uuid)", m=json.dumps({"ghost": [CAT]}))
+        return await _card(w, ANA, SALES, role="lead", scope=SALES)
+
+    got = _run(w, go)
+    assert got["reveals"] and got["dropped"] and got["scope_name"] == "Sales"
+    assert seen == [{**{k: got[k] for k in (
+        "package_id", "act", "role", "scope", "scope_name", "version", "paused", "map_hash", "dropped",
+        "app_name", "reveals", "people", "core", "changed")}, "can": got["can"]["lead"]}]
+
+
 def test_r8_the_act_the_role_the_scope_and_the_order(rworld) -> None:
     """Each check has a hash of its own. The order of the entries is no part of it, and
     neither is a fact of a person whom the card does not name."""
