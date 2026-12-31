@@ -1,12 +1,15 @@
 // The model table: a vendor over its own models.
 
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AiCatalog, CatalogModel, ProviderAccount, Tier, VendorHealth } from "./contract";
 import { EMPTY_CATALOG } from "./contract";
 import { alertsIn, balanceText, dayText, filterVendors, istWhen, priceAge, vendorFacts, vendorRows } from "./modelTable";
 
 const NOW = new Date("2026-12-28T06:00:00Z");
+// A date of another year shows its year, so this file sets its own clock.
+beforeEach(() => void vi.useFakeTimers({ now: NOW, toFake: ["Date"] }));
+afterEach(() => void vi.useRealTimers());
 const model = (id: string, over: Partial<CatalogModel> = {}): CatalogModel =>
   ({
     id, label: id, provider: id.split("/")[0], kinds: ["chat"], declared: true, description: "",
