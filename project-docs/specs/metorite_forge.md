@@ -234,6 +234,7 @@ The id of an order is not a secret. Another session of the same member could sen
 3. The next sync carries `stop`. The Foreman asks the process to end.
 4. After 20 seconds, the Foreman ends the whole process tree.
 5. The Foreman reports `ended`, with the result `stopped`.
+6. Metorite moves a run that still reads `stopping` to `stopped` (task 7430). Each result does this, but not `lost`, because a lost job can come back.
 
 If the machine is silent, the card reads "Stop waits for VJ PC". The stop applies at the next sync.
 

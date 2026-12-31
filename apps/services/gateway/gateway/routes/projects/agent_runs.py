@@ -880,6 +880,9 @@ _MOVES: dict[str, dict[str, str]] = {
         "created": "completed", "in_progress": "completed", "awaiting": "completed",
         "stopping": "completed",
     },
+    # Task 7430 (`metorite_forge.md` §4.7). A person pressed Stop, and the
+    # Foreman reported that the job ended. Only `close_stopped_run` passes it.
+    "job_ended": {"stopping": "stopped"},
     # H-409 fix round 1 (task 748). The inverse of a task-side `task_close`:
     # the task was put back (an Undo, a move out of a closing lane, an
     # unarchive) inside the undo window, so the run goes back to the open
@@ -8336,6 +8339,25 @@ async def close_archived_run(db: Any, run: Any) -> None:
     await _move_run(db, run, new_status, ts=await _clock(db), user=None, via=None)
     await _system_activity(db, run, actor_email=run.member_email, via=None,
                            body=ARCHIVE_CLOSED_BODY, server_close="archive")
+
+
+#: Task 7430. The system line of a run that the end of its job closed.
+JOB_STOPPED_BODY = "The agent stopped."
+
+
+async def close_stopped_run(db: Any, run_id: str) -> bool:
+    """Task 7430 (``metorite_forge.md`` §4.7). The job of a ``stopping`` run
+    ended, so no agent is left to finish it: the run moves to ``stopped``.
+    Any other status stays, and the result is then False. The caller holds
+    the lock of the run. The server closes it, so no agent stamp moves."""
+    run = await _load_run(db, run_id)
+    if run.status != "stopping":
+        return False
+    await _move_run(db, run, transition(run.status, "job_ended"),
+                    ts=await _clock(db), user=None, via=None)
+    await _system_activity(db, run, actor_email=run.member_email, via=None,
+                           body=JOB_STOPPED_BODY)
+    return True
 
 
 #: SW-10a. An open run of the OLD archive shape: the newest prompt of the run

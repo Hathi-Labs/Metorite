@@ -1397,6 +1397,9 @@ async def _apply_job(
         if ended is not None:
             # The flag and every other vet: `start_answer_run`.
             await _answer_after_end(db, str(ended.run_id))
+            # Task 7430. A `lost` job can come back, so its run stays.
+            if job["result"] != RESULT_LOST:
+                await agent_runs.close_stopped_run(db, str(ended.run_id))
         return False
     if job["state"] == "refused":
         await db.execute(text(_JOB_REFUSED_SQL), {
