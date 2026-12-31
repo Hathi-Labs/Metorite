@@ -19,6 +19,8 @@ NON-privileged role on a promoted catalog of its own, so FORCE RLS binds.
    owner opens nothing either.
 5. A revoked connection, and a connection that lost ``studio:write``, save
    nothing.
+6. A stored file in a folder that the zip command leaves out stops the push. Each
+   of the three next steps of the refusal then works.
 
 The gate is ``TENANT_LADDER_DATABASE_URL``. A skip is not a pass. Run::
 
@@ -32,6 +34,7 @@ The gate is ``TENANT_LADDER_DATABASE_URL``. A skip is not a pass. Run::
 * R2. The gateway: drop the compare of ``base`` in ``save_draft_tree`` of
   ``packages_store.py`` and in ``routes/studio/packages.py``.
   ``test_r8_a_stale_base_saves_nothing``.
+* R4. ``T`` ``studio_zip_sent``: drop ``_zip_loses``. ``test_r8_a_stored_file_*``.
 * R3. ``studio_app_upload._serve``: make the caller from the record alone, with
   no read of the connection. This file stays green, because branch 0 refuses a
   revoked connection and a lost scope too. That is the point: the gateway is the
@@ -399,3 +402,51 @@ async def test_r8_a_wrong_sha256_makes_no_app(live):
     r = await _send(live, link, data)
     assert (r.status_code, r.json()) == (400, {"error": studio_app_upload.TEXT_ZIP_SHA256})
     assert _apps(live) == before
+
+
+# ── 6. A stored file that the zip command leaves out ────────────────────────
+
+
+@pytest.mark.parametrize("step", ["delete", "move", "zip"])
+async def test_r8_a_stored_file_in_a_kit_folder_is_never_lost_in_silence(live, step):
+    """The draft holds ``types/visit.ts`` and ``mock/data.ts``. A push of a zip
+    without them saves nothing, a check names it, and each step works."""
+    mid = _id()
+    kit = {"types/visit.ts": "export type A = 1\n", "mock/data.ts": "export const a = 1\n"}
+    first = await _new(live, {**_files(mid), **kit, "lib/old.ts": "export const b = 1\n"})
+    pid, sha = first["package_id"], first["tree_sha"]
+    before = _revisions(live, pid)
+    new = _files(mid, words="two")
+
+    async def push(base: str, files: dict[str, str]) -> httpx.Response:
+        return await _run(live, "write", "studio_push", {
+            "package_id": pid, "base": base, "replace": True, "idempotency_key": _key()}, files)
+
+    checked = await _run(live, "write", "studio_check", {"package_id": pid, "replace": True}, new)
+    assert checked.json()["ok"] is False, checked.text
+    assert checked.json()["problems"][0]["code"] == tools.ZIP_LOSES_FILE
+    refused = await push(sha, new)
+    assert refused.status_code == 400, refused.text
+    assert "mock/data.ts, types/visit.ts" in refused.json()["error"]
+    assert _revisions(live, pid) == before
+    held = (await _pulled(live, pid))["files"]
+    assert kit.keys() <= held.keys() and "lib/old.ts" in held
+
+    if step == "zip":
+        done = await push(sha, {**new, **kit})
+        left = set(kit)
+    else:
+        files: dict[str, str | None] = dict.fromkeys(kit)
+        moved = {f"lib/{path.replace('/', '-')}": text for path, text in kit.items()}
+        if step == "move":
+            files.update(moved)
+        out = await tw._mcp(live, "write", "studio_push", {
+            "package_id": pid, "base": sha, "files": files, "idempotency_key": _key()})
+        assert out["isError"] is False, out
+        done = await push(out["structuredContent"]["tree_sha"],
+                          {**new, **(moved if step == "move" else {})})
+        left = set(moved) if step == "move" else set()
+    assert done.status_code == 200, done.text
+    held = (await _pulled(live, pid))["files"]
+    # A file that the command takes and the zip does not hold goes, as before.
+    assert {p for p in held if p.endswith(".ts")} == left
