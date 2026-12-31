@@ -910,11 +910,17 @@ async def after_member_prompt(db: Any, run: Any, user: UserContext, *,
         _log.info("forge.answer_order_skipped", run_id=rid, reason="open_order")
 
 
-#: Task 7432. The newest order of the run is over, and no agent acted on the
-#: run after it. An act after it is of another session, which can still finish.
+#: Task 7432. No agent is left to read a Stop, by the newest order of the run:
+#:
+#: * The order is over, and no agent acted on the run after it. An act after it
+#:   is of another session, which can still finish the run.
+#: * No Foreman ever took the order, and no session ever held or worked on the
+#:   run. After the Stop, no Foreman takes it (:data:`_TAKEABLE_SQL`).
 _JOB_OVER_SQL = (
-    "SELECT s.state IN ('ended', 'refused')"
-    "   AND (r.last_agent_activity_at IS NULL OR r.last_agent_activity_at <= s.ended_at)"
+    "SELECT (s.state IN ('ended', 'refused')"
+    "   AND (r.last_agent_activity_at IS NULL OR r.last_agent_activity_at <= s.ended_at))"
+    "  OR (s.state IN ('waiting', 'cancelled') AND s.taken_by_instance IS NULL"
+    "   AND r.last_agent_activity_at IS NULL AND r.session_key IS NULL)"
     "  FROM pm_agent_run_starts s JOIN pm_agent_runs r ON r.id = s.run_id"
     " WHERE s.run_id = CAST(:rid AS uuid)"
     " ORDER BY s.made_at DESC, s.id LIMIT 1"
@@ -923,7 +929,7 @@ _JOB_OVER_SQL = (
 
 async def after_stop(db: Any, run: Any) -> None:
     """Task 7432 (§4.7). A person pressed Stop on the LOCKED *run*, in this
-    transaction. When its job is over (:data:`_JOB_OVER_SQL`), no report
+    transaction. When no agent is left (:data:`_JOB_OVER_SQL`), no report
     follows, so the run closes here. It reads no flag, as the ``ended`` report
     reads none. A run with no order, or with a live one, stays ``stopping``."""
     rid = str(run.id)

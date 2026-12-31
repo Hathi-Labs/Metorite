@@ -107,7 +107,8 @@ The repair round (each turned red first):
 * R1. ``S`` :data:`ANSWER_RUN_STATUSES` takes ``stopping`` again.
   ``test_a_stop_of_the_person_is_never_lost``.
 * Task 7432. ``S`` :data:`_JOB_OVER_SQL` drops a state, the act of an agent
-  or the order of the rows: ``test_a_stop_after_the_end_of_the_job_closes_the_run``,
+  or the order of the rows, or an arm of the order that nobody took:
+  ``test_a_stop_before_any_machine_took_the_order``, ``test_a_stop_after_the_end_of_the_job_closes_the_run``,
   ``test_a_stop_leaves_the_run_of_another_live_session`` and
   ``test_a_stop_reads_the_newest_order``. ``S`` the ``refused`` branch drops
   the close: ``test_a_refused_report_closes_a_stopping_run``.
@@ -896,6 +897,35 @@ class TestTheRepairRound:
         assert len(_runs_of(f, run)) == 1
         assert len([a for a in _acts(f, run, "response") if a.content.get("system")]) == (
             1 if end == "stopped" else 0)
+
+    @pytest.mark.parametrize(("state", "held", "end"), [
+        ("waiting", False, "stopped"), ("cancelled", False, "stopped"),
+        ("taken", False, "stopping"), ("put_back", False, "stopping"),
+        ("waiting", True, "stopping")],
+        ids=["waiting", "cancelled", "taken", "put_back", "a_session_holds_it"])
+    async def test_a_stop_before_any_machine_took_the_order(self, f, state, held, end) -> None:
+        """Task 7432. The machine is off, so no Foreman reports. A put-back order had
+        a Foreman, which may have started a process. A session with a key claimed
+        the run, also when it did not act yet."""
+        task = _task(f)
+        async with _session(f.p) as call:
+            got = await call(f.alice, "POST", f"/projects/tasks/{task}/agent-runs",
+                             {"connection_id": f.seat, "body": "Fix it.", "agent": "claude"})
+            run, order = got.json()["run"]["id"], got.json()["start"]["id"]
+            if state != "waiting":
+                _order_set(f, order, {
+                    "cancelled": CANCELLED, "taken": TAKEN,
+                    "put_back": "taken_by_instance = '0123456789abcdef'"}[state])
+            if held:
+                with f.p.admin_engine.begin() as c:
+                    c.execute(text("UPDATE pm_agent_runs SET session_key = repeat('k', 22)"
+                                   " WHERE id = CAST(:r AS uuid)"), {"r": run})
+            assert await self._stop(call, f, run) == end
+            again = await call(f.alice, "POST", f"/projects/tasks/{task}/agent-runs",
+                               {"connection_id": f.seat, "body": "Again.", "agent": "claude"})
+        # The task is free at once only when the run closed.
+        assert (again.status_code == 201 and again.json()["run"]["id"] != run) is (
+            end == "stopped"), again.text
 
     async def test_a_stop_reads_the_newest_order(self, f) -> None:
         """Task 7432. An old order ended, and a newer one runs."""
