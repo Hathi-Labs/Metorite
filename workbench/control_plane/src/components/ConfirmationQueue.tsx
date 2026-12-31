@@ -32,6 +32,7 @@ import {
   NO_TICKS,
   earlierOf,
   asNewMailEdits,
+  asPlanEdits,
   asTaskEdits,
   rowTicksReducer,
   rowsView,
@@ -43,6 +44,7 @@ import { cardKind, KIND_ICON, restoredFirst, tabLabel } from "@/lib/cardTabs";
 import { unfenced } from "@/lib/fencedText";
 import type { CardDraft } from "@/lib/redraftCard";
 import { DELETE_EARLIER_ANSWER, isNewMail, type EarlierDraft, type NewMailEdits, type ReplyApproval } from "@/lib/replyCard";
+import type { PlanEdits } from "@/lib/planEditCard";
 import type { TaskCardEdits, TaskEditApproval } from "@/lib/taskEditCard";
 
 /** A plain answer, an Approve that names the ticked rows of a card with
@@ -208,6 +210,15 @@ export default function ConfirmationQueue({ cards, errors, onAnswer, initialInde
             edit: card.edit,
             savedTaskEdits: asTaskEdits(savedEdits?.(card.key)),
             onTaskEdits: (value: TaskCardEdits) => onEdits?.(card.key, value),
+            onEditAnswer: (answer: "APPROVE" | TaskEditApproval) => onAnswer(card, answer),
+          }
+        : {})}
+      // WS-39 EM-5: a plan card with its form. Create all sends the plan as the member left it.
+      {...(card.planEdit
+        ? {
+            planEdit: card.planEdit,
+            savedPlanEdits: asPlanEdits(savedEdits?.(card.key)),
+            onPlanEdits: (value: PlanEdits) => onEdits?.(card.key, value),
             onEditAnswer: (answer: "APPROVE" | TaskEditApproval) => onAnswer(card, answer),
           }
         : {})}

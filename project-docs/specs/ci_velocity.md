@@ -1832,6 +1832,13 @@ stayed green and `main` went red. A change at a path of `CHAT_TEXT_PATHS` now al
 `CHAT_TEXT_GOLDENS` (about 16 seconds). **Fence:**
 `test_a_change_to_the_chat_text_runs_its_goldens` in `tests/unit/test_affected_tests_real_tree.py`.
 
+**A test that lists its own data (built 2026-12-30, task 7314).** A scan test lists
+source files, so each Python change runs it. A test that lists a temporary folder
+calls `names()`, `below()` or `files_below()` of `tests/unit/_data_folder.py`, and
+then it is no scan test. The helper refuses a folder of the repository. A test that
+lists data files uses a literal pattern, for example `glob("*.sql")`. Fences:
+`test_the_data_folder_helper_*` and the count limit in `tests/unit/test_affected_tests.py`.
+
 **The scan map (CIV-33f, built 2026-12-25, task 6838).** A scan test lists source
 files, and no rule on its text can say which ones. So each Python change ran all 551 scan tests.
 `scripts/scan_map.py` now runs each scan test alone and records each folder that it

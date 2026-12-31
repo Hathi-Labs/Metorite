@@ -27,6 +27,7 @@ import { exportNote } from "../lib/githubRepo";
 import {
   DEFAULT_GROUP_BY,
   GROUP_OPTIONS,
+  drawnAxis,
   type GroupBy,
   type SubtaskMode,
   describeDivergence,
@@ -60,6 +61,7 @@ export type ViewSheetProps = Pick<
   | "spansProjects"
   | "groupBy"
   | "onGroupBy"
+  | "milestonesOn"
   | "lanes"
   | "onSubGroupBy"
   | "subtasks"
@@ -115,6 +117,7 @@ export function ViewSheetBody({
   spansProjects,
   groupBy,
   onGroupBy,
+  milestonesOn = false,
   lanes,
   onSubGroupBy,
   subtasks,
@@ -137,13 +140,19 @@ export function ViewSheetBody({
   tabs = true,
 }: ViewSheetProps) {
   const subGroupBy = lanes.subGroupBy;
+  // WS-39 EM-7: with the flag off a stored milestone axis draws as the default.
+  // The stored value stays, so a saved view does not read as changed.
+  const shownAxis = drawnAxis(groupBy, milestonesOn);
+  const shownSub = drawnAxis(subGroupBy, milestonesOn, "none");
   const [naming, setNaming] = useState(false);
   const [viewName, setViewName] = useState("");
   const [pickingFields, setPickingFields] = useState(false);
 
   const axisOffered = (option: GroupBy, current: GroupBy): boolean =>
     (option !== "project" || spansProjects || current === "project") &&
-    (option !== "agent" || Boolean(onWaitingOnMe) || current === "agent");
+    (option !== "agent" || Boolean(onWaitingOnMe) || current === "agent") &&
+    // WS-39 EM-7: only where the plan view is on. My tasks passes nothing.
+    (option !== "milestone" || milestonesOn);
 
   const activeView = views.find((view) => view.id === activeViewId) ?? null;
   const drift = activeView
@@ -184,11 +193,11 @@ export function ViewSheetBody({
         <SelectButton
           label="Group by"
           widthClass="w-full"
-          className={groupBy === DEFAULT_GROUP_BY ? AT_DEFAULT : OFF_DEFAULT}
-          value={groupBy}
+          className={shownAxis === DEFAULT_GROUP_BY ? AT_DEFAULT : OFF_DEFAULT}
+          value={shownAxis}
           defaultValue={DEFAULT_GROUP_BY}
           onChange={(next) => onGroupBy(next as GroupBy)}
-          options={GROUP_OPTIONS.filter((option) => axisOffered(option, groupBy)).map(
+          options={GROUP_OPTIONS.filter((option) => axisOffered(option, shownAxis)).map(
             (option) => ({ value: option, label: GROUP_OPTION_LABELS[option] })
           )}
         />
@@ -199,14 +208,14 @@ export function ViewSheetBody({
           label="Sub-group by (swimlanes)"
           widthClass="w-full"
           className={
-            (subGroupBy === groupBy ? "none" : subGroupBy) === "none" ? AT_DEFAULT : OFF_DEFAULT
+            (shownSub === shownAxis ? "none" : shownSub) === "none" ? AT_DEFAULT : OFF_DEFAULT
           }
-          value={subGroupBy === groupBy ? "none" : subGroupBy}
+          value={shownSub === shownAxis ? "none" : shownSub}
           defaultValue="none"
           onChange={(next) => onSubGroupBy(next as GroupBy)}
           options={GROUP_OPTIONS.filter(
             (option) =>
-              (option === "none" || option !== groupBy) && axisOffered(option, subGroupBy)
+              (option === "none" || option !== shownAxis) && axisOffered(option, shownSub)
           ).map((option) => ({ value: option, label: LANE_OPTION_LABELS[option] }))}
         />
       ) : null}

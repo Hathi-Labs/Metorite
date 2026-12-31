@@ -498,12 +498,12 @@ export function stateWords(state: AppRequestState): string {
   return Object.hasOwn(STATE_WORDS, state) ? STATE_WORDS[state] : String(state);
 }
 
-const EXPIRY = new Intl.DateTimeFormat(undefined, {
+const EXPIRY: Intl.DateTimeFormatOptions = {
   day: "numeric",
   month: "short",
   hour: "2-digit",
   minute: "2-digit",
-});
+};
 
 /** True when the request is past its expiry at *now*. A stamp that does not
  *  parse reads as expired, so the card never offers Approve for it. */
@@ -512,10 +512,10 @@ export function isExpired(expiresAt: string | null | undefined, now: number): bo
   return Number.isNaN(at) || at <= now;
 }
 
-/** "Expires 5 Nov, 14:30" in the member's own zone, or "Expired". */
-export function expiryText(expiresAt: string | null | undefined, now: number): string {
+/** "Expires 5 Nov, 14:30" in `zone`, or "Expired". Default: the zone of the browser. */
+export function expiryText(expiresAt: string | null | undefined, now: number, zone?: string): string {
   if (isExpired(expiresAt, now)) return "Expired";
-  return `Expires ${EXPIRY.format(new Date(Date.parse(expiresAt as string)))}`;
+  return `Expires ${new Intl.DateTimeFormat(undefined, { ...EXPIRY, timeZone: zone }).format(new Date(Date.parse(expiresAt as string)))}`;
 }
 
 /** The member may approve or decline: the request waits and is live. */

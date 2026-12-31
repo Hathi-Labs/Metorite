@@ -54,6 +54,7 @@ from tests.unit import _r8_lists as r8_lists
 pytest.importorskip("sqlalchemy")
 
 from acb_common import studio_manifest
+from acb_skills import studio_checks, studio_child
 from gateway.studio import packages_store as store
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -217,7 +218,10 @@ def test_the_size_cap_is_the_number_of_a2_and_of_the_check() -> None:
             in _SIZE_MIGRATION.read_text(encoding="utf-8"))
 
 
-def test_a_manifest_of_exactly_the_limit_passes_and_one_byte_more_is_refused() -> None:
+def test_a_manifest_of_exactly_the_limit_passes_and_one_byte_more_is_refused(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # The size is of the check here. ``test_studio_child.py`` holds the child (STU-ISO-1).
+    monkeypatch.setattr(studio_child, "CHILD_AT", 1 << 40)
     at = manifest_of_size(store.MAX_MANIFEST_BYTES)
     assert len(store.check_manifest(at).encode("utf-8")) == store.MAX_MANIFEST_BYTES
     over = manifest_of_size(store.MAX_MANIFEST_BYTES + 1)
@@ -803,7 +807,7 @@ def test_publish_and_rollback_run_check_manifest_on_the_stored_manifest(
         seen.append(str(doc.get("name") if isinstance(doc, dict) else doc))
         return real(doc, **kw)
 
-    monkeypatch.setattr(store, "check_manifest", spy)
+    monkeypatch.setattr(studio_checks, "check_manifest", spy)
     doc = _manifest(name="Stored")
     _run(store.publish_version(
         _FakeDb(_pkg_row(doc), _NO_DRAFT, _ver_row(doc)), "ana@x.test", str(uuid.uuid4()), "",
@@ -909,7 +913,9 @@ def test_publish_writes_the_files() -> None:
     ["main.py"], "main.py", {"": "x"}, {"main.py": 5}, {"main.py": {"a": 1}}, {5: "x"},
     {"main.py": "a\x00b"}, {"ma\x00in.py": "x"}, {"main.py": "ok " + chr(0xD800)},
     {"main.py": "x" * store.MAX_FILES_BYTES}])
-def test_bad_files_are_refused_before_the_db(files: Any) -> None:
+def test_bad_files_are_refused_before_the_db(files: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The size is of the check here. ``test_studio_child.py`` holds the child (STU-ISO-1).
+    monkeypatch.setattr(studio_child, "CHILD_AT", 1 << 40)
     db = _FakeDb()
     with pytest.raises(store.PackageStoreError) as exc:
         _run(store.publish_version(

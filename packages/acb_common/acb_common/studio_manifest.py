@@ -1313,7 +1313,8 @@ def _fixed_union_error(loc: list[Any], out: list[ManifestError]) -> bool:
     if len(loc) < 6 or loc[0] != "views" or loc[2] != "row_actions" or loc[4] != "fixed":
         return False
     path = _path(loc[:6])
-    if not any(e.path == path for e in out):
+    # The branches of one value come one after the other, so the last error tells.
+    if not out or out[-1].path != path:
         out.append(_err(path, _FIXED_TYPE_MESSAGE))
     return True
 
@@ -1341,15 +1342,22 @@ def _type_message(loc: list[Any], val: Any) -> tuple[str, int]:
     )
 
 
+#: STU-ISO-1. The most shape errors that one check gives. A list of 32,000 empty fields
+#: gives two errors for each field, and no person reads so many.
+MAX_SHAPE_ERRORS = 2_000
+
+
 def _structure_errors(exc: ValidationError, skip: set[str]) -> list[ManifestError]:
+    """The refusals of the shape. The filters below drop the noise of a union, so the cap
+    counts what is left. A cut before them could leave no refusal of a bad manifest."""
     out: list[ManifestError] = []
     for e in exc.errors():
+        if len(out) >= MAX_SHAPE_ERRORS:
+            break
         # STU-I9a: an item of `connections` is a union. The tag of a branch is
         # not part of the path, and the text branch adds no second error.
         loc = [x for x in e["loc"] if x != "ConnectionNeed"]
-        if _connection_union_error(loc, e["type"], out):
-            continue
-        if _fixed_union_error(loc, out):
+        if _connection_union_error(loc, e["type"], out) or _fixed_union_error(loc, out):
             continue
         path = _path(loc)
         last = loc[-1] if loc else ""
@@ -2919,6 +2927,11 @@ def _canonical(value: Any) -> Any:
     return value
 
 
+def _sorted_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                      default=repr)
+
+
 def manifest_hash(manifest: Any) -> str:
     """The SHA-256 of the canonical JSON of *manifest*: sorted keys, no space,
     each zero float as ``0.0``, UTF-8. Pure, and it never raises (STU-G1c).
@@ -2946,8 +2959,9 @@ def manifest_hash(manifest: Any) -> str:
     (``packages_store._same_pictures``)."""
     if isinstance(manifest, dict) and ("logo" in manifest or "assets" in manifest):
         manifest = {k: v for k, v in manifest.items() if k not in ("logo", "assets")}
-    text = json.dumps(_canonical(manifest), sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False, default=repr)
+    text = _sorted_json(manifest)
+    if "-0.0" in text:  # only then can a zero have a sign, and the walk is slow (STU-ISO-1)
+        text = _sorted_json(_canonical(manifest))
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 

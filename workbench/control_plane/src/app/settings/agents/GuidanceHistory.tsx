@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * The History list of one guidance scope, and one version opened read-only
+ * The History list of the rules of one place, and one version opened read-only
  * (WS-MCP SW-31b).
  *
  * History is append only. "Use this text" copies an old version into the
@@ -22,18 +22,15 @@ export interface GuidanceHistoryProps {
 
 export function GuidanceHistory({ rows, openId, onOpen, onUse }: GuidanceHistoryProps) {
   const open = rows.find((r) => r.id === openId) ?? null;
+  // Nothing was ever saved: draw no History at all (task 7329).
+  if (rows.length === 0) return null;
   return (
     <section aria-labelledby="guidance-history" className="flex min-w-0 flex-col gap-2">
       <h3 id="guidance-history" className="flex items-center gap-1.5 text-sm font-medium text-foreground">
         <Icon name="History" size={14} className="text-muted-foreground" />
         History
       </h3>
-      {rows.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-border px-3 py-4 text-xs text-muted-foreground">
-          No versions yet. Each save adds a version here, and the old versions stay.
-        </p>
-      ) : (
-        <ol className="flex flex-col gap-1">
+      <ol className="flex flex-col gap-1">
           {rows.map((r) => {
             const isOpen = r.id === openId;
             return (
@@ -57,8 +54,7 @@ export function GuidanceHistory({ rows, openId, onOpen, onUse }: GuidanceHistory
               </li>
             );
           })}
-        </ol>
-      )}
+      </ol>
       {open && (
         <div
           role="region"
@@ -78,8 +74,8 @@ export function GuidanceHistory({ rows, openId, onOpen, onUse }: GuidanceHistory
               className="ml-auto"
             />
           </div>
-          <div className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words font-mono text-xs text-foreground">
-            {open.body || "This version cleared the guidance."}
+          <div className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words text-xs text-foreground">
+            {open.body || "This version removed the rule."}
           </div>
           {onUse && (
             <Button size="sm" variant="secondary" icon="Copy" onClick={() => onUse(open.body)}>

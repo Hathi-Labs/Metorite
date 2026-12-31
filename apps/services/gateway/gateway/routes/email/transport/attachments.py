@@ -43,7 +43,11 @@ from acb_skills.attachment_text import (
     text_state,
     unsupported_sentence,
 )
-from acb_skills.attachment_tools import parse_bounded, parse_large_bounded
+from acb_skills.attachment_tools import (
+    LARGE_READS,
+    parse_bounded,
+    parse_large_bounded,
+)
 from email_ingestion.providers.base import ProviderFileRefused, ProviderSignInUnchecked
 from fastapi import Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -1177,9 +1181,6 @@ def large_read_on(org: object) -> bool:
         return False
 
 
-#: The large reads that run at one time in the gateway. Each one has a file of
-#: up to 100 MB on disk and a child of up to 1 GB.
-LARGE_READ_SLOTS = 1
 #: The seconds of a large read, from the start of the route (review round 1).
 #: ``read_email_attachment`` waits 60 s for the route. The hold wait, the slot
 #: wait, the download and the parse all come out of this budget. The parse
@@ -1196,9 +1197,9 @@ LARGE_FETCH_TIMEOUT_S = 25.0
 #: ``attachment_tools._WAIT_MARGIN``: the await of a parse ends this much after
 #: the deadline of its child.
 _LARGE_PARSE_MARGIN_S = 2.0
-#: A thread semaphore and not one of asyncio: the parse worker thread gives
-#: the slot back when its child ends.
-_LARGE_READS = threading.BoundedSemaphore(LARGE_READ_SLOTS)
+#: The ONE gate of a large read in the process (``attachment_tools.LARGE_READS``,
+#: :data:`LARGE_READ_SLOTS` slots). A large chat file takes it too (task 7362).
+_LARGE_READS = LARGE_READS
 _LARGE_POLL_S = 0.1
 
 

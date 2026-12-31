@@ -795,10 +795,12 @@ def test_the_ledger_is_paid() -> None:
     from acb_skills import chat_parity as cp
 
     ledger = (REPO / "tests/unit/test_crm_ui_actions.py").read_text(encoding="utf-8")
-    assert cp.DEBT_CEILING["crm"] == 0
+    # The 2 are the quotes of a deal: list and make (task 7295). Task 7297 pays them,
+    # and the planned rows go from 10 to 12 for the same reason.
+    assert cp.DEBT_CEILING["crm"] == 2
     # S10b paid each form row. UX-7b (task 5017) adds one planned form row.
     # Main took the ceiling to 9, and UX-7b raises it to 10.
-    assert re.search(r"^PLANNED_CEILING = 10$", ledger, re.M)
+    assert re.search(r"^PLANNED_CEILING = 12$", ledger, re.M)
 
 
 def test_the_instructions_name_each_tool() -> None:
