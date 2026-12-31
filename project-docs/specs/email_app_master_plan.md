@@ -3697,7 +3697,7 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 
 ##### EM-T4a-4 — the request jobs
 
-**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ Slice 4a (the thank-you mail and the limit of the token store) is MERGED (#5177, `5dc2b795a0`, 2026-12-27). 🔨 Slice 4b (a draft save) is BUILT on branch `em-t4a4-4b` (task 599, 2026-12-29). No slice has a flag or a migration.
+**Status.** ✅ Slices 1 and 2 are MERGED (#4977, `5e4f981dcd`, task 599, 2026-12-26). ✅ Slice 3 (a send, a forward and the pasted files) is MERGED (#5112, `f2846a85f1`, 2026-12-26). ✅ Slice 4a (the thank-you mail and the limit of the token store) is MERGED (#5177, `5dc2b795a0`, 2026-12-27). ✅ Slice 4b (a draft save) is MERGED (#5428, `d4803833bb`, 2026-12-31). 🔨 Slice 4c-1 (the card reads) is BUILT on branch `em-t4a4-4c` (task 599, 2026-12-31). No slice has a flag or a migration.
 
 | Slice | What | State |
 |---|---|---|
@@ -3705,8 +3705,9 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 | 2 | The folder list, the folder create, the label list, the label colour and the label restore | ✅ Merged |
 | 3 | `POST /email/send`, `POST /email/forward` and the pasted files of a draft save | ✅ Merged |
 | 4a | `send_plain_as_owner`, the one send of the thank-you job, and the limit of the token store of `core.signed_in_provider` | ✅ Merged |
-| 4b | `upsert_draft`: the provider draft calls of a draft save | 🔨 Built |
-| 4c | The reply drafts and the card reads: `draft_reply_smart`, `reply_card._read_reply_to`, `reply_card_discard` and `held_card.seal_of` | Not built |
+| 4b | `upsert_draft`: the provider draft calls of a draft save | ✅ Merged |
+| 4c-1 | The card reads: `reply_card._read_reply_to`, `reply_card_discard`, `held_card.seal_of` and `draft_seal` | 🔨 Built |
+| 4c-2 | The reply draft of the chat: `_upsert_reply_draft` and its callers `draft_reply_smart`, `reply_card._write_draft` and `save_draft`. It needs its own crash rule | Not built |
 | 4d | `send_plain_to_many_as_owner`. It needs a seam change in `channel_post` first, because the post gives its session to the adapter | Not built |
 | 5 | `send_draft_endpoint`. ⚠️ It needs a durable send claim first, with a written crash rule. `_lock_draft_send` is a transaction lock, so a split releases it before the send | Not built |
 
@@ -3813,6 +3814,33 @@ A look that gets no connection starts no act. The mail gets no stamp, and the ne
 **A known limit of 15.** The store of a rotated token comes after the 100 seconds, and it can wait 35 seconds when the pool is full. The Next proxy then gives up first, so the member does not read the words of the 504. No mail goes out.
 
 **Slice 4b does not do this.** Two first saves can still make two drafts, because no id links them. A save can still bring back a draft that a discard or a send removed during it. The IMAP `create_draft` answers one constant id for each folder, and this slice does not change that.
+
+**Slice 4c-1, as built (2026-12-31).** A chat card holds no session while a mail provider answers. It has no migration and no flag.
+
+- **The Reply-To of a reply card.** `_load_mail` reads the mail, the member, the signature and the mailbox in one block. The block closes before the sign-in. A fault still names no Reply-To.
+- **The seal of a draft.** `draft_seal` and `held_card.seal_of` read the row, the signature forms and the mailbox in one block. The sign-in and the read of the text come after it. The seal itself does not change.
+- **The Discard of a reply card.** `trash_chat_draft` opens its own sessions. One block reads the draft, the forms and the record of the chat. With no session open, it reads the live text and trashes the draft. A new block then deletes the row.
+- The Discard takes the turn of the draft (`_save_turn`), so a save of that draft does not run at the same time.
+- A Discard with nothing to trash calls no provider. Before, it signed in first.
+
+**The crash rule of the Discard.** The trash at the provider comes first, and the row goes after it.
+
+- The delete names the row id and the provider id that the trash took. A row that names another draft stays.
+- When the delete loses the database, it runs one more time in a new session.
+- When it fails again, the answer still says that the draft went, because it did. The log names the class only. The row stays in Drafts until the next sync or the next delete by the member.
+- No code calls the trash a second time.
+
+**Slice 4c-1 accepts when.** The tests are in `tests/unit/test_email_card_no_session_r8.py`.
+
+1. R8: the sign-in, the Reply-To read, the read of the text and the trash each see zero open sessions and zero connections out of the pool. A companion test proves that the fence can fail.
+2. R8: a rotated token is stored after a good read and after a failed one.
+3. A refused sign-in, a failed read or a mailbox that does not load names no Reply-To, and the card still shows. For a seal, a refused sign-in is 401 and a failed read is 502.
+4. R8: a Discard deletes the row only while the stored text and the live text are the text of the chat. A draft that the member edited stays, at the provider too.
+5. R8: the first delete loses the database. The row is gone, with one trash. When both deletes lose it, the answer says that the draft went, and there is one trash.
+6. R8: a save of the same draft waits for the Discard, and it then gets 404. A row that took another provider id during the trash stays.
+7. R8: a mail or a draft of another member or of another organization gives 404, with no sign-in.
+
+**Slice 4c-1 does not do this.** `draft_reply_smart` and `save_draft` still hold their session across `_load_mail`. Slice 4c-2 ends that.
 
 **Non-goals.** No change to what a job does, or to its progress tracker.
 
