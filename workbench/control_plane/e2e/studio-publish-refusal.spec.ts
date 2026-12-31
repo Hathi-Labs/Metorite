@@ -59,16 +59,20 @@ test.describe("a refused publish of a Studio app", () => {
       const box = page.locator("[data-publish-dialog]");
       await box.getByRole("button", { name: /^Show all/ }).click();
       await expect(box.getByRole("listitem")).toHaveCount(40);
-      await box.evaluate((el) => el.scrollTo(0, 0));
-      await page.getByRole("button", { name: "Publish version 2" }).click();
-      const message = box.getByRole("alert");
-      await expect(message).toContainText("The draft changed after you opened this.");
-      await expect(message).toBeInViewport({ ratio: 1 });
-      await expect(message.getByRole("button", { name: "Reload" })).toBeInViewport({ ratio: 1 });
+      const refused = async () => {
+        await box.evaluate((el) => el.scrollTo(0, 0));
+        await page.getByRole("button", { name: "Publish version 2" }).click();
+        const message = box.getByRole("alert");
+        await expect(message).toContainText("The draft changed after you opened this.");
+        await expect(message).toBeInViewport({ ratio: 1 });
+        await expect(message.getByRole("button", { name: "Reload" })).toBeInViewport({ ratio: 1 });
+      };
+      await refused();
       if (SHOTS) {
         // The contexts of the visual review at THIS size, because the height decides what shows.
         for (const ctx of [{ name: "dark", apply: undefined, undo: undefined }, ...CONTEXTS.filter((c) => c.apply)]) {
           await ctx.apply?.(page);
+          await refused(); // a change of the density moves the text, so each context gets its own press
           await capture(page, `long-${width}-${ctx.name}`, SHOTS);
           await ctx.undo?.(page);
         }
