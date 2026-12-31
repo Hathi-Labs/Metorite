@@ -651,7 +651,9 @@ def test_the_check_routes_share_the_join_of_put_tree():
     placed = {name for name, fn in tops.items() if calls(fn, "place_errors")}
     # S3e (task 6739): the answer of a check places the views that name no object.
     # A refusal of the store gets its place in ``_Unplaced``, after the session.
-    assert placed == {"_check_out"}
+    # STU-ISO-1: its part ``_view_problems`` does it in a thread of the company.
+    assert placed == {"_view_problems"}
+    assert {n for n, fn in tops.items() if calls(fn, "_view_problems")} == {"_check_out"}
 
 
 def test_the_create_route_reuses_the_checks_of_create():
