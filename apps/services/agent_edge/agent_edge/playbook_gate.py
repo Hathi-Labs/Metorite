@@ -18,6 +18,7 @@ from dataclasses import replace
 
 from acb_auth import agent_oauth
 from acb_playbook import Topic, load_all
+from acb_playbook.kit_zip import STUDIO_APP_TOPIC, with_zip_push
 
 #: ``{slug: the reader of its second flag}``.
 GATED: dict[str, Callable[[object], bool]] = {
@@ -37,7 +38,8 @@ def is_open(slug: str, organization_id: object) -> bool:
 
 def topics(organization_id: object) -> list[Topic]:
     """Every topic that the organization sees. The index loses the line of each
-    topic that it does not see."""
+    topic that it does not see. STU-CAP-2 slice B1: the topic ``studio-app``
+    names the zip push only for ``studio_large_push_allowed``."""
     found = load_all()
     hidden = {t.slug for t in found if not is_open(t.slug, organization_id)}
     marks = tuple(f"- `{slug}`" for slug in hidden)
@@ -48,6 +50,8 @@ def topics(organization_id: object) -> list[Topic]:
         if t.slug == "index" and marks:
             body = "\n".join(line for line in t.body.split("\n") if not line.startswith(marks))
             t = replace(t, body=body)
+        if t.slug == STUDIO_APP_TOPIC and agent_oauth.studio_large_push_allowed(organization_id):
+            t = replace(t, body=with_zip_push(t.body))
         out.append(t)
     return out
 

@@ -396,9 +396,92 @@ def libraries_section(imports: dict | None = None, *, maps: bool = False, maps_p
     return "\n".join(lines)
 
 
-def studio_agents_md(imports: dict | None = None, *, maps: bool = False, maps_place: bool = False) -> str:
-    """The ``AGENTS.md`` of the kit: the topic ``studio-app`` with the libraries in place of the marker."""
+#: STU-CAP-2 slice B1 (task 7360). The top folders of the kit that no push sends. ``KIT_FOLDERS`` of
+#: ``outsideKit/codeSize.ts`` is the same list, and ``test_mcp_edge_studio_app_upload.py`` holds the two equal.
+KIT_FOLDERS = ("check", "examples", "mock", "samples", "schemas", "types")
+#: What the zip of an app holds, beside each other ``.ts`` and ``.tsx`` file: the paths of the folder table.
+ZIP_FILES = ("app.json", "AGENTS.md", "listing.json")
+ZIP_FOLDERS = ("data", "pages", "logic", "workflows", "skill")
+#: The name of the zip that both commands make. Neither command puts a ``.zip`` file in the zip.
+ZIP_NAME = "studio-app.zip"
+#: The one command for each shell that makes the zip and prints its size and its SHA-256. Each one is an
+#: allow-list, and it opens no hidden folder. ``zip -D`` makes no folder entry, because each entry counts.
+#: The PowerShell command names each entry itself: ``Compress-Archive`` of PowerShell 5.1 writes ``\\`` in a path.
+ZIP_POSIX = (
+    f"rm -f {ZIP_NAME}; find . \\( -name '.?*' -o -name node_modules"
+    + "".join(f" -o -path ./{name}" for name in KIT_FOLDERS)
+    + " \\) -prune -o -type f \\( "
+    + " -o ".join([*(f"-path ./{name}" for name in ZIP_FILES), *(f"-path './{name}/*'" for name in ZIP_FOLDERS),
+                   "-name '*.ts'", "-name '*.tsx'"])
+    + f" \\) -print | zip -q -X -D {ZIP_NAME} -@ && wc -c < {ZIP_NAME}"
+    + f" && (sha256sum {ZIP_NAME} 2>/dev/null || shasum -a 256 {ZIP_NAME})")
+ZIP_POWERSHELL = (
+    f"$d = (Get-Location).Path; $z = Join-Path $d '{ZIP_NAME}'; Remove-Item $z -ErrorAction Ignore;"
+    " Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem;"
+    " $a = [IO.Compression.ZipFile]::Open($z, 'Create');"
+    " Get-ChildItem -Recurse -File -Name | ForEach-Object { $n = $_ -replace '\\\\', '/';"
+    " if ($n -cmatch '^(" + "|".join(name.replace(".", "\\.") for name in ZIP_FILES)
+    + "|(" + "|".join(ZIP_FOLDERS) + ")/.+|.+\\.tsx?)$'"
+    " -and $n -cnotmatch '(^|/)(\\.|node_modules/)|^(" + "|".join(KIT_FOLDERS) + ")/')"
+    " { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($a, (Join-Path $d $_), $n) } };"
+    " $a.Dispose(); (Get-Item $z).Length; (Get-FileHash $z).Hash")
+#: The start of the paragraph of the topic that :func:`with_zip_push` replaces.
+LARGE_FOLDER = "For a larger folder, first call `studio_push`"
+
+
+def zip_push_section() -> str:
+    """How an agent sends a whole app as one zip (STU-CAP-2 slice B1)."""
+    from acb_common.app_release import MAX_ZIP_BYTES
+    from acb_common.studio_limits import MIB
+
+    return "\n".join([
+        f"For a larger folder, send the whole app as one zip of at most {MAX_ZIP_BYTES // MIB} MiB. One push saves it all.",
+        "",
+        f"1. In the app folder, run the command for your shell. It makes `{ZIP_NAME}` from the paths of the folder table"
+        " and the other `.ts` and `.tsx` files of the app. It leaves out the files of this kit. Then it prints the size in"
+        " bytes and the SHA-256.",
+        "",
+        "   In a POSIX shell:",
+        "",
+        "   ```sh",
+        f"   {ZIP_POSIX}",
+        "   ```",
+        "",
+        "   In PowerShell 5.1 or 7:",
+        "",
+        "   ```powershell",
+        f"   {ZIP_POWERSHELL}",
+        "   ```",
+        "",
+        "2. Call `studio_check` with `zip` (`size_bytes` and `sha256`) in place of `files`. To check a draft, also send"
+        " `package_id` and `replace` as `true`. Then run the command of `upload` in the answer. It sends the zip and prints"
+        " each problem.",
+        "3. Call `studio_push` with the same `zip` and a new `idempotency_key`. Send `new_name` for a new draft. For a draft,"
+        " send `package_id`, `base` and `replace` as `true`. Then run the command of `upload`. It prints `package_id` and"
+        " `tree_sha`.",
+        "4. A link works one time, for 10 minutes. To try again, call the tool again and send the same zip file. A new zip has"
+        " another SHA-256, so it needs a new `idempotency_key`.",
+    ])
+
+
+def with_zip_push(body: str) -> str:
+    """*body* of the topic ``studio-app`` for an organization of ``STUDIO_LARGE_PUSH_ORGS``: the zip push
+    in place of the paragraph that sends a large folder in parts. Each other organization reads the topic as it is."""
+    parts = body.split("\n\n")
+    found = [i for i, part in enumerate(parts) if part.startswith(LARGE_FOLDER)]
+    if len(found) != 1:
+        raise ValueError(f"the topic {STUDIO_APP_TOPIC} must hold one paragraph that starts with {LARGE_FOLDER!r}")
+    parts[found[0]] = zip_push_section()
+    return "\n\n".join(parts)
+
+
+def studio_agents_md(imports: dict | None = None, *, maps: bool = False, maps_place: bool = False,
+                     large_push: bool = False) -> str:
+    """The ``AGENTS.md`` of the kit: the topic ``studio-app`` with the libraries in place of the marker.
+    *large_push* is ``studio_large_push_allowed`` of the org (:func:`with_zip_push`)."""
     body = _body(CONTENT_DIR / f"{STUDIO_APP_TOPIC}.md")
+    if large_push:
+        body = with_zip_push(body)
     if body.count(LIBRARIES_MARKER) != 1:
         raise ValueError(f"the topic {STUDIO_APP_TOPIC} must hold the line {LIBRARIES_MARKER} once")
     return body.replace(LIBRARIES_MARKER, libraries_section(imports, maps=maps, maps_place=maps_place))
@@ -482,7 +565,8 @@ def studio_stamp(code_first: bool, *, maps: bool = False, maps_route: bool = Fal
 
 
 def build_studio_files(live: dict | None = None, *, code_first: bool, maps: bool = False,
-                       maps_route: bool = False, maps_place: bool = False) -> dict[str, bytes]:
+                       maps_route: bool = False, maps_place: bool = False,
+                       large_push: bool = False) -> dict[str, bytes]:
     """``{path: bytes}`` of the Studio app kit, with ``SHA256SUMS`` included.
 
     *live* replaces the live manifest schema, for a test only. *code_first* is
@@ -493,13 +577,14 @@ def build_studio_files(live: dict | None = None, *, code_first: bool, maps: bool
     without *code_first*, and the routes need the maps, as in the shell facts. With maps, ``AGENTS.md``,
     ``package.json`` and the examples hold the map parts too. Off, those files name no map. *maps_place* is
     ``place_on`` of the org (MAPS-3b). It needs the maps and not the routes, and it adds the place rule.
+    *large_push* puts the zip push in ``AGENTS.md`` (STU-CAP-2 slice B1).
     """
     maps = bool(code_first and maps)
     maps_route = bool(maps and maps_route)
     maps_place = bool(maps and maps_place)
     imports = screen_imports()
     text: dict[str, str] = {
-        "AGENTS.md": studio_agents_md(imports, maps=maps, maps_place=maps_place),
+        "AGENTS.md": studio_agents_md(imports, maps=maps, maps_place=maps_place, large_push=large_push),
         "CLAUDE.md": "@AGENTS.md\n",
         "GEMINI.md": _STUDIO_GEMINI,
         "tsconfig.json": json.dumps(_STUDIO_TSCONFIG, indent=2) + "\n",
@@ -522,6 +607,7 @@ def build_studio_files(live: dict | None = None, *, code_first: bool, maps: bool
 
 
 def build_studio_kit_zip(live: dict | None = None, *, code_first: bool, maps: bool = False,
-                         maps_route: bool = False, maps_place: bool = False) -> bytes:
+                         maps_route: bool = False, maps_place: bool = False, large_push: bool = False) -> bytes:
     """The zip of the Studio app kit, with the stamp of the facts of the org. Deterministic: fixed times, sorted entries."""
-    return _zip(build_studio_files(live, code_first=code_first, maps=maps, maps_route=maps_route, maps_place=maps_place))
+    return _zip(build_studio_files(live, code_first=code_first, maps=maps, maps_route=maps_route, maps_place=maps_place,
+                                   large_push=large_push))

@@ -24,6 +24,8 @@ and no organization data. PR 4172 review P1-2: ``kit.json`` holds the facts of
 the bound tenant, so the kit follows the contract of its org: ``code_first_on``,
 and ``maps_on`` and ``route_on`` (STU-MAPS MAPS-4). With maps on, the kit also
 holds the map rule, the map engine in ``package.json`` and the map example.
+STU-CAP-2 slice B1: ``AGENTS.md`` names the zip push only to an organization of
+``agent_oauth.studio_large_push_allowed``.
 Each other byte is the same for each organization.
 
 Fence: ``tests/unit/test_kit_download_route.py``, ``tests/unit/test_kit_zip.py``
@@ -133,7 +135,8 @@ async def studio_kit_download(user: UserContext = Depends(get_current_user)) -> 
     org = current_tenant() or getattr(user, "organization_id", None)
     return Response(
         content=build_studio_kit_zip(code_first=code_first_on(org), maps=maps_on(org), maps_route=route_on(org),
-                                     maps_place=place_on(org)),
+                                     maps_place=place_on(org),
+                                     large_push=agent_oauth.studio_large_push_allowed(org)),
         media_type="application/zip",
         headers={
             "Content-Disposition": f'attachment; filename="{current_brand().key}-studio-app-kit.zip"',
