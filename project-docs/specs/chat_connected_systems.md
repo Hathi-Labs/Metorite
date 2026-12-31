@@ -867,12 +867,28 @@ both cases.
 
 When one year has no safe total, the chat gives no sum over the years.
 
-**The first day of the year.** No tool gives it. For an income or expense
-account and a period longer than three months, the chat asks for it first. Else it
-says beside the total that the number is wrong when a year starts or ends in the
-period. The day comes only from the member or from the admin's text.
+**The first day of the year (tasks 7311 and 7425).** No tool gives it. It comes only
+from the member or from the admin's text. A **year account** is an income, expense or
+equity account, or a total that has one in it. An account whose name does not show
+its kind counts as one too. A total of only equity accounts counts as an equity account.
 
-A balance that goes much nearer to zero is a sign of a new year. The chat then asks the member, and it gives no total before the answer.
+- **A day with no year holds for each year,** until a change is given. April to
+  March means 1 April. A name such as FY2026 gives no day. A year can be short or long.
+- **The member and the admin's text do not agree.** The chat asks which day is right,
+  and it uses the answer.
+- **The chat does not know the day.** For a period longer than three months, it asks
+  first and gives no total. For an equity account or a shorter period, it goes on.
+- **The chat names the day beside each total of a year account.** It says which day it
+  used and who gave it, or that it does not know the day. The day can be wrong or old. So it also says that
+  the total is wrong when a year starts or ends on a day that it did not use.
+- **The balance goes much nearer to zero, and the chat knows no first or last day of a
+  year in that time.** This is a sign of another year. The chat asks the member, and it
+  gives no total before the answer. After a "no", it gives the total and says so.
+  After a "yes" with no day, it asks for the day. An
+  equity account does not go back to zero, so this rule is not for it.
+
+The sign alone is not enough. Large sales of the new year hide it, and the wrong total
+then looks correct. Only the words beside the total help in that case.
 
 **The tools of connector 0.2.0 (tasks 7227 and 7311).** A server that gives
 `bc_totals` or `bc_document_lines` gets more sentences. An older program never gets them.
