@@ -2742,7 +2742,7 @@ A session of another CLI has no link today. Its results still come to the card, 
 - Limits: 12 batches in a call, 50 lines and 8 KB in a batch, 96 KB in a body. One call a minute for each connection, and one each 20 seconds to catch up. That is 30 of the 120 writes in 10 minutes, which the sync shares.
 - **Text leaves only after a yes.** Foreman first sends `batches: []`. The answer is `{on, wait_s}`. While `on` is false, it sends no text and asks again after 15 minutes.
 - One time: Foreman writes the masked batch to the job folder, sends the same bytes until an answer, and then deletes it. The key is `(start_id, seq)` with `ON CONFLICT DO NOTHING`. The order is `seq`. A gap shows "Some lines are missing."
-- The seat, the member and the organization come from the signed connection. The order must match the seat, the member and `taken_by_instance`. If not, the answer lists it in `gone`, and Foreman drops its log.
+- The seat, the member and the organization come from the signed connection. The order must match the seat and the member, and `taken_by_instance` must not be null. The instance is not compared, because a restart of Foreman makes a new one and its jobs go on. If the order does not match, the answer lists it in `gone`, and Foreman drops its log.
 - `at` is display data. The server holds it between the order and now. The delete counts from the server time.
 - Old server: 404 means off. Old Foreman: it sends nothing. A failure of this call never changes the sync state or a job.
 - Load, calculated: 1,000 machines with 10 jobs give 17 calls and at most 167 rows a second. The sync gives 17 calls a second today. At about 75 KB for each job (inferred), 10,000 jobs a day hold 22 GB in 30 days. Measure the table before a flip to `*`.
@@ -2752,7 +2752,7 @@ A session of another CLI has no link today. Its results still come to the card, 
 - It is a new table, because the activity store cuts at 20 rows, locks the run, refreshes the hold and feeds agents.
 - The server keeps the newest 60 rows of a start. An insert never locks the run and never changes `last_activity_at`.
 - Read: `GET /projects/agent-runs/{run_id}/log?after=`, through `_load_visible_run` on each call. So the rule is "who can open the task now". After a move to a private project, others get 404. After a move to a wider project, its readers see the old log, as they see old comments.
-- An admin with no right on the task gets 404. A signed agent connection gets 404.
+- An admin with no right on the task gets 404. A signed agent connection never reaches the read: the gateway answers 401. The route gives 404 to a caller that is no person.
 - The read filters by the days of the organization, so a shorter time works at once. The daily prune hook deletes the rows, as `member_action_prune.py` does.
 - The table has no person column. A purge of a member leaves the rows until their days end, because a purge deletes no `pm_` row (D63).
 - **The log is display data.** No MCP tool, chat tool, prompt, search, knowledge or notification reads it. `get_agent_run` and `get_task_context` never hold it. The card draws plain text, with no markdown and no link.
