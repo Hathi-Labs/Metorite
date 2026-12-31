@@ -305,6 +305,11 @@ class _Provider:
 
 @pytest.fixture()
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    # Task 7318: a bot run imports the CRM package late. That takes 8 seconds or
+    # more in a process that has not loaded it, and the first timed test paid it.
+    # The gateway loads it at its start (`gateway.main`), so load it here.
+    import gateway.routes.crm.text_asks  # noqa: F401
+
     s = get_settings()
     for name, value in (
         ("whatsapp_assistant_enabled", True),

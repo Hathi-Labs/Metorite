@@ -46,6 +46,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit._data_folder import files_below, names
+
 pytest.importorskip("sqlalchemy")
 
 from sqlalchemy import text
@@ -195,9 +197,9 @@ def test_a_link_at_the_agent_state_root_writes_nothing_through_it(disk) -> None:
         import _winapi  # type: ignore[import-not-found]
 
         _winapi.CreateJunction(str(target), str(link))
-    before = sorted(p.name for p in target.iterdir())
+    before = names(target)
     assert _member_agent_workspace(q, _ALICE) is None
-    assert sorted(p.name for p in target.iterdir()) == before
+    assert names(target) == before
 
 
 # ── The four routes — members of two orgs (R8) ──────────────────────────────
@@ -358,7 +360,7 @@ def test_the_fault_in_reads_only_the_callers_tenant(graph_as_app, disk) -> None:
 
 def _snapshot(root: Path) -> dict[str, bytes]:
     return {p.relative_to(root).as_posix(): p.read_bytes()
-            for p in sorted(root.rglob("*")) if p.is_file()}
+            for p in files_below(root)}
 
 
 # H-201 part 3 (§21.15) retired ``test_a_shared_agent_session_is_read_only``.

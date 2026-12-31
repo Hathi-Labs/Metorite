@@ -26,6 +26,9 @@ import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
 import SelectButton from "@/components/ui/SelectButton";
 
+import { memberText } from "@/lib/memberWords";
+import { useMilestoneFlag } from "@/lib/useMilestoneFlag";
+import { typeWord } from "../lib/taskEpic";
 import { type TaskTypeRow, projectsApi } from "../lib/api";
 import { COLOR_SELECT_OPTIONS, TAG_COLORS, chipClass } from "../lib/tags";
 import { iconSelectOptions, iconValueFor, sortTypes, typeDeleteBody, typeOrgWide } from "../lib/taskTypes";
@@ -55,6 +58,7 @@ export function TypeManager({ projectId, projectName, onClose, onChanged, inline
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [deleting, setDeleting] = useState<TaskTypeRow | null>(null);
+  const epicNote = memberText(EPIC_NOTE, useMilestoneFlag());
 
   const load = async () => {
     try {
@@ -150,7 +154,7 @@ export function TypeManager({ projectId, projectName, onClose, onChanged, inline
                       autoFocus
                       inputSize="sm"
                       value={draft}
-                      aria-label={`Rename ${t.name}`}
+                      aria-label={`Rename ${typeWord(t)}`}
                       onChange={(e) => setDraft(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key !== "Escape") return;
@@ -169,9 +173,9 @@ export function TypeManager({ projectId, projectName, onClose, onChanged, inline
                       className={`flex min-w-0 items-center gap-1 truncate rounded-md px-1.5 py-0.5 text-[11px] ${chipClass(t.color ?? undefined)}`}
                     >
                       <Icon name={t.icon || "Circle"} className="h-3 w-3 shrink-0" />
-                      {t.name}
+                      {typeWord(t)}
                     </span>
-                    {t.is_system ? <Badge title={EPIC_NOTE}>Top level</Badge> : null}
+                    {t.is_system ? <Badge title={epicNote}>Top level</Badge> : null}
                     {typeOrgWide(t) ? (
                       <Badge tone="primary" title={ORG_NOTE}>
                         Organization
@@ -180,7 +184,7 @@ export function TypeManager({ projectId, projectName, onClose, onChanged, inline
                     <OwnerHiddenBadge row={t} />
                     <span className="flex-1" />
                     <SelectButton
-                      label={`Icon for ${t.name}`}
+                      label={`Icon for ${typeWord(t)}`}
                       widthClass="w-[7.5rem]"
                       value={iconValueFor(t.icon)}
                       disabled={notOurs(t)}
@@ -193,7 +197,7 @@ export function TypeManager({ projectId, projectName, onClose, onChanged, inline
                       options={iconSelectOptions(t.icon)}
                     />
                     <SelectButton
-                      label={`Colour for ${t.name}`}
+                      label={`Colour for ${typeWord(t)}`}
                       widthClass="w-[7rem]"
                       value={TAG_COLORS.includes(t.color as never) ? (t.color as string) : "gray"}
                       disabled={notOurs(t)}
@@ -209,12 +213,12 @@ export function TypeManager({ projectId, projectName, onClose, onChanged, inline
                       variant="ghost"
                       size="icon-sm"
                       icon="Pencil"
-                      aria-label={`Rename ${t.name}`}
+                      aria-label={`Rename ${typeWord(t)}`}
                       title={
                         ownerHidden(t)
                           ? OWNER_HIDDEN_NOTE
                           : t.is_system
-                            ? EPIC_NOTE
+                            ? epicNote
                             : typeOrgWide(t)
                               ? ORG_NOTE
                               : undefined
@@ -229,12 +233,12 @@ export function TypeManager({ projectId, projectName, onClose, onChanged, inline
                       variant="ghost"
                       size="icon-sm"
                       icon="Trash2"
-                      aria-label={`Delete ${t.name}`}
+                      aria-label={`Delete ${typeWord(t)}`}
                       title={
                         ownerHidden(t)
                           ? OWNER_HIDDEN_NOTE
                           : t.is_system
-                            ? EPIC_NOTE
+                            ? epicNote
                             : typeOrgWide(t)
                               ? ORG_NOTE
                               : "Deletes it; its tasks stay, with no type"

@@ -85,6 +85,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit._data_folder import files_below, names
+
 pytest.importorskip("sqlalchemy")
 
 from acb_auth import UserContext, UserRole
@@ -279,7 +281,7 @@ def test_r8_create_never_writes_a_folder_with_no_row(world) -> None:
 
     out = _create(world, a, f"Orphan {TAG}", ANA)
 
-    assert sorted(p.name for p in orphan.iterdir()) == ["keep.txt"], (
+    assert names(orphan) == ["keep.txt"], (
         "the create wrote into a folder that it did not make")
     assert (orphan / "keep.txt").read_text(encoding="utf-8") == SECRET
     assert isinstance(out, lifecycle.AppDetail), out
@@ -303,7 +305,7 @@ def _tree(root: Path) -> dict[str, bytes]:
     """Every file under *root*, by its path under *root*, with its bytes."""
     return {
         f.relative_to(root).as_posix(): f.read_bytes()
-        for f in sorted(root.rglob("*")) if f.is_file()
+        for f in files_below(root)
     }
 
 
@@ -317,7 +319,7 @@ def test_r8_a_failed_write_removes_the_new_folder_and_the_row(
     source = _create(world, b, f"Source {TAG}", BEN)
     assert isinstance(source, lifecycle.AppDetail), source
     before = _tree(world.root)
-    names_before = sorted(p.name for p in world.root.iterdir())
+    names_before = names(world.root)
     other_id = _folder(world, other.slug).name
     source_id = _folder(world, source.slug).name
     assert f"{other_id}/index.html" in before and f"{source_id}/app.json" in before
@@ -329,7 +331,7 @@ def test_r8_a_failed_write_removes_the_new_folder_and_the_row(
         out = _fork(world, b, source.slug, BEN)
 
     assert isinstance(out, OSError), out
-    assert sorted(p.name for p in world.root.iterdir()) == names_before, (
+    assert names(world.root) == names_before, (
         "the failed write left its folder")
     assert _tree(world.root) == before, (
         "the failed write changed or removed a folder that it did not make")
@@ -374,7 +376,7 @@ def test_r8_a_late_folder_is_never_written_or_removed(
     out = _create(world, a, f"Late {TAG}", ANA)
 
     assert late.is_dir(), "the create removed a folder that it did not make"
-    assert sorted(p.name for p in late.iterdir()) == ["keep.txt"], (
+    assert names(late) == ["keep.txt"], (
         "the create wrote into a folder that it did not make")
     assert isinstance(out, lifecycle.AppDetail), out
     assert out.slug == f"late-{TAG}-2"
@@ -443,7 +445,7 @@ def test_r8_an_unfree_name_answers_409_with_a_next_step(
     real_candidates = lifecycle._slug_candidates
     monkeypatch.setattr(  # a race: the create sees none of the held rows
         lifecycle, "_slug_candidates", lambda name, taken: real_candidates(name, set()))
-    names_before = sorted(p.name for p in world.root.iterdir()) if world.root.exists() else []
+    names_before = names(world.root) if world.root.exists() else []
 
     out = _create(world, a, f"Busy {TAG}", ANA)
 
@@ -452,7 +454,7 @@ def test_r8_an_unfree_name_answers_409_with_a_next_step(
         "Could not pick a free short name for this app. "
         "Try a slightly different name.")
     assert [sl for sl, o, _ in _rows(world) if o == a and sl not in held] == []
-    assert sorted(p.name for p in world.root.iterdir()) == names_before, (
+    assert names(world.root) == names_before, (
         "the 409 left a folder")
 
 

@@ -84,6 +84,25 @@ def test_every_result_is_under_the_cap(part: str) -> None:
     assert len(json.dumps(out, ensure_ascii=False, separators=(",", ":"))) <= st.MAX_MANIFEST_CHARS
 
 
+def test_the_libraries_come_only_to_a_code_first_org(monkeypatch) -> None:
+    """STU-LIB-2 (task 7367). The pack rules name no library, so this part is the list that Mira reads. On the
+    code-first fact it holds each open library with its line of use. Off it, none. Mutation: drop the fact, or
+    drop ``use`` from the answer -> red."""
+    from acb_common import get_settings
+    from acb_playbook.kit_zip import screen_imports
+
+    monkeypatch.setattr(st, "_run_org", lambda: "org-1")
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "org-1")
+    out = run("libraries")
+    rows = out["libraries"]["list"]
+    assert [r["import"] for r in rows] == [v["spec"] for v in screen_imports()["vendors"]]
+    assert len(rows) > 30 and all(r["use"] for r in rows)
+    assert "maplibre-gl" not in [r["import"] for r in rows]
+    assert len(json.dumps(out, ensure_ascii=False, separators=(",", ":"))) <= st.MAX_MANIFEST_CHARS
+    monkeypatch.setattr(get_settings(), "studio_code_first_orgs", "another-org")
+    assert run("libraries")["libraries"]["list"] == []
+
+
 def test_a_part_over_the_cap_is_refused_in_a_sentence(monkeypatch) -> None:
     monkeypatch.setattr(st, "MAX_MANIFEST_CHARS", 100)
     out = run("manifest")

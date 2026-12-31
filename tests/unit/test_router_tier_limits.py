@@ -56,8 +56,18 @@ def _clean_table(monkeypatch):
     ml.reset_router_tiers()
     monkeypatch.setattr(ml, "_router_fetch", lambda _timeout: pytest.fail("no fetch expected"))
     yield
-    ml.stop_router_tier_refresh()
+    _end_refresh_thread()
     ml.reset_router_tiers()
+
+
+def _end_refresh_thread() -> None:
+    """Stop the refresh thread and wait for its end (task 7302). The stop only
+    sets an event. A thread that still reads makes the next start return False."""
+    thread = ml._refresh_thread
+    ml.stop_router_tier_refresh()
+    if thread is not None:
+        thread.join(5)
+        assert not thread.is_alive(), "the refresh thread did not end in 5 seconds"
 
 
 def _routing(monkeypatch, on: bool) -> None:
@@ -268,6 +278,26 @@ class TestTheRefresh:
         assert loaded.wait(5)
         ml.stop_router_tier_refresh()
         assert len(calls) == 3
+
+    def test_the_clean_up_waits_for_a_thread_that_still_reads(self, monkeypatch):
+        """Task 7302: without the wait, the next test can start no thread."""
+        import threading
+
+        _routing(monkeypatch, True)
+        reads = threading.Event()
+
+        def _slow(_timeout: float) -> dict:
+            reads.set()
+            threading.Event().wait(0.3)
+            return _PROD_TABLE
+
+        monkeypatch.setattr(ml, "_router_fetch", _slow)
+        assert ml.start_router_tier_refresh(interval=3600) is True
+        assert reads.wait(5)
+
+        _end_refresh_thread()
+
+        assert ml.start_router_tier_refresh(interval=3600) is True
 
     def test_the_lifespan_starts_the_thread_even_when_the_warm_fails(self):
         """Fence (R7): the gateway lifespan warms the table and starts the

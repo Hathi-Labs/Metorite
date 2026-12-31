@@ -56,8 +56,9 @@ function connection(id: string, member: string, origin: string, name: string) {
     pinned_projects: id.endsWith("1") ? ["p-7"] : [],
     include_personal: false,
     created_at: "2026-10-14T09:00:00+00:00",
-    last_used_at: "2026-10-14T10:00:00+00:00",
-    expires_at: "2027-01-12T10:00:00+00:00",
+    // Used a minute ago, so the member's list shows it as live (task 7328).
+    last_used_at: new Date(Date.now() - 60_000).toISOString(),
+    expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
   };
 }
 
@@ -151,32 +152,99 @@ test.describe("the AI agents view of Integrations (EA-4b)", () => {
     await expect(panel.getByText("Add custom connector", { exact: false })).toBeVisible();
   });
 
-  test("Revoke asks first, then removes the row", async ({ page }) => {
+  test("Disconnect asks first, then removes the row", async ({ page }) => {
     const asked = await setup(page, MEMBER, { sticky: true });
     await page.goto("/integrations?view=agents");
     const mine = page.getByTestId("agents-mine");
     await expect(mine.getByTestId("agent-row")).toHaveCount(2);
+    // Both sign-ins named no computer, so each has a row by its program.
+    await expect(mine.getByTestId("computer-row")).toHaveCount(2);
+    await mine.getByRole("button", { name: /^Claude Code/ }).click();
     const row = mine.locator(`[data-agent-id="${MINE[0].id}"]`);
     await expect(row.getByText("claude.ai", { exact: true })).toBeVisible();
     await expect(row.getByText("It calls itself “Claude Code”")).toBeVisible();
-    await expect(row.getByText("Last token refresh")).toBeVisible();
+    await expect(row.getByText("Last used")).toBeVisible();
     await expect(row.getByTestId("chip-projects")).toHaveText("1 project");
 
-    await row.getByRole("button", { name: /^Revoke/ }).click();
+    await row.getByRole("button", { name: /^Disconnect/ }).click();
     const dialog = page.getByRole("dialog");
-    await expect(dialog.getByText("Revoke this agent?")).toBeVisible();
+    await expect(dialog.getByText("Disconnect this sign-in?")).toBeVisible();
     // Cancel changes nothing.
     await dialog.locator("[data-cancel]").click();
     await expect(dialog).toHaveCount(0);
     expect(asked.filter((r) => r.method() === "DELETE")).toEqual([]);
 
-    await row.getByRole("button", { name: /^Revoke/ }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "Revoke", exact: true }).click();
+    await row.getByRole("button", { name: /^Disconnect/ }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Disconnect", exact: true }).click();
     await expect(mine.locator(`[data-agent-id="${MINE[0].id}"]`)).toHaveCount(0);
     await expect(mine.getByTestId("agent-row")).toHaveCount(1);
     const deletes = asked.filter((r) => r.method() === "DELETE").map((r) => new URL(r.url()).pathname);
     expect(deletes).toEqual([`/api/agent-access/connections/${MINE[0].id}`]);
-    await expect(page.getByText("Agent revoked")).toBeVisible();
+    await expect(page.getByText("Sign-in disconnected")).toBeVisible();
+  });
+
+  test("a computer with no agent at work is in the fold, and opens there", async ({ page }) => {
+    await setup(page, MEMBER);
+    const quiet = { ...MINE[1], last_used_at: new Date(Date.now() - 3_600_000).toISOString() };
+    await page.route("**/api/agent-access/connections**", (r) => r.fulfill({ json: { connections: [MINE[0], quiet] } }));
+    await page.goto("/integrations?view=agents");
+    const mine = page.getByTestId("agents-mine");
+    await expect(mine.getByTestId("computer-row").filter({ visible: true })).toHaveCount(1);
+    await mine.getByRole("button", { name: /^Not active now/ }).click();
+    await expect(mine.getByTestId("computer-row").filter({ visible: true })).toHaveCount(2);
+    await mine.getByRole("button", { name: /^vscode\.dev/ }).click();
+    await expect(mine.locator(`[data-agent-id="${quiet.id}"]`).getByRole("button", { name: /^Disconnect/ })).toBeVisible();
+  });
+
+  test("a page that stays open reads again, also after a failed read, and moves its clock", async ({ page }) => {
+    // Mutations, each one red here: no minute tick; a tick that `invalidate`s,
+    // which nothing hears after a failed read; one clock for the life of the
+    // page, which calls a use of 90 minutes ago live and hides a new address.
+    const HOUR = 3_600_000;
+    const start = Date.now();
+    const at = (ms: number) => new Date(ms).toISOString();
+    await page.clock.install({ time: start });
+    await setup(page, MEMBER);
+    let rows: Record<string, unknown>[] = [MINE[0]];
+    let down = false;
+    let reads = 0;
+    await page.route("**/api/agent-access/connections**", (r) => {
+      reads += 1;
+      return down ? r.fulfill({ status: 502, json: {} }) : r.fulfill({ json: { connections: rows } });
+    });
+    // The cache waits a moment after each write. A jump over that wait would
+    // read too, and it would hide a dead tick. So let it end first.
+    const settle = async () => {
+      await page.waitForLoadState("networkidle");
+      await page.clock.runFor(5_000);
+    };
+    await page.goto("/integrations?view=agents");
+    const mine = page.getByTestId("agents-mine");
+    const shown = mine.getByTestId("computer-row").filter({ visible: true });
+    await expect(shown).toHaveCount(1);
+    await settle();
+
+    const later = start + 3 * HOUR;
+    const box = { ...MINE[1], credential: "box", client_name: "build-box", client_origin: "urn:metorite:box" };
+    rows = [
+      { ...MINE[0], last_used_at: at(later - 90 * 60_000) },
+      { ...box, last_used_at: at(later - 60_000), last_seen_addr: "203.0.113.7", addr_changed_at: at(later - 60_000) },
+    ];
+    down = true;
+    const before = reads;
+    await page.clock.fastForward(3 * HOUR);
+    await expect(mine.getByText("This list did not refresh")).toBeVisible();
+    expect(reads).toBeGreaterThan(before);
+
+    down = false;
+    await page.clock.runFor(61_000);
+    await expect(mine.locator('[data-computer="build-box"]').getByText("New address").first()).toBeVisible();
+    await expect(mine.getByText("This list did not refresh")).toHaveCount(0);
+    await expect(mine.locator('[data-computer="Claude Code"]')).toBeHidden();
+    await settle();
+    const settled = reads;
+    await page.clock.runFor(3 * 60_000);
+    expect(reads).toBe(settled);
   });
 
   test("a member does not see the org table, and never asks for it", async ({ page }) => {

@@ -88,6 +88,7 @@ from acb_auth import UserContext, get_current_user
 from fastapi import Depends, HTTPException
 from gateway.routes.projects.authority import attach_can_delete
 from gateway.routes.projects.core import (
+    EPIC_TYPE_NAME,
     _tenant_session,
     load_visible_project,
     resolve_visibility,
@@ -103,6 +104,8 @@ from gateway.routes.projects.filters import (
     attach_parent_context,
     attach_relation_counts,
 )
+from gateway.routes.projects.flags import plan_view_allowed
+from gateway.routes.projects.milestone_rows import TOP_OR_IN_MILESTONE, attach_milestone
 from sqlalchemy import text
 
 #: How far back from ``now()`` the feed refuses to look. See rule 3 above: this
@@ -194,6 +197,7 @@ async def delta_tasks(
     include_archived: bool = False,
     include_triage: bool = False,
     top_level: bool = False,
+    milestone_children: bool = False,
 ) -> dict:
     """What changed since ``since``, and what is no longer there.
 
@@ -375,7 +379,10 @@ async def delta_tasks(
                 clauses.append(triage_exclusion_clause())
             # D-PM-38. The same clause `build_task_filters` writes for the
             # list, so the feed and the list agree on what "top level" means.
-            if top_level:
+            if top_level and milestone_children and plan_view_allowed(vis.organization_id):
+                clauses.append(TOP_OR_IN_MILESTONE)
+                scoped["milestone_type"] = EPIC_TYPE_NAME
+            elif top_level:
                 clauses.append("t.parent_task_id IS NULL")
             rows = (await db.execute(
                 text(
@@ -394,6 +401,7 @@ async def delta_tasks(
             # carry the same `parent` the list gives, or a synced card would
             # lose its "↳ Parent" line.
             await attach_parent_context(db, vis, page_rows)
+            await attach_milestone(db, vis, page_rows)
             # WS-55 EA-12c — a synced row carries the agent pill too.
             await attach_agent_state(db, page_rows)
             # FORGE-W8 — and Ready, because the client merges the row over

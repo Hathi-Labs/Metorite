@@ -30,13 +30,18 @@ Case   The person                  The landing
 8      no row, sign-up closed      a session with no company
 =====  ==========================  =======================================
 
-Case 6 (join by domain) is SGN-4 and is not built. A session with no company
-opens nothing: the gateway gates each request on the person row.
+Case 6 (join by domain) has no answer of its own here before SGN-4d. The person
+gets case 7 or 8, and ``Landing.may_join`` is True. ``POST /signin/join`` (SGN-4c,
+``gateway/routes/signin_join.py``) reads it, writes the ``invited`` row, and asks
+for the landing again. The person is then case 2 or 3, so the join has no seat
+step and no promotion of its own. A session with no company opens nothing: the
+gateway gates each request on the person row.
 
 Each doubt refuses. A read that failed is never "no row".
 
 Fences: ``tests/unit/test_signin_landing_r8.py`` (R8),
-``tests/unit/test_console_dependency_boundary.py`` (the importer list).
+``tests/unit/test_console_dependency_boundary.py`` (the importer list),
+``tests/unit/test_domain_join_r8.py`` (R8, the join).
 """
 from __future__ import annotations
 
@@ -59,6 +64,7 @@ from acb_auth.console_resolve import (
     is_wired,
     resolve_for_signin,
 )
+from acb_auth.domain_join import finish_join
 from acb_auth.seat_waiting import clear_waiting, record_waiting, seat_waiting_allowed
 
 __all__ = [
@@ -124,6 +130,13 @@ class Landing:
     #: True for case 7 alone. The control plane admits on ``admit`` and never
     #: on this, so a refusal can never open the sign-up funnel.
     signup_eligible: bool = False
+    #: True when the person holds no row, the address is proved, and the Console
+    #: lists no company for it. Only such a person can join by the domain
+    #: (SGN-4c). A person with a company on EITHER plane is never one.
+    may_join: bool = False
+    #: True for a refused MEMBER whom the Console lists in no company. A press on
+    #: **Join** reads it (``signin_join.settle``). No caller admits on it.
+    unlisted: bool = False
 
 
 def landing_is_on() -> bool:
@@ -148,9 +161,19 @@ def proof_refusal(claims: SignInClaims) -> str | None:
     return CONSOLE_UNAVAILABLE
 
 
-def _refused(code: str | None, source: str) -> Landing:
+def _refused(code: str | None, source: str, *, unlisted: bool = False) -> Landing:
     return Landing(
         LandingCase.REFUSED, admit=False, code=code or CONSOLE_UNAVAILABLE, source=source,
+        unlisted=unlisted,
+    )
+
+
+def _nobody(no_org_listed: bool) -> Landing:
+    """Cases 7 and 8: a person with no row. *no_org_listed* is the Console's word."""
+    signup = no_org_listed and get_settings().self_serve_signup_enabled == "true"
+    return Landing(
+        LandingCase.NEW_COMPANY if signup else LandingCase.NO_COMPANY,
+        admit=True, source="no-row", signup_eligible=signup, may_join=no_org_listed,
     )
 
 
@@ -166,7 +189,37 @@ async def _refused_member(
         email=email, org_id=person.org_id,
     ):
         return _refused(CONSOLE_UNAVAILABLE, "waiting-write-failed")
-    return _refused(decision.code, decision.source)
+    return _refused(decision.code, decision.source, unlisted=decision.signup_eligible)
+
+
+async def _seat_step(
+    email: str, display_name: str, person: PersonRow, *, finish: bool
+) -> ResolveDecision | Landing:
+    """Ask the Console for the seat of a member. A ``Landing`` is a refusal.
+
+    It also finishes a join by domain that the Console did not hear (§10 risk 9).
+    ``signup_eligible`` is the one answer "the Console lists no company". For a
+    person with an ``invited`` row that is a lockout, unless a join wrote the
+    row. A refusal of the door keeps the older answer. An outage, and a company
+    that the Console does not know YET, say "try later" and never "refused".
+    """
+    async def ask() -> ResolveDecision:
+        # SGN-7. The org is the org of the person row, never request input.
+        return await resolve_for_signin(
+            email, display_name, tenant_org_id=person.org_id, require_seat=True,
+            tell_seat_cap=seat_waiting_allowed(person.org_id),
+        )
+
+    decision = await ask()
+    if not finish or not decision.signup_eligible or person.status != "invited":
+        return decision
+    told = await finish_join(email, person.org_id)
+    if told is not None and told.outcome in ("added", "already"):
+        # The Console lists the person now, so ask for the seat again, once.
+        return await ask()
+    if told is not None and told.reason in ("no_answer", "unknown_org"):
+        return _refused(CONSOLE_UNAVAILABLE, "join-unfinished")
+    return decision
 
 
 async def _made_active(email: str, person: PersonRow) -> bool:
@@ -188,7 +241,8 @@ async def _made_active(email: str, person: PersonRow) -> bool:
 
 
 async def resolve_landing(
-    email: str, display_name: str = "", *, claims: SignInClaims
+    email: str, display_name: str = "", *, claims: SignInClaims,
+    finish: bool = True,
 ) -> Landing:
     """Decide where a person who completes a sign-in lands.
 
@@ -196,14 +250,16 @@ async def resolve_landing(
         email: the address of the authenticated context, never of a body (R11).
         display_name: a label. It decides nothing.
         claims: the proof of the address.
+        finish: may this call finish a join that the Console did not hear? The
+            press on **Join** passes False for its second call, because it called
+            the door itself. So one request never calls the door twice.
     """
     unproved = proof_refusal(claims)
     if unproved is not None:
         return Landing(LandingCase.UNPROVED, admit=False, code=unproved, source="proof")
 
     wired = is_wired()
-    settings = get_settings()
-    if not wired and settings.acb_env != "dev":
+    if not wired and get_settings().acb_env != "dev":
         # F5: a box that lost its Console key admits nobody, in each case. Only
         # a dev box lets the tenant step decide alone.
         _log.error(
@@ -229,11 +285,7 @@ async def resolve_landing(
             person = await read_person_row(email)
 
         if person is None:
-            if no_org_listed and settings.self_serve_signup_enabled == "true":
-                return Landing(
-                    LandingCase.NEW_COMPANY, admit=True, source="no-row", signup_eligible=True,
-                )
-            return Landing(LandingCase.NO_COMPANY, admit=True, source="no-row")
+            return _nobody(no_org_listed)
 
         # Cases 4 and 5 (reading A2): a session with no company, and no seat step.
         if person.status == "suspended":
@@ -245,13 +297,10 @@ async def resolve_landing(
             return _refused(CONSOLE_UNAVAILABLE, "unknown-status")
 
         source = "tenant-row"
-        # SGN-7. The org is the org of the person row, never request input.
-        waits = seat_waiting_allowed(person.org_id)
         if wired:
-            decision = await resolve_for_signin(
-                email, display_name, tenant_org_id=person.org_id, require_seat=True,
-                tell_seat_cap=waits,
-            )
+            decision = await _seat_step(email, display_name, person, finish=finish)
+            if isinstance(decision, Landing):
+                return decision
             if not decision.admit:
                 # 🔴 ``signup_eligible`` stays False here. The Console may list
                 # no org for a person who holds a tenant row. An org-less
@@ -263,7 +312,7 @@ async def resolve_landing(
         if not await _made_active(email, person):
             _log.error("signin.landing_promotion_failed", org=person.org_id)
             return _refused(CONSOLE_UNAVAILABLE, "promotion-failed")
-        if waits:
+        if seat_waiting_allowed(person.org_id):
             await clear_waiting(email=email, org_id=person.org_id)
         return Landing(LandingCase.OPEN, admit=True, source=source)
     except PersonReadFailed as exc:

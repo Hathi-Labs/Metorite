@@ -93,6 +93,14 @@ export const INDIA_STATES: readonly string[] = [
   "West Bengal",
 ];
 
+/**
+ * The codes of `INDIA_STATES`, in the same order, as an address stores them (the invoice address of
+ * a quote, CRX 10g-2). Twin of `places_data.STATE_NAME`. Fence: `tests/unit/test_crm_places_data.py`.
+ */
+export const INDIA_STATE_CODES: readonly string[] = (
+  "AN AP AR AS BR CH CG DH DL GA GJ HR HP JK JH KA KL LA LD MP MH MN ML MZ NL OD PY PB RJ SK TN TS TR UP UK WB"
+).split(" ");
+
 /** The ISO 3166-1 alpha-2 codes. The names come from the browser (`countryName`). */
 export const COUNTRY_CODES: readonly string[] = (
   "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ " +

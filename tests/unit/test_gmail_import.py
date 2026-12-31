@@ -537,6 +537,25 @@ async def test_a_fetch_failure_that_stays_is_recorded_and_the_batch_goes_on(
     assert provider.fetch_failures[0].startswith("gmail.fetch_failed id=m1 ")
 
 
+@pytest.mark.parametrize(("answer", "fails"), [
+    (_refuse(401), True), (_refuse(403, "forbidden"), True),
+    (_refuse(400, "invalidArgument"), True), (_refuse(404, "notFound"), False),
+    (_ok({"threadId": "t"}), False)], ids=["401", "403", "400", "404", "parse_error"])
+async def test_the_import_of_a_hard_resync_skips_only_a_mail_that_is_gone(
+        gmail: _Gmail, answer: Answer, fails: bool) -> None:
+    """WS-17 EM-T6h. The mail is deleted here, so a skip would lose it."""
+    for n in range(3):
+        gmail.add(f"m{n}", T0 - timedelta(hours=n), "INBOX")
+    gmail.answers["m1"] = [answer]
+    provider = _provider()
+    provider.import_waits_for_all = True
+    if fails:
+        with pytest.raises(httpx.HTTPError):
+            await _collect(provider.import_batches(since=FLOOR))
+    else:
+        assert _ids(await _collect(provider.import_batches(since=FLOOR))) == [["m0", "m2"]]
+
+
 async def test_a_rate_limit_cancels_the_other_fetches_and_raises(gmail: _Gmail) -> None:
     """E-G5-5 (EM-G4a item 9). A fetch whose tries are spent raises. The
     other fetches of the page are cancelled, and the import raises with no

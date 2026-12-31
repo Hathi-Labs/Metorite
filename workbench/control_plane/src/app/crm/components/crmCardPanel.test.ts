@@ -55,9 +55,10 @@ describe("one frame for each record kind", () => {
   it("a click on the list with a card open replaces the URL, so Back closes it", () => {
     const page = code("../page.tsx");
     expect(page).toContain("cardOpen ? replaceView : pushView");
-    expect(page).toContain("openInCard(openRecord(view, param, id))");
-    expect(page).toContain("openInCard(openRecord(view, PARAM_FOR[listEntity], id))");
-    expect(page).toContain("openInCard(openModuleRecord(view, view.module!, id))");
+    expect(page).toMatch(/openFrom\(from: [^]{0,200}openInCard\(next\);/);
+    expect(page).toContain("openFrom({ param, lane: lane?.status.id ?? null }, openRecord(view, param, id))");
+    expect(page).toContain("openFrom({ param: PARAM_FOR[listEntity], lane: null }, openRecord(view, PARAM_FOR[listEntity], id))");
+    expect(page).toContain("openFrom(null, openModuleRecord(view, view.module!, id))");
   });
 });
 

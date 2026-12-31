@@ -68,6 +68,7 @@ VIA = "mcp:claude.ai:claude-code"
 #: The table of §12.1 with EA12-5, written out once more BY HAND. A change to
 #: ``agent_runs._MOVES`` that this table does not make fails here.
 EXPECTED: dict[str, dict[str, str]] = {
+    "job_ended": {"stopping": "stopped"},
     "agent_activity": {
         "created": "in_progress", "in_progress": "in_progress", "stale": "in_progress",
         "awaiting": "awaiting", "stopping": "stopped",

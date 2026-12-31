@@ -60,6 +60,7 @@ from typing import Any
 
 import pytest
 
+from tests.unit._data_folder import names
 from tests.unit._sandbox_broker_fakes import bound_run, configure_env
 from tests.unit._sandbox_tools_fakes import (  # noqa: F401 — fixtures by name
     ORG_A,
@@ -207,7 +208,7 @@ def test_publish_stream_takes_the_first_free_name_once(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError):
         safe_open.publish_stream(tmp_path, ["outputs/b.zip"], boom)
-    assert sorted(p.name for p in (tmp_path / "outputs").iterdir()) == ["a (1).zip", "a.zip"]
+    assert names(tmp_path / "outputs") == ["a (1).zip", "a.zip"]
 
 
 def test_publish_never_replaces_a_file_and_leaves_no_temp(tmp_path: Path) -> None:
@@ -220,7 +221,7 @@ def test_publish_never_replaces_a_file_and_leaves_no_temp(tmp_path: Path) -> Non
     assert (tmp_path / "outputs" / "a.zip").read_bytes() == b"OLD"
     safe_open.publish_bytes(tmp_path, "outputs/b.zip", b"NEW")
     assert (tmp_path / "outputs" / "b.zip").read_bytes() == b"NEW"
-    assert sorted(p.name for p in (tmp_path / "outputs").iterdir()) == ["a.zip", "b.zip"]
+    assert names(tmp_path / "outputs") == ["a.zip", "b.zip"]
 
 
 # ═════════════════════════ the tool ═════════════════════════════════════════

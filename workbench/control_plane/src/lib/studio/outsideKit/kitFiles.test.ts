@@ -21,6 +21,7 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import { kitFiles, staleFiles } from "../../../../scripts/build-studio-kit.mjs";
+import { LIBRARY_HINT } from "../libraryHints";
 import { COMPILER_VERSION, SCREEN_ALLOWED_IMPORTS, SCREEN_VENDOR_IMPORTS, resolveScreenImport } from "../screenCompile";
 
 const APP = path.resolve(__dirname, "../../../..");
@@ -56,7 +57,10 @@ describe("the made files of the outside kit", () => {
     // ask the fact never opens it. Mutation: drop the `!v.dark` filter of `screenImports` -> red.
     const open = SCREEN_VENDOR_IMPORTS.filter((v) => !v.dark);
     expect(open.length).toBe(SCREEN_VENDOR_IMPORTS.length - 2);
-    expect(json.vendors).toEqual(open.map((v) => ({ spec: v.spec, version: v.version, needs: [...v.needs] })));
+    // STU-LIB-2: each row holds the one line of use of `libraryHints.ts` too.
+    expect(json.vendors).toEqual(
+      open.map((v) => ({ spec: v.spec, version: v.version, needs: [...v.needs], use: LIBRARY_HINT[v.spec] })),
+    );
     expect(json.dark_vendors).toEqual([
       { spec: "maplibre-gl", version: "6.22.0", needs: [], dark: "maps" },
       { spec: "@cc/ui/maps", version: "kit", needs: ["maplibre-gl"], dark: "maps", source: "kit" },
@@ -65,7 +69,7 @@ describe("the made files of the outside kit", () => {
     expect(json.kit.darkDevDependencies).toEqual({ maps: { "maplibre-gl": "6.22.0" } });
     expect(json.compiler).toBe(COMPILER_VERSION);
     const dev = json.kit.devDependencies;
-    for (const v of open) expect(dev[v.spec]).toBe(v.version);
+    for (const v of open) expect(dev[v.spec.split("/").slice(0, v.spec.startsWith("@") ? 2 : 1).join("/")]).toBe(v.version);
     for (const spec of ["maplibre-gl", "@cc/ui/maps"]) {
       expect(dev[spec], spec).toBeUndefined();
       // Done-when 11: the gateway check words a map import as the browser does for an org off the fact.
