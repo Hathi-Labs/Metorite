@@ -12,7 +12,7 @@ import { type PickPlace, chooseStart, instructionOf, readLastPlace, startKey, wr
 import type { AgentRun, AgentStartBody, AgentStartResult } from "./agentRuns";
 import { newIdempotencyKey } from "./agentRuns";
 import { ProjectsApiError } from "./api";
-import { MAX_INSTRUCTION, hasOpenRunOf, startFailure } from "./askAgent";
+import { MAX_INSTRUCTION, failureOf, hasOpenRunOf, notReadyOf, startFailure } from "./askAgent";
 
 /** The key of the last start that did not finish, for a retry of the same words. */
 export type StartAttempt = ReturnType<typeof startKey>;
@@ -75,6 +75,15 @@ export function keepQuickStart(on: boolean): void {
   known = on;
 }
 
+let knownReadyMode = false;
+
+/** The last ready mode of this page (FORGE-READY), for the same first paint. */
+export const knownReady = (): boolean => knownReadyMode;
+
+export function keepReady(on: boolean): void {
+  knownReadyMode = on;
+}
+
 /* ── The machine ─────────────────────────────────────────────────────────── */
 
 /** The last machine of the member on a project. No project means no memory. */
@@ -118,8 +127,8 @@ export type QuickOutcome =
    * that run can be the one of the last press, whose answer got lost.
    */
   | { ok: false; why: "needsText"; maybeArrived: boolean; attempt: StartAttempt | null }
-  /** A refusal (409, 422) holds no attempt: nothing arrived. */
-  | { ok: false; why: "failed"; error: string; attempt: StartAttempt | null };
+  /** A refusal (409, 422) holds no attempt: nothing arrived. `notReady`: the place takes no agent now (§21.7). */
+  | { ok: false; why: "failed"; error: string; attempt: StartAttempt | null; notReady?: true };
 
 /**
  * Start one agent on one task. It reads the runs of the task again first, and
@@ -166,8 +175,9 @@ export async function startQuick(ask: {
     return {
       ok: false,
       why: "failed",
-      error: startFailure(status, err instanceof Error ? err.message : undefined),
+      error: startFailure(...failureOf(err)),
       attempt: status === 409 || status === 422 ? null : attempt,
+      ...(notReadyOf(err) ? { notReady: true as const } : {}),
     };
   }
 }

@@ -3,6 +3,8 @@
 **Status: ACTIVE, 2026-12-11. Decision 25 (lines) added 2026-12-29.** Ishaan set it in chat on 2026-12-11, and he
 answered 16 design questions the same day (§2). Board: **AROH-10**, Metorite
 task **6045**, under AROH-9 (task 5938).
+Since 2026-12-29 (task 7137), the My Day layout can draw on Metorite too,
+behind `NEXT_PUBLIC_MY_DAY_REFRESH` (default off, §8.2.1).
 
 **Every lane that designs or restyles an Aroh screen reads this file first.**
 A screen that breaks a rule here is a defect. The reference pictures are the
@@ -326,6 +328,32 @@ Top to bottom:
 
 Home holds **no Admin section** (decision 4). The sidebar is for navigation,
 and Home is for discovery. A card on Home describes. A sidebar row only names.
+
+#### 8.2.1 The My Day layout on Metorite (task 7137, 2026-12-29)
+
+AROH-8 stage 8b (task 4947) gave My Day a head band, three tiles, one Overdue
+group and calm empty states. A second build flag now gives that layout to
+Metorite.
+
+- **The flag** is `NEXT_PUBLIC_MY_DAY_REFRESH`. The default is off. The value
+  must be exactly 1.
+- **It turns on only My Day.** The shell, chat, onboarding and the theme
+  default do not change. `MY_DAY_REFRESH` in `designRefresh.ts` holds the rule.
+  `NEXT_PUBLIC_DESIGN_REFRESH=1` also turns it on, so Aroh keeps its layout. Only
+  the two narrow rules below change Aroh.
+- **The colours are the Metorite tokens.** `globals.css` gives the page root
+  the palette when `<html>` has no `data-refresh`.
+- **The picture.** Light mode draws the Metorite onboarding picture. Dark mode
+  draws the plain card, because the pale sky is a white block there.
+- **The setup card** of task 7116 draws in this layout on both brands.
+- **A narrow feed**, on both brands. The window is 640px or more, and a feed
+  group is under 40rem. The acts of a row go under the title and always show.
+  The title takes two lines, and the time joins the source line.
+- **A narrow head**, on both brands. The head is under 38rem. The three tiles
+  stay in one row, in the phone form. The picture is a strip above the text.
+- **The page area decides**, not the window. CSS container queries measure it,
+  because the dock and the sidebar change it. Fence: `myDayNarrow.test.ts`.
+- Fences: `designRefresh.test.ts` and `myDayRefresh.test.tsx`.
 
 ### 8.3 Onboarding (decision 11, replaced 2026-12-12)
 

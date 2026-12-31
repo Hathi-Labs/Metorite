@@ -422,6 +422,17 @@ export const updateOperator = (id: string, body: unknown, d?: Deps) =>
     d ?? {},
   );
 
+/** The passkeys of the person who calls, and of nobody else (OPC-PK-2b). */
+export const listMyPasskeys = (d?: Deps) =>
+  callConsole("/operators/me/passkeys", { method: "GET" }, d ?? {});
+
+export const removeMyPasskey = (id: string, d?: Deps) =>
+  callConsole(`/operators/me/passkeys/${encodeURIComponent(id)}`, { method: "DELETE" }, d ?? {});
+
+/** Another admin ends each way in of a person who lost the device. */
+export const resetPasskeys = (id: string, body: unknown, d?: Deps) =>
+  callConsole(`/operators/${encodeURIComponent(id)}/passkeys/reset`, { method: "POST", body }, d ?? {});
+
 // The elevation window (CP-12e). Opening one is always for the CALLER, so
 // there is no operator id to pass — the Console reads it from the session.
 // Who am I signed in as (GET /operators/session). Viewer-level; the

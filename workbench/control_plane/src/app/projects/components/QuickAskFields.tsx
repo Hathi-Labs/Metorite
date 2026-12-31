@@ -13,12 +13,15 @@ import { Textarea } from "@/components/ui/Input";
 
 import { type PickPlace, pickKey } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
+import type { NotReadyPlace } from "../lib/agentPlaces";
 import { MAX_INSTRUCTION } from "../lib/askAgent";
 import { PlaceLine, PlaceList } from "./AgentPlacePick";
+import { NotReadyFold } from "./NotReadyPlaces";
 
 interface Props {
   places: readonly PickPlace[];
-  place: PickPlace;
+  /** Null while no place takes a start: then only the box shows. */
+  place: PickPlace | null;
   text: string;
   onText: (text: string) => void;
   picking: boolean;
@@ -26,10 +29,12 @@ interface Props {
   onPick: (key: string) => void;
   /** CLD-3b: the list ends with the link that adds a place. */
   addPlace?: boolean;
+  /** FORGE-READY: the known computers that take no start now, in one folded line. */
+  notReady?: readonly NotReadyPlace[];
   busy: boolean;
 }
 
-export function QuickAskFields({ places, place, text, onText, picking, onPicking, onPick, addPlace, busy }: Props) {
+export function QuickAskFields({ places, place, text, onText, picking, onPicking, onPick, addPlace, notReady = [], busy }: Props) {
   return (
     <div className="space-y-3" data-quick-ask="">
       <label className="block space-y-1">
@@ -45,16 +50,18 @@ export function QuickAskFields({ places, place, text, onText, picking, onPicking
           disabled={busy}
         />
       </label>
-      <div className="flex min-h-8 flex-wrap items-center gap-2 text-muted-foreground">
-        <PlaceLine
-          place={place}
-          places={places}
-          picking={picking}
-          disabled={busy}
-          onToggle={() => onPicking(!picking)}
-        />
-      </div>
-      {picking && !busy ? (
+      {place ? (
+        <div className="flex min-h-8 flex-wrap items-center gap-2 text-muted-foreground">
+          <PlaceLine
+            place={place}
+            places={places}
+            picking={picking}
+            disabled={busy}
+            onToggle={() => onPicking(!picking)}
+          />
+        </div>
+      ) : null}
+      {place && picking && !busy ? (
         <PlaceList
           places={places}
           placeId={pickKey(place)}
@@ -65,6 +72,7 @@ export function QuickAskFields({ places, place, text, onText, picking, onPicking
           }}
         />
       ) : null}
+      {picking || places.length === 1 ? <NotReadyFold places={notReady} /> : null}
     </div>
   );
 }

@@ -150,6 +150,24 @@ centre of the screen, and not from its anchor, loses the reader. Run the
 rig once after `page.emulateMedia({ reducedMotion: "reduce" })` too. `DESIGN_SYSTEM.md` §4 holds the
 rules.
 
+## 19. A label that does not sit over its mark
+
+**Any context.** An axis label, a column heading or a "today" line that moved
+away from the thing that it names. The page gives no error, and each number is
+right. The reader still reads the wrong date. Follow one label down to its mark
+with your eye, on each chart, at each width.
+
+## 20. A stack of equal boxes
+
+**Any context.** Each panel has one size, one border and one heading style. The
+reader must read all of them to learn what matters. Name the block that leads.
+If you cannot, this is the finding, and it ranks above a spacing fault.
+
+## 21. Two screens that disagree
+
+**Read two captures side by side.** The same task has two dates, or the parts do
+not add up to the total. A reader who finds one wrong figure trusts none.
+
 ## Two questions to finish on
 
 **Does it hold at the neighbour?** CLAUDE.md asks for continuity across apps.

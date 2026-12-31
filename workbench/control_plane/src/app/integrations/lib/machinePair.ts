@@ -294,7 +294,7 @@ export function machineRevokeCopy(half: boolean): { title: string; body: string 
         body: "The runner token is off, so no agent starts on this machine.",
       }
     : {
-        title: "Revoke this machine?",
+        title: "Disconnect this machine?",
         body:
           "Both tokens of this machine stop at once. No agent starts there, and an agent that works there loses access. " +
           "To use the machine again, set it up again.",

@@ -56,8 +56,10 @@ async function world(platform, body) {
     run: (cmd, args, opt) => {
       const say = (status, stdout = '') => ({ status, stdout });
       if (cmd === '/opt/n ode/node') {
-        assert.equal(args[0], path.join(base, 'app', 'foreman.mjs'));
+        // The questions run from the folder of the download, before the lock. The service runs from its own place.
+        assert.equal(args[0], args[1] === 'service' ? path.join(base, 'app', 'foreman.mjs') : path.join(root, 'from', 'foreman.mjs'));
         assert.ok(fs.existsSync(args[0]), 'the program is there first');
+        if (args[1] !== 'service') assert.ok(!fs.existsSync(path.join(base, 'update', 'lock')), 'no lock waits for a person');
         assert.deepEqual([opt.shell, opt.stdio], [false, ['inherit', 'pipe', 'inherit']]);
         const line = args.slice(1).join(' ');
         m.kids.push({ line, args, env: opt.env });

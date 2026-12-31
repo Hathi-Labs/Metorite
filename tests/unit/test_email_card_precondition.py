@@ -100,6 +100,7 @@ from gateway.routes.email.automation import drafting as dr
 from gateway.routes.email.core import _row_to_message
 from pydantic import ValidationError
 
+from tests.unit._attachment_provider import put_saver
 from tests.unit._draft_send_lock import draft_lock_answer
 from tests.unit._email_fakes import bind_db
 
@@ -568,6 +569,7 @@ def route(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(dr, "_assert_account_owner", nothing)
     monkeypatch.setattr(dr, "_account_forms", AsyncMock(return_value=dr._NO_FORMS))
     monkeypatch.setattr(dr, "provider_session", provider_session)
+    put_saver(monkeypatch)
     monkeypatch.setattr(dr, "_upsert_local_draft", upsert)
     monkeypatch.setattr(dr, "_fetch_message_dict", fetch)
     monkeypatch.setattr(dr, "_is_gmail", lambda _p: False)
@@ -649,6 +651,7 @@ async def test_a_new_draft_reads_no_digest(route: SimpleNamespace, monkeypatch) 
         yield SimpleNamespace(provider=_Provider(), owner_email="dana@fracktal.test")
 
     monkeypatch.setattr(dr, "provider_session", provider_session)
+    put_saver(monkeypatch)
     await dr.upsert_draft(_req(draft_id=None, expect_digest="0" * 32), _USER)
     assert route.events == ["provider session", "provider write", "row write", "read"]
 
@@ -1275,6 +1278,7 @@ def box(promoted, app_engine, monkeypatch):  # noqa: F811 - fixtures
                               account_id=aid, authed=True)
 
     monkeypatch.setattr(dr, "provider_session", _provider_session)
+    put_saver(monkeypatch)
     try:
         yield SimpleNamespace(p=p, owner=owner, aid=aid, draft=draft, writes=writes)
     finally:

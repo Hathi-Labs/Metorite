@@ -39,6 +39,7 @@ from acb_auth.roles import UserContext, UserRole
 from sqlalchemy import text
 
 # ``promoted`` and ``app_engine`` are fixtures, used by name.
+from tests.unit._attachment_provider import put_saver
 from tests.unit.test_email_keep_separate import (
     _account,
     _as_member,
@@ -508,8 +509,10 @@ async def test_the_route_keeps_the_body_when_asked(monkeypatch, gmail, sent_body
     monkeypatch.setattr(dr, "_assert_account_owner", nothing)
     monkeypatch.setattr(dr, "_account_forms", AsyncMock(return_value=dr._NO_FORMS))
     monkeypatch.setattr(dr, "provider_session", provider_session)
+    put_saver(monkeypatch)
     monkeypatch.setattr(dr, "_upsert_local_draft", upsert)
-    monkeypatch.setattr(dr, "_html_to_keep", html)
+    monkeypatch.setattr(dr, "_stored_draft_html", AsyncMock(return_value=""))
+    monkeypatch.setattr(dr, "_provider_draft_html", html)
     monkeypatch.setattr(dr, "_fetch_message_dict", fetch)
     monkeypatch.setattr(dr, "_is_gmail", lambda p: gmail)
     req = dr.DraftUpsertRequest(

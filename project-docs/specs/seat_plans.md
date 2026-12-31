@@ -213,7 +213,7 @@ Each mechanism reads the tier row. The Router refuses an AI tier that the seat l
 4. **The active org is a session claim.** The gateway binds a request to the claim only if the identity holds an active membership there (PLN-27). The claim selects, and it never admits.
 5. **The tenant plane holds one person row per org** (PLN-26). Today `app_user_email_lower_key` allows one row per address. A read that joins on the address alone could then reach a second org. PLN-26 finds and fences each one.
 6. **A person leaves an org by their own act.** The last owner cannot leave until another member holds the owner role.
-7. **The match uses the exact address, never the domain.** Join by domain stays OB-22, OFF by default (D-OB-7).
+7. **The match uses the exact address, never the domain.** That is the rule of the signup check, and it stays. *Amended by the owner on 2026-12-27 (task 6610, answer 1A):* join by domain is a second path, and `signin_and_joining.md` §4.4 owns it. The owner of the company opens the domain, and the person proves the address and presses Join. D-OB-7 holds the default.
 8. **Two layers stay apart.** The A2 switcher changes the signed-in account, which is the address. The org claim picks one org of that account. A change of account never carries an org claim with it.
 
 ### 8a.2 Signup checks the address first

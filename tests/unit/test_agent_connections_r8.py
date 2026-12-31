@@ -424,8 +424,9 @@ class TestTheMembersList:
         assert row["include_personal"] is False
         assert row["requested_scopes"] is None, "a seeded row from before EA-17a"
         assert row["ceiling_scopes"] == ["projects:read"]
+        # Task 7328: an editor sign-in names its program, and no computer with no run.
         assert set(row["place"]) == {
-            "name", "detail", "starts", "starts_text", "offer", "order"}
+            "name", "detail", "starts", "starts_text", "offer", "order", "program"}
         assert row["place"]["offer"] is False, "a read-only sign-in starts nothing"
 
     async def test_a_row_carries_its_left_out_list(self, live):
@@ -812,7 +813,9 @@ class TestAMachineWithAForeman:
         assert await _offered(live, OTHER) == set()
         assert calls == []
         rows = (await _as(live, MEMBER, "GET", MEMBER_LIST)).json()["connections"]
-        assert all(set(r["place"]) == {"name", "detail", "starts", "starts_text", "offer", "order"}
+        # Task 7328: `program` and `computers` are display data of the list, with any flag.
+        assert all(set(r["place"]) - {"program", "computers"}
+                   == {"name", "detail", "starts", "starts_text", "offer", "order"}
                    for r in rows)
 
     async def test_a_failed_read_of_the_machines_keeps_the_list(

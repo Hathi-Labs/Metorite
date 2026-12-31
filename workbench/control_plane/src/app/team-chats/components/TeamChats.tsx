@@ -48,6 +48,7 @@ import { groupOfFile } from "../lib/dialog";
 import { startListPoll } from "../lib/listPoll";
 import { errorWords, type Person } from "../lib/words";
 import { useLate } from "../lib/useLate";
+import AnswersDialog from "./AnswersDialog";
 import DailyBrief from "./DailyBrief";
 import FileDialog from "./FileDialog";
 import { KeepDialog, PeopleDialog, RemoveDialog, RenameDialog } from "./GroupDialogs";
@@ -206,6 +207,7 @@ export default function TeamChats() {
     [readList],
   );
   const canManage = list.data?.on === true && list.data.canManage;
+  const filesOn = list.data?.on === true && list.data.filesOn;
   const me = useMe(access.email, canManage);
   const whatsapp = useWhatsApp(canManage);
   const late = useLate(list.loading);
@@ -341,6 +343,7 @@ export default function TeamChats() {
         isMobile={isMobile}
         messageId={routeId ? messageId : null}
         view={routeId === null ? "messages" : happened ? "happened" : inFiles ? "files" : "messages"}
+        filesOn={filesOn}
         onAct={canManage ? (kind) => act(kind, open) : undefined}
         onGone={onGone}
       />
@@ -386,6 +389,7 @@ export default function TeamChats() {
         <FileDialog
           chat={dialog.act === "file" ? dialog.chat : null}
           me={me}
+          filesOn={filesOn}
           shared={dialog.shared}
           onClose={close}
           onSaved={(added, isNew) => {
@@ -393,12 +397,14 @@ export default function TeamChats() {
             else invalidate(LIST_KEY);
             if (dialog.act === "file" && isNew) setOpened((n) => n + 1);
           }}
+          onFilesIn={() => setOpened((n) => n + 1)}
           onOpen={(id) => router.push(groupHref(id), { scroll: false })}
         />
       ) : null}
       {dialog?.act === "whatsapp" ? (
         <WhatsAppDialog
           me={me}
+          filesOn={filesOn}
           chats={chats}
           first={whatsapp.status}
           onClose={close}
@@ -412,6 +418,18 @@ export default function TeamChats() {
       {dialog?.act === "rename" ? <RenameDialog chat={dialog.chat} onClose={close} onSaved={saved} /> : null}
       {dialog?.act === "people" ? (
         <PeopleDialog chat={dialog.chat} me={access.email} onClose={close} onSaved={saved} />
+      ) : null}
+      {dialog?.act === "answers" ? (
+        <AnswersDialog
+          chat={dialog.chat}
+          me={me}
+          onClose={() => {
+            close();
+            // A match or a save changes what the list says about Mira.
+            invalidate(LIST_KEY);
+          }}
+          onSaved={(said) => toast.show({ key: `team-chat:${dialog.chat.id}`, variant: "success", title: said })}
+        />
       ) : null}
       {dialog?.act === "keep" ? <KeepDialog chat={dialog.chat} onClose={close} onSaved={saved} /> : null}
       {dialog?.act === "remove" ? (

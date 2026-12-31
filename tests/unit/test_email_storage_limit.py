@@ -866,8 +866,7 @@ class TestTheLimitOnARealDatabase:
         try:
             async with tenant_engine_scope(_dsn(p)):
                 res = await sched._sync_account(
-                    x, organization_id=p.org_b, deep=True, purge=True,
-                    reset_cursor=True)
+                    x, organization_id=p.org_b, deep=True, reset_cursor=True)
             assert res.get("limit") is True, res
             assert provider.fetched < 10
             phase, done, count = _one(
@@ -1194,14 +1193,14 @@ class TestTheRemovalOnARealDatabase:
                     x, storage_routes.RemoveOlderRequest(before=before.isoformat()),
                     user=me)
                 res = await sched._sync_account(
-                    x, organization_id=p.org_b, deep=True, purge=True,
-                    reset_cursor=True)
+                    x, organization_id=p.org_b, deep=True, reset_cursor=True)
             assert "error" not in res, res
             oldest, rows = _one(p.admin_engine,
                                 "SELECT min(received_at), count(*) FROM "
                                 "email_messages WHERE account_id = CAST(:a AS uuid)",
                                 a=x)
-            assert rows == 2 and oldest >= before, (
+            # The mail of 5 days ago, and the two new ones of 3 and 20 days.
+            assert rows == 3 and oldest >= before, (
                 "a Resync wrote mail older than the removal")
         finally:
             release_tenant(token)

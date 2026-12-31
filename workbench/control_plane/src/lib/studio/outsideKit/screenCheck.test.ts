@@ -123,7 +123,7 @@ describe("the screen compile of the outside kit", () => {
       writeFileSync(path.join(root, KIT_STAMP), '{"codeFirst": true}');
       lines.length = 0;
       expect(await runScreenCheck(node, root, (l) => lines.push(l))).toBe(0);
-      expect(lines).toEqual(["1 screen compiled: pages/visits/index.tsx."]);
+      expect(lines.slice(0, -2)).toEqual(["1 screen compiled: pages/visits/index.tsx."]);
       rmSync(path.join(root, KIT_STAMP));
       lines.length = 0;
       expect(await runScreenCheck(node, root, (l) => lines.push(l))).toBe(1);
@@ -141,7 +141,9 @@ describe("the screen compile of the outside kit", () => {
       const run = async (stamp: string) => {
         writeFileSync(path.join(root, KIT_STAMP), stamp);
         const lines: string[] = [];
-        return { code: await runScreenCheck(node, root, (l) => lines.push(l)), lines };
+        const code = await runScreenCheck(node, root, (l) => lines.push(l));
+        // The last two lines are the code size (STU-CAP-4, `codeSize.test.ts`).
+        return { code, lines: lines.slice(0, -2) };
       };
       expect(await run('{"codeFirst": true, "maps": true}')).toEqual({ code: 0, lines: ["1 screen compiled: pages/routes/index.tsx."] });
       // Off, missing, not a boolean, or with no code first: the import is refused, and the words name no map library.
@@ -167,12 +169,12 @@ describe("the screen compile of the outside kit", () => {
       writeFileSync(path.join(root, KIT_STAMP), '{"codeFirst": true}');
       const lines: string[] = [];
       expect(await runScreenCheck(node, root, (l) => lines.push(l))).toBe(0);
-      expect(lines).toEqual(["No screen to compile. A screen is the file pages/<name>/index.tsx."]);
+      expect(lines.slice(0, -2)).toEqual(["No screen to compile. A screen is the file pages/<name>/index.tsx."]);
       mkdirSync(path.join(root, "pages", "visits"), { recursive: true });
       writeFileSync(path.join(root, "pages", "visits", "index.tsx"), OK);
       lines.length = 0;
       expect(await runScreenCheck(node, root, (l) => lines.push(l))).toBe(0);
-      expect(lines).toEqual(["1 screen compiled: pages/visits/index.tsx."]);
+      expect(lines.slice(0, -2)).toEqual(["1 screen compiled: pages/visits/index.tsx."]);
       writeFileSync(path.join(root, "pages", "visits", "index.tsx"), 'import "left-pad";\nexport default () => null;\n');
       lines.length = 0;
       expect(await runScreenCheck(node, root, (l) => lines.push(l))).toBe(1);

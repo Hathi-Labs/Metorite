@@ -4,6 +4,7 @@
  * Metorite Foreman: start, read, message, wait for and stop coding agents.
  * Run `foreman help` for the commands. Every command takes --json.
  */
+import './src/selfupdate/first.mjs'; // first: it can bring the version before back when a module below fails (§22.5 U21)
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';

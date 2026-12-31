@@ -203,14 +203,22 @@ credit, we should be able to give them more credits." This is for Aroh.
   `low`. The customer's admin sees a line above each page, and staff see "No
   credits" or "Low credits" in the customer list. A new company that got no free
   credits shows "No credits" too.
+- **The price.** With `CUSTOMER_CONSOLE_SHOW_CREDIT_PRICE` on, each customer page
+  shows the price in `credit_price`, the one that "We charged" reads. With no saved
+  price, no page shows rupees. Ishaan, 2026-12-29: "Rs 1 per credit" on Aroh.
+  Metorite sends no price, so its pages keep ₹10.
+- **The switch.** On Aroh, `AROH_CREDIT_LIMIT` turns on the gate, the last credit and
+  the estimate of a stopped answer together. It refuses to go on with no contact.
 - **The contact.** `CUSTOMER_CONSOLE_CREDIT_CONTACT` holds the email address that a
-  customer writes to, until a customer can pay in the app.
+  customer writes to, until a customer can pay in the app. The repository is public,
+  so no file holds it. `deploy/gcp/infra.sh credit-contact` reads it from the keyboard
+  and stores it on the VM. With no address, a page shows none.
 - **The numbers check.** `GET /credits/check` is read-only and for staff. It lists
   each customer whose usage rows, ledger, lots or reserves do not agree. An empty
   list is good. `credit_check.py` owns the rules.
 
 Fences: `test_customer_console_credit_notice.py` (R8),
-`test_customer_console_credit_check.py` (R8), `creditNotice.test.ts` and `roster.test.ts`.
+`test_customer_console_credit_check.py` (R8), `test_aroh_credit_limit_setting.py`, `creditNotice.test.ts` and `roster.test.ts`.
 
 ## 4. The slices
 

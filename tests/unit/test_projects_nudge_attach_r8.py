@@ -48,6 +48,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit._data_folder import below
+
 pytest.importorskip("skill_projects", reason="skill-projects not installed")
 
 import skill_projects
@@ -359,7 +361,7 @@ async def test_r8_a_declined_attach_writes_nothing(world, monkeypatch, tmp_path)
     out = await _attach(world, monkeypatch, root, ALICE, task, "brief.pdf")
     assert out.startswith("Declined:"), out  # HRD-7: the one table
     assert _files(world, task) == []
-    assert not (tmp_path / "files").exists() or not list((tmp_path / "files").iterdir())
+    assert not below(tmp_path / "files")
 
 
 async def test_r8_a_file_over_the_task_budget_is_refused_before_the_card(

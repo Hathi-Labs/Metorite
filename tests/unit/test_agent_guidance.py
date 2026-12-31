@@ -271,8 +271,9 @@ def test_flag_off_is_404_for_each_route(monkeypatch: pytest.MonkeyPatch) -> None
         client.get("/agent-guidance/history").status_code,
         client.get(f"/agent-guidance/tasks/{tid}").status_code,
         client.get(f"/agent-guidance/refs?project_ids={tid}").status_code,
+        client.get("/agent-guidance/effective").status_code,
     ]
-    assert answers == [404] * 4
+    assert answers == [404] * 5
     # On, a body of 8,001 characters is 422 before any session opens.
     monkeypatch.setattr(get_settings(), "agent_guidance_orgs", org)
     too_long = client.post("/agent-guidance", json={"project_id": None, "body": "x" * 8001})
@@ -304,12 +305,13 @@ def test_a_member_without_projects_is_refused(monkeypatch: pytest.MonkeyPatch) -
             client.get("/agent-guidance/history").status_code,
             client.get(f"/agent-guidance/tasks/{tid}").status_code,
             client.get(f"/agent-guidance/refs?project_ids={tid}").status_code,
+            client.get("/agent-guidance/effective").status_code,
         ]
 
     monkeypatch.setattr(get_settings(), "agent_guidance_orgs", org)
-    assert _answers() == [403] * 4
+    assert _answers() == [403] * 5
     monkeypatch.setattr(get_settings(), "agent_guidance_orgs", "")
-    assert _answers() == [404] * 4
+    assert _answers() == [404] * 5
 
 def test_the_flag_is_owner_only_in_env_guard() -> None:
     """R7 (SW-31a verify, P2): ``AGENT_GUIDANCE_ORGS`` stays in the owner-only set."""
@@ -368,3 +370,16 @@ async def test_an_unknown_level_is_still_dropped(gboard) -> None:
     odd = {**_default_block(), "level": "metorite"}
     gboard.blocks = [odd, FAR]
     assert [b["level"] for b in (await _context())["guidance"]["blocks"]] == ["company"]
+
+
+def test_the_built_in_rules_carry_the_product_name_of_the_build(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Task 7329: the screen shows these words, so an Aroh build says Aroh.
+    Mutation: drop ``branded`` in ``default_block`` -> red."""
+    from acb_common import brand
+    from gateway.routes import agent_guidance
+
+    monkeypatch.setattr(get_settings(), "playbook_orgs", "*")
+    monkeypatch.setattr(brand, "current_brand", lambda: brand.brand_for("aroh"))
+    body = agent_guidance.default_block(str(uuid.uuid4()))["body"]
+    assert "Aroh" in body and "Metorite" not in body

@@ -31,8 +31,12 @@ import { POST as setupVerify } from "@/app/api/operator/signin/passkey/register/
 import { GET as googleBack } from "@/app/api/operator/google/callback/route";
 import { GET as googleStart } from "@/app/api/operator/google/start/route";
 import { DELETE as signOut, POST as oldSignin } from "@/app/api/operator/session/route";
+import { DELETE as removeOne } from "@/app/api/operator/passkeys/[id]/route";
+import { POST as addOptions } from "@/app/api/operator/passkeys/register/options/route";
+import { POST as addVerify } from "@/app/api/operator/passkeys/register/verify/route";
+import { POST as reset } from "@/app/api/operator/operators/[id]/passkeys/reset/route";
 import LoginPage from "@/app/login/page";
-import { proxy } from "@/proxy";
+import { config as proxyConfig, proxy } from "@/proxy";
 import { callConsole } from "./console";
 import { gate } from "./route";
 import { staffSession } from "./session";
@@ -113,8 +117,10 @@ describe("the setting", () => {
       vi.stubEnv("OPERATOR_PASSKEY_SIGNIN", word);
       expect(proxy({} as never).headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
     }
-    const { matcher } = { matcher: readFileSync(new URL("../proxy.ts", import.meta.url), "utf-8") };
-    expect(matcher).toContain('matcher: ["/login", "/login/:path*"]');
+    // The own passkeys open on each page, so the header is on each page too.
+    const on = new RegExp(`^${proxyConfig.matcher[0]}$`);
+    for (const path of ["/", "/login", "/login/callback", "/team/staff", "/customers/acme"]) expect(on.test(path), path).toBe(true);
+    for (const path of ["/api/operator/orgs", "/_next/static/a.js"]) expect(on.test(path), path).toBe(false);
   });
 
   it("a wrong word or a missing part says which setting, on the page and in each route", async () => {
@@ -567,7 +573,7 @@ describe("the page", () => {
   });
 
   it("🔴 no page script reads a ticket, a flow id or a token", () => {
-    for (const f of ["app/login/PasskeyIn.tsx", "app/login/CodeIn.tsx", "app/login/PasskeySetup.tsx", "lib/passkeySetup.ts"]) {
+    for (const f of ["app/login/PasskeyIn.tsx", "app/login/CodeIn.tsx", "app/login/PasskeySetup.tsx", "app/ui/MyPasskeys.tsx", "lib/passkeySetup.ts", "lib/myPasskeys.ts"]) {
       const src = readFileSync(new URL(`../${f}`, import.meta.url), "utf-8");
       if (f.startsWith("app/")) expect(src).toContain('"use client"');
       expect(src, f).not.toMatch(/document\.cookie|localStorage|sessionStorage|setup_token|\bflow\b|console\.\w+\(|lib\/passkeySignin/);
@@ -581,5 +587,80 @@ describe("the page", () => {
     });
     expect(await send("/x")).toEqual({ ok: false, error: NO_ANSWER, again: false });
     expect(await answerOf(new Response("<html>", { status: 502 }))).toEqual({ ok: false, error: "Sign-in failed (502).", again: false });
+  });
+});
+
+describe("the passkeys of a person who is signed in (part 2)", () => {
+  const ADD = [() => addOptions(post()), () => addVerify(post({ credential: { id: "c" } }))];
+  const ctx = { params: Promise.resolve({ id: "x/1" }) };
+
+  it("🔴 an add goes with the own session, and it changes no cookie", async () => {
+    jar.set("operator_session", SESSION);
+    say(200, { challenge: "AQ" });
+    for (const add of ADD) expect((await add()).status).toBe(200);
+    expect(calls.map((c) => c.path)).toEqual(["/operators/signin/passkey/register/options", "/operators/signin/passkey/register/verify"]);
+    for (const c of calls) expect(JSON.stringify(c.headers)).toContain(SESSION);
+    expect(sets).toEqual([]);
+  });
+
+  it("the name of the passkey goes with it, and a bad name stops nothing", async () => {
+    jar.set("operator_session", SESSION);
+    say(200, { passkey: { id: "1" } });
+    for (const [label, sent] of [["Chrome on Mac", "Chrome on Mac"], ["x".repeat(99), "x".repeat(60)], [7, undefined], [" ", undefined], ["a\nb", undefined], ["a\u2028b", undefined], ["José’s Mac", "José’s Mac"]]) {
+      calls = [];
+      expect((await addVerify(post({ credential: { id: "c" }, label }))).status).toBe(200);
+      expect(calls[0].body).toEqual({ credential: { id: "c" }, ...(sent ? { label: sent } : {}) });
+    }
+  });
+
+  it("🔴 with no person, nothing goes to the Console, and never the shared key", async () => {
+    for (const add of ADD) expect((await add()).status).toBe(401);
+    // The passphrase names nobody.
+    vi.stubEnv("OPERATOR_PASSPHRASE_FALLBACK", "1");
+    vi.stubEnv("OPERATOR_CONSOLE_STAFF_SECRET", "a-long-secret-for-a-test");
+    jar.set("operator_staff", "a-long-secret-for-a-test");
+    for (const add of ADD) expect((await add()).status).toBe(403);
+    expect(calls).toEqual([]);
+  });
+
+  it("🔴 another site and an off setting add nothing", async () => {
+    jar.set("operator_session", SESSION);
+    expect((await addOptions(post({}, { origin: "https://evil.example" }))).status).toBe(403);
+    vi.stubEnv("OPERATOR_PASSKEY_SIGNIN", "off");
+    for (const add of ADD) expect((await add()).status).toBe(404);
+    expect(calls).toEqual([]);
+  });
+
+  it("🔴 a removal and a reset start on a page of this console only", async () => {
+    jar.set("operator_session", SESSION);
+    say(200, {});
+    for (const act of [removeOne, reset]) {
+      calls = [];
+      expect((await act(post({ reason: "r" }, { origin: "https://other.example" }), ctx)).status).toBe(403);
+      expect((await act(post({ reason: "r" }, { "sec-fetch-site": "same-site" }), ctx)).status).toBe(403);
+      expect(calls).toEqual([]);
+      expect((await act(post({ reason: "r" }, { "sec-fetch-site": "same-origin" }), ctx)).status).toBe(200);
+    }
+  });
+
+  it("🔴 an old session keeps its cookie, and the page hears \"again\"", async () => {
+    jar.set("operator_session", SESSION);
+    say(401, { detail: "not accepted" });
+    for (const add of ADD) {
+      const res = await add();
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ kind: "again", error: WORDS.fresh });
+    }
+    const gone = await removeOne(post(), ctx);
+    expect([gone.status, await gone.json()]).toEqual([401, { detail: "not accepted" }]);
+    expect(jar.get("operator_session")).toBe(SESSION);
+  });
+
+  it("a reset sends the reason with the own session, and the id stays one part of the path", async () => {
+    jar.set("operator_session", SESSION);
+    say(200, { removed: 1, sessions_ended: 1, setup_open_until: LATER });
+    expect((await reset(post({ reason: "lost phone" }), ctx)).status).toBe(200);
+    expect(calls[0]).toMatchObject({ path: "/operators/x%2F1/passkeys/reset", body: { reason: "lost phone" } });
+    expect(JSON.stringify(calls[0].headers)).toContain(SESSION);
   });
 });

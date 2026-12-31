@@ -39,7 +39,8 @@ vi.mock("@/lib/gateway", () => {
 
 import { GET as mineGET } from "./route";
 import { DELETE as mineDELETE, PATCH as minePATCH } from "./[id]/route";
-import { MAX_CHANGE_BODY } from "./relay";
+import { MAX_CHANGE_BODY, MAX_TASK_IDS } from "./relay";
+import { MAX_SCOPE_TASKS } from "@/app/integrations/lib/agents";
 import { GET as orgGET } from "@/app/api/integrations/agent-connections/route";
 import { DELETE as orgDELETE } from "@/app/api/integrations/agent-connections/[id]/route";
 
@@ -131,6 +132,48 @@ describe("the two lists", () => {
   it("keeps a gateway 403 a 403", async () => {
     stubGateway(() => Response.json({ detail: "Forbidden" }, { status: 403 }));
     expect((await orgGET()).status).toBe(403);
+  });
+});
+
+// FORGE-READY (rule 5). Mutations: drop the UUID test, or send the query as it came.
+describe("the work that the member's list asks for", () => {
+  const OTHER = "99999999-2222-4333-8444-555555555555";
+  const get = (query: string) => mineGET(new NextRequest(`http://app.test/api/agent-access/connections${query}`));
+  const LIST = "http://gw.test/agent-access/connections";
+  beforeEach(() => stubGateway(() => Response.json({ connections: [] })));
+
+  it.each([
+    ["", ""],
+    [`?task_id=${ID}&task_id=${OTHER}`, `?task_id=${ID}&task_id=${OTHER}`],
+    [`?project_id=${ID}`, `?project_id=${ID}`],
+    // No other key leaves.
+    [`?org=${OTHER}&task_id=${ID}&member_email=b@example.com`, `?task_id=${ID}`],
+  ])("passes on %s", async (query, sent) => {
+    expect((await get(query)).status).toBe(200);
+    expect(asked.map((a) => a.url)).toEqual([`${LIST}${sent}`]);
+  });
+
+  it.each([
+    ["an id that is no UUID", "?task_id=../x"],
+    ["one bad id of two", `?task_id=${ID}&task_id=1`],
+    ["an empty id", "?project_id="],
+    ["two projects", `?project_id=${ID}&project_id=${OTHER}`],
+    ["a task and a project", `?task_id=${ID}&project_id=${OTHER}`],
+    ["21 tasks", `?${Array.from({ length: 21 }, () => `task_id=${ID}`).join("&")}`],
+  ])("refuses %s with 400, and never calls the gateway", async (_what, query) => {
+    const res = await get(query);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "bad_scope" });
+    expect(asked).toEqual([]);
+  });
+
+  it("takes each task that the client may send", () => {
+    expect(MAX_TASK_IDS).toBe(MAX_SCOPE_TASKS);
+  });
+
+  it("keeps the 404 of a task that the member cannot see", async () => {
+    stubGateway(() => Response.json({ detail: "Task not found" }, { status: 404 }));
+    expect((await get(`?task_id=${ID}`)).status).toBe(404);
   });
 });
 

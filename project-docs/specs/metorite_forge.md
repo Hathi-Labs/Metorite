@@ -1,6 +1,6 @@
 # Metorite Forge: one session runs many coding agents, on one PC or on every machine of a company
 
-**Status: ACTIVE (D268, 2026-12-10). §22 is verified against the code on 2026-12-30, and its APP-4c-1 is built on 2026-12-31 with no key. The rest is verified on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
+**Status: ACTIVE (D268, 2026-12-10). §22 is verified against the code on 2026-12-30, and its APP-4c-1 and APP-4c-2 are built on 2026-12-31 with no key. The rest is verified on 2026-12-11 (`origin/main` at `30ae00faf3`).** This is the spec of epic 5929. FORGE-0 is task 5931. Metorite holds the state of each slice (D118).
 
 **Pull request 4287 merged FORGE-W3 (task 5992), and its draft pull request 4278 closed.** It holds `agent_places.py`, `place` on the connections list, the dialog, the session name on the read and the two watcher prompts.
 
@@ -217,7 +217,17 @@ The server makes three checks of the order. The member of the order is the membe
 
 The run then takes the connection of the caller. Until then it holds the stamp of the seat. So the rule works for each CLI and for each kind of sign-in.
 
+An agent can come back after a long sleep with a new session key. When the lease of its run ended and nobody took the task, its claim with the order goes on with the same run (task 7404). The connection must be the same. A claim over another connection is a takeover, as before, and the next sync then stops that agent. A claim with no order is also a takeover.
+
 Any other order gets 409 `start_order_refused` (FORGE-5).
+
+One case comes first (task 7348). The order is of the member and of the task, and its run is `stopping`, `stopped`, `abandoned` or `released`. Then the claim gets 409 `start_order_stopped`, and the agent reads that it must stop. The next sync stops a job that still runs.
+
+One exception stays `start_order_refused`: the run is `released`, and the order is `ended` with the result `done`. No sync stops that job, and a person can go on in its open session (FORGE-7c). Each other result, and no result, reads "stop", because the Foreman can still close that session.
+
+Until the next sync, a session that claims its own `stopping` run gets that run, as before, and it ends the run itself (task 7404). A run with no session key on its connection counts as its own. A Stop also holds for a session that a person left open after its job finished.
+
+Without this rule, a Cancel just before the claim left a new run with no agent.
 
 The id of an order is not a secret. Another session of the same member could send it, and it would act with the same authority (D140.2).
 
@@ -228,6 +238,9 @@ The id of an order is not a secret. Another session of the same member could sen
 3. The next sync carries `stop`. The Foreman asks the process to end.
 4. After 20 seconds, the Foreman ends the whole process tree.
 5. The Foreman reports `ended`, with the result `stopped`.
+6. Metorite moves a run that still reads `stopping` to `stopped` (task 7430). Each result does this, also `lost`, because the Foreman reports no job again after its end.
+
+A Stop that comes after the end of the job has no report that follows it. That run reads `stopping` until a person releases it, or until the next claim after the lease.
 
 If the machine is silent, the card reads "Stop waits for VJ PC". The stop applies at the next sync.
 
@@ -1119,7 +1132,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
 
 **FORGE-5 · The claim with a start order.**
 - **Scope.** §4.6, on `claim_task` and its route. Until the claim, the run holds the stamp of the seat. The list of `needs_agent` leaves out a run whose order a Foreman holds (§4.9).
-- **Done when.** R8: the claim with the id of a `taken` or `running` order of the same member takes the run. The state is the derived state of `agent_run_starts._STATE_SQL`, never the stored column. An order of another member or of another task gets 409 `start_order_refused`. So does an unknown id, and an order that is `waiting`, `ended` or `cancelled`. An order stored `running` on a closed run gets no 409. The claim then goes on as a claim with no order. After the claim, a second session gets `task_held`, with or without the order. A run is not in `list_agent_runs` with `needs_agent` only when the derived state of its order is `taken`, `running` or `stopping`. A `waiting` order keeps the run on the list, because no Foreman may exist to take it. With `FORGE_ORGS` off, the claim and the list are as before.
+- **Done when.** R8: the claim with the id of a `taken` or `running` order of the same member takes the run. The state is the derived state of `agent_run_starts._STATE_SQL`, never the stored column. An order of another member or of another task gets 409 `start_order_refused`. So does an unknown id, and an order that is `waiting`, `ended` or `cancelled`. An order stored `running` on a run that is `completed` or `failed` gets no 409. The claim then goes on as a claim with no order. When the run is `stopping`, `stopped`, `abandoned` or `released`, an order of the member and of the task gets 409 `start_order_stopped`. §4.6 names the one exception (task 7348, 2026-12-31). After the claim, a second session gets `task_held`, with or without the order. A run is not in `list_agent_runs` with `needs_agent` only when the derived state of its order is `taken`, `running` or `stopping`. A `waiting` order keeps the run on the list, because no Foreman may exist to take it. With `FORGE_ORGS` off, the claim and the list are as before.
 - **Verify.** `uv run pytest tests/unit/test_forge_claim_r8.py tests/unit/test_mcp_edge_claim.py tests/unit/test_answer_watcher.py tests/unit/test_agent_label_fence.py -q`
 - **Fence.** `test_forge_claim_r8.py` (new).
 - **Status (2026-12-11).** Merged as `21f9eea7a1` (pull request 4433). It ships dark behind `FORGE_ORGS`.
@@ -1413,6 +1426,7 @@ Fence: `tests/unit/test_agent_reach_r8.py`.
   - **The 24 hours.** An order that waits 24 hours reads `cancelled` (`ORDER_TTL_HOURS`), and no machine takes it. The card says so before the press. After the press, the Starting state waits for a machine that is off, with no error at 90 seconds. After 24 hours it says that the machine did not start it, and it offers Try again. A machine that calls, and whose CLI is missing or signed out, gets the same 24 hours. The Starting state then names that step, and Try again shows after 90 seconds (FORGE-4c-3). While a start waits for its machine, an open card reads the machines each minute. When the wait ends, the 90 seconds count from that moment. Known limit: a card that opens after that moment counts from the start.
   - **Try again and Change.** The first prompt of the new run is text of the server, so the card never offers it. `wordsToSend` reads back to the old run. It puts the saved answer, the question and the first instruction of the person in the box, in that order. So a long text never loses the answer. When that read fails, the card ends nothing.
   - **Cancel, Try again and Change release the run.** A Stop on a `created` run gives `stopping`, and only an act of an agent ends that. No agent is there. A release ends the run at once, and its order reads `cancelled`. The press sends `expected_status: created`. Under the lock of the run, the server tests that no agent holds it: the status, the session key and the last act of an agent (FORGE-4c-3). Else it answers 409 and writes nothing. The card then reads the run again. It shows an agent at work, and it keeps the words of the person when the start ended in another way. Known limit: a client with no MCP session sets none of the three before its first act. A release can also move the task to another lane (`_settle_task_lane`, task 3648). A person who may not end the run gets none of the three buttons. The read of one `created` run says so in `may_end`, from the end rule of the server. When a Foreman took the order but no agent claimed the run, the next sync stops that job (`STOP_RUN_STATUSES`).
+  - **A start that an agent took (task 7383).** The read of a person has `agent_has_it`, from the same test as the refusal of Cancel. The card then says that an agent has the task and that its first message is not here yet. It shows no Cancel, no Try again, no Change and no prompt to copy. Release in the Details ends it, and the card says so to a person who may end the run.
   - The card reads the machines again when the silent row first shows. So a machine that went silent does not read "Starts right away".
   - The text never says that the machine is off. A machine that signed in again has a new id, and it can be alive.
   - While the job is in the list, the block shows no work, no Stop and no reply box. Release stays in the Details.
@@ -2366,7 +2380,7 @@ Verify:
 
 ## 21. Ready places (FORGE-READY, task 7330)
 
-**Status: the design of 2026-12-30. No code.** The owner asked for it in chat on 2026-12-30. The words are the owner's:
+**Status (2026-12-31): READY-1a (the server), READY-1b (the report of the Foreman, in pull request 5516), READY-1c (the screens) and READY-1d (the chat tools) are built, dark behind `FORGE_READY_ORGS`.** The server holds the rule, and Metorite holds the state of each slice. READY-1b merges only after READY-1a is on production (§21.4). The owner asked for it in chat on 2026-12-30. The words are the owner's:
 
 ```text
 "We should only show the agent sessions that are actually live and running, or
@@ -2429,13 +2443,17 @@ One pure function holds conditions 1 to 4. It is in the new module `gateway/agen
 | `foreman_old` | "The Metorite program on aroh-dev-1 is old." | "Update it there." |
 | `no_folder` | "aroh-dev-1 has no folder for this project." | "Choose a folder on it." |
 | `agent_missing` | "No coding tool on aroh-dev-1 can take a task." | "Install one that can, and sign in." |
+| `agent_missing`, when the start names a CLI and another CLI there takes tasks | "Codex on aroh-dev-1 cannot take a task." | "Start it with another tool, or use another machine." |
 | `signed_out` | "Codex is signed out on aroh-dev-1." | "Sign in to Codex there." |
 | `sign_in` | "The sign-in of Codex on aroh-dev-1 is not clear." | "Sign in to Codex there." |
 | `account` | "The account of Codex on aroh-dev-1 is at its limit." | "Wait for the reset, or use another machine." |
 | `room` | "aroh-dev-1 is full." | "Wait until an agent there is done, or use another machine." |
 | `not_a_place` | "Metorite cannot start an agent in this sign-in." | "Pick a machine that is ready." |
 | `not_your_machine` | "You have no login on this machine." | "Pick a machine that is ready." |
+| `not_checked` | "Metorite cannot check aroh-dev-1 now." | "Try again in a minute." |
 | `archived` | The text of the 409 for an archived project, as today | None |
+
+**`not_checked` is of the list only.** The list gives it when its read of the machines fails, so the page still answers and no place is ready. The function of the rule never gives it. So no press answers with it, and no waiting order stores it.
 
 The name of a CLI in a sentence comes from a small table of display names. A CLI that the table does not hold shows its key (§7 rule 5). The table changes no decision.
 
@@ -2453,8 +2471,13 @@ Each row of `agents` in the sync (§4.2) gets two optional keys.
 - **`takes_tasks` is `false` on each row** when the program runs as an administrator, because it then refuses each order (`adminOf`).
 - **`blocked` is worked out at each sync.** The other values of a row are read again each 5 minutes.
 - **`room`:** the Foreman runs its maximum of jobs, or its free memory is under the reserve (`fullMachine`).
-- **`account`:** the last ended job of this CLI on this machine hit a limit. The block ends at the reset time that the CLI named, and with no reset time after 15 minutes. A later job that ended well ends it at once.
+- **`account`:** a job of this CLI on this machine hit a limit, with the account and the settings folder that the Foreman uses now. The block ends at the reset time that the CLI named, and with no reset time after 15 minutes. A reset time before the start of the job, or more than 8 days after its end, counts as no time. Paid credits are no limit, because the work goes on.
+- **Whose account.** Each turn of a job keeps two digests: one of the settings folder, and one of the account (`login.mjs`). The adapter says what identifies the account: for Claude Code, the address and the organization. A random key that stays on the machine makes the digests, and no report holds them. A limit of another account or of another folder does not block. When one of the two accounts is not known, the block ends after 15 minutes at most.
+- **What ends the block early.** A job of the same account ended well, and its turn started after the job with the limit ended. A job that a person stopped, that failed for another cause, or that waited too long for a person says nothing of the account.
 - **`sign_in`:** the CLI has a status command, and it gave no clear answer. A CLI with no status command sends `signed_in` `unknown` and no `blocked`. It sends `takes_tasks` `true` only after its proof of task 7331, so `unknown` alone does not block it.
+- **More than one holds.** The one word is the first step of a person: `sign_in`, then `account`, then `room`.
+- **The machine agrees with its report for `account` and `room`.** One function (`heldBy`) gives both words, for the report and for the check of an order. An order that arrives then waits. It starts no job, and it gets no refusal.
+- **`sign_in` is in the report only.** With the flag on, the server holds the order. The machine itself starts it, as before. With the flag off, the server does not read `blocked`, and a slow status command would hold an order with no end. A limit behind an unclear sign-in still holds the order.
 - **An unknown word** in `blocked` is a 422, as for each closed word of the wire.
 - **The store.** Both keys go into the `agents` column of `agent_box_health`. No migration.
 - **Known limits.** The Foreman cannot read a limit from each kind of session. Then it sends no `blocked`, and the job ends with its own result. A folder that is no git project holds one job at a time, and the report does not say that it is busy. The order then waits, as today.
@@ -2477,6 +2500,7 @@ With the flag on, the state `waits` and the words "Waits until you open it" do n
 | A machine that fails the rule | `false`, with its code | `not_ready`, or `asleep` for the code `offline` | The sentence of its code | In the folded line |
 | A box token of a machine that never ran the Foreman | `false`, `no_foreman` | `not_ready` | The sentence of its code | In the folded line |
 | The agent token of a machine whose Foreman is silent for 24 hours, when it stands for the machine (§11.4) | `false`, `offline` | `asleep` | The sentence of its code, with the last sync of the Foreman | In the folded line |
+| The agent token of a machine that has another row, `same_as` (§11.4) | `false`, `not_a_place` | `not_ready` | The sentence of its code | Nowhere, `offer` is false |
 | An editor sign-in | `false`, `not_a_place` | `not_ready` | The sentence of its code | Nowhere |
 | A Claude cloud place | No key | `hand_off`, no change | No change | In the list. The member sends the prompt there, so Metorite delegates nothing |
 
@@ -2527,10 +2551,31 @@ With the flag on, each `place` gets two keys. §21.5 names the values of the oth
 - **A full machine gets no new order.** §8.4, §11.3 and §12 say that a job waits in a line. That line is FORGE-26, and it is not built. With the flag on, a press on a full machine is refused with `room`. An order that a machine cannot take after the press waits, with `room` as its reason. FORGE-26 must change this rule when it builds the line.
 - **Work that is already on a machine stays there.** An answer order (§4.9), the recover step (FORGE-10) and a restart on the same silent machine wait for that machine, as today. A restart on another machine (FORGE-4c) must pass the rule.
 
+**How READY-1a built three points that this section left open.**
+
+- **The press asks the function of the list** (`agent_places.make_places`) for the own connections, in its own transaction. So an agent token that stands for a gone Foreman reads `offline` in both places. The token of a machine that has another row reads `not_a_place` in both, because that machine is set up.
+- **An archived project keeps its 409 of today**, a plain text with no code. The list gives the code `archived` with the same text. The chat reads that text (`tool_refusals.py`).
+- **"Start again" with a CLI that is not ready** makes an order that names no CLI. The rule proved that another CLI is ready, and the take picks it.
+
+**How READY-1c built the screens.** `lib/agentPlaces.ts` holds the one test of the ready mode (`readyMode`) and the one list of the places to pick (`pickableRows`). `NotReadyPlaces.tsx` draws the computers that are not ready.
+
+- **The folded line shows under the open list.** With one ready place there is no list (UX-3), so the line is under that place.
+- **"Start again" of a silent machine** lists the ready machines only. So the card does not offer the silent machine, although the server still takes that press.
+- **`room` and `not_checked` do not count for a start that waits.** The agent of that very start can fill the machine before it claims the run, and a move would stop it. The card then reads as before: after 90 seconds, Try again and Change.
+- **"Start on ..." ends nothing** when the list or the words cannot be read, or when the other machine is not ready any more. The card then shows the sentence of that machine.
+- **"Start on ..." holds the task, the words and the machine of the press.** The new start goes also when the card closes or shows another task. A refusal then shows as the shared notice. On the same task it shows in the Ask line, with the words kept.
+- **"Try again" and "Change" read the list first.** With no ready place the start stays on its machine, and the card shows the sentence and the step. A release would leave the member with no start.
+- **The card says what the old start does.** An order waits 24 hours from the request. So one line says that the agent can still start there. The line shows only for a machine that stopped calling or whose program is old (`offline`, `foreman_old`). A `no_foreman` machine has no order. A start that an agent took shows its own words (task 7383), and no move. With another code the machine itself can have refused, and a refusal is final.
+- **An open card and an open dialog read the list each minute** while a start waits, or while one computer is not ready. So a computer that a person repaired shows. A hidden tab reads nothing.
+- **"No computer can take this now" has the link "Connect a machine".** It opens Integrations, where a person connects or repairs a computer.
+- **A bulk ask** says "Each task gets an agent when the computer has room." The old line said that the agent finds the requests later.
+- **Tasks of different projects.** One computer can have a folder for only some of them. The dialog then says to ask for each project separately.
+
 ### 21.8 The chat and the MCP
 
 - Two readers must pass the keys on. They are the relay `api/agent-access/connections/relay.ts` (READY-1c) and `my_agent_connections` of `integrations_admin_tools.py` (READY-1d).
-- `agent_places` and `start_agent` read the same list, with the task, or with the project of a new task. They offer ready places only. For a machine that is not ready, they say the sentence and the next step of the server.
+- `agent_places` and `start_agent` read the same list. `start_agent` names the task, or the project of a new task. `agent_places` names neither, so the server tests no folder (§21.6), and the tool says so.
+- Both offer ready places only. For a machine that is not ready, they say the sentence and the next step of the server.
 - After the press on the card, `start_agent` reads the list again, and the route tests the rule.
 - **The MCP has no start tool today.** `start_job` of §11.3 is not built. When a slice builds it, it posts to the one start route, so it gets the same answer.
 
@@ -2549,9 +2594,9 @@ Each slice is of rung 2, and its flag is `FORGE_READY_ORGS`. The build is AGENT-
 | Slice (task) | What | Tier | Depends on | Checks |
 |---|---|---|---|---|
 | READY-1a (7330) | The server: `agent_place_ready.py`, the two keys of the report, the list, the press, the restart, the take and the flag | HIGH | none | Y1 to Y8, Y13, Y14 |
-| READY-1b (7330) | The Foreman sends `takes_tasks` and `blocked` | HIGH | READY-1a on production | Y9 |
-| READY-1c (7330) | The picker, the "Ask an agent" dialog and the card after the press | HIGH, with the owner preview | READY-1a, FORGE-4c-3 (task 7050) | Y10, Y11 |
-| READY-1d (7330) | The two chat tools | HIGH | READY-1a, FORGE-4c-3 (task 7050) | Y12 |
+| READY-1b (7330) | **Built, in pull request 5516.** The Foreman sends `takes_tasks` and `blocked` | HIGH | READY-1a on production | Y9 |
+| READY-1c (7330) | **Built 2026-12-31.** The picker, the "Ask an agent" dialog and the card after the press | HIGH, with the owner preview | READY-1a, FORGE-4c-3 (task 7050) | Y10, Y11 |
+| READY-1d (7330) | **Built.** The two chat tools, and the restart of a silent agent from the chat, which passes the same rule (§21.2) | HIGH | READY-1a, FORGE-4c-3 (task 7050) | Y12 |
 | READY-2 (7331) | Each other CLI can take a task, with a proof run | HIGH | READY-1b | In the task |
 
 **Not in these slices.**
@@ -2574,7 +2619,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 | Y6 | With the flag off, the list, the press and the take are as before, also for a report with the two new keys | `tests/unit/test_agent_place.py` and `tests/unit/test_forge_ready_r8.py` |
 | Y7 | No decision of `agent_place_ready.py` reads the key of a CLI | `tests/unit/test_agent_place_ready.py`, a structural case |
 | Y8 | A connection of another member, a connection of another organization and an unknown id give one and the same refusal | `tests/unit/test_forge_ready_r8.py` |
-| Y9 | The Foreman sends `true` only for an adapter with `mcp: true`, and `blocked` as §21.3 says | A test of the Foreman |
+| Y9 | The Foreman sends `true` only for an adapter with `mcp: true`, and `blocked` as §21.3 says | `apps/connectors/foreman/test/ready.test.mjs` and `forge.test.mjs`. The server model reads a real body in `tests/unit/test_foreman_wire.py` |
 | Y10 | The picker has no button for a place that is not ready. With no ready place there is no Start | A vitest of the picker and the dialog |
 | Y11 | The card of a start on a machine that went away offers another ready place | A vitest of the card |
 | Y12 | The two chat tools say the same sentence as the picker | `tests/unit/test_start_agent_tool.py`, extended |
@@ -2585,7 +2630,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 1. `bash scripts/dev_db.sh`, then `eval "$(bash scripts/dev_db.sh --export)"`.
 2. READY-1a: `uv run pytest tests/unit/test_agent_place_ready.py tests/unit/test_forge_ready_r8.py tests/unit/test_agent_place.py tests/unit/test_foreman_wire.py tests/unit/test_foreman_sync_r8.py tests/unit/test_forge_starts_r8.py tests/unit/test_forge_silent_r8.py tests/unit/test_agent_connections_r8.py -q -rs`. No test may skip.
-3. READY-1b: `npm test` in `apps/connectors/foreman`.
+3. READY-1b: `npm test` in `apps/connectors/foreman`, then `uv run pytest tests/unit/test_foreman_wire.py -q`.
 4. READY-1c: the named vitest files in `workbench/control_plane`, then the visual review.
 5. READY-1d: `uv run pytest tests/unit/test_start_agent_tool.py tests/unit/test_start_agent_tool_r8.py -q -rs`.
 
@@ -2666,7 +2711,7 @@ Not in APP-3a: a list of projects to choose from, the sign-in of Claude Code, th
 3. **A machine learns of it.** The answer of each sync holds `latest`, a version and nothing more. A machine with no sync looks one time in 24 hours. The server can only say "look now".
 4. **A machine checks it.** The public keys are in the program that already runs, and they sign no other product. A wrong signature or a wrong hash changes nothing.
 5. **It waits for a quiet moment.** The swap happens only when no agent works. A person can press Update now.
-6. **It swaps and proves.** The old program stays in `app.old`. The new one must start and get a good answer from Metorite in 3 minutes. If not, the old one comes back. A version with a fault of its own is not tried again. A failed sync with no network is no such fault, so Foreman tries later.
+6. **It swaps and proves.** The old program stays in `app.old`. The new one must start and get a good answer from Metorite in 3 minutes. A slow machine gets 10. If not, the old one comes back. A version with a fault of its own is not tried again. A failed sync with no network is no such fault, so Foreman tries later.
 7. **It tells the person.** One line in the window says the version and the time. No question comes up.
 
 The signed update file must hold these facts, and a machine refuses it without them:
@@ -2721,7 +2766,8 @@ Two limits that we accept:
   - The signed sizes make the limits smaller. The app has its own size. The engine answer has 6 times the size of its files, 256 bytes for each file and 1024 bytes more. In JSON, one byte of a text becomes 6 bytes at most.
   - The keys come only from `keys.mjs`. With `FOREMAN_TEST=1`, `foreman watch` looks for no update. A test calls the functions and gives its own keys, address and base folder. With no base folder given, each function then throws.
 - **U15, the state.** The state lives in `update/state.json` beside `app`, and never in a Foreman home. It holds the highest verified version, the newest verified date, the refused versions and the phase. It also holds the last look, the last hint, the number of failures and the time of the next try.
-  - Foreman saves a verified version and its date before it does anything else. Only the watcher of the service writes the state. A state that cannot be saved stops the update.
+  - Foreman saves a verified version and its date before it does anything else. A state that cannot be saved stops the update.
+  - While a guard lives, only the guard writes the state. Without one, only the watcher of the service writes it. A watcher in a terminal writes no proof and closes no trial. It starts a guard only through `first.mjs`, on Linux and macOS (U21). The installer and `foreman uninstall` may write it after they ended the guard, while they hold `update/lock`. Each writer keeps the keys that it does not know.
   - After each request, Foreman reads the state again before it writes. It changes only the keys of the look. When updates are off by then, or a trial runs, it writes nothing and drops the download.
 - **U16, the files.** The answer of the engine route is `{"files": {"<path>": "<text>"}}`. Foreman compares the UTF-8 bytes of each text. It holds each file of the platform `any`.
   - Only `win32-x64` can have an app. Its offer has at most one platform file, with the path `foreman-app.exe`.
@@ -2733,7 +2779,7 @@ Two limits that we accept:
   - Foreman keeps the update file and its signature in `update/`, beside the state. A newer verified offer replaces `app.new`, and never while a trial runs.
   - No agent may work in the base folder of an installed Foreman, or in a folder inside it. `foreman uninstall` also removes `update/`.
 - **U18, the next try.** A failed download never refuses the version. Each failed look starts the same wait, or makes it longer. The next try waits 10 minutes, then two times as long at each failure, to 24 hours at most.
-  - The step of the failure does not matter. A good look clears the wait. It found nothing to take, or `app.new` is ready. A new start of the watcher does not reset the wait.
+  - The step of the failure does not matter. A good look clears the wait. It found nothing to take, or `app.new` is ready. A new start of the watcher does not reset the wait. A swap that fails has its own wait (U20).
   - A verified update file that is older than this program, or than the highest verified version, is a good answer. The look did not fail. It clears the wait and follows the 24 hours of U12.
 
 **APP-4c-2, the swap and the proof. It is done when:**
@@ -2741,45 +2787,81 @@ Two limits that we accept:
 - **U19, the quiet moment.** Foreman swaps only when its last sync, at most 5 minutes ago, had a good answer. A watcher with no runner token never swaps. The swap runs between two syncs of the loop, and never beside one.
   - These count as work: a job that holds a slot, a `lost` job whose supervisor lives, and a session that works. A journal entry `checking`, an update of a CLI and an open update order also count.
   - Two looks, 60 seconds apart, must both find no work. Foreman looks in its own home, in the home of the service and in the default home. It cannot know another home. After 7 days of waiting, the window says so.
-  - `update/lock` holds the process id and the start time of its holder. With no start time, Foreman takes no lock and does not swap. A lock whose process is gone holds nothing.
+  - `update/lock` holds the process id and the start time of its holder. With no start time, Foreman takes no lock and does not swap. The installer and `foreman uninstall` then take the lock with their process id alone. A lock whose process is gone holds nothing.
+  - A lock or a guard file from before the last start of the PC holds nothing. A process can live while its start time does not read. Its file then counts for 30 minutes. A guard touches its file each minute (a third of its limit), so a true hold is never that old.
+  - A question to Windows about a process costs a second. So Foreman keeps each answer for 10 seconds. A start of a job also asks before it takes the store lock.
+  - Some disks have no hard links. Foreman then makes the lock file with an exclusive write, and it reads the file again. An error of the disk is never "busy". The installer says the error at once.
   - The old watcher takes `update/lock` first. Then it takes the store lock of each home and looks for work again. `startJob` and `tellJob` read `update/lock` inside the store lock. The update of a CLI reads it after it took its own lock.
   - A start order that meets the lock is held. It is never `failed` and never refused. The guard, the installer and `foreman uninstall` take the same lock before they move or delete a folder.
+  - The download takes the lock too, but only when it has all the bytes. It holds the lock from the cleanup of `update/next-*` to the save of `ready`. It never holds the lock during a request, because a held lock holds each start order.
+  - The installer holds the lock from before its first delete of `app.new` until the old service has ended. The installer and `foreman uninstall` ask each question before they take the lock. So no lock waits for a person.
+  - A key is pinned only in a version that already has this lock.
 - **U20, the swap.** Foreman first checks the saved signature again, and each file of `app.new`. Only `command.txt` and `engine.json` may be extra.
+  - It checks the version again with the present floor and the present refused versions. An older `app.new` then counts as not ready. That is no fault of its version, so nothing refuses it.
   - The state then says `trial`, the version and a new random number. If that save fails, nothing is swapped.
   - An old `app.old` first gets a name of its own, `app.gone-<number>`. Foreman deletes it later, when no program uses it. So an old app that still runs does not stop an update.
-  - The old watcher does the two renames as its last act, and then it ends at once with `process.exit`. So it never loads a new file into the old program. A rename that fails with `EPERM`, `EBUSY` or `EACCES` is tried again for 5 seconds. After that, the old folder comes back and U18 gives the next try.
+  - The old watcher does the two renames as its last act, and then it ends at once with `process.exit`. So it never loads a new file into the old program. A rename that fails with `EPERM`, `EBUSY` or `EACCES` is tried again for 5 seconds. After that, the old watcher puts the old folder back and ends the guard. Then it closes the trial.
+  - **The wait of the swap.** Each swap that fails, and each return, makes a second wait longer. It is 10 minutes, then two times as long, to 24 hours at most. A good look does not clear it. A new version has no such wait, and a proof clears it. A return after a person stopped the service adds nothing (U23).
+  - After a swap that failed, `app.new` stays there and the phase stays `ready`. So the next try needs no download.
   - Measured on Windows on 2026-12-30: the rename works while a program of the folder runs. It fails while a process has its current folder inside.
 - **U21, the trial.** The service starts the watcher again from the same path. Nothing changes a unit, a task or a launcher.
   - In a trial, the new watcher starts no job, looks for no update and writes no state. Its report names its folders as usual, and a start order is held.
   - A watcher that finds another version in `app/package.json` ends itself before its next sync.
-  - A watcher that finds an open trial and no living guard starts the guard again, with a new 180 seconds. A version in an open trial counts as refused when another version runs and no guard lives.
+  - `foreman.mjs` first loads `src/selfupdate/first.mjs`, and that file uses only modules of Node and the guard. In an open trial with no living guard, it starts a guard before another module runs. It does this only for the exact command of the service, `foreman.mjs watch`. On Windows, it also needs the variable of the launcher. On Linux and macOS, a terminal with the same command starts the guard too. So a new version that crashes in a later module still goes back at the next start of the service.
+  - The watcher also looks for a living guard before each sync, and it starts a new one when none lives. The new guard has a new limit of time. A start of the guard needs `update/lock`, so two guards never start together.
+  - A start order is held only while a service is there. When the service manager gives no answer, the service file of the trial counts. A trial that is 30 minutes old and has no living guard ends. The watcher closes it, and U18 gives the next try. A return that did not end goes on at each age.
+  - One read of the state can fail. The watcher then uses the last state that it read, and it reads again at the next sync. When a write of the proof fails, it tries again each second.
+  - When another version than the one of the trial runs, its watcher closes the trial. A saved outcome decides. With no saved outcome, the version is not refused, and U18 gives the next try.
+  - A watcher that finds no folder `app` and no living guard takes the lock and puts `app.old` back. Then it ends itself.
 - **U22, the guard.** Before the swap, the old program copies a small guard to `update/` and starts it. The guard uses only modules of Node and loads nothing later. The old watcher swaps only after it reads the process id, the start time and the trial number that the guard wrote.
-  - Its arguments are the base folder, the Foreman home, the path of the service file and the limit of time. None has a default. Its current folder is the home folder of the person.
-  - The trial has 180 seconds, and they start after the second rename. Each step of the clock adds at most 2 seconds, so a PC that sleeps does not use up the time.
-  - When `app` is missing, the guard puts `app.old` back. When the old watcher ended before the first rename, or the service file is gone, the guard changes no folder and ends.
+  - It has five arguments: the base folder, the Foreman home, the service file, the limit of time and the launcher. None has a default. Only Windows gives a launcher. Its current folder is the home folder of the person.
+  - The time of the trial starts after the second rename. Each step of the clock adds at most 2 seconds, so a PC that sleeps does not use up the time.
+  - When `app` is missing, the guard puts `app.old` back. That is so also when the service file is gone. When `app` is there and the service file is gone, the guard changes no folder and ends. It does the same when the old watcher ended before the first rename. It moves no folder while the process of the old watcher lives.
+  - The last act of the guard is to save the end of the trial. Then it removes its own file `update/guard` and ends, and the watcher may write again.
 - **U23, the proof.** The new watcher writes `update/proof.json` as its first act, with its version, process id, start time and trial number. It writes the result of each sync there, before it handles an order of that answer. The guard ignores a proof with another number or another version.
 
-| At the end of the trial | What happens |
+| The last result of the newest process | What happens |
 |---|---|
-| A good answer came, and the same process still runs 30 seconds later | The version is proven |
-| No good answer came, and each error was `down`, `busy`, `redirect`, `signin`, `revoked` or `refused` | The old program comes back. The version is not refused, and U18 gives the next try |
+| A good answer, and the process still runs 30 seconds later | The version is proven |
+| `down`, `busy`, `redirect`, `signin`, `revoked` or `refused` | The old program comes back. The version is not refused |
 | The sign-in changed, a token did not open, or another Foreman holds the loop | The old program comes back. The version is not refused |
+| The process lives, and it has no result after 10 minutes | The old program comes back. The version is not refused |
+| The process ended after a good answer, and no later process got one | The old program comes back. The version is not refused |
 | Metorite does not accept the report (`bad_body`) | The old program comes back at once, and this version is refused |
-| Another error on this machine, no proof, or a program that does not start | The old program comes back, and this version is refused |
-| The third return that did not refuse this version | This version is refused |
+| Another error on this machine | The old program comes back, and this version is refused |
+| No process wrote a proof, or the newest one ended with no result | The old program comes back, and this version is refused |
+| No watcher runs, because a person stopped the service. On Linux, only the state `inactive` says this | The old program comes back. The version is not refused, and nothing counts |
 
-- **U24, the return.** The guard saves the refused version first. Then it renames `app` to `app.bad` and `app.old` to `app`. Only then does it end the new watcher, so the service can start only the old program.
+  - The trial ends after 180 seconds. While the newest process lives and has no result yet, it goes on, to 10 minutes at most. After a good answer, the guard waits 30 seconds more, also when the trial would end before that.
+  - The state counts the returns that did not refuse the version. The third one that counts refuses it. A return counts only when the first sync of the old program after it gets a good answer. When that sync gets none, the cause is outside the version.
+  - U18 gives the next try after each return, so no loop is faster than its wait.
+- **U24, the return.** The guard saves the outcome and the reason first. If that save fails, it still goes back. Then it renames `app` to `app.bad` and `app.old` to `app`. Only then does it end the new watcher, so the service can start only the old program.
   - The guard ends one process, and never its tree. It ends nothing when the start time does not match. It repeats this until no process with a proof of that version lives, for 30 seconds at most.
-  - Only the guard writes the state in a trial. The log and the state hold the reason.
+  - A guard that finds a saved outcome of a return does not wait. It finishes the return. The log and the state hold the reason.
+  - An old `app.bad` first gets a name of its own, `app.gone-<number>`. When the second rename fails, the guard puts `app.bad` back as `app`.
+  - A program can hold the folder. The guard then tries again after 1 second, and each gap is two times as long, to 10 minutes at most. It does not stop. It holds no lock between two tries. The first save of the return also holds the refused version, so no later error loses it.
+  - The new version stays only when `app.old` is gone. The window then says to run the install command again.
+  - The watcher, `foreman follow` and the app leave the program folder at their start. The app also starts the engine in another folder. So no part of Foreman stops a rename on Windows.
+  - The next try downloads the program again. The watcher deletes `app.bad` and each `app.gone-*` when no program uses them.
+  - A new program can hang before its first act. On Linux and macOS, the guard asks the service manager for the process, and it ends that one. On Windows, the guard gets the process id and the start time of the launcher, and it ends the `node` child of that launcher. It does this only after the return.
 - **U25, after the end.** After a proof and also after a return, the watcher that runs stops the old screen, and starts it again when it ran. `foreman follow` ends when the version on the disk is not its own, and the app starts it again. The old program stays in `app.old` until the next update.
-  - The installer and `foreman uninstall` first end the guard by its process id and start time, and close the trial. When the guard does not end, both commands change nothing and say so.
+  - The installer and `foreman uninstall` first take `update/lock`. Then they end the guard by its process id and start time, close the trial and move folders. They wait 60 seconds at most for the lock. When they do not get it, or the guard does not end, they change nothing and say so.
+  - `foreman service install` refuses in a trial, but only while a service is there. With no service, it works, and the trial goes on. `foreman service uninstall` works, and the trial goes on at the next install of the service.
   - `foreman uninstall` also removes `app.old`, `app.bad` and each `app.gone-*`.
+  - Before a delete, the installer and `foreman uninstall` give `app.old` a name of its own, `app.gone-<number>`. So a folder that is deleted in part never comes back as the program.
 
 **APP-4d also holds U26.** The Windows app runs its old program until it starts again. After a proof, it starts itself again when its window is closed.
 
-One limit that we accept: a power failure can leave no guard. It comes between the two renames, or the new program cannot start after it. The person then runs the install command again.
+Two limits that we accept. In each one, the person runs the install command again:
 
-**Two rules for each release (APP-5).** A version writes no file of the Foreman home that the version before it cannot read. An update that adds a file or a key keeps the old keys.
+- No guard is left when the power fails between two renames of the swap or of the return. The folder `app` is then not there, so nothing starts.
+- No guard is left, and a file of the new version does not load at all. Its text is broken, or an import is not there. Node then runs no line of it, so `first.mjs` starts no guard.
+
+**Three rules for each release (APP-5):**
+
+- A version writes no file of the Foreman home that the version before it cannot read.
+- An update that adds a file or a key keeps the old keys.
+- The workflow starts the built program one time before it signs, on Windows and Linux. A program that does not start gets no signature.
 
 ### 22.6 One repository
 
@@ -2801,7 +2883,7 @@ One limit that we accept: a power failure can leave no guard. It comes between t
 | APP-4a | 7340 | The version, the pinned keys and the check of the update file (U1 to U6). It ships dark, with no key | HIGH | `foreman/test/selfupdate.test.mjs`, `tests/unit/test_foreman_release.py` |
 | APP-4b | 7340 | The server gives the update file, its signature and the files. The answer of a sync holds `latest` (U7 to U11). Dark | HIGH | `tests/unit/test_foreman_update_door.py` |
 | APP-4c-1 | 7340 | The look, the check and the download to `app.new` (U12 to U18). It swaps nothing. No key, so it makes no request | HIGH | `foreman/test/selfupdate-get.test.mjs` |
-| APP-4c-2 | 7340 | The swap, the proof of the new program and the return to the old one (U19 to U25) | HIGH | `foreman/test/selfupdate-swap.test.mjs`, on Windows and Linux |
+| APP-4c-2 | 7340 | The swap, the proof of the new program and the return to the old one (U19 to U25). Built, and dark: no key, so nothing is ready to swap | HIGH | `foreman/test/selfupdate-swap.test.mjs`, on Windows and Linux |
 | APP-4d | 7340 | Update now, the line in the window, and the new start of the app (U26) | STANDARD | Named in its own pull request |
 | APP-5 | 7341 | The release workflow, the installer that adds the app, and the start at sign-in | HIGH | `tests/unit/test_foreman_release.py`, a clean Windows run |
 | APP-6 | 7342 | `foreman status`, `foreman pause`, `foreman resume` and `foreman log` for a server | LOW | `foreman/test/status.test.mjs` |
@@ -2817,11 +2899,16 @@ One limit that we accept: a power failure can leave no guard. It comes between t
 
 ## Changelog
 
+- 2026-12-31. APP-4c-2 (task 7340): the lock, the swap, the guard, the proof and the return are built (U19 to U25). The key list is empty, so no machine swaps. The window of U26 is APP-4d. A review then gave a failed swap its own wait and a dead lock its end. It also gave a trial its longest time. `first.mjs` starts a guard that is gone, and a person who stops the service refuses no version.
 - 2026-12-31. APP-4c-1 (task 7340): the look, the state, the download to `app.new` and the setting `autoUpdate` are built (U12 to U18). The key list is empty, so a real run makes no request. The swap is APP-4c-2. A review then gave each failed look one wait, and a private folder to the download.
 - 2026-12-30. APP-4a (task 7340): §22.5 holds U1 to U6, and APP-4 is four slices. The check is built, and no program calls it.
 - 2026-12-30. APP-3 (task 7339): the audit of the spec found no "done when", so §22.3 now holds B1 to B20. The slice is split in two, and APP-Q3 is new.
-- 2026-12-30. FORGE-APP (task 7335): §22, the app, the automatic update and the one-repository answer. The owner approved the design.
+- 2026-12-31. READY-1c (task 7330) is built and dark: the picker, the dialog and the card after the press. §21.7 holds what the build settled.
+- 2026-12-31. READY-1d (task 7330) is built and dark: the chat tools offer ready places only, and they say the sentence and the step of the server (§21.8).
+- 2026-12-30. READY-1b (task 7330) is built: the Foreman sends `takes_tasks` and `blocked`, and it holds an order for `account` and `room` (§21.3). It merges only after READY-1a is on production.
+- 2026-12-30. READY-1a (task 7330) is built and dark: the server half of §21. §21.7 holds three points that the build settled.
 - 2026-12-30. FORGE-READY (task 7330): §21, one readiness rule for the list, the press and the take. It ends the state `waits` of §19.1 behind the flag `FORGE_READY_ORGS`. No code.
+- 2026-12-30. FORGE-APP (task 7335): §22, the app, the automatic update and the one-repository answer. The owner approved the design.
 - 2026-12-28. FORGE-4c-2 (task 6139): §14.2 holds the card and the chat tool of K12. FORGE-10d (task 6939): the agent block finds a claimed run. FORGE-4c-1, FORGE-10c and CLI-4a read merged. The review of FORGE-4c-2 added the 24 hours, the ready machine and the way of the saved answer. It also set the text of the machine row and the pill.
 - 2026-12-27. FORGE-4c (task 6139): the owner moved one press of FORGE-20 to rung 2. §14.2 holds K1 to K12. §10 says 3 minutes, as §4.10 does.
 - 2026-12-10. FORGE-0 (task 5931): the first text.

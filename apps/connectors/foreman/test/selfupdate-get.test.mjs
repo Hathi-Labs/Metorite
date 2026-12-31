@@ -683,9 +683,11 @@ world('U12 Windows: a start time that could not be saved is saved at a later loo
   process.env.FOREMAN_SERVICE = vbs;
   try {
     let asked = 0;
-    noteService({ exit: () => {}, start: () => { asked += 1; return 'win32:7'; } });
+    noteService({ exit: () => {}, start: () => { asked += 1; return 'win32:7'; }, askMs: 5000 });
     assert.deepEqual([fs.readFileSync(pid, 'utf8'), tries], [`${process.pid}\n`, 1]);
-    for (const end = Date.now() + 20000; tries < 3 && Date.now() < end;) await new Promise((r) => { setTimeout(r, 100); });
+    await new Promise((r) => { setTimeout(r, 4500); });
+    assert.equal(tries, 1, 'two looks came, and no new try: a try that fails stops the sync');
+    for (const end = Date.now() + 30000; tries < 3 && Date.now() < end;) await new Promise((r) => { setTimeout(r, 100); });
     assert.equal(fs.readFileSync(pid, 'utf8'), `${process.pid}\nwin32:7`);
     await new Promise((r) => { setTimeout(r, 2500); });
     assert.deepEqual([tries, asked], [3, 1], 'one good save is enough');

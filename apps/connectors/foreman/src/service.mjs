@@ -27,7 +27,8 @@ import { findProgram, programNames } from './resolve.mjs';
 import { inAgent, isInside, withoutTokens } from './safety.mjs';
 import { hasScreen, put, xml } from './screen/desktop.mjs';
 import { loopRuns } from './forge.mjs';
-import { allowedFolders, copies, homeDir, readJson, serviceFile, testOn, writeFileAtomic, writeJson } from './store.mjs';
+import { readState } from './selfupdate/state.mjs';
+import { allowedFolders, copies, homeDir, installedBase, readJson, serviceFile, testOn, writeFileAtomic, writeJson } from './store.mjs';
 import { adminCheck, alive, compareStart, procStart, readHolder } from './tree.mjs';
 
 export const UNIT = 'metorite-foreman-watch.service';
@@ -47,7 +48,7 @@ const pidOf = (launcher) => launcher.replace(/\.vbs$/, '.pid');
  * The world of one call. A test gives each part, and it can never reach the service manager of its machine.
  * @param {{platform?:string,home?:string,env?:NodeJS.ProcessEnv,uid?:number,node?:string,foreman?:string,
  *   run?:(cmd:string,args:string[],o:any)=>any,find?:(name:string,PATH:string)=>string|null,isDir?:(p:string)=>boolean,
- *   wait?:(ms:number)=>void}} o
+ *   wait?:(ms:number)=>void,base?:string|null}} o `base` is the folder of the installed program
  */
 function context(o) {
   if (!o.run && testOn()) throw new Error('A test must give its own command runner.');
@@ -438,8 +439,11 @@ function refuse(c) {
 export function installService(o = {}) {
   if (inAgent(o.env)) throw new Error('A person must set up the service. Run this command yourself, in your own terminal.');
   const c = context(o);
-  refuse(c);
   const s = systemOf(c);
+  const base = o.base === undefined ? installedBase() : o.base;
+  // §22.5 U25. With no service, the trial waits for one, so an install must go on then.
+  if (base && s.files().length && readState(base)?.phase === 'trial') throw new Error('Foreman checks its new version now, so it changed nothing. Wait 15 minutes, then run the command again.');
+  refuse(c);
   c.path = pathOf(c);
   const want = s.texts();
   if (c.platform !== 'win32') want.forEach((w) => mustBeOurs(w.file));
@@ -480,6 +484,9 @@ export function uninstallService(o = {}) {
   drop(serviceFile());
   return { platform: c.platform, there, removed };
 }
+
+/** The first file of our service here: its unit, or the launcher of Windows. Null with none. @param {Parameters<typeof context>[0]} [o] @returns {string|null} */
+export const serviceUnit = (o = {}) => systemOf(context(o)).files()[0] ?? null;
 
 /**
  * The Foreman home of the service, from its own files: the watcher works there, whatever this terminal says. Null with
@@ -547,11 +554,13 @@ export function noteService({ exit = () => process.exit(0), start = procStart, a
   const file = pidOf(launcher);
   born = '';
   let next = 0;
+  let saveAt = 0;
   let saved = '';
   const save = () => {
     const text = `${process.pid}\n${born}`;
-    if (text === saved) return;
-    try { writeFileAtomic(file, text); saved = text; } catch { /* disk: the watcher goes on, and the next look tries again */ }
+    if (text === saved || performance.now() < saveAt) return;
+    // A save that fails tries for half a second and stops the sync, so the next one waits as long as the question below.
+    try { writeFileAtomic(file, text); saved = text; } catch { saveAt = performance.now() + askMs; }
   };
   const look = () => {
     if (!fs.existsSync(launcher)) { drop(file); exit(); return; }

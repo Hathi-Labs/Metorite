@@ -8,12 +8,27 @@
  */
 
 import type { SelectOption } from "@/components/ui/SelectButton";
+import { memberText } from "@/lib/memberWords";
 
 import type { TaskRow, TaskTypeRow } from "./api";
 
 /** What the member reads when a subtask is asked to become an epic. */
 export const SUBTASK_EPIC_REASON =
   "A subtask cannot be an epic. Move it to the top level first.";
+
+/** The same reason in the org's word (EM-3, `memberWords.ts`). */
+export function subtaskEpicReason(milestones = false): string {
+  return memberText(SUBTASK_EPIC_REASON, milestones);
+}
+
+/**
+ * The word a person reads for a type (EM-6, `core.type_label`): `label` when
+ * the server sends it, else the stored name. Each place that draws the name of
+ * a type calls this.
+ */
+export function typeWord(type: { name?: string | null; label?: string | null }): string {
+  return type.label ?? type.name ?? "";
+}
 
 /** The value the type select uses for "No type". */
 export const NO_TYPE = "";
@@ -60,8 +75,9 @@ export function makeEpicTarget(
 export function typeRefusal(
   task: Pick<TaskRow, "parent_task_id">,
   type: Pick<TaskTypeRow, "is_epic"> | undefined,
+  milestones = false,
 ): string | null {
-  return type?.is_epic && isSubtask(task) ? SUBTASK_EPIC_REASON : null;
+  return type?.is_epic && isSubtask(task) ? subtaskEpicReason(milestones) : null;
 }
 
 /**
@@ -72,14 +88,15 @@ export function typeRefusal(
 export function typeSelectOptions(
   types: readonly TaskTypeRow[] | undefined,
   task?: Pick<TaskRow, "parent_task_id">,
+  milestones = false,
 ): SelectOption[] {
   return [
     { value: NO_TYPE, label: "No type" },
     ...(types ?? []).map((t) => {
-      const refusal = task ? typeRefusal(task, t) : null;
+      const refusal = task ? typeRefusal(task, t, milestones) : null;
       return {
         value: t.id,
-        label: t.name,
+        label: typeWord(t),
         hint: t.is_epic ? "Top level only" : undefined,
         disabled: refusal !== null,
         description: refusal ?? undefined,

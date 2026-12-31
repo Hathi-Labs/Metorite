@@ -29,6 +29,14 @@ export function homeDir() {
   return dir;
 }
 
+/** Ask one thing of another Foreman home. It makes no folder. @template T @param {string} dir @param {() => T} fn @param {T} none */
+export function inHome(dir, fn, none) {
+  if (!fs.existsSync(dir)) return none;
+  const was = process.env.FOREMAN_HOME;
+  process.env.FOREMAN_HOME = dir;
+  try { return fn(); } finally { if (was === undefined) delete process.env.FOREMAN_HOME; else process.env.FOREMAN_HOME = was; }
+}
+
 /** Write a file with mode 0600, by temp file and rename. */
 export function writeFileAtomic(file, text) {
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;

@@ -8,13 +8,14 @@
  * Mutation 2: say the way of now with no word that the share changes nothing. "another way" turns red.
  * Mutation 3: drop the filter of `back` from `lost`. "a removal" turns red.
  * Mutation 4: draw a name with no `shown`. "a name of another person" turns red.
+ * Mutation 5: give `rightsWords` the sentence of all people, `CORE_CARD_LINE`. "one person" turns red.
  */
 import { describe, expect, it } from "vitest";
 
 import real from "./__fixtures__/appShare.json";
 import { parseAudience, personHits } from "./appAccessModel";
 import {
-  CORE_CARD_LINE, READS_APPS_LINE, type Card, type CardPerson, approvalWords, archivedWords, blockOf, cardFacts, cardNotes, cardTitle, endsWords, parseCheck, personName, personWords, removedWords,
+  CORE_CARD_LINE, CORE_PERSON_LINE, READS_APPS_LINE, type Card, type CardPerson, approvalWords, archivedWords, blockOf, cardFacts, cardNotes, cardTitle, endsWords, parseCheck, personName, personWords, removedWords,
   buttonShows, mayShareApp, rolesKnown, shareHits, sharedAlready, sharedWords, showsRolesTab,
 } from "./appShareModel";
 import { NO_ACCESS } from "../access";
@@ -43,13 +44,23 @@ describe("a card of a share", () => {
   it("an app where no role changes a record: the card asks for no role to change one", () => {
     const body = (over: object, one: object) => parseCheck({ ...real.shareRole.body, ...over, asked: [{ ...real.shareRole.body.asked[0], people: [{ ...real.shareRole.body.people[0], ...one }] }] }, "share")!;
     const core = body({ reads_apps: true }, { core: true, can_save: false });
-    expect(say(core)).toContain(CORE_CARD_LINE);
+    expect(say(core)).toContain(CORE_PERSON_LINE);
     expect(say(core).join(" ")).not.toContain("this person cannot add, change or delete records");
     expect(cardNotes(core)).toContain(READS_APPS_LINE);
     expect(say(body({}, { core: true, roles: [], can_save: false })).join(" ")).toContain("so some records can stay hidden");
     // An older gateway sends neither key.
-    expect(say(card("shareRole"))).not.toContain(CORE_CARD_LINE);
+    for (const line of [CORE_CARD_LINE, CORE_PERSON_LINE]) expect(say(card("shareRole"))).not.toContain(line);
     expect(cardNotes(card("shareRole"))).not.toContain(READS_APPS_LINE);
+  });
+  it("one person is closed and the next one can write: each card speaks of its own person only (SHARE-3a-2e)", () => {
+    // With an older version of another app, `core` is true for one person and false for the next one, in the same app.
+    const closed = person(card("shareRole"), { roles: ["manager"], core: true, canSave: false, canDelete: false });
+    const open = person(card("shareRole"), { roles: ["manager"], core: false, canSave: true, canDelete: false });
+    expect(say(open)).toContain("With the role Manager, this person can add or change some records, but cannot delete any.");
+    for (const c of [closed, person(closed, { roles: [] }), person(closed, { hasStudio: false })]) {
+      expect(say(c).join(" ")).not.toMatch(/nobody|only you/i);
+      expect(say(c)).toContain("This person cannot add, change or delete records in this app, because it reads CRM records, tasks or the records of another app.");
+    }
   });
   it("a role that the person gets, with each right", () => {
     const with_ = (canSave: boolean, canDelete: boolean) => say(person(card("shareRole"), { roles: ["manager", "site_crew"], canSave, canDelete }))[1];

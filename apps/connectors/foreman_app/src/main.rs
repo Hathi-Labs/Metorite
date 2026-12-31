@@ -261,6 +261,7 @@ fn follow(app: AppHandle, place: Place) {
 fn main() {
     // A start at sign-in shows no window.
     let hidden = std::env::args().any(|a| a == "--tray");
+    let _ = std::env::set_current_dir(engine::outside());
     let built = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if !args.iter().any(|a| a == "--tray") {
