@@ -119,6 +119,7 @@ from acb_common.door_values import is_number as _number
 from acb_common.file_probe import agent_file_ending, agent_file_type
 from acb_common.image_probe import RASTER_MIMES, looks_like_svg, sniff_image_mime
 from acb_common.priority import importance_for
+from acb_common.studio_limits import LIMIT_CODE, LIMIT_EXCEEDED, LIMIT_MANIFEST, source_limit_text
 from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL
 
 from agent_edge import cursor as cursor_mod
@@ -10009,8 +10010,6 @@ STUDIO_CREATE_ROUTE = "/studio/packages/tree"
 #: the gateway, which the edge may not import. ``test_mcp_edge_studio_folder.py``
 #: pins the two equal.
 STUDIO_NAME_MAX = 120
-#: The most files in one call. The gateway caps the bytes of the body.
-STUDIO_MAX_FILES = 2000
 #: The longest path of one file of the folder.
 STUDIO_PATH_MAX = 300
 
@@ -10072,6 +10071,34 @@ TEXT_STUDIO_KEY_UNKNOWN = branded(
 _STUDIO_KEY_TEXTS = _KeyTexts(reused=TEXT_STUDIO_KEY_REUSED,
                               unknown=TEXT_STUDIO_KEY_UNKNOWN)
 
+#: STU-CAP-4. A check with a refusal that names no problem.
+TEXT_STUDIO_NOT_READ = (
+    "Studio refused the folder and named no problem. Nothing was saved. Check that each"
+    " JSON file is valid and is not nested very deep, then call studio_check again.")
+#: STU-CAP-4. The next step after a push over a size limit.
+TEXT_STUDIO_OVER_LIMIT = "limit_exceeded: Nothing was saved. {why} Make the files smaller, then push again."
+
+
+def _over_limit_text(detail: Any) -> str | None:
+    """The text of a push over a size limit (STU-CAP-4), or None for each other
+    detail. It is built from the numbers of the gateway and from the paths in
+    the shape of a path, so no text of the gateway leaves."""
+    if not isinstance(detail, dict) or detail.get("code") != LIMIT_EXCEEDED:
+        return None
+    limit = detail.get("limit")
+    if not isinstance(limit, dict) or limit.get("part") not in (LIMIT_CODE, LIMIT_MANIFEST):
+        return None
+    counts = [_whole(limit.get(k)) for k in ("bytes", "max_bytes", "files", "max_files")]
+    if None in counts:
+        return None
+    size, max_bytes, files, max_files = (c or 0 for c in counts)
+    largest = [(row["file"], count) for row in _dicts(limit.get("largest"))
+               if isinstance(row.get("file"), str) and _STUDIO_PATH_RE.fullmatch(row["file"])
+               and (count := _whole(row.get("bytes"))) is not None]
+    return TEXT_STUDIO_OVER_LIMIT.format(why=source_limit_text(
+        limit["part"], size, max_bytes, files, max_files, largest[:3]))
+
+
 #: The 409 codes of the Studio folder routes, each with its fixed text. The
 #: edge reads the code to choose a text, and never sends the gateway's text.
 _STUDIO_CODES: Mapping[str, str] = {
@@ -10087,8 +10114,10 @@ _PACKAGE_ID_INPUT: dict[str, Any] = {
 
 #: A free-form object, path to text or null. ``check_input`` refuses a null
 #: value under an ``additionalProperties`` rule, and null deletes a file
-#: here, so :func:`_studio_files` checks each key and value.
-_FILES_INPUT: dict[str, Any] = {"type": "object", "maxProperties": STUDIO_MAX_FILES}
+#: here, so :func:`_studio_files` checks each key and value. The schema sets no
+#: count: the body cap of the door bounds it, and the gateway counts the code
+#: files and answers ``limit_exceeded`` with the numbers (STU-CAP-4).
+_FILES_INPUT: dict[str, Any] = {"type": "object"}
 
 
 def studio_url(package_id: str) -> str:
@@ -10145,12 +10174,27 @@ def _studio_files(args: Mapping[str, Any], *, whole: bool) -> dict[str, str | No
     return dict(files)
 
 
-def _studio_answer(answer: Answer, *, saves: bool, replace: bool = False) -> Any:
+def _check_refused(detail: Any) -> dict[str, Any]:
+    """The answer of a check that the gateway refused with 422 (STU-CAP-4). Each
+    problem goes to the caller as a problem of a check, so a check never
+    answers a folder with the general error."""
+    found = detail if isinstance(detail, dict) else {}
+    problems = _dicts(found.get("errors"))
+    if not problems and isinstance(found.get("message"), str):
+        problems = [{"path": "$", "message": found["message"], "code": found.get("code")}]
+    if not problems:
+        raise ToolError(TEXT_STUDIO_NOT_READ)
+    return {"ok": False, "problems": problems, "other_paths": []}
+
+
+def _studio_answer(answer: Answer, *, saves: bool, replace: bool = False,
+                   checks: bool = False) -> Any:
     """The body of one answer of a Studio folder route, or the fixed text of
     its refusal. A 404 is a draft of no one the member knows, or the flag. A
     409 has the text of its code. ``package_exists`` names the id of the
     draft that holds the app id, only in the shape of an id. A 422 of a save
-    is :data:`TEXT_STUDIO_INVALID`. Every other answer takes the write
+    is :data:`TEXT_STUDIO_INVALID`, or the text of :func:`_over_limit_text`. A
+    422 with *checks* is the answer of :func:`_check_refused`. Every other answer takes the write
     mapping of :func:`_written`."""
     detail = answer.body.get("detail") if isinstance(answer.body, dict) else None
     code = detail.get("code") if isinstance(detail, dict) else None
@@ -10170,14 +10214,19 @@ def _studio_answer(answer: Answer, *, saves: bool, replace: bool = False) -> Any
         raise ToolError(TEXT_STUDIO_CODE_OFF_REPLACE if replace else TEXT_STUDIO_CODE_OFF)
     if answer.status == 413:
         raise ToolError(TEXT_STUDIO_TOO_LARGE)
+    if checks and answer.status == 422:
+        return _check_refused(detail)
     if saves and answer.status == 422:
+        over = _over_limit_text(detail)
+        if over is not None:
+            raise ToolError(over)
         raise ToolError(TEXT_STUDIO_INVALID_REPLACE if replace else TEXT_STUDIO_INVALID)
     return _written(answer, TEXT_STUDIO_NOT_FOUND)[1]
 
 
 async def _studio_write(ctx: Context, method: str, template: str, json_body: Mapping[str, Any],
                         *, path_params: Mapping[str, str] | None = None,
-                        saves: bool, sent: _Sent | None = None) -> Any:
+                        saves: bool, checks: bool = False, sent: _Sent | None = None) -> Any:
     """One signed write of a Studio folder route, mapped by :func:`_studio_answer`."""
     if sent is not None:
         sent.post = True
@@ -10191,7 +10240,7 @@ async def _studio_write(ctx: Context, method: str, template: str, json_body: Map
         raise ToolError(TEXT_BUSY) from None
     except RouteRefused:
         raise ToolError(TEXT_BAD_REQUEST) from None
-    return _studio_answer(answer, saves=saves, replace=REPLACE_INPUT in json_body)
+    return _studio_answer(answer, saves=saves, checks=checks, replace=REPLACE_INPUT in json_body)
 
 
 def _problem_out(problem: Any) -> dict[str, Any] | None:
@@ -10207,12 +10256,15 @@ def _problem_out(problem: Any) -> dict[str, Any] | None:
         "line": line if isinstance(line, int) and not isinstance(line, bool) else None,
         "path": shaped(problem.get("path"), _JSON_PATH_RE),
         "message": untrusted(problem.get("message")) or untrusted(""),
+        "code": shaped(problem.get("code"), _PROBLEM_CODE_RE),
     }
 
 
 #: A plain path of the folder, such as ``data/visit.json``. Any other text
 #: leaves as ``untrusted_text``.
 _STUDIO_PATH_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,299}")
+#: STU-CAP-4. The code of a problem, such as ``limit_exceeded``.
+_PROBLEM_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 #: A JSON path of a problem, such as ``$.objects[2].fields``.
 _JSON_PATH_RE = re.compile(r"\$[A-Za-z0-9_.\[\]]{0,299}")
 
@@ -10344,7 +10396,7 @@ _STUDIO_CHECK_INPUT: dict[str, Any] = {
 
 _STUDIO_PROBLEM_SCHEMA = _object({
     "file": _SHAPED_OR_NULL, "line": {"type": ["integer", "null"]},
-    "path": _SHAPED_OR_NULL, "message": _UNTRUSTED_SCHEMA,
+    "path": _SHAPED_OR_NULL, "message": _UNTRUSTED_SCHEMA, "code": _SHAPED_OR_NULL,
 })
 
 _STUDIO_CHECK_OUTPUT: dict[str, Any] = _object({
@@ -10362,11 +10414,12 @@ async def _studio_check(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     files = _studio_files(args, whole=package_id is None)
     if package_id is None:
         body = await _studio_write(ctx, "POST", STUDIO_FOLDER_CHECK_ROUTE, {"files": files},
-                                   saves=False)
+                                   saves=False, checks=True)
     else:
         body = await _studio_write(ctx, "POST", STUDIO_TREE_CHECK_ROUTE,
                                    {"files": files, **({REPLACE_INPUT: True} if replace else {})},
-                                   path_params={"package_id": str(package_id)}, saves=False)
+                                   path_params={"package_id": str(package_id)}, saves=False,
+                                   checks=True)
     if not isinstance(body, dict) or not isinstance(body.get("ok"), bool):
         raise ToolError(TEXT_BUSY)
     problems = [p for p in (_problem_out(x) for x in body.get("problems") or []) if p]
@@ -10384,7 +10437,8 @@ STUDIO_CHECK = Tool(
         " into one app and runs the validator of Studio. With package_id, send only"
         " the changed files of that draft, and null deletes a file. Without it,"
         " send the whole folder with app.json. Each problem names its file, its"
-        " line, the JSON path and a message. other_paths lists the files that"
+        " line, the JSON path, a message and a code or null. Over a size limit, the code"
+        " is limit_exceeded. other_paths lists the files that"
         " Studio keeps and does not read.") + _UNTRUSTED_NOTE
     ),
     required_scope=agent_oauth.STUDIO_WRITE,
@@ -10516,7 +10570,8 @@ STUDIO_PUSH = Tool(
         " gave) and only the changed files, and null deletes a file. When the draft"
         " changed since you read it, nothing is saved: read it again. To make a new"
         " private draft, send new_name and the whole folder. The id comes from"
-        " app.json. Then give the member studio_url: the member looks at the app in"
+        " app.json. One call holds at most 1 MiB, so send a larger folder in several"
+        " pushes. Then give the member studio_url: the member looks at the app in"
         " Studio and publishes it there. Send a new idempotency_key for each push."
         " The same key again returns the first push with created false."
     ),
