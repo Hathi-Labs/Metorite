@@ -2697,12 +2697,9 @@ Two limits that we accept:
 
 ## Changelog
 
-<<<<<<< HEAD
-- 2026-12-30. FORGE-APP (task 7335): §22, the app, the automatic update and the one-repository answer. The owner approved the design.
-=======
 - 2026-12-30. READY-1a (task 7330) is built and dark: the server half of §21. §21.7 holds three points that the build settled.
->>>>>>> origin/main
 - 2026-12-30. FORGE-READY (task 7330): §21, one readiness rule for the list, the press and the take. It ends the state `waits` of §19.1 behind the flag `FORGE_READY_ORGS`. No code.
+- 2026-12-30. FORGE-APP (task 7335): §22, the app, the automatic update and the one-repository answer. The owner approved the design.
 - 2026-12-28. FORGE-4c-2 (task 6139): §14.2 holds the card and the chat tool of K12. FORGE-10d (task 6939): the agent block finds a claimed run. FORGE-4c-1, FORGE-10c and CLI-4a read merged. The review of FORGE-4c-2 added the 24 hours, the ready machine and the way of the saved answer. It also set the text of the machine row and the pill.
 - 2026-12-27. FORGE-4c (task 6139): the owner moved one press of FORGE-20 to rung 2. §14.2 holds K1 to K12. §10 says 3 minutes, as §4.10 does.
 - 2026-12-10. FORGE-0 (task 5931): the first text.
