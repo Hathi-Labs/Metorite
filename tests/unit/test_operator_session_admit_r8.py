@@ -719,8 +719,9 @@ def test_the_settings_of_an_app_need_a_live_session(client, eng, makers, live) -
 
 @pytest.mark.parametrize("end", [_nothing, _sign_out, _deactivate, _reset],
                          ids=["nothing", "a sign-out", "a deactivation", "a reset"])
-def test_an_elevation_window_needs_a_live_session(client, eng, end) -> None:
+def test_an_elevation_window_needs_a_live_session(client, eng, monkeypatch, end) -> None:
     """With a live session the call opens one window, and writes one record."""
+    monkeypatch.setenv("OPERATOR_ELEVATION_REQUIRED", "true")
     who = _admin(eng)
     with ThreadPoolExecutor(1) as pool, eng.connect() as conn:
         act = conn.begin()
@@ -742,6 +743,9 @@ def test_an_elevation_window_needs_a_live_session(client, eng, end) -> None:
     assert len(_records(eng, "operator.elevate")) == made
     # A refusal of a route writes one record, and a refusal of the door writes none.
     assert len(_records(eng, "refused")) == 1 - made
+    if made:
+        window = client.get("/operators/elevate", headers=who.header).json()
+        assert window["required"] is True and window["elevated"] is True
 
 
 def test_ci_runs_this_suite() -> None:
