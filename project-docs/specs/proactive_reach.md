@@ -1184,6 +1184,8 @@ start held. Its title can come from an email too, and the marks fence it.
   the reads of the offer and of the feed end.
 - **Fresh (2026-12-29).** The dock stays mounted while it is closed. So the list
   reads the feed again when the dock opens, and when the window gets the focus.
+  Since WAIT-1a it also reads when the phone strip opens, and when the page
+  under the dock changes. The pills do not draw under the offer card.
 - **No cut (2026-12-29).** With the flag on, the empty state never cuts its
   top. When it is taller than its box, it starts at the top and scrolls.
 - The list goes away at the first message. **Nothing shows near the text box in

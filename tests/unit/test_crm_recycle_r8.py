@@ -828,7 +828,7 @@ async def test_r8_the_cleanup_keeps_the_ids_of_a_merge(ns, app_engine, monkeypat
     _old_merge(ns, o, self_, self_)
     _old_merge(ns, o, fresh, live, 29)
     # A deal never merges, so its row leaves nothing. A contact does.
-    deal, person, friend = (str(uuid.uuid4()) for _ in range(3))
+    deal, person = str(uuid.uuid4()), str(uuid.uuid4())
     _old_merge(ns, o, deal, live)
     _run(ns, "UPDATE crm_deleted_records SET entity = 'deals' WHERE record_id = CAST(:i AS uuid)", i=deal)
     friend = _make(ns, o, "crm_contacts")
@@ -861,8 +861,9 @@ async def test_r8_the_read_takes_the_bin_first_and_the_newest(ns, app_engine) ->
     assert _pairs(ns, o) == {gone: old}
     # The pair is made newer than the rows, so only the source decides.
     _run(ns, "UPDATE crm_merged_ids SET merged_at = now()")
-    _old_merge(ns, o, gone, new, 1)
+    # The older row goes in first, so a read with no order takes the wrong one.
     _old_merge(ns, o, gone, middle, 3)
+    _old_merge(ns, o, gone, new, 1)
     _old_merge(ns, o, odd, "no id")
     async with tenant_engine_scope(_app_dsn(ns)), recycle._tenant_session(o) as db:
         found = await recycle.kept_records(db, o, [("leads", gone), ("leads", odd)])

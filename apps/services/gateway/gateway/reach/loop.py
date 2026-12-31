@@ -136,7 +136,8 @@ class Snapshot:
     working_day: bool
     #: False when a provider failed or the state join failed. Then a dismissed
     #: card reads as new and a missing card reads as gone, so nothing may be
-    #: planned or logged from this read (review of RE-1a, P2).
+    #: planned or logged from this read (review of RE-1a, P2). A source that
+    #: read a part of its rows (``FeedRun.partial``) can miss a card too.
     complete: bool = True
     #: The kinds that the member's learner lowered by one class (LOOP-5,
     #: ``proactive_loop.md`` §7.3 L6): ``state.Applied.lowered``. Empty with
@@ -159,7 +160,7 @@ async def snapshot(org: str, user: Any, now: datetime | None = None) -> Snapshot
     run = await feed.feed_cards(user, now)
     day = run.joined.day or await _read_day(org, user)
     working = await feed._working_day(user, day.feed_day(run.now))
-    complete = bool(run.joined.ok) and not any(
+    complete = bool(run.joined.ok) and not run.partial and not any(
         v not in ("ok", "absent") for v in run.sources.values())
     # A source is cut when it says so, or when its total is above its rows:
     # the mail count past the cap sets the total and not ``capped``.

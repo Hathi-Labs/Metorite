@@ -8755,8 +8755,10 @@ async def _resume_prologue(
         # Task 6012: the plan that the member approved goes to the model whole, apart from the result.
         result, plan = _plan_of_result(name, result)
         text = "" if result is None else str(result)
+        from orchestrator.event_translator import capped_result
+
         yield _sse({"type": "TOOL_CALL_RESULT", "toolCallId": call_id,
-                    "content": text[:2000], "success": ok})
+                    "content": capped_result(text, ok), "success": ok})
         # P2-3: a claim that could not tell maps to the neutral note, never
         # to "spent" (which says that the change ran) or "approved".
         outcome = {"changed": RESUMED_CHANGED, "spent": RESUMED_SPENT,
@@ -11479,11 +11481,12 @@ async def run_agent_stream(
                                 from acb_common.tool_refusals import (  # noqa: PLC0415
                                     is_refusal as _is_refusal,
                                 )
+                                from acb_skills.ruled_steps import step_text
                                 result_str = str(result) if result is not None else ""
                                 await queue.put({
                                     "type": "TOOL_CALL_RESULT",
                                     "toolCallId": tool_call_id,
-                                    "content": result_str[:2000],
+                                    "content": step_text(result_str)[:2000],
                                     "success": not _is_refusal(result),
                                 })
                                 return result
@@ -11524,6 +11527,7 @@ async def run_agent_stream(
                         from acb_common.tool_refusals import (  # noqa: PLC0415
                             is_refusal,
                         )
+                        from acb_skills.ruled_steps import step_text
                         # A refused call returns its text for the model, and
                         # it is still no success for the card
                         # (event_translator asks the same function).
@@ -11532,7 +11536,7 @@ async def run_agent_stream(
                         await queue.put({
                             "type": "TOOL_CALL_RESULT",
                             "toolCallId": tool_call_id,
-                            "content": result_str[:2000],  # truncate for SSE safety
+                            "content": step_text(result_str)[:2000],  # truncate for SSE safety
                             "success": not refused,
                         })
                         return result

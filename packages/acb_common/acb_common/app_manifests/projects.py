@@ -436,6 +436,19 @@ PLAIN: tuple[str, ...] = (
     "created_at", "updated_at", "starts_on", "ends_on", "started_at", "closed_at",
 )
 
+#: BRAIN-8b-2: the columns that a table view of a Studio app may show of the tasks.
+#: ``status_category`` is the kind of the status: the list answers no status name.
+_TASK_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("task_number", "Number", "number"),
+    ("title", "Task", "text"),
+    ("status_category", "Status", "stage"),
+    ("start_date", "Start", "date"),
+    ("due_at", "Due", "datetime"),
+    ("completed_at", "Completed", "datetime"),
+    ("estimate_mins", "Estimate (minutes)", "number"),
+    ("tags", "Tags", "tags"),
+    ("created_at", "Created", "datetime"),
+)
 PROJECTS_DOOR = App(
     id="projects",
     name="Projects",
@@ -540,7 +553,8 @@ PROJECTS_DOOR = App(
               plain=PLAIN),
         # ── tasks.py ─────────────────────────────────────────────────────────
         Route("GET", "/projects/tasks", "list_tasks", "A", off_door=TYPED, sandbox=True,
-              studio_op="list_tasks", studio_title="List the project tasks that you can see"),
+              studio_op="list_tasks", studio_title="List the project tasks that you can see",
+              studio_columns=_TASK_COLUMNS),
         # MCP-G19a (task 1957): the count read. The chat tool is task 2223.
         Route("GET", "/projects/tasks/stats", "board_stats", "A", off_door=TYPED, sandbox=True),
         # MCP-G21 (task 2216): the members a task can go to. The chat tool waits.

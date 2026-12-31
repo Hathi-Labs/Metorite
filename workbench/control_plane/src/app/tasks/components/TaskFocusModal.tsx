@@ -4,7 +4,7 @@ import Icon from "@/components/Icon";
 import { TASK_CARD_FRAME } from "@/lib/layers";
 import { useViewMode } from "@/components/ViewModeProvider";
 import { useEffect, useMemo, useRef } from "react";
-import { isTypingTarget } from "@/lib/keyboard";
+import { isInPopup, isTypingTarget } from "@/lib/keyboard";
 import { useTaskStore } from "../lib/taskStore";
 import { TaskDetail } from "./ItemDetail";
 
@@ -14,7 +14,8 @@ const NOOP = () => {};
  * Whether an Escape on `window` closes the card (TC-1). An Escape that another
  * handler already used (`defaultPrevented`, as the Ask bar does) does not. An
  * Escape typed in a text field outside the card does not either, so Escape in
- * the Ask bar never closes the card behind it.
+ * the Ask bar never closes the card behind it. An Escape in a menu or a dialog
+ * closes that menu or dialog only.
  */
 export function shouldCloseOnEscape(
   e: Pick<KeyboardEvent, "key" | "defaultPrevented" | "target">,
@@ -22,6 +23,7 @@ export function shouldCloseOnEscape(
 ): boolean {
   if (e.key !== "Escape" || e.defaultPrevented) return false;
   const t = e.target as HTMLElement | null;
+  if (isInPopup(t)) return false;
   if (isTypingTarget(t) && !card?.contains(t)) return false;
   return true;
 }

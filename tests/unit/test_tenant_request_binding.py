@@ -1566,8 +1566,18 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
     # with a copy of this test's function that gives main's two pins on main's
     # texts. This pin needs the diff-reviewer review and the independent
     # verification.
-    (3, 12): "8a1b6e6c7049505dadacc0aa243dc1537994096372de563d04a6adea7ffda6fc",
-    (3, 13): "be9a41aaab96cca903f36194bb6a85a60eab87c08d9b38077d979d6bda6a42c7",
+    # LOG-2 (2026-12-30, project_management_app.md §3.8a.4, task 7214): each
+    # return of `get_current_user` goes through the new helper
+    # `_bind_request_actor`, which names the actor of the database sessions.
+    # `get_current_user` reads one more header, `X-Actor-Via`, and only for a
+    # request that branch 0 does not own. The value can move the stamp and the
+    # channel, and never the actor. No answer of any branch changes. The pins
+    # before it were 3.12 ``8a1b6e6c…7ffda6fc`` and 3.13 ``be9a41aa…da6a42c7``.
+    # CPython 3.12.16 and 3.13.18 gave both new pins with a copy of this
+    # test's function that gives main's two pins on main's texts. This pin
+    # needs the diff-reviewer review and the independent verification.
+    (3, 12): "db2f7875b294726f4020db0bad05621aab7a4f778f91f98cbf9f8a27836faec7",
+    (3, 13): "44ae20c71e2fadc09c9991b05215870021b5106d719bd14ad81185a06dabe110",
 }
 
 #: EA-6a: two helpers of ``deps.py`` that branch 0 calls and that never see
@@ -1588,11 +1598,14 @@ _BRANCH_ZERO_DIGESTS: dict[tuple[int, int], str] = {
 #: delete of a batch key whose row did not pay its call.
 #: SW-77a adds ``_box_only``, the coded 403 of a box pair, and of another pair
 #: from a runner connection, that ``_claim_call`` raises.
+#: LOG-2 adds ``_bind_request_actor``, the one place that names the actor of a
+#: request. It gets the raw ``X-Actor-Via`` value, and never the request.
 _BRANCH_ZERO_HELPERS = ("_read_connection", "_claim_write", "_claim_call", "_door_gate",
                         "_claim_door_read", "_audit_door", "_approval_of",
                         "_spend_approval", "_refuse_sandbox", "_read_capability",
                         "_claim_sandbox_call", "_sandbox_gate", "_take_sandbox_ticket",
-                        "_count_write", "_drop_unpaid_batch", "_box_only")
+                        "_count_write", "_drop_unpaid_batch", "_box_only",
+                        "_bind_request_actor")
 
 
 def _branch_zero_digest() -> str:
