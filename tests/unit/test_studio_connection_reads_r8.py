@@ -1014,14 +1014,27 @@ def test_r8_a_version_that_only_its_owner_approved_waits_only_with_an_install(wo
                 "WHERE app_id = CAST(:p AS uuid) AND detail->>'review' = 'approved'"), {"p": pid})
             assert changed.rowcount == 1
         own = await _queue(w.a)
+        with w.p.admin_engine.begin() as c:
+            # No audit row of a review: nobody knows who approved, so it stays out.
+            c.execute(text(
+                "UPDATE app_audit SET detail = (detail - 'source') || CAST('{\"op\": \"other\"}' AS jsonb) "
+                "WHERE app_id = CAST(:p AS uuid) AND detail->>'review' = 'approved'"), {"p": pid})
+        unknown = await _queue(w.a)
+        with w.p.admin_engine.begin() as c:
+            c.execute(text(
+                "UPDATE app_audit SET detail = detail || CAST('{\"op\": \"package.review\"}' AS jsonb) "
+                "WHERE app_id = CAST(:p AS uuid) AND detail->>'review' = 'approved'"), {"p": pid})
         assert (await _install_org(w.a, pid))[0] == 201
-        return {"pid": pid, "shown": shown, "own": own, "installed": await _queue(w.a)}
+        return {"pid": pid, "shown": shown, "own": own, "unknown": unknown,
+                "installed": await _queue(w.a)}
 
     got = _run(w, go)
     pid = got["pid"]
     assert _row_of(got["shown"]["account_approvals"], pid) is not None
     assert _row_of(got["own"]["account_approvals"], pid) is None
-    assert _row_of(got["installed"]["account_approvals"], pid) is not None
+    assert _row_of(got["unknown"]["account_approvals"], pid) is None
+    # Installed AND approved by another member: one row, not two.
+    assert [r["package_id"] for r in got["installed"]["account_approvals"]].count(pid) == 1
 
 
 def test_r8_the_queue_is_as_before_with_the_flag_off(world, monkeypatch) -> None:

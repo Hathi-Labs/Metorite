@@ -78,7 +78,7 @@ describe("the reads of a connected server", () => {
     const said = "The connection erp is busy, so try again in 7 seconds.";
     for (const [status, code] of [
       [409, "needs_connection"], [403, "connection_not_open"], [429, "mcp_rate_limited"], [502, "mcp_unreachable"],
-      [502, "mcp_tool_error"], [503, "mcp_cache_unavailable"],
+      [502, "mcp_tool_error"], [503, "mcp_cache_unavailable"], [503, "mcp_server_not_found"],
     ] as const) {
       const { door, calls } = doorOver({ status, body: { detail: { code, message: said } }, wait: "7" });
       const err = await failOf(door.read({ action: MOLDS }));

@@ -914,7 +914,8 @@ _APPROVED_SQL = (
 #: member approved and that names a connection, with or without an org install.
 #: The owner asked for that approval, so the row names no private package. A
 #: version that only its owner approved (``source: self``) is not here: its org
-#: install puts it in the queue. Only :func:`approved_live_with_needs` runs it.
+#: install puts it in the queue. A version with no audit row of a review is not
+#: here either: the comparison with NULL is not true. Only :func:`approved_live_with_needs` runs it.
 _APPROVED_LIVE_SQL = (
     "SELECT a.id::text, v.version, v.manifest FROM apps a "
     "JOIN app_versions v ON v.organization_id = a.organization_id AND v.app_id = a.id "
@@ -923,10 +924,10 @@ _APPROVED_LIVE_SQL = (
     "AND a.status <> 'archived' AND a.paused_at IS NULL AND v.review_status = 'approved' "
     "AND jsonb_typeof(v.manifest->'connections') = 'array' "
     "AND v.manifest->'connections' <> CAST('[]' AS jsonb) "
-    "AND (SELECT r.detail->>'source' FROM app_audit r "
+    "AND (SELECT COALESCE(r.detail->>'source', '') FROM app_audit r "
     f"WHERE r.organization_id = {_BOUND_ORG} AND r.app_id = v.app_id "
     "AND r.app_version = v.version AND r.kind = 'action' AND r.detail->>'op' = :op "
-    "ORDER BY r.id DESC LIMIT 1) IS DISTINCT FROM 'self'"
+    "ORDER BY r.id DESC LIMIT 1) <> 'self'"
 )
 
 #: The longest release note, in characters.
