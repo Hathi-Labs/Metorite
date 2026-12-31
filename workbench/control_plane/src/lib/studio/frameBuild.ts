@@ -441,6 +441,18 @@ export function vendorSheetScript(spec: string, css: string): string {
   );
 }
 
+/** The layer order of Tailwind 4, as `kit.css` declares it. */
+export const FRAME_LAYER_ORDER = "@layer properties, theme, base, components, utilities;";
+
+/**
+ * A package sheet and its token bridge, in the `components` layer (STU-LIB-1). The package sheet goes first in the
+ * head, so it must declare the whole layer order: a layer takes its rank at its first name. In `components`, a rule
+ * of the package wins over the reset of `base`, and a utility class of a screen wins over the package.
+ */
+export function bridgedSheet(sheet: string, bridge: string): string {
+  return `${FRAME_LAYER_ORDER}\n@layer components {\n${sheet}\n${bridge}\n}\n`;
+}
+
 /** The worker of a package as a classic script: its last `export {…}` comes off (the spike of task 6235). */
 export function classicWorker(src: string): string {
   return src.replace(/export\s*\{[^}]*\};?\s*(\/\/# sourceMappingURL[^\n]*)?\s*$/, "");
@@ -535,6 +547,7 @@ export async function buildScreenVendors(root: string = ROOT, only?: readonly st
       // The classes of the part live in its script files. The JSON of a style holds no class.
       if (kit) sheet = await buildFrameCss(own.filter((p) => /\.[cm]?[jt]sx?$/.test(p)), root);
       else if (v.css) sheet = readFileSync(path.join(pkgDir, v.css), "utf8");
+      if (v.bridge) sheet = bridgedSheet(sheet, readFileSync(path.join(root, v.bridge), "utf8"));
       const js = (sheet ? vendorSheetScript(v.spec, sheet) : "") + bundle;
       const version = kit ? kitSourceVersion(root, own) : v.version;
       return { spec: v.spec, version, js, sha256: createHash("sha256").update(js).digest("hex"), inputs };

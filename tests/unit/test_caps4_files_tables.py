@@ -4,16 +4,17 @@ R7 fence of the values and their bounds:
 
 * ``documents.TABLE_MAX_COLUMNS`` x ``TABLE_MAX_ROWS``: 6 x 20 to 15 x 500,
   and ``write_artifact.GENUI_REPORT_MAX_TABLE_*`` are the same numbers.
-* The page bound: a PDF page draws one table image of
-  ``whatsapp_render.MAX_COLUMNS`` x ``MAX_ROWS`` (6 x 20). Its subtitle says
-  what it leaves out. On the web, every row goes to ONE Excel file of the
-  same name, through the one XLSX writer (``gateway.xlsx_export``).
+* The PDF draws every row and column of a typed table, over as many pages as
+  it needs (task 7357). On the web, a table larger than one chat image
+  (``whatsapp_render.MAX_COLUMNS`` x ``MAX_ROWS``, 6 x 20) also goes to ONE
+  Excel file of the same name, through the one XLSX writer
+  (``gateway.xlsx_export``).
 * The card: ``GENUI_REPORT_MAX_CHARS`` (200,000) still bounds a report.
 
 Mutations (each one fails a test here):
 
-- ``_table_page`` returns *data* whole: the renderer refuses 500 rows
-  (``test_a_15_x_500_table_draws_one_page_and_says_so``).
+- ``_table_part`` keeps the first rows only:
+  ``test_a_15_x_500_table_is_drawn_whole``.
 - ``table_workbook`` keeps only the drawn rows:
   ``test_the_excel_file_holds_every_row_and_column``.
 - ``_table_page`` drops the refusal past 15 x 500:
@@ -52,22 +53,12 @@ def test_the_values_are_pinned() -> None:
     assert wa.GENUI_REPORT_MAX_CHARS == 200_000
 
 
-def test_a_15_x_500_table_draws_one_page_and_says_so() -> None:
-    page = documents._table_page(_table(), "sections[0]", table_file=True)
-    assert len(page["columns"]) == 6 and len(page["rows"]) == 20
-    assert all(len(r) == 6 for r in page["rows"])
-    assert page["subtitle"] == ("The first 20 of 500 rows and 6 of 15 columns. Every row is "
-                                "in the Excel file of the same name.")
-    layout = documents.prepare(_spec(_table()), table_file=True)
-    assert "svg" in layout["sections"][0]["visual"]
-    # The layout stays bounded: one table image, not 7,500 cells.
-    assert len(json.dumps(layout)) < 200_000
-
-
-def test_without_a_file_the_page_names_only_itself() -> None:
-    page = documents._table_page(_table(4, 30), "s", table_file=False)
-    assert page["subtitle"] == "The first 20 of 30 rows are on this page."
-    assert documents._table_page(_table(4, 20), "s", table_file=False) == _table(4, 20)
+def test_a_15_x_500_table_is_drawn_whole() -> None:
+    page = documents._table_page(_table(), "sections[0]")
+    assert page == _table(), "no row, no column and no note"
+    part = documents.prepare(_spec(_table()))["sections"][0]["table"]
+    assert len(part["columns"]) == 15 and len(part["rows"]) == 500
+    assert part["typed"] is True and part["rows"][-1][-1] == "r499c14"
 
 
 def test_a_table_past_15_x_500_is_refused_plainly() -> None:
@@ -179,18 +170,18 @@ def test_a_row_wider_than_the_header_is_cut_and_said() -> None:
     cells in a row of a 3-column header."""
     small = {"kind": "table", "title": "T", "columns": ["A", "B", "C"],
              "rows": [[1, 2, 3, 4, 5], [6, 7, 8]]}
-    page = documents._table_page(small, "s", table_file=False)
+    page = documents._table_page(small, "s")
     assert page["rows"] == [[1, 2, 3], [6, 7, 8]]
     assert page["subtitle"] == "Extra cells are cut."
     big = _table(4, 30)
     big["rows"][0] = [*big["rows"][0], "extra"]
-    page = documents._table_page(big, "s", table_file=True)
+    page = documents._table_page(big, "s")
     assert all(len(r) == 4 for r in page["rows"])
     assert page["subtitle"].endswith("Extra cells are cut.")
-    # The longest note, with the file and both cuts, keeps to 120 characters.
-    widest = _table()
+    # A long subtitle plus the note keeps to 120 characters.
+    widest = {**_table(), "subtitle": "s" * 110}
     widest["rows"][0] = [*widest["rows"][0], "extra"]
-    assert len(documents._table_page(widest, "s", table_file=True)["subtitle"]) <= 120
+    assert len(documents._table_page(widest, "s")["subtitle"]) <= 120
     pytest.importorskip("gateway.xlsx_export", reason="gateway not installed")
     from openpyxl import load_workbook
 

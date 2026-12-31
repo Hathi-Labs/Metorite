@@ -40,6 +40,7 @@ from gateway.routes.team_chats.upload import read_json
 from gateway.team_channels import chat_messages, files, insights, wa_link
 from gateway.team_channels.chat_messages import ChatMessage
 from gateway.team_channels.chat_read import readable_channels
+from gateway.team_channels.flags import team_chats_files_allowed
 from gateway.team_channels.store import clean_text
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -84,7 +85,12 @@ def _row(m: ChatMessage, found: Mapping[str, files.FileFacts]) -> dict[str, Any]
 async def list_team_chats(user: UserContext = Depends(get_current_user)) -> dict[str, Any]:
     async def work() -> dict[str, Any]:
         async with tenant_session() as db:
-            return {"chats": await chat_rows(db, user), "can_manage": can_manage(user)}
+            found = {"chats": await chat_rows(db, user), "can_manage": can_manage(user)}
+        # Only an admin gets the key, and only on the flag (§7.15.9). The page
+        # then says that Metorite keeps the photos and the files.
+        if found["can_manage"] and team_chats_files_allowed(user.organization_id):
+            found["files_on"] = True
+        return found
 
     return await answered(work())
 

@@ -96,9 +96,39 @@ JWT_SHAPE: re.Pattern[str] = _JWT
 CODE_KEY_SHAPES: tuple[re.Pattern[str], ...] = (*KEY_SHAPES, JWT_SHAPE, PRIVATE_KEY_SHAPE)
 
 
+#: STU-CAP-1. The texts that a match of each pattern of :data:`CODE_KEY_SHAPES`
+#: can start with, in the same order. Fence:
+#: ``test_secret_shapes_one_list.py::test_the_fast_scan_finds_what_the_patterns_find``.
+_CODE_KEY_STARTS: tuple[tuple[str, ...], ...] = (
+    ("sk-",),
+    ("sk_live_", "sk_test_", "pk_live_", "pk_test_", "rk_live_", "rk_test_"),
+    ("AKIA", "ASIA"),
+    ("AIza",),
+    ("ghp_", "gho_", "ghu_", "ghs_", "ghr_"),
+    ("github_pat_",),
+    ("xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-"),
+    ("cc_live_", "cc_depl_"),
+    ("gsk-", "gsk_", "xai-", "xai_", "pplx-", "pplx_", "csk-", "csk_"),
+    ("eyJ",),
+    ("-----BEGIN ",),
+)
+
+
 def holds_code_key_shape(text: str) -> bool:
-    """True when *text* holds a shape of :data:`CODE_KEY_SHAPES`."""
-    return any(rx.search(text) for rx in CODE_KEY_SHAPES)
+    """True when *text* holds a shape of :data:`CODE_KEY_SHAPES`.
+
+    A search of 11 patterns reads the text 11 times, one character at a time.
+    That took 4 seconds for the 5 MiB of a Studio app (STU-CAP-1), and it holds
+    the interpreter. So the scan finds each start with ``str.find``, and it
+    tries the pattern only there."""
+    for rx, starts in zip(CODE_KEY_SHAPES, _CODE_KEY_STARTS, strict=True):
+        for start in starts:
+            at = text.find(start)
+            while at >= 0:
+                if rx.match(text, at):
+                    return True
+                at = text.find(start, at + 1)
+    return False
 
 
 _NOT_WORD = r"(?<![A-Za-z0-9_])"

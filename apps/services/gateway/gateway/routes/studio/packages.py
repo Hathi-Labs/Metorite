@@ -583,8 +583,8 @@ __all__ = ["ADMIN_RIGHT", "COUNTS_CHANGED", "DELETE_BUDGET_SECONDS", "DRAFT_CHAN
 
 _log = get_logger("gateway.studio.packages")
 
-#: The most bytes of one body (300 KiB). A manifest holds 256 KiB at most.
-MAX_BODY_BYTES = 300 * 1024
+#: The most bytes of one body (1.25 MiB). A manifest holds 1 MiB at most.
+MAX_BODY_BYTES = 1280 * 1024
 #: The most packages that one member holds in one org.
 MAX_PACKAGES_PER_MEMBER = 100
 #: The most errors or problems in one answer.
@@ -1164,7 +1164,7 @@ async def _create_draft(user: UserContext, manifest: dict[str, Any], *,
     """The create of the create route and the template route: the checks of
     the manifest, :func:`_create_checked` in one session, and the audit row."""
     with _store_errors():
-        encoded = store.check_manifest(manifest)
+        encoded = await asyncio.to_thread(store.check_manifest, manifest)
     async with _tenant_session() as db:
         with _store_errors():
             package, created = await _create_checked(db, user, manifest, resume=resume)
@@ -1241,7 +1241,7 @@ async def _create_template_draft(user: UserContext, manifest: dict[str, Any],
     that failed) must hold exactly the files of the template, or the answer is
     409 ``package_exists`` and nothing is written, as for a changed manifest."""
     with _store_errors():
-        encoded = store.check_manifest(manifest)
+        encoded = await asyncio.to_thread(store.check_manifest, manifest)
     held = await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():
@@ -1637,7 +1637,7 @@ async def get_screen_files(
 #: G8a. The cap of the body of a file save. The binding limit is the jsonb
 #: text of the files (``store.MAX_FILES_BYTES``). A client may escape each
 #: character that is not ASCII, so the body may be longer than that text.
-MAX_FILES_BODY_BYTES = 4 * store.MAX_FILES_BYTES
+MAX_FILES_BODY_BYTES = 2 * store.MAX_FILES_BYTES
 
 
 @router.put("/packages/{package_id}/files")
@@ -1679,7 +1679,7 @@ async def save_draft_files(
 
 #: ONE-3. The cap of the body of a folder save: the files of the draft and the
 #: parts of the manifest, with room for a client that escapes each character.
-MAX_TREE_BODY_BYTES = 4 * store.MAX_FILES_BYTES
+MAX_TREE_BODY_BYTES = 2 * store.MAX_FILES_BYTES
 #: ONE-3. The refusal of a folder save body that is not ``{base, files}``.
 BAD_TREE_BODY = ("The body is {\"base\": the tree_sha that you read, \"files\": {path: text or "
                  "null}}. null deletes a file. Send only the files that changed.")
@@ -2053,8 +2053,9 @@ async def save_draft_tree(
             if base != current.tree_sha:
                 raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
             folder, kept, keep_id = _saved_folder(current, changes, replace)
-            manifest, files, problems = _join_checked(folder, record, stored=current.files,
-                                                      keep_id=keep_id)
+            manifest, files, problems = await asyncio.to_thread(
+                _join_checked, folder, record, stored=current.files,
+                keep_id=keep_id)
             if problems or manifest is None:
                 raise _folder_refused(problems)
             with _placed_save(folder, manifest):
@@ -2109,8 +2110,9 @@ async def check_draft_tree(
             if base is not None and base != current.tree_sha:
                 raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
             folder, kept, keep_id = _saved_folder(current, changes, replace)
-            _manifest, files, problems = _join_checked(folder, record, stored=current.files,
-                                                       keep_id=keep_id)
+            _manifest, files, problems = await asyncio.to_thread(
+                _join_checked, folder, record, stored=current.files,
+                keep_id=keep_id)
             problems = problems or _module_problems(files, current.files)
             if not problems:
                 refused = await store.tree_code_refusal(
@@ -2170,7 +2172,7 @@ async def check_folder(
     record = _record()
     _, folder = _whole_folder(_parse_json(raw), named=False)
     with _store_errors():
-        _manifest, files, problems = _join_checked(folder, record)
+        _manifest, files, problems = await asyncio.to_thread(_join_checked, folder, record)
     if not problems and files:
         # The code-right gate of the create from a folder. It opens a session
         # only for a folder with files.
@@ -2207,11 +2209,11 @@ async def create_package_from_folder(
     record = _record()
     name, folder = _whole_folder(_parse_json(raw), named=True)
     with _store_errors():
-        manifest, files, problems = _join_checked(folder, record, name=name)
+        manifest, files, problems = await asyncio.to_thread(_join_checked, folder, record, name=name)
     if problems or manifest is None:
         raise _folder_refused(problems)
     with _store_errors():
-        encoded = store.check_manifest(manifest)
+        encoded = await asyncio.to_thread(store.check_manifest, manifest)
     held = await _studio_held(user)
     async with _tenant_session() as db:
         with _store_errors():

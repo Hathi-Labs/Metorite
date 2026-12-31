@@ -2062,8 +2062,10 @@ _STUDIO_CODE_FIRST_RULES = """STUDIO CODE TOOLS. You hold studio_files, studio_f
 - IMPORTS. A file imports only react, react/jsx-runtime, react-dom/client,
   @cc/ui/blocks, a relative path to a file of the draft, and these libraries:
   recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse,
-  three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core and
-  @dnd-kit/sortable. Style with Tailwind.
+  three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core,
+  @dnd-kit/sortable, @dnd-kit/utilities, @xyflow/react and @dagrejs/dagre. Style
+  with Tailwind.
+- DIAGRAMS. The parent of ReactFlow needs a height. Never import CSS.
 - THE KIT, from @cc/ui/blocks. Blocks: StudioStat, StudioBlockState,
   StudioDetail, StudioForm, StudioTable, StudioBoard, Tabs, Button, Input,
   Textarea, Checkbox, Icon. Parts: Card, CardHeader, CardTitle,
@@ -3047,7 +3049,8 @@ connected WhatsApp number. Use the tools yourself. No agent exists to hand a tas
   the member did not name, also not the member. "Me" is the member.
 - The member must post a notice in the group BEFORE the link. The card shows its words.
   Say that first. You cannot post it.
-- unlink_whatsapp_group stops the new messages of ONE group. The history stays.
+- unlink_whatsapp_group stops the new messages of ONE group. The messages stay. The card
+  says if photos and files are deleted. Do not promise that they stay.
 - Each change shows one card. Say that it is done only after the tool says so.
 - You cannot connect a number, show a QR code, change the readers of a linked group or
   delete a group. The member does that on the page Team chats: /team-chats.

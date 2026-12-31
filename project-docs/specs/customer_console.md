@@ -3418,6 +3418,32 @@ Fences: `test_a_member_who_comes_back_is_sent_after_the_commit`
 (`test_customer_console_member_write.py`) and
 `test_the_report_asks_with_the_org_of_the_person_row` (`test_signin_landing_r8.py`).
 
+**Dated 2026-12-30 (task 7300). The arm proof of an Aroh box counts a person who
+has two organizations.** `scripts/aroh_console_ai_arm.py` sorts each member of a
+named organization:
+
+- **Resolved:** the member resolves to exactly that organization, with AI.
+- **Skipped:** the member has a row in it, and also a second organization on the
+  box. The proof gives no right. The Router decides at each call, and it answers
+  409 while both organizations are open.
+- **Neither:** the proof holds the arm.
+
+The organization of the key may have a skipped member only when
+`GATEWAY_OPERATOR_ORG_ALIASES` pairs it with the Console organization of that key,
+and when at least one member resolves. With no such pair, each member must
+resolve, as before. No member
+is skipped when the organization itself may not use AI. Only the organization of
+the key can hold the arm. A demo organization that does not pass gets one
+`not-proven` line. But its members must first leave the organization of the key,
+and a failure of that step holds the arm. The `AROH-CC-AI` line
+ends with `skipped=<n>`.
+
+Fences: `test_mirror_counts_a_member_with_a_second_row_and_arms`,
+`test_mirror_needs_the_pair_to_count_a_member`,
+`test_mirror_holds_when_the_key_names_another_company`,
+`test_a_slug_org_that_does_not_pass_never_holds_the_box` and
+`test_the_router_still_refuses_a_counted_member` (`test_aroh_console_ai_arm.py`).
+
 **Dated 2026-12-29 (task 7058). The box says where the person works, and the
 Console compares.**
 
