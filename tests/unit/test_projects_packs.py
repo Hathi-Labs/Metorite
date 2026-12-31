@@ -86,7 +86,7 @@ SLUGS = ("projects", "projects-plan", "projects-structure", "projects-bulk", "pr
 #: 17 tools has no room left beside plan (an 18th fails test_pack_requests.py).
 SIZES = {"projects": 23, "projects-plan": 26, "projects-structure": 27, "projects-bulk": 23,
          "projects-reminders": 19, "projects-reports": 11, "projects-authority": 17,
-         "projects-cycles": 6, "projects-waiting": 3}
+         "projects-cycles": 7, "projects-waiting": 3}
 #: CAL-1a: the owner also holds the ``calendar-day`` pack. It is no Projects family
 #: (its eight tools are not in ``skill_projects.__all__``), so ``SLUGS`` stays the seven.
 #: P-1b (task 3922): and the ``mail-tasks`` pack, two My Tasks tools.
@@ -153,8 +153,8 @@ def test_the_four_families_equal_the_owners_tools() -> None:
     # agent_recent_runs (151), SW-121c the three stand-in tools (154), and
     # SW-18c approve_agent_work (155). FORGE-W4 the four tools of the hidden
     # pack of the coding agents (159). FORGE-10b two more there (161), and
-    # FORGE-4c-2 restart_silent_agent (162).
-    assert len(union) == 162 == len(set(union)), "no tool is in two packs"
+    # FORGE-4c-2 restart_silent_agent (162). WS-39 LOG-1 project_history (163).
+    assert len(union) == 163 == len(set(union)), "no tool is in two packs"
     assert set(union) == set(skill_projects.__all__) == _own_tool_scope()
     for slug in SLUGS:
         assert sf.SKILL_FAMILIES[slug]["owner"] == PA and sf.is_pack(slug)
@@ -749,7 +749,7 @@ async def test_no_projects_tool_takes_an_organization_or_a_member_argument(store
             declared = set(tool.input_model.model_fields)
             assert not declared & identity, (_name(tool), sorted(declared & identity))
             seen += 1
-    assert seen == 162  # FORGE-4c-2, FORGE-10b (2), FORGE-W4 (4), SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
+    assert seen == 163  # LOG-1, FORGE-4c-2, FORGE-10b (2), FORGE-W4 (4), SP-12, LP-1a, TPL-1a, SP-8a, six cycle tools (SP-5a), SW-43c, SF-2,
     # AP-10a, SF-7a, SF-5b, AGA-11, SW-121c, SW-18c
 
 
@@ -1490,7 +1490,7 @@ def test_a_pack_too_small_for_work_does_not_reach_the_owner() -> None:
     while no work pack fits, and a bulk load refuses with LOAD_NO_PATH -> red."""
     # SF-5b: authority holds 12 tools, so REACH_NOT_WORK keeps it out of the count.
     assert "projects-authority" in tp.REACH_NOT_WORK
-    assert len(_family("projects-cycles")) < tp.REACH_MIN_TOOLS  # SP-5a: 6 tools, no work pack
+    assert len(_family("projects-cycles")) < tp.REACH_MIN_TOOLS  # SP-5a and LOG-1: 7 tools
     assert len(_family("projects-waiting")) < tp.REACH_MIN_TOOLS  # AP-10a and SW-18c: 3 tools
     small = {"projects-authority", "projects-cycles", "projects-waiting"}
     work = min(len(_family(slug)) for slug in SLUGS if slug not in small)
@@ -1608,7 +1608,7 @@ def test_the_reminder_tools_are_in_one_pack_that_the_words_load() -> None:
         "answer_stand_ins", "add_answer_stand_in", "remove_answer_stand_in"}  # SW-121c
     cycles = {"list_cycles", "cycle_detail", "create_cycle", "plan_cycle", "start_cycle",
               "close_cycle"}  # WS-39 SP-5a: the cycles of a project have their own pack
-    assert set(_family("projects-cycles")) == cycles
+    assert set(_family("projects-cycles")) == cycles | {"project_history"}  # WS-39 LOG-1
     assert not cycles & set(_family("projects-bulk")) and not cycles & authority
     assert not authority & set(_family("projects-bulk"))
     assert not seven & set(_family("projects-bulk"))
