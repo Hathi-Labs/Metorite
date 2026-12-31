@@ -827,6 +827,81 @@ describe("a download", () => {
     }
   });
 
+  const BUSY = () => refusal(503, "pdf_failed", "The renderer is busy.");
+  const REASON = "Version 1: The renderer is busy.";
+  /** A held answer: the next request waits until the function that this gives is called. */
+  const holdNext = () => {
+    let go = () => {};
+    hold = new Promise((r) => (go = r));
+    return () => go();
+  };
+
+  /** Mutation: no `listStays` in one of the two ways that a make ends in the list. */
+  it.each([
+    ["is refused", () => refusal(409, "too_many_quotes", "No.")],
+    ["gives a quote that does not open", () => json(201, quote({ id: "q2", version: 2 }))],
+  ])("fails while a make runs that %s: the reason stands in the list, and does not come back", async (_, answer) => {
+    const store = await opened();
+    const failNow = holdNext();
+    script.push(BUSY(), answer(), json(200, quote({ id: "q3", version: 3 })));
+    const late = store.download();
+    store.close();
+    const makeNow = holdNext();
+    const make = store.make("INR", () => "away");
+    hold = undefined;
+    failNow();
+    await late;
+    makeNow();
+    await make;
+    expect([store.get().openId, store.get().told]).toEqual([null, REASON]);
+    await store.open("q3");
+    store.close();
+    expect(store.get().told).toBe("");
+  });
+
+  /** Mutation: a make that ends while another quote is open takes the reason away. */
+  it("keeps its reason when a make ends behind an open quote", async () => {
+    const store = await opened();
+    const failNow = holdNext();
+    script.push(BUSY(), refusal(409, "too_many_quotes", "No."), json(200, quote({ id: "q3", version: 3 })));
+    const late = store.download();
+    store.close();
+    const makeNow = holdNext();
+    const make = store.make("INR");
+    hold = undefined;
+    await store.open("q3");
+    failNow();
+    await late;
+    makeNow();
+    await make;
+    store.close();
+    expect(store.get().told).toBe(REASON);
+  });
+
+  /** Mutation: `withWords` that gives only the new words. */
+  it("twice in a row, with nobody at the list, keeps both reasons, the older one first", async () => {
+    const store = await opened();
+    script.push(BUSY(), json(200, quote({ id: "q2", version: 2 })), refusal(404, "quote_not_found", "No."), json(200, quote({ id: "q3", version: 3 })));
+    const failFirst = holdNext();
+    const first = store.download();
+    store.close();
+    hold = undefined;
+    await store.open("q2");
+    const failSecond = holdNext();
+    const second = store.download();
+    store.close();
+    hold = undefined;
+    await store.open("q3");
+    failFirst();
+    await first;
+    failSecond();
+    await second;
+    const both = `${REASON} Version 2: ${DOWNLOAD_GONE}`;
+    expect([store.get().openId, store.get().told]).toEqual(["q3", both]);
+    store.close();
+    expect(store.get().told).toBe(both);
+  });
+
   it("of a form that closed changes nothing in the quote that is open now, when its file comes late", async () => {
     const store = await opened();
     let go = () => {};

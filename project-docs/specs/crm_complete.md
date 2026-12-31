@@ -1288,7 +1288,7 @@ A printed or sent version never gives its number again. A new quote takes the hi
   - Bold text in the three scripts is not bold. A copy of that text out of the PDF can give other characters, but the page looks right.
   - A quote of more than 300 pages is 413.
   - When the read of the logo fails, the page has no logo, and the version is still frozen. The next download has the logo.
-  - A quote with many scripts uses up to about 490 MB of memory for some seconds.
+  - A quote with many scripts used about 490 MB more memory in one measured case, for some seconds.
   - The SKU and the signatory are not on the page.
 - **Fences:** `test_crm_quote_pdf_r8.py` (R8), `test_crm_quote_document.py`, `test_crm_quotes_r8.py`, `test_pdf_render.py`, `lib/quoteStore.test.ts` and `components/recordQuotes.live.test.tsx`.
 

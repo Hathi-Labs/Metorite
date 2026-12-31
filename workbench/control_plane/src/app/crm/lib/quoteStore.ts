@@ -377,6 +377,11 @@ export function createQuoteStore(dealId: string): QuoteStore {
     set({ ...FIRST, ...waits, ...keep(), loads: state.loads, ready, openId: quote.id, saved: quote, draft: draftOf(quote) });
   };
 
+  /** A press of "Make a quote" ended with no form, so the member sees the list. An open quote hides it still. */
+  const listStays = () => {
+    if (state.openId === null && state.opening === null) unseen = false;
+  };
+
   const send = async (gate: Gate = () => "open") => {
     if (press === null || state.making === "running") return;
     if (accountHasLeft()) return set({ making: "refused", makingText: MAKE_LEFT });
@@ -387,7 +392,10 @@ export function createQuoteStore(dealId: string): QuoteStore {
       press = null;
       const may = form === at ? gate() : "away";
       if (may === "open") show(quote);
-      else set({ making: "idle", ready: { id: quote.id, version: quote.version, made: true, form: may === "form", failed: null } });
+      else {
+        listStays();
+        set({ making: "idle", ready: { id: quote.id, version: quote.version, made: true, form: may === "form", failed: null } });
+      }
     } catch (error) {
       // A refusal below 500 ends the press. After anything else, the quote can be there.
       const answered = isClear(error) && error.status !== 408;
@@ -396,6 +404,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
       const words = !answered ? api.MAKE_UNSURE : refused || !doubt ? failureWords(error, api.MAKE_FAILED) : doubtWords(error);
       if (refused) press = null;
       else if (!answered) doubt = true;
+      listStays();
       set({ making: refused ? "refused" : "unsure", makingText: words });
     } finally {
       changed();
