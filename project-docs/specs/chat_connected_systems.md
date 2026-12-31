@@ -867,10 +867,29 @@ both cases.
 
 When one year has no safe total, the chat gives no sum over the years.
 
-**The first day of the year.** No tool gives it. For a period longer than three
-months, the chat asks for it first. For a shorter period, it names the day that it
-took beside the total. A balance that goes much nearer to zero is a sign of a new year,
-and the chat then asks the member.
+**The first day of the year.** No tool gives it. For an income or expense
+account and a period longer than three months, the chat asks for it first. Else it
+says beside the total that the number is wrong when a year starts or ends in the
+period. The day comes only from the member or from the admin's text.
+
+A balance that goes much nearer to zero is a sign of a new year. The chat then asks the member, and it gives no total before the answer.
+
+**The tools of connector 0.2.0 (tasks 7227 and 7311).** A server that gives
+`bc_totals` or `bc_document_lines` gets more sentences. An older program never gets them.
+
+- `bc_totals` with type `gl` can count a closing entry, and it shows no texts. So for
+  an income, expense or equity account it needs a range that does not hold the last
+  day of a year. For that day the chat reads all
+  texts with `bc_gl_entries` and takes the closing entries off the sum.
+- An answer with `complete` false gives no total. The parts of a range share no day,
+  and they add up only when each one is complete.
+- A total of documents holds drafts, and it subtracts no credit memos. To subtract
+  them, the chat leaves out drafts and keeps canceled documents on both sides. This
+  assumes that a cancel posts a credit memo.
+- Business Central removes an order that is fully invoiced. The chat says so beside a
+  total of orders.
+- With `next_after`, the chat reads a cut list to its end. The limit of one answer
+  below then holds only for an older program.
 
 **Limits of the guide (task 7311).**
 
@@ -906,6 +925,8 @@ and the chat then asks the member.
 - The form of an empty `document_type`, and of `account_type`. If a blank comes as
   another text, the guide never leaves out a closing entry by its amount. It then
   gives no total.
+- The credit memo of a canceled invoice, and the `status` of the two documents.
+  Record also if "In Review" is a document that is not posted.
 
 Measure also how many entries a busy account has on one day. One answer holds at
 most 200 rows and 20,000 bytes, which is about 100 entries. A busier first or last
