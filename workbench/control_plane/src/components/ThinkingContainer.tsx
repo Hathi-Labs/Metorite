@@ -69,6 +69,7 @@ import {
   type StepStatus,
   type ToolStep,
 } from "@/lib/toolSteps";
+import { useMilestoneProbe } from "@/app/projects/lib/milestoneProbe";
 
 export interface ThinkingContainerProps {
   toolEvents: ToolEvent[];
@@ -846,6 +847,9 @@ export default function ThinkingContainer({
   const hasNarration = !!(narrationSegments && narrationSegments.length > 0);
   const hasTools = toolEvents.length > 0;
   const hasContent = hasTools || hasReasoning || hasNarration;
+  // EM-3 — a step that writes "epic" takes the word of the org, and the trail
+  // draws again when the answer arrives.
+  useMilestoneProbe(toolEvents.some((t) => t.name.includes("epic")));
 
   // Closed until the member opens it (owner, 2026-11-03: "only the user can
   // opt to open it if he wants to know what is going on under the hood").

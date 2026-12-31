@@ -3105,6 +3105,17 @@ def test_two_objects_with_one_name_say_used_twice():
     one(d, "$.objects[2]", contains="`pay` is used twice")
 
 
+def test_the_hash_walks_only_a_document_with_a_signed_zero():
+    """STU-ISO-1. The fast path gives the hash of the full walk, for each shape."""
+    from acb_common import studio_manifest as sm
+
+    for doc in ({"a": -0.0}, {"a": [0.0, (-0.0, 1)], "b": {"c": -0.05}}, {"a": "-0.0", "b": 0},
+                {"a": (1, 2.5, None, True)}, {"é": "\ud800", "z": -0.0}, [], None, {"n": -0.01}):
+        whole = sm._sorted_json(sm._canonical(doc))
+        assert sm.manifest_hash(doc) == hashlib.sha256(
+            whole.encode("utf-8", "surrogatepass")).hexdigest(), doc
+
+
 # ── BRAIN-8b-2: a table view of CRM records or project tasks ──
 
 
@@ -3187,3 +3198,18 @@ def test_a_view_of_an_object_keeps_its_answers():
     """The check of BRAIN-8b-2 reads a core source only."""
     view = {"source": {"action": "visits"}, "object": "visit", "columns": ["title"], "sort": "title"}
     assert validate_manifest(_core_doc(view)) == []
+
+
+def test_the_shape_errors_of_one_check_have_a_cap(monkeypatch):
+    """STU-ISO-1. A small manifest can hold 32,000 empty fields. Mutation: drop the cut in
+    ``_structure_errors``."""
+    from acb_common import studio_manifest
+
+    monkeypatch.setattr(studio_manifest, "MAX_SHAPE_ERRORS", 10)
+    doc = {"studio": 1, "id": "v", "name": "V", "purpose": "P.",
+           "objects": [{"name": "visit", "fields": [{}] * 100}]}
+    assert 0 < len(validate_manifest(doc)) <= 20
+    # The first error of this item is dropped as noise. A cut before the filter said "valid".
+    monkeypatch.setattr(studio_manifest, "MAX_SHAPE_ERRORS", 1)
+    assert validate_manifest({"studio": 1, "id": "v", "name": "V", "purpose": "P.",
+                              "connections": [{"a": 1}]})

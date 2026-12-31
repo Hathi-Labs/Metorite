@@ -242,6 +242,8 @@ MATRIX: dict[tuple[str, str], RouteRule] = {
     # 400s an operator, who reads GET /providers/health. It needs a row for the
     # reason the row above gives. VIEWER: it writes nothing.
     ("POST", "/registry/providers/health"): _R(VIEWER, GLOBAL),
+    # The stop notice of a box (task 7069). Deployment-key only, as the row above.
+    ("POST", "/registry/serving/stops"): _R(VIEWER, GLOBAL),
     ("POST", "/registry/seats/release"): _R(EDITOR, CUSTOMER),
     ("POST", "/registry/members"): _R(EDITOR, CUSTOMER),
     # The member-REMOVE door (owner request, 2026-10-15). EDITOR, the rank of

@@ -286,8 +286,9 @@ def test_the_libraries_of_agents_md_equal_screen_imports_json():
     agents = build_studio_files(code_first=True)["AGENTS.md"].decode("utf-8")
     imports = screen_imports()
     assert libraries_section(imports) in agents
-    rows = re.findall(r"^\| `([^`]+)` \| ([0-9][^ |]*) \| ([^|]*) \|$", agents, re.M)
-    got = [{"spec": spec, "version": version, "needs": re.findall(r"`([^`]+)`", needs)} for spec, version, needs in rows]
+    rows = re.findall(r"^\| `([^`]+)` \| ([0-9][^ |]*) \| ([^|]*) \| (.*) \|$", agents, re.M)
+    got = [{"spec": spec, "version": version, "needs": re.findall(r"`([^`]+)`", needs), "use": use}
+           for spec, version, needs, use in rows]
     assert got == imports["vendors"]
     for spec in imports["runtime"]:
         assert f"`{spec}`" in agents, spec
@@ -299,12 +300,15 @@ def test_the_kit_package_pins_each_library():
     package = json.loads(files["package.json"])
     imports = screen_imports()
     dev = package["devDependencies"]
-    vendors = {v["spec"]: v["version"] for v in imports["vendors"]}
+    # STU-LIB-2: `motion/react` is a subpath, so the kit pins its package.
+    vendors = {"/".join(v["spec"].split("/")[: 2 if v["spec"].startswith("@") else 1]): v["version"]
+               for v in imports["vendors"]}
     for spec, version in vendors.items():
         assert dev[spec] == version, spec
         assert re.fullmatch(r"\d+\.\d+\.\d+", version), f"{spec} is not pinned"
     types = {k for k in dev if k.startswith("@types/")}
-    assert {"@types/three", "@types/papaparse", "@types/react", "@types/react-dom"} == types
+    assert {"@types/three", "@types/papaparse", "@types/qrcode", "@types/react",
+            "@types/react-dom"} == types
     tools = {"react", "react-dom", "typescript", "esbuild"}
     assert set(dev) == set(vendors) | types | tools
     assert dev["esbuild"] == imports["compiler"].split("@")[-1]

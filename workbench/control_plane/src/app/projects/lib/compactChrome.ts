@@ -201,7 +201,8 @@ export function loadedOfTotal(loaded: number, total: number | null): string | nu
 export interface StatusTab {
   key: string;
   label: string;
-  count: number;
+  /** A number, or "80+" while more tasks can load. */
+  count: number | string;
 }
 
 /** The tab that shows: the chosen one if it still exists, else the first. */

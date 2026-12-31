@@ -34,6 +34,7 @@ import json
 from typing import Any
 
 import pytest
+import structlog
 
 pytest.importorskip("agent_framework", reason="agent_framework not installed")
 pytest.importorskip("mcp", reason="mcp not installed")
@@ -212,6 +213,7 @@ async def test_a_second_attach_sends_nothing():
             assert [f.name for f in second.tool._functions] == names
             assert _maf_mcp.server_instructions(second.tool) == "Ask for one company."
             assert _maf_mcp.server_is_link(second.tool)
+            assert _maf_mcp.server_connector_kind(second.tool) == "tally"
             # The guide of the server reads the names before the first model request.
             assert _maf_mcp.shown_remote_names(second.tool) == [TOOL]
             assert _maf_mcp.tool_meta(second.tool, TOOL).hints["readOnlyHint"] is True
@@ -226,6 +228,38 @@ async def test_the_first_call_connects_then_runs():
             assert _methods(program) == [*WAKE, "tools/call"]
             assert ANSWER_TEXT in await turn.call()
             assert _methods(program) == ["tools/call"]
+
+
+@pytest.mark.parametrize("warm", [False, True], ids=["live", "from-memory"])
+async def test_the_call_line_holds_the_facts_of_the_answer(warm):
+    """Task 7242: a tool that attached from memory logs the rows, "more" and the
+    code of a refusal, as a live one does. Its live tool notes them."""
+    said = {"text": json.dumps({"rows": [], "count": 92, "more": True}), "bad": False}
+
+    class Books(Shop):
+        def __call__(self, item: dict[str, Any]) -> tuple[int, dict[str, str], str]:
+            status, headers, body = super().__call__(item)
+            if json.loads(item["body"]).get("method") == "tools/call":
+                message = json.loads(body)
+                message["result"] = {"content": [{"type": "text", "text": said["text"]}],
+                                     "isError": said["bad"]}
+                body = json.dumps(message)
+            return status, headers, body
+
+    async with Program(answer=Books()).running() as program:
+        if warm:
+            await _warm(program)
+        async with Turn() as turn:
+            assert (turn.of(_maf_mcp.McpLinkWake) is not None) is warm
+            with structlog.testing.capture_logs() as logs:
+                await turn.call()
+                said.update(text="The range is 120 days. Ask for 92 days or less.", bad=True)
+                await turn.call()
+    answer, refusal = [x for x in logs if x["event"] == "mcp.call"]
+    assert (answer["outcome"], answer["rows"], answer["more"]) == ("ok", 92, True)
+    assert "code" not in answer
+    assert (refusal["outcome"], refusal["code"]) == ("error", "range_too_long")
+    assert "rows" not in refusal and "more" not in refusal
 
 
 async def test_calls_that_start_together_share_one_connect():

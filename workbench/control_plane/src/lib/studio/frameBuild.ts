@@ -22,7 +22,7 @@
  * which this file does not touch. The runtime and the worker are repo code.
  */
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import { build, type BuildOptions, type Plugin } from "esbuild";
@@ -441,6 +441,43 @@ export function vendorSheetScript(spec: string, css: string): string {
   );
 }
 
+/** The package of a specifier: `motion/react` gives `motion`, and `@scope/a/b` gives `@scope/a`. */
+export function packageOfSpec(spec: string): string {
+  return spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/");
+}
+
+/** An ES module that reads each export of *spec* from the frame. The names come from a build of the package. */
+export async function esmShim(root: string, spec: string): Promise<string> {
+  const built = await build({
+    absWorkingDir: root, entryPoints: [spec], bundle: true, write: false, metafile: true, format: "esm",
+    platform: "browser", outdir: "esm-shim", logLevel: "silent",
+  });
+  const names = Object.values(built.metafile?.outputs ?? {}).flatMap((o) => o.exports);
+  const named = names.filter((n) => n !== "default");
+  return (
+    `const m = globalThis.${SCREEN_RUNTIME_GLOBAL}.modules[${JSON.stringify(spec)}];\n` +
+    (named.length ? `export const { ${named.join(", ")} } = m;\n` : "") +
+    (names.includes("default") ? "export default m.default;\n" : "")
+  );
+}
+
+/**
+ * True when the package that *from* reads is the version that the frame holds (STU-LIB-2). A package can hold an
+ * older major of a library of the list, such as the `zustand` 4 of a helper of drei. Such a copy stays in the file.
+ */
+export function sameVersion(root: string, from: string, spec: string): boolean {
+  const name = packageOfSpec(spec);
+  const read = (dir: string): string | null => {
+    const file = path.join(dir, "node_modules", name, "package.json");
+    return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as { version: string }).version : null;
+  };
+  for (let dir = from || root; ; dir = path.dirname(dir)) {
+    const found = read(dir);
+    if (found !== null) return found === read(root);
+    if (dir === path.dirname(dir)) return true;
+  }
+}
+
 /** The layer order of Tailwind 4, as `kit.css` declares it. */
 export const FRAME_LAYER_ORDER = "@layer properties, theme, base, components, utilities;";
 
@@ -484,21 +521,36 @@ export function kitSourceVersion(root: string, inputs: readonly string[]): strin
  */
 export async function buildScreenVendors(root: string = ROOT, only?: readonly string[]): Promise<ScreenVendorBuild[]> {
   const fromFrame = (spec: string) => `module.exports = globalThis.${SCREEN_RUNTIME_GLOBAL}.modules[${JSON.stringify(spec)}];\n`;
+  // A screen reads `import X from "lib"` as the default export only when the module says that it is an ES module.
+  // So a file registers a copy that says it (STU-LIB-2). With no default export, it registers the namespace.
+  const register = (name: string, ns: string) =>
+    `globalThis.${SCREEN_RUNTIME_GLOBAL}.register(${JSON.stringify(name)}, "default" in ${ns} ? ` +
+    `Object.defineProperty(Object.assign({}, ${ns}), "__esModule", { value: true }) : ${ns});\n`;
+  // A subpath that another file provides reads as an ES module (STU-LIB-2). A package of `"type": "module"` takes the
+  // whole of a CommonJS shim as its default import, so `import Konva from "konva/lib/Core.js"` would get no Konva.
+  const provided = new Map(
+    await Promise.all(SCREEN_VENDOR_IMPORTS.flatMap((v) => v.provides ?? []).map(async (p) => [p, await esmShim(root, p)] as const)),
+  );
   return Promise.all(
     SCREEN_VENDOR_IMPORTS.filter((v) => !only || only.includes(v.spec)).map(async (v) => {
-      const shared = new Set([...FRAME_SHARED, ...SCREEN_VENDOR_IMPORTS.filter((o) => o.spec !== v.spec).map((o) => o.spec)]);
+      const others = SCREEN_VENDOR_IMPORTS.filter((o) => o.spec !== v.spec);
+      const shared = new Set([...FRAME_SHARED, ...others.flatMap((o) => [o.spec, ...(o.provides ?? [])])]);
       const kit = v.source === "kit";
       if (kit && !v.entry) throw new Error(`The kit source ${v.spec} names no entry file.`);
       const pkgDir = path.join(root, "node_modules", v.pkg ?? v.spec);
       // An alias (`pkg`) is the package that goes in. The frame names the module `spec`. A kit source is a repo file.
       const from = kit ? path.join(root, v.entry as string) : (v.pkg ?? v.spec);
       const worker = !kit && v.worker ? classicWorker(readFileSync(path.join(pkgDir, v.worker), "utf8")) : null;
+      const provides = v.provides ?? [];
       const entry =
+        (v.patch ? `import ${JSON.stringify(path.join(root, v.patch))};\n` : "") +
+        provides.map((p, i) => `import * as p${i} from ${JSON.stringify(p)};\n`).join("") +
         `import * as m from ${JSON.stringify(from)};\n` +
         (worker === null
           ? ""
           : `m.setWorkerUrl(URL.createObjectURL(new Blob([${JSON.stringify(worker)}], { type: "text/javascript" })) + "#.cjs");\n`) +
-        `globalThis.${SCREEN_RUNTIME_GLOBAL}.register(${JSON.stringify(v.spec)}, m);\n`;
+        register(v.spec, "m") +
+        provides.map((p, i) => register(p, `p${i}`)).join("");
       const result = await build({
         absWorkingDir: root,
         stdin: { contents: entry, resolveDir: root, sourcefile: "vendor-entry.js", loader: "js" },
@@ -525,8 +577,12 @@ export async function buildScreenVendors(root: string = ROOT, only?: readonly st
             name: "cc-vendor-frame",
             setup(b) {
               // This library is not in `shared`, so its entry import reads the real package.
-              b.onResolve({ filter: /^[^./]/ }, (args) => (shared.has(args.path) ? { path: args.path, namespace: "cc-vendor-frame" } : null));
-              b.onLoad({ filter: /.*/, namespace: "cc-vendor-frame" }, (args) => ({ contents: fromFrame(args.path), loader: "js" }));
+              b.onResolve({ filter: /^[^./]/ }, (args) =>
+                shared.has(args.path) && sameVersion(root, args.resolveDir, args.path)
+                  ? { path: args.path, namespace: "cc-vendor-frame" }
+                  : null,
+              );
+              b.onLoad({ filter: /.*/, namespace: "cc-vendor-frame" }, (args) => ({ contents: provided.get(args.path) ?? fromFrame(args.path), loader: "js" }));
               // A kit source imports the sheet of a library that the frame already holds (MapView imports the sheet of
               // the engine). The vendor file of that library brings the sheet, so the import is empty here.
               b.onResolve({ filter: /\.css$/ }, (args) => (kit ? { path: args.path, namespace: "cc-vendor-empty" } : null));
@@ -546,7 +602,7 @@ export async function buildScreenVendors(root: string = ROOT, only?: readonly st
       let sheet = "";
       // The classes of the part live in its script files. The JSON of a style holds no class.
       if (kit) sheet = await buildFrameCss(own.filter((p) => /\.[cm]?[jt]sx?$/.test(p)), root);
-      else if (v.css) sheet = readFileSync(path.join(pkgDir, v.css), "utf8");
+      else if (v.css) sheet = [v.css].flat().map((s) => readFileSync(path.join(pkgDir, s), "utf8")).join("\n");
       if (v.bridge) sheet = bridgedSheet(sheet, readFileSync(path.join(root, v.bridge), "utf8"));
       const js = (sheet ? vendorSheetScript(v.spec, sheet) : "") + bundle;
       const version = kit ? kitSourceVersion(root, own) : v.version;

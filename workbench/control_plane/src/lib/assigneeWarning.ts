@@ -52,7 +52,7 @@ const MORE = /\s+and\s+\d+\s+more\s*$/;
  * (`«a@x.com, b@x.com»`), and a list of fences (`«a», «b»`) gives the same
  * result. Each address comes once, in order, whatever its case.
  */
-function addressesOf(value: string): string[] {
+export function addressesOf(value: string): string[] {
   const text = value.replace(/[«»]/g, "").replace(MORE, "");
   const out: string[] = [];
   for (const part of text.split(",")) {

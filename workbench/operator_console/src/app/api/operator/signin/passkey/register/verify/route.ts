@@ -4,6 +4,7 @@ import {
   broken,
   callSignin,
   isSession,
+  newPasskey,
   openSession,
   readAnswer,
   readSmall,
@@ -29,8 +30,8 @@ export async function POST(request: Request): Promise<Response> {
   const jar = await cookies();
   const ticket = setupTicket(jar);
   if (!ticket) return startAgain(jar);
-  const { credential } = await readSmall(request);
-  const res = await callSignin(request, "passkey/register/verify", { credential }, ticket);
+  const body = await readSmall(request);
+  const res = await callSignin(request, "passkey/register/verify", newPasskey(body), ticket);
   if (res.status !== 200) return refusal(res, WORDS.setup);
   const issued = readAnswer<IssuedSession>(res, isSession);
   if (!issued) return broken();

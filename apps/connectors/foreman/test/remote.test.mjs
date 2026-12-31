@@ -119,6 +119,7 @@ world('a session that waits for a person gives its slot back and stays open', { 
   once(f);
   await ended(f);
   assert.equal(asks(f)[0].status, 'done');
+  assert.equal(asks(f)[0].waited, true, 'this end proves nothing of the account');
   assert.deepEqual(stops(f), []);
 });
 
