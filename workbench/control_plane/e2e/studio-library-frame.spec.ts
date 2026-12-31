@@ -245,10 +245,13 @@ const EDITOR = lines(
   '        <Button data-save="" onClick={save}>Save</Button>',
   '        <Button data-forged="" onClick={() => editor.commands.setContent(BAD_LIST)}>Open forged</Button>',
   '        <Button data-good="" onClick={() => editor.commands.setContent(doc)}>Open saved</Button>',
+  '        <Button data-clear="" onClick={() => { editor.commands.clearContent(); editor.commands.setContent("<p></p>"); }}>Clear</Button>',
+  '        <Button data-html="" onClick={() => editor.commands.setContent("<p>From HTML</p>")}>Open HTML</Button>',
   "      </div>",
   '      <div data-edit="" className="rounded border border-border bg-card p-2"><EditorContent editor={editor} /></div>',
   "      {doc && <Saved doc={doc} />}",
   '      <output data-rows={rows} data-refused={refused}></output>',
+  '      <p data-count="">{editor ? (editor.isEmpty ? "empty" : editor.getText().length) : 0}</p>',
   '      <div data-bad=""><Saved doc={BAD_LIST} /><Saved doc={BAD_LINK} /></div>',
   "    </div>",
   "  );",
@@ -332,6 +335,17 @@ const CASES: [string, Record<string, string>, Act][] = [
       await frame.locator("[data-save]").click();
       await expect(state).toHaveAttribute("data-refused", "This text cannot be shown here. Nothing was changed.");
       await expect(state).toHaveAttribute("data-rows", stored!);
+      // The render read `isEmpty` and `getText` of the locked editor, and the screen is still here.
+      await expect(frame.locator("[data-count]")).toBeVisible();
+      // A clear does not open it, so an autosave cannot write over the record.
+      await frame.locator("[data-clear]").click();
+      await expect(body).toHaveAttribute("contenteditable", "false");
+      // HTML that holds something does.
+      await frame.locator("[data-html]").click();
+      await expect(body).toHaveAttribute("contenteditable", "true");
+      await expect(body).toHaveText("From HTML");
+      await frame.locator("[data-forged]").click();
+      await expect(body).toHaveAttribute("contenteditable", "false");
       // A document that loads opens the editor again.
       await frame.locator("[data-good]").click();
       await expect(body).toHaveAttribute("contenteditable", "true");

@@ -46,7 +46,7 @@ const make = (content?: JSONContent) => new Editor({ element: null, extensions: 
 const doc = (...content: JSONContent[]): JSONContent => ({ type: "doc", content });
 const words = (text: string) => doc({ type: "paragraph", content: [{ type: "text", text }] });
 const BAD = doc({ type: "orderedList", attrs: { start: "javascript:1" }, content: [{ type: "listItem", content: [{ type: "paragraph" }] }] });
-const reads = (e: Editor) => [() => e.getJSON(), () => e.getHTML(), () => e.getText(), () => e.isEmpty];
+const reads = (e: Editor) => [() => e.getJSON(), () => e.getHTML()];
 
 describe("the node of an app", () => {
   it.each([
@@ -89,6 +89,57 @@ describe("the starter kit in a screen", () => {
   it("has the paste rules on", () => {
     const list = make().schema.nodes.orderedList;
     expect(() => checked(list).checkAttrs({ start: "javascript:1" })).toThrow(RangeError);
+  });
+});
+
+describe("a render after a bad load", () => {
+  const bad = doc(
+    { type: "paragraph", content: [{ type: "text", text: "Pump is " }, { type: "text", text: "fixed" }] },
+    { type: "orderedList", attrs: { start: "javascript:1" }, content: [{ type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: "two" }] }] }] },
+  );
+
+  it("reads isEmpty and getText, and neither says empty", () => {
+    const editor = make(bad);
+    expect(editor.isEmpty).toBe(false);
+    expect(editor.getText()).toBe("Pump is fixed\n\ntwo");
+  });
+
+  it("says why when the stored text has no words", () => {
+    const editor = make({ ops: [{ insert: "x" }] } as JSONContent);
+    expect(editor.isEmpty).toBe(false);
+    expect(editor.getText()).toBe(LOCKED_TEXT);
+  });
+});
+
+describe("a locked editor and a new content", () => {
+  it.each([
+    ["clearContent", (e: Editor) => e.commands.clearContent()],
+    ["an empty string", (e: Editor) => e.commands.setContent("")],
+    ["an empty document", (e: Editor) => e.commands.setContent(doc())],
+    ["an empty paragraph", (e: Editor) => e.commands.setContent(doc({ type: "paragraph" }))],
+    ["an empty array item", (e: Editor) => e.commands.setContent([{ type: "paragraph" }])],
+    ["a plain string", (e: Editor) => e.commands.setContent("{\"type\":\"doc\"}")],
+  ])("stays locked after %s, so no autosave writes over the record", (_name, act) => {
+    const editor = make(BAD);
+    act(editor);
+    for (const read of reads(editor)) expect(read).toThrow(LOCKED_TEXT);
+    editor.commands.setContent(words("good"));
+    expect(editor.getJSON()).toMatchObject(words("good"));
+  });
+});
+
+describe("a rule that the app declares on a starter kit name", () => {
+  const Level = Node.create({
+    name: "heading", group: "block", atom: true,
+    addAttributes: () => ({ level: { default: null, validate: "string|null" } }),
+    parseHTML: () => [{ tag: "h6" }],
+    renderHTML: () => ["h6"],
+  });
+
+  it("wins over the rule of the guard", () => {
+    const stored = doc({ type: "heading", attrs: { level: "warning" } });
+    const editor = new Editor({ element: null, extensions: [StarterKit.configure({ heading: false }), Level], content: stored });
+    expect(editor.getJSON().content![0].attrs!.level).toBe("warning");
   });
 });
 

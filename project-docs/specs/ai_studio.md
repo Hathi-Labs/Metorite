@@ -2443,11 +2443,13 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **One core.** The vendor file of `@tiptap/react` holds Tiptap and ProseMirror for the frame. The starter kit reads them.
 - **Paste guard.** `kit/tiptap-guard.ts` adds `PasteGuard` to each editor of the frame (GHSA-c8x8-7fp4-3x9w). Here the
   rules apply only to the nodes and marks of the starter kit. A declared `validate` wins, and a node of the app gets no rule.
-- **A text that does not load.** The editor is read-only and says so, and `getJSON`, `getHTML`, `getText` and `isEmpty` throw. So a
-  save cannot write an empty text over the record. A later whole document that loads opens it.
+- **A text that does not load.** The editor is read-only and says so, and `getJSON` and `getHTML` throw. So a save cannot
+  write an empty text over the record. `isEmpty` gives `false` and `getText` gives the stored words, so a render is safe.
+  A later text that loads and holds something opens the editor. A clear or an empty document does not.
 - **Saved text.** A screen saves `JSON.stringify(editor.getJSON())` in a `longText` field, and shows it with a read-only
   editor. The field holds 20,000 characters, about 6,000 of text. No field type holds more.
-- **Links.** The frame stops each click on a link. Only an in-app path opens.
+- **Links.** A click on a link does not move the frame. The page opens an in-app path and refuses each other target
+  (`ccBridge.test.ts`). No test clicks a link inside the editor.
 - **Fences.** `screenVendors.test.ts`, `pasteGuard.test.ts`, `kit/tiptapGuard.test.ts` and `e2e/studio-library-frame.spec.ts`.
 
 ### Group BRAIN — Studio apps join the company brain (task 6529)
