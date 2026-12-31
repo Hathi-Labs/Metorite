@@ -6,6 +6,10 @@ Spec: ``project-docs/specs/metorite_forge.md`` §11.4.
 the ONE function that makes it, so the dialog, the agent block and the chat
 print the same name and none of them makes a name of its own.
 
+**Ready (FORGE-READY, §21).** With *ready*, each place also says if an agent
+can start there now. The rule and the words are those of
+``agent_place_ready.py``, and this module makes neither.
+
 **Pure.** It reads no database and no clock. The caller passes the rows, the
 uses of each editor sign-in (from ``pm_agent_runs``) and *now*, so a test is
 exact. ``fence: tests/unit/test_agent_place.py``.
@@ -23,6 +27,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 from acb_auth.agent_oauth import BOX_RUNNER
+
+from gateway import agent_place_ready as rule
 
 #: The longest ``place.name``.
 NAME_MAX = 60
@@ -55,6 +61,9 @@ NOW, WHEN_OPEN, OFFLINE = "now", "when_open", "offline"
 
 #: CLD-3a (§19.1). The state of a place where the member sends the prompt.
 HAND_OFF = "hand_off"
+
+#: FORGE-READY (§21.5). The state of a place where no agent can start now.
+NOT_READY = "not_ready"
 
 #: CLD-3a (§19.4). The name and the detail of a cloud place with no
 #: connection, by the kind of its record.
@@ -121,6 +130,10 @@ class SeatUse:
     agents: frozenset[str] = frozenset()
     projects: tuple[str, ...] = ()
     agent_left: str | None = None
+    #: FORGE-READY. True when the last sync is 3 minutes old by the clock of
+    #: the DATABASE, and the CLIs of the report. No fact reads as not ready.
+    silent: bool = True
+    clis: tuple[dict[str, Any], ...] | None = None
 
 
 def _utc(value: datetime) -> datetime:
@@ -276,6 +289,10 @@ def _one_row_per_machine(
     A row that goes gets ``same_as``, the row that stands for its machine. A
     claim moves a run from the seat to the agent token, so a reader of the runs
     needs it. A token that two live machines share gets none.
+
+    FORGE-READY. A token that stands for a gone Foreman gets ``_gone``, the last
+    sync of that Foreman. A token whose machine has another row gets
+    ``_covered``. The list and the press read both (§21.5).
     """
     boxes = [d for d in drafts if d["box"] and d["offer"] and not d["seat"]]
     taken: dict[str, set[str]] = {}
@@ -289,15 +306,53 @@ def _one_row_per_machine(
             if newer or used:
                 stands = newer or used
                 seat["offer"] = False
+                for d in twins:
+                    if not newer and d["id"] in used:
+                        d["_gone"] = max(d["_gone"] or seat["_use"], seat["_use"])
                 taken[seat["id"]] = stands
                 twins = [d for d in twins if d["id"] not in stands]
         # Another token of a machine whose row is known goes too: one row.
         for d in twins:
-            d["offer"] = False
+            d["offer"], d["_covered"] = False, True
             taken.setdefault(d["id"], set()).update(stands)
     for d in drafts:
         if len(stands := taken.get(d["id"], set())) == 1:
             d["same_as"] = next(iter(stands))
+
+
+def _left_of(
+    draft: Mapping[str, Any], seat: SeatUse | None, target: rule.Target, checked: bool,
+) -> dict[str, str | None] | None:
+    """FORGE-READY (§21.5). Why no agent can start at *draft* now, or ``None``.
+    A token that stands for a gone Foreman reads as that machine. The token of a
+    machine that has another row is no place of its own. With *checked* false,
+    nobody knows if a box with no seat runs a Foreman."""
+    gone = draft["_gone"]
+    alone = draft["box"] and gone is None and not draft["_covered"]
+    machine = rule.Machine(
+        starts=alone or gone is not None, foreman=gone is not None, silent=True,
+    ) if seat is None else rule.Machine(
+        silent=seat.silent, clis=seat.clis, projects=seat.projects)
+    verdict = rule.place_ready(machine, target.projects, target.wanted)
+    code = rule.ARCHIVED if target.archived else (
+        rule.NOT_CHECKED if seat is None and alone and not checked else verdict.code)
+    if code is None:
+        return None
+    since = gone if seat is None else seat.seen
+    return rule.words(code, draft["name"], cli=verdict.about,
+                      since=day_text(since) if since else None, other=verdict.other)
+
+
+def _ready_fields(draft: Mapping[str, Any], grouped: bool) -> dict[str, Any]:
+    """FORGE-READY (§21.5 and §21.6). What *ready* changes in a place."""
+    left = draft["_left"]
+    out: dict[str, Any] = {"ready": left is None}
+    if left is None:
+        out["starts_text"], state = _starts_text(NOW, None), _STATES[NOW]
+    else:
+        out.update(starts_text=left["text"], left=left)
+        state = _STATES[OFFLINE] if left["code"] == rule.OFFLINE else NOT_READY
+    return {**out, "state": state} if grouped else out
 
 
 def make_places(
@@ -307,6 +362,8 @@ def make_places(
     *,
     grouped: bool = False,
     seats: Mapping[str, SeatUse] | None = None,
+    ready: rule.Target | None = None,
+    checked: bool = True,
 ) -> dict[str, dict[str, Any]]:
     """The ``place`` of each row, by connection id (spec §11.4).
 
@@ -321,6 +378,11 @@ def make_places(
     while the Foreman syncs. The health reporter can use the same token, so
     the stamp of the connection proves no Foreman. With no *seats*, each place
     is as before.
+
+    *ready* (FORGE-READY, ``FORGE_READY_ORGS``) is the work that a start is
+    for. Each place then has ``ready`` and, when that is false, ``left``. The
+    words of ``starts_text`` and ``state`` follow it (§21.5). *checked* is false
+    when a read of the machines failed. Only *ready* reads it.
     """
     now = _utc(now)
     drafts: list[dict[str, Any]] = []
@@ -361,11 +423,17 @@ def make_places(
             "box": is_box, "seat": seat is not None, "same_as": None,
             "_projects": list(seat.projects) if seat else None,
             "_agent_left": seat.agent_left if seat else None,
+            "_gone": None, "_covered": False, "_left": None,
         })
     _one_row_per_machine(drafts, seats, now)
-    # Two rows with one name: only the newer one is offered.
+    if ready is not None:
+        for d in drafts:
+            d["_left"] = _left_of(d, seats[d["id"]] if d["seat"] else None, ready, checked)
+    # Two rows with one name: only the newer one is offered. FORGE-READY: a
+    # ready one goes before a newer one that is not. Off, no row has `_left`.
     seen: dict[str, dict[str, Any]] = {}
-    for d in sorted(drafts, key=lambda d: (d["_use"], d["_created"], d["id"]), reverse=True):
+    for d in sorted(drafts, key=lambda d: (d["_left"] is None, d["_use"], d["_created"], d["id"]),
+                    reverse=True):
         if not d["offer"]:
             continue
         key = d["name"].lower()
@@ -389,6 +457,7 @@ def make_places(
             **({"projects": d["_projects"]} if d["_projects"] is not None else {}),
             **({"agent_left": d["_agent_left"]} if d["_agent_left"] else {}),
             **(_grouped_fields(d["starts"], d["_kind"]) if grouped else {}),
+            **(_ready_fields(d, grouped) if ready is not None else {}),
         }
         for i, d in enumerate(drafts)
     }

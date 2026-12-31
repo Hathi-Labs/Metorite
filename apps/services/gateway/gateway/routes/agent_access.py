@@ -189,10 +189,11 @@ from acb_auth import (
 )
 from acb_common import get_logger, get_settings
 from acb_common.tenant_redis import OUTAGE_ERRORS, get_tenant_redis, key, organization_scope
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from gateway import agent_places, outbound_guard
+from gateway.agent_place_ready import Target
 from gateway.db import current_tenant
 from gateway.routes.integrations import MANAGE_PERMISSION
 from pydantic import (
@@ -928,6 +929,11 @@ class AgentPlaceOut(BaseModel):
     computers: list[AgentComputerOut] | None = None
     # Task 7328. The agent program of an editor sign-in. Absent for a box.
     program: str | None = None
+    # FORGE-READY (§21.6). Sent only while ``FORGE_READY_ORGS`` holds the org.
+    # ``left`` has ``code``, ``text`` and ``step``, and it is there only while
+    # ``ready`` is false.
+    ready: bool | None = None
+    left: dict[str, str | None] | None = None
 
 
 #: CLD-1. The keys of a place that leave the answer while the flag is off.
@@ -936,9 +942,10 @@ _GROUPED_KEYS = ("group", "kind", "state", "price")
 
 def _as_before(connection: dict[str, Any], grouped: bool) -> dict[str, Any]:
     """CLD-1. With the flag off, a place reads as it did before. FORGE-8c and
-    FORGE-8f: ``same_as``, ``projects`` and ``agent_left`` are there only with a value."""
+    FORGE-8f: ``same_as``, ``projects`` and ``agent_left`` are there only with a
+    value, and so are ``ready`` and ``left`` of FORGE-READY."""
     place = connection.get("place") or {}
-    for name in ("same_as", "projects", "agent_left", "computers", "program"):
+    for name in ("same_as", "projects", "agent_left", "computers", "program", "ready", "left"):
         if place.get(name) is None:
             place.pop(name, None)
     if not grouped:
@@ -1124,7 +1131,7 @@ def _not_found() -> HTTPException:
 
 async def _places_of(
     rows: list[agent_tokens.ConnectionRow], email: str, now: datetime,
-    *, grouped: bool = False, forge: bool = False,
+    *, grouped: bool = False, forge: bool = False, ready: Target | None = None,
 ) -> dict[str, dict[str, Any]]:
     """FORGE-W3. The ``place`` of each row, with ONE read of the runs of all
     the rows. Task 7328 reads the box rows too: one box token can run on
@@ -1132,7 +1139,9 @@ async def _places_of(
     that owns the ``pm_agent_runs`` reads and the tenant session. A read that
     fails leaves the rows with no run, so the list still answers with names
     from the rows alone. FORGE-8c: with *forge* (``FORGE_ORGS``), it reads the
-    own machines that run the Foreman too (:func:`_seats_of`)."""
+    own machines that run the Foreman too (:func:`_seats_of`). FORGE-READY:
+    *ready* is the work that the caller asks for. When the read of the machines
+    fails, no place is ready, and each machine says that nobody can check it."""
     from gateway.routes.projects import agent_runs
 
     uses: dict[str, list[agent_places.RunUse]] = {}
@@ -1148,8 +1157,9 @@ async def _places_of(
             uses.setdefault(str(r.connection_id), []).append(agent_places.RunUse(
                 host=agent_oauth.host_shown(r.agent_host), kind=r.agent_host_kind,
                 newest=r.newest, live=r.live))
-    seats = await _seats_of(rows, email, now) if forge else None
-    places = agent_places.make_places(rows, uses, now, grouped=grouped, seats=seats)
+    seats, checked = await _seats_of(rows, email, now) if forge else (None, True)
+    places = agent_places.make_places(rows, uses, now, grouped=grouped, seats=seats,
+                                      ready=ready, checked=checked)
     for row in rows:
         place = places[row.id]
         place["computers"] = agent_places.computers_of(uses.get(row.id, ())) or None
@@ -1160,20 +1170,21 @@ async def _places_of(
 
 async def _seats_of(
     rows: list[agent_tokens.ConnectionRow], email: str, now: datetime,
-) -> dict[str, agent_places.SeatUse]:
+) -> tuple[dict[str, agent_places.SeatUse], bool]:
     """FORGE-8c (``metorite_forge.md`` §11.4). The machines of *rows* that
     reported a Foreman. *rows* are the live connections of the member of the
     session, and each read names the member again. A read that fails gives
-    less, so the list still answers."""
+    less, so the list still answers. The second value is then false."""
     runners = [r.id for r in rows
                if r.credential == "box" and agent_oauth.BOX_RUNNER in r.scopes]
     if not runners:
-        return {}
+        return {}, True
     from gateway.routes import box_health
     from gateway.routes.projects import agent_run_starts
 
     seen: dict[str, box_health.OwnSeat] = {}
     agents: dict[str, frozenset[str]] = {}
+    checked = True
     try:
         seen = await box_health.own_seats(email, runners)
         boxes = [r.id for r in rows if r.credential == "box" and r.id not in seen]
@@ -1182,13 +1193,8 @@ async def _seats_of(
                 email, list(seen), boxes, now - agent_places.RUN_WINDOW)
     except Exception as exc:
         _log.warning("agent_access.seats_read_failed", error=type(exc).__name__)
-    # The same rule that gives a start order its CLI. A report with no list of
-    # CLIs says nothing, so nothing is left.
-    return {cid: agent_places.SeatUse(
-                s.seen, agents.get(cid, frozenset()), s.projects,
-                None if s.agents is None
-                else agent_run_starts.pick_agent(None, s.agents)[1] or None)
-            for cid, s in seen.items()}
+        checked = False
+    return agent_run_starts.seat_uses(seen, agents), checked
 
 
 async def _cloud_places_of(email: str) -> list[dict[str, Any]]:
@@ -1203,22 +1209,52 @@ async def _cloud_places_of(email: str) -> list[dict[str, Any]]:
         return []
 
 
+#: FORGE-READY (§21.6). The most tasks of one read: the cap of a bulk ask.
+_READY_TASKS_MAX = 20
+
+
+async def _ready_target(
+    user: UserContext, org: str, task_ids: list[str], project_id: str | None,
+) -> Target | None:
+    """FORGE-READY (§21.6). The work that the caller asks for, or ``None`` while
+    ``FORGE_READY_ORGS`` does not hold *org*. Then nobody reads the two keys. A
+    404 of a task or a project that the member cannot see goes to the caller."""
+    from gateway.routes.projects import agent_run_starts, forge_checks
+
+    if not forge_checks.forge_ready_allowed(org):
+        return None
+    if len(task_ids) > _READY_TASKS_MAX or (task_ids and project_id is not None):
+        raise _unprocessable(
+            "bad_scope", f"Send at most {_READY_TASKS_MAX} task_id, or one project_id.")
+    return await agent_run_starts.ready_target(user, task_ids, project_id)
+
+
 @router.get("/connections", response_model=MyAgentConnectionsOut)
 async def list_my_connections(
     user: UserContext = Depends(get_current_user),
+    task_id: Annotated[list[str] | None, Query()] = None,
+    project_id: Annotated[str | None, Query()] = None,
 ) -> JSONResponse:
-    """The member's own live connections, newest first (rule 12)."""
+    """The member's own live connections, newest first (rule 12).
+
+    FORGE-READY (§21.6). ``task_id``, at most 20 times, or one ``project_id``
+    names the work of a start. While ``FORGE_READY_ORGS`` holds the
+    organization, each ``place`` then says if an agent can start there for each
+    of them, and 404 answers a task or a project that the member cannot see.
+    Off, both keys are ignored."""
     # Here and not at the top, as in :func:`_places_of`: the projects package
     # is heavy, and this module is imported before it.
     from gateway.routes.projects import forge_checks
 
     email = _member(user)
     org = str(current_tenant())
+    ready = await _ready_target(user, org, task_id or [], project_id)
     rows = await agent_tokens.list_connections(org, member_email=email)
     await audit_new_addresses(org, rows)
     grouped = forge_checks.places_allowed(org)
     forge = forge_checks.forge_allowed(org)
-    places = await _places_of(rows, email, datetime.now(UTC), grouped=grouped, forge=forge)
+    places = await _places_of(rows, email, datetime.now(UTC), grouped=grouped, forge=forge,
+                              ready=ready)
     body = AgentConnectionsOut(
         connections=[connection_out(r, places.get(r.id)) for r in rows],
         change_access=agent_oauth.change_access_allowed(current_tenant()),
@@ -1475,7 +1511,8 @@ async def change_my_connection(
     mine = await agent_tokens.list_connections(org, member_email=email)
     grouped = forge_checks.places_allowed(org)
     places = await _places_of(mine, email, datetime.now(UTC), grouped=grouped,
-                              forge=forge_checks.forge_allowed(org))
+                              forge=forge_checks.forge_allowed(org),
+                              ready=await _ready_target(user, org, [], None))
     answer = connection_out(row, places.get(row.id)).model_dump()
     return JSONResponse(_as_before(answer, grouped), headers=_NO_STORE)
 

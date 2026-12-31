@@ -4397,6 +4397,20 @@ async def member_connection_stamp(db: Any, connection_id: str, me: str) -> tuple
     )
 
 
+#: The 422 of a start that names no live connection of its member.
+NOT_OWN_CONNECTION = "Name one of your own live agent connections."
+
+
+async def _own_connection(db: Any, payload: StartIn, me: str) -> tuple[str, str]:
+    """``(connection id, client_via)`` of the live connection of *me* that a
+    member start names. One and the same 422 for each other id."""
+    cid = _parse_uuid(str(payload.connection_id), "Connection")
+    conn, client_via = await member_connection_stamp(db, cid, me)
+    if conn is None or not ACTOR_VIA_PATTERN.fullmatch(client_via):
+        raise HTTPException(status_code=422, detail=NOT_OWN_CONNECTION)
+    return cid, client_via
+
+
 @router.post("/tasks/{task_id}/agent-runs", status_code=201, dependencies=_ENABLED)
 async def start_agent_run(
     task_id: str, payload: StartIn, response: Response,
@@ -4448,24 +4462,22 @@ async def start_agent_run(
     from gateway.routes.projects import agent_run_starts as forge
 
     forge_on, order = forge.forge_start(user, payload), None
+    # FORGE-READY (§21.7): the press tests the rule of a ready place again.
+    ready_on = forge_on and forge.forge_ready_allowed(getattr(user, "organization_id", None))
 
     written: _Written | None = None
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         task = await load_visible_task(db, vis, task_id)
-        forge_on = await forge.check_start(db, user, task, payload, on=forge_on)
+        # FORGE-READY: the own connection first, so each other id gets one answer.
+        own = await _own_connection(db, payload, me) if ready_on else None
+        forge_on = await forge.check_start(db, user, task, payload, on=forge_on, ready=ready_on)
         if via is not None:
             client_via, connection_id = via, str(user.agent.connection_id)  # type: ignore[union-attr]
             # SW-104 (SW-50): a box token's connection name wins over `host`.
             place = await _box_place(db, user, place)
         else:
-            cid = _parse_uuid(str(payload.connection_id), "Connection")
-            conn, client_via = await member_connection_stamp(db, cid, me)
-            if conn is None or not ACTOR_VIA_PATTERN.fullmatch(client_via):
-                raise HTTPException(
-                    status_code=422, detail="Name one of your own live agent connections.",
-                )
-            connection_id = cid
+            connection_id, client_via = own or await _own_connection(db, payload, me)
 
         replay = await _replay_start(db, me, payload.idempotency_key, task_id)
         if replay is not None:
@@ -4491,6 +4503,10 @@ async def start_agent_run(
                                     connection=own_connection, session=own_session)
         asked = place
         if existing is None:
+            # FORGE-READY: only a NEW run needs a ready place. A refusal raises,
+            # so each write before it rolls back.
+            await forge.check_ready(db, task, me=me, seat=connection_id, wanted=payload.agent,
+                                    on=ready_on)
             # Task 4594: a new run of an agent session takes the place.
             place = await _session_place(db, user, place, via=client_via)
             ts = await _clock(db)
