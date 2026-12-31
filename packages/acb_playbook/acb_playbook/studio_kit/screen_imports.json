@@ -273,7 +273,7 @@
       "needs": [
         "@tiptap/react"
       ],
-      "use": "import StarterKit from \"@tiptap/starter-kit\". No tables or images. Outside links never open (openOnClick: false). New editor per record: deps [id]."
+      "use": "import StarterKit from \"@tiptap/starter-kit\". No tables, images or outside links. Deps [id] per record. Selector: e?.schema ? e.getText() : \"\"."
     }
   ],
   "dark_vendors": [

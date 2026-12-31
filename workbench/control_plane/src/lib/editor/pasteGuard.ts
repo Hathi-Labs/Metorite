@@ -149,11 +149,14 @@ export function pasteGuardPlugin(starterOnly = false): Plugin {
     props: {
       transformPastedHTML: (html: string) => html.replace(NULL_CONTEXT, "$1 []$2"),
       // Runs for a paste and for a drop, after ProseMirror adds the context.
-      // `view.dragging` is set for a drag that started in this editor. That content is stored content, and not a
-      // web page, so it moves as it is. A Studio screen (`starterOnly`) repairs nothing: its starter kit has no
+      // A drop of a drag that started in this editor passes `view.dragging.slice` itself. That content is stored
+      // content, and not a web page, so it moves as it is. A paste parses a new slice. So the test is the object,
+      // and not `view.dragging` alone: a cancelled drag of the block handle leaves it set, because the handle is
+      // outside `view.dom`. No other plugin may have a `transformPasted`, or the object changes before this one
+      // (`pasteGuard.test.ts`). A Studio screen (`starterOnly`) repairs nothing: its starter kit has no
       // table, and a node of its own keeps its values.
       transformPasted: (slice: Slice, view) =>
-        starterOnly || view?.dragging ? slice : new Slice(tidy(slice.content), slice.openStart, slice.openEnd),
+        starterOnly || view?.dragging?.slice === slice ? slice : new Slice(tidy(slice.content), slice.openStart, slice.openEnd),
       // A refused paste falls back to the plain text, or does nothing.
       handlePaste: (view, event, slice: Slice) => {
         if (fits(view.state, (tr) => tr.replaceSelection(slice))) return false;

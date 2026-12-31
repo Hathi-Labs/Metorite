@@ -108,17 +108,19 @@ describe("a code language", () => {
   const schema = SCHEMAS.knowledge;
   const code = (language: string) => ({ type: "codeBlock", attrs: { language }, content: [{ type: "text", text: "code" }] });
   const page = (block: object) => ({ type: "doc", content: [block] });
-  /** What a drag (`dragging` set) and a cut and paste (`dragging` null) do to a block, then the save. */
-  const moved = (block: object, dragging: object | null) => {
+  /** What a drag (`drag` true) and a cut and paste (false) do to a block, then the save. */
+  const moved = (block: object, drag: boolean) => {
     const doc = schema.nodeFromJSON(page(block));
     const plugin = pasteGuardPlugin();
-    const out = plugin.props.transformPasted!.call(plugin, doc.slice(0, doc.content.size), { dragging } as never, false);
+    const slice = doc.slice(0, doc.content.size);
+    const view = { dragging: drag ? { slice } : null };
+    const out = plugin.props.transformPasted!.call(plugin, slice, view as never, false);
     return writeBody(schema.topNodeType.create(null, out.content).toJSON());
   };
 
   it.each(['js title="a"', "js:app.js", "{r}", "ts {1,3}", "python linenos", "diff/js", "a".repeat(41), "\u043f\u0438\u0442\u043e\u043d"])(
     "stays %j through a drag and through a cut and paste", (language) => {
-      for (const dragging of [{}, null]) expect(moved(code(language), dragging)).toBe(`\`\`\`${language}\ncode\n\`\`\``);
+      for (const drag of [true, false]) expect(moved(code(language), drag)).toBe(`\`\`\`${language}\ncode\n\`\`\``);
     });
 
   const item = (content: object) => ({ type: "bulletList", content: [{ type: "listItem", content: [{ type: "paragraph" }, content] }] });
@@ -127,8 +129,8 @@ describe("a code language", () => {
   it.each([["alone", (b: object) => b], ["in a list", item], ["in a callout", callout]])(
     "cannot leave the fence when a forged one is pasted %s", (_name, wrap) => {
       for (const forged of ["js\n```\n# out", "js\r# out", "```", "js`\n\n<img src=x>"]) {
-        for (const dragging of [{}, null]) {
-          const back = schema.nodeFromJSON(parseBody(moved(wrap(code(forged)), dragging)));
+        for (const drag of [true, false]) {
+          const back = schema.nodeFromJSON(parseBody(moved(wrap(code(forged)), drag)));
           const blocks: string[] = [];
           let headings = 0;
           back.descendants((node) => {
@@ -148,21 +150,25 @@ describe("a code language", () => {
 describe("an odd span inside other nodes", () => {
   const cell = { type: "tableCell", attrs: { colspan: "2px" }, content: [{ type: "paragraph" }] };
   const nested = { type: "callout", content: [{ type: "table", content: [{ type: "tableRow", content: [cell] }] }] };
-  const spanAfter = (dragging: object | null) => {
+  const spanAfter = (drag: "this" | "cancelled" | "none") => {
     // `create` checks nothing, as the parse of a web page or of a stored signature does.
     const make = (json: { type: string; attrs?: object; content?: object[] }): Node => SCHEMAS.knowledge.nodes[json.type]
       .create(json.attrs, (json.content as (typeof json)[] | undefined)?.map(make));
     const doc = make({ type: "doc", content: [nested] });
     const plugin = pasteGuardPlugin();
-    const out = plugin.props.transformPasted!.call(plugin, doc.slice(0, doc.content.size), { dragging } as never, false);
+    const slice = doc.slice(0, doc.content.size);
+    const other = doc.slice(0, doc.content.size);
+    const view = { dragging: { this: { slice }, cancelled: { slice: other }, none: null }[drag] };
+    const out = plugin.props.transformPasted!.call(plugin, slice, view as never, false);
     let span: unknown;
     out.content.descendants((node) => { if (node.type.name === "tableCell") span = node.attrs.colspan; });
     return span;
   };
 
-  it("is repaired by a paste, and kept by a drag inside the editor", () => {
-    expect(spanAfter(null)).toBe(2);
-    expect(spanAfter({})).toBe("2px");
+  it("is repaired by a paste, and kept by a drop of a drag from this editor", () => {
+    expect(spanAfter("none")).toBe(2);
+    expect(spanAfter("cancelled")).toBe(2);
+    expect(spanAfter("this")).toBe("2px");
   });
 });
 
@@ -271,6 +277,8 @@ describe.each([
         const out = guard.props.transformPasted!.call(guard, slice, null as never, false);
         expect(out.content.firstChild!.attrs.colspan).toBe(2);
       }
+      // The drag skip compares objects, so no plugin before the guard may give a new one.
+      expect(plugins.filter((p) => p.props.transformPasted).map((p) => p.spec.key)).toEqual([pasteGuardKey]);
       const handlers = plugins.filter((p) => p.props.handlePaste || p.props.handleDrop);
       expect(handlers.at(-1)?.spec.key).toBe(pasteGuardKey);
     } finally {

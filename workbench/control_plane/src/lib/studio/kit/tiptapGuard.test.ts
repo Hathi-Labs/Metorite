@@ -111,6 +111,18 @@ describe("a render after a bad load", () => {
   });
 });
 
+describe("an editor that a record switch destroyed", () => {
+  it("throws on getText, so the selector of the hint asks first", () => {
+    const editor = make(words("kept"));
+    // `isDestroyed` is also true before the editor mounts, so the hint asks for the schema.
+    const selector = (e: Editor) => (e.schema ? e.getText() : "");
+    expect(selector(editor)).toBe("kept");
+    editor.destroy();
+    expect(() => editor.getText()).toThrow();
+    expect(selector(editor)).toBe("");
+  });
+});
+
 describe("a locked editor and a new content", () => {
   it.each([
     ["clearContent", (e: Editor) => e.commands.clearContent()],

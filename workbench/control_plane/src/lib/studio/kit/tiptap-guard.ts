@@ -9,8 +9,11 @@
  *     over the record. So an editor whose content did not load is read-only, it says {@link LOCKED_TEXT}, and
  *     `getJSON` and `getHTML` throw. A save cannot read it. `isEmpty` and `getText` are safe to read in a render:
  *     they give `false` and the words of the stored text. A later text that loads AND holds something opens the
- *     editor. A clear or an empty document does not, so an autosave cannot write over the record. A part that does
- *     not insert (`insertContent`) locks nothing: the member's text stays.
+ *     editor. A clear or an empty document does not, so an autosave cannot write over the record.
+ *
+ *     A failed `insertContent` of one node locks nothing when the schema knows its `type`, or when it is a leaf of
+ *     an unknown type: the member's text stays. It DOES lock for anything else that does not load: a whole document,
+ *     a value with no `type`, or an unknown `type` with `content` or `children`.
  *
  * The relative import makes the build put the guards and the one Tiptap core in the same file.
  */

@@ -11,7 +11,8 @@ import { expect, test } from "@playwright/test";
 
 const APP = path.resolve(__dirname, "..");
 const ENTRY = `
-  import { Editor } from "@tiptap/core";
+  import { Editor, Extension } from "@tiptap/core";
+  import { Plugin } from "@tiptap/pm/state";
   import DragHandle from "@tiptap/extension-drag-handle";
   import { writeBody } from "@/app/knowledge/lib/editor/markdown";
   import { signatureExtensions } from "@/app/email/components/SignatureEditor";
@@ -37,10 +38,20 @@ const ENTRY = `
     handle.style.cssText = "width:16px;height:16px";
     const element = document.body.appendChild(document.createElement("div"));
     element.style.cssText = "margin-left:60px;width:500px";
+    // It runs after the paste guard. True means that the guard gave on the slice of the drag, unchanged.
+    const Spy = Extension.create({
+      name: "spy",
+      priority: 0.5,  // Below the guard (1). Tiptap reads 0 as the default.
+      addProseMirrorPlugins: () => [new Plugin({
+        props: { transformPasted: (slice, view) => { window.kept = slice === view.dragging?.slice; return slice; } },
+      })],
+    });
     const editor = new Editor({
-      element, content, extensions: [...knowledgeExtensions(), DragHandle.configure({ render: () => handle })],
+      element, content, extensions: [...knowledgeExtensions(), DragHandle.configure({ render: () => handle }), Spy],
     });
     window.saved = () => writeBody(editor.getJSON());
+    window.editorState = () => ({ dragging: Boolean(editor.view.dragging), html: editor.getHTML() });
+    window.pasteHere = (html) => { editor.commands.focus("end"); editor.view.pasteHTML(html); };
   };
   // A copy of the letters "lph" of one list item, as Ctrl+C writes it.
   window.copyPart = (from, html, to) => {
@@ -69,6 +80,8 @@ test.beforeAll(async () => {
 type Harness = {
   dragPage: (content: object) => void;
   saved: () => string;
+  editorState: () => { dragging: boolean; html: string };
+  pasteHere: (html: string) => void;
   pasteHtml: (to: string, html: string) => string;
   copyPart: (from: string, html: string, to: string) => string;
 };
@@ -115,4 +128,25 @@ test("a drag of a code block with the handle keeps its language on save", async 
   const saved = await page.evaluate(() => (window as unknown as Harness).saved());
   expect(saved.indexOf("middle")).toBeLessThan(saved.indexOf("```"));
   expect(saved).toContain('```js title="a"\ncode\n```');
+  // A real drop of the handle passes `view.dragging.slice` itself, so the guard skips its repair. There is no case
+  // with a raw table span: the table code cannot drop such a table ("Position NaN out of range").
+  expect(await page.evaluate(() => (window as unknown as { kept?: boolean }).kept)).toBe(true);
+});
+
+const WORDS = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+const WIDE = '<table><tbody><tr><td colspan="100%"><p>wide</p></td></tr></tbody></table>';
+
+test("a paste after a cancelled drag of the handle is still repaired", async ({ page }) => {
+  await page.evaluate((doc) => (window as unknown as Harness).dragPage(doc), { type: "doc", content: [WORDS("one"), WORDS("two")] });
+  await page.locator(".ProseMirror p", { hasText: "one" }).hover();
+  // Release below the editor, where nothing takes a drop.
+  await page.locator("#grip").dragTo(page.locator("body"), { targetPosition: { x: 600, y: 600 }, force: true });
+  await page.waitForTimeout(200);
+  const after = await page.evaluate(() => (window as unknown as Harness).editorState());
+  // The premise: the handle is outside the view, so the view never hears that the drag ended.
+  expect(after.dragging).toBe(true);
+  await page.evaluate((html) => (window as unknown as Harness).pasteHere(html), WIDE);
+  const { html } = await page.evaluate(() => (window as unknown as Harness).editorState());
+  expect(html).toContain('colspan="1"');
+  expect(html).not.toContain("100%");
 });

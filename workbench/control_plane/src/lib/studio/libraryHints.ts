@@ -46,5 +46,5 @@ export const LIBRARY_HINT: Readonly<Record<string, string>> = Object.freeze({
   signature_pad: 'Signature. import SignaturePad from "signature_pad". First set canvas.width to canvas.offsetWidth.',
   zustand: 'Shared state. import { create } from "zustand".',
   "@tiptap/react": "useEditor, EditorContent. Save JSON.stringify(editor.getJSON()) in a longText field (max 20,000 chars). getJSON throws on a bad load: use try. No raw HTML.",
-  "@tiptap/starter-kit": 'import StarterKit from "@tiptap/starter-kit". No tables or images. Outside links never open (openOnClick: false). New editor per record: deps [id].',
+  "@tiptap/starter-kit": 'import StarterKit from "@tiptap/starter-kit". No tables, images or outside links. Deps [id] per record. Selector: e?.schema ? e.getText() : "".',
 });
