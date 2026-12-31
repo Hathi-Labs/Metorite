@@ -325,7 +325,9 @@ test('Ctrl+Z at a question does nothing, so no shell gets a raw terminal', async
   } finally { Object.defineProperty(process, 'platform', real); }
 });
 
-test('the rest of a slow paste is dropped too, and never without an end', async () => {
+test('the rest of a slow paste is dropped too, and never without an end', async (t) => {
+  let day = Date.now();
+  t.mock.method(Date, 'now', () => { day -= 60000; return day; }); // the clock of the day goes back
   const slow = typed((i) => { i.write('answer\r'); let n = 0; const go = setInterval(() => { i.write('rest'); if ((n += 1) === 6) clearInterval(go); }, 40); });
   assert.equal(await readLine('Which? ', slow.input, slow.output), 'answer');
   await new Promise((r) => { setTimeout(r, 300); }); // the paste ends after 240 ms
@@ -342,6 +344,9 @@ test('a terminal that is closed before the question gives no answer, and nobody 
   await new Promise((r) => { input.once('end', r); });
   assert.equal(await readLine('Which? ', input, output), null);
   await assert.rejects(readHidden('Which? ', input, output), /You stopped the command/);
+  const gone = typed(() => {});
+  gone.input.destroy();
+  assert.equal(await readLine('Which? ', gone.input, gone.output), null, 'a terminal with a read error');
 });
 
 /** Type into a REAL console window of Windows. The window is hidden, and it belongs to the test. */

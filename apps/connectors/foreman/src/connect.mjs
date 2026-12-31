@@ -45,18 +45,19 @@ export async function whoIs(reader) {
 
 /**
  * Read a terminal for a moment, and drop what comes. True when one of the keys was Ctrl+C. The terminal is raw here.
- * With `most`, it goes on until `ms` pass with no key, and `most` is the longest time. So a slow paste ends too.
+ * With `most`, it goes on until `ms` pass with no key, and `most` is the longest time. So a slow paste ends too. The clock
+ * is not the one of the day, because a new server can set that one back.
  * @param {any} input @param {number} ms @param {number} [most]
  */
 async function dropTyped(input, ms, most = 0) {
   let stop = false;
-  let last = Date.now();
+  let last = performance.now();
   const start = last;
-  const drop = (chunk) => { last = Date.now(); if (/[\u0003\u0004]/.test(chunk.toString('utf8'))) stop = true; };
+  const drop = (chunk) => { last = performance.now(); if (/[\u0003\u0004]/.test(chunk.toString('utf8'))) stop = true; };
   input.on('data', drop);
   input.resume();
   await new Promise((r) => { setTimeout(r, ms); });
-  while (last + ms > Date.now() && start + most > Date.now()) await new Promise((r) => { setTimeout(r, 10); });
+  while (last + ms > performance.now() && start + most > performance.now()) await new Promise((r) => { setTimeout(r, 10); });
   input.off('data', drop);
   return stop;
 }
@@ -87,7 +88,7 @@ export function readHidden(prompt, input = process.stdin, output = process.stder
   if (!input.isTTY || typeof input.setRawMode !== 'function') {
     throw new Error('Foreman reads the token at a hidden prompt only. Run this command in a terminal, and on Windows in PowerShell or Windows Terminal.');
   }
-  if (input.readableEnded) return Promise.reject(new Error('You stopped the command. Foreman saved nothing.'));
+  if (input.readableEnded || input.destroyed) return Promise.reject(new Error('You stopped the command. Foreman saved nothing.'));
   return new Promise((resolve, reject) => {
     let text = '';
     /** @param {boolean} stopped */
@@ -139,7 +140,7 @@ const question = (prompt, input, output, terminal) => new Promise((resolve, reje
  * @param {string} prompt @param {any} [input] @param {any} [output] @returns {Promise<string|null>}
  */
 export async function readLine(prompt, input = process.stdin, output = process.stderr) {
-  if (input.readableEnded) return null; // no key can come any more
+  if (input.readableEnded || input.destroyed) return null; // no key can come any more
   if (!input.isTTY) return question(prompt, input, output, false);
   const keys = new PassThrough();
   const give = (/** @type {any} */ chunk) => { keys.write(chunk); };
