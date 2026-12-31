@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { TEMPLATE_REGISTRY } from "./genUITemplates";
 import { RowEditor } from "./PlanCardBody";
@@ -28,6 +28,15 @@ const TASKS = [
   { key: "t4", title: "Load test the retrieval path", owner: "nithin@x.io", effort_mins: 480,
     start: "2026-10-27", due: "2026-10-28", after: ["t1"], phase: "Rollout", marks: ["no skill match"] },
 ];
+
+// The card writes no year for a date of this year, so the clock stands still
+// in the year of the tasks above. Without this, the suite went red in 2027.
+beforeAll(() => {
+  vi.useFakeTimers({ now: new Date("2026-10-18T12:00:00Z"), toFake: ["Date"] });
+});
+afterAll(() => {
+  vi.useRealTimers();
+});
 
 const card = (data: Record<string, unknown>, onAction?: (m: string) => void) =>
   renderToStaticMarkup(createElement(() => TEMPLATE_REGISTRY.planCard(data, { onAction })));

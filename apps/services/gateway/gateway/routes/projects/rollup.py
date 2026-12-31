@@ -418,7 +418,8 @@ async def milestone_states(
     wrote. A model or an outside agent gets it as untrusted text.
 
     The tasks are the slices of :func:`epic_progress`, plus the hidden ones. So
-    a live task below an ARCHIVED parent counts in neither. The checks count
+    a live task below an ARCHIVED parent counts in neither. At risk also reads
+    the date of an open task with subtasks (task 7426). The checks count
     only while ``EPIC_CONTRACT_ORGS`` holds the org, as in each other read.
     """
     from gateway.routes.projects.epic_contract import contract_out, epic_contracts_allowed

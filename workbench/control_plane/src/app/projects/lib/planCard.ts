@@ -783,7 +783,7 @@ export const CYCLE_BADGE = "Cannot start";
 export function planBlocked(name: string, kept: PlanRow[]): string {
   const missing = planIncomplete(name, kept);
   if (missing) return missing;
-  return planCycle(kept).size ? "Some tasks wait on each other, so none can start. Fix Waits on." : "";
+  return planCycle(kept).size ? "Some tasks wait on each other, so they cannot start. Fix Waits on." : "";
 }
 
 /** "Priority 12 · a sorting aid", or "" when the row has no score. The

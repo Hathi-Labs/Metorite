@@ -479,7 +479,7 @@ class TestTheState:
         """A task with subtasks is not one of the tasks that a line counts."""
         async with _session(w) as call:
             at = await _place(call, w)
-            _m, ids = await _make(call, w, at, "Deep", "2027-01-15", {"Parent": None})
+            _m, ids = await _make(call, w, at, "Deep", "2027-01-15", {"Parent": "2027-05-01"})
             mid = await _add(call, w.alice, at.id, "Mid", parent_task_id=ids["Parent"])
             deep = await _add(call, w.alice, at.id, "Deep leaf", parent_task_id=mid)
             late = ("late", "The date was 15 Jan, and 1 task is still open.")
@@ -487,7 +487,7 @@ class TestTheState:
             # With its one subtask archived, a task is a task of the milestone again.
             _put(w, deep, archived_at="2027-01-01T00:00:00Z")
             assert await _states(call, w.alice, at.id) == {"Deep": late}
-            # All work is done, so the open parents hold nothing back.
+            # All work is done, so the open parent holds nothing back, also with a late date.
             _put(w, mid, status_id=_status(w, at.space, "done"))
             assert await _states(call, w.alice, at.id) == {"Deep": ("met", None)}
 
