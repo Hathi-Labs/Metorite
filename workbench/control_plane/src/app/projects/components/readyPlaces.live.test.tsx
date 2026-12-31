@@ -600,7 +600,7 @@ describe("the card after the press (Y11)", () => {
   it.each([
     ["offline", 0, true],
     ["foreman_old", 0, true],
-    ["no_foreman", 0, true],
+    ["no_foreman", 0, false],
     ["signed_out", 0, false],
     ["no_folder", 0, false],
     ["agent_missing", 0, false],
@@ -760,6 +760,7 @@ describe("the Ask an agent dialog (Y10)", () => {
     await type("Fix the seal");
     await press(button("Send to agent"));
     expect(text()).toContain("metorite-home is packed. Come back later.");
+    expect(typed()).toBe("Fix the seal");
   });
 
   it("with no ready place, has the link, and shows a repaired computer in a minute", async () => {
@@ -818,16 +819,26 @@ describe("the Ask an agent dialog (Y10)", () => {
     expect(text()).toContain("No computer can take this now");
   });
 
-  it("after the press of a bulk ask, only the results stay", async () => {
+  it("after a refused bulk ask, the list goes and the typed words stay", async () => {
     world.lists[""] = [ready("a", "metorite-home"), TWO_NOT[0]];
     await openDialog(["task-1", "task-2"], { tasks: [{ id: "task-1" }, { id: "task-2" }] });
     await type("Fix the seal");
     world.refusals = [1, 2].map(() => ({ error: "offline", message: "metorite-home is off.", step: "Turn it on." }));
     await press(button("Send to agent"));
     expect(all('[data-ask-agent-result="refused"]')).toHaveLength(2);
-    expect(text()).not.toMatch(/Starts right away|not ready|has room/);
-    expect(all("textarea")).toHaveLength(0);
+    expect(all("[data-select]")).toHaveLength(0);
+    expect(text()).not.toMatch(/Starts right away|not ready/);
+    expect(typed()).toBe("Fix the seal");
     expect(button("Done")).toBeDefined();
+  });
+
+  it("after a bulk ask with no refusal, only the results stay", async () => {
+    world.lists[""] = [ready("a", "metorite-home"), TWO_NOT[0]];
+    await openDialog(["task-1", "task-2"], { tasks: [{ id: "task-1" }, { id: "task-2" }] });
+    await type("Fix the seal");
+    await press(button("Send to agent"));
+    expect(all('[data-ask-agent-result="sent"]')).toHaveLength(2);
+    expect(all("textarea")).toHaveLength(0);
   });
 
   describe("tasks of two projects", () => {

@@ -327,6 +327,22 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
     useCallback(() => void reread(), [reread]),
   );
 
+  const instructionBox = (
+    <label className="block space-y-1">
+      <span className="text-muted-foreground">{ASK_COPY.instructionLabel}</span>
+      <Textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder={ASK_COPY.instructionPlaceholder}
+        rows={5}
+        inputSize="sm"
+        maxLength={MAX_INSTRUCTION}
+        required
+        disabled={busy}
+      />
+    </label>
+  );
+
   return (
     <Modal
       open={open}
@@ -340,7 +356,10 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
       <div className="space-y-3 p-3 text-xs" data-ask-agent-dialog="">
         {handoff ? (
           <CloudHandoff handoff={handoff} />
-        ) : outcomes && readyOn ? null /* The list is of before the press, so only the results stay. */ : loading ? (
+        ) : outcomes && readyOn ? (
+          /* The list is of before the press, so it goes. After a refusal, the person keeps the words. */
+          quick || outcomes.every((o) => o.ok) ? null : instructionBox
+        ) : loading ? (
           <p className="text-muted-foreground">{ASK_COPY.loading}</p>
         ) : listFailed ? (
           <p role="alert" className="text-destructive">
@@ -400,21 +419,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
                 <NotReadyFold places={notReady} />
               </div>
             )}
-            {!stuck || refused || text ? (
-              <label className="block space-y-1">
-                <span className="text-muted-foreground">{ASK_COPY.instructionLabel}</span>
-                <Textarea
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                  placeholder={ASK_COPY.instructionPlaceholder}
-                  rows={5}
-                  inputSize="sm"
-                  maxLength={MAX_INSTRUCTION}
-                  required
-                  disabled={busy}
-                />
-              </label>
-            ) : null}
+            {!stuck || refused || text ? instructionBox : null}
           </>
         )}
 
