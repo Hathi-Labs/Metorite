@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Metorite Foreman",
+  "identifier": "com.metorite.foreman",
+  "build": { "frontendDist": "ui" },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": { "csp": "default-src 'none'", "capabilities": [] }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.ico", "icons/icon.png"] }
+}

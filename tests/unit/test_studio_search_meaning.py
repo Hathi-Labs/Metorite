@@ -81,6 +81,23 @@ def test_a_failed_or_late_embed_keeps_the_word_hits(studio, monkeypatch, fault) 
     assert _studio_ids(answer) == ["s-word"]
 
 
+@pytest.mark.parametrize(("error", "said"), [
+    (search_meaning.MeaningFailed("down"), "failed"), (TimeoutError("late"), "timed_out")])
+def test_a_studio_search_that_failed_is_said_when_no_other_source_answered(
+        studio, monkeypatch, error, said) -> None:
+    """BRAIN-10e. The word hits stay, and an answer of another source gives ``ran``. The search fails
+    before it asks for the vector, as it does when the list of apps cannot be read."""
+    async def broken(*_a: Any, **_kw: Any) -> Any:
+        raise error
+    monkeypatch.setattr(search_meaning, "search_by_meaning", broken)
+    both = asyncio.run(_ask(user=member(*WHO)))
+    monkeypatch.setattr(get_settings(), "knowledge_embed", "")
+    monkeypatch.setattr(get_settings(), "email_semantic_search_enabled", False)
+    alone = asyncio.run(_ask(user=member(*WHO)))
+    assert (both["meaning"], alone["meaning"]) == ("ran", said)
+    assert _studio_ids(both) == _studio_ids(alone) == ["s-word"]
+
+
 @pytest.mark.parametrize("off", FLAGS)
 def test_with_a_flag_off_studio_asks_no_vector(studio, monkeypatch, off) -> None:
     monkeypatch.setattr(get_settings(), off, "")

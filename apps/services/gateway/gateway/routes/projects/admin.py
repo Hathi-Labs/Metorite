@@ -39,7 +39,6 @@ from gateway.routes.projects.core import (
     STATUS_CATEGORIES,
     TRIAGE_CATEGORY,
     StatusModel,
-    TypeModel,
     _tenant_session,
     actor,
     assert_can_manage_settings,
@@ -48,12 +47,14 @@ from gateway.routes.projects.core import (
     clean_payload,
     clear_goals_of_type,
     count_where,
+    epic_words,
     hidden_project_ids,
     holds_lanes,
     hue_values,
     is_epic_type,
     is_goal_type,
     is_org_wide,
+    is_system_label,
     load_visible_project,
     org_wide_exists,
     record_activity,
@@ -76,6 +77,7 @@ from gateway.routes.projects.core import (
     status_owner_id,
     status_scope_ids,
     status_users,
+    type_wire,
     update_row,
     validate_choice,
     vocabulary_scope,
@@ -126,6 +128,12 @@ class TypeIn(BaseModel):
     is_goal: bool | None = None
 
 
+def _goal_and_epic_refusal(user: UserContext) -> HTTPException:
+    return HTTPException(status_code=422, detail=epic_words(
+        "A task type cannot be a Goal and an Epic.",
+        getattr(user, "organization_id", None)))
+
+
 def _refuse_goal_and_epic(user: UserContext, values: dict, existing: Any = None) -> None:
     """WM-5. The flag first, then one level for each type: a Goal is not an
     epic, because an epic points at its Goal and a type cannot be both ends."""
@@ -133,9 +141,7 @@ def _refuse_goal_and_epic(user: UserContext, values: dict, existing: Any = None)
         if values.get("is_epic") and existing is not None and getattr(
             existing, "is_goal", False,
         ):
-            raise HTTPException(
-                status_code=422, detail="A task type cannot be a Goal and an Epic.",
-            )
+            raise _goal_and_epic_refusal(user)
         return
     require_goals(getattr(user, "organization_id", None))
     goal = bool(values.get("is_goal"))
@@ -144,9 +150,7 @@ def _refuse_goal_and_epic(user: UserContext, values: dict, existing: Any = None)
         else existing is not None and is_epic_type(existing)
     )
     if goal and epic:
-        raise HTTPException(
-            status_code=422, detail="A task type cannot be a Goal and an Epic.",
-        )
+        raise _goal_and_epic_refusal(user)
     values["is_goal"] = goal
 
 
@@ -1281,6 +1285,20 @@ TYPE_NAME_TAKEN_SQL = (
 _NO_ID = "00000000-0000-0000-0000-000000000000"
 
 
+def _refuse_system_label(organization_id: str | None, name: str, existing: Any = None) -> None:
+    """EM-6. No second type with the word of the system type "Epic", or a
+    person reads two equal words. A type that has the name already keeps it,
+    so a save that sends the whole form still works."""
+    if not is_system_label(name, organization_id) or (
+        existing is not None and is_system_label(str(existing.name or ""), organization_id)
+    ):
+        return
+    raise HTTPException(
+        status_code=409,
+        detail=f"'{name}' is the name of a built-in task type. Pick another name.",
+    )
+
+
 async def _refuse_taken_type_name(db: Any, root: str, name: str, own_id: str = _NO_ID) -> None:
     taken = (
         await db.execute(text(TYPE_NAME_TAKEN_SQL), {"root": root, "name": name, "id": own_id})
@@ -1340,7 +1358,7 @@ async def list_types(
         rows = shadowed(rows, lambda r: r.name)
         # Task 6484: a hidden root is never named, also as the owner of a type.
         shown = await attach_owner_hidden(
-            db, vis, project_id, [row_to_dict(r, TypeModel) for r in rows],
+            db, vis, project_id, [type_wire(r, vis.organization_id) for r in rows],
         )
         return {"rows": shown, "total": len(shown)}
 
@@ -1372,6 +1390,7 @@ async def create_type(
     async with _tenant_session() as db:
         vis = await resolve_visibility(db, user)
         root = await _root_for(db, vis, project_id)
+        _refuse_system_label(vis.organization_id, name)
         if org_wide:
             require_known_tenant(vis, "task type")
             if await org_wide_exists(db, "pm_task_types", root, name):
@@ -1425,7 +1444,7 @@ async def create_type(
         if row.is_default:
             await _clear_other_defaults(db, "pm_task_types", root, str(row.id))
         return (await attach_owner_hidden(
-            db, vis, project_id, [row_to_dict(row, TypeModel)],
+            db, vis, project_id, [type_wire(row, vis.organization_id)],
         ))[0]
 
 
@@ -1474,11 +1493,14 @@ async def patch_type(
         if getattr(existing, "is_system", False) and "name" in values:
             raise HTTPException(
                 status_code=409,
-                detail=(
+                detail=epic_words(
                     f"'{EPIC_TYPE_NAME}' is a system type and cannot be renamed; "
-                    "the hierarchy rule keys off it."
+                    "the hierarchy rule keys off it.",
+                    vis.organization_id,
                 ),
             )
+        if "name" in values:
+            _refuse_system_label(vis.organization_id, values["name"], existing)
         # WS-27ae — and it cannot be un-flagged either, for exactly the same
         # reason the rename is refused. `core.is_epic_type` still recognises the
         # seeded system type by name, so clearing the flag would answer 200 and
@@ -1487,9 +1509,10 @@ async def patch_type(
         if getattr(existing, "is_system", False) and values.get("is_epic") is False:
             raise HTTPException(
                 status_code=409,
-                detail=(
+                detail=epic_words(
                     f"'{EPIC_TYPE_NAME}' is a system type and stays the top "
-                    "level; the hierarchy rule keys off it."
+                    "level; the hierarchy rule keys off it.",
+                    vis.organization_id,
                 ),
             )
         # WM-5. The flag, and one level for each type.
@@ -1507,7 +1530,7 @@ async def patch_type(
                 db, getattr(existing, "organization_id", None), type_id,
             )
         if not values:
-            return row_to_dict(existing, TypeModel)
+            return type_wire(existing, vis.organization_id)
         try:
             row = await update_row(db, "pm_task_types", type_id, values)
         except IntegrityError as exc:
@@ -1519,7 +1542,7 @@ async def patch_type(
             await _clear_other_defaults(
                 db, "pm_task_types", str(row.project_id), type_id,
             )
-        return row_to_dict(row, TypeModel)
+        return type_wire(row, vis.organization_id)
 
 
 @router.delete("/types/{type_id}")
@@ -1548,7 +1571,10 @@ async def delete_type(
         if getattr(existing, "is_system", False):
             raise HTTPException(
                 status_code=409,
-                detail=f"'{EPIC_TYPE_NAME}' is a system type and cannot be deleted.",
+                detail=epic_words(
+                    f"'{EPIC_TYPE_NAME}' is a system type and cannot be deleted.",
+                    vis.organization_id,
+                ),
             )
         affected = await count_where(db, "pm_tasks", "type_id", type_id)
         org = getattr(existing, "organization_id", None)

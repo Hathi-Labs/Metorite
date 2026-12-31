@@ -22,6 +22,8 @@ import logging
 import os
 import re
 import socket
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -31,8 +33,8 @@ import anyio
 import pytest
 
 pytest.importorskip("fastapi")
+from customer_console import cut_answer, store
 from customer_console import router as router_mod
-from customer_console import store
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
@@ -943,6 +945,7 @@ class TestAStoppedAnswerIsNotFree:
     @pytest.fixture(autouse=True)
     def _on(self, monkeypatch):
         monkeypatch.setenv("CUSTOMER_CONSOLE_BILL_CUT_ANSWERS", "1")
+        monkeypatch.setattr(cut_answer, "_restart_until", 0.0)
 
     def _stop_after_one_frame(self, serve, org, frames):
         source = _Source(frames)
@@ -962,6 +965,63 @@ class TestAStoppedAnswerIsNotFree:
         ledger = _ledger(db, org)
         assert ledger["usage"] == [-CUT_CREDITS]
         assert ledger["release"] == [-ledger["hold"][0]]
+
+    def test_our_restart_costs_the_customer_nothing(self, serve, org, db, caplog):
+        """7069: the gateway says that it stops, and its cut answers are free."""
+        from customer_console import auth, main
+
+        door = "/registry/serving/stops"
+        arm = auth._serve_read_dependency
+        # The door takes the key of a box only.
+        for key in ({}, {"Authorization": f"Bearer {org['token']}"}):
+            assert org["client"].post(door, headers=key).status_code in (401, 403)
+        assert not cut_answer.restarting()
+        main.app.dependency_overrides[arm] = lambda: object()
+        try:
+            assert org["client"].post(door).status_code == 204
+        finally:
+            main.app.dependency_overrides.pop(arm)
+        self._stop_after_one_frame(serve, org, [TEXT_1, None, TEXT_2, USAGE, DONE])
+        row = _rows(db, org)[0]
+        assert (row.metering_fault, Decimal(row.billed_credits)) == ("client_left", 0)
+        ledger = _ledger(db, org)
+        assert not any(ledger.get("usage", [])) and ledger["release"] == [-ledger["hold"][0]]
+        assert "router.restart_cut" in caplog.text
+
+    @pytest.mark.parametrize("held", [59, 80, 162])
+    def test_a_cut_in_the_last_second_of_a_wait_is_free(
+            self, serve, org, db, monkeypatch, held):
+        """The app waits 60 s, the Console 80 s, and front ends plus drain 162 s."""
+        real = time.monotonic
+        cut_answer.note_restart()
+        monkeypatch.setattr(
+            cut_answer, "time", type("T", (), {"monotonic": lambda: real() + held}))
+        self._stop_after_one_frame(serve, org, [TEXT_1, None, TEXT_2, USAGE, DONE])
+        assert Decimal(_rows(db, org)[0].billed_credits) == 0
+
+    def test_the_free_time_ends_and_a_second_notice_starts_it_again(self, monkeypatch):
+        """A release that goes back sends no other word, so the time must end."""
+        now = [1000.0]
+        monkeypatch.setattr(
+            cut_answer, "time", type("T", (), {"monotonic": lambda: now[0]}))
+        cut_answer.note_restart()
+        now[0] += cut_answer.RESTART_SECONDS - 1
+        assert cut_answer.restarting()
+        cut_answer.note_restart()
+        now[0] += cut_answer.RESTART_SECONDS - 1
+        assert cut_answer.restarting()
+        now[0] += 2
+        assert not cut_answer.restarting()
+
+    def test_a_restart_that_is_over_changes_nothing(self, serve, org, db):
+        cut_answer.note_restart(0)
+        self._stop_after_one_frame(serve, org, [TEXT_1, None, TEXT_2, USAGE, DONE])
+        assert Decimal(_rows(db, org)[0].billed_credits) == CUT_CREDITS
+
+    def test_an_answer_with_counts_bills_also_in_a_restart(self, serve, org, db):
+        cut_answer.note_restart()
+        self._stop_after_one_frame(serve, org, [TEXT_1, USAGE, None, DONE])
+        assert Decimal(_rows(db, org)[0].billed_credits) == USAGE_CREDITS
 
     def test_the_counts_win_when_they_came(self, serve, org, db):
         self._stop_after_one_frame(serve, org, [TEXT_1, USAGE, None, DONE])
@@ -1027,6 +1087,38 @@ class TestAStoppedAnswerIsNotFree:
         # The body never started, so the customer got no text and pays nothing.
         assert (row.metering_fault, Decimal(row.billed_credits)) == ("client_left", 0)
         assert _ledger(db, org).get("release"), "the hold stayed open"
+
+
+def test_the_stop_signal_of_a_real_server_is_seen(tmp_path):
+    """7069: the real start-up of the Console puts its handler before uvicorn's.
+
+    The sweepers read a database, so they sleep here."""
+    app = tmp_path / "stop_app.py"
+    app.write_text(
+        "import asyncio, contextlib, os, signal, threading\n"
+        "import uvicorn\n"
+        "from fastapi import FastAPI\n"
+        "from customer_console import cut_answer as c, main\n"
+        "async def nap(*_):\n"
+        "    await asyncio.sleep(60)\n"
+        "for name in ('_hold_sweeper', '_tier_change_sweeper', '_usage_days_sweeper',\n"
+        "             '_provider_watch', '_unrouted_sweeper', '_feed_autosync'):\n"
+        "    assert hasattr(main, name)\n"
+        "    setattr(main, name, nap)\n"
+        "@contextlib.asynccontextmanager\n"
+        "async def life(app):\n"
+        "    async with main._lifespan(app):\n"
+        "        print('before', c.restarting(), flush=True)\n"
+        "        threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGTERM)).start()\n"
+        "        yield\n"
+        "        print('at the end', c.restarting(), flush=True)\n"
+        "uvicorn.run(FastAPI(lifespan=life), port=0, log_level='error')\n",
+        encoding="utf-8")
+    out = subprocess.run(
+        [sys.executable, str(app)], capture_output=True, text=True, timeout=60,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)})
+    assert [x for x in out.stdout.split("\n") if x.startswith(("before", "at the end"))] == [
+        "before False", "at the end True"], out.stderr
 
 
 class TestTheTally:

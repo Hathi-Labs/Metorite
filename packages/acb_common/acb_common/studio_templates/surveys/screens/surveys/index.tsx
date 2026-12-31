@@ -7,7 +7,7 @@ import type { PickedFile, Row, StudioDataDoor } from "@cc/ui/blocks";
 
 import {
   MAX_FILES, NO_VIEWER, afterPlan, askedCode, boxOf, changeDone, changePlan, changedSince, checkOf, clearBox, copyOf, createdId, distinct, draftOf, draftProblems,
-  earlyText, editFormOf, editProblems, editable, fitBoxes, goneText, hasRoom, linesOf, movedOn, nameOf, newKey, newSurvey, nextAt, noBoxes, photoLimit, realWork, relocked, savePlan, searched, settle, settledBoxes, staleNotice,
+  earlyText, editFormOf, editProblems, editable, fitBoxes, goneText, hasRoom, linesOf, movedOn, nameOf, newKey, newsOf, newSurvey, nextAt, noBoxes, ownText, photoLimit, realWork, relocked, savePlan, searched, settle, settledBoxes, staleNotice,
   surveyFormOf, surveyRowOf, surveyorChoices, takes, typedIn, viewerEmail, withLostFile, workCount, workMoved, workText, words,
   type Action, type Author, type Boxes, type Checked, type Draft, type EditForm, type Notice, type Plan, type Sent, type Settled, type SurveyForm, type SurveyRow, type Work,
 } from "./data";
@@ -536,7 +536,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     return lostFile;
   };
 
-  interface Write extends Omit<Checked, "before"> {
+  interface Write extends Omit<Checked, "before" | "me"> {
     before: SurveyForm | null;
     done: Notice;
     /** True when the page read the survey in the same press, so the check before the send has nothing to add. */
@@ -570,7 +570,7 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     }
     const fresh = read.form;
     const ends = settleOpen(id, fresh, state === "unsure" ? w.plan : null);
-    const end = staleNotice({ ...w, before }, state, ends, fresh);
+    const end = staleNotice({ ...w, before, me: myEmail }, state, ends, fresh);
     const lostFile = showAfter(fresh, id, at, !end.held && (!!w.draft || end.keep));
     if (openRun.current === at) {
       setTried(null);
@@ -704,7 +704,8 @@ export default function Screen({ door }: { door: StudioDataDoor }) {
     const form = await openSurvey({ id: row.id, label: nameOf(row) });
     if (!form) return;
     if (form.status !== row.status || form.day !== row.day || form.surveyor !== row.surveyor) {
-      setNotice(bad(`${nameOf(form)} changed. Check it, then try again.`, "Somebody else changed this survey. Nothing is saved."));
+      const own = ownText(newsOf(row.lineCount, form, myEmail), null, form, myEmail);
+      setNotice(own ? bad(`Check ${nameOf(form)}`, `${own} This press saved nothing.`) : bad(`${nameOf(form)} changed. Check it, then try again.`, "Somebody else changed this survey. Nothing is saved."));
       return;
     }
     send(form, "start", "", noBoxes(), true);

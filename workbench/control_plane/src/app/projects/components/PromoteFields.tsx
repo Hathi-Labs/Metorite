@@ -29,6 +29,7 @@ import { IncludeSubtasksBox } from "@/components/SubtaskCascade";
 import { CASCADE_DEFAULTS } from "@/lib/subtaskCascade";
 import SelectButton from "@/components/ui/SelectButton";
 
+import { typeWord } from "../lib/taskEpic";
 import { type MovePlan, projectsApi } from "../lib/api";
 import { withAssignee, withoutAssignee } from "../lib/assignees";
 import {
@@ -346,7 +347,7 @@ export function MoveLosses({ reading }: { reading: Reading }) {
 
       {lostTypes.length > 0 ? (
         <p className="text-muted-foreground">
-          The destination has no {lostTypes.map((row) => row.from.name).join(", ")} type,
+          The destination has no {lostTypes.map((row) => typeWord(row.from)).join(", ")} type,
           so the task type is cleared.
         </p>
       ) : null}

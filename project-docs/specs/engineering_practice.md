@@ -2424,6 +2424,13 @@ a proof: the label of this user, or only test databases inside. The second proof
 where one person uses Docker. The stalled report warns when the disk is 80 %
 full.
 
+**A Windows PC.** `laptop_maint.ps1` registers a daily scheduled task for the
+sweep and for the stalled report. Both start `maint.py`, so each rule here
+binds there too. `maint.py ready` refuses a job with no good dry run on that
+PC. The uninstall removes its two tasks and nothing else. Fence:
+`laptop_maint.test.ps1`, on a GitHub Windows runner
+(`laptop-maint-windows.yml`).
+
 **The never rules.** A timer never removes these things. When a tool cannot
 tell, it keeps the thing.
 

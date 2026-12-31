@@ -11,12 +11,12 @@
  * `askAgent.test.ts` runs each rule in the node-env vitest.
  */
 
-import { CLOUD_PLACE_ANCHOR, type AgentConnection } from "@/app/integrations/lib/agents";
+import { CLOUD_PLACE_ANCHOR, type AgentConnection, type PlaceLeft } from "@/app/integrations/lib/agents";
 import { RUNNER_SCOPE } from "@/app/integrations/lib/box";
 
 import type { AgentRun, AgentStartBody, AgentStartResult } from "./agentRuns";
 import { isOpenRun, newIdempotencyKey } from "./agentRuns";
-import { offeredPlaces } from "./agentPlaces";
+import { leftText, offeredPlaces } from "./agentPlaces";
 import { ProjectsApiError } from "./api";
 
 /** Where a member connects an agent: the Integrations "AI agents" view (EA-4b). */
@@ -74,6 +74,12 @@ export function bulkDescription(count: number): string {
     : `Your agent finds these ${count} requests at the start of its next session, then works on each task.`;
 }
 
+/** The same line in the ready mode (FORGE-READY). A computer takes as many agents as it has room for. */
+export const BULK_STARTS = "Each task gets an agent when the computer has room.";
+
+/** FORGE-READY: no one computer has a folder for each project of the ask. */
+export const SPLIT_PROJECTS = "These tasks are in different projects. Ask for each project separately.";
+
 /** A task that the dialog asks about: its id, and its title for the result row. */
 export interface AskTarget {
   id: string;
@@ -115,12 +121,7 @@ export async function startMany(
     try {
       outcomes.push({ taskId: target.id, ok: true, result: await start(target.id, payload) });
     } catch (err) {
-      const status = err instanceof ProjectsApiError ? err.status : undefined;
-      outcomes.push({
-        taskId: target.id,
-        ok: false,
-        error: startFailure(status, err instanceof Error ? err.message : undefined),
-      });
+      outcomes.push({ taskId: target.id, ok: false, error: startFailure(...failureOf(err)) });
     }
   }
   return outcomes;
@@ -186,6 +187,28 @@ export function startFailure(status: number | undefined, message: string | undef
   if (status === 409) return why || "The agent has not picked up its last request yet.";
   if (status === 422) return why || "Pick one of your agents and write an instruction.";
   return `Could not send the request.${why ? ` ${why}` : ""} Try again.`;
+}
+
+/**
+ * FORGE-READY (§21.7). The refusal of a place that is not ready: the code, the
+ * sentence and the next step of the server. Only that 409 has the key `step`.
+ */
+export function notReadyOf(err: unknown): PlaceLeft | null {
+  if (!(err instanceof ProjectsApiError) || err.status !== 409) return null;
+  const detail = (err.detail ?? {}) as { error?: unknown; message?: unknown; step?: unknown };
+  if (typeof detail !== "object" || !("step" in detail) || typeof detail.message !== "string") return null;
+  return {
+    code: typeof detail.error === "string" ? detail.error : "",
+    text: detail.message,
+    step: typeof detail.step === "string" ? detail.step : null,
+  };
+}
+
+/** The two arguments of `startFailure` for *err*. A place that is not ready also gives its next step. */
+export function failureOf(err: unknown): [status: number | undefined, message: string | undefined] {
+  const left = notReadyOf(err);
+  if (left) return [409, leftText(left)];
+  return [err instanceof ProjectsApiError ? err.status : undefined, err instanceof Error ? err.message : undefined];
 }
 
 /**

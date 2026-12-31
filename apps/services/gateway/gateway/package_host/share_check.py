@@ -65,8 +65,9 @@ or the reverse. ``gets`` is the way of the person after the share. When its
 nothing now.
 
 **What no role changes.** ``core`` of a person is ``viewer.core_app``: the app reads
-CRM records, tasks or another app, so only its owner changes records. It is None in a
-pause, as each fact of the role. ``reads_apps`` of the card is true when the live version
+CRM records, tasks or another app, so no role changes a record for this person. It says
+nothing about the next person: an older install of the other app can close the app for one
+person only (``viewer.core_app``). It is None in a pause, as each fact of the role. ``reads_apps`` of the card is true when the live version
 reads records of another app. A screen with these records opens only for a person who may
 open that app too. The card names no other app.
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -25,6 +26,7 @@ pytest.importorskip("sqlalchemy")
 from acb_common import get_settings
 from acb_common.db import tenant_session
 from acb_common.studio_access import Viewer
+from acb_skills import child_confine, studio_child
 from fastapi import HTTPException
 from gateway.package_host import promotion
 from gateway.package_host import store as host_store
@@ -170,6 +172,38 @@ def test_r8_overwrite_migrate_restore_gives_each_row_back(world) -> None:  # noq
     assert ops[0][0] == {"op": "package.data_restore", "backup": bid, "via": VIA, "newer": 1,
                          "key": "restore-1",
                          "before": got["before_backup_id"], "counts": got["counts"]}
+
+
+@pytest.mark.skipif(
+    sys.platform == "linux" and child_confine.landlock_abi() < studio_child.LANDLOCK_ABI,
+    reason="SKIPPED LOUDLY: this Linux has no Landlock, so no large app is checked")
+def test_r8_a_restore_of_a_large_app_copies_its_data_once(world, monkeypatch) -> None:  # noqa: F811
+    """STU-ISO-1. A large check takes the transaction back, and the restore starts again. So each
+    of them comes before the copy of now. Mutation: call ``data_restore.begin`` before
+    ``_check_ahead`` in ``_restore``."""
+    order: list[str] = []
+    copy, run = data_backups.copy_now, studio_child._run
+
+    async def copied(*args: Any) -> None:
+        order.append("copy")
+        await copy(*args)
+
+    async def checked(job: Any, *args: Any) -> Any:
+        order.append(job.step)
+        return await run(job, *args)
+
+    async def go() -> Any:
+        bid, before = await _overwrite(world)
+        monkeypatch.setattr(studio_child, "CHILD_AT", -1)  # each check is a large one
+        monkeypatch.setattr(studio_child, "_run", checked)
+        monkeypatch.setattr(data_backups, "copy_now", copied)
+        got = _ok(await _restore(world, bid))
+        return before, got, _state(world)
+
+    before, got, back = _run(world, go)
+    assert got["state"] == "done" and _parts(back) == _parts(before)
+    assert order.count("copy") == 1 and order[-1] == "copy", order
+    assert {"publishable", "diff"} <= set(order), order
 
 
 def test_r8_the_version_that_is_live_still_gets_its_data_back(world) -> None:  # noqa: F811

@@ -80,7 +80,7 @@ from gateway.routes.email.transport import send
 from pydantic import ValidationError
 
 from tests.unit import _held_card_fakes as F
-from tests.unit._attachment_provider import put_sender
+from tests.unit._attachment_provider import put_saver, put_sender
 from tests.unit._word_check import may_hold
 
 ORG_A, ORG_B = "3598aaaa-0000-4000-8000-00000000000a", "3598bbbb-0000-4000-8000-00000000000b"
@@ -746,6 +746,7 @@ async def test_a_draft_save_refuses_a_bare_chat_path(disk, monkeypatch) -> None:
     monkeypatch.setattr(dr, "_assert_account_owner", nothing)
     monkeypatch.setattr(dr, "_account_forms", AsyncMock(return_value=dr._NO_FORMS))
     monkeypatch.setattr(dr, "provider_session", _provider_session)
+    put_saver(monkeypatch)
     rel = disk.rel(disk.s_alice, "q3/deep.pdf")
     for ref in ({"path": rel}, {"agent": "orchestrator", "path": rel}):
         req = dr.DraftUpsertRequest(account_id=F.BOX, to=[F.KNOWN], subject="Report",

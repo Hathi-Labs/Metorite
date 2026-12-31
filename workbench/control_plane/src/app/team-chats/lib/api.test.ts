@@ -19,6 +19,7 @@ import {
   readMessages,
   removeGroup,
   searchMessages,
+  sendExportFile,
   type TeamChat,
 } from "./api";
 import { errorWords } from "./words";
@@ -140,7 +141,9 @@ describe("the list", () => {
     answer = () => json({ detail: { code: "not_found", message: "x" } }, 404);
     expect(await listTeamChats()).toEqual({ on: false, code: "off", words: errorWords("off") });
     answer = () => json({ chats: [chat({})], can_manage: true });
-    expect(await listTeamChats()).toMatchObject({ on: true, canManage: true });
+    expect(await listTeamChats()).toMatchObject({ on: true, canManage: true, filesOn: false });
+    answer = () => json({ chats: [], can_manage: true, files_on: true });
+    expect(await listTeamChats()).toMatchObject({ canManage: true, filesOn: true });
   });
 
   it("an answer that says no takes the place of the list, so no group stays on the screen", async () => {
@@ -213,5 +216,28 @@ describe("nothing of a message leaves the screen (§7.5)", () => {
     const app = path.resolve(__dirname, "../components");
     const users = readdirSync(app).filter((f) => /useCachedResource|dataCache/.test(readFileSync(path.join(app, f), "utf-8")));
     expect(users).toEqual(["TeamChats.tsx"]);
+  });
+});
+
+describe("one file of an export (FILES-6b, §7.15.9)", () => {
+  it("goes byte for byte, with its name in the body only, and can stop", async () => {
+    const bytes = new Uint8Array([0xff, 0xd8, 0x00, 0x80, 0x0d, 0x0a, 0xc3]);
+    const stop = new AbortController();
+    await sendExportFile("c1", "m1", "Salary Asha.jpg", bytes, stop.signal);
+    const [{ url, init }] = calls;
+    expect([url, init.method]).toEqual(["/api/team-chats/c1/files/m1", "POST"]);
+    expect(init.signal).toBe(stop.signal);
+    expect(init.headers).toBeUndefined();
+    const form = init.body as FormData;
+    expect([...form.keys()]).toEqual(["name", "file"]);
+    expect(form.get("name")).toBe("Salary Asha.jpg");
+    const file = form.get("file") as File;
+    expect([file.name, file.type]).toEqual(["file", "application/octet-stream"]);
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(bytes);
+  });
+
+  it("a refusal keeps its code", async () => {
+    answer = () => json({ detail: { code: "org_full", message: "x" } }, 409);
+    await expect(sendExportFile("c1", "m1", "a", new Uint8Array(1), new AbortController().signal)).rejects.toMatchObject({ code: "org_full" });
   });
 });

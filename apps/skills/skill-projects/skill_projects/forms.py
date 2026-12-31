@@ -45,6 +45,7 @@ from acb_common.priority import importance_for, important_from_importance
 from skill_projects import choices
 from skill_projects.client import GatewayRefusal, data, get, post, put, uuid_of
 from skill_projects.hues import hue_of
+from skill_projects.milestone_word import milestone_words
 from skill_projects.priority import (
     card_view,
     flag,
@@ -2147,7 +2148,7 @@ class _VocabRow:
         out = [f"{_VOCAB_WORDS[k]} {data(v)}" for k, v in self.payload.items()
                if k in _VOCAB_WORDS]
         if self.payload.get("is_epic"):
-            out.append("a top level (epic)")
+            out.append(milestone_words("a top level (epic)"))
         return " · ".join(out)
 
 

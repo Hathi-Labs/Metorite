@@ -5427,6 +5427,12 @@ their 503. `POST /agent/respond-input` still answers 403 on any refusal.
 **Status: BUILT 2026-10-04.** HANDOFF H-229. D85 (`maf_coding_engine.md`
 §7.9). The audit read the code at `main` `0711c8b3`.
 
+**Cap raised to 50 MB, task 7362 (CHAT-50MB), 2026-12-30.** One chat file
+holds 50 MB: the upload, a file that a tool saves into the chat, and the read.
+Above 25 MB the read takes the large path of task 6227, with no OCR. One large
+read runs at a time, for the chat and for mail. Fence:
+`tests/unit/test_chat_file_cap.py`.
+
 ### 22.1 The answer
 
 D85 took `code_task` from every shared agent on 2026-10-03. On 2026-10-02
@@ -5478,7 +5484,8 @@ it in its `tool_scope`.
    one confined child for each read (`one_assistant_context.md` §4.1.3). The
    one subprocess in `pypdf` runs `jbig2dec` for a JBIG2 stream. Each parse
    sets `jbig2dec_binary=None`, so that path is off.
-2. **The caps.** A file has at most 25 MB, the upload cap. A `.docx` reads
+2. **The caps.** A chat file has at most 50 MB, the upload cap (task 7362).
+   A file above 25 MB reads in the large child, from a temp copy. A `.docx` reads
    one part, the main document, and at most 20 MB of it once unpacked. A
    PDF reads at most 1,000 pages (CAPS-4, task 5431, raised it from 100).
    The 2,000,000 characters of the text and the deadline still stop a read.
@@ -5682,7 +5689,8 @@ slot frees only when the worker ends" is now the rule, and "the slot frees
 at the timeout" is the mutation that turns red.
 
 `_docx_text` reads the whole zip central directory before it checks
-`MAX_ZIP_ENTRIES`. The 25 MB file cap bounds that read, so it stays.
+`MAX_ZIP_ENTRIES`. The file cap bounds that read, 50 MB for a chat file since
+task 7362, so it stays.
 
 ### 22.7 What H-229 does not do
 
@@ -7930,7 +7938,8 @@ follows PST-4 (pull request 1834), because both change `writes.py`. IMG-4 is rep
 
 - **No upload over the MCP.** Task 413 keeps it, behind the base64 and
   signed-link decisions.
-- **No change to the 10 MB task budget**, or to the 25 MB chat upload cap.
+- **No change to the 10 MB task budget**, or to the chat upload cap (50 MB
+  since task 7362).
 - **No OCR flip.** Task 6040 turned `ATTACHMENT_OCR` on, on 2026-12-11.
 - **No delete on remove.** A removed chip leaves the file in the thread.
 

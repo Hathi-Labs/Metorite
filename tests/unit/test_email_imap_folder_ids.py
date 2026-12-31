@@ -37,6 +37,7 @@ from email_ingestion.providers.imap import (
 )
 from gateway.routes.email.transport import folders as route
 
+from tests.unit._email_fakes import bind_db
 from tests.unit.test_email_imap_trash import FakeImap, _mail
 
 USER = SimpleNamespace(email="jane@acme.test")
@@ -214,9 +215,13 @@ async def test_the_drafting_paths_send_the_drafts_own_message_id(monkeypatch):
         return await real(p, pmid, mid)
 
     monkeypatch.setattr(drafting, "trash_checked", _spy)
+    provider.authenticate = AsyncMock(return_value=True)
+    monkeypatch.setattr(drafting, "_tenant_session", bind_db(db))
+    monkeypatch.setattr(drafting, "_provider_for_account",
+                        AsyncMock(return_value=(provider, None, "me@test")))
     with pytest.raises(ValueError):
         await drafting.trash_chat_draft(
-            db, provider, BOX, "<A@test>", "00000000-0000-0000-0000-0000000000c1")
+            "me@test", BOX, "<A@test>", "00000000-0000-0000-0000-0000000000c1")
     assert seen == [("1", None)]
     assert server.snapshot() == before
 

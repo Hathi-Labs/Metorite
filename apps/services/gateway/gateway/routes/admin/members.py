@@ -58,6 +58,7 @@ from gateway.routes.admin._common import (
     assert_not_self_demotion,
     assert_not_self_lockout,
     assert_owner_survives,
+    find_member,
     get_member,
     get_org_id,
     invalidate_for,
@@ -265,6 +266,64 @@ async def list_waiting_members(
     return WaitingForSeat(count=len(people), people=people)
 
 
+def _return_mirror_on() -> bool:
+    """The switch ``MEMBER_RETURN_MIRROR_ENABLED`` (tasks 7084 and 7138). Off by default."""
+    return get_settings().member_return_mirror_enabled == "true"
+
+
+async def _end_own_rights(
+    db: Any, member: dict[str, Any], *, actor_email: str | None
+) -> None:
+    """End the rights by name and the teams of this person (task 7138).
+
+    A ``deny`` row stays, because without it the person gets more. A person who
+    comes back starts with no team, as a new person does. The first call of
+    ``end_lost_run_as`` takes the org lock, so it goes before the write.
+    """
+    await _run_as.end_lost_run_as(db, member=member["email"], actor_email=actor_email)
+    ended = (await db.execute(
+        text(
+            "DELETE FROM user_permission_override "
+            " WHERE user_id = CAST(:uid AS uuid) AND effect = 'allow' "
+            "RETURNING permission"
+        ),
+        {"uid": member["id"]},
+    )).scalars().all()
+    teams = (await db.execute(
+        text(
+            "DELETE FROM org_group_member gm USING org_group g "
+            " WHERE gm.user_id = CAST(:uid AS uuid) AND g.id = gm.group_id "
+            "   AND g.organization_id = "
+            "       CAST(NULLIF(current_setting('app.tenant_id', true), '') AS uuid) "
+            "RETURNING g.slug"
+        ),
+        {"uid": member["id"]},
+    )).scalars().all()
+    await _run_as.end_lost_run_as(db, member=member["email"], actor_email=actor_email)
+    if ended or teams:
+        _log.info("member_own_rights_ended", email=member["email"],
+                  permissions=sorted(ended), teams=sorted(teams))
+
+
+async def _return_as_member(
+    db: Any, org_id: str, member: dict[str, Any], *, admin: UserContext, status: str
+) -> bool:
+    """Give a ``removed`` person who comes back the role ``member`` only (task 7138).
+
+    ``member`` is the row before the change, and ``status`` is the new status.
+    Answers False, and writes nothing, for anybody else or with the switch off.
+    """
+    if member["status"] != "removed" or status == "removed" or not _return_mirror_on():
+        return False
+    role_ids = await resolve_assignable_roles(db, org_id, ["member"], admin)
+    await _end_own_rights(db, member, actor_email=admin.email)
+    await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
+    await set_roles(db, member["id"], role_ids, admin.email)
+    await sync_legacy_role(db, member["id"], role_ids)
+    await _run_as.end_lost_run_as(db, member=member["email"], actor_email=admin.email)
+    return True
+
+
 @router.post("/members", summary="Invite a member",
              dependencies=[require_permission("admin:members:invite")])
 async def invite_member(
@@ -296,8 +355,12 @@ async def invite_member(
     """
     email = (req.email or "").strip().lower()
 
+    comes_back = False
     async with _tenant_session() as db:
         org_id = await get_org_id(db, admin)
+        if _return_mirror_on():
+            before = await find_member(db, org_id, email)
+            comes_back = before is not None and before["status"] == "removed"
         member, _assigned = await provision_member(
             db, org_id,
             email=email,
@@ -306,6 +369,9 @@ async def invite_member(
             admin=admin,
             status="invited",
         )
+        if comes_back:
+            # After `provision_member`, which takes the org lock before its write.
+            await _end_own_rights(db, member, actor_email=admin.email)
         roles = await roles_for_user(db, member["id"])
 
     # H6 (WS-29, DARK, D48): mirror the identity shadow AFTER the authoritative
@@ -351,6 +417,16 @@ async def invite_member(
     # field), names NO organization (the Console derives it from
     # placement ∩ membership) and names NO role (the registry's role vocabulary
     # is not the tenant's — D12). See `acb_auth.console_resolve`.
+    #
+    # Task 7138: a removed person comes back. The removal goes first, in case the
+    # Console missed it. The Console accepts a repeat. A removal is an act of
+    # ``admin:members:manage``, and this door needs only ``admin:members:invite``.
+    if comes_back and admin.has_permission("admin:members:manage"):
+        await _mirror_removal_to_console(
+            actor_email=admin.email or "", member_email=member["email"],
+        )
+    elif comes_back:
+        _log.info("member_invite_removal_not_repeated", email=email)
     try:
         cc_status, cc_body = await invite_member_on_console(
             actor_email=admin.email or "",
@@ -396,6 +472,9 @@ async def invite_member(
         _log.warning("member_invite_console_failed",
                      email=email, error=str(exc)[:200])
 
+    if comes_back:
+        await forget_signin_answer(member["email"])
+
     invalidate_for(email)
     _log.info("member_invited", email=email, by=admin.email, roles=roles)
     record_admin_change(admin.email, "org.member_invited", f"user:{email}",
@@ -426,6 +505,7 @@ async def update_member(
     # enters the status branch and both names are read after it, on every path.
     tree_action = "none"
     tree_projects = 0
+    reset = False
 
     async with _tenant_session() as db:
         org_id = await get_org_id(db, admin)
@@ -446,7 +526,12 @@ async def update_member(
         if patch.status in ("suspended", "removed"):
             await assert_owner_survives(db, org_id, excluding_user_id=member["id"])
 
-        if patch.status is not None:
+        if patch.status == "removed" and _return_mirror_on():
+            # Task 7138: the ONE body of a removal, as at the DELETE door.
+            tree_action = "sealed"
+            tree_projects = await remove_member_rows(
+                db, org_id, member, actor_email=admin.email)
+        elif patch.status is not None:
             # SHARE-4: the org lock and an old consent, before the write.
             # SHARE-1d: a removal also takes the app roles. A suspension keeps them.
             if patch.status == "removed":
@@ -508,6 +593,8 @@ async def update_member(
                     db, member["email"], org_id)
             # `invited` falls through on the declared defaults: somebody who
             # has not joined has no tree to close.
+            reset = await _return_as_member(
+                db, org_id, member, admin=admin, status=patch.status)
         if patch.display_name is not None:
             await db.execute(
                 text(
@@ -541,12 +628,21 @@ async def update_member(
               tree_projects=tree_projects)
     record_admin_change(admin.email, "org.member_updated",
                         f"user:{member['email']}", status=member["status"],
-                        tree=tree_action, tree_projects=tree_projects)
+                        tree=tree_action, tree_projects=tree_projects,
+                        **({"roles": roles} if reset else {}))
+    # Task 7138. A removal by this door reaches the Console, as at the DELETE door.
+    # A way back sends it first, in case the Console missed it. The Console
+    # accepts a repeat, so an extra call is safe.
+    if (patch.status is not None and "removed" in (old_status, patch.status)
+            and _return_mirror_on()):
+        await _mirror_removal_to_console(
+            actor_email=admin.email or "", member_email=member["email"],
+        )
     # Task 7084. `suspended` counts too: a person can go removed, suspended,
     # active. The Console changes only a `removed` row, so an extra call is safe.
     if (old_status in ("removed", "suspended")
             and patch.status in ("active", "invited")
-            and get_settings().member_return_mirror_enabled == "true"):
+            and _return_mirror_on()):
         await _mirror_return_to_console(
             actor_email=admin.email or "", member_email=member["email"],
             display_name=member["display_name"] or "",
@@ -641,6 +737,8 @@ async def remove_member_rows(
         text("DELETE FROM user_role WHERE user_id = CAST(:uid AS uuid)"),
         {"uid": member["id"]},
     )
+    if _return_mirror_on():
+        await _end_own_rights(db, member, actor_email=actor_email)
     await db.execute(
         text(
             "UPDATE app_user SET status = 'removed', updated_at = now() "

@@ -46,6 +46,7 @@ from gateway.routes.projects.core import (
     touch_task,
     update_row,
     visible_parent_ids,
+    word_type_changes,
 )
 from gateway.routes.projects.notifications import (
     excerpt_of,
@@ -290,6 +291,7 @@ async def get_timeline(
         # near task, so the far end goes through the reader's visibility too.
         await drop_unseen_link_targets(db, vis, activities)
         await drop_unseen_sources(db, vis, activities)
+        await word_type_changes(db, activities, vis.organization_id)
         return {"rows": activities, "total": int(total)}
 
 

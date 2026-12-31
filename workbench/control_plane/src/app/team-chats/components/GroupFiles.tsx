@@ -18,9 +18,9 @@ import { SkeletonRows } from "@/components/ui/Skeleton";
 
 import { asTeamChatError, closesGroup, isAbort, readFiles, type FilePage, type ListedFile } from "../lib/api";
 import {
-  END_LINE,
   FILTERS,
   addPage,
+  endLine,
   fileDays,
   freshPage,
   fromLine,
@@ -36,6 +36,7 @@ export default function GroupFiles({
   loader,
   first,
   shown,
+  filesOn,
   hrefOf,
   onPick,
   onGone,
@@ -45,6 +46,8 @@ export default function GroupFiles({
   /** The first page of All, which the pane read when the group opened. */
   first: FilePage | null;
   shown: boolean;
+  /** The person is an admin, and Metorite keeps the files of an export. */
+  filesOn: boolean;
   hrefOf: (messageId: string) => string;
   onPick: (messageId: string) => void;
   /** The person may not read this group any more. */
@@ -153,7 +156,7 @@ export default function GroupFiles({
             <EmptyState
               icon="Files"
               message={filter === "all" ? "No files here yet." : "No files of this kind."}
-              hint={filter === "all" ? END_LINE : undefined}
+              hint={filter === "all" ? endLine(filesOn) : undefined}
             />
           ) : (
             <>
@@ -198,7 +201,7 @@ export default function GroupFiles({
                   </Button>
                 </div>
               ) : filter === "all" ? (
-                <p className="pt-6 text-center text-xs text-muted-foreground">{END_LINE}</p>
+                <p className="pt-6 text-center text-xs text-muted-foreground">{endLine(filesOn)}</p>
               ) : null}
             </>
           )}

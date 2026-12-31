@@ -330,7 +330,7 @@ def run_rows(runs: list[dict] | None, agents: list[dict] | None, machine: str, n
 def job_rows(runs: list[list[str]], now: float, on: Callable[[str], bool]) -> list[Row]:
     """The jobs of ``maint.py`` that are late. The report itself is a row only after its runs failed."""
     out = []
-    for name, job in maint.JOBS.items():
+    for name, job in maint.jobs().items():
         if name == "stalled" and not any(r[2] == name and r[3] == "real" for r in runs):
             continue
         if not on(name):
@@ -436,7 +436,8 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     now, machine = time.time(), os.environ.get("IDLE_WORK_MACHINE") or socket.gethostname()
     idle_work.STATUS_TIMEOUT_S = 600  # a cold worktree on the slow disk
-    f = idle_work.Finder(now=now, machine=machine, person=True, repo=maint.REPO)
+    f = idle_work.Finder(now=now, machine=machine, person=True, repo=maint.REPO,
+                         claude=shutil.which("claude") or "claude")  # on Windows it can be claude.cmd
     runs, rows, home = idle_work.metorite_open_runs(), [], machine == idle_work.BOX_HOST
     prs = sweep.load_prs(str(f.repo))
     for source in (  # the worktrees are slow, so they are last, and each source prints when it ends

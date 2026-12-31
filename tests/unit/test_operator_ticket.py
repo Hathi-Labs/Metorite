@@ -606,7 +606,7 @@ class TestTheRecord:
                              {"o": org["id"]})
                 late = pool.submit(_ask, client, ada["auth"], org)
                 with pytest.raises(TimeoutError):
-                    late.result(timeout=1.5)
+                    late.result(timeout=0.8)
                 conn.execute(text("UPDATE organization SET slug = slug || '-purged-abc123' "
                                   "WHERE id = :o"), {"o": org["id"]})
             assert late.result(timeout=20).status_code == 404

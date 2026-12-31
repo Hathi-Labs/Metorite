@@ -279,9 +279,9 @@ def read_fault() -> str | None:
 
 
 def waited() -> bool:
-    """True when a source asked for the vector. A ``timed_out`` line with this
-    false and no :func:`read_fault` is no real time-out: no source needed the
-    embed."""
+    """True when a source asked for the vector. When it is false and no read
+    noted a fault, no source waits for the embed, so :func:`outcome` never
+    says ``timed_out`` (BRAIN-10d)."""
     state = _EMBED.get()
     return state is not None and state.waited
 
@@ -296,10 +296,12 @@ def outcome() -> str:
     """What became of the meaning half: one of :data:`MEANINGS`.
 
     ``off``: no task started. ``ran``: the vector read of one source
-    answered, or the vector came and no source needed it. ``timed_out``: a
-    source stopped its wait first, no vector read answered and one ran out of
-    time, or the task ran out of time or still runs. ``failed``: the door gave
-    no vector, or no vector read answered and one failed.
+    answered, or no source needed the vector. The vector can then still be on
+    its way, for example when no source holds one to compare (BRAIN-10d).
+    ``timed_out``: a source stopped its wait first, no vector read answered
+    and one ran out of time, or a source waits and the task ran out of time or
+    still runs. ``failed``: the door gave no vector, or no vector read
+    answered and one failed.
     """
     state = _EMBED.get()
     if state is None or state.task is None:
@@ -314,7 +316,7 @@ def outcome() -> str:
         return MEANING_FAILED
     if state.result == "ok":
         return MEANING_RAN
-    return MEANING_TIMED_OUT
+    return MEANING_TIMED_OUT if state.waited else MEANING_RAN
 
 
 def embed_ms() -> int | None:

@@ -318,6 +318,31 @@ def test_round_4_the_saved_turn_keeps_the_mark_of_its_request(
     assert prompt.member_typed is stored
 
 
+@pytest.mark.parametrize(
+    ("payload", "marked"),
+    [({"example_ask": True}, True), ({}, False), ({"example_ask": "true"}, False),
+     ({"example_ask": 1}, False), ({"example_ask": True, "resume": True}, False)],
+)
+def test_the_saved_turn_keeps_the_mark_of_a_tapped_example(
+    seen, saved, monkeypatch, payload, marked,
+) -> None:
+    """Task 7135: the row carries ``example_ask``, and the tap stays untyped."""
+    from gateway.routes import agent
+
+    async def _note(*_a: Any, **_k: Any) -> str:
+        return "[Continue your reply] ..."
+
+    monkeypatch.setattr(agent, "_resume_note_for", _note)
+    body = _body("t-example", "What can you do here?")
+    body["payload"].update({"user_message_id": "u-example", **payload})
+    assert _post(body)[0] == 200
+    (prompt,) = saved
+    assert ({"name": "example_ask", "value": {}} in prompt.custom_events) is marked
+    assert prompt.member_typed is False
+    # A tap grounds no profile save.
+    assert seen[-1]["typed"] == ""
+
+
 def test_round_4_prompt_to_save_never_marks_a_card_answer() -> None:
     """``prompt_to_save`` refuses the mark of a card answer by itself, so a
     caller that passes the mark of the request cannot mark one."""

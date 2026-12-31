@@ -12,7 +12,7 @@
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq \
- && apt-get install -y -qq ca-certificates curl gnupg git bash lsb-release unzip >/dev/null \
+ && apt-get install -y -qq ca-certificates curl gnupg git bash jq lsb-release shellcheck unzip >/dev/null \
  && install -d /usr/share/keyrings /etc/apt/keyrings \
  && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /usr/share/keyrings/pgdg.gpg \
  && echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
