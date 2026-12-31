@@ -131,6 +131,18 @@ describe("the page", () => {
     expect(before).toContain('data-testid="ai-waiting"');
   });
 
+  it("WAIT-2: a card that See all hides keeps the row of its chat, and a card in view takes it", () => {
+    const column = (cards: object[], refresh: boolean) =>
+      renderToStaticMarkup(createElement(FeedColumn, { feed: feedOf(cards), now: null, ai: [row("a")], refresh }));
+    const five = [1, 2, 3, 4, 5].map(taskCard);
+    const cut = column([...five, chatCard("a")], true);
+    expect(cut).toContain("See all 6");
+    expect(cut).toContain('data-testid="ai-waiting"');
+    // The same six cards with no cut, and the card in the first five.
+    expect(column([...five, chatCard("a")], false)).not.toContain('data-testid="ai-waiting"');
+    expect(column([chatCard("a"), taskCard(1)], true)).not.toContain('data-testid="ai-waiting"');
+  });
+
   it("the count takes one question once", () => {
     const feed = feedOf([chatCard("a"), taskCard(1)]);
     expect(feedNeedsCount(feed.answer!, feed.marked, feed.hidden) + aiRowsBeside([row("a"), row("b", LIVE)], feed).length).toBe(3);

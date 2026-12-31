@@ -58,7 +58,7 @@ function RowBody({ item }: { item: NewChatItem }) {
           {item.title}
         </span>
         {tip}
-        {/* Each chat question has the same title, so its reason tells two of them apart. */}
+        {/* The reason names the chat of a question, so two of them differ (WAIT-2). */}
         {item.why ? <span className={`block truncate text-xs text-muted-foreground ${item.sessionId ? "" : "sm:hidden"}`}>{item.why}</span> : null}
       </span>
     </>

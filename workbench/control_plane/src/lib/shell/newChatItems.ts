@@ -13,6 +13,7 @@
  */
 import type { ChatSession } from "@/lib/sessions";
 
+import { cardTitle } from "./chatAsk";
 import { drawnActs, type FeedAct, type FeedAnswer, type FeedApp, type FeedCard, isAskAgainAct, isAskExpiredCard } from "./feed";
 
 /** The rows that the list draws, at most. The count says the rest. */
@@ -71,12 +72,15 @@ function chatOf(card: FeedCard, href: string): string | null {
   return new URL(href, "http://app.invalid").searchParams.get("fill.session");
 }
 
+/** WAIT-2: the reason of a chat question names its chat first. */
+const whyOf = (card: FeedCard): string | null => [card.chat, card.why].filter(Boolean).join(" · ") || null;
+
 function itemOf(card: FeedCard): NewChatItem {
   // The door to the source. A card with no door of its own opens its link act.
   const href = card.href || card.acts.find((a) => a.way === "open")?.href || "";
   const act = drawnActs(card).find(isAskAgainAct);
   return {
-    signalId: card.signal_id, app: card.app, title: card.title, why: card.why, href, sessionId: chatOf(card, href),
+    signalId: card.signal_id, app: card.app, title: cardTitle(card), why: whyOf(card), href, sessionId: chatOf(card, href),
     ...(act ? { askAgain: { card, act } } : {}),
   };
 }
