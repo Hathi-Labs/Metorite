@@ -277,6 +277,9 @@ export interface SendOptions {
    *  typed mark (`lib/typedMark.ts`). A pill, a choice, a card action, a
    *  feed starter and the Fix prompt never set it. */
   typed?: boolean;
+  /** Task 7135: a tap on an example question (`lib/exampleAsk.ts`). It is
+   *  never typed. */
+  example?: boolean;
   /** A steer that the server answered with a stream: it started a new run
    *  (`lib/chatSteer.ts`). The send follows THIS response, under THIS
    *  controller, and fetches nothing. Use with `heldId`, the steer's bubble. */

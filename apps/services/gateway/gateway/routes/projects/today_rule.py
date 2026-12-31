@@ -39,9 +39,9 @@ never refuses, but it counts. A lower cap keeps the marks that exist.
 ⚠️ **Identity and tenant come from the session (R5, R11).** ``:who`` is the
 member of the session and ``:vis_org`` the tenant of the directory. Each arm
 reads only the member's own overlay row and day state. Each statement anchors
-the tenant on ``pm_tasks.organization_id`` beside FORCE RLS, because the
-overlay and the day-state tables take their tenant column from the generated
-phases only.
+the tenant on ``pm_tasks.organization_id`` beside FORCE RLS. Each read of
+``calendar_day_state`` names the bound org too (task 4114), because one address
+can belong to two orgs.
 
 ``TODAY_RULE_ORGS`` (default empty) moves the count of the Today chip and its
 list to this rule (:func:`today_rule_allowed`). With the flag off, the chip
@@ -67,12 +67,14 @@ from gateway.routes.projects.core import (
     CLOSING_CATEGORIES,
     Visibility,
     mine_clause,
+    on_lists_clause,
     task_rows,
     task_visibility_clause,
     triage_exclusion_clause,
 )
 from gateway.routes.projects.due_day import zone_name
 from gateway.routes.projects.filters import build_task_filters
+from gateway.routes.tasks.settings import _BOUND_ORG, ANY_CASE_MATCH
 from sqlalchemy import text
 
 #: The cap when the member set none (D-MD-3).
@@ -191,7 +193,8 @@ OPEN_SQL = (
 #: session's spelling of the address, so the match is in any case.
 ONE_THING_SQL = (
     "t.id IN (SELECT d.one_thing_id FROM calendar_day_state d"
-    " WHERE lower(d.user_id) = :who AND d.day = CAST(:today AS date)"
+    f" WHERE d.organization_id = {_BOUND_ORG}"
+    " AND lower(d.user_id) = :who AND d.day = CAST(:today AS date)"
     " AND d.one_thing_id IS NOT NULL)"
 )
 
@@ -248,9 +251,11 @@ def live_where(vis: Visibility) -> str:
     the count of the cap both read it. The visibility is
     ``core.task_visibility_clause``, which carries the tenant. The archive
     rules are the defaults of ``build_task_filters``, the task and its
-    project, as ``mine.mine_where`` composes them."""
+    project, as ``mine.mine_where`` composes them. A finished project takes its
+    tasks out too (``core.on_lists_clause``)."""
     live, _ = build_task_filters()
-    return " AND ".join([task_visibility_clause(vis), *live, triage_exclusion_clause(), OPEN_SQL])
+    return " AND ".join([task_visibility_clause(vis), *live,
+                          on_lists_clause("t"), triage_exclusion_clause(), OPEN_SQL])
 
 
 def today_where(vis: Visibility) -> str:
@@ -349,7 +354,8 @@ def focus_room_sql(vis: Visibility) -> str:
         "            AND lower(k.member_email) = :who"
         "            AND k.focus_on = CAST(:focus_on AS date))"
         " OR EXISTS (SELECT 1 FROM calendar_day_state o"
-        "             WHERE lower(o.user_id) = :who"
+        f"             WHERE o.organization_id = {_BOUND_ORG}"
+        "               AND lower(o.user_id) = :who"
         "               AND o.day = CAST(:focus_on AS date)"
         "               AND o.one_thing_id = CAST(:focus_task AS uuid))"
         f" OR {focus_count_sql(vis)} < :focus_cap)"
@@ -388,8 +394,6 @@ async def focus_cap_of(db: Any, email: str) -> int:
     """``user_settings.today_focus_cap`` of the member in the BOUND tenant,
     clamped. No row and NULL read as 3. The address matches in any case, as
     ``personal.stored_zone`` reads the zone."""
-    from gateway.routes.tasks.settings import _BOUND_ORG, ANY_CASE_MATCH
-
     row = (await db.execute(
         text(f"SELECT today_focus_cap FROM user_settings WHERE organization_id = {_BOUND_ORG}"
              + ANY_CASE_MATCH),

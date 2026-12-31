@@ -252,7 +252,15 @@ from acb_common.url_mask import HELD_MIN as _SHARED_HELD_MIN
 from acb_common.url_mask import key_like as _key_like
 from acb_skills.permission_policy import MCP_HINT_NAMES
 
-from orchestrator.mcp_op_class import CONNECTION_ID_KEY, DESCRIBE_TOOL, GENERIC_TOOL, OpClass, OpClassifier
+from orchestrator import _mcp_busy
+from orchestrator import _mcp_link_lazy as link_lazy
+from orchestrator.mcp_op_class import (
+    CONNECTION_ID_KEY,
+    DESCRIBE_TOOL,
+    GENERIC_TOOL,
+    OpClass,
+    OpClassifier,
+)
 from orchestrator.mcp_op_class import READ as READ_CLASS
 
 if TYPE_CHECKING:
@@ -433,6 +441,16 @@ def connected_systems_org_allowed(organization_id: str | None) -> bool:
     return ALL_ORGS in orgs or org in orgs
 
 
+def answer_rules_org_allowed(organization_id: str | None) -> bool:
+    """True when ``CONNECTOR_ANSWER_RULES_ORGS`` allows *organization_id* (task 7226,
+    ``chat_connected_systems.md`` §3.9). THE reader of the flag. No org is false."""
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    orgs = _parse_orgs(str(getattr(get_settings(), "connector_answer_rules_orgs", "") or ""))
+    return ALL_ORGS in orgs or org in orgs
+
+
 def connect_retry_orgs() -> frozenset[str]:
     """The organization ids in ``MCP_CONNECT_RETRY_ORGS`` (CSY-11). Empty means none."""
     return _parse_orgs(str(getattr(get_settings(), "mcp_connect_retry_orgs", "") or ""))
@@ -458,6 +476,20 @@ def list_cache_org_allowed(organization_id: str | None) -> bool:
     if not org:
         return False
     orgs = list_cache_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def link_lazy_orgs() -> frozenset[str]:
+    """The organization ids in ``MCP_LINK_LAZY_ORGS`` (task 7228). Empty means none."""
+    return _parse_orgs(str(getattr(get_settings(), "mcp_link_lazy_orgs", "") or ""))
+
+
+def link_lazy_org_allowed(organization_id: str | None) -> bool:
+    """True when ``MCP_LINK_LAZY_ORGS`` allows *organization_id*. No org is false."""
+    org = str(organization_id or "").strip().lower()
+    if not org:
+        return False
+    orgs = link_lazy_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 
@@ -966,8 +998,15 @@ _INSTRUCTIONS_KEY = "_csy6_instructions"
 #: LNK-3c: the key that holds True for the tool of a ``link`` row (rule d of
 #: ``integrations_console.md`` §3.8.7). Only the attach writes it.
 _LINK_KEY = "_lnk3c_link"
+#: Task 7226: the key that holds the connector kind of the tool of a ``link`` row,
+#: such as ``business-central``. Only the attach writes it.
+_CONNECTOR_KIND_KEY = "_t7226_connector_kind"
 #: Task 6024: the key of the status codes of the server (:func:`_watch_status`).
 _CODES_KEY = "_t6024_codes"
+#: Task 7239: the faults of the client of a ``link`` row (:func:`_watch_faults`).
+_LINK_FAULTS_KEY = "_t7239_faults"
+#: Task 7193: the ``_mcp_busy.Pace`` of a server, on its tool.
+_PACE_KEY = "_t7193_pace"
 #: Task 6023: the key that holds True for the tool of a server that attached
 #: to a run that holds the email pack (``McpServer.after_mail``). Only the
 #: attach writes it.
@@ -993,6 +1032,12 @@ def server_always_confirms(tool: Any) -> bool:
     The attach writes the flag from the registry row. A tool with no flag
     reads as false, as a row with no key does."""
     return getattr(tool, "__dict__", {}).get(_ALWAYS_CONFIRM_KEY) is True
+
+
+def server_connector_kind(tool: Any) -> str:
+    """The connector kind of the ``link`` row of *tool*, or "" (task 7226)."""
+    kind = getattr(tool, "__dict__", {}).get(_CONNECTOR_KIND_KEY)
+    return kind if isinstance(kind, str) and server_is_link(tool) else ""
 
 
 def server_is_link(tool: Any) -> bool:
@@ -1683,6 +1728,8 @@ def _run_scoped_tool_class() -> type:
                 pins_of = functools.partial(self.__dict__.get, _SKILL_PINS_KEY)
                 # Task 6410: under the caps. No cache key: no change.
                 _cache_tool_list(self, value)
+                # Task 7228: under the caps too. No link key: no change.
+                link_lazy.watch_list(self, value)
                 _cap_tool_session(self, value, meta, pins_of)
                 _keep_instructions(self, value)
             self.__dict__["_ws8c_session"] = value
@@ -1917,12 +1964,16 @@ class _Connect:
     #: The step had no time left when the server's turn came, so nothing
     #: contacted it. It is left out, as a server past the cap is.
     skipped: bool = False
+    #: Task 7228: the tool attached from the kept answers of an earlier live
+    #: connect, and nothing contacted the program.
+    deferred: bool = False
 
 
 async def _connect_server(
     server: McpServer, budget: float, *, tool_cls: type, guard: Any,
     quiet: type[Warning], skill_pins: Mapping[str, Mapping[str, SkillPin]] | None,
     watch_faults: bool = False, list_cache_org: str | None = None,
+    link_lazy_org: str | None = None, link_live: frozenset[str] | None = None,
 ) -> _Connect:
     """Open the client of *server*, build its tool, and connect it within *budget*.
 
@@ -1938,8 +1989,19 @@ async def _connect_server(
     *list_cache_org* (task 6410) is the run's org when ``MCP_LIST_CACHE_ORGS``
     holds it. Then the first load of the tool may take a fresh cached list of
     this org and this server (:func:`_cache_tool_list`). A server with a skill
-    pin and a ``link`` row always read the live list. None keeps the path of main."""
+    pin and a ``link`` row always read the live list. None keeps the path of main.
+
+    *link_lazy_org* (task 7228) is the run's org when ``MCP_LINK_LAZY_ORGS``
+    holds it. Then a ``link`` row with no skill pin attaches from the kept
+    answers of an earlier live connect, and sends nothing
+    (``_mcp_link_lazy``). A row with no kept answers, and a row whose name is in
+    *link_live*, connects live, and its answers are then kept."""
     before = _cancel_count()
+    link_key: tuple[str, ...] | None = None
+    if (link_lazy_org and guard.is_link_server(server)
+            and not (skill_pins or {}).get(server.name)):
+        base = _list_cache_key(link_lazy_org, server)
+        link_key = (*base, str(server.connector_kind or "")) if base is not None else None
     cache_key, started = None, 0.0
     if (list_cache_org and not (skill_pins or {}).get(server.name)
             and not guard.is_link_server(server)):
@@ -1985,6 +2047,10 @@ async def _connect_server(
         tool.__dict__[CONNECTION_ID_KEY] = str(server.connection_id or "")
         # LNK-3c, rule d: each answer of a ``link`` row marks the session.
         tool.__dict__[_LINK_KEY] = guard.is_link_server(server)
+        # Task 7226: the books of a company, for the tier of the turn. A Tally row
+        # made before the kinds has none, and the console reads it as Tally.
+        if guard.is_link_server(server):
+            tool.__dict__[_CONNECTOR_KIND_KEY] = guard.connector_kind_of(server) or "tally"
         # Task 6024: a 429 in the middle of a call. The SDK drops its status.
         tool.__dict__[_CODES_KEY] = out.codes
         # Task 6023: the run holds the email pack, so the gate asks the card as
@@ -1998,8 +2064,18 @@ async def _connect_server(
         _arm_skill_pins(tool, (skill_pins or {}).get(server.name))
         if cache_key is not None:  # task 6410: before the session exists
             tool.__dict__[_LIST_CACHE_KEY] = cache_key
+        if link_key is not None:  # task 7228: before the session exists
+            tool.__dict__[link_lazy.KEY] = link_key
+            kept = None if server.name in (link_live or ()) else link_lazy.recall(link_key)
+            if kept is not None:
+                tool.session = link_lazy.KeptSession(kept)
+                tool.__dict__[_INSTRUCTIONS_KEY] = kept.instructions
+                tool.__dict__[link_lazy.KEPT] = kept
+                out.deferred = True
         async with asyncio.timeout(budget):
             await tool.connect()
+        if link_key is not None and not out.deferred:
+            link_lazy.keep(link_key, tool, server_instructions(tool))
         # B1b-6 S4: again after the connect, also when no load ran.
         _hold_skill_pins(tool)
     except (Exception, asyncio.CancelledError) as exc:
@@ -2014,6 +2090,10 @@ async def _connect_server(
         if watch_faults:  # the class method again: no call of the run is watched
             with contextlib.suppress(Exception):
                 vars(out.client).pop("send", None)
+        # Task 7239: MAF drops the class of a link fault from the chain, so
+        # the calls of a ``link`` row are watched at the client.
+        if out.tool is not None and guard.is_link_server(server) and _health_counted(server):
+            out.tool.__dict__[_LINK_FAULTS_KEY] = _watch_faults(out.client)
         if cache_key is not None and out.tool is not None:
             # Task 6410: a hit that no load took never serves a later load.
             out.tool.__dict__.pop(_LIST_CACHE_HIT_KEY, None)
@@ -2362,14 +2442,16 @@ def _health_on(organization_id: str | None) -> bool:
 
 
 async def _gate_servers(servers: list[McpServer], org: str, failures: dict[str, str] | None,
-                        breaker: dict[str, int] | None) -> list[McpServer]:
+                        breaker: dict[str, int] | None,
+                        probes: set[str] | None = None) -> list[McpServer]:
     """The servers that this turn contacts (CSY-12, §3.6).
 
     A server whose breaker is open is left out. It logs ``mcp.breaker_open``,
     gets the reason ``unreachable``, and *breaker* gets the first failed turn
     of its outage. A server in ``probe`` is the one try of the window
     (``mcp_health.gate``). It logs ``mcp.breaker_probe`` and connects under the
-    normal budget. A fault of the read lets each server connect."""
+    normal budget. A fault of the read lets each server connect. *probes* (task
+    7228) gets the name of each server in ``probe``, so its attach is live."""
     from acb_common import mcp_health
 
     gates = await mcp_health.gate(org, [s.name for s in servers])
@@ -2385,6 +2467,8 @@ async def _gate_servers(servers: list[McpServer], org: str, failures: dict[str, 
             continue
         if found.state == "probe":
             _log.info("mcp.breaker_probe", name=server.name)
+            if probes is not None:
+                probes.add(server.name)
         kept.append(server)
     return kept
 
@@ -2406,9 +2490,12 @@ def _health_outcome(c: _Connect, attached: bool) -> str | None:
     counted either, in the error or in the faults of the client. These are the
     two that :func:`_connect_retryable` never retries: a policy refused the
     server, or the server answered with too many tools. Every other fault of
-    the connect is a failed turn."""
+    the connect is a failed turn. An attach from the kept answers (task 7228)
+    contacted nothing, so it is not counted. Its wake is."""
     from acb_common import mcp_health
 
+    if c.deferred:  # task 7228: nothing contacted the program
+        return _NOT_COUNTED
     if attached or (c.error is None and not c.skipped and not c.refused):
         return None
     if c.skipped or c.refused or c.error is None:
@@ -2509,6 +2596,64 @@ async def note_server_answer(server: str) -> None:
         _log.warning("mcp_health.fault", op="call_answer", error=type(exc).__name__)
 
 
+def _arm_link_wakes(tools: list[Any], servers: list[McpServer], opened: Opened, *,
+                    connect: Callable[..., Awaitable[_Connect]], retry: bool,
+                    health_org: str) -> list[Any]:
+    """Give each deferred link tool of *tools* its one live connect, and return
+    these tools (task 7228).
+
+    The live connect is the connect of an attach: the same guard, budgets and
+    faults, and with *retry* the one more try of CSY-11. Its tool goes into
+    *opened*, so the run closes it. A fault logs and records what a failed
+    attach logs and records, and it drops the kept answers. *health_org* is
+    the org that CSY-12 counts for, or "" with that flag off."""
+    rows = {s.name: s for s in servers}
+    out: list[Any] = []
+
+    def _arm(tool: Any, server: McpServer) -> None:
+        live_connect = functools.partial(connect, link_live=frozenset({server.name}))
+
+        async def _live() -> Any | None:
+            if retry:
+                c = await _connect_with_retry(server, _now() + step_budget([server]), live_connect)
+            else:
+                c = await live_connect(server, connect_budget(server))
+            reached = c.error is None and not c.skipped
+            if reached:  # first, so a Stop in the health write leaks nothing
+                opened.append((c.tool, c.client))
+            if health_org:
+                outcome = _health_outcome(c, c.error is None)
+                if outcome != _NOT_COUNTED:
+                    await _record_health(health_org, {server.name: outcome})
+            if reached:
+                return c.tool
+            link_lazy.forget(tool.__dict__[link_lazy.KEY])
+            exc = c.error or TimeoutError()
+            _note_unreachable(server.name, c.host, exc, c.codes, None,
+                              getattr(c.tool, "__dict__", {}).get(_LIST_COUNT_KEY))
+            _record_mcp_failure(exc, server.name)
+            await _close_one(c.tool, c.client, client_first=True)
+            return None
+
+        def _adopt(live: Any) -> None:
+            # The gate reads the hints and the status codes of the owner. It is
+            # the SAME dict as the live tool's, so a reload of the live list in
+            # the run reaches the gate, as it does for a live attach.
+            tool.__dict__["_ws8c_tool_meta"] = live.__dict__.setdefault("_ws8c_tool_meta", {})
+            tool.__dict__[_CODES_KEY] = _status_codes(live)
+
+        tool.__dict__[link_lazy.WAKE] = link_lazy.LinkWake(
+            server.name, tool.__dict__[link_lazy.KEPT], _live, _adopt,
+            functools.partial(link_lazy.found_changed, tool.__dict__[link_lazy.KEY]), _local_name)
+        out.append(tool)
+
+    for tool in tools:
+        server = rows.get(str(getattr(tool, "name", "")))
+        if server is not None and tool.__dict__.get(link_lazy.KEPT) is not None:
+            _arm(tool, server)
+    return out
+
+
 async def attach_mcp_tools(
     agent: Any, servers: list[McpServer], opened: Opened,
     *, member_present: bool = False,
@@ -2598,6 +2743,11 @@ async def attach_mcp_tools(
     and sends no ping and no list. One ``mcp.list_cache`` line names the server, the hit
     and the ms of the connect. Off, nothing reads or writes the cache.
 
+    Task 7228: when ``MCP_LINK_LAZY_ORGS`` holds *organization_id*, a ``link``
+    row attaches from the answers that an earlier run of the same org kept, and
+    sends nothing down the link. The first call of one of its tools makes the
+    live connect, before the gate (:class:`McpLinkWake`). Off, nothing changes.
+
     *session_ctx* (LNK-OPEN-k, task 5800) names the chat session of the run:
     ``session_id`` and ``batch_thread``, as the executor binds them later. The
     attach of a ``link`` row marks that session (:func:`_mark_link_attach`).
@@ -2618,8 +2768,9 @@ async def attach_mcp_tools(
     # CSY-12: the breaker of each server, on the run's org. Off: no read.
     health = _health_on(organization_id)
     outcomes: dict[str, str | None] = {}
+    probes: set[str] = set()
     if health:
-        servers = await _gate_servers(servers, str(organization_id), failures, breaker)
+        servers = await _gate_servers(servers, str(organization_id), failures, breaker, probes)
     held = _names_held(agent)
     tools: list[Any] = []
     # CSY-11: with the flag on, the servers connect at the same time, and the
@@ -2629,8 +2780,11 @@ async def attach_mcp_tools(
     # CSY-12: the health reads the kept faults too, to name a transport fault.
     # Task 6410: with MCP_LIST_CACHE_ORGS on, the run's org keys the list cache.
     # Off, the partial is the one of main.
-    cache = ({"list_cache_org": str(organization_id)}
-             if list_cache_org_allowed(organization_id) else {})
+    cache: dict[str, Any] = ({"list_cache_org": str(organization_id)}
+                             if list_cache_org_allowed(organization_id) else {})
+    # Task 7228: with MCP_LINK_LAZY_ORGS on, a link row attaches from memory.
+    if link_lazy_org_allowed(organization_id):
+        cache.update(link_lazy_org=str(organization_id), link_live=frozenset(probes))
     connect = functools.partial(_connect_server, tool_cls=tool_cls, guard=outbound_guard,
                                 quiet=ExperimentalWarning, skill_pins=skill_pins,
                                 watch_faults=retry or health, **cache)
@@ -2674,7 +2828,11 @@ async def attach_mcp_tools(
     from acb_skills.egress import flag_outside_text
 
     flag_outside_text(agent)
+    if _mcp_busy.pace_org_allowed(organization_id):
+        _pace_calls(tools, opened)
     _fit_run_budget(tools)
+    deferred = _arm_link_wakes(tools, servers, opened, connect=connect, retry=retry,
+                               health_org=str(organization_id) if health else "")
     # New lists, so an agent object that another run holds never changes.
     agent.mcp_tools = [*list(getattr(agent, "mcp_tools", None) or []), *tools]
     # One gate, with the facts of THIS attach. An older gate is replaced, so
@@ -2682,7 +2840,13 @@ async def attach_mcp_tools(
     # autoload with the same tools goes FIRST, so it reads the run's live list
     # before a provider middleware copies it. An older one is replaced too.
     before = list(getattr(agent, "middleware", None) or [])
-    middleware = [m for m in before if not isinstance(m, McpPermissionGate | McpAutoload)]
+    middleware = [m for m in before
+                  if not isinstance(m, McpPermissionGate | McpAutoload | McpLinkWake)]
+    # Task 7228: right before the gate, so the gate reads the live hints. The
+    # deferred tools of an earlier attach on this agent stay in the new one.
+    deferred = [t for m in before if isinstance(m, McpLinkWake) for t in m.tools] + deferred
+    if deferred:
+        middleware.append(McpLinkWake(tools=deferred))
     agent.middleware = [McpAutoload(tools=list(agent.mcp_tools), reserved=reserved),
                         *middleware, McpPermissionGate(
         tools=list(agent.mcp_tools),
@@ -2701,6 +2865,23 @@ async def attach_mcp_tools(
               always_confirm=[t.name for t in tools if server_always_confirms(t)],
               read_only_key=[t.name for t in tools if server_read_only_key(t)])
     return names
+
+
+def _pace_calls(tools: list[Any], opened: Opened) -> None:
+    """Task 7193 (``_mcp_busy``): each URL server of this attach gets a pace, so
+    a 429 of one call ends no other call. A ``link`` row runs a program of the
+    customer and gets none."""
+    for tool, client in opened:
+        if any(tool is t for t in tools) and not server_is_link(tool):
+            tool.__dict__[_PACE_KEY] = _mcp_busy.install(
+                client, server=str(tool.name),
+                key=str(tool.__dict__.get(CONNECTION_ID_KEY) or ""),
+                reads=functools.partial(_call_only_reads, tool))
+
+
+def _pace_of(owner: Any) -> _mcp_busy.Pace | None:
+    """The pace of the server *owner*, or None with the flag off."""
+    return getattr(owner, "__dict__", {}).get(_PACE_KEY)
 
 
 def _person_present() -> bool:
@@ -2908,10 +3089,23 @@ def _noting_answer(call: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitab
 
     A call that raises marks nothing, so the gate frames nothing. A
     server-side error still raises here. The gate answers it with
-    :func:`server_error_text`, inside its own frame (task 3896)."""
+    :func:`server_error_text`, inside its own frame (task 3896).
+
+    Task 7228: a DEFERRED link tool sends the call to its live tool, whose own
+    ``call_tool`` marks the answer. :class:`McpLinkWake` made the live connect
+    before the gate. A call that came another way makes it here, under the same
+    check of the live list."""
 
     @functools.wraps(call)
     async def call_tool(self: Any, tool_name: str, **kwargs: Any) -> Any:
+        wake = link_lazy.wake_of(self)
+        if wake is not None:
+            refusal = await wake.refusal(tool_name)
+            if refusal is not None:
+                from agent_framework.exceptions import ToolExecutionException
+
+                raise ToolExecutionException(refusal)
+            return await wake.live.call_tool(tool_name, **kwargs)
         result = await call(self, tool_name, **kwargs)
         _note_server_answer()
         return result
@@ -3039,7 +3233,52 @@ def frame_mcp_result(result: Any, what: str, *, label: str = RESULT_LABEL,
         return _framed(result, what, label, spill_ref, spill_hint)
     except Exception as exc:  # the class only: no text of the answer
         _log.warning("mcp.result_frame_failed", tool=tool, error=type(exc).__name__)
+        _note_health("our_fault")  # task 7239: the answer is withheld
         return RESULT_UNFRAMED_TEXT.format(tool=tool or "the tool")
+
+
+def _note_health(kind: str) -> None:
+    """Task 7239: give the count of local connector answers a failure *kind*
+    that the ``mcp.call`` line does not carry."""
+    note = _CALL_NOTE.get()
+    if note is not None:
+        note["health"] = kind
+
+
+def _health_counted(server: Any) -> bool:
+    """True when the count of task 7239 is on for the org of *server*."""
+    from acb_common import connector_health
+
+    return connector_health.enabled(getattr(server, "organization_id", ""))
+
+
+def _timed_out(exc: BaseException) -> bool:
+    """True when the MCP session gave up on the call. Its limit
+    (:data:`REQUEST_TIMEOUT_S`) starts before the limit of the link transport,
+    so for no reply it ends first and the client holds no fault yet."""
+    from acb_common import failure_log
+
+    return failure_log.mcp_error_code(exc) == "mcp_timeout"
+
+
+def _link_fault_kind(faults: Iterable[BaseException]) -> str:
+    """Task 7239: the failure kind of the first fault of the link transport in
+    *faults* that names one, or empty. The transport raises ``ConnectError``
+    only when our queue does not take the call. Calls of one step share the
+    client, so a fault can belong to another call of the step."""
+    try:
+        import httpx
+        from gateway.outbound_guard import AnswerTooLarge
+    except ImportError:  # pragma: no cover - the gateway ships with the box
+        return ""
+    for fault in faults:
+        if isinstance(fault, AnswerTooLarge):
+            return "too_large"
+        if isinstance(fault, httpx.TimeoutException):
+            return "timed_out"
+        if isinstance(fault, httpx.ConnectError):
+            return "our_fault"
+    return ""
 
 
 async def _mark_link_answer(context: Any, tool: str) -> None:
@@ -3072,6 +3311,7 @@ async def _mark_link_answer(context: Any, tool: str) -> None:
     except Exception as exc:  # the class only: no text of the answer
         reason = type(exc).__name__
     _log.warning("mcp.link_answer_unmarked", tool=tool, reason=reason)
+    _note_health("our_fault")
     context.result = LINK_UNMARKED_TEXT.format(tool=tool or "the tool")
 
 
@@ -3096,6 +3336,9 @@ async def _call_and_frame(context: Any, call_next: Callable[[], Any], *,
             await call_next()
     finally:
         _SERVER_ANSWERED.reset(token)
+    note = _CALL_NOTE.get()
+    if note is not None:
+        note["answered"] = flag[0]  # task 7239: the server was really called
     if flag[0]:
         ref, hint = spilled[-1] if spilled else ("", "")
         context.result = frame_mcp_result(
@@ -3365,6 +3608,7 @@ def server_error_text(server: str, tool: str, error: ServerToolError, *,
     limit = kind_of_words(error.message, error.code)
     if limit is not None:
         failure = OutsideFailure(limit)
+        _note_health(limit)  # task 7239
         head = f"{head} {what_happened(shown_server, failure)}"
         after = next_step(shown_server, failure)
     try:
@@ -3423,6 +3667,26 @@ def _answer_server_error(context: Any, exc: BaseException, *, server: str, remot
     return True
 
 
+def _answer_busy(context: Any, exc: BaseException, *, server: str, remote: str,
+                 pace: _mcp_busy.Pace | None, errors: dict[tuple[str, str], int]) -> bool:
+    """Answer *exc* with the ``busy`` text when the tries of a 429 ended (task
+    7193). False for any other fault. The text names what is missing for EACH
+    call, so the third one gives it too, and not the stop text. It counts as
+    an error of the tool, so a later call does not go out."""
+    failure = pace.failure(exc) if pace is not None else None
+    if failure is None:
+        return False
+    from acb_common.outside_failures import failure_text
+
+    key = (server, remote)
+    errors[key] = errors.get(key, 0) + 1
+    _note_health(failure.kind)  # task 7239
+    context.result = failure_text(_local_name(server), failure)
+    _log.warning("mcp.call_error", server=server, tool=remote, error=type(exc).__name__,
+                 kind=_KIND_BUSY, code=failure.status, reason_chars=0)
+    return True
+
+
 def _status_codes(owner: Any) -> list[int]:
     """The status codes that the server *owner* gave in this run, or nothing."""
     codes = getattr(owner, "__dict__", {}).get(_CODES_KEY)
@@ -3478,6 +3742,7 @@ def _answer_no_answer(context: Any, exc: BaseException, *, server: str, remote: 
         failure, kind = OutsideFailure("timed_out", may_have_run=True), _KIND_LOST_WRITE
     key = (server, remote)
     errors[key] = errors.get(key, 0) + 1
+    _note_health(failure.kind)
     stop = errors[key] >= ERROR_RETRY_MAX and not failure.may_have_run
     context.result = (error_stop_text(shown, errors[key]) if stop
                       else failure_text(_local_name(server), failure))
@@ -3504,24 +3769,45 @@ async def _call_or_answer_error(context: Any, call_next: Callable[[], Any],
     (:func:`_mark_link_answer`). A URL row marks none, as before.
 
     Task 6024: a tool that answered a failure with text gives the line its
-    true outcome (:func:`note_call`)."""
+    true outcome (:func:`note_call`).
+
+    Task 7193: with ``MCP_CALL_PACE_ORGS`` on, the call takes a place of the
+    server first (``_mcp_busy.Pace.slot``), and a 429 that no wait repaired
+    answers with :func:`_answer_busy`."""
     link = server_is_link(owner)
     note: dict[str, Any] = {}
     token = _CALL_NOTE.set(note)
     codes = _status_codes(owner)
     seen = len(codes)
+    faults = getattr(owner, "__dict__", {}).get(_LINK_FAULTS_KEY, [])
+    faults_seen = len(faults)
+    pace = _pace_of(owner)
     try:
-        await _call_and_frame(context, call_next, what=what, label=RESULT_LABEL,
-                              tool=shown, link=link)
+        async with pace.slot() if pace is not None else contextlib.nullcontext():
+            await _call_and_frame(context, call_next, what=what, label=RESULT_LABEL,
+                                  tool=shown, link=link)
     except Exception as exc:
-        if not _answer_server_error(context, exc, server=server, remote=remote,
-                                    shown=shown, owner=owner, errors=errors) and (
-                not _answer_no_answer(context, exc, server=server, remote=remote, shown=shown,
-                                      owner=owner, codes=codes[seen:], errors=errors)):
-            raise
-        rec["outcome"] = "timeout" if isinstance(exc, TimeoutError) else "error"
-        if link:
-            await _mark_link_answer(context, shown)
+        try:
+            if not _answer_busy(context, exc, server=server, remote=remote, pace=pace,
+                                errors=errors) and (
+                    not _answer_server_error(context, exc, server=server, remote=remote,
+                                             shown=shown, owner=owner, errors=errors)) and (
+                    not _answer_no_answer(context, exc, server=server, remote=remote,
+                                          shown=shown, owner=owner, codes=codes[seen:],
+                                          errors=errors)):
+                raise
+            rec["outcome"] = "timeout" if isinstance(exc, TimeoutError) else "error"
+            if link:
+                await _mark_link_answer(context, shown)
+        finally:  # task 7239: what the count of this call reads
+            if _maf_signal(exc):
+                note["no_call"] = True
+            elif link and server_tool_error(exc) is None:  # the program gave no answer
+                kind = _link_fault_kind(faults[faults_seen:])
+                if kind and note.get("health") != "busy":  # a 429 of this call
+                    note["health"] = kind
+                elif not note.get("health") and _timed_out(exc):
+                    note["health"] = "timed_out"
     finally:
         _CALL_NOTE.reset(token)
         rec.update(note)
@@ -4118,6 +4404,36 @@ async def count_mcp_call(server: str, kind: str = "mcp") -> None:
         _log.warning("mcp_use.counter_fault", op="count_mcp_call", error=type(exc).__name__)
 
 
+async def count_connector_call(rec: dict[str, Any], result: Any) -> None:
+    """Task 7239: count one call of a local connector, when the org has the
+    counter on (``acb_common.connector_health``). Counts only. It never raises."""
+    try:
+        from acb_common import connector_health
+        from acb_common.tenant_redis import current_organization, organization_bound
+
+        if not organization_bound():
+            return
+        org = current_organization()
+        if not connector_health.enabled(org) or rec.get("no_call"):
+            return
+        outcome = str(rec.get("outcome") or "")
+        failure = str(rec.get("failure") or rec.get("health") or "")
+        # A held chat, a spent budget and a stopped run call no server.
+        if outcome in ("ok", "card_approved") and not failure and not rec.get("answered"):
+            return
+        parts = result if isinstance(result, list) else [result]
+        texts = [p if isinstance(p, str) else str(getattr(p, "text", "") or "") for p in parts]
+        key = connector_health.classify(outcome, failure,
+                                        connector_health.is_cut(texts))
+        if key:
+            await connector_health.count(org, key)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # the class only
+        _log.warning("connector_health.fault", op="count_connector_call",
+                     error=type(exc).__name__)
+
+
 #: API-4: the kinds of a call that the gate logs. ``api`` is a call of an API
 #: connection through ``api_read`` (``api_connections.md`` §2.4).
 MCP_CALL_KINDS = ("mcp", "api")
@@ -4218,6 +4534,8 @@ def _make_gate_class() -> type:
                                  status=rec.get("status"))
                     # CSY-8: the count follows the line, after the call ran.
                     await count_mcp_call(rec.get("server", ""), kind)
+                    if rec.get("link"):
+                        await count_connector_call(rec, getattr(context, "result", None))
                     if rec["outcome"] == "ok" and kind == "mcp":
                         # CSY-12: a good call says that the server answers.
                         await note_server_answer(str(rec.get("server", "")))
@@ -4285,6 +4603,8 @@ def _make_gate_class() -> type:
                 # revoke, and ``decide()`` reads it on its own.
                 granted = owner is not None
             rec.update(server=server, tool=remote or name)
+            # Task 7239: only a local connector is counted.
+            rec["link"] = api is None and server_is_link(owner)
             # WS-17 EM-G11d round 3: a chat session that read an untrusted
             # agent's answer asks a card for each MCP call. The read of the
             # mark fails closed. Task 6023: a run that holds the email pack
@@ -4352,6 +4672,9 @@ def _make_gate_class() -> type:
                 rec["outcome"] = "refused"
                 context.result = error_stop_text(shown, failed)
                 return
+            pace = _pace_of(owner)
+            if pace is not None and op_class is not None and op_class.kind == READ_CLASS:
+                pace.note_read(remote, arguments)  # task 7321
             remote_call = functools.partial(
                 _call_or_answer_error, context, call_next, rec, what=what, shown=shown,
                 server=server, remote=remote or name, owner=owner,
@@ -4407,7 +4730,7 @@ def _make_gate_class() -> type:
                     described.hints if described is not None else None)
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001
+            except Exception:
                 return None
 
         @staticmethod
@@ -4428,6 +4751,49 @@ def _make_gate_class() -> type:
 
 
 McpPermissionGate: type = _make_gate_class()
+
+
+# ── The live connect of a deferred link tool (task 7228) ─────────────────────
+
+
+def _make_link_wake_class() -> type:
+    from agent_framework import FunctionMiddleware
+
+    class _McpLinkWake(FunctionMiddleware):
+        """Makes the live connect of a deferred link tool BEFORE the gate.
+
+        *tools* are the deferred tools of the run. A call of a function of one
+        of them waits for :meth:`_mcp_link_lazy.LinkWake.refusal`. The gate then
+        decides on the live hints. A call that the live list does not back never
+        reaches the gate or the program, and it logs one ``mcp.call`` line. A
+        loader and every other function pass at once. Fence:
+        ``tests/unit/test_mcp_link_lazy.py``."""
+
+        def __init__(self, tools: list[Any] | None = None) -> None:
+            self.tools = list(tools or [])
+
+        async def process(self, context: Any, call_next: Callable[[], Any]) -> None:
+            function = getattr(context, "function", None)
+            owner = (_owner_tool(self.tools, function)
+                     if function is not None and not is_mcp_loader(function) else None)
+            wake = link_lazy.wake_of(owner)
+            if wake is None:
+                await call_next()
+                return
+            server, remote, _meta = _owner_of(self.tools, function)
+            started = time.monotonic()
+            refusal = await wake.refusal(remote)
+            if refusal is None:
+                await call_next()
+                return
+            log_mcp_call(server=server, tool=remote, outcome="error", read_only=False,
+                         ms=int((time.monotonic() - started) * 1000))
+            context.result = refusal
+
+    return _McpLinkWake
+
+
+McpLinkWake: type = _make_link_wake_class()
 
 
 # ── Autoload of a listed tool (task 3924) ────────────────────────────────────
@@ -4595,6 +4961,7 @@ __all__ = [
     "UNREADABLE_ARGUMENTS_TEXT",
     "ApiTool",
     "McpAutoload",
+    "McpLinkWake",
     "McpPermissionGate",
     "McpServer",
     "ServerToolError",

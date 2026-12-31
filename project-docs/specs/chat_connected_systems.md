@@ -25,6 +25,7 @@ The owner said yes to D-CSY-2 on 2026-11-20 (task 3403). D-CSY-4 is open.
 | CSY-14 | 5297 | 2026-12-05 | this change | none |
 | CSY-13 | 5299 | 2026-12-05 | this change | `CONNECTED_SYSTEMS_ORGS` |
 | CSY-9 | 3409 | 2026-12-05 | this change | none: an admin read |
+| The use of an answer (§3.9) | 7241 | 2026-12-30 | this change | `CONNECTOR_ANSWER_RULES_ORGS` |
 
 **CSY-3 (task 3402) is BUILT, 2026-11-27.** It is the scripted set `mcp` of
 `evals/one_assistant_measure`. It reads the block of §3.2. It has no live arm,
@@ -498,6 +499,28 @@ then call it". The chat needs that recipe.
   - ⚠️ The gate never takes that status for a write. The calls of one step
     share the client, so the 429 can belong to another call. MAF also sends a
     lost call one more time after a reconnect.
+- **The pace of the calls** (task 7193, behind `MCP_CALL_PACE_ORGS`). One 429
+  ends the whole session of the MCP SDK, so each other call of the turn is lost
+  too, after 30 seconds. With the flag on, `orchestrator/_mcp_busy.py` reads
+  the 429 before the SDK does.
+  - At most 4 calls of a run go to one server at the same time. A server that
+    answered 429 gets one call at a time, with 1 second between two requests.
+    The process remembers such a server for 10 minutes.
+  - A read that gets a 429 waits and goes again. It obeys `Retry-After`. The
+    cap is 4 requests in 24 seconds, and 60 seconds of waits in a run.
+  - A write goes out one time. After a 429 its text says that it may have been
+    done. A read is a tool that `_call_only_reads` shows as a read, so a tool
+    with no hint and no read-only key counts as a write.
+  - A call of a generic tool (`call_operation`) counts as a write too. When the
+    gate classed its operation as a read (`mcp_op_class`), it counts as a read.
+    The gate asks for that class only after an untrusted answer. The
+    `describe_operation` call of the gate takes no place in the limit.
+  - A call waits for a busy server before it starts. A write that must wait more
+    than 4 seconds after its start does not go out, and its text says so. So a
+    write has at least 26 of its 30 seconds.
+  - When the tries end, that one call gets the `busy` text. The session and the
+    other calls of the turn live on.
+  - A `link` row has no pace. The fence is `tests/unit/test_mcp_call_pace.py`.
 - **A write with no answer may have been done** (task 6024). A timeout, a lost
   session or a failed reconnect of a write gives the text "It may have been
   done. Check before you do it again." It never offers the write again. A
@@ -816,6 +839,87 @@ side panel (`ConnectionSheet.tsx`) and Add form (`AddMcpModal.tsx`):
   label, never from tool output.
 - **The tool row.** The chat's tool row shows the same label.
 
+### 3.9 How the chat uses an answer
+
+Tasks 7226 and 7241, built dark on 2026-12-30 behind
+`CONNECTOR_ANSWER_RULES_ORGS`. The chat gave a part of a list as if it was all of
+it, and it stated a row limit that no tool has. Two texts in the block of §3.2 repair that.
+`acb_skills/server_brief.py` holds both.
+
+- **`ANSWER_RULES`**, one time in the block, after the standing rule. It covers
+  each MCP server, API connection and copy. A cut answer is a part. State a
+  limit only when the tool states it. Try the other reads before you ask the
+  member. Name the source, the date range, and "complete" or "a part" with each
+  number.
+- **`KIND_GUIDES`**, one line in the brief of an accounting connector (the kinds
+  `business-central` and `tally`). It says which tool fits which question. For
+  the total of a G/L account in a period, it is `bc_balance_at_date` on two dates
+  and a subtraction. A sentence shows only when the server gives each tool that
+  the sentence names. So an older program never gets the name of a tool that it
+  does not have.
+
+**The year start.** A closing entry takes an income or expense account back to
+zero on the last day of a financial year. It is not known whether
+`bc_balance_at_date` holds that entry on that day. So the guide gives five steps
+for a period with the first or the last day of a year. They take the balances
+inside one year, and the entries of the edge days. They give the true total in
+both cases.
+
+When one year has no safe total, the chat gives no sum over the years.
+
+**The first day of the year.** No tool gives it. For a period longer than three
+months, the chat asks for it first. For a shorter period, it names the day that it
+took beside the total. A balance that goes much nearer to zero is a sign of a new year,
+and the chat then asks the member.
+
+**Limits of the guide (task 7311).**
+
+- **The text of a closing entry can be any text, and no field marks it.** The chat
+  never trusts the text or the amount alone. "Closing stock" is a real entry of a
+  cost account, for example.
+  - When the texts clearly name the closing entries, the day must also end at zero.
+    No other entry on the side of the closing may have an empty document type. The
+    chat then leaves all of them out.
+  - Else the guide looks at the entries of the last day that are on the other side
+    from the balance of the day before. It leaves one out only when each sign
+    agrees. The day ends at zero, the entry has no document type, and its document
+    number is its own. The chat shows the entry, because it can also be a reversal.
+  - Small entries on that side stay in the total, with a warning. Each other case
+    gives no total.
+- **An equity account keeps its closing entry.** The result of the year is a real
+  change of that account.
+- **A Heading or a Begin-Total account is a title in the list.** It has no total in
+  any period, also when the server sends a zero for it.
+- **The special case is only for the accounts that a year end changes.** These are
+  the income, expense and equity accounts, and a total that has one of them in
+  it. A bank, a customer, a vendor or a stock account uses the two balances. A
+  refusal offers Posting accounts as the next step. No tool says which accounts a
+  total adds up, so the chat says that it chose them by number and name.
+
+**Before the flip,** recorded answers must prove what the guide depends on.
+
+- The filter operator of `bc_balance_at_date` (`BALANCE_DATE_OPERATOR`).
+- The date and the text of a closing entry in `bc_gl_entries`.
+- The answer for an account with a zero balance. The guide reads two null sides
+  as "no balance came back". If a zero comes as blanks, many totals of a year to
+  date read as not complete, and the guide needs a change.
+- The form of an empty `document_type`, and of `account_type`. If a blank comes as
+  another text, the guide never leaves out a closing entry by its amount. It then
+  gives no total.
+
+Measure also how many entries a busy account has on one day. One answer holds at
+most 200 rows and 20,000 bytes, which is about 100 entries. A busier first or last
+day of a year gives "no safe total".
+
+**To add a tool to the guide,** add a sentence with its tools to `KIND_GUIDES`.
+The fence fails on a name that the connector program does not have.
+
+The text is Metorite's own, so it stands under `GUIDE_HEADER`. No text of a
+server, a customer or a row goes in it. The route of such a turn is
+`ai_tier_routing.md` §4.3b. Fence: `tests/unit/test_connector_answer_rules.py`.
+A text in the prompt cannot prove the model's answer. The eval set of task 7229
+measures that.
+
 ## 4. Privacy and tenancy
 
 - **R5.** The block reads the run's attached servers, which the org binding
@@ -850,11 +954,13 @@ side panel (`ConnectionSheet.tsx`) and Add form (`AddMcpModal.tsx`):
 | Flag | What it turns on | Default | Gate |
 |---|---|---|---|
 | `CONNECTED_SYSTEMS_ORGS` | The block of §3.2, its reasons line (§3.6) and the server's instructions in it (§3.5) | empty | `enforcement-flip`, after the owner's preview |
+| `CONNECTOR_ANSWER_RULES_ORGS` | The two texts of §3.9 in the block. It needs `CONNECTED_SYSTEMS_ORGS` | empty | `enforcement-flip` |
 | `MCP_MAIL_PRECEDENCE_ORGS` | The rule of §3.4 | empty | OWNER-GATE: it moves a security rule's precedence. The flip waits for task 3604 (§3.4) |
+| `MCP_CALL_PACE_ORGS` | The pace of the calls of §3.5 (task 7193) | empty | `enforcement-flip` |
 | `MCP_CONNECT_RETRY_ORGS` | The connect at the same time and the one retry of §3.6 (CSY-11) | empty | `enforcement-flip` |
 | `MCP_SERVER_HEALTH_ORGS` | The health, the breaker and the bell row of §3.6, and the health line of §3.7 (CSY-12) | empty | `enforcement-flip`, after the owner sees the captures |
 
-All four are `*_ORGS` flags, so they reload with no restart
+All six are `*_ORGS` flags, so they reload with no restart
 (`docs/flag_reload.md`). Each one has its paragraph at its sorted place in
 that file. `tests/fences.json` lists test files, not flags. The fence file of
 a slice goes there, at its sorted place. The call line
@@ -867,7 +973,8 @@ model, so they ship with no flag.
   Shaurrya's admin, on a live org. An agent never ticks it.
 - **Each flag on a live org.** `CONNECTED_SYSTEMS_ORGS` after the owner sees
   the preview. `MCP_MAIL_PRECEDENCE_ORGS` only by the owner.
-  `MCP_CONNECT_RETRY_ORGS` under the `enforcement-flip` grant.
+  `MCP_CALL_PACE_ORGS` and `MCP_CONNECT_RETRY_ORGS` under the
+  `enforcement-flip` grant.
   `MCP_SERVER_HEALTH_ORGS` under the `enforcement-flip` grant, after the
   owner sees the captures of the row.
 - **A live eval run** past USD 0.50 needs its own owner OK and cap. Wait for

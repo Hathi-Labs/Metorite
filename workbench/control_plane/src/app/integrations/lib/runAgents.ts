@@ -89,6 +89,12 @@ export function allowCommand(projectId: string | null): string {
   return `foreman allow "<folder>" --project ${id} --label "<short name>"`;
 }
 
+/** What a person must know beside `allowCommand`. The setup dialog and the task card show it. */
+export const FOLDER_NOTE =
+  "Put your own folder and a short name in place of the examples. If the machine does not know the command, use the full one that the installer printed. Add --commands at the end if agents may use commands there, such as tests.";
+/** Allows new agents again after `foreman watch --off`. Such a machine reports no folder. */
+export const WATCH_ON_COMMAND = "foreman watch --on";
+
 export const REMOVE_COMMAND = "foreman uninstall";
 /** The screen of the program, and its state on a server with no display. */
 export const OPEN_COMMAND = "foreman open";
@@ -255,23 +261,23 @@ function reasonOf({ status, code }: MintOutcome): string {
 
 /** The end of a message after a cleanup that failed. It names the row, and never says that nothing is left. */
 export function uncleanWords(name: string): string {
-  return `A part of the setup can still be there. Revoke “${name}” under My connected agents, or press Try again.`;
+  return `A part of the setup can still be there. Disconnect “${name}” under Connected computers, or press Try again.`;
 }
 
 /** The end of a message when a row can be of this press, or a good one of another window. */
 export function unsureWords(name: string): string {
-  return `A part of the setup can still be there. Check “${name}” under My connected agents. Revoke it if you did not set it up in another window, or close this dialog to keep it.`;
+  return `A part of the setup can still be there. Check “${name}” under Connected computers. Disconnect it if you did not set it up in another window, or close this dialog to keep it.`;
 }
 
 /** The words for a member who closed the dialog. No button of the form is there now. */
 export function closedWords(left: readonly Leftover[]): string {
   const names = [...new Set(left.map((l) => `“${l.name}”`))].join(" and ");
-  return `A part of the setup can still be there. Look for ${names} under My connected agents, and revoke it if you do not use it.`;
+  return `A part of the setup can still be there. Look for ${names} under Connected computers, and disconnect it if you do not use it.`;
 }
 
 /** The end of a message after a lost answer with no row in the list. */
 export function maybeWords(name: string): string {
-  return `If “${name}” shows under My connected agents later, revoke it.`;
+  return `If “${name}” shows under Connected computers later, disconnect it.`;
 }
 
 /** Revoke one row. "gone" is as good as "revoked". */

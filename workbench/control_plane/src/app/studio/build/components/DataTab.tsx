@@ -22,7 +22,7 @@ import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { Input } from "@/components/ui/Input";
 import SelectButton from "@/components/ui/SelectButton";
 import {
-  LIVE_FIELD_NOTE, SAFE_TYPES, TYPE_LABELS, addField, addObject, isLiveField, isLiveObject, linksTo, objectCut,
+  SAFE_TYPES, TYPE_LABELS, addField, addObject, isLiveField, isLiveObject, linksTo, objectCut, draftNote, liveFieldNote,
   publishEffect, removeField, rulesNaming, removeObject, renameObject, updateField, type LiveObject,
 } from "@/lib/studio/draftEdit";
 import type { FieldType } from "@/lib/studio/manifest";
@@ -41,6 +41,8 @@ export interface DataTabProps {
   onChange: (manifest: unknown) => void;
   /** The objects that the last publish made. A live item cannot go yet. */
   live: readonly LiveObject[];
+  /** STU-MCP S3h: a publish changes a live field in place. */
+  liveEdits?: boolean;
   /** The Code tab holds JSON that does not parse, so an edit here would drop it. */
   locked: boolean;
 }
@@ -73,7 +75,7 @@ function dropWords(m: unknown, ask: NonNullable<Ask>, object: string, live: read
   };
 }
 
-export default function DataTab({ manifest, object, onObject, onChange, live, locked }: DataTabProps) {
+export default function DataTab({ manifest, object, onObject, onChange, live, liveEdits = false, locked }: DataTabProps) {
   const [ask, setAsk] = useState<Ask>(null);
   const [adding, setAdding] = useState(false);
   const [newObject, setNewObject] = useState("");
@@ -167,7 +169,7 @@ export default function DataTab({ manifest, object, onObject, onChange, live, lo
                   <div className="flex items-center gap-2">
                     <CommitInput className="w-40" label={`Label of ${key}`} value={str(f.label)} placeholder={key}
                       disabled={locked} onCommit={(t) => onChange(updateField(manifest, name, key, { label: t }))} />
-                    {isLive ? <span title={LIVE_FIELD_NOTE}><Badge tone="neutral" size="xs">Live</Badge></span> : null}
+                    {isLive ? <span title={liveFieldNote(liveEdits)}><Badge tone="neutral" size="xs">Live</Badge></span> : null}
                   </div>
                   <span className="mt-0.5 block text-xs text-muted-foreground">{key}</span>
                 </div>
@@ -206,7 +208,7 @@ export default function DataTab({ manifest, object, onObject, onChange, live, lo
         }}>Add field</Button>
       </div>
       <p className="text-xs text-muted-foreground">
-        A change is a draft until you press Save. A Live field keeps its type, required flag, options and label at publish. Change one and publish is refused until you press Revert.
+        {draftNote(liveEdits)}
       </p>
 
       {rules.length > 0 ? (

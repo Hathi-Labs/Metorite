@@ -51,7 +51,7 @@ describe("the word Fracktal in user-visible code", () => {
     let m = await import("./brandText");
     expect(m.companyName()).toBe("Fracktal Works");
     expect(m.teamName()).toBe("Fracktal");
-    expect(m.emailPlaceholder()).toBe("person@fracktal.in");
+    expect(m.emailPlaceholder()).toBe("name@company.com");
     vi.resetModules();
     vi.stubEnv("NEXT_PUBLIC_BRAND", "aroh");
     m = await import("./brandText");

@@ -42,6 +42,7 @@ from ..sender_auth import first_header
 from .app_credentials import OAuthApp, token_fields
 from .base import (
     SAVE_CHUNK,
+    SEND_MIN_S,
     Attachment,
     BaseEmailProvider,
     EmailAddress,
@@ -51,10 +52,12 @@ from .base import (
     InlineImage,
     InlineRead,
     MailInvite,
+    ProviderDidNotAnswer,
     ProviderMailTooLarge,
     ProviderRateLimited,
     ProviderSignInThrottled,
     ProviderSignInUnchecked,
+    ProviderTooSlow,
     RefreshingBearer,
     SyncResult,
     base64_field,
@@ -62,6 +65,7 @@ from .base import (
     find_unsubscribe_link_in_html,
     guard_client,
     inline_document,
+    mail_work,
     normalize_content_id,
     probe_answer,
     received_key,
@@ -753,6 +757,16 @@ def _transient(exc: BaseException) -> bool:
     return isinstance(status, int) and status >= 500
 
 
+def _http_but_not_gone(exc: BaseException) -> bool:
+    """True for a failed request, except a 404 of the message: it is gone. A
+    404 of the token endpoint is a failed sign-in. A parse error is no failed
+    request."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return (exc.response.status_code != 404
+                or "/messages/" not in exc.request.url.path)
+    return isinstance(exc, httpx.HTTPError)
+
+
 def _page_end(records: list[dict[str, Any]], position: str) -> str:
     """The position at the end of one finished page (WS-17 EM-G4b-f1,
     D-G4b-f1-4).
@@ -1239,6 +1253,16 @@ def _build_gmail_mail(
     return msg.as_bytes()
 
 
+async def _build_gmail_mail_off_loop(**kw: Any) -> bytes:
+    """:func:`_build_gmail_mail`, in a thread when the mail has files.
+
+    A mail with 18 MB of files takes about a second to build, and the event
+    loop serves every member (task 7265)."""
+    if kw.get("attachments"):
+        return await mail_work(_build_gmail_mail, **kw)
+    return _build_gmail_mail(**kw)
+
+
 def _gmail_raw(mail: bytes) -> str:
     """The ``raw`` value of a write on the plain URI: the mail of
     :func:`_build_gmail_mail` in base64url (EM-G3c item 1)."""
@@ -1299,6 +1323,14 @@ GMAIL_MAIL_MAX_BYTES = 36_700_160
 #: ``raw`` (item 2). Google documents no limit for the plain request, so a
 #: larger mail goes to the upload URI.
 GMAIL_PLAIN_MAX_BYTES = 1_048_576
+#: The seconds that one Gmail call waits for bytes when a mail with files moves
+#: (task 7265). Google can take longer than the 30 s of the client to answer a
+#: mail of 25 MB. It stays under the 120 s of the Next proxy
+#: (``FILE_SEND_POST_PATHS`` and ``putTimeoutMs`` in ``postTimeout.ts``).
+GMAIL_FILES_TIMEOUT_S = 90.0
+#: The send of a draft moves no file from here. With ``SIGN_MAX_S`` of the
+#: draft send route, it stays under the 120 s of the Next proxy (task 7265).
+GMAIL_DRAFT_SEND_TIMEOUT_S = 40.0
 
 #: The most bytes of one body part that ``get_message`` fetches by
 #: ``attachmentId`` (WS-17 EM-G2-f1, §12.3.12.3). It is two times the larger
@@ -1804,7 +1836,7 @@ class GmailProvider(BaseEmailProvider):
         The rate-limit helper sends this POST once only (EM-G4a), on the
         plain URI and on the upload URI (EM-G3c item 8).
         """
-        mail = _build_gmail_mail(
+        mail = await _build_gmail_mail_off_loop(
             to=to, subject=subject, body_text=body_text, body_html=body_html,
             cc=cc, bcc=bcc, attachments=attachments,
             reply_headers=await self._reply_headers(
@@ -1843,7 +1875,7 @@ class GmailProvider(BaseEmailProvider):
         ``exact_to`` changes nothing here. The builder puts ``to`` into the
         mail, so the To of a Gmail draft is always ``to`` (EM-T10 item 6).
         """
-        mail = _build_gmail_mail(
+        mail = await _build_gmail_mail_off_loop(
             to=to, subject=subject, body_text=body_text, body_html=body_html,
             cc=cc, bcc=bcc, attachments=attachments,
             reply_headers=await self._reply_headers(
@@ -1894,7 +1926,7 @@ class GmailProvider(BaseEmailProvider):
         gmail_draft_id = await self._draft_id_for(draft_id)
         kept_files, inline = await self._draft_files(draft_id)
         files = [*kept_files, *(attachments or [])]
-        mail = _build_gmail_mail(
+        mail = await _build_gmail_mail_off_loop(
             to=to, subject=subject, body_text=body_text, body_html=body_html,
             cc=cc, bcc=bcc, attachments=files or None,
             reply_headers=await self._reply_headers(None, thread_id),
@@ -1913,8 +1945,12 @@ class GmailProvider(BaseEmailProvider):
         """
         gmail_draft_id = await self._draft_id_for(draft_id)
         client = await self._get_client()
+        # The draft can hold 18 MB of files, so the answer can take a while.
         resp = await client.post(
-            "/users/me/drafts/send", json={"id": gmail_draft_id})
+            "/users/me/drafts/send", json={"id": gmail_draft_id},
+            timeout=GMAIL_DRAFT_SEND_TIMEOUT_S)
+        if resp.status_code == 413:
+            raise GmailMailTooLarge(0, None)
         resp.raise_for_status()
         self._draft_ids.pop(draft_id, None)
         return (resp.json() or {}).get("id")
@@ -2002,12 +2038,23 @@ class GmailProvider(BaseEmailProvider):
         client = await self._get_client()
         write = client.post if method == "POST" else client.put
         if has_files or size > GMAIL_PLAIN_MAX_BYTES:
+            wait = (GMAIL_FILES_TIMEOUT_S if draft
+                    else self.send_time_left(GMAIL_FILES_TIMEOUT_S))
+            if wait < SEND_MIN_S:
+                raise ProviderTooSlow
             body, content_type = _upload_body(
                 {"message": meta} if draft else meta, mail)
-            resp = await write(
-                f"{GMAIL_UPLOAD_BASE}/users/me{path}",
-                params={"uploadType": "multipart"}, content=body,
-                headers={"Content-Type": content_type})
+            try:
+                # ``wait`` is a limit for each step in httpx. A send has it in all.
+                async with asyncio.timeout(None if draft else wait):
+                    resp = await write(
+                        f"{GMAIL_UPLOAD_BASE}/users/me{path}",
+                        params={"uploadType": "multipart"}, content=body,
+                        headers={"Content-Type": content_type},
+                        timeout=wait)
+            except TimeoutError:
+                # Google can have the whole mail, so this never says "not sent".
+                raise ProviderDidNotAnswer("Gmail", "send") from None
         else:
             message = {"raw": _gmail_raw(mail), **meta}
             resp = await write(f"/users/me{path}",
@@ -2045,8 +2092,18 @@ class GmailProvider(BaseEmailProvider):
         """
         client = await self._get_client()
         resp = await client.get(f"/users/me/messages/{message_id}",
-                                params={"format": "raw"})
+                                params={"format": "raw"},
+                                timeout=GMAIL_FILES_TIMEOUT_S)
         resp.raise_for_status()
+        # A thread, because a draft of 25 MB takes about a second to parse
+        # and the event loop serves every member (task 7265).
+        return await mail_work(self._files_of_raw, resp)
+
+    @staticmethod
+    def _files_of_raw(
+        resp: httpx.Response,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """The two lists of :meth:`_draft_files`, from the raw answer."""
         raw = str((resp.json() or {}).get("raw") or "")
         if not raw:
             return [], []
@@ -2708,6 +2765,8 @@ class GmailProvider(BaseEmailProvider):
     #: member act reconciles the deletions from it (WS-17 EM-G5b item 7).
     #: ``message_gone`` confirms each candidate by its id before a trash.
     import_full_snapshot = True
+    #: One list of all mail, spam and trash too (WS-17 EM-T6h).
+    import_reads_all = True
     #: Gmail gives a draft a new message id at each update (O-GM-2), so the
     #: reconcile leaves out each row in drafts (EM-G5b item 9, C3). The
     #: history removes an old draft row (EM-G4b E-B2).
@@ -3453,14 +3512,18 @@ class GmailProvider(BaseEmailProvider):
         failure leaves its record (EM-G4a item 10). A failure that a later
         cycle can fix, a 5xx or a transport error, then raises too, so the
         import fails and the resume reads the message again. A failure that
-        stays, such as a 404 or a parse error, gives None."""
+        stays, such as a 404 or a parse error, gives None. After a Hard resync
+        (``import_waits_for_all``), each HTTP failure except a 404 raises. A
+        sign-in that ends part way through a page answers 401 or 400, and the
+        mail of that page would not come back."""
         async with gate:
             try:
                 return await self.get_message(message_id)
             except Exception as exc:
                 _raise_rate_limit(exc)
                 self._record_fetch_failure(message_id, exc)
-                if _transient(exc):
+                if _transient(exc) or (
+                        self.import_waits_for_all and _http_but_not_gone(exc)):
                     raise
                 return None
 

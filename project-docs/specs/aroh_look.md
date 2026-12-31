@@ -1,8 +1,10 @@
 # The Aroh look — the design bible for the Aroh app
 
-**Status: ACTIVE, 2026-12-11.** Ishaan set it in chat on 2026-12-11, and he
+**Status: ACTIVE, 2026-12-11. Decision 25 (lines) added 2026-12-29.** Ishaan set it in chat on 2026-12-11, and he
 answered 16 design questions the same day (§2). Board: **AROH-10**, Metorite
 task **6045**, under AROH-9 (task 5938).
+Since 2026-12-29 (task 7137), the My Day layout can draw on Metorite too,
+behind `NEXT_PUBLIC_MY_DAY_REFRESH` (default off, §8.2.1).
 
 **Every lane that designs or restyles an Aroh screen reads this file first.**
 A screen that breaks a rule here is a defect. The reference pictures are the
@@ -183,13 +185,17 @@ and never a glow. Use dark neutral surfaces with restrained emerald.
     (the rows of My Day and of the mail list) and `--frame-line` (a title bar,
     a rail) are clear.
   - `--input` is the edge of a field, a checkbox and a tick. It keeps 3:1. A
-    choice button that is not chosen has a soft fill and its words, with no
-    edge. The chosen one has the accent edge.
+    small button or link that had a plain line, and a choice that is not
+    chosen, has a soft fill and its words, with no edge. The chosen one has the
+    accent edge.
+  - A card or a box inside a card has a soft fill (`--inner-card`), with no
+    line and no shadow.
   - A menu, the Ask bar and a sidebar that peeks float, so each keeps a hair
     of an edge.
 - **One ground:** the sidebar, the title bar, the rails and the page have no
   panel. Text on the bare ground is for heads, tabs and filters. The content
-  of a page sits on a card.
+  of a page sits on a card: `SectionCard` for a settings section, and the class
+  `page-card` for a list or a table.
 - **Shadows:** a card stands out by its tone and a soft shadow. Light mode uses
   `0 1px 3px rgb(23 33 28 / .06), 0 12px 30px -12px rgb(23 33 28 / .18)`. Dark
   mode uses a lighter surface step and a faint light on the top edge.
@@ -322,6 +328,32 @@ Top to bottom:
 
 Home holds **no Admin section** (decision 4). The sidebar is for navigation,
 and Home is for discovery. A card on Home describes. A sidebar row only names.
+
+#### 8.2.1 The My Day layout on Metorite (task 7137, 2026-12-29)
+
+AROH-8 stage 8b (task 4947) gave My Day a head band, three tiles, one Overdue
+group and calm empty states. A second build flag now gives that layout to
+Metorite.
+
+- **The flag** is `NEXT_PUBLIC_MY_DAY_REFRESH`. The default is off. The value
+  must be exactly 1.
+- **It turns on only My Day.** The shell, chat, onboarding and the theme
+  default do not change. `MY_DAY_REFRESH` in `designRefresh.ts` holds the rule.
+  `NEXT_PUBLIC_DESIGN_REFRESH=1` also turns it on, so Aroh keeps its layout. Only
+  the two narrow rules below change Aroh.
+- **The colours are the Metorite tokens.** `globals.css` gives the page root
+  the palette when `<html>` has no `data-refresh`.
+- **The picture.** Light mode draws the Metorite onboarding picture. Dark mode
+  draws the plain card, because the pale sky is a white block there.
+- **The setup card** of task 7116 draws in this layout on both brands.
+- **A narrow feed**, on both brands. The window is 640px or more, and a feed
+  group is under 40rem. The acts of a row go under the title and always show.
+  The title takes two lines, and the time joins the source line.
+- **A narrow head**, on both brands. The head is under 38rem. The three tiles
+  stay in one row, in the phone form. The picture is a strip above the text.
+- **The page area decides**, not the window. CSS container queries measure it,
+  because the dock and the sidebar change it. Fence: `myDayNarrow.test.ts`.
+- Fences: `designRefresh.test.ts` and `myDayRefresh.test.tsx`.
 
 ### 8.3 Onboarding (decision 11, replaced 2026-12-12)
 

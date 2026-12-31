@@ -64,6 +64,9 @@ const ERRORS: Readonly<Record<string, string>> = {
   zip_encrypted: "This file has a password, so we cannot open it. Export the chat again.",
   zip_no_chat: "There is no chat in this file. Export the group from WhatsApp again.",
   zip_many_chats: "This file holds more than one chat. Add one group at a time.",
+  // The page opens the zip itself (FILES-6b, §7.15.9).
+  zip_format: "We cannot open this kind of zip. Export the chat again, and choose Without media.",
+  zip_gone: "We cannot read this file any more. Choose it again.",
   // 400, 411
   bad_form: "The file did not arrive. Try again.",
   // 500, 502, 503, 504
@@ -202,11 +205,17 @@ export function whatIsKept(
   return `${messageCount(chat.message_count)}, ${dateRange(chat.first_at, chat.last_at, now)}.`;
 }
 
-/** The notice for the group (`team_chats.md` §8). */
-export function groupNotice(people: readonly Person[], admin: Person): string {
+/**
+ * The notice for the group (`team_chats.md` §8). `filesOn` says that Metorite
+ * keeps the photos and the files too, so the notice says it. The chat tool
+ * `link_whatsapp_group` holds a copy, and a test keeps the two equal.
+ */
+export function groupNotice(people: readonly Person[], admin: Person, filesOn: boolean): string {
   return (
     "Our AI, Mira, reads this group for the company. " +
-    `These people can look it up: ${joinNames(people.map(nameOf))}. ` +
+    (filesOn
+      ? `We keep the messages, the photos and the files. These people can look them up: ${joinNames(people.map(nameOf))}. `
+      : `These people can look it up: ${joinNames(people.map(nameOf))}. `) +
     `Ask ${nameOf(admin)} if you have a question.`
   );
 }
@@ -243,16 +252,34 @@ export function isShorter(next: Keep, now: Keep): boolean {
 }
 
 /**
+ * An erase takes no copy that a reader saved to a chat with Mira (D275 point 3).
+ * Each erase confirm says it, because the page cannot know if a copy exists. The
+ * remove of the messages of one person (TC-L3) needs it too when it gets a button.
+ */
+export const COPIES_STAY = "Copies of files that a person saved stay with that person.";
+
+/** What a Disconnect does to the files of each group (§7.15.4, D275 point 2). */
+export const FILES_GO =
+  "The photos and files that the number brought in are deleted. The ones from an exported file stay.";
+
+/**
+ * What an unlink does to the files. It names the group, because the files of the
+ * other groups stay. The card of `unlink_whatsapp_group` holds a copy of it.
+ */
+export const GROUP_FILES_GO =
+  "The photos and files that the number brought to the group are deleted. The ones from an exported file stay.";
+
+/**
  * What a new time erases: "This erases the messages before 11 Nov. It cannot
- * be undone." Null when no message is that old, so there is nothing to ask.
- * The server gives no count of them, so the day says it.
+ * be undone." and `COPIES_STAY`. Null when no message is that old, so there is
+ * nothing to ask. The server gives no count of them, so the day says it.
  */
 export function erasesWords(keep: Keep, firstAt: string | null | undefined, now: Date = new Date()): string | null {
   const days = keepDays(keep);
   if (days === null || !firstAt) return null;
   const before = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
   if (new Date(firstAt) >= before) return null;
-  return `This erases the messages before ${shortDate(before.toISOString(), now)}. It cannot be undone.`;
+  return `This erases the messages before ${shortDate(before.toISOString(), now)}. It cannot be undone. ${COPIES_STAY}`;
 }
 
 // ── The time zone of the phone ──────────────────────────────────────────────
@@ -330,10 +357,10 @@ export const NOTHING_HAPPENED = "Nothing to show from the last 30 days.";
 
 // ── Remove ──────────────────────────────────────────────────────────────────
 
-/** What a remove does: "This erases 4,213 messages. It cannot be undone." */
+/** What a remove does: "This erases 4,213 messages. It cannot be undone." and `COPIES_STAY`. */
 export function removeWords(count: number): string {
   if (count === 0) return "This removes the group. It cannot be undone.";
-  return `This erases ${messageCount(count)}. It cannot be undone.`;
+  return `This erases ${messageCount(count)}. It cannot be undone. ${COPIES_STAY}`;
 }
 
 /** The cost of What happened. The dialog says it before a person adds a group (TC-L5, task 6165). */

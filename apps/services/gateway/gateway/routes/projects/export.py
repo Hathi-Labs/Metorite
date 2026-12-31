@@ -100,6 +100,7 @@ from gateway.routes.projects.core import (
     task_rows,
     task_visibility_clause,
     triage_exclusion_clause,
+    type_label,
 )
 from gateway.routes.projects.custom_fields import load_definitions
 from gateway.routes.projects.filters import (
@@ -112,7 +113,8 @@ from gateway.routes.projects.filters import (
     normalise_view_config,
     split_csv,
 )
-from gateway.routes.projects.mine import check_scope, mine_scope
+from gateway.routes.projects.flags import plan_view_allowed
+from gateway.routes.projects.mine import check_scope, keeps_finished, mine_scope
 from gateway.routes.tasks.priority import task_level_label
 from sqlalchemy import text
 
@@ -284,9 +286,10 @@ SELECT id, name FROM pm_task_statuses WHERE id = ANY(CAST(:ids AS uuid[]))
 
 #: WS-27bh. The same shape as the statuses read above, and for the same reason:
 #: the row carries `type_id`, and a spreadsheet cell holding a uuid is not a
-#: fact anybody can use.
+#: fact anybody can use. A person reads the file, so the cell holds the word of
+#: ``core.type_label`` (EM-6), and that needs ``is_system``.
 _TYPE_NAMES_SQL = """
-SELECT id, name FROM pm_task_types WHERE id = ANY(CAST(:ids AS uuid[]))
+SELECT id, name, is_system FROM pm_task_types WHERE id = ANY(CAST(:ids AS uuid[]))
 """
 
 
@@ -324,6 +327,7 @@ async def export_tasks_csv(
     watching: bool = False,
     # D-PM-38. A view with subtasks hidden exports what it shows.
     top_level: bool = False,
+    milestone_children: bool = False,
     # MCP-G19a. Parity with the list: an export of an audit set holds the
     # same rows the audit read counted.
     has_parent: bool | None = None,
@@ -375,7 +379,10 @@ async def export_tasks_csv(
         definitions: list[dict[str, Any]] = []
         if check_scope(scope):
             # ANDed beside the visibility clause: "mine" narrows, never widens.
-            mine_sql, mine_params = await mine_scope(db, vis)
+            mine_sql, mine_params = await mine_scope(db, vis, finished=keeps_finished(
+                project_id=project_id, include_archived=include_archived,
+                archived_only=archived_only,
+            ))
             clauses.append(mine_sql)
             params.update(mine_params)
 
@@ -415,6 +422,8 @@ async def export_tasks_csv(
             archived_only=archived_only,
             watching=watching, viewer=actor(user) if watching else None,
             top_level=top_level,
+            milestone_children=(
+                milestone_children and plan_view_allowed(vis.organization_id)),
             has_parent=has_parent, is_epic=is_epic, assigned=assigned,
             updated_before=updated_before, updated_after=updated_after,
             created_after=created_after, title_prefix=title_prefix,
@@ -477,7 +486,7 @@ async def export_tasks_csv(
             })
             if type_ids:
                 types = {
-                    str(r.id): r.name for r in (await db.execute(
+                    str(r.id): type_label(r, vis.organization_id) for r in (await db.execute(
                         text(_TYPE_NAMES_SQL), {"ids": type_ids},
                     )).fetchall()
                 }

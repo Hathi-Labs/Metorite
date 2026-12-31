@@ -40,6 +40,8 @@ import SelectButton, { OFF_DEFAULT } from "@/components/ui/SelectButton";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { useEffect, useRef, useState } from "react";
 
+import { milestoneWord } from "@/lib/memberWords";
+import { useMilestoneFlag } from "@/lib/useMilestoneFlag";
 import { HOLD_FILTERS, type HoldFocus } from "../lib/agentRuns";
 import type { FieldRow, TagRow, ViewRow } from "../lib/api";
 import {
@@ -48,6 +50,7 @@ import {
   EMPTY_FILTERS,
   type Filters,
   GROUP_OPTIONS,
+  drawnAxis,
   type GroupBy,
   type SubtaskMode,
   UNSET,
@@ -73,7 +76,8 @@ import {
   subtaskModesFor,
 } from "../lib/subtaskView";
 import { byUsage, chipClass } from "../lib/tags";
-import { CATEGORY_LABEL, EDITABLE_CATEGORIES } from "@/lib/statusCategory";
+import { FINISHED_WORDS } from "@/app/tasks/lib/viewTitles";
+import { CATEGORY_LABEL, EDITABLE_CATEGORIES, NOT_FINISHED } from "@/lib/statusCategory";
 
 /**
  * The stage filter's options. The labels come from `lib/statusCategory.ts`,
@@ -85,6 +89,8 @@ import { CATEGORY_LABEL, EDITABLE_CATEGORIES } from "@/lib/statusCategory";
  */
 export const CATEGORIES: Array<[string, string]> = [
   ["", "Any stage"],
+  // §9.8.5: "See them" of a finished project opens its board on this.
+  [NOT_FINISHED, FINISHED_WORDS.notFinished],
   ...EDITABLE_CATEGORIES.map((c): [string, string] => [c, CATEGORY_LABEL[c]]),
 ];
 
@@ -108,6 +114,7 @@ export const GROUP_OPTION_LABELS: Record<GroupBy, string> = {
   importance: "Group by priority",
   tag: "Group by tag",
   agent: "Group by agent state",
+  milestone: "Group by milestone",
   none: "No grouping",
 };
 
@@ -119,6 +126,7 @@ export const LANE_OPTION_LABELS: Record<GroupBy, string> = {
   importance: "Lanes by priority",
   tag: "Lanes by tag",
   agent: "Lanes by agent state",
+  milestone: "Lanes by milestone",
   none: "No lanes",
 };
 
@@ -172,6 +180,8 @@ export interface Props {
   spansProjects: boolean;
   groupBy: GroupBy;
   onGroupBy: (next: GroupBy) => void;
+  /** WS-39 EM-7: offer the milestone axis (`PROJECTS_PLAN_VIEW_ORGS`). */
+  milestonesOn?: boolean;
   /**
    * WS-27y — the board's second axis and the lane state that travels with a
    * view. The whole object, not just the axis: WS-27ab's divergence check
@@ -276,6 +286,7 @@ export function FilterBar({
   spansProjects,
   groupBy,
   onGroupBy,
+  milestonesOn = false,
   lanes,
   onSubGroupBy,
   subtasks,
@@ -308,7 +319,12 @@ export function FilterBar({
   fromIssues = false,
   onFromIssues,
 }: Props) {
+  const word = milestoneWord(useMilestoneFlag());
   const subGroupBy = lanes.subGroupBy;
+  // WS-39 EM-7: with the flag off a stored milestone axis draws as the default.
+  // The stored value stays, so a saved view does not read as changed.
+  const shownAxis = drawnAxis(groupBy, milestonesOn);
+  const shownSub = drawnAxis(subGroupBy, milestonesOn, "none");
 
   /**
    * The axes worth offering here.
@@ -324,7 +340,9 @@ export function FilterBar({
     (option !== "project" || spansProjects || current === "project") &&
     // WS-55 EA-13e: the agent axis is offered while the agent routes are on,
     // or when it is already the current value (a saved view is honoured).
-    (option !== "agent" || Boolean(onWaitingOnMe) || current === "agent");
+    (option !== "agent" || Boolean(onWaitingOnMe) || current === "agent") &&
+    // WS-39 EM-7: only where the plan view is on. My tasks passes nothing.
+    (option !== "milestone" || milestonesOn);
   // The search box is held locally and pushed up on a delay. Refetching on
   // every keystroke turns a five-letter word into five round trips, and the
   // board flickering through four wrong answers reads as a broken filter.
@@ -510,12 +528,12 @@ export function FilterBar({
         />
         {onEpic && epics.length ? (
           <SelectButton
-            label="Epic"
+            label={word.Noun}
             widthClass="w-40"
             className={epic ? OFF_DEFAULT : AT_DEFAULT}
             value={epic}
             onChange={onEpic}
-            options={[{ value: "", label: "Any epic" }, ...epics]}
+            options={[{ value: "", label: `Any ${word.noun}` }, ...epics]}
           />
         ) : null}
         <Button
@@ -650,12 +668,12 @@ export function FilterBar({
           <SelectButton
             label="Group by"
             widthClass="w-[11rem]"
-            className={groupBy === DEFAULT_GROUP_BY ? AT_DEFAULT : OFF_DEFAULT}
-            value={groupBy}
+            className={shownAxis === DEFAULT_GROUP_BY ? AT_DEFAULT : OFF_DEFAULT}
+            value={shownAxis}
             defaultValue={DEFAULT_GROUP_BY}
             onChange={(next) => onGroupBy(next as GroupBy)}
             options={GROUP_OPTIONS.filter((option) =>
-              axisOffered(option, groupBy)
+              axisOffered(option, shownAxis)
             ).map((option) => ({
               value: option,
               label: GROUP_OPTION_LABELS[option],
@@ -671,17 +689,17 @@ export function FilterBar({
             label="Sub-group by (swimlanes)"
             widthClass="w-[11rem]"
             className={
-              (subGroupBy === groupBy ? "none" : subGroupBy) === "none"
+              (shownSub === shownAxis ? "none" : shownSub) === "none"
                 ? AT_DEFAULT
                 : OFF_DEFAULT
             }
-            value={subGroupBy === groupBy ? "none" : subGroupBy}
+            value={shownSub === shownAxis ? "none" : shownSub}
             defaultValue="none"
             onChange={(next) => onSubGroupBy(next as GroupBy)}
             options={GROUP_OPTIONS.filter(
               (option) =>
-                (option === "none" || option !== groupBy) &&
-                axisOffered(option, subGroupBy)
+                (option === "none" || option !== shownAxis) &&
+                axisOffered(option, shownSub)
             ).map((option) => ({
               value: option,
               label: LANE_OPTION_LABELS[option],

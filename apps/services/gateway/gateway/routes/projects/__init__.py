@@ -85,9 +85,11 @@ from gateway.routes.projects import notifications as _notifications  # noqa: F40
 from gateway.routes.projects import package_fields as _package_fields  # noqa: F401
 from gateway.routes.projects import personal as _personal  # noqa: F401
 from gateway.routes.projects import plan_analysis as _plan_analysis  # noqa: F401
+from gateway.routes.projects import plan_apply as _plan_apply  # noqa: F401
 from gateway.routes.projects import plan_order as _plan_order  # noqa: F401
 from gateway.routes.projects import plan_preview as _plan_preview  # noqa: F401
 from gateway.routes.projects import planning as _planning  # noqa: F401
+from gateway.routes.projects import project_history as _project_history  # noqa: F401
 from gateway.routes.projects import recurrence as _recurrence  # noqa: F401
 from gateway.routes.projects import refs as _refs  # noqa: F401
 from gateway.routes.projects import reminders as _reminders  # noqa: F401

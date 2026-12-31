@@ -4,10 +4,10 @@ Spec: ``project-docs/specs/ai_studio.md`` section 19.10, rules 16 and 17.
 
 The numbers are PROPOSED. They stay proposals until L6 measures them.
 This module holds data only. Only the source size has an enforcement point
-today: ``MAX_DOC_BYTES`` in ``studio_manifest.py`` and ``MAX_MANIFEST_BYTES``
-in ``studio_paths.py`` (PUB-2a). The gateway ``packages_store.py`` imports
-that cap and refuses a larger manifest. ``check_source_size`` has no live
-caller yet. The other limits wait on L1, L7, SBX-9 and B5.
+today: ``MAX_FILES_BYTES`` in ``studio_paths.py``, which equals ``source_bytes``
+(STU-CAP-1). The manifest has its own cap, ``MAX_MANIFEST_BYTES`` of the same
+module and ``MAX_DOC_BYTES`` in ``studio_manifest.py``. The draft check
+of the gateway calls ``check_source_size``. The other limits wait on L1, L7, SBX-9 and B5.
 
 Two kinds hold limits. ``browser`` is a screen. ``server`` is server code.
 A key that a kind does not list has no limit of its own for that kind.
@@ -21,6 +21,7 @@ The TypeScript twins are ``codeErrors.ts`` and ``limits.ts`` in
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from types import MappingProxyType
 
 from acb_common.studio_contract import CONTRACT_UNSUPPORTED
@@ -35,8 +36,8 @@ LIMITS = MappingProxyType(
     {
         "browser": MappingProxyType(
             {
-                "source_bytes": 256 * KIB,
-                "source_files": 100,
+                "source_bytes": 5 * MIB,
+                "source_files": 2000,
                 "compile_seconds": 10,
                 "input_bytes": 1 * MIB,
                 "output_bytes": 4 * MIB,
@@ -58,8 +59,8 @@ LIMITS = MappingProxyType(
         ),
         "server": MappingProxyType(
             {
-                "source_bytes": 256 * KIB,
-                "source_files": 100,
+                "source_bytes": 5 * MIB,
+                "source_files": 2000,
                 "build_seconds": 180,
                 "memory_bytes": 256 * MIB,
                 "call_seconds": 30,
@@ -117,10 +118,43 @@ ERROR_CODES = MappingProxyType(
 def check_source_size(total_bytes: int, file_count: int, kind: str = "server") -> str | None:
     """Return ``limit_exceeded`` when the source passes a proposed limit, else None.
 
-    Pure. No live caller yet: the manifest caps enforce the byte limit today.
+    Pure. ``packages_store.check_draft_files`` calls it.
     Raises ``KeyError`` for a kind that ``LIMITS`` does not hold.
     """
     limits = LIMITS[kind]
     if total_bytes > limits["source_bytes"] or file_count > limits["source_files"]:
         return LIMIT_EXCEEDED
     return None
+
+
+#: STU-CAP-4 (task 7368). Which files each size limit counts. The outside kit
+#: prints the same rule (``outsideKit/codeSize.ts``).
+CODE_FILES_COUNT = (
+    "The count takes each .ts and .tsx file, also the test files of a page, with each file"
+    " under logic/, AGENTS.md and listing.json."
+)
+MANIFEST_FILES_COUNT = (
+    "The count takes app.json and the files under data/, workflows/ and skill/, with each"
+    " pages/<name>.page.json."
+)
+#: The two parts of an app that have a size limit of their own.
+LIMIT_CODE = "code"
+LIMIT_MANIFEST = "manifest"
+
+
+def source_limit_text(part: str, size: int, max_bytes: int, files: int, max_files: int,
+                      largest: Sequence[tuple[str, int]] = ()) -> str:
+    """What a refusal over a size limit says (STU-CAP-4): the counted size, the
+    limit, which files count and the largest ones. The gateway writes it in a
+    problem. The MCP edge builds it again from the numbers, so no text of the
+    gateway reaches an agent. *largest* holds folder paths with their bytes."""
+    if part == LIMIT_MANIFEST:
+        text = (f"The manifest holds {size:,} bytes as JSON text, and the limit is"
+                f" {max_bytes:,} bytes. {MANIFEST_FILES_COUNT}")
+    else:
+        text = (f"The app holds {files:,} code files with {size:,} bytes as JSON text. The limit"
+                f" is {max_files:,} files and {max_bytes:,} bytes. {CODE_FILES_COUNT}")
+    if largest:
+        named = ", ".join(f"{path} ({count:,})" for path, count in largest)
+        text += f" The largest files, in bytes: {named}."
+    return text

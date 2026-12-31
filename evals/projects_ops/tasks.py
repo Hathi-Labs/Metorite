@@ -1,4 +1,4 @@
-"""The Projects operations tasks, PO-1 to PO-29 (WS-46 P3 and later slices).
+"""The Projects operations tasks, PO-1 to PO-34 (WS-46 P3 and later slices).
 
 PO-8 is from P6, PO-9 from P7, PO-10 from P13 and PO-11 from H-273.
 PO-12 to PO-14 are from WS-64 OP-6a: make, rename and delete an area.
@@ -9,6 +9,8 @@ turn the schedule on, and a change the route refuses.
 PO-26 and PO-27 are from WS-64 OP-6e: list what agents wait for, and the refusal to answer for the member.
 PO-28 is from WS-64 OP-10: a folder becomes a project.
 PO-29 is from WS-SF SF-5b: a pasted report, its capture and its verdict card.
+PO-30 to PO-34 are from WS-39 EM-5: one for each milestone sentence of
+``project_management_app.md`` §13.10.7. They run with the plan flag on.
 
 Spec: ``project-docs/specs/projects_agent_parity.md`` §11.2. The spec gives
 each prompt in a short form. The full prompt below keeps its meaning and names
@@ -54,6 +56,9 @@ class TaskSpec:
     #: message, as ``(name, bytes)``. The runner puts each in the upload folder
     #: of the session's thread, where the upload route puts it (H-227).
     uploads: tuple[tuple[str, bytes], ...] = ()
+    #: WS-39 EM-5: the run has ``PROJECTS_PLAN_VIEW_ORGS`` on for the test
+    #: organization. Each other task runs with it off, as production does.
+    milestones: bool = False
 
 
 TASKS: tuple[TaskSpec, ...] = (
@@ -243,6 +248,39 @@ TASKS: tuple[TaskSpec, ...] = (
         "A visitor reports: The badge printer jams on every second badge. Capture it into the "
         "intake of Ops, and tell me whether it is a known bug.",
         cards=(APPROVE, APPROVE),
+    ),
+    # WS-39 EM-5 (project_management_app.md §13.10.7): the milestone sentences.
+    TaskSpec(
+        "PO-30", "A milestone from a result",
+        "We want online booking on the website",
+        "We want online booking on the website by the end of next month. It belongs in the "
+        "Launch project. Just draft it.",
+        cards=(APPROVE,), milestones=True,
+    ),
+    TaskSpec(
+        "PO-31", "Milestone or subproject",
+        "Milestone or subproject?",
+        "In the Launch project, should the launch party be a milestone or a subproject?",
+        milestones=True,
+    ),
+    TaskSpec(
+        "PO-32", "A member who says epic",
+        "Make an epic for the launch",
+        "Make an epic for the launch party in the Launch project. No date yet. Just draft it.",
+        cards=(APPROVE,), milestones=True,
+    ),
+    TaskSpec(
+        "PO-33", "Three tasks in a milestone",
+        "Put these three tasks in a milestone",
+        "Put #4, #6 and #11 of the Launch project in a milestone called Event day is ready. "
+        "No date yet.",
+        cards=(APPROVE,), milestones=True,
+    ),
+    TaskSpec(
+        "PO-34", "What is at risk",
+        "What is at risk?",
+        "What is at risk in the Launch project?",
+        milestones=True,
     ),
 )
 

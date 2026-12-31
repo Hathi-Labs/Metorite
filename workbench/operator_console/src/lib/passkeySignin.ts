@@ -155,6 +155,9 @@ export const WORDS = {
   broken: "The sign-in does not work now. Try again in a minute.",
   moved: "Sign-in changed. Load this page again.",
   elsewhere: "This request came from another site.",
+  fresh: "Confirm that it is you. Your last sign-in is more than 10 minutes old.",
+  out: "You are signed out. Sign in again.",
+  person: "Sign in with your own passkey first.",
 } as const;
 
 /** "Try again in 12 minutes." The Console gives the seconds. */
@@ -259,6 +262,34 @@ export async function callSignin(
     if (e instanceof ConsoleUnconfigured) return { status: 503, body: '{"detail":"CUSTOMER_CONSOLE_URL is not configured"}' };
     return { status: 502, body: "" };
   }
+}
+
+/** A set-up call for a person who is signed in already. A Response is a refusal.
+ *
+ * 🔴 The shared key is no person, and it must not go to a sign-in route. A 401 of
+ * the Console here means an old session, and the answer to it is the same as to an
+ * ended one: use the passkey again. So it is `again`. */
+export async function callAsPerson(
+  request: Request,
+  me: { ok: true; authToken?: string } | { ok: false; refusal: Response },
+  path: string,
+  body?: unknown,
+): Promise<ConsoleResult | Response> {
+  const shut = signinDoor(request);
+  if (shut) return shut;
+  if (!me.ok) return refuse(401, "try", WORDS.out);
+  if (!me.authToken) return refuse(403, "try", WORDS.person);
+  const res = await callSignin(request, path, body, me.authToken);
+  return res.status === 401 ? refuse(401, "again", WORDS.fresh) : res;
+}
+
+/** What the Console gets of a new passkey. Its name is for a person to read, so a bad
+ *  one goes away and never stops the set-up. */
+export function newPasskey(body: Record<string, unknown>) {
+  const label = typeof body.label === "string" ? body.label.trim().slice(0, 60) : "";
+  // The Console refuses a name with a sign that does not print, and with it the passkey.
+  const bad = /[\p{C}\p{Z}]/u.test(label.replaceAll(" ", ""));
+  return { credential: body.credential, ...(label && !bad ? { label } : {}) };
 }
 
 /** The JSON body, or an empty one. Anybody can post here, so it stops at the

@@ -76,6 +76,7 @@ import { TaskBody, resolveStatus } from "./TaskBody";
 import { useTaskUndo } from "./useTaskUndo";
 import { MineDispositionStrip } from "./MineDispositionStrip";
 import { MyWorkStrip } from "./MyWorkStrip";
+import { TaskCardMenu } from "./TaskCardMenu";
 import { myWorkEnabled, pickMine, showMyWorkStrip, statusDrifted } from "../lib/myWork";
 import { useTaskStore } from "@/app/tasks/lib/taskStore";
 import { shortDispositionWord } from "@/app/tasks/lib/viewTitles";
@@ -86,6 +87,10 @@ interface Props {
   /** WS-AP AP-9a — see `TaskBody`. The page owns the move card and the key `W`. */
   personalTask?: boolean;
   onMoveToProject?: () => void;
+  /** EM-3 — open the milestone picker for this task. */
+  onPutInMilestone?: () => void;
+  /** WS-39 EM-3. A new number reads the card again (`TaskBody.reread`). */
+  reread?: number;
   waitRequest?: number;
   /** AP-9c: the decision block took request `n`. The page drops it. */
   onWaitTaken?: (n: number) => void;
@@ -99,6 +104,12 @@ interface Props {
    * seen, so it needs a real reload rather than a merge.
    */
   onTaskAdded?: () => void;
+  /**
+   * Task 7308: the member deleted THIS task from the card's menu. The host
+   * closes the card, or goes back to the card before it, and reads its list
+   * again. Without it, the panel closes and calls `onTaskAdded`.
+   */
+  onTaskDeleted?: (taskId: string) => void;
   /**
    * WS-27l — the project's custom field definitions. Passed in rather than
    * fetched here: they belong to the root project, the page already holds them
@@ -172,8 +183,9 @@ export function TaskPanel({
   task,
   statuses,
   onClose,
-  onChanged,
+  onChanged: hostChanged,
   onTaskAdded,
+  onTaskDeleted,
   fields = [],
   tags = [],
   onOpenTask,
@@ -187,11 +199,21 @@ export function TaskPanel({
   serverOverlay = false,
   personalTask,
   onMoveToProject,
+  onPutInMilestone,
+  reread,
   waitRequest,
   onWaitTaken,
   actions,
   back,
 }: Props) {
+  // The answer of a write carries no `can_delete`, and a missing flag reads as
+  // "may delete". So the card keeps the one that its read gave (task 7308).
+  const onChanged = (fresh: TaskRow) =>
+    hostChanged(
+      fresh.id === task.id && fresh.can_delete === undefined && task.can_delete !== undefined
+        ? { ...fresh, can_delete: task.can_delete }
+        : fresh,
+    );
   // A copied link names this organization, so it opens in the right account.
   const orgId = useAccess().access.organization?.id ?? null;
   /**
@@ -360,6 +382,10 @@ export function TaskPanel({
       // be open over it, closing two things with one key.
       onKeyDown={(event) => {
         const target = event.target as HTMLElement | null;
+        // React sends a key from a menu or a dialog that this panel opened
+        // here too, although it draws outside the panel. That Escape closes
+        // the menu or the dialog only (task 7308).
+        if (target && !event.currentTarget.contains(target)) return;
         const action = panelEscape(event, target);
         if (!action) return;
         event.stopPropagation();
@@ -387,7 +413,21 @@ export function TaskPanel({
                 }
               : undefined
           }
-          actions={actions}
+          actions={
+            <>
+              {actions}
+              <TaskCardMenu
+                task={task}
+                onMoveToProject={onMoveToProject}
+                onPutInMilestone={onPutInMilestone}
+                onDeleted={() => {
+                  if (onTaskDeleted) return onTaskDeleted(task.id);
+                  onClose();
+                  onTaskAdded?.();
+                }}
+              />
+            </>
+          }
           onClose={onClose}
         />
         {/* Wraps rather than truncates: the title is the one thing on the
@@ -477,6 +517,7 @@ export function TaskPanel({
         task={task}
         statuses={statuses}
         onChanged={onChanged}
+        reread={reread}
         onRunGone={(id, g) => setGone({ id, gone: g })}
         onRunStopped={(id, s) => setStopped({ id, stopped: s })}
         onRunSilent={(id, s) => setSilent({ id, silent: s })}

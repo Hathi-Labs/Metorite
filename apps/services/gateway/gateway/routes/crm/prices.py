@@ -59,7 +59,7 @@ import asyncio
 import json
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -103,6 +103,8 @@ ONE_START_RULE = "one_start"
 MAX_BODY_BYTES = 16 * 1024
 #: The most prices of one product that a read gives.
 MAX_PRICES_READ = 1_000
+#: The time of the read of the products of a quote, in seconds.
+PRODUCTS_SECONDS = 5.0
 #: The most rows of one price list.
 MAX_IMPORT_ROWS = 1_000
 #: The most problems that a refused price list names.
@@ -172,21 +174,38 @@ class PriceChange(BaseModel):
     valid_to: date | None = None
 
 
-async def _read_body[Body: BaseModel](request: Request, model: type[Body]) -> Body:
-    """The body, read after the gates. Too large is 413. Not JSON, or not the
-    shape of *model*, is 422 in the shape of FastAPI, with no input."""
+#: The most errors that one 422 names, and the most characters of a key in one.
+MAX_ERRORS = 100
+MAX_LOC = 100
+
+
+async def _read_body[Body: BaseModel](request: Request, model: type[Body], *,
+                                      most: int = MAX_BODY_BYTES,
+                                      check: Callable[[Any], None] | None = None) -> Body:
+    """The body, read after the gates. More than *most* bytes is 413. Not JSON, or
+    not the shape of *model*, is 422 in the shape of FastAPI, with no input.
+
+    *check* sees the document before the model does. It refuses one that is too wide,
+    because the model makes one error for each bad item. An answer names at most
+    :data:`MAX_ERRORS` of them."""
     raw = await request.body()
-    if len(raw) > MAX_BODY_BYTES:
+    if len(raw) > most:
         raise HTTPException(status_code=413, detail="The body is too large.")
     try:
         doc = json.loads(raw or b"null")
     except (ValueError, RecursionError):
         raise RequestValidationError([{"type": "json_invalid", "loc": ("body",),
                                        "msg": "The body is not JSON."}]) from None
+    if check is not None:
+        check(doc)
     try:
         return model.model_validate(doc)
     except ValidationError as exc:
-        raise RequestValidationError(exc.errors(include_input=False, include_url=False)) from None
+        found = exc.errors(include_input=False, include_url=False)[:MAX_ERRORS]
+        # The place of an unknown key is the key itself, and it can be the whole body.
+        raise RequestValidationError([{**e, "loc": tuple(
+            x[:MAX_LOC] if isinstance(x, str) else x for x in e["loc"])} for e in found],
+        ) from None
 
 
 def _refused(status: int, code: str, message: str, field: str | None = None) -> HTTPException:
@@ -350,6 +369,58 @@ async def _prices_of(db: Any, cat: _Catalog, product_id: str,
             raise HTTPException(status_code=503, detail={
                 "code": "catalog_not_ready", "message": NOT_READY_TEXT})
         out.extend(page.records)
+        if len(page.records) < 100:
+            break
+    return out
+
+
+@dataclass(frozen=True)
+class Priced:
+    """One product, and its price of the day in one currency, or None."""
+
+    product: objects_store.Record
+    price: objects_store.Record | None
+
+
+async def priced_products(db: Any, viewer: Viewer, product_ids: Sequence[str], currency: str,
+                          today: date) -> dict[str, Priced]:
+    """The products *product_ids* of the bound org, each with its price of *today* in
+    *currency*, for the lines of a quote (CRX 10g-1). At most 100 ids. A product that
+    is not there is left out. :func:`current_ids` is the one rule of the price of a
+    day, and this read has no rule of its own. It raises the refusals of
+    :func:`_price_error`."""
+    wanted = list(dict.fromkeys(product_ids))
+    if not wanted:
+        return {}
+    cat = await _catalog(db)
+    out = {r.id: Priced(r, None) for r in await objects_store.read_records_by_id(
+        db, cat.product.id, wanted, package_id=cat.package_id, viewer=viewer,
+        budget_s=PRODUCTS_SECONDS)}
+    if not out:
+        return out
+    found = [{"field": "product", "op": "in", "value": [{"id": i} for i in out]},
+             {"field": "valid_from", "op": "lte", "value": today.isoformat()}]
+    seen: dict[str, list[objects_store.Record]] = {i: [] for i in out}
+    waiting, offset = set(out), 0
+    # The newest start first, so the first price that `current_ids` gives is the
+    # last word. A product with no price in the currency reads to the end.
+    while waiting:
+        page = await objects_store.query_records(
+            db, package_id=cat.package_id, object_id=cat.price.id, viewer=viewer, filter=found,
+            sort={"field": "valid_from", "dir": "desc"}, limit=100, offset=offset)
+        if page is None:
+            raise HTTPException(status_code=503, detail={
+                "code": "catalog_not_ready", "message": NOT_READY_TEXT})
+        for rec in page.records:
+            seen[str(rec.data["product"]["id"])].append(rec)
+        for pid in list(waiting):
+            current = current_ids(seen[pid], today)
+            price = next((r for r in seen[pid]
+                          if r.id in current and r.data.get("currency") == currency), None)
+            if price is not None:
+                out[pid] = Priced(out[pid].product, price)
+                waiting.discard(pid)
+        offset += len(page.records)
         if len(page.records) < 100:
             break
     return out
@@ -627,11 +698,13 @@ async def import_prices(
 __all__ = [
     "IMPORT_NAMES",
     "MAX_IMPORT_ROWS",
+    "Priced",
     "add_price",
     "amount_text",
     "current_ids",
     "plan_prices",
     "price_data",
+    "priced_products",
     "started",
     "to_minor",
 ]

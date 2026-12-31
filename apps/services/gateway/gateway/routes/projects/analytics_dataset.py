@@ -79,6 +79,7 @@ from gateway.routes.projects.core import (
     router,
     task_visibility_clause,
     triage_exclusion_clause,
+    type_label,
 )
 from gateway.routes.projects.filters import build_task_filters, parse_when, split_csv
 from gateway.routes.projects.report_scope import (
@@ -611,7 +612,7 @@ def project_names_sql(vis: Any) -> str:
         f"   AND {vis.project_clause('id')}"
     )
 _TYPE_NAMES_SQL = (
-    "SELECT id, name FROM pm_task_types WHERE id = ANY(CAST(:ids AS uuid[]))"
+    "SELECT id, name, is_system FROM pm_task_types WHERE id = ANY(CAST(:ids AS uuid[]))"
 )
 
 
@@ -661,6 +662,14 @@ async def _names(
         return {}
     rows = (await db.execute(text(sql), {**(binds or {}), "ids": sorted(ids)})).fetchall()
     return {str(r.id): str(r.name or "") for r in rows}
+
+
+async def _type_labels(db: Any, vis: Any, ids: set[str]) -> dict[str, str]:
+    """The word that a person reads for each type (EM-6, ``core.type_label``)."""
+    if not ids:
+        return {}
+    rows = (await db.execute(text(_TYPE_NAMES_SQL), {"ids": sorted(ids)})).fetchall()
+    return {str(r.id): type_label(r, vis.organization_id) for r in rows}
 
 
 async def dataset_body(
@@ -764,7 +773,7 @@ async def _grouped(
             db, project_names_sql(vis), {k for k in keys if k}, vis.params,
         )
     elif query.group_by == "type":
-        labels = await _names(db, _TYPE_NAMES_SQL, {k for k in keys if k})
+        labels = await _type_labels(db, vis, {k for k in keys if k})
     elif query.group_by == "assignee":
         people = {k for k in keys if k and not k.startswith("agent:")}
         if people:
@@ -878,8 +887,8 @@ async def _lookups(db: Any, vis: Any, fetched: list[Any], cols: set[str]) -> _Lo
             str(v) for r in fetched for v in (r.project_id, r.root_project_id) if v
         }, vis.params)
     if "type" in cols:
-        lk.types = await _names(
-            db, _TYPE_NAMES_SQL, {str(r.type_id) for r in fetched if r.type_id},
+        lk.types = await _type_labels(
+            db, vis, {str(r.type_id) for r in fetched if r.type_id},
         )
     if "assignees" in cols:
         for r in (await db.execute(text(_ASSIGNEES_SQL), {"ids": ids})).fetchall():

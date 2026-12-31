@@ -1032,7 +1032,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "label": "Projects cycles",
         "summary": (
             "The cycles (sprints) of a project: list them, read one, plan one, "
-            "add or remove tasks, then start or close it."
+            "add or remove tasks, then start or close it, and read the "
+            "history of a project."
         ),
         "description": (
             "A tool pack: the Projects Assistant's own tools for the cycles "
@@ -1040,7 +1041,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "a cycle or a sprint. The pack holds the tools to list the "
             "cycles of a project and to read one with its tasks. It also "
             "holds the tools to plan a cycle, to add tasks to it or take "
-            "them out, to start it and to close it. Each change asks the "
+            "them out, to start it and to close it. It also reads who "
+            "changed a project. Each change asks the "
             "member first. A run loads a pack only where tool packs are on, "
             "so until then this switch has no effect."
         ),
@@ -1050,6 +1052,9 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "cycle_detail",
             "list_cycles",
             "plan_cycle",
+            # LOG-1: the other Projects packs are full. One tool more in them
+            # takes a pack away from a member's turn.
+            "project_history",
             "start_cycle",
         ),
         "owner": "projects-assistant",
@@ -1467,11 +1472,11 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
     "studio-history": {
         "label": "AI Studio version history",
         "summary": (
-            "List the saved versions or the data backups of a Studio app, or restore one."
+            "List the saved versions or the data backups of a Studio app, restore one, or back up its data."
         ),
         "description": (
             "A tool pack: the tool that lists the saved versions of the draft of an app of the "
-            "member and restores one, and the tool that lists, restores and deletes the backups "
+            "member and restores one, and the tool that lists, makes, restores and deletes the backups "
             "of its records and files. A restore and a delete always show one card first. Only "
             "the restore of a backup changes the live app. A run loads a pack only where tool packs are on, so until "
             "then this switch has no effect."
@@ -1762,7 +1767,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "dynamic": False,
     },
     # TC-3b (team_chats.md §6, task 6037): the group chats of the company, such as
-    # a WhatsApp group. Three reads, each through a route that asks the one read
+    # a WhatsApp group. Five reads and one save to the chat, each through a route that asks the one read
     # rule (D271). The owner is org-admin, which never runs as an agent. It is
     # hidden for an org off TEAM_CHATS_ORGS (tool_packs.hidden_packs). Fences:
     # test_team_chats_pack.py and test_team_chats_pack_r8.py.
@@ -1775,8 +1780,8 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
         "description": (
             "A tool pack: the group chats of the company, for the main assistant to load "
             "when a turn asks what people said, promised, asked or decided in a group. "
-            "The five tools only read, and each member reads only the groups that an "
-            "admin named the member for. A run loads a pack only where tool packs are "
+            "Five tools read, and one saves files of a group to the chat. Each member "
+            "reads only the groups that an admin named the member for. A run loads a pack only where tool packs are "
             "on, so until then this switch has no effect."
         ),
         "tools": (
@@ -1785,6 +1790,7 @@ SKILL_FAMILIES: dict[str, dict[str, Any]] = {
             "read_team_chat",
             "team_chats_day",
             "open_team_chat_file",
+            "save_team_chat_files",
         ),
         "owner": "org-admin",
         "core": False,

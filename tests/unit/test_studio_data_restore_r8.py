@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -25,6 +26,7 @@ pytest.importorskip("sqlalchemy")
 from acb_common import get_settings
 from acb_common.db import tenant_session
 from acb_common.studio_access import Viewer
+from acb_skills import child_confine, studio_child
 from fastapi import HTTPException
 from gateway.package_host import promotion
 from gateway.package_host import store as host_store
@@ -170,6 +172,38 @@ def test_r8_overwrite_migrate_restore_gives_each_row_back(world) -> None:  # noq
     assert ops[0][0] == {"op": "package.data_restore", "backup": bid, "via": VIA, "newer": 1,
                          "key": "restore-1",
                          "before": got["before_backup_id"], "counts": got["counts"]}
+
+
+@pytest.mark.skipif(
+    sys.platform == "linux" and child_confine.landlock_abi() < studio_child.LANDLOCK_ABI,
+    reason="SKIPPED LOUDLY: this Linux has no Landlock, so no large app is checked")
+def test_r8_a_restore_of_a_large_app_copies_its_data_once(world, monkeypatch) -> None:  # noqa: F811
+    """STU-ISO-1. A large check takes the transaction back, and the restore starts again. So each
+    of them comes before the copy of now. Mutation: call ``data_restore.begin`` before
+    ``_check_ahead`` in ``_restore``."""
+    order: list[str] = []
+    copy, run = data_backups.copy_now, studio_child._run
+
+    async def copied(*args: Any) -> None:
+        order.append("copy")
+        await copy(*args)
+
+    async def checked(job: Any, *args: Any) -> Any:
+        order.append(job.step)
+        return await run(job, *args)
+
+    async def go() -> Any:
+        bid, before = await _overwrite(world)
+        monkeypatch.setattr(studio_child, "CHILD_AT", -1)  # each check is a large one
+        monkeypatch.setattr(studio_child, "_run", checked)
+        monkeypatch.setattr(data_backups, "copy_now", copied)
+        got = _ok(await _restore(world, bid))
+        return before, got, _state(world)
+
+    before, got, back = _run(world, go)
+    assert got["state"] == "done" and _parts(back) == _parts(before)
+    assert order.count("copy") == 1 and order[-1] == "copy", order
+    assert {"publishable", "diff"} <= set(order), order
 
 
 def test_r8_the_version_that_is_live_still_gets_its_data_back(world) -> None:  # noqa: F811
@@ -1037,6 +1071,37 @@ def test_only_the_view_refusal_of_sensitive_fields_passes_in_a_restore() -> None
     with pytest.raises(store.PackageStoreError) as no:
         store._check_publishable(doc, {}, str(uuid.uuid4()), old_views=True)
     assert no.value.errors and all("restricted" not in e.message for e in no.value.errors)
+
+
+def test_an_old_view_of_a_core_read_never_stops_a_restore() -> None:
+    """BRAIN-8b-2 (task 6649). The check took a table of a core list with no columns before that
+    slice. Such a version still restores, and a new publish names the fault. Mutation: drop
+    ``core_read_problems`` from ``_view_refusals``."""
+    from gateway.studio import packages_store as store
+
+    catalog = {"crm.list_deals": "A"}
+    doc = {"studio": 1, "id": "claims", "name": "Claims", "purpose": "Test.",
+           "actions": [{"id": "deals", "uses": "crm.list_deals"}],
+           "views": [{"id": "top", "block": "table", "source": {"action": "deals"}}]}
+    store._check_publishable(doc, catalog, str(uuid.uuid4()), old_views=True)
+    with pytest.raises(store.PackageStoreError) as no:
+        store._check_publishable(doc, catalog, str(uuid.uuid4()))
+    assert [e.path for e in no.value.errors] == ["$.views[0].columns"]
+    # The same version with a menu count, and with the table as the list of a queue.
+    doc["objects"] = [{"name": "visit", "fields": [{"key": "who", "type": "text"}]}]
+    doc["views"].append({"id": "one", "block": "detail", "object": "visit"})
+    doc["pages"] = [{"id": "p", "title": "P", "layout": "table_workspace", "regions": {"main": ["top"]}},
+                    {"id": "q", "title": "Q", "layout": "work_queue", "regions": {"list": ["top"], "detail": ["one"]}}]
+    doc["nav"] = [{"title": "Main", "rows": [{"page": "p", "label": "P", "count": True}, {"page": "q", "label": "Q", "count": True}]}]
+    store._check_publishable(doc, catalog, str(uuid.uuid4()), old_views=True)
+    with pytest.raises(store.PackageStoreError) as no:
+        store._check_publishable(doc, catalog, str(uuid.uuid4()))
+    assert sorted(e.path for e in no.value.errors) == [
+        "$.nav[0].rows[0].count", "$.nav[0].rows[1].count", "$.pages[1].regions.list[0]", "$.views[0].columns"]
+    doc["views"].append({"id": "top", "block": "table", "object": "gone"})
+    with pytest.raises(store.PackageStoreError) as no:
+        store._check_publishable(doc, catalog, str(uuid.uuid4()), old_views=True)
+    assert all("column" not in e.message for e in no.value.errors)
 
 
 def test_the_roles_of_a_kept_access_never_pass_the_limit() -> None:

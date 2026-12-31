@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 _ROOT = Path(__file__).resolve().parents[2]
 _GATEWAY = _ROOT / "apps" / "services" / "gateway" / "gateway"
 
@@ -50,33 +52,38 @@ def test_the_route_is_registered_on_the_shell_router() -> None:
 
 
 def test_the_registry_has_the_steps_of_the_spec() -> None:
-    from gateway.setup_status import REGISTRY
+    from gateway.setup_status import START, rows_of
 
+    REGISTRY = rows_of(START)  # the steps of the member, not the company rows
     ids = [s.id for s in REGISTRY]
     assert ids == ["invite_team", "connect_email", "first_project", "ask_assistant",
                    "org_profile", "phone_push", "know_me", "connect_surfaces"]
-    assert [s.id for s in REGISTRY if s.offered] == ["connect_surfaces"]  # dark (OB-15a)
+    # `phone_push` needs web push (task 7135). `connect_surfaces` is dark (OB-15a).
+    assert [s.id for s in REGISTRY if s.offered] == ["phone_push", "connect_surfaces"]
     assert "connect_calendar" not in ids  # waits on CE-10
     assert len(set(ids)) == len(ids)
 
 
 def test_each_query_names_the_bound_tenant() -> None:
-    from gateway.setup_status import _SKIPPED_SQL, REGISTRY
+    from gateway.setup_status import _SKIPPED_SQL, REGISTRY, START, rows_of
 
     for step in REGISTRY:
-        assert "app.tenant_id" in step.done_sql, step.id
+        # A row with no statement reads the one of a step, or a named reader (SH-12).
+        assert step.done_sql or step.same_as or step.reader, step.id
+        assert step.done_sql is None or "app.tenant_id" in step.done_sql, step.id
+    assert all(s.done_sql for s in rows_of(START))
     assert "app.tenant_id" in _SKIPPED_SQL
 
 
 def test_audience_filters_by_permission_and_feature() -> None:
     from gateway.setup_status import visible_steps
 
-    assert len(visible_steps()) == 7
+    assert len(visible_steps()) == 6
     member = visible_steps(permission=lambda p: False, feature=lambda f: True)
     assert [s.id for s in member] == [
-        "connect_email", "first_project", "ask_assistant", "phone_push", "know_me"]
+        "connect_email", "first_project", "ask_assistant", "know_me"]
     no_features = visible_steps(permission=lambda p: True, feature=lambda f: False)
-    assert [s.id for s in no_features] == ["invite_team", "org_profile", "phone_push"]
+    assert [s.id for s in no_features] == ["invite_team", "org_profile"]
 
 
 def test_time_reading_is_lenient() -> None:
@@ -86,3 +93,39 @@ def test_time_reading_is_lenient() -> None:
     assert _iso("not a time") is None
     assert _iso("2026-11-02T10:00:00Z") == "2026-11-02T10:00:00+00:00"
     assert _skipped_ids([None, "x", {"a": "t", "b": None}, {"c": "t"}]) == {"a", "c"}
+
+
+@pytest.mark.parametrize(
+    ("enabled", "key", "subject", "chat", "shows"),
+    [
+        (True, "k", "mailto:a@x.test", True, True),
+        (False, "k", "mailto:a@x.test", True, False),
+        (True, None, "mailto:a@x.test", True, False),
+        (True, "k", None, True, False),
+        (True, "k", "mailto:a@x.test", False, False),
+    ],
+)
+def test_phone_push_shows_only_where_web_push_serves(
+    monkeypatch, enabled, key, subject, chat, shows,
+) -> None:
+    """Task 7135: the conditions of ``GET /push/public-key``, and no other flag."""
+    from gateway.push import flags
+    from gateway.setup_status import visible_steps
+
+    monkeypatch.setattr(flags, "enabled", lambda: enabled)
+    monkeypatch.setattr(flags, "public_key", lambda: key)
+    monkeypatch.setattr(flags, "subject", lambda: subject)
+    ids = [s.id for s in visible_steps("org", "a@x.test", feature=lambda f: chat or f != "chat")]
+    assert ("phone_push" in ids) is shows
+
+
+def test_the_close_of_the_chat_hint_is_not_a_question() -> None:
+    """Task 7135: the hint writes ``chat_first_message_at`` when a member closes it."""
+    from gateway.setup_status import REGISTRY
+
+    sql = next(s for s in REGISTRY if s.id == "ask_assistant").done_sql
+    assert "chat_first_message_at" not in sql and "shell_prefs" not in sql
+    assert "chat_message" in sql and "member_typed IS NOT FALSE" in sql
+    assert "content" not in sql and "m.body" not in sql
+    # A tapped example counts, and the words of another person never do.
+    assert '"example_ask"' in sql and '"forwarded"' in sql

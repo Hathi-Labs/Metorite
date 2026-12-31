@@ -331,16 +331,24 @@ async def _get(path: str, params: dict[str, str] | None = None) -> _Reply:
     return await _send("GET", path, params=params)
 
 
-async def my_agent_connections() -> tuple[list[dict[str, Any]], str]:
+async def my_agent_connections(
+    *, task_id: str = "", project_id: str = "",
+) -> tuple[list[dict[str, Any]], str]:
     """The member's own live agent connections, as the route gives them, and
     ``""``. Or no row, and the sentence that says why.
 
     For another tool of the chat (FORGE-W4, ``skill_projects.agent_starts``),
     so one seam reads ``GET /agent-access/connections``. The route needs an
     active member of the bound organization and no other right. It answers 404
-    while agent access is off. Each text in a row is of other people."""
+    while agent access is off. Each text in a row is of other people.
+
+    FORGE-READY (``metorite_forge.md`` §21.6). *task_id* names the task of a
+    start, and *project_id* the project of a task that does not exist yet. The
+    route then says for that work if each place is ready. The task goes first,
+    because the route takes one of the two."""
+    work = {"task_id": task_id} if task_id else {"project_id": project_id} if project_id else None
     try:
-        reply = await _get(MY_AGENTS_PATH)
+        reply = await _get(MY_AGENTS_PATH, work)
     except _Refused as exc:
         return [], str(exc)
     if not reply.ok:

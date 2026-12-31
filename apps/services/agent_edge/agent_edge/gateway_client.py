@@ -306,6 +306,7 @@ async def write(
     if_match: str | None = None,
     session: str | None = None,
     batch: str | None = None,
+    timeout_s: float | None = None,
 ) -> Answer:
     """One signed write to the gateway (EA-6a), or raise
     :class:`GatewayUnreachable`.
@@ -315,6 +316,8 @@ async def write(
     (EA3-28). *if_match* goes out as ``If-Match`` when it is set, and only
     in the shape of a timestamp. Nothing else of the client request goes out.
     MCP-G28a: *batch* is the signed batch key of a bulk call, or ``None``.
+    *timeout_s* is the limit of this request, and ``None`` is
+    :data:`REQUEST_TIMEOUT_S`.
     """
     path = _path(template, path_params or {}, method)
     pairs = [(str(k), str(v)) for k, v in query]
@@ -334,7 +337,7 @@ async def write(
         _log.warning("agent_edge.gateway_request_unbuildable", route=template,
                      error=type(exc).__name__)
         raise GatewayUnreachable(template) from None
-    return await _send(method, url, headers, body, template)
+    return await _send(method, url, headers, body, template, timeout_s)
 
 
 def _form(filename: str, content: bytes, content_type: str) -> tuple[bytes, str]:

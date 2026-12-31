@@ -91,6 +91,7 @@ import { ConvertFolderDialog } from "./components/ConvertFolderDialog";
 import BrowseProjects from "./components/BrowseProjects";
 import { MembersDialog } from "./components/MembersDialog";
 import { ShareButton } from "./components/ShareButton";
+import { ProjectHistoryDialog } from "./components/ProjectHistory";
 import { useProjectMembers } from "./components/useProjectMembers";
 import { DeleteProjectDialog } from "./components/DeleteProjectDialog";
 import { MoveDialog } from "./components/MoveDialog";
@@ -101,6 +102,12 @@ import { AgentsCanvas } from "./components/AgentsCanvas";
 import { LENS_LABEL as AGENTS_LENS_LABEL } from "./lib/agentsAtWork";
 import { projectSummary } from "./lib/projectSummary";
 import { arriveAt, backLabel, EMPTY_TRAIL, pushStep, stepBack, type Trail } from "./lib/taskTrail";
+import { isEpicTask } from "./lib/taskEpic";
+import { useMilestoneProbe } from "./lib/milestoneProbe";
+import { useProjectLink } from "./components/useProjectLink";
+import { intoRow, onlyOpen } from "./components/useRereadOnPlan";
+import { useTaskWrites } from "./components/useTaskWrites";
+import { CARD_PLACE, type ReturnTo, returnFocus, returnPlace } from "./lib/focusReturn";
 import { taskRef } from "./lib/card";
 import { NeedsAttentionList } from "./components/NeedsAttentionList";
 import { type AttentionPage, LENS_LABEL, badgeText } from "./lib/needsAttention";
@@ -135,6 +142,20 @@ import {
   GITHUB_REPO_LABEL, firstRepoNode, hasRepoLink, takesIssuesFilter, takesRepo,
 } from "./lib/githubRepo";
 import { probeSprints } from "./lib/backlogCanvas";
+import { rememberEpicTypes } from "./lib/milestonePage";
+import { miraDraft } from "./lib/planView";
+import { MilestoneDialog, type ExistingTask } from "./components/MilestoneDialog";
+import { NewMenu } from "./components/NewMenu";
+import { PlanCanvas } from "./components/PlanCanvas";
+import {
+  type MilestoneView,
+  MilestoneReadError,
+  MilestoneViewProvider,
+  useMilestoneMove,
+  useMilestoneRead,
+} from "./components/milestoneView";
+import { PutInMilestoneDialog, type PutTask } from "./components/PutInMilestoneDialog";
+import { openAssistant } from "@/lib/shell/assistant";
 import { WORK_STYLE_LABEL } from "./lib/projectMenu";
 import { backlogOffered, canvasOnScreen, canvasesFor, stylePickerOffered } from "./lib/viewTabs";
 import { savedStyleTitle, workStyleOf } from "./lib/workStyle";
@@ -178,6 +199,16 @@ import {
 import { openCount } from "./lib/progressWheel";
 import MyWorkHost from "./components/MyWorkHost";
 import { useTaskStore } from "@/app/tasks/lib/taskStore";
+import { FINISHED_WORDS } from "@/app/tasks/lib/viewTitles";
+import {
+  finishedOnPath,
+  finishedReceipt,
+  isFinished,
+  notFinishedLine,
+  onRunStateChange,
+  runStateChanged,
+} from "@/lib/finishedProject";
+import { NOT_FINISHED, closesTask } from "@/lib/statusCategory";
 import { NotificationBell } from "./components/NotificationBell";
 import { shellDockOn } from "@/lib/shell/dockFlag";
 import { shellChatOn } from "@/lib/shell/chatFlag";
@@ -232,6 +263,7 @@ import { invalidate } from "@/lib/dataCache";
 import { useFrontendTool } from "@/hooks/useFrontendTool";
 import {
   SAVED_VIEW_POSITION,
+  currentAxisKey,
   dropBoardView,
   optimisticDrop,
   openBoardId,
@@ -239,9 +271,10 @@ import {
   type planDrop,
 } from "./lib/board";
 import {
-  appendTasks, boardReadParams, columnReadFilter, columnSizes, nextBoardPage, nextTaskPage,
-  type StatusCounts,
+  appendTasks, boardReadParams, columnReadFilter, columnSizes, countsOf, heldInColumn, nextBoardPage,
+  nextTaskPage, type StatusCounts,
 } from "./lib/paging";
+import { drawsAsRow } from "./lib/milestoneGroups";
 import {
   type CalendarLayout,
   calendarGrid,
@@ -261,6 +294,7 @@ import {
   type ViewMode,
   availableCommands,
   isSequenceKey,
+  isInPopup,
   isTypingTarget,
   shortcutSections,
   stepSequence,
@@ -283,6 +317,7 @@ import {
   NO_LANES,
   type SubtaskMode,
   assigneesIn,
+  drawnAxis,
   fromConfig,
   groupTasks,
   isFiltered,
@@ -296,11 +331,12 @@ import {
   overlayWithSubtasks,
   sendsTopLevel,
   storedSubtasks,
+  subtaskReadParams,
   visibleTasks,
 } from "./lib/subtaskView";
 import { filenameFromDisposition, saveCsv } from "@/lib/export";
 import { type UndoEntry, inversePatch } from "@/lib/undo";
-import { type MovedRow, moveUndoPlan } from "./lib/taskUndo";
+import { type MovedRow, moveUndoPlan, registerUndoStep } from "./lib/taskUndo";
 import { useTaskUndo } from "./components/useTaskUndo";
 import {
   CASCADE_DEFAULTS,
@@ -1114,14 +1150,6 @@ const MODE_OPTIONS: readonly ModeOption<ViewMode>[] = VIEW_MODES.map((entry) => 
   icon: entry.icon,
 }));
 
-/** #918. The lane sizes of a task-list answer, or null when it sent none. */
-function countsOf(res: {
-  status_counts?: Record<string, number> | null;
-  status_categories?: Record<string, string | null> | null;
-}): StatusCounts | null {
-  return res.status_counts ? { counts: res.status_counts, categories: res.status_categories ?? {} } : null;
-}
-
 function ProjectsWorkspace() {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -1187,6 +1215,10 @@ function ProjectsWorkspace() {
   const membersOn = Boolean(tree.data?.members_on);
   /** The project whose Members dialog is open. */
   const [sharing, setSharing] = useState<ProjectRow | null>(null);
+  // WS-39 LOG-1: the server says that the history of a project is on here.
+  const historyOn = tree.data?.history === true;
+  /** The project whose History dialog is open. */
+  const [historyOf, setHistoryOf] = useState<{ id: string; name: string } | null>(null);
   /** WS-64 PJM-3 — is Browse projects open? */
   const [browsing, setBrowsing] = useState(false);
   /** PJM-3 — a press on the switch, drawn before the server keeps it. */
@@ -1352,12 +1384,45 @@ function ProjectsWorkspace() {
   }, [probed]);
   const sprintsOn = sprintsFlag ?? probed;
   const pickerOn = stylePickerOffered(sprintsOn);
+  /**
+   * WS-39 EM-3 and EM-4 — `PROJECTS_PLAN_VIEW_ORGS`. No flag list reaches
+   * the browser, so `milestoneProbe` asks one plan read once: a 404 is off.
+   * It asks at once, so My tasks and the settings read the right word before
+   * a member opens a project. While off, no Plan tab, New menu or new word.
+   */
+  const planOn = useMilestoneProbe(true);
+  /** The task composer that the New menu's "Task" opens. */
+  /** The task box of the New menu. It holds the view that opened it, so a
+   *  change of project or canvas closes it. `"new"` takes the next view. */
+  const [composeAt, setComposeAt] = useState<string | null>(null);
+  const composerRef = useRef<HTMLInputElement | null>(null);
+  /** WS-39 EM-3 — a new number makes the open card read again. */
+  const [planNonce, setPlanNonce] = useState(0);
+  // WS-39 SP-8b — a tick on the Plan tab or a move on the Board reaches the
+  // open card. Off with the plan flag.
+  useTaskWrites(planOn, () => setPlanNonce((n) => n + 1));
+  /** WS-39 EM-3 — the New milestone dialog, and "Put in a milestone". */
+  const [newMilestone, setNewMilestone] = useState<{
+    projectId: string;
+    initial: ExistingTask[];
+    /** "New milestone from these" keeps the row that the focus goes back to. */
+    from?: ReturnTo | null;
+  } | null>(null);
+  const [puttingTasks, setPuttingTasks] = useState<PutTask[] | null>(null);
+  /** The row or card that the focus goes back to after that dialog. */
+  const putFrom = useRef<ReturnTo | null>(null);
+  const openPutting = useCallback((found: PutTask[], from?: ReturnTo) => {
+    putFrom.current = from ?? (found.length === 1
+      ? returnPlace(found[0].id, document as unknown as Parameters<typeof returnPlace>[1])
+      : null);
+    setPuttingTasks(found);
+  }, []);
   const offeredModes: ViewMode[] = useMemo(
     () =>
-      canvasesFor(VIEW_MODES, backlogOffered(workStyleOf(selected), sprintsOn)).map(
+      canvasesFor(VIEW_MODES, backlogOffered(workStyleOf(selected), sprintsOn), planOn).map(
         (entry) => entry.id as ViewMode,
       ),
-    [selected, sprintsOn],
+    [selected, sprintsOn, planOn],
   );
   const offeredKey = offeredModes.join("|");
   // SW-112 — the Agents canvas. The map read of the selected project says if it
@@ -1418,7 +1483,8 @@ function ProjectsWorkspace() {
    * Overview: none of them acts on it.
    */
   const backlogCanvas = mode === "backlog";
-  const ownChrome = overview || backlogCanvas;
+  const planCanvas = mode === "plan";
+  const ownChrome = overview || backlogCanvas || planCanvas;
   /**
    * ⚠️ `loading` means NOTHING TO SHOW — it is not "a request is running".
    *
@@ -1776,6 +1842,12 @@ function ProjectsWorkspace() {
   //: WS-27bh — the selected root's EFFECTIVE task types, so a card can draw
   //: what a task IS rather than the uuid it carries.
   const [taskTypes, setTaskTypes] = useState<TaskTypeRow[]>([]);
+  // WS-39 EM-7: the milestones of this project. `axis` is what a canvas draws:
+  // with the flag off a stored `milestone` draws as the default.
+  const milestoneRead = useMilestoneRead(planOn, selected?.id ?? null, taskTypes);
+  const axis = drawnAxis(groupBy, planOn);
+  const shownLanes: BoardLanes =
+    planOn || lanes.subGroupBy !== "milestone" ? lanes : { ...lanes, subGroupBy: "none" };
   const [managingTags, setManagingTags] = useState<ProjectRow | null>(null);
 
   // The status editor (owner directive 2026-09-03). `statuses` above is already
@@ -2173,24 +2245,82 @@ function ProjectsWorkspace() {
         // no toast: the menu keeps the current state visible (so the list does
         // not jump between openings), which means clicking it is a normal
         // gesture rather than a mistake worth reporting.
-        if ((project.status ?? "active") === state) return;
-        void toast.promise(
-          projectsApi
-            .patchProject(project.id, { status: state })
-            .then((res) => {
-              setTreeKey((k) => k + 1);
-              return res;
-            }),
-          {
-            key: `project-state:${project.id}`,
+        const shown = project.status ?? "active";
+        if (shown === state) return;
+        const key = `project-state:${project.id}`;
+        // Every list reads again, because the open tasks of a finished
+        // project leave them and come back with a reopen (§9.8.5).
+        const write = async (to: string) => {
+          const res = await projectsApi.patchProject(project.id, { status: to });
+          await runStateChanged();
+          return res;
+        };
+        const nowIs = (to: string) =>
+          `${project.name} is now ${PROJECT_STATES[to]?.label ?? to}`;
+        const error = "Couldn't change the project state";
+        void toast
+          .promise(write(state), {
+            key,
             loading: `Updating ${project.name}…`,
-            success: () =>
-              `${project.name} is now ${
-                PROJECT_STATES[state]?.label ?? state
-              }`,
-            error: "Couldn't change the project state",
-          }
-        );
+            success: (res) =>
+              isFinished(state)
+                ? finishedReceipt(project.name, state, res.finished?.open_tasks ?? 0)
+                : nowIs(state),
+            error,
+          })
+          .then((res) => {
+            if (!isFinished(state)) return;
+            // No `finished` in the answer: the project had this state before the
+            // act, and the row of the tree was old. Somebody else finished it,
+            // so there is nothing of this member to undo.
+            if (!res.finished) return;
+            // The state on the server before the act, and not the row of the tree.
+            const previous = res.finished.previous_status ?? "active";
+            const entry = registerUndoStep(
+              {
+                record: undoApi.record,
+                notify: (title) => void toast.show({ variant: "error", title }),
+                // `write` reads the lists again.
+                after: () => {},
+              },
+              {
+                label: `set ${project.name} to ${PROJECT_STATES[state]?.label ?? state}`,
+                revert: () => write(previous).then(() => true),
+                reapply: () => write(state).then(() => true),
+              }
+            );
+            const open = res.finished.open_tasks;
+            const undo = {
+              label: FINISHED_WORDS.undo,
+              onClick: () =>
+                void undoApi
+                  .undoEntry(entry)
+                  .then(() => void toast.show({ key, title: nowIs(previous) }))
+                  .catch((err: Error) =>
+                    toast.show({ key, variant: "error", title: error, description: err.message })
+                  ),
+            };
+            const seeThem = {
+              label: FINISHED_WORDS.seeThem,
+              onClick: () => {
+                setApp(null);
+                setSelected(project);
+                setSheet(null); // On a phone the tree sheet covers the tasks.
+                // The board or the list. A calendar hides a task with no date.
+                setChosenMode((now) => (now === "list" || now === "table" ? now : null));
+                setFilters({ ...EMPTY_FILTERS, statusCategory: NOT_FINISHED });
+              },
+            };
+            // One message, not a dialog. It takes the place of the one above.
+            toast.show({
+              key,
+              title: finishedReceipt(project.name, state, open),
+              timeout: 10_000,
+              ...(open > 0 ? { action: seeThem, secondAction: undo } : { action: undo }),
+            });
+          }, () => {
+            // The toast above already says the failure.
+          });
       },
       onArchive: (project) => {
         void toast.promise(
@@ -2288,7 +2418,7 @@ function ProjectsWorkspace() {
           }
         : {}),
     }),
-    [toast, templatesOn]
+    [toast, templatesOn, undoApi]
   );
 
   /**
@@ -2431,8 +2561,16 @@ function ProjectsWorkspace() {
             },
           }
         : {}),
+      ...(historyOn
+        ? {
+            onHistory: (project: ProjectRow) => {
+              setSheet(null);
+              setHistoryOf(project);
+            },
+          }
+        : {}),
     }),
-    [repo.on, membersOn, projectMenuActions]
+    [repo.on, membersOn, historyOn, projectMenuActions]
   );
   /** The project of the Share button: a team project on screen, else none. */
   const shareTarget =
@@ -2785,7 +2923,7 @@ function ProjectsWorkspace() {
         fromIssues: fromIssues && project.id === selected?.id,
       }),
     [filters, tableSort, boardViewId, storedMode, waitingOnMe, agentFocus, agentWork,
-      fromIssues, selected?.id]
+      fromIssues, selected?.id, planOn]
   );
 
   const loadProject = useCallback(
@@ -2818,6 +2956,7 @@ function ProjectsWorkspace() {
         rows: TaskRow[];
         status_counts?: Record<string, number> | null;
         status_categories?: Record<string, string | null> | null;
+        milestone_status_counts?: Record<string, number> | null;
       }>(tasksKey);
       if (heldStatuses) setStatuses(heldStatuses.data.rows);
       if (heldTasks) {
@@ -2943,13 +3082,15 @@ function ProjectsWorkspace() {
    * the lane's own read follows on with no gap (`paging.columnReadFilter`).
    * A column that one filter cannot name reads the board's next page.
    */
-  const loadMoreInColumn = useCallback(async (columnKey: string, held: number) => {
+  const loadMoreInColumn = useCallback(async (columnKey: string) => {
     if (!selected || loadingColumn) return;
-    const filter = columnReadFilter(groupBy, columnKey, statuses, statusCounts);
+    const filter = columnReadFilter(axis, columnKey, statuses, statusCounts);
     if (!filter) { void loadMoreTasks(); return; }
     setLoadingColumn(columnKey);
     setError(null);
     try {
+      // The raw rows of the lane, not the cards: see `heldInColumn`.
+      const held = heldInColumn(tasks, columnKey, (t) => currentAxisKey(t, axis, statuses));
       const params = { ...taskParamsFor(selected), ...filter, page: nextTaskPage(held) };
       const gen = readGen.current;
       const res = await read(projectsKey("tasks", params), () => projectsApi.tasks(params));
@@ -2971,12 +3112,12 @@ function ProjectsWorkspace() {
     } finally {
       setLoadingColumn(null);
     }
-  }, [selected, loadingColumn, groupBy, statuses, statusCounts, tasks, taskParamsFor, loadMoreTasks]);
+  }, [selected, loadingColumn, axis, statuses, statusCounts, tasks, taskParamsFor, loadMoreTasks]);
 
   /** #918. The true size of each column, or null for another grouping. */
   const columnTotals = useMemo(
-    () => columnSizes(groupBy, statuses, statusCounts),
-    [groupBy, statuses, statusCounts],
+    () => columnSizes(axis, statuses, statusCounts),
+    [axis, statuses, statusCounts],
   );
 
   // WS-27ae — export the filter that is on screen, with the columns it shows.
@@ -3074,7 +3215,7 @@ function ProjectsWorkspace() {
         ...toQuery(filters),
         // D-PM-38 — Hidden on the calendar. Never on the timeline, which is
         // Nested by D-PM-11 and so never resolves to Hidden.
-        ...(monthTopLevel ? { top_level: true } : {}),
+        ...(monthTopLevel ? subtaskReadParams("hidden", planOn) : {}),
       });
       // ⚠️ Normalised HERE, at the boundary, so nothing downstream has to
       // guard. `monthGroups` spreads `month.unscheduled`, and a spread of
@@ -3099,7 +3240,7 @@ function ProjectsWorkspace() {
       // heading is a calendar confidently showing the wrong dates.
       setMonth(NO_MONTH);
     }
-  }, [selected, grid, filters, mode, timeWindow, monthTopLevel]);
+  }, [selected, grid, filters, mode, timeWindow, monthTopLevel, planOn]);
 
   useEffect(() => {
     // Both date views read the same window endpoint — the WINDOW is the
@@ -3128,6 +3269,8 @@ function ProjectsWorkspace() {
       await loadMonth();
       return;
     }
+    // WS-39 EM-4: the Plan tab reads through the cache, so drop it.
+    if (mode === "plan") invalidate(PROJECTS_CACHE);
     if (selected) await loadProject(selected);
   }, [mode, loadMonth, selected, loadProject]);
 
@@ -3135,6 +3278,19 @@ function ProjectsWorkspace() {
   // recorded them. See `rewriteTask`.
   const refreshRef = useRef<() => Promise<void>>(async () => {});
   refreshRef.current = refreshSurface;
+
+  // Task 7122: a project was finished, reopened or undone, here or from the
+  // message of an add. The tree, the board and My tasks read again. The task
+  // store reads again in `runStateChanged`.
+  useEffect(
+    () =>
+      onRunStateChange(() => {
+        setTreeKey((k) => k + 1);
+        setMyTasksVersion((v) => v + 1);
+        void refreshRef.current();
+      }),
+    []
+  );
 
   /**
    * After the Undo or Redo of a drag. The member can be on the calendar or the
@@ -3270,7 +3426,9 @@ function ProjectsWorkspace() {
     projectsApi
       .types(selected.id)
       .then((res) => {
-        if (live) setTaskTypes(res.rows);
+        if (!live) return;
+        rememberEpicTypes(res.rows);
+        setTaskTypes(res.rows);
       })
       .catch(() => {
         if (live) setTaskTypes([]);
@@ -3391,17 +3549,21 @@ function ProjectsWorkspace() {
             (t) =>
               (!waitingOnMe || isWaitingOnMe(t, me)) &&
               (!agentWork || isAgentWork(t)) &&
-              (!agentFocus || matchesAgentFocus(t, agentFocus, me))
+              (!agentFocus || matchesAgentFocus(t, agentFocus, me)) &&
+              drawsAsRow(t, mode, milestoneRead.isMilestone)
           ),
           subtaskMode,
         ),
-        groupBy,
+        axis,
         {
           statuses,
           projectName,
+          milestones: milestoneRead.heads,
+          isMilestone: milestoneRead.isMilestone,
         },
       ),
-    [tasks, subtaskMode, groupBy, statuses, projectName, waitingOnMe, agentWork, agentFocus, me, epicScoped]
+    [tasks, subtaskMode, axis, statuses, projectName, waitingOnMe, agentWork, agentFocus, me, epicScoped,
+      mode, milestoneRead]
   );
 
   const onScreen = useMemo(() => visibleIds(groups), [groups]);
@@ -3431,9 +3593,15 @@ function ProjectsWorkspace() {
   // they group a board and their unscheduled work vanishes.
   const monthGroups = useMemo(
     () => groupTasks(
-      [...month.rows, ...month.unscheduled], groupBy, { statuses, projectName },
+      [...month.rows, ...month.unscheduled], axis,
+      {
+        statuses,
+        projectName,
+        milestones: milestoneRead.heads,
+        isMilestone: milestoneRead.isMilestone,
+      },
     ),
-    [month.rows, month.unscheduled, groupBy, statuses, projectName]
+    [month.rows, month.unscheduled, axis, statuses, projectName, milestoneRead]
   );
 
   // A selection that outlives its filter is how a bulk edit hits tasks nobody
@@ -4020,24 +4188,29 @@ function ProjectsWorkspace() {
   }, "projects");
 
   // `?project=<id>` selects a node (WS-27bm S6): the link `open_in_app`
-  // returns for a member who is not on this page. Consumed after the select,
-  // like `?app=` and `?task=`, so the same link works twice.
-  const projectLink = searchParams.get("project");
-  useEffect(() => {
-    if (!projectLink) return;
-    const row = flatten(visibleRoots).find((e) => e.node.id === projectLink);
-    if (!row) return; // the tree is still loading; the effect runs again when it lands
-    // A deep link is consumed by setting state once, as `?app=` above does.
-    /* eslint-disable react-hooks/set-state-in-effect */
-    setApp(null);
-    setSelected(row.node as ProjectRow);
-    /* eslint-enable react-hooks/set-state-in-effect */
-    const rest = new URLSearchParams(searchParams.toString());
-    rest.delete("project");
-    const qs = rest.toString();
-    router.replace(qs ? `/projects?${qs}` : "/projects");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectLink, visibleRoots]);
+  // returns for a member who is not on this page. `&view=plan` opens its Plan
+  // view. Consumed after the select, like `?app=` and `?task=`, so the same
+  // link works twice (`useProjectLink`).
+  useProjectLink(
+    searchParams.get("project"),
+    searchParams.get("view"),
+    visibleRoots,
+    (node, canvas) => {
+      setApp(null);
+      setSelected(node as ProjectRow);
+      if (!canvas) return;
+      setAttentionFor(null);
+      setAgentsOpen(false);
+      setChosenMode(canvas);
+    },
+    () => {
+      const rest = new URLSearchParams(searchParams.toString());
+      rest.delete("project");
+      rest.delete("view");
+      const qs = rest.toString();
+      router.replace(qs ? `/projects?${qs}` : "/projects");
+    },
+  );
 
   const deepLink = searchParams.get("task");
   useEffect(() => {
@@ -4174,6 +4347,7 @@ function ProjectsWorkspace() {
     Boolean(pickingUnder) ||
     Boolean(workStyleFor) ||
     Boolean(sharing) ||
+    Boolean(historyOf) ||
     browsing ||
     Boolean(repoDialogFor);
 
@@ -4205,6 +4379,8 @@ function ProjectsWorkspace() {
         return;
       }
       if (live.current.overlayOpen) return;
+      // The task card opens menus and a dialog of its own. Their keys are theirs.
+      if (isInPopup(event.target as HTMLElement | null)) return;
       // Escape closes the task panel from the BOARD as well as from inside it.
       // Opening a task leaves focus on the row that was clicked (deliberately —
       // WS-27y's cursor has to keep working), so the panel's own handler never
@@ -5221,6 +5397,42 @@ function ProjectsWorkspace() {
     [selected, selectedLevel, mode, app, filters, openTask, picked, myTasks],
   );
   useAssistantFacts(assistantFacts);
+  // The box of New > Task closes when the view under it changes, and it never
+  // shows on an archived project.
+  const composeView = `${selected?.id}|${app}|${mode}|${agentsOpen}`;
+  const composeNow = archiveBarNow || composeAt === null ? null
+    : composeAt === "new" ? composeView
+    : composeAt === composeView ? composeAt : null;
+  if (composeNow !== composeAt) {
+    setComposeAt(composeNow);
+    if (composeNow === null) setNewTask("");
+  }
+  const composing = composeNow !== null;
+  const closeComposer = () => {
+    setComposeAt(null);
+    setNewTask("");
+    // Focus returns to the button that opened the box.
+    document.querySelector<HTMLElement>("[data-new-menu]")?.focus();
+  };
+  /** An archived project takes no write. */
+  const planActs = planOn && !archiveBarNow;
+  /** Read each screen again after a plan write or its undo. The undo can land
+   *  on another view, so the ref holds what is on screen now. */
+  const planChangedRef = useRef<() => void>(() => {});
+  planChangedRef.current = () => {
+    if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
+    else if (isMyWorkId(app)) void useTaskStore.getState().reloadItems();
+    else void refreshRef.current();
+    setTreeKey((k) => k + 1);
+    setPlanNonce((n) => n + 1);
+  };
+  const planChanged = useCallback(() => planChangedRef.current(), []);
+  /** WS-39 EM-7: the drag of a card between milestone groups. */
+  const moveToMilestone = useMilestoneMove(milestoneRead, setTasks, reloadBoard, planChanged, {
+    statuses,
+    ask: subtaskComplete.ask,
+  });
+
   if (loading) return renderState("loading", LOADING_COPY, "page");
 
   // ── The parts both layouts render ────────────────────────────────────────
@@ -5278,6 +5490,20 @@ function ProjectsWorkspace() {
       <UndoControls hideWhenIdle />
     ) : selected ? (
       <>
+      {planOn && !archiveBarNow && nodeKind(selected) !== "folder" && !dashboardOnly && !noProjectChrome ? (
+        <NewMenu
+          compact={compact}
+          onTask={() => {
+            setAttentionFor(null);
+            setAgentsOpen(false);
+            setComposeAt("new");
+            // A second "Task" finds the box open, so the caret goes to it.
+            requestAnimationFrame(() => composerRef.current?.focus());
+          }}
+          onMilestone={() => setNewMilestone({ projectId: selected.id, initial: [] })}
+          onMira={ONE_ASSISTANT ? () => askMira(selected) : undefined}
+        />
+      ) : null}
       {/* Undo/redo sits with the VIEW ACTIONS, not in the filter bar: it acts
           on the project, not on what is on screen, and the filter bar is
           where you narrow rather than where you change things. Beside the
@@ -5525,6 +5751,35 @@ function ProjectsWorkspace() {
         onOpen={() => setSharing(shareTarget)}
       />
     ) : null;
+  /** WS-39 EM-3: the New menu's "Set it up with Mira". The draft waits in the
+   *  box. Nothing sends until the member does. */
+  const askMira = (node: ProjectRow) =>
+    openAssistant({ draft: miraDraft(displayNodeName(node)), fresh: true });
+  /** WS-39 EM-7: what the canvases read about milestones. */
+  const milestoneView: MilestoneView = {
+    ...milestoneRead,
+    more: taskTotal !== null && tasks.length < taskTotal,
+    open: (id) => void openTaskById(id),
+    move: moveToMilestone,
+  };
+  /** My tasks has no milestone headers, only the chip of a card. */
+  const myTasksMilestones: MilestoneView = {
+    ...milestoneRead,
+    on: planOn,
+    heads: [],
+    ids: new Set(),
+    isMilestone: () => false,
+    error: null,
+    open: (id) => void openTaskById(id, true),
+    move: moveToMilestone,
+  };
+  /** The picked tasks, from the rows on screen, for "Put in a milestone". */
+  const putInMilestone = (ids: readonly string[], from?: ReturnTo) => {
+    const wanted = new Set(ids);
+    const rows = [...tasks, ...(openTask ? [openTask] : [])];
+    const found = rows.filter((t, i) => wanted.has(t.id) && rows.findIndex((r) => r.id === t.id) === i);
+    if (found.length) openPutting(found, from);
+  };
   const headerTools = () => (
     <>
         {shareTool}
@@ -5668,6 +5923,8 @@ function ProjectsWorkspace() {
 
   const workArea = isMyTasksApp(app) ? (
     // WS-64 OP-11 — My tasks, the roll-up space: a project's canvases over mine.
+    // WS-39 EM-7: the chip of a card opens its milestone here too.
+    <MilestoneViewProvider value={myTasksMilestones}>
     <MyTasksSpace
       view={myTasks}
       onView={setMyTasks}
@@ -5691,6 +5948,7 @@ function ProjectsWorkspace() {
       onReport={(href) => router.push(href)}
       version={myTasksVersion}
     />
+    </MilestoneViewProvider>
   ) : isMyWorkId(app) ? (
     // WS-64 OP-2 — a My work view: the task store's views, mounted once.
     <MyWorkHost
@@ -5892,6 +6150,7 @@ function ProjectsWorkspace() {
           mode={mode}
           spansProjects={spansProjects}
           groupBy={groupBy}
+          milestonesOn={planOn}
           onGroupBy={(next) => {
             setGroupBy(next);
             // The new main axis may be the current sub-axis; lanes of the
@@ -5991,14 +6250,13 @@ function ProjectsWorkspace() {
             setMergingTasks([...picked]);
           }}
           onAskAgent={agentRunsOn ? () => setAskingTasks([...picked]) : undefined}
+          onPutInMilestone={planActs ? () => putInMilestone([...picked]) : undefined}
         />
       ) : null}
 
       {selected &&
-      !overview &&
-      !agentsCanvas &&
       nodeKind(selected) !== "folder" &&
-      (mode === "timeline" || prefillAssignee) ? (
+      (composing || (!overview && !planCanvas && !agentsCanvas && (mode === "timeline" || prefillAssignee))) ? (
         // Capture-first, but WHERE work lands (owner ask 2026-08-31,
         // Plane's discipline — no global composer above a board that
         // captures per column). Board, list, table and calendar each carry
@@ -6029,7 +6287,17 @@ function ProjectsWorkspace() {
               </button>
             </p>
           ) : null}
+          <div className="flex items-center gap-1">
           <input
+            ref={composerRef}
+            // The New menu's "Task" opens the box with the caret in it.
+            key={composing ? "composing" : "always"}
+            autoFocus={composing}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape" || !composing) return;
+              e.stopPropagation();
+              closeComposer();
+            }}
             value={newTask}
             onChange={(e) => setNewTask(e.target.value)}
             placeholder={
@@ -6040,6 +6308,18 @@ function ProjectsWorkspace() {
             aria-label="New task title"
             className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
           />
+          {composing ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              icon="X"
+              aria-label="Close the new task box"
+              onClick={closeComposer}
+              data-close-composer=""
+            />
+          ) : null}
+          </div>
         </form>
       ) : null}
 
@@ -6079,6 +6359,11 @@ function ProjectsWorkspace() {
       {/* The Agents canvas fills the pane, so its host is a flex column with a definite height. Other canvases stay block. */}
       <div className="min-h-0 flex-1 overflow-auto">
         <LayoutBoundary key={canvasKey} layout={canvasLabel}>
+          <MilestoneViewProvider value={milestoneView}>
+          {milestoneRead.error && !overview && !planCanvas && !agentsCanvas
+            && (mode === "timeline" || axis === "milestone" || shownLanes.subGroupBy === "milestone") ? (
+            <MilestoneReadError error={milestoneRead.error} onRetry={milestoneRead.retry} />
+          ) : null}
           {!selected && membersOn && tree.data ? (
             <div className="mx-auto flex max-w-sm flex-col items-center gap-3 p-10 text-center">
               <h2 className="text-base font-semibold text-foreground">{NO_PROJECT_TITLE}</h2>
@@ -6092,6 +6377,17 @@ function ProjectsWorkspace() {
               "empty",
               "Nothing here yet. Projects appear once a space is granted to you."
             )
+          ) : mode === "plan" ? (
+            <PlanCanvas
+              key={selected.id}
+              projectId={selected.id}
+              projectName={projectName}
+              archived={Boolean(archiveBarNow)}
+              onOpenTask={(id) => void openTaskById(id)}
+              onNewMilestone={() => setNewMilestone({ projectId: selected.id, initial: [] })}
+              onMira={ONE_ASSISTANT ? () => askMira(selected) : undefined}
+              onPut={openPutting}
+            />
           ) : mode === "backlog" ? (
             <BacklogCanvas
               node={selected}
@@ -6128,6 +6424,7 @@ function ProjectsWorkspace() {
                 finished={finished}
                 outlook={outlook}
                 onReport={(href) => router.push(href)}
+                onHistory={historyOn ? setHistoryOf : undefined}
                 personal={isPersonalRoot(selected)}
                 personalPlaces={personalPlacesOf(selected)}
               />
@@ -6152,7 +6449,7 @@ function ProjectsWorkspace() {
               // from `month.rows` instead: the two canvases load different
               // windows, and grouping one by the other's rows would silently
               // drop everything outside it.
-              groupBy={groupBy}
+              groupBy={axis}
               groups={monthGroups}
               statuses={statuses}
               onZoom={(next) => {
@@ -6192,7 +6489,7 @@ function ProjectsWorkspace() {
             <TableView
           personLabels={personLabels}
               groups={groups}
-              groupBy={groupBy}
+              groupBy={axis}
               subtasks={subtaskMode}
               filters={filters}
               statuses={statuses}
@@ -6217,10 +6514,10 @@ function ProjectsWorkspace() {
           personLabels={personLabels}
               columnTotals={columnTotals}
               loadingColumn={loadingColumn}
-              onLoadColumn={(key, held) => void loadMoreInColumn(key, held)}
+              onLoadColumn={(key) => void loadMoreInColumn(key)}
               phone={compactChrome && isMobile}
               groups={groups}
-              groupBy={groupBy}
+              groupBy={axis}
               subtasks={subtaskMode}
               // S4 — the empty state has to know whether the filters emptied it.
               filters={filters}
@@ -6228,7 +6525,7 @@ function ProjectsWorkspace() {
               waitingOnMe={waitingOnMe}
               agentWork={agentWork}
               me={me}
-              lanes={lanes}
+              lanes={shownLanes}
               onToggleLane={(key) =>
                 setLanes((current) => ({
                   ...current,
@@ -6264,6 +6561,7 @@ function ProjectsWorkspace() {
                 setMergingTasks([taskId]);
               }}
               onAskAgent={agentRunsOn ? (taskId) => setAskingTasks([taskId]) : undefined}
+              onPutInMilestone={planActs ? (taskId) => putInMilestone([taskId]) : undefined}
               onWaitOnSomeone={
                 waitOn
                   ? (taskId) => {
@@ -6283,7 +6581,7 @@ function ProjectsWorkspace() {
             <TaskList
           personLabels={personLabels}
               groups={groups}
-              groupBy={groupBy}
+              groupBy={axis}
               subtasks={subtaskMode}
               filters={filters}
               onClearFilters={() => changeFilters(EMPTY_FILTERS)}
@@ -6331,6 +6629,7 @@ function ProjectsWorkspace() {
               onLoadMore={() => void loadMoreTasks()}
             />
           ) : null}
+          </MilestoneViewProvider>
         </LayoutBoundary>
       </div>
     </>
@@ -6437,6 +6736,12 @@ function ProjectsWorkspace() {
         setMoveTasksError(null);
         setMovingTasks([openTask.id]);
       }}
+      onPutInMilestone={
+        planActs && !isEpicTask(openTask, taskTypes)
+          ? () => putInMilestone([openTask.id], CARD_PLACE)
+          : undefined
+      }
+      reread={planNonce}
       waitRequest={waitFor && waitFor.taskId === openTask.id ? waitFor.n : 0}
       onWaitTaken={takeWait}
       statuses={panelStatuses}
@@ -6456,8 +6761,32 @@ function ProjectsWorkspace() {
       back={lastStep ? { label: backLabel(lastStep), onBack: () => void goBack(openTask.id) } : undefined}
       onClose={() => setOpenTask(null)}
       onTaskAdded={() => {
+        // `refreshRef`, not the board alone: the calendar, the timeline and the
+        // My work lists hold a subtask that was deleted from its row (task 7308).
         if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
-        else void reloadBoard();
+        else if (isMyWorkId(app)) void useTaskStore.getState().reloadItems();
+        else void refreshRef.current();
+      }}
+      // Task 7308: deleted from the card's own menu. A subtask that was
+      // opened from its parent goes back to the parent. Else the card closes.
+      // The list and the tree's counts still hold the task, so both reload.
+      onTaskDeleted={(id) => {
+        // A click on a tab of the card can keep `?task=` in the address. A
+        // reload would then ask for a task that is gone. `replaceState`, as
+        // `useTaskTab` does: its cleanup reads the address one tick later,
+        // and a `router.replace` has not landed by then.
+        const at = new URLSearchParams(window.location.search);
+        if (at.get("task") === id) {
+          at.delete("task");
+          const qs = at.toString();
+          window.history.replaceState(null, "", qs ? `/projects?${qs}` : "/projects");
+        }
+        if (lastStep) void goBack(id);
+        else setOpenTask(null);
+        if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
+        else if (isMyWorkId(app)) void useTaskStore.getState().reloadItems();
+        else void refreshRef.current();
+        setTreeKey((k) => k + 1);
       }}
       onChanged={(fresh) => {
         // OP-11 — My tasks reads the board endpoints, so it reads them again.
@@ -6465,10 +6794,8 @@ function ProjectsWorkspace() {
         // OP-2b — the My work list reads the task store, so a change in the
         // panel (status, fields) is read back into it. One source, no loop.
         else if (isMyWorkId(app)) void useTaskStore.getState().refreshItem(fresh.id);
-        setOpenTask(fresh);
-        setTasks((current) =>
-          current.map((t) => (t.id === fresh.id ? { ...t, ...fresh } : t))
-        );
+        setOpenTask(onlyOpen(fresh));
+        setTasks((current) => current.map(intoRow(fresh)));
       }}
     />
     </LayoutBoundary>
@@ -6478,6 +6805,42 @@ function ProjectsWorkspace() {
    *  branches cannot end up offering different dialogs. */
   const overlays = (
     <>
+      {newMilestone ? (
+        <MilestoneDialog
+          projectId={newMilestone.projectId}
+          initial={newMilestone.initial}
+          phone={isMobile}
+          onClose={() => {
+            setNewMilestone(null);
+            if (newMilestone.from) returnFocus(newMilestone.from);
+          }}
+          onCreated={() => {
+            setPicked(new Set());
+            planChanged();
+          }}
+          onUndone={planChanged}
+        />
+      ) : null}
+      {puttingTasks ? (
+        <PutInMilestoneDialog
+          tasks={puttingTasks}
+          phone={isMobile}
+          onClose={() => {
+            setPuttingTasks(null);
+            if (putFrom.current) returnFocus(putFrom.current);
+          }}
+          onDone={() => {
+            setPicked(new Set());
+            planChanged();
+          }}
+          onUndone={planChanged}
+          onNew={(projectId, initial) => {
+            setPuttingTasks(null);
+            setNewMilestone({ projectId, initial, from: putFrom.current });
+          }}
+        />
+      ) : null}
+
       {/* NS-2: the command bar's "New space" opens the draft row at the root
           of the tree, as the + on the Spaces heading does. `POST
           /projects/nodes` asks only `feature:projects` for a root, and the
@@ -6680,6 +7043,14 @@ function ProjectsWorkspace() {
           onClose={() => setSharing(null)}
           onRead={members.put}
           onChanged={() => setTreeKey((k) => k + 1)}
+        />
+      ) : null}
+
+      {historyOf ? (
+        <ProjectHistoryDialog
+          key={`history:${historyOf.id}`}
+          project={historyOf}
+          onClose={() => setHistoryOf(null)}
         />
       ) : null}
 
@@ -6978,6 +7349,28 @@ function ProjectsWorkspace() {
     ) : null;
 
 
+  // §9.8.5: the open work of a finished project is on nobody's list, so the
+  // project says why it still shows here. Off when the archive bar speaks.
+  const openLanes = new Set(statuses.filter((s) => !closesTask(s.category)).map((s) => s.id));
+  const openHere = tasks.some((t) => openLanes.has(t.status_id));
+  const notFinishedText =
+    onAppPage || dashboardOnly || archiveBarNow || !selected
+      ? null
+      : notFinishedLine(
+          finishedOnPath(pathTo(allRoots, selected.id) as ProjectRow[]),
+          selected,
+          openHere,
+        );
+  const finishedBarEl = notFinishedText ? (
+    <div
+      role="status"
+      data-finished-bar=""
+      className="border-t border-border bg-muted px-3 py-1.5 text-xs text-muted-foreground glass:px-4"
+    >
+      {notFinishedText}
+    </div>
+  ) : null;
+
   // AH-6 (§4.6.9b): on `/projects/home` the canvas holds the dashboard, and
   // the bar, the nav and the drawer stay as on every other Projects view.
   const canvas = showHome ? (
@@ -7006,6 +7399,7 @@ function ProjectsWorkspace() {
         />
 
         {archiveBarEl}
+        {finishedBarEl}
 
         {canvas}
 
@@ -7176,6 +7570,7 @@ function ProjectsWorkspace() {
                 reload. Restore is the rail menu's Unarchive, run on the row
                 whose archive filed this one. */}
             {archiveBarEl}
+            {finishedBarEl}
             {/* Action row — how you look at it (left) and what you can do to
                 it (right). */}
             {/* A space and a folder have no views to switch between and no

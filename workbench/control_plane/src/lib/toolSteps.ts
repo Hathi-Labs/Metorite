@@ -22,8 +22,10 @@
 
 import type { ToolEvent } from "@/components/MarkdownMessage";
 import { agentName } from "@/lib/agentName";
+import { memberText } from "@/lib/memberWords";
+import { milestoneFlagOn } from "@/lib/planFlag";
 import { isComputeRunTool, isTerminalCodeTool, parseRunResult, runFailed } from "@/lib/computeRun";
-import { askedLabel, askedResult, callFailed, couldNotLabel, describeStudioStep, didNotLabel, notApproved, type StudioCheckView, type StudioFileChange } from "@/lib/studio/studioSteps";
+import { askedLabel, askedResult, callFailed, couldNotLabel, describeStudioStep, didNotLabel, notApproved, rulesFirst, type StudioCheckView, type StudioFileChange } from "@/lib/studio/studioSteps";
 
 /** What a step does. Drives the icon on the trail's axis. */
 export type StepKind = "read" | "edit" | "search" | "run" | "delegate" | "think" | "other";
@@ -183,6 +185,7 @@ const NAMED: Record<string, { kind: StepKind; verb: Verb; object: string }> = {
   project_access: { kind: "read", verb: V.read, object: "who may see a project" },
   project_authorities: { kind: "read", verb: V.read, object: "the authority pages of a project" },
   list_project_updates: { kind: "read", verb: V.read, object: "the updates of a project" },
+  project_history: { kind: "read", verb: V.read, object: "the history of a project" },
   list_cycles: { kind: "read", verb: V.read, object: "the cycles of a project" },
   cycle_detail: { kind: "read", verb: V.read, object: "a cycle" },
   // WS-39 TPL-1a: the templates of the organization.
@@ -786,6 +789,11 @@ export function describeToolStep(
       // BRAIN-F1: a 202 opened a card, so the write asked and did not fail.
       const asked = status === "done" ? askedResult(event.result) : null;
       if (asked) return { kind: "other", status: "done", label: askedLabel(doneLabel, bare, asked.state) };
+      // Task 6984: the first read of an object that the skill leaves out gives the rules of
+      // the app and no record. The chat then asks again, so nothing failed.
+      if (status === "done" && rulesFirst(event.result)) {
+        return { kind: "read", status: "done", label: phrase(V.read, "done", "the rules of the app") };
+      }
       if (callFailed(event.result, status)) {
         return { kind: named.kind === "read" ? "read" : "other", status: "failed", label: couldNotLabel(doneLabel, bare) };
       }
@@ -793,7 +801,7 @@ export function describeToolStep(
     return {
       kind: named.kind,
       status,
-      label: phrase(named.verb, status, named.object),
+      label: phrase(named.verb, status, memberText(named.object, milestoneFlagOn())),
       ...(q ? { target: oneLine(q) } : {}),
       ...(terminal ? { terminal } : {}),
     };

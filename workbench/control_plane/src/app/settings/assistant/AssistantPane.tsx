@@ -21,6 +21,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { SectionCard } from "@/components/ui/SectionCard";
 import Icon from "@/components/Icon";
 import Badge, { type BadgeTone } from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
@@ -31,6 +32,7 @@ import { SelectButton } from "@/components/ui/SelectButton";
 import { Skeleton, SkeletonRows } from "@/components/ui/Skeleton";
 import { useToast } from "@/components/ui/Toast";
 import { peopleApi } from "@/app/people/lib/api";
+import { useRevealOnHash } from "@/lib/revealOnHash";
 import { formatCardDate } from "@/lib/cardFields";
 import { saveBlob } from "@/lib/export";
 import { startGetToKnowMe } from "@/lib/shell/interviewMessage";
@@ -298,13 +300,9 @@ function Section({
   children: React.ReactNode;
 }) {
   return (
-    <section id={id} className="scroll-mt-4 space-y-3">
-      <div>
-        <h3 className="text-sm font-semibold text-foreground">{title}</h3>
-        {description ? <p className="mt-0.5 text-xs text-muted-foreground">{description}</p> : null}
-      </div>
-      {children}
-    </section>
+    <SectionCard id={id} level={3} title={title} description={description}>
+      <div className="space-y-3">{children}</div>
+    </SectionCard>
   );
 }
 
@@ -1327,6 +1325,8 @@ const STATE_TONES: Record<InterviewState | "open", BadgeTone> = {
 
 function InterviewSection({ p, v }: { p: Profile; v: AssistantPaneViewProps }) {
   const areas = p.interview?.areas ?? {};
+  // The Get started card links here (task 7135), and the section draws after a read.
+  useRevealOnHash("assistant-interview", true);
   return (
     <Section
       id="assistant-interview"

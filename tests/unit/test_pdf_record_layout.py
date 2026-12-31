@@ -186,7 +186,10 @@ def test_a_logo_that_is_not_base64_text_is_refused() -> None:
 
 def test_a_long_cell_is_cut_at_the_cap() -> None:
     text = "".join(_pages(_pdf(fields=[{"label": "L", "value": "x" * 5000}], rows=[])))
-    assert text.count("x") == 2000
+    from gateway.pdf_render import CUT_TEXT
+
+    assert CUT_TEXT in text
+    assert text.replace(CUT_TEXT, "").count("x") == 2000
 
 
 def test_a_500_row_table_has_the_header_on_each_page_within_the_time() -> None:

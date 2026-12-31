@@ -43,7 +43,7 @@ import {
 import { AgentAvatar, useAgentAvatars } from "@/components/AgentAvatar";
 import DecisionChips from "@/components/chat/DecisionChips";
 import SuggestionPills, { type SuggestionItem } from "@/components/SuggestionPills";
-import InterviewOffer from "@/components/profile/InterviewOffer";
+import InterviewOffer, { useInterviewOffer } from "@/components/profile/InterviewOffer";
 import { starterPills } from "@/lib/starterPills";
 import { chatFirstOn } from "@/lib/shell/chatFlag";
 import { type FeedAnswer, feedAppIcon, feedKey, fetchFeed } from "@/lib/shell/feed";
@@ -194,8 +194,11 @@ import { useAgentEvents } from "@/lib/agentEvents";
 import { buildFrontendToolsAddendum, runFrontendToolEvent } from "@/hooks/useFrontendTool";
 import { isInterruptedReply } from "@/lib/chatInterrupted";
 import { missingAgentIntegrations, missingIntegrationsText } from "@/lib/missingIntegrations";
-import { EMPTY_BOX, composerTyped, edited, filled, type ComposerMark } from "@/lib/typedMark";
-import { useSkillOfferOn } from "@/lib/shell/shellPrefs";
+import { HOLD_EXAMPLE, sendMark } from "@/lib/exampleAsk";
+import { EMPTY_BOX, composerMark, composerTyped, edited, filled, type ComposerMark } from "@/lib/typedMark";
+import { useNewChatItemsOn, useSkillOfferOn } from "@/lib/shell/shellPrefs";
+import NewChatItemsList, { useReadOnShow } from "@/lib/shell/NewChatItemsList";
+import { listedAsRoom, newChatItems, newChatItemsPending, newChatItemsWanted } from "@/lib/shell/newChatItems";
 import { offerSolo, promptBefore } from "@/lib/studio/skillOffer";
 import { confirmInTrail } from "@/lib/studio/codingTrail";
 import { CodingTrailContext, useCodingTrail } from "@/lib/studio/codingTrailContext";
@@ -239,7 +242,7 @@ const HISTORY_LOADER_DELAY_MS = 300;
 // sender changed (a card), else the words go back to the box.
 type HeldSend = {
   text: string;
-  opts: { typed?: boolean; onKept?: () => void; assumeRun?: boolean };
+  opts: { typed?: boolean; example?: boolean; onKept?: () => void; assumeRun?: boolean };
   undo?: () => void;
 };
 /** The mark of a button or card send: hold it while the history loads. */
@@ -305,6 +308,12 @@ interface AgentChatProps {
    * that ends in it marks it unread and may raise a toast. Default true.
    */
   visible?: boolean;
+  /**
+   * The page that this chat stands over, or null while the phone strip covers
+   * the chat. The open items of a new chat read again when it changes
+   * (WAIT-1a). It is not `visible`: a chat under the strip is still open.
+   */
+  over?: string | null;
   agentDescription?: string;
   /** Integration statuses passed from the parent. If absent, fetched on mount. */
   integrationStatuses?: IntegrationStatus[];
@@ -437,7 +446,7 @@ interface AgentChatProps {
    * refused the send and the words wait in the composer. A steer that the
    * server refuses later calls it again with `kept` (STU-B2c-2c).
    */
-  autoSend?: { seq: number; text: string; typed?: boolean; files?: readonly File[] } | null;
+  autoSend?: { seq: number; text: string; typed?: boolean; example?: boolean; files?: readonly File[] } | null;
   onAutoSendConsumed?: (seq: number, outcome: AskOutcome) => void;
   /**
    * D99: the one assistant's name, "Metorite". The member talks to one
@@ -524,6 +533,7 @@ export default function AgentChat({
   agentName,
   sessionId,
   visible = true,
+  over = "",
   agentDescription,
   integrationStatuses: externalStatuses,
   availableAgents: externalAgents,
@@ -770,9 +780,9 @@ export default function AgentChat({
   );
   // The composer is declared below the hook, so the run-cap restore reaches
   // it through this ref (WS-51 D-3).
-  const restoreCappedRef = useRef<(text: string, typed: boolean) => void>(() => {});
+  const restoreCappedRef = useRef<(text: string, typed: boolean, example: boolean) => void>(() => {});
   const restoreCappedText = useCallback(
-    (text: string, typed: boolean) => restoreCappedRef.current(text, typed), []);
+    (text: string, typed: boolean, example: boolean) => restoreCappedRef.current(text, typed, example), []);
   // WS-63 D-PZ-37: whether a send from the box carries the typed mark. Words
   // that a program puts in the box take it away until the box is empty
   // (`lib/typedMark.ts`). A ref: only the send reads it.
@@ -896,9 +906,25 @@ export default function AgentChat({
   const briefOnly = holdsOnlyBrief(messages);
   const starterFeedWanted =
     chatFirst && isOrchestrator && !loadingHistory && (messages.length === 0 || briefOnly);
-  const starterFeed = useCachedResource<FeedAnswer>(starterFeedWanted ? feedKey() : null, () => fetchFeed(), {
-    revalidateOnFocus: false,
+  // NDG-1 (`proactive_reach.md` §19.2): the open items of a new chat read the
+  // same feed through the same key, so the two uses cost one request. With the
+  // server's flag off, the list never reads the feed. The room itself is read
+  // below, at the draw. The dock reads no room, so the chat list answers here.
+  const newChatItemsFlag = useNewChatItemsOn();
+  const newItemsFeedWanted = newChatItemsWanted({
+    flagOn: newChatItemsFlag,
+    isOrchestrator,
+    isRoom: newChatItemsFlag && messages.length === 0 && listedAsRoom(getSessions(), sessionId),
+    loadingHistory,
+    messageCount: messages.length,
   });
+  const starterFeed = useCachedResource<FeedAnswer>(
+    starterFeedWanted || newItemsFeedWanted ? feedKey() : null,
+    () => fetchFeed(),
+    // The pills are examples, so they need no newer read. The list says what still waits.
+    { revalidateOnFocus: newItemsFeedWanted },
+  );
+  useReadOnShow(visible ? over : null, newItemsFeedWanted, starterFeed.refresh);
   const starterFeedCards = starterFeed.data?.cards;
   // OB-10: a new member's fixed list is the three asks of their welcome answer.
   // Undefined while their layout loads, and then no fixed pill shows.
@@ -1160,8 +1186,8 @@ export default function AgentChat({
   // member typed since then keeps its place, and the refused words follow
   // it, so nothing they wrote is lost (`mergeCappedText`).
   useEffect(() => {
-    restoreCappedRef.current = (text: string, typed: boolean) => {
-      boxMarkRef.current = filled(boxMarkRef.current, typed);
+    restoreCappedRef.current = (text: string, typed: boolean, example: boolean) => {
+      boxMarkRef.current = filled(boxMarkRef.current, typed, example);
       // The words go in the box and the files come back as chips, never the note.
       const back = editStart(text, (p) => workspaceFileUrl(sessionIdRef.current, p));
       setInput((prev) => mergeCappedText(prev, back.words));
@@ -2195,12 +2221,13 @@ export default function AgentChat({
     ghostLast?.role === "assistant" && ghostLast.content.trim() && !ghostLast.streaming && !isHelloRow(ghostLast.id)
       ? ghostLast.id
       : undefined;
+  const ghostIsExample = messages.length === 0 || (briefOnly && starterFeedWanted);
   const ghostBase = ghostSuggestion({
     scope: sessionId,
     busy:
       isLoading || isRunActive || loadingHistory || !!outage || voicePhase !== "idle" ||
       interruptedTurn(messages) !== null,
-    starting: messages.length === 0 || (briefOnly && starterFeedWanted),
+    starting: ghostIsExample,
     starter: starters[0]?.message,
     answerId: ghostAnswerId,
     followUps: followUpFor,
@@ -2237,12 +2264,21 @@ export default function AgentChat({
   // and the pin then pointed at it. A fold by hand keeps its place.
   const contentRef = useRef<HTMLDivElement>(null);
   const lastManualToggleRef = useRef(Number.NEGATIVE_INFINITY);
+  // NDG-1: a new chat with the flag on stays at its top, so nothing is cut.
+  // This effect stays above the two that stick to the bottom.
+  const keepTopRef = useRef(false);
+  useEffect(() => {
+    // Leaving that state, the thread lands at its end again.
+    if (keepTopRef.current && !newItemsFeedWanted) isNearBottomRef.current = true;
+    keepTopRef.current = newItemsFeedWanted;
+    if (newItemsFeedWanted && threadRef.current) threadRef.current.scrollTop = 0;
+  }, [newItemsFeedWanted]);
   useEffect(() => {
     const thread = threadRef.current;
     const content = contentRef.current;
     if (!thread || !content) return;
     return attachStickToBottom(thread, content, {
-      getNearBottom: () => isNearBottomRef.current,
+      getNearBottom: () => !keepTopRef.current && isNearBottomRef.current,
       // The button follows the flag, as `onScroll` keeps it (review round 1):
       // a fold by hand can leave the bottom with no scroll event.
       setNearBottom: (near) => {
@@ -2260,7 +2296,7 @@ export default function AgentChat({
   // box above the thread, and so it could shift the page (owner report,
   // 2026-10-10, `src/lib/scrollWithin.ts`).
   useEffect(() => {
-    if (isNearBottomRef.current) {
+    if (!keepTopRef.current && isNearBottomRef.current) {
       scrollToEnd(threadRef.current, "auto");
     }
   }, [messages]);
@@ -2315,8 +2351,8 @@ export default function AgentChat({
 
   // A steer the server refused gives its words back, and says why. Text the
   // member typed since then keeps its place (`mergeCappedText`).
-  const giveBack = useCallback((text: string, notice: string, typed: boolean) => {
-    boxMarkRef.current = filled(boxMarkRef.current, typed);
+  const giveBack = useCallback((text: string, notice: string, typed: boolean, example: boolean) => {
+    boxMarkRef.current = filled(boxMarkRef.current, typed, example);
     const back = editStart(text, (p) => workspaceFileUrl(sessionIdRef.current, p));
     setInput((prev) => mergeCappedText(prev, back.words));
     if (back.items.length) attRef.current.restore(back.items);
@@ -2327,8 +2363,8 @@ export default function AgentChat({
   // §18.10 (owner, 2026-11-03): a chip of a new-mail card puts its words in
   // the box and focuses it. It sends nothing. A program put the words there,
   // so they carry no typed mark (D-PZ-37). Words the member typed stay.
-  const suggestToComposer = useCallback((text: string) => {
-    boxMarkRef.current = filled(boxMarkRef.current, false);
+  const suggestToComposer = useCallback((text: string, example = false) => {
+    boxMarkRef.current = filled(boxMarkRef.current, false, example);
     setInput((prev) => mergeCappedText(prev, text));
     inputRef.current?.focus();
   }, []);
@@ -2339,12 +2375,13 @@ export default function AgentChat({
   const acceptGhost = useCallback(() => {
     if (!ghost) return;
     setGhostHidden(ghost.key);
-    suggestToComposer(ghost.text);
+    // In an empty chat the gray text is the first example question (task 7135).
+    suggestToComposer(ghost.text, ghostIsExample);
     requestAnimationFrame(() => {
       const box = inputRef.current;
       if (box) box.setSelectionRange(box.value.length, box.value.length);
     });
-  }, [ghost, suggestToComposer]);
+  }, [ghost, ghostIsExample, suggestToComposer]);
 
   /**
    * Send words. While a run is live they STEER it (owner, 2026-10-12,
@@ -2366,7 +2403,11 @@ export default function AgentChat({
   giveBackHeldRef.current = (dropped) => {
     for (const h of dropped) {
       if (h.undo) h.undo();
-      else setInput((prev) => mergeCappedText(prev, h.text));
+      else {
+        // A held example that comes back is still an example (task 7135).
+        boxMarkRef.current = filled(boxMarkRef.current, h.opts.typed === true, h.opts.example === true);
+        setInput((prev) => mergeCappedText(prev, h.text));
+      }
     }
   };
   if (holdRef.current === null) {
@@ -2384,7 +2425,7 @@ export default function AgentChat({
     // `opts.hold` (HRD-17c): a button or a card passes it. While the history
     // loads, the words wait in memory and go out after the load, once. The
     // typed box and the chat bar never pass it (they keep their words).
-    (text: string, opts?: { typed?: boolean; onKept?: () => void; hold?: { undo?: () => void }; assumeRun?: boolean }): boolean => {
+    (text: string, opts?: { typed?: boolean; example?: boolean; onKept?: () => void; hold?: { undo?: () => void }; assumeRun?: boolean }): boolean => {
       const trimmed = text.trim();
       // Guard ALL senders (suggestion pills, MCQ choices, HITL card submits,
       // the email "Fix" flow) — not just the textarea form — against sending
@@ -2397,7 +2438,7 @@ export default function AgentChat({
         if (!opts?.hold) return false;
         holdRef.current?.hold({
           text: trimmed,
-          opts: { typed: opts.typed, onKept: opts.onKept },
+          opts: { typed: opts.typed, example: opts.example, onKept: opts.onKept },
           undo: opts.hold.undo,
         });
         return true;
@@ -2408,17 +2449,17 @@ export default function AgentChat({
       const route = opts?.assumeRun === true && !isRunActive
         ? sendRoute({ runActive: true, mode: effectiveRuntime })
         : sendRoute({ runActive: isRunActive, mode: effectiveRuntime });
-      const typed = opts?.typed === true;
+      const mark = sendMark(opts);
       if (route === "send") {
-        void (typed ? sendMessage(trimmed, { typed: true }) : sendMessage(trimmed));
+        void (mark ? sendMessage(trimmed, mark) : sendMessage(trimmed));
         return true;
       }
       if (route === "unsupported") {
         setComposerNotice(STEER_UNSUPPORTED);
         return false;
       }
-      void (typed ? steerMessage(trimmed, { typed: true }) : steerMessage(trimmed)).then((out) => {
-        if (out.kind === "refused") giveBack(trimmed, out.notice, typed);
+      void (mark ? steerMessage(trimmed, mark) : steerMessage(trimmed)).then((out) => {
+        if (out.kind === "refused") giveBack(trimmed, out.notice, opts?.typed === true, opts?.example === true);
         if (out.kind === "refused") opts?.onKept?.();
       });
       return true;
@@ -2468,9 +2509,9 @@ export default function AgentChat({
     // "Sent to the chat" only after a send, never while they wait in the box.
     const seq = autoSend.seq;
     const onKept = () => onAutoSendConsumed?.(seq, "kept");
-    const sent = submitText(autoSend.text, askTyped ? { typed: true, onKept } : { onKept });
+    const sent = submitText(autoSend.text, askTyped ? { typed: true, onKept } : autoSend.example === true ? { example: true, onKept } : { onKept });
     if (!sent) {
-      boxMarkRef.current = filled(boxMarkRef.current, askTyped);
+      boxMarkRef.current = filled(boxMarkRef.current, askTyped, autoSend.example === true);
       setInput((prev) => mergeCappedText(prev, autoSend.text));
     }
     onAutoSendConsumed?.(seq, sent ? "sent" : "kept");
@@ -2515,13 +2556,13 @@ export default function AgentChat({
     // submit runs after the render, so it is in scope.
     // WS-63 D-PZ-37: the ONE send that sets the typed mark, unless words
     // that the member did not type sit in the box (`boxMarkRef`).
-    const typed = composerTyped(boxMarkRef.current);
+    const mark = composerMark(boxMarkRef.current);
     // A message with files is the member's words, then the note that names the
     // files (`composeMessage`). It never answers a question card.
     const withFiles = att.items.length > 0;
     const sent =
       (!withFiles && answerTyped(input)) ||
-      submitText(withFiles ? composeMessage(input, att.items) : input, typed ? { typed: true } : undefined);
+      submitText(withFiles ? composeMessage(input, att.items) : input, mark);
     if (sent) {
       setInput("");
       att.clear();
@@ -2635,6 +2676,15 @@ export default function AgentChat({
   const handleChoice = useCallback(
     (choice: string) => {
       submitText(choice, HOLD_WORDS);
+    },
+    [submitText]
+  );
+
+  /** Send a tapped example question: a starter pill, or the hello's own. It
+   *  finishes the Get started step, and a choice in a reply does not. */
+  const handleExample = useCallback(
+    (question: string) => {
+      submitText(question, HOLD_EXAMPLE);
     },
     [submitText]
   );
@@ -2924,8 +2974,8 @@ export default function AgentChat({
     if (!receipt?.archive) return;
     let entry = archiveUndosRef.current.get(key);
     if (!entry) {
-      entry = archiveUndoEntry(browserArchiveIo(), receipt.archive, receipt.label, (state) =>
-        dispatchConfirmation({ type: "undoState", key, state }));
+      entry = archiveUndoEntry(browserArchiveIo(), receipt.archive, receipt.label, (state, said) =>
+        dispatchConfirmation({ type: "undoState", key, state, said }));
       archiveUndosRef.current.set(key, entry);
     }
     void entry.undo();
@@ -3460,6 +3510,20 @@ export default function AgentChat({
   // above it (CO-0, owner 2026-11-02). Two equal spaces, one above the
   // greeting and one under the composer, hold it there.
   const emptyHero = !loadingHistory && messages.length === 0 && !compact && !phoneChrome;
+  // NDG-1: null until the feed answers with an open item. The empty state
+  // changes its layout only while this is not null.
+  // With the flag on, a tall empty state also keeps its top (`justify-end-safe`).
+  // While the "Get to know me" card draws, or may still draw, the list waits.
+  const interviewOffer = useInterviewOffer({ isOrchestrator, messageCount: messages.length, isRoom, loadingHistory });
+  const openItems = newItemsFeedWanted && !isRoom && interviewOffer.state === "none"
+    ? newChatItems(starterFeed.data)
+    : null;
+  // WAIT-1a: the "Get to know me" card is the one thing of the empty state. Under
+  // it the pills were cut at 1440x900. With the flag off, nothing changes.
+  const pillsGiveWay = newItemsFeedWanted && interviewOffer.state === "shows";
+  const openItemsPending = newChatItemsPending({
+    wanted: newItemsFeedWanted && !isRoom, offer: interviewOffer.state, feed: starterFeed,
+  });
 
   return (
     <CodingTrailContext.Provider value={codingTrail}>
@@ -3524,9 +3588,9 @@ export default function AgentChat({
 
       {/* Message thread */}
       {/* CF-8: a 16 px gutter on the phone sheet, the full width between. */}
-      <div ref={threadRef} className={`${emptyHero ? "flex flex-[1_1_0%] flex-col justify-end" : "flex-1"} overflow-y-auto ${phoneChrome ? "px-4" : "px-3 sm:px-4"} py-4 relative scrollbar-thin`}>
+      <div ref={threadRef} className={`${emptyHero ? `flex flex-[1_1_0%] flex-col ${newItemsFeedWanted ? "justify-end-safe" : "justify-end"}` : "flex-1"} overflow-y-auto ${phoneChrome ? "px-4" : "px-3 sm:px-4"} py-4 relative scrollbar-thin`}>
         {/* Scroll-to-bottom floating button */}
-        {showScrollBtn && (
+        {showScrollBtn && !newItemsFeedWanted && (
           <button onClick={scrollToBottom}
             className="sticky bottom-3 left-1/2 -translate-x-1/2 z-10 w-8 h-8 rounded-full bg-card border border-border text-foreground shadow-lg flex items-center justify-center hover:bg-secondary hover:text-foreground tech-transition glass:glass-chrome glass:glass-press glass:border-transparent"
             aria-label="Scroll to bottom">
@@ -3583,12 +3647,18 @@ export default function AgentChat({
                 <div className="text-muted-foreground/60 text-xs max-w-sm leading-relaxed glass:text-muted-foreground glass:text-subhead">{agentDescription}</div>
               )}
               {/* PZ-27: the "Get to know me" offer. It shows only when its own rule holds. */}
-              <InterviewOffer isOrchestrator={isOrchestrator} messageCount={messages.length} isRoom={isRoom} />
-              {/* CF-4: the feed's headlines with the flag on, else the fixed list (`starters`). */}
-              <SuggestionPills
-                suggestions={starters}
-                onPick={handleChoice}
-              />
+              <InterviewOffer offer={interviewOffer} />
+              {/* NDG-1: the open items of "Needs you". None, or no answer yet, draws nothing. */}
+              <NewChatItemsList items={openItems} />
+              {/* CF-4: the feed's headlines with the flag on, else the fixed list (`starters`).
+                  NDG-1: the list says the same items, so the pills step aside for it.
+                  WAIT-1a: they step aside for the "Get to know me" card too. */}
+              {!openItems && !openItemsPending && !pillsGiveWay && (
+                <SuggestionPills
+                  suggestions={starters}
+                  onPick={handleExample}
+                />
+              )}
             </div>
           )}
 
@@ -3643,7 +3713,7 @@ export default function AgentChat({
                   ))}
                 {/* Task 5535 item 5: the folded card stands for its late answer. */}
                 {!foldedCardDrawsTurn(msg.role === "user" ? cardAnswerOf(msg)?.requestId : undefined, foldedCardIds) &&
-                <MessageBubble message={msg} sessionId={sessionId} onChoice={handleChoice}
+                <MessageBubble message={msg} sessionId={sessionId} onChoice={isHelloRow(msg.id) ? handleExample : handleChoice}
                   onHitlRespond={handleGenUiHitl}
                   onHitlDecline={handleGenUiDecline}
                   askAnswers={cardAskAnswers}
@@ -3719,7 +3789,7 @@ export default function AgentChat({
           {briefOnly && starterFeedWanted && !isLoading && (
             <SuggestionPills
               suggestions={starters}
-              onPick={handleChoice}
+              onPick={handleExample}
               align="start"
             />
           )}

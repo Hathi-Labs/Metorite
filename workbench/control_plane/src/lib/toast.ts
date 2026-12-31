@@ -53,7 +53,11 @@ export type ToastVariant = "loading" | "success" | "error";
  */
 export type ToastPriority = "low" | "high";
 
-/** One button on a toast — the "Undo" / "Retry" shape. At most one. */
+/**
+ * One button on a toast — the "Undo" / "Retry" shape. One is the rule. A
+ * second one is `ToastPatch.secondAction`, for an act whose message names
+ * something to look at AND can be taken back ("See them", "Undo").
+ */
 export interface ToastAction {
   label: string;
   onClick: () => void;
@@ -68,6 +72,13 @@ export interface ToastPatch {
   /** ms until auto-dismiss. `0` means never. */
   timeout: number;
   action?: ToastAction;
+  /** Drawn after `action`. Only `show` sets it. */
+  secondAction?: ToastAction;
+}
+
+/** The buttons of a toast, in the order they are drawn. */
+export function toastActions(patch: Pick<ToastPatch, "action" | "secondAction">): ToastAction[] {
+  return [patch.action, patch.secondAction].filter((a): a is ToastAction => a !== undefined);
 }
 
 /** A message that may be derived from whatever the promise settled with. */

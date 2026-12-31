@@ -78,6 +78,7 @@ import {
   toQuery,
 } from "../lib/grouping";
 import { PHONE_TICK_PX, phoneRowParts } from "../lib/listPhoneRow";
+import { HIDDEN_MILESTONE, crumbRepeatsHeader } from "../lib/milestoneGroups";
 import { quickAddPrefill } from "../lib/quickAdd";
 import {
   type Fold,
@@ -89,6 +90,8 @@ import {
 } from "../lib/subtaskView";
 import { listColumns } from "../lib/table";
 import { ProjectPathChip } from "./ProjectPathChip";
+import { MilestoneGroupTitle } from "./MilestoneHeading";
+import { useMilestoneView } from "./milestoneView";
 import { QuickAdd } from "./QuickAdd";
 import { useFlash } from "./useFlash";
 import { useTaskUndo } from "./useTaskUndo";
@@ -258,6 +261,13 @@ export function TaskList({
     [groups, subtasks, collapsed]
   );
   const total = sections.reduce((sum, section) => sum + section.count, 0);
+  // WS-39 EM-7: the headers of the milestone groups, and the way to open one.
+  const milestoneView = useMilestoneView();
+  const headOf = (key: string) =>
+    groupBy === "milestone" ? milestoneView.heads.find((h) => h.id === key) : undefined;
+  // A project with milestones and no tasks shows the milestones, so that work
+  // can be added to them.
+  const headed = sections.some((section) => headOf(section.key));
   // The cursor's world: rendered order, each id once (a two-owner task is
   // drawn in two sections but is one row to the keyboard, as to WS-27n).
   // A folded section's rows are off-screen, so the cursor skips them — same
@@ -305,7 +315,7 @@ export function TaskList({
   }
 
   async function quickAdd(title: string, groupKey: string) {
-    const plan = quickAddPrefill(groupBy, groupKey);
+    const plan = quickAddPrefill(groupBy, groupKey, headOf(groupKey)?.project_id);
     const created = await projectsApi.createTask({
       project_id: projectId,
       title,
@@ -344,7 +354,7 @@ export function TaskList({
     return <EmptyState icon="CircleDot" message={ISSUES_EMPTY} hint={ISSUES_EMPTY_HINT} />;
   }
 
-  if (total === 0) {
+  if (total === 0 && !headed) {
     // S4 — two states, never one. "No tasks here yet" told somebody who had
     // filtered the list that their project was empty; `isFiltered` is the same
     // predicate the toolbar's Clear button reads, so the state and the control
@@ -383,7 +393,7 @@ export function TaskList({
       <div
         tabIndex={0}
         onKeyDown={onKeyDown}
-        className="rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="page-card page-card-gap rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring glass:rounded-[max(var(--page-card-radius),var(--radius-md))] glass:[&>section:first-child>h3]:rounded-t-(--page-card-radius)"
         aria-label="Task list — arrow keys move, Shift extends the selection, Enter opens"
         data-list-phone=""
       >
@@ -402,6 +412,17 @@ export function TaskList({
                 <h3
                   className={`border-l-2 px-3 py-1.5 text-left text-xs font-medium ${accent.soft} ${accent.bar} ${accent.text}`}
                 >
+                  {headOf(group.key) ? (
+                    <span className="flex min-h-8 min-w-0 items-center">
+                      <MilestoneGroupTitle
+                        head={headOf(group.key)!}
+                        count={group.count}
+                        folded={isFolded}
+                        onToggle={() => toggleFold(group.key)}
+                        onOpen={milestoneView.open}
+                      />
+                    </span>
+                  ) : (
                   <button
                     type="button"
                     onClick={() => toggleFold(group.key)}
@@ -418,13 +439,17 @@ export function TaskList({
                     <span className="truncate">{group.label}</span>
                     <span
                       className="shrink-0 rounded-full bg-background/60 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground"
-                      title={`${group.count} task${
-                        group.count === 1 ? "" : "s"
-                      } in ${group.label}`}
+                      title={
+                        groupBy === "milestone" && milestoneView.more && group.count > 0
+                          ? `${group.count} loaded, more tasks can load`
+                          : `${group.count} task${group.count === 1 ? "" : "s"} in ${group.label}`
+                      }
                     >
                       {group.count}
+                      {groupBy === "milestone" && milestoneView.more && group.count > 0 ? "+" : ""}
                     </span>
                   </button>
+                  )}
                 </h3>
               )}
               {isFolded ? null : (
@@ -446,6 +471,7 @@ export function TaskList({
                       <li
                         key={task.id}
                         ref={attach(task.id)}
+                        data-task-row={task.id}
                         data-phone-row=""
                         {...(DESIGN_REFRESH ? { "data-rf-row": selected?.has(task.id) ? "selected" : "" } : {})}
                         onClick={() => {
@@ -567,7 +593,7 @@ export function TaskList({
                               </ControlLink>
                             </span>
                           </div>
-                          {row.crumb ? <ParentCrumb parent={task.parent} /> : null}
+                          {row.crumb && !crumbRepeatsHeader(groupBy, task) ? <ParentCrumb parent={task.parent} /> : null}
                           <div className="mt-1 flex min-w-0 items-center gap-2">
                             {parts.project ? (
                               <span
@@ -605,7 +631,7 @@ export function TaskList({
                   })}
                 </ul>
               )}
-              {isFolded || !canQuickAdd ? null : (
+              {isFolded || !canQuickAdd || group.key === HIDDEN_MILESTONE ? null : (
                 <div className="px-3 py-1">
                   <QuickAdd
                     label={groupBy === "none" ? "Add a task" : `Add to ${group.label}`}
@@ -625,7 +651,7 @@ export function TaskList({
     <div
       tabIndex={0}
       onKeyDown={onKeyDown}
-      className="outline-none"
+      className="page-card page-card-gap glass:min-w-(--page-card-min) outline-none"
       aria-label="Task list — arrow keys move, Shift extends the selection, Enter opens"
     >
       <table className="w-full min-w-[640px] text-sm">
@@ -684,6 +710,15 @@ export function TaskList({
                   {/* The /tasks group-header grammar (TaskListGrouped):
                       chevron to collapse, label, then the count as a pill —
                       so the two apps' grouped lists read identically. */}
+                  {headOf(group.key) ? (
+                    <MilestoneGroupTitle
+                      head={headOf(group.key)!}
+                      count={group.count}
+                      folded={isFolded}
+                      onToggle={() => toggleFold(group.key)}
+                      onOpen={milestoneView.open}
+                    />
+                  ) : (
                   <button
                     type="button"
                     onClick={() => toggleFold(group.key)}
@@ -702,13 +737,17 @@ export function TaskList({
                         table's B7 rule, from the same `count`. */}
                     <span
                       className="shrink-0 rounded-full bg-background/60 px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground"
-                      title={`${group.count} task${
-                        group.count === 1 ? "" : "s"
-                      } in ${group.label}`}
+                      title={
+                        groupBy === "milestone" && milestoneView.more && group.count > 0
+                          ? `${group.count} loaded, more tasks can load`
+                          : `${group.count} task${group.count === 1 ? "" : "s"} in ${group.label}`
+                      }
                     >
                       {group.count}
+                      {groupBy === "milestone" && milestoneView.more && group.count > 0 ? "+" : ""}
                     </span>
                   </button>
+                  )}
                 </th>
               </tr>
             )}
@@ -720,6 +759,7 @@ export function TaskList({
                 <tr
                   key={task.id}
                   ref={attach(task.id)}
+                  data-task-row={task.id}
                   {...(DESIGN_REFRESH ? { "data-rf-row": selected?.has(task.id) ? "selected" : "" } : {})}
                   onClick={() => onSelect(task)}
                   className={`cursor-pointer border-b border-border last:border-0 hover:bg-muted ${
@@ -794,7 +834,7 @@ export function TaskList({
                     </ControlLink>
                     </span>
                     {/* An orphan, or a Separate subtask, names its parent. */}
-                    {row.crumb ? <ParentCrumb parent={task.parent} /> : null}
+                    {row.crumb && !crumbRepeatsHeader(groupBy, task) ? <ParentCrumb parent={task.parent} /> : null}
                     {/* WS-64 OP-11 — My tasks names the project of each row. */}
                     {projectPath ? <ProjectPathChip path={projectPath(task)} isPrivate={projectPrivate?.(task) ?? false} /> : null}
                     </span>
@@ -851,7 +891,7 @@ export function TaskList({
             {/* WS-27y — the group's own capture box: a task added here lands
                 in THIS group, pre-filled by `quickAddPrefill`. Folded away
                 with the rows, exactly as /tasks folds its sections. */}
-            {isFolded || !canQuickAdd ? null : (
+            {isFolded || !canQuickAdd || group.key === HIDDEN_MILESTONE ? null : (
               <tr>
                 <td colSpan={columnCount} className="px-3 py-1">
                   <QuickAdd

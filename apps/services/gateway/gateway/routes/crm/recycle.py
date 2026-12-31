@@ -42,6 +42,9 @@ were left out. A record of more than :data:`MAX_RECORD` is deleted as it is toda
 **The tags** (CRX 6e). They stay while the record is in the bin, so a restore has them.
 The delete for good and the daily clean-up remove them.
 
+**The quotes** of a deal (CRX 10g-1) do the same. No route shows one while its deal is
+in the bin.
+
 **Not kept.** The links that a job writes again (:data:`REBUILT_LINKS`). The labels and
 the vectors of the notes (they are made again), and the
 values that an added app holds for a record. The delete of today drops both.
@@ -300,14 +303,15 @@ async def clean_up(org: str) -> None:
         for row in gone:
             ids[row.entity].append(str(row.record_id))
         for slug, some in ids.items():
-            await _forget_tags(db, org, slug, some)
+            await _forget_rest(db, org, slug, some)
 
 
-async def _forget_tags(db: Any, org: str | None, slug: str, record_ids: list[str]) -> None:
-    """Remove the tags (CRX 6e) of records that left the bin for good. A record that is
-    there again, or that has another row in the bin, keeps them."""
-    # ``tags`` imports ``records``, and that imports this module.
-    from gateway.routes.crm import tags
+async def _forget_rest(db: Any, org: str | None, slug: str, record_ids: list[str]) -> None:
+    """Remove the tags (CRX 6e) and the quotes (CRX 10g-1) of records that left the bin
+    for good. A record that is there again, or that has another row in the bin, keeps
+    them."""
+    # ``tags`` and ``quotes`` import ``records``, and that imports this module.
+    from gateway.routes.crm import quotes, tags
 
     dead = (await db.execute(text(
         "SELECT x.id FROM unnest(CAST(:ids AS uuid[])) AS x(id) WHERE NOT EXISTS "
@@ -316,6 +320,7 @@ async def _forget_tags(db: Any, org: str | None, slug: str, record_ids: list[str
         "AND d.entity = :entity AND d.record_id = x.id)"),
         {"ids": record_ids, "org": org, "entity": slug})).fetchall()
     await tags.forget(db, slug, [str(r.id) for r in dead], org=org)
+    await quotes.forget(db, slug, [str(r.id) for r in dead], org=org)
 
 
 # ── The restore ─────────────────────────────────────────────────────────────
@@ -394,6 +399,41 @@ async def _merged_into(db: Any, slug: str, record_id: str, table: str, column: s
                  "item": json.dumps([{"t": table, "c": column, "ids": ids}])})
             return now
     return None
+
+
+def _live_sql(entity: str, record: str) -> str:
+    return f"CASE {entity} " + " ".join(
+        f"WHEN '{slug}' THEN EXISTS (SELECT 1 FROM {ENTITIES[slug].table} x WHERE "
+        f"x.organization_id = CAST(:org AS uuid) AND x.id = {record})"
+        for slug in ("leads", "contacts", "organizations")) + " ELSE true END"
+
+
+_KEPT_SQL = (
+    "WITH RECURSIVE hop AS (SELECT a.entity, a.id AS sent, a.id AS now, 0 AS n, "
+    f"{_live_sql('a.entity', 'a.id')} AS live "
+    "FROM jsonb_to_recordset(CAST(:ask AS jsonb)) AS a(entity text, id uuid) "
+    f"UNION ALL SELECT h.entity, h.sent, d.kept, h.n + 1, {_live_sql('h.entity', 'd.kept')} "
+    "FROM hop h CROSS JOIN LATERAL (SELECT CAST(b.merged ->> 'kept' AS uuid) AS kept "
+    "FROM crm_deleted_records b WHERE b.organization_id = CAST(:org AS uuid) "
+    f"AND b.entity = h.entity AND b.record_id = h.now AND b.{_FRESH} AND b.merged IS NOT NULL "
+    # The sum keeps Postgres off the index of the newest rows. With it, each id that is not
+    # there could walk the whole bin of the org.
+    f"ORDER BY b.deleted_at + interval '0' DESC NULLS LAST LIMIT 1) d WHERE NOT h.live AND h.n < {_MAX_HOPS}) "
+    "SELECT entity, sent::text, now::text FROM hop WHERE live AND n > 0"
+)
+
+
+async def kept_records(db: Any, org: str, asked: Iterable[tuple[str, str]]
+                       ) -> dict[tuple[str, str], str]:
+    """BRAIN-12d. The live record that stayed, for each ``(slug, id)`` of *asked* that a merge
+    took away. A record that is live, or that no merge took, is not in the answer.
+
+    One statement, so it sees one state of the bin. ⚠️ It takes no lock and writes nothing, as
+    :func:`_merged_into` does: the caller holds the org lock of the Studio store, and an Undo
+    holds the bin row while it waits for that lock."""
+    ask = [{"entity": slug, "id": ident} for slug, ident in asked]
+    rows = (await db.execute(text(_KEPT_SQL), {"org": org, "ask": json.dumps(ask)})).all()
+    return {(str(r[0]), str(r[1])): str(r[2]) for r in rows}
 
 
 async def pass_on(db: Any, entry_id: str, merged: dict[str, Any]) -> set[str]:
@@ -960,7 +1000,7 @@ async def erase_record(
         await _forget_merges(db, str(entry.record_id))
         await db.execute(text(f"DELETE FROM crm_deleted_records WHERE {_MINE}"),
                          {"org": _org(), "id": entry_id})
-        await _forget_tags(db, _org(), entry.entity, [str(entry.record_id)])
+        await _forget_rest(db, _org(), entry.entity, [str(entry.record_id)])
     _log.info("crm.recycle.erased", entry_id=entry_id)
     return Response(status_code=204)
 

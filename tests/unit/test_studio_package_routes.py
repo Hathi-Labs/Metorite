@@ -98,6 +98,9 @@ class _DB:
         self.world = world
         self.org = org
 
+    async def execute(self, stmt: Any, _params: Any = None) -> None:
+        assert str(stmt) == store._WRITE_BOUNDS_SQL, "a write reached the fake session"
+
     def mine(self, member: str, pid: str) -> dict[str, Any] | None:
         row = self.world.packages.get(pid)
         if row and row["org"] == self.org and row["owner"] == member.strip().lower():
@@ -227,7 +230,8 @@ def world(monkeypatch):  # noqa: C901 - one fake world, many small fakes
         found = [v for v in w.versions if v["app"] == pid and v["version"] == version]
         return _version(pid, found[0]) if found else None
 
-    async def sync_objects(db, actor, *, package_id, objects, reads, held, exports=None):
+    async def sync_objects(db, actor, *, package_id, objects, reads, held, exports=None, edits):
+        assert edits is False  # STU-MCP S3h: STUDIO_DATA_MIGRATE_ORGS is off by default.
         w.log.append("sync")
         w.sync_calls.append({"actor": actor, "package_id": package_id,
                              "objects": copy.deepcopy(objects)})

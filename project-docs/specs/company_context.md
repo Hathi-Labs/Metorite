@@ -703,7 +703,7 @@ It changes no price and no product surface. D104 and D105 stand unchanged.
 
 ### 16.1 What exists today
 
-- **Upload.** The chat takes pdf, docx, pptx, xlsx, odt, odp and images up to 25 MB (`gateway/routes/workspace.py`). The file lands in the chat's workspace, and a chat delete removes it.
+- **Upload.** The chat takes pdf, docx, pptx, xlsx, odt, odp and images up to 50 MB (`gateway/routes/workspace.py`, task 7362). The file lands in the chat's workspace, and a chat delete removes it.
 - **Read.** `read_attachment` reads the text of pdf, docx, xlsx, pptx and odp in a bounded parser (`acb_skills/attachment_text.py`). `analyze_image` reads an image.
 - **Stores.** Files are artifacts with one writer (`artifact_management.md`, D162). Knowledge pages hold text, and a file on a page is an artifact with a join (`knowledge_base.md` §4.3). An agent writes Knowledge only as a draft (D-KB-4).
 - **Search.** `search_company` reads artifacts and Knowledge (`knowledge_base.md` §20). The text index of a file inside the registry is AM-7 (task 206), not built.
