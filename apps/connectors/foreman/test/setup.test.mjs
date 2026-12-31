@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { FOREMAN, WIN } from './helpers.mjs';
+import { FOREMAN, WIN, plainFiles } from './helpers.mjs';
 import { Stopped } from '../src/connect.mjs';
 import { connectionInfo, hasRunner, saveConnection, saveRunner } from '../src/connection.mjs';
 import { memory } from '../src/screen/offer.mjs';
@@ -95,7 +95,7 @@ async function world(platform, body) {
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
-const files = (dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.relative(dir, path.join(e.parentPath ?? e.path, e.name))).sort();
+const files = (dir) => plainFiles(dir).sort();
 const each = (name, body) => { for (const p of SYSTEMS) test(`${p}: ${name}`, { skip, timeout: 60000 }, () => world(p, (w) => body(p, w))); };
 /** A checked program, as the installer gives it. */
 function program(root) {

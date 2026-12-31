@@ -7,7 +7,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { FOREMAN, installFake, sandbox, until } from './helpers.mjs';
+import { FOREMAN, installFake, plainFiles, sandbox, until } from './helpers.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const ME = 'me@example.invalid';
@@ -143,12 +143,10 @@ export const PERSON = { CLAUDECODE: '', CODEX_SANDBOX: '', CODEX_THREAD_ID: '', 
 /** Every file below a folder that holds `text`. */
 export function filesWith(root, text) {
   const hits = [];
-  for (const e of fs.readdirSync(root, { withFileTypes: true, recursive: true })) {
-    if (!e.isFile()) continue;
-    const file = path.join(e.parentPath, e.name);
+  for (const name of plainFiles(root)) {
     let buf;
-    try { buf = fs.readFileSync(file); } catch { continue; }
-    if (buf.includes(text)) hits.push(path.relative(root, file));
+    try { buf = fs.readFileSync(path.join(root, name)); } catch { continue; }
+    if (buf.includes(text)) hits.push(name);
   }
   return hits;
 }

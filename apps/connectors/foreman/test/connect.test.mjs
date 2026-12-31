@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +25,20 @@ const give = (text) => ({ readSecret: async () => text });
 const noFile = () => assert.ok(!fs.existsSync(connectionFile()), 'nothing is saved');
 
 // ---- The sign-in ----
+
+test('the search for a token finds a planted one, at the top and deep below', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-search-'));
+  try {
+    const token = newToken();
+    const deep = path.join('a', 'b', 'deep.json');
+    fs.mkdirSync(path.join(root, 'a', 'b'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'a', 'clean.txt'), 'nothing');
+    assert.deepEqual(filesWith(root, token), []);
+    fs.writeFileSync(path.join(root, 'top.log'), `x ${token} y`);
+    fs.writeFileSync(path.join(root, deep), token);
+    assert.deepEqual(filesWith(root, token).sort(), [deep, 'top.log']);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
 
 world('connect asks Metorite once who the token is, and saves it', async (f) => {
   assert.deepEqual(await connect(give(`  ${f.token}\n`)), { email: ME, machine: MACHINE });
