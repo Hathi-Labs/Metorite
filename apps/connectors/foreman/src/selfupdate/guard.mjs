@@ -205,7 +205,7 @@ export async function guard(base, home, service, limitMs, launcher = '') {
   const file = path.join(base, 'update', 'guard');
   const mine = `${process.pid}\n${start}\n${id}\n`;
   write(file, mine);
-  const touch = setInterval(() => { try { fs.utimesSync(file, new Date(), new Date()); } catch { /* gone */ } }, 60000);
+  const touch = setInterval(() => { try { fs.utimesSync(file, new Date(), new Date()); } catch { /* gone */ } }, limitMs / 3);
   try { await watch(base, home, service, limitMs, launcher, id); } finally {
     clearInterval(touch);
     if (read(file) === mine) fs.rmSync(file, { force: true });

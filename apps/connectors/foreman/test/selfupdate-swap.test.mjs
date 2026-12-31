@@ -542,9 +542,15 @@ world('U21 a guard whose start time does not read counts as living, and a held l
   await until(() => other.out.includes('held'), 20000);
   await s.before();
   assert.ok(!fs.existsSync(w.at.guard), 'another one moves the folders');
+  const p = w.run([path.join(w.at.app, 'foreman.mjs'), 'watch'], { env: { FOREMAN_SERVICE: w.unit } });
+  await until(() => w.said().some((l) => l.startsWith('0.2.0') && l.includes('syncs')), 40000);
+  assert.ok(!fs.existsSync(w.at.guard), 'also at the start of the program');
+  p.child.kill('SIGKILL'); await p.ended;
   other.child.stdin.end(); await other.ended;
   await s.before();
   assert.equal(guardLives(w.base), true);
+  const old = new Date(Date.now() - 20 * 60000); fs.utimesSync(w.at.guard, old, old);
+  await until(() => fs.existsSync(w.at.guard) && Date.now() - fs.statSync(w.at.guard).mtimeMs < 60000, LIMIT);
 });
 
 world('U21 a trial of another version is closed by the saved outcome, or with none and no refusal', async (w) => {
@@ -799,9 +805,15 @@ world('U25 with a held lock or a guard that it cannot end, the installer and uni
 
 world('U20 the installer deletes a program of before only under another name, so a half of it never comes back', async (w) => {
   const real = fs.rmSync; const o = setup(w);
-  fs.rmSync = (p, ...a) => { if (/app\.(old|gone-[0-9a-f]+)$/.test(String(p)) && fs.existsSync(p)) { real(path.join(String(p), 'src'), { recursive: true }); throw Object.assign(new Error('x'), { code: 'EBUSY' }); } return real(p, ...a); };
+  const half = (p, ...a) => { if (/app\.(old|gone-[0-9a-f]+)$/.test(String(p)) && fs.existsSync(p)) { real(path.join(String(p), 'src'), { recursive: true }); throw Object.assign(new Error('x'), { code: 'EBUSY' }); } return real(p, ...a); };
+  fs.rmSync = half;
   try { await install({ ...o, from: path.join(kit, 'app.new') }); } finally { fs.rmSync = real; }
   assert.deepEqual(w.folders(), ['app 0.2.0', 'gone']);
+  real(path.join(w.base, fs.readdirSync(w.base).find((n) => n.startsWith('app.gone-'))), { recursive: true });
+  fs.cpSync(path.join(kit, 'app'), w.at.old, { recursive: true });
+  fs.rmSync = half;
+  try { await assert.rejects(uninstall(o)); } finally { fs.rmSync = real; }
+  assert.deepEqual(w.folders(), ['app 0.2.0', 'gone'], 'the uninstall does the same');
 });
 
 world('U20 a background job loads its headless start before an update can change the files', async (w) => {
