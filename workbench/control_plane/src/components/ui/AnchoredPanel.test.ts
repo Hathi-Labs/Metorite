@@ -227,6 +227,8 @@ describe("containFocus (task 4909)", () => {
       "app/crm/components/CrmViewBar.tsx",
       // CRX-HELP (task 6300): the help popover has text and one button, and focus goes in and back.
       "app/crm/components/ModuleHelpLine.tsx",
+      // CRX 10g-2 (task 7295): the state of an address of a quote, as on the Company details form.
+      "app/crm/components/QuoteEditor.tsx",
       "app/crm/components/forms/PlacePicker.tsx",
       // FORGE-STEER (task 6527): a link and two buttons. `SheetButton` passes the prop on.
       "app/projects/components/AgentOpenSession.tsx",

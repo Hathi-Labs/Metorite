@@ -700,7 +700,10 @@ export function whoseChange(plan: Plan, fresh: VisitForm): Whose {
 /** What the line of a plan did, in words, after "Your earlier change is stored:". Empty for an edit. */
 export function lineText(plan: Plan): string {
   const line = lineIn(plan);
-  if (!line) return "";
+  return line ? lineWords(line) : "";
+}
+
+function lineWords(line: Line): string {
   if (line.kind === "plan changed" || line.kind === "planned again") {
     const news = [line.startsAt ? ["the new time is", whenText(line.startsAt)].join(" ") : "", line.engineerName ? ["the engineer is", line.engineerName].join(" ") : ""].filter(Boolean).join(" and ");
     return news || (line.kind === "plan changed" ? "the plan" : "it is planned again");
@@ -708,6 +711,45 @@ export function lineText(plan: Plan): string {
   return { planned: "it is planned", "on the way": "it is on the way", "on site": "it is on site", "draft saved": "the draft of the report", done: "it is done", missed: "it is missed",
     cancelled: "it is cancelled", "report corrected": "the corrected report" }[line.kind];
 }
+
+/**
+ * Who changed a visit after the page read it. `own`: the lines of this member, the oldest first. `others`: somebody else has a
+ * line too, or the page cannot read each new line. An edit of the customer, the place or the job has no line, so nobody can say whose it is.
+ */
+export interface News {
+  own: Line[];
+  others: boolean;
+}
+
+/**
+ * The lines that came after the `count` lines of the page. A page that was loaded again does not know its writes of before, so
+ * only the email on a line tells whose it is. `mine` holds the writes of this page that are stored, so they are no news.
+ */
+export function newsOf(count: number, fresh: VisitForm, me: string, mine: readonly Sent[] = []): News {
+  const known = new Set(mine.map((one) => lineIn(one.plan)?.position ?? 0).filter((at) => at > count));
+  const all = fresh.lines.filter((l) => l.position > count && !known.has(l.position));
+  const own = all.filter((l) => !!me && l.authorEmail.toLowerCase() === me).reverse();
+  return { own, others: own.length < all.length || all.length + known.size < lineCount(fresh) - count };
+}
+
+const REPORT_KINDS: readonly LineKind[] = ["draft saved", "done", "report corrected"];
+
+/**
+ * The own change of the member that a page did not know, with what it holds, or "" when there is none. `before` is the visit as
+ * the page read it, or null when it read a row only. With a line of somebody else too, nobody can say whose words the report holds.
+ */
+export function ownText({ own, others }: News, before: VisitForm | null, fresh: VisitForm): string {
+  if (!own.length) return "";
+  const report = !!before && !others && own.some((l) => REPORT_KINDS.includes(l.kind));
+  const parts = !report ? [] : REPORT_KEYS.filter((k) => fresh[REPORT[k].form] !== before[REPORT[k].form])
+    .map((k) => [REPORT[k].label, ": ", shortText(fresh[REPORT[k].form].trim()) || "empty"].join(""));
+  const photos = report && !same(filesValue(before.photos), filesValue(fresh.photos)) ? ["Photos"] : [];
+  const holds = [...parts, ...photos].join(", ").replace(/\.$/, "");
+  return words("You changed this visit after this page read it, and that change is stored:", [own.map(lineWords).join(", "), "."].join(""), holds ? ["It holds: ", holds, "."].join("") : "",
+    others ? "Somebody else changed it too." : "", before && !same(boxData(before), boxData(fresh)) ? "The details of the visit changed too, by you in another place or by somebody else." : "");
+}
+/** The start of a long text of the report. It never ends in half of an emoji. */
+const shortText = (text: string): string => (text.length <= 80 ? text : [text.slice(0, 80).replace(/[\uD800-\uDBFF]$/, ""), "…"].join(""));
 
 /** One write that this page sent. `draft` holds the boxes of a change. */
 export interface Sent {
@@ -796,6 +838,8 @@ export interface Checked {
   draft?: Draft;
   /** All boxes of the page at the click. A change has them, and an edit has none. */
   boxes?: Boxes;
+  /** The email of the member at the page. */
+  me: string;
 }
 
 /** The end of a check that found a changed visit. */
@@ -815,13 +859,17 @@ const EDITS_GONE = "Your typed edits are not kept. Edit it again if it still nee
 
 /**
  * The words when another member saved the report that this member writes. A save then takes the place of those words. `ours`
- * holds the changes of this page that are stored, or that can be: their words are never the words of somebody else.
+ * holds the changes of this page that are stored, or that can be: their words are never the words of somebody else. `news` holds
+ * the changes of this member that the page did not know.
  */
-function reportMoved(w: Checked, fresh: VisitForm, ours: readonly Sent[]): string {
+function reportMoved(w: Checked, fresh: VisitForm, ours: readonly Sent[], news: News): string {
   const typed = w.boxes?.report;
   const own = (k: ReportKey) => ours.some(({ draft }) => !!draft && boxOf(draft.action) === "report" && draft.report[k].trim() === fresh[REPORT[k].form].trim());
   const both = typed ? REPORT_KEYS.filter((k) => typed[k] !== null && !own(k) && fresh[REPORT[k].form] !== w.before[REPORT[k].form] && typed[k]!.trim() !== fresh[REPORT[k].form].trim()) : [];
-  return both.length ? ["Somebody else also changed this part of the report: ", both.map((k) => REPORT[k].label).join(", "), ". Your words take the place of theirs when you save."].join("") : "";
+  if (!both.length) return "";
+  const parts = both.map((k) => REPORT[k].label).join(", ");
+  return news.own.length ? [news.others ? "You or somebody else" : "You", " also changed this part of the report: ", parts, ". The words on this page take the place of the stored ones when you save."].join("")
+    : ["Somebody else also changed this part of the report: ", parts, ". Your words take the place of theirs when you save."].join("");
 }
 
 /**
@@ -871,17 +919,23 @@ export function staleNotice(w: Checked, state: "before" | "unsure" | "refused", 
   const open = ends.own === "absent" || ends.absent.length > 0;
   // A visit that is planned again has a plan to read, so the notice names it (`now`).
   const already = draft && draft.action !== "plan" && AFTER[draft.action] === fresh.status && fresh.status !== w.before.status ? "It has this status already." : "";
+  const news = newsOf(lineCount(w.before), fresh, w.me, ends.mine);
+  const own = ownText(news, w.before, fresh);
+  // With no new line, only an edit can have moved the visit. It carries no name, and it can be of this member.
+  const edited = lineCount(fresh) === lineCount(w.before);
   const why = earlyText({ mine: ends.mine, other: draft ? [] : ends.other })
+    || (own && !ends.unknown.length && ends.own !== "unknown" ? words(own, open ? "The page does not find your last change yet." : "This press saved nothing.", draft && typed ? "Look at it first, so you do not save the same thing twice." : "") : "")
     || (draft && (state === "refused" || ends.own === "other" || ends.other.length) ? "Another change came first. Your change is not saved."
-      : open ? ["Somebody else changed this visit, and the page does not find your", ends.own === "absent" ? "change yet." : ["earlier change yet: ", lineText(ends.absent[0].plan), "."].join("")].join(" ")
+      : open ? [edited ? "The details of this visit changed, by you in another place or by somebody else, and the page" : "Somebody else changed this visit, and the page", "does not find your", ends.own === "absent" ? "change yet." : ["earlier change yet: ", lineText(ends.absent[0].plan), "."].join("")].join(" ")
         : ends.unknown.length || ends.own === "unknown" ? SHOWN_NOW
-          : "Somebody else changed this visit after you opened it. Nothing is saved.");
+          : edited ? "The details of this visit changed after you opened it, by you in another place or by somebody else. Nothing is saved."
+            : "Somebody else changed this visit after you opened it. Nothing is saved.");
   return { held: false, keep, notice: {
     tone: "error",
     title: ends.own === "absent" ? [w.what, "may not be saved"].join(" ")
       // "Try again" would ask for a second change where one is stored.
-      : ends.mine.length ? ["Check", name].join(" ") : [name, "changed. Check it, then try again."].join(" "),
-    text: words(why, already || now, kept, reportMoved(w, fresh, [...ends.mine, ...ends.unknown]), photosMoved(w, fresh, ends.clear), gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
+      : ends.mine.length || own ? ["Check", name].join(" ") : [name, "changed. Check it, then try again."].join(" "),
+    text: words(why, already || now, kept, reportMoved(w, fresh, [...ends.mine, ...ends.unknown], news), photosMoved(w, fresh, ends.clear), gone, open && draft && !ends.mine.length ? LOOKS_FIRST : ""),
   } };
 }
 

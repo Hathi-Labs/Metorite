@@ -113,7 +113,7 @@ export interface AppRequestCardProps {
    * Only the cell of a screen passes it. Each other host keeps the default, `agent`.
    */
   asker?: RequestAsker;
-  /** BRAIN-8c. The zone that a time shows in. Default: the saved zone of the member, else the zone of the browser. */
+  /** BRAIN-8c, task 6940. The one zone of each time on the card. Default: the saved zone of the member, else the zone of the browser. */
   zone?: string;
   /** The clock of the expiry, for a test. */
   now?: number;
@@ -177,7 +177,7 @@ export function AppRequestCardView({
               <Icon name={ASKER_ICON[writer] ?? ASKER_ICON.agent} size={12} className="shrink-0" />
               {askerMark(writer)}
             </p>
-            {inWords ? <AppRequestChange call={request.call} files={request.card.files} fields={request.card.fields} /> : (
+            {inWords ? <AppRequestChange call={request.call} files={request.card.files} fields={request.card.fields} zone={zone} /> : (
               <dl className="space-y-1 rounded-md border border-border bg-background/60 px-2.5 py-2">
                 {rows.length === 0 && <div className="text-xs text-muted-foreground">The change holds no values.</div>}
                 {rows.map((row) => <AppRequestRow key={row.key} row={row} />)}
@@ -230,7 +230,7 @@ export function AppRequestCardView({
                 </span>
               ) : (
                 <span className="text-[10px] text-muted-foreground">
-                  {REQUEST_HINT} {expiryText(request.expires_at, now)}.
+                  {REQUEST_HINT} {expiryText(request.expires_at, now, zone)}.
                 </span>
               )}
             </div>

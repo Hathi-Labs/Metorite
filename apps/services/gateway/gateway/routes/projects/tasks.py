@@ -3228,8 +3228,9 @@ async def set_assignees(
 #: EA3-34). Each refusal is a 422 whose detail is ``{"error": <code>,
 #: "message": <text>}``. The MCP edge maps each code to a fixed text of its
 #: own (``agent_edge.tools.CLAIM_TEXTS``) and never shows the message. A test
-#: pins the two sets equal. FORGE-5: :data:`CLAIM_START_ORDER_REFUSED` is the
-#: one code of a 409, not a 422 (``agent_run_starts.claim_with_order``).
+#: pins the two sets equal. FORGE-5: :data:`CLAIM_START_ORDER_REFUSED` and
+#: :data:`CLAIM_START_ORDER_STOPPED` are the codes of a 409, not a 422
+#: (``agent_run_starts.claim_with_order``).
 #: FORGE-12: :data:`CLAIM_FIX_NEEDS_PINNED` is the code of a 403
 #: (``agent_run_starts.check_fix_claim``, rule B4 of ``metorite_forge.md`` §9).
 CLAIM_CLOSED = "claim_closed"
@@ -3237,10 +3238,13 @@ CLAIM_TRIAGE = "claim_triage"
 CLAIM_ARCHIVED = "claim_archived"
 CLAIM_NO_STARTED_STATUS = "claim_no_started_status"
 CLAIM_START_ORDER_REFUSED = "start_order_refused"
+#: Task 7348. The other 409: the run of the order was ended, or another
+#: agent took it over. The edge tells the agent to stop, not to claim again.
+CLAIM_START_ORDER_STOPPED = "start_order_stopped"
 CLAIM_FIX_NEEDS_PINNED = FIX_NEEDS_PINNED_CONNECTION
 CLAIM_REFUSALS: frozenset[str] = frozenset({
     CLAIM_CLOSED, CLAIM_TRIAGE, CLAIM_ARCHIVED, CLAIM_NO_STARTED_STATUS,
-    CLAIM_START_ORDER_REFUSED, CLAIM_FIX_NEEDS_PINNED,
+    CLAIM_START_ORDER_REFUSED, CLAIM_START_ORDER_STOPPED, CLAIM_FIX_NEEDS_PINNED,
 })
 
 
@@ -3469,6 +3473,9 @@ async def claim_task(
     ``start_order``. While ``FORGE_ORGS`` holds the org, the order must be of
     the session member and of this task, and its derived state must be
     ``taken`` or ``running``. Else the claim is 409 ``start_order_refused``.
+    When the run of the caller's own order was ended or taken over, it is 409
+    ``start_order_stopped``, except when the agent gave the task back and its
+    job finished.
     A run that still holds the stamp of its seat then takes the caller's
     connection and session. The lock order is the run, then the order, then
     the task row. The claim only reads the order.

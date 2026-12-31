@@ -444,8 +444,10 @@ describe("every react-markdown renderer uses the gate", () => {
     /^import\s+[A-Za-z_$][\w$]*\b[^;\n]*from\s+["']react-markdown["']/m.test(f.src),
   );
 
-  it("finds the five renderers it guards", () => {
+  it("finds the six renderers it guards", () => {
     expect(renderers.map((f) => f.path).sort()).toEqual([
+      // The rules that an agent gets in one place (task 7329).
+      "app/settings/agents/RulesInForce.tsx",
       "components/ArtifactViewerModal.tsx",
       "components/DocumentPane.tsx",
       "components/MarkdownMessage.tsx",

@@ -959,13 +959,14 @@ async def test_r8_a_stricter_rule_never_takes_the_products_away(ns, app_engine, 
     holds. The next change of the code must still sync."""
     from acb_common.studio_fields import FieldError
     from acb_common.studio_manifest import ManifestError
+    from acb_skills import studio_checks
     from gateway.studio import objects_store
     from gateway.studio import packages_store as store
 
     module = (await _make(ns, ns.org_a, "Old name", fields=[{"label": "Size", "type": "rating"}]
                           ))["api_name"]
     kept = await _add(ns, ns.org_a, module, "kept", fields={"size": 4})
-    real_manifest, real_spec = store.validate_manifest, objects_store.parse_field_spec
+    real_manifest, real_spec = studio_checks.validate_manifest, objects_store.parse_field_spec
 
     def stricter(doc: Any, **kw: Any) -> Any:
         bad = [o for o in doc.get("objects", []) if o.get("label") == "Old name"]
@@ -976,7 +977,7 @@ async def test_r8_a_stricter_rule_never_takes_the_products_away(ns, app_engine, 
             raise FieldError("size", "no rating any more")
         return real_spec(raw, **kw)
 
-    monkeypatch.setattr(store, "validate_manifest", stricter)
+    monkeypatch.setattr(studio_checks, "validate_manifest", stricter)
     monkeypatch.setattr(objects_store, "parse_field_spec", spec)
     monkeypatch.setattr(store, "SYSTEM_MANIFESTS", {"crm": _next_release()})
     r = await _call(ns, _member(ns.org_a), "GET", "/crm/products")

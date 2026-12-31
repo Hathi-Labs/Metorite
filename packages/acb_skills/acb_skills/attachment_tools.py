@@ -25,7 +25,14 @@ in the flat folder reads as absent.
 opener of a dir that a sandbox may mount (``maf_coding_engine.md`` §7.5 rule
 B). It refuses a link at any depth, also one that appears during the call,
 and anything that is not a regular file. The tool reads at most
-``MAX_FILE_BYTES``.
+``CHAT_MAX_FILE_BYTES`` (50 MB, task 7362).
+
+**A file above** ``MAX_FILE_BYTES`` (25 MB) reads on the large path of task
+6227. The tool copies it in chunks into a temp file of its own, so the gateway
+never holds it whole, and the child reads that copy with the large caps. It
+never opens the path in the workspace again. One large read runs at a time in
+the process (:data:`LARGE_READS`), for the chat and for mail. There is no OCR
+for such a file.
 
 **A covered run** (WS-43d, §16.3). When ``sandbox_broker.covers()`` is true
 for the run, a container mounts the tenant dir. The read then holds the
@@ -77,6 +84,7 @@ import base64
 import contextvars
 import hashlib
 import os
+import tempfile
 import threading
 from collections import Counter
 from collections.abc import Callable
@@ -95,12 +103,15 @@ from acb_skills.attachment_child import (
     ReaderEnded,
     ReaderUnavailable,
     extract_slides,
+    extract_slides_file,
     extract_table,
+    extract_table_file,
     extract_text,
     extract_text_file,
     killed_with_caller,
 )
 from acb_skills.attachment_text import (
+    CHAT_MAX_FILE_BYTES,
     KIND_NAMES,
     MAX_FILE_BYTES,
     READ_SUFFIXES,
@@ -111,8 +122,8 @@ from acb_skills.attachment_text import (
     ReaderBusy,
     ReaderGaveUp,
     ReaderStopped,
+    chat_too_large_sentence,
     text_state,
-    too_large_sentence,
 )
 from acb_skills.memory_tools import run_member_address
 from acb_skills.untrusted import UntrustedFrame
@@ -120,6 +131,8 @@ from acb_skills.write_artifact import artifact_context
 
 __all__ = [
     "IMAGE_CAP",
+    "LARGE_READS",
+    "LARGE_READ_SLOTS",
     "MAX_IMAGE_BYTES",
     "MAX_OUTPUT_CHARS",
     "MAX_PARSES",
@@ -151,6 +164,28 @@ _BUSY = "Another file is being read now. Try again in a moment."
 _ORG_PARSES: Counter[str] = Counter()
 _ORG_LOCK = threading.Lock()
 _SLOTS = threading.BoundedSemaphore(MAX_PARSES)
+#: The large reads that run at one time in the process (task 6227, task 7362).
+#: Each one has a file on disk and a child of up to 1 GB. The email text route
+#: takes the SAME gate. A thread semaphore and not one of asyncio: the parse
+#: worker thread gives the slot back when its child ends.
+LARGE_READ_SLOTS = 1
+LARGE_READS = threading.BoundedSemaphore(LARGE_READ_SLOTS)
+#: The most seconds that a chat read waits for that slot, and the poll step.
+_LARGE_WAIT_S = 3.0
+_LARGE_POLL_S = 0.1
+#: The bytes that a copy of a large chat file holds in memory at one time.
+_COPY_CHUNK = 1024 * 1024
+_LARGE_BUSY = "Another large file is being read now. Try again in a minute."
+#: A large PDF with no words. OCR takes only the small path.
+_LARGE_NO_TEXT = (
+    "This PDF has no text layer, and I read the scanned pages of a file of at most "
+    f"{MAX_FILE_BYTES // (1024 * 1024)} MB. Attach the pages that matter as a smaller file."
+)
+#: :func:`read_attachment_bytes` hands a file on whole, so it keeps the small cap.
+_HAND_ON_TOO_LARGE = (
+    f"This file is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB, so this step "
+    "cannot take it. Attach a smaller file, or a part of it."
+)
 #: The parses run here, never on the default executor. That pool serves every
 #: ``asyncio.to_thread`` of the gateway, for every org. A thread here only waits
 #: for its child (task 6072), and it keeps its slot until the child ends. So at
@@ -194,9 +229,60 @@ _MAIL_NOTE = "The text below is a mail that another person wrote."
 @dataclass(frozen=True)
 class _Found:
     rel: str
+    #: The bytes of a file of at most ``MAX_FILE_BYTES``. A larger one has none
+    #: here: its copy is at ``spool.path``.
     data: bytes
     sha256: str
     legacy: bool
+    size: int
+
+
+class _Spool:
+    """The private temp copy of one large chat file.
+
+    A worker thread fills it. :meth:`close` removes it, once or more, from any
+    thread. A copy that starts after the close raises, so a cancelled call
+    leaves no file.
+    """
+
+    def __init__(self) -> None:
+        self.path: Path | None = None
+        self._closed = False
+        self._lock = threading.Lock()
+
+    def create(self) -> int:
+        with self._lock:
+            if self._closed:
+                raise OSError("the read of this file ended")
+            fd, name = tempfile.mkstemp(prefix="metorite-chat-")
+            self.path = Path(name)
+            return fd
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            if self.path is None:
+                return
+            try:
+                self.path.unlink(missing_ok=True)
+            except OSError as exc:  # a child on Windows still holds it open
+                _log.warning("attachment.large_file_kept", error=type(exc).__name__)
+
+    def fill(self, chunks: Any) -> tuple[str, int]:
+        """Write *chunks* to the temp file: ``(sha256, size)``.
+
+        Past ``CHAT_MAX_FILE_BYTES`` it stops with a refusal.
+        """
+        digest = hashlib.sha256()
+        size = 0
+        with os.fdopen(self.create(), "wb") as out:
+            for chunk in chunks:
+                size += len(chunk)
+                if size > CHAT_MAX_FILE_BYTES:
+                    raise AttachmentRefused(chat_too_large_sentence())
+                digest.update(chunk)
+                out.write(chunk)
+        return digest.hexdigest(), size
 
 
 def _clean_name(name: object) -> str | None:
@@ -207,12 +293,17 @@ def _clean_name(name: object) -> str | None:
     return base
 
 
-def _read_regular(root: Path, rel: str) -> bytes | None:
-    """The bytes of ``root/rel``, opened with the safe opener, else ``None``.
+def _read_regular(
+    root: Path, rel: str, spool: _Spool | None = None,
+) -> tuple[bytes, str, int] | None:
+    """``(bytes, sha256, size)`` of ``root/rel``, opened with the safe opener,
+    else ``None``.
 
     A link at any depth, a missing part and a file that is not regular read
     as absent. A file over the size cap raises :class:`AttachmentRefused`
-    before one byte of it is read.
+    before one byte of it is read. With a *spool*, a file above
+    ``MAX_FILE_BYTES`` and at most ``CHAT_MAX_FILE_BYTES`` is copied into it in
+    chunks, and the bytes answered are empty. With none, such a file is refused.
     """
     try:
         fh = safe_open.open_read(root, rel)
@@ -222,15 +313,20 @@ def _read_regular(root: Path, rel: str) -> bytes | None:
         return None
     with fh:
         size = os.fstat(fh.fileno()).st_size
-        if size > MAX_FILE_BYTES:
-            raise AttachmentRefused(too_large_sentence())
-        data = fh.read(MAX_FILE_BYTES + 1)
-    if len(data) > MAX_FILE_BYTES:
-        raise AttachmentRefused(too_large_sentence())
-    return data
+        if size > CHAT_MAX_FILE_BYTES:
+            raise AttachmentRefused(chat_too_large_sentence())
+        if size <= MAX_FILE_BYTES:
+            data = fh.read(MAX_FILE_BYTES + 1)
+            if len(data) <= MAX_FILE_BYTES:
+                return data, hashlib.sha256(data).hexdigest(), len(data)
+            fh.seek(0)  # it grew after the size check
+        if spool is None:
+            raise AttachmentRefused(_HAND_ON_TOO_LARGE)
+        sha, size = spool.fill(iter(lambda: fh.read(_COPY_CHUNK), b""))
+    return b"", sha, size
 
 
-def _load(root: str, folder: str, name: str) -> _Found | None:
+def _load(root: str, folder: str, name: str, spool: _Spool | None = None) -> _Found | None:
     """This thread's file *name*, else an older flat upload of that name.
 
     A worker thread runs this. The flat file is only a CANDIDATE: the caller
@@ -241,9 +337,10 @@ def _load(root: str, folder: str, name: str) -> _Found | None:
     if folder != "inputs":
         candidates.append((f"inputs/{name}", True))
     for rel, legacy in candidates:
-        data = _read_regular(base, rel)
-        if data is not None:
-            return _Found(rel, data, hashlib.sha256(data).hexdigest(), legacy)
+        got = _read_regular(base, rel, spool)
+        if got is not None:
+            data, sha, size = got
+            return _Found(rel, data, sha, legacy, size)
     return None
 
 
@@ -483,21 +580,97 @@ async def _parse_bounded(
     return got
 
 
-async def table_bounded(data: bytes, suffix: str) -> attachment_text.Table | str:
+async def _large_chat_read(
+    spool: _Spool, size: int, suffix: str, reader: Callable[..., Any],
+) -> Any:
+    """The answer of *reader* (a ``*_file`` door of ``attachment_child``) about
+    the copy in *spool*, or a sentence. ONE large read at a time.
+
+    It owns *spool*: the file goes, and the slot is free, when the child ends.
+    """
+    loop = asyncio.get_running_loop()
+    end = loop.time() + _LARGE_WAIT_S
+    handed = False
+    try:
+        while not LARGE_READS.acquire(blocking=False):
+            if loop.time() >= end:
+                return ReaderBusy(_LARGE_BUSY)
+            await asyncio.sleep(_LARGE_POLL_S)
+        held: list[_Slot] = []
+
+        def _done() -> None:
+            LARGE_READS.release()
+            spool.close()
+
+        def _read(file: Path, kind: str) -> Any:
+            return reader(file, size, kind, LARGE_DEADLINE_SECONDS)
+
+        handed = True
+        try:
+            return await _parse_text(
+                spool.path, suffix, held, _read, wait=LARGE_DEADLINE_SECONDS + _WAIT_MARGIN,
+            )
+        finally:
+            if held:
+                held[0].when_released(_done)
+            else:
+                _done()
+    finally:
+        if not handed:
+            spool.close()
+
+
+async def _large_chat_bytes(data: bytes, suffix: str, reader: Callable[..., Any]) -> Any:
+    """:func:`_large_chat_read` for a file whose bytes the caller already holds,
+    such as the viewer route of a chat file."""
+    spool = _Spool()
+    view = memoryview(data)
+    chunks = (view[at:at + _COPY_CHUNK] for at in range(0, len(view), _COPY_CHUNK))
+    try:
+        _sha, size = await asyncio.get_running_loop().run_in_executor(
+            _IO_POOL, spool.fill, chunks,
+        )
+    except AttachmentRefused as exc:
+        spool.close()
+        return str(exc)
+    except BaseException:
+        spool.close()
+        raise
+    return await _large_chat_read(spool, size, suffix, reader)
+
+
+async def table_bounded(
+    data: bytes, suffix: str, *, chat: bool = False,
+) -> attachment_text.Table | str:
     """The grid of a workbook, a CSV or a TSV, or a sentence that says why there is none.
 
     FV-1: the same bounded pool, slot and deadline as :func:`parse_bounded`,
     so the viewer route can never run more parses than the chat. It never raises.
+    *chat* marks a chat file: above ``MAX_FILE_BYTES`` it takes the large path.
     """
+    if chat and len(data) > MAX_FILE_BYTES:
+        return await _large_chat_bytes(data, suffix, extract_table_file)
     return await _parse_text(data, suffix, None, extract_table)
 
 
-async def slides_bounded(data: bytes, suffix: str) -> attachment_text.Slides | str:
+async def slides_bounded(
+    data: bytes, suffix: str, *, chat: bool = False,
+) -> attachment_text.Slides | str:
     """The slides of a deck, or a sentence that says why there are none (FV-2).
 
-    The same bounded pool, slot and deadline as :func:`parse_bounded`.
+    The same bounded pool, slot and deadline as :func:`parse_bounded`, and
+    *chat* as in :func:`table_bounded`.
     """
+    if chat and len(data) > MAX_FILE_BYTES:
+        return await _large_chat_bytes(data, suffix, extract_slides_file)
     return await _parse_text(data, suffix, None, extract_slides)
+
+
+async def chat_text_bounded(data: bytes, suffix: str) -> Extracted | str:
+    """The text of a chat file for the viewer, with no OCR (:func:`table_bounded`)."""
+    if len(data) > MAX_FILE_BYTES:
+        return await _large_chat_bytes(data, suffix, extract_text_file)
+    return await parse_bounded(data, suffix, ocr=False)
 
 
 async def _parse_text(
@@ -616,25 +789,40 @@ async def read_attachment(name: str, offset: int = 0) -> str:
     where = _where(name)
     if isinstance(where, str):
         return where
-    found = await _find(where)
-    if isinstance(found, str):
-        return found
-    if found is None:
-        names = await _on_the_dir(_listing, where.root, where.folder)
-        held = ", ".join(names) if names else "none"
-        return (
-            f"No file named {where.name} was attached in this chat. "
-            f"Files attached here: {held}."
-        )
-    got = await parse_bounded(found.data, where.suffix)
+    spool = _Spool()
+    handed = False
+    try:
+        found = await _find(where, spool)
+        if isinstance(found, str):
+            return found
+        if found is None:
+            names = await _on_the_dir(_listing, where.root, where.folder)
+            held = ", ".join(names) if names else "none"
+            return (
+                f"No file named {where.name} was attached in this chat. "
+                f"Files attached here: {held}."
+            )
+        if spool.path is None:
+            got = await parse_bounded(found.data, where.suffix)
+        elif attachment_ocr.image_suffix(where.suffix):
+            got = attachment_ocr._REASONS["size"]  # OCR takes 15 MB of an image
+        else:
+            handed = True  # the large read removes the copy when its child ends
+            got = await _large_chat_read(spool, found.size, where.suffix, extract_text_file)
+            if (isinstance(got, Extracted) and got.kind == "pdf"
+                    and text_state(got) != "words" and attachment_ocr.ocr_enabled()):
+                got = _LARGE_NO_TEXT
+    finally:
+        if not handed:
+            spool.close()
     if isinstance(got, str):
-        _log.info("attachment.refused", kind=where.suffix, size=len(found.data))
+        _log.info("attachment.refused", kind=where.suffix, size=found.size)
         return f"I could not read {where.name}. {got}"
     if got.ocr and text_state(got) != "words":
         # A capped read says how many pages OCR read (fix round 3, LOW-2).
         return f"I could not read {where.name}. {attachment_ocr.no_words_sentence(got)}"
     _log.info(
-        "attachment.read", kind=where.suffix, size=len(found.data), chars=len(got.text),
+        "attachment.read", kind=where.suffix, size=found.size, chars=len(got.text),
         legacy=found.legacy, stopped=got.stopped,
     )
     return _render(where.name, got, offset)
@@ -1086,11 +1274,11 @@ def _store_key(root: Path, instance: object) -> tuple[str, str]:
     return agent, str(instance or "")
 
 
-async def _find(where: _Where) -> _Found | str | None:
+async def _find(where: _Where, spool: _Spool | None = None) -> _Found | str | None:
     """This thread's file, an older upload that the history ties to this
     thread, ``None`` when neither exists, or a refusal."""
     try:
-        found = await _on_the_dir(_load, where.root, where.folder, where.name)
+        found = await _on_the_dir(_load, where.root, where.folder, where.name, spool)
     except AttachmentRefused as exc:
         return str(exc)
     if found is not None and found.legacy and not await _uploaded_in_this_thread(

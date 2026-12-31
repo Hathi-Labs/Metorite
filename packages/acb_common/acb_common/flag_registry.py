@@ -1260,6 +1260,15 @@ class FlagRegistry(BaseSettings):
     # Fence: tests/unit/test_connector_answer_rules.py.
     connector_answer_rules_orgs: str = ""
 
+    # CONNECTOR_HEALTH_ORGS (task 7239, integrations_console.md §3.8.15.9): a
+    # comma list of organization ids, or `*`. Empty means off, the default. On,
+    # the box counts each answer of a local connector by one closed word, for
+    # each India day, in Redis. It keeps no text, name or argument. The one
+    # reader is `acb_common.connector_health.enabled`, on each call, so a
+    # SIGHUP reload applies a change. Fence:
+    # tests/unit/test_connector_health.py.
+    connector_health_orgs: str = ""
+
     # STU-E12a: CORE_EVENTS_ORGS lists the org ids where a core app emits its
     # events on the one event bus (`people.person.updated` first). `*` opens
     # every org. Empty opens none. Reader:
@@ -1811,6 +1820,18 @@ class FlagRegistry(BaseSettings):
     # flip on a box is gate `enforcement-flip`. Fence:
     # tests/unit/test_crm_questions.py.
     crm_questions_orgs: str = ""
+
+    # `crm_quotes_orgs` (CRX rung 10g-1, task 7089, 2026-12-30) lists the
+    # organization ids whose members make a quote on a deal (`crm_complete.md`
+    # 10g), in the grammar of `crm_orgs`. An org needs a place on
+    # `crm_prices_orgs` and `crm_products_orgs` too. Default empty means NO
+    # organization (fail closed): each quote path answers 404, and
+    # `GET /crm/mode` leaves out `quotes`. The one reader is
+    # `gateway.routes.crm.flags.quotes_allowed`. A `*_ORGS` key, so a SIGHUP
+    # reload applies it (`docs/flag_reload.md`). A name in the list spends
+    # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
+    # tests/unit/test_crm_quotes_r8.py.
+    crm_quotes_orgs: str = ""
 
     # `crm_recycle_bin_orgs` (CRX rung 6d, task 6114, 2026-12-11) lists the
     # organization ids with a Recycle bin of the CRM (`crm_complete.md` §12 6d),
@@ -3217,6 +3238,17 @@ class FlagRegistry(BaseSettings):
     # (`enforcement-flip`). Fence: tests/unit/test_goal_rollup_r8.py.
     projects_goals_orgs: str = ""
 
+    # ── Project history (WS-39 LOG-1, project_management_app.md §3.8a) ─────
+    #
+    # A comma list of organization ids, or `*` for each one. Empty means off,
+    # the default. Off, the history route answers 404, the project tree
+    # carries no `history` key, so the line and the menu entry do not draw,
+    # and the chat tool says that the feature is off. The one reader is
+    # `gateway.routes.projects.project_history.history_allowed`. A SIGHUP
+    # reload applies a change. The flip is gate `enforcement-flip`. Fence:
+    # tests/unit/test_project_history_r8.py.
+    projects_history_orgs: str = ""
+
     # ── The plan of a project (WS-39 EM-2, project_management_app.md §13.10.5)
     #
     # A comma list of organization ids, or `*` for each one. Empty means off,
@@ -4537,6 +4569,7 @@ OWNER_ONLY_FLAGS: frozenset[str] = frozenset("""
     app_requests_orgs
     assistant_chat_summary_orgs
     bc_connector_orgs
+    connector_health_orgs
     calendar_multi_account_orgs
     calendar_rsvp_orgs
     calendar_send_invites_orgs

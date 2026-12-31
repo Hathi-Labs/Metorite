@@ -187,7 +187,7 @@ describe("the wiring", () => {
     // stay out of the composer (review of #942, `lib/cardAnswer.ts`).
     expect(hook).toContain("onRunCapped: opts?.cardAnswer || !onRunCappedRef.current");
     // The words go back with the typed mark of their send (WS-63 D-PZ-37).
-    expect(hook).toContain("(words: string) => onRunCappedRef.current?.(words, opts?.typed === true)");
+    expect(hook).toContain("(words: string) => onRunCappedRef.current?.(words, opts?.typed === true, opts?.example === true)");
     expect(hook).toContain('capped = outcome === "capped";');
     expect(hook).toContain("if (!capped && !heldAgain) confirmTurn();");
     // The new turn waits for the server on the gateway path only.

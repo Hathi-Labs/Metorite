@@ -32,7 +32,9 @@ Rules that must stay true:
   refusal of the service becomes one fixed code (:func:`_control_refusal`).
 * **A hole names no group.** The status gives the times of each open hole,
   and no channel id or title.
-* The history stays after an unlink and after Disconnect.
+* The messages stay after an unlink and after Disconnect. On
+  ``TEAM_CHATS_FILES_ORGS``, both delete the photos and files that the number
+  brought (§7.15.9).
 
 Fence: ``tests/unit/test_wa_connect_routes_r8.py``.
 """
@@ -61,7 +63,7 @@ from gateway.routes.team_chats.core import (
 from gateway.routes.team_chats.people_refresh import refresh as refresh_people
 from gateway.routes.team_chats.upload import read_json
 from gateway.team_channels import chat_admin, files, store, wa_control, wa_link
-from gateway.team_channels.flags import team_chats_connect_allowed
+from gateway.team_channels.flags import team_chats_connect_allowed, team_chats_files_allowed
 from gateway.team_channels.store import TeamChannelError
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, ValidationError
 
@@ -297,7 +299,7 @@ def _title(raw: Any) -> str:
     return title[:MAX_TITLE]
 
 
-async def _groups() -> dict[str, Any]:
+async def _groups(user: UserContext) -> dict[str, Any]:
     answer = await wa_control.groups()
     if answer.status == 409:
         raise refuse(409, "not_connected", "Connect the WhatsApp number first.")
@@ -318,12 +320,19 @@ async def _groups() -> dict[str, Any]:
             "kept_channel_id": None if is_linked else kept.get(jid),
         })
     out.sort(key=lambda g: (g["title"].casefold(), g["id"]))
-    return {"groups": out}
+    found: dict[str, Any] = {"groups": out}
+    # The chat tools read this list before a card, so it says too that Metorite keeps
+    # the photos and the files (§7.15.9). Off the flag, the key is absent.
+    if team_chats_files_allowed(user.organization_id):
+        found["files_on"] = True
+    return found
 
 
 @router.get("/groups", summary="The groups of the WhatsApp number")
-async def read_whatsapp_groups() -> dict[str, Any]:
-    return await _work(_groups())
+async def read_whatsapp_groups(
+    user: UserContext = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await _work(_groups(user))
 
 
 # ── Link and unlink ─────────────────────────────────────────────────────────
