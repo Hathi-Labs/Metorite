@@ -733,6 +733,10 @@ _QUOTE_NO_PLACE = (
     r"|insta(?:gram)?|linkedin|facebook|twitter|tweets?|social\s+media|whatsapp\s+status)"
 )
 _QUOTE_NO_AUTHOR = r"(?:gandhi|einstein|shakespeare|churchill|buddha|rumi|tagore|kalam|mandela)"
+_QUOTE_NO_DATE = (
+    r"(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tomorrow|(?:jan|febr)uary|march|april"
+    r"|may|june|july|august|(?:septem|octo|novem|decem)ber)\b"
+)
 _QUOTE_ACT = re.compile(
     r"(?i)(?:^|[.?!\n])(?=[^.?!\n]*\b(?:"
     r"(?:a|an|the|another|one|new|draft|price|sales|this|that|our|my|any|no|which|all|each|every"
@@ -742,7 +746,7 @@ _QUOTE_ACT = re.compile(
     r"(?![^.?!\n]*\b(?:"
     r"quot(?:e|ation)s?\s+(?:of\s+the\s+(?:day|week|month)|about|marks?|cards?|apps?|builders?|forms?"
     r"|templates?|trackers?|images?|blocks?"
-    r"|(?:from|by)\s+(?!(?:mon|tues|wednes|thurs|fri|satur|sun)day)(?:(?-i:[A-Z])|" + _QUOTE_NO_AUTHOR + r"\b))"
+    r"|(?:from|by)\s+(?!" + _QUOTE_NO_DATE + r")(?:(?-i:[A-Z])\w*|" + _QUOTE_NO_AUTHOR + r"\b))"
     r"|(?:famous|funny|inspiring|inspirational|motivational|" + _QUOTE_NO_PLACE + "|" + _QUOTE_NO_AUTHOR
     + r")\s+quot(?:e|ation)s?"
     r"|(?:for|from|in|on|to|of)\s+(?:[a-z']+\s+){0,2}" + _QUOTE_NO_PLACE + r"(?!\s+(?:deals?|projects?)))\b)"

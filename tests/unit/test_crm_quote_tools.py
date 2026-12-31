@@ -695,6 +695,8 @@ def test_the_pack_holds_the_two_tools_and_the_manifest_names_them() -> None:
     ("a quote for my Instagram", False), ("make a quote for an article", False),
     ("a quote for the slide", False), ("a quote for the landing page", False),
     ("a quote from Gandhi", False), ("a quote by einstein", False),
+    ("a quote from Maya Angelou", False), ("a quote by Steve Jobs", False),
+    ("send a quote by March 5", True), ("make a quote for 500 posters", True),
     ("a famous quote", False), ("restore the quote form", False),
     ("make a quote", True), ("make a quote for asha traders", True),
     ("make a quote for आशा ट्रेडर्स", True), ("quote for 3 printers", True),
