@@ -92,9 +92,10 @@ export function approveVersion(
 }
 
 /**
- * Approve the account that one version reads with (CONN-2). A version that
- * still waits is approved by the same call, in one step on the server. The
- * pick holds the `consent_id` on screen, so a connect after that gives a 409
+ * Approve the account that one version reads with (CONN-2). A version with no
+ * files that still waits is approved by the same call. A version with files is
+ * not: the server refuses the call, so {@link approveRow} approves its code
+ * first. The pick holds the `consent_id` on screen, so a connect after that gives a 409
  * `account_changed`. *filesSha256* is as for {@link approveVersion}.
  */
 export function approveAccount(
@@ -110,6 +111,42 @@ export function approveAccount(
       body: JSON.stringify({ ...pick, ...(filesSha256 ? { files_sha256: filesSha256 } : {}) }),
     }),
   );
+}
+
+/** What {@link approveRow} did. *versionDone*: the call approved a version that waited, whatever *reply* says. */
+export interface ApproveOutcome {
+  reply: ApprovalReply<ReviewAnswer>;
+  versionDone: boolean;
+}
+
+/**
+ * Approve one row of the list: the version, and each account of *picks* (CONN-2).
+ *
+ * The account route never approves code. So a version that waits and holds files
+ * (*filesSha256* is the hash on screen) takes two steps: its code, then its
+ * accounts. A later step can fail after an earlier one passed. The version is
+ * then approved, and the list names it as one whose account waits.
+ * *versionDone* tells the page, so it never says that nothing occurred.
+ */
+export async function approveRow(
+  row: Pick<PendingApproval, "package_id" | "version" | "account_only">,
+  picks: readonly AccountPick[],
+  filesSha256?: string,
+): Promise<ApproveOutcome> {
+  const waits = row.account_only !== true;
+  let versionDone = false;
+  if (picks.length === 0 || (waits && filesSha256)) {
+    const reply = await approveVersion(row.package_id, row.version, filesSha256);
+    if (!reply.ok || picks.length === 0) return { reply, versionDone: reply.ok };
+    versionDone = true;
+  }
+  let reply: ApprovalReply<ReviewAnswer> | null = null;
+  for (const pick of picks) {
+    reply = await approveAccount(row.package_id, row.version, pick, filesSha256);
+    if (!reply.ok) break;
+    versionDone = versionDone || waits;
+  }
+  return { reply: reply as ApprovalReply<ReviewAnswer>, versionDone };
 }
 
 export function rejectVersion(packageId: string, version: number): Promise<ApprovalReply<ReviewAnswer>> {

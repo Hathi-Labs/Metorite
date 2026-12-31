@@ -24,8 +24,10 @@ A screen reads with `door.read({action: "mcp:erp.list_molds", args})`. The answe
 5. **Two rights.** The admin approved the account, and the viewer holds `integrations:use:mcp-<server>` (I11a fix 5).
 6. **The limits, the cap of 1 MiB, the pinned client and the cache** are those of I11a. The two reads share one counter: 10 calls a minute for a member, and 60 for an org.
 7. **The no-save rule.** An app with a connection read saves no record for a member who does not own it. This is the rule of BRAIN-8a. A copy would reach the owner of the app, who may not hold the grant.
-8. **A refusal is never an empty list.** A 409 `needs_connection`, a 403 `connection_not_open`, a 429 and a 502 each carry one plain sentence. The page shows it.
+8. **A refusal is never an empty list.** A 409 `needs_connection`, a 403 `connection_not_open`, a 429, a 502 and a 503 each carry one plain sentence. The page shows it.
+   Only a changed account says that an admin must approve. A server that does not answer gives 503 `mcp_server_not_found`, and the sentence says to try again later. One example is a link connector whose PC is off.
 9. **The read mark.** The page sends `?connection=1`. The door then runs nothing but an `mcp:` action. So an old tab, whose action id now names a write, writes nothing.
+10. **The switch reaches the page and the guide.** `GET /studio/packages/{id}` answers `connection_reads: true` for a listed org only. The page sends the read only with it. The guide for an outside agent holds its part on a connected server for a listed org only. The guide has three doors: the kit download, `read_playbook` and the resource.
 
 ## Non-goals
 
@@ -33,9 +35,10 @@ A write, a member account for an MCP server, an "Add API" connection (CONN-3), a
 
 ## Known limits
 
+- The MCP edge reads its own env file. A flip with `scripts/flag_flip.py` writes that file too, and it restarts the edge.
 - The sidebar shows "needs setup" to the owner while `STUDIO_CONNECTION_GATE_ORGS` holds the org (the limit of I9c).
 - The sentence for a member who cannot save names CRM records, tasks and other apps. It does not name a connection yet.
 
 ## Done when
 
-Each attack case of task 7421 has a test: `tests/unit/test_studio_connection_reads.py` and `tests/unit/test_studio_connection_reads_r8.py` (R8, 0 skips). With the flag off, each answer is the answer of before.
+Each attack case of task 7421 has a test: `tests/unit/test_studio_connection_reads.py` and `tests/unit/test_studio_connection_reads_r8.py` (R8, 0 skips). With the flag off, each answer is the answer of before, and the page sends nothing for an `mcp:` source.

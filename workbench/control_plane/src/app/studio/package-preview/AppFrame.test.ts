@@ -193,12 +193,12 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
   const NOTHING = { verbs: [], closed: [], unread: ["title", "status"], noNew: [], changed: null };
   const MIXED = { job: NOTHING, material: READS };
   const NONE = { job: NOTHING, material: NOTHING };
-  /** A read of CRM data, and a read of what another app exports (BRAIN-9b). Neither needs a role of this app. */
-  const OUTSIDE = ["crm.list_deals", "app:11111111-2222-4333-8444-555555555555.supplier.list"];
+  /** A read of CRM data, of what another app exports (BRAIN-9b), and of a connected server (CONN-1). None needs a role of this app. */
+  const OUTSIDE = ["crm.list_deals", "app:11111111-2222-4333-8444-555555555555.supplier.list", "mcp:erp.list_molds"];
   const show = (query: string, can: object | undefined, owner = false, detail = TWO) => {
     nav.query = query;
     nodes.length = 0;
-    return renderToStaticMarkup(createElement(AppFrame, { pkg: "p1", detail: { ...detail, access: owner ? "owner" : "viewer" }, door: DOOR,
+    return renderToStaticMarkup(createElement(AppFrame, { pkg: "p1", detail: { connectionReads: true, ...detail, access: owner ? "owner" : "viewer" }, door: DOOR,
       controls: { owner, actions: detail.actions, ...(can ? { can } : {}) } as never, onDeleted: () => {} }));
   };
   const page = (html: string) => /aria-current="page"[^>]*>(?:<[^>]*>)*([^<]+)/.exec(html)?.[1];
@@ -279,6 +279,20 @@ describe("a member who does not read an object (SHARE-1g-2)", () => {
     const own = show("pkg=p1", undefined, true, app([{ view: "deals" }]));
     expect(times(own, 'data-core-table="crm.list_deals"')).toBe(1);
     expect(own).not.toMatch(/data-stub-filter-bar|data-stub-new/);
+  });
+  // Mutation 7: drop `isConnectionRead` from `usesOutside`. The row of the connected server turns red, here and below.
+  // Mutation 8: drop `connections === true` from `usesOutside`. "counts no read of a connected server" turns red.
+  it("counts no read of a connected server while the org reads none", () => {
+    const app = { ...TWO, connectionReads: undefined, views: [...TWO.views, { id: "deals", block: "code", screen: "deals", title: "Deals" }],
+      pages: [{ id: "a", title: "Deals", cells: [{ view: "deals" }] }],
+      actions: [...TWO.actions, { id: "molds", uses: "mcp:erp.list_molds" }] } as unknown as PackageDetail;
+    codeFlag.on = true;
+    try {
+      expect(times(show("pkg=p1", NONE, false, app), NO_RECORDS)).toBe(1);
+      expect(times(show("pkg=p1", NONE, false, { ...app, connectionReads: true }), NO_RECORDS)).toBe(0);
+    } finally {
+      codeFlag.on = false;
+    }
   });
   // Mutation 4: drop `usesOutside` from `objectOf`. "opens on the page that the member reads" turns red.
   // Mutation 5: drop `hidesRecords` from `countRows`. "asks no count" turns red.

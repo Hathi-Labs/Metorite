@@ -14,6 +14,10 @@ a redirect, a private address and an answer over the cap.
   ``test_only_a_person_at_a_screen_reads`` goes red.
 * H3. ``refusal_for``: drop ``direct`` of the connection line.
   ``test_refusal_for_opens_a_direct_class_a_read_only`` goes red.
+* H4. ``invoke._run_live_read``: map ``LIVE_NO_SERVER`` as ``LIVE_CHANGED``.
+  ``test_only_a_changed_account_asks_an_admin`` goes red.
+* H5. ``invoke._run_connection_read``: drop ``out.fail`` from the first test.
+  ``test_a_call_that_a_form_view_refused_reads_no_body`` goes red.
 """
 
 from __future__ import annotations
@@ -295,7 +299,48 @@ async def test_no_answer_of_a_failed_read_holds_a_text_of_the_server(monkeypatch
         blob = json.dumps([refused.value.detail, invoke._audit_detail(out)])
         assert "SECRET" not in blob and "secret-host" not in blob
         assert "erp" in refused.value.detail["message"]
-        assert refused.value.status_code in (403, 409, 429, 502)
+        assert refused.value.status_code in (403, 409, 429, 502, 503)
+
+
+async def _refused(monkeypatch, reason: str, pin: Any) -> invoke._Outcome:
+    async def _raise(*_a: Any, **_k: Any) -> Any:
+        raise mcp_tools.LiveRefused(reason)
+
+    monkeypatch.setattr(mcp_tools, "call_read_tool", _raise)
+    out = invoke._Outcome(action="peek", uses="mcp:erp.list_molds")
+    await invoke._run_live_read(ORG, BEN, REF, b"", out, lambda _p: True, pin)
+    return out
+
+
+async def test_only_a_changed_account_asks_an_admin(monkeypatch) -> None:
+    """A server that does not answer changed nothing, so no sentence sends the
+    member to an admin."""
+    changed = await _refused(monkeypatch, mcp_tools.LIVE_CHANGED, PIN)
+    assert changed.refusal == invoke.NEEDS_CONNECTION and changed.fail is None
+    assert changed.unmet.text == connection_read.account_text("mcp:erp", True)
+    away = await _refused(monkeypatch, mcp_tools.LIVE_NO_SERVER, PIN)
+    assert away.refusal is None and away.unmet is None and away.fail is not None
+    assert away.fail.error.status_code == 503
+    said = away.fail.error.detail["message"]
+    assert said == "The connection erp does not answer now, so try again later."
+    assert "admin" not in said and "approve" not in said
+    # A preview of a draft keeps the answer of I11a.
+    draft = await _refused(monkeypatch, mcp_tools.LIVE_NO_SERVER, None)
+    assert draft.refusal == invoke.SOURCE_NOT_OPEN and draft.fail is None
+
+
+async def test_a_call_that_a_form_view_refused_reads_no_body(monkeypatch) -> None:
+    """The first check left ``out.fail`` (E3-2a), and no ``out.refusal``."""
+    async def _never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a refused call goes no further")
+
+    for name in ("_read_body", "_check", "_run_live_read"):
+        monkeypatch.setattr(invoke, name, _never)
+    out = invoke._Outcome(action="peek", uses="mcp:erp.list_molds")
+    out.fail = invoke._view_fail()
+    user = SimpleNamespace(**vars(_user()), email=BEN, organization_id=ORG)
+    await invoke._run_connection_read(None, user, "p", "peek", out, True)
+    assert out.refusal is None and out.fail.error.status_code == 422
 
 
 # ── The mark and the no-save rule ──────────────────────────────────────────

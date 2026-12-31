@@ -568,10 +568,6 @@ _OWN_BROKEN_SQL = (
     "AND provider = ANY(CAST(:providers AS text[]))"
 )
 
-#: WS-STU I9b-2. One ``connected`` ORG row of one provider, by its id, for the
-#: approval of its account. It reads the id, the ``consent_id`` and the
-#: ``scopes`` of the row, never the blob. ``FOR KEY SHARE`` holds the row, so a
-#: delete waits until the approval commits.
 #: WS-STU CONN-2. The connected org rows of many providers, for an approver.
 #: The one value that it reads from the meta is the kind of sign-in.
 _ORG_ACCOUNTS_SQL = (
@@ -581,6 +577,10 @@ _ORG_ACCOUNTS_SQL = (
     f"AND scope_kind = '{SCOPE_ORG}' AND status = '{STATUS_CONNECTED}' "
     f"AND {_MCP_PROVEN_SQL} ORDER BY created_at, id"
 )
+#: WS-STU I9b-2. One ``connected`` ORG row of one provider, by its id, for the
+#: approval of its account. It reads the id, the ``consent_id`` and the
+#: ``scopes`` of the row, never the blob. ``FOR KEY SHARE`` holds the row, so a
+#: delete waits until the approval commits.
 _ORG_ACCOUNT_SQL = (
     "SELECT CAST(id AS text), CAST(consent_id AS text), scopes FROM integration_connections "
     "WHERE organization_id = CAST(:org AS uuid) AND id = CAST(:id AS uuid) "

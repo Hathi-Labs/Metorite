@@ -39,6 +39,7 @@ import {
   reloadsAfter,
   scrollsToDetail,
   doneWords,
+  halfDoneWords,
   needChip,
   needSentence,
   STILL_CLOSED,
@@ -500,6 +501,10 @@ describe("the accounts that an app reads with (CONN-2)", () => {
     expect(doneWords(row, "approved")).not.toContain("can read with it now");
     expect(confirmCopy("approve", row).body).toContain(STILL_CLOSED);
     expect(needChip(row.accounts[1])).toBe("Not connected");
+  });
+  it("says that the version is approved and its account is not, with the sentence of the server", () => {
+    expect(halfDoneWords(base, "The account changed, so read it again."))
+      .toBe("Orders, version 2 is approved, but its account still waits, so it cannot read yet. The account changed, so read it again.");
   });
   it("says what the approve of the account did", () => {
     expect(doneWords({ ...base, account_only: true }, "approved"))

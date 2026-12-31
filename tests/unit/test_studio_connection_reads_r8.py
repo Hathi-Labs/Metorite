@@ -24,6 +24,10 @@ OFF here, so a pass proves that CONN-1 asks each check itself.
 * M5. ``invoke._owner_install``: drop the test of the version.
 * M6. ``mcp_tools._live``: drop the pin from the key of the answer.
 * M7. ``viewer.copy_rule``: drop ``reads.connections``.
+* M8. ``invoke._run_connection_read``: drop ``out.fail`` from the first test.
+* M9. ``account_queue.waiting``: drop the live versions that nobody installed.
+* M10. ``packages_store._APPROVED_LIVE_SQL``: drop the test of ``source``.
+* M11. ``packages.get_package``: answer ``connection_reads`` for each org.
 
 Run (one R8 suite at a time on the shared scratch database)::
 
@@ -51,7 +55,7 @@ from fastapi import HTTPException
 from gateway.connections import mcp, mcp_tools
 from gateway.package_host import viewer
 from gateway.routes.studio import connection_read, invoke
-from gateway.studio import mcp_actions, mcp_approvals
+from gateway.studio import mcp_actions, mcp_approvals, packages_store
 from sqlalchemy import text
 
 from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
@@ -60,6 +64,7 @@ from tests.unit.test_h3_rls_promotion_rehearsal import (  # noqa: F401
 )
 from tests.unit.test_studio_account_approval_r8 import YAN
 from tests.unit.test_studio_account_approval_r8 import world as _account_world  # noqa: F401
+from tests.unit.test_studio_code_approval_r8 import SCREEN, _screen_flags
 from tests.unit.test_studio_connections_whose_r8 import _approve_account, _run
 from tests.unit.test_studio_connections_whose_r8 import world as _whose_world  # noqa: F401
 from tests.unit.test_studio_package_approval_routes_r8 import (
@@ -118,10 +123,12 @@ class _Req:
 
 async def _door(org: str, email: str, pid: str, *, action: str = "peek", body: Any = None,
                 grants: tuple[str, ...] = ("integrations:use:*",), signed: bool = True,
-                query: dict[str, str] | None = None, **who: Any) -> tuple[int, Any]:
-    """The real handler, with the direct proof of the BFF."""
+                query: dict[str, str] | None = None, view: str | None = None,
+                **who: Any) -> tuple[int, Any]:
+    """The real handler, with the direct proof of the BFF. The proof signs *view*."""
     path = f"/studio/apps/{pid}/actions/{action}"
-    headers = ({direct_proof.HEADER: direct_proof.sign(KEY, email, "POST", path)}
+    headers = ({direct_proof.HEADER: direct_proof.sign(KEY, email, "POST", path, view=view),
+                **({} if view is None else {direct_proof.VIEW_HEADER: view})}
                if signed else {})
     user = UserContext(email=email, role=UserRole.EMPLOYEE,
                        access=build_access(["feature:studio", *grants]),
@@ -293,6 +300,34 @@ def test_r8_the_flag_off_is_the_answer_of_before(world, monkeypatch) -> None:
 
 
 # ── Attack 1: another org ──────────────────────────────────────────────────
+
+
+def test_r8_the_package_answer_names_the_switch_of_its_org_only(world, monkeypatch) -> None:
+    """The page sends the read of a connection only with ``connection_reads``.
+    The owner, the owner with ``?live=1`` and a viewer read the same key, and
+    an org off the list gets the answer of before."""
+    w = world
+
+    async def answers(pid: str) -> list[dict[str, Any]]:
+        out = []
+        for who, live in ((OWEN, None), (OWEN, "1"), (MEL, None)):
+            status, got = await _pkg_call("get_package", w.a, who, package_id=pid, live=live)
+            assert status == 200, got
+            out.append(got)
+        return out
+
+    async def go() -> dict[str, Any]:
+        pid, _ = await _ready(w)
+        on = await answers(pid)
+        monkeypatch.setattr(get_settings(), "studio_connection_reads_orgs", w.b)
+        return {"on": on, "off": await answers(pid)}
+
+    got = _run(w, go)
+    for on, off in zip(got["on"], got["off"], strict=True):
+        assert on.pop("connection_reads") is True
+        assert "connection_reads" not in off
+        assert on == off
+    assert got["on"][1]["package"]["live"] is True
 
 
 def test_r8_org_b_with_the_same_server_name_reads_nothing_of_org_a(world) -> None:
@@ -589,9 +624,44 @@ def test_r8_a_connection_that_changed_gets_no_call(world, monkeypatch, change: s
         return {"server": server, "got": await _door(w.a, ADA, pid)}
 
     got = _run(w, go)
-    _is_unapproved(got["got"], got["server"], changed=when != "before the call"
-                   or change in ("reconnected", "parked"))
+    if when != "before the call" and change in ("removed", "parked"):
+        # No server answers in this moment, and no approval changed. The next
+        # try gets the 409 of the check ("before the call").
+        assert got["got"] == (503, {
+            "code": "mcp_server_not_found",
+            "message": connection_read.fault_text(mcp_tools.LIVE_NO_SERVER, got["server"])})
+    else:
+        _is_unapproved(got["got"], got["server"], changed=when != "before the call"
+                       or change in ("reconnected", "parked"))
     assert w.calls == []
+
+
+def test_r8_a_form_view_that_does_not_fit_makes_no_call(world, monkeypatch) -> None:
+    """E3-2a. The proof signs a form view, and the action is a read. The first
+    check refuses it, so no server gets a call and the read spends no limit."""
+    w = world
+    monkeypatch.setattr(get_settings(), "studio_press_orgs", "*")
+
+    async def go() -> dict[str, Any]:
+        pid, _ = await _ready(w)
+        spent: list[Any] = []
+        real = mcp_tools.call_read_tool
+
+        async def _count(*args: Any, **kwargs: Any) -> Any:
+            spent.append(args)
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(mcp_tools, "call_read_tool", _count)
+        out = {"form": await _door(w.a, MEL, pid, view="new_visit"), "spent": list(spent),
+               "sent": (list(w.lists), list(w.calls)), "audit": _audit(w, pid)[-1]}
+        out["plain"] = await _door(w.a, MEL, pid)
+        return out
+
+    got = _run(w, go)
+    assert (got["form"][0], got["form"][1]["code"]) == (422, invoke.VIEW_MISMATCH)
+    assert got["spent"] == [] and got["sent"] == ([], [])
+    assert got["audit"]["reason"] == invoke.VIEW_MISMATCH
+    assert got["plain"][0] == 200, got["plain"]
 
 
 def test_r8_a_cached_answer_never_serves_after_a_reconnect(world) -> None:
@@ -839,9 +909,10 @@ def test_r8_the_queue_names_the_connection_and_whose_account_it_is(world) -> Non
     (account,) = first["accounts"]
     assert set(account) == {"connection_id", "consent_id", "connected_by", "sign_in"}
     assert (account["connected_by"], account["sign_in"]) == (ADA, "key")
-    # Before the install, only the version waits. After it, the account does.
+    # First the version waits. After its approval the account does, also before the install.
     assert _row_of(got["pending"]["account_approvals"], pid) is None
-    assert _row_of(got["no_install"]["account_approvals"], pid) is None
+    assert _row_of(got["no_install"]["approvals"], pid) is None
+    assert need(got["no_install"]["account_approvals"])["state"] == "new"
     assert _row_of(got["waits"]["approvals"], pid) is None
     assert need(got["waits"]["account_approvals"])["state"] == "new"
     assert pid not in json.dumps(got["org_b"], default=str)
@@ -854,6 +925,103 @@ def test_r8_the_queue_names_the_connection_and_whose_account_it_is(world) -> Non
     blob = json.dumps([got["pending"], got["waits"], got["changed"]], default=str)
     for secret in (SECRET, "other-account", f"{server}.example.com", "Bearer"):
         assert secret not in blob, secret
+
+
+def test_r8_a_code_version_is_approved_first_and_then_its_account(world, monkeypatch) -> None:
+    """The two steps of the page for a version that holds files (``approveRow``).
+
+    The account route approves no code, with or without the hash. After the
+    first step the row stays in the list as "its account waits", with no
+    install, so an approve that stopped half-way has a next step."""
+    w = world
+    _screen_flags(monkeypatch, "*", "*")
+
+    async def go() -> dict[str, Any]:
+        server = await w.server(w.a)
+        pid, _ = await _published(w.a, OWEN, server)
+        # The real store publishes the files. The code right of the route is not the subject here.
+        async with tenant_session(w.a) as db:
+            made = await packages_store.publish_version(
+                db, OWEN, pid, "", catalog={f"mcp:{server}.get_issue": "A"}, files=SCREEN)
+        assert made is not None and made.version == 2
+        assert (await _ask(w.a, pid, 2))[0] == 202
+        read = await _pkg_call("read_approval", w.a, ADA, _PUBLISHER, package_id=pid, version="2")
+        assert read[0] == 200, read
+        sha = read[1]["files_sha256"]
+        provider = f"mcp:{server}"
+        out: dict[str, Any] = {"pid": pid, "server": server, "files": read[1]["files"],
+                               "pending": await _queue(w.a)}
+        need = _row_of(out["pending"]["approvals"], pid)["accounts"][0]
+        (account,) = need["accounts"]
+        ids = {"connection_id": account["connection_id"], "consent_id": account["consent_id"]}
+        out["alone"] = await _approve_account(w, w.a, pid, 2, provider=provider, **ids)
+        raw = await _pkg_call(
+            "approve_account_approval", w.a, ADA, _PUBLISHER, package_id=pid, version="2",
+            request=_Req("/", {"provider": provider, **ids, "files_sha256": sha}, {}, {}))
+        out["with_hash"] = raw
+        out["still"] = await _queue(w.a)
+        out["code"] = await _pkg_call("approve_approval", w.a, ADA, _PUBLISHER, package_id=pid,
+                                      version="2", payload={"files_sha256": sha})
+        # The half-done case: the consent on screen is old.
+        out["stale"] = await _approve_account(
+            w, w.a, pid, 2, provider=provider, connection_id=ids["connection_id"],
+            consent_id="00000000-0000-4000-8000-000000000000")
+        out["half"] = await _queue(w.a)
+        out["org_b"] = await _queue(w.b, YAN)
+        half = _row_of(out["half"]["account_approvals"], pid)
+        out["again"] = None if half is None else await _approve_account(
+            w, w.a, pid, 2, provider=provider,
+            connection_id=half["accounts"][0]["accounts"][0]["connection_id"],
+            consent_id=half["accounts"][0]["accounts"][0]["consent_id"])
+        out["done"] = await _queue(w.a)
+        assert (await _install_org(w.a, pid))[0] == 201
+        out["read"] = await _door(w.a, MEL, pid)
+        return out
+
+    got = _run(w, go)
+    pid = got["pid"]
+    assert set(got["files"]) == set(SCREEN)
+    for key in ("alone", "with_hash"):
+        assert got[key][0] == 409, (key, got[key])
+        assert got[key][1]["code"] == "review_conflict", got[key]
+    assert _row_of(got["still"]["approvals"], pid) is not None
+    assert _row_of(got["still"]["account_approvals"], pid) is None
+    assert got["code"][0] == 200 and got["code"][1]["review_status"] == "approved"
+    assert got["stale"][0] == 409, got["stale"]
+    assert _row_of(got["half"]["approvals"], pid) is None
+    row = _row_of(got["half"]["account_approvals"], pid)
+    assert row is not None and (row["version"], row["accounts"][0]["state"]) == (2, "new")
+    assert pid not in json.dumps(got["org_b"], default=str)
+    assert got["again"][0] == 200, got["again"]
+    assert _row_of(got["done"]["account_approvals"], pid) is None
+    assert got["read"][0] == 200, got["read"]
+
+
+def test_r8_a_version_that_only_its_owner_approved_waits_only_with_an_install(world) -> None:
+    """A self approval with no org install reaches nobody, so the list of the
+    approver does not name it."""
+    w = world
+
+    async def go() -> dict[str, Any]:
+        server = await w.server(w.a)
+        pid, _ = await _published(w.a, OWEN, server)
+        assert (await _ask(w.a, pid, 1))[0] == 202
+        assert (await _decide("approve", w.a, pid, 1))[0] == 200
+        shown = await _queue(w.a)
+        with w.p.admin_engine.begin() as c:
+            changed = c.execute(text(
+                "UPDATE app_audit SET detail = detail || CAST('{\"source\": \"self\"}' AS jsonb) "
+                "WHERE app_id = CAST(:p AS uuid) AND detail->>'review' = 'approved'"), {"p": pid})
+            assert changed.rowcount == 1
+        own = await _queue(w.a)
+        assert (await _install_org(w.a, pid))[0] == 201
+        return {"pid": pid, "shown": shown, "own": own, "installed": await _queue(w.a)}
+
+    got = _run(w, go)
+    pid = got["pid"]
+    assert _row_of(got["shown"]["account_approvals"], pid) is not None
+    assert _row_of(got["own"]["account_approvals"], pid) is None
+    assert _row_of(got["installed"]["account_approvals"], pid) is not None
 
 
 def test_r8_the_queue_is_as_before_with_the_flag_off(world, monkeypatch) -> None:

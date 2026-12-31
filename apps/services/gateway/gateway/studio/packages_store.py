@@ -910,6 +910,25 @@ _APPROVED_SQL = (
                          "unnest(CAST(:apps AS uuid[]), CAST(:versions AS int[]))) ")
 )
 
+#: WS-STU CONN-2. The LIVE version of each package of the bound org that another
+#: member approved and that names a connection, with or without an org install.
+#: The owner asked for that approval, so the row names no private package. A
+#: version that only its owner approved (``source: self``) is not here: its org
+#: install puts it in the queue. Only :func:`approved_live_with_needs` runs it.
+_APPROVED_LIVE_SQL = (
+    "SELECT a.id::text, v.version, v.manifest FROM apps a "
+    "JOIN app_versions v ON v.organization_id = a.organization_id AND v.app_id = a.id "
+    "AND v.version = a.live_version "
+    f"WHERE a.organization_id = {_BOUND_ORG} AND a.format = 'manifest' "
+    "AND a.status <> 'archived' AND a.paused_at IS NULL AND v.review_status = 'approved' "
+    "AND jsonb_typeof(v.manifest->'connections') = 'array' "
+    "AND v.manifest->'connections' <> CAST('[]' AS jsonb) "
+    "AND (SELECT r.detail->>'source' FROM app_audit r "
+    f"WHERE r.organization_id = {_BOUND_ORG} AND r.app_id = v.app_id "
+    "AND r.app_version = v.version AND r.kind = 'action' AND r.detail->>'op' = :op "
+    "ORDER BY r.id DESC LIMIT 1) IS DISTINCT FROM 'self'"
+)
+
 #: The longest release note, in characters.
 MAX_NOTES_CHARS = 2000
 #: The version column is an INT4.
@@ -4216,9 +4235,9 @@ async def approved_versions(db: Any, versions: Sequence[tuple[str, int]], *, can
     """The ``approved`` versions of *versions* in the shape of
     :func:`list_pending_versions`, for an account that waits (WS-STU CONN-2).
 
-    *versions* are versions of live ORG installs, so each member of the org
-    sees the app already, and the read names no private package. An empty list
-    sends no statement."""
+    *versions* are versions of live ORG installs, or of
+    :func:`approved_live_with_needs`. So the read names no private package. An
+    empty list sends no statement."""
     _right(can_publish)
     if not versions:
         return [], False
@@ -4226,6 +4245,18 @@ async def approved_versions(db: Any, versions: Sequence[tuple[str, int]], *, can
         "op": REVIEW_OP, "limit": limit + 1, "apps": [a for a, _v in versions],
         "versions": [int(v) for _a, v in versions]})).all()
     return [_pending(r) for r in rows[:limit]], len(rows) > limit
+
+
+async def approved_live_with_needs(db: Any, *, can_publish: bool) -> list[tuple[str, int, Any]]:
+    """Each live version that another member approved and that names a
+    connection, as ``(app_id, version, manifest)`` (:data:`_APPROVED_LIVE_SQL`).
+
+    An approve of a version with files takes two calls: the version, then its
+    account. The second can fail before anybody installs the app. This read
+    keeps that version in the list of the approver (WS-STU CONN-2)."""
+    _right(can_publish)
+    rows = (await db.execute(text(_APPROVED_LIVE_SQL), {"op": REVIEW_OP})).all()
+    return [(str(r[0]), int(r[1]), r[2]) for r in rows]
 
 
 # --- the approver's read of a pending version (SBX-6c) -----------------------

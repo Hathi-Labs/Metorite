@@ -1403,7 +1403,7 @@ async def _studio_app_rows(user: UserContext) -> tuple[list[Item], bool]:
 
 
 def _studio_account_rows(answer: dict[str, Any], me: str) -> list[Item]:
-    """CONN-2 (task 7421). One row for each installed app whose connection waits
+    """CONN-2 (task 7421). One row for each approved app whose connection waits
     for an approval: a new account, or one that was connected again. An account
     that is not connected gives no row, because an approval cannot end it."""
     out = []

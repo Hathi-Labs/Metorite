@@ -2956,6 +2956,10 @@ With it on, a member who does not own the app saves nothing in an app that
 reads a connection. The door also needs `STUDIO_ORGS` and `PACKAGE_HOST_ORGS`. A reload
 applies a change, and the flip stays OWNER-GATE (`enforcement-flip`).
 
+The MCP edge asks the same reader for the topic `studio-app`. The part on a
+connected server is absent for an org off the list. `scripts/flag_flip.py`
+writes the edge env too, and it restarts the edge.
+
 `STUDIO_CORE_NAMES_ORGS` lets the Studio action door name a relation to a CRM
 record, a task, a person or a project (`ai_studio_rows/REL-R4a.md`,
 `REL-R4c.md`). For each listed org, a get or a list answers the title of each

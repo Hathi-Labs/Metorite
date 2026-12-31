@@ -45,7 +45,8 @@
  *    lets it pass too. The arguments are free, because the tool names them, so their keys cannot be checked. The door
  *    ALWAYS sends `?connection=1`, and with it the gateway runs an `mcp:` action and no other. So a re-pointed id cannot
  *    write. The answer names its server, and an answer of another server is a fault. Fence:
- *    `realDoor.connectionReads.test.ts`, and `test_studio_connection_reads_r8.py` for the gateway half.
+ *    `realDoor.connectionReads.test.ts`, and `test_studio_connection_reads_r8.py` for the gateway half. The door sends
+ *    nothing while the package answer does not say that the org reads connections (`connectionReads`).
  *
  * A page reads on mount, on focus and on refresh, and none of those may write.
  * Fence: `realDoor.test.ts`.
@@ -580,6 +581,11 @@ export interface RealDoorOptions {
    * shape of `writeBody` ({data}, {id, data} or {id}). Off, it sends the arguments as they came, as on main.
    */
   codeFirst?: boolean;
+  /**
+   * CONN-1. True when the package answer says that the org reads connections (`PackageDetail.connectionReads`). Not
+   * true, the door sends nothing for an `mcp:` source, as before CONN-1. The gateway still decides each read.
+   */
+  connectionReads?: boolean;
 }
 
 /** The URL of one declared action of a package, through the BFF. */
@@ -832,6 +838,7 @@ export function createRealDoor(opts: RealDoorOptions): StudioDataDoor & RouteDoo
     async read(source: StudioSource): Promise<Row[]> {
       // THE READ GUARD. No other source reaches the network (see the file header).
       if (!isReadSource(source?.action)) throw new DoorReadError(NOT_OPEN_SENTENCE, 0);
+      if (isConnectionRead(source.action) && opts.connectionReads !== true) throw new DoorReadError(NOT_OPEN_SENTENCE, 0);
       const id = verbs[source.action];
       if (!id) throw new DoorReadError(NOT_DECLARED_SENTENCE, 403);
       if (isCoreRead(source.action)) return coreRead(source.action, id, source.args);
@@ -1128,17 +1135,17 @@ export function createLivePreviewDoor(opts: LivePreviewDoorOptions): StudioDataD
  * Keep one door while the actions stay the same (STU-D2b fix round 1, P2-B). A page
  * reads the package again on focus, and the read gives a new object each time. A new
  * door would reset the edit store and the delete flow, so the door is keyed on the
- * package id and the text of the actions.
+ * package id and the text of the actions. CONN-1: *connectionReads* is that of the package answer.
  */
 export function createDoorKeeper(
   make: (opts: RealDoorOptions) => StudioDataDoor = createRealDoor,
-): (packageId: string, actions: readonly DeclaredAction[] | undefined, codeFirst?: boolean) => StudioDataDoor {
+): (packageId: string, actions: readonly DeclaredAction[] | undefined, codeFirst?: boolean, connectionReads?: boolean) => StudioDataDoor {
   let key = "";
   let door: StudioDataDoor | null = null;
-  return (packageId, actions, codeFirst = false) => {
-    const next = `${packageId}\u0000${JSON.stringify(actions ?? [])}\u0000${codeFirst ? 1 : 0}`;
+  return (packageId, actions, codeFirst = false, connectionReads = false) => {
+    const next = `${packageId}\u0000${JSON.stringify(actions ?? [])}\u0000${codeFirst ? 1 : 0}${connectionReads ? 1 : 0}`;
     if (door === null || next !== key) {
-      door = make({ packageId, actions, codeFirst });
+      door = make({ packageId, actions, codeFirst, connectionReads });
       key = next;
     }
     return door;
@@ -1222,6 +1229,8 @@ export interface PackageDetail {
    * is not the same: it holds the published rows. Absent: the form keeps the id box of such a target.
    */
   objectNames?: string[];
+  /** CONN-1. True when the gateway opens the reads of a connected server for the org. Absent for each other org. */
+  connectionReads?: boolean;
   /** STU-UX-1. The line that the manifest states for the app (`purpose`). Absent when it has none. */
   purpose?: string;
   /**
@@ -1383,7 +1392,9 @@ function packageDetail(id: string, body: unknown): PackageDetail {
   const objects = isObject(body) && Array.isArray(body.objects) ? (body.objects.filter(isObject) as unknown as ObjectRow[]) : [];
   const access = packageAccess(pkg);
   const can = access === "viewer" ? parseCan(pkg.can, pkg.core === true) : undefined;
-  const detail = { ...manifestDetail(id, String(pkg.name ?? ""), access, pkg.manifest, objects), ...(can ? { can } : {}) };
+  const reads = isObject(body) && body.connection_reads === true;
+  const detail = { ...manifestDetail(id, String(pkg.name ?? ""), access, pkg.manifest, objects), ...(can ? { can } : {}),
+    ...(reads ? { connectionReads: true } : {}) };
   // STU-RUN-2: the published version of the owner's app. It holds no draft hash and no draft manifest.
   if (access === "owner" && pkg.live === true && typeof pkg.version === "number" && pkg.version > 0) {
     return { ...detail, live: true, liveVersion: pkg.version };

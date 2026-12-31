@@ -332,6 +332,12 @@ function accountNote(row: Pick<PendingApproval, "accounts">, chosen: Chosen): st
     .join("\n");
 }
 
+/** The sentence of an approve that approved the version, and then failed on an account. *detail* is the server sentence. */
+export function halfDoneWords(row: Pick<PendingApproval, "name" | "version">, detail: string): string {
+  const app = clip(row.name, 80) || "This app";
+  return `${app}, version ${row.version} is approved, but its account still waits, so it cannot read yet. ${detail}`;
+}
+
 /** The words of the two confirm dialogs. They say what the act does, as it happens. */
 export function confirmCopy(
   move: "approve" | "reject",

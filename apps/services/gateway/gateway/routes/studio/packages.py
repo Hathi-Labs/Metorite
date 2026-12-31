@@ -1514,10 +1514,15 @@ async def get_package(
     that the member sees (``package_host/viewer.py``), while
     ``PACKAGE_HOST_ORGS`` holds the org. Else the answer is 404. SHARE-1f: while
     ``STUDIO_APP_ROLES_ORGS`` holds the org too, ``package.can`` names what that
-    member may do on each object."""
+    member may do on each object.
+
+    CONN-1: ``connection_reads`` is True while ``STUDIO_CONNECTION_READS_ORGS``
+    holds the org, and the key is absent for each other org. The page sends the
+    read of a connection only with it, so with the flag off it sends nothing."""
     if not flags.studio_allowed(user.organization_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     pid = _package_id(package_id)
+    opens = {"connection_reads": True} if connection_reads_on(user.organization_id) else {}
     async with _tenant_session() as db:
         package = await store.get_package(db, user.email, pid)
         if package is None:
@@ -1532,16 +1537,17 @@ async def get_package(
             shown = [app.project(o) for o in rows if o.name in names]
             # With the roles flag off, ``can`` is None. The pack of the chat asks the same function.
             can, core = await viewer.rights_of(db, app, user.email, user.organization_id, rows)
-            return {"package": _viewer_out(app, can, core), "objects": [_object_out(o) for o in shown]}
+            return {"package": _viewer_out(app, can, core), "objects": [_object_out(o) for o in shown],
+                    **opens}
         if live == "1":
             found = await _live_package(db, user, package)
             if found is not None:
-                return found
+                return {**found, **opens}
         objects = await objects_store.list_objects(db, pid)
     return {"package": _package_out(package), "objects": [_object_out(o) for o in objects],
             # STU-MCP S3h: the words of the page for a live field.
             **({"can_edit_live_fields": True}
-               if flags.data_migrate_allowed(user.organization_id) else {})}
+               if flags.data_migrate_allowed(user.organization_id) else {}), **opens}
 
 
 @checks_apart

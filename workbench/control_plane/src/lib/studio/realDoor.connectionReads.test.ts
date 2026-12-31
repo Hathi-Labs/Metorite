@@ -4,6 +4,7 @@
  * Mutation: drop `isConnectionRead` from `isReadSource` -> "reads one row" turns red.
  * Mutation: drop `CONNECTION_QUERY` of `connectionRead` -> "always sends the mark" turns red.
  * Mutation: return [] for a refusal -> "never gives an empty list for a refusal" turns red.
+ * Mutation: drop the test of `connectionReads` in `read` -> "sends nothing while the org reads no connection" turns red.
  * Mutation: drop the test of the server -> "refuses the answer of another server" turns red.
  */
 import { describe, expect, it, vi } from "vitest";
@@ -11,7 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import { isConnectionRead } from "./doorVet";
 import { previewControls } from "./packagePreview";
 import {
-  CONNECTION_QUERY, DoorReadError, NOT_DECLARED_SENTENCE, NOT_OPEN_SENTENCE, SIGN_IN_SENTENCE,
+  CONNECTION_QUERY, DoorReadError, getLivePackage, getPackage, createDoorKeeper, NOT_DECLARED_SENTENCE, NOT_OPEN_SENTENCE, SIGN_IN_SENTENCE,
   createRealDoor, isReadSource, readActions,
 } from "./realDoor";
 import { ACTION_FAILED } from "./TypedActionButton";
@@ -28,7 +29,7 @@ const RESULT = { content: [{ type: "text", text: "2 molds" }], structured: { row
 const GOOD = { result: RESULT, truncated: false, live_from: { server: "erp", fetched_at: "2026-12-31T10:00:00+00:00" } };
 
 type Answer = { status?: number; body?: unknown; wait?: string };
-function doorOver(answer: Answer, actions = ACTIONS) {
+function doorOver(answer: Answer, actions = ACTIONS, connectionReads: boolean | undefined = true) {
   const calls: { url: string; body: string }[] = [];
   const spy = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     calls.push({ url: String(url), body: String(init?.body) });
@@ -36,7 +37,7 @@ function doorOver(answer: Answer, actions = ACTIONS) {
       status: answer.status ?? 200, headers: answer.wait ? { "Retry-After": answer.wait } : {},
     });
   });
-  return { door: createRealDoor({ packageId: PKG, actions, fetchImpl: spy as unknown as typeof fetch }), calls };
+  return { door: createRealDoor({ packageId: PKG, actions, connectionReads, fetchImpl: spy as unknown as typeof fetch }), calls };
 }
 const failOf = async (p: Promise<unknown>): Promise<DoorReadError> => {
   const got = await p.then(() => null, (e: unknown) => e);
@@ -87,7 +88,44 @@ describe("the reads of a connected server", () => {
     }
   });
 
-  it("keeps the sentence of before while the switch is off, and for a lost session", async () => {
+  it("sends nothing while the org reads no connection, as before CONN-1", async () => {
+    const { door, calls } = doorOver({ body: GOOD }, ACTIONS, false);
+    const absent = createRealDoor({ packageId: PKG, actions: ACTIONS, fetchImpl: (async () => { throw new Error("sent"); }) as typeof fetch });
+    for (const d of [door, absent]) {
+      const err = await failOf(d.read({ action: MOLDS }));
+      expect([err.message, err.status]).toEqual([NOT_OPEN_SENTENCE, 0]);
+    }
+    expect(calls).toEqual([]);
+    // The other reads do not ask the switch.
+    const own = doorOver({ body: { records: [] } }, ACTIONS, false);
+    expect(await own.door.read({ action: "object:visit.list" })).toEqual([]);
+    expect(own.calls).toHaveLength(1);
+  });
+
+  it("reads the switch from the answer of the package, for the owner and for a viewer", async () => {
+    const said = async (body: object, live: boolean) => {
+      vi.stubGlobal("fetch", async () => Response.json(body));
+      try { return (await (live ? getLivePackage(PKG) : getPackage(PKG))).connectionReads; } finally { vi.unstubAllGlobals(); }
+    };
+    const pkg = { id: PKG, name: "Molds", manifest: { actions: ACTIONS } };
+    for (const [one, live] of [
+      [{ ...pkg, access: "owner", status: "live", live_version: 1 }, false], [{ ...pkg, access: "owner", live: true, version: 1 }, true],
+      [{ ...pkg, access: "viewer", version: 1 }, true],
+    ] as const) {
+      expect(await said({ package: one, objects: [], connection_reads: true }, live)).toBe(true);
+      expect(await said({ package: one, objects: [] }, live)).toBeUndefined();
+      expect(await said({ package: one, objects: [], connection_reads: "yes" }, live)).toBeUndefined();
+    }
+  });
+
+  it("the keeper gives the switch to the door, and a new door when it changes", () => {
+    const made: unknown[] = [];
+    const keep = createDoorKeeper((o) => { made.push(o.connectionReads); return { scope: "x", read: async () => [], run: async () => ({ ok: true }) }; });
+    keep(PKG, ACTIONS); keep(PKG, ACTIONS); keep(PKG, ACTIONS, false, true); keep(PKG, ACTIONS, false, true); keep(PKG, ACTIONS, false, undefined);
+    expect(made).toEqual([false, true, false]);
+  });
+
+  it("keeps the sentence of before for an answer that the gateway closed, and for a lost session", async () => {
     const off = doorOver({ status: 403, body: { detail: { code: "source_not_open", message: "raw words" } } });
     expect((await failOf(off.door.read({ action: MOLDS }))).message).toBe(NOT_OPEN_SENTENCE);
     const out = doorOver({ status: 401, body: { detail: "raw words" } });

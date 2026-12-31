@@ -5389,9 +5389,17 @@ async def _run_live_read(org: str, member: str, ref: UsesRef, raw: bytes, out: _
                 "code": BAD_ARGS, "message": BAD_ARGS_TEXT, "field": None}))
         elif pin is None:
             out.refusal = SOURCE_NOT_OPEN
-        elif refused.reason in (mcp_tools.LIVE_CHANGED, mcp_tools.LIVE_NO_SERVER):
+        elif refused.reason == mcp_tools.LIVE_CHANGED:
             # The approved account went away between the check and the call.
             _account_unmet(out, f"mcp:{ref.server}", changed=True)
+        elif refused.reason == mcp_tools.LIVE_NO_SERVER:
+            # The server does not answer: the PC of a link connector is off, or its
+            # state could not be read. No approval changed, so the member reads
+            # "try again later". A server that is gone gets the 409 of the check
+            # at the next try.
+            code = f"mcp_{refused.reason}"
+            out.fail = _Fail("failed", code, HTTPException(status_code=503, detail={
+                "code": code, "message": connection_read.fault_text(refused.reason, ref.server)}))
         else:
             out.refusal = connection_read.CONNECTION_NOT_OPEN
         return
@@ -5522,7 +5530,7 @@ async def _run_connection_read(request: Request, user: UserContext, pid: str, ac
     member, org = str(user.email), str(user.organization_id or "")
     first_uses = out.uses
     ref = parse_uses(str(out.uses or ""))
-    if out.refusal is not None:
+    if out.refusal is not None or out.fail is not None:
         return  # the first check, a click or a form view refused the call
     if ref is None or not connection_read.is_person(user, direct):
         out.refusal = SOURCE_NOT_OPEN

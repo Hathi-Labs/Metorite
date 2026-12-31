@@ -1,6 +1,6 @@
 ---
 slug: studio-app
-version: 10
+version: 9
 title: Build a Studio app outside Metorite
 summary: The rules for a coding agent that builds a Studio app in a folder, outside Metorite. It is the AGENTS.md of the Studio app kit.
 audience: agent
@@ -114,19 +114,7 @@ Import each part from `@cc/ui/blocks`. Never write your own button, input, table
 6. For a local preview, use `mock/door.ts` with the rows in `samples/`. Pass it `kit.json`: `installMockDoor({visit: rows}, globalThis, kit)`. Then it takes the writes that the real door of your organization takes. The mock door answers in memory only. A file in `pages/` must not import it. `studio_check` refuses the import, also in a test. Test your logic without a door.
 7. A `file` field holds `{id}`, the id of a stored file. Never put a `File` in the args of `door.run`.
 
-### Read from a connected server
-
-An app can read from an MCP server that the company added under Integrations, when the organization can use it. It reads only. A tool that changes data is refused.
-
-1. Name the server and each tool in `app.json`. Here `erp` is the name of the server under Integrations:
-   `"connections": [{"name": "mcp:erp", "as": "org"}], "actions": [{"id": "read_molds", "uses": "mcp:erp.list_molds"}]`
-2. Read it with the name of the tool: `const [answer] = await door.read({action: "mcp:erp.list_molds", args: {status: "active"}})`.
-3. The answer is one row: `{result: {content, structured}, truncated}`. Take the data from `result.structured`. When it is null, read the text in `result.content`. When `truncated` is true, say on the screen that the list is cut.
-4. `door.read` throws when the read cannot run. Show `err.message` as it is, with a "Try again" button. Never show an empty list for a failed read. The message says what to do. For example, an admin must approve the account, or the member must wait.
-5. Read once when the screen opens, and again when the member asks. Never read in a loop, because the server allows a few reads a minute.
-6. Never ask for a key, and put no key in the app. Metorite adds the account of the company. The app never sees it.
-7. After the publish, an admin approves which account the app uses, on the Approvals page of Studio. The owner of the app cannot approve it. Each viewer also needs the right to use the connection.
-8. The mock door has no connected server. Keep the code that shapes the answer apart, and test it with a sample answer.
+<!-- studio-kit:connection-reads -->
 
 ## Sensitive fields
 

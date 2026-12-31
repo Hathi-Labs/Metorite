@@ -3,8 +3,9 @@
 Spec: ``project-docs/specs/ai_studio_rows/CONN-2.md``. A Studio app reads
 through an org account only after an admin approved that account for the
 version (``studio/account_approvals.py``). A self-approved install, a new
-version and a reconnect each need that approval, and none of them makes a
-``pending`` version. So this module finds them.
+version, a reconnect and an approve that stopped half-way each need that
+approval, and none of them makes a ``pending`` version. So this module finds
+them.
 
 **It decides nothing.** The state of a need is the answer of
 ``resolve.need_reason``, the one rule of the door and of the sidebar. The
@@ -102,9 +103,13 @@ async def needs_of(db: Any, org: str, versions: Iterable[tuple[str, int, Any]],
 
 async def waiting(db: Any, org: str, *, can_publish: bool,
                   ) -> tuple[list[tuple[packages_store.PendingVersion, list[AccountNeed]]], bool]:
-    """The approved versions of the live ORG installs whose account waits:
-    a new account, a changed one, or one that is not connected now. Oldest
-    publish first, one page. The second value is True when more rows wait.
+    """The approved versions whose account waits: a new account, a changed one,
+    or one that is not connected now. Oldest publish first, one page. The
+    second value is True when more rows wait.
+
+    They are the versions of the live ORG installs, and each live version that
+    another member approved. The second part holds an app that nobody installed
+    yet, so a version whose account approval failed does not leave the list.
 
     *can_publish* is the check of ``studio:publish`` that the route made. Any
     other value raises ``ApprovalRefused`` before a statement."""
@@ -112,8 +117,9 @@ async def waiting(db: Any, org: str, *, can_publish: bool,
     installs = [i for i in await resolve.org_installs_with_needs(db)
                 if i.version is not None
                 and resolve.org_install_approved(i.scope_kind, i.review_status)]
+    live = await packages_store.approved_live_with_needs(db, can_publish=can_publish)
     needs = await needs_of(db, org, [(i.app_id, int(i.version), i.manifest) for i in installs
-                                     if i.version is not None])
+                                     if i.version is not None] + live)
     open_ = [key for key, found in needs.items()
              if any(n.state in WAITING or n.state == NOT_CONNECTED for n in found)]
     rows, more = await packages_store.approved_versions(db, open_, can_publish=can_publish)

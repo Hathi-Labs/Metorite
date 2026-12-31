@@ -21,8 +21,10 @@
  *
  * CONN-2: with `STUDIO_CONNECTION_READS_ORGS` on, the list also names the
  * accounts of each version, and the approved versions whose account waits. The
- * approve of a version with an open account is `POST .../approval/account`,
- * which approves the version and the account in one step on the server.
+ * approve of a row is `approveRow`. A version with files takes two steps: its
+ * code with the hash on screen, then its account. When the second step fails,
+ * the page says that the version is approved, and the list loads again. The row
+ * then stays, as "Its account waits".
  *
  * ⚠️ The manifest and the files are untrusted text. They draw as plain text in
  * a `<pre>` and `<span>`. They never go through HTML or markdown.
@@ -39,13 +41,11 @@ import Button from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import {
-  approveAccount,
-  approveVersion,
+  approveRow,
   listApprovals,
   readToolVersion,
   rejectVersion,
-  type ApprovalReply,
-  type ReviewAnswer,
+  type ApproveOutcome,
 } from "@/lib/studio/approvalsApi";
 import {
   accountPicks,
@@ -54,6 +54,7 @@ import {
   clip,
   confirmCopy,
   doneWords,
+  halfDoneWords,
   parseSelection,
   pickRow,
   reloadsAfter,
@@ -146,25 +147,12 @@ function Approvals() {
   const [picks, setPicks] = useState<{ key: string | null; chosen: Chosen }>({ key: null, chosen: {} });
   const chosen: Chosen = picks.key === rowKey ? picks.chosen : {};
 
-  /** The approve of the open row: the version alone, or each open account of it. */
-  async function approve(r: PendingApproval): Promise<ApprovalReply<ReviewAnswer>> {
-    const hash = approveHash(toolLoad);
-    const accounts = accountPicks(r, chosen);
-    if (accounts.length === 0) return approveVersion(r.package_id, r.version, hash);
-    let last: ApprovalReply<ReviewAnswer> | null = null;
-    for (const pick of accounts) {
-      last = await approveAccount(r.package_id, r.version, pick, hash);
-      if (!last.ok) return last;
-    }
-    return last as ApprovalReply<ReviewAnswer>;
-  }
-
   async function confirm() {
     if (!row || !asking) return;
     setBusy(true);
-    const r: ApprovalReply<ReviewAnswer> = asking === "approve"
-      ? await approve(row)
-      : await rejectVersion(row.package_id, row.version);
+    const { reply: r, versionDone }: ApproveOutcome = asking === "approve"
+      ? await approveRow(row, accountPicks(row, chosen), approveHash(toolLoad))
+      : { reply: await rejectVersion(row.package_id, row.version), versionDone: false };
     setBusy(false);
     setAsking(null);
     if (r.ok) {
@@ -172,11 +160,11 @@ function Approvals() {
       setDone(doneWords(row, r.data.review_status));
       router.replace("/studio/approvals");
     } else {
-      setRefusal(r.detail);
+      setRefusal(versionDone ? halfDoneWords(row, r.detail) : r.detail);
     }
     // A 409 means another member decided first. The list loads again, so the
     // decided row and its buttons go.
-    // An approve of two accounts can stop after the first, so it always loads again.
+    // An approve with an account can stop half-way, so it always loads again.
     if (reloadsAfter(r) || (asking === "approve" && accountPicks(row, chosen).length > 0)) setSeq((n) => n + 1);
   }
 

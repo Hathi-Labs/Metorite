@@ -3729,8 +3729,9 @@ class FlagRegistry(BaseSettings):
     # of a published app, as before CONN-1. It is not STUDIO_LIVE_PREVIEW_ORGS,
     # which opens the preview of a draft only. Reader:
     # `acb_common.studio_flags.connection_reads_on`. A SIGHUP reload applies a
-    # change (docs/flag_reload.md). A flip in production is the gate
-    # `enforcement-flip`. Spec: ai_studio_rows/CONN-1.md and CONN-2.md.
+    # change (docs/flag_reload.md). acb-agent-edge reads it too, for one part of
+    # the topic `studio-app`, from its own env file. A flip in production is the
+    # gate `enforcement-flip`. Spec: ai_studio_rows/CONN-1.md and CONN-2.md.
     studio_connection_reads_orgs: str = ""
 
     # STU-REL-R4a (task 3385): STUDIO_CORE_NAMES_ORGS lists the org ids where
