@@ -290,6 +290,10 @@ class TestOneRule:
         never reads "is not set up to start agents"."""
         ws, token = ready, ready.c["box_a_projects"]
         await _silent_job(ws)  # its claim pairs the token with the machine
+        # The sign-in of a real call writes this stamp. The signed call of the test
+        # does not, and a token with no stamp is never offered, so it has no pair.
+        _sql(ws, "UPDATE agent_connection SET last_used_at = now()"
+                 " WHERE id = CAST(:c AS uuid)", c=token)
         await sync(ws, **facts(ws))
         before, task = rows(ws), _task(ws)
         places = await listed(ws, f"?task_id={task}")

@@ -1023,8 +1023,8 @@ In the store, a press draws `BuildAppPanel` in place of the sections, so no dial
 2. **Build with your coding agent.** The "Build outside Studio" kit download, then the Claude Code steps of Integrations (`agentClients`), word for word. The path names `studio_pull`, `studio_check` and `studio_push`. It shows no token.
 3. **Upload an app folder (.zip).** The browser reads the zip, and the server never parses one. `lib/studio/folderUpload.ts` holds each rule:
    - It refuses each of these with words, and it makes no network call:
-     - two entries with one name, or more than 200 entries
-     - more than 1 MiB compressed, or more than 1 MiB once read
+     - two entries with one name, or more than 2,600 entries
+     - more than 7 MiB compressed, or more than 7 MiB once read
      - an entry whose real size is not its declared size
      - text that is not UTF-8
      - no `app.json` at the root or under one common top folder
@@ -2485,7 +2485,7 @@ Each slice extends a present seam: the action door, the `studio` search source, 
 | **BRAIN-9g** | 🔨 BUILT (2026-12-28, task 6942) | HIGH | AGENT-SAFE. After BRAIN-9e, before the flip | [row](ai_studio_rows/BRAIN-9g.md) |
 | **BRAIN-10** | BUILT, dark behind `STUDIO_SEARCH_MEANING_ORGS` (2026-12-28, task 6773) | HIGH | AGENT-SAFE to build. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-10.md) |
 | **BRAIN-11** | 🔨 BUILT, dark (2026-12-26, task 6597) | HIGH | AGENT-SAFE, flip OWNER-GATE. After E9c-1 | [row](ai_studio_rows/BRAIN-11.md) |
-| **BRAIN-12** | open, 12a and 12d BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-30, tasks 6846 and 7258) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-12.md) |
+| **BRAIN-12** | open, 12a, 12b and 12d BUILT, dark behind `CRM_MERGE_APP_LINKS_ORGS` (2026-12-30) | HIGH | AGENT-SAFE. The flip is OWNER-GATE | [row](ai_studio_rows/BRAIN-12.md) |
 
 ### Group O — Apps for the outside world, and apps over any system (§20)
 

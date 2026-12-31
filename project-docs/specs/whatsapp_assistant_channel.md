@@ -22,6 +22,8 @@
 
 **FO-71b part 4 is built (2026-12-24, tasks 6752 and 6769)**: the run of a tag, and the rule for a verified phone that moved, with migration 878. It is dark behind the same flag. **The flag stays off until the owner turns it on for the first group.**
 
+**FO-71b part 5 is built (2026-12-24, task 6753)**: the page where an admin turns the answers on and picks what Mira may share, with migration 909. It is dark behind the same flag.
+
 **§20 specifies FILES-5 (2026-12-25, task 6748)**: a member sends Mira a photo, a document or a voice note. FILES-5a is task 6803 and FILES-5b (WAC-5) is task 6804.
 
 **FILES-5a is merged (2026-12-29, PR 5284, `f71d016024`, task 6803)**: Mira reads a photo or a document that a linked member sends (§20.2), with migration 875. It is dark behind `WHATSAPP_BOT_FILES_ORGS`, and only the owner flips it. Fences: `test_wac_files.py` and `test_wac_files_r8.py`.
@@ -2320,7 +2322,7 @@ FO-43a (task 4448) wrote the channel policy of D241.6 into this section. It is a
 **Non-goals (D-CHT-6).**
 
 - CH-TEAM-1b adds no route and no UI.
-- FO-43b adds no UI. Its admin API is the one surface. No slice owns the policy UI yet. It goes with FO-77, or into a new UI row that the board adds.
+- FO-43b adds no UI. Its admin API is the one surface. FO-71b part 5 (task 6753) builds the page for a linked WhatsApp group. No slice owns the page of another channel yet.
 - No slice of this section sends a live message to a real person. CH-TEAM-2 owns the first live send, and it is an OWNER-GATE.
 - No slice flips a flag. `TEAM_CHANNELS_ORGS` stays off until the owner approves the flip (CLAUDE.md §4, D218).
 - No slice starts a 1:1 turn by itself (D-CHT-5).
@@ -3357,7 +3359,7 @@ Fences: the FO-74 to FO-77 rows of `front_office_apps.md` §2.7 name each test f
 
 The rules of every part:
 
-- **One flag.** `TEAM_CHATS_REPLY_ORGS` is an org list, empty by default. Its one reader is `team_channels.flags.team_chats_reply_allowed`, and it also needs `team_chats_connect_allowed`. Only the owner flips it (`work_plan.md` §6 D4). One helper, `flags.channel_open(org, linked)`, says if a channel is open. For a linked group it asks the new flag, and for every other channel it asks `TEAM_CHANNELS_ORGS` as today. Part 3 moves these gates to it: `run_tools.open_tag_run`, `run_tools.open_channel_run` and `adapters.send_to_channel`. The policy routes of `routes/admin/team_channel_policy.py` stay on `TEAM_CHANNELS_ORGS`, and Part 5 has routes of its own. A run in a linked group also needs the answers of that group to be on (`answers.is_on`). Part 6 moves `acts.park_act`, which also needs `DECISIONS_ORGS`, and `settle.settle_allowed`. Without the second one, an approved card would do nothing. With the new flag empty, nothing in this block runs, and each other channel keeps its behaviour. The service sends `mentions_me` with the flag off too, and the gateway then stores no tag.
+- **One flag.** `TEAM_CHATS_REPLY_ORGS` is an org list, empty by default. Its one reader is `team_channels.flags.team_chats_reply_allowed`, and it also needs `team_chats_connect_allowed`. Only the owner flips it (`work_plan.md` §6 D4). One helper, `flags.channel_open(org, linked)`, says if a channel is open. For a linked group it asks the new flag, and for every other channel it asks `TEAM_CHANNELS_ORGS` as today. Part 3 moves these gates to it: `run_tools.open_tag_run`, `run_tools.open_channel_run` and `adapters.send_to_channel`. The policy routes of `routes/admin/team_channel_policy.py` stay on `TEAM_CHANNELS_ORGS`, and Part 5 has routes of its own. A save there has no notice, so it is refused for a linked group. A run in a linked group also needs the answers of that group to be on (`answers.is_on`). Part 6 moves `acts.park_act`, which also needs `DECISIONS_ORGS`, and `settle.settle_allowed`. Without the second one, an approved card would do nothing. With the new flag empty, nothing in this block runs, and each other channel keeps its behaviour. The service sends `mentions_me` with the flag off too, and the gateway then stores no tag.
 - **Hathi Labs first.** TR1 of `front_office_apps.md` §2.7 stays. The code reads the flag and names no company.
 - **A linked group is marked by its link.** Live rows have the kind `whatsapp_group` and a `provider_id` that starts with `wal:`. So the transport kind of TR4 comes from the open row of `team_chat_wa_links`. No CHECK widens, and no live row changes. This replaces the FO-71 note of `front_office_apps.md` §10c.
 - **The build of each part is AGENT-SAFE and dark.** The flip and the first real group are OWNER-GATE.
@@ -3438,7 +3440,7 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 9. Just before the send, the gateway reads the tag again. A tag whose message was deleted gets no answer.
 10. The run bills as the asker's own chat does. With no credits, the first model call is refused, no tool runs, and Mira stays silent in the group.
 11. A gateway that stops during a run leaves no second answer.
-12. Just before the send, the gateway reads again who the sender is. When the sender is no longer the member of the run, nothing goes out. The gateway also reads again each record that the run read. When the channel may not read one of them now, nothing goes out, because a sentence can hold a record with no link to it.
+12. Just before the send, the gateway reads again who the sender is. When the sender is no longer the member of the run, nothing goes out. The gateway also reads again each record that the run read. When the channel may not read one of them now, nothing goes out, because a sentence can hold a record with no link to it. The same holds when an admin took away a detail of a kind that the run read.
 
 **How Part 4 runs.** `routes/team_chats/tag_run.py` holds one loop in the gateway, and the door wakes it after its commit. A tag is claimed one time and never again (`team_channel_tags.claimed_at`). The model runs as the internal agent `worker`, with the five read tools of `CHANNEL_RUN_TOOLS` and no way out (`no_egress`). It has 8 rounds and 240 seconds. The groups of one org take turns, because the link service sends one answer at a time for one device. The orgs wait in one line for four slots. An answer that is ready more than 10 minutes after the tag stays out. A voice note that tags Mira waits for its words, inside the same 10 minutes. The text of the tag itself always counts, also when a person joined after it, because it is the question. No bare id goes to the group. A fault, a time-out and a model call that the credits refuse are silence in the group. No failure text goes there. When the send check removes a piece, the answer says "I cannot share that here. Ask me in the app."
 
@@ -3453,6 +3455,18 @@ Part 2 has no screen. The list of the people and the word in the app that a grou
 5. The new routes have their rows in the chat parity list.
 6. One list shows the people with no match, for every group. The admin matches a person, approves a guest, or reads how to remove the person in WhatsApp.
 7. The app tells the admin when a group is paused, and why. It says so too when a cap of Part 3 is reached. Nothing about it goes to the group.
+
+**How part 5 stores it** (task 6753).
+
+- `team_channel_policies.answers_on_at` (migration 909) is the time that an admin turned the answers on and confirmed the notice. NULL is off. A policy row alone never means on.
+- `team_channels/answer_settings.answers_on` is the one reader. It is true only while the group has an open link that is not newer than the turn-on. For a linked group, the run open, the second read before the send and the claim of the send all ask it.
+- Off removes the policy row, and so does an unlink. A kept row would lock its team, and it would share the old choices again after a new notice. A pause is the way to stop for a short time, because it keeps the settings.
+- Off and a pause always work. Every other save needs the settings that the admin saw. If another admin changed them, the save answers 409.
+- The page shows an admin the names of the projects that the chosen team can open. This includes a project that the admin cannot open, because the same admin can give that access.
+- A save takes only what the page shows: the live projects that the team can open, and the details of `answers.DETAILS`. A run reads no archived project, so it never shares more than the page shows. This holds for every channel with a policy, also with the new flag empty. It only takes something away.
+- The page says why Mira is silent. The reason is a pause, an unknown person, a number that is not connected, or a cap of Part 3.
+- A disconnect of the number does not turn the answers off. The links stay, and no answer goes out without a connected number.
+- The chat tools for these acts are task 6764.
 
 **Gate of Part 5.** The owner approves the page before the merge.
 

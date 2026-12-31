@@ -51,7 +51,7 @@ from acb_common.studio_folder import (
     other_paths,
     stored_path,
 )
-from acb_common.studio_limits import check_source_size
+from acb_common.studio_limits import LIMITS, MIB, check_source_size
 from acb_common.studio_manifest import NAV_ICONS
 from acb_common.studio_paths import (
     LISTING_FILE,
@@ -125,12 +125,18 @@ FORMAT = 1
 #: The asset names of §5.1.
 RELEASE_FILE = "release.json"
 SIGNATURE_FILE = "release.json.sig"
-#: The caps of §5.1a (G7).
-MAX_ZIP_BYTES = 1024 * 1024
+#: The caps of §5.1a (G7). An app at both caps of the draft store fits
+#: when the files of its manifest hold 2 MiB at most (STU-CAP-2, task 7360). The
+#: manifest cap counts compact JSON, and Studio writes the files with an indent
+#: of 2, so they are larger. The bytes are the code cap plus two times the manifest cap. The
+#: entries are the code file cap plus 600, for ``app.json``, 50 objects, 8 pages,
+#: 500 workflows and 2 skill files. ``folderUpload.ts`` holds the same numbers.
+#: Fence: ``tests/unit/test_app_release_size.py``.
+MAX_UNPACKED_BYTES = LIMITS["browser"]["source_bytes"] + 2 * MAX_MANIFEST_BYTES
+MAX_ZIP_BYTES = MAX_UNPACKED_BYTES
+MAX_ENTRIES = LIMITS["browser"]["source_files"] + 600
 MAX_RELEASE_BYTES = 16 * 1024
 MAX_SIGNATURE_BYTES = 256
-MAX_ENTRIES = 400
-MAX_UNPACKED_BYTES = 1024 * 1024
 MAX_JSON_DEPTH = 32
 #: The most digits of a whole number in a JSON file of a release.
 MAX_INT_DIGITS = 15
@@ -187,7 +193,7 @@ _SUPPORT_RE = re.compile(r"(?:https://|mailto:)[\x21-\x7e]{3,}", re.ASCII)
 #: The extra fields that give an entry a second name: the Info-ZIP Unicode
 #: Path (0x7075) and Unicode Comment (0x6375). Another tool reads that name.
 _NAME_EXTRAS = frozenset({0x7075, 0x6375})
-#: The ZIP64 extra field. A release of at most 1 MiB needs no ZIP64 record.
+#: The ZIP64 extra field. No release is large enough to need a ZIP64 record.
 _ZIP64_EXTRA = 0x0001
 
 #: The extensions and the first bytes of an archive. A release holds none (§6.2 step 4).
@@ -236,7 +242,7 @@ REASONS: Mapping[str, str] = {
     "tag_mismatch": "The slug or the version of release.json is not the slug or the version "
                     "of the tag.",
     "zip_name_mismatch": "The zip of release.json is not <slug>-<version>.zip.",
-    "zip_too_large": "The zip is larger than 1 MiB.",
+    "zip_too_large": f"The zip is larger than {MAX_ZIP_BYTES // MIB} MiB.",
     "size_mismatch": "The size of the zip is not the size in release.json.",
     "sha256_mismatch": "The SHA-256 of the zip is not the sha256 in release.json.",
     "source_invalid": "The source row breaks a rule of section 6.1. An operator must repair it.",
@@ -254,8 +260,8 @@ REASONS: Mapping[str, str] = {
     "source_one_app": "The source is a repository of one app, and it owns another slug "
                       "already.",
     "zip_invalid": "The zip cannot be read.",
-    "zip_too_many_entries": "The zip holds more than 400 entries.",
-    "zip_unpacked_too_large": "The zip unpacks to more than 1 MiB.",
+    "zip_too_many_entries": f"The zip holds more than {MAX_ENTRIES:,} entries.",
+    "zip_unpacked_too_large": f"The zip unpacks to more than {MAX_UNPACKED_BYTES // MIB} MiB.",
     "zip_path_unsafe": "A path in the zip is not safe: it is absolute, holds .. or \\, a "
                        "drive letter, a control character or a part that starts with a dot.",
     "zip_link": "The zip holds a link. A release holds files only.",
@@ -270,7 +276,7 @@ REASONS: Mapping[str, str] = {
     "zip_not_text": "A file of the zip is not UTF-8 text, or it holds a NUL character.",
     "zip_layout": "The zip has bytes outside its entries: a gap, bytes before or after, "
                   "a comment, or a compressed stream that ends before its size.",
-    "zip_zip64": "The zip holds a ZIP64 record. A release of at most 1 MiB needs none.",
+    "zip_zip64": "The zip holds a ZIP64 record. No release needs one.",
     "zip_flag_unknown": "An entry sets a flag bit that a release does not use.",
     "zip_name_ambiguous": "An entry gives its path in two ways, so another tool can read "
                           "another path.",
