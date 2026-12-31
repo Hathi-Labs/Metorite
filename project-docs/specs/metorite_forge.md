@@ -2738,6 +2738,7 @@ A session of another CLI has no link today. Its results still come to the card, 
 4. Remove links, email addresses and absolute paths. A path in the project becomes relative.
 5. Make one line and cut it to 1,000 characters. The cut is last, so no half of a key stays.
 - The server then runs `scrub_text(text, limit=1000, strict=True)`, only while the log is on. No second list exists in Python. `worklogmask.mjs` is a port, because JavaScript has no possessive repeat. The samples of `tests/fixtures/work_log_mask_cases.json` run through both, and a difference fails.
+- The mask also takes the tokens that Metorite makes: `mbt_`, `mlc_`, `mdl_`, `mul_`, `msbx_` and `cc_`. It takes a token of 43 characters with no prefix too. A setup code with no name before it stays.
 - **The promise on the admin screen:** "Metorite hides known forms of secrets. It cannot know each secret, and the agent can repeat a part of a file in its own words." Never write "no secret can leave".
 
 **D. Wire.** A new call, `POST /foreman/log`. It never changes the sync and never delays it.
@@ -2746,7 +2747,7 @@ A session of another CLI has no link today. Its results still come to the card, 
 - **Text leaves only after a yes.** Foreman first sends `batches: []`. The answer is `{on, wait_s}`. While `on` is false, it sends no text and asks again after 15 minutes.
 - One time: Foreman writes the masked batch to the job folder, sends the same bytes until an answer, and then deletes it. The key is `(start_id, seq)` with `ON CONFLICT DO NOTHING`. The order is `seq`. A gap shows "Some lines are missing."
 - The seat, the member and the organization come from the signed connection. The order must match the seat and the member, and `taken_by_instance` must not be null. The instance is not compared, because a restart of Foreman makes a new one and its jobs go on. If the order does not match, the answer lists it in `gone`, and Foreman drops its log. `gone` never names an order of this machine. The server drops a batch in silence when its newest line is older than the days of the organization.
-- `at` is display data. The server holds it between the order and now. The delete counts from the server time.
+- `at` is display data. The server holds it between the order and now. The delete counts from the server time. The check of the days reads the held time, so a wrong clock loses no text of a new order.
 - Old server: 404 means off. Old Foreman: it sends nothing. A failure of this call never changes the sync state or a job.
 - Load, calculated: 1,000 machines with 10 jobs give 17 calls and at most 167 rows a second. The sync gives 17 calls a second today. At about 75 KB for each job (inferred), 10,000 jobs a day hold 22 GB in 30 days. Measure the table before a flip to `*`.
 
