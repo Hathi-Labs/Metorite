@@ -10671,9 +10671,10 @@ async def _studio_zip_link(ctx: Context, args: Mapping[str, Any], act: str) -> d
     if act == studio_links.PUSH:
         _check_push_target(args)
     named = args[ZIP_INPUT]
-    held = {"package_id": None if package_id is None else str(package_id).lower(),
-            "base": base, "new_name": new_name, "replace": replace,
-            "size_bytes": int(named["size_bytes"]), "sha256": str(named["sha256"]).lower()}
+    held: dict[str, Any] = {
+        "package_id": None if package_id is None else str(package_id).lower(),
+        "base": base, "new_name": new_name, "replace": replace,
+        "size_bytes": int(named["size_bytes"]), "sha256": str(named["sha256"]).lower()}
     key = args.get("idempotency_key")
     lookup = ctx.caller.lookup
     ticket = studio_links.Ticket(
