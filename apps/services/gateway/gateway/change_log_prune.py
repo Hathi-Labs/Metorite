@@ -11,7 +11,7 @@ share one transaction, so it closes the setting again before it returns. A failu
 rolls the savepoint back, and that closes the setting too.
 
 The database holds the limit as well: ``pm_change_log_guard`` refuses the delete of
-a younger row. So a wrong number here fails, and it deletes nothing.
+a younger row. So a shorter time here fails, and it deletes nothing.
 
 The hook never raises, because a hook that raises fails the whole prune of the org.
 ``gateway/main.py`` imports this module at start.

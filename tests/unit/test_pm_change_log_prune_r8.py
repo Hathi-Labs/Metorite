@@ -12,14 +12,15 @@ the app, so FORCE row security and the policy of the private rows bind it.
    M2: no organization test in ``PRUNE_SQL``.
 3. After the hook, the session reads no private row, also after a failure. M3: do not
    close the setting.
-4. One run takes the batches that the limits give, and the next run takes the rest.
-   M4: no loop, or no limit.
+4. One run takes the batches that the limits give, the oldest rows first, and the next
+   run takes the rest. M4: no loop, no limit, or the newest rows first.
 5. The daily job runs the hook. It writes its line on a day with no old row too, and
    it never raises.
 6. The database refuses a shorter time. M5: another number in the hook.
 """
 from __future__ import annotations
 
+import ast
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -136,14 +137,14 @@ async def test_3_a_failure_closes_the_private_rows_and_loses_nothing(
 async def test_4_one_run_keeps_its_limits(live, lines, monkeypatch) -> None:
     monkeypatch.setattr(prune, "BATCH_ROWS", 10)
     monkeypatch.setattr(prune, "MAX_BATCHES", 3)
-    many = _add(live, 500, count=45)
+    newer, older = _add(live, 400, count=20), _add(live, 500, count=25)
     left = []
     async with tenant_engine_scope(live.app_dsn):
         for _ in range(3):
             async with tenant_session(live.org) as db:
                 await _hook(db)
-            left.append(_count(live, many))
-    assert left == [15, 0, 0]
+            left.append((_count(live, older), _count(live, newer)))
+    assert left == [(0, 15), (0, 0), (0, 0)]
     assert [v["deleted"] for _, v in lines] == [30, 15, 0]
 
 
@@ -163,7 +164,9 @@ async def test_5_the_daily_job_runs_the_hook(live, lines, monkeypatch) -> None:
 
 def test_5_the_gateway_loads_the_hook_at_start() -> None:
     main = Path(prune.__file__).with_name("main.py").read_text(encoding="utf-8")
-    assert "from gateway import change_log_prune" in main
+    names = [a.name for n in ast.parse(main).body
+             if isinstance(n, ast.ImportFrom) and n.module == "gateway" for a in n.names]
+    assert "change_log_prune" in names
 
 
 def test_6_the_year_and_the_limits_are_those_of_the_spec() -> None:
