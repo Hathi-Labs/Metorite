@@ -17,6 +17,7 @@ import { bindFolder, checkBinding, folderToShow, freeLabel, oneProject, projectN
 import { createReader } from './src/metorite.mjs';
 import { agentsReport, listJobs, readJob, startJob, stopAll, stopJob, tellJob, waitJobs } from './src/jobs.mjs';
 import { inAgent } from './src/safety.mjs';
+import { serverCommand } from './src/server.mjs';
 import { noteService, serviceCommand } from './src/service.mjs';
 import { uninstallCommand } from './src/setup.mjs';
 import { allowFolder, allowedAround, allowedFolders, bindings, commandFolders, commandsAllowed, disallowFolder, settings, setSetting } from './src/store.mjs';
@@ -52,6 +53,9 @@ foreman watch [--once] [--agent <id>] [--folder <path>]
 foreman watch --status | --off | --on   Show the watcher, or stop or allow new agents here.
 foreman service install | uninstall | status
                                         Start foreman watch when you sign in, and again after a crash. With no window.
+foreman server add <user@host> [--name n] [--user u] [--repo https://... | --folder <path>]
+                                        Set up Foreman on a server with no screen, over ssh. It shows each change and asks first. Run it again to go on.
+foreman server list | status <name>     List the servers that this PC knows, or look at one of them.
 foreman open                            Show the Foreman screen in your browser. On a PC with a screen, plain "foreman" does the same.
 foreman help | --help | -h              Show this help.
 foreman screen [--stop]                 Run the server of the screen with no window, or stop it.
@@ -79,7 +83,7 @@ export async function main(argv) {
     options: {
       json: { type: 'boolean' }, force: { type: 'boolean' }, all: { type: 'boolean' }, list: { type: 'boolean' }, agent: { type: 'string' }, folder: { type: 'string' },
       name: { type: 'string' }, model: { type: 'string' }, task: { type: 'string' }, job: { type: 'string' }, tail: { type: 'string' }, timeout: { type: 'string' },
-      help: { type: 'boolean' }, h: { type: 'boolean', short: 'h' }, app: { type: 'boolean' }, once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, 'files-only': { type: 'boolean' }, plan: { type: 'boolean' }, exact: { type: 'boolean' }, project: { type: 'string' }, label: { type: 'string' }, runner: { type: 'boolean' }, code: { type: 'boolean' }, from: { type: 'string' }, stop: { type: 'boolean' },
+      help: { type: 'boolean' }, h: { type: 'boolean', short: 'h' }, app: { type: 'boolean' }, once: { type: 'boolean' }, status: { type: 'boolean' }, off: { type: 'boolean' }, on: { type: 'boolean' }, commands: { type: 'boolean' }, 'files-only': { type: 'boolean' }, plan: { type: 'boolean' }, exact: { type: 'boolean' }, project: { type: 'string' }, label: { type: 'string' }, runner: { type: 'boolean' }, code: { type: 'boolean' }, from: { type: 'string' }, stop: { type: 'boolean' }, user: { type: 'string' }, repo: { type: 'string' },
     },
   });
   const [cmd, ...rest] = positionals;
@@ -229,6 +233,7 @@ export async function main(argv) {
     }
     case 'connect': case 'disconnect': return connectCommand(cmd, argv, out);
     case 'service': return serviceCommand(rest, out);
+    case 'server': return serverCommand(rest, values, out);
     case 'uninstall': if (rest.length || argv.some((a) => a !== 'uninstall' && a !== '--json')) throw new Error('Give nothing but --json with "foreman uninstall". Foreman removed nothing.'); return uninstallCommand(out);
     case 'watch': noteService(); return watchCommand(values, rest, out);
     default: throw new Error(`There is no command "${cmd}". Run: foreman help`);

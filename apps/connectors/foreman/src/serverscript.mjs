@@ -1,0 +1,314 @@
+// @ts-check
+/**
+ * The texts that `foreman server` runs on a server (SRV-1a, metorite_forge.md §23.2). Pure: it starts nothing.
+ *
+ * Each script is a FIXED text. A free word (a name, a folder, an address) is never a part of it. It goes beside the
+ * script as base64url, and `dec` checks the pattern and decodes it there. So no shell reads a free word.
+ *
+ * How a script gets there: `ssh` joins its words and gives them to the login shell of the server. So the command holds
+ * only `BOOT`, which is one short text in single quotes, and words of a strict pattern. `BOOT` decodes the script and
+ * runs it with bash. It holds no double quote, because Windows would change one on the way.
+ *
+ * Who runs it: `sudo` and `runuser -u` both take a list of words and start no second shell. `su -c` and `sudo -i` do.
+ * Root never reads or writes in the home of the new user. Each such act runs as that user.
+ *
+ * Keep the bash free of `$` with a brace, because these are template texts, and in ASCII. `server-add.test.mjs` checks it.
+ */
+import { INSTALL } from './connection.mjs';
+import { testOn } from './store.mjs';
+
+/** The Node of a new server. The two sums are those of https://nodejs.org/dist/v24.24.0/SHASUMS256.txt, read on 2026-12-31. */
+export const NODE = Object.freeze({
+  version: 'v24.24.0',
+  base: 'https://nodejs.org/dist/v24.24.0',
+  sha256: Object.freeze({
+    x64: 'dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937',
+    arm64: 'b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8',
+  }),
+});
+/** The install command that the vendor documents is `curl -fsSL https://claude.ai/install.sh | bash` (https://code.claude.com/docs/en/setup). */
+export const CLAUDE_URL = 'https://claude.ai/install.sh';
+
+/** The address of Claude Code and the install command of Foreman. A test can name a server on the loopback address, and nobody else can. */
+export function sources() {
+  const other = testOn() ? process.env.FOREMAN_TEST_SERVER_URL || '' : '';
+  return /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(other)
+    ? { claude: `${other}/claude.sh`, install: `bash <(curl -fsSL ${other}/foreman/install.sh)` }
+    : { claude: CLAUDE_URL, install: INSTALL.posix };
+}
+
+/** `$0` is the script in base64. With no field separator and no file patterns, the text stays one word. */
+export const BOOT = 'set -f;IFS=;eval $(printf %s $0|base64 -d)';
+const b64 = (/** @type {string} */ text) => Buffer.from(text, 'utf8').toString('base64');
+
+/** One free word for the server. @param {string} text */
+export function word(text) {
+  if (typeof text !== 'string' || !text || /\p{Cc}/u.test(text)) throw new Error('Foreman cannot send an empty word or a hidden character to a server.');
+  return Buffer.from(text, 'utf8').toString('base64url');
+}
+
+/** The one command text for `ssh`. @param {string} script @param {string[]} [words] */
+export const command = (script, words = []) => ['exec bash -c', `'${BOOT}'`, b64(script), ...words.map(word)].join(' ');
+
+// ---- The parts ----
+
+/** `mark` is `u_` in a script of the ordinary user, so that user cannot answer for root. @param {string} mark */
+const head = (mark) => String.raw`set +f
+unset IFS
+umask 077
+BOOT='${BOOT}'
+fact() { printf '\nFM1 ${mark}%s %s\n' "$1" "$(printf %s "$2" | base64 | tr -d '\n')"; }
+die() { fact stop "$1"; exit 3; }
+dec() {
+  case "$1" in '' | *[!A-Za-z0-9_-]*) die word ;; esac
+  D=$(printf %s "$1" | tr -- '-_' '+/')
+  case $(( $(printf %s "$1" | wc -c) % 4 )) in 2) D="$D==" ;; 3) D="$D=" ;; esac
+  D=$(printf %s "$D" | base64 -d) || die word
+  case "$D" in '' | *[[:cntrl:]]*) die word ;; esac
+}
+`;
+
+const PLAIN = String.raw`export LC_ALL=C
+exec 2>&1
+`;
+
+/** Is this a system that §23.2 step 1 takes? */
+const SYSTEM = String.raw`[ "$(uname -s)" = Linux ] && [ -r /etc/os-release ] || die os
+O=$(. /etc/os-release; printf '%s %s' "$ID" "$VERSION_ID")
+fact os "$O"
+case "$O" in 'ubuntu 22.04' | 'ubuntu 24.04' | 'debian 12') ;; *) die os ;; esac
+case "$(uname -m)" in x86_64) fact arch x64 ;; aarch64) fact arch arm64 ;; *) die arch ;; esac
+[ -d /run/systemd/system ] && command -v loginctl >/dev/null && command -v systemctl >/dev/null && command -v runuser >/dev/null || die systemd
+`;
+
+/** The way to root. `exec` gives the words on as a list. */
+const BECOME = String.raw`if [ "$(id -u)" != 0 ]; then
+  command -v sudo >/dev/null || die nosudo
+  exec sudo -- bash -c "$BOOT" "$0" "$@"
+fi
+cd /
+`;
+/** The first look asks for no password. With one, the PC looks again on a terminal. */
+const QUIET = String.raw`if [ "$(id -u)" != 0 ]; then
+  command -v sudo >/dev/null || die nosudo
+  sudo -n true >/dev/null 2>&1 || { fact sudo password; exit 0; }
+fi
+`;
+
+/** Functions about the ordinary user, for root. The first word names that user. */
+const USER = String.raw`dec "$1"; U=$D; shift
+printf '%s\n' "$U" | grep -Eq '^[a-z_][a-z0-9_-]{0,31}$' || die word
+find_user() {
+  L=$(getent passwd "$U") || return 1
+  N=$(printf %s "$L" | cut -d: -f3)
+  H=$(printf %s "$L" | cut -d: -f6)
+}
+check_user() {
+  [ "$N" -ge 1000 ] && [ "$N" -ne 65534 ] && [ "$(id -g "$U")" -ge 1000 ] || die usersystem
+  P=$(id -gn "$U")
+  for G in $(id -Gn "$U"); do case "$G" in "$P" | users) ;; *) die usergroup ;; esac; done
+  if command -v sudo >/dev/null; then
+    case "$(sudo -n -l -U "$U" 2>&1)" in *'is not allowed to run sudo on'*) ;; *) die usersudo ;; esac
+  fi
+  case "$H" in /?*) ;; *) die userhome ;; esac
+  [ ! -L "$H" ] && [ -d "$H" ] && [ "$(stat -c %u "$H")" = "$N" ] || die userhome
+}
+linger() { [ -e "/var/lib/systemd/linger/$U" ]; }
+as_user() {
+  [ -n "$TERM" ] || TERM=dumb
+  runuser -u "$U" -- env -i HOME="$H" USER="$U" LOGNAME="$U" SHELL=/bin/bash LANG=C.UTF-8 TERM="$TERM" \
+    PATH="$H/.local/bin:/usr/local/bin:/usr/bin:/bin" XDG_RUNTIME_DIR="/run/user/$N" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$N/bus" "$@"
+}
+apart() { setsid -w runuser -u "$U" -- env -i HOME="$H" USER="$U" LOGNAME="$U" SHELL=/bin/bash LANG=C.UTF-8 TERM=dumb \
+    PATH="$H/.local/bin:/usr/local/bin:/usr/bin:/bin" XDG_RUNTIME_DIR="/run/user/$N" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$N/bus" "$@" </dev/null 9>&-; }
+manager() { apart timeout 5 systemctl --user show --property=Version >/dev/null 2>&1; }
+missing() {
+  M=
+  command -v git >/dev/null || M="$M git"
+  command -v curl >/dev/null || M="$M curl"
+  [ -s /etc/ssl/certs/ca-certificates.crt ] || M="$M ca-certificates"
+}
+own_facts() { sed -u -e '/^FM1 /{/^FM1 u_/!d}'; }
+`;
+// `apart` has its own session and no input. So a program of that user cannot read what a person types for `sudo`.
+
+/** The state of the ordinary user, as that user. The words are: the kind of the project, its value, its name, and how long to wait for a sync. */
+const LOOK_USER = String.raw`look() {
+  hash -r
+  V=$(timeout 20 node --version 2>/dev/null </dev/null) && fact node "$V"
+  if command -v claude >/dev/null; then
+    fact claude yes
+    timeout 60 claude auth status 2>/dev/null </dev/null | tr -d '\n' | grep -Eq '"loggedIn"[[:space:]]*:[[:space:]]*true' && fact signedin yes
+  fi
+  C=$HOME/.metorite/foreman/connection.json
+  if [ -e "$C" ] || [ -L "$C" ]; then
+    fact signin yes
+    fact email "$(sed -n 's/^  "email": "\([^"\\]*\)",*$/\1/p' "$C" | head -n 1)"
+    fact org "$(sed -n 's/^  "organizationId": "\([^"\\]*\)",*$/\1/p' "$C" | head -n 1)"
+  fi
+  A=$HOME/.local/share/metorite-foreman/app/foreman.mjs
+  if [ -f "$A" ] && [ -n "$V" ]; then
+    fact version "$(sed -n 's/^  "version": "\([^"\\]*\)",*$/\1/p' "$HOME/.local/share/metorite-foreman/app/package.json" | head -n 1)"
+    while :; do
+      S=$(timeout 60 node "$A" watch --status --json 2>/dev/null </dev/null | tail -n 1)
+      case "$S" in *'"watching":true'*'"state":"All is well."'*) break ;; esac
+      [ "$SECONDS" -lt "$W" ] || break
+      sleep 3
+    done
+    fact status "$S"
+    fact service "$(timeout 60 node "$A" service status --json 2>/dev/null </dev/null | tail -n 1)"
+    fact allowed "$(timeout 60 node "$A" allow --list --json 2>/dev/null </dev/null | tail -n 1)"
+  fi
+  place
+}
+origin() { git -C "$1" config --get remote.origin.url 2>/dev/null; }
+place() {
+  F=
+  case "$K" in
+    repo)
+      F=$HOME/code/$B
+      [ -e "$F" ] || [ -L "$F" ] || return 0
+      [ -e "$F/.git" ] && [ "$(origin "$F")" = "$X" ] || die repotaken ;;
+    folder)
+      F=$X
+      case "$F" in '~/'*) F=$HOME/$(printf %s "$F" | cut -c3-) ;; esac
+      [ -d "$F" ] && [ -r "$F" ] && [ -w "$F" ] && [ -x "$F" ] || die folder
+      F=$(cd "$F" && pwd -P) || die folder
+      case "$F" in / | "$HOME") die folderwide ;; esac ;;
+    *) return 0 ;;
+  esac
+  fact folder "$F"
+}
+`;
+const WORDS_USER = String.raw`cd "$HOME" || die userhome
+SECONDS=0
+dec "$1"; K=$D
+dec "$2"; X=$D
+dec "$3"; B=$D
+dec "$4"; W=$D
+case "$W" in *[!0-9]*) die word ;; esac
+`;
+
+/** Node, Claude Code and the project, as the ordinary user. Each one first looks if it is there. @param {{claude:string}} src */
+const programs = (src) => String.raw`node_ok() { hash -r; timeout 20 node -e 'process.exit(parseInt(process.versions.node)>=20?0:1)' </dev/null >/dev/null 2>&1; }
+rm -rf -- "$HOME"/.foreman-setup.*
+T=$(mktemp -d "$HOME/.foreman-setup.XXXXXX") || die disk
+trap 'rm -rf -- "$T"' EXIT
+if ! node_ok; then
+  echo 'Step 4: Foreman downloads Node ${NODE.version}.'
+  case "$(uname -m)" in x86_64) Y=x64; Z=${NODE.sha256.x64} ;; aarch64) Y=arm64; Z=${NODE.sha256.arm64} ;; *) die arch ;; esac
+  curl --proto '=https' -fsSL --connect-timeout 30 --max-time 900 -o "$T/node.tar.gz" "${NODE.base}/node-${NODE.version}-linux-$Y.tar.gz" || die nodeget
+  printf '%s  %s\n' "$Z" "$T/node.tar.gz" | sha256sum -c --status - || die nodesum
+  mkdir "$T/node" && tar -xzf "$T/node.tar.gz" --strip-components=1 --no-same-owner -C "$T/node" || die disk
+  mkdir -p "$HOME/.local/lib" "$HOME/.local/bin" || die disk
+  for G in node npm npx; do [ ! -e "$HOME/.local/bin/$G" ] || [ -L "$HOME/.local/bin/$G" ] || die nodetaken; done
+  rm -rf -- "$HOME/.local/lib/node-${NODE.version}"
+  mv -T "$T/node" "$HOME/.local/lib/node-${NODE.version}" || die disk
+  for G in node npm npx; do ln -sfn "$HOME/.local/lib/node-${NODE.version}/bin/$G" "$HOME/.local/bin/$G" || die disk; done
+  node_ok || die noderun
+fi
+if ! command -v claude >/dev/null; then
+  echo 'Step 4: Foreman runs the installer of Claude Code.'
+  curl -fsSL --connect-timeout 30 --max-time 300 -o "$T/claude.sh" '${src.claude}' || die claudeget
+  timeout 1200 bash "$T/claude.sh" </dev/null || die claudeget
+  hash -r
+  command -v claude >/dev/null || die claudeget
+fi
+if [ "$K" = repo ] && [ ! -e "$HOME/code/$B" ] && [ ! -L "$HOME/code/$B" ]; then
+  echo 'Step 6: Foreman clones the repository.'
+  mkdir -p "$HOME/code" || die disk
+  rm -rf -- "$HOME/code/.part-$B"
+  GIT_TERMINAL_PROMPT=0 timeout 3000 git -c credential.helper= -c protocol.allow=never -c protocol.https.allow=always clone --quiet -- "$X" "$HOME/code/.part-$B" || { rm -rf -- "$HOME/code/.part-$B"; die clone; }
+  mv -T "$HOME/code/.part-$B" "$HOME/code/$B" || die disk
+fi
+`;
+
+/** The steps 3, 4 and 5 that need root. After a lost connection, the old script can still run for a moment. So a new one waits for it. */
+const SETUP_ROOT = String.raw`exec 9>/run/metorite-foreman-setup.lock || die disk
+flock -w 900 9 || die busy
+if ! find_user; then
+  [ ! -e "/home/$U" ] && [ ! -L "/home/$U" ] || die homeleft
+  echo 'Step 3: Foreman makes the Linux user.'
+  useradd --create-home --home-dir "/home/$U" --user-group --shell /bin/bash -K HOME_MODE=0700 "$U" || die useradd
+  find_user || die useradd
+fi
+check_user
+[ "$(stat -c %a "$H")" = 700 ] || apart chmod 0700 "$H" || die userhome
+missing
+if [ -n "$M" ]; then
+  echo "Step 4: Foreman installs from the package source of this system:$M"
+  export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
+  # A server that went down during an installation needs this first.
+  [ -z "$(ls -A /var/lib/dpkg/updates 2>/dev/null)" ] || dpkg --configure -a </dev/null >/dev/null 2>&1
+  R=1
+  for G in 1 2 3 4 5; do
+    E=$(timeout 600 apt-get -q -o DPkg::Lock::Timeout=300 update </dev/null 2>&1) && { R=0; break; }
+    sleep 10
+  done
+  [ "$R" = 0 ] && E=$(timeout 1800 apt-get -q -y -o DPkg::Lock::Timeout=300 install --no-install-recommends $M </dev/null 2>&1) || { printf '%s\n' "$E" | tail -n 15; die apt; }
+fi
+if ! linger; then
+  echo 'Step 5: Foreman lets the programs of that user run with nobody signed in.'
+  loginctl enable-linger "$U" || die linger
+fi
+SECONDS=0
+until manager; do [ "$SECONDS" -lt 30 ] || die manager; sleep 1; done
+`;
+
+/** The facts that root knows. */
+const LOOK_ROOT = String.raw`fact sudo ok
+missing
+fact missing "$M "
+if ! find_user; then
+  [ ! -e "/home/$U" ] && [ ! -L "/home/$U" ] || die homeleft
+  fact user new
+  exit 0
+fi
+check_user
+fact user there
+fact home "$(stat -c %a "$H")"
+if linger; then
+  fact linger yes
+  manager && fact manager yes
+fi
+`;
+
+// ---- The scripts ----
+
+/** Run a text as the ordinary user, with no terminal, and show its lines. @param {string} text */
+const beside = (text) => `set -o pipefail\napart bash -c "$BOOT" ${b64(text)} "$@" 2>&1 | own_facts\nexit $?\n`;
+const userLook = `${head('u_')}${PLAIN}${LOOK_USER}${WORDS_USER}look\n`;
+
+/**
+ * Each script by name. `tty`: a person types there, so it has the whole terminal and it prints no fact.
+ * The words of `look` and `setup` are: user, kind (`none`, `repo` or `folder`), value, name, seconds.
+ * The words of `allow` are the same, then `bind`, and then the folder, `yes` or `no` for commands, and `yes` or `no` for remoteControl.
+ * The words of `claude` are: user, folder. The one word of `install` is the user.
+ */
+export function scripts() {
+  const src = sources();
+  const look = (/** @type {string} */ quiet) => `${head('')}${PLAIN}${SYSTEM}${quiet}${BECOME}${USER}${LOOK_ROOT}${beside(userLook)}`;
+  const typed = (/** @type {string} */ text) => `${head('')}${BECOME}${USER}find_user || die useradd\ncheck_user\nas_user bash -c "$BOOT" ${b64(`${head('u_')}${text}`)} "$@"\n`;
+  return Object.freeze({
+    look: look(QUIET),
+    /** The same look on a terminal, for a `sudo` that asks for a password. */
+    lookAsk: look(''),
+    setup: `${head('')}${PLAIN}${SYSTEM}${BECOME}${USER}${SETUP_ROOT}${LOOK_ROOT}${beside(`${head('u_')}${PLAIN}${LOOK_USER}${WORDS_USER}${programs(src)}look\n`)}`,
+    allow: `${head('')}${PLAIN}${BECOME}${USER}${LOOK_ROOT}${beside(`${head('u_')}${PLAIN}${LOOK_USER}${WORDS_USER}${String.raw`dec "$5"; Q=$D
+dec "$6"; R=$D
+dec "$7"; J=$D
+A=$HOME/.local/share/metorite-foreman/app/foreman.mjs
+case "$Q" in /*) ;; *) die word ;; esac
+case "$R" in yes) R=--commands ;; no) R=--files-only ;; *) die word ;; esac
+if [ "$J" = yes ]; then timeout 60 node "$A" config remoteControl on </dev/null >/dev/null || die allow; fi
+timeout 120 node "$A" allow "$Q" --project saved "$R" </dev/null || die allow
+look
+`}`)}`,
+    claude: typed(String.raw`dec "$1"; cd "$D" || exit 1
+exec claude
+`),
+    install: typed(`cd "$HOME" || exit 1\n${src.install}\n`),
+  });
+}
