@@ -65,6 +65,7 @@ from acb_skills.egress import (
     mark_untrusted_answer,
     session_is_marked,
 )
+from acb_skills.ruled_steps import DERIVED, from_ruled
 from acb_skills.tool_guard import tool_name
 from acb_skills.untrusted import (
     FRAME_LABELS,
@@ -130,7 +131,8 @@ _REF = re.compile(r"^tr_[0-9a-f]{8}$")
 NOT_FOUND = (
     "That stored result was not found. It is gone, or it never existed in this "
     "chat. A stored result lives for 4 hours in this chat only. Call the "
-    "tool again."
+    "tool again only when it reads. Never repeat a write or a hand-off to "
+    "read its answer."
 )
 BAD_OFFSET = "read_tool_result: offset must be 0 or more."
 
@@ -614,6 +616,98 @@ def spill_result(text: str, tool: str, limit: int, *,
     return preview(text, ref, head), ref
 
 
+# ── The stored chat (task 7228) ──────────────────────────────────────────────
+
+#: A tool answer of a stored chat above this many characters keeps its head
+#: and a handle, after its turn ends.
+SHRINK_CHARS = 4_000
+#: The most characters of the head that stays of such an answer.
+SHRINK_HEAD_CHARS = 1_500
+#: The head ends after the last of these, so it shows no part of a number. A text
+#: with none of them, such as a compact list of numbers, is cut at the limit.
+_VALUE_END = re.compile(r"[\n\t|]|\},|[,;] |,(?=\")")
+#: The answers that stay whole: the member's own answers, and the text that no
+#: store may keep. The answers of ``egress.DELEGATION_TOOLS`` stay too (rule 5).
+#: A specialist tool can shrink, because a stored chat holds the name only.
+_SHRINK_EXEMPT = EXEMPT_TOOLS - {READ_TOOL, "narrow_and_read"}
+_LAST_REF = re.compile(r"\[(?:Stored result )?(tr_[0-9a-f]{8})(?:: | usable as input of )")
+
+
+def shrink_org_allowed(organization_id: str | None) -> bool:
+    """True when ``CHAT_RESULT_SHRINK_ORGS`` holds *organization_id* (task 7228).
+    No org is false, also with ``*``. The ONE reader of the flag."""
+    from acb_common import get_settings
+
+    org = str(organization_id or "").strip().lower()
+    raw = str(getattr(get_settings(), "chat_result_shrink_orgs", "") or "")
+    orgs = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return bool(org) and ("*" in orgs or org in orgs)
+
+
+def _of_mail_pack(tool: str) -> bool:
+    """True when *tool* is a tool of an agent that reads stranger text. The
+    spill reads the owner from the function. A stored chat has the name only."""
+    from acb_skills.tool_packs import PACK_OUTSIDE_TEXT
+
+    return any(name == tool and owner in UNTRUSTED_INPUT_AGENTS for owner, name in PACK_OUTSIDE_TEXT)
+
+
+def _shrink_head(text: str) -> int:
+    """Where the head of a stored answer ends: after the last whole value of its
+    first :data:`SHRINK_HEAD_CHARS` characters, or there when it has none."""
+    ends = [m.end() for m in _VALUE_END.finditer(text, 0, SHRINK_HEAD_CHARS)]
+    return ends[-1] if ends else SHRINK_HEAD_CHARS
+
+
+def _shrunk(text: str, ref: str, untrusted: bool) -> str:
+    """The head of *text* and the footer of *ref*, for the stored chat.
+
+    The store holds the RAW text of an answer that the spill or the compute
+    seam kept, because the gate puts its frame on later. So an untrusted head
+    gets a new frame here, as each page of :func:`read_tool_result` does."""
+    end = _shrink_head(text)
+    if not untrusted:
+        return preview(text, ref, end)
+    frame = UntrustedFrame.new()
+    note = frame.note(branded("This part of a stored tool result comes from outside Metorite."))
+    footer = _footer(ref, len(text), text, end, min(len(text), MAX_STORED_CHARS))
+    return f"{note}\n{frame.wrap(FRAME_LABEL, text[:end])}\n{footer}"
+
+
+async def shrink_stored(text: str, tool: str) -> str | None:
+    """The head of *text* and a handle, for the stored chat, or None to keep it.
+
+    *text* is an answer of an EARLIER model call, which the next turn would send
+    again. The whole text goes into the one store under the key of this run
+    (org, member, thread), so ``read_tool_result`` pages it for :data:`TTL_S`.
+    An answer that the store holds already keeps its ref, so no text is kept
+    twice. None when the text is short, the tool is exempt, the run has no
+    key, or the text is larger than the store keeps whole.
+
+    The text counts as untrusted when it holds a marker shape, when *tool* is of
+    a mail pack, or when the session is marked. An answer of an MCP server has
+    its frame, which is that shape. A check that fails counts as untrusted."""
+    if (len(text) <= SHRINK_CHARS or len(text) > MAX_STORED_CHARS
+            or tool in _SHRINK_EXEMPT or is_delegation_tool(tool)):
+        return None
+    owner = _owner_key()
+    if owner is None:
+        return None
+    held = _LAST_REF.match(text.rstrip().rsplit("\n", 1)[-1])
+    if held is not None:
+        entry = _STORE.get((*owner, held.group(1)))
+        if (entry is not None and entry.total == len(entry.text)
+                and tool in (entry.tool, READ_TOOL)):
+            return _shrunk(entry.text, held.group(1), entry.untrusted)
+    try:
+        untrusted = (has_marker_shape(text) or _of_mail_pack(tool)
+                     or await session_is_marked())
+    except Exception:
+        untrusted = True
+    ref = _keep(owner, text, untrusted, tool)
+    return None if ref is None else _shrunk(text, ref, untrusted)
+
+
 # ── The middleware ───────────────────────────────────────────────────────────
 
 class SpillToolResults(FunctionMiddleware):
@@ -790,7 +884,7 @@ async def read_tool_result(ref: str, offset: int = 0) -> str:
     A tool result that was too long to show in full ends with a line that
     names its ref. Pass that ref, and the offset that the line gives. Each
     page holds up to 48000 characters. A ref lives for 4 hours in this
-    chat only. When it is gone, call the first tool again.
+    chat only. When it is gone, call the first tool again only when it reads.
 
     Args:
         ref: The ref of the stored result, for example tr_3f9c0a1b.
@@ -816,13 +910,15 @@ async def read_tool_result(ref: str, offset: int = 0) -> str:
     end = min(start + PAGE_CHARS, stored)
     page = entry.text[start:end]
     footer = _page_footer(key, start, end, entry.total)
+    # Task 6984: the step of this page shows no value of an app with rules.
+    lead = f"{DERIVED}\n" if from_ruled(entry.text) else ""
     if not entry.untrusted:
-        return f"{page}\n{footer}"
+        return f"{lead}{page}\n{footer}"
     # Stranger text: hold the chat first, then frame the page afresh.
     await mark_untrusted_answer()
     frame = UntrustedFrame.new()
     note = frame.note(branded("This page of a stored tool result comes from outside Metorite."))
-    return f"{note}\n{frame.wrap(FRAME_LABEL, page)}\n{footer}"
+    return f"{lead}{note}\n{frame.wrap(FRAME_LABEL, page)}\n{footer}"
 
 
 def _risk(name: str) -> dict[str, bool]:
@@ -858,5 +954,7 @@ __all__ = [
     "preview",
     "read_tool_result",
     "recording_spill",
+    "shrink_org_allowed",
+    "shrink_stored",
     "spill_result",
 ]

@@ -163,20 +163,48 @@ note "the connector pin says '${dist_state:-none}' for '${dist_link:-none}': LIN
 #                         Before that, an email feature in `on` leaves each
 #                         email undecided (D-EM-8).
 # aroh-metorite-parity also merges parity/workbench.env into the workbench
-# env. A line of an overlay replaces the line of the same key in the template.
+# env, and parity/agent_edge.env into the env of the MCP edge (task 7195). The
+# edge reads only its own file, so both files get the same flags. A line of an
+# overlay replaces the line of the same key in the template.
 parity_overlays=()
 parity_wb=()
+parity_edge=()
 for pk in aroh-metorite-parity:metorite_flags.env aroh-decide:decide.env; do
   pv="$(md_key "instance/attributes/${pk%%:*}")" || exit 1
   case "${pv:-off}" in
     on)
       parity_overlays+=("$GCP_DIR/parity/${pk#*:}")
-      [ "${pk%%:*}" = aroh-metorite-parity ] && parity_wb+=("$GCP_DIR/parity/workbench.env")
+      if [ "${pk%%:*}" = aroh-metorite-parity ]; then
+        parity_wb+=("$GCP_DIR/parity/workbench.env")
+        parity_edge+=("$GCP_DIR/parity/agent_edge.env")
+      fi
       note "${pk%%:*} is on: the gateway gets parity/${pk#*:}" ;;
     off) ;;
     *) fail "${pk%%:*} must be on or off" ;;
   esac
 done
+# The off switch of agent access (task 7195, Ishaan 2026-12-29, D270). The
+# metadata key aroh-agent-access has three states (README.md §7a):
+#   none or missing   agent access never opened. AGENT_ACCESS_ENABLED of the
+#                     gateway is false, and AGENT_ACCESS_ORGS is empty in the env
+#                     of the gateway AND of the edge. So a release alone opens
+#                     nothing, whichever lane makes it.
+#   on                the gateway switch is true, and the parity overlay decides
+#                     the list. The switch also opens the approval of Studio
+#                     record writes (APP_REQUESTS_ORGS).
+#   off               the list is empty in both files, so no outside agent
+#                     connects or calls. The gateway switch stays true, so a
+#                     member can still see and revoke a connection.
+# The local connector stays open in each state: it needs the edge line only.
+agent_access="$(md_key instance/attributes/aroh-agent-access)" || exit 1
+agent_access_on=true
+case "$agent_access" in
+  ""|none) agent_access_on=false
+     note "aroh-agent-access is not set: agent access stays closed" ;;
+  on) ;;
+  off) note "aroh-agent-access is off: AGENT_ACCESS_ORGS is empty in the gateway env and in the edge env" ;;
+  *) fail "aroh-agent-access must be on, off or none" ;;
+esac
 # The WhatsApp link service (AROH-WA, task 6398). The metadata key
 # aroh-wa-link is `on` or `off`, and a missing key is OFF. `on` renders the
 # secret of the service as WA_GROUP_TRIAL_SECRET of the gateway, at each
@@ -223,7 +251,7 @@ fi
 # aroh-cc-deployment-key turns it on. deploy/gcp/cc_key.sh mints the key into
 # /etc/aroh/cc-deployment-key (root, 0600), mirrors the members of Dewin and
 # Kaveri onto the Console, and writes /run/aroh/cc-ai-arm with `armed` only
-# when each member resolves. Only then does this render present the
+# when its proof of the members passes. Only then does this render present the
 # deployment key, set CUSTOMER_CONSOLE_ROUTER_USES_DEPLOYMENT_KEY=true and
 # blank the org key (it wins a tie in router_credential()). In every other
 # case the org key stays as it was, so the flag is never armed with a blank
@@ -730,6 +758,7 @@ declare -A var=(
   [GITHUB_APP_ENABLED]="${gh_enabled:-false}"
   [GITHUB_APP_ORGS]="${gh_orgs:-}"
   [GITHUB_APP_KEY_PATH]="${gh_key_path:-}"
+  [AGENT_ACCESS_ON]="${agent_access_on:-false}"
   [LINK_DOWNLOAD_ON]="${link_download:-false}"
   [WA_GROUP_TRIAL_SECRET]="${wa_secret:-}"
   [STREET_MAP_PATH]="$AROH_STREET_MAP"
@@ -766,6 +795,7 @@ render() {
   done < "$tpl"
   if [ -n "$missing" ]; then rm -f "$out"; return 0; fi
   for ov in "$@"; do overlay "$out" "$ov"; done
+  agent_access_gate "$out" "$target"
   wa_door_gate "$out"
   # acb writes the file, not root. The target is in a tree that acb owns, so
   # a symlink there could point root at any file. As acb, it can reach only
@@ -821,14 +851,28 @@ wa_door_gate() {
   note "!! the env opens no connect flag of Team chats: the secret of the WhatsApp link service is not rendered, and the service holds each message"
 }
 
+# agent_access_gate OUT TARGET: unless aroh-agent-access is `on`, AGENT_ACCESS_ORGS
+# goes empty in the env of the gateway and of the edge, after each overlay. It
+# touches no other line and no other file. An empty list opens no org
+# (agent_oauth.org_allowed). A file with no such line gets the empty one too.
+agent_access_gate() {
+  local out="$1"
+  [ "${agent_access:-}" != on ] || return 0
+  case "$2" in "$APP/.env"|"$APP/apps/services/agent_edge/.env") ;; *) return 0 ;; esac
+  awk 'index($0, "AGENT_ACCESS_ORGS=") != 1 { print } END { print "AGENT_ACCESS_ORGS=" }' "$out" > "$out.n"
+  mv "$out.n" "$out"
+}
+
 # The parity guard (task 6346, review P1). The overlays open paid AI paths for
 # every org of the box. While the Router hop presents the org key of Dewin,
 # the Console bills Dewin for each org (router_credential() returns the org
 # key first). So no overlay is merged until this render presents the
 # deployment key. deploy.sh step 5b renders again after it proves the arm.
+# The overlay of the edge waits too, so the two services never differ.
 if [ "${cc_router_depl:-false}" != true ] && [ -n "${parity_overlays[*]+x}${parity_wb[*]+x}" ]; then
   parity_overlays=()
   parity_wb=()
+  parity_edge=()
   note "the parity overlays wait for the deployment arm: no overlay this render (deploy.sh step 5b)"
 fi
 render "$GCP_DIR/env/app.env.template" "$APP/.env" ${parity_overlays[@]+"${parity_overlays[@]}"}
@@ -837,7 +881,7 @@ render "$GCP_DIR/env/workbench.env.local.template" "$APP/workbench/control_plane
 render "$GCP_DIR/env/operator_console.env.local.template" "$APP/workbench/operator_console/.env.local"
 # The MCP edge (AROH-7b, task 4927). systemd reads this file as root, and the
 # edge, a DynamicUser, cannot open it.
-render "$GCP_DIR/env/agent_edge.env.template" "$APP/apps/services/agent_edge/.env"
+render "$GCP_DIR/env/agent_edge.env.template" "$APP/apps/services/agent_edge/.env" ${parity_edge[@]+"${parity_edge[@]}"}
 
 # The public facts that deploy.sh prints. No secret.
 {

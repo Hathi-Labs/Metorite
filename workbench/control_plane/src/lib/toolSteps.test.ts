@@ -64,6 +64,26 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
 // ─── trail-step-words ───────────────────────────────────────────────────────
 
+describe("a first read that gives the rules of a Studio app (task 6984)", () => {
+  const read = (result: string, status: "done" | "error" = "done") =>
+    describeToolStep({ name: "studio_record_list", args: {}, status, result });
+  const rules = "<<<STUDIO APP RULES 0123456789abcdef>>>";
+  const json = JSON.stringify({ ok: false, errors: [], rules_first: true, app_rules: rules });
+
+  it("is no failure: whole, cut, or as the text of a dict", () => {
+    const want = { status: "done", label: "Read the rules of the app" };
+    expect(read(json)).toMatchObject(want);
+    expect(read(json.slice(0, -4))).toMatchObject(want);
+    expect(read(`{'ok': False, 'errors': [], 'rules_first': True, 'app_rules': '${rules}`)).toMatchObject(want);
+  });
+
+  it("stays failed for each other refusal, and for words inside the rules", () => {
+    expect(read(JSON.stringify({ ok: false, errors: [] })).status).toBe("failed");
+    expect(read(`{"ok": false, "errors": [], "app_rules": "'rules_first': true`).status).toBe("failed");
+    expect(read(json, "error").status).toBe("failed");
+  });
+});
+
 describe("describeToolStep — a step in words", () => {
   const step = (name: string, args: Record<string, unknown> = {}, status: ToolEvent["status"] = "done") =>
     describeToolStep({ name, args, status });

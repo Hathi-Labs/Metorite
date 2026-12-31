@@ -43,7 +43,7 @@ import {
 import { AgentAvatar, useAgentAvatars } from "@/components/AgentAvatar";
 import DecisionChips from "@/components/chat/DecisionChips";
 import SuggestionPills, { type SuggestionItem } from "@/components/SuggestionPills";
-import InterviewOffer from "@/components/profile/InterviewOffer";
+import InterviewOffer, { useInterviewOffer } from "@/components/profile/InterviewOffer";
 import { starterPills } from "@/lib/starterPills";
 import { chatFirstOn } from "@/lib/shell/chatFlag";
 import { type FeedAnswer, feedAppIcon, feedKey, fetchFeed } from "@/lib/shell/feed";
@@ -195,7 +195,9 @@ import { buildFrontendToolsAddendum, runFrontendToolEvent } from "@/hooks/useFro
 import { isInterruptedReply } from "@/lib/chatInterrupted";
 import { missingAgentIntegrations, missingIntegrationsText } from "@/lib/missingIntegrations";
 import { EMPTY_BOX, composerTyped, edited, filled, type ComposerMark } from "@/lib/typedMark";
-import { useSkillOfferOn } from "@/lib/shell/shellPrefs";
+import { useNewChatItemsOn, useSkillOfferOn } from "@/lib/shell/shellPrefs";
+import NewChatItemsList, { useReadOnShow } from "@/lib/shell/NewChatItemsList";
+import { listedAsRoom, newChatItems, newChatItemsPending, newChatItemsWanted } from "@/lib/shell/newChatItems";
 import { offerSolo, promptBefore } from "@/lib/studio/skillOffer";
 import { confirmInTrail } from "@/lib/studio/codingTrail";
 import { CodingTrailContext, useCodingTrail } from "@/lib/studio/codingTrailContext";
@@ -305,6 +307,12 @@ interface AgentChatProps {
    * that ends in it marks it unread and may raise a toast. Default true.
    */
   visible?: boolean;
+  /**
+   * The page that this chat stands over, or null while the phone strip covers
+   * the chat. The open items of a new chat read again when it changes
+   * (WAIT-1a). It is not `visible`: a chat under the strip is still open.
+   */
+  over?: string | null;
   agentDescription?: string;
   /** Integration statuses passed from the parent. If absent, fetched on mount. */
   integrationStatuses?: IntegrationStatus[];
@@ -524,6 +532,7 @@ export default function AgentChat({
   agentName,
   sessionId,
   visible = true,
+  over = "",
   agentDescription,
   integrationStatuses: externalStatuses,
   availableAgents: externalAgents,
@@ -896,9 +905,25 @@ export default function AgentChat({
   const briefOnly = holdsOnlyBrief(messages);
   const starterFeedWanted =
     chatFirst && isOrchestrator && !loadingHistory && (messages.length === 0 || briefOnly);
-  const starterFeed = useCachedResource<FeedAnswer>(starterFeedWanted ? feedKey() : null, () => fetchFeed(), {
-    revalidateOnFocus: false,
+  // NDG-1 (`proactive_reach.md` §19.2): the open items of a new chat read the
+  // same feed through the same key, so the two uses cost one request. With the
+  // server's flag off, the list never reads the feed. The room itself is read
+  // below, at the draw. The dock reads no room, so the chat list answers here.
+  const newChatItemsFlag = useNewChatItemsOn();
+  const newItemsFeedWanted = newChatItemsWanted({
+    flagOn: newChatItemsFlag,
+    isOrchestrator,
+    isRoom: newChatItemsFlag && messages.length === 0 && listedAsRoom(getSessions(), sessionId),
+    loadingHistory,
+    messageCount: messages.length,
   });
+  const starterFeed = useCachedResource<FeedAnswer>(
+    starterFeedWanted || newItemsFeedWanted ? feedKey() : null,
+    () => fetchFeed(),
+    // The pills are examples, so they need no newer read. The list says what still waits.
+    { revalidateOnFocus: newItemsFeedWanted },
+  );
+  useReadOnShow(visible ? over : null, newItemsFeedWanted, starterFeed.refresh);
   const starterFeedCards = starterFeed.data?.cards;
   // OB-10: a new member's fixed list is the three asks of their welcome answer.
   // Undefined while their layout loads, and then no fixed pill shows.
@@ -2237,12 +2262,21 @@ export default function AgentChat({
   // and the pin then pointed at it. A fold by hand keeps its place.
   const contentRef = useRef<HTMLDivElement>(null);
   const lastManualToggleRef = useRef(Number.NEGATIVE_INFINITY);
+  // NDG-1: a new chat with the flag on stays at its top, so nothing is cut.
+  // This effect stays above the two that stick to the bottom.
+  const keepTopRef = useRef(false);
+  useEffect(() => {
+    // Leaving that state, the thread lands at its end again.
+    if (keepTopRef.current && !newItemsFeedWanted) isNearBottomRef.current = true;
+    keepTopRef.current = newItemsFeedWanted;
+    if (newItemsFeedWanted && threadRef.current) threadRef.current.scrollTop = 0;
+  }, [newItemsFeedWanted]);
   useEffect(() => {
     const thread = threadRef.current;
     const content = contentRef.current;
     if (!thread || !content) return;
     return attachStickToBottom(thread, content, {
-      getNearBottom: () => isNearBottomRef.current,
+      getNearBottom: () => !keepTopRef.current && isNearBottomRef.current,
       // The button follows the flag, as `onScroll` keeps it (review round 1):
       // a fold by hand can leave the bottom with no scroll event.
       setNearBottom: (near) => {
@@ -2260,7 +2294,7 @@ export default function AgentChat({
   // box above the thread, and so it could shift the page (owner report,
   // 2026-10-10, `src/lib/scrollWithin.ts`).
   useEffect(() => {
-    if (isNearBottomRef.current) {
+    if (!keepTopRef.current && isNearBottomRef.current) {
       scrollToEnd(threadRef.current, "auto");
     }
   }, [messages]);
@@ -3460,6 +3494,20 @@ export default function AgentChat({
   // above it (CO-0, owner 2026-11-02). Two equal spaces, one above the
   // greeting and one under the composer, hold it there.
   const emptyHero = !loadingHistory && messages.length === 0 && !compact && !phoneChrome;
+  // NDG-1: null until the feed answers with an open item. The empty state
+  // changes its layout only while this is not null.
+  // With the flag on, a tall empty state also keeps its top (`justify-end-safe`).
+  // While the "Get to know me" card draws, or may still draw, the list waits.
+  const interviewOffer = useInterviewOffer({ isOrchestrator, messageCount: messages.length, isRoom, loadingHistory });
+  const openItems = newItemsFeedWanted && !isRoom && interviewOffer.state === "none"
+    ? newChatItems(starterFeed.data)
+    : null;
+  // WAIT-1a: the "Get to know me" card is the one thing of the empty state. Under
+  // it the pills were cut at 1440x900. With the flag off, nothing changes.
+  const pillsGiveWay = newItemsFeedWanted && interviewOffer.state === "shows";
+  const openItemsPending = newChatItemsPending({
+    wanted: newItemsFeedWanted && !isRoom, offer: interviewOffer.state, feed: starterFeed,
+  });
 
   return (
     <CodingTrailContext.Provider value={codingTrail}>
@@ -3524,9 +3572,9 @@ export default function AgentChat({
 
       {/* Message thread */}
       {/* CF-8: a 16 px gutter on the phone sheet, the full width between. */}
-      <div ref={threadRef} className={`${emptyHero ? "flex flex-[1_1_0%] flex-col justify-end" : "flex-1"} overflow-y-auto ${phoneChrome ? "px-4" : "px-3 sm:px-4"} py-4 relative scrollbar-thin`}>
+      <div ref={threadRef} className={`${emptyHero ? `flex flex-[1_1_0%] flex-col ${newItemsFeedWanted ? "justify-end-safe" : "justify-end"}` : "flex-1"} overflow-y-auto ${phoneChrome ? "px-4" : "px-3 sm:px-4"} py-4 relative scrollbar-thin`}>
         {/* Scroll-to-bottom floating button */}
-        {showScrollBtn && (
+        {showScrollBtn && !newItemsFeedWanted && (
           <button onClick={scrollToBottom}
             className="sticky bottom-3 left-1/2 -translate-x-1/2 z-10 w-8 h-8 rounded-full bg-card border border-border text-foreground shadow-lg flex items-center justify-center hover:bg-secondary hover:text-foreground tech-transition glass:glass-chrome glass:glass-press glass:border-transparent"
             aria-label="Scroll to bottom">
@@ -3583,12 +3631,18 @@ export default function AgentChat({
                 <div className="text-muted-foreground/60 text-xs max-w-sm leading-relaxed glass:text-muted-foreground glass:text-subhead">{agentDescription}</div>
               )}
               {/* PZ-27: the "Get to know me" offer. It shows only when its own rule holds. */}
-              <InterviewOffer isOrchestrator={isOrchestrator} messageCount={messages.length} isRoom={isRoom} />
-              {/* CF-4: the feed's headlines with the flag on, else the fixed list (`starters`). */}
-              <SuggestionPills
-                suggestions={starters}
-                onPick={handleChoice}
-              />
+              <InterviewOffer offer={interviewOffer} />
+              {/* NDG-1: the open items of "Needs you". None, or no answer yet, draws nothing. */}
+              <NewChatItemsList items={openItems} />
+              {/* CF-4: the feed's headlines with the flag on, else the fixed list (`starters`).
+                  NDG-1: the list says the same items, so the pills step aside for it.
+                  WAIT-1a: they step aside for the "Get to know me" card too. */}
+              {!openItems && !openItemsPending && !pillsGiveWay && (
+                <SuggestionPills
+                  suggestions={starters}
+                  onPick={handleChoice}
+                />
+              )}
             </div>
           )}
 

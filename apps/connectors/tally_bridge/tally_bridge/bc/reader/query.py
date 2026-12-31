@@ -42,7 +42,7 @@ def _name(value: str, what: str) -> str:
 
 def _guid(value: str) -> str:
     if not isinstance(value, str) or not _GUID.match(value):
-        raise BadQuery("A company id of API v2.0 must be a GUID.")
+        raise BadQuery("An id of API v2.0 must be a GUID.")
     return value.lower()
 
 
@@ -69,6 +69,11 @@ def eq(field: str, value: str | bool | int | date) -> str:
 
 def ge(field: str, value: int | date) -> str:
     return f"{_name(field, 'A field')} ge {_value(value)}"
+
+
+def gt(field: str, value: str | int) -> str:
+    """``field gt value``, the filter of a cursor (§3.8.15.5, "The cursor")."""
+    return f"{_name(field, 'A field')} gt {_value(value)}"
 
 
 def le(field: str, value: int | date) -> str:
@@ -100,6 +105,17 @@ def api_path(instance: str, company_id: str, entity: str) -> str:
     return (
         f"/{_name_instance(instance)}/{API_ROOT}/companies({_guid(company_id)})/"
         f"{_name(entity, 'An entity name')}"
+    )
+
+
+def api_child_path(
+    instance: str, company_id: str, entity: str, row_id: str, child: str
+) -> str:
+    """``.../companies(<id>)/<entity>(<row id>)/<child>``, such as the lines of
+    one document."""
+    return (
+        f"{api_path(instance, company_id, entity)}({_guid(row_id)})/"
+        f"{_name(child, 'An entity name')}"
     )
 
 

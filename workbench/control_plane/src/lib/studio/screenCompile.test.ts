@@ -266,22 +266,22 @@ describe("the map imports need the studio_maps fact", () => {
 describe("refuses a source over the limits", () => {
   const lim = STUDIO_LIMITS.browser;
 
-  it("over 100 files gives limit_exceeded, and 100 files pass the check", async () => {
+  it("over 2,000 files gives limit_exceeded, and 2,000 files pass the check", async () => {
     const many: Record<string, string> = { "index.tsx": OK };
     for (let i = 1; i < lim.source_files; i++) many[`f${i}.ts`] = "export {};\n";
-    expect(Object.keys(many)).toHaveLength(100);
+    expect(Object.keys(many)).toHaveLength(2000);
     expect(sourceRefusal(many)).toBeNull();
-    const over = { ...many, "f100.ts": "export {};\n" };
+    const over = { ...many, "f2000.ts": "export {};\n" };
     expect(sourceRefusal(over)?.code).toBe("limit_exceeded");
     const r = await compileWithEsbuild(node, over);
     expect(r.ok ? null : r.error).toEqual({ code: "limit_exceeded", message: STUDIO_CODE_ERRORS.limit_exceeded });
   });
 
-  it("over 256 KiB gives limit_exceeded", () => {
-    expect(lim.source_bytes).toBe(262_144);
+  it("over 5 MiB gives limit_exceeded", () => {
+    expect(lim.source_bytes).toBe(5_242_880);
     const big = screen(OK + "// " + "x".repeat(lim.source_bytes));
     expect(sourceRefusal(big)?.code).toBe("limit_exceeded");
-    expect(sourceRefusal(screen(OK + "// " + "x".repeat(200_000)))).toBeNull();
+    expect(sourceRefusal(screen(OK + "// " + "x".repeat(5_000_000)))).toBeNull();
   });
 
   it("refuses a path that is not relative and posix, and a map with no index.tsx", () => {

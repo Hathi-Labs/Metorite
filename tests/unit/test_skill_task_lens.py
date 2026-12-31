@@ -348,10 +348,10 @@ RETIRED = (
 #: S6d's clarify door. `ai.py` reads through `item_source()`, which picks the
 #: store at call time, so this one `/tasks/items/...` path is live under the
 #: lens. It is spelled here in full so nothing broader slips past.
-AI_DOOR = "/tasks/items/{item_id}/clarify"
+AI_DOOR = "/tasks/items/{path_id(item_id)}/clarify"
 #: P-1a (task 3112): the two proposal doors of `ai.py`. They read through
 #: `item_source()` too, and the seam test above checks it.
-AI_DOORS = (AI_DOOR, "/tasks/items/{item_id}/suggest-title", "/tasks/items/{item_id}/enrich")
+AI_DOORS = (AI_DOOR, "/tasks/items/{path_id(item_id)}/suggest-title", "/tasks/items/{path_id(item_id)}/enrich")
 
 
 def _string_constants() -> list[str]:
@@ -367,7 +367,7 @@ def _string_constants() -> list[str]:
             if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
                 skip.add(id(body[0].value))
         elif isinstance(node, ast.JoinedStr):
-            # An f-string, rendered whole: `f"/tasks/items/{item_id}/clarify"`
+            # An f-string, rendered whole: `f"/tasks/items/{path_id(item_id)}/clarify"`
             # is one path, not two fragments. Its parts are skipped below.
             parts: list[str] = []
             for v in node.values:

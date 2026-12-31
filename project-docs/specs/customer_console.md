@@ -1121,9 +1121,10 @@ automation seam bound it. `acb_common.chat_agent_label` is the one rule.
 
 **The names.** The email features are `rule_match`, `thread_status`,
 `cold_check`, `sender_pin`, `draft`, `compose_assist`, `draft_consult`,
-`reply_memory`, `voice_profile`, `digest`, `template_fill`, `rules_generate`
-and `insights_screen` (`core.EMAIL_AI_FEATURES`). The five `decide` features
-keep their names. The background jobs bind `email.automation`,
+`reply_memory`, `voice_profile`, `digest`, `template_fill`, `rules_generate`,
+`insights_screen` and `notify` (`core.EMAIL_AI_FEATURES`). The six `decide`
+features keep their names. A `notify` question that rides on another request
+counts under the name of that request. The background jobs bind `email.automation`,
 `whatsapp.automation` and `workflows.automation`. WhatsApp names
 `whatsapp.draft`, `whatsapp.group_summary` and `whatsapp.nudge`. Tasks names
 `tasks.capture_email`. Notes, Shell and the custom apps rely on the backstop.
@@ -3416,6 +3417,32 @@ Fences: `test_a_member_who_comes_back_is_sent_after_the_commit`
 `test_a_person_who_comes_back_takes_a_seat_at_the_next_sign_in`
 (`test_customer_console_member_write.py`) and
 `test_the_report_asks_with_the_org_of_the_person_row` (`test_signin_landing_r8.py`).
+
+**Dated 2026-12-30 (task 7300). The arm proof of an Aroh box counts a person who
+has two organizations.** `scripts/aroh_console_ai_arm.py` sorts each member of a
+named organization:
+
+- **Resolved:** the member resolves to exactly that organization, with AI.
+- **Skipped:** the member has a row in it, and also a second organization on the
+  box. The proof gives no right. The Router decides at each call, and it answers
+  409 while both organizations are open.
+- **Neither:** the proof holds the arm.
+
+The organization of the key may have a skipped member only when
+`GATEWAY_OPERATOR_ORG_ALIASES` pairs it with the Console organization of that key,
+and when at least one member resolves. With no such pair, each member must
+resolve, as before. No member
+is skipped when the organization itself may not use AI. Only the organization of
+the key can hold the arm. A demo organization that does not pass gets one
+`not-proven` line. But its members must first leave the organization of the key,
+and a failure of that step holds the arm. The `AROH-CC-AI` line
+ends with `skipped=<n>`.
+
+Fences: `test_mirror_counts_a_member_with_a_second_row_and_arms`,
+`test_mirror_needs_the_pair_to_count_a_member`,
+`test_mirror_holds_when_the_key_names_another_company`,
+`test_a_slug_org_that_does_not_pass_never_holds_the_box` and
+`test_the_router_still_refuses_a_counted_member` (`test_aroh_console_ai_arm.py`).
 
 **Dated 2026-12-29 (task 7058). The box says where the person works, and the
 Console compares.**
@@ -9866,7 +9893,7 @@ uv run pytest tests/unit/test_customer_console_tasks.py \
 
 ---
 
-### 6A.10d May this organization use AI now? (task 6836) — SLICES 1a, 2a, 2b AND 3 BUILT
+### 6A.10d May this organization use AI now? (task 6836) — ALL SLICES BUILT (2026-12-29)
 
 **Scope.** Some calls of a box go to a vendor directly, and speech-to-text is the
 largest one (`packages/acb_stt`). The Console never saw them. So a suspended,
@@ -9893,7 +9920,7 @@ asks one yes-or-no question before it downloads or sends any audio.
 | Slice | Caller | State |
 |---|---|---|
 | 1a | The WhatsApp voice-note button, and the chat tool that uses it | Built. No flag, because it only refuses |
-| 1b | The WhatsApp enrichment loop | Next, after WA-C1b. `WHATSAPP_ENRICHMENT` stays off until it is live |
+| 1b | The voice notes of the WhatsApp enrichment loop | Built (PR 5421), then deleted with the loop (task 6787, 2026-12-30) |
 | 2a | Meeting recordings and the browser captions | Built, dark behind `STT_LIFECYCLE_ORGS` |
 | 2b | A Re-transcribe button on a failed or stopped meeting that has a recording | Built. No flag |
 | 3 | The captions of the meeting bot, through `GET /notes/meetings/{id}/live/wanted` | Built, dark behind `STT_LIFECYCLE_ORGS`. Gateway only |
@@ -9962,7 +9989,8 @@ download and no vendor call, and the note stays `pending`. A later click works.
 
 **Fences.** `tests/unit/test_stt_lifecycle_gate.py` holds the answers. It also names
 each function that starts a paid speech call and does not ask yet. `tests/unit/test_stt_lifecycle_gate_r8.py` holds the
-button (R8). `tests/unit/test_customer_console_ai_allowed.py` holds the door (R8).
+button (R8).
+`tests/unit/test_customer_console_ai_allowed.py` holds the door (R8).
 
 In Notes, `tests/unit/test_notes_stt_gate_r8.py` holds the meetings and the bot captions (R8).
 `tests/unit/test_notes_stalled_run_r8.py` holds the stopped run (R8).

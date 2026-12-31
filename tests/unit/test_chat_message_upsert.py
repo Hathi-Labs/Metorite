@@ -59,18 +59,21 @@ def test_array_columns_are_never_blindly_overwritten(column: str) -> None:
     )
 
 
-def test_the_forward_mark_of_a_member_turn_is_never_taken_off() -> None:
-    """Task 4733 (WB-45). A save that names other events keeps the mark of a
-    WhatsApp forward. ``test_chat_write_under_rls.py`` runs the SQL (R8)."""
+@pytest.mark.parametrize("name", ["forwarded", "voice"])
+def test_the_server_mark_of_a_member_turn_is_never_taken_off(name: str) -> None:
+    """Task 4733 (WB-45) and FILES-5b. A save that names other events keeps the
+    mark of a WhatsApp forward and of a voice note. ``test_chat_write_under_rls.py``
+    and ``test_wac_voice_r8.py`` run the SQL (R8)."""
     case = _MESSAGE_UPSERT_SQL[_MESSAGE_UPSERT_SQL.index("custom_events  = CASE"):]
     case = " ".join(case[:case.index("ELSE chat_message.custom_events END")].split())
-    mark = "CAST('[{\"name\": \"forwarded\"}]' AS jsonb)"
+    mark = f"CAST('[{{\"name\": \"{name}\"}}]' AS jsonb)"
     assert "chat_message.role = 'user'" in case
     assert f"chat_message.custom_events @> {mark}" in case
     assert f"NOT EXCLUDED.custom_events @> {mark}" in case
-    append = "EXCLUDED.custom_events || CAST('[{\"name\": \"forwarded\", \"value\": {}}]' AS jsonb)"
+    append = f"THEN CAST('[{{\"name\": \"{name}\", \"value\": {{}}}}]' AS jsonb)"
     # The append comes first. The plain overwrite must not win before it.
-    assert 0 < case.index(append) < case.index("THEN EXCLUDED.custom_events", case.index(append) + 1)
+    first = case.index("THEN EXCLUDED.custom_events ||")
+    assert first < case.index(append) < case.index("THEN EXCLUDED.custom_events", first + 1)
 
 
 @pytest.mark.parametrize("column", ["reasoning", "agent_state"])
@@ -87,13 +90,15 @@ def test_content_is_still_overwritten() -> None:
 
     The answer is edited as it streams (tool-boundary folds, the
     RUN_FINISHED un-fold), so "keep the longer one" would strand stale text.
-    This pins the asymmetry so it stays a decision, not an accident.
+    This pins the asymmetry so it stays a decision, not an accident. The one
+    exception is a voice note (FILES-5b): the server wrote its words.
     """
-    assert re.search(
-        r"^\s*content\s*=\s*EXCLUDED\.content\s*,\s*$",
-        _MESSAGE_UPSERT_SQL,
-        re.MULTILINE,
-    ), "content should remain a plain overwrite"
+    content = _MESSAGE_UPSERT_SQL[_MESSAGE_UPSERT_SQL.index("content        = CASE"):]
+    content = " ".join(content[:content.index("timestamp_ms")].split())
+    assert content == (
+        "content = CASE WHEN chat_message.role = 'user' AND chat_message.custom_events "
+        "@> CAST('[{\"name\": \"voice\"}]' AS jsonb) THEN chat_message.content "
+        "ELSE EXCLUDED.content END,"), "content should remain a plain overwrite"
     assert "content" not in MONOTONIC_MESSAGE_COLUMNS
 
 

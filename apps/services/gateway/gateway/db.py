@@ -20,29 +20,43 @@ appears.
 from __future__ import annotations
 
 from acb_common.db import (
+    ACTOR_VIA,
     TenantUnbound,
+    acting_as,
+    acting_through,
     async_database_url,
+    bind_actor,
     bind_tenant,
     clear_tenant,
+    current_actor,
     current_tenant,
     engine_connect_args,
     get_db,
     get_engine,
     get_session_factory,
     release_tenant,
+    session_actor,
+    set_session_actor,
     tenant_session,
 )
 
 __all__ = [
+    "ACTOR_VIA",
     "TenantUnbound",
+    "acting_as",
+    "acting_through",
     "async_database_url",
+    "bind_actor",
     "bind_tenant",
     "clear_tenant",
+    "current_actor",
     "current_tenant",
     "engine_connect_args",
     "get_db",
     "get_engine",
     "get_session_factory",
     "release_tenant",
+    "session_actor",
+    "set_session_actor",
     "tenant_session",
 ]

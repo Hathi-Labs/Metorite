@@ -317,6 +317,16 @@ export function usePricesRead(enabled: boolean): { on: boolean; settled: boolean
 }
 
 /**
+ * MAP-10 (task 7112): the flag of the "Sales map" (`company_map` of `GET /crm/mode`,
+ * behind `COMPANY_MAP_ORGS`), and whether its read is still open. The route
+ * checks the flag again, so a stale true gets a 404.
+ */
+export function useSalesMapRead(enabled: boolean): { on: boolean; settled: boolean } {
+  const { body, loading } = useModeRead(enabled);
+  return { on: body?.company_map === true, settled: !enabled || !loading };
+}
+
+/**
  * CRX 10c (task 6190): true when the Leads list may sort by "Best first"
  * (`lead_points` of `GET /crm/mode`, behind `CRM_LEAD_POINTS_ORGS`).
  */

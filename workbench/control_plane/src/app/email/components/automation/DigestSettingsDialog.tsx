@@ -7,8 +7,9 @@
  * category picker) and AI-Settings' "Digest settings" (with it) — so the same
  * schedule was edited from two dialogs that disagreed about what was
  * configurable. This is the superset, self-contained: it fetches the settings
- * and the rule names itself, saves itself, and reports the saved settings up
- * via `onSaved` so an embedding screen (AI-Settings) can sync its local copy.
+ * and the rule names itself and saves itself. An embedding screen
+ * (AI-Settings) passes `send`, which runs the save among its own saves and
+ * keeps its local copy right.
  */
 
 import Button from "@/components/ui/Button";
@@ -33,12 +34,15 @@ const INPUT_CLS =
 export function DigestSettingsDialog({
   accountId,
   onClose,
-  onSaved,
+  send,
 }: {
   accountId: string;
   onClose: () => void;
-  /** The answer of the save, and the settings that the save changed. */
-  onSaved?: (next: AssistantSettings, changed: SettingName[]) => void;
+  /** Runs *request*, the save of the *changed* settings, and answers it. */
+  send?: (
+    changed: SettingName[],
+    request: () => Promise<AssistantSettings>,
+  ) => Promise<AssistantSettings>;
 }) {
   const [s, setS] = useState<AssistantSettings | null>(null);
   // The body that the dialog opened with. A save names what differs from it.
@@ -79,9 +83,9 @@ export function DigestSettingsDialog({
     setSaving(true);
     setErr(null);
     try {
-      const next = await saveAssistantSettings({ ...withoutAutoRunChoice(s), changed });
+      const request = () => saveAssistantSettings({ ...withoutAutoRunChoice(s), changed });
+      await (send ? send(changed, request) : request());
       unconfirmed.current = [];
-      onSaved?.(next, changed);
       onClose();
     } catch (e) {
       if (saveUnconfirmed(e)) unconfirmed.current = changed;

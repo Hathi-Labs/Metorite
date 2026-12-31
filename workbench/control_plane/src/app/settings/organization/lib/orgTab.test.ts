@@ -40,6 +40,12 @@ describe("orgTabFromSearch", () => {
     expect(source).toMatch(/tab === "usage" && !usage\.shown[\s\S]{0,120}"members"/);
   });
 
+  it("?tab=company-details waits on its read, and falls back to Members (OI-6a)", () => {
+    expect(orgTabFromSearch("?tab=company-details")).toBe("company-details");
+    const source = readFileSync(`${__dirname}/../OrganizationAdmin.tsx`, "utf8");
+    expect(source).toMatch(/tab === "company-details" && !details\.shown[\s\S]{0,120}"members"/);
+  });
+
   it("the route keeps a Suspense boundary for the query read", () => {
     const page = readFileSync(`${__dirname}/../page.tsx`, "utf8");
     expect(page).toContain("<Suspense");

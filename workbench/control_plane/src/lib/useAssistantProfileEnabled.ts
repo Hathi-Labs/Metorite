@@ -47,15 +47,18 @@ export function profileState(
   return read.data === undefined && read.loading ? "pending" : "off";
 }
 
-/** The state of the profile for this build and this organization, and a retry. */
-export function useAssistantProfileRead(): { state: ProfileState; refresh: () => void } {
-  const read = useCachedResource<boolean>(PROFILE_ENABLED_KEY, () => fetchProfileEnabled());
+/**
+ * The state of the profile for this build and this organization, and a retry.
+ * With `wanted` false it sends no request.
+ */
+export function useAssistantProfileRead(wanted = true): { state: ProfileState; refresh: () => void } {
+  const read = useCachedResource<boolean>(wanted ? PROFILE_ENABLED_KEY : null, () => fetchProfileEnabled());
   return { state: profileState(read), refresh: read.refresh };
 }
 
 /** The state alone, for a caller that does not retry. */
-export function useAssistantProfileState(): ProfileState {
-  return useAssistantProfileRead().state;
+export function useAssistantProfileState(wanted = true): ProfileState {
+  return useAssistantProfileRead(wanted).state;
 }
 
 /** True only when the profile is on for this build AND this organization. */

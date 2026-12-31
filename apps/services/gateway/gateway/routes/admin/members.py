@@ -946,7 +946,10 @@ _PURGE_DELETES: tuple[_PersonRows, ...] = (
     # rows and this delete name one set of mailboxes.
     _PersonRows("email_accounts", "email_accounts", MEMBER_MAILBOXES_WHERE),
     _PersonRows("whatsapp_accounts", "wa_accounts", "lower(user_id) = :email"),
-    _PersonRows("task_accounts", "task_accounts", "lower(user_id) = :email"),
+    # The clause names the bound org beside RLS (task 3916). A role that bypasses
+    # RLS would else delete the rows of the same address in another org.
+    _PersonRows("task_accounts", "task_accounts",
+                f"lower(user_id) = :email AND organization_id = {_BOUND_ORG}"),
     # WS-CO CO-11: the member's own rows of THIS organization on each chat,
     # the pins today and the topic of CO-2 later. A row is the member's only,
     # so it goes with the member, on a shared room too, where the room stays.

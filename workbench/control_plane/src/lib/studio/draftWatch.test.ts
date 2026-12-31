@@ -65,6 +65,14 @@ describe("getPackageDraft", () => {
     }));
     expect(out).toEqual({ id: ID, name: "Train", manifest: { id: "t" }, liveVersion: 3, manifestHash: null, objects: [{ name: "m" }] });
   });
+  // Mutation: leave `liveEdits` out of `nextDraft`. An open page then keeps the old note after a flip.
+  it("reads can_edit_live_fields, and a flip redraws the page (S3h)", async () => {
+    const body = { package: { id: ID, name: "A", manifest: {} } };
+    const off = await getPackageDraft(ID, reply(200, body));
+    const on = await getPackageDraft(ID, reply(200, { ...body, can_edit_live_fields: true }));
+    expect([off.liveEdits, on.liveEdits]).toEqual([undefined, true]);
+    expect(nextDraft(off, on)).toBe(on);
+  });
   it("keeps manifest_hash from the answer", async () => {
     const out = await getPackageDraft(ID, reply(200, { package: { id: ID, name: "A", manifest: {}, manifest_hash: "h1" } }));
     expect(out.manifestHash).toBe("h1");

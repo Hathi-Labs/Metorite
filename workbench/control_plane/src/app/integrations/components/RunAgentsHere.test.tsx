@@ -48,6 +48,8 @@ const words = (html: string) =>
   unescape([html.replace(/<[^>]*>/g, " "), ...[...html.matchAll(/(?:aria-label|placeholder|value|title)="([^"]*)"/g)].map((m) => m[1])].join(" "));
 const commandsOf = (html: string) =>
   [...html.matchAll(/<code data-testid="run-agents-command"[^>]*>([^<]*)<\/code>/g)].map((m) => unescape(m[1]));
+/** The text of a command with its options in one piece each (`Command` with `options`). */
+const optionsOf = (html: string) => [...html.matchAll(/<span class="whitespace-nowrap">([^<]*)<\/span>/g)].map((m) => m[1]);
 
 describe("the entry (D1)", () => {
   it("draws nothing before the switches answer, and nothing with one off", () => {
@@ -208,7 +210,12 @@ describe("the steps (FORGE-8f-2)", () => {
     const code = src("./RunAgentsHere.tsx");
     expect(code).toContain("useCallback((row: AgentConnection | null) => setLeft(row ? stepLeft(row, projectId) : null), [projectId])");
     expect(code).toContain("words={step ? leftWords(step) : MACHINE_SEEN_WORDS}");
-    expect(commandsOf(html)[1]).toBe(`foreman allow "<folder>" --project ${PROJECT} --label "<short name>"`);
+    // Mutation: draw the command as one text, so a narrow box breaks a line inside `--label`.
+    expect(optionsOf(html)).toEqual(["--project", "--label"]);
+    const shown = commandsOf(html.replace(/<\/?span[^>]*>/g, ""));
+    expect(shown[1]).toBe(`foreman allow "<folder>" --project ${PROJECT} --label "<short name>"`);
+    // The facts that the task card also gives.
+    expect(html).toContain(rules.FOLDER_NOTE);
   });
 
   it("names the sign-in or the install when only that is left, with no folder command", () => {

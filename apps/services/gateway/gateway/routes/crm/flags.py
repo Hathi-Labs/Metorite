@@ -200,6 +200,14 @@ gateway reads them.
   and the merge answer 404, and ``GET /crm/mode`` leaves out ``merge``. An Undo of an
   earlier merge still works. :func:`merge_allowed` is the one check. Its flip is gate
   ``enforcement-flip``. Fence: ``tests/unit/test_crm_merge_r8.py``.
+* ``CRM_MERGE_APP_LINKS_ORGS`` — the organization ids where a merge also moves the links
+  of the Studio apps to the record that stays (BRAIN-12a, task 6846,
+  ``ai_studio_rows/BRAIN-12.md``). The grammar is the one of ``CRM_ORGS``. An org needs
+  a place on ``CRM_MERGE_ORGS`` too. An empty list allows no organization: the merge
+  reads and writes no table of an app. An Undo of an earlier merge still gives the links
+  back. A save of an app record that names a merged record then saves the one that stayed
+  too (12d). :func:`app_links_allowed` is the one check. Its flip is gate
+  ``enforcement-flip``. Fence: ``tests/unit/test_crm_merge_studio_links_r8.py``.
 * ``CRM_LEAD_ASSIGN_ORGS`` — the organization ids whose CRM admins set the rules
   that give a new lead its owner (CRX rung 10b, task 6195, ``crm_complete.md``
   §16). The grammar is the one of ``CRM_ORGS``. An empty list allows no
@@ -1185,6 +1193,30 @@ def merge_allowed(organization_id: str | None) -> bool:
         return False
     org = str(organization_id).strip().lower()
     orgs = crm_merge_orgs()
+    return ALL_ORGS in orgs or org in orgs
+
+
+def crm_merge_app_links_orgs() -> frozenset[str]:
+    """The organization ids whose merge moves the Studio links (BRAIN-12a). Empty means none."""
+    return _parse_orgs(str(get_settings().crm_merge_app_links_orgs or ""))
+
+
+def some_app_links() -> bool:
+    """True when some org is on the list, so a save of an app record must ask (BRAIN-12d)."""
+    return bool(crm_merge_app_links_orgs())
+
+
+def app_links_allowed(organization_id: str | None) -> bool:
+    """True when a merge of this org takes the links of the Studio apps with it
+    (BRAIN-12a, task 6846).
+
+    It needs the merge (:func:`merge_allowed`) AND a place on
+    ``CRM_MERGE_APP_LINKS_ORGS``, or ``*`` there. The Undo does not ask it. It reads
+    the settings and nothing else, so a SIGHUP reload applies a flip."""
+    if not merge_allowed(organization_id):
+        return False
+    org = str(organization_id).strip().lower()
+    orgs = crm_merge_app_links_orgs()
     return ALL_ORGS in orgs or org in orgs
 
 

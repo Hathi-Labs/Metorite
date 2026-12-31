@@ -27,6 +27,10 @@ because it lives in the orchestrator's tool manifests (§11.4).
 with one chat of its own, and My Day is its home. A member can pause Reach. §19
 holds it, with the slices NDG-1 to NDG-6.
 
+**NDG-1 is BUILT, dark, 2026-12-29** (Metorite 7003, branch
+`mt-dbf8eefb-ndg-1`). The empty state of a new chat lists the open items of
+"Needs you" (§19.2). `NEW_CHAT_ITEMS_ORGS` is empty, so no member sees it.
+
 **WhatsApp nudges, 2026-12-29 (owner ask, epic 7150).** §20 holds the consent
 rule, the settings, the email question and the slices WN-1 to WN-9. ⚠️ Reach
 sends nothing on WhatsApp in production now. Production sets `REACH_ORGS=*`, and
@@ -130,6 +134,10 @@ and the scale plan for all of them.
   against what that member may open. The router gives the recipient. Request input never names
   one (R5). RE-11 builds it. A message to a customer or to any person outside
   the org stays an Action Broker act.
+- **One sender, and a second way out (D286, 2026-12-29).** The linked WhatsApp
+  number of a company can carry the nudges of its own team
+  (`team_chats.md` §7.12.8). It is a transport under this seam, and Reach stays
+  the one sender. It has no 24-hour window, no template and no Meta fee.
 - **No marketing template.** Every template is in the utility category.
 - **No SMS and no email channel in v1.** The member already has their own
   email digest (`email/digest.py`).
@@ -151,7 +159,7 @@ and the scale plan for all of them.
 | The change bus | In-process only | `ingestion/event_hooks.py` |
 | WhatsApp sends | Replies only. No template send, no window check, no proactive path | `routes/whatsapp_channel/bot_run.py:1652` |
 | Template primitive | `send_template` exists in the provider, and nothing in the bot calls it | `whatsapp_ingestion/providers/cloud_api.py:114` |
-| Opt-in | `whatsapp_member_links.opted_in_at` exists. No code reads or writes it | `infra/postgres/235_whatsapp_member_links.sql` |
+| Opt-in | ✅ WN-1 reads and writes `whatsapp_member_links.opted_in_at` and `stopped_at` (§20.3) | `reach/consent.py`, `infra/postgres/888_whatsapp_member_links_stopped_at.sql` |
 | Notify seam | None. The bell, the feed, the activity stream and the email digest are separate | — |
 | Quiet hours | None. `day_start_hour`, `day_end_hour` and `work_schedule` can serve | `gateway/work_schedule.py` |
 | Web push | Built (PN-1, 2026-10-25, dark): migration 306, `gateway/push/`, `public/sw.js`. Its first sender is RE-9b | `chat_run_continuity.md` §S7, `calendar_events_reminders.md` §5.6 |
@@ -455,8 +463,8 @@ row's organization. Otherwise it skips.
 records the time in `stopped_at`. "START" records a new yes. §20.3 holds the
 rule, the two ways to say yes and Meta's own text. WN-1 builds it.
 
-**The 24-hour window.** The adapter reads `last_inbound_at` of the link. The
-inbound path must start to write it (RE-2). Then:
+**The 24-hour window.** The adapter reads the time of the newest message of the
+member in `whatsapp_bot_messages` (`reach/whatsapp.py`). Then:
 
 | Window | Regime | Cost |
 |---|---|---|
@@ -601,6 +609,49 @@ each kind group.
 Off by default. When on, it lists what was handled today and what moved to
 tomorrow. It reads the Handled group of MD-2c. It sends only on a day with
 at least one item.
+
+### 9.4 The link of each item (WN-4)
+
+**Built, dark (task 7155, part A).** `REACH_LINK_ORGS` is empty, and a message
+then keeps the text of before. For a listed org, each line of a message carries
+the link of its item, below the line: `<app>/open?item=<key>&org=<organization id>`.
+
+- **The key is a digest of the signal id.** The link holds no token and no
+  private text. ⚠️ A signal id never goes in a link, because the thread id of an
+  IMAP mailbox can hold the address of the sender. `reach/item_link.py` makes
+  the key.
+- **The key opens nothing by itself.** `POST /shell/feed/open-item` looks for it
+  in the messages of the signed-in member, in the bound organization, for 30
+  days. It then reads the item again as that member. Each miss gives the same
+  404.
+- **Where the link goes.** With `ITEM_CHAT_ORGS` on, it opens the chat of the
+  item (§19.1). With the flag off, it opens the item in its app. A batch card
+  opens My Day, and a request opens the link that it recorded.
+- **A card ends before its task.** The block starts, or the member reads the
+  mention in the bell. The link then opens the task, when the member may see it.
+- **Two companies.** `OrgLinkGate` switches to the signed-in account of `org`,
+  or it asks the member to sign in. The page asks for the item only after that.
+  ⚠️ The gate compares accounts. It cannot choose between two companies that
+  share one address.
+- **Sign-in.** A signed-out member signs in and lands on the item. ⚠️ A sign-in
+  that fails, for example with a wrong account, loses the link. The member then
+  taps the message again.
+- **Length.** The words stay under 1,000 characters, and the message with its
+  links stays under 3,500. So the links take no card of normal length out of a
+  message. A line and its link leave together.
+
+`REACH_ORGS` and `REACH_MEMBERS` still decide who gets a message. A template
+message carries no link of an item. "Remind me later" and "Fewer like this" are part B.
+**The home screen (WN-9).** A tab that a link opened shows the install offer at
+the third such visit, one time in 30 days. A normal tab offers as before.
+Inside the browser of WhatsApp nothing can install. So the page says how to open
+Safari or Chrome, and that hint has its own rest of 30 days. ⚠️ WhatsApp can
+also open a real Safari sheet or a Chrome tab. Those can install, so they get
+the offer. A person checks both on a real phone.
+
+Fences: `test_reach_open_link.py`, `test_reach_open_link_r8.py` and
+`e2e/open-link.spec.ts`. A check inside WhatsApp on a real iPhone and a real
+Android phone stays open for a person.
 
 ---
 
@@ -899,6 +950,30 @@ shows messages by kind and regime, and template charges. It also shows the
 share of `useful` and `not_here`, and the block rate. It reads only the outbox and its monthly
 summary. It is the number that tells us whether the balance of §1 holds.
 
+**The nudge counts are BUILT, off (WN-9, task 7160).** `GET
+/organizations/{slug}/nudges` on the operator door shows the last 1 to 30 India
+days of one company. Each day has the messages sent, the members who got one,
+the messages with an opened link, the members who came back that day, and the
+members who said no.
+
+- **Counts only (D273).** The answer names no member and holds no text.
+- **`returned` is null when nobody measured the day, or when no message went.** It reads the module use
+  (`USAGE_PRESENCE_ORGS`). A day is measured when the company has a use row on it
+  or in the 7 days before it. So a day with nudges and no use shows 0.
+  ⚠️ The rule is an estimate. For 7 days after somebody turns the presence off,
+  the count can show 0. The oldest days of a 30-day report can show null.
+- **`reach_outbox.opened_at` holds the first tap** on a link of the message. Two
+  messages can hold the same link. The tap then counts for the newer one.
+- **`stopped` counts the members whose last no falls on the day**, by a STOP in
+  WhatsApp or in the app. A later yes does not remove it. A second no moves it to
+  the later day, also from a new phone. A member who never said yes counts too. A
+  day with a no and no message has a row.
+- **It is no act of the usage totals.** The operator console counts each person
+  with a row as active. So a member who only got a nudge would count as active.
+- The act `nudge_report` is off until `GATEWAY_OPERATOR_ACTS` names it.
+
+Fence: `test_reach_report_r8.py`.
+
 ---
 
 ## 14. Data and settings
@@ -909,9 +984,9 @@ summary. It is the number that tells us whether the balance of §1 holds.
   channel, the cap, the brief on or off, the day-end note on or off. A null
   reads as the defaults of §6.1. Expand only (R6). D177 adds two keys:
   `paused_until` (the pause, §19.4) and `pop` (on or off, §19.3).
-- **`whatsapp_member_links`**: the inbound path starts to write
-  `last_inbound_at`. WN-1 starts to write `opted_in_at`, and adds a nullable
-  column `stopped_at` (§20.3). Expand only.
+- **`whatsapp_member_links`**: WN-1 writes `opted_in_at`, and migration 888
+  adds the nullable column `stopped_at` (§20.3). Expand only. The window needs
+  no `last_inbound_at`, because `whatsapp_bot_messages` holds the time.
 - **The mutes and corrections** stay in `user_settings.my_day_prefs`. Reach
   adds no second preference store for them.
 - **Settings → Notifications**, one pane in the Personal Center. Three
@@ -930,6 +1005,7 @@ summary. It is the number that tells us whether the balance of §1 holds.
 | `REACH_MEMBERS` | empty | The members that may get a WhatsApp message. Empty allows nobody, and `*` is not a wildcard. It stays until the owner removes it |
 | `REACH_CHANNELS` | empty | `whatsapp` and `web_push`. D276 removed the planned `chat` channel |
 | `NEW_CHAT_ITEMS_ORGS` | empty | The orgs whose new chat lists the open items (NDG-1, NDG-2, §19.2) |
+| `REACH_LINK_ORGS` | empty | The orgs whose messages link each item (WN-4, §9.4) |
 | `ITEM_CHAT_ORGS` | empty | The orgs whose items open their own chat (NDG-3, NDG-4, §19.1) |
 | `REACH_CARD_PUSH_ORGS` | empty | The orgs whose interrupt cards send a web push (NDG-5) |
 | `REACH_PAUSE_ORGS` | empty | The orgs whose members can pause Reach (NDG-6, §19.4) |
@@ -1061,17 +1137,38 @@ chat are two doors to it. One store holds the state: the My Day feed and
   makes a second chat.
 - **An archived chat, or a chat over 75 % of its context, does not reopen.** A
   new chat carries a summary, by `chat_organization.md` §7.1. The link moves to
-  the new chat.
+  the new chat. NDG-3 carries the **stored** summary and makes no model call.
+  With no stored summary, the new chat holds the finding and the link to the old
+  chat. A chat that is held for outside text gives no summary.
 - **Code writes the first message** from the finding, as a reminder does
   (`calendar_events_reminders.md` §5.7). It makes no model call. It fences text
-  from outside as data.
+  from outside as data. The chat of an email, a CRM or a Studio card starts
+  held, because its title can hold the words of a stranger (`one_assistant_context.md` §9).
 - **The server reads the item again as the member** on each open. A lost grant
   opens nothing.
 - **An act closes the item on each surface.** An act in the chat uses the same
   route as the act on the card. When the source closes the item, the chat gets
-  one line that says why.
-- **A batch of several items opens My Day**, not a chat.
-- A chat that the member never wrote in stays out of the chat list.
+  one line that says who closed it. NDG-3 writes the line at the next open, and
+  only from the Handled read of the app (`Provider.handled`). Today My Tasks and
+  Approvals have that proof. With no proof, the route writes nothing.
+- **A batch of several items opens My Day**, not a chat. The batch ids start
+  with `calendar:`, `crm:digest:`, `crm:questions:`, `crm:waiting:`,
+  `machines:idle:`, `org:usage:` or `questions:`.
+- **A reminder keeps its own link** (`/chat?reminder=<id>`), because
+  `calendar_events_reminders.md` §5.7 owns that chat.
+- A chat that the member never wrote in stays out of the chat list. The server
+  marks it with `isItemChat`.
+
+**As built (NDG-3, task 7005, dark).** `POST /shell/feed/open-chat` is in
+`routes/shell/item_chat.py`, and `ITEM_CHAT_ORGS` opens it. Migration 881 adds
+the link. The route finds the item with the providers of the feed. Each source
+gives 15 rows, so a read that finds no item runs again with a cap of 500. No
+screen calls the route yet. NDG-4 and NDG-5 do.
+
+**Effects of the hold.** An email, a CRM or a Studio item chat starts held. So it
+never gives its summary to the next chat, and the limits of a held chat apply from
+the first message. The chat of a task or an approval does not
+start held. Its title can come from an email too, and the marks fence it.
 
 ### 19.2 A new chat shows what still waits (NDG-1, NDG-2)
 
@@ -1079,6 +1176,24 @@ chat are two doors to it. One store holds the state: the My Day feed and
   (`STALE_CHAT_MS`). The open items do not live in a chat, so none is lost.
 - The empty state of a new chat shows the count and at most 3 items of "Needs
   you". It reads `GET /shell/feed`. A tap opens the chat of the item.
+- **As built (NDG-1).** Only the one assistant draws the list, in the full view
+  and in the dock. A room draws none. The first chat of a day on a phone holds
+  the day's brief, so it draws none. The rows are the cards of the group
+  `needs_you`, so a card of "Now" is not in the list. A chat question carries
+  the link of its chat. Fence: `lib/shell/newChatItems.test.tsx`.
+- **The order (2026-12-29).** In this list, a chat question comes before each
+  other card. Inside each part, the order of the feed stays. My Day and
+  `feed_rank` do not change.
+- **One thing at a time (2026-12-29).** While the "Want me to get to know you?"
+  offer draws, the list does not draw. While the list draws, the "Try asking"
+  pills do not draw, because they repeat its items. The pills also wait until
+  the reads of the offer and of the feed end.
+- **Fresh (2026-12-29).** The dock stays mounted while it is closed. So the list
+  reads the feed again when the dock opens, and when the window gets the focus.
+  Since WAIT-1a it also reads when the phone strip opens, and when the page
+  under the dock changes. The pills do not draw under the offer card.
+- **No cut (2026-12-29).** With the flag on, the empty state never cuts its
+  top. When it is taller than its box, it starts at the top and scrolls.
 - The list goes away at the first message. **Nothing shows near the text box in
   a chat that has a message.** An element that appears there can cause a send
   that the member did not see.
@@ -1153,10 +1268,10 @@ The order is D276.2: step 1, then step 2, then `account_at_risk` (LOOP-29).
 
 | Slice | What | Depends on | Tier | Task |
 |---|---|---|---|---|
-| **NDG-1** | The empty state of a new chat lists at most 3 open items | — | STANDARD | Metorite 7003 |
+| **NDG-1** | The empty state of a new chat lists at most 3 open items. **BUILT, dark** (2026-12-29) | — | STANDARD | Metorite 7003 |
 | **NDG-2** | "Ask again" on a question that passed 7 days | WAIT-1 (1550) | STANDARD | Metorite 7004 |
 | **NDG step 1 demo** | A question from an old chat shows in a new chat, and one tap opens it | WAIT-1 (1550), AP-10b (2227), NDG-1, NDG-2 | — | Metorite 7009 |
-| **NDG-3** | The link from an item to its chat, the open route, and the first message by code | — | HIGH | Metorite 7005 |
+| **NDG-3** | The link from an item to its chat, the open route, and the first message by code | — | HIGH | Metorite 7005. Built, dark |
 | **NDG-4** | "Open chat" on each "Needs you" card | NDG-3 | STANDARD | Metorite 7006 |
 | **NDG-5** | Web push for each interrupt card. One item opens its chat | NDG-3 | HIGH | Metorite 7007 |
 | **NDG-6** (= BUD-5) | The pause, its three ways in, and the batch after it | RE-1 | STANDARD | Metorite 7008 |
@@ -1260,6 +1375,10 @@ earlier. A null is a no.
 - **A link is not a yes.** The member links the phone to chat with the bot. A
   yes to nudges is a second act.
 - **A new link starts with no yes.**
+- **A later yes brings no backlog.** With no yes, the loop closes each interrupt
+  and each rule request in the log. My Day still shows them.
+- **A STOP closes the older requests.** A request that the member made before the
+  STOP does not go, because the STOP itself opens the 24-hour window.
 
 **The ways to say it.**
 
@@ -1359,7 +1478,7 @@ Each slice ships dark. The full acceptance list of a slice is on its task.
 | Slice | What | Files | Tier | Accepted when | Fence | Task |
 |---|---|---|---|---|---|---|
 | **WN-0** | This section | This spec | LOW | The docs fences pass | The docs fences | 7151 |
-| **WN-1** | Consent, STOP and START, the app route, and then `REACH_ORGS=*` | `reach/`, `routes/whatsapp_channel/`, one migration that only expands | HIGH | A member with no yes, or with a later stop, gets no nudge. The member's own act still works. With the values of production, the merge sends nothing | `test_reach_consent_r8.py` (new) | 7152 |
+| **WN-1** | Consent, STOP and START, the app route, and then `REACH_ORGS=*` | `reach/`, `routes/whatsapp_channel/`, one migration that only expands | HIGH | A member with no yes, or with a later stop, gets no nudge. The member's own act still works. With the values of production, the merge sends nothing | `test_reach_consent_r8.py`, `test_reach_consent.py` | 7152 |
 | **WN-2** | The settings of §20.4, server half, and the route that removes the member's own phone link | `reach/`, the member routes, `routes/whatsapp_channel/link.py` | HIGH | Reach reads each setting at the plan and at the send. A member removes their own link only, and a removed link gets no nudge. An item that the member already saw sends nothing | R8 with two orgs (new) | 7153 |
 | **WN-3** | Settings → Notifications, and the chat tools | `workbench/control_plane`, `acb_skills`, `chat_parity.py` | STANDARD | Each setting works in the pane. Each one but the phone link works in the chat too (§20.4). The owner approves the preview | `test_chat_parity.py` | 7154 |
 | **WN-4** | The link opens the exact item in the right company. "Remind me later" and "Fewer like this" work | `reach/`, `routes/whatsapp_channel/` | HIGH | An email, a task and an approval open at the item, also for a member of two companies. The link holds no token | New, with the slice | 7155 |

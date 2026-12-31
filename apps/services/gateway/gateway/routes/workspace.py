@@ -61,6 +61,7 @@ from acb_skills.agent_paths import is_hidden_or_secret_name as _is_hidden_or_sec
 from acb_skills.agent_paths import is_thread_package_rel
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response, StreamingResponse
+from gateway.file_headers import file_headers
 from pydantic import BaseModel
 
 _log = get_logger("gateway.workspace")
@@ -2092,10 +2093,7 @@ async def get_workspace_file(
     return StreamingResponse(
         _safe_chunks(workspace, rel),
         media_type=media_type,
-        headers={
-            "Content-Disposition": f'inline; filename="{name}"',
-            "Content-Length": str(file_size),
-        },
+        headers={**file_headers(media_type, name), "Content-Length": str(file_size)},
     )
 
 
@@ -2682,6 +2680,36 @@ async def delete_workspace_file(
 # behaviour-shaping knowledge (agent-data is an extension of the system prompt).
 
 
+#: The refusals of a promote in a chat that read a team chat (FILES-3c). Each is
+#: one line of 200 characters at most, because ``chat_pin_tools._detail`` drops
+#: a longer one and ``promote_chat_file`` then says nothing of the reason.
+PROMOTE_TEAM_CHAT = (
+    "This chat used a team chat, so its files can't move to Agent Data. "
+    "Other people or a later chat can read that folder."
+)
+PROMOTE_NOT_CHECKED = "This chat could not be checked. Try again in a minute."
+
+
+async def _refuse_team_chat_promote(session_id: str, organization_id: str | None) -> None:
+    """409 when the chat read a team chat, 503 when nobody could say, and 404
+    when a delete took the chat.
+
+    ``agent-data/`` is refused to such a chat in every dir
+    (``team_chats.md`` §6.1 and §7.15.7 item 13). It asks no flag, because a
+    saved file stays when the org leaves ``TEAM_CHATS_ORGS``. A chat that is gone
+    can have read a team chat before its delete, so it moves nothing. Fence: ``tests/unit/test_team_chats_guards_r8.py``.
+    """
+    from gateway import team_chat_mark
+
+    state = await team_chat_mark.chat_state(organization_id, session_id)
+    if state == team_chat_mark.USED:
+        raise HTTPException(status_code=409, detail=PROMOTE_TEAM_CHAT)
+    if state == team_chat_mark.GONE:
+        raise HTTPException(status_code=404, detail="source file not found")
+    if state != team_chat_mark.CLEAR:
+        raise HTTPException(status_code=503, detail=PROMOTE_NOT_CHECKED)
+
+
 class PromoteRequest(BaseModel):
     path: str
     """inputs/ path to promote, e.g. "inputs/spec.pdf"."""
@@ -2728,6 +2756,9 @@ async def promote_input_to_agent_data(
         )
     ):
         raise HTTPException(status_code=404, detail="source file not found")
+    # After the read of the bytes: a chat is marked BEFORE a file of a group is
+    # saved in it, so bytes that came from a group always find the mark here.
+    await _refuse_team_chat_promote(session_id, _user.organization_id)
     src_name = src_rel.rsplit("/", 1)[-1]
 
     dest_rel = (body.dest or f"agent-data/{src_name}").replace("\\", "/").lstrip("/")
@@ -3287,10 +3318,7 @@ async def get_artifact_file(
     return StreamingResponse(
         _safe_chunks(workspace, rel),
         media_type=media_type,
-        headers={
-            "Content-Disposition": f'inline; filename="{name}"',
-            "Content-Length": str(file_size),
-        },
+        headers={**file_headers(media_type, name), "Content-Length": str(file_size)},
     )
 
 

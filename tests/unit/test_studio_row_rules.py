@@ -64,10 +64,11 @@ _DRAFT_EDIT = _ROOT / "workbench/control_plane/src/lib/studio/draftEdit.ts"
 #: The store calls that take a REQUIRED ``viewer``: the six of C8a, ``read_tree`` since
 #: its door (D18-2a), ``aggregate_records`` since C2d-a, ``list_record_changes``
 #: since C4a-2, ``record_titles`` since REL-R1, and ``record_gate`` since D22c-1.
+#: BRAIN-10c adds ``read_records_by_id`` and ``nearest_records``.
 #: The name stays ``_SIX``.
 _SIX = ("get_record", "query_records", "apply_writes", "create_record", "update_record",
         "delete_record", "read_tree", "aggregate_records", "list_record_changes",
-        "record_titles", "record_gate")
+        "record_titles", "record_gate", "read_records_by_id", "nearest_records")
 
 ME = "ana@x.test"
 SLIP_FIELDS = [
@@ -637,6 +638,8 @@ def test_each_call_of_the_six_passes_a_viewer() -> None:
     # BRAIN-5d (task 6689) adds the values of the record that started a run: each
     # read passes the viewer of the workflow owner (``row_viewer``). The condition of
     # BRAIN-5f reads through the same class, so it is no path of its own.
+    # BRAIN-10c adds the two reads by id to the list, and so the graph (BRAIN-7), My Day
+    # (BRAIN-11) and the search by meaning. Each passes the viewer of the session member.
     assert readers == {"apps/services/gateway/gateway/routes/studio/invoke.py",
                        "apps/services/gateway/gateway/studio/app_exports.py",
                        "apps/services/gateway/gateway/routes/studio/files.py",
@@ -647,6 +650,9 @@ def test_each_call_of_the_six_passes_a_viewer() -> None:
                        "apps/services/gateway/gateway/routes/workflows/record_values.py",
                        "apps/services/gateway/gateway/studio/ops_opening_load.py",
                        "apps/services/gateway/gateway/studio/batch_store.py",
+                       "apps/services/gateway/gateway/studio/graph_records.py",
+                       "apps/services/gateway/gateway/studio/late_records.py",
+                       "apps/services/gateway/gateway/studio/search_meaning.py",
                        "apps/services/gateway/gateway/studio/search.py"}
 
 

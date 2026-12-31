@@ -39,18 +39,28 @@ overwrites no later work: a row that names another record now stays, and so does
 that changed since. The summary names them. It works for as long as the bin holds the
 row (30 days).
 
-Fence: ``tests/unit/test_crm_merge_r8.py``.
+**The links of the Studio apps** (BRAIN-12a, task 6846,
+``project-docs/specs/ai_studio_rows/BRAIN-12.md``). For an org on
+``CRM_MERGE_APP_LINKS_ORGS``, a relation of an app record that names the other record
+moves too (``objects_store.move_core_links``). It is the last move, because it takes the
+lock of the store. A record that can never change (append-only) stays. The Undo reads no
+flag. A busy store gives 409, and nothing changes. A save of an app record that still names
+the record that went follows the merge (12d): the store asks :func:`_kept_records`.
+
+Fence: ``tests/unit/test_crm_merge_r8.py``, ``tests/unit/test_crm_merge_studio_links_r8.py``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Container, Iterable
+from collections.abc import AsyncIterator, Container, Iterable
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
 from acb_auth import UserContext, get_current_user, require_permission
 from acb_common import get_logger
+from acb_common.studio_query import QueryError
 from fastapi import Depends, HTTPException, Query
 from gateway.routes.crm import change_log, flags, imports, recycle, tags
 from gateway.routes.crm import import_plan as ip
@@ -79,6 +89,7 @@ from gateway.routes.crm.core import (
 )
 from gateway.routes.crm.fields import read_layout
 from gateway.routes.crm.records import _recompute_lead_name, refuse_nul
+from gateway.studio import objects_store
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -113,7 +124,11 @@ _WORDS = {
     "crm_form_submissions": ("form entry", "form entries"),
     "crm_consents": ("consent", "consents"),
     "crm_record_tags": ("tag", "tags"),
+    "studio_records": ("app record", "app records"),
 }
+#: BRAIN-12a. The ``t`` of the links of the Studio apps in ``moved``. Its ``c`` is a key
+#: that a member chose, so each reader of ``moved`` tests ``t`` before ``c``.
+_APPS = "studio_records"
 #: A field that the screen does not offer. The stage and its reason stay.
 _NOT_OFFERED = frozenset({"status_id", "lost_reason_id", "lost_note"})
 _HOST_KIND = {"leads": "crm.lead", "contacts": "crm.contact", "organizations": "crm.company"}
@@ -398,8 +413,45 @@ def _moved_words(counts: Iterable[tuple[str, int]]) -> list[str]:
     return [f"{n:,} {_WORDS[t][0 if n == 1 else 1]}" for t, n in counts if n]
 
 
-async def _notes(db: Any, entity: Entity, kept: Any, other: Any) -> list[str]:
+@asynccontextmanager
+async def _store() -> AsyncIterator[None]:
+    """A store that is busy, or that takes too long, gives 409, and nothing changes."""
+    try:
+        yield
+    except objects_store.StoreBusy:
+        raise _conflict() from None
+    except QueryError as exc:
+        raise _refuse(409, "merge_conflict", f"{exc} Nothing changed.") from None
+
+
+async def _kept_records(db: Any, org: str, asked: Iterable[tuple[str, str]]
+                        ) -> dict[tuple[str, str], str]:
+    """BRAIN-12d. The read that the store asks in a save (``objects_store.CoreFollow``)."""
+    if not flags.app_links_allowed(org):
+        return {}
+    slugs = {kind: slug for slug, kind in _HOST_KIND.items()}
+    found = await recycle.kept_records(db, org, [(slugs[t], i) for t, i in asked])
+    return {(_HOST_KIND[slug], i): kept for (slug, i), kept in found.items()}
+
+
+objects_store.set_core_follow(objects_store.CoreFollow(
+    targets=frozenset(_HOST_KIND.values()), on=flags.some_app_links, read=_kept_records))
+
+
+async def _app_links(db: Any, entity: Entity, record_id: str) -> tuple[int, int]:
+    """``(moves, stays)``: the app records that link to this one. ``(0, 0)`` off the flag."""
+    if not flags.app_links_allowed(_org()):
+        return 0, 0
+    async with _store():
+        return await objects_store.count_core_links(db, _HOST_KIND[entity.slug], record_id)
+
+
+async def _notes(db: Any, entity: Entity, kept: Any, other: Any, fixed: int = 0) -> list[str]:
     said: list[str] = []
+    if fixed:
+        said.append(f"{fixed:,} app {'record' if fixed == 1 else 'records'} can never change, so "
+                    f"{'it keeps its' if fixed == 1 else 'they keep their'} link to the record "
+                    "that goes.")
     if (other.zoho_id or "").strip():
         said.append("Zoho holds a copy of the record that goes. A sync with Zoho deletes that "
                     "copy too, as a delete does.")
@@ -448,7 +500,13 @@ async def compare_records(
     async with _tenant_session() as db:
         await _gate(db)
         kept, gone = await _two(db, kind, keep, other, lock=False)
-        counts = await _counts(db, kind, str(gone.id))
+        slow = None
+        try:
+            links, fixed = await _app_links(db, kind, str(gone.id))
+        except HTTPException as exc:
+            # The admin still sees the two records, and why they cannot merge.
+            links, fixed, slow = 0, 0, str(exc.detail["message"])
+        counts = [*await _counts(db, kind, str(gone.id)), (_APPS, links)]
         names: dict[str, str] = {}
         if entity == "contacts":
             ids = [str(r.company_id) for r in (kept, gone) if r.company_id]
@@ -465,8 +523,9 @@ async def compare_records(
             keep=await _read_out(db, kind, str(kept.id)),
             other=await _read_out(db, kind, str(gone.id)), fields=fields,
             moves=_moved_words([*counts, ("crm_record_tags", await tags.to_copy(
-                db, kind.slug, str(gone.id), str(kept.id)))]), notes=await _notes(db, kind, kept, gone),
-            refusal=_refusal(kept, gone, counts), seen=_seen(kept, gone))
+                db, kind.slug, str(gone.id), str(kept.id)))]), notes=await _notes(
+                db, kind, kept, gone, fixed),
+            refusal=_refusal(kept, gone, counts) or slow, seen=_seen(kept, gone))
 
 
 # ── The merge ───────────────────────────────────────────────────────────────
@@ -497,7 +556,8 @@ def _dirty(table: str) -> str:
             if table in recycle._SLUG_OF else "")
 
 
-async def _move(db: Any, entity: Entity, kept: str, other: str) -> list[dict[str, Any]]:
+async def _move(db: Any, entity: Entity, kept: str, other: str,
+                who: str) -> list[dict[str, Any]]:
     """Point each row of *other* at *kept*. It gives the ids of what moved."""
     args = {"kept": kept, "other": other}
     out: list[dict[str, Any]] = []
@@ -535,6 +595,11 @@ async def _move(db: Any, entity: Entity, kept: str, other: str) -> list[dict[str
                   "CAST(:kept AS uuid) AND NOT is_primary AND EXISTS (SELECT 1 FROM "
                   "crm_deal_contacts k WHERE k.deal_id = t.deal_id AND k.contact_id = "
                   "CAST(:other AS uuid) AND k.is_primary) RETURNING deal_id")
+    if flags.app_links_allowed(_org()):
+        # Last, because it takes the org lock of the store after the CRM rows.
+        async with _store():
+            out += [{"t": _APPS, **m} for m in await objects_store.move_core_links(
+                db, who, _HOST_KIND[entity.slug], other, kept)]
     return out
 
 
@@ -614,7 +679,8 @@ async def _merge(db: Any, user: UserContext, entity: Entity, keep_id: str,
         raise _refuse(409, "changed_since", "One of these records changed since you opened "
                       "this. Look at the two again.")
     kept_id, other_id = str(kept.id), str(other.id)
-    why = _refusal(kept, other, await _counts(db, entity, other_id))
+    why = _refusal(kept, other, [*await _counts(db, entity, other_id),
+                                 (_APPS, (await _app_links(db, entity, other_id))[0])])
     if why:
         raise _refuse(409, "not_mergeable", why)
     offered = await _fields(db, entity)
@@ -624,8 +690,8 @@ async def _merge(db: Any, user: UserContext, entity: Entity, keep_id: str,
     before = {k: _value(kept, k) for k in after}
     main_title = recycle._title(entity, kept)
 
-    moved = await _move(db, entity, kept_id, other_id)
     who = actor(user)
+    moved = await _move(db, entity, kept_id, other_id, who)
     entry = await recycle.keep(db, entity, other, who=who, merged={
         "at": (await db.execute(text("SELECT clock_timestamp()"))).scalar().isoformat(
             timespec="microseconds"),
@@ -670,11 +736,16 @@ async def merge_records(
 
 
 async def _move_back(db: Any, entity: Entity, kept: str, other: str,
-                     moved: Iterable[dict[str, Any]]) -> tuple[int, int, int]:
+                     moved: Iterable[dict[str, Any]], who: str,
+                     later: Iterable[dict[str, Any]]) -> tuple[int, int, int]:
     """``(back, stayed, tags off)``. A row goes back only while it still names *kept*."""
     back = stayed = off = 0
+    links: list[dict[str, Any]] = []
     for m in moved:
         table, column, ids = m["t"], m["c"], m["ids"]
+        if table == _APPS:
+            links.append(m)
+            continue
         if column == "is_primary":
             continue
         args = {"kept": kept, "other": other, "ids": ids}
@@ -701,6 +772,14 @@ async def _move_back(db: Any, entity: Entity, kept: str, other: str,
         n = int((await db.execute(text(sql), args)).rowcount or 0)
         back += n
         stayed += len(ids) - n
+    if links:
+        async with _store():
+            done = await objects_store.move_core_links(
+                db, who, _HOST_KIND[entity.slug], kept, other, only=links,
+                later=[m for m in later if m["t"] == _APPS])
+        n = sum(len(m["ids"]) for m in done)
+        back += n
+        stayed += sum(len(m["ids"]) for m in links) - n
     return back, stayed, off
 
 
@@ -750,7 +829,8 @@ async def _undo_merge(db: Any, user: Any, logged: Logged) -> None:
         raise _refuse(409, "kept_gone", f"{held['title']}, the record that stayed, is not in your "
                       "CRM now. Put it back first, then undo this merge.")
     kept_id = str(kept.id)
-    main = [i for m in held["moved"] if m["c"] == "is_primary" for i in m["ids"]]
+    main = [i for m in held["moved"]
+            if m["t"] != _APPS and m["c"] == "is_primary" for i in m["ids"]]
     if main:
         # Before the restore, so the person who comes back is the main one again.
         await db.execute(text(
@@ -761,8 +841,11 @@ async def _undo_merge(db: Any, user: Any, logged: Logged) -> None:
     tags_stay = await recycle.pass_tags_on(db, entity.slug, entry_id, held)
     moved = [m if m["t"] != "crm_record_tags" else
              {**m, "ids": [i for i in m["ids"] if i not in tags_stay]} for m in held["moved"]]
+    after = [m for _, _, one in await recycle._merges_into(
+        db, entity.slug, entry_id, held, later=True) for m in one.get("moved") or []]
     back = await recycle.restore_in(db, entry_id, user, merge=True)
-    count, stayed, off = await _move_back(db, entity, kept_id, other_id, moved)
+    count, stayed, off = await _move_back(
+        db, entity, kept_id, other_id, moved, actor(user), after)
     later = await recycle.pass_on(db, entry_id, held)
     changed = await _values_back(db, entity, kept, held["before"], held["after"], later)
     said = [f"{count:,} {'row' if count == 1 else 'rows'} went back"] if count or not off else []

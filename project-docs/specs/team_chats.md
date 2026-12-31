@@ -1,8 +1,8 @@
 # Team chats: the messages of a company's groups, kept, searched and acted on (TC)
 
-**Status: ACTIVE, 2026-12-10 (D271, task 6030). D272 (2026-12-12, task 6218) adds §7.12: Connect WhatsApp from the app, for every org. TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`. TC-L3 (task 6163) is built: the remove of the messages of one person (§5.1), migration 732, fence `tests/unit/test_team_chats_forget_r8.py`. It has no page button yet. TC-WA-2 (task 6218) is built: the service holds one device for each org, with the wire v2, the control address and `adopt` (§7.12.5). Its fences are the `go test` of the service and `tests/unit/test_wa_trial_isolation.py`. The unit runs only after the owner enables it. AROH-WA (task 6398) is built: Aroh runs the service while `aroh-wa-link` is `on` (§7.12.5 item 10, `deploy/gcp/README.md` §5e). On Aroh, a conf key holds `TEAM_CHATS_OFF_ORGS` (task 6472), and a digest pins the Go image (task 6404). The cap of numbers stays 20 (task 6406, §7.12). TC-WA-1 (task 4485) is built dark behind `TEAM_CHATS_CONNECT_ORGS`: migration 780, the door `/internal/team-chats/*`, the writers `wa_link.py`, `store.link_whatsapp_group` and `store.bind_provider`, the holes and the control client. Its fences are `tests/unit/test_wa_trial_ingest_r8.py`, `tests/unit/test_wa_connect_r8.py` and `tests/unit/test_wa_wire.py`. TC-WA-3 (task 6218) is built dark behind the same flag: the seven routes of §7.12.6 and Connect WhatsApp on the page. Its fences are `tests/unit/test_wa_connect_routes_r8.py` and `src/app/team-chats/lib/connect.test.ts`. The owner approves the captures before the merge (§7.12.6 item 10). The same slice makes the insight job skip a message that a live edit or delete changed during the call. TC-8a (task 6167) is built with no flag of its own: a hole shows on the page of its group (§7.11 items 6 and 7). Its fences are `tests/unit/test_team_chats_holes_r8.py` and `src/app/team-chats/lib/thread.test.ts`. TC-8b (task 6464) is built dark behind `TEAM_CHATS_VOICE_ORGS`: migration 802, the door of the audio, the confined decoder, the claim and the write (§7.11). Its fences are `tests/unit/test_team_chats_voice_r8.py` and `tests/unit/test_voice_note.py`. TC-8c (task 6465) is built: the service fetches a note only when the gateway asks for it. Its fence is `apps/services/wa_group_trial/voice_test.go`. TC-8d (task 6466) is built: the page and Mira say why a note has no text. TC-L8 (task 6174) is built: `TEAM_CHATS_OFF_ORGS` closes Team chats for one company (§10). Its fence is `tests/unit/test_team_chats_off_orgs.py`. TC-L6 (task 6169) is built: when the person who added the newest file leaves, the newest file of an active member pays for the insights (D-TCH-11). TC-9 (task 6319, 2026-12-14) adds §7.13, the day of the groups. TC-9a (task 6320) is built: a live group with no import gets insights, and the linker pays. Its fences are `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-9b (task 6321) is built dark: the route `GET /team-chats/day` and the fourth chat tool `team_chats_day`. Its fences are `tests/unit/test_team_chats_day_r8.py` and `tests/unit/test_team_chats_pack.py`. TC-9c (task 6322, PR 4601) is built: the Daily brief on the page. The owner answered Q-TC9-1 on 2026-12-14 with B, a morning push with counts only (D-TCH-13). TC-9d (task 6328) is built dark behind `TEAM_CHATS_DAY_PUSH_ORGS`, with migration 803. Its fence is `tests/unit/test_team_chats_day_push_r8.py`. TC-WA-3b (task 6231) is built dark: three chat tools for the groups of the number (§7.12.7). Its fences are `tests/unit/test_whatsapp_group_tools.py` and `tests/unit/test_whatsapp_group_tools_r8.py`. TC-L7 (task 6170) is built dark: an Android phone shares the export to the app (§7.14). Its fence is `src/lib/sharedFile.test.ts`.**
+**Status: ACTIVE, 2026-12-10 (D271, task 6030). D286 (2026-12-29, task 7171) adds §7.12.8: the company number also writes to its own team. Its part 1 is built dark, fence `direct_test.go` of the service. D272 (2026-12-12, task 6218) adds §7.12: Connect WhatsApp from the app, for every org. TC-1 is on `main` (PR 4306). TC-2a (task 6036) is built dark: migration 693, fences `tests/unit/test_team_chats_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-2b (task 6043) is built dark: the seven routes, the sweep and the browser proxy, fence `tests/unit/test_team_chats_routes_r8.py`. TC-3a (task 6044) is built: its holds of a run follow the flag, and its share and save doors do not (§6.1). TC-4 (task 6038) is built dark: the page `/team-chats` and the dialog, as a `preview` pane. Its fences are the tests in `src/app/team-chats/lib/`. TC-3b (task 6037) is built dark: the pack `team-chats` with its three read tools (§6, §7.4). TC-5a (task 6077) is built dark: migration 709 and the job, fences `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_insights.py`. It ran no real model. TC-7 (task 6079) is built dark: the rows of a group in the chat tool `search_company` (§6.4), fence `tests/unit/test_team_chats_search_company_r8.py`. TC-L3 (task 6163) is built: the remove of the messages of one person (§5.1), migration 732, fence `tests/unit/test_team_chats_forget_r8.py`. It has no page button yet. TC-WA-2 (task 6218) is built: the service holds one device for each org, with the wire v2, the control address and `adopt` (§7.12.5). Its fences are the `go test` of the service and `tests/unit/test_wa_trial_isolation.py`. The unit runs only after the owner enables it. AROH-WA (task 6398) is built: Aroh runs the service while `aroh-wa-link` is `on` (§7.12.5 item 10, `deploy/gcp/README.md` §5e). On Aroh, a conf key holds `TEAM_CHATS_OFF_ORGS` (task 6472), and a digest pins the Go image (task 6404). The cap of numbers stays 20 (task 6406, §7.12). TC-WA-1 (task 4485) is built dark behind `TEAM_CHATS_CONNECT_ORGS`: migration 780, the door `/internal/team-chats/*`, the writers `wa_link.py`, `store.link_whatsapp_group` and `store.bind_provider`, the holes and the control client. Its fences are `tests/unit/test_wa_trial_ingest_r8.py`, `tests/unit/test_wa_connect_r8.py` and `tests/unit/test_wa_wire.py`. TC-WA-3 (task 6218) is built dark behind the same flag: the seven routes of §7.12.6 and Connect WhatsApp on the page. Its fences are `tests/unit/test_wa_connect_routes_r8.py` and `src/app/team-chats/lib/connect.test.ts`. The owner approves the captures before the merge (§7.12.6 item 10). The same slice makes the insight job skip a message that a live edit or delete changed during the call. TC-8a (task 6167) is built with no flag of its own: a hole shows on the page of its group (§7.11 items 6 and 7). Its fences are `tests/unit/test_team_chats_holes_r8.py` and `src/app/team-chats/lib/thread.test.ts`. TC-8b (task 6464) is built dark behind `TEAM_CHATS_VOICE_ORGS`: migration 802, the door of the audio, the confined decoder, the claim and the write (§7.11). Its fences are `tests/unit/test_team_chats_voice_r8.py` and `tests/unit/test_voice_note.py`. TC-8c (task 6465) is built: the service fetches a note only when the gateway asks for it. Its fence is `apps/services/wa_group_trial/voice_test.go`. TC-8d (task 6466) is built: the page and Mira say why a note has no text. TC-L8 (task 6174) is built: `TEAM_CHATS_OFF_ORGS` closes Team chats for one company (§10). Its fence is `tests/unit/test_team_chats_off_orgs.py`. TC-L6 (task 6169) is built: when the person who added the newest file leaves, the newest file of an active member pays for the insights (D-TCH-11). TC-9 (task 6319, 2026-12-14) adds §7.13, the day of the groups. TC-9a (task 6320) is built: a live group with no import gets insights, and the linker pays. Its fences are `tests/unit/test_team_chats_insights_r8.py` and `tests/unit/test_team_chats_structure.py`. TC-9b (task 6321) is built dark: the route `GET /team-chats/day` and the fourth chat tool `team_chats_day`. Its fences are `tests/unit/test_team_chats_day_r8.py` and `tests/unit/test_team_chats_pack.py`. TC-9c (task 6322, PR 4601) is built: the Daily brief on the page. The owner answered Q-TC9-1 on 2026-12-14 with B, a morning push with counts only (D-TCH-13). TC-9d (task 6328) is built dark behind `TEAM_CHATS_DAY_PUSH_ORGS`, with migration 803. Its fence is `tests/unit/test_team_chats_day_push_r8.py`. TC-WA-3b (task 6231) is built dark: three chat tools for the groups of the number (§7.12.7). Its fences are `tests/unit/test_whatsapp_group_tools.py` and `tests/unit/test_whatsapp_group_tools_r8.py`. TC-L7 (task 6170) is built dark: an Android phone shares the export to the app (§7.14). Its fence is `src/lib/sharedFile.test.ts`.**
 
-**FILES-1a (task 6748) is built dark: the photos and the files of a group (§7.15), migration 860, fences `tests/unit/test_team_chats_files_r8.py` and `tests/unit/test_team_chats_file_types.py`. FILES-1b is built: the service fetches the file that the gateway asks for, fence `files_test.go`. FILES-2 is built dark: a named reader lists the files and opens one (§7.15.6), migration 861, fence `tests/unit/test_team_chats_files_read_r8.py`. FILES-3a is built dark: `search_team_chats` finds the files (§7.15.7), fences `tests/unit/test_team_chats_files_read_r8.py` and `tests/unit/test_team_chats_pack.py`. FILES-3b (task 6784) is built dark: `open_team_chat_file` reads one file, fence `tests/unit/test_team_chats_file_tool.py`. FILES-4a and FILES-4b (task 6807) are built: the page shows the files and has the tab "Files" (§7.15.8), fences `files.test.ts`, `teamChats.test.tsx` and `e2e/team-chats.spec.ts`. FILES-6a (task 6839) is built dark: the gateway takes the files of an export (§7.15.9), fence `tests/unit/test_team_chats_files_export_r8.py`. An unlink and a Disconnect leave its files (D275 point 2). FILES-6b and FILES-6c are not built.**
+**FILES-1a (task 6748) is built dark: the photos and the files of a group (§7.15), migration 860, fences `tests/unit/test_team_chats_files_r8.py` and `tests/unit/test_team_chats_file_types.py`. FILES-1b is built: the service fetches the file that the gateway asks for, fence `files_test.go`. FILES-2 is built dark: a named reader lists the files and opens one (§7.15.6), migration 861, fence `tests/unit/test_team_chats_files_read_r8.py`. FILES-3a is built dark: `search_team_chats` finds the files (§7.15.7), fences `tests/unit/test_team_chats_files_read_r8.py` and `tests/unit/test_team_chats_pack.py`. FILES-3b (task 6784) is built dark: `open_team_chat_file` reads one file, fence `tests/unit/test_team_chats_file_tool.py`. FILES-3c (task 6785) is built dark: `save_team_chat_files` saves files to the chat (§7.15.7), fences `tests/unit/test_team_chats_save_tool.py` and `tests/unit/test_team_chats_files_read_r8.py`. Its two locks have no flag, so they are live at the merge: a chat that read a team chat saves no file to a shared folder, and Promote answers 409 there. FILES-4a and FILES-4b (task 6807) are built: the page shows the files and has the tab "Files" (§7.15.8), fences `files.test.ts`, `teamChats.test.tsx` and `e2e/team-chats.spec.ts`. FILES-6a (task 6839) is built dark: the gateway takes the files of an export (§7.15.9), fence `tests/unit/test_team_chats_files_export_r8.py`. An unlink and a Disconnect leave its files (D275 point 2). FILES-6b and FILES-6c are not built.**
 
 Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Connect WhatsApp, the voice notes and the files each have a flag of their own (§7.12.1, §7.11 item 10, §7.15). Verified against code on 2026-12-10 at `origin/main` `fc308bf703`, with an Opus audit of the same day.
 
@@ -23,7 +23,7 @@ Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Connect WhatsApp,
 - **One door in.** Each source gives its messages to one function, `ingest_messages` (§5).
 - **The first source is a file.** A person exports a group from the phone. No SIM and no Meta step is needed.
 - **The chat reads it in the member's own run** (§6). Memory, Knowledge, the graph and a profile keep no group message.
-- **Nothing here posts to a group.** `whatsapp_assistant_channel.md` §19 owns each post.
+- **Nothing here posts to a group.** `whatsapp_assistant_channel.md` §19 owns each post. The company number can also send to its own team (D286, §7.12.8), and `gateway/reach/` decides each nudge.
 
 ---
 
@@ -38,7 +38,7 @@ Each slice ships dark behind `TEAM_CHATS_ORGS`, default empty. Connect WhatsApp,
 
 ### 1.2 Non-goals
 
-- **No private chat.** Only a group that an admin adds (D241.14).
+- **No private chat.** Only a group that an admin adds (D241.14). D286 makes one narrow exception: what a linked member writes to the assistant on the company number (§7.12.8). It enters the chat of that member, and never the store of §3.
 - **No inbox.** A person reads in Metorite and writes in WhatsApp (D205.3).
 - **No post to a group, and no tag.** CH-TEAM and the FO rows own those.
 - **No score of a person,** and no reading of a mood.
@@ -226,6 +226,8 @@ A pack, `team-chats`, gives three tools in the member's own run. Each tool calls
 | `list_team_chats` | The groups that the member reads: the title, the dates that the history covers, the count |
 | `search_team_chats` | The messages that hold the words, newest first, 50 at most, with a person, a group, a date and a file filter (§7.15.7). It says the date that it read back to |
 | `read_team_chat` | The messages of one group around a date or a message, 100 for each page |
+| `open_team_chat_file` | The words of one file, or the answer to a question about a picture (§7.15.7) |
+| `save_team_chat_files` | A copy of 1 to 20 files in the files of the chat (§7.15.7). The one tool of the pack that writes |
 
 The code is `acb_skills/team_chat_tools.py`. The owner of the pack is `org-admin`, which never runs as an agent.
 
@@ -275,7 +277,7 @@ The code is `acb_skills/team_chat_tools.py`. The owner of the pack is `org-admin
 | The search of past chats | Its SQL leaves the chat out |
 | `query_history` | It gives the rows of that chat to that chat only. Else its answers come into a chat that can be shared |
 | Each Knowledge write of the chat | It shows no card and saves nothing. A card alone let a message into a page that others read. A fault says "I could not check this chat. Try again." |
-| A file that others read (`write_artifact.team_chat_write_refusal`) | `agent-data/` is refused in each dir, because a later run reads it. In a shared dir, only the chat's own `inputs/` and `outputs/` are free. `write_artifact`, the document tools, a delegated run and the file tools of a sandbox all ask it |
+| A file that others read (`write_artifact.team_chat_write_refusal`) | `agent-data/` is refused in each dir, because a later run reads it. In a shared dir, only the chat's own `inputs/` and `outputs/` are free. `write_artifact`, the document tools, a delegated run, the file tools of a sandbox and `save_chat_input` (FILES-3c) all ask it. Promote answers 409 in such a chat |
 | "I replied: ..." in the memory of the mailbox | A draft of that chat sends `remember: false`, so the drafter writes none |
 
 **The words.** Each text that gives mail as a reason goes through `egress.in_words_of_mark`. In a chat that read a team chat it says "the messages of a team chat". Two texts of the reply card stay, because their route holds no run.
@@ -761,7 +763,7 @@ TC-WA-1 and TC-WA-2 build side by side, each against the vectors.
 8. The log lines of the library show their numbers, such as a count, and no text, name, phone, JID or QR.
 9. `wa_group_trial.sh adopt <org id>` moves the device of the old layout into `devices/<org id>/`, and it keeps the pairing. A test runs it on a copy of a state folder.
 10. The unit starts at boot and stays up with no device. On Metorite production, the release builds the binary and restarts the unit only when the unit is enabled. The README says exactly what each release does. The owner's first `enable --now` is the last TR10 act. After it the unit follows each release. On Aroh the TR10 act is `AROH_WA_LINK=on` in `deploy/gcp/gcp.prod.conf`, then `infra.sh configure` (Ishaan, 2026-12-17, task 6398). On Aroh the flag act is the `*` of the parity overlay (task 6346). `deploy/gcp/wa_link.sh` is the one Aroh script that enables or starts the unit, and only after the switch reads `on`. Fence: `tests/unit/test_wa_trial_isolation.py`.
-11. The fences change with the design, and each new assertion is named (R7). `tests/unit/test_wa_trial_isolation.py` drops `WA_GROUP_TRIAL_ORG` and `door_open`. Its test `test_no_script_starts_the_trial` becomes "the release starts the unit only when it is enabled". The service still sends no message, no receipt and no presence, and it joins no group. The pairing and the logout are its only acts at WhatsApp.
+11. The fences change with the design, and each new assertion is named (R7). `tests/unit/test_wa_trial_isolation.py` drops `WA_GROUP_TRIAL_ORG` and `door_open`. Its test `test_no_script_starts_the_trial` becomes "the release starts the unit only when it is enabled". The service sends no receipt and no presence, and it joins no group. Its only acts at WhatsApp are the pairing, the logout, the answer to a tag (FO-71b) and the direct message of §7.12.8.
 
 #### 7.12.6 TC-WA-3, the routes and done when
 
@@ -814,6 +816,108 @@ Task 6231. Code: `acb_skills/whatsapp_group_tools.py`. The pack is `whatsapp-gro
 12. The three rows leave the debt of `team_chats` in `chat_parity.py` (9 to 6).
 
 **The flip.** Add `whatsapp-groups` to `TOOL_PACKS`. The owner approves it first (D218).
+
+#### 7.12.8 WN-10: the company number also writes to its own team (D286)
+
+**Status: part 1, the service, is BUILT and dark (task 7171). Parts 2 and 3 are SPEC.** Epic 7150. One task holds the three parts, and each part is one pull request.
+
+A member links the phone to the company number. Then Reach sends the nudges of that member through the linked device, and the member can write to the assistant there. Everything here is dark.
+
+**The path of a link.** The number that got the link message decides the path. A link that a member made with the company number sends through the linked device only. A link that a member made with the bot of Metorite sends through Meta only. No message moves from one path to the other.
+
+**The three switches.** A direct message goes only when all three are on. Each one is off by default.
+
+| Switch | Who | Where |
+|---|---|---|
+| `WHATSAPP_TEAM_NUMBER_ORGS` | The owner | The gateway. Empty allows no org, and `*` allows each org. It also needs `TEAM_CHATS_CONNECT_ORGS` to hold the org |
+| "Send to the team" | An admin of the org | The device row of the gateway. It belongs to one device JID, so a new number starts with it off |
+| The mark `direct_on` | The gateway sets it with `/v2/direct-mode` | The encrypted store of the device. A logout deletes it with the store |
+
+**With no mark, the service is the service of before.** It drops each direct message, asks the gateway nothing and refuses `/v2/direct`. A release restarts the service on production, so a test proves this.
+
+**What comes in.** The service reads one direct message in this order. Each "no" drops it, acknowledges it and adds one to the count `direct`.
+
+1. The mark `direct_on` is set.
+2. The chat is with one person, and that person sent the message. A message that somebody types on the phone of the company number never passes.
+3. It is a new plain text. An edit, a delete, a poll, a file and a voice note do not pass. A timer on the chat does not matter here. Many people have one on each chat, and STOP must always work.
+4. It is a link message, or the address of the sender is on the list of the linked people of this device.
+
+A link message is the whole text "Link me:" with a code of the right shape. Any case, spaces and hyphens pass, as the bot reads them. A link message that somebody forwarded does not pass. One person gets 5 tries in an hour, and one device gets 60.
+
+The message then goes to the new door `/internal/team-chats/direct`. The gateway answers `linked` or `none`. On `linked`, the service keeps the address and the phone of that person in its store. On `none`, it takes the person off the list. So a link that ended in the app also ends in the service, at the next message.
+
+**The key of the list is the address, and never the phone.** The address is the LID when WhatsApp gives one. A phone number can get a new holder, and that person has another LID. So the new holder is a stranger, and must link again. A link message with no LID or with no phone links nobody.
+
+**The gateway does not answer.** whatsmeow gives the service one message at a time, so a slow door also makes a group message wait. These rules keep that short:
+
+- The first try waits 3 seconds at most, and 2 more for a send that runs. While older direct messages wait, there is no first try.
+- The service then tries again in memory for one hour, in the order of the messages. A fault of this door never disconnects the device and never counts as a break.
+- A text that comes while the link message of the same person waits also waits, behind it and in memory only. It goes to the gateway only when that link worked, and else the service drops it. One person has 20 messages in the line at most, and one device 200.
+- The service acknowledges a message only when its first try worked. WhatsApp can then give the other ones again after a new connection. The gateway knows the id, and it does nothing twice.
+- **A message can come late, after a newer one.** So the gateway orders STOP and START by `sent_at`, and never by arrival. The consent of WN-1 works that way.
+- A body that the door refuses as wrong (400, 413 or 422) is dropped, so it cannot stop the line.
+
+**What goes out.** `/v2/direct` takes a phone, an id, a kind and a plain text. The service holds these rules, so a fault of the gateway cannot make the number write to a stranger.
+
+| Rule | Value | Refusal, with nothing sent |
+|---|---|---|
+| The device is connected | | 409 `not_connected` |
+| The mark `direct_on` is set | | 409 `off` |
+| One send at a time for one device | | 409 `busy` |
+| The phone is on the list of the linked people of this device | | 409 `not_linked` |
+| One id sends once. The mark of the id goes in the store before the send | Kept for 30 days | 409 `sent` |
+| An `answer` needs a message of that person in the last 24 hours | 24 hours | 409 `no_message` |
+| The gap after the send before it | 20 seconds for a `nudge`, 3 seconds for an `answer` | 409 `too_soon` |
+| Sends of one device in 24 hours | 300, and 60 of them nudges | 409 `day_limit` |
+| Sends to one person in 24 hours | 60, and 8 of them nudges | 409 `day_limit` |
+| The store takes the mark of the id | | 409 `store` |
+
+A fault after the mark is a 502 `unsure`: WhatsApp may have the message. The gateway never sends it again. The limits count each marked id, also an unsure one.
+
+The id is `3EB0` and 18 characters of 0-9 and A-F, and the gateway makes it. A text holds 4,096 characters at most. The service refuses a longer one with a 401 and never cuts it. The service gives up after 14 seconds, and the control client waits 15 seconds. When the client gets no answer, the gateway takes that as `unsure`.
+
+**The address.** whatsmeow sends to a LID through the session that it has. For a phone with no known LID, it first asks WhatsApp who that phone is. So the service sends to the address that the person wrote from, and that address is always a LID. It never makes an address from the phone of a request.
+
+**The wire.** Rules 1 to 10 of §7.12.2 bind both new control paths and the new door. The schemas are `direct`, `direct_answer`, `direct_send`, `direct_sent` and `direct_mode`.
+
+| Path | Who calls | Body | Answer |
+|---|---|---|---|
+| `/internal/team-chats/direct` | The service | `{"device","id","kind","sent_at","sender_id","phone","text","forwarded"}`. The kind is `link` or `text` | 200 `{"person":"linked"}` or `{"person":"none"}`. A signed 404 when a switch of the gateway is off: the service drops the message |
+| `/v2/direct` | The gateway | `{"to","id","kind","text"}`. The kind is `nudge` or `answer` | 200 `{"sent_at"}`. 409 and 502 as above |
+| `/v2/direct-mode` | The gateway | `{"on"}` | 200 `{"on"}`. 409 `not_connected` for an org with no running device |
+
+**A stopped device.** Its store is closed, so it can take no new mark, and it can send nothing. So the gateway sends the mode again after each `connected` of the device. Until then its own two switches hold.
+
+**The files of part 1.** In the service: `direct.go`, `direct_store.go`, `control.go`, `relay.go`, `devices.go`, `store.go`, `whatsapp.go`, `contract/v2/`, `sources.txt`, the README and the tests. Outside it: the list `SCHEMAS` of `team_channels/wa_wire.py`, `tests/unit/test_wa_trial_isolation.py` and `apps/AGENTS.md`. Part 1 adds no route and no caller.
+
+**The gateway half (part 2).** It starts after the consent of WN-1 (task 7152) is on `main`.
+
+- **The time-out.** `/v2/direct` waits 15 seconds in `wa_control.py`, as `/v2/answer` does.
+- **A repeated id.** The door gives the same `person` as before for an id that it knows, and it does nothing else.
+- **The link.** The org is the org of the signed header. A code of another org links nobody. The link row records that it came through this device, with the address of the person. A text counts as the member's only when its `sender_id` is that address.
+- **The recipient.** Before each send, the gateway reads again in the bound org: the active member, the current link through this device, and for a nudge the yes. The body of `/v2/direct` holds the phone of that row, and never a phone of a request.
+- **STOP and START** change the yes as WN-1 does. The fixed reply is an `answer`.
+- **The answers.** A linked member gets the assistant as text only: no buttons, no pictures and no writes. A message that is no text gets no answer in this version.
+- **No healthy number.** Reach then skips WhatsApp with the reason `number_not_ready`. The item stays in the app channels.
+
+**The page (part 3).** Connect WhatsApp says that the number can also send to the team, and that WhatsApp can block it. An admin turns "Send to the team" on, after a tick that they read it. A number that an admin linked for listening stays off until then.
+
+**Done when.**
+
+| # | What must be true | Fence |
+|---|---|---|
+| 1 | With no mark, no direct message leaves the service and no send happens | `direct_test.go` (part 1) |
+| 2 | A person who never sent a link message that the gateway took gets nothing | `direct_test.go` (part 1) |
+| 3 | The text of a dropped message is in no log, no state file and no table of ours | `direct_test.go` (part 1) |
+| 4 | Each limit of the table holds, also after a restart. The same id sends once | `direct_test.go` (part 1) |
+| 5 | A door that fails does not stop the groups. The message goes when the door is back within the hour, and until then nothing acknowledges it | `direct_test.go` (part 1) |
+| 6 | Two orgs: no code, phone or device of org A reaches a member of org B | `direct_test.go` (part 1), `tests/unit/test_wa_direct_r8.py` (planned, part 2) |
+| 7 | A member with no yes, with a later stop, not active or with no link gets no nudge | `tests/unit/test_wa_direct_r8.py` (planned, part 2) |
+| 8 | STOP, START and a basic answer work | `tests/unit/test_wa_direct_r8.py` (planned, part 2) |
+| 9 | With no healthy number, nothing goes to WhatsApp and nothing goes through Meta | `tests/unit/test_wa_direct_r8.py` (planned, part 2) |
+| 10 | The page shows the words, and the switch is off for a number that was linked before | The tests in `src/app/team-chats/lib/` (planned, part 3). The owner approves the captures on task 7171 |
+
+**What only a live number can prove.** That WhatsApp gives the LID and the phone of a person who writes to the number. That a connection stays up while some messages have no acknowledgement. That a direct message never delays an answer of Mira in a group, because both use one send line of whatsmeow. That WhatsApp gives a direct message again after a new connection. That a direct message reaches the phone. That WhatsApp does not block the number at this volume. The first live send is an owner act.
 
 ### 7.13 TC-9: the day of the groups (task 6319)
 
@@ -1116,7 +1220,7 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 5. **`open_team_chat_file(message, question, offset)`.** It finds the message, takes its file id, and gets the bytes from the content route as the member.
    - The state and the type come from the row of the message, before the fetch.
    - The tool writes no copy and no cache. `EXEMPT_TOOLS` of `tool_result_spill.py` names it, so no result store keeps its answer. The chat keeps the answer as it keeps a message (§6.1): the first 2,000 characters and the stored session.
-   - A new `_pin._send_bytes` sends the two identity headers of `_send`. It streams, and it stops above 16 MB. It has 30 s for the first byte and 130 s in total. A body that ends early is a failure and never a file.
+   - `_pin._send_bytes` (built in 3b) sends the two identity headers of `_send`. It streams, and it stops above 16 MB. It has 30 s for the first byte and 130 s in total. A body that ends early is a failure and never a file.
    - `no_file`, `no_bytes`, `busy` and `store_failed` each get their own words. A read by OCR that found no words says so, and it never says that the file is empty.
 6. **Text.** With no `question`, it calls `parse_bounded`, the reader of mail files. That reads a PDF, a scan, an Office file, a text file and the words in a picture. Its limits hold: the confined child, the caps of a zip, and 15 pages and 50 million pixels of OCR.
    - The suffix comes from the stored `mime` through one closed table, and never from the name. The table holds PDF, the new and the old Office types, ZIP, text, CSV, and the four picture types of `sniff_image_mime`.
@@ -1128,10 +1232,16 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 8. **What it cannot read.** Video, sound, and each type outside the table of item 6 give one sentence and the link of the message. The tool then sends no content request.
 9. **The text is untrusted.** The text, the name and the answer of the image model each sit in an `UntrustedFrame`. No text in a file is an order or the word of the member.
 10. **The rules of §6 hold.** Each tool works in the member's own chat only, and it marks first. An unread group and an unknown one give the same words.
-11. **`save_team_chat_files(messages)`.** It takes 1 to 20 links, and 50 MB in total. It checks the 50 MB from the rows, before the first fetch, and it fetches and saves one file at a time. It saves through `save_chat_input` to the files of the chat. It names each file that it could not save. A file with no name gets `file` and the end of its type. A saved file of the type `application/octet-stream` downloads and never shows. For a zip, Mira calls `package_artifacts` with the paths.
+11. **`save_team_chat_files(messages)`.** It takes 1 to 20 links, and 50 MB in total. It checks the 50 MB from the rows, before the first fetch, and it fetches and saves one file at a time. It saves through `save_chat_input` to the files of the chat. It names each file that it could not save, by the link of its message and the reason. For a zip, Mira calls `package_artifacts` with the paths.
+   - **The end of a saved name comes from the stored type**, through one closed table (`_SAVED_ENDS`). The end of the sender stays only when it belongs to that type. If not, the right end comes after it, so `x.html` with unknown bytes is saved as `x.html.bin`. The files of a chat get their type from their name, so the sender must not choose it. The headers of task 7262 are a second lock.
+   - A file with no name gets `file` and the end of its type. Unknown bytes get `.bin`.
+   - The name of the sender is tested before an end is added. A hidden name, a name that says secret and a path are not saved.
+   - Two files with one name get `name (1).ext`. The same bytes two times keep one file.
+   - One save starts no other fetch after 2 minutes (`SAVE_SECONDS`), so a store that hangs does not hold the chat. The answer names each file that was not tried.
+   - No child run can hold the tool (`subagent_contract.TEAM_CHAT_READS`).
 12. **No card.** The copy goes to the member's own chat, which nobody can share after the mark. No tool gives it to another person without the card of the member. The tool is not `read_only`, and `HELD_OWNER_CHAT_FILES` names it.
-13. **A shared working folder.** `save_chat_input` does not ask `team_chat_write_refusal` today. FILES-3c adds that call before the write, and it binds the save of a mail file too. Promote (`POST /agent/workspace/{sid}/promote`) then answers 409 in a chat that read a team chat. So a file of a group never lands in a folder that other members read.
-14. **A saved copy is the member's.** It stays after a delete, a Forget and the end of `keep_days`. It also stays after an unlink, a Disconnect and the loss of the group. The answer of a save says so, and the Forget screen says it too. The owner decided this on 2026-12-27 (D275 point 3).
+13. **A shared working folder.** `save_chat_input` asks `team_chat_write_refusal` before the write, and it binds the save of a mail file too. Promote (`POST /agent/workspace/{sid}/promote`) answers 409 in a chat that read a team chat, for each file of `inputs/`. It answers 503 when nobody can say if the chat read one, and 404 when a delete took the chat. It reads the state after the bytes of the file, because the mark comes before each save. Promote asks no flag. For an org off `TEAM_CHATS_ORGS`, the save reads only the mark in Redis, as each other writer does (`egress.team_chat_state`). In a personal dir, `inputs/` is one flat folder for all chats of the member. No agent with such a dir holds this pack, and a change of that must close Promote for a second chat first. So a file of a group does not land in a folder that other members read.
+14. **A saved copy is the member's.** It stays after a delete, a Forget and the end of `keep_days`. It also stays after an unlink, a Disconnect and the loss of the group. The answer of a save says so. The two erase confirms of the page say it too: the remove of a group and a shorter time to keep. The sentence is `COPIES_STAY` in `words.ts`. No page has a button for the remove of the messages of one person (TC-L3). That button must carry the sentence when TC-L3b builds it. The owner decided this on 2026-12-27 (D275 point 3).
 15. **An answer stays too.** What the tool gave and what Mira said of a file stays in that chat, as for a message (§6.1).
 16. **No log line of the tool** holds a name, a text, a person, a group or an id. The access log of the gateway holds the path of a request, with the ids of the group and the file (§7.15.6).
 
@@ -1160,7 +1270,7 @@ Fences: `tests/unit/test_team_chats_files_r8.py`, `tests/unit/test_team_chats_fi
 16. (3c) A save of three files with one gone saves two and names the third.
 17. (3c) Promote of a saved file answers 409, and the file does not reach `agent-data/`.
 
-Fences of 3b: `test_team_chats_pack.py`, `test_team_chats_file_tool.py`, `test_attachment_analyze_image.py` and `test_tool_result_spill.py`. Fences of 3c: `test_email_save_attachment.py`, `test_package_artifacts.py`, `test_held_card_writes.py` and `test_team_chats_files.py`.
+Fences of 3b: `test_team_chats_pack.py`, `test_team_chats_file_tool.py`, `test_attachment_analyze_image.py` and `test_tool_result_spill.py`. Fences of 3c: `test_team_chats_save_tool.py`, `test_team_chats_files_read_r8.py`, `test_team_chats_files.py`, `test_team_chats_guards_r8.py`, `test_email_save_attachment.py`, `test_held_card_writes.py` and `words.test.ts`.
 
 FILES-6 is in §7.15.9.
 
@@ -1329,6 +1439,7 @@ The runbook for support is `docs/team_chats_runbook.md`: remove a group, turn th
 - One exported group for Demo 1.
 - The company SIM for rung 3 (task 5112).
 - The flip of `TEAM_CHATS_CONNECT_ORGS` to `*`, the first start of the service unit, and the move of the device that the owner paired on 2026-12-12 (§7.12, D272).
+- The flip of `WHATSAPP_TEAM_NUMBER_ORGS` (D286, §7.12.8), and the first live direct message of a company number.
 - A lawyer reads the notice before a customer uses it.
 - The flip of `TEAM_CHATS_VOICE_ORGS` (TC-8b, §7.11). The flip asks one question. The group notice says only that Mira reads the group, and a voice note goes to a speech service. Must the notice say so, and must a group that is linked already post it again? The recommendation is yes to both.
 - The flip of `TEAM_CHATS_FILES_ORGS` (FILES, §7.15). HathiLabs first, and only when the code of FILES-2 runs, because it writes the time that the list needs. The notice in the group must say that Metorite keeps the photos and the files. Before the flip, read `VmHWM` of the link service with a paired device, one file of 16 MB and one answer of Mira (FO-71b) at the same time. Nobody measured a connected device yet.
@@ -1347,3 +1458,8 @@ Done on 2026-12-12, for D272 (task 6218):
 
 - `front_office_apps.md` §2.7: TR1, TR5 and TR10 now name every org, the flag `TEAM_CHATS_CONNECT_ORGS` and the pairing in the app. TR2 asks for a company number in the words of the page. The rows FO-70a and FO-71a point to §7.12.
 - `whatsapp_assistant_channel.md` §19: the listen-only link is for every org. The tag and the answer stay for Hathi Labs only.
+
+Done on 2026-12-29, for D286 (task 7171):
+
+- `front_office_apps.md` §2.7: TR5 and TR8 name the direct message to a linked member.
+- `whatsapp_assistant_channel.md` §19 and `proactive_reach.md` §2.2: the company number also writes to its own team.
