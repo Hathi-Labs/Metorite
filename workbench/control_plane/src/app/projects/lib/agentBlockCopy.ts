@@ -43,6 +43,15 @@ export const BLOCK_COPY = {
   failed: "The agent could not start. Try again.",
   listFailed: "Could not load your machines. Try again.",
 
+  // Task 7330. The reason and the next step of each computer are the server's words.
+  notReady: (n: number) => (n === 1 ? "1 computer is not ready" : `${n} computers are not ready`),
+  noneReady: "No computer can take this now",
+  // The 24 hours are the limit of the server, from the request (`OFFLINE_LIMIT_MS`).
+  startsIfReady: "The agent can still start there, if the computer is ready within 24 hours of your request.",
+  // The card can be closed before the second machine answers.
+  // An agent can hold the task already, or the answer can be lost. So the title says neither.
+  lookAt: (title: string) => `Look at the agent on "${title}"`,
+
   // Starting
   startingOn: (name: string) => `Starting on ${name}`,
   cancel: "Cancel",
