@@ -207,7 +207,8 @@ def test_plain_lines_do_not_reach_the_shapes(monkeypatch) -> None:
 
 def test_the_mask_of_a_hostile_text_is_quick() -> None:
     from tests.unit._linear_time import assert_linear
-    for piece in ("s\n", "sk-\n", "token=", 'token:"', "1&token=x", "a-", "password: a\n"):
+    for piece in ("s\n", "sk-\n", "token=", 'token:"', "1&token=x", "a-", "password: a\n",
+                  "mbt_", "mbt_a\n", "aB3-", "AAAA1", "a" * 43 + " ", "AKIA\n"):
         assert_linear(lambda n, p=piece: (
             lambda t=(p * n)[:n]: tool_refusals.scrub_text(t, strict=True)), 20_000)
 
@@ -221,6 +222,17 @@ def test_the_other_users_of_the_scrub_keep_their_rule() -> None:
     new = "gl" + "pat-" + "Zq7Xw9Kd2Lm4Pv8RtB5n"
     assert tool_refusals.scrub_text(new) == "<secret removed>"
     assert not secret_shapes.looks_like_secret(new) and not secret_shapes.holds_code_key_shape(new)
+
+
+def test_the_tokens_that_metorite_makes_go() -> None:
+    """Real makers, so a new length or prefix is red here. Mutation: drop the
+    row of the prefixes, or ``_BARE_TOKEN``."""
+    from acb_auth import agent_download_link, agent_tokens, agent_upload_link, connector_pairing
+    tail = "Zq7Xw9Kd2Lm4Pv8RJ6sF1gY0aEiO2uQ5tB5nC3hJ1mW"
+    assert len(agent_tokens.new_token()) == len(tail) == 43
+    for prefix in (agent_tokens.BOX_TOKEN_PREFIX, connector_pairing.CREDENTIAL_PREFIX,
+                   agent_download_link.PREFIX, agent_upload_link.PREFIX, ""):
+        assert foreman_log._clean(f"a {prefix}{tail} b") == "a <secret removed> b", prefix
 
 
 def test_the_text_is_plain() -> None:
@@ -316,6 +328,27 @@ def test_the_prune_is_one_hook_of_the_job_worker() -> None:
     from gateway.jobs import worker
     agent_log_prune.register_prune()
     assert worker.prune_hooks.count(agent_log_prune.prune_hook) == 1
+
+
+def test_the_start_of_the_gateway_adds_the_delete() -> None:
+    """A source check. The lifespan imports the module before it starts the
+    worker, and the import adds the hook. Mutation: drop either one."""
+    import ast
+
+    import gateway.main as gm
+    from gateway import agent_log_prune
+    tree = ast.parse(Path(gm.__file__).read_text(encoding="utf-8"))
+    start, = [n for n in ast.walk(tree)
+              if isinstance(n, ast.AsyncFunctionDef) and "lifespan" in n.name
+              and any(getattr(getattr(c, "func", None), "id", "") == "start_job_worker"
+                      for c in ast.walk(n))]
+    added, = [n.lineno for n in ast.walk(start) if isinstance(n, ast.ImportFrom)
+              and n.module == "gateway" and "agent_log_prune" in [a.name for a in n.names]]
+    runs, = [n.lineno for n in ast.walk(start)
+             if getattr(getattr(n, "func", None), "id", "") == "start_job_worker"]
+    assert added < runs
+    hook = ast.parse(Path(agent_log_prune.__file__).read_text(encoding="utf-8"))
+    assert "register_prune()" in [ast.unparse(n) for n in hook.body]
 
 
 def test_the_log_is_on_only_while_the_delete_can_run(monkeypatch) -> None:

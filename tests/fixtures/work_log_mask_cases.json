@@ -1067,6 +1067,211 @@
     "2d3c4b5a6978"
    ],
    "out": "password=<secret removed> ok"
+  },
+  {
+   "id": "machine token",
+   "parts": [
+    "It is ",
+    "mb",
+    "t_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken machine token",
+   "parts": [
+    "It is ",
+    "mb",
+    "t_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "connector token",
+   "parts": [
+    "It is ",
+    "ml",
+    "c_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken connector token",
+   "parts": [
+    "It is ",
+    "ml",
+    "c_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "download link",
+   "parts": [
+    "It is ",
+    "md",
+    "l_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken download link",
+   "parts": [
+    "It is ",
+    "md",
+    "l_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "upload link",
+   "parts": [
+    "It is ",
+    "mu",
+    "l_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "broken upload link",
+   "parts": [
+    "It is ",
+    "mu",
+    "l_",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "\n",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    " ok"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "It is <secret removed> ok"
+  },
+  {
+   "id": "token with no prefix",
+   "parts": [
+    "The code is ",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW",
+    ". Go on."
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "The code is <secret removed>. Go on."
+  },
+  {
+   "id": "token with no prefix in a query",
+   "parts": [
+    "cb?code=",
+    "Zq7Xw9Kd2Lm4Pv8R",
+    "J6sF1gY0aEiO2uQ5",
+    "tB5nC3hJ1mW"
+   ],
+   "leak": [
+    "w9Kd2Lm4Pv8R",
+    "1gY0aEiO2uQ5"
+   ],
+   "out": "cb?code=<secret removed>"
+  },
+  {
+   "id": "broken aws before a word line",
+   "parts": [
+    "It is ",
+    "AK",
+    "IA",
+    "A1B2C3D4",
+    "\n",
+    "E5F6G7H8",
+    "\nThen I went on."
+   ],
+   "leak": [
+    "A1B2",
+    "G7H8"
+   ],
+   "out": "It is <secret removed> Then I went on."
+  },
+  {
+   "id": "broken zoho before a word line",
+   "parts": [
+    "It is ",
+    "10",
+    "00.",
+    "0f1e2d3c4b5a6978",
+    "0f1e2d3c4b5a6978",
+    ".",
+    "0f1e2d3c4b5a6978",
+    "\n",
+    "0f1e2d3c4b5a6978",
+    "\nThen I went on."
+   ],
+   "leak": [
+    "2d3c4b5a6978"
+   ],
+   "out": "It is <secret removed> Then I went on."
   }
  ],
  "kept": [
@@ -1209,6 +1414,22 @@
   {
    "text": "compass: north",
    "out": "compass: north"
+  },
+  {
+   "text": "mul_accumulate_and_saturate and mdl_registration_handle",
+   "out": "mul_accumulate_and_saturate and mdl_registration_handle"
+  },
+  {
+   "text": "The commit 4f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c is in.",
+   "out": "The commit 4f1e2d3c4b5a69780f1e2d3c4b5a69780f1e2d3c is in."
+  },
+  {
+   "text": "test_SRV5a_the_door_of_a_machine_stores_it_",
+   "out": "test_SRV5a_the_door_of_a_machine_stores_it_"
+  },
+  {
+   "text": "Sales in ASIA\nPACIFIC grew.",
+   "out": "Sales in ASIA PACIFIC grew."
   }
  ]
 }

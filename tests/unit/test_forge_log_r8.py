@@ -36,6 +36,15 @@ pass.
 * M11. ``L`` :func:`store_batches` drops the check of the days.
   ``test_a_batch_older_than_the_days_goes_in_silence``.
 * M12. ``L`` :func:`store_batches` puts an old batch in ``gone``. The same test.
+* M13. ``L`` ``_READ_SQL`` drops ``s.run_id`` or ``a.run_id``.
+  ``test_a_read_never_shows_another_run``.
+* M14. ``L`` ``read_router`` drops the feature.
+  ``test_a_member_without_projects_is_refused``.
+* M15. ``L`` :func:`_held` returns the time of the machine, or the check of the
+  days reads that time. ``test_the_clock_of_a_machine_counts_for_nothing``.
+* M16. ``routes/admin/agent_work_log.py`` asks for ``require_admin_user`` only.
+  ``test_an_admin_with_no_right_on_access_is_refused``. It drops ``is_person``.
+  ``test_a_caller_that_is_no_person_changes_nothing``.
 """
 
 from __future__ import annotations
@@ -70,6 +79,7 @@ from tests.unit import test_mcp_edge_writes as w
 from tests.unit.r8_roles import alter_role
 from tests.unit.test_agent_box_health_r8 import (  # noqa: F401 (two are fixtures)
     DOMAIN,
+    INTERNAL,
     MEMBER_A2,
     MEMBER_B,
     OWNER_A,
@@ -101,6 +111,10 @@ LOG = agent_oauth.FOREMAN_LOG_ROUTE
 SETTING = "/admin/agent-work-log"
 #: An admin of the organization with no right on a project.
 ADMIN = f"admin-only@{DOMAIN}"
+#: An admin who may look at the members, and may not change the access.
+LOOKS = f"looks-only@{DOMAIN}"
+#: A member with a right on the project and no Projects app.
+NO_APP = f"no-app@{DOMAIN}"
 MARK = "mark7391"
 
 
@@ -135,6 +149,8 @@ def world():
     a.member(OWNER_A, ["feature:projects"])
     a.member(MEMBER_A2, ["feature:projects"])
     a.member(ADMIN, ["feature:projects", "admin:members:read", "admin:access:manage"])
+    a.member(LOOKS, ["feature:projects", "admin:members:read"])
+    a.member(NO_APP, ["feature:email"])
     b.member(MEMBER_B, ["feature:projects"])
     ws = SimpleNamespace(admin=eng, org_a=orgs[0], org_b=orgs[1], c={}, tok={}, org={}, a=a, b=b)
     runner, write = (RUNNER,), ("projects:read", "projects:write")
@@ -415,6 +431,22 @@ class TestTheDoor:
                            batch(made, 2, old, said(at=day(6))))
         assert out["gone"] == [other["id"]] and [r.seq for r in rows(lg)] == [2]
 
+    async def test_the_clock_of_a_machine_counts_for_nothing(self, lg) -> None:
+        """Each time is held between the order and now, in the table and in the
+        read. The check of the days reads the held time. So a clock that is
+        years behind loses no text of a new order."""
+        made = await taken(lg)
+        _sql(lg, "UPDATE pm_agent_run_starts SET made_at = now() - interval '1 hour'"
+                 " WHERE id = CAST(:s AS uuid)", s=made["id"])
+        late, old = "2099-01-01T00:00:00Z", "2001-01-01T00:00:00Z"
+        await stored(lg, batch(made, 0, said(at=late), step()), batch(made, 1, said(at=old)))
+        order_at = one(lg, "SELECT made_at FROM pm_agent_run_starts"
+                           " WHERE id = CAST(:s AS uuid)", s=made["id"]).made_at
+        first, second = (await shown(lg, made))["rows"]
+        when = datetime.fromisoformat
+        assert [when(line["at"]) for line in first["lines"]] == [when(first["created_at"])] * 2
+        assert [when(line["at"]) for line in second["lines"]] == [order_at]
+
     async def test_one_insert_and_one_trim_for_a_call(self, lg, monkeypatch) -> None:
         """The first read holds no lock. The mask runs only while the log is on,
         and before the transaction of the write opens."""
@@ -575,6 +607,36 @@ class TestTheRead:
         assert [r["seq"] for r in more["rows"]] == [3]
         assert (await read(lg, made, query="?after=x")).status_code == 422
 
+    async def test_a_read_never_shows_another_run(self, lg) -> None:
+        """Two runs of one organization, and one is private. The place in
+        ``after`` must be of the run too, and a strange one gives no row."""
+        _sql(lg, "INSERT INTO pm_project_grants (project_id, subject, created_by,"
+                 " organization_id) VALUES (CAST(:p AS uuid), :s, :s, CAST(:o AS uuid))"
+                 " ON CONFLICT DO NOTHING", p=lg.project, s=MEMBER_A2, o=lg.org_a)
+        private, open_ = await taken(lg, hidden=True), await taken(lg)
+        assert private["run_id"] != open_["run_id"]
+        await stored(lg, batch(private, 0, said(MARK)), batch(open_, 0, said("Open.")))
+        for email in (MEMBER_A2, OWNER_A):
+            r = await read(lg, open_, email)
+            assert r.status_code == 200 and MARK not in r.text, email
+            assert [x["start_id"] for x in r.json()["rows"]] == [open_["id"]], email
+        assert [x["start_id"] for x in (await shown(lg, private))["rows"]] == [private["id"]]
+        # The private order is the older one, so each row of the open run is
+        # after its place. The answer is as for an order that does not exist.
+        for sid in (private["id"], str(uuid.uuid4())):
+            r = await read(lg, open_, MEMBER_A2, f"?after={sid}:0")
+            assert r.status_code == 200 and r.json()["rows"] == [], sid
+
+    async def test_a_member_without_projects_is_refused(self, lg) -> None:
+        """A right on the project is not enough. The member needs the app."""
+        _sql(lg, "INSERT INTO pm_project_grants (project_id, subject, created_by,"
+                 " organization_id) VALUES (CAST(:p AS uuid), :s, :s, CAST(:o AS uuid))"
+                 " ON CONFLICT DO NOTHING", p=lg.project, s=NO_APP, o=lg.org_a)
+        made = await taken(lg)
+        await stored(lg, batch(made, 0, said(MARK)))
+        r = await read(lg, made, NO_APP)
+        assert r.status_code == 403 and "feature:projects" in r.json()["detail"], r.text
+
     async def test_a_late_batch_needs_a_read_of_the_whole_log(self, lg) -> None:
         """The known limit of ``after``. The reader loads all again at the end."""
         made = await taken(lg)
@@ -725,6 +787,30 @@ class TestTheSetting:
         for method, sent in (("GET", None), ("PUT", {"on": True, "days": 1})):
             assert (await person(lg, method, SETTING, sent)).status_code == 403
             assert (await _signed(lg, "oauth_a", method, SETTING, sent)).status_code == 401
+
+    async def test_an_admin_with_no_right_on_access_is_refused(self, lg) -> None:
+        """The floor of the package is not enough: who may look at the members
+        may not open the log of a company."""
+        for method, sent in (("GET", None), ("PUT", {"on": False, "days": 1})):
+            r = await person(lg, method, SETTING, sent, email=LOOKS)
+            assert r.status_code == 403 and "admin:access:manage" in r.json()["detail"], r.text
+        assert (await person(lg, "GET", SETTING, email=ADMIN)).json()["on"]
+
+    async def test_a_caller_that_is_no_person_changes_nothing(self, lg) -> None:
+        """A service with the role of an agent and the access of an admin."""
+        from gateway.main import app as gateway_app
+
+        async def go() -> httpx.Response:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway_app),
+                                         base_url="http://gateway.test") as client:
+                return await client.put(SETTING, json={"on": False, "days": 1}, headers={
+                    "Authorization": f"Bearer {INTERNAL}", "X-User-Email": ADMIN,
+                    "X-User-Role": "agent"})
+        r = await _in_scope(lg, go)
+        assert (r.status_code, r.json()["detail"]) == (
+            403, "Only a person changes this setting.")
+        got = (await person(lg, "GET", SETTING, email=ADMIN)).json()
+        assert (got["on"], got["days"]) == (True, 30)
 
     @pytest.mark.parametrize("sent", [
         {"on": True}, {"days": 7}, {"on": True, "days": 2}, {"on": True, "days": 31},

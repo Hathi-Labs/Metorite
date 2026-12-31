@@ -15,7 +15,8 @@ Three views of the one list:
   its minimum lengths are shorter. Use it to remove, never to decide.
 
 :func:`mask_secrets` is the strict scrub of a text that an agent wrote. It adds
-the pairs with a secret name, and a secret that a line break cuts (task 7391).
+the pairs with a secret name, a secret that a line break cuts, and a token of
+Metorite with no prefix (task 7391).
 
 **Every pattern runs in linear time.** Each repeat has an upper bound. The
 long segments use possessive quantifiers, so the engine never backtracks into
@@ -288,6 +289,11 @@ REDACTION_SHAPES: tuple[re.Pattern[str], ...] = (
     # A sandbox capability: "msbx_" and URL-safe characters
     # (``acb_auth.sandbox_capabilities.TOKEN_PREFIX``, task 4890).
     re.compile(_NOT_WORD + r"msbx_[A-Za-z0-9_-]{6,512}+"),
+    # The other tokens that Metorite makes and that have a prefix (task 7391): the
+    # token of a machine or a seat (``mbt_``), a connector (``mlc_``), a download
+    # link (``mdl_``) and an upload link (``mul_``). Each is random, so it has a
+    # capital letter. Code such as ``mul_accumulate_and_saturate`` stays.
+    re.compile(_NOT_WORD + r"m(?:bt|lc|dl|ul)_(?=[a-z0-9_-]{0,512}+[A-Z])[A-Za-z0-9_-]{16,512}+"),
     re.compile(_NOT_WORD + r"(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])"),
     re.compile(_NOT_WORD + r"AIza[0-9A-Za-z_-]{6,512}+"),
     re.compile(
@@ -316,8 +322,9 @@ REDACTION_BEARER: re.Pattern[str] = re.compile(r"(?i)\bbearer[ \t\r\n]{1,8}+\S{1
 # ── The strict scrub of a text that an agent wrote (task 7391) ─────────────
 #
 # ``tool_refusals.scrub_text(..., strict=True)`` uses it for the work log of an
-# agent session. It adds two rules to :data:`REDACTION_SHAPES`: a pair whose
-# NAME is a secret name, and a secret that a line break cuts. The named row of
+# agent session. It adds three rules to :data:`REDACTION_SHAPES`: a pair whose
+# NAME is a secret name, a secret that a line break cuts, and
+# :data:`_BARE_TOKEN`. The named row of
 # :data:`SECRET_SHAPES` cannot do the first one: ``\b`` finds no start in
 # ``client_secret`` or ``aws_secret_access_key``, and it takes ``token: soon``.
 
@@ -359,6 +366,14 @@ _CODE_WORDS = frozenset(("none", "null", "true", "false", "undefined", "await", 
 #: The value of a design token (``color-primary-500``). Only the words "design
 #: token" before it open this rule.
 _DESIGN_VALUE = re.compile(r"[a-z]{2,19}(?:-(?:[a-z]{2,19}|\d{1,4})){1,5}")
+#: A token that Metorite makes with no prefix: the access, refresh and code tokens
+#: of an MCP connection, a device code and an approve ticket. Each is
+#: ``token_urlsafe(32)``, so it has exactly 43 characters. A random one has five
+#: capital letters and a digit but for 1 of 1,000. A git id has 40 characters,
+#: and a name of a branch or a test has fewer capital letters.
+_BARE_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_-])(?=(?:[a-z0-9_-]{0,43}+[A-Z]){5})(?=[A-Z0-9_-]{0,43}+[a-z])"
+    r"(?=[A-Za-z_-]{0,43}+[0-9])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])")
 #: The least joined value over a line break, when its first line is ordinary.
 _JOINED_MIN = 12
 #: The most lines that one broken secret may take.
@@ -426,13 +441,20 @@ def _pairs(text: str, cut: int = 0) -> list[tuple[int, int]]:
 
 
 #: Each scrub shape but the PEM and SSH2 blocks, which read over lines already.
-_BREAK_SHAPES = tuple(rx for rx in REDACTION_SHAPES if rx not in (_PEM_BLOCK, _SSH2_BLOCK))
+#: Glued lines have no end of a word at a break. So a shape of a fixed length loses
+#: its test of the next character here, or the first word of the line after the key
+#: would keep the key.
+_BREAK_SHAPES = (
+    *(re.compile(re.sub(r"\(\?!\[0-9A-Z(?:a-z)?\]\)$", "", rx.pattern))
+      for rx in REDACTION_SHAPES if rx not in (_PEM_BLOCK, _SSH2_BLOCK, _PASSWORD_VALUE)),
+    _PASSWORD_VALUE,
+)
 #: The start of a text that a shape of :data:`_BREAK_SHAPES` can match. With no
 #: hint in the glued lines, no shape reads them. Fence:
 #: ``test_each_shape_over_a_break_has_a_hint``.
 _BREAK_HINT = re.compile(
-    r"(?i)[spr]k[-_]|(?:gsk|xai|pplx|csk)[-_]|gh[pousr]_|_pat_|xox|cc_|msbx_|a[ks]ia|aiza|eyj"
-    r"|1000\.|glpat-|npm_|hf_|whsec_|sbp_|gocspx-|ya29\.|passw")
+    r"(?i)[spr]k[-_]|(?:gsk|xai|pplx|csk)[-_]|gh[pousr]_|_pat_|xox|cc_|msbx_"
+    r"|m(?:bt|lc|dl|ul)_|a[ks]ia|aiza|eyj|1000\.|glpat-|npm_|hf_|whsec_|sbp_|gocspx-|ya29\.|passw")
 
 
 def _broken(text: str) -> list[tuple[int, int]]:
@@ -476,7 +498,8 @@ def mask_secrets(text: str, mask: str = "<secret removed>") -> str:
     """*text* with each secret of the strict scrub replaced by *mask*. Every
     rule reads the text as it came, and the spans join, so one rule never
     leaves the tail of what another one took."""
-    spans = [m.span() for rx in (REDACTION_BEARER, *REDACTION_SHAPES) for m in rx.finditer(text)]
+    spans = [m.span() for rx in (REDACTION_BEARER, *REDACTION_SHAPES, _BARE_TOKEN)
+             for m in rx.finditer(text)]
     out, at = [], 0
     for start, end in sorted([*spans, *_pairs(text), *_broken(text)]):
         if start > at or not out:
