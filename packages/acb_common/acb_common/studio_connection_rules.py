@@ -25,7 +25,7 @@ An app can read from an MCP server that the company added under Integrations. It
 3. The answer is one row: `{result: {content, structured}, truncated}`. Take the data from `result.structured`. When it is null, read the text in `result.content`. When `truncated` is true, say on the screen that the list is cut.
 4. `door.read` throws when the read cannot run. Show `err.message` as it is, with a "Try again" button. Never show an empty list for a failed read. The message says what to do. For example, an admin must approve the account, or the member must wait.
 5. Read once when the screen opens, and again when the member asks. Never read in a loop, because the server allows a few reads a minute.
-6. Never ask for a key, and put no key in the app. Metorite adds the account of the company. The app never sees it.
+6. Never ask for a key, and put no key in the app. The server adds the account of the company. The app never sees it.
 7. After the publish, an admin approves which account the app uses, on the Approvals page of Studio. The owner of the app cannot approve it. Each viewer also needs the right to use the connection.
 8. The mock door has no connected server. Keep the code that shapes the answer apart, and test it with a sample answer."""
 
