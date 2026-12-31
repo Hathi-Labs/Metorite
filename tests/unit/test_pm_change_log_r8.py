@@ -15,9 +15,11 @@ owner of the tables, as a person with ``psql`` does.
    that ran a tenant session before. M3: ``coalesce`` with no ``nullif``.
 4. A row never changes, and it stays for 365 days. M4: drop the guard.
 5. An organization can be deleted, with shared and private rows. M5: remove the
-   test of ``organization`` from the guard or from the writer.
+   test of ``organization`` from the guard, or from the DELETE path of the
+   writer. The same test on the UPDATE path is a defence that no case reaches.
 6. A delete of a tree writes one row for each project, with its grants, and no
    row for a grant. M6: the parent test on a project, or none on a grant.
+   Each path keeps the member of a dispatched run (``on_behalf_of``).
 7. Private work gives private rows, and no app reader sees them. A change of the
    private answer gives two rows. M7: a plain policy, or one row.
 8. A long value is short and named in ``cut``. M8: no ``pm_change_log_short``.
@@ -296,8 +298,12 @@ async def test_5_an_organization_can_still_be_deleted(live, member_db, role) -> 
 async def test_6_a_tree_delete_keeps_each_project_with_its_grants(live) -> None:
     child = _mine(live, "Log3 child")
     root = live.seeder.root(child)
+    leaf = str(live.seeder.one(
+        "INSERT INTO pm_projects (name, created_by, parent_project_id, organization_id)"
+        " VALUES ('Log3 leaf', :m, CAST(:p AS uuid), CAST(:o AS uuid)) RETURNING id",
+        m=MEMBER, p=child, o=live.org))
     # An archived tree: the delete of its root sets `archived_root_id` to NULL.
-    for each in (root, child):
+    for each in (root, child, leaf):
         _set(live, each, "archived_at = now(), archived_root_id = CAST(:r AS uuid)", r=root)
     seq = _last(live)
     await _request(live, "DELETE", f"/projects/nodes/{root}")
@@ -305,13 +311,42 @@ async def test_6_a_tree_delete_keeps_each_project_with_its_grants(live) -> None:
         rows = list(c.execute(text("SELECT * FROM pm_change_log WHERE seq > :s ORDER BY seq"),
                               {"s": seq}))
     deletes = [r for r in rows if r.action == "delete"]
-    assert [(r.entity, str(r.entity_id)) for r in deletes] == [("project", root),
-                                                               ("project", child)]
+    assert [(r.entity, str(r.entity_id)) for r in deletes] == [
+        ("project", root), ("project", child), ("project", leaf)]
     assert {r.tx_id for r in rows} == {rows[0].tx_id} and {r.actor for r in rows} == {MEMBER}
-    assert all([g["subject"] for g in r.before["grants"]] == [MEMBER] for r in deletes)
-    # The only other row is the change that the database made to the child.
-    assert [(r.entity, r.after) for r in rows if r.action != "delete"] in (
-        [], [("project", {"archived_root_id": None})])
+    assert [[g["subject"] for g in r.before["grants"]] for r in deletes] == [
+        [MEMBER], [MEMBER], []]
+    # The database also empties `archived_root_id` of a project that is still
+    # there. That row can come AFTER the delete row of the same project, so a
+    # reader takes the `delete` row as the last state, and never the newest row.
+    others = [r for r in rows if r.action != "delete"]
+    assert all((r.entity, r.action, r.after) == ("project", "change", {"archived_root_id": None})
+               for r in others)
+    assert root not in {str(r.entity_id) for r in others}
+
+
+async def test_6_each_path_keeps_the_member_of_a_dispatched_run(live) -> None:
+    pid, gid, seq = str(uuid.uuid4()), str(uuid.uuid4()), _last(live)
+    with live.admin.begin() as c:
+        c.execute(text("SELECT set_config('app.actor', 'agent:mira', true),"
+                       " set_config('app.on_behalf_of', :m, true),"
+                       " set_config('app.channel', 'agent', true),"
+                       " set_config('app.stamp', 'dispatch:1', true)"), {"m": MEMBER})
+        for sql in ("INSERT INTO pm_projects (id, name, created_by, owns_statuses,"
+                    " organization_id) VALUES (CAST(:p AS uuid), 'Run', 'x', true,"
+                    " CAST(:o AS uuid))",
+                    "INSERT INTO pm_project_grants (id, project_id, subject, created_by,"
+                    " organization_id) VALUES (CAST(:g AS uuid), CAST(:p AS uuid), 'org', 'x',"
+                    " CAST(:o AS uuid))",
+                    "UPDATE pm_projects SET name = 'Run 2' WHERE id = CAST(:p AS uuid)",
+                    "UPDATE pm_project_grants SET role = 'member' WHERE id = CAST(:g AS uuid)",
+                    "DELETE FROM pm_project_grants WHERE id = CAST(:g AS uuid)",
+                    "DELETE FROM pm_projects WHERE id = CAST(:p AS uuid)"):
+            wanted = {"p": pid, "g": gid, "o": live.org}
+            c.execute(text(sql), {k: v for k, v in wanted.items() if f":{k} " in sql})
+    assert len(_since(live, seq)) == 6
+    assert {(r.actor, r.on_behalf_of, r.channel, r.stamp) for r in _log(live, pid)} == {
+        ("agent:mira", MEMBER, "agent", "dispatch:1")}
 
 
 # ── 7. Private work ─────────────────────────────────────────────────────────
@@ -359,6 +394,18 @@ async def test_7_a_change_of_the_private_answer_writes_two_rows(live, member_db)
 
     _set(live, pid, "description = 'hidden words'")
     assert _log(live, pid, "project")[-1].is_private is True
+    # The grants of a sealed project are private too. It has no personal owner.
+    with live.admin.begin() as c:
+        for sql in ("INSERT INTO pm_project_grants (project_id, subject, created_by,"
+                    " organization_id) SELECT id, 'org', 'x', organization_id"
+                    " FROM pm_projects WHERE id = CAST(:p AS uuid)",
+                    "UPDATE pm_project_grants SET role = 'member'"
+                    " WHERE subject = 'org' AND project_id = CAST(:p AS uuid)",
+                    "DELETE FROM pm_project_grants"
+                    " WHERE subject = 'org' AND project_id = CAST(:p AS uuid)"):
+            c.execute(text(sql), {"p": pid})
+    assert [(r.action, r.is_private, r.private_owner) for r in _log(live, pid, "grant")[-3:]] == [
+        ("create", True, None), ("change", True, None), ("delete", True, None)]
     _set(live, pid, "sealed_at = NULL, name = 'Open name', description = NULL")
     private, shared = _log(live, pid, "project")[-2:]
     assert (private.action, private.is_private) == ("change", True)

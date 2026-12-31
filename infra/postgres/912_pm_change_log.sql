@@ -37,7 +37,7 @@
 -- ⚠️ `app.change_log_all` = `on` opens the private rows. Only the retention job
 --   (LOG-8) and the script (LOG-4) may set it.
 --
--- THE OFF SWITCH. The write has no flag (§3.8a.5 item 7). If a trigger breaks the
+-- THE OFF SWITCH. The write has no flag (§3.8a.5 item 8). If a trigger breaks the
 -- writes of projects, the operator runs these as the owner of the tables:
 --   ALTER TABLE pm_projects       DISABLE TRIGGER trg_pm_projects_log_insert;
 --   ALTER TABLE pm_projects       DISABLE TRIGGER trg_pm_projects_log_update;
@@ -49,8 +49,8 @@
 --
 -- Expand only (R6): one new table, four indexes, new functions, and triggers. No
 -- rename, no drop, no UPDATE and no change of a column. Old code names no new
--- object. CREATE TRIGGER takes a SHARE ROW EXCLUSIVE lock on the two tables, so
--- the file sets lock_timeout first.
+-- object. CREATE TRIGGER takes a SHARE ROW EXCLUSIVE lock on the two tables, and
+-- the foreign key takes one on `organization`. So the file sets lock_timeout.
 -- Idempotent per infra/postgres/README.md: IF NOT EXISTS, CREATE OR REPLACE, and
 -- an RLS block guarded on relforcerowsecurity. A second run changes nothing.
 -- Tenant-scoped (R5): `organization_id`, FORCE row level security and the NULLIF

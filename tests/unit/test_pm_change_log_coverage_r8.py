@@ -244,7 +244,8 @@ def test_1_each_table_has_its_triggers_or_a_reason(catalog) -> None:
             "SELECT t.tgrelid::regclass::text, t.tgtype FROM pg_trigger t"
             " WHERE t.tgfoid = 'pm_change_log_write'::regproc AND t.tgenabled = 'O'")):
         logged[table] = logged.get(table, 0) | (kind & 28)
-    assert {t for t, events in logged.items() if events == 28} == set(COLUMNS)
+    # A table with only some of the three events fails here too.
+    assert logged == dict.fromkeys(COLUMNS, 28)
     assert tables - set(logged) - set(EXEMPT) == set(), (
         "a new pm_ table: give it log triggers, or a reason in EXEMPT")
     assert set(EXEMPT) - tables == set(), "this table exists no more"
