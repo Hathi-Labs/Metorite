@@ -3238,7 +3238,7 @@ CLAIM_TRIAGE = "claim_triage"
 CLAIM_ARCHIVED = "claim_archived"
 CLAIM_NO_STARTED_STATUS = "claim_no_started_status"
 CLAIM_START_ORDER_REFUSED = "start_order_refused"
-#: Task 7348. The other 409: a person ended the run of the order, or another
+#: Task 7348. The other 409: the run of the order was ended, or another
 #: agent took it over. The edge tells the agent to stop, not to claim again.
 CLAIM_START_ORDER_STOPPED = "start_order_stopped"
 CLAIM_FIX_NEEDS_PINNED = FIX_NEEDS_PINNED_CONNECTION
@@ -3474,7 +3474,8 @@ async def claim_task(
     the session member and of this task, and its derived state must be
     ``taken`` or ``running``. Else the claim is 409 ``start_order_refused``.
     When the run of the caller's own order was ended or taken over, it is 409
-    ``start_order_stopped``, in each state of the order.
+    ``start_order_stopped``, except when the agent gave the task back and its
+    job ended.
     A run that still holds the stamp of its seat then takes the caller's
     connection and session. The lock order is the run, then the order, then
     the task row. The claim only reads the order.

@@ -12,7 +12,9 @@ reads ``waiting``. Then:
    ``taken`` or ``running`` (``agent_run_starts._STATE_SQL``) lets the agent
    take the run. The run moves to the caller's connection, stamp and session,
    and ``created`` moves to ``in_progress``.
-2. Any other order is 409 ``start_order_refused``: another member, an ended
+2. An order whose run is ``stopped``, ``abandoned`` or ``released`` is 409
+   ``start_order_stopped`` (task 7348), except a released run whose job ended.
+   Any other order is 409 ``start_order_refused``: another member, an ended
    order, an order that the read derives as ``cancelled``, another task, an
    unknown id, and an order of another organization (FORCE RLS).
 3. The ``needs_agent`` list hides a run only when its order is ``taken``,
@@ -61,6 +63,8 @@ not a pass.
 * K8. ``S`` :func:`claim_with_order` drops the test of the closed run.
   ``test_a_claim_after_cancel_opens_no_new_run``. With the test of the state
   first, its cases ``taken`` and ``stopping`` go red.
+* K10. ``S`` :func:`_released_and_ended` is always false, or it drops one of
+  its three conditions. ``test_an_ended_order_of_a_closed_run``.
 * K9. ``S`` :func:`claim_with_order` tests the closed run before the member
   and the task. ``test_a_foreign_order_does_not_tell_that_its_run_ended``.
 """
@@ -408,6 +412,33 @@ class TestTheClaimWithAStartOrder:
         assert got.json()["detail"]["error"] == "start_order_stopped"
         assert _order_row(f, order) == before
         assert _assigned(f, task) == 0
+
+    @pytest.mark.parametrize("status, state, result, code", [
+        ("released", "ended", "done", "start_order_refused"),
+        ("released", "ended", "lost", "start_order_stopped"),
+        ("abandoned", "ended", "done", "start_order_stopped"),
+        ("released", "stopping", None, "start_order_stopped")])
+    async def test_an_ended_order_of_a_closed_run(
+            self, f, status, state, result, code) -> None:
+        """Task 7348, K10. The agent gave the task back and its job ended, but its
+        session is open. A person goes on in it. No sync stops that job, so the
+        agent may claim again with no order, and that claim works."""
+        task = _task(f)
+        worker = _worker(f)
+        ended = f"'{result}', ended_at = now()" if result else "NULL"
+        async with _session(f.p) as call:
+            run, order = await _start(f, call, task)
+            _order_set(f, order, f"state = '{state}', result = {ended}")
+            with f.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_agent_runs SET status = :s, ended_at = now()"
+                               " WHERE id = CAST(:r AS uuid)"), {"s": status, "r": run})
+            got = await _claim(call, worker, task, order)
+            assert got.status_code == 409, got.text
+            assert got.json()["detail"]["error"] == code
+            if code == "start_order_refused":
+                again = await _claim(call, worker, task)
+                assert again.status_code == 200, again.text
+                assert again.json()["agent_run_id"] != run
 
     @pytest.mark.parametrize("case", ["other_member", "other_task"])
     async def test_a_foreign_order_does_not_tell_that_its_run_ended(self, f, case) -> None:

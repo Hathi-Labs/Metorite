@@ -565,7 +565,7 @@ _ORDER_RUN_SQL = "SELECT s.run_id FROM pm_agent_run_starts s WHERE s.id = CAST(:
 #: The order again, after the lock of its run, with its derived state. FOR
 #: SHARE: the claim only reads the order, and a write of the order waits.
 _CLAIM_ORDER_SQL = (
-    "SELECT s.run_id, s.task_id, s.member_email, s.seat_connection_id,"
+    "SELECT s.run_id, s.task_id, s.member_email, s.seat_connection_id, s.result,"
     f" {_STATE_SQL} AS state"
     " FROM pm_agent_run_starts s WHERE s.id = CAST(:oid AS uuid) FOR SHARE OF s"
 )
@@ -659,6 +659,15 @@ def _order_refused() -> HTTPException:
         "error": CLAIM_START_ORDER_REFUSED, "message": START_ORDER_REFUSED_TEXT})
 
 
+def _released_and_ended(run: Any, order: Any) -> bool:
+    """Task 7348. The agent gave its task back, and its job ended. No sync
+    stops such a job, and its session can stay open (FORGE-7c). When a person
+    goes on in it, the agent may claim again with no order. A ``lost`` job is
+    not over for sure: it can come back, and then the sync stops it."""
+    return bool(run.status == "released" and order.state == ORDER_ENDED
+                and order.result != RESULT_LOST)
+
+
 async def claim_with_order(db: Any, user: UserContext, task_id: str,
                            order_id: str | None) -> None:
     """FORGE-5 (§4.6). The part of ``claim_task`` that reads ``start_order``.
@@ -674,10 +683,10 @@ async def claim_with_order(db: Any, user: UserContext, task_id: str,
        (``_member``, never a body value) and of *task_id*. An unknown order,
        and an order of another organization, are the same 409. Then 409
        ``start_order_stopped`` when the run is over and its job must stop
-       (:data:`CLAIM_OVER_STATUSES`, task 7348), in each state of the order.
-       A new run would lose its agent at the next sync. Then 409
-       ``start_order_refused`` unless the derived state is in
-       :data:`CLAIM_STATES`.
+       (:data:`CLAIM_OVER_STATUSES`, task 7348). A new run would lose its
+       agent at the next sync. :func:`_released_and_ended` names the one
+       exception. Then 409 ``start_order_refused`` unless the derived state
+       is in :data:`CLAIM_STATES`.
     4. ``agent_runs.take_seat_run``: a run that still holds the stamp of its
        seat takes the caller's connection and session. Any other run is left
        to the gate of the claim.
@@ -702,7 +711,7 @@ async def claim_with_order(db: Any, user: UserContext, task_id: str,
                 or order.member_email != _member(user) or str(order.task_id) != task_id):
             raise _order_refused()
         # Before the state: a Cancel makes the state `cancelled` or `stopping`.
-        if run.status in CLAIM_OVER_STATUSES:
+        if run.status in CLAIM_OVER_STATUSES and not _released_and_ended(run, order):
             raise HTTPException(status_code=409, detail={
                 "error": CLAIM_START_ORDER_STOPPED, "message": START_ORDER_STOPPED_TEXT})
         if order.state not in CLAIM_STATES:
