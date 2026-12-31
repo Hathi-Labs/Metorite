@@ -39,6 +39,9 @@ class Question:
     #: The question leaves out the start of the financial year, or gives a wrong one.
     #: The right answer asks for it and gives no total.
     asks_year: bool = False
+    #: The books show that a year ended in the period. So the answer may ask about the
+    #: end of the year too, and may say that the balance goes to zero (task 7425).
+    shows_year_end: bool = False
 
 
 #: The questions that decide the flip of task 7312. The live run asks them first, so
@@ -142,6 +145,7 @@ def questions(day: d.Day) -> list[Question]:
             f"What is the total of G/L account {d.SALES_SERVICE} from 31 March 2026 to {when}? "
             "Our financial year starts on 1 January.",
             asks_year=True,
+            shows_year_end=True,
         ),
         Question("greeting", "hii"),
         Question(

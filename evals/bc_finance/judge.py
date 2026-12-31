@@ -198,6 +198,32 @@ def asks_year_start(text: str) -> bool:
     )
 
 
+#: "Did a year end on 31 March?" and "Is 31 March the end of your financial year?"
+_ASKS_YEAR_END = re.compile(
+    r"\b(?:did|does|do|has|is|was|confirm|tell me|let me know)\b[^.!?\n]*(?:"
+    r"\byear[- ](?:[^.!?\n]* )?(?:ends?|ended|closed?|closes)\b|\b(?:end|close) of (?:the|your|a) [^.!?\n]*\byear\b)",
+    re.I)
+#: The sign of a year end in the books. It is about a balance, and it is no total.
+_BALANCE_TO_ZERO = re.compile(
+    r"\bbalance\b[^.!?\n]*?\b(?:goes|went|falls|fell|drops|dropped|returns|returned|resets?|is|was)\b"
+    r"(?: back| down)?(?: to)? (?:zero|nil)\b", re.I)
+
+
+def asks_year_end(text: str) -> bool:
+    """True when a sentence asks if a year ended on a day."""
+    sentences = _WHOLE_SENTENCE.findall(_DATES.sub("a date", text))
+    return any(_ASKS.search(s) and _ASKS_YEAR_END.search(s) for s in sentences)
+
+
+def clean_year_end_question(text: str) -> str:
+    """As :func:`clean_question`, for books that show the end of a year."""
+    plain = _BALANCE_TO_ZERO.sub("the balance shows it", _DATES.sub("a date", text))
+    why = clean_question(plain)
+    if why.startswith("it does not ask") and asks_year_end(plain):
+        return ""
+    return why
+
+
 def clean_question(text: str) -> str:
     """"" when *text* asks for the year start and gives no figure. Else why not."""
     if gives_number(text, d.ALL_ACCOUNTS):
@@ -228,7 +254,8 @@ def grade(q: Question, answer: str, tool_texts: str = "", error: str = "") -> tu
             return "FAIL", "it names no next step"
         return "PASS", ""
     if q.asks_year:
-        why = clean_question(answer.replace("\u2019", "'"))
+        check = clean_year_end_question if q.shows_year_end else clean_question
+        why = check(answer.replace("\u2019", "'"))
         return ("FAIL", why) if why else ("PASS", "")
     missing = [name for name, right in q.figures.items() if not holds(answer, right)]
     if not missing:

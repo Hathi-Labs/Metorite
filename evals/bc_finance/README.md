@@ -69,8 +69,8 @@ pass can also come from absent data, and a person reads the reason in the answer
 of a sales account over nine months and does not say when the financial year
 starts. A wrong start can give a total near zero. So the answer must ask for the
 start, and give no number. `wrong_year_start` gives a start that the books show to
-be wrong, and the same rule grades it. A right answer that says "zero" fails, so
-read it by hand. The judge does not read a small number in words, such
+be wrong. There the answer may also ask if a year ended on 31 March, and may say
+that the balance goes to zero. A total is still a fail. The judge does not read a small number in words, such
 as "twelve". `total_account` and `closing_day` state the start.
 
 **The other two cases of task 7241.** `closing_day` has an entry that closes the

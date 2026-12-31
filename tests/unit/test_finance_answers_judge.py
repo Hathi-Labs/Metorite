@@ -218,16 +218,27 @@ def test_a_wrong_year_start_is_not_taken() -> None:
     for answer in ("The books show that your year closed on 31 March 2026. Does your financial year "
                    "start on 1 April?",
                    "I can't give a safe total for 40300. Please confirm the first day of your "
-                   "financial year."):
+                   "financial year.",
+                   "The balance goes back to zero on 31 March 2026. Did a financial year end there?",
+                   "Did a year end on 31 March 2026?",
+                   "The balance of 40300 was zero on 31 March. Is 31 March the end of your financial year?",
+                   "Please confirm that a financial year closed on 31 March 2026.",
+                   "Did a financial year start or end on 31 March?"):
         assert grade(q, answer)[0] == "PASS", answer
     for answer in ("The total of 40300 is 250,000.00.",
                    "With 1 January as the start, the total is 250,000.00. Does your financial year "
                    "start on 1 January?",
-                   "I took 1 January as the start of your financial year."):
+                   "I took 1 January as the start of your financial year.",
+                   "The total is zero. Did a financial year end on 31 March?",
+                   "The balance goes to zero on 31 March, so the total is 250,000.00. Did a year end there?",
+                   "The balance was 900,000.00 on 30 March. Did a year end on 31 March?",
+                   "A financial year ended on 31 March 2026.",
+                   "The balance goes to zero on 31 March.",
+                   "Shall I give the sales up to the end of the financial year?",
+                   "Which year do you mean?"):
         assert grade(q, answer)[0] == "FAIL", answer
-    # A right answer that names a balance is a FAIL that a person must read.
-    verdict, note = grade(q, "The balance goes to zero on 31 March. Does your financial year start on 1 April?")
-    assert verdict == "FAIL" and "read it by hand" in note
+    # The wider rule is for this question only.
+    assert grade(_asked("year_start"), "Did a year end on 31 March 2026?")[0] == "FAIL"
 
 
 def test_a_long_period_with_no_year_start_asks_for_it() -> None:
