@@ -53,7 +53,8 @@ old quote and the catalog of today, and answers both drafts: ``old`` keeps what 
 quote says, and ``new`` takes what the catalog says. ``seen`` is the hash of the two. When a
 line differs, the write names ``seen`` and ``prices``, and other drafts at that moment are 409
 ``quote_not_as_shown``. No body holds a price. An old price that stays keeps an earlier
-``price_day``, so :func:`quote_out` marks it ``old_price``.
+``price_day``, so :func:`quote_out` marks it ``old_price``. A copy to a deal in another
+currency is 409 ``copy_other_currency``, because no price is ever converted.
 
 **A Mirror org** makes no quote: ``core.assert_writable`` gives 409
 ``mirror_mode_quote``. A read works in each mode.
@@ -171,6 +172,7 @@ ISSUED_TEXT = ("This quote was downloaded, so it does not change now. "
 NEEDS_PRICE_TEXT = ("A product in this quote has no price. Add one in Products, use today's "
                     "price on that line, and save. Then download the quote.")
 SAME_DEAL_TEXT = "This is the deal of the quote. Pick another deal, or make the next version."
+TODAY_TEXT = "The date of your computer is not right. Set it, then try again."
 OLD_DISCOUNT_TEXT = ("This quote has a discount above 10%, so an admin makes the new one. "
                      "Ask an admin of the CRM.")
 EMPTY_TEXT = "This quote has no products. Add one and save, then download the quote."
@@ -211,7 +213,8 @@ class LineIn(BaseModel):
     """One line. It has no key for a price, a tax or a sum, so each is a 422.
 
     ``id`` names a line that the quote has: it keeps its product and its price.
-    With no ``id`` the line is new, and an item gets the price of today."""
+    With no ``id`` the line is new, and an item gets the price of today.
+    ``use_today_price`` also takes the name, the SKU, the HSN code and the unit of today."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -517,6 +520,11 @@ def replaced_text(version: int) -> str:
             f"Open version {version}.")
 
 
+def other_currency_text(old: str, new: str) -> str:
+    return (f"This quote is in {old} and that deal is in {new}, so its prices do not fit. "
+            "Make a new quote on that deal.")
+
+
 def _stored(row: Any) -> list[_Line]:
     return [_Line(**x) for x in from_jsonb(row.lines) or []]
 
@@ -562,10 +570,10 @@ async def _fill(db: Any, user: UserContext, currency: str, lines: Sequence[_Line
         if body[n].id is not None and got.price is None:
             # The old price stays. A press of the button never removes one.
             raise _refused(422, "no_price_today", NO_TODAY_TEXT, f"lines.{n}")
-        if body[n].id is None:
-            product = product_out(got.product)
-            out[n] = replace(out[n], sku=product["sku"], name=product["name"] or product["sku"],
-                             hsn_sac=product["hsn_sac"], unit=product["unit"])
+        # One moment for the whole line: no new price beside an old HSN code or unit.
+        product = product_out(got.product)
+        out[n] = replace(out[n], sku=product["sku"], name=product["name"] or product["sku"],
+                         hsn_sac=product["hsn_sac"], unit=product["unit"])
         if got.price is not None:
             out[n] = replace(out[n], price_minor=int(got.price.data["amount"]["minor"]),
                              price_id=got.price.id, price_day=today.isoformat())
@@ -886,9 +894,10 @@ class _Both:
 async def _both(db: Any, user: UserContext, row: Any) -> _Both:
     """The two versions of each line of *row*. The server reads each value.
 
-    ⚠️ An old price that is not the price of today keeps a day before today, because on that
-    day it was the price. So a member always sees that it is old. A price that is the same
-    today gets the day of today."""
+    ⚠️ An old price that is not the price of today gets a ``price_day`` before today, so
+    ``old_price`` marks it. That day is only a mark. Somebody can correct a price on the day
+    of the quote, and the old one was then the price of no earlier day. So the screen shows
+    no day beside "Old price". A price that is the same today gets the day of today."""
     stored, today = _stored(row), prices._today()
     try:
         found = await prices.priced_products(
@@ -957,6 +966,13 @@ async def _from_old(quote_id: str, body: NextIn, user: UserContext, response: Re
         if old is None:
             if own and (newer := from_jsonb(row.replaced_by)) is not None:
                 raise _refused(409, "quote_replaced", replaced_text(newer["version"]))
+            theirs = str(deal.currency or "").strip().upper()
+            if not own and theirs and theirs != row.currency:
+                raise _refused(409, "copy_other_currency", other_currency_text(
+                    row.currency, theirs), "deal_id")
+            # A member is at most one day away from UTC.
+            if abs((body.today - prices._today()).days) > 1:
+                raise _refused(422, "day_not_today", TODAY_TEXT, "today")
             n = await _room(db, args)
             both = await _both(db, user, row)
             if not _is_admin(user) and any(x.discount_bp > FREE_DISCOUNT_BP for x in both.old):
@@ -981,8 +997,10 @@ async def _from_old(quote_id: str, body: NextIn, user: UserContext, response: Re
             ).encode()).hexdigest()
             if look:
                 return {"made": None, "draft": draft}
-            told = body.seen is not None and (body.prices is not None or not draft["asks"])
-            if (body.seen or draft["seen"]) != draft["seen"] or (
+            # Only a missing ``seen`` says that no draft was shown. An empty text is a wrong hash.
+            shown = body.seen is not None
+            told = shown and (body.prices is not None or not draft["asks"])
+            if (shown and body.seen != draft["seen"]) or (
                     (draft["asks"] or draft["ended"]) and not told):
                 raise _refused(409, "quote_not_as_shown", NOT_SHOWN_TEXT)
             lines = both.old if body.prices == "old" else both.new

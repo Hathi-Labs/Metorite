@@ -13,13 +13,14 @@
  * Fence: `recordQuotes.live.test.tsx`.
  */
 
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import Icon from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import SearchPicker from "@/components/ui/SearchPicker";
 import { failureWords } from "@/lib/failureWords";
+import { mayLeave } from "@/lib/studio/useLeaveGuard";
 
 import { TRY_AGAIN } from "../lib/api";
 import {
@@ -45,7 +46,7 @@ export default function QuoteNext({ store, quote, dirty, off }: { store: QuoteSt
       copied: store.reread,
       // It reads the quote again, which then names the version that took its place.
       replaced: () => void store.loadNew(),
-    }),
+    }, store.presses),
   );
   const state = useSyncExternalStore(next.subscribe, next.get, next.get);
   const [asked, setAsked] = useState(false);
@@ -59,7 +60,7 @@ export default function QuoteNext({ store, quote, dirty, off }: { store: QuoteSt
     <div className="space-y-1" data-quote-next="">
       <div className="flex flex-wrap items-center gap-2">
         {newer ? (
-          <Button variant="secondary" size="sm" onClick={() => void store.open(newer.id, undefined, newer.version)}>
+          <Button variant="secondary" size="sm" onClick={() => mayLeave(dirty) && void store.open(newer.id, undefined, newer.version)}>
             Open version {newer.version}
           </Button>
         ) : (
@@ -74,10 +75,14 @@ export default function QuoteNext({ store, quote, dirty, off }: { store: QuoteSt
       <p role="alert" className={asked && dirty ? "text-xs text-destructive" : "sr-only"}>
         {asked && dirty ? NEXT_SAVE_FIRST : null}
       </p>
+      {/* A lost answer outlives the dialog, so the member does not start over. */}
+      <p role="alert" className={state.kind === null && state.words ? "break-words text-xs text-destructive" : "sr-only"}>
+        {state.kind === null ? state.words : null}
+      </p>
       <p role="status" className={copied ? "break-words text-xs text-foreground" : "sr-only"}>
         {copied ? (
           <>
-            Copied to {copied.deal.name} as version {copied.version}.{" "}
+            Copied to <bdi>{copied.deal.name}</bdi> as version {copied.version}.{" "}
             {/* A new tab, so this deal stays here. crm-link-external: it opens beside this page. */}
             <a href={recordHref("deals", copied.deal.id)} target="_blank" rel="noopener" className="cc-link rounded text-primary underline underline-offset-2">
               Open that deal
@@ -93,6 +98,7 @@ export default function QuoteNext({ store, quote, dirty, off }: { store: QuoteSt
 function NextDialog({ next, state, quote }: { next: NextStore; state: NextState; quote: Quote }) {
   const { kind, busy, draft, words, again, deal } = state;
   const copy = kind === "copy";
+  const box = useRef<HTMLDivElement>(null);
   return (
     <Modal
       open={kind !== null}
@@ -100,12 +106,14 @@ function NextDialog({ next, state, quote }: { next: NextStore; state: NextState;
       title={copy ? `Copy version ${quote.version} to another deal` : "Make the next version"}
       description={
         copy
-          ? "The products, the discounts and the notes go along. The addresses and the dates stay here."
-          : `Version ${quote.version} stays as it is. Nobody can change it after that.`
+          ? "The products, the discounts and the notes go along. Read the notes in the copy: one can name this customer. The addresses and the dates stay here."
+          : `Version ${quote.version} stays as it is. Nobody can change it while the new version is there.`
       }
       size="xl"
+      // A copy starts with the deal, so the member types at once. True: the first control.
+      initialFocus={() => (copy ? box.current?.querySelector("input") : null) ?? true}
     >
-      <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4" data-quote-next-dialog="">
+      <div ref={box} className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4" data-quote-next-dialog="">
         {copy ? (
           <SearchPicker
             label="Deal"
@@ -153,7 +161,8 @@ function Answers({ next, state, draft, copy }: { next: NextStore; state: NextSta
       </Button>
     );
   }
-  const what = draft.notes.some((n) => n.changed.includes("price")) ? "prices" : "details";
+  // The answer decides each value of the line, so the words name more than the price.
+  const what = draft.notes.some((n) => n.changed.some((c) => c !== "price")) ? "prices and details" : "prices";
   return (
     <>
       <Button size="sm" aria-busy={running || undefined} onClick={() => void next.make("new")}>
@@ -183,7 +192,7 @@ function Compare({ draft, copy }: { draft: NextDraft; copy: boolean }) {
         </p>
       ) : null}
       {rows.length === 0 ? (
-        <p className="text-xs text-foreground">{items === 0 ? "It has no products to compare." : "Each price is the same today."}</p>
+        <p className="text-xs text-foreground">{items === 0 ? "It has no products to compare." : "Nothing changed in Products."}</p>
       ) : (
         <>
           <p className="text-xs text-foreground">
@@ -200,7 +209,9 @@ function Compare({ draft, copy }: { draft: NextDraft; copy: boolean }) {
             old={sumText(draft.old.subtotal, draft.old.currency) || NO_PRICE}
             now={sumText(draft.new.subtotal, draft.new.currency) || "Waits for a price"}
           />
-          <p className="text-[11px] text-muted-foreground">An old price stays marked as old in the new quote. The customer does not see the mark.</p>
+          {rows.some((r) => r.changed.includes("price")) ? (
+            <p className="text-[11px] text-muted-foreground">An old price stays marked as old in the new quote. The customer does not see the mark.</p>
+          ) : null}
         </>
       )}
     </div>
@@ -217,9 +228,15 @@ function Row({ row, old, now }: { row: Difference; old: DraftSide; now: DraftSid
   };
   return (
     <li className="space-y-2 rounded-lg border border-border p-3" data-quote-differs="">
-      <p className="break-words text-xs font-medium text-foreground">
-        {row.name} <span className="font-normal text-muted-foreground">· {[row.old.qty, row.old.unit].filter(Boolean).join(" ")}</span>
-      </p>
+      {/* `bdi` and a line of its own: a mark in a name cannot turn the quantity. */}
+      <div className="text-xs">
+        <p className="break-words font-medium text-foreground">
+          <bdi>{row.name}</bdi>
+        </p>
+        <p className="break-words text-muted-foreground">
+          {row.old.qty} <bdi>{row.old.unit}</bdi>
+        </p>
+      </div>
       {row.gone ? <p className="break-words text-xs text-warning">This product is not in your Products now. With the new prices, it has no price.</p> : null}
       {!row.gone && row.now.price === null && row.changed.includes("price") ? (
         <p className="break-words text-xs text-warning">Products has no price in {now.currency} for it today.</p>

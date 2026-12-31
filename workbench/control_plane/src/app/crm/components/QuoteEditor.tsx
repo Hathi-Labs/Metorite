@@ -45,6 +45,7 @@ import {
   FULL,
   MAX_LINES,
   NEEDS_PRICE,
+  OLD_PRICE,
   PARTY_KEYS,
   PARTY_LABELS,
   productHit,
@@ -55,6 +56,7 @@ import {
   STATE_WORDS,
   sumText,
   TAX_LINE,
+  TODAY_COMES,
   type ItemLine,
   type PartyKey,
   type Quote,
@@ -674,12 +676,12 @@ function PriceLine({ line, item, currency, name, onToday }: {
       ) : (
         <p className="min-w-0 break-words tabular-nums">
           {sumText(item.price, currency)} for one ·{" "}
-          {item.old_price ? <span className="font-medium text-warning">Old price of {dayText(item.price_day)}</span> : `Price of ${dayText(item.price_day)}`}
+          {item.old_price ? <span className="font-medium text-warning">{OLD_PRICE}</span> : `Price of ${dayText(item.price_day)}`}
         </p>
       )}
       {line.today ? (
         <span className="flex flex-wrap items-center gap-x-2">
-          <span className="text-foreground">Today&apos;s price comes in when you save.</span>
+          <span className="text-foreground">{TODAY_COMES}</span>
           <Button variant="text" size="none" className={ACT} aria-label={`Do not use today's price for ${name}`} onClick={() => onToday(false)}>
             Cancel
           </Button>

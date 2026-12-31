@@ -233,6 +233,9 @@ export const issuedText = (moment: string) =>
 export const REPLACED = "Replaced";
 export const replacedText = (version: number) => `Version ${version} takes the place of this one, so this one does not change now.`;
 export const NO_PRICE = "No price";
+/** With no day beside it: the gateway knows that the price is not of today, and not when it ended. */
+export const OLD_PRICE = "Old price";
+export const TODAY_COMES = "Today's price, name, HSN and unit come in when you save.";
 export const goneText = (version: number | null) => `${version === null ? "That quote" : `Version ${version}`} is not there any more.`;
 
 /** The muted line of a quote in the list: "10 Mar 2027 · Valid until 9 Apr 2027". */

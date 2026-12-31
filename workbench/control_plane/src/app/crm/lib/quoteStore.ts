@@ -296,6 +296,8 @@ function downloadWords(error: unknown): string {
 export type Undo = () => boolean;
 
 export type QuoteStore = {
+  /** The presses of a next version or a copy with a lost answer (`quoteNext.ts`). They outlive an open quote. */
+  presses: Map<string, api.NextPress>;
   get: () => QuoteFormState;
   subscribe: (listener: () => void) => () => void;
   /**
@@ -602,6 +604,7 @@ export function createQuoteStore(dealId: string): QuoteStore {
   };
 
   return {
+    presses: new Map(),
     get: () => state,
     subscribe: (listener) => {
       listeners.add(listener);

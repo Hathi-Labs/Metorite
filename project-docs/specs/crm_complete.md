@@ -1229,7 +1229,7 @@ A printed or sent version never gives its number again. A new quote takes the hi
 
 #### The money contract of a quote
 - Money is a whole number of minor units. A quantity has up to three decimals. No float is in the code. The API sends each amount as a decimal text.
-- The server copies the price of the day into a line when a member adds it. A save keeps that price. Only `use_today_price` on the line changes it.
+- The server copies the price of the day into a line when a member adds it. A save keeps that price. Only `use_today_price` on the line changes it. That press also takes the name, the SKU, the HSN code and the unit of today.
 - A line is price x quantity x (10000 - `discount_bp`) / 10000. Code rounds it one time, half up, to one minor unit. The subtotal is the sum of the rounded lines.
 - With one missing price the subtotal is null and the state is `needs_price`. It is never 0. A quote with no product line has the state `empty`.
 - The currency stays as it was at the create. There is no conversion. A sum of 10^12 units or more is 422.
@@ -1303,10 +1303,13 @@ A printed or sent version never gives its number again. A new quote takes the hi
 - **The way back.** The delete of a next version that nobody downloaded gives the old one its place back. An old draft can then change again.
 - **What the next version takes.** The lines in their order, the notes, the discounts, the two addresses, the currency and both dates. Each line has a new id. When the last day is past, the new version has the day of today and the usual validity, and the dialog says so.
 - **The question.** With `dry_run`, the server gives both drafts, `old` and `new`, and writes nothing. It compares the price, the name, the SKU, the unit and the HSN code of each line. A product that is gone, or that has no price today, has no price in `new`. It is never 0.
-- **The yes.** The write names `seen`, the hash of both drafts, and `prices`, which is `old` or `new`. No body holds a price. When a price, a day, the deal or the old quote changed since the look, the answer is 409 `quote_not_as_shown`. Nothing is saved, and the screen shows the new numbers.
-- **An old price is marked.** A line that keeps a price which is not the price of today keeps an earlier `price_day`. The answer then has `old_price`, and the screen says "Old price of" that day. "Use today's price" ends the mark. The PDF does not show it.
+- **The yes.** The write names `seen`, the hash of both drafts, and `prices`, which is `old` or `new`. No body holds a price. When a price, a day, the deal or the old quote changed since the look, the answer is 409 `quote_not_as_shown`. Nothing is saved, and the screen shows the new numbers. An empty `seen` is a wrong hash too.
+- **What the answer decides.** It takes or keeps each value of a line, and not the price only. When another value than the price changed, the buttons say "Use the new prices and details" and "Keep the old prices and details". An old name, SKU, unit or HSN code has no mark in the new quote.
+- **An old price is marked.** A line that keeps a price which is not the price of today keeps an earlier `price_day`. The answer then has `old_price`, and the screen says "Old price". It shows no day. Somebody can correct a price on the day of the quote, and then the old price was the price of no earlier day. "Use today's price" ends the mark, and it also takes the name, the SKU, the HSN code and the unit of today. The PDF does not show the mark.
 - **A copy.** It takes the lines, the notes and the discounts to another deal, and asks the same question. It takes no address, no date and no `replaces_id`. The old quote stays as it is, so a downloaded or a replaced quote can be copied too. The same deal is 422 `copy_same_deal`.
-- **One press, one quote.** Each request of a press has one `idem_key`. After a lost answer, "Try again" looks first, and the look gives the quote that the key made. Two members at once get two numbers, from the lock of the deal.
+- **A copy keeps its currency.** A deal in another currency is 409 `copy_other_currency`, at the look and at the write. The words tell the member to make a new quote on that deal. A deal with no currency takes the copy.
+- **The day of the member.** `today` is at most one day away from the day of the server in UTC (422 `day_not_today`). A key that made a quote gives it on each day.
+- **One press, one quote.** Each request of a press has one `idem_key`. After a lost answer, "Try again" looks first, and the look gives the quote that the key made. The store of the deal keeps such a press for each target. So a closed dialog or another deal in between makes no second quote. A reload of the page drops it. Two members at once get two numbers, from the lock of the deal.
 - **The order of the locks.** The deal `FOR SHARE`, then the old quote `FOR UPDATE`, then the lock of the numbers. A copy does not lock the old quote.
 - **The discount.** A quote with a discount above 10% needs an admin here too (422 `discount_needs_approval`).
 - **The caps.** A replaced draft does not count for the 50 drafts, because nobody can delete it. It counts for the 200 quotes.
@@ -1314,7 +1317,7 @@ A printed or sent version never gives its number again. A new quote takes the hi
 - **The Sales map.** Its words now say that the map does not read the quotes of a deal. That is true with the flag off and on. The count did not change.
 - **⚠️ Limits.**
   - A change of the tax rate alone does not ask. A line of a quote holds no tax rate, and it needs a column. 10g-6 adds the rate to the line, and then to this question.
-  - A note can hold a name of the old buyer. A copy takes the note, so the member reads it first.
+  - A note can hold a name of the old buyer. A copy takes the note. The dialog says that the notes go along, and asks the member to read them.
   - The answer is for the whole quote, not for each line. A member can then press "Use today's price" on one line.
 - **Fences:** `test_crm_quote_next_r8.py` (R8), `lib/quoteNext.test.ts`, `lib/quoteStore.test.ts` and `components/recordQuotes.live.test.tsx`.
 
@@ -1329,10 +1332,11 @@ Each default is in the code, or in the plan of its slice. Question 4 blocks the 
 4. **Which organizations get the flag?** D280 says all. D287 says one owner of the quotes for each company, and ODO-3 is not built. Default: named organizations only, and none that still quotes in Odoo.
 5. **A Mirror organization.** Default: no quotes (409 `mirror_mode_quote`). This narrows D280.
 6. **The bank details on a draft.** Each CRM member can then download them. Default: print them, as OI-6a plans.
-7. **A contact who asks to be erased.** The name and the address of the buyer stay on a quote after the contact is erased. Default: they stay, as on a printed quote. The delete of a draft quote or of the deal removes them. A downloaded quote has no delete, so only the end of its deal removes them.
+7. **A contact who asks to be erased.** The name and the address of the buyer stay on a quote after the contact is erased. Default: they stay, as on a printed quote. The delete of a draft quote or of the deal removes them. A downloaded quote has no delete, so only the end of its deal removes them. A draft that a newer version replaced has no delete either, while that version is there.
 8. **The next version of a draft.** Default: a draft that nobody downloaded can have a next version too, and it is then read-only.
 9. **The last day of the old quote is past.** Default: the next version has the day of today and the usual validity. Else it keeps both dates of the old quote.
 10. **A copy to the same deal.** Default: no. The member makes the next version, or a new quote.
+11. **A copy to a deal in another currency.** Default: no (409 `copy_other_currency`). Code converts no price, so the member makes a new quote on that deal.
 
 ### 10h. Send a quote, and "I accept". Task 7090. HIGH. **OWNER**
 - It sends mail to a customer and opens a public page. Both stay with the owner (CLAUDE.md §3a rule 3).

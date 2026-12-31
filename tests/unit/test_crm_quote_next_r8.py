@@ -116,6 +116,10 @@ def _age(p: Any, quote: str, days: int = 5) -> None:
             "WHERE quote_id = CAST(:q AS uuid)", n=days, q=quote)
 
 
+def _words(quote: dict[str, Any]) -> list[Any]:
+    return [quote["lines"][0][k] for k in ("sku", "name", "hsn_sac", "unit")]
+
+
 def _plain(line: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in line.items() if k not in ("id", "price_id", "price_day", "old_price")}
 
@@ -249,7 +253,7 @@ async def test_r8_a_changed_line_asks_and_the_answer_decides(nx, app_engine, mon
         same, dearer, named, gone, ended, bare, late)], NOTE)
     path = f"/crm/quotes/{first['id']}/next"
     await _price(nx, nx.org_a, dearer, "25.00")
-    _change(nx, named, name="Printer, new model", unit="SET",
+    _change(nx, named, name="Printer, new model", unit="SET", sku="PRN-9",
             hsn_sac={"system": "HSN_SAC", "code": "8443"})
     _drop(nx, gone)
     _run(nx, "DELETE FROM studio_records WHERE data->'product'->>'id' = :i", i=ended)
@@ -257,7 +261,7 @@ async def test_r8_a_changed_line_asks_and_the_answer_decides(nx, app_engine, mon
     draft = await _look(nx, member, path)
     assert draft["asks"] and draft["ended"] is None
     assert [(x["changed"], x["gone"]) for x in draft["notes"]] == [
-        ([], False), (["price"], False), (["name", "hsn_sac", "unit"], False),
+        ([], False), (["price"], False), (["sku", "name", "hsn_sac", "unit"], False),
         (["price"], True), (["price"], False), ([], False), (["price"], False), ([], False)]
     old, new = draft["old"], draft["new"]
     assert [x.get("price") for x in old["lines"]] == [
@@ -269,7 +273,7 @@ async def test_r8_a_changed_line_asks_and_the_answer_decides(nx, app_engine, mon
     assert new["lines"][3]["name"] == "3D printer", "a product that is gone keeps its words"
     # No answer, and an answer with no look, save nothing.
     before = _stored(nx, nx.org_a)
-    for bad in ({}, {"prices": prices}, {"seen": draft["seen"]},
+    for bad in ({}, {"prices": prices}, {"seen": draft["seen"]}, {"seen": "", "prices": prices},
                 {"seen": "0" * 64, "prices": prices}):
         await _no(nx, member, "POST", path, _body(**bad), 409, "quote_not_as_shown")
     assert _stored(nx, nx.org_a) == before
@@ -314,6 +318,75 @@ async def test_r8_a_price_that_changes_before_the_yes_saves_nothing(nx, app_engi
     assert saved["lines"][0]["price"] == "20.00"
 
 
+async def test_r8_a_product_that_is_gone_with_no_price_asks(nx, app_engine) -> None:
+    """No price differs, because both sides have none. Mutation: only a change asks."""
+    member, deal = _member(nx.org_a), _make(nx, nx.org_a, "crm_deals")
+    product = await _product(nx, nx.org_a, None)
+    first = await _quote(nx, nx.org_a, deal, _item(product))
+    _drop(nx, product)
+    path = f"/crm/quotes/{first['id']}/next"
+    draft = await _look(nx, member, path)
+    assert (draft["notes"], draft["asks"]) == ([{"changed": [], "gone": True}], True)
+    await _no(nx, member, "POST", path, _body(seen=draft["seen"]), 409, "quote_not_as_shown")
+    assert (await _make_it(nx, member, path, "old"))["state"] == "needs_price"
+
+
+@pytest.mark.parametrize("field", ["sku", "name", "unit", "hsn_sac"])
+async def test_r8_each_value_of_a_product_asks_alone(nx, app_engine, field) -> None:
+    """Mutation: a value that is not in ``_OF_PRODUCT``."""
+    member, deal = _member(nx.org_a), _make(nx, nx.org_a, "crm_deals")
+    product = await _product(nx, nx.org_a, "10.00")
+    first = await _quote(nx, nx.org_a, deal, _item(product))
+    _change(nx, product, **{field: {"system": "HSN_SAC", "code": "8443"} if field == "hsn_sac"
+                            else "SET"})
+    draft = await _look(nx, member, f"/crm/quotes/{first['id']}/next")
+    assert (draft["notes"], draft["asks"]) == ([{"changed": [field], "gone": False}], True)
+
+
+async def test_r8_a_change_of_the_old_side_alone_saves_nothing(nx, app_engine, monkeypatch) -> None:
+    """Somebody takes today's price in the old quote, so the new side stays the same. An
+    empty hash is a wrong one, also when nothing asks. Mutations: ``seen`` of ``new`` only;
+    an empty ``seen`` that reads as none."""
+    member = _member(nx.org_a)
+    deal, other = _make(nx, nx.org_a, "crm_deals"), _make(nx, nx.org_a, "crm_deals")
+    product = await _was(nx, monkeypatch, "20.00")
+    first = await _quote(nx, nx.org_a, deal, _item(product))
+    await _price(nx, nx.org_a, product, "25.00")
+    path = f"/crm/quotes/{first['id']}/next"
+    draft = await _look(nx, member, path)
+    line = {**_save(first)["lines"][0], "use_today_price": True}
+    await _ok(nx, member, "PUT", f"/crm/quotes/{first['id']}", _save(first, line))
+    now = await _look(nx, member, path)
+    assert (now["new"], now["asks"]) == (draft["new"], False)
+    before = _stored(nx, nx.org_a)
+    copy = f"/crm/quotes/{first['id']}/copy"
+    for where, more in ((path, {"seen": draft["seen"], "prices": "old"}), (path, {"seen": ""}),
+                        (copy, {"seen": "", "deal_id": other})):
+        await _no(nx, member, "POST", where, _body(**more), 409, "quote_not_as_shown")
+    assert _stored(nx, nx.org_a) == before
+
+
+@pytest.mark.parametrize("days", [-2, -1, 0, 1, 2])
+async def test_r8_the_day_of_the_member_is_near_the_day_of_the_server(
+        nx, app_engine, days) -> None:
+    """A wrong clock cannot pick the date of the quote. A key that made a quote still
+    gives it. Mutations: no bound; the bound before the key."""
+    member, deal = _member(nx.org_a), _make(nx, nx.org_a, "crm_deals")
+    first = await _quote(nx, nx.org_a, deal, NOTE)
+    path, today = f"/crm/quotes/{first['id']}/next", (_day() + timedelta(days=days)).isoformat()
+    if abs(days) > 1:
+        for look in (True, False):
+            said = await _no(nx, member, "POST", path, _body(today=today, dry_run=look), 422,
+                             "day_not_today")
+            assert said["field"] == "today"
+        body = _body()
+        made = await _ok(nx, member, "POST", path, body, 201)
+        again = await _ok(nx, member, "POST", path, {**body, "today": today})
+        assert again["id"] == made["id"]
+    else:
+        await _ok(nx, member, "POST", path, _body(today=today), 201)
+
+
 async def test_r8_an_old_price_stays_marked_until_a_member_takes_the_new_one(
         nx, app_engine, monkeypatch) -> None:
     member, deal = _member(nx.org_a), _make(nx, nx.org_a, "crm_deals")
@@ -324,14 +397,19 @@ async def test_r8_an_old_price_stays_marked_until_a_member_takes_the_new_one(
     assert (await _ok(nx, member, "GET", f"/crm/quotes/{first['id']}"))["lines"][0][
         "old_price"] is False, "it was the price of that day"
     await _price(nx, nx.org_a, product, "25.00")
+    _change(nx, product, name="Printer, new model", unit="SET", sku="PRN-9",
+            hsn_sac={"system": "HSN_SAC", "code": "8443"})
     made = await _make_it(nx, member, f"/crm/quotes/{first['id']}/next", "old")
     assert (made["lines"][0]["price_day"], made["lines"][0]["old_price"]) == (old_day, True)
+    assert _words(made) == _words(first)
     path = f"/crm/quotes/{made['id']}"
     saved = await _ok(nx, member, "PUT", path, _save(made))
     assert saved["lines"][0]["old_price"] is True
     line = {**_save(saved)["lines"][0], "use_today_price": True}
     saved = await _ok(nx, member, "PUT", path, _save(saved, line))
     assert (saved["lines"][0]["price"], saved["lines"][0]["old_price"]) == ("25.00", False)
+    # The whole line is of today. Mutation: the new price beside the old HSN code.
+    assert _words(saved) == ["PRN-9", "Printer, new model", "8443", "SET"]
 
 
 async def test_r8_a_sum_that_gets_too_large_is_refused_for_that_answer_only(
@@ -380,6 +458,35 @@ async def test_r8_a_copy_takes_the_lines_and_nothing_of_the_buyer(nx, app_engine
     await _ok(nx, member, "PUT", f"/crm/quotes/{first['id']}", _save(first))
     said = await _no(nx, member, "POST", path, _body(deal_id=deal), 422, "copy_same_deal")
     assert said["field"] == "deal_id"
+
+
+async def test_r8_a_copy_to_a_deal_in_another_currency_is_refused(nx, app_engine) -> None:
+    """Before the question and at the write. A deal with no currency takes the copy, and
+    the next version does not ask the deal. Mutations: no check; a check of the look only."""
+    member, deal = _member(nx.org_a), _make(nx, nx.org_a, "crm_deals")
+    product = await _product(nx, nx.org_a, "10.00")
+    first = await _quote(nx, nx.org_a, deal, _item(product))
+    path = f"/crm/quotes/{first['id']}/copy"
+    dollars = _make(nx, nx.org_a, "crm_deals", currency="USD")
+    before = _stored(nx, nx.org_a)
+    for look in (True, False):
+        said = await _no(nx, member, "POST", path, _body(deal_id=dollars, dry_run=look), 409,
+                         "copy_other_currency")
+        assert said["message"] == (
+            "This quote is in INR and that deal is in USD, so its prices do not fit. "
+            "Make a new quote on that deal.")
+    assert _stored(nx, nx.org_a) == before
+    for currency in ("INR", " inr ", ""):
+        other = _make(nx, nx.org_a, "crm_deals", currency=currency)
+        made = await _ok(nx, member, "POST", path, _body(deal_id=other), 201)
+        assert made["currency"] == "INR"
+    # A key that made a copy gives it, also when the deal has another currency now.
+    body = _body(deal_id=_make(nx, nx.org_a, "crm_deals", currency="INR"))
+    made = await _ok(nx, member, "POST", path, body, 201)
+    _run(nx, "UPDATE crm_deals SET currency = 'USD' WHERE id = ANY(CAST(:i AS uuid[]))",
+         i=[deal, body["deal_id"]])
+    assert (await _ok(nx, member, "POST", path, body))["id"] == made["id"]
+    await _ok(nx, member, "POST", f"/crm/quotes/{first['id']}/next", _body(), 201)
 
 
 async def test_r8_a_copy_takes_a_downloaded_and_a_replaced_quote(nx, app_engine) -> None:

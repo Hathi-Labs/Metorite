@@ -7,9 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { leaveAccount, resetAccountLeft } from "@/lib/accountLeave";
 
 import {
-  createNextStore, differences, LOOK_FAILED, NEXT_DOUBT, NEXT_FIRST, NEXT_GONE, NEXT_LEFT, NEXT_NO_RIGHT, NEXT_OUT, NEXT_UNSURE, NOT_AS_SHOWN,
+  createNextStore, differences, LOOK_FAILED, NEXT_CLOSED, NEXT_DOUBT, NEXT_FIRST, NEXT_GONE, NEXT_LEFT, NEXT_NO_RIGHT, NEXT_OUT, NEXT_UNSURE, NOT_AS_SHOWN,
 } from "./quoteNext";
-import type { NextDraft, Quote } from "./quotes";
+import type { NextDraft, NextPress, Quote } from "./quotes";
 
 const line = (price: string | null) => ({
   kind: "item" as const, product_id: "p1", sku: "KITE-1", name: "Kite printer", hsn_sac: "8485", unit: "NOS", qty: "1", price, discount_bp: 0,
@@ -111,6 +111,45 @@ describe("the next version", () => {
     expect(keys().size).toBe(2);
   });
 
+  /** The editor of the quote closed, so its store is a new one. Mutation: the press dies with the dialog. */
+  it("a lost answer outlives the dialog, and says so when it is closed", async () => {
+    const presses = new Map<string, NextPress>();
+    const first = createNextStore("q1", told, presses);
+    script.push(looked());
+    first.start("next");
+    await tick();
+    script.push(LOST());
+    await first.make("new");
+    first.close();
+    expect([first.get().kind, first.get().words]).toEqual([null, NEXT_CLOSED]);
+    const later = createNextStore("q1", told, presses);
+    script.push(json(200, { made: MADE, draft: null }));
+    later.start("next");
+    await tick();
+    expect([keys().size, told.arrived.mock.calls.length, presses.size]).toEqual([1, 1, 0]);
+    // Another quote of the deal has its own press.
+    presses.set("q1:", { idem_key: "k", today: "2027-03-10" });
+    script.push(looked());
+    createNextStore("q2", told, presses).start("next");
+    await tick();
+    expect(sent.at(-1)!.body.idem_key).not.toBe("k");
+  });
+
+  /** Mutation: the day of the press stays over midnight, and the gateway refuses it for good. */
+  it("each look sends the day of now", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2027, 2, 10, 23, 59) });
+    try {
+      const store = await shown();
+      vi.setSystemTime(new Date(2027, 2, 12, 9));
+      script.push(refusal(409, "quote_not_as_shown"), looked(), json(201, MADE));
+      await store.make("new");
+      await store.make("new");
+      expect(sent.map((s) => s.body.today)).toEqual(["2027-03-10", "2027-03-10", "2027-03-12", "2027-03-12"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a newer version of somebody else closes the dialog and reads the quote again", async () => {
     const store = await shown();
     script.push(refusal(409, "quote_replaced"));
@@ -181,6 +220,43 @@ describe("a copy", () => {
     expect(store.get()).toEqual({ ...NEXT_FIRST, copied: { deal: { id: "d3", name: "Mill showroom" }, version: 5 } });
     expect([told.copied.mock.calls.length, told.arrived.mock.calls.length]).toEqual([1, 0]);
   });
+});
+
+/** Mutation: a second look at the first deal gets a new key, and makes a second quote. */
+it("a lost copy keeps its key over another deal and over the next version", async () => {
+  const store = createNextStore("q1", told);
+  const d2 = { id: "d2", name: "Harbour office" };
+  store.start("copy");
+  script.push(looked());
+  store.pick(d2);
+  await tick();
+  script.push(LOST());
+  await store.make("new");
+  const key = sent[0].body.idem_key;
+  script.push(looked());
+  store.pick({ id: "d3", name: "Mill showroom" });
+  await tick();
+  expect(sent.at(-1)!.body.idem_key).not.toBe(key);
+  store.close();
+  script.push(looked());
+  store.start("next");
+  await tick();
+  expect(sent.at(-1)!.body).not.toHaveProperty("deal_id");
+  store.close();
+  store.start("copy");
+  script.push(json(200, { made: { ...MADE, version: 7 }, draft: null }));
+  store.pick(d2);
+  await tick();
+  expect([sent.at(-1)!.body.idem_key, store.get().copied]).toEqual([key, { deal: d2, version: 7 }]);
+});
+
+it("a deal in another currency says why, and Try again does not help", async () => {
+  const store = createNextStore("q1", told);
+  store.start("copy");
+  script.push(refusal(409, "copy_other_currency", "This quote is in INR and that deal is in USD."));
+  store.pick({ id: "d2", name: "Harbour office" });
+  await tick();
+  expect([store.get().words, store.get().again, store.get().draft]).toEqual(["This quote is in INR and that deal is in USD.", false, null]);
 });
 
 it("shows only the lines that differ", () => {

@@ -10,7 +10,9 @@
  * 2. **Look, then make.** The write names the drafts that the member saw. When a price changed
  *    meanwhile, nothing is made, and the member sees the new numbers first.
  * 3. **One press makes one quote.** Each request of a press has the same key. After a lost answer,
- *    "Try again" looks first, and the look gives the quote that the key made.
+ *    "Try again" looks first, and the look gives the quote that the key made. Such a press stays
+ *    in *presses* of the store of the deal, one for each target. So a closed dialog, another deal
+ *    in between or a closed quote brings no second quote.
  *
  * Fence: `quoteNext.test.ts`.
  */
@@ -47,6 +49,8 @@ export const NEXT_SAVE_FIRST = "Save the quote first. Then make the next version
 export const LOOK_FAILED = "Could not compare the prices with today. Try again.";
 export const NEXT_FAILED = "The quote was not made. Try again.";
 export const NEXT_UNSURE = "The server did not answer, so the new quote may be there already. Try again. That never makes a second quote.";
+/** Under the buttons, after the dialog closed. */
+export const NEXT_CLOSED = "The server did not answer, so the new quote may be there already. Press the same button again to see it. That never makes a second quote.";
 export const NEXT_DOUBT = "Your first press may have made the quote.";
 export const NOT_AS_SHOWN = "Something changed after we showed these numbers, so nothing was made. Look at the new numbers.";
 export const NEXT_OUT = "You are signed out. Sign in again in a new tab, then try again here.";
@@ -55,7 +59,7 @@ export const NEXT_GONE = "This quote or the deal is not in your CRM now. Somebod
 export const NEXT_LEFT = "This browser moved to another account, so no quote can be made here. Reload the page.";
 
 /** The gateway reads the key first. So this refusal proves that the key made no quote. */
-const MADE_NOTHING = ["quote_not_as_shown", "too_many_quotes", "idem_key_used", "quote_replaced"];
+const MADE_NOTHING = ["copy_other_currency", "quote_not_as_shown", "too_many_quotes", "idem_key_used", "quote_replaced"];
 
 function refusalWords(error: CrmError): string {
   if (error.status === 401) return NEXT_OUT;
@@ -81,13 +85,17 @@ export type NextStore = {
 
 /**
  * @param quoteId the old quote.
+ * @param presses the presses with a lost answer, by the old quote and the deal that gets the new one.
  * @param told `arrived` gets the next version. `replaced`: somebody else made one, so the old quote reads again.
  */
-export function createNextStore(quoteId: string, told: { arrived: (quote: Quote) => void; copied: () => void; replaced: () => void }): NextStore {
+export function createNextStore(quoteId: string, told: { arrived: (quote: Quote) => void; copied: () => void; replaced: () => void }, presses: Map<string, NextPress> = new Map()): NextStore {
   let state = NEXT_FIRST;
   let press: NextPress | null = null;
+  const target = (deal?: string) => `${quoteId}:${deal ?? ""}`;
   /** An answer of a write got lost, so the quote of this press can be there. */
-  let doubt = false;
+  const inDoubt = () => press !== null && presses.has(target(press.deal_id));
+  const doubt = () => press && presses.set(target(press.deal_id), press);
+  const sure = () => press && presses.delete(target(press.deal_id));
   /** An answer of an older look changes nothing. */
   let turn = 0;
   const listeners = new Set<() => void>();
@@ -99,8 +107,8 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
 
   const done = (quote: Quote) => {
     const { deal } = state;
+    sure();
     press = null;
-    doubt = false;
     set({ ...NEXT_FIRST, copied: deal ? { deal, version: quote.version } : null });
     if (deal) told.copied();
     else told.arrived(quote);
@@ -108,10 +116,10 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
 
   const failed = (error: unknown, writing: boolean) => {
     if (!isClear(error) || error.status === 408) {
-      doubt = doubt || writing;
-      return set({ busy: null, draft: null, words: doubt ? NEXT_UNSURE : LOOK_FAILED, again: true });
+      if (writing) doubt();
+      return set({ busy: null, draft: null, words: inDoubt() ? NEXT_UNSURE : LOOK_FAILED, again: true });
     }
-    if (error.status === 422 || MADE_NOTHING.includes(error.code ?? "")) doubt = false;
+    if (error.status === 422 || MADE_NOTHING.includes(error.code ?? "")) sure();
     if (error.code === "quote_replaced") {
       press = null;
       set(NEXT_FIRST);
@@ -119,13 +127,15 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
     }
     if (error.code === "idem_key_used" && press) press = { ...press, idem_key: crypto.randomUUID() };
     const words = refusalWords(error);
-    set({ busy: null, draft: null, words: doubt ? `${NEXT_DOUBT} ${words}` : words, again: error.status !== 404 && error.status !== 403 });
+    set({ busy: null, draft: null, words: inDoubt() ? `${NEXT_DOUBT} ${words}` : words, again: ![403, 404].includes(error.status) && error.code !== "copy_other_currency" });
   };
 
   const look = async (words = ""): Promise<void> => {
     if (!press) return;
     if (accountHasLeft()) return set({ busy: null, draft: null, words: NEXT_LEFT, again: false });
     const mine = ++turn;
+    // A dialog can stay open over midnight, and the gateway takes the day of now only.
+    press = { ...press, today: dayKey(new Date()) };
     set({ busy: "look", draft: null, words, again: false });
     try {
       const { made, draft } = await lookNext(quoteId, press);
@@ -146,20 +156,18 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
     start: (kind) => {
       if (state.busy) return;
       // After a lost answer the same press goes on, so a new look at the dialog makes no second quote.
-      if (doubt && press && (press.deal_id === undefined) === (kind === "next")) {
+      if (kind === "copy" && state.deal && inDoubt()) {
         set({ kind, copied: null });
         return void look();
       }
-      doubt = false;
-      press = kind === "next" ? fresh() : null;
+      press = kind === "next" ? presses.get(target()) ?? fresh() : null;
       set({ ...NEXT_FIRST, kind });
       void look();
     },
     pick: (deal) => {
       if (state.busy === "make") return;
       turn++;
-      doubt = false;
-      press = deal ? fresh(deal) : null;
+      press = deal ? presses.get(target(deal.id)) ?? fresh(deal) : null;
       set({ deal, busy: null, draft: null, words: "", again: false });
       void look();
     },
@@ -172,7 +180,7 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
         done(await makeNext(quoteId, press, draft, prices));
       } catch (error) {
         if (error instanceof CrmError && error.code === "quote_not_as_shown") {
-          doubt = false;
+          sure();
           return look(NOT_AS_SHOWN);
         }
         failed(error, true);
@@ -182,7 +190,7 @@ export function createNextStore(quoteId: string, told: { arrived: (quote: Quote)
     close: () => {
       if (state.busy === "make") return;
       turn++;
-      if (doubt) set({ kind: null, busy: null });
+      if (inDoubt()) set({ kind: null, busy: null, draft: null, words: NEXT_CLOSED, again: false });
       else {
         press = null;
         set(NEXT_FIRST);

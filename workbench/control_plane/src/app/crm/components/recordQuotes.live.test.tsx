@@ -306,7 +306,7 @@ it("says Needs a price, waits with the subtotal, and never shows 0", async () =>
   const link = miniDocument.querySelectorAll("a").find((a) => a.textContent === "Products")!;
   expect([link.getAttribute("href"), link.getAttribute("target")]).toEqual(["/crm?tab=products", "_blank"]);
   await press("Use today's price for Kite printer");
-  expect(text()).toContain("Today's price comes in when you save.");
+  expect(text()).toContain("Today's price, name, HSN and unit come in when you save.");
   expect(text()).toContain("SubtotalAfter you save");
   script.push({ status: 422, body: { detail: { code: "no_price_today", message: "This product has no price in INR today.", field: "lines.0" } } });
   await press("Save quote");
@@ -361,7 +361,7 @@ it("takes today's price back with Cancel", async () => {
   await press("Use today's price for Kite printer");
   expect(text()).toContain("Unsaved");
   await press("Do not use today's price for Kite printer");
-  expect(text()).not.toContain("Today's price comes in when you save.");
+  expect(text()).not.toContain("Today's price, name, HSN and unit come in when you save.");
   expect(text()).not.toContain("Unsaved");
 });
 
@@ -1305,7 +1305,7 @@ describe("the next version", () => {
     const [look, write] = sent.filter((s) => s.method === "POST");
     expect(sent.filter((s) => s.method === "POST")).toHaveLength(2);
     expect(write.body).toEqual({ idem_key: look.body!.idem_key, today: look.body!.today, seen: "s1", prices: "old" });
-    expect([modal(), text().includes("Quote, version 2"), text().includes("Old price of 10 Mar 2027")]).toEqual([null, true, true]);
+    expect([modal(), text().includes("Quote, version 2"), / · Old price(?! of)/.test(text())]).toEqual([null, true, true]);
     expect(focusOn()!.getAttribute("data-quote-title")).toBe("");
   });
 
@@ -1331,11 +1331,62 @@ describe("the next version", () => {
     expect(words).not.toMatch(/₹\s?0/);
   });
 
+  /** Mutations: "prices" alone for an answer that decides the HSN too; the mark of an old price with no old price. */
+  it.each([[["price"], "prices", true], [["price", "hsn_sac"], "prices and details", true], [["hsn_sac"], "prices and details", false]])(
+    "the answers name what they decide: %s", async (changed, what, marked) => {
+      await openQuote();
+      script.push(looks(next({ notes: [{ changed, gone: false }, { changed: [], gone: false }] })));
+      await press("Make the next version");
+      expect([button(`Use the new ${what}`), button(`Keep the old ${what}`)].map(Boolean)).toEqual([true, true]);
+      expect(modal()!.textContent.includes("An old price stays marked")).toBe(marked);
+      expect(modal()!.textContent).toContain("Nobody can change it while the new version is there.");
+    });
+
+  /** Mutation: a name in the same line as the quantity, with no `bdi`. A capture shows the real drawing. */
+  it("keeps the marks of a name away from the numbers", async () => {
+    const name = "Kite\u202E printer";
+    await openQuote(quote({ issued_at: WHEN, lines: [{ ...LINE, name, unit: "\u202ENOS", old_price: true }, NOTE] }));
+    const isolated = (where = "[data-quote-issued]") => miniDocument.querySelector(where)!.querySelectorAll("bdi").map((e) => e.textContent);
+    expect(isolated()).toEqual([name, "\u202ENOS", "8485"]);
+    expect(text()).toMatch(/for one · Old price(?! of)/);
+    script.push(looks(next({ old: { ...side("1250.50", "3470.14"), lines: [{ ...ITEM, name }, { kind: "note", text: "x" }] } })));
+    await press("Make the next version");
+    const drawn = miniDocument.querySelector("[data-quote-differs]")!.querySelectorAll("p").map((p) => p.textContent);
+    expect(drawn.slice(0, 2)).toEqual([name, "3 NOS"]);
+    expect(isolated("[data-quote-differs]")).toEqual([name, "NOS"]);
+  });
+
+  /** Mutation: the way to the newer version drops what the member typed, with no question. */
+  it("asks before typed text goes away for the newer version", async () => {
+    await openQuote();
+    await type("Quantity of Kite printer, in NOS", "4");
+    script.push(new TypeError("Failed to fetch"));
+    await press("Save quote");
+    // That save landed, and somebody then made the next version. The member typed on.
+    await type("Quantity of Kite printer, in NOS", "5");
+    const theirs = quote({ updated_by: "asha@example.com", lines: [{ ...LINE, qty: "4" }, NOTE], replaced_by: { id: "q3", version: 3 } });
+    const no = { status: 409, body: { detail: { code: "quote_replaced", message: "x", field: null } } };
+    script.push(no, { status: 200, body: theirs }, no, { status: 200, body: theirs });
+    await press("Save quote");
+    let yes = false;
+    const asked = vi.fn(() => yes);
+    vi.stubGlobal("confirm", asked);
+    window.confirm = asked;
+    const before = sent.length;
+    await press("Open version 3");
+    expect([asked.mock.calls.length, sent.length, field("Quantity of Kite printer, in NOS").value]).toEqual([1, before, "5"]);
+    yes = true;
+    script.push({ status: 200, body: quote({ id: "q3", version: 3 }) });
+    await press("Open version 3");
+    expect(text()).toContain("Quote, version 3");
+  });
+
   it("with nothing changed makes it with one answer", async () => {
     await openQuote();
     script.push(looks(next({ asks: false, notes: [{ changed: [], gone: false }, { changed: [], gone: false }] })));
     await press("Make the next version");
-    expect(modal()!.textContent).toContain("Each price is the same today.");
+    expect(modal()!.textContent).toContain("Nothing changed in Products.");
+    expect(modal()!.textContent).not.toContain("An old price stays marked");
     expect([button("Use the new prices"), button("Keep the old prices")]).toEqual([undefined, undefined]);
     script.push({ status: 201, body: quote({ id: "q2", version: 2 }) });
     await press("Make version 2");

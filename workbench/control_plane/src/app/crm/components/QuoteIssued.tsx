@@ -29,6 +29,7 @@ import {
   LOAD_NEW,
   momentDay,
   NO_PRICE,
+  OLD_PRICE,
   REPLACED,
   replacedText,
   SAVE_FIRST,
@@ -164,15 +165,20 @@ function Row({ line, currency }: { line: QuoteLine; currency: string }) {
   return (
     <div className="flex items-start justify-between gap-3 text-xs">
       <div className="min-w-0">
-        <p className="break-words font-medium text-foreground">{line.name || line.sku}</p>
+        <p className="break-words font-medium text-foreground">
+          <bdi>{line.name || line.sku}</bdi>
+        </p>
+        {/* `bdi`: a mark in a unit cannot turn the numbers after it. */}
         <p className="break-words text-[11px] tabular-nums text-muted-foreground">
-          {[
-            [line.qty, line.unit].filter(Boolean).join(" "),
-            line.price === null ? NO_PRICE : `${sumText(line.price, currency)} for one`,
-            line.old_price ? `Old price of ${dayText(line.price_day)}` : "",
-            off ? `${off}% discount` : "",
-            line.hsn_sac ? `HSN ${line.hsn_sac}` : "",
-          ].filter(Boolean).join(" · ")}
+          {line.qty} <bdi>{line.unit}</bdi> · {line.price === null ? NO_PRICE : `${sumText(line.price, currency)} for one`}
+          {line.old_price ? <span className="font-medium text-warning"> · {OLD_PRICE}</span> : null}
+          {off ? ` · ${off}% discount` : null}
+          {line.hsn_sac ? (
+            <>
+              {" "}
+              · HSN <bdi>{line.hsn_sac}</bdi>
+            </>
+          ) : null}
         </p>
       </div>
       <p className="shrink-0 text-right tabular-nums text-foreground">{sumText(line.amount, currency)}</p>
