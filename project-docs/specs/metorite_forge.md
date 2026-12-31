@@ -2736,7 +2736,7 @@ A session of another CLI has no link today. Its results still come to the card, 
 3. Replace the forms of `REDACTION_SHAPES` and `REDACTION_BEARER`.
 4. Remove links, email addresses and absolute paths. A path in the project becomes relative.
 5. Make one line and cut it to 1,000 characters. The cut is last, so no half of a key stays.
-- The server then runs `scrub_text(text, limit=1000)`. No second list exists in Python. `worklogmask.mjs` is a port, because JavaScript has no possessive repeat. One sample set runs through both, and a difference fails.
+- The server then runs `scrub_text(text, limit=1000, strict=True)`. No second list exists in Python. `worklogmask.mjs` is a port, because JavaScript has no possessive repeat. The samples of `tests/fixtures/work_log_mask_cases.json` run through both, and a difference fails.
 - **The promise on the admin screen:** "Metorite hides known forms of secrets. It cannot know each secret, and the agent can repeat a part of a file in its own words." Never write "no secret can leave".
 
 **D. Wire.** A new call, `POST /foreman/log`. It never changes the sync and never delays it.
