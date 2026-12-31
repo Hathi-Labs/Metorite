@@ -332,7 +332,7 @@ REPORT_CARD_SECTIONS: dict[str, dict[str, Any]] = {
     # EM-13a. The tiles come from here. `plan_tables` draws its tables, with
     # the answer first (:func:`_card_tables`).
     "milestones": {
-        "title": "The plan",
+        "title": "Milestones",
         "stats": [("total", "Milestones"), ("met", "Met"), ("holds_up.total", "Tasks behind")],
         "rows": "milestones",
         "columns": [
