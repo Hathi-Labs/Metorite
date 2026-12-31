@@ -94,8 +94,10 @@ READY-1d (``metorite_forge.md`` §21.8), all with ``FORGE_READY_ORGS`` on:
 
 * M40. ``_pick_ready``: take the first place, ready or not.
   ``test_a_start_takes_a_ready_machine_and_no_other``.
-* M41. ``_moved``: drop the test of ``ready``, and compare ``starts``.
+* M41. ``_moved``: drop the test of ``ready``, or drop its call in ``_changed``.
   ``test_a_machine_that_is_not_ready_after_the_press_starts_nothing``.
+* M47. ``_Place.begins``: always give ``starts``.
+  ``test_a_rule_that_went_on_or_off_while_the_card_was_open_starts_nothing``.
 * M42. ``start_agent`` or ``_changed``: read the list with no task.
   ``test_the_tools_read_the_list_for_the_work_of_the_start``.
 * M43. ``_place_of``: keep a sign-in where no agent ever starts.
@@ -1933,9 +1935,12 @@ def test_a_silent_job_goes_to_a_ready_machine_only(monkeypatch, code) -> None:
     assert _posts(gw)[0][1] == {"connection_id": HOME} and gw.work[-1] == {"task_id": TASK}
     assert "machine: «metorite-home» («Starts right away»)" in asked[0]["context"].split("\n")
     assert "not ready" not in asked[0]["context"] + said
-    gw = Ruled(monkeypatch, [_facts(VPS, "aroh-vj", code), silent])
-    said = _run(_restart_silent())
-    assert f"«{left['text']} {left['step']}»" in said and "VJ PC" not in said
+    gw = Ruled(monkeypatch, [_facts(VPS, "aroh-vj", code), silent,
+                             _facts(NEVER, "new-box", "no_foreman")])
+    said, new = _run(_restart_silent()), _left("no_foreman", NEVER, "new-box")
+    for why in (left, new):  # each known machine but the silent one
+        assert f"«{why['text']} {why['step']}»" in said
+    assert "VJ PC" not in said
     assert writes(gw.calls) == []
 
 
