@@ -146,6 +146,20 @@ def without_addresses(value: str) -> str:
     return _TOKEN.sub(_clean_token, value) if _AT.search(value) else value
 
 
+#: A NUL, and one half of a surrogate pair alone. JSON may carry both. Postgres holds
+#: neither, so a query with one raises, and a record with one is lost.
+_NOT_STORABLE = re.compile("[\x00\ud800-\udfff]")
+
+
+def storable(value: str) -> str:
+    """*value* with a replacement mark for each sign that Postgres cannot hold.
+
+    The ONE rule. A record keeps the answer. A reader compares it with *value*, and
+    a difference means that no row can hold such a text.
+    """
+    return _NOT_STORABLE.sub("\ufffd", value)
+
+
 def _without_keys_of_ours(value: Any, *, field: str | None = None) -> Any:
     """*value* with no API key of ours, at any depth (task 7040).
 

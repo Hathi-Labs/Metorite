@@ -67,6 +67,7 @@ from collections.abc import (
     Iterator,
 )
 from contextlib import asynccontextmanager, contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as day_time
@@ -88,10 +89,19 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.routing import APIRoute
-from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    BeforeValidator,
+    Field,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 from starlette.background import BackgroundTask
@@ -133,7 +143,7 @@ from customer_console import (
     vertex_identity,
 )
 from customer_console import router as router_mod
-from customer_console.audit import Actor, changes, without_addresses
+from customer_console.audit import Actor, changes, storable, without_addresses
 from customer_console.audit import write_audit as _audit
 from customer_console.auth import (
     SHARED_TOKEN_ACTOR,
@@ -597,9 +607,20 @@ class ProvisionRequest(BaseModel):
         return slug
 
 
+def _only_storable(value: Any) -> Any:
+    """⚠️ An ``HTTPException``, never a ``ValueError``. The refusal record sees only the
+    first, and the 422 of a ``ValueError`` quotes the text, which is no UTF-8."""
+    if isinstance(value, str) and storable(value) != value:
+        raise HTTPException(status_code=422, detail="a text here holds a sign that no record can keep")
+    return value
+
+
+#: On a field with the words of a person.
+Storable = BeforeValidator(_only_storable)
+
 #: The words of a person on why, for the record. Optional in the MODEL. A route
 #: that needs them answers 400 itself, through :func:`_typed_reason`.
-Reason = Annotated[str | None, Field(max_length=500)]
+Reason = Annotated[str | None, Field(max_length=500), Storable]
 
 
 def _typed_reason(raw: str | None, *, purge_reaches_it: bool = True) -> str | None:
@@ -1022,7 +1043,7 @@ class ManualActivationRequest(BaseModel):
 
 class IssueKeyRequest(BaseModel):
     org_slug: str
-    label: str | None = None
+    label: Annotated[str | None, Storable] = None
 
 
 class RevokeKeyRequest(BaseModel):
@@ -1353,6 +1374,13 @@ class OrgSummaryView(BaseModel):
     seats: list[SeatPlanView]
 
 
+#: ``assigned``: the answer covers the customers of the reader only (OPC-ID-9b).
+#: Absent for each other reader.
+AssignedNote = Annotated[
+    Literal["assigned"] | None, Field(exclude_if=lambda v: v is None)
+]
+
+
 class OrgListView(BaseModel):
     """Every organization, one :class:`OrgSummaryView` each (§4.1a, CP-8).
 
@@ -1361,6 +1389,7 @@ class OrgListView(BaseModel):
     """
 
     organizations: list[OrgSummaryView]
+    scope: AssignedNote = None
     #: Whether this Console serves the clean start (OPC-8), so a screen shows it.
     clean_start: bool = False
 
@@ -1589,14 +1618,42 @@ def _outside_scope(mode: str, operator_id: str | None, what: str) -> bool:
     return stops
 
 
+#: What :func:`_find_org` found in this request, for the record of a refusal:
+#: ``{}`` until a name is read, then ``{"customer": <the id, or None>}``. A sync
+#: handler runs in a COPY of the context, so the value is one box that each side holds.
+_looked_up: ContextVar[dict[str, str | None] | None] = ContextVar("looked_up", default=None)
+
+
+class _LookedUp:
+    """Give each request its own box. Plain ASGI, so it changes no answer."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        token = _looked_up.set({})
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _looked_up.reset(token)
+
+
+app.add_middleware(_LookedUp)
+
+
 def _find_org(conn, slug: str, staff: StaffIdentity | None) -> str | None:
     """The customer of *slug*, or None. ⚠️ One outside the scope of the person and
     one that does not exist are the SAME answer, so nobody can try a name."""
     mode, operator_id = _scoped_staff(staff)
+    looked = _looked_up.get()
+    looked = {} if looked is None else looked
+    looked["customer"] = None
+    if mode == operators.SCOPE_ENFORCE and storable(slug) != slug:
+        return None  # Postgres holds no such name. Else a 500, which leaves no record.
     row = store.organization_in_scope(conn, slug=slug, operator_id=operator_id)
     if row is None:
         return None
-    org_id = str(row["id"])
+    org_id = looked["customer"] = str(row["id"])
     if not row["in_scope"] and _outside_scope(mode, operator_id, org_id):
         return None
     return org_id
@@ -1622,6 +1679,27 @@ def _require_all_customers(conn, staff: StaffIdentity | None, what: str) -> None
         return
     if _outside_scope(mode, operator_id, what):
         raise HTTPException(status_code=403, detail="Forbidden")
+
+
+def _held_by(conn, staff: StaffIdentity | None, what: str) -> str | None:
+    """The person whose customers a LIST keeps to, or None for each customer.
+
+    Give it to each statement of the list (``store.customers_held_sql``). ``report``
+    filters nothing. It logs that the answer would change. *what* is the route.
+    """
+    mode, operator_id = _scoped_staff(staff)
+    if operator_id is None or store.operator_customer_scope(conn, operator_id) == operators.ALL_CUSTOMERS:
+        return None
+    if mode == operators.SCOPE_ENFORCE:
+        return operator_id
+    _outside_scope(mode, operator_id, what)
+    return None
+
+
+def _assigned_note(held_by: str | None) -> dict[str, Any]:
+    """The word of an answer that covers the own customers only. ⚠️ The field is
+    ABSENT for each other person, so no answer of today changes."""
+    return {} if held_by is None else {"scope": "assigned"}
 
 
 def _optional_org_id(conn, slug: str | None, staff: StaffIdentity | None, what: str) -> str | None:
@@ -1720,6 +1798,26 @@ def _tier_lists(
 _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
+def _refused_customer(request: Request) -> tuple[str | None, dict[str, bool]]:
+    """The customer of a refused act for its record, and the mark of a row that no
+    name could change. Only while the flag is ``enforce``, because Activity changes.
+
+    🔴 It reads what :func:`_find_org` found, and never the body. So it costs no wait
+    and no query. The mark says that the refusal came BEFORE a name was read: by the
+    rank, by the scope class, or by a check of the body. Its row is the same for a
+    real name and a free one, so the person may read it (``store.acts_visible_sql``).
+    ⚠️ With no mark and no customer, the person typed a name that nobody has.
+    """
+    looked = _looked_up.get()
+    if operators.customer_scope_mode() != operators.SCOPE_ENFORCE or looked is None:
+        return None, {}
+    if "customer" in looked:
+        return looked["customer"], {}
+    # These take a slug outside the check of the person, so nobody can promise it for them.
+    template = (request.method, operator_breakglass.route_template(request))
+    return None, {} if template in operator_roles.GLOBAL_WITH_A_SLUG else {"no_name_read": True}
+
+
 @app.exception_handler(HTTPException)
 async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
     """Record a REFUSED staff write, then answer exactly as FastAPI would.
@@ -1745,7 +1843,7 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
     a secret.
 
     ⚠️ **But our `detail` string can quote the caller**, for example the member
-    address at `make-owner`. This row names no organization, so no purge
+    address at `make-owner`. This row can name no organization, and then no purge
     reaches it. So `without_addresses` takes each address out before the write.
     A person can also paste a whole API key as the customer (task 7040), so
     `without_keys` takes each key out. The answer to the caller keeps the text.
@@ -1764,19 +1862,21 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
         # staff at all. Either way this is not an operator action.
         if staff is not None:
             try:
+                org_id, mark = _refused_customer(request)
                 with get_engine().begin() as conn:
                     _audit(
                         conn,
-                        None,
+                        org_id,
                         "refused",
                         {
                             "method": request.method,
-                            "path": without_keys(without_addresses(request.url.path)),
+                            "path": without_keys(without_addresses(storable(request.url.path))),
                             "status": exc.status_code,
                             # Our sentence, which can QUOTE the caller's input.
                             # ⚠️ Clean it first and cut it second: half an
                             # address has no address shape, nor half a key.
-                            "why": without_keys(without_addresses(str(exc.detail)))[:500],
+                            "why": without_keys(without_addresses(storable(str(exc.detail))))[:500],
+                            **mark,
                         },
                         actor=staff.audit_actor,
                         target_kind="route",
@@ -1786,6 +1886,22 @@ async def _audit_refusals(request: Request, exc: HTTPException) -> JSONResponse:
                 _log.warning("console.refusal_audit_failed", exc_info=True)
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail},
                         headers=getattr(exc, "headers", None))
+
+
+@app.exception_handler(RequestValidationError)
+async def _refused_body(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """The 422 of the framework, byte for byte. ⚠️ It quotes the text of the caller, and
+    UTF-8 cannot hold half of a surrogate pair. So that 422 was a 500 with no record.
+
+    Only that one is recorded here. A form with a missing field is no refused act.
+    """
+    try:
+        return await request_validation_exception_handler(request, exc)
+    except UnicodeEncodeError:
+        why = "the body holds a sign that no record can keep"  # never the body: it can hold a key
+        await _audit_refusals(request, HTTPException(status_code=422, detail=why))
+        said = json.dumps(jsonable_encoder(exc.errors()), ensure_ascii=False)
+        return JSONResponse(status_code=422, content={"detail": json.loads(storable(said))})
 
 
 #: The ledger `ref` of the starter grant. Fixed, so the unique
@@ -2815,14 +2931,6 @@ def remove_my_passkey(passkey_id: uuid.UUID, staff: Operator) -> dict[str, Any]:
 class PasskeyResetRequest(BaseModel):
     reason: Reason = None
 
-    @field_validator("reason")
-    @classmethod
-    def _can_be_stored(cls, value: str | None) -> str | None:
-        # The database takes no NUL and no lone surrogate.
-        if value and re.search("[\x00\ud800-\udfff]", value):
-            raise ValueError("this is not text")
-        return value
-
 
 def reset_passkeys(
     operator_id: uuid.UUID, req: PasskeyResetRequest, staff: Operator
@@ -3501,7 +3609,8 @@ def deactivate_operator(operator_id: str, staff: Operator) -> dict[str, Any]:
 def list_activity_actions(staff: Operator) -> dict[str, Any]:
     """The distinct `action` values present, so a filter can offer real ones."""
     with get_engine().begin() as conn:
-        return {"actions": store.activity_actions(conn)}
+        held_by = _held_by(conn, staff, "GET /activity/actions")
+        return {"actions": store.activity_actions(conn, held_by=held_by), **_assigned_note(held_by)}
 
 
 @app.get("/activity/last")
@@ -3512,15 +3621,18 @@ def read_last_changes(
 
     ``?target=tier:tier-fast&target=org:<id>``, at most 100. A target with no
     record is absent from the answer. A `viewer` may read it, because each row
-    is in `GET /activity` too. It returns no detail: the log holds that.
+    is in `GET /activity` too. It returns no detail: the log holds that. A person
+    with assigned customers gets the newest change that this person can read there.
     """
     try:
         pairs = operator_activity.parse_targets(target or [])
     except operator_activity.TargetInvalid as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     with get_engine().begin() as conn:
-        rows = store.last_changes(conn, targets=pairs)
-    return {"last": [{**r, "created_at": _iso(r["created_at"])} for r in rows]}
+        held_by = _held_by(conn, staff, "GET /activity/last")
+        rows = store.last_changes(conn, targets=pairs, held_by=held_by)
+    return {"last": [{**r, "created_at": _iso(r["created_at"])} for r in rows],
+            **_assigned_note(held_by)}
 
 
 @app.get("/activity")
@@ -3566,8 +3678,7 @@ def read_activity(
 
     size = operator_activity.clamp_limit(limit)
     with get_engine().begin() as conn:
-        if not org_slug:
-            _require_all_customers(conn, staff, "GET /activity")
+        held_by = None if org_slug else _held_by(conn, staff, "GET /activity")
         # A customer outside the scope reads as an unknown one: an empty page.
         hidden = bool(org_slug) and _find_org(conn, org_slug, staff) is None
         rows = [] if hidden else store.activity_page(
@@ -3578,6 +3689,7 @@ def read_activity(
             actor=actor,
             action=action,
             org_slug=org_slug,
+            held_by=held_by,
             target_kind=target_kind,
             target_id=target_id,
             since=since,
@@ -3585,10 +3697,11 @@ def read_activity(
         )
         # The red line of Team, Activity. It answers for the box, and only the
         # first page draws it. The page of one customer does not, and the count
-        # scans the table, so that read skips it.
+        # scans the table, so that read skips it. A person with assigned customers
+        # gets none: the key acts on each customer.
         uses = (
             store.breakglass_uses(conn, days=operator_activity.BREAKGLASS_USE_DAYS)
-            if mark is None and org_slug is None
+            if mark is None and org_slug is None and held_by is None
             else None
         )
 
@@ -3617,6 +3730,7 @@ def read_activity(
         ],
         "next_cursor": next_cursor,
         "breakglass_uses_7d": uses,
+        **_assigned_note(held_by),
     }
 
 
@@ -3819,8 +3933,12 @@ def catalog_models(staff: Operator) -> dict[str, Any]:
     * ``unserved`` — bound and NOT capable. The Router resolves a model and
       then cannot decide which verb to call. That is a 500 waiting for the
       first request, and it is invisible in either table alone.
+
+    A person with assigned customers gets no margin and no failover. Each is a number
+    over the calls of all customers (OPC-ID-9b).
     """
     with get_engine().begin() as conn:
+        held_by = _held_by(conn, staff, "GET /catalog/models")
         tasks = [
             {"slug": r[0], "label": r[1], "natural_unit": r[2]}
             for r in conn.execute(
@@ -4009,7 +4127,7 @@ def catalog_models(staff: Operator) -> dict[str, Any]:
         # (migration 029, `credit_pricing.md` §4.3). Grouped by TIER, because
         # the question is whether a PRODUCT is priced right and one customer's
         # mix says nothing about that.
-        tier_margins = store.margin_by_tier(conn, days=MARGIN_WINDOW_DAYS)
+        tier_margins = [] if held_by else store.margin_by_tier(conn, days=MARGIN_WINDOW_DAYS)
 
         # The credit's own price (017) — what one credit SELLS for, in
         # rupees, plus the planning rate margins convert dollars with.
@@ -4045,7 +4163,7 @@ def catalog_models(staff: Operator) -> dict[str, Any]:
         # row. A real failover always joins: the rank it served is a rank
         # somebody bound. A tier that binds `vision` itself keeps reporting its
         # own failovers, because that pair does join.
-        failovers = [
+        failovers = [] if held_by else [
             {
                 "day": _iso(r[0]),
                 "tier": r[1],
@@ -4249,6 +4367,7 @@ def catalog_models(staff: Operator) -> dict[str, Any]:
             "rows": feed_rows,
             "available": feed_available,
         },
+        **_assigned_note(held_by),
         # AROH-4c: the key is absent while the setting is off, so Metorite
         # reads the same bytes as before.
         **({"machine_identity_vendors": sorted(signed)} if signed else {}),
@@ -6863,7 +6982,10 @@ def list_provider_credentials(staff: Operator, include_revoked: bool = False) ->
     query does not select `secret_enc`, so there is nothing to leak.
     """
     with get_engine().begin() as conn:
-        rows = store.provider_credential_list(conn, include_revoked=include_revoked)
+        held_by = _held_by(conn, staff, "GET /providers/credentials")
+        rows = store.provider_credential_list(
+            conn, include_revoked=include_revoked, held_by=held_by
+        )
     # AROH-4c (review P1): a vendor that signs with the machine's identity is
     # armed with no row. The key is absent while the setting is off.
     signed = vertex_identity.machine_identity_vendors()
@@ -6883,7 +7005,8 @@ def list_provider_credentials(staff: Operator, include_revoked: bool = False) ->
                 "revoked_at": _iso(r["revoked_at"]),
             }
             for r in rows
-        ]
+        ],
+        **_assigned_note(held_by),
     }
 
 
@@ -9354,7 +9477,9 @@ def billing_summary(org_slug: str, staff: Operator) -> dict[str, Any]:
         # differently.
         "credit_lots": [
             {
-                "id": lot.id,
+                # The place in this list, and not the number of the lot. That
+                # number counts the lots of all customers (task 7018).
+                "id": place,
                 "source": lot.source,
                 "credits": str(lot.credits),
                 "credits_used": str(lot.credits_used),
@@ -9364,7 +9489,7 @@ def billing_summary(org_slug: str, staff: Operator) -> dict[str, Any]:
             }
             # The order they will BURN in, not an arbitrary one. An operator
             # reading this list is reading the next thing to be spent.
-            for lot in lots
+            for place, lot in enumerate(lots, start=1)
         ],
         "members": [{**row, "seats": held.get(row["email"], [])} for row in roster],
         "tiers": tiers,
@@ -9374,7 +9499,7 @@ def billing_summary(org_slug: str, staff: Operator) -> dict[str, Any]:
 
 
 @app.get("/orgs")
-def list_organizations(_: Operator) -> OrgListView:
+def list_organizations(staff: Operator) -> OrgListView:
     """Every organization, with plan/MRR, seats, credits, status and trial
     expiry — the Operator Console's customer list (§4.1a, CP-8).
 
@@ -9400,14 +9525,15 @@ def list_organizations(_: Operator) -> OrgListView:
     OWNER-GATE (§8). This is the route existing, not running.
     """
     with get_engine().begin() as conn:
-        rows = store.cross_org_summary(conn)
+        held_by = _held_by(conn, staff, "GET /orgs")
+        rows = store.cross_org_summary(conn, held_by=held_by)
         # ⚠️ Its own read, not a column on the summary. `cross_org_summary` is
         # the seat-and-money shape several callers share, and widening it for
         # one page's question is how a shared read grows a tail nobody needs.
-        live_keys = store.live_key_count_by_org(conn)
+        live_keys = store.live_key_count_by_org(conn, held_by=held_by)
         gate_on = _spend_gate_enabled()
-        burn = store.recent_burn_by_org(conn, days=NOTICE_BURN_DAYS) if gate_on else {}
-        held = store.open_holds_by_org(conn) if gate_on else {}
+        burn = store.recent_burn_by_org(conn, days=NOTICE_BURN_DAYS, held_by=held_by) if gate_on else {}
+        held = store.open_holds_by_org(conn, held_by=held_by) if gate_on else {}
 
     organizations: list[OrgSummaryView] = []
     for r in rows:
@@ -9455,7 +9581,8 @@ def list_organizations(_: Operator) -> OrgListView:
             )
         )
 
-    return OrgListView(organizations=organizations, clean_start=_clean_start_on())
+    return OrgListView(
+        organizations=organizations, clean_start=_clean_start_on(), **_assigned_note(held_by))
 
 
 _TERM_ROW = text(
@@ -12354,7 +12481,7 @@ def credit_ledger(org_slug: str, staff: Operator, limit: int = 50) -> dict[str, 
 def credits_check(_: Operator) -> dict[str, Any]:
     """Each customer whose credit numbers do not agree (task 7139). Read-only.
 
-    Cross-tenant by design, as ``GET /orgs`` is, so it takes staff only.
+    It reads all customers, so it takes staff with all customers only.
     """
     with get_engine().begin() as conn:
         return check_credits(conn)
@@ -16930,6 +17057,7 @@ class OrgUsageView(BaseModel):
     #: in rupees (D94). NULL until the owner saves one on /pricing.
     inrPerCredit: str | None = None
     usdToInr: str | None = None
+    scope: AssignedNote = None
 
 
 class UsageDayRow(BaseModel):
@@ -16942,6 +17070,7 @@ class UsageSeriesView(BaseModel):
     windowDays: int
     days: list[UsageDayRow]
     spikes: list[str]
+    scope: AssignedNote = None
 
 
 def _usage_window(
@@ -16983,7 +17112,7 @@ def _usage_window(
 
 @app.get("/admin/usage/orgs")
 def admin_usage_by_org(
-    _: Operator,
+    staff: Operator,
     days: int = store.SPEND_WINDOW_DAYS,
     start: Annotated[date | None, Query(alias="from")] = None,
     end: Annotated[date | None, Query(alias="to")] = None,
@@ -17001,9 +17130,10 @@ def admin_usage_by_org(
     """
     days, lo, hi = _usage_window(days, start, end)
     with get_engine().begin() as conn:
-        page = store.usage_by_org(conn, days=days, start=lo, end=hi, older=older)
+        held_by = _held_by(conn, staff, "GET /admin/usage/orgs")
+        page = store.usage_by_org(conn, days=days, start=lo, end=hi, held_by=held_by, older=older)
         rows = page["rows"]
-        balances = store.credit_balance_by_org(conn, settled=_to_last_credit())
+        balances = store.credit_balance_by_org(conn, settled=_to_last_credit(), held_by=held_by)
         # The burn window is its own read rather than a slice of the first —
         # a 30-day total cannot answer "what is the recent rate".
         # ⚠️ Uncapped on purpose: this dict is a FACT the page's rows are
@@ -17016,14 +17146,16 @@ def admin_usage_by_org(
                 conn,
                 days=analytics.BURN_WINDOW_DAYS,
                 limit=max(page["total"], 1),
+                held_by=held_by,
             )["rows"]
         }
-        last_seen = store.last_seen_by_org(conn)
+        last_seen = store.last_seen_by_org(conn, held_by=held_by)
         # 🔴 UNCAPPED, for the reason `last_seen_by_org` is. A leak bills zero
         # by definition, so the leaking organization sorts last and falls off
         # the page — the worse the leak, the more certainly it hides.
-        unbilled = store.unbilled_fleet_total(conn, days=days, start=lo, end=hi, older=older)
-        draws = store.draws_by_org(conn, days=days, start=lo, end=hi, older=older)
+        unbilled = store.unbilled_fleet_total(
+            conn, days=days, start=lo, end=hi, held_by=held_by, older=older)
+        draws = store.draws_by_org(conn, days=days, start=lo, end=hi, held_by=held_by, older=older)
         # The same row `/catalog/tiers` and the breakdown read.
         price = conn.execute(
             text(
@@ -17041,6 +17173,7 @@ def admin_usage_by_org(
         slug for slug, bal in balances.items() if analytics.is_silent(bal, last_seen.get(slug), now)
     )
     return OrgUsageView(
+        **_assigned_note(held_by),
         windowDays=days,
         rangeFrom=None if start is None else start.isoformat(),
         rangeTo=None if hi is None else (hi - timedelta(days=1)).date().isoformat(),
@@ -17116,10 +17249,17 @@ def admin_usage_daily(
     """
     days, lo, hi = _usage_window(days, start, end)
     with get_engine().begin() as conn:
-        org_id = _optional_org_id(conn, org_slug, staff, "GET /admin/usage/daily")
-        series = store.usage_daily(conn, days=days, org_id=org_id, start=lo, end=hi, older=older)
+        org_id = held_by = None
+        if org_slug:
+            org_id = _org_id(conn, org_slug, staff)
+        else:
+            held_by = _held_by(conn, staff, "GET /admin/usage/daily")
+        series = store.usage_daily(
+            conn, days=days, org_id=org_id, start=lo, end=hi, held_by=held_by, older=older
+        )
 
     return UsageSeriesView(
+        **_assigned_note(held_by),
         windowDays=days,
         days=[
             UsageDayRow(day=r["day"], calls=r["calls"], credits=str(r["credits"])) for r in series

@@ -286,6 +286,7 @@ class TestTheRoute:
         PR #779).
         """
         from customer_console import main, store
+        from customer_console.auth import StaffIdentity
         from sqlalchemy import text
 
         with db.begin() as c:
@@ -305,7 +306,7 @@ class TestTheRoute:
                 {"o": org["id"], "r": f"draw-route-{org['slug']}"},
             )
 
-        view = main.admin_usage_by_org(None, days=30)
+        view = main.admin_usage_by_org(StaffIdentity(actor="operator"), days=30)
         mine = [r for r in view.rows if r.slug == org["slug"]]
         assert len(mine) == 1
         assert Decimal(mine[0].paidCredits) == Decimal("2")
