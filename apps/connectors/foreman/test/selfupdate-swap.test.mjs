@@ -1151,11 +1151,16 @@ world('U23 one wrong "not the service" at the start of a trial does not end the 
 
 world('U21 an old watcher whose start time does not read is gone when the PC started after the trial', async (w) => {
   const by = `${process.pid}\n\n`; // it lives, and nobody knows since when
-  w.trial({ by, at: Date.now() - os.uptime() * 1000 - 3600000 }); w.swapped();
-  assert.equal(await w.guard(3000).ended, 0);
-  assert.deepEqual([w.state().trial.outcome, w.state().trial.why, versionIn(w.at.app)], ['back', 'no_proof', '0.1.0']);
-  fs.rmSync(w.at.old, { recursive: true, force: true }); fs.renameSync(w.at.app, w.at.old); fs.renameSync(path.join(w.base, 'app.bad'), w.at.app);
-  w.save({ refused: [], swaps: null }); w.trial({ by });
+  w.swapped();
+  // Before the start of the PC. Then 31 minutes, because Fast Startup of Windows does not reset the uptime. Last, a clock that went back.
+  for (const at of [Date.now() - os.uptime() * 1000 - 3600000, Date.now() - 31 * 60000, Date.now() + 31 * 60000]) {
+    w.trial({ by, at });
+    assert.equal(await w.guard(3000).ended, 0);
+    assert.deepEqual([w.state().trial.outcome, w.state().trial.why, versionIn(w.at.app)], ['back', 'no_proof', '0.1.0'], String(at));
+    fs.rmSync(w.at.old, { recursive: true, force: true }); fs.renameSync(w.at.app, w.at.old); fs.renameSync(path.join(w.base, 'app.bad'), w.at.app);
+    w.save({ refused: [], swaps: null });
+  }
+  w.trial({ by });
   assert.equal(await w.guard(3000).ended, 0);
   assert.deepEqual([w.state().phase, w.state().trial.outcome, versionIn(w.at.app)], ['trial', null, '0.2.0'], 'a trial of this start waits for its watcher');
 });

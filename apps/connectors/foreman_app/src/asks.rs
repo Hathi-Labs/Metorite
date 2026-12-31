@@ -13,7 +13,7 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 
 use crate::engine::{once, Place};
 use crate::gate::Ask;
-use crate::{App, NAME, WINDOW};
+use crate::{renew, App, NAME, WINDOW};
 
 const LIMIT: Duration = Duration::from_secs(180);
 const REST: Duration = Duration::from_secs(3); // The page holds its button for the same time.
@@ -70,10 +70,14 @@ pub fn asked(app: &AppHandle, what: Ask) {
         if !s.asks.begin() {
             return;
         }
+        // The person can close the window while the engine works. A new version waits for this end then.
+        let end_ask = |said_no| {
+            s.asks.end(said_no);
+            renew(&app);
+        };
         std::thread::sleep(s.asks.wait());
         if !in_front(&w) {
-            s.asks.end(false);
-            return;
+            return end_ask(false);
         }
         let end = match what {
             Ask::Folder => folder(&w, &place),
@@ -85,7 +89,7 @@ pub fn asked(app: &AppHandle, what: Ask) {
         if let End::Failed(why) = &end {
             dialog(&w, MessageLevel::Error, NAME, why, MessageButtons::Ok);
         }
-        s.asks.end(matches!(end, End::No));
+        end_ask(matches!(end, End::No));
     });
 }
 

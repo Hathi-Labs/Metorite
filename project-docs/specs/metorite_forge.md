@@ -2774,7 +2774,7 @@ Two limits that we accept:
 - **U22, the guard.** Before the swap, the old program copies a small guard to `update/` and starts it. The guard uses only modules of Node and loads nothing later. The old watcher swaps only after it reads the process id, the start time and the trial number that the guard wrote.
   - It has five arguments: the base folder, the Foreman home, the service file, the limit of time and the launcher. None has a default. Only Windows gives a launcher. Its current folder is the home folder of the person.
   - The time of the trial starts after the second rename. Each step of the clock adds at most 2 seconds, so a PC that sleeps does not use up the time.
-  - When `app` is missing, the guard puts `app.old` back. That is so also when the service file is gone. When `app` is there and the service file is gone, the guard changes no folder and ends. It does the same when the old watcher ended before the first rename. It moves no folder while the process of the old watcher lives. When the start time of that process does not read, a trial from before the last start of the PC has no old watcher.
+  - When `app` is missing, the guard puts `app.old` back. That is so also when the service file is gone. When `app` is there and the service file is gone, the guard changes no folder and ends. It does the same when the old watcher ended before the first rename. It moves no folder while the process of the old watcher lives. When the start time of that process does not read, a trial from before the last start of the PC has no old watcher. A trial of more than 30 minutes has none then either, because a shutdown with Fast Startup does not reset the uptime of Windows.
   - The guard also ends when a person deletes the folder `update` or the whole base folder. It makes no folder again.
   - The last act of the guard is to save the end of the trial. Then it removes its own file `update/guard` and ends, and the watcher may write again.
 - **U23, the proof.** The new watcher writes `update/proof.json` as its first act, with its version, process id, start time and trial number. It writes the result of each sync there, before it handles an order of that answer. The guard ignores a proof with another number or another version.
@@ -2826,7 +2826,7 @@ Two limits that we accept:
   - The button never installs a version in the refused list, and never one below the replay limit. The window then says why. For a refused version, there is no button, also after its return.
   - With an empty key list, there is no line, no button and no request. With `autoUpdate` off, there is no button, and the line says how to turn it on. In a trial, in a return and while a press waits, there is no button.
 - **U26, the app.** The Windows app runs its old program until it starts again. In an installed Foreman with no open trial, each tray line names the version of the engine. With an empty key list, no line names it.
-  - When that is not the version of the app, the app starts itself again. It waits until its window is closed and no dialog is open. The end of the last dialog asks again. It shows no window then.
+  - When that is not the version of the app, the app starts itself again. It waits until its window is closed and no dialog is open. The end of the last dialog and the end of an ask look again. It shows no window then.
   - It does this one time for each version, so a release with a wrong app starts no loop. It does nothing when `foreman-app.exe` is not in the folder.
   - The engine ends with the app, and that pauses nothing.
 

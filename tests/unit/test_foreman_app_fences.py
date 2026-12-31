@@ -79,6 +79,12 @@ def test_the_app_starts_itself_again_only_with_no_window_and_no_dialog() -> None
     end = main[main.index("TALKS.fetch_sub(1") : main.index("fn trouble(")]
     assert "== 1 {" in end and "HANDLE.get()" in end and "renew(app);" in end
     assert "HANDLE.set(app.handle().clone())" in main
+    # The end of an ask does the same. One swap of `ending` lets one caller through, so two ends make one start.
+    asks = (APP / "src" / "asks.rs").read_text(encoding="utf-8")
+    asked = asks[asks.index("pub fn asked(") : asks.index("fn in_front(")]
+    assert asked.count("s.asks.end(") == 1 and asked.count("end_ask(") == 2
+    assert asked.index("s.asks.end(") < asked.index("renew(&app);") < asked.index("s.asks.wait()")
+    assert "s.ending.swap(true" in body
     leave = main[main.index('"Quit anyway"') : main.index("fn heard(")]
     assert ".ending.store(true" in leave.split("app.exit(0)")[0]
 

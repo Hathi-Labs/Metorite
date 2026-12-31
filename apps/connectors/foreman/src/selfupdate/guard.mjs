@@ -315,8 +315,9 @@ async function watch(base, home, service, limitMs, launcher, id) {
     clock += Math.min(2000, performance.now() - last) / 1000 / second;
     last = performance.now();
     if (!oldGone) {
-      const by = match(trial.by);
-      oldGone = rebooted(trial.boot) || by === 'different' || (by === 'unknown' && beforeBoot(Date.now() - trial.at)); // only Linux has a mark
+      const [by, age] = [match(trial.by), Date.now() - trial.at];
+      // Only Linux has a mark. A shutdown with Fast Startup of Windows does not reset the time since the start, so the age counts too.
+      oldGone = rebooted(trial.boot) || by === 'different' || (by === 'unknown' && (beforeBoot(age) || Math.abs(age) > OLD_MS));
       if (!oldGone && clock >= PARTS.noResult) return; // the old watcher still works, and it closes its trial
       if (oldGone) clock = 0;
     } else if (!there(app)) return back({ why: 'cut', refuse: false, count: false });
