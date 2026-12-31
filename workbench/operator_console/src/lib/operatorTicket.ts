@@ -90,6 +90,7 @@ export async function askTicket(ask: TicketAsk, d: Deps): Promise<Asked> {
   if (status === 422) {
     return refused(422, `The Console did not accept the name, the reason or the person. ${NOTHING}`);
   }
+  if (status === 503) return refused(503, `The Console is busy. ${NOTHING} Try again.`);
   return refused(502, `The Console did not record who asks for this act. ${NOTHING}`);
 }
 

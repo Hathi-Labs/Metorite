@@ -102,8 +102,8 @@ describe("the My Day refresh flag (task 7137)", () => {
     // The sidebar tone is not here: the rail keeps the Metorite look.
     expect(names(block)).toEqual(names(base).filter((n) => n !== "--rf-sidebar"));
     expect(block).not.toMatch(/#[0-9a-f]{3,8}\b|\brgb|\bhsl/i);
-    // The four lines of task 7095 take the values of the shared block.
-    for (const n of ["--rf-card-line", "--rf-divider", "--rf-band", "--rf-field-line"]) {
+    // The six lines of task 7095 take the values of the shared block.
+    for (const n of ["--rf-card-line", "--rf-divider", "--rf-band", "--rf-track", "--rf-mail-line", "--rf-field-line"]) {
       const value = (b: string) => b.match(new RegExp(`${n}: ([^;]+);`))?.[1];
       expect(value(block), n).toBe(value(base));
     }
