@@ -9124,7 +9124,8 @@ SEAT_TAKE_STATUSES: tuple[str, ...] = ("created", "in_progress", "awaiting")
 
 #: FORGE-5. The run moves from the stamp of its seat to the caller's own
 #: connection, stamp and MCP session, in one guarded UPDATE. The guard is the
-#: seat stamp: the seat connection and no session key. So two sessions that
+#: connection and the session key that the caller read under the lock: the
+#: seat stamp, or a session whose lease ended (task 7404). So two sessions that
 #: race give the run to ONE of them, and the other then gets ``task_held``
 #: from the gate. The live arm of :data:`OWN_CONNECTION_LIVE_SQL` writes no
 #: row for a connection that a revoke ended (task 4996).
@@ -9134,14 +9135,30 @@ _TAKE_SEAT_RUN_SQL = (
     " status = CAST(:to AS text),"
     " started_at = COALESCE(pm_agent_runs.started_at, CAST(:ts AS timestamptz)),"
     " last_activity_at = CAST(:ts AS timestamptz),"
-    " last_agent_activity_at = CAST(:ts AS timestamptz)"
+    " last_agent_activity_at = CAST(:agent_ts AS timestamptz),"
+    " waiting_on = NULL, waiting_until = NULL,"
+    " waiting_ref_kind = NULL, waiting_ref_target = NULL"
     f"{OWN_CONNECTION_LIVE_SQL}"
     "  AND pm_agent_runs.id = CAST(:rid AS uuid) AND pm_agent_runs.task_id IS NOT NULL"
     "  AND pm_agent_runs.member_email = :me AND pm_agent_runs.status = :was"
-    "  AND pm_agent_runs.connection_id = CAST(:seat AS uuid)"
-    "  AND pm_agent_runs.session_key IS NULL"
+    "  AND pm_agent_runs.connection_id IS NOT DISTINCT FROM CAST(:from_cid AS uuid)"
+    "  AND pm_agent_runs.session_key IS NOT DISTINCT FROM CAST(:from_sk AS text)"
     " RETURNING pm_agent_runs.id"
 )
+
+
+async def _lease_over(db: Any, run: Any, connection: str | None,
+                      session: str | None) -> bool:
+    """Task 7404. True when the LOCKED open *run* is on the caller's own
+    *connection*, in another session, and keeps its task no longer. The last
+    part is the rule of a takeover (:func:`_free`), on the same read. The
+    caller's own run is False: the gate finds it. A run on another connection
+    is False: that is another sign-in, and the gate takes the task over."""
+    if str(run.connection_id or "") != connection or run.session_key in (None, session):
+        return False
+    holder = (await db.execute(text(_HOLDER_SQL), {
+        "tid": str(run.task_id), "open": list(AGENT_RUN_OPEN_STATUSES)})).fetchone()
+    return holder is not None and str(holder.id) == str(run.id) and _free(holder)
 
 
 async def take_seat_run(db: Any, user: UserContext, run: Any, *, seat: str) -> bool:
@@ -9156,21 +9173,39 @@ async def take_seat_run(db: Any, user: UserContext, run: Any, *, seat: str) -> b
     never from a body. ``created`` moves to ``in_progress`` by the status
     machine (``agent_activity``). Any other run is left as it is, and the
     gate of the claim decides: the caller's own run, or ``task_held``. A dead
-    own connection is the 401 of branch 0 (task 4996)."""
-    connection = _agent_connection(user)
+    own connection is the 401 of branch 0 (task 4996).
+
+    Task 7404. A run of another session of the SAME connection whose lease
+    ended is taken too (:func:`_lease_over`). Its agent comes back after a
+    sleep with a new session key, and the order proves it. Without this, the
+    gate abandoned the run and opened a new one, and the next sync stopped
+    the agent, because the order names the old run. The run then reads
+    ``answered`` as before when a member answered during the sleep:
+    ``last_agent_activity_at`` does not move. A wait of the old session ends."""
+    connection, session = _agent_connection(user), _agent_session(user)
     await _refuse_dead_connection(db, connection)
-    if (run.status not in SEAT_TAKE_STATUSES or run.session_key is not None
-            or str(run.connection_id or "") != seat):
+    if run.status not in SEAT_TAKE_STATUSES:
+        return False
+    stamped = run.session_key is None and str(run.connection_id or "") == seat
+    if not stamped and not await _lease_over(db, run, connection, session):
         return False
     ts = await _clock(db)
+    # With no act of an agent yet, no question exists, so no answer waits.
+    unread = (not stamped and run.last_agent_activity_at is not None
+              and run.last_activity_at > run.last_agent_activity_at)
     moved = (await db.execute(text(_TAKE_SEAT_RUN_SQL), {
-        "cid": connection, "via": _agent_via(user), "sk": _agent_session(user),
+        "cid": connection, "via": _agent_via(user), "sk": session,
         "to": transition(run.status, "agent_activity"), "was": run.status, "ts": ts,
-        "own": connection, "rid": str(run.id), "me": _member(user), "seat": seat,
+        "agent_ts": run.last_agent_activity_at if unread else ts,
+        "own": connection, "rid": str(run.id), "me": _member(user),
+        "from_cid": str(run.connection_id) if run.connection_id else None,
+        "from_sk": run.session_key,
     })).fetchone()
     if moved is None:
         await _refuse_dead_connection(db, connection)
         return False
+    if not stamped:
+        _log.info("projects.agent_run.session_resumed", run=str(run.id))
     return True
 
 

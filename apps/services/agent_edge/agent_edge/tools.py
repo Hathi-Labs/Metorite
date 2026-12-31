@@ -11794,7 +11794,8 @@ CLAIM_TEXTS: Mapping[str, str] = {
     # its agent at the next sync of the machine.
     "start_order_stopped": (
         "This start was ended, or another agent took it over. Stop the work on"
-        " this task. Do not claim it again."),
+        " this task. Do not claim it again. If your own run still reads stopping,"
+        " call finish_agent_run on it."),
     # FORGE-12 (metorite_forge.md §9 rule B4): the 403 of the claim of a fix.
     "fix_needs_pinned_connection": (
         "This task has a fix order. Only a machine connection that reaches this one"
