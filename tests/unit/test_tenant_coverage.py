@@ -565,6 +565,21 @@ def test_the_start_order_table_is_tenant_scoped() -> None:
     assert "ALTER TABLE pm_agent_run_starts FORCE  ROW LEVEL SECURITY" in policies
 
 
+def test_the_work_log_table_is_tenant_scoped() -> None:
+    """SRV-5a (task 7391, ``metorite_forge.md`` §23.5 E, migration 911).
+    ``pm_agent_run_log`` holds what the agents of one organization said. It must
+    never be exempt, and the committed policy phase must carry it (R5).
+    Mutation: remove the table from ``generated/04``, and this fails."""
+    gen = _generator()
+    assert "pm_agent_run_log" in gen.discover_tables()
+    assert "pm_agent_run_log" not in gen.EXEMPT
+    assert "pm_agent_run_log" not in gen.HOMONYM_BLOCKED
+    policies = (_REPO / "infra" / "postgres" / "generated" / "04_policies.sql").read_text(
+        encoding="utf-8",
+    )
+    assert "ALTER TABLE pm_agent_run_log FORCE  ROW LEVEL SECURITY" in policies
+
+
 def test_the_run_seen_table_is_tenant_scoped() -> None:
     """FORGE-W8 (task 6065, ``metorite_forge.md`` §11.6a, migration 763).
     ``pm_agent_run_seen`` holds the marks of the members of one organization

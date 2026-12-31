@@ -2077,6 +2077,13 @@ CREATE POLICY pm_plan_applies_tenant_isolation ON pm_plan_applies
     USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
+ALTER TABLE pm_agent_run_log ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pm_agent_run_log FORCE  ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS pm_agent_run_log_tenant_isolation ON pm_agent_run_log;
+CREATE POLICY pm_agent_run_log_tenant_isolation ON pm_agent_run_log
+    USING      (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (organization_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+
 ALTER TABLE crm_lead_pipeline_stages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE crm_lead_pipeline_stages FORCE  ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS crm_lead_pipeline_stages_tenant_isolation ON crm_lead_pipeline_stages;
