@@ -422,7 +422,8 @@ class TestTheClaimWithAStartOrder:
         ("released", "ended", "signed_out", "start_order_stopped"),
         ("released", "ended", None, "start_order_stopped"),
         ("abandoned", "ended", "done", "start_order_stopped"),
-        ("released", "stopping", None, "start_order_stopped")])
+        ("released", "stopping", None, "start_order_stopped"),
+        ("released", "stopping", "done", "start_order_stopped")])
     async def test_an_ended_order_of_a_closed_run(
             self, f, status, state, result, code) -> None:
         """Task 7348, K10. The agent gave the task back and its job is ``done``,
