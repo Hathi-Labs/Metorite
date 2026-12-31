@@ -293,6 +293,18 @@ export function notApproved(result: string | undefined): boolean {
   return !!decision && decision !== "approved";
 }
 
+/**
+ * True when a read gave the rules of the app and no record (`rules_first` of
+ * `studio_record_list`, task 6984). The key stands before the text of the rules, so a cut
+ * result holds it too, and only our own keys and sentence come before it.
+ */
+export function rulesFirst(result: string | undefined): boolean {
+  const obj = resultObject(result);
+  if (obj) return obj.ok === false && obj.rules_first === true;
+  const head = (result ?? "").split(/["']app_rules["']/, 1)[0];
+  return resultOk(head) === false && /["']rules_first["']\s*:\s*true\b/i.test(head);
+}
+
 /** Did the call fail? A wire error, a refusal text or an `ok: false` all say so. */
 export function callFailed(result: string | undefined, status: StepStatus): boolean {
   return status === "failed" || resultOk(result) === false;

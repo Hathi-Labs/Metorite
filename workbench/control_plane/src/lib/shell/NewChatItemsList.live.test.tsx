@@ -94,19 +94,42 @@ it("only an empty chat of the one assistant asks the profile", async () => {
   expect(asked.mock.calls.map((c) => c[0])).toEqual([PROFILE_URL]);
 });
 
-it("the dock reads the feed again each time it comes back, and not on the first draw", () => {
+/** `useReadOnShow` alone, with a spy as the feed read. */
+function readProbe() {
   const refresh = vi.fn();
-  const Probe = (p: { visible: boolean; wanted: boolean }) => (useReadOnShow(p.visible, p.wanted, refresh), null);
-  const show = (visible: boolean, wanted = true) => act(() => root.render(createElement(Probe, { visible, wanted })));
-  show(true);
-  show(false);
+  const Probe = (p: { over: string | null; wanted: boolean }) => (useReadOnShow(p.over, p.wanted, refresh), null);
+  const show = (over: string | null, wanted = true) => act(() => root.render(createElement(Probe, { over, wanted })));
+  return { refresh, show };
+}
+
+it("the dock reads the feed again each time it comes back, and not on the first draw", () => {
+  const { refresh, show } = readProbe();
+  show("/");
+  show(null);
   expect(refresh).not.toHaveBeenCalled();
-  show(true);
+  show("/");
   expect(refresh).toHaveBeenCalledTimes(1);
-  show(false, false);
-  show(true, false);
+  show(null, false);
+  show("/", false);
   expect(refresh).toHaveBeenCalledTimes(1);
-  show(false);
-  show(true);
+  show(null);
+  show("/");
+  expect(refresh).toHaveBeenCalledTimes(2);
+});
+
+it("a new page under an open dock reads the feed again, once for each page", () => {
+  const { refresh, show } = readProbe();
+  show("/");
+  show("/projects");
+  expect(refresh).toHaveBeenCalledTimes(1);
+  // Another draw on the same page asks nothing.
+  show("/projects");
+  expect(refresh).toHaveBeenCalledTimes(1);
+  // A page that changed under the strip costs one read, when the strip opens.
+  show(null);
+  show("/crm");
+  expect(refresh).toHaveBeenCalledTimes(2);
+  // A chat that is not empty asks nothing.
+  show("/email", false);
   expect(refresh).toHaveBeenCalledTimes(2);
 });

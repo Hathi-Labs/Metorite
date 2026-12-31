@@ -2105,6 +2105,18 @@ privacy notice names the processor first.
 The key of the router, `MAPS_ORS_API_KEY`, is not a per-org list. It goes to the
 box through the secrets drop (`app-env`), and a change needs a restart.
 
+`MCP_CALL_PACE_ORGS` sets the pace of the chat's calls to each MCP server
+(`chat_connected_systems.md` §3.5, task 7193). For each listed org, at most 4
+calls of a run go to one server at the same time. A server that answered 429
+gets one call at a time. A read that gets a 429 waits and goes again, inside a
+cap, and a write goes out one time. A 429 of a call then ends no other call of
+the turn.
+
+`*` lists every org, and the default is empty. Empty keeps the path of main.
+Its one reader is `orchestrator._mcp_busy.pace_org_allowed`, which
+`attach_mcp_tools` asks on each turn, on the run's org. A reload applies a
+change. The flip stays OWNER-GATE (`enforcement-flip`).
+
 `MCP_CONNECT_RETRY_ORGS` changes how the chat connects its MCP servers
 (`chat_connected_systems.md` §3.6, CSY-11). For each listed org, the servers
 of a turn connect at the same time, 8 at a time in name order. The whole step
@@ -2299,6 +2311,21 @@ org of the session. A reload applies a change. Only the owner flips it, by
 gate `enforcement-flip`. Before the flip for a customer org, the org gives each
 member the notice, and a person measures the read on production
 (`launch_surface.md` §12.8, item (o), and §12.9, Q-USAGE-2).
+
+`MY_DAY_CHAT_ORGS` turns on the chat source of My Day
+(`chat_run_continuity.md` §8, WAIT-1a). For each listed org, a chat whose
+question waits on a member shows as a card in the feed of that member. It also
+needs `CHAT_DURABLE_ASKS`, and `MY_DAY_PROVIDERS` must list `chat`.
+
+⚠️ The flag also opens Reach for these cards. `gateway/reach/loop.py` reads the
+same feed, and `agent_asks` has the class `interrupt`. So a member with Reach on
+(`REACH_ENABLED`, `REACH_ORGS` and `REACH_MEMBERS`) can get a WhatsApp message
+for a chat question.
+
+`*` lists every org, and the default is empty. Its one reader is
+`acb_common.chat_continue_flag.my_day_chat_allowed`, and it fails closed. Each
+read of the feed asks it, and the read cache keys on it. So a reload applies at
+once. A flip stays OWNER-GATE (`enforcement-flip`).
 
 `MY_DAY_LEARN_ORGS` lets the My Day feed of each listed org learn from the
 member (`proactive_loop.md` §7.2, LOOP-4a). The feed reads the kind mutes of
