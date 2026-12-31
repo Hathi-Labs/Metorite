@@ -219,6 +219,14 @@ describe.each([
       const plugins = editor.extensionManager.plugins;
       expect(plugins.map((p) => p.spec.key)).toContain(pasteGuardKey);
       // It goes last, so the paste and drop handlers of a table, a link or an upload run first.
+      // The app editors repair a span of any table. A Studio screen keeps its own nodes (`tiptapGuard.test.ts`).
+      const cell = editor.schema.nodes.tableCell;
+      if (cell) {
+        const guard = plugins.find((p) => p.spec.key === pasteGuardKey)!;
+        const slice = new Slice(Fragment.from(cell.create({ colspan: "100%" })), 0, 0);
+        const out = guard.props.transformPasted!.call(guard, slice, null as never, false);
+        expect(out.content.firstChild!.attrs.colspan).toBe(100);
+      }
       const handlers = plugins.filter((p) => p.props.handlePaste || p.props.handleDrop);
       expect(handlers.at(-1)?.spec.key).toBe(pasteGuardKey);
     } finally {

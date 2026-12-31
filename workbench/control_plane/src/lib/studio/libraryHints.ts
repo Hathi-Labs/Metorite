@@ -46,5 +46,5 @@ export const LIBRARY_HINT: Readonly<Record<string, string>> = Object.freeze({
   signature_pad: 'Signature. import SignaturePad from "signature_pad". First set canvas.width to canvas.offsetWidth.',
   zustand: 'Shared state. import { create } from "zustand".',
   "@tiptap/react": "useEditor, EditorContent. Save JSON.stringify(editor.getJSON()) in a longText field: 20,000 characters, about 6,000 of text. Never set HTML.",
-  "@tiptap/starter-kit": 'import StarterKit from "@tiptap/starter-kit". No tables or images. Only an in-app link opens: set link openOnClick false.',
+  "@tiptap/starter-kit": 'import StarterKit from "@tiptap/starter-kit". No tables or images. A link to another site never opens: set link openOnClick false.',
 });

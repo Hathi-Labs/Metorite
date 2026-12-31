@@ -273,7 +273,7 @@
       "needs": [
         "@tiptap/react"
       ],
-      "use": "import StarterKit from \"@tiptap/starter-kit\". No tables or images. Only an in-app link opens: set link openOnClick false."
+      "use": "import StarterKit from \"@tiptap/starter-kit\". No tables or images. A link to another site never opens: set link openOnClick false."
     }
   ],
   "dark_vendors": [

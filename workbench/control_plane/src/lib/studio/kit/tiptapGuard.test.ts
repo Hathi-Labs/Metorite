@@ -46,7 +46,7 @@ const make = (content?: JSONContent) => new Editor({ element: null, extensions: 
 const doc = (...content: JSONContent[]): JSONContent => ({ type: "doc", content });
 const words = (text: string) => doc({ type: "paragraph", content: [{ type: "text", text }] });
 const BAD = doc({ type: "orderedList", attrs: { start: "javascript:1" }, content: [{ type: "listItem", content: [{ type: "paragraph" }] }] });
-const reads = (e: Editor) => [() => e.getJSON(), () => e.getHTML(), () => e.getText()];
+const reads = (e: Editor) => [() => e.getJSON(), () => e.getHTML(), () => e.getText(), () => e.isEmpty];
 
 describe("the node of an app", () => {
   it.each([
@@ -114,6 +114,26 @@ describe("content that does not load", () => {
     editor.commands.setContent(words("good"));
     expect(editor.getText()).toBe("good");
     expect(editor.getJSON()).toMatchObject(words("good"));
+  });
+
+  it.each([
+    ["an unknown leaf", { type: "image" }],
+    ["an empty known node", { type: "blockquote" }],
+    ["a refused value", { type: "orderedList", attrs: { start: "javascript:1" } }],
+  ])("keeps the text and stays open after insertContent of %s", (_name, part) => {
+    const editor = make(words("kept"));
+    // Tiptap itself throws for some of these.
+    try { editor.commands.insertContent(part); } catch { /* the text stays */ }
+    expect(JSON.stringify(editor.getJSON())).toContain("kept");
+  });
+
+  it("refuses each read after an array content that does not load", () => {
+    const start = make([{ type: "table" }] as unknown as JSONContent);
+    const later = make(words("kept"));
+    later.commands.setContent([{ type: "table" }]);
+    for (const editor of [start, later]) for (const read of reads(editor)) expect(read).toThrow(LOCKED_TEXT);
+    later.commands.setContent(words("good").content!);
+    expect(later.getText()).toBe("good");
   });
 
   it.each([["an empty document", doc()], ["a bare doc", { type: "doc" }], ["no blocks", [] as unknown as JSONContent], ["nothing", undefined]])(
