@@ -221,6 +221,21 @@ def _classes(logs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [e for e in logs if e["event"] == "mcp.op_class"]
 
 
+async def test_the_gate_tells_the_pace_which_operation_reads(cache) -> None:
+    """Task 7321: only an operation of the class read goes again after a 429.
+    Mutation: drop the test of the class, and the write is noted too."""
+    from orchestrator import _mcp_busy
+
+    for answer, op, noted in ((_json(method="GET", writes=False), "listInvoices", True),
+                              (_json(method="POST", writes=True), "createInvoice", False)):
+        call, owner = _owner(_Describe(answer))
+        pace = _mcp_busy.Pace("app", "", lambda _n: False)
+        owner.__dict__[_maf_mcp._PACE_KEY] = pace
+        ran, _cards, _logs = await _run(call, owner, {"operation_id": op})
+        assert ran.count == 1
+        assert pace._only_reads("call_operation", {"operation_id": op}) is noted
+
+
 # ── (a) and (h): a read runs with no card ───────────────────────────────────
 
 

@@ -351,6 +351,14 @@ def parse_uses(uses: object) -> UsesRef | None:
     return UsesRef(source="manifest", app=m.group("app"), op=m.group("appop"))
 
 
+def skill_rules(manifest: object) -> str:
+    """The rules that the author wrote for the chat, ``skill.instructions``, or "" with none
+    (BRAIN-1, tasks 6645 and 6984). It is text of a member. It never raises."""
+    skill = manifest.get("skill") if isinstance(manifest, Mapping) else None
+    raw = skill.get("instructions") if isinstance(skill, Mapping) else None
+    return raw.strip() if isinstance(raw, str) else ""
+
+
 def skill_reads(manifest: object) -> frozenset[str] | None:
     """The objects that the skill of *manifest* reads, or None when it reads none.
     None says nothing, so a caller then stops nothing (BRAIN-1, task 6645).

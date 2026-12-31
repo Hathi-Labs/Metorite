@@ -461,7 +461,8 @@ export function AgentRow({
         </dl>
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2 self-start">
-        {onChanged ? (
+        {/* The gateway refuses the id of a box, so a machine gets no such button. */}
+        {onChanged && !box ? (
           <Button
             variant="secondary"
             size="sm"
@@ -512,7 +513,7 @@ export function AgentRow({
         </Button>
       </div>
       </div>
-      {changing && onChanged ? (
+      {changing && onChanged && !box ? (
         <AgentAccessPanel
           row={row}
           onCancel={() => setChanging(false)}
