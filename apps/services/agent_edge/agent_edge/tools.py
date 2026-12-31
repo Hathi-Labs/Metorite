@@ -11650,7 +11650,7 @@ CLAIM_TEXTS: Mapping[str, str] = {
     # Task 7348: the other 409. A claim with no order would open a run that loses
     # its agent at the next sync of the machine.
     "start_order_stopped": (
-        "A person ended this start, or another agent took it over. Stop the work on"
+        "This start was ended, or another agent took it over. Stop the work on"
         " this task. Do not claim it again."),
     # FORGE-12 (metorite_forge.md §9 rule B4): the 403 of the claim of a fix.
     "fix_needs_pinned_connection": (

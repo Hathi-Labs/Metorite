@@ -671,13 +671,13 @@ async def claim_with_order(db: Any, user: UserContext, task_id: str,
     1. It reads the run of the order, and locks that run.
     2. It reads the order again with its derived state (:data:`_STATE_SQL`).
     3. 409 ``start_order_refused`` unless the order is of the session member
-       (``_member``, never a body value), of *task_id*, and its derived state
-       is in :data:`CLAIM_STATES`. An unknown order, and an order of another
-       organization, are the same 409.
-       409 ``start_order_stopped`` when the run is over and its job must stop
-       (:data:`CLAIM_OVER_STATUSES`, task 7348). The order stays ``running``
-       until the next sync, which stops the agent. A claim before that sync
-       would leave a new run with no agent.
+       (``_member``, never a body value) and of *task_id*. An unknown order,
+       and an order of another organization, are the same 409. Then 409
+       ``start_order_stopped`` when the run is over and its job must stop
+       (:data:`CLAIM_OVER_STATUSES`, task 7348), in each state of the order.
+       A new run would lose its agent at the next sync. Then 409
+       ``start_order_refused`` unless the derived state is in
+       :data:`CLAIM_STATES`.
     4. ``agent_runs.take_seat_run``: a run that still holds the stamp of its
        seat takes the caller's connection and session. Any other run is left
        to the gate of the claim.
@@ -699,12 +699,14 @@ async def claim_with_order(db: Any, user: UserContext, task_id: str,
         run = await _lock_run(db, str(found.run_id))
         order = (await db.execute(text(_CLAIM_ORDER_SQL), {"oid": oid})).fetchone()
         if (order is None or str(order.run_id) != str(found.run_id)
-                or order.member_email != _member(user) or str(order.task_id) != task_id
-                or order.state not in CLAIM_STATES):
+                or order.member_email != _member(user) or str(order.task_id) != task_id):
             raise _order_refused()
+        # Before the state: a Cancel makes the state `cancelled` or `stopping`.
         if run.status in CLAIM_OVER_STATUSES:
             raise HTTPException(status_code=409, detail={
                 "error": CLAIM_START_ORDER_STOPPED, "message": START_ORDER_STOPPED_TEXT})
+        if order.state not in CLAIM_STATES:
+            raise _order_refused()
         if order.seat_connection_id is not None:
             await agent_runs.take_seat_run(db, user, run,
                                            seat=str(order.seat_connection_id))

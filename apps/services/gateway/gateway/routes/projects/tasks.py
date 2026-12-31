@@ -3473,7 +3473,8 @@ async def claim_task(
     ``start_order``. While ``FORGE_ORGS`` holds the org, the order must be of
     the session member and of this task, and its derived state must be
     ``taken`` or ``running``. Else the claim is 409 ``start_order_refused``.
-    When the run of the order was ended, it is 409 ``start_order_stopped``.
+    When the run of the caller's own order was ended or taken over, it is 409
+    ``start_order_stopped``, in each state of the order.
     A run that still holds the stamp of its seat then takes the caller's
     connection and session. The lock order is the run, then the order, then
     the task row. The claim only reads the order.
