@@ -1021,7 +1021,7 @@ In the store, a press draws `BuildAppPanel` in place of the sections, so no dial
 
 1. **Describe it to Mira.** The path opens `/studio?build=<n>`, and the bar takes the focus. The bar keeps its one flow (`startApp`). The path shows only to a member who also holds `build.apps`, because the bar lives in the Apps section.
 2. **Build with your coding agent.** The "Build outside Studio" kit download, then the Claude Code steps of Integrations (`agentClients`), word for word. The path names `studio_pull`, `studio_check` and `studio_push`. It shows no token.
-3. **Upload an app folder (.zip).** The browser reads the zip, and the server never parses one. `lib/studio/folderUpload.ts` holds each rule:
+3. **Upload an app folder (.zip).** The browser reads the zip of this panel, and the server does not parse it. The server parses a zip of an outside agent only (STU-CAP-2, §6.9). `lib/studio/folderUpload.ts` holds each rule:
    - It refuses each of these with words, and it makes no network call:
      - two entries with one name, or more than 2,600 entries
      - more than 7 MiB compressed, or more than 7 MiB once read
@@ -1053,7 +1053,7 @@ ONE zip reader: `src/lib/zipRead.ts` holds the two passes of the Knowledge impor
 
 No tool shares an app, and no tool installs one for other people for the first time.
 
-**What stays.** One join, one validator, one publish path, one record store and one file store. Each new tool calls a gateway route that the Studio page uses too, or that it can use. The edge joins nothing and checks nothing.
+**What stays.** One join, one validator, one publish path, one record store and one file store. Each new tool calls a gateway route that the Studio page uses too, or that it can use. The edge joins nothing and checks no app. It reads the zip of a large push into files. The gateway checks those files as it checks each push (STU-CAP-2).
 
 #### The slices
 
@@ -1079,6 +1079,43 @@ Each slice is one rung of the ladder (D211), and its demo is a call of a real ou
 | S5 | 6734 | BUILT 2026-12-26, dark until the owner adds the `TOOL_PACKS` line of `studio-history`. Mira's own tool for the Backups sheet: `studio_backups` in the dark pack `studio-history` | HIGH for the restore, it changes records | S3f | `tests/unit/test_studio_backup_tool.py` and its R8 twin `tests/unit/test_studio_backup_tool_r8.py`: nothing changes before the member approves the card |
 | S5b | 6981 | BUILT, dark with the pack `studio-history`. Mira makes a data backup: the act `make` of `studio_backups` | STANDARD | S5, S2b | `tests/unit/test_studio_backup_tool.py` and its R8 twin: a make copies the data, and it asks before it ends an older backup |
 
+#### STU-CAP-2: a large app over the MCP (task 7360)
+
+A Studio app may hold 5 MiB of code in 2,000 files. `studio_push` takes 1 MiB in one call, and a model must type each byte. So an outside agent saved a large app in several pushes, and a stop between two of them left half an app.
+
+| Slice | Task | What it does | Tier | State and gate |
+|---|---|---|---|---|
+| B1 | 7360 | `studio_push` and `studio_check` take a zip through a one-time upload link | HIGH, an outside write | BUILT, dark behind `STUDIO_LARGE_PUSH_ORGS`. The flip is OWNER-GATE |
+| B2 | 7360 | `studio_pull` gives a zip through a download link | HIGH, a new door | To do. The same flag and the same gate |
+
+**Not in these slices.** No new tool, no new gateway route, no migration, no change of a size limit and no publish. The App Store reader of a release keeps its rules.
+
+**B1, the push and the check.**
+
+1. **The input.** Both tools take `zip` in place of `files`: `{size_bytes, sha256}`, both required. A call holds exactly one of the two. The zip is always the whole folder. A push to a draft needs `package_id`, `base` and `replace: true`. A new draft needs `new_name`. A check with `package_id` needs `replace: true`.
+2. **The flag.** `STUDIO_LARGE_PUSH_ORGS` is empty by default. Its one reader is `agent_oauth.studio_large_push_allowed`, which also needs `studio_publish_allowed`. An empty flag gives 404 at the door, and an organization off the list gives 403. `flag_flip.py` compares the two env files only. So the owner opens agent publishing first, as a step of the flip.
+3. **The schemas.** The static schemas do not change. `Tool.shape` picks a second input schema, output schema and description for an organization on the flag. So `tools/list` with the flag off is the same, byte for byte.
+4. **The call** moves no byte and saves nothing. It answers `upload`: the address, the end of the link and one command for each shell. A push also answers `created` false, because nothing is saved yet. The same key after a save answers the first push, with no link.
+5. **The zip command.** `acb_playbook.kit_zip` holds one command for a POSIX shell and one for PowerShell. Each one makes the zip and prints its size and its SHA-256. It is an allow-list of the folder table (§6.5) and the other `.ts` and `.tsx` files. It leaves out the kit folders and `node_modules`. The description of `studio_push` and the app kit give both commands, only with the flag on. A retry sends the same zip file, because a new zip has another SHA-256.
+6. **The link** is in `acb_auth.studio_upload_link`. It has the prefix `msl_`, its own label, one use and 10 minutes. A connection gets 30 links in 10 minutes. Its record holds the connection, the session, the act and the target. It also holds the size, the SHA-256, the fingerprint and the digest of the key. No request can change one of them (R5).
+7. **The door** is `POST /files/studio-app`, in `agent_edge/studio_app_upload.py`. It holds 2 zips at once, 1 of each organization and 1 of each connection.
+8. **The order.** First come the flag, the refusal of a query, the link and the flags of the organization. Next come the writes switch, the signing key, the declared size and the slot. Then the door spends the link and reads the connection as it is now. Last come the body, the SHA-256, the zip, the key and the save.
+9. **One zip reader.** `app_release.read_zip` reads the zip in a thread. With `skip_folders`, it skips a plain folder entry and still checks its path, its header and its span. The default refuses each folder entry, for the App Store. The door has one sentence for each reason code. It refuses a zip with no `app.json` at its root before it claims the key.
+10. **One save.** `tools.studio_zip_sent` claims the slot of `studio_push` and sends the one write of a push. The scope, the owner check, the code right and the limits stay with the gateway.
+11. **The time.** The door waits 50 seconds for the gateway, which may take 45 seconds for the checks. The wait ends before the slot of the key does. An answer that does not come leaves the key unknown, and the text says to read the draft first.
+12. **The answer to a check** holds at most 100 `other_paths`. `other_paths_left_out` gives the count of the others. A call with `files` answers as before.
+13. **The record.** The edge logs ids and byte counts at the link and at the save. No log holds a link, a key or a file text. A leaked push link works one time, for one SHA-256.
+
+**Done when.** A 5 MiB app is checked, then pushed with one save and one revision. A repeat of the key saves nothing, and a stale `base` saves nothing. With the flag off, `tools/list` is the same and the door answers 404.
+
+**Fences (R7).** `tests/unit/test_mcp_edge_studio_app_upload.py` holds the door, and `tests/unit/test_studio_app_upload_r8.py` (R8) holds the save on a real database.
+
+    timeout 900 uv run pytest tests/unit/test_mcp_edge_studio_app_upload.py tests/unit/test_studio_app_upload_r8.py tests/unit/test_mcp_edge_studio_folder.py tests/unit/test_mcp_edge_file_upload.py tests/unit/test_mcp_edge_coverage.py tests/unit/test_app_catalog_ingest.py -q
+
+**B2, the pull (to do).** `studio_pull` with `package_id` and `as_zip: true` answers `tree_sha` and a download command, behind the same flag. The door is `GET /files/studio-app`. Its link has no record, as in `agent_download_link`, and it names the organization, the connection and the draft. It works again for 10 minutes. The edge reads `GET /tree` as that connection, and `X-Tree-Sha` names the bytes that it sends.
+
+B2 is done when a pulled zip, pushed with no change, gives the same `tree_sha`. B2 gets its own audit.
+
 #### The flags
 
 Each flag is a list of org ids, and each is empty by default. The owner flips them, because an outside agent then changes apps that other members use.
@@ -1087,7 +1124,9 @@ Each flag is a list of org ids, and each is empty by default. The owner flips th
 - **`STUDIO_DATA_HANDOVER_ORGS`** opens S3a. Its one reader is `agent_oauth.studio_handover_allowed`, which also needs `studio_publish_allowed`. It changes no record.
 - **`STUDIO_DATA_MIGRATE_ORGS`** opens S3b to S3d, and the safe change of a published field (S3h). Its one reader is `agent_oauth.studio_migrate_allowed`, which also needs `studio_handover_allowed`. No org gets it before S3c is merged, so no migration runs without a restore.
 
-With a flag off, the edge leaves its tools out of `tools/list`, and the route answers 404 to a signed agent. The page keeps the behaviour of today.
+- **`STUDIO_LARGE_PUSH_ORGS`** opens the zip of STU-CAP-2. Its one reader is `agent_oauth.studio_large_push_allowed`, which also needs `studio_publish_allowed`. It hides no tool. It adds an input to two tools, and it opens one door of the edge.
+
+With one of the other flags off, the edge leaves its tools out of `tools/list`, and the route answers 404 to a signed agent. The page keeps the behaviour of today.
 
 #### Who may do what
 
@@ -3102,7 +3141,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 - **What counts.** Each code file counts at its stored path, and the tests of a page count too. The parts of the manifest have a limit of their own, 1 MiB.
 - **The kit counts as the server does.** `npm run check` prints the size, and it fails over the limit. `outsideKit/codeSize.ts` picks the files, and `filesSize.ts` counts them. `tests/fixtures/studio_code_size_cases.json` holds both sides equal.
 - **A hidden character.** A code file with a character that no person sees, such as U+FEFF, gets the code `hidden_character`, with the file, the line and the column. The escape `\uFEFF` passes. The rule does not read the parts of the manifest. A byte order mark at the start of one of them gives a problem at its line 1.
-- **One call.** One MCP call holds at most 1 MiB, and the door refuses a larger body with 413 before any tool runs. Task 7360 owns that limit.
+- **One call.** One MCP call holds at most 1 MiB, and the door refuses a larger body with 413 before any tool runs. For an organization on `STUDIO_LARGE_PUSH_ORGS`, a zip carries a whole app in one save (§6.9, STU-CAP-2, task 7360).
 
     timeout 900 uv run pytest tests/unit/test_studio_code_size.py tests/unit/test_mcp_edge_studio_folder.py tests/unit/test_mcp_edge_studio_folder_r8.py -q
 

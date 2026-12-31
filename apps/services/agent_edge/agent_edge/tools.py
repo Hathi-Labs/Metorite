@@ -99,7 +99,9 @@ from acb_auth import agent_download_link as download_links
 from acb_auth import agent_oauth, agent_signing
 from acb_auth import agent_upload_link as upload_links
 from acb_auth import app_requests as approval_store
+from acb_auth import studio_upload_link as studio_links
 from acb_common import app_manifests, get_logger, get_settings
+from acb_common.app_release import MAX_ZIP_BYTES
 
 # AD-10 and §9.4. The wrap rule of an answer lives in acb_common.door_values,
 # once. This module imports it, with a few private names kept, and stays the ONE mapping
@@ -119,8 +121,15 @@ from acb_common.door_values import is_number as _number
 from acb_common.file_probe import agent_file_ending, agent_file_type
 from acb_common.image_probe import RASTER_MIMES, looks_like_svg, sniff_image_mime
 from acb_common.priority import importance_for
-from acb_common.studio_limits import LIMIT_CODE, LIMIT_EXCEEDED, LIMIT_MANIFEST, source_limit_text
+from acb_common.studio_limits import (
+    LIMIT_CODE,
+    LIMIT_EXCEEDED,
+    LIMIT_MANIFEST,
+    MIB,
+    source_limit_text,
+)
 from acb_common.tool_refusals import ARCHIVED_PROJECT_REFUSAL
+from acb_playbook.kit_zip import ZIP_NAME, ZIP_POSIX, ZIP_POWERSHELL
 
 from agent_edge import cursor as cursor_mod
 from agent_edge import idempotency, prompts
@@ -1532,6 +1541,26 @@ class Tool:
     #: STU-MCP S3b-2. A sentence that the text gains for an organization of
     #: ``agent_oauth.studio_migrate_allowed`` only. :data:`MIGRATE_KEYS` show with it.
     migrate_note: str = ""
+    #: STU-CAP-2 slice B1 (§6.9). The second input schema, output schema and
+    #: description of a tool, for an organization of
+    #: ``agent_oauth.studio_large_push_allowed`` only (:meth:`shape`). The
+    #: static three stay as they are, so ``tools/list`` of each other
+    #: organization does not change by one byte.
+    large_input: Mapping[str, Any] | None = None
+    large_output: Mapping[str, Any] | None = None
+    large_description: str | None = None
+    #: The inputs that :attr:`large_input` adds to :attr:`edge_inputs`.
+    large_edge_inputs: frozenset[str] = frozenset()
+
+    def shape(self, organization_id: object) -> tuple[Mapping[str, Any], Mapping[str, Any], str]:
+        """The input schema, the output schema and the description that the
+        organization gets. :meth:`describe` lists them, and :func:`call` checks
+        the arguments against the same input schema."""
+        if (self.large_input is None or self.large_output is None
+                or self.large_description is None
+                or not agent_oauth.studio_large_push_allowed(organization_id)):
+            return self.input_schema, self.output_schema, self.description
+        return self.large_input, self.large_output, self.large_description
 
     def describe(self, organization_id: object = None,
                  scopes: frozenset[str] | None = None) -> dict[str, Any]:
@@ -1542,6 +1571,7 @@ class Tool:
         S1: with *scopes*, :attr:`publish_note` shows only when they hold
         ``studio:release``, so no text names a tool that the list leaves out."""
         images = agent_oauth.image_upload_allowed(organization_id)
+        input_schema, output_schema, description = self.shape(organization_id)
         note = (self.studio_note if self.studio_note
                 and agent_oauth.studio_folder_allowed(organization_id) else "")
         if (self.publish_note and agent_oauth.studio_publish_allowed(organization_id)
@@ -1555,13 +1585,13 @@ class Tool:
         return {
             "name": self.name,
             "title": self.title,
-            "description": session_text(image_text(self.description, organization_id) + note + (
+            "description": session_text(image_text(description, organization_id) + note + (
                 write_limit_line() if self.method != "GET" else "")),
             "inputSchema": shown_inputs(
-                self.input_schema, images=images, replace=not self.studio
+                input_schema, images=images, replace=not self.studio
                 or agent_oauth.studio_publish_allowed(organization_id),
                 migrate=migrate or not self.migrate_note),
-            "outputSchema": shown_outputs(self.output_schema, organization_id,
+            "outputSchema": shown_outputs(output_schema, organization_id,
                                           migrate=migrate or not self.migrate_note),
             "annotations": {"title": self.title, **self.annotations},
         }
@@ -6779,10 +6809,16 @@ def _upload_commands(link: str, filename: str) -> dict[str, Any]:
     because an access log keeps an address and Caddy hides that header. The
     name passed ``ATTACHMENT_FILENAME_PATTERN``, so a single quote cannot end
     the quoted word, and ``./`` stops a name that starts with a dash."""
-    url = f"{agent_oauth.issuer()}{FILE_DOOR_PATH}"
+    return _link_commands(link, filename, FILE_DOOR_PATH, "application/octet-stream")
+
+
+def _link_commands(link: str, filename: str, path: str, mime: str) -> dict[str, Any]:
+    """The address of the door at *path*, the end of the link and one command
+    for each shell. *filename* is a name that a single quote cannot end."""
+    url = f"{agent_oauth.issuer()}{path}"
     ends = datetime.fromtimestamp(time.time() + upload_links.LINK_TTL_S, UTC)
     tail = (f" -H 'Authorization: Bearer {link}'"
-            f" -H 'Content-Type: application/octet-stream' '{url}'")
+            f" -H 'Content-Type: {mime}' '{url}'")
     return {
         "url": url,
         "expires_at": ends.isoformat(timespec="seconds"),
@@ -10046,6 +10082,12 @@ POST_PROJECT_UPDATE = Tool(
 # ``studio_publish`` needs ``studio:release`` in its place. Each shows
 # only for an organization of
 # ``agent_oauth.studio_folder_allowed``.
+#
+# STU-CAP-2 slice B1 (§6.9). For an organization of
+# ``agent_oauth.studio_large_push_allowed``, ``studio_check`` and
+# ``studio_push`` take ``zip`` in place of ``files``. The call gives one upload
+# link, and the door ``studio_app_upload`` reads the zip and calls
+# :func:`studio_zip_sent`.
 
 STUDIO_PACKAGES_ROUTE = "/studio/packages"
 STUDIO_TREE_ROUTE = "/studio/packages/{package_id}/tree"
@@ -10073,6 +10115,10 @@ TEXT_STUDIO_INVALID = (
 TEXT_STUDIO_TOO_LARGE = (
     "The folder is too large to send in one call. Nothing was saved. Send the files in"
     " several studio_push calls: each call takes only the files that changed.")
+#: STU-CAP-2 slice B1. The same refusal of a zip. A zip has no smaller part to send.
+TEXT_STUDIO_ZIP_TOO_LARGE = (
+    "The app is too large, so nothing was saved. Make the app smaller, or split it into"
+    " two apps.")
 TEXT_STUDIO_MODULE = (
     "A file under logic/ changed. Logic modules stay as they are in a folder save."
     " Nothing was saved. Send the logic files as studio_pull gave them, or leave"
@@ -10117,6 +10163,23 @@ TEXT_STUDIO_KEY_UNKNOWN = branded(
 
 _STUDIO_KEY_TEXTS = _KeyTexts(reused=TEXT_STUDIO_KEY_REUSED,
                               unknown=TEXT_STUDIO_KEY_UNKNOWN)
+
+#: STU-CAP-2 slice B1. The path of the upload door of a zip, on the host of the
+#: edge (``agent_edge/studio_app_upload.py``). It holds no link and no id.
+STUDIO_APP_DOOR_PATH = "/files/studio-app"
+#: The input that holds the size and the SHA-256 of a zip.
+ZIP_INPUT = "zip"
+#: STU-CAP-2 slice B1. The limit of the one gateway call of a zip. The gateway
+#: may take 45 seconds for the checks of one save (STU-ISO-1). It ends before a
+#: ``pending`` slot does: ``test_mcp_edge_studio_app_upload.py`` holds the sum.
+STUDIO_DOOR_TIMEOUT_S = 50.0
+#: The most entries of ``other_paths`` in the answer to a zip.
+STUDIO_DOOR_PATHS_MAX = 100
+TEXT_STUDIO_ONE_FORM = "Send files or zip, and not both."
+TEXT_STUDIO_ZIP_REPLACE = (
+    "A zip holds the whole app. With package_id, send replace true, and base in a push."
+    " Without package_id, leave replace out. Nothing was saved.")
+TEXT_STUDIO_LINKS = "This connection asked for too many upload links, so wait ten minutes."
 
 #: STU-CAP-4. A check with a refusal that names no problem.
 TEXT_STUDIO_NOT_READ = (
@@ -10280,7 +10343,7 @@ def _check_refused(detail: Any) -> dict[str, Any]:
 
 
 def _studio_answer(answer: Answer, *, saves: bool, replace: bool = False,
-                   checks: bool = False) -> Any:
+                   checks: bool = False, zipped: bool = False) -> Any:
     """The body of one answer of a Studio folder route, or the fixed text of
     its refusal. A 404 is a draft of no one the member knows, or the flag. A
     409 has the text of its code. ``package_exists`` names the id of the
@@ -10305,7 +10368,7 @@ def _studio_answer(answer: Answer, *, saves: bool, replace: bool = False,
     if answer.status == 403 and isinstance(code, str):
         raise ToolError(TEXT_STUDIO_CODE_OFF_REPLACE if replace else TEXT_STUDIO_CODE_OFF)
     if answer.status == 413:
-        raise ToolError(TEXT_STUDIO_TOO_LARGE)
+        raise ToolError(TEXT_STUDIO_ZIP_TOO_LARGE if zipped else TEXT_STUDIO_TOO_LARGE)
     if checks and answer.status == 422:
         return _check_refused(detail)
     if saves and answer.status == 422:
@@ -10318,15 +10381,18 @@ def _studio_answer(answer: Answer, *, saves: bool, replace: bool = False,
 
 async def _studio_write(ctx: Context, method: str, template: str, json_body: Mapping[str, Any],
                         *, path_params: Mapping[str, str] | None = None,
-                        saves: bool, checks: bool = False, sent: _Sent | None = None) -> Any:
-    """One signed write of a Studio folder route, mapped by :func:`_studio_answer`."""
+                        saves: bool, checks: bool = False, sent: _Sent | None = None,
+                        limit_s: float = STUDIO_WRITE_TIMEOUT_S, zipped: bool = False) -> Any:
+    """One signed write of a Studio folder route, mapped by :func:`_studio_answer`.
+    *limit_s* is the time that the gateway gets. *zipped* is true for the files
+    of a zip (STU-CAP-2 slice B1)."""
     if sent is not None:
         sent.post = True
     try:
         answer = await gateway_write(
             ctx.key, ctx.caller.lookup, method, template, json_body=json_body,
             path_params=path_params, query=[], session=ctx.session,
-            timeout_s=STUDIO_WRITE_TIMEOUT_S)
+            timeout_s=limit_s)
     except GatewayNotSent:
         raise _NotSent(TEXT_BUSY) from None
     except GatewayUnreachable:
@@ -10334,7 +10400,8 @@ async def _studio_write(ctx: Context, method: str, template: str, json_body: Map
     except RouteRefused:
         raise ToolError(TEXT_BAD_REQUEST) from None
     _refuse_check_stop(answer)
-    return _studio_answer(answer, saves=saves, checks=checks, replace=REPLACE_INPUT in json_body)
+    return _studio_answer(answer, saves=saves, checks=checks, replace=REPLACE_INPUT in json_body,
+                          zipped=zipped)
 
 
 def _problem_out(problem: Any) -> dict[str, Any] | None:
@@ -10502,39 +10569,151 @@ _STUDIO_CHECK_OUTPUT: dict[str, Any] = _object({
 
 async def _studio_check(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     """``studio_check``: one POST that writes nothing. The gateway joins the
-    folder and runs the validator."""
-    package_id = args.get("package_id")
+    folder and runs the validator. STU-CAP-2 slice B1: with ``zip``, the answer
+    is one upload link (:func:`_studio_zip_link`)."""
+    if _wants_zip(ctx, args):
+        return await _studio_zip_link(ctx, args, studio_links.CHECK)
     replace = _studio_replace(ctx, args)
-    files = _studio_files(args, whole=package_id is None)
+    files = _studio_files(args, whole=args.get("package_id") is None)
+    return await _check_files(ctx, args.get("package_id"), files, replace)
+
+
+async def _check_files(ctx: Context, package_id: Any, files: Mapping[str, str | None],
+                       replace: bool, *, limit_s: float = STUDIO_WRITE_TIMEOUT_S,
+                       zipped: bool = False) -> dict[str, Any]:
+    """The one POST of a check, and its answer. *limit_s* and *zipped* are those
+    of :func:`_studio_write`. The answer to a zip holds at most
+    :data:`STUDIO_DOOR_PATHS_MAX` other paths, and the count that it left out."""
     if package_id is None:
         body = await _studio_write(ctx, "POST", STUDIO_FOLDER_CHECK_ROUTE, {"files": files},
-                                   saves=False, checks=True)
+                                   saves=False, checks=True, limit_s=limit_s, zipped=zipped)
     else:
         body = await _studio_write(ctx, "POST", STUDIO_TREE_CHECK_ROUTE,
                                    {"files": files, **({REPLACE_INPUT: True} if replace else {})},
                                    path_params={"package_id": str(package_id)}, saves=False,
-                                   checks=True)
+                                   checks=True, limit_s=limit_s, zipped=zipped)
     if not isinstance(body, dict) or not isinstance(body.get("ok"), bool):
         raise ToolError(TEXT_BUSY)
     problems = [p for p in (_problem_out(x) for x in body.get("problems") or []) if p]
     others = body.get("other_paths")
-    return {"ok": body["ok"] and not problems, "problems": problems,
-            "other_paths": [shaped(p, _STUDIO_PATH_RE) for p in others
-                            if isinstance(p, str)] if isinstance(others, list) else []}
+    paths = [shaped(p, _STUDIO_PATH_RE) for p in others
+             if isinstance(p, str)] if isinstance(others, list) else []
+    out = {"ok": body["ok"] and not problems, "problems": problems, "other_paths": paths}
+    if zipped:
+        out["other_paths"] = paths[:STUDIO_DOOR_PATHS_MAX]
+        out["other_paths_left_out"] = max(0, len(paths) - STUDIO_DOOR_PATHS_MAX)
+    return out
 
+
+#: STU-CAP-2 slice B1. The ``zip`` input of both tools.
+_ZIP_INPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "size_bytes": {"type": "integer", "minimum": 1, "maximum": MAX_ZIP_BYTES},
+        "sha256": {"type": "string", "pattern": "[0-9A-Fa-f]{64}"},
+    },
+    "required": ["size_bytes", "sha256"],
+    "additionalProperties": False,
+    "description": (
+        f"In place of files, for a large app: one zip of the whole app, at most"
+        f" {MAX_ZIP_BYTES // MIB} MiB. Send its size in bytes and its SHA-256 in hex. The"
+        " answer is upload, with the command that sends the zip."),
+}
+#: The ``upload`` of the answer, in the shape of ``attach_task_file``.
+_ZIP_UPLOAD_SCHEMA: dict[str, Any] = _object({
+    "url": {"type": "string"}, "expires_at": {"type": "string"},
+    "expires_in_seconds": {"type": "integer"}, "curl": {"type": "string"},
+    "powershell": {"type": "string"}})
+_ZIP_NOTE = (
+    " For an app that is too large for one call, send zip in place of files. The answer is"
+    " then upload: run its curl in a POSIX shell, or its powershell in PowerShell, in the"
+    " folder of the zip. The link works one time, for 10 minutes, for this zip only. Do not"
+    " write the link in a comment, a file or a chat. The command prints ")
+
+
+def _with_zip(schema: Mapping[str, Any], required: list[str]) -> dict[str, Any]:
+    """The second input schema of a tool: *schema* with ``zip``, where a call
+    needs *required*. The tool checks that it holds one of ``files`` and ``zip``."""
+    return {**schema, "properties": {**schema["properties"], ZIP_INPUT: _ZIP_INPUT_SCHEMA},
+            "required": required}
+
+
+def _wants_zip(ctx: Context, args: Mapping[str, Any]) -> bool:
+    """True for a call with ``zip``. Only the second input schema takes it, so an
+    organization off ``studio_large_push_allowed`` never gets here. A call with
+    both forms, or with none, is refused."""
+    if not agent_oauth.studio_large_push_allowed(ctx.caller.lookup.organization_id):
+        return False
+    if (args.get(ZIP_INPUT) is None) == (args.get("files") is None):
+        raise ToolError(TEXT_STUDIO_ONE_FORM)
+    return args.get(ZIP_INPUT) is not None
+
+
+def _zip_commands(link: str) -> dict[str, Any]:
+    """The ``upload`` of the answer. The link goes in the ``Authorization``
+    header and never in the address, as in :func:`_upload_commands`."""
+    return _link_commands(link, ZIP_NAME, STUDIO_APP_DOOR_PATH, "application/zip")
+
+
+async def _studio_zip_link(ctx: Context, args: Mapping[str, Any], act: str) -> dict[str, Any]:
+    """One upload link for a zip (STU-CAP-2 slice B1). It moves no byte, sends
+    nothing to the gateway and saves nothing.
+
+    :func:`_studio_replace` refuses a call with no ``files``, so this branch
+    checks the inputs itself. A push reads the slot of its key first and does
+    not claim it, because a link outlives a ``pending`` slot
+    (:func:`studio_zip_sent` claims it). So the same key after a save gives back
+    the first push. The log line holds ids and counts only (rule 7)."""
+    package_id, base = args.get("package_id"), args.get("base")
+    new_name, replace = args.get("new_name"), args.get(REPLACE_INPUT) is True
+    if replace != (package_id is not None):
+        raise ToolError(TEXT_STUDIO_ZIP_REPLACE)
+    if act == studio_links.PUSH:
+        _check_push_target(args)
+    named = args[ZIP_INPUT]
+    held = {"package_id": None if package_id is None else str(package_id).lower(),
+            "base": base, "new_name": new_name, "replace": replace,
+            "size_bytes": int(named["size_bytes"]), "sha256": str(named["sha256"]).lower()}
+    key = args.get("idempotency_key")
+    lookup = ctx.caller.lookup
+    ticket = studio_links.Ticket(
+        connection_id=lookup.connection_id, session=ctx.session, act=act, **held,
+        fingerprint=idempotency.fingerprint(held),
+        key_digest=idempotency.digest_of(str(key)) if act == studio_links.PUSH else None)
+    if act == studio_links.PUSH:
+        try:
+            earlier = await idempotency.Slot(lookup, str(key), tool="studio_push").peek()
+        except idempotency.StoreUnavailable:
+            raise ToolError(TEXT_BUSY) from None
+        if earlier is not None:
+            return _first_push(_earlier_id(earlier, ticket.fingerprint, _STUDIO_KEY_TEXTS))
+    link = studio_links.new_link(ctx.key, lookup.organization_id, lookup.connection_id)
+    try:
+        kept = await studio_links.keep(lookup.organization_id, link, ticket)
+    except studio_links.StoreUnavailable:
+        raise ToolError(TEXT_BUSY) from None
+    if not kept:
+        raise ToolError(TEXT_STUDIO_LINKS)
+    _log.info("agent_edge.studio_zip_link_made", act=act, bytes=ticket.size_bytes,
+              package_id=ticket.package_id, connection_id=lookup.connection_id)
+    # Nothing is saved yet, so `created` is false until the door saves the zip.
+    return {**({"created": False} if act == studio_links.PUSH else {}),
+            "upload": _zip_commands(link)}
+
+
+#: What the check does, for both descriptions of the tool.
+_STUDIO_CHECK_TEXT = branded("Check a folder of a Studio app, and save nothing. Metorite joins the files"
+" into one app and runs the validator of Studio. With package_id, send only"
+" the changed files of that draft, and null deletes a file. Without it,"
+" send the whole folder with app.json. Each problem names its file, its"
+" line, the JSON path, a message and a code or null. Over a size limit, the code"
+" is limit_exceeded. other_paths lists the files that"
+" Studio keeps and does not read.")
 
 STUDIO_CHECK = Tool(
     name="studio_check",
     title="Check a Studio app folder",
-    description=(
-        branded("Check a folder of a Studio app, and save nothing. Metorite joins the files"
-        " into one app and runs the validator of Studio. With package_id, send only"
-        " the changed files of that draft, and null deletes a file. Without it,"
-        " send the whole folder with app.json. Each problem names its file, its"
-        " line, the JSON path, a message and a code or null. Over a size limit, the code"
-        " is limit_exceeded. other_paths lists the files that"
-        " Studio keeps and does not read.") + _UNTRUSTED_NOTE
-    ),
+    description=_STUDIO_CHECK_TEXT + _UNTRUSTED_NOTE,
     required_scope=agent_oauth.STUDIO_WRITE,
     input_schema=_STUDIO_CHECK_INPUT,
     output_schema=_STUDIO_CHECK_OUTPUT,
@@ -10546,6 +10725,15 @@ STUDIO_CHECK = Tool(
     method="POST",
     edge_inputs=frozenset({"package_id", "files", REPLACE_INPUT}),
     alt_writes=(("POST", STUDIO_FOLDER_CHECK_ROUTE),),
+    large_edge_inputs=frozenset({ZIP_INPUT}),
+    large_input=_with_zip(_STUDIO_CHECK_INPUT, []),
+    large_output={**_STUDIO_CHECK_OUTPUT, "required": [], "properties": {
+        **_STUDIO_CHECK_OUTPUT["properties"], "upload": _ZIP_UPLOAD_SCHEMA}},
+    large_description=(
+        _STUDIO_CHECK_TEXT + _ZIP_NOTE + "the answer of the check, with at most"
+        f" {STUDIO_DOOR_PATHS_MAX} other_paths. studio_push gives the command that makes the"
+        " zip. With package_id, send replace true, because a zip is the whole app."
+        + _UNTRUSTED_NOTE),
     # It writes nothing, so it keeps the hints of a read (READ_ONLY_POST_TOOLS).
     annotations=dict(READ_ANNOTATIONS),
     studio=True,
@@ -10606,21 +10794,22 @@ _STUDIO_PUSH_OUTPUT: dict[str, Any] = {
 
 
 async def _send_push(ctx: Context, args: Mapping[str, Any], files: dict[str, str | None],
-                     sent: _Sent) -> dict[str, Any]:
+                     sent: _Sent, *, limit_s: float = STUDIO_WRITE_TIMEOUT_S,
+                     zipped: bool = False) -> dict[str, Any]:
     """The one save of a push: ``PUT .../tree`` for a draft, or ``POST
     /studio/packages/tree`` for a new draft. Answers the package id and the
-    new ``tree_sha``."""
+    new ``tree_sha``. *limit_s* and *zipped* are those of :func:`_studio_write`."""
     if args.get("package_id") is not None:
         pid = str(args["package_id"])
         body = await _studio_write(
             ctx, "PUT", STUDIO_TREE_ROUTE,
             {"base": str(args["base"]), "files": files,
              **({REPLACE_INPUT: True} if args.get(REPLACE_INPUT) is True else {})},
-            path_params={"package_id": pid}, saves=True, sent=sent)
+            path_params={"package_id": pid}, saves=True, sent=sent, limit_s=limit_s, zipped=zipped)
     else:
         body = await _studio_write(
             ctx, "POST", STUDIO_CREATE_ROUTE, {"name": str(args["new_name"]), "files": files},
-            saves=True, sent=sent)
+            saves=True, sent=sent, limit_s=limit_s, zipped=zipped)
         pid = _id(body.get("package_id")) if isinstance(body, dict) else None
     sha = body.get("tree_sha") if isinstance(body, dict) else None
     if pid is None or not isinstance(sha, str):
@@ -10631,10 +10820,8 @@ async def _send_push(ctx: Context, args: Mapping[str, Any], files: dict[str, str
                if isinstance(kept, list) else {})}
 
 
-async def _studio_push(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
-    """``studio_push``: one save, and at most one save per key. It never
-    publishes. The edge checks the inputs before it claims the slot. A replay
-    returns the id of the first push with no read, as ``add_comment`` does."""
+def _check_push_target(args: Mapping[str, Any]) -> bool:
+    """True for a new draft. A push names a draft with ``base``, or a new name."""
     existing, new = args.get("package_id") is not None, args.get("new_name") is not None
     if existing == new:
         raise ToolError(TEXT_STUDIO_PICK)
@@ -10642,33 +10829,93 @@ async def _studio_push(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         raise ToolError(TEXT_STUDIO_BASE)
     if new and (args.get("base") is not None or not str(args["new_name"]).strip()):
         raise ToolError(TEXT_STUDIO_PICK)
+    return new
+
+
+def _first_push(package_id: str) -> dict[str, Any]:
+    """The answer of a push whose key saved a draft before."""
+    return {"package_id": package_id, "studio_url": studio_url(package_id), "created": False}
+
+
+async def _studio_push(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
+    """``studio_push``: one save, and at most one save per key. It never
+    publishes. The edge checks the inputs before it claims the slot. A replay
+    returns the id of the first push with no read, as ``add_comment`` does.
+    STU-CAP-2 slice B1: with ``zip``, the answer is one upload link
+    (:func:`_studio_zip_link`)."""
+    if _wants_zip(ctx, args):
+        return await _studio_zip_link(ctx, args, studio_links.PUSH)
+    new = _check_push_target(args)
     _studio_replace(ctx, args)
     files = _studio_files(args, whole=new)
     claim = await _claim_slot(ctx, "studio_push", str(args["idempotency_key"]), args,
                               _STUDIO_KEY_TEXTS)
     if claim.earlier is not None:
-        return {"package_id": claim.earlier, "studio_url": studio_url(claim.earlier),
-                "created": False}
+        return _first_push(claim.earlier)
     sent = _Sent()
     done = await _keyed_write(claim, sent, lambda: _send_push(ctx, args, files, sent),
                               lambda out: str(out["package_id"]))
     return {**done, "studio_url": studio_url(done["package_id"]), "created": True}
 
 
-STUDIO_PUSH = Tool(
-    name="studio_push",
-    title="Save a Studio app folder as a draft",
-    description=(
+async def studio_zip_sent(ctx: Context, ticket: studio_links.Ticket,
+                          files: Mapping[str, str]) -> dict[str, Any]:
+    """The check or the ONE save of the files of a zip (STU-CAP-2 slice B1).
+
+    The upload door (``studio_app_upload``) calls it with the record of the
+    spent link and the files that came. Every value but *files* is from that
+    record, so no request can name another draft, base or name. A push claims
+    the slot of its key here. An answer that does not come leaves the key
+    ``unknown``, and the text says to read the draft first. The scope, the owner
+    check, the code right and the limits stay with the gateway. Raises
+    :class:`ToolError` with one fixed text, or :class:`GatewayUnauthorized`."""
+    if ticket.act != studio_links.PUSH or ticket.key_digest is None:
+        out = await _check_files(ctx, ticket.package_id, files, ticket.replace,
+                                 limit_s=STUDIO_DOOR_TIMEOUT_S, zipped=True)
+        _log.info("agent_edge.studio_zip_checked", package_id=ticket.package_id,
+                  bytes=ticket.size_bytes, connection_id=ticket.connection_id)
+        return out
+    claim = await _claimed(
+        idempotency.Slot.of_digest(ctx.caller.lookup, ticket.key_digest, tool="studio_push"),
+        ticket.fingerprint, _STUDIO_KEY_TEXTS)
+    if claim.earlier is not None:
+        return _first_push(claim.earlier)
+    sent = _Sent()
+    what = {"package_id": ticket.package_id, "base": ticket.base,
+            "new_name": ticket.new_name, REPLACE_INPUT: ticket.replace}
+    try:
+        done = await _keyed_write(
+            claim, sent, lambda: _send_push(ctx, what, dict(files), sent,
+                                            limit_s=STUDIO_DOOR_TIMEOUT_S, zipped=True),
+            lambda out: str(out["package_id"]))
+    except ToolError as exc:
+        if sent.post and exc.text == TEXT_BUSY and not isinstance(exc, _NotSent):
+            raise ToolError(TEXT_STUDIO_KEY_UNKNOWN) from None
+        raise
+    _log.info("agent_edge.studio_zip_saved", package_id=done["package_id"],
+              bytes=ticket.size_bytes, connection_id=ticket.connection_id)
+    return {**done, "studio_url": studio_url(done["package_id"]), "created": True}
+
+
+def _push_text(large: str) -> str:
+    """What the push does, for both descriptions of the tool. *large* says how
+    to send a folder that is too large for one call."""
+    return (
         "Save a folder of a Studio app as a new draft revision. It never publishes."
         " To save a draft, send package_id, base (the tree_sha that studio_pull"
         " gave) and only the changed files, and null deletes a file. When the draft"
         " changed since you read it, nothing is saved: read it again. To make a new"
         " private draft, send new_name and the whole folder. The id comes from"
-        " app.json. One call holds at most 1 MiB, so send a larger folder in several"
-        " pushes. Then give the member studio_url: the member looks at the app in"
+        f" app.json. {large} Then give the member studio_url: the member looks at the app in"
         " Studio and publishes it there. Send a new idempotency_key for each push."
-        " The same key again returns the first push with created false."
-    ),
+        " The same key again returns the first push with created false.")
+
+
+STUDIO_PUSH = Tool(
+    name="studio_push",
+    title="Save a Studio app folder as a draft",
+    description=_push_text("One call holds at most 1 MiB, so send a larger folder in several"
+                           " pushes."),
     required_scope=agent_oauth.STUDIO_WRITE,
     input_schema=_STUDIO_PUSH_INPUT,
     output_schema=_STUDIO_PUSH_OUTPUT,
@@ -10681,6 +10928,18 @@ STUDIO_PUSH = Tool(
     edge_inputs=frozenset({"package_id", "base", "new_name", "files", REPLACE_INPUT,
                            "idempotency_key"}),
     alt_writes=(("POST", STUDIO_CREATE_ROUTE),),
+    large_edge_inputs=frozenset({ZIP_INPUT}),
+    large_input=_with_zip(_STUDIO_PUSH_INPUT, ["idempotency_key"]),
+    large_output={**_STUDIO_PUSH_OUTPUT, "required": ["created"], "properties": {
+        **_STUDIO_PUSH_OUTPUT["properties"], "upload": _ZIP_UPLOAD_SCHEMA}},
+    large_description=(
+        _push_text("One call holds at most 1 MiB, so send a larger app as one zip.")
+        + _ZIP_NOTE + "package_id and tree_sha, or one sentence that says what is wrong. With"
+        " upload in the answer, nothing is saved yet. With package_id, send base and replace"
+        " true, because a zip is the whole app. When the command failed, call this tool again"
+        " with the same key and the same zip file. Make the zip in the app folder with one of"
+        " these commands, which print its size and its SHA-256."
+        f"\nPOSIX shell:\n{ZIP_POSIX}\nPowerShell:\n{ZIP_POWERSHELL}\n"),
     annotations=dict(WRITE_ANNOTATIONS),
     studio=True,
     publish_note=_PUBLISH_NOTE,
@@ -18694,7 +18953,7 @@ async def call(tool: Tool, ctx: Context, arguments: Any) -> dict[str, Any]:
         # SW-77a: a runner token reaches the box tools only. No request.
         return error_result(TEXT_BOX_RUNNER_ONLY)
     try:
-        args = check_input(tool.input_schema, arguments)
+        args = check_input(tool.shape(ctx.caller.lookup.organization_id)[0], arguments)
         async with asyncio.timeout(call_timeout(tool, args)) as timer:
             token = _TOOL_TIMER.set(timer)
             try:

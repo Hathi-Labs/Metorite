@@ -24,6 +24,10 @@ Routes, all under the issuer ``https://mcp.metorite.com``:
 * ``POST /files/upload`` — the file of an ``attach_task_file`` link (FORGE-W6),
   :mod:`agent_edge.file_upload`. The link is the bearer, and the route answers
   404 while ``MCP_FILE_UPLOAD_ORGS`` is empty.
+* ``POST /files/studio-app`` — the zip of a Studio app of a ``studio_push`` or a
+  ``studio_check`` link (STU-CAP-2 slice B1), :mod:`agent_edge.studio_app_upload`.
+  The link is the bearer, and the route answers 404 while
+  ``STUDIO_LARGE_PUSH_ORGS`` is empty.
 * ``GET /files/studio`` — one file of a backup of a Studio app (STU-MCP S3a-2),
   :mod:`agent_edge.studio_file_download`. The link is the bearer, and the route
   answers 404 while ``STUDIO_DATA_HANDOVER_ORGS`` is empty.
@@ -69,6 +73,7 @@ from agent_edge import (
     foreman_map_door,
     mcp,
     metadata,
+    studio_app_upload,
     studio_file_download,
     token_endpoint,
 )
@@ -184,6 +189,10 @@ def create_app() -> FastAPI:
     # FORGE-W6: the file of an attach_task_file link. The bearer is the link.
     # Fences: tests/unit/test_mcp_edge_file_upload.py and its R8 half.
     app.add_api_route(file_upload.PATH, file_upload.upload, methods=["POST"])
+    # STU-CAP-2 slice B1: the zip of a Studio app. The bearer is the link.
+    # Fences: tests/unit/test_mcp_edge_studio_app_upload.py and
+    # tests/unit/test_studio_app_upload_r8.py.
+    app.add_api_route(studio_app_upload.PATH, studio_app_upload.upload, methods=["POST"])
     # STU-MCP S3a-2: one file of a backup of a Studio app. The bearer is the
     # link. Fence: tests/unit/test_mcp_edge_studio_export.py.
     app.add_api_route(studio_file_download.PATH, studio_file_download.download, methods=["GET"])
