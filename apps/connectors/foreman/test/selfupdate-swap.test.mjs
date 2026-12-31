@@ -540,16 +540,18 @@ world('U24 the second rename fails: the new version stays in its place, and the 
   assert.match(s.note(), /Run the install command again/);
 });
 
-world('U24 when the old program cannot come back, the new one goes to its place again before the next try', async (w) => {
+world('U24 when the old program cannot come back, the new one goes to its place again before the next try. A state that does not save stops no return', async (w) => {
   w.trial(); w.swapped();
-  const real = fs.renameSync; const steps = []; let fails = 1;
+  const real = fs.renameSync; const steps = []; let fails = 1; let saves = 0;
   fs.renameSync = (a, b) => {
+    if (b === w.at.state && !steps.length) { saves += 1; throw Object.assign(new Error('x'), { code: 'ENOSPC' }); }
     if (![a, b].includes(w.at.app)) return real(a, b);
     steps.push(`${path.basename(a)} > ${path.basename(b)}`);
     if (a === w.at.old && fails-- > 0) throw Object.assign(new Error('x'), { code: 'EBUSY' });
     return real(a, b);
   };
   try { await guard(w.base, w.home, w.unit, 1500); } finally { fs.renameSync = real; }
+  assert.equal(saves, 1, 'the outcome did not save before the return');
   assert.deepEqual(steps, ['app > app.bad', 'app.old > app', 'app.bad > app', 'app > app.bad', 'app.old > app']);
   assert.deepEqual([w.folders(), w.state().trial.outcome], [['app 0.1.0', 'app.bad 0.2.0'], 'back']);
 });
@@ -740,8 +742,8 @@ world('U23 foreman watch writes the right word for each cause', async (w) => {
   fs.rmSync(path.join(w.home, 'forge', 'loop.lock'));
   const file = path.join(w.home, 'connection-runner.json'); const was = read(file);
   fs.writeFileSync(file, '{}'); await say('token');
+  fs.rmSync(file); await say('changed'); // only the runner token went away
   fs.writeFileSync(file, was); fs.rmSync(path.join(w.home, 'connection.json')); await say('changed');
-  fs.rmSync(file); await say('changed');
 }, { timeout: 280000 });
 
 world('U23 the result of a sync comes before any order of that answer', async (w) => {

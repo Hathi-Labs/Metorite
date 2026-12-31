@@ -196,7 +196,8 @@ export async function guard(base, home, service, limitMs) {
     try {
       /** A new program that hangs has no proof. Only before the return does the service manager name the new one. */
       const hung = versionIn(app) === trial.version ? serviceProcess(service, trial.launcher) : trial.hung ?? null;
-      try { save((s) => ({ trial: { ...s.trial, outcome: 'back', why, refuse, count, screen: true, hung } })); } catch { /* it goes back all the same */ }
+      const result = { outcome: 'back', why, refuse, count, screen: true, hung };
+      try { save((s) => ({ trial: { ...s.trial, ...result } })); } catch { /* it goes back all the same, and the last act saves it */ }
       log(`Foreman ${trial.version} gave no proof: ${why}. The version before comes back.`);
       step('outcome');
       for (const until = performance.now() + PARTS.rename * second * 1000; ;) {
@@ -209,7 +210,7 @@ export async function guard(base, home, service, limitMs) {
         }
         break;
       }
-      if (versionIn(app) === trial.version) { log('The return failed, so the new version stays. Run the install command again.'); await end({ outcome: 'stays' }); return; }
+      if (versionIn(app) === trial.version) { log('The return failed, so the new version stays. Run the install command again.'); await end({ ...result, outcome: 'stays' }); return; }
       step('back');
       for (const until = performance.now() + PARTS.end * second * 1000; performance.now() < until; await sleep(200)) {
         const p = json(proofFile);
@@ -219,7 +220,7 @@ export async function guard(base, home, service, limitMs) {
         if (!left.length) break;
       }
       step('ended');
-      await end({}, refuse ? { refused: [...new Set([...json(state)?.refused ?? [], trial.version])] } : {});
+      await end(result, refuse ? { refused: [...new Set([...json(state)?.refused ?? [], trial.version])] } : {});
     } finally { release(); }
   };
 
