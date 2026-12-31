@@ -7,7 +7,9 @@ call stays in ``connections/mcp_tools.py``, the one path to a tool. This
 module opens no session and calls nothing.
 
 **The sentences.** A member of the org reads each one in the app, so each one
-is plain and says who can act. A sentence names the connection and the tool,
+is plain and says who can act. The frame of a code screen drops a sentence with
+a word of the code, such as "action" or "call" (``DEV_REASON_SOURCE`` of
+``screenMemberWords.ts``), so none of them holds one. A sentence names the connection and the tool,
 which are in the manifest of the app. None of them holds a URL, a credential or
 the text of an error, and :func:`fault_text` gets a reason code and no more.
 """
@@ -60,15 +62,15 @@ _CLOSED: dict[str, str] = {
         "The connection {label} is not open to apps, so ask an admin to open it to all "
         "agents under Integrations."),
     mcp_tools.LIVE_TOOL_CHANGED: (
-        "The action {tool} of {label} waits for the approval of an admin, so ask an admin "
+        "The tool {tool} of {label} waits for the approval of an admin, so ask an admin "
         "to check it."),
     mcp_tools.LIVE_NO_TOOL: (
-        "The connection {label} has no action {tool} now, so the owner must change this app."),
+        "The connection {label} has no tool {tool} now, so the owner must change this app."),
     mcp_tools.LIVE_NOT_A: (
-        "The action {tool} of {label} can change data or asks each time, so this app cannot "
+        "The tool {tool} of {label} can change data or asks each time, so this app cannot "
         "read with it."),
     mcp_tools.LIVE_NEEDS_CARD: (
-        "The connection {label} asks before each action, so this app cannot read from it."),
+        "The connection {label} asks each time, so this app cannot read from it."),
 }
 _CLOSED_ELSE = "This app cannot read from the connection {label} now, so ask an admin."
 
@@ -77,7 +79,7 @@ _FAULTS: dict[str, str] = {
         "The connection {label} answered with an error, so try again later or tell the owner "
         "of this app."),
     mcp_tools.REASON_REFUSED: (
-        "The connection {label} refused the call, so ask an admin to check it under "
+        "The connection {label} refused to answer, so ask an admin to check it under "
         "Integrations."),
     mcp_tools.REASON_TOO_LARGE: (
         "The answer of {label} is too large, so the owner must make this app ask for less."),

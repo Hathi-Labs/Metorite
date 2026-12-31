@@ -19,6 +19,8 @@ a redirect, a private address and an answer over the cap.
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -49,6 +51,7 @@ from tests.unit.test_studio_mcp_tools import RawRedis
 
 PIN = mcp_tools.ReadPin("11111111-1111-1111-1111-111111111111",
                         "22222222-2222-2222-2222-222222222222")
+ROOT = Path(__file__).resolve().parents[2]
 REF = parse_uses("mcp:erp.list_molds")
 NOTES = (connection_read.NOT_DECLARED_NOTE, mcp_tools.LIVE_NO_GRANT, mcp_tools.LIVE_NO_SCOPE,
          mcp_tools.LIVE_TOOL_CHANGED, mcp_tools.LIVE_NO_TOOL, mcp_tools.LIVE_NOT_A,
@@ -248,6 +251,13 @@ def test_each_sentence_is_plain_and_names_the_connection() -> None:
         assert len(text.split()) <= 25, text
         for word in ("mcp", "MCP", "http", "class", "server", "consent", "Metorite", "{"):
             assert word not in text, (word, text)
+    # The frame of a code screen drops a sentence that this pattern matches.
+    found = re.search(r'DEV_REASON_SOURCE =\s*"((?:[^"\\]|\\.)*)"', (
+        ROOT / "workbench/control_plane/src/lib/studio/screenMemberWords.ts").read_text(
+            encoding="utf-8"))
+    assert found is not None
+    dev = re.compile(json.loads(f'"{found.group(1)}"'), re.IGNORECASE)
+    assert dev.search("this action") and [t for t in said if dev.search(t)] == []
     assert connection_read.busy_text("erp", 1).endswith("in 1 second.")
     assert "busy" in connection_read.busy_text("erp", 7)
 
@@ -299,8 +309,5 @@ def test_the_door_logs_nothing_of_a_connection_read() -> None:
 
 
 def test_the_page_sends_the_mark_of_the_door() -> None:
-    from pathlib import Path
-
-    door = (Path(__file__).resolve().parents[2]
-            / "workbench/control_plane/src/lib/studio/realDoor.ts").read_text(encoding="utf-8")
+    door = (ROOT / "workbench/control_plane/src/lib/studio/realDoor.ts").read_text(encoding="utf-8")
     assert f'CONNECTION_QUERY = "{"=".join(connection_read.MARKER)}"' in door
