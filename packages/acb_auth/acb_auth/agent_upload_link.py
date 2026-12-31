@@ -57,7 +57,7 @@ import re
 import secrets
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -95,7 +95,7 @@ _RANDOM_BYTES = 32
 _TAG_BYTES = 16
 _HEAD_BYTES = 2 * _ID_BYTES + _END_BYTES + _RANDOM_BYTES
 #: 84 bytes are 112 base64url characters, with no padding.
-_SHAPE = re.compile(re.escape(PREFIX) + r"[A-Za-z0-9_-]{112}")
+_SHAPE = re.compile(r"[A-Za-z0-9_-]{112}")
 
 
 class StoreUnavailable(Exception):
@@ -139,35 +139,44 @@ def link_tag(signing_key: str, label: bytes, head: bytes) -> bytes:
     return hmac.new(derived, head, hashlib.sha256).digest()
 
 
-def _tag(signing_key: str, head: bytes) -> bytes:
-    return link_tag(signing_key, _LABEL, head)[:_TAG_BYTES]
+def _tag(signing_key: str, head: bytes, label: bytes) -> bytes:
+    return link_tag(signing_key, label, head)[:_TAG_BYTES]
 
 
-def new_link(signing_key: str, organization_id: str, connection_id: str) -> str:
+def make_link(signing_key: str, organization_id: str, connection_id: str, *,
+              prefix: str, label: bytes) -> str:
     """A fresh link of *connection_id*, which ends in :data:`LINK_TTL_S`.
-    *signing_key* is the one of the edge."""
+    *signing_key* is the one of the edge. Each kind of link passes its own
+    *prefix* and *label* (``studio_upload_link`` uses it too)."""
     ends = int(time.time()) + LINK_TTL_S
     head = (uuid.UUID(organization_id).bytes + uuid.UUID(connection_id).bytes
             + ends.to_bytes(_END_BYTES, "big") + secrets.token_bytes(_RANDOM_BYTES))
-    raw = head + _tag(signing_key, head)
-    return PREFIX + base64.urlsafe_b64encode(raw).decode("ascii")
+    raw = head + _tag(signing_key, head, label)
+    return prefix + base64.urlsafe_b64encode(raw).decode("ascii")
 
 
-def read_link(link: object, keys: Iterable[str]) -> Link | None:
-    """Whose link it is, or ``None`` for one that none of *keys* made and for
-    one past its end.
+def new_link(signing_key: str, organization_id: str, connection_id: str) -> str:
+    """A fresh link of ``attach_task_file`` (:func:`make_link`)."""
+    return make_link(signing_key, organization_id, connection_id,
+                     prefix=PREFIX, label=_LABEL)
+
+
+def open_link(link: object, keys: Iterable[str], *, prefix: str, label: bytes) -> Link | None:
+    """Whose link it is, or ``None`` for one that none of *keys* made with
+    *prefix* and *label*, and for one past its end.
 
     The tag is checked first, with ``hmac.compare_digest``. So both ids are
     always ids that the server wrote. The answer says nothing about the
     record: the link may be used."""
-    if not isinstance(link, str) or _SHAPE.fullmatch(link) is None:
+    if (not isinstance(link, str) or not link.startswith(prefix)
+            or _SHAPE.fullmatch(link[len(prefix):]) is None):
         return None
     try:
-        raw = base64.urlsafe_b64decode(link[len(PREFIX):])
+        raw = base64.urlsafe_b64decode(link[len(prefix):])
     except (binascii.Error, ValueError):
         return None
     head, tag = raw[:_HEAD_BYTES], raw[_HEAD_BYTES:]
-    if not any(hmac.compare_digest(_tag(key, head), tag) for key in keys):
+    if not any(hmac.compare_digest(_tag(key, head, label), tag) for key in keys):
         return None
     ends = int.from_bytes(head[2 * _ID_BYTES:2 * _ID_BYTES + _END_BYTES], "big")
     if ends <= time.time():
@@ -176,43 +185,54 @@ def read_link(link: object, keys: Iterable[str]) -> Link | None:
                 connection_id=str(uuid.UUID(bytes=head[_ID_BYTES:2 * _ID_BYTES])))
 
 
+def read_link(link: object, keys: Iterable[str]) -> Link | None:
+    """Whose link of ``attach_task_file`` it is, or ``None`` (:func:`open_link`)."""
+    return open_link(link, keys, prefix=PREFIX, label=_LABEL)
+
+
 # ── The record ──────────────────────────────────────────────────────────────
 
 
-def _link_key(link: str) -> tenant_redis.TenantKey:
-    return tenant_redis.key(NAMESPACE, "l", hashlib.sha256(link.encode("ascii")).hexdigest())
+def _link_key(namespace: str, link: str) -> tenant_redis.TenantKey:
+    return tenant_redis.key(namespace, "l", hashlib.sha256(link.encode("ascii")).hexdigest())
 
 
-async def _within_cap(client: Any, connection_id: str) -> bool:
-    """Count one link of *connection_id*. The count always has a life, also
+async def _within_cap(client: Any, namespace: str, connection_id: str) -> bool:
+    """Count one link of *connection_id* in *namespace*. The count always has a life, also
     when an earlier call ended between the ``INCR`` and the ``EXPIRE``."""
-    counter = tenant_redis.key(NAMESPACE, "n", connection_id)
+    counter = tenant_redis.key(namespace, "n", connection_id)
     count = int(await client.incr(counter))
     if count == 1 or int(await client.ttl(counter)) < 0:
         await client.expire(counter, LINK_TTL_S)
     return count <= LINKS_PER_CONNECTION
 
 
-async def keep(organization_id: str, link: str, ticket: Ticket) -> bool:
-    """Store the record of a new link. ``False`` when the connection already
-    got :data:`LINKS_PER_CONNECTION` links, and then nothing is stored.
-
-    Raises :class:`StoreUnavailable`. *organization_id* is the one of the
-    token row."""
-    value = json.dumps(dataclasses.asdict(ticket), separators=(",", ":"))
+async def keep_record(organization_id: str, link: str, record: Mapping[str, Any], *,
+                      connection_id: str, namespace: str) -> bool:
+    """Store *record* for a new link. ``False`` when the connection already
+    got :data:`LINKS_PER_CONNECTION` links of *namespace*, and then nothing is
+    stored. Raises :class:`StoreUnavailable`. *organization_id* is the one of
+    the token row."""
+    value = json.dumps(dict(record), separators=(",", ":"))
     try:
         async with asyncio.timeout(STORE_TIMEOUT_S):
             client = tenant_redis.get_tenant_redis()
             with tenant_redis.organization_scope(organization_id):
-                if not await _within_cap(client, ticket.connection_id):
+                if not await _within_cap(client, namespace, connection_id):
                     return False
-                await client.set(_link_key(link), value, ex=LINK_TTL_S)
+                await client.set(_link_key(namespace, link), value, ex=LINK_TTL_S)
     except Exception as exc:
         # The class only: a message of a client can echo a value.
         _log.warning("agent_upload.store_unavailable", act="keep",
-                     error=type(exc).__name__, connection_id=ticket.connection_id)
+                     error=type(exc).__name__, connection_id=connection_id)
         raise StoreUnavailable() from None
     return True
+
+
+async def keep(organization_id: str, link: str, ticket: Ticket) -> bool:
+    """Store the record of a new link of ``attach_task_file`` (:func:`keep_record`)."""
+    return await keep_record(organization_id, link, dataclasses.asdict(ticket),
+                             connection_id=ticket.connection_id, namespace=NAMESPACE)
 
 
 def _ticket(raw: Any) -> Ticket | None:
@@ -224,19 +244,25 @@ def _ticket(raw: Any) -> Ticket | None:
         return None
 
 
-async def take(organization_id: str, link: str) -> Ticket | None:
-    """Spend *link*: its record, one time. ``None`` for a link that is used,
-    late or unknown. Raises :class:`StoreUnavailable`.
+async def take_record(organization_id: str, link: str, *, namespace: str) -> Any:
+    """Spend *link*: the stored text of its record, one time. ``None`` for a
+    link that is used, late or unknown. Raises :class:`StoreUnavailable`.
 
     *organization_id* is the one of :func:`read_link`."""
     try:
         async with asyncio.timeout(STORE_TIMEOUT_S):
             client = tenant_redis.get_tenant_redis()
             with tenant_redis.organization_scope(organization_id):
-                raw = await client.getdel(_link_key(link))
+                return await client.getdel(_link_key(namespace, link))
     except Exception as exc:
         _log.warning("agent_upload.store_unavailable", act="take", error=type(exc).__name__)
         raise StoreUnavailable() from None
+
+
+async def take(organization_id: str, link: str) -> Ticket | None:
+    """Spend a link of ``attach_task_file`` (:func:`take_record`). ``None`` too
+    for a record that this release cannot read."""
+    raw = await take_record(organization_id, link, namespace=NAMESPACE)
     return None if raw is None else _ticket(raw)
 
 
@@ -281,8 +307,12 @@ __all__ = [
     "StoreUnavailable",
     "Ticket",
     "keep",
+    "keep_record",
+    "make_link",
     "new_link",
+    "open_link",
     "read_link",
     "spend_bytes",
     "take",
+    "take_record",
 ]

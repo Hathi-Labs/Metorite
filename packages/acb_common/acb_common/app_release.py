@@ -939,6 +939,17 @@ def _check_entry_name(name: str) -> None:
             raise ReleaseRefused("zip_path_unsafe")
 
 
+def _is_folder(info: zipfile.ZipInfo) -> bool:
+    """True for an entry that is a plain folder and holds nothing: its name
+    ends in one ``/``, its mode is absent or a directory, and both sizes and
+    the CRC are zero. Any other entry with a ``/`` at its end is no folder, so
+    :func:`_check_entry_kind` refuses it."""
+    name = info.orig_filename
+    return (name.endswith("/") and not name.endswith("//")
+            and stat.S_IFMT(info.external_attr >> 16) in (0, stat.S_IFDIR)
+            and (info.compress_size, info.file_size, info.CRC) == (0, 0, 0))
+
+
 def _check_entry_kind(info: zipfile.ZipInfo) -> None:
     """Refuse a directory entry, a link and a special file (§5.1 item 2).
     The type of an entry is in the high 16 bits of ``external_attr``."""
@@ -1156,7 +1167,7 @@ def _check_body(name: str, body: bytes) -> None:
         raise ReleaseRefused("zip_not_text") from exc
 
 
-def read_zip(data: bytes) -> dict[str, bytes]:
+def read_zip(data: bytes, *, skip_folders: bool = False) -> dict[str, bytes]:
     """The files of the zip *data*, as a map of path to bytes, read in
     memory only. Nothing touches a disk.
 
@@ -1174,7 +1185,13 @@ def read_zip(data: bytes) -> dict[str, bytes]:
     text with no NUL, and no file is an archive.
 
     A data descriptor is allowed: a writer to a stream (``zip -``, Node
-    ``archiver``) makes one. A ZIP64 record is refused: no release needs one."""
+    ``archiver``) makes one. A ZIP64 record is refused: no release needs one.
+
+    *skip_folders* is for the zip of an outside agent (STU-CAP-2 slice B1). A
+    plain folder entry (:func:`_is_folder`) is then no refusal, and the answer
+    leaves it out. Each check of the path, the flags, the duplicate names, the
+    local header and the span still reads it, so it can hide no byte. The
+    default refuses each folder entry, because a release holds files only."""
     if not isinstance(data, bytes) or len(data) > MAX_ZIP_BYTES:
         raise ReleaseRefused("zip_too_large")
     if not data.startswith(b"PK\x03\x04"):
@@ -1182,16 +1199,22 @@ def read_zip(data: bytes) -> dict[str, bytes]:
     infos, offset_cd = _central_entries(data)
     seen: set[str] = set()
     spans: list[tuple[int, int, int]] = []
+    folders: set[str] = set()
     for info in infos:
-        _check_entry_kind(info)
-        _check_entry_name(info.orig_filename)
+        name = info.orig_filename
+        if skip_folders and _is_folder(info):
+            folders.add(name)
+            name = name[:-1]
+        else:
+            _check_entry_kind(info)
+        _check_entry_name(name)
         if info.flag_bits & _ENCRYPTED_BITS:
             raise ReleaseRefused("zip_encrypted")
         if info.flag_bits & ~_ALLOWED_FLAGS:
             raise ReleaseRefused("zip_flag_unknown")
         if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
             raise ReleaseRefused("zip_method")
-        folded = info.orig_filename.lower()
+        folded = name.lower()
         if folded in seen:
             raise ReleaseRefused("zip_duplicate_name")
         seen.add(folded)
@@ -1207,6 +1230,8 @@ def read_zip(data: bytes) -> dict[str, bytes]:
     out: dict[str, bytes] = {}
     total = 0
     for info, (_begin, _end, start) in zip(infos, spans, strict=True):
+        if info.orig_filename in folders:
+            continue
         body = _read_entry(data, info, start, MAX_UNPACKED_BYTES - total)
         total += len(body)
         _check_body(info.orig_filename, body)
