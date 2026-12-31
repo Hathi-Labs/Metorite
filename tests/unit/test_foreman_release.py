@@ -1,4 +1,4 @@
-"""Fences of a Foreman release (metorite_forge.md §21.5, task 7340).
+"""Fences of a Foreman release (metorite_forge.md §22.5, task 7340).
 
 The program and its app are one release, so they have one version. The keys that sign an update are public, there are
 at most two, and no private key is near them. `affected_tests.py` finds this file by the full paths that it names:
