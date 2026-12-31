@@ -41,6 +41,18 @@ class Question:
     asks_year: bool = False
 
 
+#: The questions that decide the flip of task 7312. The live run asks them first, so
+#: a stop at the budget loses only the others.
+DECIDING = (
+    "total_account", "heading_account", "closing_day", "bank_total", "year_start",
+    "wrong_year_start",
+)
+
+
+def deciding_first(asked: list[Question]) -> list[Question]:
+    return sorted(asked, key=lambda q: q.id not in DECIDING)
+
+
 def questions(day: d.Day) -> list[Question]:
     order, invoice = day.order(), day.invoice()
     sales = day.sales_invoices

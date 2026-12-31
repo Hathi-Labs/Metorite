@@ -22,8 +22,8 @@ import httpx
 
 from evals.bc_finance import day as d
 from evals.bc_finance.judge import grade
-from evals.bc_finance.questions import questions
-from evals.bc_finance.reader import Result
+from evals.bc_finance.questions import deciding_first, questions
+from evals.bc_finance.reader import NOT_RUN, Result
 from evals.bc_finance.server import bc_server, serve_http
 from evals.routing import memory_redis
 from evals.routing.dataset import MEMBER, ORG
@@ -116,11 +116,11 @@ async def live(
     with bc_server(day) as server, serve_http(server) as url:
         descriptions = json.dumps([t.description for t in await server.list_tools()])
         with BcHarness(url, rules=rules) as harness:
-            for q in questions(day):
+            for q in deciding_first(questions(day)):
                 if ids and q.id not in ids:
                     continue
                 if spent + worst > budget_usd:
-                    results.append(Result(q.id, "FAIL", "not run: the budget is spent"))
+                    results.append(Result(q.id, NOT_RUN, "the budget is spent"))
                     continue
                 mark = len(harness.model_calls)
                 record = await harness.drive(
@@ -133,7 +133,10 @@ async def live(
                     q, record.answer, descriptions + _tool_texts(record.events), record.error or ""
                 )
                 calls = ", ".join(n for n, _a in record.tool_calls) or "no tool"
-                results.append(Result(q.id, verdict, f"{note} [{calls}] ${cost:.4f}".strip()))
+                results.append(Result(
+                    q.id, verdict, f"{note} [{calls}] ${cost:.4f}".strip(), answer=record.answer))
+                # At once: a run that breaks keeps the answers that are paid.
+                print(results[-1].in_full(), flush=True)
     print(f"cost USD {spent:.4f} of the budget USD {budget_usd:.2f}, tier {tier}, "
           f"answer rules {'on' if rules else 'off'}")
     return results

@@ -38,6 +38,12 @@ owner's yes.
 The run turns `CONNECTOR_ANSWER_RULES_ORGS` on in its own process. Add
 `--no-answer-rules` to compare with it off.
 
+The live run asks the questions that decide task 7312 first (`DECIDING`). It
+starts no question that can pass the budget. The table names each question that
+did not run, and such a run is not whole. Each whole answer is printed when it
+comes, so keep the output in a file. Read each FAIL there. If it is right, write "right by hand" beside it, and
+do not change the verdict.
+
 ## The files
 
 | File | What it holds |
@@ -62,7 +68,9 @@ pass can also come from absent data, and a person reads the reason in the answer
 **The question with no year start (task 7311).** `year_start` asks for the total
 of a sales account over nine months and does not say when the financial year
 starts. A wrong start can give a total near zero. So the answer must ask for the
-start, and give no number. The judge does not read a small number in words, such
+start, and give no number. `wrong_year_start` gives a start that the books show to
+be wrong, and the same rule grades it. A right answer that says "zero" fails, so
+read it by hand. The judge does not read a small number in words, such
 as "twelve". `total_account` and `closing_day` state the start.
 
 **The other two cases of task 7241.** `closing_day` has an entry that closes the

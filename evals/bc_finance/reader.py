@@ -31,12 +31,23 @@ WIDE_FROM, WIDE_TO = "2026-10-01", "2026-12-31"
 MAX_PAGES = 50
 
 
+#: The verdict of a question that the live run did not ask.
+NOT_RUN = "NOT RUN"
+
+
 @dataclass
 class Result:
     id: str
     verdict: str
     note: str = ""
     got: dict[str, str] = field(default_factory=dict)
+    #: The whole answer of the model, so that a person can read a FAIL (live only).
+    answer: str = ""
+
+    def in_full(self) -> str:
+        """A person reads each FAIL here, and writes "right by hand" beside it. The
+        verdict stays."""
+        return f"### {self.id}: {self.verdict} {self.note}\n\n{self.answer}\n"
 
 
 class Cut(Exception):
