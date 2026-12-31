@@ -777,13 +777,13 @@ export function planCycle(kept: PlanRow[]): Set<string> {
 }
 
 /** The words of a ticked row on a circle. */
-export const CYCLE_BADGE = "Waits in a circle";
+export const CYCLE_BADGE = "Cannot start";
 
 /** Why the submit is off, or "": `planIncomplete`, then a circle. */
 export function planBlocked(name: string, kept: PlanRow[]): string {
   const missing = planIncomplete(name, kept);
   if (missing) return missing;
-  return planCycle(kept).size ? "Some tasks wait on each other in a circle. Fix Waits on." : "";
+  return planCycle(kept).size ? "Some tasks wait on each other, so they cannot start. Fix Waits on." : "";
 }
 
 /** "Priority 12 · a sorting aid", or "" when the row has no score. The
