@@ -134,7 +134,7 @@ import {
   threadComments,
 } from "../lib/activityStream";
 import { typeRefusal, typeSelectOptions } from "../lib/taskEpic";
-import { useMilestoneFlag } from "@/lib/planFlag";
+import { useMilestoneFlag } from "@/lib/useMilestoneFlag";
 import { failureWords } from "@/lib/failureWords";
 import { type EpicRollup, rollupLine } from "../lib/epicRollup";
 import { parseAssignees, withAssignee, withoutAssignee } from "../lib/assignees";

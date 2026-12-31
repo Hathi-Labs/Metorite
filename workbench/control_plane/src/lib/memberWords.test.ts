@@ -154,3 +154,16 @@ describe("no other file writes the word", () => {
     expect(found).toEqual([]);
   });
 });
+
+describe("the flag state on the server", () => {
+  // `toolSteps` and `cardFields` run in route handlers too, and both read
+  // `planFlag`. A React hook in it fails `next build`, which pr-check does not run.
+  it("reaches server code with no React hook in the shared files", () => {
+    for (const file of ["planFlag.ts", "dataCache.ts", "memberWords.ts"]) {
+      const code = readFileSync(join(__dirname, file), "utf-8");
+      expect(code, file).not.toMatch(/from\s+["']react["']/);
+      expect(code, file).not.toMatch(/^["']use client["']/m);
+      expect(code, file).not.toContain("useMilestoneFlag\"");
+    }
+  });
+});

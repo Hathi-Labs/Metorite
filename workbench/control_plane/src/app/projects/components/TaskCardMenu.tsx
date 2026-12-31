@@ -33,7 +33,7 @@ import { themedIcon } from "@/components/Icon";
 import Button from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 import { useViewMode } from "@/components/ViewModeProvider";
-import { useMilestoneFlag } from "@/lib/planFlag";
+import { useMilestoneFlag } from "@/lib/useMilestoneFlag";
 
 import { type StatusRow, type TaskRow, projectsApi } from "../lib/api";
 import { taskDeepLink } from "../lib/card";

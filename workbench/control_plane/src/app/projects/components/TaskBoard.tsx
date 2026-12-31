@@ -118,7 +118,7 @@ import { useFlash } from "./useFlash";
 import { useTaskUndo } from "./useTaskUndo";
 import { useToast } from "@/components/ui/Toast";
 import { milestoneWord } from "@/lib/memberWords";
-import { useMilestoneFlag } from "@/lib/planFlag";
+import { useMilestoneFlag } from "@/lib/useMilestoneFlag";
 import { epicTypeOf, isEpicTask, makeEpicTarget, typeRefusal } from "../lib/taskEpic";
 import { useAccess } from "@/components/AccessProvider";
 
