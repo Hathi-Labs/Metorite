@@ -334,11 +334,11 @@ def test_the_chat_check_reads_the_stored_draft() -> None:
     from acb_skills import studio_tools
 
     stored = _old_app()
-    assert studio_tools._structure_problem(_old_app(), stored=stored) is None
-    assert studio_tools._structure_problem(_old_app(), {}, stored=stored) is None
-    assert studio_tools._structure_problem(_old_app()) is not None
+    assert asyncio.run(studio_tools._structure_problem(_old_app(), stored=stored)) is None
+    assert asyncio.run(studio_tools._structure_problem(_old_app(), {}, stored=stored)) is None
+    assert asyncio.run(studio_tools._structure_problem(_old_app())) is not None
     grown = _old_app({"key": "other", "type": "relation", "to": _OLD})
-    assert studio_tools._structure_problem(grown, stored=stored) is not None
+    assert asyncio.run(studio_tools._structure_problem(grown, stored=stored)) is not None
 
 
 def test_the_door_collects_no_id_of_a_held_target() -> None:
@@ -583,8 +583,8 @@ def test_the_held_save_preflight_reads_the_live_version_too(
     asked = studio_manifest.held_targets(_old_app())
     held = asyncio.run(st._package_held(_PKG, package, asked))
     assert held == asked
-    assert st._structure_problem(_old_app(), held=held) is None
-    assert st._structure_problem(_old_app(), held=frozenset()) is not None
+    assert asyncio.run(st._structure_problem(_old_app(), held=held)) is None
+    assert asyncio.run(st._structure_problem(_old_app(), held=frozenset())) is not None
 
 
 # The store: the held rule of a save and of the sync, with fakes (F4).

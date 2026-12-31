@@ -379,6 +379,8 @@ _SCAN_WORDS = (
 # (80 of them R8 files) only glob `*.sql` and the like: the scanner set cost
 # 2,780 s of the 5,062 s suite on every Python PR, and now costs 866 s. A pattern that is not a literal, or ends in
 # `.py`, `*` or anything else, still counts. A file that does not parse counts.
+# An f-string counts as its last part (task 7314): `f"{n}_*.sql"` lists no Python.
+# A test that lists a folder of its own data calls tests/unit/_data_folder.py.
 _SCAN_NON_GLOB = re.compile(
     r"\.iterdir\(|\bos\.walk\(|(?<!ast)(?<!os)\.walk\(\s*\)"
     r"|\blistdir\(|\bscandir\(|\bls-files\b|\bls-tree\b|\bgit\W+grep\b|\bfnmatch"
@@ -386,7 +388,8 @@ _SCAN_NON_GLOB = re.compile(
     r"""|["'](?:grep|rg)["']\s*[,\]]"""
 )
 _SCAN_GLOB_CALL = re.compile(r"\.r?glob\(|\bi?glob\(")
-_DATA_GLOB = re.compile(r"\.(?:sql|json|md|ts|tsx|js|mjs|cjs|css|ya?ml|toml|txt|sh|html|csv|lock|conf|ini)$")
+_DATA_GLOB = re.compile(r"\.(?:sql|json|md|ts|tsx|js|mjs|cjs|css|ya?ml|toml|txt|sh|html|csv|lock|conf|ini"
+    r"|service|timer|zip|xlsx|tmp)$")
 
 
 @functools.cache
@@ -413,6 +416,8 @@ def _is_scanner(body: str) -> bool:
         if name not in ("glob", "rglob", "iglob"):
             continue
         arg = node.args[0] if node.args else None
+        if isinstance(arg, ast.JoinedStr) and arg.values:
+            arg = arg.values[-1]
         literal = isinstance(arg, ast.Constant) and isinstance(arg.value, str)
         if not (literal and _DATA_GLOB.search(arg.value)):
             return True
@@ -434,7 +439,8 @@ def scanning_tests(tests: dict[str, str]) -> set[str]:
     No text rule can say which file such a test reads. A change to any Python
     file selects all of them. A docs-only change selects none.
     A false hit costs only time. Helpers under tests/unit/_*.py scan only SQL,
-    TypeScript and JSON, so an import of one does not make a test a scanner.
+    TypeScript and JSON, and ``_data_folder.py`` refuses the repository. So an
+    import of one does not make a test a scanner.
     """
     return {t for t, body in tests.items() if _has_scan_idiom(body) and _is_scanner(body)}
 

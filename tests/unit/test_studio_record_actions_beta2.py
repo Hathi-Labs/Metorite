@@ -25,7 +25,7 @@ from typing import Any
 
 import pytest
 from acb_common.studio_manifest import RECORD_OPS, validate_manifest
-from acb_skills import ask_tools
+from acb_skills import ask_tools, studio_record_actions
 from acb_skills import studio_tools as st
 
 # The fixtures of the package tool suite: a fake gateway, one card, a fake store.
@@ -240,7 +240,8 @@ def _no_app_yet(monkeypatch) -> None:
 
 
 def _small_cap(monkeypatch) -> None:
-    monkeypatch.setattr(st, "MAX_MANIFEST_CHARS", len(str(_app([_obj()]))) + 60)
+    for module in (st, studio_record_actions):
+        monkeypatch.setattr(module, "MAX_MANIFEST_CHARS", len(str(_app([_obj()]))) + 60)
 
 
 async def test_a_manifest_that_would_pass_the_size_limit_gets_no_actions(monkeypatch) -> None:

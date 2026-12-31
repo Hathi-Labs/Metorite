@@ -35,6 +35,7 @@ from gateway.routes.email.automation import drafting as d
 from gateway.routes.email.automation import send_later as sl
 
 from tests.unit import _held_card_fakes as F
+from tests.unit._attachment_provider import put_saver
 from tests.unit._draft_send_lock import draft_lock_answer
 from tests.unit._held_card_fakes import email_tool_mode  # noqa: F401 - OA-7b: owner and pack
 
@@ -262,6 +263,7 @@ async def test_the_three_seals_agree_on_a_compact_draft_and_its_send_goes(monkey
     monkeypatch.setattr(account_ref, "resolve_account_filter", account)
     monkeypatch.setattr(hc, "_tenant_session", tenant)
     monkeypatch.setattr(core, "provider_session", provider_session)
+    put_saver(monkeypatch)
     shown = await d.draft_seal(account_id=F.BOX, draft_id=F.DRAFT,
                                user=SimpleNamespace(email=F.MEMBER))
     held = await hc.seal_of(F.MEMBER, F.BOX, F.DRAFT)

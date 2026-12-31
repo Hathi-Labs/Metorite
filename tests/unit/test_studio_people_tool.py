@@ -12,6 +12,8 @@ demand: a broken shape, a lost answer, a half unshare and a page loop.
 * ``_ppl_take_back``: go on after a problem. ``test_a_half_unshare_says_how_many_came_back``.
 * ``_ppl_pages``: no end of the loop. ``test_the_page_loop_ends``.
 * ``_card`` with a long key for a person. ``test_people_that_do_not_fit_get_no_card``.
+* ``_ppl_rights``: say "only you" for ``core``. ``test_a_card_speaks_of_its_own_person_only``.
+* ``_ppl_share_rows``: drop ``_PPL_DATA_MOVE``. ``test_the_card_names_the_publish_that_moves_the_copy_in_front``.
 * ``tool_packs.FOLLOWS`` with ``studio-people``. ``test_the_tool_is_the_one_tool_of_a_dark_pack``.
 """
 from __future__ import annotations
@@ -214,8 +216,57 @@ async def test_a_card_of_an_app_that_no_role_changes_says_so(gw, card) -> None:
     gw.people = [_person("Ana", roles=[EDITOR], core=True), _person("Ben", core=False)]
     await st.studio_app_people(PID, "share", ["a", "b"])
     ana, ben = (x for x in card.shown[0]["context"].splitlines() if x.startswith("Person "))
-    assert "Gets the role app editor, but only you can change records in this app, because it reads" in ana
-    assert "only you can change records" not in ben
+    assert ("Gets the role app editor, but cannot add, edit or delete records in this app, because it reads "
+            "CRM records, tasks or the records of another app.") in ana
+    assert "in this app, because" not in ben
+
+
+async def test_a_card_speaks_of_its_own_person_only(gw, card) -> None:
+    """SHARE-3a-2e. ``core`` is a fact about one person: with an older version of another app, Ana is
+    closed and Ben can write. Mutation: "only you can change records" for Ana -> false of Ben -> red."""
+    gw.people = [_person("Ana", roles=[EDITOR], core=True), _person("Cat", core=True),
+                 _person("Ben", roles=[EDITOR], core=False, can_save=True)]
+    await st.studio_app_people(PID, "share", ["a", "c", "b"])
+    gw.people = [_person("Ana", "unshare", core=True, keeps=TEAM)]
+    await st.studio_app_people(PID, "unshare", ["a"])
+    ana, cat, ben = (x for x in card.shown[0]["context"].splitlines() if x.startswith("Person "))
+    kept = card.shown[1]["context"]
+    assert "Gets the role app editor, and may add or edit some records, but cannot delete any." in ben
+    for said in (ana, cat, kept):
+        assert not re.search(r"only you|nobody", said, re.IGNORECASE), said
+    why = "cannot add, edit or delete records in this app, because it reads CRM records, tasks or the records of another app."
+    assert f"but {why}" in ana and f"Gets no role, and {why}" in cat
+    assert f"Has no role then, and {why}" in kept
+
+
+def _later(shown: dict[str, Any]) -> str:
+    return next(x for x in shown["context"].splitlines() if x.startswith("Later versions:"))
+
+
+@pytest.mark.parametrize(("through", "moves"), [("group", True), ("org", True), ("other", False), ("share", False)])
+async def test_the_card_names_the_publish_that_moves_the_copy_in_front(gw, card, through: str, moves: bool) -> None:
+    """SHARE-3a-2e. A publish that moves the data moves the install of a team and of the company, and
+    no other copy. Mutation: drop :data:`st._PPL_DATA_MOVE` -> the card says "stays" alone -> red."""
+    way = {"through": through, "team": "Sales" if through == "group" else None, "version": 2}
+    gw.people = [_person("Ana", opens=way, gets=way)]
+    await st.studio_app_people(PID, "share", ["Ana"])
+    later = _later(card.shown[0])
+    assert ("stays on the version of that copy." in later) is (through != "share")
+    assert ("But a publish that also moves the data of the app gives the copy of a team or of the company the "
+            "new version at once. A restore of a backup from an older version does this too." in later) is moves
+
+
+def test_the_window_and_the_chat_say_the_same() -> None:
+    """SHARE-3a-2e. The two cards take one meaning. A change of the words goes in both files."""
+    src = Path(__file__).resolve().parents[2] / "workbench/control_plane/src/lib/studio"
+    window = (src / "appShareModel.ts").read_text(encoding="utf-8")
+    place = (src / "appPlaceModel.ts").read_text(encoding="utf-8")
+    line = next((x for x in window.splitlines() if x.startswith("export const CORE_PERSON_LINE")), "")
+    why = "records in this app, because it reads CRM records, tasks or the records of another app"
+    assert why in line and why in st._ppl_rights({"core": True, "roles": []})
+    lead, back = "But a publish that also moves the data of the app gives ", "A restore of a backup from an older version does this too."
+    for text in (place, st._PPL_DATA_MOVE):
+        assert lead in text and "the new version at once." in text and back in text
 
 
 async def test_people_that_do_not_fit_get_no_card(gw, card) -> None:
