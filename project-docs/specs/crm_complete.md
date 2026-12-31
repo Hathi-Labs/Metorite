@@ -1221,7 +1221,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 
 #### The number of a printed or sent version
 A printed or sent version never gives its number again. A new quote takes the highest version of the deal and adds 1. So a deleted newest draft gives its number again. That is safe, because nobody printed it.
-- **10g-3** adds the nullable column `crm_quotes.issued_at` (migration 910). The route that gives the PDF sets it after the layout, with the row of the quote locked, and before it gives the first byte. After that, a save and a delete are 409 `quote_issued`. The row stays, so its number stays taken.
+- **10g-3** adds the nullable column `crm_quotes.issued_at` (migration 916). The route that gives the PDF sets it after the layout, with the row of the quote locked, and before it gives the first byte. After that, a save and a delete are 409 `quote_issued`. The row stays, so its number stays taken.
 - **10g-5** makes the next version from an issued one. The old one stays as it was.
 - **10h** sets `issued_at` before the mail goes out.
 - **Fence:** each of these slices adds its case to `test_crm_quotes_r8.py`: print or send, delete, then a new quote.
