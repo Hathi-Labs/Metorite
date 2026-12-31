@@ -1827,7 +1827,8 @@ class FlagRegistry(BaseSettings):
     # 10g), in the grammar of `crm_orgs`. An org needs a place on
     # `crm_prices_orgs` and `crm_products_orgs` too. Default empty means NO
     # organization (fail closed): each quote path answers 404, and
-    # `GET /crm/mode` leaves out `quotes`. The one reader is
+    # `GET /crm/mode` leaves out `quotes`. CRX 10g-4 (task 7297): the chat pack
+    # `crm-quotes` needs it too. The one reader is
     # `gateway.routes.crm.flags.quotes_allowed`. A `*_ORGS` key, so a SIGHUP
     # reload applies it (`docs/flag_reload.md`). A name in the list spends
     # nothing, so a flip on a box is gate `enforcement-flip`. Fence:
@@ -3047,7 +3048,9 @@ class FlagRegistry(BaseSettings):
     # NEW_CHAT_ITEMS_ORGS: a comma list of organization ids, or `*`. Empty:
     # off, the default. On, the empty state of a new chat shows the count and
     # at most 3 items of the "Needs you" group of My Day. It reads
-    # `GET /shell/feed` and calls no model. The one reader is
+    # `GET /shell/feed` and calls no model. It also shows a chat question that
+    # got too old, with "Ask again" (NDG-2), where the `chat` source of My Day
+    # is on. The one reader is
     # `acb_common.chat_continue_flag.new_chat_items_allowed`, which fails
     # closed, and `GET /auth/me/shell` asks it. A SIGHUP reload applies a
     # change (`gateway/flag_reload.py`). A flip is gate `enforcement-flip`.

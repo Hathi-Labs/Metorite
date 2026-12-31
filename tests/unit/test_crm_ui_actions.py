@@ -103,8 +103,8 @@ SPEC = REPO_ROOT / "project-docs" / "specs" / "crm_conversational.md"
 #: submission, planned for the chat tools of S10 (owner answer D5) (9 to 10).
 #: The "UX-7 build notes" record why.
 #: CRX 10g-2 (task 7295) raised it by two, for the list and the create of the
-#: quotes of a deal (10 to 12). CRX 10g-4 (task 7297) pays both.
-PLANNED_CEILING = 12
+#: quotes of a deal (10 to 12). CRX 10g-4 (task 7297) paid both (12 to 10).
+PLANNED_CEILING = 10
 
 #: The directory of the CRM client files, relative to ``src``.
 CLIENT_DIR = "app/crm/lib/"
