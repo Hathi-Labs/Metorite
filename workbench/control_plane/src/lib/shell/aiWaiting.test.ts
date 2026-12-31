@@ -45,6 +45,14 @@ describe("the three reasons that take a row away", () => {
     expect(left([row("1", LIVE)], beside([taskCard(1)]))).toEqual(["1"]);
   });
 
+  it("NDG-2: the card of a question that got too old takes no row, also after a press", () => {
+    const old = { ...chatCard("a"), kind: "agent_ask_expired" };
+    for (const r of BOTH) {
+      expect(left([r], beside([old]), at("chat:a", "needs_you"))).toEqual(["a"]);
+      expect(left([r], beside([old], {}, { hidden: new Set(["chat:a"]) }))).toEqual(["a"]);
+    }
+  });
+
   it("b. the member just hid the card, with the card in the answer or gone from it", () => {
     const hidden = new Set(["chat:a"]);
     for (const r of BOTH) {
