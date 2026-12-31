@@ -743,7 +743,7 @@ def _shapes() -> list:
 
     found = _tools()
     large = [t for t in found if t.large_input is not None]
-    assert {t.name for t in large} == {"studio_check", "studio_push"}
+    assert {t.name for t in large} == {"studio_check", "studio_pull", "studio_push"}
     return [*found, *(replace(
         t, input_schema=t.large_input, output_schema=t.large_output,
         description=t.large_description, edge_inputs=t.edge_inputs | t.large_edge_inputs,
@@ -1034,6 +1034,8 @@ NAMED_EDGE_INPUTS: frozenset[tuple[str, str]] = frozenset({
     # that the shell sends to the upload door. No route takes them.
     ("studio_push", "zip"),
     ("studio_check", "zip"),
+    # STU-CAP-2 slice B2. The edge gives a download link in place of the files.
+    ("studio_pull", "as_zip"),
     # STU-MCP S1 (ai_studio.md §6.9). The publish route reads a raw body too.
     ("studio_publish", "tree_sha"),
     ("studio_publish", "notes"),

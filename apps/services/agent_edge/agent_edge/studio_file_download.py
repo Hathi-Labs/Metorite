@@ -103,6 +103,18 @@ class _FileResponse(StreamingResponse):
             await self._held.aclose()
 
 
+def file_out(held: contextlib.AsyncExitStack, content: Any, length: int,
+             media_type: str = "application/octet-stream") -> Response:
+    """The answer of a download door: the *length* bytes of *content*, which no
+    client opens as a page. *held* goes back when the send ends in any way, and
+    :data:`SEND_TIMEOUT_S` limits the send. ``studio_app_download`` uses it too."""
+    return _FileResponse(
+        held, content, media_type=media_type,
+        headers={**door.NO_STORE, "Content-Length": str(length),
+                 "Content-Disposition": "attachment",
+                 "X-Content-Type-Options": "nosniff"})
+
+
 def _refusal(status: int) -> door._Refused:
     """The refusal for an answer of the gateway that is no file."""
     if status in (401, 403):
@@ -143,11 +155,7 @@ async def _serve(request: Request) -> Response:
         if not (length.isascii() and length.isdigit()):
             raise door._busy()
         # One type for each file, so no client opens a file of a member as a page.
-        return _FileResponse(
-            stack.pop_all(), answer.aiter_raw(), media_type="application/octet-stream",
-            headers={**door.NO_STORE, "Content-Length": length,
-                     "Content-Disposition": "attachment",
-                     "X-Content-Type-Options": "nosniff"})
+        return file_out(stack.pop_all(), answer.aiter_raw(), int(length))
 
 
 async def download(request: Request) -> Response:
@@ -167,4 +175,4 @@ async def download(request: Request) -> Response:
 
 __all__ = ["PATH", "SENDS_AT_ONCE", "SENDS_PER_CONNECTION", "SENDS_PER_ORG", "SEND_TIMEOUT_S",
            "TEXT_BUSY_SENDS", "TEXT_CONNECTION_OFF", "TEXT_GONE", "TEXT_LINK_BAD",
-           "TEXT_LOST", "TEXT_NO_QUERY", "TEXT_WITHHELD", "download", "slots_free"]
+           "TEXT_LOST", "TEXT_NO_QUERY", "TEXT_WITHHELD", "download", "file_out", "slots_free"]

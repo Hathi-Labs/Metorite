@@ -3849,8 +3849,9 @@ class FlagRegistry(BaseSettings):
 
     # STU-CAP-2 slice B1 (task 7360): STUDIO_LARGE_PUSH_ORGS lists the org ids
     # where an outside agent may check and push a whole Studio app as one zip,
-    # through a one-time upload link of the MCP edge. `*` opens every org. Empty
-    # opens none: the tools take no `zip`, and `POST /files/studio-app` answers
+    # through a one-time upload link of the MCP edge. Slice B2: `studio_pull`
+    # gives the app as one zip there too. `*` opens every org. Empty opens none:
+    # the three tools take no zip, and `POST` and `GET /files/studio-app` answer
     # 404. Reader: `acb_auth.agent_oauth.studio_large_push_allowed`, which also
     # needs STUDIO_MCP_PUBLISH_ORGS. A SIGHUP reload applies a change to the
     # gateway, and the edge takes a restart (`scripts/flag_flip.py`). A flip in

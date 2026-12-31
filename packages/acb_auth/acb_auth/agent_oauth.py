@@ -1107,7 +1107,8 @@ def studio_large_push_allowed(organization_id: object) -> bool:
     """True when ``STUDIO_LARGE_PUSH_ORGS`` holds *organization_id* and
     :func:`studio_publish_allowed` allows it (STU-CAP-2 slice B1,
     ``ai_studio.md`` §6.9). It opens the input ``zip`` of ``studio_push`` and
-    ``studio_check``, and the upload door ``POST /files/studio-app``.
+    ``studio_check``, and the input ``as_zip`` of ``studio_pull`` (slice B2). It
+    opens the two doors ``POST`` and ``GET /files/studio-app`` too.
 
     The publish flag is needed, because a zip overwrites a whole app and that
     flag opens ``replace``. The ONE reader of the flag. The agent edge asks it,
@@ -1121,7 +1122,7 @@ def studio_large_push_allowed(organization_id: object) -> bool:
 
 def studio_large_push_any() -> bool:
     """True when ``STUDIO_LARGE_PUSH_ORGS`` names any organization. For the
-    upload door, which acts before an organization is known.
+    two doors of a zip, which act before an organization is known.
     :func:`studio_large_push_allowed` still decides."""
     return bool(str(getattr(get_settings(), "studio_large_push_orgs", "") or "").strip(" ,"))
 

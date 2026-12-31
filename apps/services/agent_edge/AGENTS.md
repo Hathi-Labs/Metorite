@@ -70,12 +70,21 @@ This unit serves outside agents on `https://mcp.metorite.com` (WS-55). The spec 
 - The two commands that make the zip are in `acb_playbook.kit_zip`. `playbook_gate.topics` and the kit route name them only with the flag on.
 - Fences: `tests/unit/test_mcp_edge_studio_app_upload.py` and `tests/unit/test_studio_app_upload_r8.py`.
 
+## The download door of a whole Studio app (STU-CAP-2 slice B2)
+
+- `studio_app_download.py` holds `GET /files/studio-app` (`ai_studio.md` §6.9). The bearer is a link of `studio_pull` with `as_zip`, and the answer is one zip. It answers 404 while `STUDIO_LARGE_PUSH_ORGS` is empty, and 403 to an organization off the list.
+- `acb_auth.studio_download_link` makes and reads the link. It has no record, so it works again until its end. It signs the `tree_sha`, and a draft that moved is 409 with no bytes. So the `tree_sha` of the tool answer is the right `base`.
+- **The link carries no right.** The door reads the connection again with `file_upload._caller`. Then it sends the read of `studio_pull` as that connection, and the gateway runs each check. Do not copy one of them into the door.
+- `tools.studio_tree_zip` is the ONE place of the paths and the caps, and `kit_zip.zip_files` is the ONE zip writer. Run both in a thread. A row that is not a file is busy, so no file goes in silence.
+- ⚠️ `tools._pull_commands` holds the two commands. Each one makes a NEW folder, stops when it exists and removes it after a failure. Never let one unpack into a folder with files. No description holds a command, because a client can cut it.
+- Fences: `tests/unit/test_mcp_edge_studio_app_download.py` and `tests/unit/test_studio_app_download_r8.py`.
+
 ## The download door of a backup file (STU-MCP S3a-2)
 
 - `studio_file_download.py` holds `GET /files/studio` (`ai_studio.md` §6.9). The bearer is a link of `studio_export_data`, and the answer is one file. It answers 404 while `STUDIO_DATA_HANDOVER_ORGS` is empty.
 - `acb_auth.agent_download_link` makes and reads the link. It has no record in a store, so it works again until its end. The label of its tag is its own, so no upload link passes here.
 - **The link carries no right.** The door reads the connection again with `file_upload._caller`. Then branch 0 and the bytes route of the gateway run each check. Do not copy one of them into the door.
-- The bytes stream through `gateway_client.stream`. `_FileResponse` gives the slot and the connection back on every path. Keep the `Content-Length`, because it tells the client that a cut file is not whole.
+- The bytes stream through `gateway_client.stream`. `file_out` sends them and gives the slot and the connection back on every path. The door of a Studio app uses it too. Keep the `Content-Length`, because it tells the client that a cut file is not whole.
 - Fence: `tests/unit/test_mcp_edge_studio_export.py`.
 
 ## The door of the Foreman (FORGE-4b)

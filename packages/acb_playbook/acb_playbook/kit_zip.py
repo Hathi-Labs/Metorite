@@ -179,11 +179,12 @@ def build_files(client: str, mcp_url: str, org: str | None = None) -> dict[str, 
 
 def build_kit_zip(client: str, mcp_url: str, org: str | None = None) -> bytes:
     """The zip of one client. Deterministic: fixed times, sorted entries."""
-    return _zip(build_files(client, mcp_url, org))
+    return zip_files(build_files(client, mcp_url, org))
 
 
-def _zip(files: dict[str, bytes]) -> bytes:
-    """The zip of *files*. Deterministic: fixed times, sorted entries."""
+def zip_files(files: dict[str, bytes]) -> bytes:
+    """The zip of *files*. Deterministic: fixed times, sorted entries. The ONE zip writer: the pull of a Studio
+    app uses it too (STU-CAP-2 slice B2)."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(files):
@@ -469,6 +470,25 @@ ZIP_POWERSHELL = (
 LARGE_FOLDER = "For a larger folder, first call `studio_push`"
 
 
+def zip_pull_section() -> str:
+    """How an agent gets a whole app as one zip (STU-CAP-2 slice B2). The answer of ``studio_pull`` carries the
+    command, because it holds the link."""
+    return "\n".join([
+        "To change an app that is a draft already, get the whole draft as one zip.",
+        "",
+        "1. Call `studio_pull` with `package_id` and `as_zip` as `true`. The answer holds `tree_sha`, `download` and"
+        " `zip_leaves_out`, and no file.",
+        "2. Read `zip_leaves_out` before you edit. It names the stored files that the zip command below leaves out, and a"
+        " push of a zip without them saves nothing. Do its `next_step`: keep each file at a new path, or delete it. Then"
+        " call `studio_pull` again.",
+        "3. Run the `curl` or the `powershell` of `download`. It makes a new folder, `studio-app-` with the first 8"
+        " characters of `package_id`, and unpacks the app there. It stops when that folder exists. The link works for 10"
+        " minutes.",
+        "4. Edit the files in that folder, and make the next zip there. An older folder can hold a file that the draft no"
+        " longer has. Send the `tree_sha` of this answer as `base`.",
+    ])
+
+
 def zip_push_section() -> str:
     """How an agent sends a whole app as one zip (STU-CAP-2 slice B1)."""
     from acb_common.app_release import MAX_ZIP_BYTES
@@ -514,12 +534,12 @@ def zip_push_section() -> str:
 
 def with_zip_push(body: str) -> str:
     """*body* of the topic ``studio-app`` for an organization of ``STUDIO_LARGE_PUSH_ORGS``: the zip push
-    in place of the paragraph that sends a large folder in parts. Each other organization reads the topic as it is."""
+    and the zip pull in place of the paragraph that sends a large folder in parts. Each other organization reads the topic as it is."""
     parts = body.split("\n\n")
     found = [i for i, part in enumerate(parts) if part.startswith(LARGE_FOLDER)]
     if len(found) != 1:
         raise ValueError(f"the topic {STUDIO_APP_TOPIC} must hold one paragraph that starts with {LARGE_FOLDER!r}")
-    parts[found[0]] = zip_push_section()
+    parts[found[0]] = zip_push_section() + "\n\n" + zip_pull_section()
     return "\n\n".join(parts)
 
 
@@ -657,5 +677,5 @@ def build_studio_files(live: dict | None = None, *, code_first: bool, maps: bool
 def build_studio_kit_zip(live: dict | None = None, *, code_first: bool, maps: bool = False,
                          maps_route: bool = False, maps_place: bool = False, large_push: bool = False) -> bytes:
     """The zip of the Studio app kit, with the stamp of the facts of the org. Deterministic: fixed times, sorted entries."""
-    return _zip(build_studio_files(live, code_first=code_first, maps=maps, maps_route=maps_route, maps_place=maps_place,
-                                   large_push=large_push))
+    return zip_files(build_studio_files(live, code_first=code_first, maps=maps, maps_route=maps_route, maps_place=maps_place,
+                                        large_push=large_push))

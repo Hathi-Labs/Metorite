@@ -39,7 +39,7 @@ def is_open(slug: str, organization_id: object) -> bool:
 def topics(organization_id: object) -> list[Topic]:
     """Every topic that the organization sees. The index loses the line of each
     topic that it does not see. STU-CAP-2 slice B1: the topic ``studio-app``
-    names the zip push only for ``studio_large_push_allowed``."""
+    names the zip push and the zip pull only for ``studio_large_push_allowed``."""
     found = load_all()
     hidden = {t.slug for t in found if not is_open(t.slug, organization_id)}
     marks = tuple(f"- `{slug}`" for slug in hidden)
