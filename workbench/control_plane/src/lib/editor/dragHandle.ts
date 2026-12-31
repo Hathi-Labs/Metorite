@@ -1,12 +1,14 @@
-// ── The end of a drag of the block handle (task 7378) ──────────────────────
-
-/**
- * Give this as `onElementDragEnd` to each `DragHandle` of the app.
+/** Give this as `onElementDragEnd` to each `DragHandle` of the app.
  *
- * A drag of the handle sets `view.dragging`. The handle is outside `view.dom`, so the view never hears its `dragend`.
- * A drag that was released outside the editor then left the block there, and the next drop of outside text was lost
- * and moved that block. `drop` runs before `dragend`, so a drop inside the view has used `view.dragging` already.
+ * The handle is outside `view.dom`, so ProseMirror does not hear its `dragend`
+ * and keeps `view.dragging`. The next drop from outside then moves the old block.
+ *
+ * This is the rule of ProseMirror's own `dragend` handler. It waits 50 ms, so a
+ * drop that runs after `dragend` can still use the drag. A newer drag stays.
  */
 export function endHandleDrag(view: { dragging: unknown }): void {
-  view.dragging = null;
+  const dragging = view.dragging;
+  setTimeout(() => {
+    if (view.dragging === dragging) view.dragging = null;
+  }, 50);
 }

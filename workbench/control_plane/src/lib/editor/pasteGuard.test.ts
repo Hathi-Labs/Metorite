@@ -10,6 +10,7 @@ import { Editor, getSchema, type AnyExtension } from "@tiptap/core";
 import { Fragment, Slice, type Node, type Schema } from "@tiptap/pm/model";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { describe, expect, it, vi } from "vitest";
+import { endHandleDrag } from "./dragHandle";
 
 import { signatureExtensions } from "@/app/email/components/SignatureEditor";
 import { parseBody, writeBody } from "@/app/knowledge/lib/editor/markdown";
@@ -284,6 +285,29 @@ describe.each([
     } finally {
       editor.destroy();
       vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("the end of a handle drag", () => {
+  it("leaves the drag for a late drop, then clears it, and keeps a newer drag", () => {
+    vi.useFakeTimers();
+    try {
+      const slice = {};
+      const view: { dragging: unknown } = { dragging: slice };
+      endHandleDrag(view);
+      expect(view.dragging).toBe(slice);
+      vi.advanceTimersByTime(50);
+      expect(view.dragging).toBeNull();
+
+      view.dragging = slice;
+      endHandleDrag(view);
+      const newer = {};
+      view.dragging = newer;
+      vi.advanceTimersByTime(50);
+      expect(view.dragging).toBe(newer);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
