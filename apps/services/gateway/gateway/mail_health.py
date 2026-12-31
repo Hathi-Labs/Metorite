@@ -57,7 +57,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from acb_common import get_logger, get_settings
-from acb_common.db import bind_tenant, release_tenant, tenant_session
+from acb_common.db import bind_actor, bind_tenant, release_tenant, tenant_session
 from email_ingestion.providers.base import canonical_folder
 from sqlalchemy import text
 
@@ -944,6 +944,7 @@ async def file_findings(tgt: Target, org: str, findings: list[Finding],
     events: list[dict[str, Any]] = []
     token = bind_tenant(tgt.org)
     try:
+        bind_actor(ACTOR, via="")
         async with tenant_session(tgt.org) as db:
             project = (await db.execute(text(_PROJECT_SQL),
                                         {"o": tgt.org, "p": tgt.project})).fetchone()

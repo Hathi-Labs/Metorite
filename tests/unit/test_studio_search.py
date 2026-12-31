@@ -217,10 +217,10 @@ def test_a_package_that_raises_outside_a_statement_never_fails_the_search(
         world.rows[(f"p{i}", "note", "title")] = [record(f"r{i}", {"title": "Acme"})]
     real = search._read_package
 
-    async def boom(db: Any, pkg: Any, *a: Any) -> Any:
+    async def boom(db: Any, pkg: Any, *a: Any, **kw: Any) -> Any:
         if pkg.id == "p2":
             raise RuntimeError("bad manifest")
-        return await real(db, pkg, *a)
+        return await real(db, pkg, *a, **kw)
 
     monkeypatch.setattr(search, "_read_package", boom)
     assert [h.id for h in find()] == ["p1/note/r1", "p3/note/r3"]
