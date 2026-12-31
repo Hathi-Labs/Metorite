@@ -136,7 +136,7 @@ from acb_common.brand import branded
 from acb_common.db import current_tenant
 from fastapi import Depends, HTTPException, Response
 from gateway import agent_places
-from gateway.agent_place_ready import Machine, Target, pick_agent, place_ready
+from gateway.agent_place_ready import Machine, Target, pick_agent, place_ready, words
 from gateway.routes.projects import agent_runs
 from gateway.routes.projects.agent_runs import (
     _HOLDER_SQL,
@@ -156,6 +156,7 @@ from gateway.routes.projects.core import (
     _tenant_session,
     assert_task_project_open,
     load_visible_project,
+    load_visible_task,
     project_is_archived,
     resolve_visibility,
     resolve_visibility_for,
@@ -1955,3 +1956,121 @@ async def restart_silent_job(
     _log.info("forge.silent_job_declared_lost", run_id=run_id, start_id=old.order_id,
               seat=old.seat, new_run_id=new, new_seat=seat)
     return order
+
+
+# ── Resume of a stalled session (READY-4, task 7333) ────────────────────────
+
+#: The fixed system line on the old run (§21.12).
+RESUMED_TEXT = branded("A new agent goes on with this work. Metorite closed this run.")
+#: The STORED states of an order whose process can still live (§4.10).
+_LIVE_ORDER_STATES: tuple[str, ...] = ("taken", "running", "stopping")
+
+#: The run that goes on with the run of :body: the one whose server prompt
+#: (:data:`_SERVER_PROMPT_SQL`) names it. A replay of Resume reads it.
+_GOES_ON_SQL = (
+    "SELECT a.* FROM pm_agent_run_activities a"
+    " JOIN pm_agent_runs r ON r.id = a.run_id AND r.task_id IS NOT NULL"
+    " WHERE a.task_id = CAST(:tid AS uuid) AND a.type = 'prompt'"
+    "   AND a.content ->> 'system' = 'true' AND a.content ->> 'body' = :body"
+    " ORDER BY r.created_at, r.id LIMIT 1"
+)
+
+
+@dataclass(frozen=True)
+class ResumeTarget:
+    """READY-4. Where Resume sends the work: the seat, its stamp, the CLI
+    (``None``: the take picks one) and the kind of the order."""
+
+    seat: str
+    via: str
+    agent: str | None
+    kind: str
+
+
+@dataclass(frozen=True)
+class GoesOn:
+    """READY-4. The run that goes on, its server prompt and its order."""
+
+    run_id: str
+    prompt: Any
+    order: dict[str, Any] | None
+
+
+async def _claimed_seat(db: Any, me: str, connection: str) -> str:
+    """The machine whose order *connection* claimed before, when there is
+    exactly one. Else *connection*. A name never picks a machine."""
+    rows = await agent_tokens.list_connections_in(db, str(current_tenant()), member_email=me)
+    seats = [r.id for r in rows if r.credential == agent_oauth.BOX_CREDENTIAL
+             and agent_oauth.BOX_RUNNER in r.scopes]
+    if not seats or connection in seats:
+        return connection
+    pairs = await _seat_agents(db, me, seats, [connection],
+                               datetime.now(UTC) - agent_places.RUN_WINDOW)
+    return next(iter(pairs)) if len(pairs) == 1 else connection
+
+
+async def resume_target(db: Any, user: UserContext, run: Any) -> ResumeTarget | None:
+    """READY-4 (§21.12). The caller holds the lock of the stalled *run*, and it
+    did each test of ``agent_runs.resume_agent_run``. ``None`` means "as
+    before": the flag is off, or the process of the newest order can still
+    live. Else a new agent goes on at the returned place.
+
+    403 ``not_your_run`` for another person, because a person starts agents on
+    their own machines only. 409 with a code of ``agent_place_ready`` when no
+    agent can start there now. It writes nothing."""
+    from gateway.routes.box_health import seat_facts
+
+    if not forge_ready_allowed(getattr(user, "organization_id", None)):
+        return None
+    me = _member(user)
+    if not _runs_member(run, me):
+        raise _refusal(403, NOT_YOUR_RUN, NOT_YOUR_RUN_TEXT)
+    rid = str(run.id)
+    # A sync changes the order with no lock of the run. So lock it, then read.
+    await db.execute(text(_LOCK_LAST_ORDER_SQL), {"rid": rid})
+    last = (await db.execute(text(_LAST_ORDER_SQL), {"rid": rid})).fetchone()
+    if last is not None and last.seat_connection_id is not None:
+        seat = str(last.seat_connection_id)
+        if last.state in _LIVE_ORDER_STATES:
+            facts = (await seat_facts(db, me, [seat])).get(seat)
+            if facts is not None and not facts.silent:
+                return None
+    else:
+        seat = await _claimed_seat(db, me, str(run.connection_id))
+    task = await load_visible_task(db, await resolve_visibility(db, user), str(run.task_id))
+    await assert_task_project_open(db, task)
+    conn, via = await agent_runs.member_connection_stamp(db, seat, me)
+    if conn is None or not ACTOR_VIA_PATTERN.fullmatch(via):
+        raise _not_ready(words(NOT_YOUR_MACHINE, ""))
+    left: Mapping[str, Any] | None = None
+    for wanted in dict.fromkeys((None if last is None else last.agent, None)):
+        left = await _place_left(db, me, seat, Target((str(task.project_id),), wanted))
+        if left is None:
+            fix = last is not None and last.kind == KIND_FIX
+            return ResumeTarget(seat, via, wanted, KIND_FIX if fix else KIND_ANSWER)
+    raise _not_ready(left or {})
+
+
+async def resume_at(db: Any, run: Any, to: ResumeTarget) -> GoesOn:
+    """READY-4. The hand-over of the locked *run* to a new agent, after the
+    Resume prompt is on it. It raises 409 when no new run comes, so the whole
+    press rolls back."""
+    try:
+        new = await _hand_over(db, run, seat=to.seat, via=to.via, agent=to.agent,
+                               kind=to.kind, line=RESUMED_TEXT)
+    except _NoNewRun:
+        raise HTTPException(status_code=409, detail="Start the run again.") from None
+    _log.info("forge.resume_run_made", run_id=str(run.id), new_run_id=new, kind=to.kind)
+    found = await goes_on(db, run)
+    if found is None or found.run_id != new:  # pragma: no cover (a broken write)
+        raise HTTPException(status_code=409, detail="Start the run again.")
+    return found
+
+
+async def goes_on(db: Any, run: Any) -> GoesOn | None:
+    """READY-4. The run that goes on with *run*, or ``None``. It writes nothing."""
+    row = (await db.execute(text(_GOES_ON_SQL), {
+        "tid": str(run.task_id), "body": f"{HANDOFF_MARKER} {run.id}"})).fetchone()
+    if row is None:
+        return None
+    return GoesOn(str(row.run_id), row, await order_of_run(db, str(row.run_id), on=True))

@@ -2607,6 +2607,7 @@ Each slice is of rung 2, and its flag is `FORGE_READY_ORGS`. The build is AGENT-
 | READY-1b (7330) | **Built, in pull request 5516.** The Foreman sends `takes_tasks` and `blocked` | HIGH | READY-1a on production | Y9 |
 | READY-1c (7330) | **Built 2026-12-31.** The picker, the "Ask an agent" dialog and the card after the press | HIGH, with the owner preview | READY-1a, FORGE-4c-3 (task 7050) | Y10, Y11 |
 | READY-1d (7330) | **Built.** The two chat tools, and the restart of a silent agent from the chat, which passes the same rule (§21.2) | HIGH | READY-1a, FORGE-4c-3 (task 7050) | Y12 |
+| READY-4 (7333) | "Ask for a change" on a finished session, and Resume of a stalled one, start an agent or say why not (§21.12) | HIGH | READY-1a, READY-1c | Y15 to Y19 |
 | READY-2 (7331) | Each other CLI can take a task, with a proof run | HIGH | READY-1b | In the task |
 
 **Not in these slices.**
@@ -2648,38 +2649,55 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 ### 21.12 READY-4: "Ask for a change" and Resume (task 7333)
 
-**Status (2026-12-31): the design. No code yet.** Tier HIGH, no migration, dark behind `FORGE_READY_ORGS`. With the flag off, both buttons are as before.
+**Status (2026-12-31): the design, audited. No code yet.** Tier HIGH, no migration, dark behind `FORGE_READY_ORGS`. With the flag off, both buttons are as before.
 
 **What is wrong today (read in the code, 2026-12-31).** Each button writes one prompt on the old session. `after_member_prompt` makes an order only for a prompt that answers a question. So no machine starts, and the session can wait for an agent that never comes.
 
 **"Ask for a change" on a finished session.**
 
-- The press opens the Ask line (`AgentAskLine`) under the finished card, with its box open. The summary stays in view.
+- The press opens the Ask line (`AgentAskLine`) under the finished card, with its box open. The summary stays in view, and the two buttons of the card hide while the box is open (UX-4).
+- The box needs text. It uses the words of `changeBoxLabel` and `changePlaceholder`.
 - Send is a normal start: `POST /projects/tasks/{id}/agent-runs` with `new_run`. So the rule of §21.7 holds, and the server needs no change.
-- With no ready place, the line says "No computer can take this now", with the sentence and the step of each computer. It has no Start button, so it writes nothing.
+- With no ready place, the line says "No computer can take this now", with the sentence and the step of each computer. It has no Start button, so it writes nothing. The card reads the list each minute while the box is open and a computer is not ready.
+- While the list loads, the box waits. When the list fails, it says so with Try again. With no connection, it shows the link that connects one. In none of these does it write on the old session.
+- Only a list with a connection and no `ready` key means that the flag is off.
 - The old session stays finished. The new agent reads the change in the first prompt of its session. It reads the old summary in the comments of the task.
 
-**Resume of a stalled session.** The route stays `POST /projects/agent-runs/{id}/resume`. Its tests of today come first: who may press, the replay, the closed task and the open recovery record. With the flag on, the server then does one of these:
+**Resume of a stalled session.** The route stays `POST /projects/agent-runs/{id}/resume`. Its tests of today come first: who may press, the replay, the closed task, the open recovery record and the dead connection. Only an `in_progress` session has such a record. With the flag on, the server then locks the newest order of the session, and it reads its stored state:
 
 | The session | What Resume does |
 |---|---|
-| The person is not the member of the session | As today: one prompt. A person starts agents on their own machines only (§5) |
-| Its newest order is `taken`, `running` or `stopping`, and its machine is not silent | As today: one prompt. The agent process can still live there, and a second one would do the work twice |
-| Each other session of the member | The rule of §21.1, on the seat of the newest order. With no order, it is the connection of the session |
+| The person is not the member of the session | 403 `not_your_run`, "Only the person of this agent starts it again." It writes nothing. "Close the run" stays for each person who may end the session |
+| Its newest order is stored `taken`, `running` or `stopping`, and its machine is not silent | As today: one prompt. The agent process can still live there, and a second one would do the work twice |
+| Each other session of the member | The rule of §21.1, on one place |
 
-- **Ready:** the old session reads `abandoned`, with the line "A new agent goes on with this work." A new session starts on that place, with an order of the kind `answer` and the server prompt of §4.9. `hand_run_to_seat` writes both, as for an answer. The answer of the route holds the new session.
-- **Not ready:** 409 with the code, the sentence and the step of §21.2. The server writes nothing. The row shows the sentence and the step. Its title opens the task, where the Ask line offers the other places.
-- **A dead connection** reads as not ready, and no longer as `RESUME_CONNECTION_GONE`.
-- **A replay of the key** gives the new session of the first press, and it writes nothing.
+**The place.** It is the seat of the newest order. A session with no order takes the machine whose order its connection claimed before (`_seat_agents`), when there is exactly one. Else it is the connection of the session, and an editor sign-in then reads `not_a_place`. A name never picks the machine.
 
-**Known limits.** A reply on a finished session from another place, such as the MCP, still opens the old session again. Resume chooses no other machine by itself, because the choice of a machine is of the person.
+- **Ready.** One transaction does all of this. `_write_activity` writes the Resume prompt of today on the old session, with the key. Then `_hand_over` ends the old session with the line "A new agent goes on with this work." It makes the new session, the server prompt of §4.9 and the order. When no new session comes, the route raises, and nothing stays.
+- **The kind and the CLI.** The kind is `fix` when the newest order is a `fix`, else `answer`. The CLI of the newest order stays when it is ready. Else the order names none, and the take picks a ready one.
+- **The answer** holds the new session in `run`, its server prompt in `activity`, and the order in `start`.
+- **A replay of the key.** The key is on the Resume prompt of the old session, so the replay read finds it before each other test. The route then gives the session whose server prompt names the old one, or the old session when there is none. It writes nothing.
+- **Not ready.** 409 with the code, the sentence and the step of §21.2. The server writes nothing. The row shows the sentence, the step and "Close the run to start on another computer." The Ask line shows on the task after that.
+- **A dead connection** of the session is as today: "Close the run" only. When only the machine of the order is gone, the code is `not_your_machine`. An archived project keeps its plain 409 with no code (§21.7).
+- **The words.** With the flag on, no hint of Resume says "the same agent client".
+
+**The files.** `agent_runs.py` and `agent_run_starts.py` of the gateway. In `app/projects`: `AgentRunPanel.tsx`, `AgentFinished.tsx`, `AgentAskLine.tsx`, `NeedsAttentionList.tsx`, `needsAttention.ts` and `agentBlockCopy.ts`.
+
+**Known limits.**
+
+- A reply on a finished session from another place, such as the MCP, still opens the old session again. "Request changes" of a review (`wake_for_changes`) does so too.
+- With a live order, Resume starts no agent. If that agent ends without reading the prompt, the session stalls again, and the next Resume starts one.
+- Resume chooses no other machine by itself, because the choice of a machine is of the person.
 
 | # | Done when | Fence |
 |---|---|---|
-| Y15 | On a ready machine, Resume makes one new session and one order, and a sync takes it. Two presses at once make one | `tests/unit/test_forge_ready_resume_r8.py` (new) |
-| Y16 | For each code of §21.1, Resume gives 409 with that code, and no row changes | The same file |
-| Y17 | A live order, another member and the flag off each give the answer of today | The same file |
-| Y18 | With the ready mode on, "Ask for a change" sends a start with `new_run`, and never a prompt on the old session. With no ready place it sends nothing | `agentFinishedChange.test.tsx` (new) |
+| Y15 | On a ready machine, Resume makes one new session and one order, and a sync takes it. Two presses at once make one. The old session holds the Resume prompt with the key, and a replay gives the same new session and writes no row. An unread answer, no order, and a `waiting`, `refused`, `cancelled` and `ended` order each have a case. A `fix` stays `fix` | `tests/unit/test_forge_ready_resume_r8.py` (new) |
+| Y16 | For each code that `place_ready` gives, and for `not_your_machine`, Resume gives 409 with that code, and no row changes. An archived project gives its text | The same file |
+| Y17 | A live order and the flag off each give the answer of today. Another member gets 403, and no row changes | The same file |
+| Y18 | With the ready mode on, "Ask for a change" sends a start with `new_run`, and never a prompt on the old session. No ready place, an empty box, a loading list, a failed list and no connection send nothing. On a real database, the start after a `completed` session makes one new session and one order, and with no ready machine no row changes | `agentFinishedChange.test.tsx` (new) and the same file |
+| Y19 | A refused Resume shows the sentence, the step and the "Close the run" line on the row | A vitest of `NeedsAttentionList` |
+
+**Verify.** With a database: `uv run pytest tests/unit/test_forge_ready_resume_r8.py tests/unit/test_forge_ready_r8.py tests/unit/test_needs_attention_r8.py tests/unit/test_forge_answer_start_r8.py tests/unit/test_forge_server_prompt_fence.py tests/unit/test_app_requests_r8.py -q -rs`. Then in `workbench/control_plane`: `node scripts/typecheck.mjs && npx vitest run src/app/projects`.
 
 ## 22. The Foreman app and its automatic update (FORGE-APP, task 7335)
 
