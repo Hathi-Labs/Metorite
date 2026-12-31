@@ -284,7 +284,9 @@ SELECT t.id, t.due_at, s.category, r.timezone, c.acceptance
 """
 
 #: The tasks of each milestone, in one statement. It reads EVERY task, seen or
-#: hidden, and only counts leave for a hidden one. ``title`` and ``due_at`` are
+#: hidden, and only counts leave for a hidden one. ``live`` and ``open`` count
+#: the tasks with no subtask. ``after`` counts a task WITH subtasks too, because
+#: its own date can pass the milestone (task 7426). ``title`` and ``due_at`` are
 #: of the visible open task with the last date after the milestone. ``:afters``
 #: holds, for each root, the start of the day after its date, or NULL.
 _STATE_TASKS_SQL = (
@@ -298,16 +300,16 @@ _STATE_TASKS_SQL = (
            ({{visible}}) AS seen,
            coalesce(s.category = ANY(:closed), false) AS closed,
            coalesce(s.category = 'cancelled', false) AS cancelled,
-           coalesce(t.due_at >= m.day_after, false) AS is_after
+           coalesce(t.due_at >= m.day_after, false) AS is_after,
+           NOT {_HAS_CHILD_SQL} AS leaf
       FROM d
       JOIN m ON m.root = d.root
       JOIN pm_tasks t ON t.id = d.id
       LEFT JOIN pm_task_statuses s ON s.id = t.status_id
-     WHERE NOT {_HAS_CHILD_SQL}
 )
 SELECT root,
-       count(*) FILTER (WHERE NOT cancelled) AS live,
-       count(*) FILTER (WHERE NOT closed) AS open,
+       count(*) FILTER (WHERE leaf AND NOT cancelled) AS live,
+       count(*) FILTER (WHERE leaf AND NOT closed) AS open,
        count(*) FILTER (WHERE NOT closed AND is_after) AS after,
        (array_agg(title ORDER BY due_at DESC NULLS LAST, task_number, id)
            FILTER (WHERE seen AND NOT closed AND is_after))[1] AS title,

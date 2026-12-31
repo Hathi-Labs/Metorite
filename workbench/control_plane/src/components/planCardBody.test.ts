@@ -169,7 +169,7 @@ describe("the open row and the answered card", () => {
     const html = plan([
       { ...TASKS[0], after: ["t2"] }, { ...TASKS[1], after: ["t1"] },
     ]);
-    expect(html.match(/>Waits in a circle<\/span>/g) ?? []).toHaveLength(2);
+    expect(html.match(/>Cannot start<\/span>/g) ?? []).toHaveLength(2);
     expect(html).toMatch(/data-plan-submit="" disabled=""/);
   });
 
