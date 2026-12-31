@@ -859,6 +859,10 @@ says the state as a word. The chat fences the answer, because it holds titles.
 **The effort count.** It is the set of `finished`, less each milestone and each
 Goal that closed. So it can be smaller than the total of `finished`.
 
+**Open question.** A project with no milestone draws the four classic panels,
+but the builder ticks only the tile "Milestones". The owner decides which tiles
+the builder shows there.
+
 **Fences.** `test_projects_report_milestones.py` (each rule of the answer, the
 flag, the chat), `test_projects_report_milestones_r8.py` (two readers, two
 organizations, the flag off), `reportEmailMilestones.test.ts` (the email and
