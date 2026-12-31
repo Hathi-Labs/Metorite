@@ -226,6 +226,7 @@ const STOPS = {
   nodeget: 'The server could not download Node. Look at the network of the server, then run the same command again.',
   nodesum: 'The downloaded Node is not the one that Foreman expects, so Foreman did not install it. Run the same command again.',
   nodetaken: 'That user has a node, npm or npx in ~/.local/bin that Foreman did not put there, and Foreman replaces none. Remove it, or give another name with --user. Then run the same command again.',
+  nodeslow: 'Node on the server gave no answer in 20 seconds, so the server is very busy. Delete nothing there. Try again later with the same command.',
   noderun: `Node does not run on this server. On the server, delete the folder ~/.local/lib/node-${NODE.version} of that user. Then run the same command again.`,
   claudeget: 'The installer of Claude Code did not finish. Read the lines above. Then run the same command again.',
   clone: 'The server could not clone the repository. The address must be of a public repository. Check it, then run the same command again.',
@@ -260,7 +261,7 @@ function picture(f) {
     version: /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(f.get('u_version') || '') ? /** @type {string} */ (f.get('u_version')) : null,
     installed: status.connected === true && status.sync === true && json(f.get('u_service')).installed === true,
     on: status.on !== false, sync: status.on === true && status.watching === true && status.state === 'All is well.',
-    says: typeof status.state === 'string' ? clean(status.state) : '',
+    remote: is('u_remote', 'on') ? 'on' : is('u_remote', 'off') ? 'off' : null, says: typeof status.state === 'string' ? clean(status.state) : '',
     running: count(status.running), maxRunning: count(status.maxRunning), bound, folder: folderOk(f.get('u_folder')) ? /** @type {string} */ (f.get('u_folder')) : null,
   };
 }
@@ -334,6 +335,11 @@ function changes(p, user, project) {
   ];
 }
 
+/** Whose server this is, in one line. A person with one email in two organizations sees only here that a code was a wrong one. @param {{signin:boolean,email:string,org:string|null}} p */
+const seatLine = (p) => (p.signin ? `Signed in to Metorite as ${clean(p.email) || 'not known'}, organization ${p.org ? clean(p.org) : 'not known'}.` : 'Not signed in to Metorite.');
+/** Can the sessions there be opened from other devices? A stop in the middle can leave this off after a yes. @param {'on'|'off'|null} state @param {string} user */
+const linksLine = (state, user) => `Links that open its Claude sessions from your other devices: ${state ?? 'not known'}.${state ? ` To turn them ${state === 'on' ? 'off' : 'on'}, run on the server as "${user}": foreman config remoteControl ${state === 'on' ? 'off' : 'on'}` : ''}`;
+
 /** What a person must know before the yes. @param {Picture} p @param {string} user @param {Project} project */
 const warnings = (p, user, project) => [
   ...(p.user ? [`The user "${user}" is there already. Agents get all its files, and each person who can sign in as "${user}" can read your sign-ins.`] : []),
@@ -343,7 +349,7 @@ const warnings = (p, user, project) => [
 /**
  * May this PC go on with a user that is signed in there? One Linux user belongs to one person in one organization, and
  * that can be another one than the sign-in of this PC. For a server that this PC saved, the person decides one time. A
- * server that it did not save is refused. When a side is not known, only a saved server goes on.
+ * server that it did not save is refused. When a side is not known, only a saved server goes on. With no sign-in on this PC, the last yes counts in its place.
  * @param {Ctx} c @param {Picture} p @param {Omit<Server,'complete'>} server
  */
 async function samePerson(c, p, server) {
@@ -351,12 +357,12 @@ async function samePerson(c, p, server) {
   const old = servers().find((s) => s.target === server.target && s.user === server.user);
   const mine = connectionInfo();
   const org = savedOrganization();
-  const both = mine?.email && org && p.email && p.org;
-  if (both ? mine.email.toLowerCase() === p.email.toLowerCase() && org === p.org : old) return;
-  if (!old || !both) throw new Error(`Foreman runs as "${server.user}" on that server already, for another person or another organization, or this PC cannot see for whom. One Linux user belongs to one person in one organization. Give another name with --user, such as --user agents-2. ${NOTHING}`);
-  const seat = { email: p.email, org: /** @type {string} */ (p.org) };
-  if (old.seat?.email === seat.email && old.seat.org === seat.org) return;
-  c.say(`\nThe user "${server.user}" on that server is signed in to Metorite as another one than this PC.\n  The server: ${clean(seat.email)}, organization ${clean(seat.org)}\n  This PC:    ${clean(mine.email)}, organization ${clean(org)}`);
+  const here = mine?.email && org ? { email: mine.email, org } : null;
+  const seat = p.email && p.org ? { email: p.email, org: p.org } : null;
+  if (here && seat && here.email.toLowerCase() === seat.email.toLowerCase() && here.org === seat.org) return;
+  if (!old) throw new Error(`Foreman runs as "${server.user}" on that server already, for another person or another organization, or this PC cannot see for whom. One Linux user belongs to one person in one organization. Give another name with --user, such as --user agents-2. ${NOTHING}`);
+  if (!seat || (!here && !old.seat) || (old.seat?.email === seat.email && old.seat.org === seat.org)) return;
+  c.say(`\nThe user "${server.user}" on that server is signed in to Metorite as another one than ${here ? 'this PC' : 'the one that you agreed to'}.\n  The server: ${clean(seat.email)}, organization ${clean(seat.org)}\n${here ? `  This PC:    ${clean(here.email)}, organization ${clean(here.org)}` : `  Before:     ${clean(old.seat?.email || '')}, organization ${clean(old.seat?.org || '')}`}`);
   if (yes(await c.line('Is the sign-in of the server right? Its agents work for that person and that organization. Type y for yes, or press Enter for no: '))) { keep({ ...old, seat }); return; }
   keep({ ...old, complete: false });
   throw new Error(`The server is not complete. To sign that user out, run on the server as "${server.user}": foreman disconnect\nThen run the same command again, and give the right setup code.`);
@@ -387,7 +393,7 @@ async function add(c, target, v) {
   const end = (p, changed) => {
     const left = stepLeft(p);
     if (changed || old || left === null) keep({ ...server, complete: left === null });
-    return { ...server, complete: left === null, left };
+    return { ...server, complete: left === null, left, signin: p.signin, email: p.email, org: p.org, remoteControl: p.installed ? p.remote : null, installed: p.installed };
   };
   c.say(`Foreman looks at ${target}. It changes nothing yet.`);
   let p = await look(c, target, user, project, memo);
@@ -434,6 +440,7 @@ async function add(c, target, v) {
       : '  1. In Metorite, open Integrations, AI agents, and press "Set up a machine". Copy the setup code.\n  2. Paste the code at the prompt of the server. Nothing shows while you paste.\n  3. At the question about a folder, press Enter.'}\n${allow ? 'At its end, the installer says that one step is left: choose a folder. Do not run that command. Foreman does that step here after it.\n' : ''}`);
     hand(c, target, scripts().install, [user]);
     p = await look(c, target, user, project, memo);
+    c.say(`\n${seatLine(p)}`);
     await samePerson(c, p, server);
     if (!p.installed) return end(p, true);
   }
@@ -448,7 +455,7 @@ async function add(c, target, v) {
 }
 
 /** @param {{name:string,target:string,user:string,complete:boolean,left:string|null}} r */
-const ending = (r) => (r.complete ? `The server "${r.name}" is complete. In Metorite, open a task and press "Ask an agent".` : `The server "${r.name}" is not complete. One step is left: ${r.left}${/[.!?]$/.test(r.left || '') ? '' : '.'}\nTo go on, run the same command again.`);
+const ending = (r) => `${seatLine(r)}\n${r.installed ? `${linksLine(r.remoteControl, r.user)}\n` : ''}${r.complete ? `The server "${r.name}" is complete. In Metorite, open a task and press "Ask an agent".` : `The server "${r.name}" is not complete. One step is left: ${r.left}${/[.!?]$/.test(r.left || '') ? '' : '.'}\nTo go on, run the same command again.`}`;
 
 const OPTIONS = { add: ['name', 'user', 'repo', 'folder', 'json'], list: ['json'], status: ['json'] };
 const HOW = 'Run: foreman server add <user@host>, foreman server list, or foreman server status <name>';
@@ -488,11 +495,13 @@ export async function serverCommand(rest, values, out, o = {}) {
   if (!s) throw new Error('This PC knows no server with that name. Run: foreman server list');
   const p = await look(c, s.target, s.user, NONE, { ask: false });
   const left = stepLeft(p);
-  out({ name: s.name, target: s.target, user: s.user, complete: left === null, version: p.version, running: p.running, maxRunning: p.maxRunning, left }, [
+  out({ name: s.name, target: s.target, user: s.user, complete: left === null, version: p.version, running: p.running, maxRunning: p.maxRunning, left, email: p.email, org: p.org, remoteControl: p.installed ? p.remote : null }, [
     `${s.name}: ${left === null ? 'complete' : 'not complete'}`,
     `Server: ${s.target}, Linux user "${s.user}"`,
     `Foreman: ${p.version ?? 'not installed'}`,
     `Jobs: ${p.running} of ${p.maxRunning}`,
+    seatLine(p),
+    ...(p.installed ? [linksLine(p.remote, s.user)] : []),
     ...(left === null ? [] : [`One step is left: ${left}${/[.!?]$/.test(left) ? '' : '.'}`]),
   ].join('\n'));
   return 0;

@@ -65,7 +65,7 @@ if (name !== 'claude' && name !== 'install') {
     if (s.node) fact('u_node', s.node); if (s.claude) fact('u_claude', 'yes'); if (s.signedin) fact('u_signedin', 'yes');
     if (s.signin) { fact('u_signin', 'yes'); fact('u_email', s.email); fact('u_org', s.org); }
     if (s.installed) {
-      fact('u_version', '0.1.0');
+      fact('u_version', '0.1.0'); fact('u_remote', s.remote ? 'on' : 'off');
       fact('u_status', JSON.stringify({ connected: true, sync: true, on: true, watching: true, state: s.state, running: 1, maxRunning: 4 }));
       fact('u_service', JSON.stringify({ installed: true, running: true }));
       fact('u_allowed', JSON.stringify({ allowed: s.bound, commands: [], bindings: s.bound.map((folder) => ({ folder, organizationId: s.org })) }));
@@ -354,6 +354,39 @@ each('a PC with no sign-in goes on with its own server, and a strange email of a
   assert.ok(!w.shown.includes('x@y.z'));
 });
 
+each('whose server it is shows after the installer and at the end, also when nothing is wrong', async (w) => {
+  const line = `Signed in to Metorite as me@example.com, organization ${ORG}.`;
+  const r = await w.add();
+  assert.ok(w.shown.indexOf(line) > w.shown.indexOf('The installer of Foreman runs now') && w.shown.indexOf(line) < w.shown.indexOf('Foreman allows the folder'), w.shown);
+  assert.ok(r.text.includes(line) && (await w.add()).text.includes(line), 'a second run says it too');
+  w.set({ org: 'strange\u001b[2J' });
+  assert.match((await w.add()).text, /Signed in to Metorite as me@example\.com, organization not known\./);
+});
+
+each('with no sign-in on the PC, a saved yes is compared with the server', async (w) => {
+  const file = path.join(w.home, 'connection.json');
+  saveConnection({ token: `mbt_${'C'.repeat(43)}`, machine: 'pc', email: 'me@example.com', organizationId: ORG.replace(/9/g, '8') });
+  const right = { ...YES, 'sign-in of the server right': 'y' };
+  assert.equal((await w.add({ repo: REPO }, { answers: right })).code, 0);
+  fs.rmSync(file);
+  const count = () => w.asked.filter((/** @type {string} */ q) => /sign-in of the server right/.test(q)).length;
+  assert.deepEqual([(await w.add()).code, count()], [0, 1], 'the same sign-in is no question');
+  w.set({ org: ORG.replace(/9/g, '7') });
+  await assert.rejects(w.add(), /foreman disconnect/);
+  assert.match(w.shown, /another one than the one that you agreed to\.\n  The server: me@example\.com, organization 77777777-\S+\n  Before:     me@example\.com, organization 99999999-/);
+  assert.equal((await w.add({ repo: REPO }, { answers: right })).code, 0);
+  assert.deepEqual([(await w.add()).code, count()], [0, 3]);
+});
+
+each('links that a stop left off show at the end of the next run', async (w) => {
+  await w.add();
+  w.set({ remote: false }); // the connection ended between the folder and the links
+  const r = await w.add();
+  assert.equal(r.data.remoteControl, 'off');
+  assert.match(r.text, /from your other devices: off\. To turn them on, run on the server as "agents": foreman config remoteControl on\n/);
+  assert.match((await w.run(['status', 'vps'])).text, /from your other devices: off\./);
+});
+
 each('a failed download names the proxy of the server', async (w) => {
   for (const code of ['u_nodeget', 'u_claudeget', 'u_clone', 'u_disk']) {
     w.set({ die: { setup: code }, proxy: true });
@@ -387,10 +420,10 @@ each('list and status say what is there, and status changes nothing', async (w) 
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(w.home, 'servers.json'), 'utf8')), [{ name: 'my-box', target: 'root@vps', user: 'agents', complete: true }], 'four facts and no other');
   const n = w.calls().length;
   const s = await w.run(['status', 'my-box']);
-  assert.deepEqual(s.data, { name: 'my-box', target: 'root@vps', user: 'agents', complete: true, version: '0.1.0', running: 1, maxRunning: 4, left: null });
+  assert.deepEqual(s.data, { name: 'my-box', target: 'root@vps', user: 'agents', complete: true, version: '0.1.0', running: 1, maxRunning: 4, left: null, email: 'me@example.com', org: ORG, remoteControl: 'on' });
   assert.deepEqual(w.names().slice(n), ['look']);
   w.set({ signedin: false });
-  assert.match((await w.run(['status', 'my-box'])).text, /my-box: not complete[\s\S]*Jobs: 1 of 4\nOne step is left: the sign-in to Claude Code\./);
+  assert.match((await w.run(['status', 'my-box'])).text, /my-box: not complete[\s\S]*Jobs: 1 of 4\nSigned in to Metorite as me@example\.com, organization 99999999-\S+\.\nLinks [^\n]*: on\.[^\n]*\nOne step is left: the sign-in to Claude Code\./);
   await assert.rejects(w.run(['status', 'other']), /knows no server with that name/);
   await assert.rejects(w.add({ repo: REPO, name: 'two' }), /knows that server as "my-box"/);
   await assert.rejects(w.run(['add', 'root@else'], { repo: REPO, name: 'my-box' }), /another server with the name/);
@@ -642,9 +675,12 @@ test('the links: a no goes off before the folder, a yes goes on after it, and ke
   assert.deepEqual(run('yes', 'allow --project'), ['allow', allow], 'with no folder, nothing is on');
   assert.deepEqual(run('yes', 'config on'), ['remote', allow, 'config remoteControl on']);
   assert.deepEqual(run('x'), ['word']);
-  for (const [say, state] of [['remoteControl true', 'on'], ['remoteControl false', 'off'], ['', 'not known']]) {
-    withTools({ timeout: 'shift; exec "$@"', node: `[ "$2 $3" = 'config ' ] && echo 'maxRunning 4' && echo '${say}'; exit 0` }, (dir, root) => {
-      assert.match(bash(command(text, ['none', 'none', 'none', '0', '/srv/a', 'no', 'keep']), { dir, home: root }).stdout, new RegExp(`\\(remoteControl\\): ${state}\\n`));
+  for (const [say, state] of [['remoteControl true', 'on'], ['remoteControl false', 'off'], ['', undefined]]) {
+    withTools({ timeout: 'shift; exec "$@"', node: `[ "$1" = --version ] && echo v24.24.0; [ "$2 $3" = 'config ' ] && echo 'maxRunning 4' && echo '${say}'; exit 0` }, (dir, root) => {
+      const app = path.join(root, '.local', 'share', 'metorite-foreman', 'app');
+      fs.mkdirSync(app, { recursive: true });
+      for (const n of ['foreman.mjs', 'package.json']) fs.writeFileSync(path.join(app, n), '');
+      for (const [t, more] of [[text, ['/srv/a', 'no', 'keep']], [inner(SCRIPTS.look)[0], []]]) assert.equal(facts(bash(command(t, ['none', 'none', 'none', '0', ...more]), { dir, home: root }).stdout).u_remote, state);
     });
   }
 });
@@ -692,6 +728,18 @@ test('an empty node file is no Node, and the sentence names the folder', { skip:
     for (const n of ['node', 'npm', 'npx']) fs.writeFileSync(path.join(own, n), '');
     assert.equal(facts(bash(command(inner(SCRIPTS.setup)[0], ['none', 'none', 'none', '0']), { dir, home: root }).stdout).u_stop, 'noderun');
   });
+});
+test('a Node that gives no answer in time is a busy server, and nothing is installed or named for deletion', { skip: noBash }, () => {
+  for (const s of [SCRIPTS.look, SCRIPTS.setup]) {
+    withTools({ uname: 'echo x86_64', timeout: '[ "$2" != node ] || exit 124; shift; exec "$@"', claude: 'echo "{}"', curl: 'echo x >"$HOME/curl.txt"; exit 1', node: 'exit 0' }, (dir, root) => {
+      assert.equal(facts(bash(command(inner(s)[0], ['none', 'none', 'none', '0']), { dir, home: root }).stdout).u_stop, 'nodeslow');
+      assert.ok(!fs.existsSync(path.join(root, 'curl.txt')));
+    });
+  }
+});
+each('a busy server is one to try later', async (w) => {
+  w.set({ die: { setup: 'u_nodeslow' } });
+  await assert.rejects(w.add(), /very busy\. Delete nothing there\. Try again later/);
 });
 each('a Node that does not run names its folder', async (w) => {
   w.set({ die: { setup: 'u_noderun' } });

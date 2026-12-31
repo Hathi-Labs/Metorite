@@ -140,14 +140,17 @@ export function project(f, { commands = false, origin = true } = {}) {
 /** The environment of a person's own terminal. */
 export const PERSON = { CLAUDECODE: '', CODEX_SANDBOX: '', CODEX_THREAD_ID: '', GEMINI_CLI: '' };
 
-/** Every file below a folder that holds `text`. */
+/** Every file below a folder that holds `text`. An empty answer is a proof, so a search of nothing and a file that does not open are errors. */
 export function filesWith(root, text) {
   const hits = [];
+  let read = 0;
   for (const name of plainFiles(root)) {
     let buf;
-    try { buf = fs.readFileSync(path.join(root, name)); } catch { continue; }
+    try { buf = fs.readFileSync(path.join(root, name)); } catch (e) { if (e.code === 'ENOENT') continue; throw e; } // it went away
+    read += 1;
     if (buf.includes(text)) hits.push(name);
   }
+  if (!read) throw new Error(`The search found no file below ${root}.`);
   return hits;
 }
 

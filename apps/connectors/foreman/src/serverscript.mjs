@@ -158,7 +158,9 @@ const LOOK_USER = String.raw`ours() {
 }
 look() {
   hash -r
-  V=$(timeout 20 node --version 2>/dev/null </dev/null) && fact node "$V"
+  V=$(timeout 20 node --version 2>/dev/null </dev/null)
+  [ "$?" != 124 ] || die nodeslow
+  [ -z "$V" ] || fact node "$V"
   case "$V" in v[2-9][0-9].*) ;; *) ours ;; esac
   if [ -x "$(command -v claude)" ]; then
     fact claude yes
@@ -180,6 +182,7 @@ look() {
       sleep 3
     done
     fact status "$S"
+    case "$(timeout 60 node "$A" config 2>/dev/null </dev/null)" in *'remoteControl true'*) fact remote on ;; *'remoteControl false'*) fact remote off ;; esac
     fact service "$(timeout 60 node "$A" service status --json 2>/dev/null </dev/null | tail -n 1)"
     fact allowed "$(timeout 60 node "$A" allow --list --json 2>/dev/null </dev/null | tail -n 1)"
   fi
@@ -218,7 +221,12 @@ case "$W" in *[!0-9]*) die word ;; esac
  * A Node folder that holds its own program stays, because a service can run from it.
  * @param {{claude:string,proto:string}} src
  */
-const programs = (src) => String.raw`node_ok() { hash -r; case "$(timeout 20 node --version 2>/dev/null </dev/null)" in v[2-9][0-9].*) ;; *) return 1 ;; esac; }
+const programs = (src) => String.raw`node_ok() {
+  hash -r
+  V=$(timeout 20 node --version 2>/dev/null </dev/null)
+  [ "$?" != 124 ] || die nodeslow
+  case "$V" in v[2-9][0-9].*) ;; *) return 1 ;; esac
+}
 rm -rf -- "$HOME"/.foreman-setup.*
 T=$(mktemp -d "$HOME/.foreman-setup.XXXXXX") || die disk
 trap 'rm -rf -- "$T"' EXIT
@@ -351,8 +359,6 @@ remote() { timeout 60 node "$A" config remoteControl "$1" </dev/null >/dev/null 
 case "$J" in yes | keep) ;; no) remote off allow ;; *) die word ;; esac
 timeout 120 node "$A" allow "$Q" --project saved "$R" </dev/null || die allow
 [ "$J" != yes ] || remote on remote
-case "$(timeout 60 node "$A" config </dev/null 2>/dev/null)" in *'remoteControl true'*) R=on ;; *'remoteControl false'*) R=off ;; *) R='not known' ;; esac
-echo "Links that open the Claude sessions of this user from other devices (remoteControl): $R"
 look
 `}`)}`,
     claude: typed(String.raw`dec "$1"; cd "$D" || exit 1
