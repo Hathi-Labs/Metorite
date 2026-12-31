@@ -1948,7 +1948,7 @@ generated `organization_id`. A package writes `bundle_html = ''`
 
 | Column | Type | Notes |
 |---|---|---|
-| `files` | `jsonb` | Null. Path to text: `main.py`, `tool.json`, `requirements.lock`, `smoke.json` and `SKILL.md`. At most 262144 bytes of JSON text |
+| `files` | `jsonb` | Null. Path to text: `main.py`, `tool.json`, `requirements.lock`, `smoke.json` and `SKILL.md`. At most 5242880 bytes of JSON text (STU-CAP-1) |
 | `files_sha256` | `text` | Null. The SHA-256 of that JSON text |
 
 **Why a column, and no other place.**
@@ -3944,7 +3944,7 @@ first case: no grant, no install, and a smoke run that failed on `import`.
     a fixed reason with no package name. So an advisory never waits for a
     full install and smoke run. A stored run asks no OSV.
   - The five files with the resolved lock must pass the files check of the
-    store (`packages_store.check_files`, 256 KiB). A package that fits only
+    store (`packages_store.check_files`, 5 MiB). A package that fits only
     with the model's pins fails the round with
     `lock_resolve_files_too_large`, before the install.
   - `_LOCK_RULE` names the allowed licences and the age rule. It tells the
@@ -3963,7 +3963,7 @@ first case: no grant, no install, and a smoke run that failed on `import`.
   that same set. It applies no licence rule and no age rule at the resolve
   (`rules=False`). So a stored tool keeps working when PyPI adds a wheel to
   the release later, because the run never takes that wheel.
-- The resolved lock holds at most 64 KiB, so a version fits the 256 KiB of
+- The resolved lock holds at most 64 KiB, so a version fits the 5 MiB of
   `app_versions.files`. A larger lock fails with `lock_resolve_too_large`.
 - An inline build (§12.8 decision 4) still refuses a lock with any line, and
   it never resolves.

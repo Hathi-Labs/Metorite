@@ -121,6 +121,7 @@ from acb_common.provisioning import (
     provision_local_organization,
 )
 from fastapi import APIRouter, Header, HTTPException, Query
+from gateway.db import acting_as, bind_actor
 from gateway.db import tenant_session as _tenant_session
 from gateway.routes.admin._common import (
     find_member,
@@ -168,6 +169,12 @@ _MEMBER_MODES = ("remove", "purge")
 #: Who the audit entry names for an operator act. The operator is not a member
 #: of the org, so no member address is the actor.
 _OPERATOR_ACTOR = "operator"
+
+#: LOG-2 (project_management_app.md §3.8a.4): the actor of a database session of
+#: a door that changes a logged Projects table. Its channel is ``automation``.
+#: Two doors do: the member door seals the personal tree and ends the person
+#: roles, and the org purge deletes each project row by a cascade.
+_SESSION_ACTOR = "system:operator"
 
 
 class OrganizationRename(BaseModel):
@@ -474,6 +481,8 @@ async def purge_organization(
 
     from acb_auth.offboard import purge_tenant_organization
 
+    # LOG-2: for the rest of this request. The middleware ends it with the scope.
+    bind_actor(_SESSION_ACTOR, via="")
     try:
         receipt = await purge_tenant_organization(
             slug=slug, before_delete=plan_org_teardown)
@@ -920,7 +929,7 @@ async def remove_organization_member(
     if org_id is None:
         raise HTTPException(status_code=404, detail=f"no organization {slug!r}")
 
-    async with _tenant_session(org_id) as db:
+    async with acting_as(_SESSION_ACTOR), _tenant_session(org_id) as db:
         member = await find_member(db, org_id, email)
         if member is None:
             return {"already_absent": True, "email": email}

@@ -205,10 +205,11 @@ def test_the_package_opens_no_connection() -> None:
     """R5: each function runs in the caller's session. The package imports
     no engine seam and calls no connection factory.
 
-    One import passes: ``from acb_common.db import current_tenant`` and
-    nothing more. It reads the ContextVar of the bound tenant and opens no
-    connection. ``acts.park_act`` checks it before its first write
-    (FO-43c-2a)."""
+    Two names pass: ``current_tenant`` and ``session_actor`` of
+    ``acb_common.db``, and nothing more. The first reads the ContextVar of the
+    bound tenant. ``acts.park_act`` checks it before its first write
+    (FO-43c-2a). The second names the asker of an act on the caller's own
+    session (LOG-2). Neither opens a connection."""
     files = sorted(_PACKAGE.glob("*.py"))
     assert {p.name for p in files} >= {"__init__.py", "store.py", "audience.py"}
     for path in files:
@@ -217,7 +218,7 @@ def test_the_package_opens_no_connection() -> None:
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 mod = getattr(node, "module", None) or ""
                 names = {a.name for a in node.names}
-                if mod == "acb_common.db" and names == {"current_tenant"}:
+                if mod == "acb_common.db" and names <= {"current_tenant", "session_actor"}:
                     continue
                 assert not mod.startswith(("acb_common.db", "gateway.db", "redis")), path
                 assert "acb_common.db" not in names, path
