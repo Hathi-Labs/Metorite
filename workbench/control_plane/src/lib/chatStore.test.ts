@@ -12,13 +12,16 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   clearCardLog,
   getActiveSessionIds,
   getCardLog,
   noteCardEvent,
+  paceSession,
+  REPLAY_PACE_MS,
+  subscribeSession,
   getSessionAgent,
   getSessionState,
   releaseLoading,
@@ -105,5 +108,78 @@ describe("the agent of a session", () => {
     setSessionAgent("s1", "");
     expect(getSessionAgent("s1")).toBe("task-manager");
     expect(getSessionAgent("s2")).toBeUndefined();
+  });
+});
+
+describe("a replay draws the chat at a pace (task 6032)", () => {
+  const heard = (id: string) => {
+    let n = 0;
+    const stop = subscribeSession(id, () => { n += 1; });
+    return { count: () => n, stop };
+  };
+  const write = (id: string, times: number) => {
+    for (let i = 0; i < times; i += 1) setSessionState(id, (p) => ({ ...p, lastEventId: `e${i}` }));
+  };
+
+  it("many writes give one redraw in each pace, and the store is always up to date", () => {
+    vi.useFakeTimers();
+    try {
+      const h = heard("pace-1");
+      const release = paceSession("pace-1");
+      write("pace-1", 2000);
+      expect(h.count()).toBe(0);
+      expect(getSessionState("pace-1").lastEventId).toBe("e1999");
+      vi.advanceTimersByTime(REPLAY_PACE_MS);
+      expect(h.count()).toBe(1);
+      write("pace-1", 2000);
+      vi.advanceTimersByTime(REPLAY_PACE_MS);
+      expect(h.count()).toBe(2);
+      release();
+      h.stop();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("the release draws what waits at once, and each later write draws at once", () => {
+    vi.useFakeTimers();
+    try {
+      const h = heard("pace-2");
+      const release = paceSession("pace-2");
+      write("pace-2", 3);
+      release();
+      expect(h.count()).toBe(1);
+      write("pace-2", 3);
+      expect(h.count()).toBe(4);
+      vi.advanceTimersByTime(REPLAY_PACE_MS * 2);
+      expect(h.count()).toBe(4);
+      h.stop();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("two loops on one chat: the pace ends with the last one, and another chat has none", () => {
+    vi.useFakeTimers();
+    try {
+      const h = heard("pace-3");
+      const other = heard("pace-4");
+      const first = paceSession("pace-3");
+      const second = paceSession("pace-3");
+      first();
+      first();
+      write("pace-3", 5);
+      write("pace-4", 5);
+      expect(h.count()).toBe(0);
+      expect(other.count()).toBe(5);
+      second();
+      expect(h.count()).toBe(1);
+      h.stop();
+      other.stop();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("the replay loop of the chat holds the pace, and gives it back in its finally", () => {
+    const src = readFileSync(fileURLToPath(new URL("../hooks/useAgentChat.ts", import.meta.url)), "utf8");
+    const hold = src.indexOf("const releasePace = paceSession(threadId);");
+    expect(hold).toBeGreaterThan(0);
+    expect(src.slice(hold, hold + 200)).toMatch(/try \{\s+for await \(const evt of readSSEEvents\(/);
+    expect(src.slice(hold)).toMatch(/\} finally \{\s+releasePace\(\);/);
   });
 });

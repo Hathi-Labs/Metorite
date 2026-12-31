@@ -17,6 +17,7 @@ import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import {
   getSessionState,
+  paceSession,
   setSessionState,
   subscribeSession,
   claimStreamOwnership,
@@ -1496,6 +1497,9 @@ export function useAgentChat({
         dispatchRun(threadId, { type: "event", at: Date.now(), step: stepOfMessage(m) });
       };
 
+      // Task 6032: a long run replays thousands of events. One redraw for each
+      // froze the page, and the card that waits at the end did not show.
+      const releasePace = paceSession(threadId);
       try {
         for await (const evt of readSSEEvents(
           res.body, threadId, () => !!reconToken && ownsStream(threadId, lastId, reconToken),
@@ -1649,6 +1653,7 @@ export function useAgentChat({
             if (evt.type !== "done" && evt.type !== "error") noteEvent();
         }
       } finally {
+        releasePace();
         if (commitTimer) clearTimeout(commitTimer);
         // The replay came back with something: it is the message now. An
         // empty one (the stream expired) keeps what shows, and polling
