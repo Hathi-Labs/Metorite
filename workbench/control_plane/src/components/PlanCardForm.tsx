@@ -20,7 +20,7 @@
  * Fences: `src/lib/planEditCard.test.ts` and `src/components/planCardForm.test.ts`.
  */
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -65,7 +65,9 @@ const LABEL = "text-[11px] font-medium text-muted-foreground";
  */
 function useFocusAfterRemove(targets: () => (HTMLElement | null)[]) {
   const gone = useRef<number | null>(null);
-  useEffect(() => {
+  // A layout effect, because it runs with its own draw. A late effect of the
+  // draw BEFORE the remove can see `gone`, and focus the row that then leaves.
+  useLayoutEffect(() => {
     if (gone.current === null) return;
     const list = targets();
     list[Math.min(gone.current, list.length - 1)]?.focus();

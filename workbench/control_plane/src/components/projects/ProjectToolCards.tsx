@@ -903,7 +903,7 @@ export function receiptIdOf(result: string): string {
 const MAYBE_WRITES: Readonly<Record<string, { heading: string; next: string; open: string }>> = {
   propose_plan: {
     heading: "The plan may have been created",
-    next: "Metorite did not confirm the save. Open the plan to check before you try again.",
+    next: "The answer did not arrive. Open the plan to check before you try again.",
     open: "Open the plan",
   },
 };
