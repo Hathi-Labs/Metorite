@@ -396,7 +396,7 @@ test('each free word arrives as it was, through the login shell and through a se
   const text = `${start}exec bash -c "$BOOT" ${pack(`${start}for w in "$@"; do dec "$w"; fact w "$D"; done`)} "$@"\n`;
   const got = (/** @type {string[]} */ list) => { const r = bash(command(text, list)); assert.equal(r.status, 0, r.stderr); return [...r.stdout.matchAll(/^FM1 w (\S*)$/gm)].map((m) => Buffer.from(m[1], 'base64').toString('utf8')); };
   assert.deepEqual(got(words), words);
-  for (const bad of ['a;b', '', 'YQpi']) { // `YQpi` holds a line end
+  for (const bad of ['a;b', '', 'YQpi', 'YQ==']) { // `YQpi` holds a line end
     const r = bash(`exec bash -c '${BOOT}' ${pack(`${start}dec "$1"; fact w "$D"`)} '${bad}'`);
     assert.deepEqual([r.status, facts(r.stdout)], [3, { stop: 'word' }], JSON.stringify(bad));
   }
@@ -406,6 +406,15 @@ test('each free word arrives as it was, through the login shell and through a se
 
 /** The check of the user, cut out of the real script, with fake tools of the system. */
 const CHECK = `${SCRIPTS.setup.slice(0, SCRIPTS.setup.indexOf('exec 2>&1'))}${SCRIPTS.setup.slice(SCRIPTS.setup.indexOf('dec "$1"; U=$D; shift'), SCRIPTS.setup.indexOf('exec 9>'))}find_user || die none\ncheck_user\nfact user ok\n`;
+test('the ordinary user cannot answer for root, also not behind a carriage return', { skip: noBash }, () => {
+  const line = SCRIPTS.look.split('\n').find((l) => l.startsWith('own_facts()'));
+  const r = bash(`${line}\nprintf 'FM1 user YQ==\\nx\\rFM1 user YQ==\\nFM1 u_node YQ==\\nhello\\n' | own_facts`);
+  const got = reader(() => {});
+  got.add(Buffer.from(r.stdout));
+  got.end();
+  assert.deepEqual([...got.facts], [['u_node', 'a']], r.stderr);
+});
+
 test('a user that can use sudo, or that is in one more group, never runs agents', { skip: noBash }, () => {
   /** @param {{uid?:string,gid?:string,groups?:string,sudo?:string}} o */
   const check = ({ uid = '1001', gid = '1001', groups = 'agents', sudo = 'User agents is not allowed to run sudo on vps.' }) => {

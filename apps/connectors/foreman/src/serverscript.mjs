@@ -116,7 +116,7 @@ check_user() {
   P=$(id -gn "$U")
   for G in $(id -Gn "$U"); do case "$G" in "$P" | users) ;; *) die usergroup ;; esac; done
   if command -v sudo >/dev/null; then
-    case "$(sudo -n -l -U "$U" 2>&1)" in *'is not allowed to run sudo on'*) ;; *) die usersudo ;; esac
+    case "$(LC_ALL=C sudo -n -l -U "$U" 2>&1)" in *'is not allowed to run sudo on'*) ;; *) die usersudo ;; esac
   fi
   case "$H" in /?*) ;; *) die userhome ;; esac
   [ ! -L "$H" ] && [ -d "$H" ] && [ "$(stat -c %u "$H")" = "$N" ] || die userhome
@@ -138,8 +138,9 @@ missing() {
   command -v curl >/dev/null || M="$M curl"
   [ -s /etc/ssl/certs/ca-certificates.crt ] || M="$M ca-certificates"
 }
-own_facts() { sed -u -e '/^FM1 /{/^FM1 u_/!d}'; }
+own_facts() { sed -u -e 's/\r/ /g' -e '/^FM1 /{/^FM1 u_/!d}'; }
 `;
+// `own_facts`: the PC also ends a line at a carriage return, so one of that user could else begin a fact of root.
 // `apart` has its own session and no input. So a program of that user cannot read what a person types for `sudo`.
 
 /** The state of the ordinary user, as that user. The words are: the kind of the project, its value, its name, and how long to wait for a sync. */
