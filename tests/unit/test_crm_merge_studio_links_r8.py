@@ -772,7 +772,9 @@ async def test_r8_a_slow_read_refuses_the_save(apps, monkeypatch) -> None:
 async def test_r8_the_read_does_not_walk_a_large_bin(apps) -> None:
     """The order of the read must not let Postgres walk the index of the newest rows, or each
     id that is not there reads the whole bin. A sort is made costly here, so a plan that can
-    use that index takes it. Mutation: the order on the bare `deleted_at`."""
+    use that index takes it. The statistics are fresh, as autovacuum keeps them: with none,
+    the two indexes cost the same and either can win. Mutation: the order on the bare
+    `deleted_at`."""
     from gateway.routes.crm import recycle
 
     o = apps.org_a
@@ -780,6 +782,7 @@ async def test_r8_the_read_does_not_walk_a_large_bin(apps) -> None:
                "deleted_by, record, merged) SELECT CAST(:o AS uuid), 'organizations', "
                "gen_random_uuid(), 'x', 'x', '{}'::jsonb, jsonb_build_object('kept', "
                "gen_random_uuid()) FROM generate_series(1, 2000)", o=o)
+    _run(apps, "ANALYZE crm_deleted_records")
     ask = [("organizations", str(uuid.uuid4())) for _ in range(50)]
     try:
         async with tenant_engine_scope(_app_dsn(apps)), tenant_session(o) as db:
