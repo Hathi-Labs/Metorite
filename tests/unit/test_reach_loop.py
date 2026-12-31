@@ -83,14 +83,18 @@ class FakeOutbox:
             n += 1
         return n
 
-    async def plan(self, org, member, *, kind, signal_ids, key, body, local_date):
+    async def plan(self, org, member, *, kind, signal_ids, key, body, local_date,
+                   cards=None):
         if any(r["org"] == org and r["key"] == key for r in self.rows):
             return None
         row = {"id": f"ob-{len(self.rows)}", "org": org, "member": member, "kind": kind,
                "key": key, "body": body, "state": "planned", "local_date": local_date,
-               "created_at": NOW}
+               "created_at": NOW, "cards": cards}
         self.rows.append(row)
         return row["id"]
+
+    async def due_again(self, org, member, now):
+        return []  # ``test_reach_reply_words_r8.py`` runs the real one
 
     async def finish(self, org, outbox_id, *, state, regime=None, reason=None,
                      provider_message_id=None):
@@ -160,7 +164,8 @@ class Sent:
 def world(monkeypatch):
     fake, sent = FakeOutbox(), Sent()
     for name in ("has_log", "logged_pairs", "log", "plan", "finish", "interrupts_since",
-                 "urgent_since", "brief_planned", "full_brief_due", "block_notify"):
+                 "urgent_since", "brief_planned", "full_brief_due", "block_notify",
+                 "due_again"):
         monkeypatch.setattr(outbox, name, getattr(fake, name))
     monkeypatch.setattr(channel, "deliver", sent)
     seed_brief(fake)
@@ -1361,7 +1366,8 @@ class TestRemindersStayOffWhatsApp:
         planned: list[list[str]] = []
         fake_plan = world.outbox.plan
 
-        async def plan_row(org, member, *, kind, signal_ids, key, body, local_date):
+        async def plan_row(org, member, *, kind, signal_ids, key, body, local_date,
+                           cards=None):
             planned.append(list(signal_ids))
             return await fake_plan(org, member, kind=kind, signal_ids=signal_ids, key=key,
                                    body=body, local_date=local_date)

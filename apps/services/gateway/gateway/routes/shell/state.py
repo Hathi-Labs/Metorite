@@ -1204,6 +1204,16 @@ async def apply_state(user: UserContext, cards: list[dict[str, Any]],
                    held=hides)
 
 
+async def snooze_day(user: UserContext) -> Day:
+    """The member's day with the working days, as a snooze of :func:`write_state`
+    reads it. ``reach/replies.py`` names the time of a LATER with it."""
+    day = await _hours(user, None) if user.has_permission("feature:tasks") else None
+    async with _tenant_session() as db:
+        if day is None:
+            day = await _hours(user, db)
+        return Day(day.tz, day.start_hour, day.end_hour, await _working_days(db, user))
+
+
 async def write_state(user: UserContext, items: list[StateItem], now: datetime) -> int:
     """Write each item for the session's member, in one transaction."""
     from sqlalchemy import text

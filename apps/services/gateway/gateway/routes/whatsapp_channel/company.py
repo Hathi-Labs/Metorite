@@ -37,7 +37,7 @@ from typing import Any
 from acb_common import get_logger
 from acb_common.brand import branded
 from gateway.db import bind_tenant, release_tenant, tenant_session
-from gateway.reach import consent
+from gateway.reach import consent, replies
 from gateway.reach import requests as reach_requests
 from gateway.routes.whatsapp_channel import bot_run, inbound
 from gateway.routes.whatsapp_channel.link import code_hash
@@ -98,10 +98,7 @@ UPDATE whatsapp_member_links
  WHERE id = CAST(:id AS uuid) AND status = 'pending'
 """
 
-_KNOWN_SQL = """
-SELECT 1 FROM whatsapp_bot_messages
- WHERE organization_id = CAST(:org AS uuid) AND wamid = :wamid
-"""
+_KNOWN_SQL = bot_run._KNOWN_SQL
 
 
 async def links_of(org: str, device: str, wa_id: str) -> list[Any]:
@@ -217,6 +214,19 @@ async def _text(org: str, body: dict[str, Any], at: datetime) -> tuple[str, str]
     async with tenant_session() as db:
         if (await db.execute(text(_KNOWN_SQL), {"org": org, "wamid": key})).first():
             return LINKED, "text_again"
+    word = None if body["forwarded"] else replies.word_of(words)
+    if word is not None:
+        # LATER or FEWER about a nudge of this number (WN-4 part B). The act comes
+        # first, so a fault makes the service send the message again.
+        quoted = body.get("reply_to_id") or None
+        answer = await replies.act(org, email, word, quoted)
+        if answer is not None:
+            new = await bot_run._insert(
+                org=org, email=email, wa_id=wa_id, wamid=key, direction="in",
+                state="replied", session_id=None, context_wamid=quoted, device_jid=device)
+            if new is not None:
+                _later(_reply(org, email, wa_id, device, key, word, answer))
+            return LINKED, word
     req = await bot_run.record_inbound(links, wa_id, key, words, body.get("reply_to_id") or None,
                                        device_jid=device,
                                        forwarded=bool(body["forwarded"]))

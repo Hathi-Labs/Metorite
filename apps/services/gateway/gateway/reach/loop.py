@@ -209,7 +209,8 @@ async def _send(org: str, member: str, *, kind: str, cards: list[dict[str, Any]]
                 template: Template | None = None,
                 reach: tuple[str | None, bool] | None = None,
                 record: str | None = None, own_act: bool = False,
-                mine: settings.Settings | None = None) -> str:
+                mine: settings.Settings | None = None,
+                shown: list[dict[str, Any]] | None = None) -> str:
     """Plan one message, send it, and close its row. Answers the outcome.
 
     Shielded: the member timeout must not cut between the send and the log,
@@ -217,11 +218,13 @@ async def _send(org: str, member: str, *, kind: str, cards: list[dict[str, Any]]
     *record* is what the member's thread records, when it is not *body*.
     *own_act* is True when the member asked for this message now (WN-1). *mine*
     holds the settings that the caller planned with. When the member changed one
-    since, nothing goes and nothing is logged, so the next pass plans again (WN-2)."""
+    since, nothing goes and nothing is logged, so the next pass plans again (WN-2).
+    *shown* is the part of *cards* that the text names, when it is not all of them."""
     return await asyncio.shield(_send_now(org, member, kind=kind, cards=cards, key=key,
                                           body=body, local_date=local_date,
                                           template=template, reach=reach,
-                                          record=record, own_act=own_act, mine=mine))
+                                          record=record, own_act=own_act, mine=mine,
+                                          shown=shown))
 
 
 async def _send_now(org: str, member: str, *, kind: str, cards: list[dict[str, Any]],
@@ -229,13 +232,16 @@ async def _send_now(org: str, member: str, *, kind: str, cards: list[dict[str, A
                     template: Template | None,
                     reach: tuple[str | None, bool] | None,
                     record: str | None = None, own_act: bool = False,
-                    mine: settings.Settings | None = None) -> str:
+                    mine: settings.Settings | None = None,
+                    shown: list[dict[str, Any]] | None = None) -> str:
     if mine is not None and await settings.of(org, member) != mine:
         _log.info("reach.settings_changed", kind=kind)
         return "settings_changed"
     outbox_id = await outbox.plan(org, member, kind=kind,
                                   signal_ids=[c["signal_id"] for c in cards],
-                                  key=key, body=body, local_date=local_date)
+                                  key=key, body=body, local_date=local_date,
+                                  cards=plan.stored_cards(cards if shown is None else shown)
+                                  if kind == "interrupt" else None)
     if outbox_id is None:
         return "duplicate"
     mark = _attempt.get()
@@ -533,6 +539,8 @@ async def member_pass(org: str, member: str, now: datetime | None = None) -> str
 
     # The requests of "Tell me on WhatsApp" (RE-5). A pass that sent a brief
     # sends no request, so one pass sends one message at most.
+    if how == "none":
+        await _again_step(org, member, snap, reach, did, mine)
     asks = await _request_cards(org, member, snap, did)
     if asks and how != "none":
         did.append("requests_wait")
@@ -718,7 +726,10 @@ async def _message_step(org: str, member: str, snap: Snapshot,
         sends = Template(needs_you, plan.needs_you_params(name, go, snap.now,
                                                           hide=mine.hide))
         key = plan.interrupt_key(member, go)
+        # The template names the first card and counts the others. LATER moves what
+        # the member saw. With the details hidden, that is the count of them all.
         sent = await _send(org, member, kind="interrupt", cards=go, key=f"{key}:tpl",
+                           shown=None if mine.hide else go[:1],
                            body=plan.compose_interrupt(go, app_url(), now=snap.now,
                                                        hide=mine.hide, org=flags.link_org(org)),
                            local_date=snap.local_date, template=sends, reach=reach,
@@ -743,6 +754,7 @@ async def _message_step(org: str, member: str, snap: Snapshot,
     if len(cards) < len(ready) + len(go):
         # The lines that did not fit stay open for a later pass (P1-5).
         did.append("overflow_wait")
+    body = plan.with_hint(body, cards, flags.link_org(org))
     own_act = all(plan.is_self_request(c) for c in cards)
     kind = "request" if own_act else "interrupt"
     sent = await _send(org, member, kind=kind, cards=cards,
@@ -751,6 +763,48 @@ async def _message_step(org: str, member: str, snap: Snapshot,
                        record=body if mine.hide else plan.thread_record(cards, body),
                        own_act=own_act, mine=mine)
     did.append(f"{kind}:{sent}")
+
+
+async def _again_step(org: str, member: str, snap: Snapshot,
+                      reach: tuple[str | None, bool], did: list[str],
+                      mine: settings.Settings) -> None:
+    """The one more message of a LATER (WN-4 part B, §20.9).
+
+    It holds the cards of the first message that are open again, and no other. It
+    counts in the limit of the day. It waits for the batch window, for the 24-hour
+    window and for the number of the company. Quiet hours, a full limit, the end of
+    the day and no open card each end it. The key of its row holds the id of the
+    first message, so no second one can go, also after a failed send."""
+    due = await outbox.due_again(org, member, snap.now)
+    if not due:
+        return
+    working = snap.working_day if snap.quiet_day is None else snap.quiet_day
+    budget = _Budget(org, member, snap)
+    ended = (settings.quiet_now(mine, snap.day, snap.now, working)
+             or await budget.sent() >= mine.daily_cap(flags.daily_cap()))
+    for nudge in due:
+        ids = {c.get("id") for c in nudge.cards}
+        cards = [c for c in plan.on_whatsapp(snap.cards)
+                 if c["signal_id"] in ids and plan.is_open(c)]
+        cards = settings.split(cards, mine, seen_rule=flags.settings_allowed(org))[0]
+        if ended or not cards or nudge.sent_at < snap.day.day_start(snap.now):
+            await outbox.remind(org, member, nudge.id, None)
+            did.append("again_ended")
+            continue
+        if (reach[0] is None or not reach[1] or await budget.recent()
+                or await channel.number_waits(org, member)):
+            did.append("again_wait")
+            return
+        body, kept = plan.compose_message(cards, app_url(), now=snap.now, hide=mine.hide,
+                                          org=flags.link_org(org))
+        body = plan.with_hint(body, kept, flags.link_org(org))
+        sent = await _send(org, member, kind="interrupt", cards=kept,
+                           key=f"{outbox.AGAIN_PREFIX}{nudge.id}", body=body,
+                           local_date=snap.local_date, reach=reach,
+                           record=body if mine.hide else plan.thread_record(kept, body),
+                           mine=mine)
+        did.append(f"again:{sent}")
+        return  # one message in one pass, and the batch window holds the next one
 
 
 async def _request_cards(org: str, member: str, snap: Snapshot,

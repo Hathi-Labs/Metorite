@@ -166,6 +166,7 @@ recurrence_spawned_at
 registry_trial_ends_at
 rejected_at
 released_at
+remind_at
 removed_at
 reopened_at
 reported_at

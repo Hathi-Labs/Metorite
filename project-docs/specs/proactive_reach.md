@@ -379,7 +379,9 @@ with FORCE ROW LEVEL SECURITY at the `get_db()` seam (R5).
 | `attempts`, `last_error` | Retry state |
 | `cost_class` | `free`, `utility` or `push`. Feeds the cost report (§13.5) |
 | `created_at`, `sent_at`, `outcome_at` | Times |
-| `feedback` | `useful`, `not_here`, `muted` or null (§10) |
+| `feedback`, `feedback_at` | `useful`, `not_here`, `muted` or null, and the first time of that answer (§10, §20.9) |
+| `cards` | The items that an interrupt shows: signal, kind and state fingerprint. No title (§20.9) |
+| `remind_at` | When the message may go one more time after a LATER (§20.9) |
 
 **Amended 2026-11-06 (BR-5 slice 2b-1, owner).** `reach_outbox.feedback` rates a whole message. The rating of one card for one exception rule lives on `reach_signal_log` (`rule_id`, `feedback`, `feedback_at`, migration 350). `core_brief.md` §6 owns it. RE-6 reads it and adds no second table.
 
@@ -644,7 +646,7 @@ the link of its item, below the line: `<app>/open?item=<key>&org=<organization i
   message. A line and its link leave together.
 
 `REACH_ORGS` and `REACH_MEMBERS` still decide who gets a message. A template
-message carries no link of an item. "Remind me later" and "Fewer like this" are part B.
+message carries no link of an item. §20.9 owns the words LATER and FEWER (part B).
 **The home screen (WN-9).** A tab that a link opened shows the install offer at
 the third such visit, one time in 30 days. A normal tab offers as before.
 Inside the browser of WhatsApp nothing can install. So the page says how to open
@@ -662,7 +664,8 @@ Android phone stays open for a person.
 
 ### 10.1 Buttons
 
-⚠️ WN-4 builds the buttons. §20.8 says which of these stay.
+⚠️ WN-4 builds the words LATER and FEWER (§20.9), and no button. §20.8 says which
+buttons stay for a later slice.
 
 Each interactive message carries up to three reply buttons. The button id
 holds the outbox row id and an act key. The bot's inbound path routes it.
@@ -671,14 +674,15 @@ holds the outbox row id and an act key. The bot's inbound path routes it.
 |---|---|
 | A card act, for example "Reply", "Approve", "Block 11:00" | Runs the card act of `my_day_feed.md` §11. A write still asks for the WAC-4 confirmation |
 | Useful | `feedback = useful` on the row. A positive correction for that kind |
-| Not for WhatsApp | `feedback = not_here`. A correction: this kind or sender is `brief` from now on |
+| Not for WhatsApp | `feedback = not_here`. A correction: three in 30 days lower that kind to `brief` (§10.3) |
 | Mute | Opens a list: mute this sender, this project or this kind. Writes the mute to `my_day_prefs` |
 
 ### 10.2 Free replies
 
 A free reply to a reach message runs the normal bot turn of WAC. The bot gets
 the cards of that message in its context, so "draft a reply to the second
-one" works. The channel changes the delivery, never the function.
+one" works. The channel changes the delivery, never the function. One exception: code
+reads the words LATER and FEWER in a reply to a nudge, with no bot turn (§20.9).
 
 ### 10.3 Corrections
 
@@ -1564,15 +1568,67 @@ One slice builds each thing, so nobody dispatches the RE row for it.
 | Old row | What WN takes over | What stays with the RE row |
 |---|---|---|
 | RE-2 | The opt-in, STOP and START: WN-1 | The status webhook and the token bucket |
-| RE-6 | The three buttons below: WN-4 | A card act that runs inside WhatsApp, such as Approve, and the words of §10.3 that a reply teaches |
+| RE-6 | The words LATER and FEWER (§20.9): WN-4. The three buttons below have no slice yet | A card act that runs inside WhatsApp, such as Approve, and the words of §10.3 that a reply teaches |
 | RE-7 | Settings → Notifications: WN-3 | The "Sent to WhatsApp" mark on a feed card |
 
-**The buttons of WN-4.** A message holds three at most.
+**The buttons.** A message holds three at most. WN-4 did not build them, because the
+linked number of a company sends plain text. Only the bot of Metorite can send one.
 
 1. **Open** opens the item. RE-6 can later put a card act in its place.
 2. **Remind me later** is new.
 3. **Fewer like this** takes the place of "Not for WhatsApp". It writes
-   `feedback = not_here`, so that kind or sender goes to the brief (§10.1).
+   `feedback = not_here`. Three of them in 30 days lower the kind (§10.3).
 
 "Useful" and "Mute" leave the message. A mute stays in the app. So the report of
 §13.5 counts `not_here`, and no longer `useful`.
+
+### 20.9 The words LATER and FEWER (WN-4 part B)
+
+**Built, dark (task 7155).** No flag of its own. Reach sends a nudge only to a member
+of `REACH_MEMBERS` in `REACH_ORGS`, and the words work for that member only. The
+message names the words only for an org in `REACH_LINK_ORGS`.
+
+**The rule of the reply.** The whole text is the word, in any case. The message
+quotes a nudge of the last 30 days that went to that member. A forward never counts.
+Each other message goes to the assistant as before. Code reads the word, and no
+model does. Both numbers do the same: the bot of Metorite and the linked number of
+a company.
+
+**Two companies.** The nudge decides the company, and not the current link of the
+phone. The word acts in the company that sent the nudge, and nowhere else.
+
+| Word | What it does |
+|---|---|
+| LATER | Each item that the message shows moves to later today in My Day, as the act "Later today" does. It comes back after 3 hours, or at the end of the day when that is sooner |
+| FEWER | It stores `feedback = not_here` on the message. It hides no item, and it is no "Not useful" of My Day. The count of §10.3 is RE-6 |
+
+**One more message** *(owner, 2026-12-30)*. After a LATER, Reach sends the items one
+more time on the same day, at the time that the items come back.
+
+- **One only.** A second LATER before that message moves its time. A later one moves
+  the items only.
+- **Open items only.** It holds the items that are still open, in one message (§20.1
+  rule 3 counts a batch as one message). With none open, nothing goes.
+- **It counts in the limit of the day.** It needs the yes and the settings of the
+  member. A full limit, quiet hours or the end of the day end it. A pause, the
+  batch window, a closed 24-hour window and a number that is down hold it.
+- **Late in the day** it does not go, because quiet hours start at the end of the
+  day. The items move, and the answer says so.
+
+**A brief and a message that the member asked for** change nothing, and the answer
+points to My Day. A brief names more items than it shows, so LATER would hide items
+that the member did not see. A template message shows one item and a count, so LATER
+moves that one item.
+
+| Case | The answer |
+|---|---|
+| LATER, one more message follows | OK. It is back in My Day at 15:10. I also send it here one more time then, if it is still open and your limit for the day allows it. |
+| LATER, no more message | OK. It is back in My Day at 09:00 on Friday. I do not send it here again. |
+| FEWER | Noted. You want fewer messages like this one here. |
+| A brief, a request, or a message of before migration 911 | Open My Day to move or change these items: the address |
+
+**Once.** The act comes first, and then the record of the message with its answer. So
+a fault makes the sender try again, and a repeat of one message acts once.
+
+Fence: `test_reach_reply_words_r8.py`, on both numbers with two organizations. No
+person tested the words on a real phone yet.

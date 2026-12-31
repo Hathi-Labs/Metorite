@@ -619,7 +619,8 @@ async def _ask_pass(w: Any) -> list[str]:
     """The message step of one pass of Reach, with the requests that are open."""
     did: list[str] = []
     now = datetime.now(UTC)
-    snap = SimpleNamespace(now=now, day=None, working_day=True, local_date=now.date())
+    snap = SimpleNamespace(now=now, day=None, working_day=True, quiet_day=None,
+                           local_date=now.date())
     await loop._message_step(w.a, w.asha, snap, await reach_channel.reach_state(w.a, w.asha),
                              [], await _open_asks(w), did)
     return did
