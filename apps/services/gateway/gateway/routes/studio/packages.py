@@ -548,6 +548,7 @@ from acb_common.studio_manifest import manifest_hash
 from acb_common.studio_query import QueryError
 from acb_common.studio_sensitivity import field_reads
 from acb_skills import studio_child
+from acb_skills.studio_checks import MAX_FOLDER_FILES
 from acb_skills.studio_record_actions import complete_record_actions
 from fastapi import Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -1798,7 +1799,7 @@ def _tree_body(payload: dict[str, Any]) -> tuple[str, dict[str, str | None]]:
             or not all(isinstance(k, str) and (v is None or isinstance(v, str))
                        for k, v in files.items())):
         raise _unprocessable(BAD_TREE_BODY, [{"path": "$.files", "message": BAD_TREE_BODY}])
-    if not all(_is_utf8(k) and (v is None or _is_utf8(v)) for k, v in files.items()):
+    if not _all_utf8(files):
         # A lone surrogate. The answer names no path and no text, so it never echoes one.
         raise _folder_refused([{"file": None, "line": None, "path": "$.files",
                                 "message": NOT_UTF8}])
@@ -1811,6 +1812,27 @@ def _is_utf8(text: str) -> bool:
     except UnicodeEncodeError:
         return False
     return True
+
+
+def _all_utf8(files: Mapping[str, str | None]) -> bool:
+    """True when UTF-8 holds each path and each text of *files*. One encode for all of
+    them, because a call for each file is slow for many small files (STU-ISO-1)."""
+    return _is_utf8("".join(files)) and _is_utf8("".join(v for v in files.values() if v))
+
+
+@checks_apart
+async def _in_thread[T](work: Callable[[], T]) -> T:
+    """*work* in a thread of the small checks of the company (STU-ISO-1)."""
+    return await studio_child.small(work)
+
+
+async def _per_file[T](files: object, work: Callable[[], T]) -> T:
+    """The answer of *work*, which visits each file of *files* and is no check. Up to
+    ``MAX_FOLDER_FILES`` it runs here. Over that, the folder is refused later, and the
+    visit alone would hold the event loop, so it takes a thread (STU-ISO-1)."""
+    if not isinstance(files, dict) or len(files) <= MAX_FOLDER_FILES:
+        return work()
+    return await _in_thread(work)
 
 
 def _encodable(value: Any) -> Any:
@@ -1980,7 +2002,7 @@ def _whole_folder(payload: dict[str, Any], *, named: bool) -> tuple[str | None, 
     if (set(payload) - allowed or not isinstance(files, dict)
             or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items())):
         raise _unprocessable(BAD_FOLDER_BODY, [{"path": "$.files", "message": BAD_FOLDER_BODY}])
-    if not all(_is_utf8(k) and _is_utf8(v) for k, v in files.items()):
+    if not _all_utf8(files):
         raise _folder_refused([{"file": None, "line": None, "path": "$.files",
                                 "message": NOT_UTF8}])
     if not named:
@@ -2065,8 +2087,11 @@ async def _check_out(folder: Mapping[str, str], problems: list[dict[str, Any]],
     if manifest is not None:
         problems = [*problems, *await _view_problems(folder, manifest),
                     *await _import_problems(files, code_first=code_first, maps=maps)]
+    # STU-ISO-1: a folder over the count is refused, so no walk names its other paths. Each
+    # folder under it gets its whole list.
+    others = other_paths(folder) if len(folder) <= MAX_FOLDER_FILES else []
     return _encodable({"ok": not problems, "problems": _shown(problems),
-                       "other_paths": other_paths(folder), "record_actions": dict(record)})
+                       "other_paths": others, "record_actions": dict(record)})
 
 
 @router.put("/packages/{package_id}/tree", dependencies=[Depends(capture_actor_via)])
@@ -2119,10 +2144,11 @@ async def _put_tree(user: UserContext, pid: str, raw: bytes, held: bool | None,
             if current is None:
                 raise await _no_draft(db, user, pid)
             body, replace = _take_replace(user, _parse_json(raw))
-            base, changes = _tree_body(body)
+            base, changes = await _per_file(body.get("files"), lambda: _tree_body(body))
             if base != current.tree_sha:
                 raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
-            folder, kept, keep_id = _saved_folder(current, changes, replace)
+            folder, kept, keep_id = await _per_file(
+                changes, lambda: _saved_folder(current, changes, replace))
             manifest, files, problems, record = await studio_child.join(
                 folder, stored=current.files, keep_id=keep_id)
             if problems or manifest is None:
@@ -2180,10 +2206,11 @@ async def _checked_tree(user: UserContext, pid: str, raw: bytes,
             if current is None:
                 raise await _no_draft(db, user, pid)
             body, replace = _take_replace(user, _parse_json(raw))
-            base, changes = _check_body(body)
+            base, changes = await _per_file(body.get("files"), lambda: _check_body(body))
             if base is not None and base != current.tree_sha:
                 raise store.DraftChanged(store.DRAFT_CHANGED_TEXT)
-            folder, kept, keep_id = _saved_folder(current, changes, replace)
+            folder, kept, keep_id = await _per_file(
+                changes, lambda: _saved_folder(current, changes, replace))
             _manifest, files, problems, record = await studio_child.join(
                 folder, stored=current.files, keep_id=keep_id)
             problems = problems or _module_problems(files, current.files)
@@ -2242,7 +2269,8 @@ async def check_folder(
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     _folder_gate(user)
     raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
-    _, folder = _whole_folder(_parse_json(raw), named=False)
+    body = _parse_json(raw)
+    _, folder = await _per_file(body.get("files"), lambda: _whole_folder(body, named=False))
     return await _checked_folder(user, folder)
 
 
@@ -2284,7 +2312,8 @@ async def create_package_from_folder(
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     _folder_gate(user)
     raw = await _raw_body(request, MAX_TREE_BODY_BYTES, FILES_BODY_OVER_CAP)
-    name, folder = _whole_folder(_parse_json(raw), named=True)
+    body = _parse_json(raw)
+    name, folder = await _per_file(body.get("files"), lambda: _whole_folder(body, named=True))
     held = await _studio_held(user)
     try:
         package, encoded, saved, record = await _made_tree(user, name, folder, held)

@@ -3042,7 +3042,8 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 
 | Limit | Value |
 |---|---|
-| An app is large | More than 128 KiB of manifest, or more than 1 MiB of files, or the same weight of both. For the import check of the screens, more than 256 KiB of files |
+| An app is large | More than 128 KiB of manifest, or more than 1 MiB of files, or the same weight of both. For the import check of the screens, more than 256 KiB of files. A folder weighs its JSON text with the paths, and 64 bytes more for each file |
+| Files of one folder | 3,503: the 2,000 stored files, and 1,503 parts of the manifest. A folder over it cannot pass. The check refuses it by the count, with the numbers, and names no other paths |
 | Small checks at the same time | 4 threads for each process, and at most 2 of them for one organization. A small check waits at most 15 s, and at most 50 of them wait for each organization |
 | Problems of one folder | The join places the first 500. A route shows 25, and one more line that says how many more there are |
 | Memory and CPU time of one check | 320 MiB and 12 s, on Linux. The largest legal app needs at most 128 MiB |
@@ -3052,7 +3053,7 @@ The owner accepted choice 3 of task 2326 on 2026-11-08. Before it, the rules sat
 | All checks of one save or publish | 45 s, with each wait for a slot |
 | One write | 5 s of wait for a lock, and 30 s for a statement |
 
-1. A small app stays in the gateway process, in a thread pool of the Studio checks only. The time of a bad small app is linear in its size: at most 0.3 s on Linux for the worst input found. A thread has no deadline, because nothing can stop it.
+1. A small app stays in the gateway process, in a thread pool of the Studio checks only. The time of a bad small app is linear in its weight: at most 0.3 s on Linux for the worst input found. Work that only visits each file runs in the same threads when the folder is over the number of files. A thread has no deadline, because nothing can stop it.
 2. No database session is open while a large check waits or runs, or while a small check waits for a thread. The store stops at the check and closes its session. Then the child runs, and the store starts again. It compares the revision of the draft again under the row lock.
 3. The outcome belongs to the hash of the whole input. So a draft that changed in between is checked again.
 4. The organization comes from the session, never from the request.

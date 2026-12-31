@@ -34,7 +34,8 @@ HEAVY = {"check_manifest", "check_draft_files", "check_files", "_check_publishab
          "revision_diff", "join_checked", "join_folder", "_join_checked", "validate_manifest",
          "screen_import_problems",
          # STU-CAP-4: the count and the reasons of a refusal read the whole app too.
-         "_files_size", "manifest_size", "_limit_problem", "_manifest_over", "_hidden_problems"}
+         "_files_size", "manifest_size", "_limit_problem", "_manifest_over", "_hidden_problems",
+         "_too_many_files"}
 #: The store functions that await a gate, by the source. The test below keeps it whole.
 GATED = {"add_org_object", "check_rollback", "create_package", "ensure_system_package",
          "make_live", "merge_module_files", "persist_member_repair", "persist_repair",

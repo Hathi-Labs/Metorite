@@ -38,7 +38,9 @@ function that owns a session has :func:`apart`. A large check with no
 **A small check waits with no session open too.** With no thread free for its company,
 the gate raises :class:`NeedsTurn`. The session closes, :func:`replay` waits for a
 thread, and the second call keeps that thread for all of its small checks. A thread has
-no deadline, because nothing can stop it. The size limit bounds its work.
+no deadline, because nothing can stop it. The weight of :func:`needs_child` bounds the
+work of a check: the bytes, and in :func:`join` also the number of files. The other work
+in these threads visits each file of one request body once.
 
 **The slots.** At most :data:`MAX_CHILDREN` children run in the process, and at most
 :data:`MAX_PER_ORG` for one company. So the children of all companies hold at most
@@ -100,12 +102,17 @@ _log = get_logger("acb_skills.studio_child")
 
 #: The weight above which a check runs in a child: 128 KiB of manifest, 1 MiB of source,
 #: or 256 KiB of source for the import check. A child starts in 0.16 s. Measured on Linux
-#: (EPYC 7B13, 2026-12-31) with the worst input that I found under the limit: at most 0.3 s
+#: (EPYC 7B13, 2026-12-31) with the worst BYTES that I found under the limit: at most 0.3 s
 #: for a manifest, 0.1 s for the files and 0.25 s for the imports. Before the placing of
-#: the problems was linear, 107 KB with 9,000 bad keys took 58 s.
+#: the problems was linear, 107 KB with 9,000 bad keys took 58 s. Bytes of text alone do
+#: not bound a join: 300,000 empty files weighed 432 and ran here. So a join weighs its
+#: whole JSON text, with the paths, and :data:`FILE_WEIGHT` for each file.
 CHILD_AT = 1024 * 1024
 MANIFEST_WEIGHT = 8
 IMPORT_WEIGHT = 4
+#: The fixed weight of one file of a folder in :func:`join`, over its bytes as JSON. The
+#: join reads each path some times, so an empty file costs time too.
+FILE_WEIGHT = 64
 #: The address space of one child on Linux. The largest legal app needs 96 to 128 MiB.
 MEMORY_BYTES = 320 * 1024 * 1024
 #: The CPU seconds of one child on Linux.
@@ -735,13 +742,14 @@ async def join(folder: Mapping[str, str], *, name: str | None = None,
     def build() -> Job | None:
         nonlocal known
         known = None if stored is None else studio_checks.shas(stored)
+        # The bytes of the JSON text, as in the gate of the files: they hold the paths too.
+        raw = _raw(dict(folder))
+        whole = len(raw) + FILE_WEIGHT * len(folder)
         # A part of the manifest is JSON or SKILL.md. Each other file is source.
-        parts = sum(len(t) for p, t in folder.items() if str(p).endswith((".json", ".md")))
-        whole = sum(len(t) for t in folder.values())
-        if not needs_child(parts, whole):
+        if not needs_child(0, whole) and not needs_child(sum(
+                len(t.encode("utf-8", "surrogatepass")) for p, t in folder.items() if str(p).endswith((".json", ".md"))), whole):
             return None
-        return _job("join", {"name": name, "stored": known, "keep_id": keep_id},
-                    _raw(dict(folder)))
+        return _job("join", {"name": name, "stored": known, "keep_id": keep_id}, raw)
 
     def read(ok: Any) -> tuple[dict[str, Any] | None, dict[str, str], list[dict[str, Any]],
                                dict[str, Any]]:

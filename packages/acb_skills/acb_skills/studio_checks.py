@@ -27,7 +27,15 @@ from typing import Any
 from acb_common.bounded_diff import Budget, TooFar, unified_diff
 from acb_common.secret_shapes import CODE_KEY_SHAPES, holds_code_key_shape
 from acb_common.studio_fields import RESTRICTED
-from acb_common.studio_folder import file_sha, is_manifest_file, join_folder, place_errors
+from acb_common.studio_folder import (
+    MAX_PLACED,
+    FolderRefused,
+    file_sha,
+    is_manifest_file,
+    join_folder,
+    place_errors,
+    stored_path,
+)
 from acb_common.studio_limits import (
     LIMIT_CODE,
     LIMIT_EXCEEDED,
@@ -37,6 +45,7 @@ from acb_common.studio_limits import (
     source_limit_text,
 )
 from acb_common.studio_manifest import (
+    MAX_LIST_ITEMS,
     ManifestError,
     core_read_problems,
     held_targets,
@@ -56,6 +65,15 @@ from acb_skills.studio_record_actions import complete_record_actions
 
 #: G8a. The kind of the limits of ``acb_common.studio_limits`` for a draft file.
 FILES_LIMIT_KIND = "browser"
+
+#: STU-ISO-1. The most files of a folder that a join reads. A folder that passes holds at
+#: most 2,000 stored files, because :func:`check_draft_files` counts each file that is no
+#: part of the manifest. The margin is the most parts that a valid manifest has: one file
+#: for each object, page and workflow, where each list holds at most ``MAX_LIST_ITEMS``,
+#: and the three single parts: the app itself and the two files of its skill. So no folder over this
+#: number can pass, and :func:`_too_many_files` refuses it before the join walks it.
+MAX_MANIFEST_FILES = 3 * MAX_LIST_ITEMS + 3
+MAX_FOLDER_FILES = LIMITS[FILES_LIMIT_KIND]["source_files"] + MAX_MANIFEST_FILES
 
 #: A float of this size or more is refused. See :func:`first_bad_value`.
 MAX_FLOAT = 1e15
@@ -463,6 +481,26 @@ def _manifest_over(folder: Mapping[str, str], manifest: Mapping[str, Any]
         _limit_problem(folder, LIMIT_MANIFEST, size, MAX_MANIFEST_BYTES)]
 
 
+def _too_many_files(folder: Mapping[str, str]) -> list[dict[str, Any]]:
+    """The one problem of a *folder* over :data:`MAX_FOLDER_FILES`, or no problem. The
+    count decides, before any walk. Only then one pass reads the numbers of the refusal,
+    which are those of :func:`check_draft_files` (STU-CAP-4)."""
+    if len(folder) <= MAX_FOLDER_FILES:
+        return []
+    code: dict[str, str] = {}
+    for path, text in folder.items():
+        if not is_manifest_file(path):
+            try:
+                code[stored_path(path)] = text
+            except FolderRefused:  # a path with no place counts as it is
+                code[path] = text
+    if len(code) > LIMITS[FILES_LIMIT_KIND]["source_files"]:
+        return [_limit_problem(folder, LIMIT_CODE, _files_size(code) or 0, MAX_FILES_BYTES)]
+    return [{"file": None, "line": None, "path": "$", "message":
+             f"The folder holds {len(folder) - len(code):,} files for the parts of the manifest, "
+             f"and an app has at most {MAX_MANIFEST_FILES:,}. Remove some of them."}]
+
+
 #: STU-CAP-4. The code of a problem for a character that no person sees.
 HIDDEN_CHARACTER = "hidden_character"
 
@@ -470,9 +508,12 @@ HIDDEN_CHARACTER = "hidden_character"
 def _hidden_problems(folder: Mapping[str, str]) -> list[dict[str, Any]]:
     """Each code file of *folder* that ``check_draft_files`` refuses for a hidden
     character, with its file and the line of the first one (STU-CAP-4). It
-    reads the ONE rule, ``acb_skills.hidden_text``, and it echoes no text."""
-    out = []
+    reads the ONE rule, ``acb_skills.hidden_text``, and it echoes no text. As the
+    join, it gives at most :data:`MAX_PLACED` problems."""
+    out: list[dict[str, Any]] = []
     for path in sorted(p for p in folder if not is_manifest_file(p)):
+        if len(out) == MAX_PLACED:
+            break
         hit = first_hidden(folder[path], strict=True)
         if hit is None:
             continue
@@ -510,11 +551,14 @@ def join_checked(folder: Mapping[str, str], *, name: str | None = None,
     line, path, message}``, and the manifest is None when a problem exists. A
     folder over a size limit gives the problem of :func:`_limit_problem`, and a
     hidden character the problems of :func:`_hidden_problems` (STU-CAP-4). They
-    read the whole folder, so they run here and never in a route.
+    read the whole folder, so they run here and never in a route. A folder over
+    :data:`MAX_FOLDER_FILES` gives only the problem of :func:`_too_many_files`.
     *record* names the record actions that the join added and skipped. A path
     that no round trip keeps raises ``FolderRefused``. The checks of the store
     that read the database run in the save, under its row lock."""
     record: dict[str, Any] = {"added": [], "skipped": []}
+    if too_many := _too_many_files(folder):
+        return None, {}, too_many, record
 
     def complete(manifest: dict[str, Any]) -> dict[str, Any]:
         if name is not None:
@@ -530,7 +574,7 @@ def join_checked(folder: Mapping[str, str], *, name: str | None = None,
     manifest, files, problems = join_folder(folder, finish=complete)
     if problems or manifest is None:
         over = [] if manifest is None else _manifest_over(folder, manifest)
-        return None, files, [*over, *problems], record
+        return None, files, [*over, *problems][:MAX_PLACED], record
     try:
         check_manifest(manifest, held=held_targets(manifest))
         if files and (stored is None or shas(files) != dict(stored)):
@@ -541,5 +585,5 @@ def join_checked(folder: Mapping[str, str], *, name: str | None = None,
         if any(e.message == FILE_HIDDEN_TEXT for e in exc.errors):
             return None, files, _hidden_problems(folder), record
         return None, files, [*_manifest_over(folder, manifest),
-                             *place_errors(folder, exc.errors, manifest)], record
+                             *place_errors(folder, exc.errors, manifest)][:MAX_PLACED], record
     return manifest, files, [], record

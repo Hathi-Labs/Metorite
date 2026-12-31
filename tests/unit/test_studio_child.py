@@ -30,6 +30,7 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -578,6 +579,117 @@ async def test_a_small_app_starts_no_child(monkeypatch) -> None:
     assert await sc.files(files) == studio_checks.check_draft_files(files)
     assert not sc.needs_child(128 * 1024) and sc.needs_child(128 * 1024 + 1)
     assert not sc.needs_child(0, 1024 * 1024) and sc.needs_child(0, 1024 * 1024 + 1)
+
+
+@pytest.mark.parametrize("folder", [
+    pytest.param({f"notes/{'d' * 700}{n}.txt": "" for n in range(1_500)}, id="long paths"),
+    pytest.param({f"lib/a{n}.ts": "x" * 280 for n in range(3_300)}, id="a cost for each file"),
+    pytest.param({"lib/a.ts": "\u20ac" * 400_000}, id="source in bytes"),
+    pytest.param({"data/a.json": json.dumps({"a": "\u20ac" * 50_000}, ensure_ascii=False)},
+                 id="manifest in bytes"),
+])
+async def test_a_join_weighs_paths_files_and_bytes(folder: dict[str, str], monkeypatch) -> None:
+    """Mutations: weigh the texts alone, drop ``FILE_WEIGHT``, or count characters."""
+    texts = sum(map(len, folder.values()))
+    parts = sum(len(t) for p, t in folder.items() if p.endswith(".json"))
+    assert not sc.needs_child(parts, texts), "the old weight"
+    monkeypatch.setattr(studio_checks, "join_checked", lambda *_a, **_k: pytest.fail("ran here"))
+    with pytest.raises(sc.CheckStopped):  # a large check with no replay
+        await sc.join(folder)
+
+
+def test_a_folder_over_the_count_is_refused_before_the_join(monkeypatch) -> None:
+    """With the true numbers of the code limit. Mutation: drop ``_too_many_files``."""
+    monkeypatch.setattr(studio_checks, "join_folder", lambda *_a, **_k: pytest.fail("a walk"))
+    over = studio_checks.MAX_FOLDER_FILES + 1
+    code = {f"pages/a{n}.ts": "" for n in range(over)}
+    doc, files, (problem,), _record = studio_checks.join_checked({"app.json": "{}", **code})
+    assert doc is None and files == {} and problem["code"] == "limit_exceeded"
+    stored = {f"screens/a{n}.ts": "" for n in range(over)}
+    assert problem["limit"]["files"] == over and problem["limit"]["max_files"] == 2_000
+    assert problem["limit"]["bytes"] == studio_checks._files_size(stored)
+    # Parts of the manifest are no code files, so this problem has no number of the code.
+    *_rest, (parts,), _record = studio_checks.join_checked(
+        {f"data/a{n}.json": "" for n in range(over)})
+    assert "code" not in parts and f"{over:,} files for the parts" in parts["message"]
+
+
+def test_the_count_refuses_no_folder_that_can_pass() -> None:
+    """Mutation: ``MAX_FOLDER_FILES = 2_000``. The largest app has 2,000 stored files."""
+    objects = [{"name": f"thing_{i}", "label": "Thing", "fields": [
+        {"key": "title", "label": "Title", "type": "text"}]} for i in range(50)]
+    folder = split_folder(_manifest(objects=objects), {f"lib/a{n}.ts": "" for n in range(2_000)})
+    assert len(folder) > 2_050
+    doc, files, problems, _record = studio_checks.join_checked(folder)
+    assert problems == [] and doc is not None and len(files) == 2_000
+
+
+def test_the_hidden_characters_have_the_cap_of_the_join() -> None:
+    """So the child and the process give the same number. Mutation: drop the cap."""
+    folder = {f"lib/a{n}.ts": "\ufeff" for n in range(studio_folder.MAX_PLACED + 9)}
+    assert len(studio_checks._hidden_problems(folder)) == studio_folder.MAX_PLACED
+
+
+@needs_child
+@pytest.mark.parametrize("route", ["check", "save"])
+async def test_many_empty_files_do_no_long_work_in_the_process(route: str, monkeypatch) -> None:
+    """300,000 empty files took seconds in a thread of the gateway, and more on the loop.
+    Mutations: weigh the texts alone, call ``_whole_folder`` or ``_tree_body`` direct, or
+    drop the count from ``_check_out``."""
+    monkeypatch.setattr(sc, "DEADLINE_S", 60.0)
+    files = {f"lib/a{n}.ts": "" for n in range(30_000)}
+    loop, visits = threading.get_ident(), []
+    real_utf8, real_saved = packages._all_utf8, packages._saved_folder
+
+    def utf8(found: Any) -> bool:
+        visits.append(threading.get_ident())
+        return real_utf8(found)
+
+    def saved(*args: Any) -> Any:
+        visits.append(threading.get_ident())
+        return real_saved(*args)
+
+    monkeypatch.setattr(packages, "_all_utf8", utf8)
+    monkeypatch.setattr(packages, "_saved_folder", saved)
+    monkeypatch.setattr(packages, "other_paths", lambda _f: pytest.fail("a walk on the loop"))
+    monkeypatch.setattr(studio_checks, "join_checked", lambda *_a, **_k: pytest.fail("ran here"))
+    monkeypatch.setattr(packages.flags, "studio_allowed", lambda _org: True)
+    monkeypatch.setattr(packages.flags, "folder_allowed", lambda _org: True)
+    user = SimpleNamespace(email="ana@a.test", organization_id=ORG, agent=None)
+    app = {"app.json": split_folder(_manifest(), {})["app.json"]}
+
+    async def body(*_a: Any) -> bytes:
+        return json.dumps({"files": {**app, **files}} if route == "check"
+                          else {"base": "a" * 64, "files": files}).encode()
+
+    monkeypatch.setattr(packages, "_raw_body", body)
+    with capture_logs() as logs:
+        if route == "check":
+            out = await packages.check_folder(None, user)
+            assert out["ok"] is False and out["other_paths"] == []
+            (problem,) = out["problems"]
+        else:
+            async def draft(*_a: Any) -> Any:
+                return packages.store.DraftTree(app, "a" * 64, "b" * 64, None)
+
+            async def held(_user: Any) -> bool:
+                return True
+
+            @contextlib.asynccontextmanager
+            async def session() -> Any:
+                yield None
+
+            monkeypatch.setattr(packages.store, "get_draft_tree", draft)
+            monkeypatch.setattr(packages, "_studio_held", held)
+            monkeypatch.setattr(packages, "write_session", session)
+            with pytest.raises(HTTPException) as refused:
+                await packages.save_draft_tree(ORG, None, user)
+            assert refused.value.status_code == 422
+            (problem,) = refused.value.detail["errors"]
+    assert problem["code"] == "limit_exceeded" and problem["limit"]["files"] == 30_000
+    assert visits and loop not in visits
+    assert [(e["step"], e["result"]) for e in logs if e["event"] == "studio.app_check"] == [
+        ("join", "ok")]
 
 
 async def test_the_import_check_goes_to_a_child_above_256_kib() -> None:
