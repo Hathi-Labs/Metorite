@@ -73,6 +73,7 @@ export async function follow({ input = process.stdin, write = (l) => { process.s
   };
 
   const look = async () => {
+    if (ended) return;
     if (!first && old()) { lines.close(); return; } // the app starts this command again, from the new folder
     let t;
     try { t = await ask(); } catch (e) { cookie = null; t = /^Another program/.test(String(e && /** @type {any} */ (e).message)) ? 'Another program uses the address of Foreman' : 'The Foreman screen gives no answer'; }
@@ -95,19 +96,25 @@ export async function follow({ input = process.stdin, write = (l) => { process.s
   let waits = false;
   const timer = setInterval(() => { if (waits) return; waits = true; then(look).then(() => { waits = false; }); }, everyMs);
 
-  const act = async (word) => {
-    if (word === 'open') {
-      try { const c = await openCode(); if (!c) throw new Error('The screen gave no code.'); say({ type: 'open', url: `${url()}?c=${c}` }); }
-      catch (e) { say({ type: 'open', error: String(e && /** @type {any} */ (e).message) }); }
-    } else if (word === 'pause') { turnOff(); await look(); }
-    else if (word === 'resume') { turnOn(); await look(); }
+  const open = async () => {
+    if (ended) return;
+    let answer;
+    try { const c = await openCode(); if (!c) throw new Error('The screen gave no code.'); answer = { url: `${url()}?c=${c}` }; }
+    catch (e) { answer = { error: String(e && /** @type {any} */ (e).message) }; }
+    if (!ended) say({ type: 'open', ...answer });
+  };
+  /** Save what a word changes, at once and in order. A look can wait for a busy screen longer than the app waits for Quit. @param {string} word */
+  const save = (word) => {
+    if (word === 'pause') turnOff();
+    else if (word === 'resume') turnOn();
     else if (word === 'quit') { if (!isOff()) turnOff('quit'); say({ type: 'quit' }); } // The app ends only after this line.
   };
 
   for await (const l of lines) {
     const word = l.trim();
-    const done = then(() => act(word));
-    if (word === 'quit') { await done; break; }
+    try { save(word); } catch { /* the disk: Quit gives no answer, and the app says so */ }
+    if (word === 'quit') break;
+    if (word === 'open') then(open); else if (word === 'pause' || word === 'resume') then(look);
   }
   ended = true;
   clearInterval(timer);

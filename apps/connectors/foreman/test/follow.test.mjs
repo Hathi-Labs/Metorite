@@ -117,16 +117,19 @@ for (const [name, how] of Object.entries({
   'needs some seconds for the code': { file: 0, code: 4500 },
   'took the port before our own start': { file: 3, refuse: 1 },
   'is of another person': { file: Infinity, error: /Another program answers/ },
+  'an install stopped, and no old file starts': { file: Infinity, stop: true, error: /The Foreman screen was stopped, and an update can be at work/ },
 })) test(`the app gets its address from a screen that ${name}`, { timeout: 60000 }, async () => {
-  const sb = sandbox(); let asked = 0; let from = 0; let port = 0;
+  const sb = sandbox(); let asked = 0; let codes = 0; let from = 0; let port = 0;
   const save = () => fs.writeFileSync(path.join(sb.home, 'screen.json'), JSON.stringify({ pid: process.pid, port, secret: 'x' }));
   const server = http.createServer((q, res) => {
     const answer = (o, ms = 0) => { const t = setTimeout(() => res.end(JSON.stringify(o)), ms); res.on('close', () => clearTimeout(t)); };
-    if (q.url === '/api/launch') return answer({ code: 'c0de' }, how.code);
+    if (q.url === '/api/launch') { codes += 1; return answer({ code: 'c0de' }, how.code); }
     asked += 1; from ||= performance.now();
     if (asked <= (how.refuse ?? 0)) return q.socket.destroy();
     if (performance.now() - from < (how.silent ?? 0)) return undefined;
     if (asked === how.file) save();
+    // As `stopScreen` does: it saves the time of the stop, and then the port is free.
+    if (how.stop) { fs.writeFileSync(path.join(sb.home, 'screen-stopped.json'), JSON.stringify({ at: Date.now() })); server.close(); }
     return answer({ foreman: true });
   });
   await new Promise((r) => { server.listen(0, '127.0.0.1', () => r(undefined)); });
@@ -136,8 +139,30 @@ for (const [name, how] of Object.entries({
   try {
     let out = ''; ch.stdout.on('data', (d) => { out += d; });
     await new Promise((r) => { ch.on('close', r); });
-    if (how.error) assert.match(out, how.error); else assert.equal(out.trim(), 'c0de');
-  } finally { ch.kill(); server.closeAllConnections(); server.close(); sb.cleanup(); }
+    if (how.error) { assert.match(out, how.error); assert.equal(codes, 0, 'our secret never goes there'); } else assert.equal(out.trim(), 'c0de');
+    if (how.stop) assert.equal(fs.existsSync(path.join(sb.home, 'screen.json')), false, 'no screen started');
+  } finally {
+    if (how.stop) sb.run(['screen', '--stop'], { env: { FOREMAN_SCREEN_PORT: String(port) } });
+    ch.kill(); server.closeAllConnections(); server.close(); sb.cleanup(); }
+});
+
+test('pause, resume and quit count at once, also while a look waits for a screen that gives no answer', { timeout: 60000 }, async () => {
+  const sb = sandbox(); const off = path.join(sb.home, 'watch', 'off'); let asked = 0;
+  const server = http.createServer(() => { asked += 1; }); // it takes each call and answers none
+  await new Promise((r) => { server.listen(0, '127.0.0.1', () => r(undefined)); });
+  const { port } = /** @type {any} */ (server.address());
+  fs.mkdirSync(sb.home, { recursive: true });
+  fs.writeFileSync(path.join(sb.home, 'screen.json'), JSON.stringify({ pid: process.pid, port, secret: 'x' }));
+  const a = app(sb, port);
+  try {
+    await until(() => asked, 20000);
+    const is = (text) => until(() => { try { return fs.readFileSync(off, 'utf8') === text; } catch { return text === null; } }, 10000);
+    a.send('pause'); await is('');
+    a.send('resume'); await is(null);
+    a.send('open'); a.send('pause'); a.send('resume'); a.send('quit'); await is('quit');
+    await until(() => a.lines.some((l) => l.type === 'quit'), 10000);
+    assert.deepEqual(a.lines, [{ type: 'quit' }], 'the look and the open still wait');
+  } finally { a.ch.kill(); await a.gone; server.closeAllConnections(); server.close(); sb.cleanup(); }
 });
 
 test('the tray question needs the cookie of a visit', { timeout: 60000 }, async () => {

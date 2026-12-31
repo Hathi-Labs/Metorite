@@ -2653,7 +2653,8 @@ Not in APP-3a: a list of projects to choose from, the sign-in of Claude Code, th
 
 - The X closes the window and ends its browser, so a hidden app needs little memory. The tray icon stays. One time after each start, a notice says that Foreman still runs.
 - Minimize sends the window to the taskbar, as with each other program.
-- The service, the app and a command can start the screen at the same moment. The app waits for a screen that answers and did not save its file yet, and for a busy one. It shows an error only after that.
+- The service, the app and a command can start the screen at the same moment. The app waits for a screen that answers and did not save its file yet, and for a busy one. It shows an error only after that. When an install or an uninstall stops the screen in that time, the app starts no screen.
+- The engine saves a pause and a Quit at once, also while it waits for the screen.
 - The tray icon has four states: ready, needs you, a problem, and paused. Its menu holds Open Foreman, Pause new agents and Quit Foreman.
 - Quit asks first, and the first button is Cancel, so Enter changes nothing. Quit ends the app and the watcher starts no new agent. The agents that work go on to their end. The app ends only after the engine confirms the pause. If it does not, a dialog says so. The small local server of the screen goes on, and it starts no agent.
 - A second start of the app shows the first window.
@@ -2868,7 +2869,7 @@ Three limits that we accept. In the first two, the person runs the install comma
 | APP-4d | 7340 | Update now, the line in the window, and the new start of the app (U26). Built, and dark: no key, so no line and no button | HIGH | `foreman/test/selfupdate-window.test.mjs` (the line, the state of the page), `foreman/test/selfupdate-swap.test.mjs`, `foreman/test/screen-look.test.mjs` (the button, the hold), `tests/unit/test_foreman_app_fences.py`, `cargo test` (by hand until APP-5) |
 | APP-5 | 7341 | The release workflow, the installer that adds the app, and the start at sign-in | HIGH | `tests/unit/test_foreman_release.py`, a clean Windows run |
 | APP-6 | 7342 | `foreman status`, `foreman pause`, `foreman resume` and `foreman log` for a server | LOW | `foreman/test/status.test.mjs` |
-| APP-7 | 7343 | The app for macOS and Linux | STANDARD | As APP-1. It needs a real Mac |
+| APP-7 | 7343 | The app for macOS and Linux. On Linux, `rfd` can use `zenity`: a dialog that a person closes then gives the text of the SECOND button. So a closed Quit or ask would act, and APP-7 must repair that first | STANDARD | As APP-1. It needs a real Mac |
 
 ### 22.8 Questions for the owner
 

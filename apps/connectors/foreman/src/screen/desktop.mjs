@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { PORT, url } from './guard.mjs';
 import { ICON } from './icon.mjs';
 import { lastingNode } from '../service.mjs';
-import { launchCode, ownScreen, restScreen, savedScreen, screenAnswers, startScreen } from './server.mjs';
+import { launchCode, ownScreen, restScreen, savedScreen, screenAnswers, startScreen, stoppedAt } from './server.mjs';
 
 export const NAME = 'Metorite Foreman';
 
@@ -187,8 +187,12 @@ const OTHER_MS = 5000;
 /** `foreman open`: make sure that the server runs, then show the page. */
 /** @param {{show?:boolean,app?:boolean}} [o] `app` asks for an app window (the desktop entry does). Plain `foreman open` uses the default browser. */
 export async function openScreen({ show = true, app = false } = {}) {
+  const before = stoppedAt();
   let up = await ownScreen();
   if (!up) {
+    // An install, an update or `foreman uninstall` stopped the screen after this began. The files can change now, so this starts
+    // nothing. An update starts its own screen, and that one gets time too.
+    const stopped = () => { const t = stoppedAt(); return t !== null && t !== before; };
     // The service, the app or a command can start the screen at the same moment, and a busy screen answers late. So an
     // answer with no file, or a file with no answer, gets time. Our own start can also lose the port to that screen.
     let started = false;
@@ -199,17 +203,18 @@ export async function openScreen({ show = true, app = false } = {}) {
       let last = false;
       if (alone !== null) {
         answers = await screenAnswers();
-        if (!started && (answers === false || (answers === null && !savedScreen()))) {
+        if (!started && !stopped() && (answers === false || (answers === null && !savedScreen()))) {
           started = true; alone = null; until = performance.now() + START_WAIT_MS;
           const child = spawnScreen();
           const end = () => { alone ??= performance.now(); };
           child.on('exit', end); child.on('error', end);
-        } else last = answers === false || (!savedScreen() && performance.now() - alone > OTHER_MS); // waiting longer cannot help
+        } else last = (answers === false && !stopped()) || (!savedScreen() && performance.now() - alone > OTHER_MS); // waiting longer cannot help
       }
       await new Promise((r) => setTimeout(r, 200));
       up = await ownScreen();
       if (last) break;
     }
+    if (!up && stopped()) throw new Error('The Foreman screen was stopped, and an update can be at work. Try again in a minute.');
     if (!up && answers) throw new Error('Another program answers on the address of the screen. Set FOREMAN_SCREEN_PORT to another port.');
   }
   if (!up) throw new Error(`The screen did not start. Run: foreman screen`);
