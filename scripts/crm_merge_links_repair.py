@@ -71,7 +71,10 @@ async def count_all() -> int:
     whole, seen, report = True, 0, job.Report()
     try:
         for row in await job.organizations():
-            report = await job.run(str(row.id))
+            try:
+                report = await job.run(str(row.id))
+            except job.Refused:  # the organization went away since the list
+                continue
             whole = whole and report.whole
             if report.total or not report.whole:
                 seen += 1

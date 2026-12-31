@@ -53,6 +53,10 @@ repair. To count for one organization, give its id. `--list` shows the ids.
 | `App records that can never change` | Append-only records. They stay. |
 | `Merges with no live record at the end` | The record that stayed is gone too, or the other one came back. They stay. |
 | `Merges with more than 20,000 rows` | Too large for one transaction. They stay. |
+| `App records that stay` | They have no room for the change, or a person changed them during the run. |
+| `Merges that changed during the run` | A person did the Undo of the merge, or erased it. Nothing is to repair. |
+
+`--all` also counts for a Zoho mirror. The apply refuses it.
 
 With 200,000 app records, 1,000 merges can take 10 minutes. The command prints a
 line after each 50 merges.
@@ -62,7 +66,8 @@ line after each 50 merges.
     .venv/bin/python scripts/crm_merge_links_repair.py --org <organization id> --apply
 
 People can work during the run. It starts no workflow, and it sends no mail. Each
-app record gets one line in its history, by `system:merge-repair`.
+change of an app record gets one line in its history, by `system:merge-repair`.
+If somebody turns the flag off during the run, stop the command with Ctrl-C.
 
 The apply can show a higher number than the count. A record of two merges in a
 row moves two times.
@@ -76,7 +81,7 @@ To see the exit code, run `echo $?` at once.
 | Exit code | Meaning | What to do |
 |---|---|---|
 | 0 | It is done. | Nothing. |
-| 1 | `Merges for the next run`. The organization was busy, or the move took too long. | Wait one minute. Run the same command again. |
+| 1 | `Merges for the next run`. The organization was busy, the move took too long, or a person merged the kept record. | Wait one minute. Run the same command again. |
 | 1 | `Merges with more than 20,000 rows` | A new run does not help. Give the line to a developer. |
 | 1 | `stopped by a fault` | Run the same command again. After three stops, give the line to a developer. |
 | 2 | `stopped. CRM_MERGE_APP_LINKS_ORGS does not list this organization` | Turn the flag on, then run again. |

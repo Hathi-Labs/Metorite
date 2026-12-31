@@ -175,7 +175,8 @@ The later merges come from `_merges_into`, under the turn lock, before the resto
 - **The order.** A merge of A into B runs before the merge that took B away. The chain gives that order, never the source and never `deleted_at`. Other merges run by `merged.at`, or by `merged_at` for a pair. Each bin row then holds its own part, so both Undos of a chain work, the later merge first.
 - **It replays the merges after the flip too.** In a chain, the first merge can be older than the flip and the second one newer. The command counts each merge directly before its own transaction, after the earlier merges are committed. So it sees the links that the merge before it brought.
 - **One merge is one transaction.** It takes the turn lock of the imports, and then the mode of the CRM `FOR SHARE`. Then it holds the bin row `FOR UPDATE`, and at last the org lock of the store. The first three wait 5 seconds at most. The org lock keeps its own bound of 1 second.
-- **It looks again under the lock.** The flag, the mode, the trace and the kept record are read again. An Undo, an erase or a start over can come between the list and the transaction. Then the command changes nothing for that merge. When the cleanup made a pair of the bin row, a second statement reads the pair.
+- **It looks again under the lock.** The mode, the trace and the kept record are read again. An Undo, an erase or a start over can come between the list and the transaction. Then the command changes nothing for that merge. Somebody can also merge the kept record into another one. Then that merge waits for the next run, and the exit code is 1.
+- **The flag** is read at the start of the process. A flip to off does not stop a run. When the cleanup made a pair of the bin row, a second statement reads the pair.
 - **The SQL on the two tables** is new functions of `recycle.py`. Each takes the org as an argument, and none reads `current_tenant()`, because a command binds no tenant in the context.
 - **The trace.** The items that moved go into `merged.moved` of the bin row, as `{"t": "studio_records", ...}`. An entry of the same object and field gets the new ids, because the Undo joins one entry for each record and field. The save must change exactly one row, or the transaction rolls back. A merge that only `crm_merged_ids` holds gets no trace. It has no Undo today, and that stays.
 - **The bound.** The count runs in a read-only transaction. With no link, no write transaction opens. When the links and the rows of the merge are more than `MAX_MOVES`, the command leaves the merge. A busy store, a lock wait, a deadlock and the time limit leave the merge too. The command goes on with the next one.
@@ -183,7 +184,7 @@ The later merges come from `_merges_into`, under the turn lock, before the resto
 - **The options.** `--list` prints the ids of the companies. `--org <id>` counts, and `--org <id> --apply` repairs. `--all` counts for each company, and it refuses `--apply`.
 - **The flag.** `--apply` needs `CRM_MERGE_APP_LINKS_ORGS` for that company, or the next merge breaks links again. A count needs no flag, so the owner sees the numbers before the flip. A Mirror CRM is refused for `--apply`.
 - **What it prints.** Counts and the name of the company. It prints no id of a record and no value. The count and the apply both count each record one time for each merge.
-- **The exit code.** 0 is done. Append-only records, records with no room and chains with no live end do not change that. 1 is a fault, a busy store, a timeout or a merge past `MAX_MOVES`. 2 is a refusal.
+- **The exit code.** 0 is done. Append-only records, records with no room and chains with no live end do not change that. 1 is a fault, a busy store, a timeout, a kept record that somebody merged on, or a merge past `MAX_MOVES`. 2 is a refusal.
 
 ⚠️ **Only the owner runs `--apply` on a live company.** It writes customer data.
 
@@ -197,7 +198,7 @@ The later merges come from `_merges_into`, under the turn lock, before the resto
 6. A merge that only `crm_merged_ids` holds gets its links moved, and no row of the bin changes. A chain can mix the two sources.
 7. The command leaves a record that is live again, and a chain that ends at no live record. It also leaves an append-only record and a record with no room. The report counts them.
 8. The links of another company do not change.
-9. An Undo or an erase between the list and the transaction makes no fault and moves no link. A cleanup in between still moves the links.
+9. An Undo or an erase between the list and the transaction makes no fault and moves no link. A cleanup in between still moves the links. A merge of the kept record in between leaves the link whole, and the next run repairs it.
 10. A busy store, a held turn lock, the time limit and too many rows each leave that merge whole. The command goes on, and it gives exit code 1. The next run repairs it, except the merge with too many rows.
 11. After a stop in the middle of a chain, the reads of 12b can still follow each link. The next run ends the work.
 12. Off the flag, for a Mirror CRM and for an unknown id, `--apply` gives exit code 2 and writes nothing.

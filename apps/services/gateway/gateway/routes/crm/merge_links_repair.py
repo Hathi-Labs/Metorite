@@ -49,6 +49,7 @@ PAUSE_S = 0.2
 PROGRESS_EVERY = 50
 
 BUSY, SLOW = "the company was busy", "the count or the move took too long"
+MERGED_ON = "the kept record changed during the run"
 _NOUNS = {"leads": "leads", "contacts": "people", "organizations": "companies"}
 
 
@@ -67,7 +68,8 @@ class Report:
     touched: int = 0
     #: App records that can never change (append-only).
     fixed: int = 0
-    #: App records that would pass the size limit.
+    #: App records that stayed on the old id: they would pass the size limit, or a member
+    #: changed them in the same moment.
     no_room: int = 0
     #: Merges that an Undo, an erase or a start over took during the run.
     changed: int = 0
@@ -126,17 +128,24 @@ def in_order(found: Iterable[recycle.OldMerge], live: Mapping[tuple[str, str], s
                   key=lambda m: (-hops(m), m.at, m.gone))
 
 
-async def _move(org: str, m: recycle.OldMerge, moves: int, told: Report) -> int | None:
+async def _move(org: str, m: recycle.OldMerge, end: str, moves: int, told: Report) -> int | None:
     """Move the links of one merge, and save its trace, in one transaction. It gives the
-    number of the app records, or None when it left the merge alone."""
+    number of the app records, or None when it left the merge alone.
+
+    ⚠️ *end* is the live record of the list. When a person merged it into another one since,
+    the list does not hold that merge. The link would stop on a record that is gone, so the
+    merge waits for the next run."""
     _flag(org)
     async with _session(org, write=True) as db:
         await db.execute(text(imports._TURN_SQL), {"key": f"crm:import:{org}"})
         await _native(db, org, lock=True)
         held = await recycle.hold_merge(db, org, m.slug, m.gone)
-        if held is None or held.kept != m.kept or not await recycle.kept_records(
-                db, org, [(m.slug, m.gone)]):
+        now = (await recycle.kept_records(db, org, [(m.slug, m.gone)])).get((m.slug, m.gone))
+        if held is None or held.kept != m.kept or now is None:
             told.changed += 1
+            return None
+        if now != end:
+            told.left[MERGED_ON] += 1
             return None
         if moves + sum(len(x["ids"]) for x in held.merged.get("moved") or []) > MAX_MOVES:
             told.too_large += 1
@@ -148,27 +157,24 @@ async def _move(org: str, m: recycle.OldMerge, moves: int, told: Report) -> int 
     return len({rid for x in items for rid in x["ids"]})
 
 
-async def _one(org: str, m: recycle.OldMerge, told: Report, *, apply: bool) -> bool:
+async def _one(org: str, m: recycle.OldMerge, end: str, told: Report, *, apply: bool) -> bool:
     """Count the links of one merge, or with *apply* move them. True when it tried to write."""
-    async def count() -> tuple[int, int]:
-        async with _session(org) as db:
-            return await objects_store.count_core_links(db, _HOST_KIND[m.slug], m.gone)
-
-    moves, stays = await count()
+    async with _session(org) as db:
+        moves, stays = await objects_store.count_core_links(db, _HOST_KIND[m.slug], m.gone)
     told.fixed += stays
     if not moves:
         return False
     done: int | None = moves
     if apply:
-        done = await _move(org, m, moves, told)
-    elif moves > MAX_MOVES:
+        done = await _move(org, m, end, moves, told)
+    elif moves + m.rows > MAX_MOVES:
         told.too_large += 1
         done = None
     if done:
         told.records[m.slug] += done
         told.touched += 1
-    if done is not None and done < moves:
-        told.no_room += (await count())[0]
+    if done is not None:
+        told.no_room += max(0, moves - done)
     return apply
 
 
@@ -195,7 +201,7 @@ async def run(
     for n, m in enumerate(todo, 1):
         wrote = apply
         try:
-            wrote = await _one(org, m, told, apply=apply)
+            wrote = await _one(org, m, live[m.slug, m.gone], told, apply=apply)
         except objects_store.StoreBusy:
             told.left[BUSY] += 1
         except QueryError:
@@ -221,7 +227,8 @@ def lines(report: Report, *, apply: bool) -> list[str]:
     out += [f"App records that can never change, and stay: {report.fixed}",
             f"Merges with no live record at the end, or live again: {report.no_end}"]
     if report.no_room:
-        out.append(f"App records with no room for the change, and stay: {report.no_room}")
+        out.append("App records that stay, with no room for the change or changed during the run: "
+                   f"{report.no_room}")
     if report.changed:
         out.append(f"Merges that changed during the run, and stay as they are: {report.changed}")
     if report.too_large:

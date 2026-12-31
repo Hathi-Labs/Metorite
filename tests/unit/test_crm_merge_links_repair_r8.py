@@ -432,6 +432,59 @@ def _before_move(monkeypatch: Any, act: Any) -> None:
 
 
 @_DB_GATE
+async def test_r8_a_merge_of_the_kept_record_during_the_run(old, flag, monkeypatch) -> None:
+    """A into K is in the list, and then a person merges K into Z. That merge is not in the
+    list, so a move of A would end on K, which is gone. Mutation: no test of the end."""
+    o = old.org_a
+    app, a, k, z = await _app(old, o, _name()), *(_co(old, o) for _ in range(3))
+    rid = await _put(app, customer=_one(a))
+    first, second = await _old_merge(old, flag, o, CO, k, a), []
+
+    async def act() -> None:
+        second.append((await _merge(old, o, CO, z, k))["change_id"])
+
+    with monkeypatch.context() as mp:
+        _before_move(mp, act)
+        told = await _repair(old, o)
+    assert dict(told.left) == {job.MERGED_ON: 1} and not told.whole and told.total == 0
+    assert _data(old, rid)["customer"] == _one(a)
+    assert (await _repair(old, o)).whole
+    assert _data(old, rid)["customer"] == _one(z)
+    await _ok_undo(old, o, second[0])
+    await _ok_undo(old, o, first)
+    assert _data(old, rid)["customer"] == _one(a)
+
+
+@_DB_GATE
+async def test_r8_the_count_sees_a_merge_that_is_too_large(old, flag, monkeypatch, capsys) -> None:
+    """The trace holds two rows already, so the count and the apply give the same answer.
+    `--all` goes on after an organization that went away. Mutation: the count tests only the
+    links."""
+    o = old.org_a
+    app, kept, gone = await _app(old, o, _name()), _co(old, o), _co(old, o)
+    rid = await _put(app, customer=_one(gone))
+    for _ in range(2):
+        _make(old, o, "crm_contacts", company_id=gone)
+    await _old_merge(old, flag, o, CO, kept, gone)
+    monkeypatch.setattr(job, "MAX_MOVES", 2)
+    for apply in (False, True):
+        told = await _repair(old, o, apply=apply)
+        assert (told.too_large, told.total, told.whole) == (1, 0, False), apply
+    assert _data(old, rid)["customer"] == _one(gone)
+    listed = job.organizations
+
+    async def with_a_ghost() -> list[Any]:
+        rows = list(await listed())
+        return [type("Row", (), {"id": uuid.uuid4()})(), *rows]
+
+    monkeypatch.setattr(job, "organizations", with_a_ghost)
+    capsys.readouterr()
+    async with tenant_engine_scope(_app_dsn(old)):
+        assert await _script().count_all() == 1
+    assert o in capsys.readouterr().out
+
+
+@_DB_GATE
 @pytest.mark.parametrize("what", ["undo", "erase", "cleanup"])
 async def test_r8_the_merge_changes_between_the_count_and_the_move(
     old, flag, monkeypatch, what,
@@ -486,17 +539,17 @@ async def test_r8_one_merge_stays_and_the_next_one_goes_on(
     monkeypatch.setattr(job, "LOCK_TIMEOUT", "300ms")
     move = job._move
 
-    async def first(org: str, m: Any, moves: int, told: Any) -> Any:
+    async def first(org: str, m: Any, *rest: Any) -> Any:
         if m.gone != a:
-            return await move(org, m, moves, told)
+            return await move(org, m, *rest)
         if what == "slow":
             with monkeypatch.context() as mp:
                 mp.setattr(objects_store, "CORE_LINK_BUDGET_S", 0.0)
-                return await move(org, m, moves, told)
+                return await move(org, m, *rest)
         if what == "too large":
             with monkeypatch.context() as mp:
                 mp.setattr(job, "MAX_MOVES", 0)
-                return await move(org, m, moves, told)
+                return await move(org, m, *rest)
         sql, args = {
             "org lock": (objects_store._ORG_LOCK_SQL, {}),
             "turn lock": (job.imports._TURN_SQL, {"key": f"crm:import:{o}"}),
@@ -504,7 +557,7 @@ async def test_r8_one_merge_stays_and_the_next_one_goes_on(
                         "FOR UPDATE", {"a": a}),
         }[what]
         with _holding(old, o, sql, **args):
-            return await move(org, m, moves, told)
+            return await move(org, m, *rest)
 
     with monkeypatch.context() as mp:
         mp.setattr(job, "_move", first)
