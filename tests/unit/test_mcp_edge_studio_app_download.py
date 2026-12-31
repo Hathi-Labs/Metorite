@@ -27,7 +27,7 @@ Run::
   the test of the status. ``test_d5_*``.
 * D6. ``D`` ``_serve``: drop the slot, or keep it (no ``pop_all``). ``test_d6_*``.
 * D7. ``D`` ``_serve``: make the zip with no thread. ``test_d7_*``.
-* D8. ``D``: log the link. ``test_d8_*``.
+* D8. ``D``: log the link, or the text of an error. ``test_d8_*``.
 * D9. ``D`` ``_serve``: drop the compare of ``tree_sha``. ``test_d9_*``.
 * D10. ``D`` ``_serve``: make the caller from the link. ``test_d10_*``.
 * D11. ``kit_zip.with_zip_push``: drop ``zip_pull_section``. ``test_d11_*``.
@@ -112,7 +112,7 @@ async def _link(token: str = GOOD) -> str:
 
 async def _open(link: str | None, query: str = "") -> httpx.Response:
     headers = {} if link is None else {"authorization": f"Bearer {link}"}
-    async with httpx.AsyncClient(
+    async with asyncio.timeout(20), httpx.AsyncClient(
             transport=httpx.ASGITransport(app=edge_app_module.create_app()),
             base_url=ISSUER) as client:
         return await client.get(door.PATH + query, headers=headers)
@@ -559,13 +559,16 @@ async def test_d10_a_connection_that_is_gone_reads_nothing(world):
         _refused(await _open(link), status, text)
 
 
-async def test_d8_no_log_line_holds_the_link_or_a_text(world, caplog):
+async def test_d8_no_log_line_holds_the_link_or_a_text(world, caplog, monkeypatch):
     caplog.set_level(logging.DEBUG)
     with structlog.testing.capture_logs() as lines:
         link = await _link()
         size = len((await _open(link)).content)
         assert (await _open(link[:-2])).status_code == 404
-        world.live[(ORG, CONN)] = RuntimeError(link)  # a fault whose text holds a link
+        async def fault(*_: Any) -> Any:
+            raise RuntimeError(link)  # a message can echo a value
+
+        monkeypatch.setattr(tools, "read_studio_tree", fault)
         assert (await _open(link)).status_code == 503
     seen = [json.dumps(line, default=str) for line in lines] + [r.getMessage()
                                                                 for r in caplog.records]
