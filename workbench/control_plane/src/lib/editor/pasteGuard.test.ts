@@ -223,9 +223,9 @@ describe.each([
       const cell = editor.schema.nodes.tableCell;
       if (cell) {
         const guard = plugins.find((p) => p.spec.key === pasteGuardKey)!;
-        const slice = new Slice(Fragment.from(cell.create({ colspan: "100%" })), 0, 0);
+        const slice = new Slice(Fragment.from(cell.create({ colspan: "2px" })), 0, 0);
         const out = guard.props.transformPasted!.call(guard, slice, null as never, false);
-        expect(out.content.firstChild!.attrs.colspan).toBe(100);
+        expect(out.content.firstChild!.attrs.colspan).toBe(2);
       }
       const handlers = plugins.filter((p) => p.props.handlePaste || p.props.handleDrop);
       expect(handlers.at(-1)?.spec.key).toBe(pasteGuardKey);
