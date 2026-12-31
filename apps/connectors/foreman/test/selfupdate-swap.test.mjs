@@ -557,13 +557,14 @@ world('U21 a trial of another version is closed by the saved outcome, or with no
 });
 
 world('U21 a trial with no end: no service holds no order, and 30 minutes with no guard close it', async (w) => {
-  const s = newSwap({ base: w.base, current: '0.2.0', keys: KEYS, say: () => {}, homes: () => [w.home], service: async () => true, unit: () => (fs.existsSync(w.unit) ? w.unit : null), times: { limit: LIMIT } });
-  const late = Date.now() - 31 * 60000;
+  const s = newSwap({ base: w.base, current: '0.2.0', keys: KEYS, say: () => {}, homes: () => [w.home], service: async () => true, unit: () => { if (blind) throw new Error('x'); return fs.existsSync(w.unit) ? w.unit : null; }, times: { limit: LIMIT } });
+  let blind = false; const late = Date.now() - 31 * 60000;
   w.trial(); w.swapped();
   assert.equal(s.trial(), true); assert.match(s.note(), /checks its new version/);
   const text = read(w.at.state);
   fs.writeFileSync(w.at.state, '{'); assert.equal(s.trial(), true, 'one read that fails starts no job'); fs.writeFileSync(w.at.state, text);
-  fs.renameSync(w.unit, `${w.unit}.x`); assert.equal(s.trial(), false, 'nothing decides it now'); fs.renameSync(`${w.unit}.x`, w.unit);
+  fs.renameSync(w.unit, `${w.unit}.x`); assert.equal(s.trial(), false, 'nothing decides it now'); blind = true; assert.equal(s.trial(), false); fs.renameSync(`${w.unit}.x`, w.unit);
+  assert.equal(s.trial(), true, 'a service manager that does not say it starts no job'); blind = false;
   w.trial({ at: late }); assert.equal(s.trial(), false);
   fs.writeFileSync(w.at.guard, `${process.pid}\n${startOf(process.pid)}\naa\n`); assert.equal(s.trial(), true, 'a guard still works');
   await s.before(); assert.equal(w.state().phase, 'trial');
@@ -782,15 +783,15 @@ world('U25 with a held lock or a guard that it cannot end, the installer and uni
     const o = setup(w);
     await assert.rejects(install({ ...o, from: path.join(kit, 'app.new') }), re, note);
     await assert.rejects(uninstall(o), re, note);
-    assert.deepEqual([w.folders(), read(w.at.state), o.seen.filter((x) => !x.startsWith('manager'))], [...was, []], note);
+    assert.deepEqual([w.folders(), read(w.at.state), o.seen.filter((x) => !/^(manager|connect|question|allow)/.test(x))], [...was, []], note);
   };
   w.trial(); w.swapped();
   const other = w.program('hold');
   await until(() => other.out.includes('held'), 20000);
-  await same('a download or a swap', /works in its folder now, so Foreman (installed|removed) nothing/);
+  await same('a download or a swap', /works in its folder now, so Foreman (did not install its program|removed nothing)/);
   other.child.stdin.end(); await other.ended;
   fs.writeFileSync(w.at.guard, `${process.pid}\n\naa\n`);
-  await same('a guard whose start time does not read', /did not end, so Foreman (installed|removed) nothing/);
+  await same('a guard whose start time does not read', /did not end, so Foreman (did not install its program|removed nothing)/);
   assert.equal(held(w.at.lock), false, 'the lock is free again');
 }, { timeout: 100000 });
 
@@ -887,7 +888,7 @@ const order = () => ({ start_id: crypto.randomUUID(), run_id: crypto.randomUUID(
 
 world('U19 U21 U23 foreman watch: in a trial it names its folders, proves itself and holds an order. The order runs after it, and never under the lock', async (w) => {
   const f = await real(w);
-  w.trial(); w.swapped();
+  w.trial({ limit: 180000 }); w.swapped(); // no proof before the end of the first part
   const o = order(); const journal = path.join(w.home, 'forge', 'journal', `${o.start_id}.json`);
   f.answer({ start: [o] });
   const p = w.program('watch');

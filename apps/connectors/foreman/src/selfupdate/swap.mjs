@@ -72,14 +72,15 @@ export function newSwap({ say, base = installedBase(), current = FOREMAN_VERSION
     if (ours !== true && performance.now() >= askAt) { ours = await ask(); askAt = performance.now() + GAP_MS; }
     return ours === true;
   }
-  const file = () => { try { return unit(); } catch { return null; } };
+  /** The service file, or null with no service. When the service manager does not say it, the one of the trial counts. */
+  const file = (/** @type {import('./state.mjs').Trial|null|undefined} */ trial) => { try { return unit(); } catch { return trial && there(trial.service) ? trial.service : null; } };
   const prove = () => { try { writeJson(/** @type {any} */ (at).proof, proof); } catch { /* disk: the guard reads no proof */ } };
 
   const old = (/** @type {import('./state.mjs').Trial|null|undefined} */ trial) => Math.abs(Date.now() - Number(trial?.at)) > TRIAL_MS;
   /** No job starts in a trial. It ends for this question when no service is here to decide it, or when nobody decides it any more. */
   function held() {
     const s = state() ?? seen;
-    return s?.phase === 'trial' && file() !== null && (!old(s.trial) || guardLives(/** @type {string} */ (base)));
+    return s?.phase === 'trial' && file(s.trial) !== null && (!old(s.trial) || guardLives(/** @type {string} */ (base)));
   }
 
   /** A trial that is open. The guard decides it, and this starts a new guard when none lives (U21). */
@@ -93,7 +94,7 @@ export function newSwap({ say, base = installedBase(), current = FOREMAN_VERSION
       const trial = s.trial;
       // A return that did not end yet goes on, and its age says nothing.
       if (!trial || trial.version !== current || (trial.outcome !== 'back' && old(trial))) { closeTrial(/** @type {string} */ (base), s); say(`The trial of Foreman ${trial?.version ?? ''} is over, and version ${current} runs.`); return; }
-      const unitFile = file() ?? trial.service;
+      const unitFile = file(trial) ?? trial.service;
       if (there(unitFile) && startGuard(/** @type {string} */ (base), trial, unitFile, { launcher: launcherOf(), waitMs: t.guard })) say('The check of this new Foreman goes on.');
     } finally { release(); }
   }
