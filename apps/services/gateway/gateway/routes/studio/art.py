@@ -41,6 +41,8 @@ from gateway.routes.studio.packages import (
     _raw_body,
     _store_errors,
     _unprocessable,
+    checks_apart,
+    write_session,
 )
 from gateway.studio import art as art_mod
 from gateway.studio import assets_store, logo_store
@@ -189,7 +191,15 @@ async def _keep(user: UserContext, pid: str, name: str, kind: str, raw: bytes,
         made = await asyncio.to_thread(art_mod.make_asset, raw, kind)
     except art_mod.AssetRefused as exc:
         raise _unprocessable(str(exc)) from None
-    async with _tenant_session() as db:
+    await _keep_made(user, pid, name, kind, made, source)
+    return {"name": name, "stamp": made.stamp, "kind": kind, "source": source}
+
+
+@checks_apart
+async def _keep_made(user: UserContext, pid: str, name: str, kind: str, made: Any,
+                     source: str) -> None:
+    """The session of :func:`_keep`."""
+    async with write_session() as db:
         with _store_errors():
             current = await store.get_package(db, user.email, pid, for_update=True)
             if current is None:
@@ -213,7 +223,6 @@ async def _keep(user: UserContext, pid: str, name: str, kind: str, raw: bytes,
                                            author=_draft_author(user),
                                            message=SAVED_TEXT, set_pictures=True) is None:
                 raise _not_found()
-    return {"name": name, "stamp": made.stamp, "kind": kind, "source": source}
 
 
 @router.post("/packages/{package_id}/assets/{name}", dependencies=[Depends(capture_actor_via)])
@@ -308,9 +317,15 @@ async def delete_asset(
 ) -> dict[str, Any]:
     """Take the name out of the draft. The picture stays for the versions that name it."""
     _gate(user)
-    pid = _package_id(package_id)
     name = _name(name)
-    async with _tenant_session() as db:
+    await _taken_out(user, _package_id(package_id), name)
+    return {"name": name, "deleted": True}
+
+
+@checks_apart
+async def _taken_out(user: UserContext, pid: str, name: str) -> None:
+    """The session of :func:`delete_asset`."""
+    async with write_session() as db:
         with _store_errors():
             current = await store.get_package(db, user.email, pid, for_update=True)
             if current is None:
@@ -324,4 +339,3 @@ async def delete_asset(
                                            author=_draft_author(user),
                                            message=DELETED_TEXT, set_pictures=True) is None:
                 raise _not_found()
-    return {"name": name, "deleted": True}

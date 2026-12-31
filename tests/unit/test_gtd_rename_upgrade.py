@@ -80,6 +80,7 @@ from __future__ import annotations
 
 import os
 import re
+from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -213,7 +214,9 @@ def test_the_prologue_runs_before_the_create(new, pair):
 
 
 def test_no_migration_creates_a_table_under_an_old_name():
-    for name in sorted(os.listdir(MIGRATIONS)):
+    found = sorted(p.name for p in Path(MIGRATIONS).glob("*.sql"))
+    assert found, f"no migration in {MIGRATIONS}"
+    for name in found:
         if not re.match(r"^\d+_.*\.sql$", name):
             continue
         sql = _sql(name)

@@ -43,6 +43,8 @@ from typing import Any
 import pytest
 from acb_skills import safe_open as so
 
+from tests.unit._data_folder import names
+
 POSIX_FD = so._FD_WALK
 
 
@@ -148,7 +150,7 @@ def test_a_link_in_the_middle_is_refused(tmp_path: Path, opener_path: str) -> No
         so.write_bytes(root, "outputs/new.txt", b"x")
     with pytest.raises(so.UnsafePath):
         so.ensure_dir(root, "outputs/sub")
-    assert sorted(p.name for p in outside.iterdir()) == ["secret.txt"]
+    assert names(outside) == ["secret.txt"]
 
 
 def test_a_link_two_levels_down_is_refused(tmp_path: Path, opener_path: str) -> None:
@@ -374,7 +376,7 @@ def test_a_racing_swap_of_a_parent_dir_never_wins(tmp_path: Path, opener_path: s
         stop.set()
         t.join(timeout=10)
     assert b"HOST SECRET" not in seen
-    assert sorted(p.name for p in outside.iterdir()) == ["secret.txt"]
+    assert names(outside) == ["secret.txt"]
 
 
 # ── each host reader and writer of §7.5 rule B uses the opener ───────────────

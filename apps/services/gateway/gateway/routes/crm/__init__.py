@@ -191,6 +191,11 @@ catalog product in a currency from a day, and the import of a price list. A
 price is a Studio object of the system package ``crm``. A started price is never
 written. An org outside ``CRM_PRODUCTS_ORGS`` or ``CRM_PRICES_ORGS`` gets 404.
 
+``quotes.py`` is CRX rung 10g-1 (task 7089) — ``/crm/deals/{id}/quotes`` and
+``/crm/quotes/{id}``, the quotes of a deal (migration 905, ``crm_quotes`` and
+``crm_quote_lines``). ``quote_money.py`` is its money rule. An org outside
+``CRM_QUOTES_ORGS``, ``CRM_PRICES_ORGS`` or ``CRM_PRODUCTS_ORGS`` gets 404.
+
 ``own_modules.py`` is CRX-1a (task 2734) — ``POST /crm/modules`` and ``POST
 /crm/modules/{module}/records``, the modules that a company makes. A module is
 a Studio object of the system package ``crm``. ``modules.py`` asks it first for
@@ -371,6 +376,7 @@ from gateway.routes.crm import prices as _prices  # noqa: F401
 from gateway.routes.crm import products as _products  # noqa: F401
 from gateway.routes.crm import public_form as _public_form  # noqa: F401
 from gateway.routes.crm import questions as _questions  # noqa: F401
+from gateway.routes.crm import quotes as _quotes  # noqa: F401
 from gateway.routes.crm import records as _records  # noqa: F401
 from gateway.routes.crm import recycle as _recycle  # noqa: F401
 from gateway.routes.crm import reports as _reports  # noqa: F401

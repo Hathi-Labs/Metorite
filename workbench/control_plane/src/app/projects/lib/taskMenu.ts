@@ -51,6 +51,7 @@
  * that does not make you read four lane names to finish a task.
  */
 
+import { milestoneWord } from "@/lib/memberWords";
 import { reopenLane } from "@/lib/statusCategory";
 import { TASK_ACT_LABEL, doneLabel } from "@/lib/taskMenuVocabulary";
 
@@ -125,6 +126,10 @@ export interface TaskMenuContext {
   epicTypeId?: string | null;
   /** SP-6. This task already wears an epic type. */
   isEpic?: boolean;
+  /** EM-3. The milestone words are on for the org (`PROJECTS_PLAN_VIEW_ORGS`). */
+  milestones?: boolean;
+  /** EM-3. The surface can raise the "Put in a milestone" picker. */
+  canPutInMilestone?: boolean;
   /**
    * Task 7308. The menu belongs to the card of this task, which is open
    * already, so "Open" drops.
@@ -227,6 +232,8 @@ export interface TaskMenuActions {
    * offering a click that goes nowhere.
    */
   moveToProject?(task: TaskRow): void;
+  /** EM-3. It OPENS the picker, it does not write. */
+  putInMilestone?(task: TaskRow): void;
   /**
    * Open the merge card for this task (or for the whole selection).
    *
@@ -477,6 +484,16 @@ export const TASK_MENU_ACTIONS: readonly TaskMenuAction[] = [
     run: (actions, ctx) => actions.mergeInto?.(ctx.task),
   },
   {
+    id: "task.putInMilestone",
+    // Only Projects offers it, but a milestone is a PLACE, so it sits with
+    // Move and Merge and never below Delete. A milestone cannot go in one.
+    label: () => "Put in a milestone\u2026",
+    icon: "Diamond",
+    group: 2,
+    when: (ctx) => Boolean(ctx.canPutInMilestone) && !ctx.isEpic,
+    run: (actions, ctx) => actions.putInMilestone?.(ctx.task),
+  },
+  {
     id: "task.status",
     label: () => TASK_ACT_LABEL.status,
     group: 3,
@@ -552,7 +569,7 @@ export const TASK_MENU_ACTIONS: readonly TaskMenuAction[] = [
     id: "task.makeEpic",
     // Local to Projects: My Tasks has no task types. Shown on a subtask too,
     // so the click can say why it cannot work (the surface refuses it).
-    label: () => "Make it an epic",
+    label: (ctx) => `Make it ${milestoneWord(Boolean(ctx.milestones)).a}`,
     icon: "Layers",
     group: 1,
     when: (ctx) => Boolean(ctx.epicTypeId) && !ctx.isEpic,

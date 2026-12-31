@@ -129,7 +129,7 @@ function renderHome(s) {
   else p.append(el('p', 'muted', 'This copy did not come from the install command of Metorite. Update it in the way that you installed it.'));
   p.append(el('p', 'muted', 'To open this page again:'), command(s.program.open, 'Copy the open command'));
   p.append(el('p', 'muted', 'To remove it from this machine:'), command(s.program.remove, 'Copy the remove command'));
-  const after = el('p', 'muted', 'Then revoke this machine in Metorite, under My connected agents. '); after.append(link('Open AI agents', s.program.agentsUrl, 'inline')); p.append(after);
+  const after = el('p', 'muted', 'Then disconnect this machine in Metorite, under Connected computers. '); after.append(link('Open AI agents', s.program.agentsUrl, 'inline')); p.append(after);
   const jobs = $('jobs'); jobs.replaceChildren();
   if (!s.jobs.length) jobs.append(el('p', 'empty', s.setup.every((x) => x.done) ? 'None yet. In Metorite, open a task and press "Ask an agent".' : 'None yet. First do the steps at the top of this page.'));
   else {

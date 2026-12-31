@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -90,8 +91,8 @@ CHOOSER = "deldefault-member@mcpwrites.test"
 #: Found by content, never by number (R1): a renumber at merge must not
 #: read as a broken migration.
 _MIGRATION = next(
-    p for p in sorted(os.listdir(_LADDER_DIR))
-    if p.endswith("_user_settings_agent_delete_default_on.sql"))
+    p.name for p in sorted(
+        Path(_LADDER_DIR).glob("*_user_settings_agent_delete_default_on.sql")))
 _MIGRATION_SQL_PATH = os.path.join(_LADDER_DIR, _MIGRATION)
 
 #: The four states: ``NONE`` is no row, and the rest is the stored value.

@@ -98,6 +98,8 @@ interface Props {
    * selection past `MAX_BULK_ASK` and says why, so the button stays on.
    */
   onAskAgent?: () => void;
+  /** EM-3 — open the milestone picker for the selection. Absent = not offered. */
+  onPutInMilestone?: () => void;
   /** See TaskBoard's prop of the same name. */
   personLabels?: ReadonlyMap<string, string>;
   /** The last outcome sentence, or null. */
@@ -121,6 +123,7 @@ export function BulkBar({
   onAction,
   onMerge,
   onAskAgent,
+  onPutInMilestone,
   personLabels,
   onMove,
   notice,
@@ -151,6 +154,18 @@ export function BulkBar({
             onClick={onMove}
           >
             Move to project…
+          </Button>
+        ) : null}
+
+        {onPutInMilestone ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="Diamond"
+            disabled={busy}
+            onClick={onPutInMilestone}
+          >
+            Put in a milestone
           </Button>
         ) : null}
 
