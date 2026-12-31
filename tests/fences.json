@@ -551,6 +551,7 @@
       "tests/unit/test_customer_console_billing_reads.py",
       "tests/unit/test_customer_console_catalog.py",
       "tests/unit/test_customer_console_clean_start.py",
+      "tests/unit/test_customer_console_credit_ask.py",
       "tests/unit/test_customer_console_credit_check.py",
       "tests/unit/test_customer_console_credit_notice.py",
       "tests/unit/test_customer_console_decide.py",

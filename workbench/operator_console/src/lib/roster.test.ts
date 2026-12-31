@@ -73,6 +73,9 @@ describe("what wants a human today", () => {
     expect(labels({ credit_balance: "0" })).toEqual([]);
     expect(labels({ credit_balance: "0", credit_notice: "out" })).toEqual(["No credits"]);
     expect(labels({ credit_balance: "300", credit_notice: "low" })).toEqual(["Low credits"]);
+    const credit_request = { credits: 5000, at: "2026-12-29T06:40:00Z", by: "a@x.example" };
+    expect(labels({ credit_balance: "300", credit_request })).toEqual(["Asked for credits"]);
+    expect(labels({ status: "deleted", credit_balance: "300", credit_request })).toEqual([]);
     // Below zero says more, so it stands alone.
     expect(labels({ credit_balance: "-1", credit_notice: "out" })).toEqual(["Credits below zero"]);
     expect(labels({ status: "deleted", credit_balance: "0", credit_notice: "out" })).toEqual([]);
