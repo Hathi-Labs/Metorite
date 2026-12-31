@@ -85,6 +85,7 @@ import {
 } from "@/lib/chatRecovery";
 import { chatModelField } from "@/lib/tierRouting";
 import { surfaceField } from "@/lib/shell/surface";
+import { exampleAskField, exampleAskMarker } from "@/lib/exampleAsk";
 import { typedField } from "@/lib/typedMark";
 import {
   cancelFollowUp, followUpAfterOutage, followUpDue, owedAfterSteer, scheduleFollowUpRetry, sendSteer,
@@ -270,9 +271,10 @@ interface UseAgentChatOptions {
    * has left the thread, and the surface puts these words back in its
    * composer. Nothing is held, and nothing sends again by itself.
    * `typed` is the typed mark of that send (WS-63 D-PZ-37), so the box
-   * keeps the mark only for words that the member typed.
+   * keeps the mark only for words that the member typed. `example` is the mark
+   * of a tapped example question (task 7135).
    */
-  onRunCapped?: (pendingText: string, typed: boolean) => void;
+  onRunCapped?: (pendingText: string, typed: boolean, example: boolean) => void;
   /**
    * §18.11: the member's version of EACH open new-mail card, edited or not
    * (`lib/redraftCard.ts`). Each steer asks it once, and carries the answer
@@ -302,7 +304,7 @@ interface UseAgentChatReturn {
   /** `opts.cardAnswer`: a card answer's resend steers with its display.
    *  `opts.typed`: the member typed the words in the message box, so the
    *  steer carries the typed mark (WS-63 D-PZ-37, `lib/typedMark.ts`). */
-  steerMessage: (content: string, opts?: { cardAnswer?: CardAnswer | null; typed?: boolean }) => Promise<SteerOutcome>;
+  steerMessage: (content: string, opts?: { cardAnswer?: CardAnswer | null; typed?: boolean; example?: boolean }) => Promise<SteerOutcome>;
   clearMessages: () => void;
   /** Resolves when the server has answered the cancel, so an edit can wait
    *  for the old run to stop before it starts the new one. It resolves with
@@ -495,6 +497,8 @@ export function useAgentChat({
           id: nanoid(), role: "user", content: text, timestamp: Date.now(), pendingDelivery: true,
           // A card answer keeps its answered card while it waits.
           ...(opts?.cardAnswer ? { customEvents: [cardAnswerMarker(opts.cardAnswer)] } : {}),
+          // So does the mark of a tapped example (task 7135).
+          ...(opts?.example === true ? { customEvents: [exampleAskMarker()] } : {}),
           // The typed mark, live only, for the skill offer (STU-F6a).
           ...(opts?.typed === true && !opts?.cardAnswer ? { typed: true } : {}),
           // A held send has not reached the server either, so it carries the
@@ -535,6 +539,8 @@ export function useAgentChat({
           // envelope the model reads, and the bubble draws this marker. It
           // persists in `custom_events`, so a reload draws it too.
           ...(opts?.cardAnswer ? { customEvents: [cardAnswerMarker(opts.cardAnswer)] } : {}),
+          // A tapped example question (task 7135, `lib/exampleAsk.ts`).
+          ...(opts?.example === true ? { customEvents: [exampleAskMarker()] } : {}),
           // The typed mark, live only (never saved), for the skill offer
           // (STU-F6a, `lib/studio/skillOffer.ts`). A card answer is never typed.
           ...(opts?.typed === true && !opts?.cardAnswer ? { typed: true } : {}),
@@ -701,6 +707,9 @@ export function useAgentChat({
             // The answered card of a card answer, for the turn the gateway
             // saves at run start. It never reaches the model.
             ...cardAnswerField(userMsg),
+            // The mark of a tapped example, read from the bubble, so a held
+            // send that goes out later still carries it (task 7135).
+            ...exampleAskField(userMsg),
             // WS-63 D-PZ-37: the ONE typed mark. Only the composer's send
             // sets it. A pill, a choice, a card action, a feed starter and
             // the Fix prompt send none (`lib/typedMark.ts`).
@@ -1094,7 +1103,7 @@ export function useAgentChat({
           // The words go back with their typed mark (D-PZ-37).
           onRunCapped: opts?.cardAnswer || !onRunCappedRef.current
             ? undefined
-            : (words: string) => onRunCappedRef.current?.(words, opts?.typed === true),
+            : (words: string) => onRunCappedRef.current?.(words, opts?.typed === true, opts?.example === true),
           // Task 5635: a 503 with a Retry-After goes again ONCE, after that
           // wait. Its card shows while it waits. A 403 never goes again.
           retryAfter: failedRetryAfter,
@@ -1189,7 +1198,7 @@ export function useAgentChat({
   // going. If the run had ended, the server starts a new one, and this
   // follows its stream as a normal turn, in place of the steer's bubble.
   const steerMessage = useCallback(async (
-    content: string, opts?: { cardAnswer?: CardAnswer | null; typed?: boolean },
+    content: string, opts?: { cardAnswer?: CardAnswer | null; typed?: boolean; example?: boolean },
   ): Promise<SteerOutcome> => {
     // One id for the reply row, whether the steer folds in or starts a run.
     const replyId = nanoid();
@@ -1204,6 +1213,8 @@ export function useAgentChat({
       // A card answer keeps its answered card in the steer box, and the
       // gateway saves it with the steer (review of #942).
       ...(card ? { marks: [cardAnswerMarker(card)] } : {}),
+      // The tap of a starter pill under the brief can steer (task 7135).
+      ...(opts?.example === true && !card ? { marks: [exampleAskMarker()] } : {}),
       buildBody: ({ message, userMessageId, userMessageTs, history }) => ({
         agentName: agentNameRef.current,
         message,
@@ -1220,6 +1231,7 @@ export function useAgentChat({
         userMessageId,
         userMessageTs,
         ...(card ? { cardAnswer: card } : {}),
+        ...(opts?.example === true && !card ? { exampleAsk: true } : {}),
         ...(draft.length ? { cardDraft: draft } : {}),
         // ASK-1: the picks of a waiting question card, made before the words.
         ...(picks ? { cardPicks: picks } : {}),

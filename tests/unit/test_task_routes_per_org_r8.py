@@ -669,3 +669,35 @@ def test_515_on_the_production_shape_changes_nothing(db) -> None:
         assert all(fk_count == 1 for _rows, fk_count in before.values())
         assert all(len(rows) == 2 for rows, _fk in before.values())
         assert _warnings(notices) == []
+
+
+# ── The member purge (task 3916) ────────────────────────────────────────────
+
+
+async def test_a_member_purge_keeps_the_task_accounts_of_the_other_org_under_the_owner_role(
+        db) -> None:
+    """The purge in org A counts and deletes the account of org A only. The
+    statements are the ones that ``purge_member_rows`` runs."""
+    from gateway.routes.admin.members import _PURGE_DELETES
+
+    email = _address()
+    db.made.append(email)
+    with db.admin_engine.begin() as c:
+        for org in (db.org_a, db.org_b):
+            c.execute(text(
+                "INSERT INTO task_accounts (user_id, provider, workspace_id, "
+                "credentials_encrypted, organization_id) "
+                "VALUES (:u, 'clickup', :w, '', CAST(:o AS uuid))"),
+                {"u": email, "o": str(org), "w": f"ws-{org}"})
+    [rows] = [r for r in _PURGE_DELETES if r.table == "task_accounts"]
+
+    async with _as_owner(db, db.org_a), tenant_session() as s:
+        counted = (await s.execute(text(rows.count_sql), {"email": email})).scalar()
+        deleted = (await s.execute(text(rows.delete_sql), {"email": email})).rowcount
+
+    with db.admin_engine.connect() as c:
+        left = c.execute(text(
+            "SELECT organization_id::text FROM task_accounts WHERE user_id = :u"),
+            {"u": email}).scalars().all()
+    assert (counted, deleted) == (1, 1)
+    assert left == [str(db.org_b)]

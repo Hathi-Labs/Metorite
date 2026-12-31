@@ -1307,6 +1307,11 @@ EXEMPT: dict[str, tuple[str, str]] = {
         "file-upload",
         "The admin picks a newer file of the same group on the device. A model cannot hold the bytes.",
     ),
+    # FILES-6b (task 6840, section 7.15.9): the page opens the zip and sends each file by itself.
+    "POST /api/team-chats/{}/files/{}": (
+        "file-upload",
+        "One photo or file of an export that the admin picks on the device. A model cannot hold the bytes.",
+    ),
     # TC-WA-3 (task 6218, team_chats.md section 7.12.6): the pairing of the company number.
     "GET /api/team-chats/whatsapp": (
         "member-only",

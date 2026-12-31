@@ -9,6 +9,10 @@
  *
  * An upload can take a minute. It is sent once, and while a file is held or
  * sent, a press outside does not close the dialog.
+ *
+ * Where Metorite keeps the files (FILES-6b, §7.15.9), the page opens the zip
+ * itself. It sends the text of the chat, and then the files one at a time. The
+ * rules of that run are in `lib/exportFiles.ts`. A close ends the run.
  */
 
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
@@ -18,9 +22,18 @@ import Tabs from "@/components/Tabs";
 import Button from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import Modal from "@/components/ui/Modal";
+import ProgressBar from "@/components/ui/ProgressBar";
 import SelectButton from "@/components/ui/SelectButton";
 
-import { addGroup, asTeamChatError, bringInFile, type DateOrder, type TeamChat } from "../lib/api";
+import {
+  addGroup,
+  asTeamChatError,
+  bringInFile,
+  sendExportFile,
+  type BroughtIn,
+  type DateOrder,
+  type TeamChat,
+} from "../lib/api";
 import {
   dialogStep,
   mayClose,
@@ -30,7 +43,19 @@ import {
   startShared,
   stepNumber,
 } from "../lib/dialog";
-import { MAX_NAME, refuseFile } from "../lib/fileName";
+import {
+  KEEP_OPEN,
+  NOT_A_READER_LINE,
+  WAITING,
+  countLine,
+  endLines,
+  openExport,
+  sendFiles,
+  spokenCount,
+  type OpenExport,
+  type RunStep,
+} from "../lib/exportFiles";
+import { MAX_NAME, opensHere, refuseFile } from "../lib/fileName";
 import {
   KEEP_CHOICES,
   cameInLine,
@@ -52,29 +77,50 @@ const BRINGING = dialogStep(false);
 export default function FileDialog({
   chat,
   me,
+  filesOn: filesOnNow,
   shared,
   onClose,
   onSaved,
+  onFilesIn,
   onOpen,
 }: {
   /** The group that gets a newer file, or null to add a group. */
   chat: TeamChat | null;
   me: Person;
+  /** Metorite keeps the photos and the files too, so the notice says it. */
+  filesOn: boolean;
   /** The file of the share sheet (TC-L7), or null when it did not arrive. */
   shared?: File | null;
   onClose: () => void;
   /** The messages are in. `added` is the new group, and `isNew` says if any message is new. */
   onSaved: (added: TeamChat | null, isNew: boolean) => void;
+  /** A run ended, and files came in. The open group must read again. */
+  onFilesIn: () => void;
   /** Open the group that the dialog added. */
   onOpen: (chatId: string) => void;
 }) {
   const adding = chat === null;
-  const sharedCode = shared ? refuseFile(shared) : "share_lost";
+  // The list reads again under the dialog. The words and the way to send stay the ones of its start.
+  const [filesOn] = useState(filesOnNow);
+  const sharedCode = shared ? refuseFile(shared, filesOn) : "share_lost";
   const [state, dispatch] = useReducer(adding ? ADDING : BRINGING, me, (first) =>
     shared === undefined ? startDialog(first) : startShared(adding, first, shared?.name ?? "", sharedCode),
   );
   const [file, setFile] = useState<File | null>(sharedCode === null ? (shared ?? null) : null);
   const sending = useRef(false);
+  /** The run of the files: its count, and then what it brought in. */
+  const [run, setRun] = useState<RunStep | null>(null);
+  const [ended, setEnded] = useState<string[] | null>(null);
+  const stop = useRef<AbortController | null>(null);
+  const left = useRef(false);
+  // The person left the page or closed the dialog: no request goes out after it.
+  useEffect(() => {
+    left.current = false;
+    return () => {
+      left.current = true;
+      stop.current?.abort();
+    };
+  }, []);
 
   // My name comes from the directory, after the dialog opens.
   useEffect(() => {
@@ -83,7 +129,7 @@ export default function FileDialog({
 
   function pick(picked: File | undefined) {
     if (!picked) return;
-    const code = refuseFile(picked);
+    const code = refuseFile(picked, filesOn);
     if (code) {
       dispatch({ type: "refused", code });
       return;
@@ -92,27 +138,57 @@ export default function FileDialog({
     dispatch({ type: "picked", fileName: picked.name });
   }
 
+  /** Send the files that the answer wants. It starts from the act of the person, and never from an effect. */
+  async function sendTheFiles(chatId: string, open: OpenExport, answer: BroughtIn, reads: boolean) {
+    if (left.current) return;
+    if (!answer.files) {
+      if (!reads && open.count > 0) setEnded([NOT_A_READER_LINE]);
+      return;
+    }
+    if (answer.files.length === 0 && open.count === 0) return;
+    const ctl = new AbortController();
+    stop.current = ctl;
+    const end = await sendFiles({
+      open,
+      wanted: answer.files,
+      more: answer.files_more === true,
+      send: (messageId, name, bytes, signal) => sendExportFile(chatId, messageId, name, bytes, signal),
+      onStep: setRun,
+      signal: ctl.signal,
+    });
+    setRun(null);
+    setEnded(endLines(end));
+    if (end.sent > 0) onFilesIn();
+    // The list reads again, so the page itself says what the person lost.
+    if (end.cause !== null && LOST.has(end.cause)) onSaved(null, false);
+  }
+
   async function send(dateOrder?: DateOrder) {
     if (sending.current || !file || state.mayFinish) return;
     dispatch({ type: "send" });
     if (adding && missing(state)) return;
     sending.current = true;
     try {
+      // The zip never goes: only its chat, and later its files.
+      const open = opensHere(file, filesOn) ? await openExport(file) : null;
+      if (left.current) return;
       if (chat) {
-        const { counts } = await bringInFile(chat.id, file, dateOrder);
-        dispatch({ type: "sent", counts });
-        onSaved(null, counts.added > 0);
+        const answer = await bringInFile(chat.id, open?.text ?? file, dateOrder);
+        dispatch({ type: "sent", counts: answer.counts });
+        onSaved(null, answer.counts.added > 0);
+        if (open) void sendTheFiles(chat.id, open, answer, chat.can_read);
       } else {
-        const { chat: added, counts } = await addGroup({
-          file,
+        const answer = await addGroup({
+          file: open?.text ?? file,
           title: state.title,
           emails: state.people.map((p) => p.email),
           keep: state.keep,
           tz: state.zone,
           dateOrder,
         });
-        dispatch({ type: "sent", counts, chat: added });
-        onSaved(added, true);
+        dispatch({ type: "sent", counts: answer.counts, chat: answer.chat });
+        onSaved(answer.chat, true);
+        if (open) void sendTheFiles(answer.chat.id, open, answer, answer.chat.can_read);
       }
     } catch (err) {
       const error = asTeamChatError(err);
@@ -132,15 +208,18 @@ export default function FileDialog({
   const steps = useRef<HTMLDivElement>(null);
   const lastStep = useRef<string | null>(null);
   const firstThing = () => steps.current?.querySelector<HTMLElement>("[data-step-focus]") ?? null;
+  const running = run !== null;
+  const place = running ? "files" : state.step;
   useEffect(() => {
-    const moved = lastStep.current !== state.step;
-    lastStep.current = state.step;
+    const moved = lastStep.current !== place;
+    lastStep.current = place;
     if (!moved && state.error === null) return;
     const wrong = steps.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
     (wrong ?? firstThing())?.focus({ preventScroll: true });
-  }, [state.step, state.error]);
+  }, [place, state.error]);
 
-  const closes = mayClose(state);
+  // A stray press must not end a run. "Close" and "Stop" do.
+  const closes = mayClose(state) && !running;
   const error = (place: string) => (state.error?.place === place ? state.error.words : null);
   const result = state.result;
 
@@ -159,7 +238,7 @@ export default function FileDialog({
     >
       <div ref={steps} className="flex min-h-0 flex-1 flex-col">
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-          {state.step === "file" ? <FileStep error={error("file")} onPick={pick} /> : null}
+          {state.step === "file" ? <FileStep filesOn={filesOn} error={error("file")} onPick={pick} /> : null}
 
           {state.step === "details" ? (
             <form
@@ -270,7 +349,8 @@ export default function FileDialog({
                   ) : null}
                 </div>
               </div>
-              {adding ? <Notice text={groupNotice(result.readers, me)} /> : null}
+              {run || ended ? <LiveFiles run={run} ended={ended} /> : null}
+              {adding ? <Notice text={groupNotice(result.readers, me, filesOn)} /> : null}
             </div>
           ) : null}
         </div>
@@ -299,7 +379,17 @@ export default function FileDialog({
                 )}
               </>
             ) : null}
-            {state.step === "done" ? (
+            {running ? (
+              <>
+                <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+                  Close
+                </Button>
+                <Button type="button" variant="secondary" size="sm" onClick={() => stop.current?.abort()}>
+                  Stop
+                </Button>
+              </>
+            ) : null}
+            {state.step === "done" && !running ? (
               <Button
                 type="button"
                 size="sm"
@@ -321,6 +411,57 @@ export default function FileDialog({
   );
 }
 
+/** The ends of a run after which the person cannot read the group here. */
+const LOST: ReadonlySet<string> = new Set(["signed_out", "not_allowed", "no_chat", "off"]);
+
+// ── The files of the zip (FILES-6b) ─────────────────────────────────────────
+
+/** A screen reader hears a change of a region that is on the page already. So the region mounts empty. */
+const REGION_FIRST_MS = 100;
+
+function LiveFiles(props: { run: RunStep | null; ended: string[] | null }) {
+  const [heard, setHeard] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setHeard(true), REGION_FIRST_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return <Files {...props} heard={heard} />;
+}
+
+/** The count while the files go, and then what came in. `heard` is false while the spoken region is still empty. */
+export function Files({ run, ended, heard }: { run: RunStep | null; ended: string[] | null; heard: boolean }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      {run ? (
+        <>
+          <p data-step-focus="" tabIndex={-1} className="text-sm text-foreground">
+            {countLine(run)}
+          </p>
+          <ProgressBar
+            size="sm"
+            caption={false}
+            label="Files"
+            percent={run.total > 0 ? (100 * run.done) / run.total : 0}
+            valueText={countLine(run)}
+          />
+          <p className="text-xs text-muted-foreground">{run.waiting ? `${WAITING} ${KEEP_OPEN}` : KEEP_OPEN}</p>
+        </>
+      ) : null}
+      {/* One region for the start, the quarters and the end. It does not speak for each file. */}
+      <div role="status" className="flex flex-col gap-1">
+        {run && heard ? <span className="sr-only">{spokenCount(run)}</span> : null}
+        {run === null && heard
+          ? ended?.map((line, i) => (
+              <p key={line} className={i === 0 ? "text-sm text-foreground" : "text-xs text-muted-foreground"}>
+                {line}
+              </p>
+            ))
+          : null}
+      </div>
+    </div>
+  );
+}
+
 // ── The first step: how to export, and the file ─────────────────────────────
 
 const PHONES = {
@@ -338,12 +479,28 @@ const PHONES = {
 
 type Phone = keyof typeof PHONES;
 
+/** The last step, where Metorite keeps the photos and the files too. */
+const WITH_MEDIA = "Choose Include media, and send the file to yourself.";
+
+/** The steps of a phone. Only the last one changes with the files. */
+export function phoneSteps(phone: Phone, filesOn: boolean): readonly string[] {
+  return filesOn ? [...PHONES[phone].slice(0, -1), WITH_MEDIA] : PHONES[phone];
+}
+
 const PHONE_TABS = [
   { id: "android", label: "Android" },
   { id: "iphone", label: "iPhone" },
 ];
 
-function FileStep({ error, onPick }: { error: string | null; onPick: (file: File | undefined) => void }) {
+export function FileStep({
+  filesOn,
+  error,
+  onPick,
+}: {
+  filesOn: boolean;
+  error: string | null;
+  onPick: (file: File | undefined) => void;
+}) {
   const [phone, setPhone] = useState<Phone>("android");
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -359,7 +516,7 @@ function FileStep({ error, onPick }: { error: string | null; onPick: (file: File
         />
       </div>
       <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-sm text-foreground marker:text-muted-foreground">
-        {PHONES[phone].map((line) => (
+        {phoneSteps(phone, filesOn).map((line) => (
           <li key={line}>{line}</li>
         ))}
       </ol>
@@ -392,8 +549,8 @@ function FileStep({ error, onPick }: { error: string | null; onPick: (file: File
           Choose the file
         </Button>
         <p className="text-xs text-muted-foreground">
-          <span className="pointer-coarse:hidden">Or drop it here. </span>It ends in .txt or .zip. You do
-          not need the photos.
+          <span className="pointer-coarse:hidden">Or drop it here. </span>It ends in .txt or .zip.{" "}
+          {filesOn ? "A zip can have 256 MB. A photo or file over 16 MB does not come in." : "You do not need the photos."}
         </p>
       </div>
       {error ? (

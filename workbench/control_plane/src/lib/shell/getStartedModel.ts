@@ -77,7 +77,7 @@ export const STEP_COPY: Readonly<Record<string, StepCopy>> = {
     title: "Start your first project",
     why: "A project holds the tasks of one piece of work.",
     act: "New project",
-    href: "/projects",
+    href: "/projects?do=new-project",
     icon: "FolderPlus",
   },
   ask_assistant: {
@@ -91,21 +91,21 @@ export const STEP_COPY: Readonly<Record<string, StepCopy>> = {
     title: "Add your logo and company details",
     why: "Your team sees the name and logo of your company.",
     act: "Add details",
-    href: "/settings/organization",
+    href: "/settings/organization?tab=branding",
     icon: "Building2",
   },
   phone_push: {
     title: "Get notifications on your phone",
     why: "Hear about what needs you when you are away from your desk.",
     act: "Turn on",
-    href: "/people/me",
+    href: "/people/me#notifications-on-this-device",
     icon: "Smartphone",
   },
   know_me: {
     title: "Tell the assistant how you work",
     why: "It tunes its answers to the way you work.",
     act: "Start",
-    href: "/settings/assistant",
+    href: "/settings/assistant#assistant-interview",
     icon: "Brain",
   },
 };

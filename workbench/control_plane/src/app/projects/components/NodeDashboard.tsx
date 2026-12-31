@@ -66,6 +66,7 @@ import {
   completionPercent,
 } from "../lib/progressWheel";
 import { nodeKind } from "../lib/tree";
+import { ProjectHistoryLine } from "./ProjectHistory";
 import { ProjectUpdateLine } from "./ProjectUpdateLine";
 import { CATEGORY_LABEL, STATUS_CATEGORIES } from "@/lib/statusCategory";
 
@@ -403,6 +404,7 @@ export default function NodeDashboard({
   finished,
   outlook,
   onReport,
+  onHistory,
   personal = false,
   personalPlaces,
 }: {
@@ -432,6 +434,11 @@ export default function NodeDashboard({
    * builds. No prop, no control.
    */
   onReport?: (href: string) => void;
+  /**
+   * WS-39 LOG-1. Opens the history of this project. The page passes it only
+   * while the feature is on for the company. No prop, no line.
+   */
+  onHistory?: (project: { id: string; name: string }) => void;
 }) {
   const level = summary.level;
   // ⚠️ `by_category` is typed as present and is not guaranteed to be. A summary
@@ -485,6 +492,13 @@ export default function NodeDashboard({
           </Button>
         ) : null}
       </div>
+
+      {onHistory && (level === "project" || level === "subproject") ? (
+        <ProjectHistoryLine
+          projectId={summary.id}
+          onOpen={() => onHistory({ id: summary.id, name: summary.name })}
+        />
+      ) : null}
 
       {/* WS-39 LP-1a: the newest update of a project, from the same read as
           the roll-up (`summary.latest_update`), so nothing moves when it
