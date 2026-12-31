@@ -59,6 +59,7 @@ import { Skeleton, SkeletonRows } from "@/components/ui/Skeleton";
 import { periodLabel } from "@/lib/reportEmail";
 import { accentForHue, statusAccent } from "@/lib/statusAccent";
 import { useCachedResource } from "@/lib/useCachedResource";
+import { useMilestoneFlag } from "@/lib/useMilestoneFlag";
 
 import {
   type NeedsOwner,
@@ -121,6 +122,7 @@ import {
   finishedPanelData,
   hygienePanelData,
   loadPanelData,
+  milestonePanelData,
   outlookPanelData,
   pulsePanelData,
   qualityPanelData,
@@ -236,6 +238,7 @@ import {
   WaitingPanel,
   WhoDidTheWorkPanel,
 } from "./AnalyticsPanels";
+import { MilestoneReportPanel } from "./MilestoneReportPanel";
 import { ReportFileButtons } from "./ReportFileButtons";
 import SpaceSummary from "./SpaceSummary";
 
@@ -607,6 +610,38 @@ export function RenderedBody({
           grid ? "grid grid-cols-1 gap-3 xl:grid-cols-2" : "max-w-3xl space-y-3"
         }
       >
+
+      {/* EM-13a. The answer of the project status report, then the plan. The
+          table says each lane in words. */}
+      {sections.milestones &&
+        cell(
+          "milestones",
+          sectionIsClear("milestones", sections.milestones) ? (
+          <ClearRow sectionKey="milestones" title="Milestones" />
+        ) : (
+          <SectionFrame
+            sectionKey="milestones"
+            fill={grid}
+            table={
+              <Table title="Milestones" count={sections.milestones.milestones.length}>
+                <ul className="space-y-0.5 text-xs">
+                  {sections.milestones.milestones.map((m) => (
+                    <li key={m.id} className="break-words">
+                      <span className="font-medium text-foreground">{m.title}</span>
+                      <span className="text-muted-foreground">
+                        {` · ${m.state ? `${m.state.word}. ` : ""}${m.facts}`}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </Table>
+            }
+          >
+            <LayoutBoundary layout="milestones">
+              <MilestoneReportPanel data={milestonePanelData(sections.milestones)} />
+            </LayoutBoundary>
+          </SectionFrame>
+        ))}
 
       {sections.finished &&
         cell(
@@ -1466,6 +1501,7 @@ export function ReportBuilder({
   onDraft?: (draft: BuilderState) => void;
 }) {
   const inOverview = mode === "reportsOverview";
+  const milestonesOn = useMilestoneFlag();
   const [draft, setState] = useState<BuilderState>(initial);
   /** R5g round 1. The key of the choices now, for the guard of a late answer. */
   const keyRef = useRef("");
@@ -1895,6 +1931,13 @@ export function ReportBuilder({
       );
     });
 
+  // EM-13a. The tile shows for one project, where the org plans with
+  // milestones. A person or a team has no plan. Overview gets it in EM-13b.
+  const planTile =
+    !inOverview &&
+    !state.subject &&
+    (state.sections.includes("milestones") || (milestonesOn && state.projectId !== null));
+
   const controls = (
     <div className="space-y-3 rounded-xl border border-border bg-card p-3">
       <p className="text-sm font-semibold text-foreground">Build your report</p>
@@ -1919,7 +1962,7 @@ export function ReportBuilder({
         </legend>
         {/* §6.6 C. Tiles in three groups, each in SECTIONS order. The
             tooltip is the panel's own sentence. */}
-        {sectionGroups().map((group) => (
+        {sectionGroups(planTile).map((group) => (
           <div key={group.label} className="space-y-1">
             <p className="text-xs text-muted-foreground">{group.label}</p>
             <div className="grid min-w-0 grid-cols-1 gap-1.5 sm:grid-cols-2 xl:grid-cols-1">

@@ -23,6 +23,8 @@ type Sections = RenderedReportBody["sections"];
 
 /** The friendly line of each section when it is clear. Short and active. */
 export const SECTION_CLEAR_LINES: Readonly<Record<string, string>> = {
+  // EM-13a. The section reads one project, so an organization has no plan.
+  milestones: "No milestones here. This part reads one project.",
   finished: "Nothing finished in this period yet.",
   throughput: "No finished work to time yet.",
   outlook: "No open work to forecast.",
@@ -55,6 +57,10 @@ export function sectionIsClear(key: string, section: unknown): boolean {
   if (section === undefined || section === null || hides(section)) return false;
   const s = section as Record<string, unknown>;
   switch (key) {
+    case "milestones":
+      // EM-13a. `total` counts the hidden ones too, so a plan that the reader
+      // cannot see is never "No milestones".
+      return s.total === 0;
     case "finished":
       return s.total_completed === 0 && (s.total_cancelled ?? 0) === 0;
     case "throughput":

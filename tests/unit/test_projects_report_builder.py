@@ -67,8 +67,10 @@ def test_both_routes_call_the_one_render_function() -> None:
         assert "render_body(" in inspect.getsource(fn), fn.__name__
     module = inspect.getsource(rep)
     # The section loop lives in one place. A copy is the second render path.
-    assert module.count('for name in config["sections"]') == 1
-    assert 'for name in config["sections"]' in inspect.getsource(rep.render_body)
+    # EM-13a: `asked` is `config["sections"]`, or what `stand_in` puts there.
+    assert module.count("for name in asked:") == 1
+    assert "for name in asked:" in inspect.getsource(rep.render_body)
+    assert 'for name in config["sections"]' not in module
 
 
 def test_the_preview_is_a_read_only_post_for_the_chat() -> None:

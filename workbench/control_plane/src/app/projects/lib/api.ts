@@ -12,6 +12,7 @@ import type { MemberRole, MembersRead } from "./projectMembers";
 import type { AgentSteerBody } from "./agentReach";
 import { cacheKey, invalidate } from "@/lib/dataCache";
 import { type FinishedAct, announceFinishedHome } from "@/lib/finishedProject";
+import type { MilestoneReportWords } from "@/lib/reportEmail";
 import type { ParentFact, PullRequestFact } from "@/lib/taskCard";
 
 import type { AgentReadyFacts } from "./agentReady";
@@ -1715,6 +1716,36 @@ export type PreviewReportBody = Omit<RenderedReportBody, "report"> & {
 };
 
 /** What `GET /projects/reports/{id}/render` answers. */
+/**
+ * EM-13a. The report section `milestones` (`analytics_milestones.py`). The
+ * server makes every word, so the app, the email and the chat say one thing.
+ * `src/lib/reportEmail.ts` owns the part that a message prints.
+ */
+export interface MilestoneReport extends MilestoneReportWords {
+  /** Today in the zone of the project, as `YYYY-MM-DD`. Null with no plan. */
+  today: string | null;
+  milestones: (MilestoneReportWords["milestones"][number] & {
+    id: string;
+    due_on: string | null;
+    due_words: string;
+    /** The first date, when the date moved after it. */
+    first_on: string | null;
+    first_words: string | null;
+    done: number;
+    tasks: number;
+    progress: string;
+  })[];
+  holds_up: {
+    total: number;
+    hidden: number;
+    rows: (MilestoneReportWords["holds_up"]["rows"][number] & {
+      id: string;
+      tone: "late" | "after" | "none";
+    })[];
+    lines: string[];
+  };
+}
+
 export interface RenderedReportBody {
   report: ReportRow;
   /** ⚠️ From the SERVER. Never re-derived from the browser's clock. */
@@ -1722,6 +1753,8 @@ export interface RenderedReportBody {
   /** INCLUSIVE — the last day the window contains. */
   period_end: string;
   sections: {
+    /** EM-13a. Opt-in, for one project: the answer, then the plan. */
+    milestones?: MilestoneReport;
     finished?: {
       projects: {
         project_id: string;

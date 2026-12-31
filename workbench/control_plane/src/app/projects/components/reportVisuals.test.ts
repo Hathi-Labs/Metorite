@@ -515,7 +515,10 @@ const QUALITY: NonNullable<Sections["quality"]> = {
  * Every section, in the shape `render_body` sends since R3a. Each carries one
  * SENTINEL figure (71xx to 77xx) that nothing else in the body repeats.
  */
-const SECTIONS: Required<Sections> = {
+// EM-13a: `milestones` holds five parts and one table, so it has its own test,
+// `milestoneReport.test.ts`.
+type Visual = Omit<Sections, "milestones">;
+const SECTIONS: Required<Visual> = {
   finished: {
     projects: [
       {
@@ -599,7 +602,7 @@ const SECTIONS: Required<Sections> = {
   quality: QUALITY,
 };
 
-const SENTINEL: Record<keyof Sections, string> = {
+const SENTINEL: Record<keyof Visual, string> = {
   finished: "7101",
   throughput: "7201",
   outlook: "7701",
@@ -652,7 +655,7 @@ function panelAndTable(markup: string): { panel: string; table: string } {
   return { panel: markup.slice(0, at), table: markup.slice(at) };
 }
 
-const PANEL_TITLE: Record<keyof Sections, string> = {
+const PANEL_TITLE: Record<keyof Visual, string> = {
   finished: "What we finished",
   throughput: "How long it took",
   outlook: "Forecast",
@@ -836,7 +839,7 @@ describe("RenderedBody draws each section as its panel, then its table", () => {
     expect(html).toContain("23 days late");
   });
 
-  for (const name of Object.keys(SENTINEL) as (keyof Sections)[]) {
+  for (const name of Object.keys(SENTINEL) as (keyof Visual)[]) {
     it(`agree: ${name}'s sentinel is in the panel AND in the table`, () => {
       const { panel, table } = panelAndTable(
         draw({ [name]: SECTIONS[name] } as Sections)

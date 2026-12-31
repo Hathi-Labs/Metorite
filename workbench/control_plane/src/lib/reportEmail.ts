@@ -72,12 +72,53 @@ export function isReportEmailEnabled(env: ReportEmailEnv): boolean {
   return env.PROJECT_REPORT_EMAIL_ENABLED === "true";
 }
 
+/** EM-13a. The words of the report section `milestones`, all from the server. */
+export interface MilestoneReportWords {
+  total: number;
+  hidden: number;
+  answer: string;
+  summary: string;
+  /** The window of the report in the words of the project, "14 to 20 Dec". */
+  period: string;
+  milestones: {
+    title: string;
+    state: { code: string; word: string } | null;
+    /** "15 Jan, first 5 Jan. 2 of 6 tasks done." */
+    facts: string;
+  }[];
+  lines: string[];
+  holds_up: {
+    rows: { title: string; milestone_words: string; owner: string; note: string }[];
+    total: number;
+    lines: string[];
+  };
+  changed: {
+    rows: {
+      milestone_id: string;
+      kind: string;
+      title: string;
+      text: string;
+      span: string | null;
+      detail: string;
+    }[];
+    lines: string[];
+  };
+  effort: {
+    total: number;
+    line: string;
+    rows: { kind: string; milestone_id: string | null; title: string; count: number }[];
+    lines: string[];
+  };
+}
+
 /** What `GET /projects/reports/{id}/render` answers, as this file needs it. */
 export interface RenderedReport {
   report: { name: string; scope: "portfolio" | "node" };
   period_start: string;
   period_end: string;
   sections: {
+    /** EM-13a. Opt-in, for one project: the answer, then the plan. */
+    milestones?: MilestoneReportWords;
     finished?: {
       projects: { name: string; completed: number; cancelled: number }[];
       total_completed: number;
@@ -452,6 +493,65 @@ function moreNote(total: number, shown: number, noun: string): string[] {
   return more > 0 && shown > 0 ? [`…and ${more} more ${noun}`] : [];
 }
 
+/** EM-13a. The four parts under the answer, in their order, with their names. */
+export const MILESTONE_PARTS = {
+  plan: "The plan",
+  holds: "What holds it up",
+  changed: "What changed",
+  effort: "Where the effort went",
+} as const;
+
+/**
+ * EM-13a. The section `milestones` as words: the answer, then each part.
+ *
+ * ⚠️ The answer is its own headline, with no section name before it, because
+ * the message opens with it. The state is a word and never a colour, and no
+ * part draws a chart.
+ */
+function milestoneParts(plan: MilestoneReportWords, maxRows: number): ReportPart[] {
+  const clear = clearNote("milestones", plan);
+  if (clear.length) {
+    return [{ head: { lead: sectionName("milestones"), strong: true }, items: [], notes: clear }];
+  }
+  const answer: ReportPart = {
+    head: { lead: plan.answer, strong: true },
+    items: [],
+    notes: plan.summary ? [plan.summary] : [],
+  };
+  const part = (lead: string, rows: string[], lines: string[], extra?: string): ReportPart => ({
+    head: { lead, strong: true, extra },
+    items: rows.slice(0, maxRows),
+    notes: [...moreNote(rows.length, Math.min(rows.length, maxRows), "rows"), ...lines],
+  });
+  const { holds_up: holds, changed, effort } = plan;
+  return [
+    answer,
+    part(
+      MILESTONE_PARTS.plan,
+      plan.milestones.map((m) => `${m.title}: ${m.state ? `${m.state.word}. ` : ""}${m.facts}`),
+      plan.lines,
+    ),
+    part(
+      MILESTONE_PARTS.holds,
+      holds.rows.map((t) => `${t.title}: ${t.note} · ${t.milestone_words} · ${t.owner}`),
+      holds.lines,
+    ),
+    part(
+      MILESTONE_PARTS.changed,
+      changed.rows.map(
+        (c) => `${c.title} ${c.text}${c.span ? `, ${c.span}` : ""}. ${c.detail}.`,
+      ),
+      changed.lines,
+      plan.period,
+    ),
+    part(
+      MILESTONE_PARTS.effort,
+      effort.rows.map((e) => `${e.title}: ${e.count}`),
+      [effort.line, ...effort.lines],
+    ),
+  ];
+}
+
 /**
  * The words of one rendered report, in order. It formats and never computes:
  * every number is the render route's.
@@ -472,6 +572,8 @@ export function reportLayout(
 ): ReportLayout {
   const { report, sections } = rendered;
   const parts: ReportPart[] = [];
+
+  if (sections.milestones) parts.push(...milestoneParts(sections.milestones, maxRows));
 
   const fin = sections.finished;
   if (fin) {
