@@ -49,7 +49,7 @@ PAUSE_S = 0.2
 PROGRESS_EVERY = 50
 
 BUSY, SLOW = "the company was busy", "the count or the move took too long"
-MERGED_ON = "the kept record changed during the run"
+MERGED_ON = "a person merged one of the records again during the run"
 _NOUNS = {"leads": "leads", "contacts": "people", "organizations": "companies"}
 
 
@@ -132,19 +132,19 @@ async def _move(org: str, m: recycle.OldMerge, end: str, moves: int, told: Repor
     """Move the links of one merge, and save its trace, in one transaction. It gives the
     number of the app records, or None when it left the merge alone.
 
-    ⚠️ *end* is the live record of the list. When a person merged it into another one since,
-    the list does not hold that merge. The link would stop on a record that is gone, so the
-    merge waits for the next run."""
+    ⚠️ *end* is the live record of the list. When a person merged a record of the chain again
+    since, the list does not hold that merge. The link would stop on a record that is gone, so
+    the merge waits for the next run."""
     _flag(org)
     async with _session(org, write=True) as db:
         await db.execute(text(imports._TURN_SQL), {"key": f"crm:import:{org}"})
         await _native(db, org, lock=True)
         held = await recycle.hold_merge(db, org, m.slug, m.gone)
         now = (await recycle.kept_records(db, org, [(m.slug, m.gone)])).get((m.slug, m.gone))
-        if held is None or held.kept != m.kept or now is None:
+        if held is None or now is None:
             told.changed += 1
             return None
-        if now != end:
+        if held.kept != m.kept or now != end:
             told.left[MERGED_ON] += 1
             return None
         if moves + sum(len(x["ids"]) for x in held.merged.get("moved") or []) > MAX_MOVES:

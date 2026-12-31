@@ -398,6 +398,9 @@ async def test_r8_the_gates(old, flag, capsys) -> None:
     await _old_merge(old, flag, o, CO, kept, gone)
     was, run = _everything(old), _script().run
     async with tenant_engine_scope(_app_dsn(old)):
+        flag(old.org_a)
+        assert await run(old.org_b, apply=True, pause_s=0) == 2, "also with no link to move"
+        assert "CRM_MERGE_APP_LINKS_ORGS" in capsys.readouterr().err
         flag(old.org_b)
         assert await run(o, apply=True, pause_s=0) == 2
         assert "CRM_MERGE_APP_LINKS_ORGS" in capsys.readouterr().err
@@ -453,6 +456,45 @@ async def test_r8_a_merge_of_the_kept_record_during_the_run(old, flag, monkeypat
     await _ok_undo(old, o, second[0])
     await _ok_undo(old, o, first)
     assert _data(old, rid)["customer"] == _one(a)
+
+
+@_DB_GATE
+async def test_r8_a_new_way_to_the_same_end_during_the_run(old, flag, monkeypatch) -> None:
+    """The list holds A, K, Z. A person undoes K into Z, and then merges K into Y and Y into
+    Z. The end is the same, but the list does not hold Y. Mutation: count the step of K as a
+    merge that needs nothing."""
+    o = old.org_a
+    app, a, k, y, z = await _app(old, o, _name()), *(_co(old, o) for _ in range(4))
+    rid = await _put(app, customer=_one(a))
+    await _old_merge(old, flag, o, CO, k, a)
+    second = await _old_merge(old, flag, o, CO, z, k)
+
+    async def act() -> None:
+        await _ok_undo(old, o, second)
+        await _merge(old, o, CO, y, k)
+        await _merge(old, o, CO, z, y)
+
+    with monkeypatch.context() as mp:
+        _before_move(mp, act)
+        told = await _repair(old, o)
+    assert dict(told.left) == {job.MERGED_ON: 1} and not told.whole
+    assert (await _repair(old, o)).whole
+    assert _data(old, rid)["customer"] == _one(z)
+
+
+@_DB_GATE
+async def test_r8_all_counts_each_company(old, flag, capsys) -> None:
+    """Mutation: `--all` stops after the first company with links."""
+    for org in (old.org_a, old.org_b):
+        app, kept, gone = await _app(old, org, _name()), _co(old, org), _co(old, org)
+        await _put(app, customer=_one(gone))
+        await _old_merge(old, flag, org, CO, kept, gone)
+    flag("")
+    capsys.readouterr()
+    async with tenant_engine_scope(_app_dsn(old)):
+        assert await _script().count_all() == 0
+    out = capsys.readouterr().out
+    assert old.org_a in out and old.org_b in out and "app records to move: 2." in out
 
 
 @_DB_GATE

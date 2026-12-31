@@ -175,8 +175,8 @@ The later merges come from `_merges_into`, under the turn lock, before the resto
 - **The order.** A merge of A into B runs before the merge that took B away. The chain gives that order, never the source and never `deleted_at`. Other merges run by `merged.at`, or by `merged_at` for a pair. Each bin row then holds its own part, so both Undos of a chain work, the later merge first.
 - **It replays the merges after the flip too.** In a chain, the first merge can be older than the flip and the second one newer. The command counts each merge directly before its own transaction, after the earlier merges are committed. So it sees the links that the merge before it brought.
 - **One merge is one transaction.** It takes the turn lock of the imports, and then the mode of the CRM `FOR SHARE`. Then it holds the bin row `FOR UPDATE`, and at last the org lock of the store. The first three wait 5 seconds at most. The org lock keeps its own bound of 1 second.
-- **It looks again under the lock.** The mode, the trace and the kept record are read again. An Undo, an erase or a start over can come between the list and the transaction. Then the command changes nothing for that merge. Somebody can also merge the kept record into another one. Then that merge waits for the next run, and the exit code is 1.
-- **The flag** is read at the start of the process. A flip to off does not stop a run. When the cleanup made a pair of the bin row, a second statement reads the pair.
+- **It looks again under the lock.** The mode, the trace and the kept record are read again. An Undo, an erase or a start over can come between the list and the transaction. Then the command changes nothing for that merge. Somebody can also merge the kept record into another one. Then that merge waits for the next run, and the exit code is 1. When the cleanup made a pair of the bin row, a second statement reads the pair.
+- **The flag** is read at the start of the process. A flip to off does not stop a run.
 - **The SQL on the two tables** is new functions of `recycle.py`. Each takes the org as an argument, and none reads `current_tenant()`, because a command binds no tenant in the context.
 - **The trace.** The items that moved go into `merged.moved` of the bin row, as `{"t": "studio_records", ...}`. An entry of the same object and field gets the new ids, because the Undo joins one entry for each record and field. The save must change exactly one row, or the transaction rolls back. A merge that only `crm_merged_ids` holds gets no trace. It has no Undo today, and that stays.
 - **The bound.** The count runs in a read-only transaction. With no link, no write transaction opens. When the links and the rows of the merge are more than `MAX_MOVES`, the command leaves the merge. A busy store, a lock wait, a deadlock and the time limit leave the merge too. The command goes on with the next one.
@@ -210,6 +210,7 @@ The later merges come from `_merges_into`, under the turn lock, before the resto
 - An admin erased a merge, so no trace is there. The link stays on the record that went.
 - The cleanup removed some merges before 12b was live. They have no trace.
 - The command has no undo of its own. The Undo of each merge gives its links back, and the history of each record holds the old value.
+- The count also counts a record that has no room for the change. The apply then names it as one that stays.
 - In a chain, the count counts a link one time. The apply moves it two times, so its number is higher.
 - A merge with more than `MAX_MOVES` rows stays. A new run does not help.
 - ⚠️ A restore of an app from a backup before the merge brings an old link back. After a repair, the Undo can then change one item too many of a list that holds both records. The runbook says it.

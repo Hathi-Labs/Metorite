@@ -54,7 +54,7 @@ repair. To count for one organization, give its id. `--list` shows the ids.
 | `Merges with no live record at the end` | The record that stayed is gone too, or the other one came back. They stay. |
 | `Merges with more than 20,000 rows` | Too large for one transaction. They stay. |
 | `App records that stay` | They have no room for the change, or a person changed them during the run. |
-| `Merges that changed during the run` | A person did the Undo of the merge, or erased it. Nothing is to repair. |
+| `Merges that changed during the run` | A person did the Undo of the merge, erased it, or deleted the kept record. They stay. |
 
 `--all` also counts for a Zoho mirror. The apply refuses it.
 
@@ -81,7 +81,7 @@ To see the exit code, run `echo $?` at once.
 | Exit code | Meaning | What to do |
 |---|---|---|
 | 0 | It is done. | Nothing. |
-| 1 | `Merges for the next run`. The organization was busy, the move took too long, or a person merged the kept record. | Wait one minute. Run the same command again. |
+| 1 | `Merges for the next run`. The organization was busy, the move took too long, or a person merged one of the records again. | Wait one minute. Run the same command again. |
 | 1 | `Merges with more than 20,000 rows` | A new run does not help. Give the line to a developer. |
 | 1 | `stopped by a fault` | Run the same command again. After three stops, give the line to a developer. |
 | 2 | `stopped. CRM_MERGE_APP_LINKS_ORGS does not list this organization` | Turn the flag on, then run again. |
