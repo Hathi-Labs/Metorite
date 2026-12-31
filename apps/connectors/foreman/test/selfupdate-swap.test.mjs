@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { newToken } from './forge-helpers.mjs';
 import { WIN, alive, filesBelow, installFake, sleep, until } from './helpers.mjs';
 import { ROUTES, saveConnection, saveRunner } from '../src/connection.mjs';
-import { decide, held, match, nextWait, PARTS, startOf, takeLock, versionIn } from '../src/selfupdate/guard.mjs';
+import { decide, guard, held, match, nextWait, PARTS, startOf, takeLock, versionIn } from '../src/selfupdate/guard.mjs';
 import { guardLives, lockUpdate, updateMoves } from '../src/selfupdate/lock.mjs';
 import { places, readState, saveState, waitMs } from '../src/selfupdate/state.mjs';
 import { newSwap, works } from '../src/selfupdate/swap.mjs';
@@ -102,6 +102,7 @@ const world = (name, body, { timeout = 120000, ...options } = {}) => test(name, 
   Object.assign(process.env, env);
   try { await body(w); } catch (e) { e.message += `\n--- ${JSON.stringify(w.folders())} ${read(at.state)}\n${read(w.log).slice(-3000)}\n${read(path.join(home, 'forge', 'forge.log'))}`; throw e; } finally {
     fs.rmSync(w.unit, { force: true });
+    await w.last?.();
     for (const p of w.kids) { p.child.stdin.end(); if (p.code === undefined) { const t = setTimeout(() => p.child.kill('SIGKILL'), 4000); await p.ended; clearTimeout(t); } }
     endOne(read(at.guard));
     const p = JSON.parse(read(at.proof) || '{}'); endOne(`${p.pid}\n${p.start}`);
@@ -198,6 +199,11 @@ world('U19 each kind of work stops the swap, in each home, and a home that does 
   fs.mkdirSync(other);
   assert.equal(await goes([own, other, path.join(w.root, 'none')]), true, 'no work');
   assert.ok(!fs.existsSync(path.join(w.root, 'none')), 'a look makes no home');
+  const claim = w.program('claims');
+  await until(() => claim.out.includes('ready'), 20000);
+  assert.equal(await goes([own]), false, 'a start that was before the swap has the store lock, so the look waits for its job');
+  assert.equal(await claim.ended, 0, claim.out);
+  fs.rmSync(path.join(own, 'jobs'), { recursive: true, force: true });
   for (const [name, make] of Object.entries(kinds)) for (const home of [own, other]) {
     make(home);
     assert.equal(await goes([own, other]), false, `${name} in ${path.basename(home)}`);
@@ -534,6 +540,20 @@ world('U24 the second rename fails: the new version stays in its place, and the 
   assert.match(s.note(), /Run the install command again/);
 });
 
+world('U24 when the old program cannot come back, the new one goes to its place again before the next try', async (w) => {
+  w.trial(); w.swapped();
+  const real = fs.renameSync; const steps = []; let fails = 1;
+  fs.renameSync = (a, b) => {
+    if (![a, b].includes(w.at.app)) return real(a, b);
+    steps.push(`${path.basename(a)} > ${path.basename(b)}`);
+    if (a === w.at.old && fails-- > 0) throw Object.assign(new Error('x'), { code: 'EBUSY' });
+    return real(a, b);
+  };
+  try { await guard(w.base, w.home, w.unit, 1500); } finally { fs.renameSync = real; }
+  assert.deepEqual(steps, ['app > app.bad', 'app.old > app', 'app.bad > app', 'app > app.bad', 'app.old > app']);
+  assert.deepEqual([w.folders(), w.state().trial.outcome], [['app 0.1.0', 'app.bad 0.2.0'], 'back']);
+});
+
 world('U24 an app.bad of before gets another name, and unused old folders go', async (w) => {
   fs.cpSync(w.at.next, path.join(w.base, 'app.bad'), { recursive: true }); fs.writeFileSync(path.join(w.base, 'app.bad', 'first'), '');
   w.trial(); w.swapped();
@@ -547,9 +567,10 @@ world('U24 an app.bad of before gets another name, and unused old folders go', a
   const app = spawn(exe, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', cwd: w.user, windowsHide: true });
   await sleep(500);
   const clean = async () => { const s = newSwap({ base: w.base, current: '0.1.0', keys: KEYS, say: () => {}, homes: () => [w.home], service: async () => false, screen: async () => false }); w.save({ trial: null }); await s.before(); return fs.readdirSync(w.base).filter((n) => /bad|gone/.test(n)).sort(); };
-  assert.deepEqual(await clean(), [gone, 'app.gone-mine'].sort(), 'the one in use stays, and a name that is not ours too');
-  assert.ok(fs.existsSync(path.join(w.base, gone, 'foreman.mjs')), 'and whole');
-  app.kill('SIGKILL'); await new Promise((r) => { app.on('exit', r); });
+  try {
+    assert.deepEqual(await clean(), [gone, 'app.gone-mine'].sort(), 'the one in use stays, and a name that is not ours too');
+    assert.ok(fs.existsSync(path.join(w.base, gone, 'foreman.mjs')), 'and whole');
+  } finally { app.kill('SIGKILL'); await new Promise((r) => { app.on('exit', r); }); }
   assert.deepEqual(await clean(), ['app.gone-mine']);
 });
 
@@ -658,6 +679,8 @@ async function real(w) {
   fs.writeFileSync(path.join(w.home, 'allowed.json'), JSON.stringify([w.work]));
   fs.writeFileSync(path.join(w.home, 'bindings.json'), JSON.stringify([{ folder: w.work, label: 'Work', projectId: PROJECT, organizationId: ORG }]));
   installFake(path.join(w.root, 'bin'), 'claude', 'fake-claude-forge.cjs');
+  // A case that fails leaves no agent: the program of the case stops its own.
+  w.last = async () => { let ids = []; try { ids = fs.readdirSync(path.join(w.home, 'jobs')); } catch { /* none */ } for (const id of ids) if (JSON.parse(read(path.join(w.home, 'jobs', id, 'job.json')) || '{}').status === 'running') await w.program('stop', id).ended; };
   const state = { token, runnerToken: runner, who: { organization_id: ORG }, runs: [] };
   const file = path.join(w.root, 'server.json'); const calls = path.join(w.root, 'calls.jsonl');
   const set = (o) => { Object.assign(state, o); fs.writeFileSync(`${file}.tmp`, JSON.stringify(state)); for (let i = 0; ; i++) try { fs.renameSync(`${file}.tmp`, file); return; } catch (e) { if (i > 40) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); } };

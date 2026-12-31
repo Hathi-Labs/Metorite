@@ -42,6 +42,18 @@ if (mode === 'watch') {
   while (!over) { s.result('good'); await s.before(); await sleep(Math.random() * (process.platform === 'win32' ? 3000 : 20)); } // Windows reads a start time in one second
   console.log(JSON.stringify({ inside, bad, seen }));
   process.exit(0);
+} else if (mode === 'claims') { // a start that read no update lock before the swap took it, and writes its job after that
+  const { withLock } = await import('./src/store.mjs');
+  const { updateMoves } = await import('./src/selfupdate/lock.mjs');
+  const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  withLock(() => {
+    console.log('ready');
+    while (!updateMoves(cfg.base)) wait(5);
+    wait(400);
+    const at = new Date().toISOString();
+    fs.mkdirSync(`${cfg.home}/jobs/0a1b2c3d`, { recursive: true });
+    fs.writeFileSync(`${cfg.home}/jobs/0a1b2c3d/job.json`, JSON.stringify({ id: '0a1b2c3d', agent: 'claude', status: 'running', turn: 1, startedAt: at, turnStartedAt: at }));
+  });
 } else if (mode === 'starts') { // N jobs. One that meets the lock waits and starts later. Its CLI is not there, so no process runs
   const { startJob } = await import('./src/jobs.mjs');
   let held = 0; let made = 0;
