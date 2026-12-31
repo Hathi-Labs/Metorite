@@ -317,13 +317,14 @@ def test_every_failure_is_none_and_never_raises(
 
 
 @pytest.mark.parametrize(("status", "error", "told"), [
-    (402, None, [402]), (503, None, [503]), (200, None, []),
+    (402, None, [402]), (403, None, [403]), (503, None, []), (200, None, []),
     (200, httpx.ReadTimeout("slow"), []),
 ])
 def test_a_caller_can_read_the_status_of_a_refusal(
     monkeypatch: pytest.MonkeyPatch, status: int, error: BaseException | None, told: list[int],
 ) -> None:
-    """Task 7289. An outage tells nothing, and the result stays the same."""
+    """Task 7289. An outage tells nothing: the client raises on a 503. The
+    result stays the same."""
     _Console({"detail": "no"}, error=error, status=status).install(monkeypatch)
     got: list[int] = []
     out = _as_member(lambda: embed_mod.embed(["a"], org=ORG, on_refusal=got.append))
@@ -373,10 +374,12 @@ def test_the_names_the_callers_import_stay() -> None:
     assert callable(index_mod_.vector_literal)
     assert isinstance(query_mod_.QUERY_EMBED_TIMEOUT_S, float)
     sig = inspect.signature(embed_mod.embed)
-    assert list(sig.parameters) == ["texts", "org", "timeout"]
+    assert list(sig.parameters) == ["texts", "org", "timeout", "on_refusal"]
     assert sig.parameters["org"].kind is inspect.Parameter.KEYWORD_ONLY
     assert sig.parameters["timeout"].kind is inspect.Parameter.KEYWORD_ONLY
     assert sig.parameters["timeout"].default == embed_mod.TIMEOUT_S
+    assert sig.parameters["on_refusal"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert sig.parameters["on_refusal"].default is None
     assert inspect.iscoroutinefunction(embed_mod.embed)
 
 
