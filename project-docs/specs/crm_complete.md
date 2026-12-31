@@ -9,7 +9,7 @@ Rung 5 is ACTIVE by the owner's words of 2026-12-10: "make CRM fully featured".
 Rung 11 (places and the map, §18) is ACTIVE by the owner's words of 2026-12-12
 (task 6236). Slice 11f-1 is built, dark, on 2026-12-21.
 
-Slice 10g-1, the store and the routes of a quote, is built, dark, on 2026-12-30 (task 7089). Slice 10g-2, the quotes on the deal, is built, dark, on 2026-12-30 (task 7295). Slice 10g-3, the quote as a PDF marked DRAFT, is built, dark, on 2026-12-30 (task 7296).
+Slice 10g-1, the store and the routes of a quote, is built, dark, on 2026-12-30 (task 7089). Slice 10g-2, the quotes on the deal, is built, dark, on 2026-12-30 (task 7295). Slice 10g-3, the quote as a PDF marked DRAFT, is built, dark, on 2026-12-30 (task 7296). Slice 10g-5, the next version and a copy, is built, dark, on 2026-12-31 (task 7298).
 
 This spec is the **single owner** of the rungs of the full CRM. Metorite holds
 the state of each slice (D118). This spec holds the scope, the order and the
@@ -1123,7 +1123,7 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10e. WhatsApp on the record | HIGH, R8 | `CRM_RECORD_WHATSAPP_ORGS` | Whose chats, with a safe default |
 | 10f-1. Prices on products (CRX-3a), no cost. **Built, dark** | HIGH, R8 (money), no migration | `CRM_PRICES_ORGS` | Where the prices are, with a safe default |
 | 10f-2. The cost that named people read | HIGH, R8 (money) | `CRM_PRICES_ORGS` | No. It waits for C8b |
-| 10g. A quote, as a draft (CRX-3b), slices 10g-1 to 10g-6. **10g-1, 10g-2 and 10g-3 built, dark** | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The flip, and the questions of 10g |
+| 10g. A quote, as a draft (CRX-3b), slices 10g-1 to 10g-6. **10g-1, 10g-2, 10g-3 and 10g-5 built, dark** | HIGH, migration, R8 (money) | `CRM_QUOTES_ORGS` | The flip, and the questions of 10g |
 | 10h. Send a quote, and "I accept" | HIGH | not named yet | **Yes.** Mail to a customer, a public page |
 | 10i. Campaigns (CRM-M8) and scopes (CRM-M6) | HIGH | owned by `crm_conversational.md` | Scopes: the word of each org |
 | 10j. Quote templates and optional lines (task 7200) | HIGH, migration, R8 | `CRM_QUOTES_ORGS` | No |
@@ -1216,13 +1216,13 @@ A product list with no price (`app_manifests/crm_objects.py:66`). `wa_contacts.c
 | 10g-2 | 7295 | Quotes on the deal screen. The screen makes a new `idem_key` for each press of "Make a quote", because the same key with another body gives the old quote (200) | HIGH, R8 | ◐ built 2026-12-30 on branch `crm-quote-screen-fff5af5d`, dark |
 | 10g-3 | 7296 | The PDF marked DRAFT. It needs OI-6a. It adds `issued_at`, so a printed version never gives its number again (see below) | HIGH, migration, R8 | ◐ built 2026-12-30 on branch `crm-quote-pdf-2e912050`, dark |
 | 10g-4 | 7297 | The chat makes and reads a quote | HIGH, R8 | 🔴 |
-| 10g-5 | 7298 | The next version, a duplicate, and a changed price that asks. A change of an issued version makes the next version | HIGH, R8 | 🔴 |
+| 10g-5 | 7298 | The next version, a duplicate, and a changed price that asks. A change of an issued version makes the next version | HIGH, R8 | ◐ built 2026-12-31 on branch `crm-quote-next-6190e382`, dark |
 | 10g-6 | 7299 | The tax sums. Blocked by OI-6b (task 7251). It needs its own audit | HIGH, R8 | 🔴 |
 
 #### The number of a printed or sent version
 A printed or sent version never gives its number again. A new quote takes the highest version of the deal and adds 1. So a deleted newest draft gives its number again. That is safe, because nobody printed it.
 - **10g-3** adds the nullable column `crm_quotes.issued_at` (migration 910). The route that gives the PDF sets it after the layout, with the row of the quote locked, and before it gives the first byte. After that, a save and a delete are 409 `quote_issued`. The row stays, so its number stays taken.
-- **10g-5** makes the next version from an issued one. The old one stays as it was.
+- **10g-5** makes the next version from an issued one, or from a draft. The old one stays as it was. Its cases are in `test_crm_quote_next_r8.py`.
 - **10h** sets `issued_at` before the mail goes out.
 - **Fence:** each of these slices adds its case to `test_crm_quotes_r8.py`: print or send, delete, then a new quote.
 - A deal that goes for good takes its issued quotes too. No later quote can have that deal.
@@ -1295,6 +1295,32 @@ A printed or sent version never gives its number again. A new quote takes the hi
 **Verify with** the scratch databases up (`scripts/dev_db.sh`). A skip is not a pass.
 `uv run pytest tests/unit/test_crm_quotes_r8.py tests/unit/test_crm_quote_pdf_r8.py tests/unit/test_crm_quote_document.py tests/unit/test_pdf_render.py tests/unit/test_crm_quote_money.py tests/unit/test_crm_recycle_r8.py tests/unit/test_crm_reset_r8.py tests/unit/test_org_purge_tenant.py tests/unit/test_tenant_coverage.py`
 
+#### 10g-5, as built
+**The interaction.** A member opens a quote and presses "Make the next version". The dialog shows what changed in Products since that quote, old and new side by side. The member takes the new prices or keeps the old ones, and lands in the next version. The old version then says which one takes its place, and opens it.
+- **Where.** `POST /crm/quotes/{id}/next` and `POST /crm/quotes/{id}/copy` in `quotes.py`, both through `_from_old`. The screen is `QuoteNext.tsx`, on the store `lib/quoteNext.ts`. No migration: `crm_quotes.replaces_id` came with 10g-1.
+- **When a version is read-only.** Somebody downloaded it, or a newer version takes its place. `_still_draft` is the one check. A save and a delete are then 409 `quote_issued` or 409 `quote_replaced`. A first download of a replaced version is 409 `quote_replaced` too. A second download of an issued version works.
+- **One next version.** A quote has at most one. A second press of another member gets 409 `quote_replaced`, which names the version that is there.
+- **The way back.** The delete of a next version that nobody downloaded gives the old one its place back. An old draft can then change again.
+- **What the next version takes.** The lines in their order, the notes, the discounts, the two addresses, the currency and both dates. Each line has a new id. When the last day is past, the new version has the day of today and the usual validity, and the dialog says so.
+- **The question.** With `dry_run`, the server gives both drafts, `old` and `new`, and writes nothing. It compares the price, the name, the SKU, the unit and the HSN code of each line. A product that is gone, or that has no price today, has no price in `new`. It is never 0.
+- **The yes.** The write names `seen`, the hash of both drafts, and `prices`, which is `old` or `new`. No body holds a price. When a price, a day, the deal or the old quote changed since the look, the answer is 409 `quote_not_as_shown`. Nothing is saved, and the screen shows the new numbers.
+- **An old price is marked.** A line that keeps a price which is not the price of today keeps an earlier `price_day`. The answer then has `old_price`, and the screen says "Old price of" that day. "Use today's price" ends the mark. The PDF does not show it.
+- **A copy.** It takes the lines, the notes and the discounts to another deal, and asks the same question. It takes no address, no date and no `replaces_id`. The old quote stays as it is, so a downloaded or a replaced quote can be copied too. The same deal is 422 `copy_same_deal`.
+- **One press, one quote.** Each request of a press has one `idem_key`. After a lost answer, "Try again" looks first, and the look gives the quote that the key made. Two members at once get two numbers, from the lock of the deal.
+- **The order of the locks.** The deal `FOR SHARE`, then the old quote `FOR UPDATE`, then the lock of the numbers. A copy does not lock the old quote.
+- **The discount.** A quote with a discount above 10% needs an admin here too (422 `discount_needs_approval`).
+- **The caps.** A replaced draft does not count for the 50 drafts, because nobody can delete it. It counts for the 200 quotes.
+- **The chat.** Both routes have no chat tool, with the reason `_QUOTE_NEXT` in `app_manifests/crm.py`. A chat card has no place for the comparison.
+- **The Sales map.** Its words now say that the map does not read the quotes of a deal. That is true with the flag off and on. The count did not change.
+- **⚠️ Limits.**
+  - A change of the tax rate alone does not ask. A line of a quote holds no tax rate, and it needs a column. 10g-6 adds the rate to the line, and then to this question.
+  - A note can hold a name of the old buyer. A copy takes the note, so the member reads it first.
+  - The answer is for the whole quote, not for each line. A member can then press "Use today's price" on one line.
+- **Fences:** `test_crm_quote_next_r8.py` (R8), `lib/quoteNext.test.ts`, `lib/quoteStore.test.ts` and `components/recordQuotes.live.test.tsx`.
+
+**Verify with** the scratch databases up.
+`uv run pytest tests/unit/test_crm_quote_next_r8.py tests/unit/test_crm_quotes_r8.py tests/unit/test_crm_quote_pdf_r8.py`
+
 #### Questions that are open for the owner
 Each default is in the code, or in the plan of its slice. Question 4 blocks the flip and not the build.
 1. **A discount above 10%.** You said on 2026-12-10 that it asks you, and no approval step exists. Default: only a holder of `admin:access:manage` saves it. Each other member gets 422 `discount_needs_approval`, also for a line that an admin saved before.
@@ -1304,6 +1330,9 @@ Each default is in the code, or in the plan of its slice. Question 4 blocks the 
 5. **A Mirror organization.** Default: no quotes (409 `mirror_mode_quote`). This narrows D280.
 6. **The bank details on a draft.** Each CRM member can then download them. Default: print them, as OI-6a plans.
 7. **A contact who asks to be erased.** The name and the address of the buyer stay on a quote after the contact is erased. Default: they stay, as on a printed quote. The delete of a draft quote or of the deal removes them. A downloaded quote has no delete, so only the end of its deal removes them.
+8. **The next version of a draft.** Default: a draft that nobody downloaded can have a next version too, and it is then read-only.
+9. **The last day of the old quote is past.** Default: the next version has the day of today and the usual validity. Else it keeps both dates of the old quote.
+10. **A copy to the same deal.** Default: no. The member makes the next version, or a new quote.
 
 ### 10h. Send a quote, and "I accept". Task 7090. HIGH. **OWNER**
 - It sends mail to a customer and opens a public page. Both stay with the owner (CLAUDE.md §3a rule 3).

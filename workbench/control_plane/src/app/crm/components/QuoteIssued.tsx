@@ -100,16 +100,9 @@ export default function QuoteIssued({ store, state, quote, back }: {
             <h3 tabIndex={-1} data-quote-title="" className="cc-link rounded text-sm font-semibold text-foreground outline-none">
               Quote, version {quote.version}
             </h3>
-            {quote.issued_at ? (
-              <Badge tone="neutral" size="sm">
-                {DOWNLOADED}
-              </Badge>
-            ) : null}
-            {newer ? (
-              <Badge tone="neutral" size="sm">
-                {REPLACED}
-              </Badge>
-            ) : null}
+            <Badge tone="neutral" size="sm">
+              {newer ? REPLACED : DOWNLOADED}
+            </Badge>
             <span className="ml-auto text-xs text-muted-foreground">Prices in {quote.currency}</span>
           </div>
           <p role="status" className="break-words text-xs text-foreground">

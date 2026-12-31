@@ -221,13 +221,8 @@ export function RecordQuotesView({
                 <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
                   <span className="text-xs text-foreground">Version {row.version}</span>
                   <Badge tone={row.issued_at || row.replaced_by ? "neutral" : STATE_TONES[row.state]} size="xs">
-                    {row.issued_at ? DOWNLOADED : row.replaced_by ? REPLACED : STATE_WORDS[row.state]}
+                    {row.replaced_by ? REPLACED : row.issued_at ? DOWNLOADED : STATE_WORDS[row.state]}
                   </Badge>
-                  {row.issued_at && row.replaced_by ? (
-                    <Badge tone="neutral" size="xs">
-                      {REPLACED}
-                    </Badge>
-                  ) : null}
                   {ready?.made && ready.id === row.id ? (
                     <Badge tone="primary" size="xs">
                       New

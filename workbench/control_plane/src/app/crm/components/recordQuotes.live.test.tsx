@@ -1356,7 +1356,7 @@ describe("the next version", () => {
 
   it("copies to another deal, and shows the way to it", async () => {
     await openQuote();
-    await press("Copy to another deal");
+    await press("Copy to a deal");
     expect(sent).toEqual([]);
     // The own deal of the quote is left out.
     script[0] = { status: 200, body: { rows: [{ id: "d1", name: "This deal" }, { id: "d77", name: "Harbour office", organization_name: "Heron Tools" }], total: 2 } };

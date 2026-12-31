@@ -1,5 +1,5 @@
 /**
- * quoteNext: the press of "Make the next version" and of "Copy to another deal" (CRX 10g-5, task 7298).
+ * quoteNext: the press of "Make the next version" and of "Copy to a deal" (CRX 10g-5, task 7298).
  *
  * Owning spec: `project-docs/specs/crm_complete.md` §16 10g. No React here. `QuoteNext.tsx` draws it.
  *

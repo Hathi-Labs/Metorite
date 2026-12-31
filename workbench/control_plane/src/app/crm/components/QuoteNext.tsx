@@ -68,7 +68,7 @@ export default function QuoteNext({ store, quote, dirty, off }: { store: QuoteSt
           </Button>
         )}
         <Button variant="ghost" size="sm" icon="Copy" disabled={off} onClick={() => press("copy")}>
-          Copy to another deal
+          Copy to a deal
         </Button>
       </div>
       <p role="alert" className={asked && dirty ? "text-xs text-destructive" : "sr-only"}>
@@ -105,7 +105,7 @@ function NextDialog({ next, state, quote }: { next: NextStore; state: NextState;
       }
       size="xl"
     >
-      <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 pb-5" data-quote-next-dialog="">
+      <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4" data-quote-next-dialog="">
         {copy ? (
           <SearchPicker
             label="Deal"
