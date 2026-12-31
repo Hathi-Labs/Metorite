@@ -2293,10 +2293,12 @@ key is the pair of the chat and the id of its newest row. The handler is
 9. Put the mark in the `WHERE` of the write. Then a Delete in Settings
    during the call wins, and the job writes nothing.
 
-A Router refusal for no credits (402) gives up with `OutOfCredits`. Any
-other fault gives up with `SummaryFailed`. The mark stays in each case, so
-the seed does not try the same rows again. The next new row of the chat
-starts a new try. The RLS of the bound org reads the `session_id` of the
+A Router refusal for no credits (402) gives up with `OutOfCredits`. No model
+ran, so the job puts the earlier mark back (`unmark`, task 7289). A later
+seed then makes the summary after a top-up, with no new row. The org makes
+no summary call for 15 minutes after the refusal. Any other fault gives up
+with `SummaryFailed`. That mark stays, so the seed does not try the same
+rows again. The next new row of the chat starts a new try. The RLS of the bound org reads the `session_id` of the
 payload, so a session of another org finds no row.
 
 **A chat that goes on.** When the member writes in the chat again, the next
@@ -2910,10 +2912,11 @@ two exceptions are the probes with a real letter between the digit groups
     mark.
   - `SummaryUncertain`: a mark of `through` with no result, or a mark that
     another claim wrote after this claim read the chat.
-  - `OutOfCredits`: the Router refused the call with a 402.
+  - `OutOfCredits`: the Router refused the call with a 402. The earlier
+    mark comes back (task 7289).
   - `SummaryFailed`: any other fault, a call over 30 seconds, a failed room
     read, or a bad payload.
-  - The mark stays after a call.
+  - The mark stays after each other call.
 - **The call.** `acompletion_with_fallback` takes `model="tier-fast"`,
   `feature="assistant.chat_summary"`, `source="chat"`, `thinking` off and a
   JSON answer of 300 tokens at most. It has 30 seconds. It runs inside
@@ -3009,8 +3012,8 @@ does.
 2. A second tick and a retry make no second call. PZ-33b,
    `test_chat_summary_r8.py`.
 3. A mark with no result gives up with `SummaryUncertain`. A Router 402
-   gives up with `OutOfCredits`. Any other fault gives up with
-   `SummaryFailed`, and the mark stays. With the Router off, the job gives
+   gives up with `OutOfCredits`, and the earlier mark comes back. Any other
+   fault gives up with `SummaryFailed`, and the mark stays. With the Router off, the job gives
    up with `RouterOff` and makes no call. PZ-33b, `test_chat_summary_r8.py`.
 4. A shared room, a chat with another agent and a WhatsApp chat get no
    summary. An archived chat and a chat that reads `off` get none. A member

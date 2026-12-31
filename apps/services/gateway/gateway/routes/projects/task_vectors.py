@@ -41,7 +41,10 @@ embed, the job closes its session, calls the door inside
 ``job_member_scope(payer)`` and writes in a new session. The write is guarded
 on the md5 that the job read, so an edit during the call writes nothing, and
 the job of that edit writes its own vector. A failed vector counts one
-failure. After :data:`MAX_FAILURES` the task waits until its text changes.
+failure. After :data:`MAX_FAILURES` the task waits until its text changes. A
+refusal for credits (402) is no failure (task 7289): the job writes nothing,
+and the daily reconcile finds the task again. So the vector comes at most one
+day after a top-up.
 
 **The payer.** The door needs a proven member (H-152). The job takes the
 task's ``created_by``, then each assignee, and binds the first one that is an
@@ -506,15 +509,21 @@ async def run_job(org: str, payload: dict[str, Any], claim: queue.Claim) -> None
                   reason="no_text" if not words else
                   ("identity_failed" if read_failed else "no_member"))
         return
+    refused: list[int] = []
     # No session is open here: the read above has closed, and the write
     # below opens its own.
     with job_member_scope(member, app=MODULE_SLUG, agent=FEATURE):
-        raw = await embed_door.embed([words], org=org)
+        raw = await embed_door.embed([words], org=org, on_refusal=refused.append)
     vector = raw[0] if raw else None
     usable = isinstance(vector, list | tuple) and len(vector) == embed_door.EMBED_DIMS
     if usable:
         params["vec"] = vector_literal(list(vector))
         wrote = await _settle(org, claim, _VECTOR_SQL, params)
+    elif 402 in refused:
+        # No credits. No failure counts, and an older row stays as it is.
+        await _settle(org, claim)
+        _log.info("task_vectors.job", task_id=task_id, action="skipped", reason="no_credits")
+        return
     else:
         wrote = await _settle(org, claim, _FAILED_SQL, params)
     _log.info("task_vectors.job", task_id=task_id,

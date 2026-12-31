@@ -247,7 +247,9 @@ reader.
    The reconcile repairs each of these within one day.
 7. A task with no text or no payer gets a parked row: no vector and the
    maximum failures. It waits for an edit, so the reconcile goes on to the
-   next tasks. A failed identity read parks nothing.
+   next tasks. A failed identity read parks nothing. A refusal for credits
+   (402) counts no failure and writes nothing (task 7289). So the daily
+   reconcile makes the vector after a top-up.
 8. The read joins `pm_tasks` and puts `core.task_visibility_clause` in its
    WHERE. A task in the personal tree of another member never matches. Its
    assignee still matches it.

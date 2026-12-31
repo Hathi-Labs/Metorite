@@ -316,6 +316,20 @@ def test_every_failure_is_none_and_never_raises(
     assert _as_member(lambda: embed_mod.embed(["a", "b"], org=ORG)) == [None, None]
 
 
+@pytest.mark.parametrize(("status", "error", "told"), [
+    (402, None, [402]), (503, None, [503]), (200, None, []),
+    (200, httpx.ReadTimeout("slow"), []),
+])
+def test_a_caller_can_read_the_status_of_a_refusal(
+    monkeypatch: pytest.MonkeyPatch, status: int, error: BaseException | None, told: list[int],
+) -> None:
+    """Task 7289. An outage tells nothing, and the result stays the same."""
+    _Console({"detail": "no"}, error=error, status=status).install(monkeypatch)
+    got: list[int] = []
+    out = _as_member(lambda: embed_mod.embed(["a"], org=ORG, on_refusal=got.append))
+    assert out == [None] and got == told
+
+
 def test_an_unwired_box_is_none_and_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CUSTOMER_CONSOLE_URL", "")
     get_settings.cache_clear()

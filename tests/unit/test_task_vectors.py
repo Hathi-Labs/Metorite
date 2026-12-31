@@ -35,6 +35,8 @@ savepoint of the enqueue and the four write sites. The R8 half
 * M12. Write ``pm_task_vectors`` from another gateway module, or add a
   ``'task'`` kind to a ``kb_chunks`` CHECK.
   ``test_no_second_vector_store_for_tasks`` goes red.
+* M13. ``run_job``: drop the ``402 in refused`` branch.
+  ``test_only_a_refusal_for_credits_counts_no_failure`` goes red.
 """
 
 from __future__ import annotations
@@ -306,6 +308,24 @@ def test_a_failed_vector_counts_a_failure(monkeypatch: Any) -> None:
     monkeypatch.setattr(task_vectors.embed_door, "embed", down)
     asyncio.run(task_vectors.run_job(ORG, {"task_id": TASK}, SimpleNamespace()))
     assert settled[0][0] == task_vectors._FAILED_SQL
+
+
+@pytest.mark.parametrize(("status", "sql"), [
+    (402, None), (403, task_vectors._FAILED_SQL), (503, task_vectors._FAILED_SQL)])
+def test_only_a_refusal_for_credits_counts_no_failure(
+    monkeypatch: Any, status: int, sql: str | None,
+) -> None:
+    """Task 7289: a 402 settles the job and writes nothing."""
+    _gate(monkeypatch, orgs=ORG)
+    _door, settled = _job_world(monkeypatch, _state())
+
+    async def refused(texts: list[str], *, on_refusal: Any, **_: Any) -> Any:
+        on_refusal(status)
+        return [None]
+
+    monkeypatch.setattr(task_vectors.embed_door, "embed", refused)
+    asyncio.run(task_vectors.run_job(ORG, {"task_id": TASK}, SimpleNamespace()))
+    assert [s[0] for s in settled] == [sql]
 
 
 def test_the_write_is_guarded_on_the_md5_that_the_job_read() -> None:

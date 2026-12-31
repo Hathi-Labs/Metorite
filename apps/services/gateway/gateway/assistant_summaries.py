@@ -770,6 +770,24 @@ WRITE_MARKED_SQL = (
     + "RETURNING id\n"
 )
 
+#: The mark of a call that the Router refused for credits goes away (task
+#: 7289), so the seed finds the chat again after a top-up. The EARLIER mark
+#: comes back, because it can hold the waterline of a paid call. A chat that
+#: had no value reads NULL again. It changes the chat only while the mark is
+#: the one of this job, so a Delete, a Forget and a newer mark win.
+UNMARK_SQL = f"""
+UPDATE chat_session
+   SET member_summary = CASE
+       WHEN CAST(:earlier AS jsonb) IS NULL
+       THEN NULLIF(member_summary - 'mark', jsonb_build_object('v', {VERSION}))
+       ELSE jsonb_set(member_summary, '{{mark}}', CAST(:earlier AS jsonb)) END
+ WHERE id = :sid
+   AND NOT {_OFF}
+   AND member_summary -> 'mark' ->> 'through' = CAST(:through AS text)
+   AND member_summary -> 'mark' ->> 'at' = CAST(:at AS text)
+RETURNING id
+"""
+
 #: The guard ``off``: no later mark or write changes the chat. No route writes
 #: it since D-PZ-33, because a Delete leaves a waterline instead.
 OFF_SQL = f"""
@@ -914,6 +932,23 @@ async def mark(db: Any, session_id: str, *, through: str, at: datetime,
     row = (await db.execute(text(MARK_SQL), {
         "sid": session_id, "through": _through(through), "at": _stamp(at),
         "through_ms": through_ms})).first()
+    return row is not None
+
+
+async def unmark(db: Any, session_id: str, *, through: str, at: datetime,
+                 earlier: Stored | None) -> bool:
+    """Take back the mark that :func:`mark` set with *through* and *at*, after
+    a refusal for credits (402): no model ran. *earlier* is the value that the
+    job read before its mark, and its mark comes back. Answers False when the
+    mark of the chat is not the one of this job."""
+    old: dict[str, Any] = {}
+    if earlier is not None:
+        old = {k: v for k, v in (("through", earlier.mark_through),
+                                 ("through_ms", earlier.mark_ms),
+                                 ("at", earlier.mark_at)) if v is not None}
+    row = (await db.execute(text(UNMARK_SQL), {
+        "sid": session_id, "through": _through(through), "at": _stamp(at),
+        "earlier": json.dumps(storable(old), ensure_ascii=False) if old else None})).first()
     return row is not None
 
 

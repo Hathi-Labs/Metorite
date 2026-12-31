@@ -41,6 +41,8 @@ Run (a PRIVATE ladder database, because the ``promoted`` fixture drops
   ``test_r8_tasks_with_no_payer_never_starve_the_reconcile`` goes red.
 * M8. ``task_vectors.nearest_sql``: drop the ``triage`` line.
   ``test_r8_a_triage_task_matches_only_when_asked`` goes red.
+* M9. ``task_vectors.run_job``: count a 402 as a failure.
+  ``test_r8_refusals_for_credits_never_park_a_task`` goes red.
 """
 
 # ruff: noqa: F811 - the fixtures come in by import and are used as arguments
@@ -93,6 +95,9 @@ def word_vector(words: str) -> list[float]:
     for word in words.lower().split():
         vec[int(hashlib.md5(word.encode()).hexdigest(), 16) % (DIMS - 1)] += 1.0
     return vec
+
+
+_REAL_EMBED = task_vectors.embed_door.embed
 
 
 class Door:
@@ -497,6 +502,72 @@ def test_r8_the_reconcile_catches_a_task_that_no_hook_saw(w: Any) -> None:
     assert len(_jobs(p, p.org_a)) == 1
     _drain(p, p.org_a)
     assert _rows(p)[tid][2] == _md5("Seeded with no job\n")
+
+
+def _console(monkeypatch: Any) -> SimpleNamespace:
+    """The REAL embed door over a fake Router, so the status takes its real way."""
+    from acb_auth import console_resolve
+
+    fake = SimpleNamespace(status=402, calls=0)
+
+    async def answer(payload: dict[str, Any], **_: Any) -> tuple[int, dict[str, Any]]:
+        fake.calls += 1
+        if fake.status != 200:
+            return fake.status, {"detail": "refused"}
+        return 200, {"data": [{"index": i, "embedding": word_vector(t)}
+                              for i, t in enumerate(payload["input"])]}
+
+    monkeypatch.setattr(console_resolve, "embeddings_on_console", answer)
+    monkeypatch.setattr(task_vectors.embed_door, "embed", _REAL_EMBED)
+    return fake
+
+
+def test_r8_refusals_for_credits_never_park_a_task(w: Any, monkeypatch: Any) -> None:
+    """Task 7289: 5 refusals, then a top-up. The daily pass makes the vector."""
+    p = w.p
+    fake = _console(monkeypatch)
+    tid = _create(w, w.a, w.team_a, "Pump leaks", type_id=w.bug_a)
+    _drain(p, p.org_a)
+    for _day in range(4):
+        _prune(p, p.org_a)
+        _drain(p, p.org_a)
+    assert fake.calls == 5, "one call for each daily pass, and no tight loop"
+    assert tid not in _rows(p)
+    fake.status = 200
+    _prune(p, p.org_a)
+    _drain(p, p.org_a)
+    row = _rows(p)[tid]
+    assert row[3] == _vec_text(word_vector("Pump leaks\n")) and row[5] == 0
+
+
+def test_r8_three_other_refusals_still_park_the_task(w: Any, monkeypatch: Any) -> None:
+    p = w.p
+    fake = _console(monkeypatch)
+    fake.status = 503
+    tid = _create(w, w.a, w.team_a, "Pump leaks", type_id=w.bug_a)
+    _drain(p, p.org_a)
+    for _day in range(4):
+        _prune(p, p.org_a)
+        _drain(p, p.org_a)
+    assert fake.calls == 3 and _rows(p)[tid][5] == 3
+
+
+def test_r8_a_refusal_for_credits_keeps_the_older_vector(w: Any, monkeypatch: Any) -> None:
+    p = w.p
+    fake = _console(monkeypatch)
+    fake.status = 200
+    tid = _create(w, w.a, w.team_a, "Pump leaks", type_id=w.bug_a)
+    _drain(p, p.org_a)
+    before = _rows(p)[tid]
+    fake.status = 402
+    assert _call(p, w.a, "PATCH", f"/projects/tasks/{tid}",
+                 {"title": "Valve sticks"}).status_code == 200
+    _drain(p, p.org_a)
+    assert _rows(p)[tid] == before
+    fake.status = 200
+    _prune(p, p.org_a)
+    _drain(p, p.org_a)
+    assert _rows(p)[tid][2] == _md5("Valve sticks\n")
 
 
 # ── 5. The flag off ──────────────────────────────────────────────────────────
