@@ -11,64 +11,76 @@
     {
       "spec": "recharts",
       "version": "3.11.3",
-      "needs": []
+      "needs": [],
+      "use": "Charts. import { BarChart, Bar } from \"recharts\". Colors: chartTheme() of @cc/ui/blocks."
     },
     {
       "spec": "date-fns",
       "version": "4.4.0",
-      "needs": []
+      "needs": [],
+      "use": "Dates. import { format } from \"date-fns\"."
     },
     {
       "spec": "zod",
       "version": "4.6.7",
-      "needs": []
+      "needs": [],
+      "use": "Data checks, version 4. import { z } from \"zod\"."
     },
     {
       "spec": "react-hook-form",
       "version": "7.93.0",
-      "needs": []
+      "needs": [],
+      "use": "Forms. import { useForm } from \"react-hook-form\"."
     },
     {
       "spec": "@tanstack/react-table",
       "version": "9.3.1",
-      "needs": []
+      "needs": [],
+      "use": "Table logic, version 9: useTable and tableFeatures. For a plain table use DataTable of the kit."
     },
     {
       "spec": "papaparse",
       "version": "5.7.1",
-      "needs": []
+      "needs": [],
+      "use": "CSV. import Papa from \"papaparse\"."
     },
     {
       "spec": "three",
       "version": "0.187.0",
-      "needs": []
+      "needs": [],
+      "use": "3D. import * as THREE from \"three\"."
     },
     {
       "spec": "@react-three/fiber",
       "version": "9.8.2",
       "needs": [
         "three"
-      ]
+      ],
+      "use": "3D in React: Canvas, useFrame."
     },
     {
       "spec": "@react-three/drei",
       "version": "10.7.9",
       "needs": [
         "three",
-        "@react-three/fiber"
-      ]
+        "@react-three/fiber",
+        "zustand"
+      ],
+      "use": "3D helpers: OrbitControls, Html."
     },
     {
       "spec": "mathjs",
       "version": "15.3.0",
-      "needs": []
+      "needs": [],
+      "use": "Maths and units."
     },
     {
       "spec": "@dnd-kit/core",
       "version": "6.3.1",
       "needs": [
         "@dnd-kit/utilities"
-      ]
+      ],
+      "use": "Drag and drop: DndContext, useDraggable."
     },
     {
       "spec": "@dnd-kit/sortable",
@@ -76,22 +88,192 @@
       "needs": [
         "@dnd-kit/core",
         "@dnd-kit/utilities"
-      ]
+      ],
+      "use": "Sortable lists: SortableContext, useSortable."
     },
     {
       "spec": "@dnd-kit/utilities",
       "version": "3.2.2",
-      "needs": []
+      "needs": [],
+      "use": "import { CSS } from \"@dnd-kit/utilities\"."
     },
     {
       "spec": "@xyflow/react",
       "version": "12.11.2",
-      "needs": []
+      "needs": [],
+      "use": "Flow diagrams: ReactFlow, Handle. The parent needs a height."
     },
     {
       "spec": "@dagrejs/dagre",
       "version": "3.1.5",
-      "needs": []
+      "needs": [],
+      "use": "Layout for a diagram. import dagre from \"@dagrejs/dagre\"."
+    },
+    {
+      "spec": "motion/react",
+      "version": "14.14.0",
+      "needs": [],
+      "use": "Animation. import { motion, AnimatePresence } from \"motion/react\"."
+    },
+    {
+      "spec": "@fullcalendar/core",
+      "version": "6.1.21",
+      "needs": [],
+      "use": "The calendar engine. You do not import it for a normal calendar."
+    },
+    {
+      "spec": "@fullcalendar/react",
+      "version": "6.1.21",
+      "needs": [
+        "@fullcalendar/core"
+      ],
+      "use": "import FullCalendar from \"@fullcalendar/react\", then pass plugins={[...]}. Leave url out of an event: use eventClick."
+    },
+    {
+      "spec": "@fullcalendar/daygrid",
+      "version": "6.1.21",
+      "needs": [
+        "@fullcalendar/core"
+      ],
+      "use": "Month view: the default import is the plugin, view dayGridMonth."
+    },
+    {
+      "spec": "@fullcalendar/timegrid",
+      "version": "6.1.21",
+      "needs": [
+        "@fullcalendar/core"
+      ],
+      "use": "Week and day view: views timeGridWeek and timeGridDay."
+    },
+    {
+      "spec": "@fullcalendar/list",
+      "version": "6.1.21",
+      "needs": [
+        "@fullcalendar/core"
+      ],
+      "use": "Agenda view: view listWeek."
+    },
+    {
+      "spec": "@fullcalendar/interaction",
+      "version": "6.1.21",
+      "needs": [
+        "@fullcalendar/core"
+      ],
+      "use": "Plugin for dateClick, selectable and editable."
+    },
+    {
+      "spec": "react-day-picker",
+      "version": "9.14.0",
+      "needs": [
+        "date-fns"
+      ],
+      "use": "Date picker, version 9. import { DayPicker } from \"react-day-picker\"."
+    },
+    {
+      "spec": "react-grid-layout",
+      "version": "2.4.0",
+      "needs": [],
+      "use": "Dashboard grid, version 2: ReactGridLayout and useContainerWidth."
+    },
+    {
+      "spec": "react-resizable-panels",
+      "version": "4.28.2",
+      "needs": [],
+      "use": "Panes, version 4: Group, Panel, Separator. The parent needs a height."
+    },
+    {
+      "spec": "echarts",
+      "version": "6.1.0",
+      "needs": [],
+      "use": "Heatmap, gauge, sankey, treemap. import * as echarts from \"echarts\". Read colors with getComputedStyle. Set tooltip.renderMode \"richText\": HTML is unsafe."
+    },
+    {
+      "spec": "konva",
+      "version": "10.8.0",
+      "needs": [],
+      "use": "Canvas drawing. import Konva from \"konva\". Read colors with getComputedStyle."
+    },
+    {
+      "spec": "react-konva",
+      "version": "19.2.7",
+      "needs": [
+        "konva"
+      ],
+      "use": "import { Stage, Layer, Rect } from \"react-konva\". Read colors with getComputedStyle."
+    },
+    {
+      "spec": "@tanstack/react-virtual",
+      "version": "3.15.6",
+      "needs": [],
+      "use": "Long lists: useVirtualizer."
+    },
+    {
+      "spec": "cmdk",
+      "version": "1.1.1",
+      "needs": [],
+      "use": "Command menu in your screen: import { Command } from \"cmdk\". No global key."
+    },
+    {
+      "spec": "embla-carousel-react",
+      "version": "8.6.0",
+      "needs": [],
+      "use": "Carousel. import useEmblaCarousel from \"embla-carousel-react\"."
+    },
+    {
+      "spec": "react-markdown",
+      "version": "9.1.0",
+      "needs": [],
+      "use": "import ReactMarkdown from \"react-markdown\"."
+    },
+    {
+      "spec": "remark-gfm",
+      "version": "4.0.1",
+      "needs": [],
+      "use": "Tables in Markdown. import remarkGfm from \"remark-gfm\"."
+    },
+    {
+      "spec": "fuse.js",
+      "version": "7.5.0",
+      "needs": [],
+      "use": "Fuzzy search. import Fuse from \"fuse.js\"."
+    },
+    {
+      "spec": "qrcode",
+      "version": "1.5.4",
+      "needs": [],
+      "use": "QR code. import QRCode from \"qrcode\", then QRCode.toDataURL(text)."
+    },
+    {
+      "spec": "jsbarcode",
+      "version": "3.12.3",
+      "needs": [],
+      "use": "Barcode. import JsBarcode from \"jsbarcode\", then draw into an <svg> ref."
+    },
+    {
+      "spec": "signature_pad",
+      "version": "5.1.12",
+      "needs": [],
+      "use": "Signature. import SignaturePad from \"signature_pad\". First set canvas.width to canvas.offsetWidth."
+    },
+    {
+      "spec": "zustand",
+      "version": "5.1.0",
+      "needs": [],
+      "use": "Shared state. import { create } from \"zustand\"."
+    },
+    {
+      "spec": "@tiptap/react",
+      "version": "3.30.6",
+      "needs": [],
+      "use": "useEditor, EditorContent. Save JSON.stringify(editor.getJSON()) in a longText field (max 20,000 chars). getJSON throws on a bad load: use try. No raw HTML."
+    },
+    {
+      "spec": "@tiptap/starter-kit",
+      "version": "3.30.6",
+      "needs": [
+        "@tiptap/react"
+      ],
+      "use": "import StarterKit from \"@tiptap/starter-kit\". No tables, images or outside links. Deps [id] per record. Set text state in onCreate and onUpdate."
     }
   ],
   "dark_vendors": [
@@ -119,7 +301,7 @@
       "files": [
         "index.tsx"
       ],
-      "text": "A screen may not import \"left-pad\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable, @dnd-kit/utilities, @xyflow/react, @dagrejs/dagre."
+      "text": "A screen may not import \"left-pad\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or a library of the list. Mira reads the list with studio_describe(part=\"libraries\"), and the outside kit has it in AGENTS.md."
     },
     {
       "spec": "lucide-react",
@@ -127,7 +309,7 @@
       "files": [
         "index.tsx"
       ],
-      "text": "A screen may not import \"lucide-react\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable, @dnd-kit/utilities, @xyflow/react, @dagrejs/dagre. Draw icons with Icon from @cc/ui/blocks."
+      "text": "A screen may not import \"lucide-react\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or a library of the list. Mira reads the list with studio_describe(part=\"libraries\"), and the outside kit has it in AGENTS.md. Draw icons with Icon from @cc/ui/blocks."
     },
     {
       "spec": "three/examples/jsm/controls/OrbitControls.js",
@@ -135,7 +317,7 @@
       "files": [
         "index.tsx"
       ],
-      "text": "A screen may not import \"three/examples/jsm/controls/OrbitControls.js\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable, @dnd-kit/utilities, @xyflow/react, @dagrejs/dagre."
+      "text": "A screen may not import \"three/examples/jsm/controls/OrbitControls.js\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or a library of the list. Mira reads the list with studio_describe(part=\"libraries\"), and the outside kit has it in AGENTS.md."
     },
     {
       "spec": "./missing",
@@ -210,7 +392,7 @@
       "files": [
         "index.tsx"
       ],
-      "text": "A screen may not import \"maplibre-gl\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable, @dnd-kit/utilities, @xyflow/react, @dagrejs/dagre."
+      "text": "A screen may not import \"maplibre-gl\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or a library of the list. Mira reads the list with studio_describe(part=\"libraries\"), and the outside kit has it in AGENTS.md."
     },
     {
       "spec": "@cc/ui/maps",
@@ -218,7 +400,7 @@
       "files": [
         "index.tsx"
       ],
-      "text": "A screen may not import \"@cc/ui/maps\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable, @dnd-kit/utilities, @xyflow/react, @dagrejs/dagre."
+      "text": "A screen may not import \"@cc/ui/maps\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or a library of the list. Mira reads the list with studio_describe(part=\"libraries\"), and the outside kit has it in AGENTS.md."
     },
     {
       "spec": "left-pad",
@@ -227,7 +409,7 @@
         "index.tsx"
       ],
       "maps": true,
-      "text": "A screen may not import \"left-pad\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable, @dnd-kit/utilities, @xyflow/react, @dagrejs/dagre, maplibre-gl, @cc/ui/maps."
+      "text": "A screen may not import \"left-pad\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or a library of the list. The map imports are maplibre-gl and @cc/ui/maps. Mira reads the list with studio_describe(part=\"libraries\"), and the outside kit has it in AGENTS.md."
     },
     {
       "spec": "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
@@ -236,7 +418,7 @@
         "index.tsx"
       ],
       "maps": true,
-      "text": "A screen may not import \"https://unpkg.com/leaflet@1.9.4/dist/leaflet.js\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or one of these libraries: recharts, date-fns, zod, react-hook-form, @tanstack/react-table, papaparse, three, @react-three/fiber, @react-three/drei, mathjs, @dnd-kit/core, @dnd-kit/sortable, @dnd-kit/utilities, @xyflow/react, @dagrejs/dagre, maplibre-gl, @cc/ui/maps."
+      "text": "A screen may not import \"https://unpkg.com/leaflet@1.9.4/dist/leaflet.js\". A screen imports a file of its own, react, react/jsx-runtime, react-dom/client, @cc/ui/blocks, or a library of the list. The map imports are maplibre-gl and @cc/ui/maps. Mira reads the list with studio_describe(part=\"libraries\"), and the outside kit has it in AGENTS.md."
     },
     {
       "spec": "@cc/ui/maps",
@@ -266,8 +448,34 @@
       "@dnd-kit/utilities": "3.2.2",
       "@xyflow/react": "12.11.2",
       "@dagrejs/dagre": "3.1.5",
+      "motion": "14.14.0",
+      "@fullcalendar/core": "6.1.21",
+      "@fullcalendar/react": "6.1.21",
+      "@fullcalendar/daygrid": "6.1.21",
+      "@fullcalendar/timegrid": "6.1.21",
+      "@fullcalendar/list": "6.1.21",
+      "@fullcalendar/interaction": "6.1.21",
+      "react-day-picker": "9.14.0",
+      "react-grid-layout": "2.4.0",
+      "react-resizable-panels": "4.28.2",
+      "echarts": "6.1.0",
+      "konva": "10.8.0",
+      "react-konva": "19.2.7",
+      "@tanstack/react-virtual": "3.15.6",
+      "cmdk": "1.1.1",
+      "embla-carousel-react": "8.6.0",
+      "react-markdown": "9.1.0",
+      "remark-gfm": "4.0.1",
+      "fuse.js": "7.5.0",
+      "qrcode": "1.5.4",
+      "jsbarcode": "3.12.3",
+      "signature_pad": "5.1.12",
+      "zustand": "5.1.0",
+      "@tiptap/react": "3.30.6",
+      "@tiptap/starter-kit": "3.30.6",
       "@types/papaparse": "5.5.2",
       "@types/three": "0.187.0",
+      "@types/qrcode": "1.5.6",
       "react": "19.2.4",
       "react-dom": "19.2.4",
       "@types/react": "^19",
