@@ -922,7 +922,7 @@ _JOB_OVER_SQL = (
     "  OR (s.state IN ('waiting', 'cancelled') AND s.taken_by_instance IS NULL"
     "   AND r.last_agent_activity_at IS NULL AND r.session_key IS NULL)"
     "  FROM pm_agent_run_starts s JOIN pm_agent_runs r ON r.id = s.run_id"
-    " WHERE s.run_id = CAST(:rid AS uuid)"
+    " WHERE s.run_id = CAST(:rid AS uuid) AND r.task_id IS NOT NULL"
     " ORDER BY s.made_at DESC, s.id LIMIT 1"
 )
 
