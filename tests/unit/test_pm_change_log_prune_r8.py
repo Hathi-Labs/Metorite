@@ -42,7 +42,9 @@ pytestmark = log3.w._DB_GATE
 
 live_app, live, redis_fake = log3.live_app, log3.live, log3.redis_fake
 
-TODAY = datetime.now(UTC).date()
+
+async def _hook(db: Any) -> None:
+    await prune.prune_hook(db, datetime.now(UTC).date())
 
 
 def _add(live, days: int, *, private: bool = False, org: str = "", count: int = 1) -> str:
@@ -96,7 +98,7 @@ async def test_1_a_row_goes_after_one_year_and_not_before(live, lines) -> None:
     gone = [_add(live, 366), _add(live, 366, private=True)]
     kept = [_add(live, 364), _add(live, 364, private=True)]
     async with tenant_engine_scope(live.app_dsn), tenant_session(live.org) as db:
-        await prune.prune_hook(db, TODAY)
+        await _hook(db)
         assert await _private_rows(db) == 0, "the hook left the private rows open"
     assert [_count(live, t) for t in (*gone, *kept)] == [0, 0, 1, 1]
     assert lines == [("change_log.pruned", {"deleted": 2})]
@@ -109,7 +111,7 @@ async def test_2_another_organization_keeps_its_rows(live, other, lines, login) 
     dsn = live.app_dsn if login == "the app role" else (
         live.admin.url.render_as_string(hide_password=False))
     async with tenant_engine_scope(dsn), tenant_session(live.org) as db:
-        await prune.prune_hook(db, TODAY)
+        await _hook(db)
     assert [_count(live, t) for t in (*theirs, mine)] == [1, 1, 0]
     assert lines == [("change_log.pruned", {"deleted": 1})]
 
@@ -120,11 +122,11 @@ async def test_3_a_failure_closes_the_private_rows_and_loses_nothing(
     old, young = _add(live, 366, private=True), _add(live, 300, private=True)
     monkeypatch.setattr(prune, "RETENTION_DAYS", 200)
     async with tenant_engine_scope(live.app_dsn), tenant_session(live.org) as db:
-        await prune.prune_hook(db, TODAY)
+        await _hook(db)
         assert await _private_rows(db) == 0
         assert [_count(live, t) for t in (old, young)] == [1, 1]
         monkeypatch.setattr(prune, "RETENTION_DAYS", 365)
-        await prune.prune_hook(db, TODAY)
+        await _hook(db)
     assert [_count(live, t) for t in (old, young)] == [0, 1]
     [(event, values), (then, count)] = lines
     assert event == "change_log.prune_failed" and set(values) == {"error"}
@@ -139,7 +141,7 @@ async def test_4_one_run_keeps_its_limits(live, lines, monkeypatch) -> None:
     async with tenant_engine_scope(live.app_dsn):
         for _ in range(3):
             async with tenant_session(live.org) as db:
-                await prune.prune_hook(db, TODAY)
+                await _hook(db)
             left.append(_count(live, many))
     assert left == [15, 0, 0]
     assert [v["deleted"] for _, v in lines] == [30, 15, 0]
