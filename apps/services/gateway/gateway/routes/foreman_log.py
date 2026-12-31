@@ -21,6 +21,10 @@ setting of the organization. Both are off by default. With the flag off, each
 route answers 404. With the setting off, the door stores nothing and says
 ``on: false``, and the read gives no row.
 
+**No log without its delete.** The daily delete runs in the job worker. So the
+setting counts as on only while that worker is on. :attr:`WorkLogSetting.works`
+is the one decision, for the door, the read and the admin route.
+
 **Who writes.** The seat and the member come from the signed connection
 (``box_health._box_caller``), and the organization is the bound tenant (R5). An
 order must match the seat and the member, and a Foreman must have taken it
@@ -28,7 +32,8 @@ order must match the seat and the member, and a Foreman must have taken it
 Foreman makes a new one at each start, and the log of an adopted job goes on.
 Any other order goes to ``gone``, and one answer hides if it exists.
 
-**The mask.** :func:`_clean` masks each text again before it is stored. The body
+**The mask.** :func:`_clean` masks each text again before the transaction opens,
+so no lock waits for it. The body
 never comes back: ``NoEchoRoute`` drops it from a 422, each message of a
 validator is a fixed text, and a failed statement logs its class only, because
 the message of the driver holds the parameters.
@@ -40,18 +45,20 @@ the order does not wait for. It never writes ``pm_agent_runs``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
-import unicodedata
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, get_args
 
 from acb_auth import UserContext, agent_oauth, get_current_user, require_feature_router
 from acb_common import get_logger
 from acb_common.tool_refusals import scrub_text
+from acb_skills.reply_card import is_invisible_char
 from fastapi import APIRouter, Depends, HTTPException, Query
 from gateway.db import tenant_session as _tenant_session
+from gateway.jobs import worker
 from gateway.no_echo import NoEchoRoute
 from gateway.routes.box_health import _box_caller, is_person, require_box_health
 from gateway.routes.projects.agent_run_starts import _MINE_SQL
@@ -81,6 +88,10 @@ DAYS_CHOICES: tuple[int, ...] = (1, 3, 7, 14, 30)
 DAYS_DEFAULT = 30
 #: The most rows of one order. The newest ones stay.
 ROWS_PER_START = 60
+#: What an admin reads while the daily delete cannot run.
+NO_DELETE = ("The work log cannot be on now. Old lines are deleted by a daily job, and that "
+             "job is off on this server. Ask the person who runs the server to turn on the "
+             "background jobs. Then turn the work log on.")
 #: The rows of one read.
 READ_ROWS = 20
 #: The words of a step (§23.5 B). The machine sends the word, and never a text.
@@ -107,15 +118,23 @@ async def require_forge_log(user: UserContext = Depends(get_current_user)) -> No
 
 @dataclass(frozen=True)
 class WorkLogSetting:
-    """The setting of one org. The default is off, with 30 days."""
+    """The setting of one org. The default is off, with 30 days. ``on`` is the
+    choice of the admin, and :attr:`works` says if the log is on."""
 
     on: bool = False
     days: int = DAYS_DEFAULT
     updated_by: str | None = None
     updated_at: str | None = None
 
+    @property
+    def works(self) -> bool:
+        """⚠️ THE one decision that the log is on: the choice of the admin, and
+        a delete that can run. Without the worker, a text would stay for ever."""
+        return self.on and worker.worker_enabled()
+
     def as_dict(self) -> dict[str, Any]:
-        return {"on": self.on, "days": self.days,
+        return {"on": self.on, "works": self.works,
+                "why": None if worker.worker_enabled() else NO_DELETE, "days": self.days,
                 "updated_by": self.updated_by, "updated_at": self.updated_at}
 
 
@@ -123,6 +142,10 @@ _SETTING_SQL = (
     "SELECT value, updated_by, updated_at FROM org_settings "
     f"WHERE organization_id = {_BOUND_ORG} AND key = :key"
 )
+#: The read of the door. The share lock stays until the commit of the batches, so
+#: an admin gets the answer of Off only after the last text is stored. Two
+#: machines do not wait for each other.
+_SETTING_SHARE_SQL = f"{_SETTING_SQL} FOR SHARE"
 #: A write first makes sure that the row exists, so ``FOR UPDATE`` has a row to
 #: lock, and two first writes wait on one row.
 _SETTING_ENSURE_SQL = (
@@ -165,9 +188,11 @@ def _setting(row: Any) -> WorkLogSetting:
         updated_by=row.updated_by or None, updated_at=at.isoformat() if at else None)
 
 
-async def read_setting(db: Any) -> WorkLogSetting:
-    """The setting of the bound org."""
-    return _setting((await db.execute(text(_SETTING_SQL), {"key": SETTING_KEY})).first())
+async def read_setting(db: Any, *, hold: bool = False) -> WorkLogSetting:
+    """The setting of the bound org. With *hold* nobody changes it before the
+    end of the transaction."""
+    sql = _SETTING_SHARE_SQL if hold else _SETTING_SQL
+    return _setting((await db.execute(text(sql), {"key": SETTING_KEY})).first())
 
 
 async def save_setting(
@@ -275,21 +300,23 @@ _OWN_ORDERS_SQL = (
     "   AND s.taken_by_instance IS NOT NULL"
 )
 
-#: One batch. A batch that comes again changes nothing.
+#: The batches of one call. A batch that comes again changes nothing.
 _INSERT_SQL = (
     "INSERT INTO pm_agent_run_log (start_id, seq, lines)"
-    " VALUES (CAST(:sid AS uuid), :seq, CAST(:lines AS jsonb))"
+    " SELECT b.start_id, b.seq, b.lines"
+    "   FROM jsonb_to_recordset(CAST(:rows AS jsonb))"
+    "     AS b(start_id uuid, seq integer, lines jsonb)"
     " ON CONFLICT (organization_id, start_id, seq) DO NOTHING"
 )
 
-#: Only the newest rows of an order stay.
+#: Only the newest rows of each order of the call stay.
 _TRIM_SQL = (
-    "DELETE FROM pm_agent_run_log l"
-    f" WHERE l.organization_id = {_BOUND_ORG} AND l.start_id = CAST(:sid AS uuid)"
-    "   AND l.seq <= (SELECT o.seq FROM pm_agent_run_log o"
-    f"                 WHERE o.organization_id = {_BOUND_ORG}"
-    "                   AND o.start_id = CAST(:sid AS uuid)"
-    f"                 ORDER BY o.seq DESC OFFSET {ROWS_PER_START} LIMIT 1)"
+    "DELETE FROM pm_agent_run_log l USING ("
+    "  SELECT o.id, row_number() OVER (PARTITION BY o.start_id ORDER BY o.seq DESC) AS place"
+    "    FROM pm_agent_run_log o"
+    f"   WHERE o.organization_id = {_BOUND_ORG}"
+    "     AND o.start_id = ANY(CAST(:ids AS uuid[]))) n"
+    f" WHERE l.id = n.id AND n.place > {ROWS_PER_START}"
 )
 
 #: The rows of one run that are not older than the days of the org. The orders
@@ -315,13 +342,15 @@ _PRUNE_SQL = (
 def _clean(said: str) -> str:
     """The text of the agent, masked again (§23.5 C).
 
-    A hidden character inside a key would keep the key out of the shapes. So
-    the control and format characters go first, and white space stays. Postgres
-    also refuses a NUL in JSON. ``scrub_text`` gets no member, so each address
-    goes, and its cut is last."""
-    seen = "".join(c for c in said
-                   if c.isspace() or unicodedata.category(c) not in ("Cc", "Cf"))
-    return scrub_text(seen, limit=agent_oauth.FOREMAN_LOG_SAID_MAX)
+    A character that nobody sees, inside a key, would keep the key out of the
+    shapes. So ``reply_card.is_invisible_char`` takes each control character and
+    each default-ignorable mark first. Only a tab, CR and LF stay, and a line or
+    paragraph separator reads as LF. Postgres also refuses a NUL in JSON.
+    ``scrub_text`` gets no member, so each address goes, and its cut is last.
+    The samples: ``tests/fixtures/work_log_mask_cases.json``."""
+    seen = "".join("\n" if c in "\u2028\u2029" else c for c in said
+                   if c == "\r" or not is_invisible_char(c))
+    return scrub_text(seen, limit=agent_oauth.FOREMAN_LOG_SAID_MAX, strict=True)
 
 
 def _held(at: str, first: datetime, last: datetime) -> str:
@@ -329,36 +358,65 @@ def _held(at: str, first: datetime, last: datetime) -> str:
     return min(max(datetime.fromisoformat(at), first), last).astimezone(UTC).isoformat()
 
 
-def _stored_lines(batch: BatchIn, first: datetime, last: datetime) -> list[dict[str, Any]]:
-    """The lines as the table holds them. A text with nothing left goes."""
+def _masked(batch: BatchIn) -> list[dict[str, Any]]:
+    """The lines as the table holds them, but for the time. A text with nothing
+    left goes."""
     out: list[dict[str, Any]] = []
     for line in batch.lines:
-        at = _held(line.at, first, last)
         if isinstance(line, StepIn):
-            out.append({"at": at, "k": line.k, "n": line.n, "failed": line.failed})
+            out.append({"at": line.at, "k": line.k, "n": line.n, "failed": line.failed})
         elif said := _clean(line.said):
-            out.append({"at": at, "said": said})
+            out.append({"at": line.at, "said": said})
     return out
 
 
+@dataclass(frozen=True)
+class MaskedBatch:
+    """A batch that holds no text of the machine that is not masked."""
+
+    start_id: str
+    seq: int
+    newest: str
+    lines: list[dict[str, Any]]
+
+
+def mask_batches(batches: list[BatchIn]) -> list[MaskedBatch]:
+    """Mask the batches of one call. It needs no database."""
+    return [MaskedBatch(b.start_id.lower(), b.seq, max(
+        (line.at for line in b.lines), key=datetime.fromisoformat), _masked(b)) for b in batches]
+
+
 async def store_batches(
-    db: Any, batches: list[BatchIn], *, seat: str, me: str,
+    db: Any, batches: list[MaskedBatch], *, seat: str, me: str, days: int,
 ) -> list[str]:
-    """Store the batches of the orders of this machine. The other order ids,
-    each one time. *seat* and *me* are the signed connection and its member."""
-    named = list(dict.fromkeys(b.start_id.lower() for b in batches))
+    """Store the batches of the orders of this machine. The ids of the orders
+    with no batch that Metorite takes, each one time. *seat* and *me* are the
+    signed connection and its member.
+
+    A batch is too old when its newest line is older than *days*. The delete
+    counts from the time of the insert, so such a text would live past its
+    time. The place of the line is held between the order and now first."""
+    named = list(dict.fromkeys(b.start_id for b in batches))
+    if not named:
+        return []
     rows = (await db.execute(text(_OWN_ORDERS_SQL), {
         "ids": named, "seat": seat, "me": me})).fetchall()
     own = {str(r.id): r for r in rows}
+    good: list[dict[str, Any]] = []
     for batch in batches:
-        order = own.get(batch.start_id.lower())
-        if order is not None:
-            await db.execute(text(_INSERT_SQL), {
-                "sid": str(order.id), "seq": batch.seq,
-                "lines": json.dumps(_stored_lines(batch, order.made_at, order.read_at))})
-    for sid in own:
-        await db.execute(text(_TRIM_SQL), {"sid": sid})
-    return [sid for sid in named if sid not in own]
+        order = own.get(batch.start_id)
+        if order is None:
+            continue
+        first, now = order.made_at, order.read_at
+        if datetime.fromisoformat(_held(batch.newest, first, now)) < now - timedelta(days=days):
+            continue
+        good.append({"start_id": batch.start_id, "seq": batch.seq, "lines": [
+            {**line, "at": _held(line["at"], first, now)} for line in batch.lines]})
+    kept = list(dict.fromkeys(row["start_id"] for row in good))
+    if good:
+        await db.execute(text(_INSERT_SQL), {"rows": json.dumps(good)})
+        await db.execute(text(_TRIM_SQL), {"ids": kept})
+    return [sid for sid in named if sid not in kept]
 
 
 async def prune(db: Any) -> int:
@@ -394,11 +452,14 @@ async def foreman_log(
     ``box_only`` for any other caller. A 422 and a 503 repeat no body."""
     seat, member = _box_caller(user)
     failed: str | None = None
+    # Before the lock on the setting, and off the event loop.
+    batches = await asyncio.to_thread(mask_batches, payload.batches)
     try:
         async with _tenant_session() as db:
-            if not (await read_setting(db)).on:
+            setting = await read_setting(db, hold=True)
+            if not setting.works:
                 return {"on": False, "wait_s": agent_oauth.FOREMAN_LOG_OFF_WAIT_S, "gone": []}
-            gone = await store_batches(db, payload.batches, seat=seat, me=member)
+            gone = await store_batches(db, batches, seat=seat, me=member, days=setting.days)
     except SQLAlchemyError as exc:  # its message holds the parameters
         failed = type(exc).__name__
     if failed is not None:
@@ -446,7 +507,7 @@ async def read_agent_run_log(
     ⚠️ :func:`_load_visible_run` runs first, on each call. So the rule is "who
     can open the task now", and a run of another org is the same 404. A row is
     ``{start_id, seq, created_at, lines}``. *after* takes ``next`` of the last
-    answer. While the switch of the org is off, ``on`` is false and no row
+    answer. While the log is off (:attr:`WorkLogSetting.works`), ``on`` is false and no row
     comes.
 
     ⚠️ **``after`` can miss a late batch.** The order of the rows is the order of
@@ -459,7 +520,7 @@ async def read_agent_run_log(
     async with _tenant_session() as db:
         await _load_visible_run(db, user, run_id)
         setting = await read_setting(db)
-        if not setting.on:
+        if not setting.works:
             return {"on": False, "rows": [], "next": None, "more": False}
         found = (await db.execute(text(_READ_SQL), {
             "rid": run_id, "days": setting.days, "sid": start_id, "seq": seq})).fetchall()
@@ -471,6 +532,6 @@ async def read_agent_run_log(
 
 __all__ = [
     "DAYS_CHOICES", "SETTING_KEY", "STEP_KINDS", "ForemanLogIn", "WorkLogSetting", "days_ok",
-    "prune", "read_router", "read_setting", "require_forge_log", "router", "save_setting",
+    "mask_batches", "prune", "read_router", "read_setting", "require_forge_log", "router", "save_setting",
     "store_batches",
 ]

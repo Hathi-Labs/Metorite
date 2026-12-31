@@ -7,8 +7,8 @@ Spec: ``project-docs/specs/metorite_forge.md`` §23.5 B to F. The R8 half is
 ``agent_edge/foreman_log_door.py``.
 
 * W1. ``L`` drops ``extra="forbid"``. ``test_a_bad_body_is_refused``.
-* W2. ``L`` :func:`_clean` keeps the format characters.
-  ``test_a_hidden_character_does_not_hide_a_key``.
+* W2. ``L`` :func:`_clean` keeps the invisible characters, or drops ``strict``.
+  ``test_each_shared_case_of_the_mask``.
 * W3. ``L`` :func:`_utc` lets the message of ``fromisoformat`` go up.
   ``test_no_refusal_repeats_the_body``.
 * W4. ``MCP_ROUTES`` gains the read. ``test_no_agent_door_reads_the_log``.
@@ -34,7 +34,7 @@ pytest.importorskip("sqlalchemy")
 pytest.importorskip("gateway.routes.projects", reason="gateway not installed")
 
 from acb_auth import agent_oauth
-from acb_common import get_settings
+from acb_common import get_settings, secret_shapes, tool_refusals
 from agent_edge import foreman_log_door
 from agent_edge.app import create_app
 from fastapi import FastAPI
@@ -166,11 +166,41 @@ def test_a_full_call_asks_for_the_next_one_soon() -> None:
 # ── The mask of the server ──────────────────────────────────────────────────
 
 
-def test_a_hidden_character_does_not_hide_a_key() -> None:
-    key = "gh" + "p_" + "A1b2" * 9
-    for hidden in ("\u200b", "\u2060", "\x00", "\x07", "\u00ad"):
-        out = foreman_log._clean(f"The key is {key[:12]}{hidden}{key[12:]} now.")
-        assert "A1b2" not in out and hidden not in out, repr(hidden)
+CASES = json.loads((_REPO / "tests/fixtures/work_log_mask_cases.json").read_text("ascii"))
+
+
+@pytest.mark.parametrize("case", CASES["masked"], ids=lambda c: c["id"])
+def test_each_shared_case_of_the_mask(case: dict[str, Any]) -> None:
+    out = foreman_log._clean("".join(case["parts"]))
+    assert not [s for s in case["leak"] if s in out] and case["leak"], out
+    assert out == case["out"]
+    assert foreman_log._clean(out) == out, "a second mask changes nothing"
+
+
+@pytest.mark.parametrize("case", CASES["kept"], ids=lambda c: c["text"][:20])
+def test_ordinary_text_stays(case: dict[str, Any]) -> None:
+    assert foreman_log._clean(case["text"]) == case["out"] == " ".join(case["text"].split())
+
+
+def test_the_mask_of_a_hostile_text_is_quick() -> None:
+    from tests.unit._linear_time import assert_linear
+    for piece in ("s\n", "sk-\n", "token=", 'token:"', "1&token=x", "a-", "password: a\n"):
+        assert_linear(lambda n, p=piece: (
+            lambda t=(p * n)[:n]: tool_refusals.scrub_text(t, strict=True)), 20_000)
+
+
+def test_the_other_users_of_the_scrub_keep_their_rule() -> None:
+    """Only the log asks for the strict rule. The views that refuse a save, a
+    clone or a run do not hold the new vendor forms."""
+    text = "client_" + "secret=Zq7Xw9Kd2Lm4"
+    assert tool_refusals.scrub_text(text) == text
+    assert foreman_log._clean(text) == "client_secret=<secret removed>"
+    new = "gl" + "pat-" + "Zq7Xw9Kd2Lm4Pv8RtB5n"
+    assert tool_refusals.scrub_text(new) == "<secret removed>"
+    assert not secret_shapes.looks_like_secret(new) and not secret_shapes.holds_code_key_shape(new)
+
+
+def test_the_text_is_plain() -> None:
     assert foreman_log._clean("one\ntwo\tthree") == "one two three"
     assert foreman_log._clean("ask vj@example.com") == "ask <address removed>"
     assert len(foreman_log._clean("word " * 300)) <= 1000
@@ -263,6 +293,19 @@ def test_the_prune_is_one_hook_of_the_job_worker() -> None:
     from gateway.jobs import worker
     agent_log_prune.register_prune()
     assert worker.prune_hooks.count(agent_log_prune.prune_hook) == 1
+
+
+def test_the_log_is_on_only_while_the_delete_can_run(monkeypatch) -> None:
+    """The one decision. An admin who turned it on reads why it does not work."""
+    setting = foreman_log.WorkLogSetting(on=True)
+    for on in (False, True):
+        monkeypatch.setattr(get_settings(), "job_queue", on)
+        assert setting.works is on and not foreman_log.WorkLogSetting().works
+        said = setting.as_dict()
+        assert said["on"] and said["works"] is on
+        assert said["why"] == (None if on else foreman_log.NO_DELETE)
+    source = Path(foreman_log.__file__).read_text(encoding="utf-8")
+    assert "setting.on" not in source.replace("setting.on,", "")
 
 
 def test_a_stored_value_of_another_shape_is_off() -> None:

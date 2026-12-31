@@ -3,12 +3,15 @@
 
 Spec: ``project-docs/specs/metorite_forge.md`` §23.5 F and rules 5 and 6.
 
-* ``GET /admin/agent-work-log`` returns ``{"on": bool, "days": int,
-  "updated_by": ..., "updated_at": ...}``. With no stored value the log is off,
-  with 30 days.
+* ``GET /admin/agent-work-log`` returns ``{"on": bool, "works": bool, "why":
+  str | null, "days": int, "updated_by": ..., "updated_at": ...}``. ``on`` is the
+  choice of the admin. ``works`` is false while the daily delete cannot run, and
+  ``why`` then says it in plain words. With no stored value the log is off, with
+  30 days.
 * ``PUT /admin/agent-work-log`` takes the whole value, ``{"on": bool, "days":
   1 | 3 | 7 | 14 | 30}``. Off stops new lines and hides the log. The rows still
-  end after their days.
+  end after their days. On is a 409 with the text of ``why`` while the daily
+  delete cannot run.
 
 Each route answers 404 first while ``FORGE_LOG_ORGS`` does not hold the org of
 the session. Then each needs ``admin:access:manage``, on top of the package
@@ -38,7 +41,9 @@ from gateway.routes.admin._common import (
 from gateway.routes.admin.team_channel_policy import require_policy_admin
 from gateway.routes.box_health import is_person
 from gateway.routes.foreman_log import (
+    NO_DELETE,
     SETTING_KEY,
+    WorkLogSetting,
     days_ok,
     read_setting,
     require_forge_log,
@@ -93,6 +98,8 @@ async def put_agent_work_log(
     if not is_person(admin):
         raise HTTPException(status_code=403, detail="Only a person changes this setting.")
     body = await _body(request)
+    if body.on and not WorkLogSetting(on=True).works:
+        raise HTTPException(status_code=409, detail=NO_DELETE)
     async with _tenant_session() as db:
         await get_org_id(db, admin)
         old, new = await save_setting(db, on=body.on, days=body.days, by=admin.email or "")

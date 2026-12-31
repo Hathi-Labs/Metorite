@@ -21,7 +21,7 @@ pass.
   ``test_with_a_switch_off_nothing_is_stored``.
 * M3. ``L`` ``_INSERT_SQL`` drops ``ON CONFLICT``.
   ``test_the_same_batch_twice_is_one_row``.
-* M4. ``L`` :func:`_stored_lines` stores ``line.said``.
+* M4. ``L`` :func:`_masked` keeps ``line.said``.
   ``test_each_form_of_a_key_arrives_masked``.
 * M5. ``L`` :func:`read_agent_run_log` drops ``_load_visible_run``.
   ``TestTheRead``.
@@ -29,6 +29,12 @@ pass.
 * M7. ``L`` ``_TRIM_SQL`` keeps the oldest rows. ``test_the_newest_rows_stay``.
 * M8. ``L`` :func:`foreman_log` lets the error of the driver go up.
   ``test_a_failed_write_repeats_no_text``.
+* M9. ``L`` ``works`` drops ``worker_enabled``.
+  ``test_with_no_delete_nothing_is_stored_and_an_admin_reads_why``.
+* M10. ``L`` ``_SETTING_SHARE_SQL`` drops ``FOR SHARE``.
+  ``test_no_text_is_stored_after_the_answer_of_off``.
+* M11. ``L`` :func:`store_batches` drops the check of the days.
+  ``test_a_batch_older_than_the_days_is_gone``.
 """
 
 from __future__ import annotations
@@ -36,7 +42,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -53,8 +59,8 @@ from acb_common.db import tenant_session
 from agent_edge import app as edge_app_module
 from gateway import agent_log_prune
 from gateway.routes import foreman_log
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
@@ -164,6 +170,7 @@ async def lg(fw, monkeypatch):  # noqa: F811 (a fixture)
     """The Forge with the flag and the switch of both organizations on, and
     with no log."""
     monkeypatch.setattr(get_settings(), "forge_log_orgs", "*", raising=False)
+    monkeypatch.setattr(get_settings(), "job_queue", True)
     _sql(fw, "DELETE FROM pm_agent_run_log")
     for org in (fw.org_a, fw.org_b):
         switch(fw, org=org)
@@ -181,8 +188,8 @@ async def taken(ws: Any, *, hidden: bool = False) -> dict[str, Any]:
     return made
 
 
-def said(words: str = "I read the task.") -> dict[str, Any]:
-    return {"at": "2026-12-31T05:00:00Z", "said": words}
+def said(words: str = "I read the task.", at: str = "2026-12-31T05:00:00Z") -> dict[str, Any]:
+    return {"at": at, "said": words}
 
 
 def step(k: str = "change", n: int = 3, failed: int = 0) -> dict[str, Any]:
@@ -340,6 +347,89 @@ class TestTheDoor:
         assert (await read(lg, made)).status_code == 404
         assert (await person(lg, "GET", SETTING, email=ADMIN)).status_code == 404
         assert [r.seq for r in rows(lg)] == [0]
+
+    async def test_with_no_delete_nothing_is_stored_and_an_admin_reads_why(
+        self, lg, monkeypatch,
+    ) -> None:
+        """The worker holds the daily delete. While it is off, the log is off."""
+        made = await taken(lg)
+        await stored(lg, batch(made))
+        monkeypatch.setattr(get_settings(), "job_queue", False)
+        assert await stored(lg, batch(made, 1)) == {"on": False, "wait_s": 900, "gone": []}
+        assert await shown(lg, made) == {"on": False, "rows": [], "next": None, "more": False}
+        assert [r.seq for r in rows(lg)] == [0]
+        out = (await person(lg, "GET", SETTING, email=ADMIN)).json()
+        assert (out["on"], out["works"]) == (True, False) and "daily job" in out["why"]
+        r = await person(lg, "PUT", SETTING, {"on": True, "days": 7}, email=ADMIN)
+        assert r.status_code == 409 and r.json()["detail"] == out["why"]
+        r = await person(lg, "PUT", SETTING, {"on": False, "days": 7}, email=ADMIN)
+        assert r.status_code == 200 and not r.json()["on"], "Off always works"
+
+    async def test_no_text_is_stored_after_the_answer_of_off(self, lg, monkeypatch) -> None:
+        """Two sessions. The door has read On. An admin turns the log off, and
+        the answer comes only after the door commits."""
+        made = await taken(lg)
+        real, seen = foreman_log.store_batches, []
+
+        async def slow(db: Any, batches: Any, **kw: Any) -> list[str]:
+            put = asyncio.create_task(
+                person(lg, "PUT", SETTING, {"on": False, "days": 30}, email=ADMIN))
+            done, _ = await asyncio.wait({put}, timeout=2)
+            seen.append((put, bool(done)))
+            return await real(db, batches, **kw)
+        monkeypatch.setattr(foreman_log, "store_batches", slow)
+        await stored(lg, batch(made))
+        (put, early), = seen
+        assert not early, "the admin got the answer of Off before the text was stored"
+        assert (await asyncio.wait_for(put, 20)).status_code == 200 and len(rows(lg)) == 1
+        # The other order: the admin holds the row, and the door waits for the end.
+        switch(lg)
+        with lg.admin.begin() as c:
+            c.execute(text("UPDATE org_settings SET value = CAST(:v AS jsonb)"
+                           " WHERE key = 'agent_work_log' AND organization_id = CAST(:o AS uuid)"),
+                      {"v": json.dumps({"on": False, "days": 30}), "o": lg.org_a})
+            call = asyncio.create_task(stored(lg, batch(made, 1)))
+            done, _ = await asyncio.wait({call}, timeout=2)
+            assert not done
+        assert not (await asyncio.wait_for(call, 20))["on"] and len(rows(lg)) == 1
+
+    async def test_a_batch_older_than_the_days_is_gone(self, lg) -> None:
+        """The newest line counts. An order with one good batch goes on."""
+        def day(days: int) -> str:
+            return (datetime.now(UTC) - timedelta(days=days)).isoformat()
+        made = await taken(lg)
+        _sql(lg, "UPDATE pm_agent_run_starts SET made_at = now() - interval '9 days'"
+                 " WHERE id = CAST(:s AS uuid)", s=made["id"])
+        switch(lg, days=7)
+        old = said(at=day(8))
+        assert (await stored(lg, batch(made, 0, old)))["gone"] == [made["id"]]
+        # A clock that is years behind gives no way past the days.
+        assert (await stored(lg, batch(made, 0, said(at="2001-01-01T00:00:00Z"))))["gone"]
+        assert rows(lg) == []
+        out = await stored(lg, batch(made, 1, old), batch(made, 2, old, said(at=day(6))))
+        assert out["gone"] == [] and [r.seq for r in rows(lg)] == [2]
+
+    async def test_one_insert_and_one_trim_for_a_call(self, lg, monkeypatch) -> None:
+        """The mask runs before the transaction opens."""
+        made, other = await taken(lg), await taken(lg)
+        calls: list[str] = []
+        mask, session = foreman_log.mask_batches, foreman_log._tenant_session
+        monkeypatch.setattr(foreman_log, "mask_batches",
+                            lambda b: calls.append("mask") or mask(b))
+        monkeypatch.setattr(foreman_log, "_tenant_session",
+                            lambda *a, **k: calls.append("open") or session(*a, **k))
+        sent: list[str] = []
+
+        def watch(conn: Any, cursor: Any, statement: str, *rest: Any) -> None:
+            if "pm_agent_run_log" in statement:
+                sent.append(statement.split()[0])
+        event.listen(Engine, "before_cursor_execute", watch)
+        try:
+            await stored(lg, *[batch(m, i) for m in (made, other) for i in range(5)])
+        finally:
+            event.remove(Engine, "before_cursor_execute", watch)
+        assert calls == ["mask", "open"] and sent == ["INSERT", "DELETE"]
+        assert len(rows(lg)) == 10
 
     async def test_no_batch_asks_for_the_switch_only(self, lg) -> None:
         assert await stored(lg) == {"on": True, "wait_s": 60, "gone": []} and rows(lg) == []
@@ -601,7 +691,8 @@ class TestTheSetting:
         monkeypatch.setenv("ACB_GRAPH_TENANT_BIND", "1")
         _sql(lg, "DELETE FROM org_settings WHERE key = 'agent_work_log'")
         r = await person(lg, "GET", SETTING, email=ADMIN)
-        assert r.json() == {"on": False, "days": 30, "updated_by": None, "updated_at": None}
+        assert r.json() == {"on": False, "works": False, "why": None, "days": 30,
+                            "updated_by": None, "updated_at": None}
         audit = ("SELECT count(*) AS n FROM audit_event WHERE action = 'org.agent_work_log_set'"
                  " AND organization_id = CAST(:o AS uuid)")
         before = one(lg, audit, o=lg.org_a).n

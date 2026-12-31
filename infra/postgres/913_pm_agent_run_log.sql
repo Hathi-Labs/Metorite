@@ -37,7 +37,7 @@
 -- the file attaches `pm_same_org_ref` of 491 to `start_id`, as 705 does. A key
 -- that names an order of another organization gets 23503 for each role.
 -- The number is taken at build time (R1). On 2026-12-31 main held 900, and
--- open branches held 901 to 910. Check it again at merge. The tests find this
+-- open pull requests held 904 to 912. Check it again at merge. The tests find this
 -- file by CONTENT, never by number.
 --
 -- Fences: tests/unit/test_forge_log_r8.py (R8), tests/unit/test_foreman_log_wire.py,
