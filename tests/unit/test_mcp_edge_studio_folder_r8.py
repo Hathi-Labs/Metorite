@@ -356,7 +356,7 @@ def test_r8_a_stored_file_that_a_newer_rule_refuses_does_not_block_a_manifest_sa
     file map, as in ``store.save_draft_tree``. A draft whose stored files a
     newer rule refuses still saves ``app.json``, and a check of the same
     change is ``ok``. A save that changes a file still runs the rule.
-    Mutation: drop *stored* from the ``_join_checked`` call of ``PUT /tree``
+    Mutation: drop *stored* from the ``studio_child.join`` call of ``PUT /tree``
     and this test fails."""
     ana = _user("ana", world.a)
     old = {"AGENTS.md": "# Rules\n", "notes/a.md": "kept\n"}
@@ -390,7 +390,7 @@ def test_r8_a_stored_file_that_a_newer_rule_refuses_does_not_block_a_manifest_sa
 
 
 def test_r8_a_folder_over_the_limit_says_why_and_writes_nothing(world) -> None:  # noqa: F811
-    """Mutation: let ``FilesLimitExceeded`` escape ``_join_checked`` -> the check is a 422."""
+    """Mutation: let ``FilesLimitExceeded`` escape ``studio_checks.join_checked`` -> the check is a 422."""
     ana = _user("ana", world.a)
     big = {"pages/map/index.tsx": SCREEN, "pages/map/data.ts": "\n" * (store.MAX_FILES_BYTES // 2)}
     bom = {"pages/map/index.tsx": SCREEN, "pages/map/csv.ts": "const a = 1\n// \ufeff\n"}

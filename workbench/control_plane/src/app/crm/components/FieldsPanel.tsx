@@ -1104,6 +1104,8 @@ function LayoutFieldRow({
           </span>
         ) : editing ? (
           <div
+            // An open edit: a late answer of the quotes opens nothing over it (`lib/quotePlace.ts`).
+            data-crm-editing=""
             className="flex items-start gap-1"
             onKeyDown={(e) => {
               const act = editKey(e.key, (e.target as HTMLElement).tagName);

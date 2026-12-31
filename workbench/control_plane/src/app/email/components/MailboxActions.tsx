@@ -6,6 +6,7 @@ import { useState } from "react";
 import { Email } from "../lib/types";
 import { useEmailStore, scopeBusy } from "../lib/emailStore";
 import { resyncAccount } from "../lib/api";
+import { HardResyncDialog } from "./HardResyncDialog";
 
 /**
  * MailboxActions — the sync / mark-as-spam / mailbox-settings cluster.
@@ -27,10 +28,24 @@ export function MailboxActions({ selectedEmail }: { selectedEmail: Email | null 
   const syncing = scopeBusy(store);
 
   // ── Mailbox settings menu (gear) ──
-  // "Hard resync" is out of this menu until its repair, EM-T6h (task 6919).
   const [showSettings, setShowSettings] = useState(false);
   const [resyncing, setResyncing] = useState(false);
   const [resyncMsg, setResyncMsg] = useState<string | null>(null);
+  // The mailbox that the Hard resync dialog asks about (EM-T6h).
+  const [hardFor, setHardFor] = useState<string | null>(null);
+  const readAgain = () => {
+    // The open mail has a new id when it comes back.
+    store.selectEmail(null);
+    store.clearEmailSelection();
+    void store.refreshAccounts();
+    void store.fetchFolders(selectedAccountId ?? undefined);
+    void store.fetchEmails();
+  };
+  const hardStarted = () => {
+    setHardFor(null);
+    setResyncMsg("Hard resync started. Your mail comes in again, newest first.");
+    readAgain();
+  };
   const doResync = async () => {
     if (!selectedAccountId || resyncing) return;
     setResyncing(true);
@@ -108,6 +123,22 @@ export function MailboxActions({ selectedEmail }: { selectedEmail: Email | null 
                   </span>
                 </span>
               </button>
+              <button
+                onClick={() => {
+                  setResyncMsg(null);
+                  setHardFor(selectedAccountId);
+                }}
+                disabled={!selectedAccountId || resyncing}
+                className="w-full flex items-start gap-2 px-3 py-2 text-left hover:bg-secondary transition-colors disabled:opacity-50"
+              >
+                <Icon name="Eraser" size={13} className="mt-0.5 flex-shrink-0 text-muted-foreground" />
+                <span>
+                  <span className="block text-xs text-foreground">Hard resync</span>
+                  <span className="block text-[10px] text-muted-foreground">
+                    Delete the stored mail and read it again
+                  </span>
+                </span>
+              </button>
               </>)}
               <button
                 onClick={() => {
@@ -123,7 +154,7 @@ export function MailboxActions({ selectedEmail }: { selectedEmail: Email | null 
                 </span>
               </button>
               {resyncMsg && (
-                <div className="px-3 py-1.5 text-[10px] text-muted-foreground border-t border-border">
+                <div role="status" className="px-3 py-1.5 text-[10px] text-muted-foreground border-t border-border">
                   {resyncMsg}
                 </div>
               )}
@@ -131,6 +162,7 @@ export function MailboxActions({ selectedEmail }: { selectedEmail: Email | null 
           </>
         )}
       </div>
+      <HardResyncDialog accountId={hardFor} onStarted={hardStarted} onUnclear={readAgain} onClose={() => setHardFor(null)} />
     </div>
   );
 }

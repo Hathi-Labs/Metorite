@@ -51,8 +51,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from bisect import bisect_left
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
+from itertools import islice
 from json.decoder import scanstring
 from typing import Any
 
@@ -363,11 +365,36 @@ class _Joined:
     skill_from: str | None = None
 
 
+#: STU-ISO-1. The most problems that one join places. A route shows fewer.
+MAX_PLACED = 500
+
+
+class _Texts(dict):  # type: ignore[type-arg]
+    """The folder of one join, with the place of each JSON value of a file. The scan of a
+    file runs once, at its first problem. So the work does not grow with the number of
+    problems times the size of the file (STU-ISO-1)."""
+
+    def __init__(self, folder: Mapping[str, Any]) -> None:
+        super().__init__(folder)
+        self._read: dict[str, tuple[_Node | None, list[int]]] = {}
+
+    def line(self, file: str, inner: list[str | int]) -> int:
+        text = self.get(file)
+        if not isinstance(text, str):
+            return 1
+        if inner and inner[0] in (_SKILL_FRONT, _SKILL_BODY) and text.startswith(_FRONT):
+            return _skill_line(text, str(inner[0]))
+        if file not in self._read:
+            self._read[file] = _places(text), [m.start() for m in re.finditer("\n", text)]
+        node, ends = self._read[file]
+        return 1 if node is None else bisect_left(ends, _deepest(node, inner)) + 1
+
+
 def _problem(folder: Mapping[str, Any], file: str | None, inner: list[str | int],
              path: str, message: str, *, line: int | None = None) -> dict[str, Any]:
     if line is None and file is not None:
-        text = folder.get(file)
-        line = _line(text, inner) if isinstance(text, str) else 1
+        texts = folder if isinstance(folder, _Texts) else _Texts(folder)
+        line = texts.line(file, inner)
     return {"file": file, "line": line, "path": path, "message": message}
 
 
@@ -732,9 +759,10 @@ def join_folder(folder: Mapping[str, str], *,
     ``packages_store.update_manifest``, and the store checks each one against
     the stored app. A folder path that no round trip keeps raises
     :class:`FolderRefused`."""
+    folder = _Texts(folder)
     joined = _assemble(folder)
     if joined.manifest is None or joined.problems:
-        return joined.manifest, joined.files, joined.problems
+        return joined.manifest, joined.files, joined.problems[:MAX_PLACED]
     manifest = joined.manifest if finish is None else finish(joined.manifest)
     errors = validate_manifest(manifest, held=held_targets(manifest) if held is None else held)
     return manifest, joined.files, _placed(folder, joined, errors, manifest)
@@ -774,6 +802,7 @@ def place_errors(folder: Mapping[str, str], errors: Iterable[Any],
     refusal at ``$.files`` names no file and no line. *manifest* is the
     manifest that the store got, for an item that the join did not read,
     such as a record action that ``finish`` added."""
+    folder = _Texts(folder)
     return _placed(folder, _assemble(folder), errors, manifest)
 
 
@@ -792,7 +821,7 @@ def _steps(path: str) -> list[str | int]:
 def _placed(folder: Mapping[str, Any], joined: _Joined, errors: Iterable[Any],
             manifest: Mapping[str, Any] | None) -> list[dict[str, Any]]:
     out = []
-    for e in errors:
+    for e in islice(errors, MAX_PLACED):
         path, message = str(getattr(e, "path", "$")), str(getattr(e, "message", ""))
         if path == "$.files" or path.startswith(("$.files.", "$.files[")):
             out.append({"file": None, "line": None, "path": path, "message": message})
@@ -850,21 +879,31 @@ def _added_place(folder: Mapping[str, Any], kind: str, index: int,
 # --- the line locator -------------------------------------------------------
 
 
-def _line(text: str, inner: list[str | int]) -> int:
-    """The line of *text* that holds the JSON path *inner*, or of its deepest
-    part that the text holds. A key's line is the line of the key. Line 1
-    when the text does not read as JSON. ``SKILL.md`` takes its own rule."""
-    if inner and inner[0] in (_SKILL_FRONT, _SKILL_BODY) and text.startswith(_FRONT):
-        return _skill_line(text, str(inner[0]))
+@dataclass(slots=True)
+class _Node:
+    """One value of a JSON text: its offset, and the values in it by key or by index. The
+    offset of a member of an object is that of its key."""
+
+    at: int
+    inside: dict[str | int, _Node] | None = None
+
+
+def _deepest(node: _Node, inner: Iterable[str | int]) -> int:
+    """The offset of the JSON path *inner*, or of its deepest part that the text holds."""
+    for step in inner:
+        found = None if node.inside is None else node.inside.get(step)
+        if found is None:
+            break
+        node = found
+    return node.at
+
+
+def _places(text: str) -> _Node | None:
+    """The tree of *text*, or None when it does not read as JSON. The line is then 1."""
     try:
-        starts = _offsets(text)
+        return _scan(text)
     except (ValueError, IndexError, RecursionError):
-        return 1
-    for n in range(len(inner), -1, -1):
-        at = starts.get(tuple(inner[:n]))
-        if at is not None:
-            return text.count("\n", 0, at) + 1
-    return 1
+        return None
 
 
 def _skill_line(text: str, key: str) -> int:
@@ -878,53 +917,51 @@ def _skill_line(text: str, key: str) -> int:
     return 1
 
 
-def _offsets(text: str) -> dict[tuple[str | int, ...], int]:
-    """The offset of each value of the JSON text *text*, by its path. For a
-    member of an object the offset is that of its key. The text has passed
+def _scan(text: str) -> _Node:
+    """The place of each value of the JSON text *text*. The text has passed
     ``json.loads``, so the scan trusts its shape."""
     n = len(text)
-    out: dict[tuple[str | int, ...], int] = {}
 
     def skip(i: int) -> int:
         while i < n and text[i] in _WS:
             i += 1
         return i
 
-    def value(i: int, path: tuple[str | int, ...], at: int | None) -> int:
+    def value(i: int, at: int | None) -> tuple[_Node, int]:
         i = skip(i)
-        out[path] = i if at is None else at
+        node = _Node(i if at is None else at)
         c = text[i]
         if c == "{":
+            node.inside = {}
             i = skip(i + 1)
             if text[i] == "}":
-                return i + 1
+                return node, i + 1
             while True:
-                i = skip(i)
-                key_at = i
-                key, i = scanstring(text, i + 1)
+                key_at = skip(i)
+                key, i = scanstring(text, key_at + 1)
                 i = skip(i) + 1  # the colon
-                i = skip(value(i, (*path, key), key_at))
+                node.inside[key], i = value(i, key_at)
+                i = skip(i)
                 if text[i] == ",":
                     i += 1
                     continue
-                return i + 1
+                return node, i + 1
         if c == "[":
+            node.inside = {}
             i = skip(i + 1)
             if text[i] == "]":
-                return i + 1
-            k = 0
+                return node, i + 1
             while True:
-                i = skip(value(i, (*path, k), None))
-                k += 1
+                node.inside[len(node.inside)], i = value(i, None)
+                i = skip(i)
                 if text[i] == ",":
                     i += 1
                     continue
-                return i + 1
+                return node, i + 1
         if c == '"':
-            return scanstring(text, i + 1)[1]
+            return node, scanstring(text, i + 1)[1]
         while i < n and text[i] not in ",]}" + _WS:
             i += 1
-        return i
+        return node, i
 
-    value(0, (), None)
-    return out
+    return value(0, None)[0]

@@ -126,6 +126,8 @@ class Gateway:
             {"name": "SENT", "provider_folder_id": "SENT", "type": "system"},
             {"name": "Clients", "provider_folder_id": "Label_7", "type": "user"},
         ]
+        self.plan: Any = {"allowed": True, "reason": None, "lines": [
+            "Mailbox: jane@acme.test", "This deletes the stored mail."]}
         self.backfill: Any = {"synced": 250, "next_page_token": "t", "exhausted": False}
         self.fail: dict[tuple[str, str], BaseException] = {}
 
@@ -144,6 +146,8 @@ class Gateway:
             return self.removed
         if method == "GET" and path.endswith("/folders"):
             return self.folders
+        if method == "GET" and path.endswith("/hard-resync"):
+            return self.plan
         if method == "POST" and path.endswith("/backfill"):
             return self.backfill
         if method == "GET" and path.startswith("/email/messages/"):
@@ -223,7 +227,9 @@ def _forget_this_process() -> None:
 REMOVE = ("update_account", {"account_id": BOX, "remove_before": "2025-01-01"})
 LOAD = ("sync_account", {"account_id": BOX, "load_older": True, "folder": "inbox",
                          "pages": 3})
-WRITES = [REMOVE, LOAD]
+#: WS-17 EM-T6h: the Hard resync obeys the stricter rule of the two.
+HARD = ("sync_account", {"account_id": BOX, "purge": True})
+WRITES = [REMOVE, LOAD, HARD]
 
 
 async def _call(tool: str, kwargs: dict[str, Any]) -> str:
@@ -642,12 +648,91 @@ async def test_the_main_chat_shows_one_card_and_writes_once(
 async def test_the_main_chat_refuses_after_a_mark(gw: Gateway, chat) -> None:
     for tool, kwargs in WRITES:
         await _call(tool, kwargs)
-    assert len(gw.writes) == 2, gw.writes
+    assert len(gw.writes) == len(WRITES), gw.writes
     await _mark()
     for tool, kwargs in WRITES:
         out = await _call(tool, kwargs)
         assert out.startswith(_REFUSED), out
-    assert len(gw.writes) == 2
+    assert len(gw.writes) == len(WRITES)
+
+
+# ── 3b. The Hard resync (WS-17 EM-T6h, task 6919) ───────────────────────────
+
+
+async def test_the_hard_resync_names_its_mailbox(gw: Gateway, chat) -> None:
+    out = await _call(*HARD)
+    [card] = gw.cards
+    assert "Work · jane@acme.test" in card["title"]
+    assert "Mailbox: jane@acme.test" in card["detail"]
+    assert out.startswith("Hard resync of Work · jane@acme.test started.")
+    assert [p for _m, p, _b in gw.writes] == [f"/email/accounts/{BOX}/resync?purge=true"]
+
+
+async def test_a_mailbox_name_reaches_the_hard_resync_as_its_id(gw: Gateway, chat) -> None:
+    await agents.sync_account("jane@home.test", purge=True)
+    assert [p for _m, p, _b in gw.writes] == [f"/email/accounts/{BOX2}/resync?purge=true"]
+
+
+@pytest.mark.parametrize("row", [{"shared": True}, {"shared_since": "2026-11-01T00:00:00Z"}])
+async def test_a_shared_mailbox_refuses_the_hard_resync(
+    gw: Gateway, chat, row: dict[str, Any],
+) -> None:
+    gw.accounts[0].update(row)
+    out = await _call(*HARD)
+    assert out.startswith("Nothing changed. Work · jane@acme.test is a shared mailbox")
+    assert "Email app" in out
+    assert gw.cards == [] and [p for _m, p, _b, _q in gw.calls] == ["/email/accounts"]
+
+
+async def test_the_held_hard_resync_points_to_the_menu(gw: Gateway, chat) -> None:
+    chat(held=True)
+    out = await _call(*HARD)
+    assert 'Use "Hard resync" in the mailbox menu of the Email app.' in out
+    assert "cannot run a Hard resync" in out
+
+
+async def test_a_mailbox_that_cannot_have_one_shows_its_reason_and_no_card(
+    gw: Gateway, chat,
+) -> None:
+    gw.plan = {"allowed": False, "reason": "Sync is off.", "lines": ["x"]}
+    out = await _call(*HARD)
+    assert "Work · jane@acme.test" in out and out.endswith("Sync is off.")
+    assert gw.cards == [] and gw.writes == []
+
+
+@pytest.mark.parametrize("fault", [
+    httpx.ReadTimeout("slow"), httpx.ConnectError("gone"), 500, 502, 504])
+async def test_a_late_hard_resync_never_says_that_nothing_ran(
+    gw: Gateway, chat, fault,
+) -> None:
+    """The gateway goes on after a lost answer, so the delete can still land."""
+    gw.fail[("POST", f"/email/accounts/{BOX}/resync?purge=true")] = (
+        agents.GatewayError("x", fault, detail="busy") if isinstance(fault, int) else fault)
+    out = await _call(*HARD)
+    assert "Work · jane@acme.test" in out
+    assert "It can still run. Look at the mailbox before you try again." in out
+    assert "deleted nothing" not in out and "Nothing was deleted" not in out
+
+
+async def test_a_refusal_of_the_hard_resync_keeps_its_reason(gw: Gateway, chat) -> None:
+    gw.fail[("POST", f"/email/accounts/{BOX}/resync?purge=true")] = agents.GatewayError(
+        "x", 409, detail="A sync of this mailbox runs now. This request deleted nothing.")
+    out = await _call(*HARD)
+    assert "Work · jane@acme.test" in out and out.endswith("This request deleted nothing.")
+    assert "can still run" not in out
+
+
+async def test_the_hard_resync_waits_as_long_as_the_proxy(gw, chat, monkeypatch) -> None:
+    waits: list[Any] = []
+
+    async def _slow(method: str, path: str, **kw: Any) -> _Resp:
+        if method == "POST":
+            waits.append(kw.get("timeout"))
+        return _Resp(gw.answer_of(method, path))
+
+    monkeypatch.setattr(agents, "_request", _slow)
+    await _call(*HARD)
+    assert waits == [120.0]
 
 
 # ── 4. The load of older mail (decision 5) ──────────────────────────────────

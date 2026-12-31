@@ -60,7 +60,7 @@ function agent(over: Record<string, unknown> = {}) {
     ceiling_scopes: ["projects:read"],
     created_at: "2026-10-14T09:00:00+00:00",
     last_used_at: null,
-    expires_at: "2027-01-12T10:00:00+00:00",
+    expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
     credential: "oauth",
     last_seen_addr: null,
     addr_changed_at: null,
@@ -97,11 +97,17 @@ async function setup(page: Page, { stubPatch }: { stubPatch: boolean }) {
   return patches;
 }
 
+/** The card of the sign-in. Nobody used it yet, so it is in the closed line "Not active now" (task 7328). */
+async function openCard(page: Page) {
+  await page.goto("/integrations?view=agents");
+  await page.getByTestId("agents-mine").getByRole("button", { name: /^Not active now/ }).click();
+  return page.locator(`[data-agent-id="${ID}"]`);
+}
+
 test.describe("Change access (EA-17c-2)", () => {
   test("a member changes a grant and reads it back", async ({ page }) => {
     const patches = await setup(page, { stubPatch: true });
-    await page.goto("/integrations?view=agents");
-    const card = page.locator(`[data-agent-id="${ID}"]`);
+    const card = await openCard(page);
     await expect(card.getByTestId("chip-projects")).toHaveText("1 project");
 
     await card.getByRole("button", { name: /^Change access/ }).click();
@@ -132,8 +138,7 @@ test.describe("Change access (EA-17c-2)", () => {
 
   test("never sends an empty pin list after a pick", async ({ page }) => {
     const patches = await setup(page, { stubPatch: true });
-    await page.goto("/integrations?view=agents");
-    const card = page.locator(`[data-agent-id="${ID}"]`);
+    const card = await openCard(page);
     await card.getByRole("button", { name: /^Change access/ }).click();
     const panel = card.getByTestId("change-access-panel");
 
@@ -152,8 +157,7 @@ test.describe("Change access (EA-17c-2)", () => {
 
   test("a real save does not get 411 from the BFF", async ({ page }) => {
     const patches = await setup(page, { stubPatch: false });
-    await page.goto("/integrations?view=agents");
-    const card = page.locator(`[data-agent-id="${ID}"]`);
+    const card = await openCard(page);
     await card.getByRole("button", { name: /^Change access/ }).click();
     const panel = card.getByTestId("change-access-panel");
     await panel.getByRole("checkbox", { name: "Alpha", exact: true }).check();

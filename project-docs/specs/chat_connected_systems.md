@@ -340,6 +340,21 @@ path: the read-only pass, the card, and a refusal.
 - **The failure** (task 6024). A `kind=api` call that gave no data adds
   `failure`, a kind of `acb_common.outside_failures`, and `status`, a number.
   Such a call never logs `ok` (`api_connections.md` §2.4a).
+- **The facts of a local connector** (task 7226). A call of a `link` row adds
+  `rows`, the row count, and `more`, true when the answer is a part. A refusal
+  adds `code`, from the closed list `REFUSAL_CODES` of
+  `orchestrator/_connector_facts.py`, such as `range_too_long`. For `bc_totals`,
+  `rows` counts the accounts or the currencies of the answer, not the documents.
+  A total that is not complete gives `rows` 0 and `more` true.
+  `code` is `other` for a sentence that no rule knows.
+  `ok` with no `rows` does not prove an answer. A read that the member stops
+  can log that (task 7411).
+  A call that stops before the gate has no `code`: the program did not answer, or
+  its tool changed (task 7228). The ops log read
+  of Aroh (`deploy/gcp/ops_logs.py`) prints the line. It prints `tool=other` for
+  a name that our connector program does not have. So a tool of another server
+  with the same name, such as `status`, prints its name. It never prints the server
+  name or the organization. Fence: `tests/unit/test_connector_call_facts.py`.
 - **The kind** comes from a closed list: `mcp` for a tool of an MCP server,
   and `api` for a call of `api_read` (API-4, `api_connections.md` §2.4). For
   `kind=api`, `server` is the connection name and `tool` is the op name, each

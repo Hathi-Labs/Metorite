@@ -384,12 +384,12 @@ def libraries_section(imports: dict | None = None, *, maps: bool = False, maps_p
         "- A relative path, such as `./parts`, to a file in the folder of the same screen.",
         "- A library of this table, by its exact name. A subpath, such as `three/examples/jsm/...`, is not on the list.",
         "",
-        "| Library | Version | Shares one copy of |",
-        "|---|---|---|",
+        "| Library | Version | Shares one copy of | Use |",
+        "|---|---|---|---|",
     ]
     for v in data["vendors"]:
         shares = ", ".join(f"`{n}`" for n in v["needs"]) or "-"
-        lines.append(f"| `{v['spec']}` | {v['version']} | {shares} |")
+        lines.append(f"| `{v['spec']}` | {v['version']} | {shares} | {v.get('use', '-')} |")
     lines += ["", "`package.json` pins each library at this version, so `tsc` reads the same types."]
     if maps:
         lines += ["", maps_section(data, place=maps_place)]
