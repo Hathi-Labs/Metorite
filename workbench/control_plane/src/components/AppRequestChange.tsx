@@ -140,13 +140,15 @@ function LineGroup({ line }: { line: ChangeLine }) {
 }
 
 /** The change of a Studio request: the readable list, the line that says what is below, and the fold with the whole call. */
-export default function AppRequestChange({ call, files, fields }: {
+export default function AppRequestChange({ call, files, fields, zone }: {
   call: AppRequestCall;
   files?: readonly AppRequestFile[] | null;
   /** Task 6775. The types, the names and the blanks of the fields, from the server. */
   fields?: AppRequestFields | null;
+  /** Task 6940. The zone of each time: the zone of the card. */
+  zone?: string;
 }) {
-  const change = useMemo(() => studioChange(call, files, fields), [call, files, fields]);
+  const change = useMemo(() => studioChange(call, files, fields, zone), [call, files, fields, zone]);
   return (
     <div className="space-y-1" data-app-request-change="">
       <dl className={LIST_CLASS}>
