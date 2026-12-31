@@ -2602,7 +2602,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 ---
 
-## 23. Servers with no screen (FORGE-SERVER, tasks 7387 to 7393)
+## 23. Servers with no screen (FORGE-SERVER, tasks 7387 to 7396)
 
 **Status: DESIGN (2026-12-31).** The owner asked on 2026-12-31 for a remote installation on a VPS, for an answer on several organizations, and for easy access to remote sessions. The owner left the shape to the agent. The owner approved §23.5 in chat on 2026-12-31 (task 7391). §22 is the Foreman app (task 7335), and it lands in its own pull requests.
 
@@ -2682,7 +2682,7 @@ A new VPS can set itself up from cloud-init or a script. Metorite makes a one-ti
 
 A session of another CLI has no link today. Its results still come to the card, and its log is on its machine.
 
-### 23.5 The work log on the task card (SRV-5, approved)
+### 23.5 The work log on the task card (SRV-5a to SRV-5d, approved)
 
 **Live today:** the newest line, the plan, the questions, the summary, the files and the pull requests of each session (§11.6, §11.7). **Missing:** the steps between them. §2 kept the text of a log on its machine. **The owner changed that on 2026-12-31**, in chat: "yes, build the work log with those rules". The rules:
 1. Foreman sends what the agent said and one line for each step. An example is "Changed 3 files".
@@ -2691,6 +2691,68 @@ A session of another CLI has no link today. Its results still come to the card, 
 4. A reader of the task reads the log, and nobody else (D12).
 5. Metorite deletes a log after 30 days. An admin can choose a shorter time.
 6. It is off until an admin turns it on for the organization, and each machine can say no.
+
+**A. Source.** The adapter returns two new keys, `said` and `steps`. The log reads only these keys, never `text`, `error` or `out.log`.
+- `claude -p`: `said` is each `text` block of an `assistant` event of the main session. A step is a `tool_use` block. It counts when its `tool_result` arrives, and Foreman reads only `tool_use_id` and `is_error` of that result.
+- `claude --bg`: the same rules on the transcript. Its real path must be in the `projects` folder of Claude Code. Foreman reads only lines with a `timestamp` after the start of the job. It stops when the turn ends, so later work of a person in that session never leaves.
+- No transcript, or an unknown shape: the log holds only the final answer, as one `said` line.
+- Another CLI: no steps and no `said`. The card shows "This coding tool sends no steps."
+- Never sent: thinking, prompts, system text, tool results, lines of sub-agents, and a line that is not JSON.
+- Only a job with a start order of Metorite has a log.
+
+**B. Steps.** The machine sends `{k, n, failed}` and no words. The server and the card hold the words. An unknown `k` is refused.
+
+| k | Tools | Words (n = 1, or more) |
+|---|---|---|
+| `read` | Read | Read 1 file, Read n files |
+| `change` | Edit, Write, NotebookEdit | Changed 1 file, Changed n files |
+| `search` | Grep, Glob, ToolSearch | Searched 1 time, Searched n times |
+| `test` | Bash with a test runner of the closed list | Ran tests, Ran tests n times |
+| `git` | Bash that starts with `git` or `gh` | Used git 1 time, Used git n times |
+| `command` | each other Bash or PowerShell | Ran 1 command, Ran n commands |
+| `web` | WebFetch, WebSearch | Read 1 web page, Read n web pages |
+| `metorite` | a tool of the Metorite server | Used Metorite 1 time, Used Metorite n times |
+| `agent` | Agent, Task | Started 1 sub-agent, Started n sub-agents |
+| `other` | each other tool | Used 1 other tool, Used n other tools |
+
+- **A command line never leaves**, also not its program name, its arguments or its folder. Foreman reads it on the machine only to pick `test`, `git` or `command`.
+- `n` for files counts different files. The paths stay on the machine. `n` is 1 to 9,999.
+- When `failed` is above 0, the line adds ", n failed". No test count shows, because it comes from command output.
+- Steps of one kind in a row join in one line. A `said` line, another kind or 60 seconds ends the line.
+
+**C. What the agent said.** Foreman does these steps in this order, on the whole text:
+1. Drop a text over 64 KB. Replace each fenced code block with "[code removed]". A fence with no end goes to the end of the text.
+2. Replace each value of 8 or more characters from an environment variable with a secret name, and each token of Foreman.
+3. Replace the forms of `REDACTION_SHAPES` and `REDACTION_BEARER`.
+4. Remove links, email addresses and absolute paths. A path in the project becomes relative.
+5. Make one line and cut it to 1,000 characters. The cut is last, so no half of a key stays.
+- The server then runs `scrub_text(text, limit=1000)`. No second list exists in Python. `worklogmask.mjs` is a port, because JavaScript has no possessive repeat. One sample set runs through both, and a difference fails.
+- **The promise on the admin screen:** "Metorite hides known forms of secrets. It cannot know each secret, and the agent can repeat a part of a file in its own words." Never write "no secret can leave".
+
+**D. Wire.** A new call, `POST /foreman/log`. It never changes the sync and never delays it.
+- Body: `{instance, batches: [{start_id, seq, lines: [{at, said} or {at, k, n, failed}]}]}`. Unknown keys get 422, with no echo of the body.
+- Limits: 12 batches in a call, 50 lines and 8 KB in a batch, 96 KB in a body. One call a minute for each connection, and one each 20 seconds to catch up. That is 30 of the 120 writes in 10 minutes, which the sync shares.
+- **Text leaves only after a yes.** Foreman first sends `batches: []`. The answer is `{on, wait_s}`. While `on` is false, it sends no text and asks again after 15 minutes.
+- One time: Foreman writes the masked batch to the job folder, sends the same bytes until an answer, and then deletes it. The key is `(start_id, seq)` with `ON CONFLICT DO NOTHING`. The order is `seq`. A gap shows "Some lines are missing."
+- The seat, the member and the organization come from the signed connection. The order must match the seat, the member and `taken_by_instance`. If not, the answer lists it in `gone`, and Foreman drops its log.
+- `at` is display data. The server holds it between the order and now. The delete counts from the server time.
+- Old server: 404 means off. Old Foreman: it sends nothing. A failure of this call never changes the sync state or a job.
+- Load, calculated: 1,000 machines with 10 jobs give 17 calls and at most 167 rows a second. The sync gives 17 calls a second today. At about 75 KB for each job (inferred), 10,000 jobs a day hold 22 GB in 30 days. Measure the table before a flip to `*`.
+
+**E. Table and reads.** `pm_agent_run_log`: `organization_id`, `start_id` (`pm_agent_run_starts`, ON DELETE CASCADE), `seq`, `lines` JSONB, `created_at`. One row holds one batch.
+- FORCE RLS as in 705, the same-org guard of 491, unique `(organization_id, start_id, seq)`, and an index on `(organization_id, created_at)`.
+- It is a new table, because the activity store cuts at 20 rows, locks the run, refreshes the hold and feeds agents.
+- The server keeps the newest 60 rows of a start. An insert never locks the run and never changes `last_activity_at`.
+- Read: `GET /projects/agent-runs/{run_id}/log?after=`, through `_load_visible_run` on each call. So the rule is "who can open the task now". After a move to a private project, others get 404. After a move to a wider project, its readers see the old log, as they see old comments.
+- An admin with no right on the task gets 404. A signed agent connection gets 404.
+- The read filters by the days of the organization, so a shorter time works at once. The daily prune hook deletes the rows, as `member_action_prune.py` does.
+- The table has no person column. A purge of a member leaves the rows until their days end, because a purge deletes no `pm_` row (D63).
+- **The log is display data.** No MCP tool, chat tool, prompt, search, knowledge or notification reads it. `get_agent_run` and `get_task_context` never hold it. The card draws plain text, with no markdown and no link.
+
+**F. Switches.** Text leaves only when all three say yes.
+- `FORGE_LOG_ORGS`: default empty, in `flag_registry.py` and `env_guard.py`, with one reader in `agent_oauth.py`.
+- The organization: `org_settings` key `agent_work_log`, `{on: false, days: 30}`. `days` is 1, 3, 7, 14 or 30. Only an admin changes it, and the audit log records it. Off stops new lines and hides the log. The rows still end after their days.
+- The machine: `workLog` in the settings of Foreman, default on, because rule 6 says that a machine can say no. Off works for anyone. On again needs a person, as other settings do. The status and the screen show "Work log: on" or "off".
 
 ### 23.6 The slices
 
@@ -2704,7 +2766,10 @@ Each slice is in rung 4 (§14.4).
 | SRV-2 (7388) | The one-time code and the installer with no terminal | HIGH | `FORGE_ENROLL_ORGS` | AGENT-SAFE, OWNER-GATE for the flip | SRV-1a |
 | SRV-3 (7389) | A second user for another organization, and the limits of each user | HIGH | none: a person runs it | AGENT-SAFE | SRV-1a |
 | SRV-4 (7390) | `foreman server open` and "Open terminal" in the app | STANDARD | none | AGENT-SAFE | SRV-1a |
-| SRV-5 (7391) | The work log | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE, OWNER-GATE for the flip | none |
+| SRV-5a (7391) | Table, door, read, delete, organization setting. New: one migration, `gateway/routes/foreman_log.py`, `gateway/agent_log_prune.py`, `agent_edge/foreman_log_door.py`. Changed: `agent_oauth.py`, flag files, `gateway/main.py`, `work_plan.md` §6 | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE, OWNER-GATE for the flip | none |
+| SRV-5b (7394) | Steps, mask and sender for `claude -p`. New: `src/worklog.mjs`, `src/worklogmask.mjs`. Changed: `adapters.mjs`, `supervisor.mjs`, `metorite.mjs`, `sync.mjs`, `store.mjs`, `foreman.mjs` | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5a |
+| SRV-5c (7395) | The transcript of `claude --bg`: `bgsupervisor.mjs`, `worklog.mjs` | HIGH | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5b |
+| SRV-5d (7396) | The card (`AgentRunPanel.tsx`) and the admin switch | STANDARD | `FORGE_LOG_ORGS` | AGENT-SAFE | SRV-5a |
 
 | Slice | Done when | Fence (new tests) |
 |---|---|---|
@@ -2714,11 +2779,24 @@ Each slice is in rung 4 (§14.4).
 | SRV-2 | R8: a code works one time, and a late code and a code of another organization open nothing. An installation with no terminal ends with the machine in the list | `tests/unit/test_foreman_enroll_r8.py` |
 | SRV-3 | Two test organizations run on one Linux machine. Neither user can read the home of the other. A job over its limit ends, and the other user goes on | `server-users.test.mjs`, in the same folder, on Linux |
 | SRV-4 | One press opens the session of a running job. A name that starts with a dash or holds a shell sign never reaches `ssh` | `server-open.test.mjs`, in the same folder |
-| SRV-5 | R8: a reader with no right on the task gets 404. A text with a known secret form arrives masked. A log is gone after its days | `tests/unit/test_forge_log_r8.py` |
+| SRV-5a | R8: no right, a private move, an admin with no right and an agent connection each get 404. Another tenant, seat or instance stores nothing. The same batch twice is one row. Each key form arrives masked. With 1 day set, a row of 2 days is gone from the read, and the prune deletes it. With a switch off, nothing is stored. The run row does not change | `tests/unit/test_forge_log_r8.py`, `tests/unit/test_foreman_log_wire.py` (pairs, limits, no MCP or chat reader) |
+| SRV-5b | Marker texts in a prompt, a thought, a file, a command, a tool result and a raw line never reach the fake server. Before `on: true`, no text leaves. A lost answer gives one row. A 404 or 422 of the log leaves the sync unchanged | `apps/connectors/foreman/test/worklog.test.mjs`, `worklogmask.test.mjs` |
+| SRV-5c | Old lines, sub-agent lines and lines after the turn never leave. A path outside `projects` is refused. No transcript gives one line | `worklog-bg.test.mjs` |
+| SRV-5d | Each kind shows its words. Text with HTML or a link stays plain. The switch shows the promise of C | vitest beside `AgentRunPanel.tsx` |
 
 **Files of SRV-1a.** New: `src/server.mjs` and `src/serverscript.mjs`. Changed: `foreman.mjs` and `README.md`. `install.sh` and `connect.mjs` stay as they are.
 
 **Verify SRV-1a.** `timeout 600 node --test apps/connectors/foreman/test/server-add.test.mjs apps/connectors/foreman/test/safety.test.mjs`, then `uv run python scripts/affected_tests.py --run`.
+
+**The work log.** Demo of the rung: a job runs, and its steps show on the card within 2 minutes. The demo needs 5a, 5d, and 5b or 5c. Build first the one that matches the mode of your start orders.
+
+**Verify SRV-5a:** `bash scripts/dev_db.sh`, `eval "$(bash scripts/dev_db.sh --export)"`, then `timeout 900 uv run pytest tests/unit/test_forge_log_r8.py tests/unit/test_foreman_log_wire.py tests/unit/test_foreman_wire.py tests/unit/test_mcp_edge_readonly.py tests/unit/test_agent_box_health_r8.py tests/unit/test_tenancy_boundary.py`, then `uv run python scripts/affected_tests.py --run`.
+
+**Verify SRV-5b and 5c:** `timeout 600 node --test apps/connectors/foreman/test/worklog*.test.mjs apps/connectors/foreman/test/safety.test.mjs apps/connectors/foreman/test/adapters.test.mjs`, then the affected tests.
+
+**Verify SRV-5d:** in `workbench/control_plane`, `npx tsc --noEmit && npx vitest run src/app/projects`.
+
+**Non-goals:** command lines, diffs, test counts, steps of other CLIs, search in the log, and an export.
 
 ### 23.7 Questions for the owner
 
@@ -2771,4 +2849,4 @@ Each slice is in rung 4 (§14.4).
 - 2026-12-27. FORGE-8d-3 (task 6932): one row, one Rotate and one Revoke for the two tokens of a machine. §14.2 holds the criteria P1 to P14. FORGE-8d-1 reads merged.
 - 2026-12-27. CLI-4 (task 6655): §20.8, "needs an update" after a failed start. The owner chose "report", so there is no model list and no picker. The slices are CLI-4a (the server and the row) and CLI-4b (the Foreman). §20.6 now reads CLI-3c as merged.
 - 2026-12-29. FORGE-8g (task 7149): the section on AI agents, the entry of the installer, and the set-up list of the screen. §14.2 holds the criteria G1 to G3.
-- 2026-12-31. FORGE-SERVER (tasks 7387 to 7393): §23, servers with no screen. One Foreman belongs to one person in one organization. A server holds one Linux user for each organization.
+- 2026-12-31. FORGE-SERVER (tasks 7387 to 7396): §23, servers with no screen. One Foreman belongs to one person in one organization. A server holds one Linux user for each organization.
