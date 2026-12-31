@@ -1807,8 +1807,9 @@ class OutlookProvider(BaseEmailProvider):
         A read that fails raises, because a blind add could double a file.
 
         Known limits: a file that Graph takes AFTER this read, from a request
-        that timed out, goes up two times. A member who adds, to a draft that holds it, one more
-        file of the same name and bytes gets no second copy."""
+        that timed out, goes up two times. A member who adds, to a draft that
+        holds it, one more file of the same name and bytes gets no second
+        copy."""
         held: dict[str, list[tuple[str, Any]]] = {}
         url: str | None = f"/me/messages/{draft_id}/attachments"
         params: dict[str, str] | None = {"$select": "id,name,isInline,size"}
