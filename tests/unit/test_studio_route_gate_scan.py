@@ -126,7 +126,8 @@ def test_the_share_verb_is_read_by_the_install_only() -> None:
     the store as `can_publish`.
 
     SHARE-1a adds one reader in `packages.py`: `_roles_gate`, the one gate of
-    `read_install_roles` and `set_install_roles` (403 for each other caller).
+    `read_install_roles`, `set_install_roles` and `check_install_roles` (403 for
+    each other caller).
 
     BRAIN-8a adds one reader of another right: `list_actions` in `actions.py`
     reads the feature of a core app, and it hides the core reads of that app

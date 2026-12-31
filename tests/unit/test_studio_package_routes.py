@@ -1046,10 +1046,10 @@ def test_there_are_thirty_three_handlers():
     the two checks of a folder and the new draft from a folder. SHARE-1a (task
     6550) adds the read and the write of the role map of an install. SHARE-3a-1
     (task 6699) adds the read of who can use an app. SHARE-3a-3a (task 6701) adds
-    the check of a share."""
+    the check of a share. SHARE-1c-3a (task 6698) adds the check of a role change."""
     names = sorted(h.name for h in _handlers(_tree()))
     assert names == ["approve_account_approval", "approve_approval", "check_draft_tree", "check_folder",
-                     "check_share", "consent_run_as", "create_from_template",
+                     "check_install_roles", "check_share", "consent_run_as", "create_from_template",
                      "create_package", "create_package_from_folder",
                      "delete_package", "delete_preview", "get_draft_files", "get_draft_revision",
                      "get_draft_tree",
