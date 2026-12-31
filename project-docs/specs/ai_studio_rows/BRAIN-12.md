@@ -165,6 +165,49 @@ The later merges come from `_merges_into`, under the turn lock, before the resto
 - A CRM module that the company made tests its contact first. A stale contact gives 422 there, and nothing is saved.
 - A data migration writes the ids that the agent sent.
 
+## 12c, the design
+
+**One command repairs the old merges of one company.** A merge before the flip of `CRM_MERGE_APP_LINKS_ORGS` left the links of the Studio apps on the record that went. The command does for that merge what 12a does today. It writes the same trace, so the Undo needs no new code.
+
+- **The files.** The command is `scripts/crm_merge_links_repair.py`, and it only reads the options and prints. The work is in `gateway/routes/crm/merge_links_repair.py`. No route and no job calls it. The pattern is `scripts/crm_journey_backfill.py`. The runbook is `docs/crm_merge_links_repair.md`.
+- **Which merges.** Each lead, contact and company that a merge took away. They come from the rows of the Recycle bin, at any age, and then from `crm_merged_ids` (12b). So the owner has no deadline of 30 days. For two traces of one id, the bin wins, and then the newest. That is the order of `kept_records`.
+- **Which merges it leaves.** A record that is live again. A merge whose chain ends at no live record, because a move would only name another record that is gone. A second run takes that merge when the kept record comes back.
+- **The order.** The oldest merge first. In a chain, A goes into B, and B goes into C. The first merge moves the link from A to B, and the second one moves it from B to C. Each bin row then holds its own part, so the two Undos work, the later merge first.
+- **One merge is one transaction.** It takes the turn lock of the imports, then it holds the bin row, and then `objects_store.move_core_links` takes the org lock. That is the lock order of the Undo. Each lock has a time limit of 5 seconds.
+- **It looks again under the lock.** An Undo, an erase or a start over can come between the list and the transaction. Then the merge is not there, or it names another record, and the command changes nothing for it.
+- **The trace.** The items that moved go into `merged.moved` of the bin row, as `{"t": "studio_records", ...}`. An entry of the same object and field gets the new ids, because the Undo joins one entry for each record and field. A merge that only `crm_merged_ids` holds gets no trace. It has no Undo today, and that stays.
+- **The bound.** The command counts first, in a read-only transaction. With no link, it opens no write transaction. When the links and the rows of the merge are more than `MAX_MOVES`, it leaves the merge and says so. A busy store or the time limit leaves the merge too, and the command goes on with the next one.
+- **The history** of each record gets one row, with the actor `system:merge-repair`. No event starts, as in 12a. An append-only record stays, and 12b gives its name.
+- **The options.** `--list` prints the ids of the companies. `--org <id>` counts, and `--org <id> --apply` repairs. `--all` counts for each company, and it refuses `--apply`.
+- **The flag.** `--apply` needs `CRM_MERGE_APP_LINKS_ORGS` for that company, or the next merge breaks links again. A count needs no flag, so the owner sees the numbers before the flip. A Mirror CRM is refused for `--apply`.
+- **What it prints.** Counts and the name of the company. It prints no record, no id of a record and no value.
+- **The exit code.** 0 is done, 1 is a fault or a merge that it left for a later run, and 2 is a refusal.
+
+⚠️ **Only the owner runs `--apply` on a live company.** It writes customer data.
+
+**Done when (12c)**
+
+1. A test on a real database merges with the flag off. It then turns the flag on and runs the command. Each link then names the kept record. This holds for a lead, a contact and a company, for a list, for the alias and for a hot field.
+2. A count writes nothing, in a READ ONLY transaction, and it works off the flag. Its numbers are the numbers of the apply for merges with no chain. `--all` shows each company that has such links.
+3. A second run changes no row of any table, also no history and no `updated_at`.
+4. The Undo of a repaired merge gives each link back. In a chain, both Undos work in their order. In two merges into one record, each order of the Undos works, as in 12d.
+5. One record takes a merge from before the flip and one from after it. The repair adds to the trace of the first one. Both Undos give the right record.
+6. A merge that only `crm_merged_ids` holds gets its links moved, and no row of the bin changes.
+7. The command leaves a live record, an append-only record, and a chain that ends at no live record. The report counts them.
+8. The links of another company do not change.
+9. An Undo or an erase between the list and the transaction makes no fault and moves no link.
+10. A busy store, the time limit and too many rows each leave that merge whole. The command goes on, and it gives exit code 1. The next run repairs it.
+11. After a stop in the middle of a chain, the reads of 12b can still follow each link. The next run ends the work.
+12. Off the flag, for a Mirror CRM and for an unknown id, `--apply` gives exit code 2 and writes nothing.
+13. The output holds no id of a record and no value.
+
+**Limits that stay (12c)**
+
+- An admin erased a merge, so no trace is there. The link stays on the record that went.
+- The cleanup removed some merges before 12b was live. They have no trace.
+- The command has no undo of its own. The Undo of each merge gives its links back, and the history of each record holds the old value.
+- The count of a chain counts the links of each merge one time. The apply moves a link two times, so its number can be higher.
+
 ## Files
 
 `gateway/studio/objects_store.py`, `gateway/routes/crm/merge.py`, `gateway/routes/crm/recycle.py`, `gateway/routes/crm/core.py`, `gateway/routes/crm/flags.py`, `gateway/routes/studio/invoke.py`, `gateway/studio/late_records.py`, the migration of `crm_merged_ids`, the flag lists. Fence: `tests/unit/test_crm_merge_studio_links_r8.py`.
