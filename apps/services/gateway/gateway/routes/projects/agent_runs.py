@@ -9183,11 +9183,10 @@ async def take_seat_run(db: Any, user: UserContext, run: Any, *, seat: str) -> b
     stamped = run.session_key is None and str(run.connection_id or "") == seat
     if not stamped and not await _lease_over(db, run, connection, session):
         return False
-    if not stamped:
-        _log.info("projects.agent_run.session_resumed", run=str(run.id))
     ts = await _clock(db)
-    unread = not stamped and (run.last_agent_activity_at is None
-                              or run.last_activity_at > run.last_agent_activity_at)
+    # With no act of an agent yet, no question exists, so no answer waits.
+    unread = (not stamped and run.last_agent_activity_at is not None
+              and run.last_activity_at > run.last_agent_activity_at)
     moved = (await db.execute(text(_TAKE_SEAT_RUN_SQL), {
         "cid": connection, "via": _agent_via(user), "sk": session,
         "to": transition(run.status, "agent_activity"), "was": run.status, "ts": ts,
@@ -9199,6 +9198,8 @@ async def take_seat_run(db: Any, user: UserContext, run: Any, *, seat: str) -> b
     if moved is None:
         await _refuse_dead_connection(db, connection)
         return False
+    if not stamped:
+        _log.info("projects.agent_run.session_resumed", run=str(run.id))
     return True
 
 

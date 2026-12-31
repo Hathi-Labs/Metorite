@@ -662,9 +662,9 @@ def _order_refused() -> HTTPException:
 def _must_stop(run: Any, user: UserContext) -> bool:
     """Tasks 7348 and 7404. The next sync stops the job of *run*
     (:data:`STOP_RUN_STATUSES`). A ``stopping`` run of the caller's own
-    session is left to the gate: that agent reads it, and finishes it."""
-    own = (run.session_key is not None
-           and run.session_key == agent_runs._agent_session(user)
+    session is left to the gate: that agent reads it, and finishes it. "Own"
+    is the rule of ``agent_runs._OPEN_RUN_SQL``: a run with no key counts."""
+    own = (run.session_key in (None, agent_runs._agent_session(user))
            and str(run.connection_id or "") == agent_runs._agent_connection(user))
     return run.status in STOP_RUN_STATUSES and not (run.status == "stopping" and own)
 
@@ -701,7 +701,8 @@ async def claim_with_order(db: Any, user: UserContext, task_id: str,
        is in :data:`CLAIM_STATES`.
     4. ``agent_runs.take_seat_run``: a run that still holds the stamp of its
        seat takes the caller's connection and session. So does a run of
-       the same connection whose lease ended (task 7404). Any other run is left to the gate of the claim.
+       the same connection whose lease ended (task 7404). Any other run is
+       left to the gate of the claim.
 
     It never writes the order. ``write_order`` writes it, and the Foreman
     writes ``running`` (§4.3).

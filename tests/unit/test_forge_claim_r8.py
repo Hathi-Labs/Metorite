@@ -71,7 +71,10 @@ not a pass.
 * K13. ``R`` ``_lease_over`` drops the test of the connection.
   ``test_after_the_lease_another_connection_takes_the_task_over``.
 * K14. ``S`` :func:`_must_stop` leaves out ``stopping``, or the own session.
-  ``test_a_stop_during_the_sleep_opens_no_new_run``.
+  ``test_a_stop_during_the_sleep_opens_no_new_run``. Or a run with no key:
+  ``test_a_stopping_run_with_no_key_is_the_callers_own``.
+* K15. ``R`` :func:`take_seat_run` calls each answer unread, or a NULL clock.
+  ``test_a_run_that_no_agent_worked_on_reads_working``.
 * K12. ``R`` :func:`take_seat_run` moves ``last_agent_activity_at`` always.
   ``test_an_answer_during_the_sleep_stays_unread``.
 * K10. ``S`` :func:`_released_and_ended` is always false, or it drops one of
@@ -580,6 +583,9 @@ class TestTheClaimWithAStartOrder:
             got = await _claim(call, back, task, order)
             assert got.status_code == 200, got.text
             assert got.json()["agent_run_id"] == run
+            if status == "in_progress":
+                read = await call(f.alice, "GET", f"/projects/agent-runs/{run}")
+                assert (read.json().get("run") or read.json())["state"] == "working"
             other = await _claim(call, _worker(f), task, order)
         assert _runs(f, task) == [(run, status)]
         assert _run(f, run).session_key == back.agent.session_key
@@ -606,6 +612,40 @@ class TestTheClaimWithAStartOrder:
         assert got.status_code == 200, got.text
         assert got.json()["agent_run_id"] != run
         assert (run, "abandoned") in _runs(f, task)
+
+    async def test_a_run_that_no_agent_worked_on_reads_working(self, f) -> None:
+        """Task 7404, K15. A session took the run and did nothing, and its lease
+        ended. The next session with the order reads ``working``: no agent asked,
+        so no answer waits."""
+        task = _task(f)
+        async with _session(f.p) as call:
+            run, order = await _start(f, call, task)
+            _order_set(f, order, "state = 'running'")
+            assert (await _claim(call, _worker(f), task, order)).status_code == 200
+            _asleep(f, run, "in_progress")
+            with f.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_agent_runs SET last_agent_activity_at = NULL"
+                               " WHERE id = CAST(:r AS uuid)"), {"r": run})
+            got = await _claim(call, _worker(f), task, order)
+            assert got.json()["agent_run_id"] == run, got.text
+            read = await call(f.alice, "GET", f"/projects/agent-runs/{run}")
+        assert (read.json().get("run") or read.json())["state"] == "working", read.text
+
+    async def test_a_stopping_run_with_no_key_is_the_callers_own(self, f) -> None:
+        """Task 7404, K14. An agent with no MCP session, and a run whose key a
+        Resume cleared. The gate gives that run, so the agent can finish it."""
+        task = _task(f)
+        async with _session(f.p) as call:
+            run, order = await _start(f, call, task)
+            _order_set(f, order, "state = 'running'")
+            assert (await _claim(call, _worker(f), task, order)).status_code == 200
+            with f.p.admin_engine.begin() as c:
+                c.execute(text("UPDATE pm_agent_runs SET status = 'stopping',"
+                               " session_key = NULL WHERE id = CAST(:r AS uuid)"), {"r": run})
+            got = await _claim(call, _worker(f), task, order)
+        assert got.status_code == 200, got.text
+        assert got.json()["agent_run_id"] == run
+        assert _runs(f, task) == [(run, "stopping")]
 
     @pytest.mark.parametrize("same", [True, False])
     async def test_a_stop_during_the_sleep_opens_no_new_run(self, f, same) -> None:
