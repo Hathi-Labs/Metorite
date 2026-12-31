@@ -4433,9 +4433,10 @@ in each direction: the own id, an id of the other organization, and an id that e
 
 1. Each GET route has one place: called, excluded with a reason, no seeded id, or needs another input. The counts add
    up, and a stale entry of `IDS` or `EXCLUDED` fails.
-2. A route reads **LEAK**, at any status, in two cases. A marker of the other organization is in the answer for the
-   foreign id. Or that answer differs from the answer for the unknown id, in status or text, after the sent id is
-   taken out. LEAK fails the test on each route.
+2. A route reads **LEAK**, at any status, in two cases. A marker of the other organization is in one of the three
+   answers. The own answer counts too, because it can hold a list from a wider query. Or the answer for the foreign id
+   differs from the answer for the unknown id, in status or text, after the sent id is taken out. LEAK fails the test
+   on each route. A request with no answer at all reads ERROR.
 3. A route reads **ISOLATED** only when the own id gives a 200 that differs from the answer for the unknown id. All
    other results are in the report, and they are no proof.
 4. `MUST_PROVE_BY_ID` lists the routes that must stay ISOLATED.

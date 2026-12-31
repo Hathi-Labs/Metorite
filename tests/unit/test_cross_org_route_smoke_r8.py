@@ -33,7 +33,8 @@ NOT CALLED     needs a required input, or an id that ``IDS`` does not hold
 A route with an id gets three requests in each direction: the own id, an id of
 the other organization, and an id that exists nowhere. The last two answers must
 be the same after the sent id is taken out. A difference is a LEAK, because it
-tells a member that the id exists. ISOLATED also needs a 200 for the own id that
+tells a member that the id exists. A marker of the other organization in any of the
+three answers is a LEAK too. A request with no answer is an ERROR. ISOLATED also needs a 200 for the own id that
 differs from the answer for the unknown id.
 
 **Only ISOLATED is a proof**, and a narrow one: no seeded marker of the other
@@ -45,8 +46,9 @@ organization is in the default answer. The sweep cannot see
   the owner meets,
 * the address of the owner of the other organization. The trap rows name it.
 
-An empty answer proves nothing, so it never counts as a pass. LEAK fails for each route. The other verdicts fail only for the routes
-of ``MUST_PROVE``. The report shows them all. A route behind a flag that is off
+An empty answer proves nothing, so it never counts as a pass. LEAK fails for each
+route, and so does a route that the time limit cut. The other verdicts fail only for
+the routes of ``MUST_PROVE`` and ``MUST_PROVE_BY_ID``. The report shows them all. A route behind a flag that is off
 reads REFUSED. The sweep cannot read a marker inside a zip or an xlsx file.
 Run it with ``-s``::
 
@@ -141,7 +143,11 @@ MUST_PROVE_BY_ID = (
     "/projects/nodes/{project_id}", "/projects/tasks/{task_id}",
     "/projects/my/tasks/{task_id}", "/apps/{slug}", "/debug/runs/{run_id}",
     "/agent/run/{run_id}/status", "/agent/{name}/skills", "/people/{person_id}",
-    "/admin/members/{email}/access", "/email/accounts/{account_id}/hard-resync")
+    "/admin/members/{email}/access", "/email/accounts/{account_id}/hard-resync",
+    # A legal id, and then a list from a wider query.
+    "/projects/nodes/{project_id}/members", "/projects/nodes/{project_id}/grants",
+    "/projects/nodes/{project_id}/audience", "/projects/tasks/{task_id}/candidates",
+    "/people/{person_id}/work")
 
 #: Routes that the sweep does not call, and why. A stale entry fails.
 EXCLUDED = {
@@ -209,7 +215,8 @@ def verdict_by_id(got: ById, foreign: list[str]) -> str:
     must be the answer for an unknown id."""
     theirs = _without(got.foreign, got.foreign_id)
     nowhere = _without(got.unknown, got.unknown_id)
-    if any(m in theirs[1] for m in foreign):
+    # The own answer is the one with content: a wider query below a legal id shows here.
+    if any(m in text for m in foreign for text in (theirs[1], nowhere[1], got.own.raw)):
         return LEAK
     if 0 in (got.own.status, got.foreign.status, got.unknown.status):
         return ERROR
@@ -623,6 +630,9 @@ _404_B, _404_N = Answer(404, "no run 'id-b'"), Answer(404, "no run 'id-n'")
     (Answer(200, "ok"), Answer(500, "boom"), Answer(404, "no"), LEAK),
     # A marker of the other organization, also when both answers are the same.
     (Answer(200, "ok"), Answer(200, "theirs"), Answer(200, "theirs"), LEAK),
+    # A list below the own id that also holds a row of the other organization.
+    (Answer(200, "ok and theirs"), _404_B, _404_N, LEAK),
+    (Answer(404, "no theirs"), _404_B, _404_N, LEAK),
     # The own id shows nothing, so the equal refusals prove nothing.
     (Answer(404, "no"), _404_B, _404_N, REFUSED),
     (Answer(200, "id-a: []"), Answer(200, "id-b: []"), Answer(200, "id-n: []"), NO_EVIDENCE),
