@@ -308,7 +308,11 @@ class ReleaseRefused(ValueError):
     :attr:`code` is a key of :data:`REASONS`, and :attr:`message` is its
     sentence. :attr:`where` is a JSON path of the format, such as
     ``$.proof.key_id``, or None. It never holds a value of the release.
-    :attr:`problems` holds the problems of the join for ``folder_invalid``."""
+    :attr:`problems` holds the problems of the join for ``folder_invalid``.
+    :attr:`entry` is the path of the refused zip entry, and :func:`read_zip`
+    sets it with ``skip_folders`` only. So a refusal of a release never holds it."""
+
+    entry: str | None = None
 
     def __init__(self, code: str, *, where: str | None = None,
                  problems: Sequence[Mapping[str, Any]] = ()) -> None:
@@ -1167,6 +1171,32 @@ def _check_body(name: str, body: bytes) -> None:
         raise ReleaseRefused("zip_not_text") from exc
 
 
+def _checked_entry(data: bytes, info: zipfile.ZipInfo, seen: set[str], folders: set[str], *,
+                   skip_folders: bool) -> tuple[int, int, int]:
+    """The checks of :func:`read_zip` that read one entry. It adds the name to
+    *seen*, and a plain folder to *folders*. Answers the header offset, the end
+    of the entry and the offset of its data."""
+    name = info.orig_filename
+    if skip_folders and _is_folder(info):
+        folders.add(name)
+        name = name[:-1]
+    else:
+        _check_entry_kind(info)
+    _check_entry_name(name)
+    if info.flag_bits & _ENCRYPTED_BITS:
+        raise ReleaseRefused("zip_encrypted")
+    if info.flag_bits & ~_ALLOWED_FLAGS:
+        raise ReleaseRefused("zip_flag_unknown")
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise ReleaseRefused("zip_method")
+    folded = name.lower()
+    if folded in seen:
+        raise ReleaseRefused("zip_duplicate_name")
+    seen.add(folded)
+    data_start, end = _check_local_header(data, info)
+    return info.header_offset, end, data_start
+
+
 def read_zip(data: bytes, *, skip_folders: bool = False) -> dict[str, bytes]:
     """The files of the zip *data*, as a map of path to bytes, read in
     memory only. Nothing touches a disk.
@@ -1191,7 +1221,9 @@ def read_zip(data: bytes, *, skip_folders: bool = False) -> dict[str, bytes]:
     plain folder entry (:func:`_is_folder`) is then no refusal, and the answer
     leaves it out. Each check of the path, the flags, the duplicate names, the
     local header and the span still reads it, so it can hide no byte. The
-    default refuses each folder entry, because a release holds files only."""
+    default refuses each folder entry, because a release holds files only. With
+    *skip_folders*, a refusal of one entry also names its path in ``entry``. The
+    text of a refusal never holds it, and a release gets no ``entry``."""
     if not isinstance(data, bytes) or len(data) > MAX_ZIP_BYTES:
         raise ReleaseRefused("zip_too_large")
     if not data.startswith(b"PK\x03\x04"):
@@ -1201,25 +1233,11 @@ def read_zip(data: bytes, *, skip_folders: bool = False) -> dict[str, bytes]:
     spans: list[tuple[int, int, int]] = []
     folders: set[str] = set()
     for info in infos:
-        name = info.orig_filename
-        if skip_folders and _is_folder(info):
-            folders.add(name)
-            name = name[:-1]
-        else:
-            _check_entry_kind(info)
-        _check_entry_name(name)
-        if info.flag_bits & _ENCRYPTED_BITS:
-            raise ReleaseRefused("zip_encrypted")
-        if info.flag_bits & ~_ALLOWED_FLAGS:
-            raise ReleaseRefused("zip_flag_unknown")
-        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-            raise ReleaseRefused("zip_method")
-        folded = name.lower()
-        if folded in seen:
-            raise ReleaseRefused("zip_duplicate_name")
-        seen.add(folded)
-        data_start, end = _check_local_header(data, info)
-        spans.append((info.header_offset, end, data_start))
+        try:
+            spans.append(_checked_entry(data, info, seen, folders, skip_folders=skip_folders))
+        except ReleaseRefused as exc:
+            exc.entry = info.orig_filename if skip_folders else None
+            raise
     pos = 0
     for begin, end, _start in sorted(spans):
         if begin != pos:
@@ -1234,7 +1252,11 @@ def read_zip(data: bytes, *, skip_folders: bool = False) -> dict[str, bytes]:
             continue
         body = _read_entry(data, info, start, MAX_UNPACKED_BYTES - total)
         total += len(body)
-        _check_body(info.orig_filename, body)
+        try:
+            _check_body(info.orig_filename, body)
+        except ReleaseRefused as exc:
+            exc.entry = info.orig_filename if skip_folders else None
+            raise
         out[info.orig_filename] = body
     return out
 

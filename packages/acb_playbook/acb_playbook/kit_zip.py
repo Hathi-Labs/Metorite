@@ -16,6 +16,7 @@ import zipfile
 from pathlib import Path
 
 from acb_common import brand as _brand
+from acb_common.studio_paths import MODULE_FILES
 
 from acb_playbook.loader import CONTENT_DIR, parse_topic
 
@@ -399,31 +400,58 @@ def libraries_section(imports: dict | None = None, *, maps: bool = False, maps_p
 #: STU-CAP-2 slice B1 (task 7360). The top folders of the kit that no push sends. ``KIT_FOLDERS`` of
 #: ``outsideKit/codeSize.ts`` is the same list, and ``test_mcp_edge_studio_app_upload.py`` holds the two equal.
 KIT_FOLDERS = ("check", "examples", "mock", "samples", "schemas", "types")
-#: What the zip of an app holds, beside each other ``.ts`` and ``.tsx`` file: the paths of the folder table.
-ZIP_FILES = ("app.json", "AGENTS.md", "listing.json")
-ZIP_FOLDERS = ("data", "pages", "logic", "workflows", "skill")
 #: The name of the zip that both commands make. Neither command puts a ``.zip`` file in the zip.
 ZIP_NAME = "studio-app.zip"
+#: What the zip of an app holds, beside each other ``.ts`` and ``.tsx`` file: the paths that the store takes. A
+#: path below, a JSON file under one of three folders, and the files of a logic module (``MODULE_FILES``).
+ZIP_FILES = ("app.json", "AGENTS.md", "listing.json", "skill/SKILL.md", "skill/skill.json")
+ZIP_JSON_FOLDERS = ("data", "pages", "workflows")
+#: The folders that the zip leaves out at each depth. A Python run writes ``__pycache__`` into a logic module.
+ZIP_SKIP_FOLDERS = ("node_modules", "__pycache__")
+
+
+def _re_any(names: tuple[str, ...]) -> str:
+    return "(" + "|".join(name.replace(".", "\\.") for name in names) + ")"
+
+
+#: The ONE rule of what the zip command holds and what it leaves out. The PowerShell command holds these two texts,
+#: :func:`zip_takes` reads them, and the test runs the POSIX command against :func:`zip_takes`.
+_TAKES = (f"^({_re_any(ZIP_FILES)}|{_re_any(ZIP_JSON_FOLDERS)}/.+\\.json|logic/.+/{_re_any(MODULE_FILES)}"
+          "|.+\\.tsx?)$")
+_SKIPS = f"(^|/)(\\.|{_re_any(ZIP_SKIP_FOLDERS)}/)|^{_re_any(KIT_FOLDERS)}/"
+
+
+def zip_takes(path: str) -> bool:
+    """True when the zip command puts the file *path* of an app folder in the zip. The upload door reads it: a
+    stored file that is not in a zip, and that the command leaves out, stops the push (STU-CAP-2 slice B1)."""
+    return re.search(_TAKES, path) is not None and re.search(_SKIPS, path) is None
+
+
 #: The one command for each shell that makes the zip and prints its size and its SHA-256. Each one is an
-#: allow-list, and it opens no hidden folder. ``zip -D`` makes no folder entry, because each entry counts.
-#: The PowerShell command names each entry itself: ``Compress-Archive`` of PowerShell 5.1 writes ``\\`` in a path.
+#: allow-list, it opens no hidden folder, and it takes no link. ``zip -D`` makes no folder entry, because each entry
+#: counts. The PowerShell command names each entry itself: ``Compress-Archive`` of PowerShell 5.1 writes ``\\`` in a
+#: path. It walks the folders itself, because ``-Recurse`` of 5.1 follows a junction. It reads ``LinkType``, because
+#: a file of OneDrive is a reparse point too, and it is no link.
 ZIP_POSIX = (
-    f"rm -f {ZIP_NAME}; find . \\( -name '.?*' -o -name node_modules"
+    f"rm -f {ZIP_NAME}; find . \\( -name '.?*'"
+    + "".join(f" -o -name {name}" for name in ZIP_SKIP_FOLDERS)
     + "".join(f" -o -path ./{name}" for name in KIT_FOLDERS)
     + " \\) -prune -o -type f \\( "
-    + " -o ".join([*(f"-path ./{name}" for name in ZIP_FILES), *(f"-path './{name}/*'" for name in ZIP_FOLDERS),
-                   "-name '*.ts'", "-name '*.tsx'"])
+    + " -o ".join([*(f"-path ./{name}" for name in ZIP_FILES),
+                   *(f"-path './{name}/*.json'" for name in ZIP_JSON_FOLDERS),
+                   *(f"-path './logic/*/{name}'" for name in MODULE_FILES), "-name '*.ts'", "-name '*.tsx'"])
     + f" \\) -print | zip -q -X -D {ZIP_NAME} -@ && wc -c < {ZIP_NAME}"
     + f" && (sha256sum {ZIP_NAME} 2>/dev/null || shasum -a 256 {ZIP_NAME})")
 ZIP_POWERSHELL = (
-    f"$d = (Get-Location).Path; $z = Join-Path $d '{ZIP_NAME}'; Remove-Item $z -ErrorAction Ignore;"
+    f"$d = (Get-Location).ProviderPath; $z = Join-Path $d '{ZIP_NAME}'; Remove-Item $z -ErrorAction Ignore;"
     " Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem;"
-    " $a = [IO.Compression.ZipFile]::Open($z, 'Create');"
-    " Get-ChildItem -Recurse -File -Name | ForEach-Object { $n = $_ -replace '\\\\', '/';"
-    " if ($n -cmatch '^(" + "|".join(name.replace(".", "\\.") for name in ZIP_FILES)
-    + "|(" + "|".join(ZIP_FOLDERS) + ")/.+|.+\\.tsx?)$'"
-    " -and $n -cnotmatch '(^|/)(\\.|node_modules/)|^(" + "|".join(KIT_FOLDERS) + ")/')"
-    " { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($a, (Join-Path $d $_), $n) } };"
+    " $a = [IO.Compression.ZipFile]::Open($z, 'Create'); $q = New-Object System.Collections.Queue; $q.Enqueue($d);"
+    " while ($q.Count) { Get-ChildItem -Force -LiteralPath $q.Dequeue() | ForEach-Object {"
+    " $n = $_.FullName.Substring($d.Length).TrimStart('\\', '/') -replace '\\\\', '/';"
+    " if ('SymbolicLink', 'Junction' -contains $_.LinkType) { }"
+    f" elseif ($_.PSIsContainer) {{ if (\"$n/\" -cnotmatch '{_SKIPS}') {{ $q.Enqueue($_.FullName) }} }}"
+    f" elseif ($n -cmatch '{_TAKES}' -and $n -cnotmatch '{_SKIPS}')"
+    " { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($a, $_.FullName, $n) } } };"
     " $a.Dispose(); (Get-Item $z).Length; (Get-FileHash $z).Hash")
 #: The start of the paragraph of the topic that :func:`with_zip_push` replaces.
 LARGE_FOLDER = "For a larger folder, first call `studio_push`"
@@ -435,11 +463,15 @@ def zip_push_section() -> str:
     from acb_common.studio_limits import MIB
 
     return "\n".join([
-        f"For a larger folder, send the whole app as one zip of at most {MAX_ZIP_BYTES // MIB} MiB. One push saves it all.",
+        f"For a larger folder, send the app as one zip of at most {MAX_ZIP_BYTES // MIB} MiB. One push saves it all.",
         "",
         f"1. In the app folder, run the command for your shell. It makes `{ZIP_NAME}` from the paths of the folder table"
-        " and the other `.ts` and `.tsx` files of the app. It leaves out the files of this kit. Then it prints the size in"
-        " bytes and the SHA-256.",
+        " and the `.ts` and `.tsx` files. Then it prints the size in bytes and the SHA-256.",
+        "",
+        "   It leaves out each file under " + ", ".join(f"`{name}/`" for name in KIT_FOLDERS) + ", because this kit has"
+        " those folders. It also leaves out "
+        + ", ".join(f"`{name}/`" for name in ZIP_SKIP_FOLDERS) + " and each name that starts with a dot. So keep your own"
+        " code in another folder, such as `lib/`.",
         "",
         "   In a POSIX shell:",
         "",
@@ -459,7 +491,9 @@ def zip_push_section() -> str:
         "3. Call `studio_push` with the same `zip` and a new `idempotency_key`. Send `new_name` for a new draft. For a draft,"
         " send `package_id`, `base` and `replace` as `true`. Then run the command of `upload`. It prints `package_id` and"
         " `tree_sha`.",
-        "4. A link works one time, for 10 minutes. To try again, call the tool again and send the same zip file. A new zip has"
+        "4. A push with `replace` deletes each stored file that the zip does not hold, but it keeps the logic files. When"
+        " the draft holds a file that the command leaves out, the push saves nothing, and the answer names the file.",
+        "5. A link works one time, for 10 minutes. To try again, call the tool again and send the same zip file. A new zip has"
         " another SHA-256, so it needs a new `idempotency_key`.",
     ])
 
