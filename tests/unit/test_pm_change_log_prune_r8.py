@@ -164,7 +164,7 @@ async def test_5_the_daily_job_runs_the_hook(live, lines, monkeypatch) -> None:
 
 def test_5_the_gateway_loads_the_hook_at_start() -> None:
     main = Path(prune.__file__).with_name("main.py").read_text(encoding="utf-8")
-    names = [a.name for n in ast.parse(main).body
+    names = [a.name for n in ast.walk(ast.parse(main))
              if isinstance(n, ast.ImportFrom) and n.module == "gateway" for a in n.names]
     assert "change_log_prune" in names
 
