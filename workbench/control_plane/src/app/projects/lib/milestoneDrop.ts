@@ -300,8 +300,10 @@ export async function dropIntoMilestone(plan: DropPlan, io: DropIo): Promise<Dro
     try {
       now = await io.read(task.id);
     } catch (err) {
-      if (!mendable(err)) return refused(`Nothing was undone. ${reason(err)}`);
-      throw new Error(`Nothing was undone. ${reason(err)}`);
+      // After a try that got no answer, "nothing" is not sure.
+      const lead = unsure || fieldBack ? "The Undo did not finish." : "Nothing was undone.";
+      if (!mendable(err)) return refused(`${lead} ${reason(err)}`);
+      throw new Error(`${lead} ${reason(err)}`);
     }
     const lane = plan.statusName(now.status_id);
     const stays = lane ? `, with status ${lane}` : "";

@@ -535,7 +535,9 @@ export function TimelineView({
   const milestoneView = useMilestoneView();
   const { lines: milestoneLines, stripPx } = useMilestoneLines(range);
   const stripRef = useRef(0);
-  stripRef.current = stripPx;
+  useEffect(() => {
+    stripRef.current = stripPx;
+  }, [stripPx]);
 
   /** Cursor x in CHART coordinates — past the sticky column, past the scroll. */
   const chartX = useCallback((clientX: number): number => {

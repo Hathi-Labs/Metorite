@@ -64,6 +64,9 @@ def test_the_reader_is_off_with_no_org() -> None:
 )
 def test_the_reader_of_the_flag(listed, org, on, monkeypatch) -> None:
     import acb_common
+    import acb_common.db
+
+    monkeypatch.setattr(acb_common.db, "current_tenant", lambda: None)
 
     monkeypatch.setattr(
         acb_common,
