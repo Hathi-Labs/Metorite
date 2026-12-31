@@ -23,8 +23,10 @@ route answers 404. With the setting off, the door stores nothing and says
 
 **Who writes.** The seat and the member come from the signed connection
 (``box_health._box_caller``), and the organization is the bound tenant (R5). An
-order must match the seat, the member and ``taken_by_instance``. Any other order
-goes to ``gone``, and one answer hides if it exists.
+order must match the seat and the member, and a Foreman must have taken it
+(``taken_by_instance`` is not null). ``instance`` in the body is not compared: a
+Foreman makes a new one at each start, and the log of an adopted job goes on.
+Any other order goes to ``gone``, and one answer hides if it exists.
 
 **The mask.** :func:`_clean` masks each text again before it is stored. The body
 never comes back: ``NoEchoRoute`` drops it from a 422, each message of a
@@ -265,11 +267,12 @@ class ForemanLogIn(_Closed):
 # ── The store ───────────────────────────────────────────────────────────────
 
 #: The orders of the calling machine among the named ones. A plain read, so it
-#: takes no lock. The instance that took the order must be the one that calls.
+#: takes no lock. A Foreman took each one. Its ``instance`` is not compared, because
+#: a restart makes a new one and the job goes on.
 _OWN_ORDERS_SQL = (
     "SELECT s.id, s.made_at, now() AS read_at FROM pm_agent_run_starts s"
     f" WHERE s.id = ANY(CAST(:ids AS uuid[])) AND {_MINE_SQL}"
-    "   AND s.taken_by_instance = :instance"
+    "   AND s.taken_by_instance IS NOT NULL"
 )
 
 #: One batch. A batch that comes again changes nothing.
@@ -339,13 +342,13 @@ def _stored_lines(batch: BatchIn, first: datetime, last: datetime) -> list[dict[
 
 
 async def store_batches(
-    db: Any, batches: list[BatchIn], *, seat: str, me: str, instance: str,
+    db: Any, batches: list[BatchIn], *, seat: str, me: str,
 ) -> list[str]:
     """Store the batches of the orders of this machine. The other order ids,
     each one time. *seat* and *me* are the signed connection and its member."""
     named = list(dict.fromkeys(b.start_id.lower() for b in batches))
     rows = (await db.execute(text(_OWN_ORDERS_SQL), {
-        "ids": named, "seat": seat, "me": me, "instance": instance})).fetchall()
+        "ids": named, "seat": seat, "me": me})).fetchall()
     own = {str(r.id): r for r in rows}
     for batch in batches:
         order = own.get(batch.start_id.lower())
@@ -395,8 +398,7 @@ async def foreman_log(
         async with _tenant_session() as db:
             if not (await read_setting(db)).on:
                 return {"on": False, "wait_s": agent_oauth.FOREMAN_LOG_OFF_WAIT_S, "gone": []}
-            gone = await store_batches(
-                db, payload.batches, seat=seat, me=member, instance=payload.instance)
+            gone = await store_batches(db, payload.batches, seat=seat, me=member)
     except SQLAlchemyError as exc:  # its message holds the parameters
         failed = type(exc).__name__
     if failed is not None:
@@ -445,7 +447,13 @@ async def read_agent_run_log(
     can open the task now", and a run of another org is the same 404. A row is
     ``{start_id, seq, created_at, lines}``. *after* takes ``next`` of the last
     answer. While the switch of the org is off, ``on`` is false and no row
-    comes."""
+    comes.
+
+    ⚠️ **``after`` can miss a late batch.** The order of the rows is the order of
+    the starts, then ``seq``, and not the time of arrival. So a batch that comes
+    late, below the place of ``after``, is not in a later answer. When a run
+    ends, a reader waits one ``FOREMAN_LOG_WAIT_S`` for the last batch. Then it
+    reads the whole log again, with no *after* (SRV-5d)."""
     run_id = _parse_uuid(run_id, "Agent run")
     start_id, seq = _after(after)
     async with _tenant_session() as db:

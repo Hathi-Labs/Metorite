@@ -13,8 +13,10 @@ pass.
 
 **The mutations (R7).** ``L`` is ``routes/foreman_log.py``.
 
-* M1. ``L`` ``_OWN_ORDERS_SQL`` drops ``taken_by_instance``, the seat or the
-  member. ``test_an_order_of_another_machine_stores_nothing``.
+* M1. ``L`` ``_OWN_ORDERS_SQL`` drops the seat or the member.
+  ``test_an_order_of_another_machine_stores_nothing``. It drops
+  ``taken_by_instance``. ``test_an_order_that_nobody_took_stores_nothing``. It
+  compares the instance. ``test_the_log_goes_on_after_a_restart_of_foreman``.
 * M2. ``L`` :func:`foreman_log` drops the read of the setting.
   ``test_with_a_switch_off_nothing_is_stored``.
 * M3. ``L`` ``_INSERT_SQL`` drops ``ON CONFLICT``.
@@ -286,7 +288,7 @@ class TestTheDoor:
         made = await taken(lg)
         other = {"id": str(uuid.uuid4())}
         for kw in ({"seat": "seat_a_two"}, {"seat": "seat_a2"}, {"seat": "seat_b"},
-                   {"instance": TWO}):
+                   {"seat": "seat_a_two", "instance": TWO}):
             out = await stored(lg, batch(made), batch(made, 1), **kw)
             assert out["gone"] == [made["id"]], kw
         # The seat matches, and the member of the order is another one.
@@ -298,6 +300,17 @@ class TestTheDoor:
              m=OWNER_A, s=made["id"])
         assert (await stored(lg, batch(other), batch(made)))["gone"] == [other["id"]]
         assert len(rows(lg)) == 1
+
+    async def test_the_log_goes_on_after_a_restart_of_foreman(self, lg) -> None:
+        made = await taken(lg)
+        assert (await stored(lg, batch(made)))["gone"] == []
+        # A restart makes a new instance, and the order keeps the old one.
+        assert (await stored(lg, batch(made, 1), instance=TWO))["gone"] == []
+        kept = one(lg, "SELECT taken_by_instance AS i FROM pm_agent_run_starts"
+                       " WHERE id = CAST(:s AS uuid)", s=made["id"])
+        assert kept.i == ONE and [r.seq for r in rows(lg)] == [0, 1]
+        assert (await send(lg, batch(made, 2), instance="x")).status_code == 422
+        assert len(rows(lg)) == 2
 
     async def test_an_order_that_nobody_took_stores_nothing(self, lg) -> None:
         await sync(lg)
@@ -459,6 +472,15 @@ class TestTheRead:
         more = await shown(lg, made, f"?after={out['next']}")
         assert [r["seq"] for r in more["rows"]] == [3]
         assert (await read(lg, made, query="?after=x")).status_code == 422
+
+    async def test_a_late_batch_needs_a_read_of_the_whole_log(self, lg) -> None:
+        """The known limit of ``after``. The reader loads all again at the end."""
+        made = await taken(lg)
+        await stored(lg, batch(made, 5))
+        seen = await shown(lg, made)
+        await stored(lg, batch(made, 4))
+        assert (await shown(lg, made, f"?after={seen['next']}"))["rows"] == []
+        assert [r["seq"] for r in (await shown(lg, made))["rows"]] == [4, 5]
 
     async def test_a_long_log_comes_in_pages(self, lg) -> None:
         made = await taken(lg)
