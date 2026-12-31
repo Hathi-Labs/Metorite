@@ -426,6 +426,8 @@ async def test_an_escape_is_read_back_once_and_never_as_a_control(monkeypatch, n
     calls = _gateway(monkeypatch, deals=deals)
     assert await _M.crm_deal_quotes(name) == _M._NO_QUOTE_DEAL
     assert len(calls) <= 2
+    if name.startswith("\\u005c"):
+        assert [c["params"]["q"] for c in calls] == [name, "\\u005cu202e"]
 
 
 async def test_a_long_name_is_cut_and_the_real_total_is_last(monkeypatch) -> None:
@@ -730,6 +732,8 @@ CUES = [
     ("a quote from Maya Angelou", False), ("a quote by Steve Jobs", False),
     ("send a quote by March 5", True), ("make a quote for 500 posters", True),
     ("a famous quote", False), ("restore the quote form", False),
+    ("add a task for the quote", False), ("remind me: a to-do about our quotation", False),
+    ("add a task for the quote on the Acme deal", True),
     ("make a quote", True), ("make a quote for asha traders", True),
     ("make a quote for आशा ट्रेडर्स", True), ("quote for 3 printers", True),
     ("I need a quote for Asha Traders", True), ("send Asha Traders a quote", True),
