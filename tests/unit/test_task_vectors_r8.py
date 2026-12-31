@@ -583,13 +583,17 @@ def test_r8_tasks_that_wait_for_credits_keep_no_other_work_out(
     p = w.p
     fake = _console(monkeypatch)
     fake.status = 200
-    shut = _create(w, w.a, w.team_a, "Belt slips", type_id=w.bug_a)
-    edited = _create(w, w.a, w.team_a, "Pump leaks", type_id=w.bug_a)
+    tids = sorted(_create(w, w.a, w.team_a, f"Fan {n} stops", type_id=w.bug_a) for n in range(6))
     _drain(p, p.org_a)
+    # The ids are random. The two tasks take the middle ids, so an order by the
+    # id alone, up or down, never puts them first.
+    shut, edited = tids[2:4]
+    waiting = tids[:2] + tids[4:]
     fake.status = 402
-    for n in range(4):
-        _create(w, w.a, w.team_a, f"Fan {n} stops", type_id=w.bug_a)
-    _drain(p, p.org_a)
+    with p.admin_engine.begin() as c:
+        gone = c.execute(
+            text("DELETE FROM pm_task_vectors WHERE task_id::text = ANY(:t)"), {"t": waiting})
+        assert gone.rowcount == 4
     # Two edits that no hook saw, as a bulk edit or an import makes them.
     with p.admin_engine.begin() as c:
         c.execute(text("UPDATE pm_tasks SET archived_at = now() WHERE id = CAST(:t AS uuid)"),
