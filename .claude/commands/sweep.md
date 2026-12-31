@@ -74,6 +74,9 @@ sorts the rows again, so a row of the dry run does not keep a tree.
      and the ref of each one.
    - You may run `claude rm <id>` for a background session that ended. The
      report gives the id. Do not use it on any other session.
+     ⚠️ It also deletes `~/.claude/jobs/<id>`. First look in the `tmp` of that
+     folder. When it holds a file, keep the session: it can be a clone with
+     work that is on no remote.
    - Never end a `lane-` or `gcp-` session. Only `forge stop` ends a
      `forge-*` job.
 

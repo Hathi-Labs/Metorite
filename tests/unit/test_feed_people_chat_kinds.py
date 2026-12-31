@@ -199,7 +199,7 @@ class TestDarkUntilListed:
         c = shell.REGISTRY["chat"]
         assert (c.gated, c.needs, c.features, c.app, c.handled, c.permission) == (
             True, False, ("chat",), None, None, None)
-        assert c.kinds == frozenset({"agent_asks"})
+        assert c.kinds == frozenset({"agent_asks", "agent_ask_expired"})
         assert shell.source_app("people") == "people"
         assert shell.source_app("chat") == "chat"
 

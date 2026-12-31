@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,12 @@ import sweep
 NOW = 1_790_000_000.0
 H = 3600.0
 MAIN = sweep.ORIGIN_MAIN
+
+
+def _reflog(path: Path, *ages_h: float) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"{'0' * 40} {'c' * 40} A <a@b.c> {int(NOW - h * H)} +0530\tcommit: x > 9 +0000\n" for h in ages_h),
+                    encoding="utf-8")
 
 
 def _touch(p: Path, when: float) -> None:
@@ -78,6 +85,7 @@ class Fake:
         when = NOW - age_h * H
         for f in ("index", "HEAD", "logs/HEAD"):
             _touch(gitdir / f, when)
+        _reflog(gitdir / "logs" / "HEAD", age_h)
         os.utime(path / ".git", (when, when))
         os.utime(path, (when, when))
         self.worktrees.append({"path": path, "head": head, "branch": branch if branch is not None else name, **extra})
@@ -495,8 +503,34 @@ def test_a_commit_less_than_24_hours_old_stays(fake):
 
 def test_a_recent_local_ref_move_counts_as_new(fake):
     _merged_branch(fake)
-    _touch(fake.common / "logs" / "refs" / "heads" / "old", NOW - 1 * H)
+    log = fake.common / "logs" / "refs" / "heads" / "old"
+
+    def moved(*ages_h):
+        _reflog(log, *ages_h)
+        return verdict(dry(fake)[1], "local", "old")
+
+    assert moved(90, 1).why == "a commit less than 24 h old"
+    # `git gc` writes each reflog again, so the file is new and its last entry is old.
+    assert moved(90, 48).remove
+    log.write_text("not a reflog\n", encoding="utf-8")
     assert verdict(dry(fake)[1], "local", "old").why == "a commit less than 24 h old"
+    log.write_text("", encoding="utf-8")
+    assert verdict(dry(fake)[1], "local", "old").remove
+    log.unlink()
+    log.mkdir()  # it cannot be read
+    assert verdict(dry(fake)[1], "local", "old").why == "a commit less than 24 h old"
+
+
+def test_a_move_of_the_head_of_a_worktree_counts_as_activity(fake):
+    fake.worktree("wt-a", age_h=48)
+    fake.sessions = [{"name": "x", "state": "done"}]
+
+    def moved(age_h):
+        _reflog(fake.tmp / "gitdirs" / "wt-a" / "logs" / "HEAD", age_h)
+        return verdict(_mine(fake), "worktree", str(fake.tmp / "wt-a"))
+
+    assert "active 2.0 h ago" in moved(2).why
+    assert moved(47).remove  # `git gc` wrote the file again now
 
 
 def test_a_pr_changed_less_than_24_hours_ago_stays(fake):
@@ -984,6 +1018,56 @@ def test_a_timer_keeps_a_tree_that_only_a_sub_agent_works_in(fake, monkeypatch):
     assert "works in it" in verdict(_mine(fake), "worktree", str(fake.tmp / "wt-a")).why
 
 
+@pytest.mark.parametrize("sub", ["", "/subagents/agent-1"])
+def test_a_timer_keeps_a_tree_that_only_the_origin_of_a_copy_names(fake, monkeypatch, sub):
+    """A copy starts at the last compaction. The old actions are in the origin of its origin."""
+    fake.worktree("wt-a", age_h=48)
+    tree, cfg = str(fake.tmp / "wt-a"), fake.tmp / "cfg"
+    _transcript(fake, monkeypatch, "working", '{"type":"assistant"}')
+    f = cfg / "projects" / "p" / f"old-1{sub}.jsonl"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text('{"type":"assistant","input":"cd ~/wt-a"}\n', encoding="utf-8")
+    assert verdict(_mine(fake), "worktree", tree).remove  # no link to the session that lives
+    for sid, older in (("abc-1", "mid-1"), ("mid-1", "old-1"), ("old-1", "abc-1")):  # the last one is a circle
+        d = cfg / "jobs" / sid[:8]
+        d.mkdir(parents=True)
+        (d / "state.json").write_text(json.dumps({"copiedFromSessionId": older}), encoding="utf-8")
+    assert "works in it" in verdict(_mine(fake), "worktree", tree).why
+    (cfg / "jobs" / "mid-1" / "state.json").write_text("{cut", encoding="utf-8")
+    assert "cannot be read" in verdict(_mine(fake), "worktree", tree).why
+    (cfg / "jobs" / "mid-1" / "state.json").unlink()
+    assert verdict(_mine(fake), "worktree", tree).remove
+    (cfg / "jobs" / "mid-1" / "state.json").mkdir()
+    assert "cannot be read" in verdict(_mine(fake), "worktree", tree).why
+
+
+@pytest.mark.parametrize("sub", [False, True])
+def test_a_timer_keeps_a_tree_of_a_lane_that_the_keeper_moved(fake, monkeypatch, sub):
+    """Task 7141: after an account change, the keeper moves the origin, and the copy does not name it."""
+    fake.worktree("wt-a", age_h=48)
+    tree = str(fake.tmp / "wt-a")
+    _transcript(fake, monkeypatch, "working", '{"type":"assistant"}')
+    f = fake.tmp / "cfg" / "switched-sessions" / "p" / "old-1.jsonl"
+    f.parent.mkdir(parents=True)
+    if sub:  # the keeper moves the transcript, and the ones of the sub-agents stay
+        f.write_text('{"type":"assistant"}\n', encoding="utf-8")
+        f = fake.tmp / "cfg" / "projects" / "p" / "old-1" / "subagents" / "agent-1.jsonl"
+        f.parent.mkdir(parents=True)
+    f.write_text('{"type":"assistant","input":"cd ~/wt-a"}\n', encoding="utf-8")
+    assert "continues in a copy" in verdict(_mine(fake), "worktree", tree).why
+    os.utime(f, (time.time() - 29 * 86400,) * 2)
+    assert "continues in a copy" in verdict(_mine(fake), "worktree", tree).why
+    os.utime(f, (time.time() - 31 * 86400,) * 2)
+    assert verdict(_mine(fake), "worktree", tree).remove
+
+
+def test_a_timer_keeps_a_tree_when_it_cannot_read_a_moved_transcript(fake, monkeypatch):
+    fake.worktree("wt-a", age_h=48)
+    _transcript(fake, monkeypatch, "working", '{"type":"assistant"}')
+    (fake.tmp / "cfg" / "switched-sessions" / "p" / "old-1.jsonl").mkdir(parents=True)
+    assert "moved transcript cannot be read" in verdict(_mine(fake), "worktree", str(fake.tmp / "wt-a")).why
+
+
 def test_a_timer_keeps_a_tree_when_it_cannot_read_the_live_sessions(fake, monkeypatch):
     fake.worktree("wt-a", age_h=48)
     tree = str(fake.tmp / "wt-a")
@@ -1026,6 +1110,21 @@ def test_no_removal_starts_near_the_end_of_the_job(fake, monkeypatch):
     monkeypatch.setattr(sweep, "remove_worktree", lambda v, facts, bash, limit: limits.append(limit) or (True, "removed"))
     _mine(fake, apply=True)
     assert limits == [1840]
+
+
+def test_no_branch_goes_near_the_end_of_the_job(fake, monkeypatch):
+    _merged_branch(fake)
+    _merged_branch(fake, remote=True)
+
+    def deletes():
+        return [a for a, _, _ in fake.calls if a[1:3] == ("branch", "-D") or "push" in a]
+
+    monkeypatch.setenv("METORITE_DEADLINE", str(NOW + 999))
+    _mine(fake, apply=True)
+    assert not deletes()
+    monkeypatch.setenv("METORITE_DEADLINE", str(NOW + 1001))
+    _mine(fake, apply=True)
+    assert len(deletes()) == 2
 
 
 def test_the_time_of_a_removal_is_read_after_the_second_look(fake, monkeypatch):
