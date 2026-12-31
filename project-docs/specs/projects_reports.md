@@ -856,8 +856,37 @@ answer then says "A milestone that you cannot see is late."
 download and the chat print it. An email has no colour and no chart, so it
 says the state as a word. The chat fences the answer, because it holds titles.
 
+**What holds it up** shows 20 tasks at most. Each late or at-risk milestone
+keeps at least one row. One at risk keeps the task that its state line names.
+The other rows fill the list in its order. With more than 20 such milestones,
+the first ones of the plan get the rows, and the line "And 5 tasks more." counts
+the rest.
+
+**Met has one meaning.** It is the state Met of
+`project_management_app.md` §13.10.8, in the answer and in "What changed". A
+milestone that a person closed was met on that day. A milestone that no person
+closed was met on the day that its last task with no subtask closed. The day
+decides if the milestone is in the period. When the reader cannot see that last
+task, the row says "was met" and gives no date (§13.10.8 rule 5).
+
 **The effort count.** It is the set of `finished`, less each milestone and each
-Goal that closed. So it can be smaller than the total of `finished`.
+Goal that closed. So it can be smaller than the total of `finished`. A task
+under a cancelled milestone counts in "No milestone", because the plan holds no
+cancelled milestone.
+
+**The limits.** The report sorts 5,000 finished tasks at most. With more, the
+part gives the total and no row, and it asks for a shorter period. It reads 100
+changes of the date of one milestone at most. With more, it shows no first date
+and no move for that milestone, and a line says so. So a limit never gives a
+wrong number.
+
+**With the flag off**, a saved report that holds the section still opens, saves
+and previews its edit. The builder sends `report_id` with the preview of an
+edit. The report then draws the classic parts, also when the section stands
+alone in it. A new report with the section gets 422.
+
+**A report that keeps the section** and has no plan prints the answer of the
+server. The app, the email, the download and the chat say the same words.
 
 **A project with no milestone** draws the four classic panels, and the builder
 ticks only the tile "Milestones". Decision, 2027-01-01: the tick stays, and one
@@ -866,6 +895,7 @@ quiet line stands above the panels, in the builder and in the report on screen.
 report does not save the classic parts. So a saved report shows the plan when
 the project gets its first milestone. The line carries no action. The email, the
 download and the chat do not print the line. Fence: `milestoneReport.test.ts`.
+This line is for the project status report only.
 
 **Fences.** `test_projects_report_milestones.py` (each rule of the answer, the
 flag, the chat), `test_projects_report_milestones_r8.py` (two readers, two

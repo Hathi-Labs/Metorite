@@ -202,6 +202,8 @@ def test_a_project_with_no_milestone_keeps_the_status_report_of_before() -> None
     assert _stand(["milestones", "load"], None, [], True) == ["milestones", "load"]
     assert _stand(["milestones", "load"], None, [], False) == ["load"]
     assert _stand(["load"], "project_status", [], True) == ["load"]
+    # Off, a report that asks for this part alone does not open empty.
+    assert _stand(["milestones"], None, [], False) == classic
 
 
 def test_the_template_asks_for_the_plan_only_with_the_flag(monkeypatch) -> None:
@@ -265,6 +267,10 @@ def test_the_chat_prints_the_answer_of_the_server() -> None:
     # A title is text that a person wrote, so it never stands outside a fence.
     assert "  - «Carpentry <complete>» · «At risk» · «15 Jan 2027, first 5 Jan 2027»" in said
     assert "«Approve the floor plan» · «Design signed off» · «Asha Rao» · «12 days late»" in said
+    # "No date" stands one time, in the date column.
+    assert "  - «Staff hired» · «No date» · «0 of 2 tasks done»" in said
+    plan = next(t for t in plan_tables(section, 50) if t["title"] == "The plan")
+    assert plan["rows"][3]["cells"] == ["Staff hired", "", "No date", "0 of 2 tasks done"]
     assert "  1 milestone is not shown, because you cannot see it." in said
 
 

@@ -296,7 +296,7 @@ _STATE_ROWS_CTE = (
     SELECT * FROM unnest(CAST(:roots AS uuid[]), CAST(:afters AS timestamptz[]))
         AS u (root, day_after)
 ), x AS (
-    SELECT d.root, t.id, t.task_number, t.title, t.due_at, t.project_id,
+    SELECT d.root, t.id, t.task_number, t.title, t.due_at, t.project_id, t.completed_at,
            ({{visible}}) AS seen,
            coalesce(s.category = ANY(:closed), false) AS closed,
            coalesce(s.category = 'cancelled', false) AS cancelled,
@@ -331,10 +331,19 @@ SELECT root,
 #: disagree. A late one: ``open``, the open tasks with no subtask. One at risk:
 #: ``after``, the open tasks after its date, also one WITH subtasks (task 7426).
 #: A hidden task gives only its count.
+#:
+#: ⚠️ ``cut`` keeps ``place = 1`` of each milestone first, in the order of
+#: ``:roots``, so no milestone falls out while the limit has room. The place 1 of
+#: one at risk is the task that its state line names, by the order of
+#: :data:`_STATE_TASKS_SQL`. The rows then stand in the order of the display.
 _OPEN_BEHIND_SQL = (
     _STATE_ROWS_CTE
     + """
-SELECT root, seen,
+, b AS (
+SELECT root, seen, root = ANY(CAST(:late AS uuid[])) AS is_late,
+       row_number() OVER (PARTITION BY root, seen ORDER BY
+           CASE WHEN NOT root = ANY(CAST(:late AS uuid[])) THEN due_at END DESC NULLS LAST,
+           due_at ASC NULLS LAST, task_number, id) AS place,
        CASE WHEN seen THEN id END AS id,
        CASE WHEN seen THEN task_number END AS task_number,
        CASE WHEN seen THEN title END AS title,
@@ -345,9 +354,31 @@ SELECT root, seen,
   FROM x
  WHERE NOT closed
    AND CASE WHEN root = ANY(CAST(:late AS uuid[])) THEN leaf ELSE is_after END
- ORDER BY seen DESC, root = ANY(CAST(:late AS uuid[])) DESC,
-          x.due_at ASC NULLS LAST, x.task_number, x.id
+), cut AS (
+SELECT * FROM b
+ ORDER BY seen DESC, place > 1,
+          CASE WHEN place = 1 THEN array_position(CAST(:roots AS uuid[]), root) END,
+          is_late DESC, due_at ASC NULLS LAST, task_number, id
  LIMIT :n
+)
+SELECT * FROM cut
+ ORDER BY seen DESC, is_late DESC, due_at ASC NULLS LAST, task_number, id
+"""
+)
+
+#: The last closed task with no subtask of each milestone (EM-13a). It gives the
+#: day of a milestone that is met and that no person closed. The instant leaves
+#: the database only for a task that the reader can see.
+_LAST_CLOSED_SQL = (
+    _STATE_ROWS_CTE
+    + """
+SELECT DISTINCT ON (root) root,
+       completed_at >= CAST(:start AS timestamptz)
+           AND completed_at <= CAST(:end AS timestamptz) AS in_period,
+       CASE WHEN seen THEN completed_at END AS completed_at
+  FROM x
+ WHERE leaf AND closed AND completed_at IS NOT NULL
+ ORDER BY root, x.completed_at DESC, seen DESC, id
 """
 )
 
@@ -487,13 +518,15 @@ async def open_behind(
     *at_risk* at risk (EM-13a, the report part "What holds it up"). At most
     *limit* rows, with ``seen_total`` and ``hidden_total`` on each. A hidden row
     holds no name, no id and no date. *late* and *at_risk* are the answer of
-    :func:`milestone_states`, and both functions read one set of tasks."""
+    :func:`milestone_states`, in the order of the plan, and both functions read
+    one set of tasks. Each milestone keeps a row while *limit* has room, and one
+    at risk keeps the task that its state names."""
     roots = [*late, *at_risk]
     if not roots:
         return []
-    found = (await db.execute(
+    found = sorted((await db.execute(
         text(_MILESTONES_SQL), {"roots": roots, **vis.params},
-    )).fetchall()
+    )).fetchall(), key=lambda m: roots.index(str(m.id)))
     return list((await db.execute(
         text(_OPEN_BEHIND_SQL.format(visible=task_visibility_clause(vis, "t"))),
         {"roots": [str(m.id) for m in found],
@@ -501,6 +534,21 @@ async def open_behind(
          "late": list(late), "n": limit, "closed": list(CLOSED_CATEGORIES),
          **vis.params},
     )).fetchall())
+
+
+async def last_closed(
+    db: Any, vis: Any, roots: list[str], start: datetime, end: datetime,
+) -> dict[str, Any]:
+    """The last closed task of each milestone of *roots*: ``in_period``, and
+    ``completed_at`` or ``None`` for a task that the reader cannot see (EM-13a).
+    A milestone whose tasks hold no finish time is not in the answer."""
+    if not roots:
+        return {}
+    return {str(r.root): r for r in (await db.execute(
+        text(_LAST_CLOSED_SQL.format(visible=task_visibility_clause(vis, "t"))),
+        {"roots": roots, "afters": [None] * len(roots), "start": start, "end": end,
+         "closed": list(CLOSED_CATEGORIES), **vis.params},
+    )).fetchall()}
 
 
 # ── WS-39 WM-5 — the roll-up of a Goal ──────────────────────────────────────

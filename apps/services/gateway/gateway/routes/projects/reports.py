@@ -843,6 +843,12 @@ async def get_report(
         return _report_dict(await _visible_report(db, vis, report_id, user), user)
 
 
+def _known_for_edit(vis: Any, stored: Any) -> tuple[str, ...]:
+    """EM-13a. An edit may keep a section that the saved report already has."""
+    kept = (stored.config or {}).get("sections") or []
+    return SECTIONS if MILESTONES in kept else known_sections(vis.organization_id)
+
+
 @router.patch("/reports/{report_id}")
 async def update_report(
     report_id: str,
@@ -868,10 +874,9 @@ async def update_report(
         if "name" in payload:
             values["name"] = _clean_name(payload["name"])
         if "config" in payload:
-            # EM-13a. An edit may keep a section that the report already has.
-            kept = (stored.config or {}).get("sections") or []
-            known = SECTIONS if MILESTONES in kept else known_sections(vis.organization_id)
-            values["config"] = normalise_report_config(payload["config"], known)
+            values["config"] = normalise_report_config(
+                payload["config"], _known_for_edit(vis, stored),
+            )
             # WS-27bn R5b. T2's subject is its AUTHOR, before §7.1. An
             # admin who edits a member's T2 keeps it about the member.
             author = stored.created_by or ""
@@ -1418,10 +1423,18 @@ async def preview_report(
     ⚠️ **It writes nothing**, so the chat manifest lists it in
     ``READ_ONLY_POSTS``. The ``report`` in the answer is a stub with no
     ``id``, because no row exists.
+
+    EM-13a. An edit sends ``report_id``, so the preview accepts a section that
+    the saved report already has, as the PATCH does (:func:`_known_for_edit`).
     """
-    config = normalise_report_config(
-        payload.get("config"), known_sections(getattr(user, "organization_id", None)),
-    )
+    known = known_sections(getattr(user, "organization_id", None))
+    if payload.get("report_id") and MILESTONES not in known:
+        async with _tenant_session() as db:
+            vis = await resolve_visibility(db, user)
+            known = _known_for_edit(vis, await _visible_report(
+                db, vis, str(payload["report_id"]), user, refusal=CHANGE_REFUSED,
+            ))
+    config = normalise_report_config(payload.get("config"), known)
     # WS-27bn R5b. T2's subject is the reader, before the §7.1 check that
     # `render_body` runs.
     require_template_subject(user, config)

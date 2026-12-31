@@ -29,7 +29,8 @@ export interface LaneMark {
 }
 
 export interface PlanAxis {
-  months: { key: string; label: string; at: number }[];
+  /** `room` is the width up to the next name or the end, in percent. */
+  months: { key: string; label: string; at: number; room: number }[];
   today: number;
   marks: Record<string, LaneMark | null>;
 }
@@ -67,10 +68,14 @@ export function planAxis(
       side: Math.max(at, first ?? 0) > FLIP_AT ? "left" : "right",
     };
   }
+  const months = cells
+    .map((c) => ({ key: c.key, label: c.label, at: Math.round((c.px / range.widthPx) * 10_000) / 100 }))
+    .filter((_, i) => i % step === 0);
   return {
-    months: cells
-      .map((c) => ({ key: c.key, label: c.label, at: Math.round((c.px / range.widthPx) * 10_000) / 100 }))
-      .filter((_, i) => i % step === 0),
+    months: months.map((m, i) => ({
+      ...m,
+      room: Math.round(((months[i + 1]?.at ?? 100) - m.at) * 100) / 100,
+    })),
     today: share(today, range),
     marks,
   };

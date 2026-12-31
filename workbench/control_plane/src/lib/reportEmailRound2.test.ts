@@ -23,7 +23,7 @@ const WINDOW = { starts_on: "2026-09-30", ends_on: "2026-10-13", days: 14, ignor
 const CLEAR = {
   // WS-39 EM-13a. A project with no milestone, or a report with no project.
   milestones: {
-    total: 0, met: 0, hidden: 0, answer: "This project has no milestone.", summary: "", today: null,
+    total: 0, met: 0, hidden: 0, answer: "This project has no milestone yet.", summary: "", today: null,
     period: "", milestones: [], lines: [],
     holds_up: { total: 0, hidden: 0, rows: [], lines: [] },
     changed: { rows: [], hidden: 0, lines: [] },

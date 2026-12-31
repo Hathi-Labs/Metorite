@@ -358,7 +358,7 @@ describe("round 2, item 8: one name for each section", () => {
 
   it("each clear row and each table in RenderedBody says the same name", () => {
     for (const { key, label } of REPORT_SECTIONS) {
-      expect(VIEW, key).toContain(`<ClearRow sectionKey="${key}" title="${label}" />`);
+      expect(VIEW, key).toContain(`<ClearRow sectionKey="${key}" title="${label}"`);
       expect(sectionName(key)).toBe(label);
     }
     for (const title of VIEW.matchAll(/<Table title="([^"]+)"/g)) {

@@ -2863,6 +2863,8 @@ export const projectsApi = {
     project_id: string | null;
     name: string;
     config: ReportConfig;
+    /** EM-13a. The saved report of an edit, which may keep a hidden section. */
+    report_id?: string;
     /** WS-27bn RA-2. The Overview asks for its KPI strip. */
     kpis?: boolean;
   }) =>

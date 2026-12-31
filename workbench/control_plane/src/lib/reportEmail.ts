@@ -539,7 +539,7 @@ function milestoneParts(plan: MilestoneReportWords, maxRows: number): ReportPart
     part(
       MILESTONE_PARTS.changed,
       changed.rows.map(
-        (c) => `${c.title} ${c.text}${c.span ? `, ${c.span}` : ""}. ${c.detail}.`,
+        (c) => `${c.title} ${c.text}${c.span ? `, ${c.span}` : ""}.${c.detail ? ` ${c.detail}.` : ""}`,
       ),
       changed.lines,
       plan.period,

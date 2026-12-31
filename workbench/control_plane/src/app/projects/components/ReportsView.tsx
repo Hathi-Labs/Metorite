@@ -307,14 +307,22 @@ function SectionFrame({
 }
 
 /** One clear section: a check mark, its title and one friendly line (§6.6 D item 3). */
-export function ClearRow({ sectionKey, title }: { sectionKey: string; title: string }) {
+export function ClearRow({
+  sectionKey,
+  title,
+  section,
+}: {
+  sectionKey: string;
+  title: string;
+  section?: unknown;
+}) {
   const done = statusAccent({ category: "done" });
   return (
     <div className="flex items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2">
       <Icon name="CircleCheckBig" className={`h-4 w-4 shrink-0 ${done.text}`} />
       <span className="min-w-0 text-xs">
         <span className="font-medium text-foreground">{title}</span>
-        <span className="text-muted-foreground"> · {clearLine(sectionKey)}</span>
+        <span className="text-muted-foreground"> · {clearLine(sectionKey, section)}</span>
       </span>
     </div>
   );
@@ -324,7 +332,15 @@ export function ClearRow({ sectionKey, title }: { sectionKey: string; title: str
  * The one card of a report whose sections are all clear (§6.6 D item 3). The
  * owner's case: Team pulse on a quiet day looked like three error boxes.
  */
-export function AllClear({ keys, scope }: { keys: string[]; scope: string }) {
+export function AllClear({
+  keys,
+  scope,
+  sections = {},
+}: {
+  keys: string[];
+  scope: string;
+  sections?: Record<string, unknown>;
+}) {
   const done = statusAccent({ category: "done" });
   const where = scope.startsWith("In ") ? ` ${scope.charAt(0).toLowerCase()}${scope.slice(1)}` : scope ? ` in the ${scope.toLowerCase()}` : "";
   return (
@@ -346,7 +362,7 @@ export function AllClear({ keys, scope }: { keys: string[]; scope: string }) {
               <span className="font-medium whitespace-nowrap text-foreground">
                 {sectionName(key)}
               </span>
-              <span className="text-muted-foreground">{clearLine(key)}</span>
+              <span className="text-muted-foreground">{clearLine(key, sections[key])}</span>
             </span>
           </li>
         ))}
@@ -601,7 +617,11 @@ export function RenderedBody({
       {noPlan ? <p className="text-xs text-muted-foreground">{noPlan}</p> : null}
 
       {clear.clear ? (
-        <AllClear keys={clear.keys} scope={line.split(" · ").find((p) => !p.startsWith("About ")) ?? ""} />
+        <AllClear
+          keys={clear.keys}
+          scope={line.split(" · ").find((p) => !p.startsWith("About ")) ?? ""}
+          sections={sections}
+        />
       ) : (
       // ⚠️ A readable MEASURE, not the panel's full width. Photographed
       // 2026-09-17: at 1440 the rows ran the whole pane, so "Mobile App" sat
@@ -621,7 +641,7 @@ export function RenderedBody({
         cell(
           "milestones",
           sectionIsClear("milestones", sections.milestones) ? (
-          <ClearRow sectionKey="milestones" title="Milestones" />
+          <ClearRow sectionKey="milestones" title="Milestones" section={sections.milestones} />
         ) : (
           <SectionFrame
             sectionKey="milestones"
@@ -1526,6 +1546,7 @@ export function ReportBuilder({
           project_id,
           name: "",
           config,
+          ...(editing ? { report_id: editing.id } : {}),
           ...(mode === "reportsOverview" ? { kpis: true } : {}),
         }),
       now: () => Date.now(),

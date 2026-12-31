@@ -72,6 +72,12 @@ describe("the milestones section in the app", () => {
     expect(words(draw(PLAN))).toContain("Carpentry <complete>");
   });
 
+  it("holds each month name in its room, so a long one is left out whole", () => {
+    const names = draw(PLAN).match(/<span class="[^"]*" style="left:[\d.]+%;width:[\d.]+%" data-month="true">/g) ?? [];
+    expect(names.length).toBeGreaterThan(2);
+    for (const name of names) expect(name).toContain("flex-wrap overflow-hidden");
+  });
+
   it("draws an empty body with no axis", () => {
     const html = draw({
       ...PLAN,
@@ -110,6 +116,16 @@ describe("a project with no milestone", () => {
     expect(classicPartsLine(body(["milestones"], {}, null), true)).toBeNull();
   });
 
+  it("says the words of the server in a report that keeps the part", () => {
+    const answer = "Milestones belong to one project. Choose a project for this report.";
+    const none = { milestones: { ...PLAN, total: 0, answer, milestones: [] } };
+    const page = (more: object) =>
+      words(renderToStaticMarkup(createElement(RenderedBody, { body: body(["milestones"], more) })));
+    expect(page(none)).toContain(answer); // with another part
+    const alone = { ...body(["milestones"]), sections: none } as unknown as RenderedReportBody;
+    expect(words(renderToStaticMarkup(createElement(RenderedBody, { body: alone })))).toContain(answer);
+  });
+
   it("stands above the parts on screen, one time, and only with the flag on", () => {
     const page = () =>
       words(renderToStaticMarkup(createElement(RenderedBody, { body: body(["milestones"]) })));
@@ -117,6 +133,14 @@ describe("a project with no milestone", () => {
     expect(page().split(LINE)).toHaveLength(2);
     flag.on = false;
     expect(page()).not.toContain(LINE);
+  });
+});
+
+describe("the preview of an edit", () => {
+  it("names the saved report, so the server accepts a section that it already has", () => {
+    const view = readFileSync(resolve(__dirname, "ReportsView.tsx"), "utf-8");
+    const call = view.slice(view.indexOf("projectsApi.previewReport({"));
+    expect(call.slice(0, 300)).toContain("...(editing ? { report_id: editing.id } : {}),");
   });
 });
 

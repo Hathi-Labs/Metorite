@@ -21,7 +21,7 @@
         "total": 2, "hidden": 1,
         "rows": [
           {"id": "b0000000-0000-4000-8000-000000000001", "task_number": 11, "title": "Approve the floor plan", "project_id": "11111111-1111-4111-8111-111111111111", "milestone": "Design signed off", "milestone_words": "Design signed off", "owner": "Asha Rao", "note": "12 days late", "tone": "late"},
-          {"id": "b0000000-0000-4000-8000-000000000002", "task_number": 12, "title": "Install the counter", "project_id": "11111111-1111-4111-8111-111111111111", "milestone": null, "milestone_words": "A milestone that you cannot see", "owner": "No owner yet", "note": "Due 28 Jan 2027, after the milestone", "tone": "after"}
+          {"id": "b0000000-0000-4000-8000-000000000002", "task_number": 12, "title": "Install the counter", "project_id": "11111111-1111-4111-8111-111111111111", "milestone": null, "milestone_words": "A milestone that you cannot see", "owner": "No owner yet", "note": "Due 28 Jan 2027", "tone": "none"}
         ],
         "lines": ["1 open task that you cannot see also holds it up."]
       },

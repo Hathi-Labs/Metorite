@@ -40,7 +40,7 @@ describe("the project status report as a message", () => {
       "Café opens: No tasks yet. 20 Feb 2027, first 13 Feb 2027. No tasks.",
       "1 milestone is not shown, because you cannot see it.",
       "Approve the floor plan: 12 days late · Design signed off · Asha Rao",
-      "Install the counter: Due 28 Jan 2027, after the milestone · A milestone that you cannot see · No owner yet",
+      "Install the counter: Due 28 Jan 2027 · A milestone that you cannot see · No owner yet",
       "What changed (14 to 20 Dec)",
       "Lease signed was met. 14 Dec, 10 days late.",
       "Carpentry <complete> moved 10 days later, 5 to 15 Jan 2027. In 2 steps, on 14 and 16 Dec.",
@@ -61,6 +61,26 @@ describe("the project status report as a message", () => {
 
   it("reads the period, so the message names the days", () => {
     expect(reportLayout(BODY).period).toContain("14 – 20 Dec 2026");
+  });
+
+  it("prints a milestone that was met with no date, when the day is hidden", () => {
+    const [met, ...rest] = PLAN.changed.rows;
+    const text = reportEmail({
+      ...BODY,
+      sections: { milestones: { ...PLAN, changed: { ...PLAN.changed, rows: [{ ...met, detail: "" }, ...rest] } } },
+    }).text;
+    expect(text).toMatch(/Lease signed was met\.\n/);
+  });
+
+  it("says the words of the server for a project with no milestone", () => {
+    for (const answer of [
+      "This project has no milestone yet.",
+      "Milestones belong to one project. Choose a project for this report.",
+    ]) {
+      const none = { ...BODY, sections: { milestones: { ...PLAN, total: 0, answer, summary: "", milestones: [] } } };
+      expect(reportEmail(none).text).toContain(answer);
+      expect(reportDocument(none).markdown).toContain(answer);
+    }
   });
 
   it("cuts a long list in the email and says so, and the file keeps every row", () => {

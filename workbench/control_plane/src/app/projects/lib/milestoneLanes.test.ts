@@ -23,6 +23,15 @@ describe("planAxis", () => {
     expect(axis.months.map((m) => m.label)).toEqual(["Nov 2026", "Dec 2026", "Jan 2027", "Feb 2027"]);
   });
 
+  it("gives each month name the room up to the next one, or to the end", () => {
+    const { months } = planAxis([row("a", "2026-12-04"), row("c", "2027-03-02")], "2026-12-17");
+    months.forEach((m, i) => {
+      const end = months[i + 1]?.at ?? 100;
+      expect(m.at + m.room).toBeCloseTo(end, 1);
+    });
+    expect(months.at(-1)!.at + months.at(-1)!.room).toBeLessThanOrEqual(100.01);
+  });
+
   it("keeps the word of a late date inside the chart", () => {
     const axis = planAxis([row("a", "2026-12-04"), row("c", "2027-02-20", "2027-02-13")], "2026-12-17");
     expect(axis.marks.a!.side).toBe("right");

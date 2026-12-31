@@ -175,13 +175,17 @@ function Plan({ data, onOpen }: { data: MilestoneReport; onOpen: (id: string) =>
               >
                 Today
               </span>
+              {/* A name that does not fit in its room wraps to a second line,
+                  and the box shows one line. So a long name is left out whole. */}
               {axis.months.map((m) => (
                 <span
                   key={m.key}
-                  className="absolute bottom-1 whitespace-nowrap"
-                  style={{ left: `${m.at}%` }}
+                  className="absolute bottom-1 flex h-4 flex-wrap overflow-hidden"
+                  style={{ left: `${m.at}%`, width: `${m.room}%` }}
+                  data-month
                 >
-                  {m.label}
+                  <span className="h-4 w-px" />
+                  <span className="whitespace-nowrap">{m.label}</span>
                 </span>
               ))}
             </div>
@@ -278,7 +282,7 @@ function Changed({ data }: { data: MilestoneReport }) {
               <p className="text-sm font-medium break-words text-foreground">
                 {c.title} {c.text}
               </p>
-              <p className="text-xs text-muted-foreground">{c.detail}</p>
+              {c.detail ? <p className="text-xs text-muted-foreground">{c.detail}</p> : null}
             </div>
             {c.span ? (
               <span className="shrink-0 text-xs text-foreground tabular-nums">{c.span}</span>

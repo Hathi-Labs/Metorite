@@ -23,8 +23,8 @@ type Sections = RenderedReportBody["sections"];
 
 /** The friendly line of each section when it is clear. Short and active. */
 export const SECTION_CLEAR_LINES: Readonly<Record<string, string>> = {
-  // EM-13a. The section reads one project, so an organization has no plan.
-  milestones: "No milestones here. This part reads one project.",
+  // EM-13a. The server says which case it is, so `clearLine` prints its answer.
+  milestones: "This project has no milestone yet.",
   finished: "Nothing finished in this period yet.",
   throughput: "No finished work to time yet.",
   outlook: "No open work to forecast.",
@@ -123,14 +123,19 @@ export function sectionIsClear(key: string, section: unknown): boolean {
   }
 }
 
-/** The friendly line of a section, for a clear row or an email note. */
-export function clearLine(key: string): string {
+/**
+ * The friendly line of a section, for a clear row or an email note. EM-13a:
+ * for `milestones` it is the answer of the server, as the chat says it.
+ */
+export function clearLine(key: string, section?: unknown): string {
+  const answer = key === "milestones" ? (section as { answer?: unknown } | null | undefined)?.answer : null;
+  if (typeof answer === "string" && answer) return answer;
   return SECTION_CLEAR_LINES[key] ?? "Nothing to show here.";
 }
 
 /** The note an email or a download adds under a clear section: one line, or none. */
 export function clearNote(key: string, section: unknown): string[] {
-  return sectionIsClear(key, section) ? [clearLine(key)] : [];
+  return sectionIsClear(key, section) ? [clearLine(key, section)] : [];
 }
 
 /**

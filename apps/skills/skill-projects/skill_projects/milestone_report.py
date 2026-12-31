@@ -35,7 +35,8 @@ def _plain(value: Any) -> str:
 
 
 def _state(row: dict[str, Any]) -> str:
-    return _plain(_dict(row.get("state")).get("word")) or "No date"
+    # No state: the date column says "No date", so this one stays empty.
+    return _plain(_dict(row.get("state")).get("word"))
 
 
 def _parts(section: dict[str, Any]) -> Iterable[tuple[str, list[str], list[list[str]], list[str]]]:

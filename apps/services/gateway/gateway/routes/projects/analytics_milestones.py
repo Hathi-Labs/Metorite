@@ -58,6 +58,13 @@ NO_PROJECT_LINE = "Milestones belong to one project. Choose a project for this r
 NO_MILESTONE_LINE = "This project has no milestone yet."
 NO_OWNER = "No owner yet"
 
+#: The most changes of one date that the report reads. A milestone with more
+#: shows no move, and a line says so. A cut list would give a wrong first date.
+MAX_CHANGES = 100
+#: The most finished tasks that the report sorts by milestone. With more, the
+#: part gives the exact total and no row.
+MAX_EFFORT = 5000
+
 
 class Mark(NamedTuple):
     """One milestone, as the rules of the answer read it. ``title`` and ``due``
@@ -219,15 +226,21 @@ def last_of(marks: list[Mark]) -> Mark | None:
 # ── The moves of a date ─────────────────────────────────────────────────────
 
 #: Each change of the date of a milestone, from the timeline. ``in_period`` is
-#: the window of the report, the one of ``finished``.
+#: the window of the report, the one of ``finished``. ``:cap`` bounds the rows of
+#: each milestone.
 _CHANGES_SQL = """
-SELECT a.task_id, a.created_at, a.created_by, a.meta,
-       (a.created_at >= {start} AND a.created_at < {end}) AS in_period
-  FROM pm_activities a
- WHERE a.task_id = ANY(CAST(:ids AS uuid[]))
-   AND a.type = 'field_change' AND a.deleted_at IS NULL
-   AND a.meta->'changes' @> CAST('[{{"field": "due_at"}}]' AS jsonb)
- ORDER BY a.task_id, a.created_at, a.id
+SELECT c.* FROM unnest(CAST(:ids AS uuid[])) AS i (id)
+ CROSS JOIN LATERAL (
+    SELECT a.id, a.task_id, a.created_at, a.created_by, a.meta,
+           (a.created_at >= {start} AND a.created_at < {end}) AS in_period
+      FROM pm_activities a
+     WHERE a.task_id = i.id
+       AND a.type = 'field_change' AND a.deleted_at IS NULL
+       AND a.meta->'changes' @> CAST('[{{"field": "due_at"}}]' AS jsonb)
+     ORDER BY a.created_at, a.id
+     LIMIT :cap
+ ) c
+ ORDER BY c.task_id, c.created_at, c.id
 """
 
 
@@ -349,6 +362,8 @@ class _Facts(NamedTuple):
     states: dict[str, Any]
     today: date
     zone: Any
+    #: How many milestones have more than :data:`MAX_CHANGES` changes of a date.
+    cut: int = 0
 
     def net(self, i: str) -> tuple[date, date] | None:
         """The first and the last day of the moves of the period, if they differ."""
@@ -404,19 +419,31 @@ async def _effort(
 
     The set is the one of ``finished``, for the same window. A milestone and a
     Goal are not tasks, so a closed one is out. A task that the reader cannot
-    see is only counted."""
+    see is only counted. A task under a cancelled milestone has no milestone
+    here, because the plan holds no cancelled one."""
     epics, goals = await _types(db, require_organization(vis))
     where = f"{scope_sql} AND ({triage_exclusion_clause('t')})"
     found = (await db.execute(text(
         cycle_cte_sql(where, skip_current_week=skip_current_week)
-        + "SELECT t.id, t.parent_task_id,"
+        + ", f AS (SELECT t.id, t.parent_task_id,"
           f" ({task_visibility_clause(vis, 't')}) AS seen"
           "  FROM cyc JOIN pm_tasks t ON t.id = cyc.task_id"
           " WHERE cyc.to_category = :done_cat"
-          "   AND (t.type_id IS NULL OR NOT t.type_id = ANY(CAST(:not_tasks AS uuid[])))"
-    ), {**params, "not_tasks": sorted(epics | goals)})).fetchall()
+          "   AND (t.type_id IS NULL OR NOT t.type_id = ANY(CAST(:not_tasks AS uuid[]))))"
+          " SELECT f.*, count(*) OVER () AS every,"
+          " count(*) FILTER (WHERE seen) OVER () AS seen_total"
+          " FROM f ORDER BY seen DESC, id LIMIT :effort_cap"
+    ), {**params, "not_tasks": sorted(epics | goals), "effort_cap": MAX_EFFORT})).fetchall()
+    total = found[0].seen_total if found else 0
+    hidden = found[0].every - total if found else 0
+    more = [f"{_s(hidden, 'more finished task')} that you cannot see"
+            f" {'is' if hidden == 1 else 'are'} not in these counts."] if hidden else []
+    if total > MAX_EFFORT:
+        return {"total": total, "hidden": hidden, "none": None, "rows": [], "lines": more,
+                "line": f"{total} tasks were finished. That is too many to sort by milestone"
+                        " here. Choose a shorter period."}
     tasks = [{"id": str(r.id), "parent_task_id": r.parent_task_id} for r in found if r.seen]
-    await attach_milestone(db, vis, tasks)
+    await attach_milestone(db, vis, tasks, skip_cancelled=True)
     counts: dict[str, int] = {}
     titles: dict[str, str] = {}
     veiled = none = 0
@@ -433,7 +460,6 @@ async def _effort(
         {"kind": "milestone", "milestone_id": i, "title": titles[i], "count": n}
         for i, n in sorted(counts.items(), key=lambda kv: (-kv[1], titles[kv[0]], kv[0]))
     ]
-    total, hidden = len(tasks), len(found) - len(tasks)
     lines = []
     if len(rows) > MAX_NAMED:
         rest = rows[MAX_NAMED:]
@@ -446,9 +472,7 @@ async def _effort(
     if none:
         rows.append({"kind": "none", "milestone_id": None, "title": "No milestone",
                      "count": none})
-    if hidden:
-        lines.append(f"{_s(hidden, 'more finished task')} that you cannot see"
-                     f" {'is' if hidden == 1 else 'are'} not in these counts.")
+    lines += more
     if not total:
         lead = "No task that you can see was finished." if hidden else "No task was finished."
     elif none:
@@ -510,8 +534,14 @@ def _met_words(on: date, due: date | None, today: date) -> str:
     return f"{day_words(on, today)}, {how}"
 
 
-async def _changed(db: Any, facts: _Facts, period: tuple[date, date]) -> dict[str, Any]:
-    """The milestones that were met, then the ones that moved, in the period."""
+async def _changed(
+    db: Any, vis: Any, facts: _Facts, period: tuple[date, date],
+) -> dict[str, Any]:
+    """The milestones that were met, then the ones that moved, in the period.
+
+    Met has one meaning in the report: the state. One that a person closed was
+    met on that day. One that no person closed was met on the day of its last
+    closed task. When the reader cannot see that task, the row has no date."""
     from gateway.routes.people.core import names_of
 
     names = await names_of(db, {
@@ -522,18 +552,25 @@ async def _changed(db: Any, facts: _Facts, period: tuple[date, date]) -> dict[st
     met: list[dict[str, Any]] = []
     moved: list[dict[str, Any]] = []
     hidden = 0
+    ends = await rollup.last_closed(db, vis, [
+        i for i, row in facts.plan.items()
+        if (facts.states[i] or {}).get("code") == "met"
+        and row.category not in rollup.CLOSED_CATEGORIES], start, end)
     for i, row in facts.plan.items():
         closed = (row.category in rollup.CLOSED_CATEGORIES and row.completed_at is not None
                   and start <= row.completed_at <= end)
+        at = row.completed_at if closed else None
+        if i in ends and ends[i].in_period:
+            closed, at = True, ends[i].completed_at
         recent = facts.moves[i][2]
         if not row.seen:
             hidden += bool(closed or (recent and recent[0].old != recent[-1].new))
             continue
         base = {"milestone_id": i, "title": row.title}
         if closed:
-            on = rollup._day_of(facts.zone, row.completed_at)
             met.append({**base, "kind": "met", "text": "was met", "span": None,
-                        "detail": _met_words(on, facts.days[i], facts.today)})
+                        "detail": _met_words(rollup._day_of(facts.zone, at), facts.days[i],
+                                             facts.today) if at else ""})
         if facts.net(i):
             words, detail, span = move_words(recent, names, facts.today)
             moved.append({**base, "kind": "moved", "text": words, "detail": detail,
@@ -542,8 +579,11 @@ async def _changed(db: Any, facts: _Facts, period: tuple[date, date]) -> dict[st
     lines = _more(MAX_NAMED, len(rows), "change")
     if hidden:
         lines.append(f"{_s(hidden, 'milestone')} that you cannot see also changed.")
-    if not rows and not hidden:
-        lines.append("No milestone was met or moved.")
+    if facts.cut:
+        lines.append(f"The date of {_s(facts.cut, 'milestone')} changed more than"
+                     f" {MAX_CHANGES} times. The report does not show those moves.")
+    if not rows and not hidden and not facts.cut:
+        lines.append("No milestone was met or moved in this period.")
     return {"rows": rows[:MAX_NAMED], "hidden": hidden, "lines": lines}
 
 
@@ -567,13 +607,17 @@ async def milestones_body(
     timeline: dict[str, list[Any]] = {}
     for row in (await db.execute(
         text(_CHANGES_SQL.format(start=start, end=end)),
-        {"ids": list(plan), "weeks": params["weeks"]},
+        {"ids": list(plan), "weeks": params["weeks"], "cap": MAX_CHANGES + 1},
     )).fetchall():
         timeline.setdefault(str(row.task_id), []).append(row)
+    many = [i for i, rows in timeline.items() if len(rows) > MAX_CHANGES]
+    for i in many:
+        del timeline[i]
     facts = _Facts(
         plan=plan, states=states, today=today, zone=zone,
         days={i: rollup._day_of(zone, r.due_at) if r.due_at else None for i, r in plan.items()},
         moves={i: moves_of(timeline.get(i, []), zone) for i in plan},
+        cut=len(many),
     )
     marks = {i: Mark(r.title, (states[i] or {}).get("code"), facts.days[i], bool(r.seen))
              for i, r in plan.items()}
@@ -596,7 +640,7 @@ async def milestones_body(
         "milestones": _plan_rows(facts, seen, progress),
         "lines": lines,
         "holds_up": await _holds_up(db, vis, facts),
-        "changed": await _changed(db, facts, period),
+        "changed": await _changed(db, vis, facts, period),
         "effort": await _effort(
             db, vis, scope_sql, params, skip_current_week=skip_current_week),
     }
@@ -609,11 +653,12 @@ def stand_in(asked: list[str], template: str | None, found: list[Any],
     A project status report of a project with no milestone is the report of
     before EM-13a: the *classic* sections stand in. So it is with the flag off.
     Any other report keeps the section, which says that there is no milestone,
-    and loses it only with the flag off."""
+    and loses it only with the flag off. A report that then asks for nothing
+    draws the *classic* sections too, so no saved report opens empty."""
     if SECTION not in asked or (on and (found or template != STATUS_TEMPLATE)):
         return asked
     rest = {s for s in asked if s != SECTION}
-    if template == STATUS_TEMPLATE:
+    if template == STATUS_TEMPLATE or not rest:
         rest |= set(classic)
     return [s for s in order if s in rest]
 
