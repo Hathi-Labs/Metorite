@@ -54,6 +54,8 @@ from gateway.routes import foreman_log
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
 
 from tests.unit import test_mcp_edge_writes as w
 from tests.unit.r8_roles import alter_role
@@ -566,7 +568,15 @@ class TestTheDays:
 @_DB_GATE
 class TestTheSetting:
 
-    async def test_an_admin_turns_it_on_and_the_audit_log_says_so(self, lg) -> None:
+    async def test_an_admin_turns_it_on_and_the_audit_log_says_so(
+        self, lg, monkeypatch,
+    ) -> None:
+        # The audit writer has its own engine, so it takes the app role here too.
+        from acb_graph import db as graph_db
+        eng = create_engine(lg.app_dsn, future=True, poolclass=NullPool)
+        factory = sessionmaker(bind=eng, expire_on_commit=False, future=True)
+        monkeypatch.setattr(graph_db, "_session_factory", lambda: factory)
+        monkeypatch.setenv("ACB_GRAPH_TENANT_BIND", "1")
         _sql(lg, "DELETE FROM org_settings WHERE key = 'agent_work_log'")
         r = await person(lg, "GET", SETTING, email=ADMIN)
         assert r.json() == {"on": False, "days": 30, "updated_by": None, "updated_at": None}
