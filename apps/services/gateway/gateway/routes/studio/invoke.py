@@ -2554,6 +2554,20 @@ async def _owner_install(db: Any, member: str, package: _App,
     return found
 
 
+async def _gate_install(db: Any, member: str, package: _App, preview: bool,
+                        org: str | None) -> _viewer.InstalledApp | None:
+    """CONN-1. The install that the I1a gate reads for the OWNER, or None.
+
+    With ``STUDIO_CONNECTION_READS_ORGS`` on, a call of the live version reads
+    the approval of the org install, so the gate opens for the owner as for a
+    viewer. A preview keeps the rule of a draft. A workflow passes no *org*,
+    so it keeps the rule of before too."""
+    if (preview or not connection_reads_on(org) or not connection_gate_on(org)
+            or not _resolve.connection_names(package.manifest)):
+        return None
+    return await _owner_install(db, member, package, org)
+
+
 async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
                  direct: bool = False, delegated: bool = False,
                  preview: bool = False, *,
@@ -2624,16 +2638,10 @@ async def _check(db: Any, member: str, pid: str, action: str, out: _Outcome,
     # an `org` need, and I9b-2 only with the org account that an admin
     # approved. The owner's draft and a preview cannot.
     installed = package if isinstance(package, _viewer.InstalledApp) else None
-    # CONN-1: with the flag on, the owner's call of the live version reads the
-    # approval of the org install, so the gate opens for the owner as for a viewer.
-    # A workflow passes no org, so it keeps the rule of before.
-    approved_by = installed
-    if (installed is None and not preview and connection_reads_on(org)
-            and connection_gate_on(org) and _resolve.connection_names(package.manifest)):
-        approved_by = await _owner_install(db, member, package, org)
-    unmet = await _needs_connection(db, member, package.manifest, action, preview,
-                                    org=org or current_tenant(), install=approved_by,
-                                    may_use=may_use)
+    unmet = await _needs_connection(
+        db, member, package.manifest, action, preview, org=org or current_tenant(),
+        install=installed or await _gate_install(db, member, package, preview, org),
+        may_use=may_use)
     if unmet is not None:
         out.unmet = unmet
         out.refusal = NEEDS_CONNECTION
@@ -5456,6 +5464,8 @@ async def _run_connection_read(request: Request, user: UserContext, pid: str, ac
     member, org = str(user.email), str(user.organization_id or "")
     first_uses = out.uses
     ref = parse_uses(str(out.uses or ""))
+    if out.refusal is not None:
+        return  # the first check, a click or a form view refused the call
     if ref is None or not connection_read.is_person(user, direct):
         out.refusal = SOURCE_NOT_OPEN
         return
@@ -6878,6 +6888,25 @@ def _names_of(out: _Outcome) -> dict[str, Any]:
             **({} if out.files is None else {"files": out.files})}
 
 
+def _connection_way(request: Request, user: UserContext, ref: UsesRef | None, preview: bool,
+                    out: _Outcome) -> tuple[bool, bool]:
+    """CONN-1. ``(connects, other)`` of one call after the first check.
+
+    *connects*: a published app of an org on ``STUDIO_CONNECTION_READS_ORGS``
+    reads its connection, and not by the class of the catalog. Off, or in a
+    preview, the catalog branch answers as before. *other*: the page means a
+    connection read, and the action names another source now. It is refused
+    here, and it runs nothing."""
+    if ref is None:
+        return False, False
+    if ref.source != "mcp":
+        other = connection_read.asks_connection(request.query_params)
+        if other:
+            out.refusal = out.refusal or SOURCE_NOT_OPEN
+        return False, other
+    return not preview and connection_reads_on(user.organization_id), False
+
+
 @router.post("/apps/{app_id}/actions/{action}", response_model=None)
 async def invoke_action(
     app_id: str,
@@ -6933,23 +6962,14 @@ async def invoke_action(
         _mark_click(out, ref, click, direct, preview, user.organization_id)
         # BRAIN-9a: an agent reads no export of another app.
         out.refusal = out.refusal or _export_refusal(user, ref)
-        # CONN-1: a page that means a connection read runs no other action.
-        other = (ref is not None and ref.source != "mcp"
-                 and connection_read.asks_connection(request.query_params))
-        if other:
-            out.refusal = out.refusal or SOURCE_NOT_OPEN
-        # CONN-1: a published app reads its connection here, and not by the
-        # class of the catalog. Off, or in a preview, the branch below answers.
-        connects = (ref is not None and ref.source == "mcp" and not preview
-                    and connection_reads_on(user.organization_id))
+        connects, other = _connection_way(request, user, ref, preview, out)
         # E3-2a: a bound view that this action cannot submit stops the call here.
         fits = ref is None or out.refusal is not None or not _view_refused(
             package, action, None, out)
         # STU-L1e: a click call of another source keeps the refusal above, so it
         # never reaches the catalog class or a door op.
-        if connects and fits and out.uses is not None and not out.click:
-            if out.refusal is None:
-                await _run_connection_read(request, user, pid, action, out, direct)
+        if connects:
+            await _run_connection_read(request, user, pid, action, out, direct)
         elif ref is not None and fits and out.uses is not None and not out.click \
                 and not other and ref.source not in ("object", "logic", APP_EXPORT):
             try:

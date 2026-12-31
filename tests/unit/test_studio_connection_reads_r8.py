@@ -690,6 +690,143 @@ def test_r8_a_read_over_the_limit_says_busy(world) -> None:
     assert got["audit"]["outcome"] == "refused"
 
 
+# ── CONN-2: the approval screen ────────────────────────────────────────────
+
+
+async def _queue(org: str, who: str = ADA) -> dict[str, Any]:
+    status, got = await _pkg_call("list_approvals", org, who, _PUBLISHER, state="pending")
+    assert status == 200, got
+    return got
+
+
+def _row_of(rows: list[dict[str, Any]], pid: str) -> dict[str, Any] | None:
+    return next((r for r in rows if r["package_id"] == pid), None)
+
+
+def test_r8_the_queue_names_the_connection_and_whose_account_it_is(world) -> None:
+    """The whole way of the admin: a pending version, its approval, an approved
+    app whose account waits, the approval of the account, and a reconnect."""
+    w = world
+
+    async def go() -> dict[str, Any]:
+        server = await w.server(w.a)
+        await _save(w.a, server, by=ADA)
+        pid, _ = await _published(w.a, OWEN, server)
+        assert (await _ask(w.a, pid, 1))[0] == 202
+        out: dict[str, Any] = {"server": server, "pid": pid, "pending": await _queue(w.a)}
+        assert (await _decide("approve", w.a, pid, 1))[0] == 200
+        out["no_install"] = await _queue(w.a)
+        assert (await _install_org(w.a, pid))[0] == 201
+        out["waits"] = await _queue(w.a)
+        out["org_b"] = await _queue(w.b, YAN)
+        need = _row_of(out["waits"]["account_approvals"], pid)["accounts"][0]
+        (account,) = need["accounts"]
+        # The ids of the screen are the ids that the route takes.
+        out["approve"] = await _approve_account(
+            w, w.a, pid, 1, provider=need["provider"],
+            connection_id=account["connection_id"], consent_id=account["consent_id"])
+        out["read"] = await _door(w.a, MEL, pid)
+        out["done"] = await _queue(w.a)
+        await _save(w.a, server, by=MEL, header="other-account")
+        out["changed"] = await _queue(w.a)
+        await _remove(w, server)
+        out["gone"] = await _queue(w.a)
+        return out
+
+    got = _run(w, go)
+    pid, server = got["pid"], got["server"]
+
+    def need(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        row = _row_of(rows, pid)
+        assert row is not None
+        (only,) = row["accounts"]
+        return only
+
+    first = need(got["pending"]["approvals"])
+    assert (first["provider"], first["label"], first["state"]) == (f"mcp:{server}", server, "new")
+    (account,) = first["accounts"]
+    assert set(account) == {"connection_id", "consent_id", "connected_by", "sign_in"}
+    assert (account["connected_by"], account["sign_in"]) == (ADA, "key")
+    # Before the install, only the version waits. After it, the account does.
+    assert _row_of(got["pending"]["account_approvals"], pid) is None
+    assert _row_of(got["no_install"]["account_approvals"], pid) is None
+    assert _row_of(got["waits"]["approvals"], pid) is None
+    assert need(got["waits"]["account_approvals"])["state"] == "new"
+    assert pid not in json.dumps(got["org_b"], default=str)
+    assert got["approve"][0] == 200 and got["read"][0] == 200
+    assert _row_of(got["done"]["account_approvals"], pid) is None
+    changed = need(got["changed"]["account_approvals"])
+    assert changed["state"] == "changed" and changed["accounts"][0]["connected_by"] == MEL
+    gone = need(got["gone"]["account_approvals"])
+    assert gone["state"] == "not_connected" and gone["accounts"] == []
+    blob = json.dumps([got["pending"], got["waits"], got["changed"]], default=str)
+    for secret in (SECRET, "other-account", f"{server}.example.com", "Bearer"):
+        assert secret not in blob, secret
+
+
+def test_r8_the_queue_is_as_before_with_the_flag_off(world, monkeypatch) -> None:
+    w = world
+
+    async def go() -> dict[str, Any]:
+        server = await w.server(w.a)
+        await _installed(w.a, OWEN, server)
+        pid, _ = await _published(w.a, OWEN, server)
+        assert (await _ask(w.a, pid, 1))[0] == 202
+        monkeypatch.setattr(get_settings(), "studio_connection_reads_orgs", "")
+        return {"queue": await _queue(w.a), "pid": pid}
+
+    got = _run(w, go)
+    assert set(got["queue"]) == {"state", "approvals", "truncated"}
+    row = _row_of(got["queue"]["approvals"], got["pid"])
+    assert row is not None and "accounts" not in row
+
+
+def test_r8_the_owner_cannot_approve_the_account_of_the_own_app(world) -> None:
+    """Task 3169. The owner holds ``studio:publish`` too, and still gets 403."""
+    w = world
+
+    async def go() -> dict[str, Any]:
+        server = await w.server(w.a)
+        pid = await _installed(w.a, OWEN, server)
+        got = await _approve_account(w, w.a, pid, 1, provider=f"mcp:{server}", who=OWEN)
+        return {"got": got, "read": await _door(w.a, OWEN, pid), "server": server}
+
+    got = _run(w, go)
+    assert got["got"][0] == 403
+    _is_unapproved(got["read"], got["server"])
+
+
+def test_r8_needs_you_shows_the_account_that_waits_to_another_holder(world) -> None:
+    from gateway.routes.shell import needs
+
+    w = world
+
+    async def rows(who: str) -> list[dict[str, Any]]:
+        user = UserContext(email=who, role=UserRole.EMPLOYEE,
+                           access=build_access(list(_PUBLISHER)), organization_id=w.a)
+        token = bind_tenant(w.a)
+        try:
+            found, _cut = await needs._studio_app_rows(user)
+            return [r for r in found if str(r["id"]).startswith("studio-account:")]
+        finally:
+            release_tenant(token)
+
+    async def go() -> dict[str, Any]:
+        server = await w.server(w.a)
+        pid = await _installed(w.a, OWEN, server)
+        out = {"ada": await rows(ADA), "owner": await rows(OWEN), "pid": pid, "server": server}
+        assert (await _approve_account(w, w.a, pid, 1, provider=f"mcp:{server}"))[0] == 200
+        out["after"] = await rows(ADA)
+        return out
+
+    got = _run(w, go)
+    mine = [r for r in got["ada"] if got["pid"] in r["id"]]
+    assert [r["id"] for r in mine] == [f"studio-account:{got['pid']}:1"]
+    assert got["server"] in mine[0]["detail"]
+    assert mine[0]["href"] == f"/studio/approvals?pkg={got['pid']}&v=1"
+    assert not [r for r in (*got["owner"], *got["after"]) if got["pid"] in r["id"]]
+
+
 # ── The marker, and the no-save rule ───────────────────────────────────────
 
 

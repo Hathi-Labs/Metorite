@@ -902,6 +902,14 @@ _PENDING_SQL = (
     "ORDER BY v.published_at, a.id, v.version LIMIT :limit"
 )
 
+#: WS-STU CONN-2. :data:`_PENDING_SQL` for named ``approved`` versions, with the
+#: same columns. Only :func:`approved_versions` runs it.
+_APPROVED_SQL = (
+    _PENDING_SQL.replace("v.review_status = 'pending' ", "v.review_status = 'approved' "
+                         "AND (v.app_id, v.version) IN (SELECT * FROM "
+                         "unnest(CAST(:apps AS uuid[]), CAST(:versions AS int[]))) ")
+)
+
 #: The longest release note, in characters.
 MAX_NOTES_CHARS = 2000
 #: The version column is an INT4.
@@ -4194,6 +4202,29 @@ async def list_pending_versions(db: Any, *, can_publish: bool,
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_PENDING_PAGE:
         raise PackageStoreError(f"limit must be an integer from 1 to {MAX_PENDING_PAGE}")
     rows = (await db.execute(text(_PENDING_SQL), {"op": REVIEW_OP, "limit": limit + 1})).all()
+    return [_pending(r) for r in rows[:limit]], len(rows) > limit
+
+
+def check_publish_right(can_publish: object) -> None:
+    """Raise :class:`ApprovalRefused` unless *can_publish* is exactly ``True``
+    (WS-STU CONN-2). A read of the approver checks it before any statement."""
+    _right(can_publish)
+
+
+async def approved_versions(db: Any, versions: Sequence[tuple[str, int]], *, can_publish: bool,
+                            limit: int = MAX_PENDING_PAGE) -> tuple[list[PendingVersion], bool]:
+    """The ``approved`` versions of *versions* in the shape of
+    :func:`list_pending_versions`, for an account that waits (WS-STU CONN-2).
+
+    *versions* are versions of live ORG installs, so each member of the org
+    sees the app already, and the read names no private package. An empty list
+    sends no statement."""
+    _right(can_publish)
+    if not versions:
+        return [], False
+    rows = (await db.execute(text(_APPROVED_SQL), {
+        "op": REVIEW_OP, "limit": limit + 1, "apps": [a for a, _v in versions],
+        "versions": [int(v) for _a, v in versions]})).all()
     return [_pending(r) for r in rows[:limit]], len(rows) > limit
 
 
