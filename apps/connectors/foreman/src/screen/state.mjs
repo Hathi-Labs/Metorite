@@ -33,14 +33,17 @@ function watcher() {
   };
 }
 
-/** @param {{account?:(base:any)=>Promise<any>}[]} [addons] */
-export async function screenState(addons = []) {
+/** The tray asks all day, also with no window. It takes an account that is up to 10 minutes old, so it starts few programs. */
+const QUIET_ACCOUNT_MS = 600000;
+
+/** @param {{account?:(base:any)=>Promise<any>}[]} [addons] @param {{quiet?:boolean}} [o] `quiet` is for the tray: no add-on call, and an older account. */
+export async function screenState(addons = [], { quiet = false } = {}) {
   const c = connectionInfo();
   const folders = allowedFolders();
   const cmd = commandFolders();
-  let account = claudeAccount();
+  let account = claudeAccount(quiet ? { maxAgeMs: QUIET_ACCOUNT_MS } : {});
   for (const a of addons) {
-    if (!a.account) continue;
+    if (quiet || !a.account) continue;
     try { const extra = await a.account({ ...account }); if (extra && typeof extra === 'object') account = { ...account, ...extra }; } catch { /* an add-on never breaks the page */ }
   }
   // No full address leaves this file: the page shows the first letter, "...", and the domain.

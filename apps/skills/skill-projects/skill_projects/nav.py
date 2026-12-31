@@ -19,6 +19,8 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
+from acb_common.plan_view_flag import plan_view_on
+
 from skill_projects.client import data, get, headers, uuid_of
 
 try:
@@ -113,9 +115,22 @@ def _result(label: str, link: str, sent: bool) -> str:
 #: `PROJECTS_SPRINTS_ORGS` holds, offers it. On any other project the page
 #: draws its default canvas (`viewTabs.canvasOnScreen`), as it does for a
 #: dark `agents`.
+#: WS-39 EM-4 added `plan`, the milestones of a project. Only an org that
+#: `PROJECTS_PLAN_VIEW_ORGS` holds offers it (:func:`mode_refusal`).
 CANVASES = (
-    "overview", "board", "list", "table", "calendar", "timeline", "backlog", "agents",
+    "overview", "plan", "board", "list", "table", "calendar", "timeline", "backlog", "agents",
 )
+
+
+def mode_refusal(mode: str) -> str | None:
+    """Why the page cannot show the canvas *mode*, or None. With the plan view
+    off, the page draws no Plan tab, so the chat must not say that it did."""
+    offered = CANVASES
+    if not plan_view_on():
+        if mode == "plan":
+            return "The Plan view is not on for this organization. Use another mode."
+        offered = tuple(c for c in CANVASES if c != "plan")
+    return None if mode in offered else f"mode is one of {', '.join(offered)}."
 
 
 async def _saved_view(pid: str, name: str) -> dict[str, Any]:
@@ -135,28 +150,29 @@ async def show_view(
     sub_group_by: str = "",
 ) -> str:
     """Change what the member's open Projects page shows, for one project.
-    Nothing is saved. mode is overview, board, list, table, calendar,
-    timeline, backlog (a Sprints project only) or agents. view_name opens a saved view of the project by name, with its
+    Nothing is saved. mode is overview, plan (the milestones, where the org
+    has them), board, list, table, calendar, timeline, backlog (a Sprints project only) or agents. view_name opens a saved view of the project by name, with its
     filters and grouping. filters is a JSON object in save_view's words:
     query, status_category, assignee, unassigned, overdue, watching, archived
     and tags. It REPLACES the filters on screen, and {} clears them. group_by
-    is status, category, assignee, project, importance, tag, agent or none.
-    sub_group_by puts the board in lanes by a second axis, or none. Use
+    is status, category, assignee, project, importance, tag, agent, milestone
+    (where the org has milestones) or none. sub_group_by puts the board in lanes by a second axis, or none. Use
     save_view when the member wants the view kept. The result carries a
     link for a member who is not on the Projects page."""
-    from skill_projects.inbox import GROUP_BY, _view_filters
+    from skill_projects.inbox import _view_filters, axis_refusal
 
     headers()
     pid = uuid_of(project_id, "project_id")
     canvas = str(mode or "").strip().lower()
-    if canvas and canvas not in CANVASES:
-        return f"mode is one of {', '.join(CANVASES)}."
+    refused = mode_refusal(canvas) if canvas else None
+    if refused:
+        return refused
     axis = str(group_by or "").strip().lower()
-    if axis and axis not in GROUP_BY:
-        return f"group_by is one of {', '.join(GROUP_BY)}."
     lane = str(sub_group_by or "").strip().lower()
-    if lane and lane not in GROUP_BY:
-        return f"sub_group_by is one of {', '.join(GROUP_BY)}."
+    for name, value in (("group_by", axis), ("sub_group_by", lane)):
+        refused = axis_refusal(name, value) if value else None
+        if refused:
+            return refused
     if lane and lane != "none" and lane == axis:
         return "sub_group_by must differ from group_by. A board cannot lane by its own columns."
     asked_filters = bool(str(filters or "").strip())
@@ -189,7 +205,9 @@ async def show_view(
         said.append("no lanes" if lane == "none" else f"in lanes by {lane}")
     sent = await _dispatch("projects.show_view", args)
     label = f"{data(node.get('name'))}, {'; '.join(said)}"
-    return _result(label, f"/projects?project={pid}", sent) + f"\n  project_id: {pid}"
+    # The page reads ``view=plan`` from the link (`useProjectLink.ts`), and no other mode.
+    link = f"/projects?project={pid}" + ("&view=plan" if canvas == "plan" else "")
+    return _result(label, link, sent) + f"\n  project_id: {pid}"
 
 
 __all__ = ["CANVASES", "open_in_app", "show_view"]

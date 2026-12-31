@@ -139,7 +139,7 @@ def test_the_check_takes_a_map_only_for_an_org_on_the_fact():
         src = {"screens/sites/index.tsx": f'import "{bad}";\nexport default () => null;\n'}
         ((_, line, text),) = _problems(src, maps=True)
         assert line == 1 and text.startswith(f'A screen may not import "{bad}".'), bad
-        assert "maplibre-gl, @cc/ui/maps." in text
+        assert "The map imports are maplibre-gl and @cc/ui/maps." in text
 
 
 def test_an_allowed_import_resolves():

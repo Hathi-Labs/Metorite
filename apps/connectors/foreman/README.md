@@ -237,6 +237,8 @@ With a runner token, `foreman watch` sends one report each minute, and the start
 - `foreman watch --off` starts nothing, and a stop from Metorite still arrives.
 - A folder that is no git project holds one job. An order for a busy folder, or for a machine with no room, waits and starts later. You do not press again.
 - Foreman looks every 5 minutes which agents are here and signed in.
+- Each report says for each agent if it can take a task here. It also says why the agent cannot start one more job now: `sign_in`, `account` or `room`. An order waits for `account` and for `room`.
+- `account` means that a job of the agent hit a limit, with the account that this machine uses now. The agent is free again at the reset time that it named, or after 15 minutes. It is free sooner when you sign in to another account, or when you run one job with `foreman start` and it ends well.
 - `foreman watch --status` shows the state of the sync and of the folders. `forge/forge.log` holds its lines, with no token.
 - With `remoteControl` on, **Open session** in Metorite reaches a job of the sync. The first token of this machine sends the link, after the agent claimed the task. A run that ends in its first minute can show no link.
 - A stop from Metorite closes the session too. A stop during the start of a session can take about 50 seconds.
@@ -261,9 +263,9 @@ Codex documents a header command (`http_headers_helper`), and nobody tried it he
 One detached supervisor process owns each job. The job outlives the caller, also when the caller's terminal closes.
 The supervisor starts the agent with an argument list and never with a shell. It writes three things in `jobs/<id>/`:
 
-- `job.json`: the state.
+- `job.json`: the state. It holds a digest of the account and of its settings folder, and never an address or a token. The key of these digests is `login.key` in the Foreman home. Neither one leaves this machine.
 - `out.log`: the readable text of the agent. It stops at `maxLogBytes`.
-- `result.json`: the short result, with the final text, the session id, an error, a limit and a question.
+- `result.json`: the short result, with the final text, the session id, an error, a limit with its reset time and a question.
 
 `foreman stop` writes a stop request file for the current turn of the job, in every state that has no final status. The supervisor of that turn sees it and ends its own child tree, with `taskkill /T /F` on Windows and the process group on Linux. A supervisor that wakes late still finds its request.
 
@@ -328,6 +330,7 @@ The window opens on **Machines**. It has three tabs: **Machines**, **Accounts** 
 | Command | What it does |
 |---|---|
 | `foreman open` | Starts the screen server if it does not run. Then it shows the page in your default browser. |
+| `foreman follow` | The Foreman app runs this. It writes what the tray icon shows, and it reads `open`, `pause`, `resume` and `quit`. |
 | `foreman open --app` | Shows the page in an app window (Edge or Chrome with no address bar) when one is on this PC. The desktop entry uses it. |
 | `foreman screen` | Runs the server with no window. `foreman screen --stop` ends it. It waits up to 20 seconds for a busy screen. |
 | `foreman app install` | Sets up the Start menu or desktop entry, and the start at sign-in. No console window shows. |

@@ -1023,8 +1023,8 @@ In the store, a press draws `BuildAppPanel` in place of the sections, so no dial
 2. **Build with your coding agent.** The "Build outside Studio" kit download, then the Claude Code steps of Integrations (`agentClients`), word for word. The path names `studio_pull`, `studio_check` and `studio_push`. It shows no token.
 3. **Upload an app folder (.zip).** The browser reads the zip, and the server never parses one. `lib/studio/folderUpload.ts` holds each rule:
    - It refuses each of these with words, and it makes no network call:
-     - two entries with one name, or more than 200 entries
-     - more than 1 MiB compressed, or more than 1 MiB once read
+     - two entries with one name, or more than 2,600 entries
+     - more than 7 MiB compressed, or more than 7 MiB once read
      - an entry whose real size is not its declared size
      - text that is not UTF-8
      - no `app.json` at the root or under one common top folder
@@ -2431,6 +2431,29 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **The look.** `lib/studio/kit/xyflow-bridge.css` points the colours of React Flow at the app tokens. The package sheet and the bridge sit in the `components` layer, so a class of the screen wins.
 - **The limits.** The CSP does not change. A screen imports no stylesheet, because the frame holds it. React Flow draws its credit link, and the frame opens no window from it.
 - **Fences.** `screenVendors.test.ts` ("each vendor file") and `e2e/studio-flow-frame.spec.ts`.
+
+**STU-LIB-2 (task 7367).** 🔨 **BUILT** (2026-12-31, branch `stu-lib-2`), dark behind `STUDIO_CODE_FIRST_ORGS`. Twenty-three more libraries for rich screens (owner request). `SCREEN_VENDOR_IMPORTS` holds each one at an exact pin.
+
+- **The list on demand.** Mira reads it with `studio_describe(part="libraries")`. The pack rules and the refusal of an import name that call, and no library. `lib/studio/libraryHints.ts` holds the one line for each library.
+- **One seam.** A vendor file says that it is an ES module, so a default import works. It shares a package only at the same version. `provides` registers the subpaths of FullCalendar and Konva for the other files.
+- **Not taken then.** tiptap, because the version of the app had known advisories. STU-LIB-3 adds it.
+- **echarts is version 6.** The app keeps version 5, which has a known advisory.
+- **Fences.** `screenVendors.test.ts` and `e2e/studio-library-frame.spec.ts`.
+
+**STU-LIB-3 (task 7378).** 🔨 **BUILT** (2026-12-31, branch `stu-lib-3b`), dark behind `STUDIO_CODE_FIRST_ORGS`. A screen can build a rich text field.
+
+- **Libraries.** `@tiptap/react` and `@tiptap/starter-kit`, both 3.30.6 and MIT. No paid part and no part that needs a server.
+- **One core.** The vendor file of `@tiptap/react` holds Tiptap and ProseMirror for the frame. The starter kit reads them.
+- **Paste guard.** `kit/tiptap-guard.ts` adds `PasteGuard` to each editor of the frame (GHSA-c8x8-7fp4-3x9w). Here the
+  rules apply only to the nodes and marks of the starter kit. A declared `validate` wins, and a node of the app gets no rule.
+- **A text that does not load.** The editor is read-only and says so, and `getJSON` and `getHTML` throw. So a save cannot
+  write an empty text over the record. `isEmpty` gives `false` and `getText` gives the stored words, so a render is safe.
+  A later text that loads and holds something opens the editor. A clear or an empty document does not.
+- **Saved text.** A screen saves `JSON.stringify(editor.getJSON())` in a `longText` field, and shows it with a read-only
+  editor. The field holds 20,000 characters, about 6,000 of text. No field type holds more.
+- **Links.** A click on a link does not move the frame. The page opens an in-app path and refuses each other target
+  (`ccBridge.test.ts`). No test clicks a link inside the editor.
+- **Fences.** `screenVendors.test.ts`, `pasteGuard.test.ts`, `kit/tiptapGuard.test.ts` and `e2e/studio-library-frame.spec.ts`.
 
 ### Group BRAIN — Studio apps join the company brain (task 6529)
 
