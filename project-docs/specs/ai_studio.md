@@ -2432,6 +2432,29 @@ Fences: `tests/unit/test_studio_templates.py`, `tests/unit/test_studio_templates
 - **The limits.** The CSP does not change. A screen imports no stylesheet, because the frame holds it. React Flow draws its credit link, and the frame opens no window from it.
 - **Fences.** `screenVendors.test.ts` ("each vendor file") and `e2e/studio-flow-frame.spec.ts`.
 
+**STU-LIB-2 (task 7367).** 🔨 **BUILT** (2026-12-31, branch `stu-lib-2`), dark behind `STUDIO_CODE_FIRST_ORGS`. Twenty-three more libraries for rich screens (owner request). `SCREEN_VENDOR_IMPORTS` holds each one at an exact pin.
+
+- **The list on demand.** Mira reads it with `studio_describe(part="libraries")`. The pack rules and the refusal of an import name that call, and no library. `lib/studio/libraryHints.ts` holds the one line for each library.
+- **One seam.** A vendor file says that it is an ES module, so a default import works. It shares a package only at the same version. `provides` registers the subpaths of FullCalendar and Konva for the other files.
+- **Not taken then.** tiptap, because the version of the app had known advisories. STU-LIB-3 adds it.
+- **echarts is version 6.** The app keeps version 5, which has a known advisory.
+- **Fences.** `screenVendors.test.ts` and `e2e/studio-library-frame.spec.ts`.
+
+**STU-LIB-3 (task 7378).** 🔨 **BUILT** (2026-12-31, branch `stu-lib-3b`), dark behind `STUDIO_CODE_FIRST_ORGS`. A screen can build a rich text field.
+
+- **Libraries.** `@tiptap/react` and `@tiptap/starter-kit`, both 3.30.6 and MIT. No paid part and no part that needs a server.
+- **One core.** The vendor file of `@tiptap/react` holds Tiptap and ProseMirror for the frame. The starter kit reads them.
+- **Paste guard.** `kit/tiptap-guard.ts` adds `PasteGuard` to each editor of the frame (GHSA-c8x8-7fp4-3x9w). Here the
+  rules apply only to the nodes and marks of the starter kit. A declared `validate` wins, and a node of the app gets no rule.
+- **A text that does not load.** The editor is read-only and says so, and `getJSON` and `getHTML` throw. So a save cannot
+  write an empty text over the record. `isEmpty` gives `false` and `getText` gives the stored words, so a render is safe.
+  A later text that loads and holds something opens the editor. A clear or an empty document does not.
+- **Saved text.** A screen saves `JSON.stringify(editor.getJSON())` in a `longText` field, and shows it with a read-only
+  editor. The field holds 20,000 characters, about 6,000 of text. No field type holds more.
+- **Links.** A click on a link does not move the frame. The page opens an in-app path and refuses each other target
+  (`ccBridge.test.ts`). No test clicks a link inside the editor.
+- **Fences.** `screenVendors.test.ts`, `pasteGuard.test.ts`, `kit/tiptapGuard.test.ts` and `e2e/studio-library-frame.spec.ts`.
+
 ### Group BRAIN — Studio apps join the company brain (task 6529)
 
 The owner (2026-12-23): Mira must know that the apps exist, read their data beside the other apps, and run and configure them from the chat. **The demo that ends the group:** a member asks "how many open claims over ₹10,000 do we have, and which customers are they for?". Mira answers from a Studio app joined with CRM, and the member does not name the app.

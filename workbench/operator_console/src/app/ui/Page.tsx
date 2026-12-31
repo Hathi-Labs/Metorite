@@ -6,6 +6,7 @@
 
 import { Suspense, type ReactNode } from "react";
 
+import { passkeyWord } from "@/lib/passkeySignin";
 import { faultMark } from "@/lib/providerHealth";
 import { readProviderHealth } from "@/lib/read";
 import { staffSession } from "@/lib/session";
@@ -38,6 +39,7 @@ export default function Page({
   return (
     <div className={s.app}>
       <Sidebar
+        passkeys={passkeyWord() === "on"}
         aiFault={
           <Suspense fallback={null}>
             <AiFault />
