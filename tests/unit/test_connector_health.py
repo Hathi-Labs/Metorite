@@ -233,6 +233,34 @@ async def test_the_gate_counts_how_a_link_call_ended(chat, monkeypatch, case, wa
     assert await _day(li.ORG) == want
 
 
+async def test_a_busy_answer_of_the_pace_counts_as_busy(chat, monkeypatch) -> None:  # noqa: F811
+    """Task 7193 answers a 429 with its own text (``_answer_busy``). The count
+    reads "busy" there too, and not the fault of another call. A ``link`` row
+    gets no pace today, so the test gives it one."""
+    import httpx
+    from acb_common.outside_failures import OutsideFailure
+    from acb_common.tenant_redis import organization_scope
+    from orchestrator import _maf_mcp, _mcp_busy
+
+    from tests.unit import test_connector_link_injection as li
+
+    _count_on(monkeypatch)
+    fn = li._function()
+    owner = li._owner(fn)
+    faults: list[BaseException] = []
+    owner.__dict__[_maf_mcp._LINK_FAULTS_KEY] = faults
+    owner.__dict__[_maf_mcp._PACE_KEY] = _mcp_busy.Pace("books", "", lambda _tool: True)
+    ctx = li._ctx(fn)
+
+    async def call_next() -> None:
+        faults.append(httpx.ReadTimeout("x"))
+        raise _mcp_busy._NotSent(OutsideFailure("busy", tries=0, wait_s=5))
+
+    with organization_scope(li.ORG):
+        await li._bounded(li._gate(owner).process(ctx, call_next))
+    assert await _day(li.ORG) == {"busy": 1}
+
+
 @pytest.mark.parametrize(("fault", "want"), [("no_reply", "timed_out"), ("no_queue", "our_fault")])
 async def test_a_real_link_call_counts_how_it_failed(lnk, monkeypatch, fault, want) -> None:  # noqa: F811
     """The real attach and the real gate. For no reply, the limit of the MCP

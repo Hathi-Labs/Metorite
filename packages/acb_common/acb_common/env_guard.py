@@ -270,6 +270,9 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # OB-5 (onboarding.md): the orgs whose chat reads the setup steps. The owner
     # approves the flip, so only the operator writes it.
     "SETUP_CHAT_ORGS",
+    # SH-12 (personalization.md §18.15): the orgs whose admins read the setup list
+    # of the company. The owner approves the flip, so only the operator writes it.
+    "SETUP_HEALTH_ORGS",
     # AP-10b (waiting_on_me.md §8): the orgs whose chat reads what waits on the
     # member. The owner approves the flip, so only the operator writes it.
     "WAITING_CHAT_ORGS",
@@ -298,6 +301,12 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # move for a message that looks like a new request. Only the operator
     # writes it.
     "CHAT_MOVE_OFFER_ORGS",
+    # proactive_reach.md §19.2 NDG-1: the orgs whose new chat lists the open
+    # items of My Day. Only the operator writes it.
+    "NEW_CHAT_ITEMS_ORGS",
+    # chat_run_continuity.md §8 WAIT-1a: the orgs whose My Day shows a chat
+    # question that waits. Only the operator writes it.
+    "MY_DAY_CHAT_ORGS",
     # projects_ai_chat.md §31 VOX-1: the orgs whose chat shows the mic. Each
     # clip draws AI credits, so only the operator writes it.
     "CHAT_VOICE_ORGS",
@@ -459,6 +468,10 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # the admin's text about each server to the context, so only the operator
     # writes it.
     "CONNECTED_SYSTEMS_ORGS",
+    # Task 7193: the orgs whose chat limits its calls to an MCP server, and
+    # sends a read again after a 429. It changes what each turn sends to the
+    # server, so only the operator writes it.
+    "MCP_CALL_PACE_ORGS",
     # Task 7226: the orgs whose block also says how to use an answer. It adds text
     # to the context of each turn, so only the operator writes it.
     "CONNECTOR_ANSWER_RULES_ORGS",
@@ -473,6 +486,12 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # server for 300 s. It changes what each turn sends to the server, so only
     # the operator writes it.
     "MCP_LIST_CACHE_ORGS",
+    # Task 7228: the orgs whose chat defers the connect of a program on a
+    # customer's machine, and the orgs whose stored chat keeps a large tool
+    # answer as a handle. Each changes what a turn sends, so only the operator
+    # writes it.
+    "MCP_LINK_LAZY_ORGS",
+    "CHAT_RESULT_SHRINK_ORGS",
     # Task 6214: the orgs whose vector read of a large mailbox reads the bits
     # table and not the HNSW index. It moves a tenant read, so only the
     # operator writes it.
@@ -974,8 +993,8 @@ PLATFORM_ENV_NAMES: frozenset[str] = frozenset({
     # never save it.
     "METORITE_WT_ROOT",
     # MAINT (task 7194): the end time that scripts/home_server/maint.py gives to
-    # its jobs. A tenant must never save it.
-    "METORITE_DEADLINE",
+    # its jobs, and the task that gets the comment of stalled.py. A tenant must never save these.
+    "METORITE_DEADLINE", "MAINT_TASK_ID",
     # LANE-LIFE-2: the session id of the caller, which exempts only that one
     # session in a self-release of its lane. A tenant must never save it.
     "CLAUDE_CODE_SESSION_ID",

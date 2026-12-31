@@ -128,6 +128,7 @@ import {
 import { runOfferAct } from "./feedOffer";
 import dynamic from "next/dynamic";
 
+import { aiRowsBeside } from "./aiWaiting";
 import { AiWaitingGroup } from "./AiWaitingCard";
 import { CardError, HomeCard, rowMover } from "./HomeCard";
 import { emptyNeedsLine } from "./myDay";
@@ -637,7 +638,7 @@ function useSeenObserver(feed: Pick<Feed, "answer" | "seen">, active: boolean) {
 export function FeedColumn({
   feed,
   now,
-  ai = [],
+  ai: aiRuns = [],
   onTakeNew,
   refresh = false,
   className = "",
@@ -653,7 +654,7 @@ export function FeedColumn({
   onTakeNew?: () => void;
   /** The page's clock, by the minute. A render reads no clock itself. */
   now: Date | null;
-  /** The assistant runs that wait on the member (`useAiWaiting`), the first group. */
+  /** The assistant runs that wait on the member (`useAiWaiting`), the first group. A run whose chat has a card leaves it (`aiRowsBeside`). */
   ai?: readonly ActivityRow[];
   className?: string;
 }) {
@@ -684,6 +685,8 @@ export function FeedColumn({
   // "adjust state while rendering" pattern does it.
   if (visit === null && view.visit !== null) setVisit(view.visit);
   const fresh = view.fresh;
+  // WAIT-1a: the card of a chat wins over its run, so one question shows once.
+  const ai = aiRowsBeside(aiRuns, feed, view.visit?.place);
   const takeNew = () => {
     setVisit(feed.answer ? startVisit(feed.answer.cards) : null);
     onTakeNew?.();

@@ -58,8 +58,8 @@
  * never reaches the member (AGENTS.md rule 4).
  *
  * Fences: `src/components/elicitationCard.test.ts`,
- * `src/lib/elicitationAnswer.test.ts`, `src/lib/chatCardConformance.test.ts`
- * and `e2e/genui-option-picker.spec.ts`.
+ * `src/lib/elicitationAnswer.test.ts`, `src/lib/chatCardConformance.test.ts`,
+ * `e2e/genui-option-picker.spec.ts` and `e2e/task-question-phone.spec.ts`.
  */
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -101,6 +101,15 @@ export const DECLINED_ICON = "CircleMinus";
 export const SUBMIT_HINT = "";
 /** One option row: dense with a mouse, and the tap height of a Button on a phone. */
 const OPTION_ROW = "-mx-1.5 gap-2 px-1.5 py-1 text-left text-xs glass:pointer-coarse:min-h-10 glass:pointer-coarse:py-2.5";
+/**
+ * One choice of the plain card (task 6980). In the glass look the shared Button
+ * never wraps its label and has a fixed height, so a long choice ran past the
+ * card and the phone's screen. Here the label wraps, a word with no space
+ * breaks, and the pill grows. One line keeps the Button's height. The fixed
+ * corner keeps the ends of many lines clear of the curve.
+ */
+const PLAIN_OPTION =
+  "max-w-full text-left [overflow-wrap:anywhere] glass:h-auto! glass:min-h-7 glass:whitespace-normal! glass:py-1! glass:pointer-coarse:min-h-10 glass:pointer-coarse:py-2! glass:[--button-radius:20px]!";
 /** ASK-2: the last option of a card with options. It opens one text line. */
 export const SOMETHING_ELSE = "Something else…";
 
@@ -314,6 +323,7 @@ export default function ElicitationCard({
                   selected={multi ? on : undefined}
                   disabled={locked}
                   data-elicitation-option=""
+                  className={PLAIN_OPTION}
                   data-recommended={opt.recommended ? "" : undefined}
                   title={opt.description || undefined}
                   onClick={() =>
