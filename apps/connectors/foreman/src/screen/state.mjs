@@ -5,9 +5,10 @@ import path from 'node:path';
 import { COMMAND_FILE, INSTALL, appAgentsUrl, connectionInfo, hasRunner, savedOrganization } from '../connection.mjs';
 import { holdsSlot, listJobs } from '../jobs.mjs';
 import { fromInstaller } from '../setup.mjs';
-import { allowedFolders, bindings, commandFolders, homeDir, readJson, settings } from '../store.mjs';
+import { allowedFolders, bindings, commandFolders, homeDir, installedBase, readJson, settings } from '../store.mjs';
 import { claudeAccount } from './account.mjs';
 import { jobRow } from './here.mjs';
+import { updateView } from '../selfupdate/window.mjs';
 import { setupSteps } from './steps.mjs';
 import { plain, relTime } from './words.mjs';
 
@@ -65,6 +66,8 @@ export async function screenState(addons = [], { quiet = false } = {}) {
   // The same rule as the installer: an older sign-in names no organization, and then each folder counts.
   const bound = bindings().filter((b) => folders.includes(b.folder) && (org === null || b.organizationId === org));
   const w = watcher();
+  /** An update of this program (§22.5 U26). An error here never takes the page away. */
+  const update = quiet ? null : (() => { try { return updateView({ base: installedBase(), working: running.length }); } catch { return null; } })();
   // The server masks each address in the final object with ONE pass (maskDeep, server.mjs).
   return ({
     version: VERSION,
@@ -73,6 +76,7 @@ export async function screenState(addons = [], { quiet = false } = {}) {
     watcher: w,
     setup: setupSteps({ claude: { found: account.found, signedIn: account.signedIn }, connected: Boolean(c), runner, folder: runner ? bound.length > 0 : folders.length > 0, on: w.on, watching: w.watching, refused: w.refused, agentsUrl: appAgentsUrl(), command: COMMAND, platform: process.platform }),
     program: { installed: fromInstaller(), since: relTime(PLACED, now, { ago: true }), update: process.platform === 'win32' ? INSTALL.win : INSTALL.posix, open: `${COMMAND} open`, remove: `${COMMAND} uninstall`, agentsUrl: appAgentsUrl() },
+    update: update && { text: update.text, holds: update.holds, ask: update.ask, command: update.ask ? `${COMMAND} update --now` : update.run === 'install' ? (process.platform === 'win32' ? INSTALL.win : INSTALL.posix) : update.run && `${COMMAND} ${update.run}` },
     folders: folders.map((f) => ({ folder: f, commands: cmd.includes(f), label: clean(bound.find((b) => b.folder === f)?.label, 80) || null })),
     // The last 20, and each one that still runs: an agent can work longer than 20 others.
     jobs: all.filter((j, i) => i >= all.length - 20 || running.includes(j)).reverse().map(job),

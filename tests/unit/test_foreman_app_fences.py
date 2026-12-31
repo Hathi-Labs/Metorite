@@ -47,6 +47,7 @@ def test_the_app_starts_only_the_engine() -> None:
         '"disallow", "--plan"',
         '"disallow", "--exact"',
         '"service", "install"',
+        '"update", "--now"',
     ]
     assert 'cmd.arg("--").arg(f)' in code
     # B5: the window is in front at the press, and again after the wait, just before the dialog.
@@ -66,6 +67,14 @@ def test_the_first_button_of_each_question_changes_nothing() -> None:
     ]
     for word in ("Folder: {real}", "Project in Metorite: {name}", "Name of the folder in Metorite: {label}"):
         assert word in asks, word
+
+
+def test_the_app_starts_itself_again_only_with_no_window_and_no_dialog() -> None:
+    main = (APP / "src" / "main.rs").read_text(encoding="utf-8")
+    assert _rust().count("request_restart()") == 1
+    body = main[main.index("fn renew(") : main.index("app.request_restart()")]
+    for word in ("&s.wanted, &s.quitting, &s.ending", "s.asks.is_open()", "TALKS.load(", "get_webview_window(WINDOW).is_some()", "!is_new(", "p.is_file()"):
+        assert word in body, word
 
 
 def test_a_new_window_never_asks() -> None:

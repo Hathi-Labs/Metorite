@@ -54,6 +54,7 @@ test('the app starts it: a tray line, an address that works one time, pause, res
     await until(() => a.tray(), 20000);
     assert.equal(a.tray().tray, 'ask');
     assert.match(a.tray().line, /^Finish the set-up/);
+    assert.ok(!('app' in a.tray()), 'a checkout never changes the app');
     a.send('open');
     await until(() => a.lines.some((l) => l.type === 'open'), 30000);
     const { url } = a.lines.find((l) => l.type === 'open');

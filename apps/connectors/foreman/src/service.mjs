@@ -411,7 +411,8 @@ Loop
         const [pid, start] = String(text ?? '').split('\n');
         const match = pid !== String(process.pid) ? 'different' : compareStart(start, born || procStart(process.pid, { platform: 'win32', run: c.spawn, env: c.env }));
         if (match === 'same') return pid;
-        if (text === null || match === 'unknown') out = null;
+        // Our own save beside this launcher did not work yet (`noteService`), so an old number there says nothing of us.
+        if (text === null || match === 'unknown' || path.basename(pidOf(l)) === unsaved) out = null;
       }
       return out;
     },
@@ -541,6 +542,8 @@ const LOOK_MS = 2000;
 const ASK_MS = 30000;
 /** The start time of this process, when `noteService` read it. A new question to PowerShell would stop the sync for a second. */
 let born = '';
+/** The name of the file beside the launcher that started us, until our process id is in it. */
+let unsaved = '';
 
 /**
  * `foreman watch` calls this first. It does something only for the watcher of the Windows service: it saves its process
@@ -553,6 +556,7 @@ export function noteService({ exit = () => process.exit(0), start = procStart, a
   if (!launcher || !LAUNCHER.test(path.basename(launcher))) return;
   const file = pidOf(launcher);
   born = '';
+  unsaved = path.basename(file);
   let next = 0;
   let saveAt = 0;
   let saved = '';
@@ -560,7 +564,7 @@ export function noteService({ exit = () => process.exit(0), start = procStart, a
     const text = `${process.pid}\n${born}`;
     if (text === saved || performance.now() < saveAt) return;
     // A save that fails tries for half a second and stops the sync, so the next one waits as long as the question below.
-    try { writeFileAtomic(file, text); saved = text; } catch { saveAt = performance.now() + askMs; }
+    try { writeFileAtomic(file, text); saved = text; unsaved = ''; } catch { saveAt = performance.now() + askMs; }
   };
   const look = () => {
     if (!fs.existsSync(launcher)) { drop(file); exit(); return; }

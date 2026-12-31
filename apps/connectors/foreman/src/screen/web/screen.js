@@ -36,7 +36,7 @@ function command(text, label) {
 
 /** The app shows this page under its own name. A browser has no dialog for an ask, so there the page shows the command. */
 const IN_APP = navigator.userAgent === 'MetoriteForeman';
-const ASKS = ['folder', 'folder-remove', 'resume', 'service'];
+const ASKS = ['folder', 'folder-remove', 'resume', 'service', 'update'];
 /** The end of the hold of each button. A redraw makes a new button, and that one keeps the rest of the hold. */
 const held = {};
 /** A button that asks the app for its dialog. The page itself changes nothing. */
@@ -66,6 +66,8 @@ const openSteps = (s) => s.setup.filter((x) => !x.done && !(x.id === 'watch' && 
 /** This PC worked before, and one thing broke. That is a problem, and not a first set-up. */
 const broke = (s) => s.setup.every((x) => x.done || !['metorite', 'folder'].includes(x.id)) || Boolean(s.metorite.connected && s.watcher.refused);
 const limitText = (s) => (s.account.limit && s.account.limit.reached ? `The Claude account reached its limit ${s.account.limit.sinceText || 'lately'}.` : '');
+/** A new version is on trial, or the old one comes back. No start order begins then. */
+const holds = (s) => Boolean(s.watcher.on && s.update && s.update.holds);
 const roomHere = (s) => { const v = listOf(s); const n = roomOf(v && v.groups.find((x) => x.here)); return n === null ? Math.max(0, s.maxRunning - s.running) : n; };
 
 function headline(s, agents) {
@@ -76,10 +78,10 @@ function headline(s, agents) {
   if (left.length && broke(s)) return [left[0].id !== 'claude' ? 'Foreman does not look for new work' : s.account.found ? 'Claude Code is signed out' : 'Claude Code is not on this PC', 'No new agent can start. This is how to go on:'];
   if (left.length) return ['Set up this PC', `${count(left.length, 'step is', 'steps are')} left. Then agents can work here.`];
   const room = roomHere(s);
-  const free = !s.watcher.on ? 'New agents are paused. The ones that work now go on.' : limitText(s) || (room > 0 ? `There is room for ${room} more.` : 'There is no room for more.');
+  const free = holds(s) ? 'New agents wait, because Foreman changes its version.' : !s.watcher.on ? 'New agents are paused. The ones that work now go on.' : limitText(s) || (room > 0 ? `There is room for ${room} more.` : 'There is no room for more.');
   if (asks) return [`${count(asks, 'agent needs', 'agents need')} you`, `${works ? `${count(works, 'more is', 'more are')} on this PC. ` : ''}${free}`];
   if (!agents.length && s.machines.status === 'error') return ['Foreman cannot see your agents now', s.machines.message];
-  if (!agents.length) return ['No agent works on this PC now', s.watcher.on && limitText(s) ? limitText(s) : s.watcher.on ? 'Open a task in Metorite and press "Ask an agent".' : 'New agents are paused.'];
+  if (!agents.length) return ['No agent works on this PC now', holds(s) ? free : s.watcher.on && limitText(s) ? limitText(s) : s.watcher.on ? 'Open a task in Metorite and press "Ask an agent".' : 'New agents are paused.'];
   return [`${count(all, 'agent is', 'agents are')} on this PC`, free];
 }
 
@@ -119,7 +121,7 @@ function renderHome(s) {
     return put(b, el('span', 'state small', a.state), el('strong', null, a.title), put(el('span', 'foot muted small'), el('span', null, a.who), el('span', 'num', a.age || '')));
   }));
   const room = roomHere(s);
-  if (!setup && !s.watcher.refused && (!s.watcher.on || (room > 0 && !limitText(s)))) bays.append(put(el('div', 'bay free'), el('span', null, s.watcher.on ? 'Free' : 'Paused'), el('span', 'small', s.watcher.on ? `Room for ${room} more. Start one from a task in Metorite` : 'No new agent starts here'), s.watcher.on ? null : asker('resume', 'Take new agents')));
+  if (!setup && !s.watcher.refused && (!s.watcher.on || (room > 0 && !limitText(s)))) bays.append(put(el('div', 'bay free'), el('span', null, holds(s) ? 'Waits' : s.watcher.on ? 'Free' : 'Paused'), el('span', 'small', holds(s) ? s.update.text : s.watcher.on ? `Room for ${room} more. Start one from a task in Metorite` : 'No new agent starts here'), s.watcher.on ? null : asker('resume', 'Take new agents')));
 
   const a = agents.find((x) => x.id === bay); const d = $('detail'); d.hidden = !a; d.replaceChildren();
   if (a) put(d, put(el('div'), el('strong', null, a.title), el('p', 'muted', [a.who, a.state, a.age].filter(Boolean).join(', '))), a.more ? el('p', null, a.more) : null, a.url ? put(el('div', 'acts'), link('Open the task', a.url, 'btn')) : null);
@@ -197,9 +199,13 @@ function renderSettings(s) {
   if (acc.usage && acc.usage.fiveHour && Number.isFinite(acc.usage.fiveHour.percent)) l.append(row('Last 5 hours', acc.usage.fiveHour.resets ? `Resets ${acc.usage.fiveHour.resets}` : '', meter(acc.usage.fiveHour.percent, `${Math.round(acc.usage.fiveHour.percent)}% used`)));
   if (acc.usage && acc.usage.weekly && Number.isFinite(acc.usage.weekly.percent)) l.append(row('This week', acc.usage.weekly.resets ? `Resets ${acc.usage.weekly.resets}` : '', meter(acc.usage.weekly.percent, `${Math.round(acc.usage.weekly.percent)}% used`)));
   if (typeof acc.addonProblem === 'string') l.append(row('Account add-on', acc.addonProblem.slice(0, 300)));
-  const p = $('program'); const g = s.program;
+  const p = $('program'); const g = s.program; const u = s.update;
+  // The app asks. A browser has no dialog, so it shows the command.
+  const now = u && u.ask && asker('update', 'Update now');
+  const own = `Version ${s.version || '-'}`; const since = `Installed ${g.since || '-'}.`;
+  const version = !u ? null : now ? put(el('div'), put(el('div'), el('b', null, own), el('p', 'muted small', `${since} ${u.text}`)), put(el('div', 'acts'), now)) : act(own, `${since} ${u.text}`, u.command, 'Copy the update command');
   p.replaceChildren(row('Agents at one time', 'More agents need more memory.', String(s.maxRunning)),
-    g.installed ? act(`Version ${s.version || '-'}`, `Installed ${g.since || '-'}. To update it, run the install command again.`, g.update, 'Copy the update command') : row(`Version ${s.version || '-'}`, `Installed ${g.since || '-'}. Update it in the way that you installed it.`),
+    version || (g.installed ? act(`Version ${s.version || '-'}`, `Installed ${g.since || '-'}. To update it, run the install command again.`, g.update, 'Copy the update command') : row(`Version ${s.version || '-'}`, `Installed ${g.since || '-'}. Update it in the way that you installed it.`)),
     act('Open this window again', 'In a terminal, run:', g.open, 'Copy the open command'), act('Remove Foreman from this PC', 'Your folders stay. Then revoke this PC in Metorite, under My connected agents.', g.remove, 'Copy the remove command'));
   const revoke = link('Open AI agents in Metorite', g.agentsUrl, 'small'); if (revoke) p.lastChild.append(revoke);
   const j = $('jobs'); j.replaceChildren();
@@ -228,9 +234,9 @@ const OWN = ['home', 'machines', 'settings'];
 
 function render(s) {
   const watcher = { ...s.watcher, lastLookSeconds: 0 };
-  part('home', [s.setup, s.machines, s.metorite, watcher, s.account, s.here, s.maxRunning, s.running], () => renderHome(s));
+  part('home', [s.setup, s.machines, s.metorite, watcher, s.account, s.here, s.maxRunning, s.running, s.update], () => renderHome(s));
   part('machines', [s.machines, s.metorite.connected], () => renderMachines(s));
-  part('settings', [s.metorite, watcher, s.account, s.jobs, s.maxRunning, s.folders, s.program, s.version], () => renderSettings(s));
+  part('settings', [s.metorite, watcher, s.account, s.jobs, s.maxRunning, s.folders, s.program, s.update, s.version], () => renderSettings(s));
   const asks = agentsHere(s).filter((a) => a.tone === 'ask').length;
   part('tabs', [s.tabs, asks], () => {
     const add = (id, title, n) => { const b = el('button', null, title); b.type = 'button'; b.setAttribute('role', 'tab'); b.dataset.id = id; b.dataset.key = `tab-${id}`; b.setAttribute('aria-controls', OWN.includes(id) ? id : 'addon'); if (n) { const c = el('span', 'count', String(n)); c.append(el('span', 'sr', ' need you')); b.append(c); } b.onclick = () => show(id); $('tabs').append(b); };
@@ -238,7 +244,7 @@ function render(s) {
     mark();
   });
   const can = s.watcher.on && !s.watcher.refused && s.setup.every((x) => x.done);
-  const take = $('take'); const limit = can && limitText(s); take.textContent = limit ? 'Claude limit reached' : can ? 'Takes new agents' : !s.watcher.on ? 'New agents are paused' : 'No new agent can start'; take.className = `take ${limit ? 'warn' : can ? 'ok' : !s.watcher.on ? 'muted' : 'warn'}`; take.title = take.textContent;
+  const take = $('take'); const limit = can && limitText(s); take.textContent = limit ? 'Claude limit reached' : can && holds(s) ? 'New agents wait' : can ? 'Takes new agents' : !s.watcher.on ? 'New agents are paused' : 'No new agent can start'; take.className = `take ${limit || (can && holds(s)) ? 'warn' : can ? 'ok' : !s.watcher.on ? 'muted' : 'warn'}`; take.title = take.textContent;
   show(current, s);
 }
 function mark() { for (const b of $('tabs').children) { const on = b.dataset.id === current; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; } }

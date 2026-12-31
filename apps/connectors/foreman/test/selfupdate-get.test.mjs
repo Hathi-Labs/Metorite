@@ -674,6 +674,23 @@ world('U12 Windows: the watcher is the one of the service only when its launcher
   assert.equal(await ask({ FOREMAN_SERVICE: away }), false, 'a launcher in another folder');
 });
 
+world('U12 Windows: while our own process id is not saved, an old number beside our launcher is no "no"', async (w) => {
+  const dir = path.join(w.root, 'MetoriteForeman', 'service'); fs.mkdirSync(dir, { recursive: true });
+  const [vbs, pid] = ['vbs', 'pid'].map((x) => path.join(dir, `service-0a1b2c3d.${x}`));
+  fs.writeFileSync(vbs, ''); fs.writeFileSync(pid, '4\nwin32:1'); process.env.FOREMAN_SERVICE = vbs;
+  const ask = () => isServiceWatcher({ platform: 'win32', home: w.home, env: { LOCALAPPDATA: w.root }, run: () => ({ status: 0, stdout: '7' }) });
+  const real = fs.renameSync; let full = true;
+  fs.renameSync = (from, to) => { if (to === pid && full) throw Object.assign(new Error('x'), { code: 'ENOSPC' }); return real(from, to); };
+  try {
+    noteService({ exit: () => {}, start: () => 'win32:7', askMs: 10 });
+    assert.equal(await ask(), null);
+    full = false;
+    for (const end = Date.now() + 20000; await ask() !== true && Date.now() < end;) await new Promise((r) => { setTimeout(r, 100); });
+    assert.equal(await ask(), true);
+    fs.writeFileSync(pid, '4\nwin32:1'); assert.equal(await ask(), false, 'after the save, another number is another watcher');
+  } finally { fs.renameSync = real; }
+});
+
 // It comes after the case above, because `noteService` keeps a start time in this process.
 world('U12 Windows: a start time that could not be saved is saved at a later look', async (w) => {
   const vbs = path.join(w.root, 'service-0a1b2c3d.vbs'); const pid = vbs.replace('.vbs', '.pid');

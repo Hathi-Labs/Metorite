@@ -2,7 +2,9 @@
 /**
  * `foreman follow`: the one line between the Foreman app and this program (FORGE-APP, task 7337).
  *
- * The app starts it as a child. It writes one JSON line for each change of the tray, and it reads one word in each line:
+ * The app starts it as a child. It writes one JSON line for each change of the tray. In an installed Foreman with no open
+ * trial, the line holds `app`, the version of this program: an older app then starts itself again (§22.5 U26). It
+ * writes nothing else, and it reads one word in each line:
  *   open    answer with an address that opens the screen one time
  *   pause   start no new agent here
  *   resume  take new agents again
@@ -18,21 +20,26 @@ import { launchCode, readTray, savedScreen, screenRests, visit } from './server.
 import { fileURLToPath } from 'node:url';
 import { FOREMAN_VERSION } from '../forge.mjs';
 import { versionIn } from '../selfupdate/guard.mjs';
+import { readState } from '../selfupdate/state.mjs';
 import { leaveProgram } from '../selfupdate/lock.mjs';
+import { installedBase } from '../store.mjs';
 import { isOff, quitPaused, turnOff, turnOn } from '../watch.mjs';
 
 const PROGRAM = fileURLToPath(new URL('../..', import.meta.url));
 /** Another version is in the folder of this program. The app then starts that one (§22.5 U25). */
 const replaced = () => { const v = versionIn(PROGRAM); return v !== null && v !== FOREMAN_VERSION; };
 
+/** The version that the app should have, or null: no proof yet, or a program that the install command did not make. */
+const appVersion = () => { const base = installedBase(); const s = base === null ? null : readState(base); return s && s.phase !== 'trial' ? FOREMAN_VERSION : null; };
+
 /** The page asks more often while it is open. The tray needs less. */
 export const FOLLOW_MS = 10000;
 
 /**
- * @param {{input?:NodeJS.ReadableStream,write?:(line:string)=>void,everyMs?:number,old?:()=>boolean}} [o] `old` is for a test
+ * @param {{input?:NodeJS.ReadableStream,write?:(line:string)=>void,everyMs?:number,old?:()=>boolean,app?:()=>string|null}} [o] `old` and `app` are for a test
  * @returns {Promise<number>}
  */
-export async function follow({ input = process.stdin, write = (l) => { process.stdout.write(`${l}\n`); }, everyMs = FOLLOW_MS, old = replaced } = {}) {
+export async function follow({ input = process.stdin, write = (l) => { process.stdout.write(`${l}\n`); }, everyMs = FOLLOW_MS, old = replaced, app = appVersion } = {}) {
   leaveProgram();
   let last = '';
   let cookie = /** @type {string|null} */ (null);
@@ -69,7 +76,8 @@ export async function follow({ input = process.stdin, write = (l) => { process.s
     if (ended) return;
     // `screen` changes when a new screen runs. The open window then needs a new address.
     const f = savedScreen();
-    const now = JSON.stringify({ type: 'tray', ...(typeof t === 'string' ? { tray: 'problem', line: t, paused: isOff(), running: 0 } : t), screen: f ? f.pid : 0 });
+    const version = app();
+    const now = JSON.stringify({ type: 'tray', ...(typeof t === 'string' ? { tray: 'problem', line: t, paused: isOff(), running: 0 } : t), screen: f ? f.pid : 0, ...(version ? { app: version } : {}) });
     if (now !== last) { last = now; write(now); }
   };
 

@@ -1,7 +1,8 @@
 //! The Foreman app: one window and one tray icon (metorite_forge.md §22.2 and §22.4).
 //!
 //! The engine is the Node program `foreman`. This app shows its screen. The page gets no access to this app: there is no
-//! command here and no capability, and each address goes through `gate`.
+//! command here and no capability, and each address goes through `gate`. After an update of Foreman, this app starts itself
+//! again when its window is closed (§22.5, U26).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod asks;
@@ -26,6 +27,12 @@ use tauri_plugin_notification::NotificationExt;
 const NAME: &str = "Metorite Foreman";
 const WINDOW: &str = "main";
 const TRAY: &str = "tray";
+/// The version of this app. The engine and the app of one release have the same one.
+const OWN: &str = env!("CARGO_PKG_VERSION");
+/// The app sets it before it starts itself again: the version that it wants. So it never does that two times for one version.
+const RENEWED: &str = "FOREMAN_APP_RENEWED";
+/// The dialogs of this file that are on the screen, such as "Quit Foreman?".
+static TALKS: AtomicU64 = AtomicU64::new(0);
 
 struct App {
     engine: Engine,
@@ -48,6 +55,33 @@ struct App {
     wanted: AtomicBool,
     told_close: AtomicBool,
     size: Mutex<Option<tauri::PhysicalSize<u32>>>,
+    /// The version of the program in the folder, when it has a proof.
+    proven: Mutex<Option<String>>,
+    /// The version that a start of this kind wanted already.
+    renewed: Option<String>,
+}
+
+/// Another version of the app is in the folder, and a start for it did not happen yet.
+fn is_new(proven: Option<&str>, own: &str, renewed: Option<&str>) -> bool {
+    proven.is_some_and(|v| v != own && Some(v) != renewed)
+}
+
+/// Start the app again from its own path, where the new version is now. It never closes a window or a dialog of a person.
+/// Tauri ends this app first, so the new one finds no older app. That one shows no window.
+fn renew(app: &AppHandle) {
+    let s = app.state::<App>();
+    let proven = s.proven.lock().unwrap().clone();
+    let busy = [&s.wanted, &s.quitting, &s.ending].iter().any(|x| x.load(Ordering::SeqCst)) || s.asks.is_open() || TALKS.load(Ordering::SeqCst) > 0;
+    if busy || app.get_webview_window(WINDOW).is_some() || !is_new(proven.as_deref(), OWN, s.renewed.as_deref()) {
+        return;
+    }
+    let Some(version) = proven else { return };
+    // With no program in the folder, a start would leave no app at all.
+    if !tauri::process::current_binary(&app.env()).is_ok_and(|p| p.is_file()) || s.ending.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::env::set_var(RENEWED, version);
+    app.request_restart();
 }
 
 fn picture(t: Tray) -> Image<'static> {
@@ -135,7 +169,11 @@ fn window(app: &AppHandle, address: &str) {
 /// Show one system dialog on its own thread, so that the engine line and the tray go on.
 fn ask(level: MessageLevel, title: &str, text: &str, buttons: MessageButtons, then: impl FnOnce(MessageDialogResult) + Send + 'static) {
     let d = MessageDialog::new().set_level(level).set_title(title).set_description(text).set_buttons(buttons);
-    std::thread::spawn(move || then(d.show()));
+    TALKS.fetch_add(1, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        then(d.show());
+        TALKS.fetch_sub(1, Ordering::SeqCst);
+    });
 }
 
 fn trouble(text: &str) {
@@ -195,7 +233,7 @@ fn not_paused(app: &AppHandle) {
 fn heard(app: &AppHandle, said: Said) {
     let s = app.state::<App>();
     match said {
-        Said::Tray { tray, line, paused, screen } => {
+        Said::Tray { tray, line, paused, screen, app: version } => {
             let old = s.screen.swap(screen, Ordering::SeqCst);
             if screen != 0 && screen != old && app.get_webview_window(WINDOW).is_some() {
                 s.wanted.store(true, Ordering::SeqCst);
@@ -205,6 +243,8 @@ fn heard(app: &AppHandle, said: Said) {
             let _ = s.pause.set_text(if paused { "Take new agents" } else { "Pause new agents" });
             let _ = s.pause.set_enabled(true);
             show(app, tray, &line);
+            *s.proven.lock().unwrap() = version;
+            renew(app);
         }
         // This is the thread of `follow`. On Windows, a window that an event handler of the main thread makes can hang.
         Said::Open(address) => window(app, &address),
@@ -259,8 +299,11 @@ fn follow(app: AppHandle, place: Place) {
 }
 
 fn main() {
-    // A start at sign-in shows no window.
-    let hidden = std::env::args().any(|a| a == "--tray");
+    // The mark goes no further: the engine and its agents never get it.
+    let renewed = std::env::var(RENEWED).ok();
+    std::env::remove_var(RENEWED);
+    // A start at sign-in and a start after an update show no window.
+    let hidden = renewed.is_some() || std::env::args().any(|a| a == "--tray");
     let _ = std::env::set_current_dir(engine::outside());
     let built = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
@@ -288,6 +331,8 @@ fn main() {
                 wanted: AtomicBool::new(!hidden),
                 told_close: AtomicBool::new(false),
                 size: Mutex::new(None),
+                proven: Mutex::new(None),
+                renewed: renewed.clone(),
             });
             TrayIconBuilder::with_id(TRAY)
                 .icon(picture(Tray::Paused))
@@ -328,6 +373,14 @@ fn main() {
             Ok(())
         })
         .on_window_event(|w, e| {
+            // The window is still in the list now, so another thread looks a moment later.
+            if let WindowEvent::Destroyed = e {
+                let app = w.app_handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(2));
+                    renew(&app);
+                });
+            }
             if let WindowEvent::CloseRequested { .. } = e {
                 // The X ends the window, and not the app. A new window gets a new one-time address, and no memory stays in use.
                 let app = w.app_handle();
@@ -350,5 +403,19 @@ fn main() {
             eprintln!("The Foreman app could not start: {e}");
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_app_starts_itself_again_one_time_for_a_proven_version() {
+        assert!(is_new(Some("0.2.0"), "0.1.0", None));
+        assert!(!is_new(None, "0.1.0", None), "a trial has no proof yet");
+        assert!(!is_new(Some("0.1.0"), "0.1.0", None), "the same version");
+        assert!(!is_new(Some("0.2.0"), "0.1.0", Some("0.2.0")), "a program that has the wrong app inside starts no loop");
+        assert!(is_new(Some("0.3.0"), "0.1.0", Some("0.2.0")), "and the next version has its own start");
     }
 }

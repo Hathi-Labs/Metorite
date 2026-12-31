@@ -31,6 +31,11 @@ pub struct Asks {
 }
 
 impl Asks {
+    /// A dialog of an ask is on the screen, or its act runs.
+    pub fn is_open(&self) -> bool {
+        self.open.load(Ordering::SeqCst)
+    }
+
     fn begin(&self) -> bool {
         !self.open.swap(true, Ordering::SeqCst)
     }
@@ -75,6 +80,7 @@ pub fn asked(app: &AppHandle, what: Ask) {
             Ask::FolderRemove => folder_remove(&w, &place),
             Ask::Resume => resume(&w, &s),
             Ask::Service => service(&w, &place),
+            Ask::Update => update(&w, &place),
         };
         if let End::Failed(why) = &end {
             dialog(&w, MessageLevel::Error, NAME, why, MessageButtons::Ok);
@@ -233,6 +239,15 @@ fn service(w: &WebviewWindow, place: &Place) -> End {
     }
 }
 
+/// The engine only saves the wish. The Foreman service checks the new version, and it puts it in its place later.
+fn update(w: &WebviewWindow, place: &Place) -> End {
+    let text = "Foreman looks for a new version in Metorite and checks its signature.\n\nIt stops no agent. The new version goes in when no agent works on this PC. New agents then wait some minutes, until it has a proof. Without a proof, the version of now comes back.";
+    if !agree(w, "Update Foreman now?", text, "Update now") {
+        return End::No;
+    }
+    run(place, &["update", "--now"], None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,7 +255,7 @@ mod tests {
     #[test]
     fn one_dialog_at_a_time_and_a_rest_after_a_no() {
         let a = Asks::default();
-        assert!(a.begin());
+        assert!(!a.is_open() && a.begin() && a.is_open());
         assert!(!a.begin(), "a second ask while a dialog is open");
         a.end(false);
         assert_eq!(a.wait(), Duration::ZERO, "a yes needs no rest");
