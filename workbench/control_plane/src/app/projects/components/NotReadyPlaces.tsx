@@ -6,9 +6,11 @@
  * the server. This file makes no words for a reason.
  *
  * ⚠️ No row here is a button, so nobody can pick one. The one button is the
- * fold.
+ * fold. With no ready place, a link goes to the page where a person connects a
+ * computer or repairs one.
  */
 
+import Link from "next/link";
 import { useId, useState } from "react";
 
 import Icon from "@/components/Icon";
@@ -16,6 +18,7 @@ import Button from "@/components/ui/Button";
 
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { type NotReadyPlace, leftText } from "../lib/agentPlaces";
+import { CONNECT_AGENT_HREF } from "../lib/askAgent";
 
 /** The sentences. One archived project gives each computer the same one, so it shows once. */
 function Reasons({ id, places }: { id?: string; places: readonly NotReadyPlace[] }) {
@@ -55,8 +58,8 @@ export function NotReadyFold({ places }: { places: readonly NotReadyPlace[] }) {
   );
 }
 
-/** No place can take a start: the title and each known computer. The host draws no Start. */
-export function NoneReady({ places }: { places: readonly NotReadyPlace[] }) {
+/** No place can take a start: the title, each known computer and the link. The host draws no Start. */
+export function NoneReady({ places, hint = null }: { places: readonly NotReadyPlace[]; hint?: string | null }) {
   return (
     <div className="space-y-2" role="status" data-agent-none-ready="">
       <p className="flex items-center gap-2 text-sm text-foreground">
@@ -64,6 +67,12 @@ export function NoneReady({ places }: { places: readonly NotReadyPlace[] }) {
         <span className="min-w-0 break-words">{BLOCK_COPY.noneReady}</span>
       </p>
       <Reasons places={places} />
+      {hint ? <p className="break-words text-xs text-foreground">{hint}</p> : null}
+      <p className="text-xs">
+        <Link href={CONNECT_AGENT_HREF} className="text-primary hover:underline" data-agent-connect="">
+          {BLOCK_COPY.connect}
+        </Link>
+      </p>
     </div>
   );
 }

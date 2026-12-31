@@ -401,6 +401,20 @@ export interface AwayStart {
  */
 const NO_NEWS: ReadonlySet<string> = new Set(["room", "not_checked"]);
 
+/**
+ * The codes with which the start still waits on its machine (`_take_orders` of
+ * the gateway). A machine that is ready again within 24 hours of the request can
+ * take it. An editor sign-in or a machine with no program has no such start.
+ */
+const STILL_WAITS: ReadonlySet<string> = new Set([
+  "offline", "foreman_old", "no_folder", "agent_missing", "signed_out", "sign_in", "account",
+]);
+
+/** Can the machine of the start still take it, when it is ready again? */
+export function canStillStart(left: Pick<PlaceLeft, "code">, made: string | null | undefined, nowMs: number): boolean {
+  return STILL_WAITS.has(left.code) && nowMs - Date.parse(made ?? "") < OFFLINE_LIMIT_MS;
+}
+
 /** FORGE-READY (§21.7). `left` is of the machine of the start. Null: the start goes on as before. */
 export function awayStart(
   connectionId: string | null | undefined, left: PlaceLeft | null, ready: ReadyPlaces | null,

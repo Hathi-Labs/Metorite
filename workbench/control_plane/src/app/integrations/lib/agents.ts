@@ -360,17 +360,27 @@ export function placeScopeQuery(scope?: PlaceScope): string {
   return parts.length ? `?${new URLSearchParams(parts)}` : "";
 }
 
+/** The 404 of a route that is off (`_require_enabled`). Each other 404 names what is not there. */
+const ROUTE_OFF = "Not Found";
+
 /**
  * The member's own agents and the Change access flag. `null` when agent connections are off.
  *
  * With a *scope*, a 404 can also mean that the member cannot see the task any
- * more. That is no empty list, so it throws when the same read with no scope answers.
+ * more. That is no empty list, so it throws. The words of the answer tell the two
+ * apart, so there is no second read.
  */
 export async function listMyAgents(scope?: PlaceScope): Promise<MyAgents | null> {
   const query = placeScopeQuery(scope);
-  const found = await readBody(await fetch(`/api/agent-access/connections${query}`, { cache: "no-store" }));
-  if (found !== null || !query || (await listMyAgents()) === null) return found;
-  throw new AgentsError("The list did not load (404).", 404);
+  const res = await fetch(`/api/agent-access/connections${query}`, { cache: "no-store" });
+  if (query && res.status === 404) {
+    const detail = ((await res.json().catch(() => null)) as { detail?: unknown } | null)?.detail;
+    if (typeof detail === "string" && detail !== ROUTE_OFF) {
+      throw new AgentsError("The list did not load (404).", 404);
+    }
+    return null;
+  }
+  return readBody(res);
 }
 
 /** The member's own agents. `null` when agent connections are off. */

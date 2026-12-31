@@ -33,12 +33,22 @@ import { leftOfRow, notReadyPlaces, readyMode } from "../lib/agentPlaces";
 type Held = Pick<MyAgents, "connections" | "cloudPlaces"> & Partial<Pick<MyAgents, "quickStart">>;
 
 const KEEP_MS = 60_000;
+/** One answer, with the number of its read. A read that started later has a higher number. */
+interface Answer {
+  rows: Held;
+  nr: number;
+}
+
 /** The kept answers, by the query of the read. */
-const kept = new Map<string, { at: number; rows: Held }>();
+const kept = new Map<string, Answer & { at: number }>();
+let reads = 0;
+/** No answer of a read up to this number is kept: the list changed after it started. */
+let forgotten = 0;
 
 /** Forget the kept answers. A connect in another tab, a refusal, or a test, calls it. */
 export function forgetPlaces(): void {
   kept.clear();
+  forgotten = reads;
 }
 
 // CLD-3b: the "AI agents" page changed the list, so the kept answer is old. A
@@ -46,19 +56,21 @@ export function forgetPlaces(): void {
 subscribe(MY_AGENTS_KEY, forgetPlaces);
 
 /** The kept answer for this read, or null. An answer of another task counts only with no `ready` key. */
-function keptFor(key: string): Held | null {
-  for (const [of, { at, rows }] of kept) {
-    if (Date.now() - at >= KEEP_MS) kept.delete(of);
-    else if (of === key || !readyMode(rows.connections)) return rows;
+function keptFor(key: string): Answer | null {
+  for (const [of, answer] of kept) {
+    if (Date.now() - answer.at >= KEEP_MS) kept.delete(of);
+    else if (of === key || !readyMode(answer.rows.connections)) return answer;
   }
   return null;
 }
 
-/** Read the list for *scope*, and keep it. It throws on a failure. */
-async function readPlaces(scope: PlaceScope): Promise<Held> {
+/** Read the list for *scope*, and keep it, unless a later read of it answered first. It throws on a failure. */
+async function readPlaces(scope: PlaceScope): Promise<Answer> {
+  const nr = ++reads;
+  const key = placeScopeQuery(scope);
   const rows: Held = (await listMyAgents(scope)) ?? { connections: [] };
-  kept.set(placeScopeQuery(scope), { at: Date.now(), rows });
-  return rows;
+  if (nr > forgotten && nr > (kept.get(key)?.nr ?? 0)) kept.set(key, { at: Date.now(), rows, nr });
+  return { rows, nr };
 }
 
 export interface PlacesState {
@@ -81,12 +93,14 @@ export interface PlacesState {
 }
 
 /** One answer on the screen, with the read that it is of. */
-interface Read {
+interface Read extends Answer {
   key: string;
-  rows: Held;
   /** No read answered yet. A failed read after a good one keeps its rows and says nothing. */
   failed: boolean;
 }
+
+/** The newer of the two for the screen. An answer of another task goes. */
+const newer = (held: Read | null, next: Read): Read => (held?.key === next.key && held.nr > next.nr ? held : next);
 
 const stands = (read: Read, key: string): boolean => read.key === key || !readyMode(read.rows.connections);
 
@@ -97,8 +111,8 @@ export function useAgentPlaces(
 ): PlacesState & { reread: () => Promise<PlacesState> } {
   const key = placeScopeQuery(taskId ? { taskIds: [taskId] } : undefined);
   const [read, setRead] = useState<Read | null>(() => {
-    const rows = keptFor(key);
-    return rows && { key, rows, failed: false };
+    const held = keptFor(key);
+    return held && { key, ...held, failed: false };
   });
   const [tick, setTick] = useState(0);
   const shown = useRef(key);
@@ -109,8 +123,10 @@ export function useAgentPlaces(
   useEffect(() => {
     if (!active) return;
     let live = true;
-    const show = (rows: Held) => {
-      if (live) setRead((held) => (held?.key === key && held.rows === rows ? held : { key, rows, failed: false }));
+    const show = (answer: Answer) => {
+      if (live) {
+        setRead((held) => (held?.key === key && held.rows === answer.rows ? held : newer(held, { key, ...answer, failed: false })));
+      }
     };
     const held = keptFor(key);
     if (held) show(held);
@@ -120,7 +136,7 @@ export function useAgentPlaces(
         .catch(() => {
           if (!live) return;
           setRead((last) =>
-            last && !last.failed && stands(last, key) ? last : { key, rows: { connections: [] }, failed: true },
+            last && !last.failed && stands(last, key) ? last : { key, rows: { connections: [] }, nr: 0, failed: true },
           );
         });
     }
@@ -136,10 +152,10 @@ export function useAgentPlaces(
 
   const reread = useCallback(async () => {
     forgetPlaces();
-    const rows = await readPlaces(taskId ? { taskIds: [taskId] } : {});
+    const answer = await readPlaces(taskId ? { taskIds: [taskId] } : {});
     // The member can be on another task now.
-    if (shown.current === key) setRead({ key, rows, failed: false });
-    return placesState(rows, false, reload);
+    if (shown.current === key) setRead((held) => newer(held, { key, ...answer, failed: false }));
+    return placesState(answer.rows, false, reload);
   }, [key, taskId, reload]);
 
   const now = read && stands(read, key) ? read : null;

@@ -74,10 +74,11 @@ export function bulkDescription(count: number): string {
     : `Your agent finds these ${count} requests at the start of its next session, then works on each task.`;
 }
 
-/** The same line in the ready mode (FORGE-READY): each press starts an agent, so nothing waits. */
-export function bulkStarts(count: number): string {
-  return `An agent starts on each of these ${count} tasks.`;
-}
+/** The same line in the ready mode (FORGE-READY). A computer takes as many agents as it has room for. */
+export const BULK_STARTS = "Each task gets an agent when the computer has room.";
+
+/** FORGE-READY: no one computer has a folder for each project of the ask. */
+export const SPLIT_PROJECTS = "These tasks are in different projects. Ask for each project separately.";
 
 /** A task that the dialog asks about: its id, and its title for the result row. */
 export interface AskTarget {

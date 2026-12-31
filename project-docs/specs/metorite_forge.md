@@ -2544,8 +2544,13 @@ With the flag on, each `place` gets two keys. §21.5 names the values of the oth
 - **"Start again" of a silent machine** lists the ready machines only. So the card does not offer the silent machine, although the server still takes that press.
 - **`room` and `not_checked` do not count for a start that waits.** The agent of that very start can fill the machine before it claims the run, and a move would stop it. The card then reads as before: after 90 seconds, Try again and Change.
 - **"Start on ..." ends nothing** when the list or the words cannot be read, or when the other machine is not ready any more. The card then shows the sentence of that machine.
-- **An open card reads the list each minute** while a start waits, and while no place is ready.
-- **A bulk ask** says "An agent starts on each of these 3 tasks." The old line said that the agent finds the requests later.
+- **"Start on ..." holds the task, the words and the machine of the press.** The new start goes also when the card closes or shows another task. A refusal then shows as the shared notice. On the same task it shows in the Ask line, with the words kept.
+- **"Try again" and "Change" read the list first.** With no ready place the start stays on its machine, and the card shows the sentence and the step. A release would leave the member with no start.
+- **The card says what the old start does.** An order waits 24 hours from the request, and the take tests the rule again. So one line says that the agent can still start there. The line is absent for an editor sign-in, for a machine that is not set up, and after 24 hours.
+- **An open card and an open dialog read the list each minute** while a start waits, or while one computer is not ready. So a computer that a person repaired shows. A hidden tab reads nothing.
+- **"No computer can take this now" has the link "Connect a machine".** It opens Integrations, where a person connects or repairs a computer.
+- **A bulk ask** says "Each task gets an agent when the computer has room." The old line said that the agent finds the requests later.
+- **Tasks of different projects.** One computer can have a folder for only some of them. The dialog then says to ask for each project separately.
 
 ### 21.8 The chat and the MCP
 

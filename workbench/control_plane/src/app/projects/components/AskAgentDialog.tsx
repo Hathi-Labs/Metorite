@@ -32,11 +32,12 @@
  * tasks of the ask. While the server sends `ready`, the list holds only places
  * that take a start now, and one folded line holds the other computers. With no
  * place at all, the dialog says why, and it has no Start. A refusal reads the
- * list again and keeps the words.
+ * list again and keeps the words. While a computer is not ready, the open dialog
+ * reads the list each minute, because a person can repair it.
  */
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { listMyAgents, type AgentConnection, type CloudPlaceRow, type MyAgents } from "@/app/integrations/lib/agents";
 import { useAccess } from "@/components/AccessProvider";
@@ -51,18 +52,19 @@ import type { AgentStartResult } from "../lib/agentRuns";
 import { isCloudPlace, pickerPlaces, waitsForMember } from "../lib/agentBlock";
 import { BLOCK_COPY } from "../lib/agentBlockCopy";
 import { type Handoff, cloudPrompt, handOff } from "../lib/cloudHandoff";
-import { leftText, notReadyPlaces, pickableRows, placeLine, placeOf, readyMode } from "../lib/agentPlaces";
+import { leftText, notReadyPlaces, pickableRows, placeLine, placeOf, readyMode, splitByProject } from "../lib/agentPlaces";
 import {
   ASK_COPY,
   type AskOutcome,
   type AskTarget,
+  BULK_STARTS,
   CONNECT_AGENT_HREF,
   MAX_BULK_ASK,
   MAX_INSTRUCTION,
+  SPLIT_PROJECTS,
   askableConnections,
   bulkDescription,
   bulkLimitText,
-  bulkStarts,
   failureOf,
   notReadyOf,
   outcomeLine,
@@ -85,6 +87,7 @@ import {
   startQuick,
 } from "../lib/quickAsk";
 import { CloudHandoff } from "./CloudHandoff";
+import { useReread } from "./AgentStarting";
 import { StartNote } from "./AgentWhere";
 import { NoneReady, NotReadyFold } from "./NotReadyPlaces";
 import { QuickAskFields } from "./QuickAskFields";
@@ -134,6 +137,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
   const [quickStart, setQuickStart] = useState(knownQuickStart);
   /** Held from the open, because a refresh of the board can drop the row. */
   const [projectId] = useState(() => targets[0]?.projectId ?? "");
+  const [projectIds] = useState(() => targets.map((t) => t.projectId));
   /** The machine that the member picked in the short dialog. */
   const [picked, setPicked] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
@@ -143,6 +147,8 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
   const me = useRef(email);
   /** Is the dialog on the screen? A start asks it after its read. */
   const shown = useRef(false);
+  /** The number of the newest read, so an older answer never replaces a newer one. */
+  const reads = useRef(0);
   useEffect(() => {
     shown.current = open;
     return () => {
@@ -156,6 +162,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
   useEffect(() => {
     if (!open) return;
     let live = true;
+    const nr = ++reads.current;
     // Each open reads the list again: the member may have connected an agent
     // in another tab since the last open.
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -179,7 +186,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
         });
         if (!live) return;
         setQuickStart(short);
-        show(found);
+        if (nr === reads.current) show(found);
       })
       .catch(() => {
         if (live) {
@@ -201,16 +208,22 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
     setConnectionId((current) => (may.some((row) => row.id === current) ? current : (may[0]?.id ?? "")));
   }
 
-  /** FORGE-READY (§21.7). A refusal of the place: the list is old, on this dialog and on each card. */
-  async function readAgain() {
-    forgetPlaces();
-    setRefused(true);
+  /** FORGE-READY. The open dialog reads the list again. A failed read keeps the list. */
+  const reread = useCallback(async () => {
+    const nr = ++reads.current;
     try {
       const list = await listMyAgents({ taskIds: taskIds.split(",").filter(Boolean) });
-      if (shown.current) show(list);
+      if (shown.current && nr === reads.current) show(list);
     } catch {
-      // The dialog keeps its list. The words of the refusal are on the screen.
+      // The words of a refusal are on the screen, and the next read comes in a minute.
     }
+  }, [taskIds]);
+
+  /** FORGE-READY (§21.7). A refusal of the place: the list is old, on this dialog and on each card. */
+  function readAgain() {
+    forgetPlaces();
+    setRefused(true);
+    void reread();
   }
 
   const payload = startPayload(connectionId, text);
@@ -258,7 +271,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
         return;
       }
       if (!done.ok) {
-        if (done.notReady) void readAgain();
+        if (done.notReady) readAgain();
         // The dialog keeps the text and the button, for a retry with the same key.
         setError(done.error);
         return;
@@ -292,7 +305,7 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
       setText("");
       onStarted?.(result);
     } catch (err) {
-      if (notReadyOf(err)) void readAgain();
+      if (notReadyOf(err)) readAgain();
       setError(startFailure(...failureOf(err)));
     } finally {
       setBusy(false);
@@ -308,7 +321,11 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
   const none = empty && !stuck;
   /** In the ready mode a press starts an agent, so no line says that the request waits. */
   const startsNow: { description?: string } =
-    readyOn && !quick ? { description: targets.length > 1 && !stuck && !none ? bulkStarts(targets.length) : undefined } : {};
+    readyOn && !quick ? { description: targets.length > 1 && !stuck && !none ? BULK_STARTS : undefined } : {};
+  useReread(
+    open && notReady.length > 0 && !outcomes && !handoff && !busy,
+    useCallback(() => void reread(), [reread]),
+  );
 
   return (
     <Modal
@@ -339,34 +356,28 @@ export function AskAgentDialog({ open, taskId, tasks, email = "", onClose, onSta
               </Link>
             </p>
           </div>
-        ) : stuck ? (
-          <>
-            <NoneReady places={notReady} />
-            {refused ? (
-              <Textarea
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                aria-label={BLOCK_COPY.boxLabel}
-                rows={3}
-                inputSize="sm"
-                maxLength={MAX_INSTRUCTION}
-              />
-            ) : null}
-          </>
-        ) : place ? (
+        ) : stuck || place ? (
           outcomes ? null : (
-            <QuickAskFields
-              places={places}
-              place={place}
-              text={text}
-              onText={setText}
-              picking={picking}
-              onPicking={setPicking}
-              onPick={setPicked}
-              addPlace={cloud !== undefined}
-              notReady={notReady}
-              busy={busy}
-            />
+            <>
+              {stuck ? (
+                <NoneReady places={notReady} hint={splitByProject(found, projectIds) ? SPLIT_PROJECTS : null} />
+              ) : null}
+              {/* ONE box in both states, so a person who types keeps the words, the focus and the caret. */}
+              {place || refused || text ? (
+                <QuickAskFields
+                  places={places}
+                  place={place}
+                  text={text}
+                  onText={setText}
+                  picking={picking}
+                  onPicking={setPicking}
+                  onPick={setPicked}
+                  addPlace={cloud !== undefined}
+                  notReady={place ? notReady : []}
+                  busy={busy}
+                />
+              ) : null}
+            </>
           )
         ) : (
           <>

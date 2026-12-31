@@ -100,6 +100,20 @@ export function notReadyPlaces(rows: readonly AgentConnection[] | null | undefin
   });
 }
 
+/**
+ * Is the folder the reason why no computer takes these tasks? True when the
+ * tasks are of more than one project, and one computer misses only the folder of
+ * some of them. A separate ask for each project then finds that computer.
+ */
+export function splitByProject(
+  rows: readonly AgentConnection[] | null | undefined, projectIds: readonly (string | null | undefined)[],
+): boolean {
+  const asked = new Set(projectIds.filter(Boolean));
+  return asked.size > 1 && offeredPlaces(rows).some(
+    (row) => leftOfRow(row)?.code === "no_folder" && row.place?.projects?.some((id) => asked.has(id)),
+  );
+}
+
 /** The sentence and the next step of the server, on one line. */
 export function leftText(left: Pick<PlaceLeft, "text" | "step">): string {
   return [left.text, left.step].filter(Boolean).join(" ");

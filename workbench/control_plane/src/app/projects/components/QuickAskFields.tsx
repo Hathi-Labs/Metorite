@@ -20,7 +20,8 @@ import { NotReadyFold } from "./NotReadyPlaces";
 
 interface Props {
   places: readonly PickPlace[];
-  place: PickPlace;
+  /** Null while no place takes a start: then only the box shows. */
+  place: PickPlace | null;
   text: string;
   onText: (text: string) => void;
   picking: boolean;
@@ -49,16 +50,18 @@ export function QuickAskFields({ places, place, text, onText, picking, onPicking
           disabled={busy}
         />
       </label>
-      <div className="flex min-h-8 flex-wrap items-center gap-2 text-muted-foreground">
-        <PlaceLine
-          place={place}
-          places={places}
-          picking={picking}
-          disabled={busy}
-          onToggle={() => onPicking(!picking)}
-        />
-      </div>
-      {picking && !busy ? (
+      {place ? (
+        <div className="flex min-h-8 flex-wrap items-center gap-2 text-muted-foreground">
+          <PlaceLine
+            place={place}
+            places={places}
+            picking={picking}
+            disabled={busy}
+            onToggle={() => onPicking(!picking)}
+          />
+        </div>
+      ) : null}
+      {place && picking && !busy ? (
         <PlaceList
           places={places}
           placeId={pickKey(place)}

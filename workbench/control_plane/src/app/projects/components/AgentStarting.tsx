@@ -49,12 +49,14 @@ interface Props {
   away?: AwayStart | null;
   /** The press "Start on <machine>" runs. */
   moving?: boolean;
+  /** With `away`: the machine can still take this start when it is ready again (`canStillStart`). */
+  canReturn?: boolean;
   onStartOn?: (placeId: string) => void;
 }
 
 export function AgentStarting({
   view, busy, onCancel, onTryAgain, onChange, canEnd, canChange, status, help = null, strand = null, details = null,
-  away = null, moving = false, onStartOn,
+  away = null, moving = false, canReturn = false, onStartOn,
 }: Props) {
   if (away) {
     const { left, other } = away;
@@ -84,6 +86,11 @@ export function AgentStarting({
           <div className="min-w-0 space-y-1 break-words">
             <p className="text-foreground">{left.text}</p>
             {left.step ? <p className="text-xs text-muted-foreground">{left.step}</p> : null}
+            {canReturn ? (
+              <p className="text-xs text-muted-foreground" data-agent-can-return="">
+                {BLOCK_COPY.startsIfReady}
+              </p>
+            ) : null}
           </div>
         </div>
         {strand}
