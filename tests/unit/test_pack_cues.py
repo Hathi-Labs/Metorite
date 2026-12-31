@@ -59,7 +59,7 @@ WHEN = {
     # SF-2: a known bug. AGA-11: the agents at work and their runs.
     "projects-authority": "Load for agents at work, their runs and questions, a project's authority page or update, an epic contract or a known bug.",
     # WS-39 SP-5a: the cycles pack.
-    "projects-cycles": "Load for cycles (sprints): to list them, plan one, add or remove tasks, start one or close one.",
+    "projects-cycles": "Load for cycles (sprints): to list, plan, fill, start or close one, or for the history of a project and who changed it.",
     # SW-18d: the waiting pack holds approve_agent_work, so its line names it.
     "projects-waiting": "Load to ask a member about a task, wait on someone, withdraw an ask, or approve or send back agent work that waits for review.",
     # FORGE-W4: the coding agents of the member. Hidden off AGENT_CHAT_START_ORGS.
@@ -98,7 +98,7 @@ WHEN = {
     "studio-art": "Load to make or remove an icon, a banner or a picture of a Studio app.",
     # WS-STU BRAIN-4a (task 6662): the one-tool pack of the saved versions, of the studio owner.
     "studio-history": (
-        "Load to list or restore the saved versions or the data backups of a Studio app."),
+        "Load to list or restore the saved versions or the data backups of a Studio app, or to back up its data."),
     # WS-STU SHARE-3a-3b (task 6701): the one-tool pack of the people of an app, of the same owner.
     "studio-people": "Load to see who can use a Studio app, or to share or unshare it with people.",
     # TOF-3a F12c: the small pack of the repair of a skill, of the studio owner.

@@ -84,6 +84,7 @@ from datetime import timedelta
 from typing import Any
 
 from acb_common import get_logger, get_settings
+from acb_common.db import session_actor
 from sqlalchemy import text
 
 _log = get_logger("gateway.workflows.park")
@@ -490,14 +491,15 @@ async def park_with_decision(
             app_version = int(plan.version)
     if record_write and app_version is None:
         raise ParkRefused(WRITE_UNRESOLVED)
-    project = await ensure_personal_project(db, who)
-    project_id = str(project.id)
-    status = await load_default_status(db, project_id)
-    task = await create_personal_task(
-        db, who, project_id, project_id, str(status.id),
-        {"title": question, "description": description, "source": "automation"},
-        announce=False,
-    )
+    async with session_actor(db, asker(workflow_id)):
+        project = await ensure_personal_project(db, who)
+        project_id = str(project.id)
+        status = await load_default_status(db, project_id)
+        task = await create_personal_task(
+            db, who, project_id, project_id, str(status.id),
+            {"title": question, "description": description, "source": "automation"},
+            announce=False,
+        )
     task_id = str(task.id)
     pause_id = str(uuid.uuid4())
     decision = await ask_decision(

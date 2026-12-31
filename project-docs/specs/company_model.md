@@ -4,7 +4,7 @@
 
 > **Status: ACTIVE (D257). The owner confirmed it in chat on 2026-12-06.** The owner first answered the plan of task 5296 with "okay, set up the plan on Metorite". Then the owner wrote "confirm all seven, go ahead". That confirms the seven recommendations O-1 to O-7. The answer is recorded on epic task 5304.
 
-> **Built:** nothing yet. ONT-0 (task 5311) wrote this spec. ONT-3a and ONT-4a wrote the designs of rung 3 and rung 4 on 2026-12-29 (§11.1, §11.2, D281).
+> **Built:** ONT-1a (task 5312): the core types and the model validator, `company_types.py`. No code calls it yet. ONT-0 (task 5311) wrote this spec. ONT-3a and ONT-4a wrote the designs of rung 3 and rung 4 on 2026-12-29 (§11.1, §11.2, D281).
 
 > **Verified against code on 2026-12-05** at `origin/main` `35cc7e6b0e`, for each path of §14.
 
@@ -34,7 +34,7 @@
 
 **The order (D257.7, amended 2026-12-28 by D276).** ONT-1a starts now, beside CI rung 2. CI rung 1 is done. The designs of rung 3 and rung 4 came early (D281, 2026-12-29). Their build rows still wait for the demo of the rung before.
 
-MEM-12 of CI rung 4 blocks ONT-2b. ONT-1 takes the place of CI rung 3 and absorbs SEM-16, SEM-20 and SEM-21 only. Their own blockers come with them: SEM-19 (task 4185, which needs a design section first), SEM-13 (task 3743), CSY-9 (task 3409) and task 4573. Then the six ONT rungs follow, each with its demo on the Fracktal pilot.
+MEM-12 of CI rung 4 blocks ONT-2b. ONT-1 takes the place of CI rung 3 and absorbs SEM-16, SEM-20 and SEM-21 only. Their own blockers come with them: SEM-19 (task 4185, built dark), SEM-13 (task 3743), CSY-9 (task 3409) and task 4573. Then the six ONT rungs follow, each with its demo on the Fracktal pilot.
 
 ---
 
@@ -106,6 +106,45 @@ The full review is the plan of task 5296. "Dark" means built behind a flag that 
 | Synonym | The company's word for a type, an attribute or a measure | "Vendor" means Supplier | A certified proposal |
 
 Each part carries its basis (pack, website, data, or a named member), a confidence, and the version that certified it. A part traces to what it serves: a role question, a link, or a rule. A part that serves nothing is refused at certify (HX-1, extended to the company level).
+
+**The body shape (ONT-1a, `company_types.validate_model`).** A body is plain JSON. Each top-level key is an optional list. The validator takes a `pack` body or a `company` body.
+
+| Key | Item keys | Optional item keys |
+|---|---|---|
+| `areas` | id, name | core_types (core ids that the area uses) |
+| `types` | id, name, meaning, area | kind_of (a core id or null), attributes, states |
+| `links` | id, name, from, to, count | attributes |
+| `rules` | id, text, area, types (1 or more) | |
+| `measures` | id, name, meaning, area, types (1 or more) | |
+| `questions` | id, text | area |
+
+- Each id has the shape `[a-z][a-z0-9_]{0,39}`. A new type cannot take a core id or `unmapped`.
+- `count` is `one_one`, `one_many`, `many_one` or `many_many`. A state is text.
+- An attribute is a field spec of `studio_fields.py`. It takes no `hot`, `lines`, `fill` or `sensitivity`. A relation names a known type id.
+- Caps: a name 80 characters, a meaning or a text 500, a list 200 items, 40 states, and `MAX_FIELDS_PER_OBJECT` attributes.
+- Each part can hold `basis`, `confidence` and `version`. ONT-1a does not check their values (ONT-1b).
+- The caller gives the type ids and area ids of the lower layers. A company type can take the id of a pack type, and it wins (§3.8).
+
+**Duplicates and names (ONT-1a).**
+
+- The validator refuses a second use of a type name, or of a part id in one list.
+- It refuses a second use of a state in one type, or of an attribute key in one part.
+- It also refuses a second link with the same `from`, name and `to`.
+- Two area names can be equal. Two measure names can be equal.
+- Before it compares two names, the validator applies NFKC and casefold. It also reads each run of white space as one space.
+- A name or a state holds no control character and no invisible format character (Unicode Cc and Cf). The two zero-width joiners are legal between two letters of a script that is not Latin, because names in Hindi or Persian can need them. Marks can stand on each side of the joiner, as in Bengali. They are also legal at the end of a word after a virama, as older Malayalam writes it. The name comparison ignores them.
+- The validator gives at most 100 problems, and then one entry that says that more exist. A problem path cuts a long key.
+
+**Not in the body yet.** The validator refuses each of these until a slice extends the check.
+
+| Part of §3.2 | The slice in §9.1 that extends the check |
+|---|---|
+| The `holder` of an area | ONT-1g (areas and holders) |
+| `bindings` | §9.1 names none |
+| `synonyms` | §9.1 names none |
+| The checkable form of a rule | §9.1 names none |
+
+`layer` changes no check today. The validator only refuses a layer that is not `pack` or `company`.
 
 ### 3.3 Types in three layers (O-1)
 
@@ -444,7 +483,7 @@ ONT-4 builds on the rows of CI rung 6. CI rung 5 stays after them.
 | Row | Task | Outcome | Tier · gate | Flag | Fence (R7) | Depends on |
 |---|---|---|---|---|---|---|
 | ONT-0 | 5311 | This spec, its INDEX row, D257, the research note, the cohesion-map rows, the pointer lines | LOW docs · AGENT-SAFE · spec-auditor | none | `test_index_completeness.py`, `test_decision_ids.py`, `test_cohesion_map.py`, and ste-lint on the added lines | none |
-| ONT-1a | 5312 | The core types in `company_types.py`, and one validator for core, pack and company types (§3.3) | STANDARD · AGENT-SAFE | none | `test_company_types.py` (new) | ONT-0 |
+| ONT-1a | 5312 | **BUILT (2026-12-29).** The core types in `company_types.py`, and one validator for core, pack and company types (§3.3) | STANDARD · AGENT-SAFE | none | `test_company_types.py` (new) | ONT-0 |
 | ONT-1b | 5313 | The store `company_models`, its one writer (§3.5) and its one body reader, with the private-part rules (§11.1.5) | HIGH (migration, tenancy) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_store_r8.py` (new), `test_company_model_one_body_reader.py` (new) | ONT-1a |
 | ONT-1c | 5314 | The Manufacturer pack as data (§3.6) | STANDARD · AGENT-SAFE | none | `test_company_packs.py` (new) | ONT-1a |
 | ONT-1d | 5315 | The seed job `company_model.seed` (§4.1) | HIGH (model calls, credits) · AGENT-SAFE dark | `COMPANY_MODEL_ORGS` | `test_company_model_seed_r8.py` (new) | ONT-1b, ONT-1c, SEM-20b, SEM-20c |
@@ -454,11 +493,11 @@ ONT-4 builds on the rows of CI rung 6. CI rung 5 stays after them.
 
 **Rows of other specs inside ONT Rung 1.** SEM-16 (task 3746), SEM-20 (task 4186) and SEM-21 (task 4187) keep their rows in `semantic_model.md` and their tasks. Their own blockers come with them, and the board links each one:
 
-- SEM-20 waits on SEM-19 (task 4185), which needs a design section first. It also waits on ONT-1a (task 5312) for the core list and on ONT-1c (task 5314) for the pack data. SEM-20 v1 maps to core and pack types only (§3.3).
+- SEM-19 (task 4185), SEM-20b (task 5387) and SEM-20c (task 5388) are built dark. SEM-20d still waits on ONT-1c (task 5314) for the pack data and on ONT-1f (task 5317) for the pack choice. SEM-20 v1 maps to core and pack types only (§3.3).
 - SEM-16 waits on SEM-13 (task 3743), CSY-9 (task 3409) and the repair task 4573.
 - SEM-21 waits on SEM-16 and SEM-20, and it blocks ONT-1g.
 
-So ONT Rung 1 is new build. Only the profiler job (SEM-13e-3) and the source store (SEM-12) are built today, and both are dark.
+Built today, and dark: the source store (SEM-12), the profiler job (SEM-13e-3), SEM-19, SEM-20b and SEM-20c. ONT-1a is built too. The rest of ONT Rung 1 is new build.
 
 **Design reference for ONT-1f** (owner in chat, 2026-12-09). Page 5 of `specs/mockups/aroh_product_direction.html` draws part of a model. Each area is one coloured band. Each type is a pill with its icon. The revenue chain is one line of green arrows, and the other links are thin grey arrows with their names. The colours come from the categorical ramp (`DESIGN_SYSTEM.md`), not from the mockup.
 
@@ -1278,6 +1317,7 @@ uv run pytest tests/unit/test_company_findings_r8.py tests/unit/test_company_pat
 
 | Path | Why this spec names it |
 |---|---|
+| `packages/acb_common/acb_common/company_types.py` | The core types and the one check of a model body (ONT-1a) |
 | `packages/acb_common/acb_common/edge_vocabulary.py` | `NODE_KINDS` and `RELATIONS`. Link types map to its edge codes (ONT-3c) |
 | `packages/acb_common/acb_common/studio_fields.py` | The one field vocabulary of attributes |
 | `packages/acb_common/acb_common/studio_manifest.py` | The one manifest validator (ONT-3e) |
@@ -1293,7 +1333,7 @@ uv run pytest tests/unit/test_company_findings_r8.py tests/unit/test_company_pat
 | `apps/services/gateway/gateway/routes/workflows/scheduler.py` | The one workflow engine (ONT-4f) |
 | `apps/services/gateway/gateway/setup_status.py` | The setup registry (ONT-5e) |
 | `infra/postgres/464_connection_semantic_models.sql` | The shape that `company_models` follows |
-| New, not on `main`: `packages/acb_common/acb_common/company_types.py`, `packages/acb_common/acb_common/company_packs/`, `apps/services/gateway/gateway/company_model/`, `apps/services/gateway/gateway/kb_entities/graph_supply.py`, `evals/company_model/` | Written by the rows of §9 |
+| New, not on `main`: `packages/acb_common/acb_common/company_packs/`, `apps/services/gateway/gateway/company_model/`, `apps/services/gateway/gateway/kb_entities/graph_supply.py`, `evals/company_model/` | Written by the rows of §9 |
 
 ---
 

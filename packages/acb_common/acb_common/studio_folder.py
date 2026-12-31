@@ -56,6 +56,7 @@ from dataclasses import dataclass, field
 from json.decoder import scanstring
 from typing import Any
 
+from acb_common.app_manifests import STUDIO_LIST_COLUMNS
 from acb_common.studio_manifest import (
     ManifestError,
     held_targets,
@@ -73,6 +74,7 @@ __all__ = [
     "FolderRefused",
     "file_sha",
     "folder_path",
+    "is_manifest_file",
     "join_folder",
     "other_paths",
     "place_errors",
@@ -205,6 +207,12 @@ def _part(path: str) -> tuple[str, str] | None:
     if head == WORKFLOWS_DIR and name.endswith(JSON_SUFFIX) and len(name) > len(JSON_SUFFIX):
         return "workflows", name[: -len(JSON_SUFFIX)]
     return None
+
+
+def is_manifest_file(path: str) -> bool:
+    """True when *path* holds a part of the manifest (§6.5). Each other path is
+    a stored file, and the size limit of the code files counts it (STU-CAP-4)."""
+    return _part(path) is not None
 
 
 def _item_path(kind: str, stem: str) -> str:
@@ -583,6 +591,9 @@ def _unbound(view: Any, uses: Mapping[str, Any]) -> bool:
             return False
         ref = parse_uses(uses[action])
         if ref is None or ref.source == "object":
+            return False
+        # BRAIN-8b-2: a table of a core list has its records from the CRM or from Projects.
+        if key == "source" and block == "table" and uses[action] in STUDIO_LIST_COLUMNS:
             return False
         if ref.source == "logic" and key == "submit" and block == "form":
             return False

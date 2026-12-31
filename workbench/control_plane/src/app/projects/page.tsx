@@ -91,6 +91,7 @@ import { ConvertFolderDialog } from "./components/ConvertFolderDialog";
 import BrowseProjects from "./components/BrowseProjects";
 import { MembersDialog } from "./components/MembersDialog";
 import { ShareButton } from "./components/ShareButton";
+import { ProjectHistoryDialog } from "./components/ProjectHistory";
 import { useProjectMembers } from "./components/useProjectMembers";
 import { DeleteProjectDialog } from "./components/DeleteProjectDialog";
 import { MoveDialog } from "./components/MoveDialog";
@@ -271,6 +272,7 @@ import {
   type ViewMode,
   availableCommands,
   isSequenceKey,
+  isInPopup,
   isTypingTarget,
   shortcutSections,
   stepSequence,
@@ -1197,6 +1199,10 @@ function ProjectsWorkspace() {
   const membersOn = Boolean(tree.data?.members_on);
   /** The project whose Members dialog is open. */
   const [sharing, setSharing] = useState<ProjectRow | null>(null);
+  // WS-39 LOG-1: the server says that the history of a project is on here.
+  const historyOn = tree.data?.history === true;
+  /** The project whose History dialog is open. */
+  const [historyOf, setHistoryOf] = useState<{ id: string; name: string } | null>(null);
   /** WS-64 PJM-3 — is Browse projects open? */
   const [browsing, setBrowsing] = useState(false);
   /** PJM-3 — a press on the switch, drawn before the server keeps it. */
@@ -2499,8 +2505,16 @@ function ProjectsWorkspace() {
             },
           }
         : {}),
+      ...(historyOn
+        ? {
+            onHistory: (project: ProjectRow) => {
+              setSheet(null);
+              setHistoryOf(project);
+            },
+          }
+        : {}),
     }),
-    [repo.on, membersOn, projectMenuActions]
+    [repo.on, membersOn, historyOn, projectMenuActions]
   );
   /** The project of the Share button: a team project on screen, else none. */
   const shareTarget =
@@ -4255,6 +4269,7 @@ function ProjectsWorkspace() {
     Boolean(pickingUnder) ||
     Boolean(workStyleFor) ||
     Boolean(sharing) ||
+    Boolean(historyOf) ||
     browsing ||
     Boolean(repoDialogFor);
 
@@ -4286,6 +4301,8 @@ function ProjectsWorkspace() {
         return;
       }
       if (live.current.overlayOpen) return;
+      // The task card opens menus and a dialog of its own. Their keys are theirs.
+      if (isInPopup(event.target as HTMLElement | null)) return;
       // Escape closes the task panel from the BOARD as well as from inside it.
       // Opening a task leaves focus on the row that was clicked (deliberately —
       // WS-27y's cursor has to keep working), so the panel's own handler never
@@ -6209,6 +6226,7 @@ function ProjectsWorkspace() {
                 finished={finished}
                 outlook={outlook}
                 onReport={(href) => router.push(href)}
+                onHistory={historyOn ? setHistoryOf : undefined}
                 personal={isPersonalRoot(selected)}
                 personalPlaces={personalPlacesOf(selected)}
               />
@@ -6537,8 +6555,32 @@ function ProjectsWorkspace() {
       back={lastStep ? { label: backLabel(lastStep), onBack: () => void goBack(openTask.id) } : undefined}
       onClose={() => setOpenTask(null)}
       onTaskAdded={() => {
+        // `refreshRef`, not the board alone: the calendar, the timeline and the
+        // My work lists hold a subtask that was deleted from its row (task 7308).
         if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
-        else void reloadBoard();
+        else if (isMyWorkId(app)) void useTaskStore.getState().reloadItems();
+        else void refreshRef.current();
+      }}
+      // Task 7308: deleted from the card's own menu. A subtask that was
+      // opened from its parent goes back to the parent. Else the card closes.
+      // The list and the tree's counts still hold the task, so both reload.
+      onTaskDeleted={(id) => {
+        // A click on a tab of the card can keep `?task=` in the address. A
+        // reload would then ask for a task that is gone. `replaceState`, as
+        // `useTaskTab` does: its cleanup reads the address one tick later,
+        // and a `router.replace` has not landed by then.
+        const at = new URLSearchParams(window.location.search);
+        if (at.get("task") === id) {
+          at.delete("task");
+          const qs = at.toString();
+          window.history.replaceState(null, "", qs ? `/projects?${qs}` : "/projects");
+        }
+        if (lastStep) void goBack(id);
+        else setOpenTask(null);
+        if (isMyTasksApp(app)) setMyTasksVersion((v) => v + 1);
+        else if (isMyWorkId(app)) void useTaskStore.getState().reloadItems();
+        else void refreshRef.current();
+        setTreeKey((k) => k + 1);
       }}
       onChanged={(fresh) => {
         // OP-11 — My tasks reads the board endpoints, so it reads them again.
@@ -6761,6 +6803,14 @@ function ProjectsWorkspace() {
           onClose={() => setSharing(null)}
           onRead={members.put}
           onChanged={() => setTreeKey((k) => k + 1)}
+        />
+      ) : null}
+
+      {historyOf ? (
+        <ProjectHistoryDialog
+          key={`history:${historyOf.id}`}
+          project={historyOf}
+          onClose={() => setHistoryOf(null)}
         />
       ) : null}
 

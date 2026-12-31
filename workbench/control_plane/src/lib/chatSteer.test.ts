@@ -145,11 +145,11 @@ describe("the composer", () => {
     const block = src.slice(start, src.indexOf("const handleStop", start));
     expect(start).toBeGreaterThan(0);
     expect(block).toContain("sendRoute({ runActive: isRunActive, mode: effectiveRuntime })");
-    expect(block).toContain("steerMessage(trimmed)");
+    expect(block).toContain("mark ? steerMessage(trimmed, mark) : steerMessage(trimmed)");
     expect(block).not.toMatch(/stopGeneration|enqueue|setMessages|slice\(0, -1\)/);
     // A refusal gives the words back with its notice.
     // It keeps the typed mark of the send (WS-63 D-PZ-37).
-    expect(block).toContain('if (out.kind === "refused") giveBack(trimmed, out.notice, typed);');
+    expect(block).toContain('if (out.kind === "refused") giveBack(trimmed, out.notice, opts?.typed === true, opts?.example === true);');
     expect(src).toMatch(/setInput\(\(prev\) => mergeCappedText\(prev, back\.words\)\);\s*if \(back\.items\.length\) attRef\.current\.restore\(back\.items\);\s*setComposerNotice\(notice\);/);
     // No send mode and no queue anywhere in the composer.
     expect(src).not.toMatch(/\bSendMode\b|\bsendMode\b|queueRef|enqueue\(|showSendMenu|saveQueue|getQueue/);

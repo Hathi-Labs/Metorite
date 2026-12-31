@@ -49,6 +49,7 @@ CLI_KEY_PATTERN = r"^[a-z0-9][a-z0-9:_.-]{0,63}$"
 CLI_NEEDS_UPDATE_PATTERN = r"^(?:unknown|[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})$"
 
 #: The code of the 403 of the person check (§5, the table of codes).
+#: ``agent_place_ready`` holds the same word and the same text.
 NOT_YOUR_MACHINE = "not_your_machine"
 NOT_YOUR_MACHINE_TEXT = "You have no login on this machine."
 
@@ -79,6 +80,22 @@ def places_allowed(organization_id: str | None) -> bool:
     if not org:
         return False
     raw = str(getattr(get_settings(), "forge_places_orgs", "") or "")
+    listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "*" in listed or org in listed
+
+
+def forge_ready_allowed(organization_id: str | None) -> bool:
+    """True when ``FORGE_READY_ORGS`` holds the org, or holds ``*``, and
+    :func:`forge_allowed` is true too. Default OFF.
+
+    FORGE-READY (``metorite_forge.md`` §21.9). The one reader of the flag. The
+    org comes from the session, never from request input (R5). It reads
+    ``get_settings()`` on each call, so a flag reload applies a change.
+    """
+    org = str(organization_id or "").strip().lower()
+    if not org or not forge_allowed(org):
+        return False
+    raw = str(getattr(get_settings(), "forge_ready_orgs", "") or "")
     listed = {p.strip().lower() for p in raw.split(",") if p.strip()}
     return "*" in listed or org in listed
 

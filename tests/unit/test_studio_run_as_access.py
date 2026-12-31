@@ -188,6 +188,7 @@ def test_the_scan_finds_the_writers_that_call_it():
     assert held == {
         "members.py::update_member", "members.py::remove_member_rows",
         "members.py::set_member_roles", "members.py::set_member_overrides",
+        "members.py::_end_own_rights", "members.py::_return_as_member",
         "groups.py::add_group_member", "groups.py::remove_group_member",
         "roles.py::update_role", "_common.py::provision_member",
         # A take-back asks for the lock here, before it reads the member row. The

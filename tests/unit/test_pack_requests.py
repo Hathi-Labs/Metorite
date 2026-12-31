@@ -332,6 +332,13 @@ REQUESTS: dict[str, tuple[str, ...]] = {
                         "unpin the page from the board", "unpin a page"),
     # WS-39 LP-1a: the updates of a project sit in the same pack.
     "list_project_updates": ("show the project updates of Website Relaunch",),
+    # WS-39 LOG-1: the history of a project sits in the cycles pack, which has room.
+    "project_history": ("who changed this project last week?",
+                        "who created the Launch project?", "who made this project?",
+                        "who created the project Launch?",
+                        "who changed the project Acme North last week?",
+                        "who archived this project?", "who changed the project lead?",
+                        "show the project history of Website Relaunch"),
     "post_project_update": ("post a project update: the vendor slipped a week",),
     "delete_project_update": ("remove my last project update",),
     # WS-39 TPL-1a: the project templates of the organization.
@@ -465,6 +472,7 @@ REQUESTS: dict[str, tuple[str, ...]] = {
     # STU-MCP S5 (task 6734): the data backups of an app, in the same pack.
     "studio_backups": ("which backups does my claims app have?",
                        "restore the backup of my claims app",
+                       "back up my claims app",
                        "bring back the records of my claims app"),
     # SHARE-3a-3b (task 6701): the people of an app, in the dark pack studio-people.
     "studio_app_people": ("who can use my claims app?",
@@ -859,6 +867,12 @@ CONTROLS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("assign this task to one of our agents", ("projects",)),
     ("email the status report to our agents", ("email", "projects-reports")),
     ("list my agents", ("agent-registry",)),
+    # LOG-1: a question about a thing in a project, or of one, is no history of it.
+    ("who created the task in the Launch project?", ("projects",)),
+    ("who created the project report?", ("projects-reports",)),
+    ("who created the project template?", ("projects-structure",)),
+    ("who created the project Launch report?", ()),
+    ("who created the deal for the Acme project?", ()),
 )
 
 

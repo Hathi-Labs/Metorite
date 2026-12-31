@@ -3407,6 +3407,19 @@ Fences: `test_a_person_who_left_a_can_start_in_b`
   not available. The sign-in works again when the Console answers.
 - The Console never stops the act in the app. Each refusal is one log line. A new
   invitation sends the person again.
+- `PATCH` with `status: removed` runs `remove_member_rows` and tells the Console,
+  as `DELETE` does (task 7138).
+- A removal ends each `allow` row of `user_permission_override` and each team
+  membership (`org_group_member`). A `deny` row stays.
+- A `removed` member who comes back by `PATCH` has the role `member` only.
+  An invitation of a `removed` member ends the `allow` rows and the teams too
+  (task 7138). So the person starts with no team, as a new person does.
+- An admin who may not assign the role `member`, because of a custom role with a
+  higher rank number, gets 403 on that `PATCH`. An invitation has the same rule.
+- When a `removed` member comes back, by `PATCH` or by an invitation, the gateway
+  sends the removal first and then the invitation (task 7138). The Console accepts
+  a repeat of a removal. An invitation sends the removal only for an admin with
+  `admin:members:manage`.
 
 Turn on in this order: `SIGNIN_LANDING_ENABLED`, then
 `CUSTOMER_CONSOLE_RETURN_AS_MEMBER` (task 7134), then `MEMBER_RETURN_MIRROR_ENABLED`, then `CUSTOMER_CONSOLE_REMOVED_ROW_YIELDS`. Run `scripts/signin_landing_report.py`
@@ -3417,6 +3430,32 @@ Fences: `test_a_member_who_comes_back_is_sent_after_the_commit`
 `test_a_person_who_comes_back_takes_a_seat_at_the_next_sign_in`
 (`test_customer_console_member_write.py`) and
 `test_the_report_asks_with_the_org_of_the_person_row` (`test_signin_landing_r8.py`).
+
+**Dated 2026-12-30 (task 7300). The arm proof of an Aroh box counts a person who
+has two organizations.** `scripts/aroh_console_ai_arm.py` sorts each member of a
+named organization:
+
+- **Resolved:** the member resolves to exactly that organization, with AI.
+- **Skipped:** the member has a row in it, and also a second organization on the
+  box. The proof gives no right. The Router decides at each call, and it answers
+  409 while both organizations are open.
+- **Neither:** the proof holds the arm.
+
+The organization of the key may have a skipped member only when
+`GATEWAY_OPERATOR_ORG_ALIASES` pairs it with the Console organization of that key,
+and when at least one member resolves. With no such pair, each member must
+resolve, as before. No member
+is skipped when the organization itself may not use AI. Only the organization of
+the key can hold the arm. A demo organization that does not pass gets one
+`not-proven` line. But its members must first leave the organization of the key,
+and a failure of that step holds the arm. The `AROH-CC-AI` line
+ends with `skipped=<n>`.
+
+Fences: `test_mirror_counts_a_member_with_a_second_row_and_arms`,
+`test_mirror_needs_the_pair_to_count_a_member`,
+`test_mirror_holds_when_the_key_names_another_company`,
+`test_a_slug_org_that_does_not_pass_never_holds_the_box` and
+`test_the_router_still_refuses_a_counted_member` (`test_aroh_console_ai_arm.py`).
 
 **Dated 2026-12-29 (task 7058). The box says where the person works, and the
 Console compares.**

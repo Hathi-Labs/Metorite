@@ -98,6 +98,7 @@ __all__ = [
     "operator_elevation_close",
     "operator_elevation_live",
     "operator_elevation_open",
+    "operator_hold",
     "operator_insert",
     "operator_list",
     "operator_session_by_prefix",
@@ -5781,8 +5782,19 @@ def operator_session_by_id(conn: Connection, session_id: str) -> dict[str, Any] 
     return dict(row) if row else None
 
 
-def operator_session_touch(conn: Connection, session_id: str) -> None:
-    """Push the idle clock forward. Called once a request is admitted.
+def operator_session_touch(conn: Connection, session_id: str, *, idle: timedelta) -> int:
+    """Admit one call of a session, and push its idle clock forward. Returns 1, or 0
+    when the session is not live now. The caller refuses on 0.
+
+    The session is live while each fact holds at this write: it is not revoked, it is
+    before ``expires_at``, its last call is less than *idle* ago, and its person is
+    ``active``. These are the facts of ``operator_sessions.verify_again`` that a write
+    can change. No statement writes ``key_hash`` or ``auth_method`` again.
+
+    ⚠️ **Two statements, in this order.** The first statement takes the session row.
+    The second judges both tables. Keep both.
+
+    ``clock_timestamp()`` and never ``now()``: it is the real time.
 
     ⚠️ Deliberately NOT called on a rejected request. Touching on refusal
     would let an attacker holding a revoked or expired token keep the row
@@ -5798,8 +5810,33 @@ def operator_session_touch(conn: Connection, session_id: str) -> None:
     surviving mutation as a missing fence — read it as a second guard.
     """
     conn.execute(
-        text("UPDATE operator_session SET last_seen_at = now() WHERE id = CAST(:id AS UUID)"),
+        text("SELECT 1 FROM operator_session WHERE id = CAST(:id AS UUID) FOR NO KEY UPDATE"),
         {"id": session_id},
+    )
+    return conn.execute(
+        text(
+            """
+            UPDATE operator_session AS s
+               SET last_seen_at = clock_timestamp()
+              FROM operator o
+             WHERE s.id = CAST(:id AS UUID)
+               AND s.revoked_at IS NULL
+               AND s.expires_at > clock_timestamp()
+               AND s.last_seen_at + CAST(:idle AS INTERVAL) > clock_timestamp()
+               AND o.id = s.operator_id
+               AND o.status = 'active'
+            """
+        ),
+        {"id": session_id, "idle": idle},
+    ).rowcount
+
+
+def operator_hold(conn: Connection, operator_id: str) -> None:
+    """Lock this ``operator`` row until the transaction ends. One holder at a time.
+    It stops no foreign key."""
+    conn.execute(
+        text("SELECT 1 FROM operator WHERE id = CAST(:id AS UUID) FOR NO KEY UPDATE"),
+        {"id": operator_id},
     )
 
 

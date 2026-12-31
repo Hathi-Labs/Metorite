@@ -18,6 +18,7 @@ import pytest
 from acb_common.studio_contract import CONTRACT_UNSUPPORTED
 from acb_common.studio_limits import ERROR_CODES, LIMITS, check_source_size
 from acb_common.studio_manifest import MAX_DOC_BYTES
+from acb_common.studio_paths import MAX_FILES_BYTES
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = ROOT / "tests/unit/golden/studio_code_errors.json"
@@ -107,12 +108,14 @@ def test_check_source_size_defaults_to_server():
     assert check_source_size(LIMITS["server"]["source_bytes"] + 1, 1) == "limit_exceeded"
 
 
-def test_manifest_caps_equal_the_table():
-    assert LIMITS["server"]["source_bytes"] == MAX_DOC_BYTES
+def test_the_file_cap_equals_the_table_and_the_two_manifest_caps_are_one():
+    """STU-CAP-1 (task 7349). The files have their own cap, larger than the cap of the manifest."""
+    assert LIMITS["server"]["source_bytes"] == LIMITS["browser"]["source_bytes"] == MAX_FILES_BYTES
+    assert MAX_FILES_BYTES > MAX_DOC_BYTES
     if STORE.exists():
         m = re.search(r"^MAX_MANIFEST_BYTES = (\d+)$", STORE.read_text(encoding="utf-8"), re.M)
         assert m, "MAX_MANIFEST_BYTES is missing"
-        assert int(m.group(1)) == LIMITS["server"]["source_bytes"]
+        assert int(m.group(1)) == MAX_DOC_BYTES
 
 
 def test_the_upload_cap_of_a_pick_equals_the_cap_of_the_route():

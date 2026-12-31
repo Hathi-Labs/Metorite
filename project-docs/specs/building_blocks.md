@@ -210,7 +210,7 @@ admin, and it is not built yet. `signin_and_joining.md` §4.4 owns the exception
 
 ## 5. The user experience principles
 
-1. **Few terms.** A member sees Goal, Epic and Task (D199). A builder sees App, Object, Field, Action, Workflow and Skill. §8 is the full list.
+1. **Few terms.** A member sees Goal, Milestone and Task (D199, D285). A builder sees App, Object, Field, Action, Workflow and Skill. §8 is the full list.
 2. **Obvious structure.** Personal Center, Apps, AI Studio and Admin (`launch_surface.md` §2). A team view is a filter, never a Center (D87).
 3. **Chat first, full parity.** Each click has a chat twin. Each chat act shows the same card as the app (D109).
 4. **Setup screens show the result.** A setup step shows what changes before the member saves it. A fix shows the score change.
@@ -321,7 +321,7 @@ These need no owner call. The task text must change before a build starts.
 | **Member** | A person in an organization. The only principal |
 | **Group** | A set of members. A team is a group (D204.8) |
 | **Space** | A root of the Projects tree, or a Knowledge area |
-| **Goal, Epic, Task** | The three levels of work that a member sees (D199) |
+| **Goal, Milestone, Task** | The three levels of work that a member sees (D199, D285). Code and specs call the milestone an epic |
 | **App** | A package that the shell shows. Built-in or made in AI Studio |
 | **Object** | A record kind, such as a visit or a deal |
 | **Record** | One row of an object |
