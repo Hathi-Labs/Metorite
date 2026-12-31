@@ -1635,7 +1635,8 @@ The first answer needs the yes of the member for that phone. After a STOP, the i
 still move, and the second answer goes.
 
 **Once.** The act comes first, and then the record of the message with its answer. So
-a fault makes the sender try again, and a repeat of one message acts once.
+a fault makes the sender try again, and a repeat of one message acts once. The answer
+is kept in memory for 30 minutes. So a restart can lose an answer, and never the act.
 
 Fence: `test_reach_reply_words_r8.py`, on both numbers with two organizations. No
 person tested the words on a real phone yet.

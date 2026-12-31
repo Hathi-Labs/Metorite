@@ -383,6 +383,65 @@ async def test_later_leaves_an_item_that_the_member_closed(w: Any) -> None:
         assert answer.startswith("Open My Day") and _state(w, w.asha)["approvals:3"][0] == "dismissed"
 
 
+@pytest.mark.parametrize("how, until", [("dismiss", None), ("not_useful", None),
+                                        ("snooze", "on_change")])
+@pytest.mark.parametrize("version", ["same", "newer", "reopened"])
+async def test_a_closed_item_that_changed(w: Any, how: str, until: str | None,
+                                          version: str) -> None:
+    """The member closes the same item, or a newer version of it, after the nudge. Both
+    stay closed. An item that they closed BEFORE it changed opened again, so it moves."""
+    old, new = _card(1), {**_card(1), "facts": {"message_id": "m2"}}
+
+    async def close(card: dict[str, Any]) -> None:
+        user = await loop.asyncio.create_task(loop.resolve(w.a, w.asha))
+        await state.write_state(user, [state.StateItem(
+            signal_id="approvals:1", kind="approval", action=how, until=until,
+            state_fp=state.state_fp("approvals:1", card["facts"]))], w.now)
+
+    async with _live(w):
+        line = await Line(w, "company").open()
+        if version == "reopened":
+            await close(old)
+        quoted = await line.nudge(new if version == "reopened" else old)
+        w.cards = [old if version == "same" else new]
+        if version != "reopened":
+            await close(w.cards[0])
+        before = _state(w, w.asha)
+        await line.say("LATER", to=quoted)
+        [answer] = line.got()
+        if version == "reopened":
+            assert "one more time" in answer
+            assert await line.run(190) == "again:sent"
+        else:
+            assert answer.startswith("Open My Day") and _state(w, w.asha) == before
+            assert await line.run(190) == "nothing" and line.got() == []
+
+
+async def test_an_item_that_the_member_saw_still_moves(w: Any) -> None:
+    async with _live(w):
+        line = await Line(w, "company").open()
+        quoted = await line.nudge(_card(1))
+        user = await loop.asyncio.create_task(loop.resolve(w.a, w.asha))
+        await state.write_state(user, [state.StateItem(
+            signal_id="approvals:1", kind="approval", action="seen",
+            state_fp=state.state_fp("approvals:1", {}))], w.now)
+        await line.say("LATER", to=quoted)
+        assert _state(w, w.asha)["approvals:1"][0] == "snoozed"
+
+
+async def test_a_short_identity_fault_makes_the_sender_try_again(
+        w: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fault(_org: str, _member: str) -> str:
+        return "identity_failed"
+
+    async with _live(w):
+        phone = (await Line(w, "company").open()).phone
+        quoted = await _seed_nudge(w, w.a, w.asha)
+        monkeypatch.setattr(loop, "resolve", fault)
+        with pytest.raises(RuntimeError):
+            await replies.act(w.a, w.asha, phone, "later", quoted)
+
+
 @pytest.mark.parametrize("why", ["stop", "phone"])
 async def test_the_answer_promises_no_message_that_cannot_go(w: Any, why: str) -> None:
     async with _live(w):

@@ -105,7 +105,7 @@ async def _later(org: str, member: str, wa_id: str, nudge: outbox.Nudge,
     day = await state.snooze_day(user)
     until = state.snoozed_until("later_today", now, day)
     assert until is not None  # only ``on_change`` has no time
-    if not await state.write_state(user, items, now, only_open=True):
+    if not await state.write_state(user, items, now, shown_at=nudge.sent_at):
         return "open", _open_reply()  # the member closed each item before
     await cache.bump_member(org, member)
 
