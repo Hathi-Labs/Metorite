@@ -320,16 +320,38 @@ each('a user of another person or organization is refused, and the same one goes
   assert.equal((await w.add()).code, 0);
 }, { ...FULL, bound: [], clone: false });
 
-each('a server that this PC saved is compared too, when both sides are known', async (w) => {
-  assert.equal((await w.add()).code, 0, 'a PC with no sign-in goes on with its own server');
-  assert.equal((await w.add()).code, 0);
+each('a saved server of another person or organization is one question, one time', async (w) => {
   const me = { token: `mbt_${'C'.repeat(43)}`, machine: 'pc' };
-  for (const [email, organizationId] of [['you@example.com', ORG], ['me@example.com', ORG.replace(/9/g, '8')]]) {
-    saveConnection({ ...me, email, organizationId });
-    await assert.rejects(w.add(), /another person or another organization/);
-  }
-  saveConnection({ ...me, email: 'me@example.com', organizationId: ORG });
+  saveConnection({ ...me, email: 'me@example.com', organizationId: ORG.replace(/9/g, '8') });
+  const right = { ...YES, 'sign-in of the server right': 'y' };
+  const count = () => w.asked.filter((/** @type {string} */ q) => /sign-in of the server right/.test(q)).length;
+  // The first run asks right after the installer, before a folder is allowed.
+  await assert.rejects(w.add(), /is not complete\. To sign that user out, run on the server as "agents": foreman disconnect/);
+  assert.deepEqual([w.names().at(-1), w.names().includes('allow'), count()], ['look', false, 1]);
+  for (const t of ['The server: me@example.com, organization 99999999-', 'This PC:    me@example.com, organization 88888888-']) assert.ok(w.shown.includes(t), w.shown);
+  assert.deepEqual(servers(), [{ name: 'vps', target: 'root@vps', user: 'agents', complete: false }]);
+  // The next run asks again. A yes stays, also when the run then stops.
+  w.set({ lose: 'before allow' });
+  await assert.rejects(w.add({ repo: REPO }, { answers: right }), /run the same command again/i);
+  assert.equal(count(), 2);
+  const r = await w.add();
+  assert.deepEqual([r.code, r.data.complete, count()], [0, true, 2]);
   assert.equal((await w.add()).code, 0);
+  assert.equal(count(), 2);
+  // Another sign-in there is a new question, and a no takes "complete" away.
+  w.set({ email: 'you@example.com' });
+  await assert.rejects(w.add(), /foreman disconnect/);
+  assert.equal(count(), 3);
+  assert.equal(servers()[0].complete, false);
+});
+
+each('a PC with no sign-in goes on with its own server, and a strange email of a server is not shown', async (w) => {
+  assert.equal((await w.add()).code, 0);
+  assert.equal((await w.add()).code, 0);
+  saveConnection({ token: `mbt_${'C'.repeat(43)}`, machine: 'pc', email: 'me@example.com', organizationId: ORG });
+  w.set({ email: 'x@y.z\u001b[2J\nFM1' });
+  assert.equal((await w.add()).code, 0);
+  assert.ok(!w.shown.includes('x@y.z'));
 });
 
 each('a failed download names the proxy of the server', async (w) => {
@@ -608,7 +630,7 @@ test('the links: a no goes off before the folder, a yes goes on after it, and ke
     let got;
     withTools({ timeout: 'shift; exec "$@"', node: `echo "$2 $3 $4" >>"$HOME/log.txt"; [ "$2 $4" != '${fails}' ]` }, (dir, root) => {
       const r = bash(command(text, ['none', 'none', 'none', '0', '/srv/a', 'no', word]), { dir, home: root });
-      const log = fs.existsSync(path.join(root, 'log.txt')) ? fs.readFileSync(path.join(root, 'log.txt'), 'utf8').split('\n').filter((l) => /^(config|allow \/)/.test(l)) : [];
+      const log = fs.existsSync(path.join(root, 'log.txt')) ? fs.readFileSync(path.join(root, 'log.txt'), 'utf8').split('\n').filter((l) => /^(config \w|allow \/)/.test(l)) : [];
       got = [facts(r.stdout).u_stop, ...log];
     });
     return got;
@@ -620,6 +642,11 @@ test('the links: a no goes off before the folder, a yes goes on after it, and ke
   assert.deepEqual(run('yes', 'allow --project'), ['allow', allow], 'with no folder, nothing is on');
   assert.deepEqual(run('yes', 'config on'), ['remote', allow, 'config remoteControl on']);
   assert.deepEqual(run('x'), ['word']);
+  for (const [say, state] of [['remoteControl true', 'on'], ['remoteControl false', 'off'], ['', 'not known']]) {
+    withTools({ timeout: 'shift; exec "$@"', node: `[ "$2 $3" = 'config ' ] && echo 'maxRunning 4' && echo '${say}'; exit 0` }, (dir, root) => {
+      assert.match(bash(command(text, ['none', 'none', 'none', '0', '/srv/a', 'no', 'keep']), { dir, home: root }).stdout, new RegExp(`\\(remoteControl\\): ${state}\\n`));
+    });
+  }
 });
 
 test('a Node folder with its own program stays, and a foreign link of node is never replaced', { skip: noBash }, () => {
@@ -642,8 +669,10 @@ test('a Node folder with its own program stays, and a foreign link of node is ne
     fs.writeFileSync(path.join(root, 'link.txt'), '/opt/node/bin/npm');
     for (const t of [text, inner(SCRIPTS.look)[0]]) assert.equal(facts(bash(command(t, words), { dir, home: root }).stdout).u_stop, 'nodetaken');
     assert.equal(fs.readFileSync(path.join(bin, 'npm'), 'utf8'), 'theirs');
-    fs.writeFileSync(path.join(root, 'link.txt'), `HOME/.local/lib/node-${NODE.version}/bin/npm`);
-    assert.equal(facts(bash(command(inner(SCRIPTS.look)[0], words), { dir, home: root }).stdout).u_stop, undefined, 'a link of Foreman is no foreign one');
+    for (const v of ['v22.1.0', NODE.version]) {
+      fs.writeFileSync(path.join(root, 'link.txt'), `HOME/.local/lib/node-${v}/bin/npm`);
+      assert.equal(facts(bash(command(inner(SCRIPTS.look)[0], words), { dir, home: root }).stdout).u_stop, undefined, 'a link of Foreman, also of an older one, is no foreign one');
+    }
     bash(command(text, words), { dir, home: root });
     assert.match(fs.readFileSync(path.join(root, 'curl.txt'), 'utf8'), /--proto =https --proto-redir =https/);
   });
@@ -654,6 +683,19 @@ test('a Node folder with its own program stays, and a foreign link of node is ne
     assert.equal(facts(bash(command(text, words), { dir, home: root }).stdout).u_stop, 'claudeget');
     assert.match(fs.readFileSync(path.join(root, 'curl.txt'), 'utf8'), /--proto =https --proto-redir =https .*https:\/\/claude\.ai\/install\.sh/);
   });
+});
+
+test('an empty node file is no Node, and the sentence names the folder', { skip: noBash }, () => {
+  withTools({ uname: 'echo x86_64', timeout: 'shift; exec "$@"', claude: 'echo "{}"', curl: 'exit 1', node: '' }, (dir, root) => {
+    const own = path.join(root, '.local', 'lib', `node-${NODE.version}`, 'bin');
+    fs.mkdirSync(own, { recursive: true });
+    for (const n of ['node', 'npm', 'npx']) fs.writeFileSync(path.join(own, n), '');
+    assert.equal(facts(bash(command(inner(SCRIPTS.setup)[0], ['none', 'none', 'none', '0']), { dir, home: root }).stdout).u_stop, 'noderun');
+  });
+});
+each('a Node that does not run names its folder', async (w) => {
+  w.set({ die: { setup: 'u_noderun' } });
+  await assert.rejects(w.add(), new RegExp(`delete the folder ~/\\.local/lib/node-${NODE.version.replace(/\./g, '\\.')} of that user`));
 });
 
 test('a Node with a wrong sum is not installed, and a clone gets its address after --', { skip: noBash }, () => {

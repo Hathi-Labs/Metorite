@@ -54,21 +54,26 @@ export function projectOf(text) {
 // ---- What the PC keeps ----
 
 const serversFile = () => path.join(homeDir(), 'servers.json');
-/** @typedef {{name:string,target:string,user:string,complete:boolean}} Server */
+/**
+ * `seat` is there only when a person said yes to a server of another person or organization than the sign-in of this PC.
+ * @typedef {{name:string,target:string,user:string,complete:boolean,seat?:{email:string,org:string}}} Server
+ */
+const ORG = /^[0-9a-f-]{36}$/;
+const EMAIL = /^[^\s@\p{C}]{1,64}@[^\s@\p{C}]{1,250}$/u;
 /** The servers that this PC knows. A row that a person changed to something else counts for nothing. @returns {Server[]} */
 export function servers() {
   const list = readJson(serversFile(), []);
   return (Array.isArray(list) ? list : []).filter((s) => s && NAME.test(String(s.name)) && isTarget(s.target) && USER.test(String(s.user)))
-    .map((s) => ({ name: s.name, target: s.target, user: s.user, complete: s.complete === true }));
+    .map((s) => ({ name: s.name, target: s.target, user: s.user, complete: s.complete === true, ...(EMAIL.test(String(s.seat?.email)) && ORG.test(String(s.seat?.org)) ? { seat: { email: s.seat.email, org: s.seat.org } } : {}) }));
 }
 const same = (/** @type {Server} */ a, /** @type {Server} */ b) => a.target === b.target && a.user === b.user;
 /** @param {Server} s */
 function keep(s) {
-  if (servers().some((x) => same(x, s) && x.complete === s.complete)) return; // a second run writes nothing
+  if (!s.seat && servers().some((x) => same(x, s) && x.complete === s.complete)) return; // a second run writes nothing
   withLock(() => {
     const all = servers();
     const old = all.find((x) => same(x, s));
-    writeJson(serversFile(), old ? all.map((x) => (x === old ? { ...x, complete: s.complete } : x)) : [...all, s]);
+    writeJson(serversFile(), old ? all.map((x) => (x === old ? { ...x, complete: s.complete, ...(s.seat ? { seat: s.seat } : {}) } : x)) : [...all, s]);
   });
 }
 
@@ -221,7 +226,7 @@ const STOPS = {
   nodeget: 'The server could not download Node. Look at the network of the server, then run the same command again.',
   nodesum: 'The downloaded Node is not the one that Foreman expects, so Foreman did not install it. Run the same command again.',
   nodetaken: 'That user has a node, npm or npx in ~/.local/bin that Foreman did not put there, and Foreman replaces none. Remove it, or give another name with --user. Then run the same command again.',
-  noderun: 'Node does not run on this server.',
+  noderun: `Node does not run on this server. On the server, delete the folder ~/.local/lib/node-${NODE.version} of that user. Then run the same command again.`,
   claudeget: 'The installer of Claude Code did not finish. Read the lines above. Then run the same command again.',
   clone: 'The server could not clone the repository. The address must be of a public repository. Check it, then run the same command again.',
   repotaken: 'A folder with the name of the repository is there already, and it holds something else. Give that folder with --folder, or move it.',
@@ -243,7 +248,7 @@ function picture(f) {
   const is = (/** @type {string} */ k, v = 'yes') => f.get(k) === v;
   const status = json(f.get('u_status'));
   const list = json(f.get('u_allowed'));
-  const org = /^[0-9a-f-]{36}$/.test(f.get('u_org') || '') ? /** @type {string} */ (f.get('u_org')) : null;
+  const org = ORG.test(f.get('u_org') || '') ? /** @type {string} */ (f.get('u_org')) : null;
   const allowed = Array.isArray(list.allowed) ? list.allowed.filter(folderOk) : [];
   const bound = (Array.isArray(list.bindings) ? list.bindings : []).filter((/** @type {any} */ b) => b && allowed.includes(b.folder) && (org === null || b.organizationId === org)).map((/** @type {any} */ b) => /** @type {string} */ (b.folder));
   const missing = (f.get('missing') || '').split(' ').filter((x) => ['git', 'curl', 'ca-certificates'].includes(x));
@@ -251,7 +256,7 @@ function picture(f) {
   return {
     arch: is('arch', 'arm64') ? 'arm64' : 'x64', user: is('user', 'there'), home: is('home', '700'), missing, linger: is('linger'), manager: is('manager'),
     node: node >= 20, claude: is('u_claude'), signedIn: is('u_signedin'),
-    signin: is('u_signin'), email: f.get('u_email') || '', org,
+    signin: is('u_signin'), email: EMAIL.test(f.get('u_email') || '') ? /** @type {string} */ (f.get('u_email')) : '', org,
     version: /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(f.get('u_version') || '') ? /** @type {string} */ (f.get('u_version')) : null,
     installed: status.connected === true && status.sync === true && json(f.get('u_service')).installed === true,
     on: status.on !== false, sync: status.on === true && status.watching === true && status.state === 'All is well.',
@@ -336,17 +341,25 @@ const warnings = (p, user, project) => [
 ];
 
 /**
- * May this PC go on with a user that is signed in there? Two persons or two organizations never share one. When a side is
- * not known, only a server that this PC saved goes on.
- * @param {Picture} p @param {boolean} known @param {string} user
+ * May this PC go on with a user that is signed in there? One Linux user belongs to one person in one organization, and
+ * that can be another one than the sign-in of this PC. For a server that this PC saved, the person decides one time. A
+ * server that it did not save is refused. When a side is not known, only a saved server goes on.
+ * @param {Ctx} c @param {Picture} p @param {Omit<Server,'complete'>} server
  */
-function samePerson(p, known, user) {
+async function samePerson(c, p, server) {
   if (!p.signin) return;
+  const old = servers().find((s) => s.target === server.target && s.user === server.user);
   const mine = connectionInfo();
   const org = savedOrganization();
   const both = mine?.email && org && p.email && p.org;
-  if (both ? mine.email.toLowerCase() === p.email.toLowerCase() && org === p.org : known) return;
-  throw new Error(`Foreman runs as "${user}" on that server already, for another person or another organization, or this PC cannot see for whom. One Linux user belongs to one person in one organization. Give another name with --user, such as --user agents-2. ${NOTHING}`);
+  if (both ? mine.email.toLowerCase() === p.email.toLowerCase() && org === p.org : old) return;
+  if (!old || !both) throw new Error(`Foreman runs as "${server.user}" on that server already, for another person or another organization, or this PC cannot see for whom. One Linux user belongs to one person in one organization. Give another name with --user, such as --user agents-2. ${NOTHING}`);
+  const seat = { email: p.email, org: /** @type {string} */ (p.org) };
+  if (old.seat?.email === seat.email && old.seat.org === seat.org) return;
+  c.say(`\nThe user "${server.user}" on that server is signed in to Metorite as another one than this PC.\n  The server: ${clean(seat.email)}, organization ${clean(seat.org)}\n  This PC:    ${clean(mine.email)}, organization ${clean(org)}`);
+  if (yes(await c.line('Is the sign-in of the server right? Its agents work for that person and that organization. Type y for yes, or press Enter for no: '))) { keep({ ...old, seat }); return; }
+  keep({ ...old, complete: false });
+  throw new Error(`The server is not complete. To sign that user out, run on the server as "${server.user}": foreman disconnect\nThen run the same command again, and give the right setup code.`);
 }
 
 /** @param {Ctx} c @param {string} target @param {{name?:string,user?:string,repo?:string,folder?:string}} v */
@@ -378,7 +391,7 @@ async function add(c, target, v) {
   };
   c.say(`Foreman looks at ${target}. It changes nothing yet.`);
   let p = await look(c, target, user, project, memo);
-  samePerson(p, old !== undefined, user);
+  await samePerson(c, p, server);
   if (stepLeft(p) === null) {
     if (p.folder && !p.bound.includes(p.folder)) c.say(`Foreman did not add ${clean(p.folder)}, because this server is complete. To add a folder, run on the server as "${user}": foreman allow <folder> --project saved`);
     return end(p, false);
@@ -421,6 +434,7 @@ async function add(c, target, v) {
       : '  1. In Metorite, open Integrations, AI agents, and press "Set up a machine". Copy the setup code.\n  2. Paste the code at the prompt of the server. Nothing shows while you paste.\n  3. At the question about a folder, press Enter.'}\n${allow ? 'At its end, the installer says that one step is left: choose a folder. Do not run that command. Foreman does that step here after it.\n' : ''}`);
     hand(c, target, scripts().install, [user]);
     p = await look(c, target, user, project, memo);
+    await samePerson(c, p, server);
     if (!p.installed) return end(p, true);
   }
 

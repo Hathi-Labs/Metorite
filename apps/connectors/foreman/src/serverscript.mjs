@@ -153,7 +153,7 @@ const LOOK_USER = String.raw`ours() {
   for G in node npm npx; do
     L=$HOME/.local/bin/$G
     [ -e "$L" ] || [ -L "$L" ] || continue
-    [ "$(readlink "$L")" = "$HOME/.local/lib/node-${NODE.version}/bin/$G" ] || die nodetaken
+    case "$(readlink "$L")" in "$HOME"/.local/lib/node-v*/bin/"$G") ;; *) die nodetaken ;; esac
   done
 }
 look() {
@@ -218,7 +218,7 @@ case "$W" in *[!0-9]*) die word ;; esac
  * A Node folder that holds its own program stays, because a service can run from it.
  * @param {{claude:string,proto:string}} src
  */
-const programs = (src) => String.raw`node_ok() { hash -r; timeout 20 node -e 'process.exit(parseInt(process.versions.node)>=20?0:1)' </dev/null >/dev/null 2>&1; }
+const programs = (src) => String.raw`node_ok() { hash -r; case "$(timeout 20 node --version 2>/dev/null </dev/null)" in v[2-9][0-9].*) ;; *) return 1 ;; esac; }
 rm -rf -- "$HOME"/.foreman-setup.*
 T=$(mktemp -d "$HOME/.foreman-setup.XXXXXX") || die disk
 trap 'rm -rf -- "$T"' EXIT
@@ -351,6 +351,8 @@ remote() { timeout 60 node "$A" config remoteControl "$1" </dev/null >/dev/null 
 case "$J" in yes | keep) ;; no) remote off allow ;; *) die word ;; esac
 timeout 120 node "$A" allow "$Q" --project saved "$R" </dev/null || die allow
 [ "$J" != yes ] || remote on remote
+case "$(timeout 60 node "$A" config </dev/null 2>/dev/null)" in *'remoteControl true'*) R=on ;; *'remoteControl false'*) R=off ;; *) R='not known' ;; esac
+echo "Links that open the Claude sessions of this user from other devices (remoteControl): $R"
 look
 `}`)}`,
     claude: typed(String.raw`dec "$1"; cd "$D" || exit 1
