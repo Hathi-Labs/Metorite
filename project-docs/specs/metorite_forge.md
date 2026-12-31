@@ -2367,7 +2367,7 @@ Verify:
 
 ## 21. Ready places (FORGE-READY, task 7330)
 
-**Status (2026-12-30): READY-1a is built, dark behind `FORGE_READY_ORGS`.** The server holds the rule, and Metorite holds the state of each slice. The Foreman does not send the two keys yet (READY-1b). The owner asked for it in chat on 2026-12-30. The words are the owner's:
+**Status (2026-12-31): READY-1a (the server) and READY-1d (the chat tools) are built, dark behind `FORGE_READY_ORGS`.** The server holds the rule, and Metorite holds the state of each slice. The Foreman does not send the two keys yet (READY-1b). The owner asked for it in chat on 2026-12-30. The words are the owner's:
 
 ```text
 "We should only show the agent sessions that are actually live and running, or
@@ -2542,7 +2542,8 @@ With the flag on, each `place` gets two keys. §21.5 names the values of the oth
 ### 21.8 The chat and the MCP
 
 - Two readers must pass the keys on. They are the relay `api/agent-access/connections/relay.ts` (READY-1c) and `my_agent_connections` of `integrations_admin_tools.py` (READY-1d).
-- `agent_places` and `start_agent` read the same list, with the task, or with the project of a new task. They offer ready places only. For a machine that is not ready, they say the sentence and the next step of the server.
+- `agent_places` and `start_agent` read the same list. `start_agent` names the task, or the project of a new task. `agent_places` names neither, so the server tests no folder (§21.6), and the tool says so.
+- Both offer ready places only. For a machine that is not ready, they say the sentence and the next step of the server.
 - After the press on the card, `start_agent` reads the list again, and the route tests the rule.
 - **The MCP has no start tool today.** `start_job` of §11.3 is not built. When a slice builds it, it posts to the one start route, so it gets the same answer.
 
@@ -2563,7 +2564,7 @@ Each slice is of rung 2, and its flag is `FORGE_READY_ORGS`. The build is AGENT-
 | READY-1a (7330) | The server: `agent_place_ready.py`, the two keys of the report, the list, the press, the restart, the take and the flag | HIGH | none | Y1 to Y8, Y13, Y14 |
 | READY-1b (7330) | The Foreman sends `takes_tasks` and `blocked` | HIGH | READY-1a on production | Y9 |
 | READY-1c (7330) | The picker, the "Ask an agent" dialog and the card after the press | HIGH, with the owner preview | READY-1a, FORGE-4c-3 (task 7050) | Y10, Y11 |
-| READY-1d (7330) | The two chat tools | HIGH | READY-1a, FORGE-4c-3 (task 7050) | Y12 |
+| READY-1d (7330) | **Built.** The two chat tools, and the restart of a silent agent from the chat, which passes the same rule (§21.2) | HIGH | READY-1a, FORGE-4c-3 (task 7050) | Y12 |
 | READY-2 (7331) | Each other CLI can take a task, with a proof run | HIGH | READY-1b | In the task |
 
 **Not in these slices.**
@@ -2605,6 +2606,7 @@ READY-1a also closes point 1 of task 7041 while the flag is on.
 
 ## Changelog
 
+- 2026-12-31. READY-1d (task 7330) is built and dark: the chat tools offer ready places only, and they say the sentence and the step of the server (§21.8).
 - 2026-12-30. READY-1a (task 7330) is built and dark: the server half of §21. §21.7 holds three points that the build settled.
 - 2026-12-30. FORGE-READY (task 7330): §21, one readiness rule for the list, the press and the take. It ends the state `waits` of §19.1 behind the flag `FORGE_READY_ORGS`. No code.
 - 2026-12-28. FORGE-4c-2 (task 6139): §14.2 holds the card and the chat tool of K12. FORGE-10d (task 6939): the agent block finds a claimed run. FORGE-4c-1, FORGE-10c and CLI-4a read merged. The review of FORGE-4c-2 added the 24 hours, the ready machine and the way of the saved answer. It also set the text of the machine row and the pill.

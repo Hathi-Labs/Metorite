@@ -38,6 +38,7 @@ from acb_common.tool_refusals import (
     data,
     response_body,
     safe_detail,
+    scrub_text,
     strip_kind_prefix,
 )
 
@@ -47,6 +48,7 @@ __all__ = [
     "AGENT_KEY",
     "DETAIL_MAX",
     "GatewayRefusal",
+    "NotReady",
     "PreconditionFailed",
     "agent_key_of",
     "data",
@@ -289,6 +291,28 @@ def _changed_since(status: int, body: Any) -> dict[str, Any] | None:
     return dict(current) if isinstance(current, dict) else {}
 
 
+class NotReady(GatewayRefusal):
+    """The 409 of a place where no agent can start (FORGE-READY,
+    ``metorite_forge.md`` §21.7).
+
+    ``step`` is the next step of the route, or "" for a code with none. The
+    sentence is ``detail``. Both name a machine by its claim, so a caller
+    fences them. It is a :class:`GatewayRefusal`, as above."""
+
+    def __init__(self, message: str, *, step: str, **kwargs: Any) -> None:
+        super().__init__(message, **kwargs)
+        self.step = step
+
+
+def _next_step(status: int, body: Any) -> str | None:
+    """The safe ``detail.step`` of a :class:`NotReady`, or None for each other
+    response. Only the rule of a ready place sends the key."""
+    raw = body.get("detail") if status == 409 and isinstance(body, dict) else None
+    if not isinstance(raw, dict) or "step" not in raw:
+        return None
+    return scrub_text(str(raw["step"] or ""), current_user_email())
+
+
 def _raise_if_error(resp: httpx.Response, method: str, path: str) -> None:
     if resp.status_code < 400:
         return
@@ -308,6 +332,15 @@ def _raise_if_error(resp: httpx.Response, method: str, path: str) -> None:
             status=resp.status_code,
             detail=detail,
             fields=fields,
+            route=_template(method, path),
+        )
+    step = _next_step(resp.status_code, body)
+    if step is not None:
+        raise NotReady(
+            f"Projects {method} {path}: {hint}" + (f" {detail}" if detail else ""),
+            step=step,
+            status=resp.status_code,
+            detail=detail,
             route=_template(method, path),
         )
     raise GatewayRefusal(
