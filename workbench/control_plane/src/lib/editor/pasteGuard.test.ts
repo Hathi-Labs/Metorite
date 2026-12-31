@@ -12,7 +12,7 @@ import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { describe, expect, it, vi } from "vitest";
 
 import { signatureExtensions } from "@/app/email/components/SignatureEditor";
-import { parseBody } from "@/app/knowledge/lib/editor/markdown";
+import { parseBody, writeBody } from "@/app/knowledge/lib/editor/markdown";
 import { knowledgeExtensions } from "@/app/knowledge/lib/editor/schema";
 import { mailExtensions, mailMarkdown } from "@/lib/mailRich";
 
@@ -113,7 +113,12 @@ describe("an odd value of a web page", () => {
     expect(() => schema.nodeFromJSON(stored).check()).not.toThrow();
     const block = knowledgeExtensions().find((e) => e.name === "codeBlock") as unknown as
       { config: { renderMarkdown: (n: object) => string } };
-    expect(block.config.renderMarkdown(stored)).toBe("```\ncode\n```");
+    // One line and no backtick, so it stays inside the fence.
+    expect(block.config.renderMarkdown(stored)).toBe("```js# out\ncode\n```");
+    // A stored page keeps what it holds, as on `main`.
+    for (const body of ['```js title="a"\ncode\n```', "```c++\ncode\n```"]) {
+      expect(writeBody(parseBody(body))).toBe(body);
+    }
   });
 });
 
