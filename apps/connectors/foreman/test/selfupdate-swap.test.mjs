@@ -1006,6 +1006,11 @@ world('U23 the result of a sync comes before any order of that answer', async (w
 world('U25 foreman follow ends when another version is in its folder, and stays when it is the same', async (w) => {
   await real(w);
   w.env.FOREMAN_SCREEN_PORT = await freePort();
+  // With no key, this program takes no update, so no line names its version.
+  const none = w.program('follow');
+  try { await until(() => none.out.includes('"tray"'), 40000); assert.doesNotMatch(none.out, /"app"/); } finally { await endScreens(w, none); }
+  const file = path.join(w.at.app, 'src', 'selfupdate', 'keys.mjs'); const text = read(file).replace('Object.freeze([])', `Object.freeze(['${KEYS[0]}'])`);
+  assert.ok(text.includes(KEYS[0])); fs.writeFileSync(file, text);
   const p = w.program('follow');
   try {
     await until(() => p.out.includes('"tray"'), 40000);
@@ -1144,6 +1149,17 @@ world('U23 one wrong "not the service" at the start of a trial does not end the 
   await s.before(); assert.equal(asked, 3);
 });
 
+world('U21 an old watcher whose start time does not read is gone when the PC started after the trial', async (w) => {
+  const by = `${process.pid}\n\n`; // it lives, and nobody knows since when
+  w.trial({ by, at: Date.now() - os.uptime() * 1000 - 3600000 }); w.swapped();
+  assert.equal(await w.guard(3000).ended, 0);
+  assert.deepEqual([w.state().trial.outcome, w.state().trial.why, versionIn(w.at.app)], ['back', 'no_proof', '0.1.0']);
+  fs.rmSync(w.at.old, { recursive: true, force: true }); fs.renameSync(w.at.app, w.at.old); fs.renameSync(path.join(w.base, 'app.bad'), w.at.app);
+  w.save({ refused: [], swaps: null }); w.trial({ by });
+  assert.equal(await w.guard(3000).ended, 0);
+  assert.deepEqual([w.state().phase, w.state().trial.outcome, versionIn(w.at.app)], ['trial', null, '0.2.0'], 'a trial of this start waits for its watcher');
+});
+
 world('U24 a return that cannot end stops after 30 minutes, when the new version has a good answer', async (w) => {
   const real = fs.renameSync; let tries = 0;
   const kid = w.run(['-e', 'setInterval(() => {}, 1000)']);
@@ -1155,6 +1171,9 @@ world('U24 a return that cannot end stops after 30 minutes, when the new version
   const again = () => { fs.renameSync(w.at.app, w.at.old); fs.renameSync(path.join(w.base, 'app.bad'), w.at.app); };
   const age = PARTS.back / PARTS.trial * LIMIT;
   w.swapped(); prove('good');
+  // The clock went back after the return began, so its time is in the future.
+  assert.deepEqual((await go({ backAt: Date.now() + 2 * 3600000 })).slice(0, 2), ['none', 'proven']);
+  prove('good');
   assert.deepEqual(await go({ backAt: Date.now() - age - 1000 }), ['none', 'proven', null, false, [], null, '0.2.0']);
   assert.equal(tries, 0, 'no rename under a program that works');
   assert.ok(alive(kid.child.pid));

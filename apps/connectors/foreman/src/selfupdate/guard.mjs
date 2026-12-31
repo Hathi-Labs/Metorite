@@ -86,6 +86,8 @@ export const ownStart = () => { own ??= startOf(process.pid); return own; };
 /** The name of this start of the PC. Linux counts a start time from there, so a used number can come again. An empty text on another system, whose start times are dates. */
 export const bootMark = () => { boot ??= process.platform === 'linux' ? (read('/proc/sys/kernel/random/boot_id') ?? '').trim() : ''; return boot; };
 /** @type {string|null} */ let boot = null;
+/** Did the PC start after a file or a trial of this age? @param {number} age */
+const beforeBoot = (age) => age > os.uptime() * 1000 + 60000;
 /** Did the PC start again since this mark? False when one of the two is not known. @param {unknown} mark */
 const rebooted = (mark) => Boolean(mark) && bootMark() !== '' && mark !== bootMark();
 const lives = (/** @type {number} */ pid) => { try { process.kill(pid, 0); return true; } catch (e) { return /** @type {any} */ (e).code === 'EPERM'; } };
@@ -122,7 +124,7 @@ function gone(text, mtime) {
   }
   // A mark of this same start is a proof, whatever the clock says. With no mark on Linux, only the age is left.
   if (k.said !== 'unknown' && !(k.said === 'same' && !mark && text.includes('\nlinux:'))) return k.said === 'different';
-  return age > os.uptime() * 1000 + 60000 || (k.said === 'unknown' && Math.abs(age) > OLD_MS);
+  return beforeBoot(age) || (k.said === 'unknown' && Math.abs(age) > OLD_MS);
 }
 /** Does a process hold this file, or run as the guard that it names? A file that does not read counts as held. @param {string} file */
 export function held(file) {
@@ -260,7 +262,7 @@ async function watch(base, home, service, limitMs, launcher, id) {
     /** The process with a good answer in the look before this one, and the time of that look. */
     let [sure, since] = ['', 0];
     const good = () => {
-      if (refuse || Date.now() - backAt < PARTS.back * second * 1000 || versionIn(app) !== trial.version) return '';
+      if (refuse || Math.abs(Date.now() - backAt) < PARTS.back * second * 1000 || versionIn(app) !== trial.version) return '';
       const p = json(proofFile);
       const key = `${p?.pid}\n${p?.start}`;
       return p?.trial === id && p.version === trial.version && p.result === 'good' && match(key) === 'same' ? key : '';
@@ -313,7 +315,8 @@ async function watch(base, home, service, limitMs, launcher, id) {
     clock += Math.min(2000, performance.now() - last) / 1000 / second;
     last = performance.now();
     if (!oldGone) {
-      oldGone = rebooted(trial.boot) || match(trial.by) === 'different';
+      const by = match(trial.by);
+      oldGone = rebooted(trial.boot) || by === 'different' || (by === 'unknown' && beforeBoot(Date.now() - trial.at)); // only Linux has a mark
       if (!oldGone && clock >= PARTS.noResult) return; // the old watcher still works, and it closes its trial
       if (oldGone) clock = 0;
     } else if (!there(app)) return back({ why: 'cut', refuse: false, count: false });

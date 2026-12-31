@@ -39,7 +39,7 @@ function watcher() {
 const QUIET_ACCOUNT_MS = 600000;
 
 /** @param {{account?:(base:any)=>Promise<any>}[]} [addons] @param {{quiet?:boolean}} [o] `quiet` is for the tray: no add-on call, and an older account. */
-export async function screenState(addons = [], { quiet = false } = {}) {
+export async function screenState(addons = [], { quiet = false, base = installedBase(), keys } = {}) {
   const c = connectionInfo();
   const folders = allowedFolders();
   const cmd = commandFolders();
@@ -67,7 +67,7 @@ export async function screenState(addons = [], { quiet = false } = {}) {
   const bound = bindings().filter((b) => folders.includes(b.folder) && (org === null || b.organizationId === org));
   const w = watcher();
   /** An update of this program (§22.5 U26). An error here never takes the page away. */
-  const update = quiet ? null : (() => { try { return updateView({ base: installedBase(), working: running.length }); } catch { return null; } })();
+  const update = quiet ? null : (() => { try { return updateView({ base, keys, working: running.length }); } catch { return null; } })();
   // The server masks each address in the final object with ONE pass (maskDeep, server.mjs).
   return ({
     version: VERSION,

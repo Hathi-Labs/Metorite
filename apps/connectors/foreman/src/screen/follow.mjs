@@ -3,8 +3,8 @@
  * `foreman follow`: the one line between the Foreman app and this program (FORGE-APP, task 7337).
  *
  * The app starts it as a child. It writes one JSON line for each change of the tray. In an installed Foreman with no open
- * trial, the line holds `app`, the version of this program: an older app then starts itself again (§22.5 U26). It
- * writes nothing else, and it reads one word in each line:
+ * trial, the line holds `app`, the version of this program: an older app then starts itself again (§22.5 U26). With no
+ * key for an update, no line holds it. It writes nothing else, and it reads one word in each line:
  *   open    answer with an address that opens the screen one time
  *   pause   start no new agent here
  *   resume  take new agents again
@@ -19,6 +19,7 @@ import { url } from './guard.mjs';
 import { launchCode, readTray, savedScreen, screenRests, visit } from './server.mjs';
 import { fileURLToPath } from 'node:url';
 import { FOREMAN_VERSION } from '../forge.mjs';
+import { pinnedKeys } from '../selfupdate/get.mjs';
 import { versionIn } from '../selfupdate/guard.mjs';
 import { readState } from '../selfupdate/state.mjs';
 import { leaveProgram } from '../selfupdate/lock.mjs';
@@ -29,8 +30,12 @@ const PROGRAM = fileURLToPath(new URL('../..', import.meta.url));
 /** Another version is in the folder of this program. The app then starts that one (§22.5 U25). */
 const replaced = () => { const v = versionIn(PROGRAM); return v !== null && v !== FOREMAN_VERSION; };
 
-/** The version that the app should have, or null: no proof yet, or a program that the install command did not make. */
-const appVersion = () => { const base = installedBase(); const s = base === null ? null : readState(base); return s && s.phase !== 'trial' ? FOREMAN_VERSION : null; };
+/**
+ * The version that the app should have, or null: no key and so no update, no proof yet, or a program that the install
+ * command did not make.
+ * @param {{base?:string|null,keys?:readonly string[]}} [o] for a test
+ */
+export const appVersion = ({ base = installedBase(), keys } = {}) => { const s = base === null || !pinnedKeys(keys) ? null : readState(base); return s && s.phase !== 'trial' ? FOREMAN_VERSION : null; };
 
 /** The page asks more often while it is open. The tray needs less. */
 export const FOLLOW_MS = 10000;
@@ -39,7 +44,7 @@ export const FOLLOW_MS = 10000;
  * @param {{input?:NodeJS.ReadableStream,write?:(line:string)=>void,everyMs?:number,old?:()=>boolean,app?:()=>string|null}} [o] `old` and `app` are for a test
  * @returns {Promise<number>}
  */
-export async function follow({ input = process.stdin, write = (l) => { process.stdout.write(`${l}\n`); }, everyMs = FOLLOW_MS, old = replaced, app = appVersion } = {}) {
+export async function follow({ input = process.stdin, write = (l) => { process.stdout.write(`${l}\n`); }, everyMs = FOLLOW_MS, old = replaced, app = () => appVersion() } = {}) {
   leaveProgram();
   let last = '';
   let cookie = /** @type {string|null} */ (null);

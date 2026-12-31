@@ -62,7 +62,6 @@ foreman follow                          The Foreman app runs this. It tells the 
 foreman addon add <folder> | remove <id> | list
                                         Load a tab and its routes into the screen.
 foreman update [--from <folder|.tgz>]   Install a new Foreman over this one.
-foreman update --now                    Look for a new version now. It goes in when no agent works. Only for an installed Foreman.
 foreman uninstall                       Remove the service, the desktop entries, both tokens and the program. Copies of projects stay.
 Add --json to any command for machine output.`;
 

@@ -8,6 +8,7 @@
  */
 import fs from 'node:fs';
 import { FOREMAN_VERSION, loopRuns } from '../forge.mjs';
+import { serviceStatus } from '../service.mjs';
 import { inAgent } from '../safety.mjs';
 import { relTime } from '../screen/words.mjs';
 import { settings, writeFileAtomic } from '../store.mjs';
@@ -59,35 +60,48 @@ export function updateView({ base, keys, current = FOREMAN_VERSION, now = Date.n
     // The press already skips the wait, so a second one says nothing new.
     return view(`Version ${version} is here. ${quiet}${next}`, { ask: press === null || press === s.pressUsed });
   }
+  // A person can install the version of the last look by hand, or a later one. That look then says nothing about this program.
+  const above = Boolean(last?.version) && compareVersions(last.version, current) > 0;
+  const gave = t?.outcome === 'back' && t.version !== current && compareVersions(t.version, current) > 0;
+  /** A press never takes a refused version, so the line of one has no button. */
+  const never = gave && s.refused.includes(t.version);
   const ask = true;
-  switch (last?.why) {
-    case 'refused_version': return view(`Version ${last.version} could not prove itself on this PC, so Foreman does not take it again. A later version comes by itself.`, { ask });
+  switch (last?.version && !above ? null : last?.why) {
+    case 'refused_version': return view(`Version ${last.version} could not prove itself on this PC, so Foreman does not take it again. A later version comes by itself.`);
     case 'replay': case 'downgrade': return view('Metorite offers an older version than one that this PC knows, so Foreman does not take it.', { ask });
     case 'old_node': return view(`Version ${last.version} needs a newer Node than ${process.versions.node}. Install Node again, then press the button.`, { ask });
     case 'other_app': return view(`Version ${last.version} has no app for this PC.`, { ask });
     case 'failed': return view(`The last look for a new version did not work.${s.nextTry !== null && s.nextTry > now ? ` Foreman looks again in ${span(s.nextTry - now)}.` : ''}`, { ask });
   }
-  const said = last?.why === 'same' ? `This is the newest version. Foreman looked ${relTime(s.lastLook, now, { ago: true }) ?? 'lately'}.` : 'Foreman looks for new versions by itself.';
+  const said = last?.why === 'same' && last.version === current ? `This is the newest version. Foreman looked ${relTime(s.lastLook, now, { ago: true }) ?? 'lately'}.` : 'Foreman looks for new versions by itself.';
   const went = !t?.why && t?.outcome === 'proven' && t.version === current ? ` It went in ${relTime(t.at, now, { ago: true }) ?? 'lately'}.` : '';
-  const back = t?.outcome === 'back' && t.version !== current && compareVersions(t.version, current) > 0 ? ` Foreman could not prove version ${t.version} here, so version ${current} came back. ${s.refused.includes(t.version) ? 'It does not take that version again.' : 'It tries again later.'}` : '';
-  if (s.date !== null && now - Date.parse(s.date) > OLD_DAYS * DAY_MS) return view(`This Foreman is old: the newest version that it knows is from ${relTime(s.date, now, { ago: true })}.${went}${back}`, { ask });
-  return view(back.trim() || `${said}${went}`, { ask });
+  const back = gave ? ` Foreman could not prove version ${t.version} here, so version ${current} came back. ${never ? 'It does not take that version again.' : 'It tries again later.'}` : '';
+  if (s.date !== null && now - Date.parse(s.date) > OLD_DAYS * DAY_MS) return view(`This Foreman is old: the newest version that it knows is from ${relTime(s.date, now, { ago: true })}.${went}${back}`, { ask: !never });
+  return view(back.trim() || `${said}${went}`, { ask: !never });
 }
 
 const span = (/** @type {number} */ ms) => (ms < 90 * MIN ? `${Math.max(1, Math.round(ms / MIN))} min` : `${Math.round(ms / (60 * MIN))} h`);
 
 /**
- * `foreman update --now`: the press of a person. It asks the watcher, and it installs nothing itself.
- * @param {(data:any,text:string)=>void} out @param {{base:string|null,keys?:readonly string[],env?:NodeJS.ProcessEnv,runs?:()=>boolean}} o
+ * Who works for this Foreman home: the service, a `foreman watch` of a terminal, or nobody. Only the service takes an update.
+ * @param {Parameters<typeof serviceStatus>[0]} [o] @returns {'service'|'terminal'|null}
  */
-export function updateNow(out, { base, keys, env = process.env, runs = loopRuns }) {
+export const loopOf = (o) => (!loopRuns() ? null : serviceStatus(o).running ? 'service' : 'terminal');
+
+/**
+ * `foreman update --now`: the press of a person. It asks the watcher, and it installs nothing itself.
+ * @param {(data:any,text:string)=>void} out @param {{base:string|null,keys?:readonly string[],env?:NodeJS.ProcessEnv,runs?:()=>'service'|'terminal'|null}} o
+ */
+export function updateNow(out, { base, keys, env = process.env, runs = loopOf }) {
   if (inAgent(env)) throw new Error('A person must ask for an update. Run this command yourself, in your own terminal.');
   if (base === null || !pinnedKeys(keys)) throw new Error('This Foreman does not update itself. Run the install command of Metorite again.');
   if (!settings().autoUpdate) throw new Error('Updates are off. Run: foreman config autoUpdate on');
   const s = readState(base);
   if (!s) throw new Error('Foreman cannot read the file of its updates. Run the install command of Metorite again.');
   if (s.phase === 'trial') throw new Error('Foreman checks its new version now. Wait some minutes, then look at the window.');
-  if (!runs()) throw new Error('The Foreman service does not run, so nothing can update Foreman. Run: foreman service install');
+  const by = runs();
+  if (by === 'terminal') throw new Error('Only the Foreman service takes an update, and here "foreman watch" runs in a terminal. Close it, then run: foreman service install');
+  if (!by) throw new Error('The Foreman service does not run, so nothing can update Foreman. Run: foreman service install');
   fs.mkdirSync(places(base).dir, { recursive: true, mode: 0o700 });
   writeFileAtomic(places(base).press, `${JSON.stringify({ v: 1, at: Date.now() })}\n`);
   out({ asked: true }, 'Foreman looks for a new version in a minute. A new version goes in when no agent works.');

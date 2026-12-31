@@ -10,7 +10,7 @@ mod engine;
 mod gate;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use asks::{asked, Asks};
@@ -33,6 +33,8 @@ const OWN: &str = env!("CARGO_PKG_VERSION");
 const RENEWED: &str = "FOREMAN_APP_RENEWED";
 /// The dialogs of this file that are on the screen, such as "Quit Foreman?".
 static TALKS: AtomicU64 = AtomicU64::new(0);
+/// This app, for the end of the last dialog.
+static HANDLE: OnceLock<AppHandle> = OnceLock::new();
 
 struct App {
     engine: Engine,
@@ -172,7 +174,12 @@ fn ask(level: MessageLevel, title: &str, text: &str, buttons: MessageButtons, th
     TALKS.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || {
         then(d.show());
-        TALKS.fetch_sub(1, Ordering::SeqCst);
+        // The line with a new version can come while a dialog is open, and it comes one time only.
+        if TALKS.fetch_sub(1, Ordering::SeqCst) == 1 {
+            if let Some(app) = HANDLE.get() {
+                renew(app);
+            }
+        }
     });
 }
 
@@ -226,7 +233,11 @@ fn not_paused(app: &AppHandle) {
         "New agents can still start on this PC. To stop them, keep Foreman open and try again in a minute.",
         "Quit anyway",
         "Keep it open",
-        move || app.exit(0),
+        move || {
+            // This dialog closes now. With no mark, the end of it could start the app again.
+            app.state::<App>().ending.store(true, Ordering::SeqCst);
+            app.exit(0);
+        },
     );
 }
 
@@ -334,6 +345,7 @@ fn main() {
                 proven: Mutex::new(None),
                 renewed: renewed.clone(),
             });
+            let _ = HANDLE.set(app.handle().clone());
             TrayIconBuilder::with_id(TRAY)
                 .icon(picture(Tray::Paused))
                 .tooltip("Foreman starts")

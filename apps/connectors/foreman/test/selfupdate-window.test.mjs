@@ -12,7 +12,11 @@ import { ROUTES } from '../src/connection.mjs';
 import { setSetting } from '../src/store.mjs';
 import { getUpdate, newLook } from '../src/selfupdate/get.mjs';
 import { due, places, readPress, readState, saveState } from '../src/selfupdate/state.mjs';
-import { updateNow, updateView } from '../src/selfupdate/window.mjs';
+import { loopOf, updateNow, updateView } from '../src/selfupdate/window.mjs';
+import { appVersion } from '../src/screen/follow.mjs';
+import { screenState } from '../src/screen/state.mjs';
+import { forgetAccount } from '../src/screen/account.mjs';
+import { procStart } from '../src/tree.mjs';
 
 const MIN = 60000; const HOUR = 60 * MIN; const DAY = 24 * HOUR;
 const key = crypto.generateKeyPairSync('ed25519');
@@ -54,10 +58,11 @@ world('U26 with no key or no installed program, no line, no button and no press'
   assert.equal(w.view({ keys: [] }), null);
   assert.equal(updateView({ base: w.base, current: '0.1.0' }), null, 'the key list of this program is empty');
   assert.equal(w.view({ base: null }), null);
-  const no = (o, re) => assert.throws(() => updateNow(() => assert.fail('asked'), { base: w.base, keys: KEYS, env: {}, runs: () => true, ...o }), re);
+  const no = (o, re) => assert.throws(() => updateNow(() => assert.fail('asked'), { base: w.base, keys: KEYS, env: {}, runs: () => 'service', ...o }), re);
   no({ keys: [] }, /does not update itself/); no({ keys: undefined }, /does not update itself/); no({ base: null }, /does not update itself/);
   no({ env: { CLAUDECODE: '1' } }, /A person must ask/);
-  no({ runs: () => false }, /service does not run/);
+  no({ runs: () => null }, /service does not run/);
+  no({ runs: () => 'terminal' }, /^Error: Only the Foreman service takes an update, .*runs in a terminal\. Close it, then run: foreman service install$/);
   setSetting('autoUpdate', 'off'); no({}, /Updates are off/); assert.deepEqual(w.view(), { text: 'Updates are off.', holds: false, ask: false, run: 'config autoUpdate on' }); setSetting('autoUpdate', 'on');
   w.save({ phase: 'trial', trial: trial() }); no({}, /checks its new version/);
   fs.writeFileSync(w.at.state, '{'); no({}, /cannot read/); assert.deepEqual([w.view().ask, w.view().run], [false, 'install']);
@@ -67,7 +72,7 @@ world('U26 with no key or no installed program, no line, no button and no press'
 
 world('U26 a press saves its time in its own file, and the window says that Foreman looks', (w) => {
   const said = [];
-  assert.equal(updateNow((d, t) => said.push(d, t), { base: w.base, keys: KEYS, env: {}, runs: () => true }), 0);
+  assert.equal(updateNow((d, t) => said.push(d, t), { base: w.base, keys: KEYS, env: {}, runs: () => 'service' }), 0);
   assert.equal(fs.existsSync(w.at.state), false, 'only the watcher writes the state');
   const at = readPress(w.base); assert.ok(Math.abs(Date.now() - Number(at)) < 10000);
   assert.deepEqual(said[0], { asked: true });
@@ -84,11 +89,19 @@ world('U26 the line of the window in each state', (w) => {
   w.save({ trial: trial({ outcome: 'back', why: 'down' }) }); is({ current: '0.2.0' }, /goes back to version 0\.1\.0\. New agents wait until then/, false, true);
   setSetting('autoUpdate', 'off'); is({}, /New agents wait/, false, true); setSetting('autoUpdate', 'on'); // a trial that runs goes on
   w.save({ phase: 'none' }); is({}, /could not prove version 0\.2\.0 here, so version 0\.1\.0 came back\. It tries again later/, true);
-  w.save({ refused: ['0.2.0'] }); is({}, /came back\. It does not take that version again/, true);
+  w.save({ refused: ['0.2.0'] }); is({}, /came back\. It does not take that version again\.$/, false);
+  w.save({ date: new Date(AT - 61 * DAY).toISOString() }); is({}, /^This Foreman is old.*It does not take that version again/, false); w.save({ date: null });
+  is({ current: '0.2.0' }, /^Foreman looks for new versions by itself\.$/, true); // a person installed it by hand
   w.save({ trial: trial({ outcome: 'stays' }) }); is({ current: '0.2.0' }, /did not finish/, false); assert.equal(w.view({ current: '0.2.0' }).run, 'install');
   w.save({ refused: [], trial: trial({ outcome: 'proven' }), last: { why: 'ready', version: '0.2.0' } }); is({ current: '0.2.0' }, /by itself\. It went in 2 h ago\.$/, true);
   w.save({ lastLook: AT - HOUR, last: { why: 'same', version: '0.2.0' } }); is({ current: '0.2.0' }, /^This is the newest version\. Foreman looked 1 h ago\./, true);
-  w.save({ trial: null, last: { why: 'refused_version', version: '0.3.0' } }); is({}, /Version 0\.3\.0 could not prove itself.*does not take it again/, true);
+  w.save({ trial: null, last: { why: 'refused_version', version: '0.3.0' } }); is({}, /Version 0\.3\.0 could not prove itself.*does not take it again/, false);
+  // After an install by hand, the last look says nothing about this program.
+  for (const why of ['refused_version', 'old_node', 'other_app', 'same']) {
+    w.save({ last: { why, version: '0.3.0' } });
+    if (why !== 'same') { is({ current: '0.3.0' }, /^Foreman looks for new versions by itself\.$/, true); is({ current: '0.2.9' }, /Version 0\.3\.0/, why !== 'refused_version'); }
+    is({ current: '0.4.0' }, /^Foreman looks for new versions by itself\.$/, true);
+  }
   for (const why of ['replay', 'downgrade']) { w.save({ last: { why, version: null } }); is({}, /offers an older version.*does not take it/, true); }
   w.save({ last: { why: 'old_node', version: '0.3.0' } }); is({}, /needs a newer Node/, true);
   w.save({ last: { why: 'other_app', version: '0.3.0' } }); is({}, /has no app for this PC/, true);
@@ -130,6 +143,36 @@ world('U26 the timer of the watcher sees a press, and a terminal takes none', as
   const look = (yes) => newLook({ base: w.base, say: () => {}, service: async () => yes, keys: KEYS, current: '0.1.0', npm: false });
   await look(false).look(); assert.deepEqual([w.seen.length, w.state().pressed], [0, undefined]);
   await look(true).look(); assert.equal(w.state().phase, 'ready');
+});
+
+world('U26 the loop of this home: the service, a terminal, or nobody', (w) => {
+  const lock = path.join(process.env.FOREMAN_HOME, 'forge', 'loop.lock');
+  const of = (state) => loopOf({ platform: 'linux', home: w.root, env: {}, run: (_cmd, args) => ({ status: 0, stdout: args.includes('is-active') ? `${state}\n` : '' }) });
+  assert.equal(of('active'), null, 'no loop holds this home');
+  fs.mkdirSync(path.dirname(lock), { recursive: true }); fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, start: procStart(process.pid), instance: 'x' }));
+  assert.deepEqual([of('active'), of('inactive')], ['service', 'terminal']);
+});
+
+world('U26 the app hears its version only with a key, and with no open trial', (w) => {
+  assert.equal(appVersion({ base: w.base, keys: KEYS }), '0.1.0');
+  assert.equal(appVersion({ base: w.base }), null, 'the key list of this program is empty');
+  assert.equal(appVersion({ base: null, keys: KEYS }), null);
+  w.save({ phase: 'trial', trial: trial() }); assert.equal(appVersion({ base: w.base, keys: KEYS }), null);
+});
+
+world('U26 the state of the page holds the line, the hold and the command of the button', async (w) => {
+  const sb = sandbox(); const home = process.env.FOREMAN_HOME;
+  Object.assign(process.env, sb.env, { FOREMAN_HOME: home }); forgetAccount();
+  try {
+    const of = async (o = {}) => (await screenState([], { base: w.base, keys: KEYS, ...o })).update;
+    assert.equal(await of({ keys: undefined }), null, 'the key list of this program is empty');
+    assert.deepEqual(await of(), { text: 'Foreman looks for new versions by itself.', holds: false, ask: true, command: 'foreman update --now' });
+    w.save({ last: { why: 'refused_version', version: '0.3.0' } });
+    const no = await of(); assert.deepEqual([no.ask, no.holds, no.command], [false, false, null]); assert.match(no.text, /does not take it again/);
+    w.save({ phase: 'trial', trial: trial() });
+    const now = await of(); assert.deepEqual([now.ask, now.holds, now.command], [false, true, null]); assert.match(now.text, /New agents wait/);
+    assert.equal(await of({ quiet: true }), null, 'the tray needs no line');
+  } finally { forgetAccount(); sb.cleanup(); }
 });
 
 test('U26 foreman update --now: this program holds no key, so it refuses and says what to do', { timeout: 60000 }, () => {

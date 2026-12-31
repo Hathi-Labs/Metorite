@@ -204,7 +204,8 @@ function envOf(c) {
  */
 
 const read = (file) => { try { return fs.readFileSync(file); } catch { return null; } };
-const drop = (file) => { fs.rmSync(file, { force: true }); };
+/** `rmSync` of Node 24.11 leaves a link whose target is gone, and it gives no error. `unlinkSync` removes each link. */
+const drop = (file) => { try { fs.unlinkSync(file); } catch (e) { if (/** @type {any} */ (e).code !== 'ENOENT') throw e; } };
 /** A file with the name of ours that a person wrote stays. */
 const ours = (file) => { const t = read(file); return t !== null && t.includes(MADE); };
 const mustBeOurs = (file) => { if (read(file) !== null && !ours(file)) throw new Error(`Foreman did not make the file "${file}", so it changed nothing. Move that file, then run the command again.`); };

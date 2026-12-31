@@ -75,6 +75,12 @@ def test_the_app_starts_itself_again_only_with_no_window_and_no_dialog() -> None
     body = main[main.index("fn renew(") : main.index("app.request_restart()")]
     for word in ("&s.wanted, &s.quitting, &s.ending", "s.asks.is_open()", "TALKS.load(", "get_webview_window(WINDOW).is_some()", "!is_new(", "p.is_file()"):
         assert word in body, word
+    # A new version can come while a dialog is open. The end of the last dialog asks again, and a "Quit anyway" stays a quit.
+    end = main[main.index("TALKS.fetch_sub(1") : main.index("fn trouble(")]
+    assert "== 1 {" in end and "HANDLE.get()" in end and "renew(app);" in end
+    assert "HANDLE.set(app.handle().clone())" in main
+    leave = main[main.index('"Quit anyway"') : main.index("fn heard(")]
+    assert ".ending.store(true" in leave.split("app.exit(0)")[0]
 
 
 def test_a_new_window_never_asks() -> None:

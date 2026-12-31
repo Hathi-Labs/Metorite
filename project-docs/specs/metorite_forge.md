@@ -2774,7 +2774,7 @@ Two limits that we accept:
 - **U22, the guard.** Before the swap, the old program copies a small guard to `update/` and starts it. The guard uses only modules of Node and loads nothing later. The old watcher swaps only after it reads the process id, the start time and the trial number that the guard wrote.
   - It has five arguments: the base folder, the Foreman home, the service file, the limit of time and the launcher. None has a default. Only Windows gives a launcher. Its current folder is the home folder of the person.
   - The time of the trial starts after the second rename. Each step of the clock adds at most 2 seconds, so a PC that sleeps does not use up the time.
-  - When `app` is missing, the guard puts `app.old` back. That is so also when the service file is gone. When `app` is there and the service file is gone, the guard changes no folder and ends. It does the same when the old watcher ended before the first rename. It moves no folder while the process of the old watcher lives.
+  - When `app` is missing, the guard puts `app.old` back. That is so also when the service file is gone. When `app` is there and the service file is gone, the guard changes no folder and ends. It does the same when the old watcher ended before the first rename. It moves no folder while the process of the old watcher lives. When the start time of that process does not read, a trial from before the last start of the PC has no old watcher.
   - The guard also ends when a person deletes the folder `update` or the whole base folder. It makes no folder again.
   - The last act of the guard is to save the end of the trial. Then it removes its own file `update/guard` and ends, and the watcher may write again.
 - **U23, the proof.** The new watcher writes `update/proof.json` as its first act, with its version, process id, start time and trial number. It writes the result of each sync there, before it handles an order of that answer. The guard ignores a proof with another number or another version.
@@ -2799,7 +2799,7 @@ Two limits that we accept:
   - A guard that finds a saved outcome of a return does not wait. It finishes the return. The log and the state hold the reason.
   - An old `app.bad` first gets a name of its own, `app.gone-<number>`. When the second rename fails, the guard puts `app.bad` back as `app`.
   - A program can hold the folder. The guard then tries again after 1 second, and each gap is two times as long, to 10 minutes at most. It holds no lock between two tries. The first save of the return also holds the refused version, so no later error loses it.
-  - **A return that cannot end.** Start orders wait during a return. After 30 minutes, the guard looks for a good answer of the new version: one process, in two looks 30 seconds apart. When it finds one, the version is proven and start orders go on. The guard then renames nothing.
+  - **A return that cannot end.** Start orders wait during a return. After 30 minutes, the guard looks for a good answer of the new version: one process, in two looks 30 seconds apart. When it finds one, the version is proven and start orders go on. The guard then renames nothing. A clock that goes back does not make this wait longer.
     - This never happens for a refused version, and never after a folder moved. With no good answer, the return goes on. No start order arrives then, so the hold costs nothing.
     - The other choice was to end the hold and to keep the return. Then the guard could rename the program under an agent that works.
   - Without that proof, the new version stays only when `app.old` is gone. The window then says to run the install command again.
@@ -2815,25 +2815,26 @@ Two limits that we accept:
 **APP-4d, the window, the button and the new start of the app. It is done when:**
 
 - **U26, the line in the window.** The part "This app" of Settings says one line about the update. No question comes up.
-  - The line says a version that is ready, how many agents it waits for, a trial, a return, and a version that is proven with its time. It also says why Foreman takes no version.
+  - The line says a version that is ready, how many agents it waits for, a trial, a return, and a version that is proven with its time. It also says why Foreman takes no version. After an install by hand, the last look no longer counts for its version and the older ones.
   - In a trial and in a return, the first page says that new agents wait.
   - "This Foreman is old" comes when the newest verified date is more than 60 days ago.
   - The page only reads. An error of this line never takes the page away.
 - **U26, Update now.** `foreman-ask:update` is the fifth ask of the closed list of B2. It has a system dialog, and its first button is Cancel. After a yes, the app runs `foreman update --now`. In a browser, the page shows that command.
-  - The command installs nothing. It saves the time of the press in `update/press.json`, because only the watcher writes the state (U15). It refuses an agent, a trial, `autoUpdate` off, and a PC where no watcher runs.
+  - The command installs nothing. It saves the time of the press in `update/press.json`, because only the watcher writes the state (U15). It refuses an agent, a trial, `autoUpdate` off, and a PC where no service runs. A `foreman watch` in a terminal takes no update, so the command then says to close it and to install the service.
   - One press skips the wait of the look one time, and the wait of the swap one time. It skips no other rule. The signature, the files, the two looks for work and the fresh sync of U19 stay.
   - The button never stops an agent. The swap waits until no agent works, and the window says so.
-  - The button never installs a version in the refused list, and never one below the replay limit. The window then says why.
+  - The button never installs a version in the refused list, and never one below the replay limit. The window then says why. For a refused version, there is no button, also after its return.
   - With an empty key list, there is no line, no button and no request. With `autoUpdate` off, there is no button, and the line says how to turn it on. In a trial, in a return and while a press waits, there is no button.
-- **U26, the app.** The Windows app runs its old program until it starts again. In an installed Foreman with no open trial, each tray line names the version of the engine.
-  - When that is not the version of the app, the app starts itself again. It waits until its window is closed and no dialog is open. It shows no window then.
+- **U26, the app.** The Windows app runs its old program until it starts again. In an installed Foreman with no open trial, each tray line names the version of the engine. With an empty key list, no line names it.
+  - When that is not the version of the app, the app starts itself again. It waits until its window is closed and no dialog is open. The end of the last dialog asks again. It shows no window then.
   - It does this one time for each version, so a release with a wrong app starts no loop. It does nothing when `foreman-app.exe` is not in the folder.
   - The engine ends with the app, and that pauses nothing.
 
-Two limits that we accept. In each one, the person runs the install command again:
+Three limits that we accept. In the first two, the person runs the install command again:
 
 - No guard is left when the power fails between two renames of the swap or of the return. The folder `app` is then not there, so nothing starts.
 - No guard is left, and a file of the new version does not load at all. Its text is broken, or an import is not there. Node then runs no line of it, so `first.mjs` starts no guard.
+- Windows can block the new start of the app, for example by a virus scanner. The old app has ended by then, so no app runs. The service and its agents go on. The person opens Foreman from the Start menu. After APP-5, the app also opens at the next sign-in. The new start is inside Tauri, which only logs its error.
 
 **Four rules for each release (APP-5):**
 
@@ -2863,7 +2864,7 @@ Two limits that we accept. In each one, the person runs the install command agai
 | APP-4b | 7340 | The server gives the update file, its signature and the files. The answer of a sync holds `latest` (U7 to U11). Dark | HIGH | `tests/unit/test_foreman_update_door.py` |
 | APP-4c-1 | 7340 | The look, the check and the download to `app.new` (U12 to U18). It swaps nothing. No key, so it makes no request | HIGH | `foreman/test/selfupdate-get.test.mjs` |
 | APP-4c-2 | 7340 | The swap, the proof of the new program and the return to the old one (U19 to U25). Built, and dark: no key, so nothing is ready to swap | HIGH | `foreman/test/selfupdate-swap.test.mjs`, on Windows and Linux |
-| APP-4d | 7340 | Update now, the line in the window, and the new start of the app (U26). Built, and dark: no key, so no line and no button | HIGH | `foreman/test/selfupdate-window.test.mjs`, `foreman/test/selfupdate-swap.test.mjs`, `foreman/test/screen-look.test.mjs`, `tests/unit/test_foreman_app_fences.py`, `cargo test` (by hand until APP-5) |
+| APP-4d | 7340 | Update now, the line in the window, and the new start of the app (U26). Built, and dark: no key, so no line and no button | HIGH | `foreman/test/selfupdate-window.test.mjs` (the line, the state of the page), `foreman/test/selfupdate-swap.test.mjs`, `foreman/test/screen-look.test.mjs` (the button, the hold), `tests/unit/test_foreman_app_fences.py`, `cargo test` (by hand until APP-5) |
 | APP-5 | 7341 | The release workflow, the installer that adds the app, and the start at sign-in | HIGH | `tests/unit/test_foreman_release.py`, a clean Windows run |
 | APP-6 | 7342 | `foreman status`, `foreman pause`, `foreman resume` and `foreman log` for a server | LOW | `foreman/test/status.test.mjs` |
 | APP-7 | 7343 | The app for macOS and Linux | STANDARD | As APP-1. It needs a real Mac |
@@ -2878,7 +2879,7 @@ Two limits that we accept. In each one, the person runs the install command agai
 
 ## Changelog
 
-- 2026-12-31. APP-4d (task 7340): the line in the window, Update now and the new start of the app are built (U26). The row is HIGH now, and B2 holds five asks. A review of APP-4c-2 gave eight repairs: a wrong "no" of the service manager, a return that cannot end, and six rules of the lock, the guard and the installer. The key list is still empty.
+- 2026-12-31. APP-4d (task 7340): the line in the window, Update now and the new start of the app are built (U26). The row is HIGH now, and B2 holds five asks. A review then took the button away for a refused version, and it named a third limit. `foreman uninstall` on Node 24.11 left the link of a service whose unit was gone. It removes that link now. A review of APP-4c-2 gave eight repairs: a wrong "no" of the service manager, a return that cannot end, and six rules of the lock, the guard and the installer. The key list is still empty.
 - 2026-12-31. APP-4c-2 (task 7340): the lock, the swap, the guard, the proof and the return are built (U19 to U25). The key list is empty, so no machine swaps. The window of U26 is APP-4d. A review then gave a failed swap its own wait and a dead lock its end. It also gave a trial its longest time. `first.mjs` starts a guard that is gone, and a person who stops the service refuses no version.
 - 2026-12-31. APP-4c-1 (task 7340): the look, the state, the download to `app.new` and the setting `autoUpdate` are built (U12 to U18). The key list is empty, so a real run makes no request. The swap is APP-4c-2. A review then gave each failed look one wait, and a private folder to the download.
 - 2026-12-30. APP-4a (task 7340): §22.5 holds U1 to U6, and APP-4 is four slices. The check is built, and no program calls it.
