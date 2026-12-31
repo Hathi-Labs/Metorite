@@ -454,6 +454,23 @@ export function TaskBoard({
       ? { count: `${column.tasks.length}+` }
       : {};
 
+  /**
+   * The words of a short count. With no card loaded, only the state from the
+   * server may say that there are none. The hidden group has no state.
+   */
+  const shortTitle = (column: { key: string; label: string; tasks: readonly unknown[] }) =>
+    short
+    && columnTotals?.get(column.key) === undefined
+    && (column.tasks.length > 0 || headOf(column.key)?.state?.code !== "no_tasks")
+      ? { countTitle: `${column.tasks.length} loaded in ${column.label}. More tasks can load.` }
+      : {};
+
+  /** The words of an empty column: "none" only when that is sure. */
+  const nothingHere = (column: { key: string }) =>
+    short && headOf(column.key)?.state?.code !== "no_tasks"
+      ? "More tasks can load"
+      : "Nothing here";
+
   /** A lane counts its loaded cards, so it says "+" on either milestone axis. */
   const laneMore = (total: number) =>
     total > 0 && (groupBy === "milestone" || subBy === "milestone") && milestoneView.more
@@ -1418,7 +1435,7 @@ export function TaskBoard({
                           ? WAITING_ON_ME_EMPTY
                           : agentWork
                             ? AGENT_WORK_EMPTY
-                            : "Nothing here"
+                            : nothingHere(column)
                   }
                   addLabel={`Add to ${column.label}`}
                   onAdd={
@@ -1451,6 +1468,7 @@ export function TaskBoard({
                 count: columnTotals?.get(column.key) ?? column.tasks.length,
                 ...shortCount(column),
                 countTitle: columnCountTitle(column.tasks, column.label),
+                ...shortTitle(column),
                 icon: column.milestone ? "Diamond" : undefined,
               }}
               totals={
@@ -1471,7 +1489,7 @@ export function TaskBoard({
                         ? AGENT_WORK_EMPTY
                         : droppable
                         ? "Drop here"
-                        : "Nothing here"
+                        : nothingHere(column)
               }
               // No composer on the shelf — see `shelf` above.
               addLabel={`Add to ${column.label}`}
@@ -1502,6 +1520,7 @@ export function TaskBoard({
                     count: columnTotals?.get(column.key) ?? column.tasks.length,
                     ...shortCount(column),
                     countTitle: columnCountTitle(column.tasks, column.label),
+                    ...shortTitle(column),
                     icon: column.milestone ? "Diamond" : undefined,
                   }}
                   totals={

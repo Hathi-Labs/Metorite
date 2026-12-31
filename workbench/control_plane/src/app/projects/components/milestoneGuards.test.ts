@@ -220,6 +220,24 @@ describe("a number that can be short, on the phone Board and in a lane", () => {
     expect(tabs(render({ phone: true }, false))).toContain(">1</span>");
   });
 
+  it("says loaded, not a whole count, in the column header", () => {
+    expect(render({}, true)).toContain('title="1 loaded in Group. More tasks can load."');
+    expect(render({}, false)).not.toContain("loaded in Group");
+  });
+
+  it("does not say that an empty column has none while more can load", () => {
+    const empty = { groups: [{ key: "m", label: "Group", tasks: [] }] };
+    expect(render(empty, true)).toContain('title="0 loaded in Group. More tasks can load."');
+    expect(render(empty, true)).not.toContain(">0+<");
+  });
+
+  it("does not call an empty phone column empty while more can load", () => {
+    const empty = { phone: true, groups: [{ key: "m", label: "Group", tasks: [] }] };
+    expect(render(empty, true)).not.toContain("Nothing here");
+    expect(render(empty, true)).toContain("More tasks can load");
+    expect(render(empty, false)).toContain("Nothing here");
+  });
+
   it("puts + on the lane with no milestone", () => {
     const lanes = {
       groupBy: "status",
