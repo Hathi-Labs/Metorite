@@ -920,6 +920,14 @@ the default is empty. Empty keeps the bytes of the block. The org also needs
 `orchestrator._maf_mcp.answer_rules_org_allowed`, on each turn. A reload applies a
 change. The flip stays OWNER-GATE (`enforcement-flip`).
 
+`CONNECTOR_HEALTH_ORGS` turns on the daily count of local connector answers
+(`integrations_console.md` §3.8.15.9, task 7239). For each listed org, the box
+adds one to a count in Redis for each call of a local connector. It keeps no
+text, name or argument. `*` lists every org, and the default is empty. Its one
+reader is `acb_common.connector_health.enabled`, on each call, so a reload
+applies a change. The count of `not_connected` also needs
+`CONNECTED_SYSTEMS_ORGS` for the org, because that flag finds the reason.
+
 `CONNECT_GUIDE_ORGS` shows the guided connect dialogs of a local connector
 (`integrations_console.md` §3.8.4, LCJ-1, task 5677). For a listed org, the
 connections read sends `connect_guide: true`. The Add menu of Connections then
