@@ -1287,7 +1287,7 @@ old code runs on the new tables.
 1. Read the staff list of the box: the active admins, and the rows with no window.
 2. Read `OPERATOR_PASSPHRASE_FALLBACK` on the box. If it is not `1`, stop. On Hostinger no script checks it, so a person reads the file and posts the line on the task.
 3. Set each value of §5 in the deploy config. Keep `OPERATOR_PASSPHRASE_FALLBACK` on.
-4. On Aroh, run `infra.sh configure`, and release a commit that is newer than the live one.
+4. On Aroh, run `infra.sh configure <full live sha>`, and release a commit that is newer than the live one.
 5. Read the setting on the box. Call route 5: it must answer 200.
 6. Prove the client address: send route 1 from outside the box, with a false `X-Real-IP`. Read the log line of the Console. It must hold the real address of the sender, and not the false one.
 7. On an empty list, the first admin signs in by §3.5. On a list with rows, open the window of each admin by §3.7.
@@ -1338,7 +1338,7 @@ person. The Console logs the counted address in a form that §7 permits.
 
 1. Set `AROH_OPERATOR_PASSKEY_SIGNIN=off`.
 2. Set `AROH_OPERATOR_IDENTITY=off`.
-3. Run `infra.sh configure`.
+3. Run `infra.sh configure <full live sha>`.
 4. Release a commit that is newer than the live one. A release of the live commit changes nothing.
 
 Each other value can stay. With the first word only, `infra.sh` refuses a
