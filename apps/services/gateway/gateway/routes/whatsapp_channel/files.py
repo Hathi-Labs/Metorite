@@ -53,8 +53,8 @@ _log = get_logger(__name__)
 #: The Meta message types that Mira reads with the flag on, and the words of a
 #: turn with no caption.
 NO_CAPTION = {"image": "Photo", "document": "File"}
-#: The most bytes of each kind. The document cap is the cap of a web upload
-#: (``workspace._MAX_UPLOAD_BYTES``), and the photo cap is the one of WhatsApp.
+#: The most bytes of each kind. The document cap is this channel's own, 25 MB,
+#: under the 50 MB of a web upload, and the photo cap is the one of WhatsApp.
 MAX_BYTES = {"image": 5 * 1024 * 1024, "document": 25 * 1024 * 1024}
 #: The wait for :data:`_ONE_FILE`, longer than one slow fetch of another member.
 LOCK_WAIT_S = 120.0

@@ -14,7 +14,7 @@
  * Selected files are uploaded to the session's attachment folder via
  * POST /api/agent/workspace/[sessionId]/upload.
  *
- * A file over 25 MB, or of a kind the picker does not offer, is refused here
+ * A file over 50 MB, or of a kind the picker does not offer, is refused here
  * before it is sent. When the gateway refuses an upload, an error toast shows
  * its `detail`, so the member reads what to change, not a red icon alone
  * (the incident of 2026-10-09). The rules are in `lib/chatUpload.ts`.
@@ -26,8 +26,8 @@ import type { FileEntry } from "@/components/ArtifactSidebar";
 import { useToast } from "@/components/ui/Toast";
 import {
   CHAT_UPLOAD_ACCEPT_ATTR,
-  postUpload,
   refuseUpload,
+  uploadEach,
   uploadErrorMessage,
 } from "@/lib/chatUpload";
 
@@ -80,20 +80,14 @@ export default function FileUploadButton({
         const refused = refuseUpload(files);
         if (refused) throw new UploadRefused(refused);
 
-        const formData = new FormData();
-        for (const f of files) {
-          formData.append("files", f);
+        // One request for each file: see `uploadEach`.
+        const { uploaded: entries, failed } = await uploadEach(sessionId, files);
+        const uploaded = entries as FileEntry[];
+        if (failed) {
+          // The files before the failed one are in the chat, so they show.
+          if (uploaded.length > 0) onUploadComplete?.(uploaded);
+          throw new UploadRefused(uploadErrorMessage(failed.status, failed.body));
         }
-
-        // One 404 is retried: the chat's session row may still be on its way.
-        const res = await postUpload(sessionId, formData);
-
-        if (!res.ok) {
-          const body = await res.json().catch(() => null);
-          throw new UploadRefused(uploadErrorMessage(res.status, body));
-        }
-
-        const uploaded: FileEntry[] = await res.json();
         setState({ phase: "success", files: uploaded });
         onUploadComplete?.(uploaded);
 

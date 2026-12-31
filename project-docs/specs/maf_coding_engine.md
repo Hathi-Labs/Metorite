@@ -1974,7 +1974,7 @@ control. A check of the answer is the second.
 
 | Setting | Default | What it bounds |
 |---|---|---|
-| `data_toolkit_max_file_mb` | 25 | The bytes of one source. The upload cap of `gateway/routes/workspace.py` is 25 MB too |
+| `data_toolkit_max_file_mb` | 25 | The bytes of one source. A chat upload takes 50 MB (task 7362), so a larger file goes to `compute_run` |
 | `data_toolkit_load_timeout_seconds` | 120 | One load |
 | `data_toolkit_query_timeout_seconds` | 30 | One query, profile, preview or export |
 | `data_toolkit_max_result_rows` | 100 | The rows of one answer. The setting refuses a value over 500 |
