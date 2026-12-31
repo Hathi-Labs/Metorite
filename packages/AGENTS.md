@@ -80,6 +80,7 @@ Shared settings, logging, the activity and cost feed, and utilities.
 - After its commit it calls `acb_auth.access.mirror_identity_membership` for the owner. The import stays inside the function. `persist_org_billing_profile` and `mark_console_mirrored` are best-effort and never raise.
 - Provisioning fences: `tests/unit/test_org_provisioning.py`, `tests/unit/test_h6_rbac_rekey.py` and `tests/unit/test_signup_reconciler.py`.
 
+- `company_types.py` is the ONE home of the core types of the company model (WS-ONT ONT-1a, `company_model.md` §3.3). `validate_model` is the one check of a pack body or a company body. It takes each field type from `studio_fields.py`. It is pure: no I/O and no gateway import. Fence: `tests/unit/test_company_types.py`.
 - `studio_paths.py` is the ONE home of the path and size rules of a Studio draft (PUB-2a, `project-docs/specs/app_store.md` §6). The gateway `studio/packages_store.py` imports each name and defines none of them. A refusal raises `StudioPathError`, and the store puts its exact sentence in a `PackageStoreError` at `$.files`. The checks of a file body stay in the gateway, because they read `acb_skills`. Fence: `tests/unit/test_studio_paths_one_home.py`.
 
 - **`app_manifests/` holds the ONE route manifest of each app** (MCP-P1a, D136, `external_agent_access.md` §19.3). Mira's chat client and the MCP door both read it. It is pure data and imports the standard library only, so `acb_auth`, the edge and the gateway can import it.

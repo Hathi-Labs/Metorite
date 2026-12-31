@@ -2526,7 +2526,7 @@ RUN_AGENT_HEADER = "X-Run-Agent"
 #: and 64 characters at most. That is the registry rule
 #: (``acb_skills.agent_registry_tools.AGENT_NAME_PATTERN``), so each name that
 #: the registry takes works. The dispatch sink lowers the name of each
-#: ``agent:`` assignee. ``gateway/routes/projects/core.DISPATCH_VIA_PATTERN``
+#: ``agent:`` assignee. ``acb_auth.actor_via.DISPATCH_VIA_PATTERN``
 #: holds ``dispatch:<name>`` for this length. A name outside it is no signal,
 #: and :func:`run_agent_scope` logs a WARNING for it.
 RUN_AGENT_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
