@@ -82,20 +82,26 @@ async def read(org: str, choice: str, *, target: str | None, private: bool,
         return list((await db.execute(text(READS[choice]), params)).all())
 
 
+def _plain(value: Any) -> str:
+    """*value* on one line. A member wrote it, so a control character in it must not
+    change the terminal, and a line break must not look like a row of the log."""
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in str(value))
+
+
 def _value(value: Any) -> str:
-    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return _plain(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))
 
 
 def show(row: Any) -> str:
     """One row as plain text."""
-    labels = row.labels or {}
+    labels = {k: _plain(v) for k, v in (row.labels or {}).items() if v}
     name = " ".join(filter(None, (labels.get("ref"), labels.get("title"))))
     where = f" in {labels['project']}" if labels.get("project") else ""
-    who = row.actor or f"nobody known (database login {row.db_role})"
+    who = _plain(row.actor) if row.actor else f"nobody known (database login {row.db_role})"
     if row.on_behalf_of:
-        who += f" for {row.on_behalf_of}"
+        who += f" for {_plain(row.on_behalf_of)}"
     head = (f"{row.at:%Y-%m-%d %H:%M:%S %Z}  {row.action} {row.entity}"
-            f"{' ' + row.entity_key if row.entity_key else ''}: {name or row.entity_id}{where}"
+            f"{' ' + _plain(row.entity_key) if row.entity_key else ''}: {name or row.entity_id}{where}"
             f"\n    by {who}, through {row.channel}{' [PRIVATE]' if row.is_private else ''}")
     before, after = row.before or {}, row.after or {}
     lines = []
@@ -103,9 +109,9 @@ def show(row: Any) -> str:
         old, new = before.get(key), after.get(key)
         if row.before is None or row.after is None:
             if (old if row.after is None else new) not in (None, [], {}):
-                lines.append(f"    {key}: {_value(old if row.after is None else new)}")
+                lines.append(f"    {_plain(key)}: {_value(old if row.after is None else new)}")
         else:
-            lines.append(f"    {key}: {_value(old)} -> {_value(new)}")
+            lines.append(f"    {_plain(key)}: {_value(old)} -> {_value(new)}")
     if row.cut:
         lines.append(f"    cut, with the full length: {_value(row.cut)}")
     return "\n".join([head, *lines])

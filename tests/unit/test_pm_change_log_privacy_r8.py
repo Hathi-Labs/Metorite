@@ -21,6 +21,8 @@ security decides what that role reads.
 7. With no project to read, a row is private. M7: ``private := false``.
 8. A large statement writes its rows at once. M8: a row trigger. An edit does not
    stamp its task a second time. M9: no ``IS DISTINCT FROM now()`` in ``touch_task``.
+   A task of a project delete reads one row, not each task row before it. M10: no
+   ``idx_pm_change_log_gone_projects``.
 9. The script reads only, and it shows no private row without ``--private``.
 """
 from __future__ import annotations
@@ -393,6 +395,21 @@ async def test_7_a_shared_task_takes_no_status_name_from_private_work(live) -> N
     assert tuple(names) == ("Mine", None) and team
 
 
+async def test_7_a_shared_task_takes_no_name_from_a_live_private_project(live) -> None:
+    """A direct fix can move a task and leave its status behind."""
+    mine, lane = _personal(live, "Log4 own", "own@mcpwrites.test")
+    team = live.seeder.project("Log4 team")
+    task = _task(live, mine, mine, lane, "Moves")
+    seq = _last(live)
+    _sql(live, "UPDATE pm_tasks SET project_id = CAST(:p AS uuid), root_project_id ="
+               " CAST(:p AS uuid) WHERE id = CAST(:t AS uuid)", p=team, t=task)
+    rows = {r.is_private: r for r in _rows(live, seq, "task")}
+    assert rows[False].action == "became_shared"
+    assert "status" not in rows[False].labels and "Mine" not in json.dumps(rows[False].labels)
+    assert rows[True].labels["status"] == "Mine"
+
+
+
 # ── 8. A large statement ────────────────────────────────────────────────────
 
 
@@ -424,6 +441,83 @@ async def test_8_a_tag_delete_over_500_tasks_is_one_act(live) -> None:
                                 " WHERE oid = 'pm_change_log_write_task'::regproc")).scalar_one()
     assert each == {"trg_pm_tasks_log_delete", "trg_pm_task_assignees_log_delete"}
     assert "jit=off" in config
+
+
+@pytest.mark.parametrize("role", ["app", "owner of the tables"])
+async def test_6_an_organization_with_tasks_can_still_be_deleted(live, member_db, role) -> None:
+    """The cascade deletes and empties tasks after the organization is gone. A log row
+    then has no organization, so it would stop the delete (§3.8a.5 item 7)."""
+    org = str(uuid.uuid4())
+    _sql(live, "INSERT INTO organization (id, slug, display_name) VALUES (:i, :s, 'Log4')",
+         i=org, s=f"log4-{org[:8]}")
+    other = SimpleNamespace(seeder=log3.w._Seeder(live.admin, org), org=org)
+    one, two = other.seeder.project("One"), other.seeder.project("Two")
+    lane, away = (other.seeder.status(p, "To do", "todo", 0) for p in (one, two))
+    parent, goal = (_task(other, one, one, lane, n) for n in ("Parent", "Goal"))
+    task = _task(other, two, two, away, "T", parent_task_id=parent, goal_task_id=goal)
+    _sql(live, "INSERT INTO pm_task_assignees (task_id, assignee, assigned_by, organization_id)"
+               " VALUES (CAST(:t AS uuid), :a, 'x', CAST(:o AS uuid))", t=task, a=ANN, o=org)
+    left = ("SELECT (SELECT count(*) FROM pm_change_log WHERE organization_id = CAST(:i AS uuid)"
+            " AND entity IN ('task', 'assignee')),"
+            " (SELECT count(*) FROM organization WHERE id = CAST(:i AS uuid))")
+
+    def counts() -> tuple[int, int]:
+        with live.admin.begin() as c:
+            return tuple(c.execute(text(left), {"i": org}).one())
+
+    assert counts() == (4, 1)
+    sql = "DELETE FROM organization WHERE id = CAST(:i AS uuid)"
+    if role == "app":
+        member_db(sql, org=org, i=org)
+    else:
+        _sql(live, sql, i=org)
+    assert counts() == (0, 0)
+
+
+async def test_7_the_gone_projects_are_of_this_act_and_this_organization(live) -> None:
+    """The rows of another organization, or of an earlier act, name nothing here."""
+    org = str(uuid.uuid4())
+    _sql(live, "INSERT INTO organization (id, slug, display_name) VALUES (:i, :s, 'Log4b')",
+         i=org, s=f"log4b-{org[:8]}")
+    theirs = log3.w._Seeder(live.admin, org).project("Theirs")
+    early, mine = live.seeder.project("Early"), live.seeder.project("Now")
+    _sql(live, "DELETE FROM pm_projects WHERE id = CAST(:p AS uuid)", p=early)
+    with live.admin.begin() as c:
+        c.execute(text("DELETE FROM pm_projects WHERE id = ANY(CAST(:p AS uuid[]))"),
+                  {"p": [mine, theirs]})
+        for owner, project in ((live.org, mine), (org, theirs)):
+            got = c.execute(text("SELECT project FROM pm_change_log_gone_projects("
+                                 "CAST(:o AS uuid))"), {"o": owner}).all()
+            assert [str(r[0]) for r in got] == [project]
+
+
+async def test_8_a_project_delete_reads_no_task_row_for_each_task(live) -> None:
+    """Each task asks for the `delete` row of its project. If that read passes the rows
+    of the tasks that are gone already, 5,000 tasks took 9.5 s and not 3.3 s."""
+    pid = live.seeder.project("Log4 large")
+    lane = live.seeder.status(pid, "To do", "todo", 0)
+    _sql(live, "INSERT INTO pm_tasks (title, project_id, root_project_id, status_id, created_by,"
+               " organization_id, task_number) SELECT 'Large ' || n, CAST(:p AS uuid),"
+               " CAST(:p AS uuid), CAST(:s AS uuid), 'x', CAST(:o AS uuid), n"
+               " FROM generate_series(200001, 200300) n", p=pid, s=lane, o=live.org)
+    with live.admin.begin() as c:
+        body = c.execute(text("SELECT prosrc FROM pg_proc"
+                              " WHERE proname = 'pm_change_log_gone_projects'")).scalar_one()
+        c.execute(text("DELETE FROM pm_projects WHERE id = CAST(:p AS uuid)"), {"p": pid})
+        gone = c.execute(text("SELECT count(*) FROM pm_change_log WHERE entity = 'task'"
+                              " AND tx_id = (pg_current_xact_id()::text)::bigint")).scalar_one()
+        # A small table can still get a sequential scan, which says nothing here.
+        c.execute(text("SET LOCAL enable_seqscan = off"))
+        plan = c.exec_driver_sql("EXPLAIN (ANALYZE, FORMAT JSON) "
+                                 + body.replace("p_org", f"'{live.org}'::uuid")).scalar_one()
+    assert gone == 300
+
+    def nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
+        return [node, *(n for child in node.get("Plans", []) for n in nodes(child))]
+
+    reads = nodes(plan[0]["Plan"])
+    assert sum(n.get("Rows Removed by Filter", 0) for n in reads) == 0, plan
+    assert max(n["Actual Rows"] for n in reads) == 1, plan
 
 
 async def test_8_an_edit_does_not_stamp_its_task_a_second_time(live) -> None:
@@ -528,6 +622,19 @@ def test_9_the_script_refuses_a_run_with_no_reason_or_no_journal(
     monkeypatch.setattr(script, "journal", broken)
     assert script.main(["--org", org, "--task", task, "--reason", "r"]) == 3
     assert len(reads) == 1 and "REFUSED" in capsys.readouterr().out
+
+
+def test_9_a_text_of_a_member_cannot_change_the_terminal(script) -> None:
+    evil = "a\x1b[2J\n2026-01-01 delete task: B\r\u202ec\x9b1m"
+    row = SimpleNamespace(
+        at=datetime(2026, 12, 31, tzinfo=UTC), action="change", entity="assignee",
+        entity_key=evil, entity_id=None, labels={"title": evil, "project": evil}, actor=evil,
+        on_behalf_of=evil, db_role="x", channel="app", is_private=False,
+        before={"title": evil, "tags": [evil]}, after={"title": None}, cut=None)
+    out = script.show(row)
+    assert out.count("\n") == 3
+    assert all(c.isprintable() or c == "\n" for c in out)
+    assert "\\x1b[2J\\n2026" in out
 
 
 def test_9_a_row_reads_as_plain_text(script) -> None:

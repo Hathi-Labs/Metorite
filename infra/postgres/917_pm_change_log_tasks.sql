@@ -294,10 +294,16 @@ END
 $fn$;
 
 -- ── 3. Parents that can be gone ────────────────────────────────────────────
--- The `delete` rows of the projects that THIS transaction deleted. The partial
--- index idx_pm_change_log_deletes serves it, because `at` is never before the
--- start of the transaction. The organization test stays: inside a cascade the
--- function runs below row security (§3.8a.5 item 3).
+-- The `delete` rows of the projects that THIS transaction deleted. The task trigger
+-- calls it two or three times for each task of a project delete, so it needs its own
+-- index. ⚠️ idx_pm_change_log_deletes (912) also holds the rows of the tasks that are
+-- gone already. With that one, a delete takes time that grows with the SQUARE of the
+-- number of tasks. The organization test stays: inside a cascade the function runs
+-- below row security (§3.8a.5 item 3).
+CREATE INDEX IF NOT EXISTS idx_pm_change_log_gone_projects
+    ON pm_change_log (organization_id, tx_id)
+    WHERE action = 'delete' AND entity = 'project';
+
 CREATE OR REPLACE FUNCTION pm_change_log_gone_projects(p_org uuid)
 RETURNS TABLE (project uuid, row_before jsonb, private boolean, owner text)
 LANGUAGE sql STABLE ROWS 2 SET search_path = public, pg_temp AS $fn$
@@ -305,7 +311,6 @@ LANGUAGE sql STABLE ROWS 2 SET search_path = public, pg_temp AS $fn$
       FROM pm_change_log l
      WHERE l.organization_id = p_org
        AND l.action = 'delete' AND l.entity = 'project'
-       AND l.at >= transaction_timestamp()
        AND l.tx_id = (pg_current_xact_id()::text)::bigint
      ORDER BY l.seq
 $fn$;
@@ -335,7 +340,7 @@ $fn$;
 
 -- The name of a status (`statuses`) or of a type (`types`). A task can use the
 -- lane of a parent project, so the fallback reads each `delete` row of this
--- transaction. A shared row takes no name from a private project.
+-- transaction. A shared row takes no name from a private project, live or gone.
 CREATE OR REPLACE FUNCTION pm_change_log_lane(
     p_org uuid, p_list text, p_id uuid, p_private boolean
 ) RETURNS text
@@ -346,9 +351,15 @@ BEGIN
     IF p_id IS NULL THEN
         RETURN NULL;
     ELSIF p_list = 'statuses' THEN
-        SELECT s.name INTO v_name FROM pm_task_statuses s WHERE s.id = p_id;
+        SELECT s.name INTO v_name FROM pm_task_statuses s
+         WHERE s.id = p_id AND (p_private OR NOT EXISTS (
+               SELECT 1 FROM pm_projects p WHERE p.id = s.project_id
+                  AND (p.personal_owner IS NOT NULL OR p.sealed_at IS NOT NULL)));
     ELSE
-        SELECT y.name INTO v_name FROM pm_task_types y WHERE y.id = p_id;
+        SELECT y.name INTO v_name FROM pm_task_types y
+         WHERE y.id = p_id AND (p_private OR NOT EXISTS (
+               SELECT 1 FROM pm_projects p WHERE p.id = y.project_id
+                  AND (p.personal_owner IS NOT NULL OR p.sealed_at IS NOT NULL)));
     END IF;
     IF v_name IS NULL THEN
         SELECT e.value ->> 'name' INTO v_name
